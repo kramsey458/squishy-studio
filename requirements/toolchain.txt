@@ -1,0 +1,4 @@
+# A user-level C compiler. Triton builds small C launchers at run time and the
+# WSL distribution has no gcc. "zig cc" from this wheel needs no apt and no
+# sudo. The authors' environment assumes a system compiler instead.
+ziglang==0.17.1

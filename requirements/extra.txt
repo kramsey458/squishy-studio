@@ -1,0 +1,6 @@
+# Added on top of the authors' environment (build specification, M0):
+# rigid props, tests, the local server, process metrics.
+mujoco==4.1.0
+pytest==9.2.0
+websockets==17.4
+psutil==7.2.2

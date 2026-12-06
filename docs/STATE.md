@@ -14,9 +14,9 @@ specification.
 | Field | Value |
 |---|---|
 | Milestone | **M0 — environment, tools, Boop mesh, measurements** |
-| Step | 1 of 3: parallel kickoff. Neon's Boop mesh is done and committed. Fable (environment + tools 1–4) is still running. |
+| Step | 2 of 3: sequential GPU sweep on Boop (Fable). In parallel, CPU only: Neon builds the M1 client, and Opus reviews the M0 measurement tools. |
 | Gate status | M0 open |
-| Next action | Wait for Fable (M0 step 1), then review and commit its files and start the sequential GPU sweep (M0 step 2). Neon builds the M1 client early, CPU only, against the locked protocol. |
+| Next action | Wait for the sweep, the tools review and Neon. Apply the review's must-fix items before the M0 gate. Then the M0 gate check, the first push, and M1. |
 | Repository | Local only until the M0 gate passes. Then create public `kramsey458/squishy-studio` and push. |
 
 ## Milestone gates
@@ -97,13 +97,29 @@ Rules of engagement:
 | 2026-12-06 | The client is plain ES modules with three.js vendored in `client/vendor/`. No build step is needed to run the game. | The launcher must work with one click and nothing to compile on the Windows side. |
 | 2026-12-06 | `runs/BENCH_ACTIVE` (refreshed every 60 s, stale after 5 minutes) marks a running timing benchmark. Nobody starts a browser or a heavy job while it is fresh. | CPU load from the other delegate would pollute `sim_p99`. |
 
+| 2026-12-06 | T3 launches at 0.85 × the **speed target** (10 m/s, so 8.5 m/s), not at 0.85 × each candidate's own formula `v_max`. A setting is valid only if its formula `v_max` is at least the target. The game's speed cap is 0.85 × the target. | With `r_q` = 20 mm a candidate's own `v_max` is above 60 m/s in a 2.4 m room. §13's fallback wording ("lower the speed target to 6 m/s with a matching speed cap") shows the cap follows the target. Every candidate then meets the same T3. The literal 0.85 × `v_max` run is also made for the chosen setting and reported. |
+
 ## Chosen settings
 
 None yet. M0 step 2 fills this in.
 
 ## Attempts log
 
-None yet.
+| Date | Gate | Attempt | Hypothesis | Result |
+|---|---|---|---|---|
+| 2026-12-06 | M0: ten-minute detached job outlives the shell call | 1 | A hidden PowerShell holder that runs `wsl.exe` in the foreground survives the shell call. | Ran 200 s, then the PC rebooted. Not a wrapper failure and not a proof. |
+| 2026-12-06 | same | 2 | Same wrapper, no change. | **Pass**: 608 s, exit code 0. |
+
+## Findings from M0 step 1 (measured on a placeholder mesh, not on Boop)
+
+| Finding | Consequence |
+|---|---|
+| Warp's `intersect_tri_tri` over-counts at millimetre scale (14,533 hits where 5,708 are true). | The intersection counter normalises each triangle pair first and then agrees with the brute-force NumPy count. Under independent review. |
+| Depth is 5.8–11 mm at the released body contact stiffness (1000), over the 5 mm gate. | The M0 search must raise the contact stiffness. It is one of the search settings. |
+| The T3 proxy showed one 206 ms frame and 6 hitches at the first wall hit. | First candidate for the spike analysis of §12 item 4 (buffer growth or graph recapture). |
+| `K_ref` = 60 on the placeholder. One-frame error: 4.7 mm at K = 2, 0.20 mm at K = 15. | Low K looks reachable. Must be confirmed on Boop. |
+| No system C compiler in WSL. Triton needs one. | The `ziglang` wheel is used through `CC`/`CXX` wrappers. No `apt` install. |
+| The released squishy ball shows 35 intersecting pairs for a few frames at peak squash. | The released solver itself is not intersection-free under extreme load. Watch `I_self` closely in T2. |
 
 ## Incidents
 
@@ -122,6 +138,6 @@ one result file per configuration so a restart skips finished work.
 | Date | Milestone | Who | Isolation | Task | Result |
 |---|---|---|---|---|---|
 | 2026-12-06 | M1 prep | Opus (reviewer) | shared, read-only | Review of the protocol draft before the lock | done: 12 must-fix, 13 nice-to-have, all taken |
-| 2026-12-06 | M0 step 1 | Fable | shared | WSL environment at the pinned versions, vendored NeDO, golden rollout with DAT and CUDA graph, ten-minute detached job proof, MuJoCo, tools 1–4 with tests, sweep runner scaffolding | running |
+| 2026-12-06 | M0 step 1 | Fable | shared | WSL environment at the pinned versions, vendored NeDO, golden rollout with DAT and CUDA graph, ten-minute detached job proof, MuJoCo, tools 1–4 with tests, sweep runner scaffolding | **done.** Environment exactly as pinned (Python 3.14.8, torch 2.14.1+cu126, numpy 2.5.3, warp-lang 1.18.0) plus mujoco 4.1.0. CUDA works and Warp graph capture works in WSL2. NeDO vendored byte-identical (53 files). Golden: the released squishy ball, 1200 steps, about 10.1 ms a step at 76,309 vertices. Ten-minute detached job: pass on attempt 2 (608 s). 89 tests pass. Details: `docs/worklog/fable-m0.md`. |
 | 2026-12-06 | M0 step 1 | Neon | worktree | Boop tet mesh | failed before start: worktree provisioning error. Replaced by the next row. |
 | 2026-12-06 | M0 step 1 | Neon | shared | Boop procedural implicit model, tet mesher, main mesh (~3K vertices) and fallback mesh (~2.2K), metadata, tests, previews | **done.** Main: 3,004 vertices, 12,660 tets, 3,052 surface triangles, 5.76 kg. Fallback: 2,199 vertices, 9,002 tets. Dihedral 17.9°–157.0° (fallback 16.9°–145.5°). Surface edge 9.1–19.0 mm, ratio 2.07 (fallback 2.27). Smallest rest gap 25.9 mm. Limb thickness 68.6 mm. 19 tests pass. The orchestrator checked both meshes with a separate script: 0 inverted tets, closed manifold boundary (Euler 2), one component, and looked at the previews. Details: `docs/worklog/neon-m0.md`. |
