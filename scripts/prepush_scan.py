@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Pre-push hygiene scan for the public repository.
 
-Scans every tracked file (or, with --staged, every staged file) and blocks on:
+Scans every tracked file (with --staged: every staged file; with --all: also
+untracked files that are not ignored) and blocks on:
 
 * a Windows or WSL user-folder path, or the local user / machine name,
 * an email address that is not on the reviewed allow list,
@@ -93,12 +94,14 @@ def load_allow() -> set[str]:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--staged", action="store_true", help="scan staged files only")
+    ap.add_argument("--all", action="store_true",
+                    help="scan tracked files and untracked files that are not ignored")
     args = ap.parse_args()
 
     allow = load_allow()
     names = local_names()
     hits: list[str] = []
-    files = git_files(args.staged)
+    files = sorted(set(git_files("staged" if args.staged else "all" if args.all else "tracked")))
 
     for rel in files:
         path = ROOT / rel
