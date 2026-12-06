@@ -129,14 +129,23 @@ None yet. M0 step 2 fills this in.
 
 ## Long jobs and how to restart them
 
-None yet. Every long job runs as the foreground command of its own `wsl.exe`
-process, started in the background from Windows, with logs under `runs/` and
-one result file per configuration so a restart skips finished work.
+Every long job runs as the foreground command of its own `wsl.exe` process,
+started in the background from Windows through `scripts/run_detached.ps1`, with
+logs under `runs/` and one result file per configuration, so a restart skips
+finished work. The sweep is `scripts/bench_sweep.py` (`--supervise` restarts
+dead chunks, `--summary` ranks the results). The exact command lines of the
+running sweep are in `docs/worklog/fable-m0.md`, part "Step 2".
+
+The orchestrator checked step 1 on its own: `python -m pytest tests/physics -q`
+inside WSL gave 89 passed in 82 s.
 
 ## Delegations
 
 | Date | Milestone | Who | Isolation | Task | Result |
 |---|---|---|---|---|---|
+| 2026-12-06 | M0 step 2 | Fable | shared, GPU | T0, `K_ref`, the §11 search on the T1–T3 proxies on Boop, profile, buffers, recapture time, spike causes, `docs/M0_BENCHMARKS.md`. Applies the tools review's must-fix items (the one fix pass of this gate). | running |
+| 2026-12-06 | M0 gate | Opus (reviewer) | shared, read-only | Adversarial review of the measurement tools and the sweep's validity logic. Findings go to `.local/reviews/m0-tools-opus-1.md`. | running |
+| 2026-12-06 | M1 (early) | Neon | shared, CPU only | three.js client, full protocol codec, Python reference codec and fixtures, mock server, Playwright harness (smoke mode only for now), launcher | running |
 | 2026-12-06 | M1 prep | Opus (reviewer) | shared, read-only | Review of the protocol draft before the lock | done: 12 must-fix, 13 nice-to-have, all taken |
 | 2026-12-06 | M0 step 1 | Fable | shared | WSL environment at the pinned versions, vendored NeDO, golden rollout with DAT and CUDA graph, ten-minute detached job proof, MuJoCo, tools 1–4 with tests, sweep runner scaffolding | **done.** Environment exactly as pinned (Python 3.14.8, torch 2.14.1+cu126, numpy 2.5.3, warp-lang 1.18.0) plus mujoco 4.1.0. CUDA works and Warp graph capture works in WSL2. NeDO vendored byte-identical (53 files). Golden: the released squishy ball, 1200 steps, about 10.1 ms a step at 76,309 vertices. Ten-minute detached job: pass on attempt 2 (608 s). 89 tests pass. Details: `docs/worklog/fable-m0.md`. |
 | 2026-12-06 | M0 step 1 | Neon | worktree | Boop tet mesh | failed before start: worktree provisioning error. Replaced by the next row. |
