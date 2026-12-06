@@ -55,6 +55,9 @@ export class HudController {
     this.sandboxBtn = document.getElementById("btn-sandbox");
     this.resetBtn = document.getElementById("btn-reset");
     this.clearPinsBtn = document.getElementById("btn-clear-pins");
+    this.audioMuteBtn = document.getElementById("btn-audio-mute");
+    this.audioVolumeSlider = document.getElementById("audio-volume");
+    this.audioUnlockHint = document.getElementById("audio-unlock-hint");
     this.toastEl = document.getElementById("notice-toast");
 
     // Overlays
@@ -97,6 +100,18 @@ export class HudController {
     this.debugBtn?.addEventListener("click", () => {
       this.setDebugVisible(!this.debugOn);
     });
+    this.audioMuteBtn?.addEventListener("click", () => {
+      this.cb.onAudioUnlock?.();
+      this.cb.onAudioToggleMute?.();
+    });
+    this.audioVolumeSlider?.addEventListener("input", (ev) => {
+      this.cb.onAudioUnlock?.();
+      const val = Number(ev.target.value) / 100;
+      this.cb.onAudioVolume?.(val);
+    });
+    this.audioUnlockHint?.addEventListener("click", () => {
+      this.cb.onAudioUnlock?.();
+    });
     this.connModalBtn?.addEventListener("click", () => {
       if (this.modalAction === "take_control") {
         this.cb.onTakeControl();
@@ -104,6 +119,27 @@ export class HudController {
         this.cb.onRetry();
       }
     });
+  }
+
+  /**
+   * Update sound mute button, volume slider, and autoplay unlock hint.
+   * @param {{ unlocked: boolean, muted: boolean, volume: number }} info
+   */
+  applyAudioState(info) {
+    if (!info) return;
+    if (this.audioMuteBtn) {
+      this.audioMuteBtn.classList.toggle("muted", info.muted);
+      this.audioMuteBtn.textContent = info.muted ? "Muted" : "Sound";
+    }
+    if (this.audioVolumeSlider) {
+      const pct = Math.round(Math.max(0, Math.min(1, info.volume)) * 100);
+      if (Number(this.audioVolumeSlider.value) !== pct) {
+        this.audioVolumeSlider.value = String(pct);
+      }
+    }
+    if (this.audioUnlockHint) {
+      this.audioUnlockHint.classList.toggle("hidden", info.unlocked);
+    }
   }
 
   /** @param {boolean} visible */

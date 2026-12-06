@@ -28,6 +28,7 @@ export class InputController {
     this.state = opts.state;
     this.connection = opts.connection;
     this.onShortcut = opts.onShortcut || null;
+    this.onUserGesture = opts.onUserGesture || null;
 
     this.activeTool = 0; // grab
     this.buttons = 0;
@@ -66,6 +67,7 @@ export class InputController {
     c.addEventListener("contextmenu", (ev) => ev.preventDefault());
 
     c.addEventListener("pointerdown", (ev) => {
+      if (this.onUserGesture) this.onUserGesture();
       this.pointerInside = true;
       this.lastClientX = ev.clientX;
       this.lastClientY = ev.clientY;
@@ -162,6 +164,7 @@ export class InputController {
     c.addEventListener("pointerleave", () => {
       if (this.buttons === 0 && !this.camDragMode) {
         this.pointerInside = false;
+        this.scene.setPointerRay(null, null);
         this._updateLocalCursor();
       }
     });
@@ -209,6 +212,7 @@ export class InputController {
 
     // Keyboard modifiers & handy shortcuts
     window.addEventListener("keydown", (ev) => {
+      if (this.onUserGesture) this.onUserGesture();
       const nextMods = this._readModifiers(ev);
       if (nextMods !== this.modifiers) {
         this.modifiers = nextMods;
@@ -222,6 +226,8 @@ export class InputController {
         if (this.onShortcut) this.onShortcut("toggle_debug");
       } else if (ev.key === "r" || ev.key === "R") {
         if (this.onShortcut) this.onShortcut("reset");
+      } else if (ev.key === "m" || ev.key === "M") {
+        if (this.onShortcut) this.onShortcut("toggle_mute");
       } else if (ev.key === "1" || ev.key === "2" || ev.key === "3" || ev.key === "4") {
         if (this.onShortcut) this.onShortcut("preset", Number(ev.key) - 1);
       } else if (ev.key === "Escape") {
@@ -265,6 +271,7 @@ export class InputController {
       return;
     }
     const ray = this.scene.getRayFromClientPoint(this.lastClientX, this.lastClientY);
+    this.scene.setPointerRay(ray.origin, ray.dir);
     const planePoint = [this.scene.camTarget.x, this.scene.camTarget.y, this.scene.camTarget.z];
     const hit = this.scene.intersectViewPlane(ray, planePoint, this.depthOffset);
     this.scene.updateLocalCursor(Boolean(hit), hit, (this.buttons & BTN.ACT) !== 0, this.activeTool);

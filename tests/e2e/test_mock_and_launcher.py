@@ -220,3 +220,52 @@ def test_launcher_auto_restarts_dead_server() -> None:
             except subprocess.TimeoutExpired:
                 proc.kill()
         server_json.unlink(missing_ok=True)
+
+
+def test_mock_sim_face_scenarios_events_and_second_body() -> None:
+    """Verify MockSim supports every buddy state, deformation mode, event emission, and second_body."""
+    from mock_server import MockSim
+
+    sim = MockSim(seed=7, test_commands=True)
+
+    # Walk through all 11 buddy states (0..10) + tear_progress ramp + deform modes
+    for st in range(11):
+        reply = sim.apply_command(st + 1, {"cmd": "test_face_scenario", "state": st, "tear_progress": st * 0.1})
+        assert reply["ok"] is True
+        snap = sim.step_tick()
+        assert snap.bodies[0].state == st
+        assert abs(snap.bodies[0].tear_progress - st * 0.1) < 1e-4
+
+    # Head deformation modes move anchors smoothly and stay finite
+    rest_snap = sim.apply_command(20, {"cmd": "test_face_scenario", "clear": True})
+    assert rest_snap["ok"] is True
+    s_rest = sim.step_tick()
+    eye_h_rest = float(abs(s_rest.anchors[3][1] - s_rest.anchors[1][1]))
+
+    sim.apply_command(21, {"cmd": "test_face_scenario", "deform": "squash", "discontinuity": True})
+    s_sq = sim.step_tick()
+    eye_h_sq = float(abs(s_sq.anchors[3][1] - s_sq.anchors[1][1]))
+    assert eye_h_sq < eye_h_rest * 0.72, f"Expected squash compression: {eye_h_sq} vs {eye_h_rest}"
+
+    # Emit every event type 1..11
+    for ev_t in range(1, 12):
+        r = sim.apply_command(30 + ev_t, {"cmd": "test_emit_event", "type": ev_t, "magnitude": 0.5, "param": 1.2})
+        assert r["ok"] is True
+    s_ev = sim.step_tick()
+    assert {e.type for e in s_ev.events} >= set(range(1, 12))
+
+    # Enable second buddy -> 2 buddies in SCENE, 20 anchors, independent states
+    r2 = sim.apply_command(50, {"cmd": "second_body", "on": True})
+    assert r2["ok"] is True
+    scene_msg = sim.scene_payload()
+    assert len(scene_msg["bodies"]) == 2
+    assert scene_msg["bodies"][0]["anchor_first"] == 0
+    assert scene_msg["bodies"][1]["anchor_first"] == 10
+    sim.apply_command(51, {"cmd": "test_face_scenario", "body": 0, "state": 4})
+    sim.apply_command(52, {"cmd": "test_face_scenario", "body": 1, "state": 10})
+    s2 = sim.step_tick()
+    assert len(s2.bodies) == 2
+    assert s2.anchors.shape == (20, 3)
+    assert s2.bodies[0].state == 4
+    assert s2.bodies[1].state == 10
+

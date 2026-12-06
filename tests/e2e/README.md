@@ -10,8 +10,8 @@ the project folder.
 # 1. Python protocol v1 reference codec unit tests (also refreshes golden fixtures)
 .venv\Scripts\python.exe -m pytest tests/e2e/test_protocol_ref.py -v
 
-# 2. Node cross-codec & client state tests (decodes Python fixtures, checks JS->Python)
-node --test tests/e2e/test_protocol_js.mjs tests/e2e/test_client_state.mjs
+# 2. Node cross-codec, client state, reactive face & audio tests
+node --test tests/e2e/test_protocol_js.mjs tests/e2e/test_client_state.mjs tests/e2e/test_face_and_audio.mjs
 
 # 3. CPU-only smoke E2E against the mock server (software rendered, NOT valid for gate)
 .venv\Scripts\python.exe tests/e2e/harness.py --smoke
@@ -25,7 +25,7 @@ Exit codes of `harness.py`:
 - `1`: fail (console error, interaction assertion failure, or missed gate threshold)
 - `2`: **invalid** (gate mode detected a non-NVIDIA WebGL renderer; not a test failure)
 
-Filmstrips and the JSON summary are written to `tests/e2e/out/` (ignored by git).
+Filmstrips, the offline audio render WAV (`audio_offline_render.wav`), and the JSON summary are written to `tests/e2e/out/` (ignored by git).
 
 ## URL Parameters
 
@@ -34,7 +34,7 @@ captures and debugging:
 
 | Parameter | Values | Effect |
 |---|---|---|
-| `cam` | `default`, `front`, `three_quarter`, `side`, `top`, `closeup`, `tear` | Starts on a fixed filmstrip camera preset. |
+| `cam` | `default`, `front`, `three_quarter`, `side`, `top`, `closeup`, `face_closeup`, `tear` | Starts on a fixed filmstrip camera preset. |
 | `ui` | `0` / `false`, `1` / `true` | Hides or shows the HUD overlay (`#hud-root`). |
 | `debug` | `0` / `false`, `1` / `true` | Enables the Debug telemetry HUD on connect and sends `set_debug`. |
 | `ws` | `ws://127.0.0.1:<port>/ws` | Overrides the WebSocket endpoint (defaults to same host `/ws`). |
@@ -55,4 +55,8 @@ captures and debugging:
 | `setDebugVisible(bool)` | `void` | Toggles the debug telemetry panel and sends `set_debug`. |
 | `selectTool(toolId)` | `void` | Selects an active pointer tool id locally and updates HUD highlight. |
 | `sendCommand(payload)` | `Promise<object>` | Sends a protocol `COMMAND` and resolves with its matching `REPLY`. |
+| `getFaceState(bodyId=0)` | `object \| null` | Blended reactive face parameters, active state, blink phase, transient pulses, and local eye gaze. |
+| `getAudioStatus()` | `object` | Live Web Audio unlock state, mute, volume, voice counts, and context state. |
+| `runOfflineAudioTest(opts)` | `Promise<object>` | Renders every protocol event type + continuous `tear_progress` ramp in an `OfflineAudioContext` and checks non-silence, peak < 1.0 (no clipping), zero NaN, and voice stealing. |
+| `setPointerTarget(x, y)` | `void` | Updates local pointer gaze ray from CSS pixel coordinates (or `null` to clear). |
 | `getBodyScreenBounds(bodyId=0)` | `object \| null` | Projected CSS-pixel bounding box and per-part centers (`head`, `torso`, `arm_l`, etc.) so E2E tests can drive real mouse events onto Boop. |

@@ -12,6 +12,7 @@
  */
 
 import * as THREE from "../vendor/three/three.module.min.js";
+import { BoopFaceRig } from "./face_rig.js";
 import { SurfaceBuffers } from "./normals.js";
 import { MARKER_KIND } from "./protocol.js";
 
@@ -22,6 +23,7 @@ export const CAMERA_PRESETS = Object.freeze({
   side: { pos: [1.06, 0.36, 0.06], target: [0.0, 0.22, 0.0] },
   top: { pos: [0.0, 1.32, 0.36], target: [0.0, 0.16, 0.0] },
   closeup: { pos: [0.04, 0.35, 0.56], target: [0.0, 0.29, 0.02] },
+  face_closeup: { pos: [0.0, 0.335, 0.36], target: [0.0, 0.322, 0.04] },
   tear: { pos: [0.34, 0.32, 0.62], target: [0.06, 0.22, 0.0] },
 });
 
@@ -67,11 +69,9 @@ const PRESET_STYLES = {
 const _vA = new THREE.Vector3();
 const _vB = new THREE.Vector3();
 const _vC = new THREE.Vector3();
-const _vHead = new THREE.Vector3();
 const _vR = new THREE.Vector3();
 const _vU = new THREE.Vector3();
 const _vF = new THREE.Vector3();
-const _mat4 = new THREE.Matrix4();
 const _quat = new THREE.Quaternion();
 const _up = new THREE.Vector3(0, 1, 0);
 
@@ -224,128 +224,6 @@ function createWallTexture() {
   return tex;
 }
 
-/**
- * Create one expressive face rig placed strictly from anchor points.
- */
-function createFaceRig() {
-  const group = new THREE.Group();
-  group.visible = false;
-
-  const scleraMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.16,
-    metalness: 0.0,
-  });
-  const pupilMat = new THREE.MeshStandardMaterial({
-    color: 0x1e2230,
-    roughness: 0.12,
-    metalness: 0.05,
-  });
-  const shineMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-  const browMat = new THREE.MeshStandardMaterial({
-    color: 0x2b2f42,
-    roughness: 0.55,
-  });
-  const mouthMat = new THREE.MeshStandardMaterial({
-    color: 0x2b2538,
-    roughness: 0.45,
-  });
-  const mouthInnerMat = new THREE.MeshStandardMaterial({
-    color: 0xd64b68,
-    roughness: 0.35,
-  });
-
-  function makeEye() {
-    const eye = new THREE.Group();
-    const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.0155, 18, 14), scleraMat);
-    sclera.scale.set(0.92, 1.08, 0.46);
-    sclera.castShadow = false;
-    eye.add(sclera);
-
-    const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.0086, 14, 12), pupilMat);
-    pupil.scale.set(0.92, 1.05, 0.45);
-    pupil.position.set(0, -0.0005, 0.0052);
-    eye.add(pupil);
-
-    const shine = new THREE.Mesh(new THREE.SphereGeometry(0.0032, 10, 8), shineMat);
-    shine.position.set(0.0032, 0.0036, 0.0085);
-    eye.add(shine);
-
-    const brow = new THREE.Mesh(new THREE.CapsuleGeometry(0.0024, 0.012, 4, 8), browMat);
-    brow.rotation.z = Math.PI / 2;
-    brow.position.set(0, 0.0215, 0.002);
-    eye.add(brow);
-
-    return { root: eye, sclera, pupil, shine, brow };
-  }
-
-  const eyeL = makeEye();
-  const eyeR = makeEye();
-  group.add(eyeL.root, eyeR.root);
-
-  // Mouth with switchable expression shapes
-  const mouthRoot = new THREE.Group();
-
-  // Gentle curved smile (torus arc)
-  const smileGeo = new THREE.TorusGeometry(0.014, 0.0028, 10, 20, Math.PI * 0.72);
-  const smileMesh = new THREE.Mesh(smileGeo, mouthMat);
-  smileMesh.rotation.z = Math.PI * 1.14;
-  smileMesh.position.set(0, 0.009, 0.002);
-  mouthRoot.add(smileMesh);
-
-  // Surprised / grabbed / airborne "O" mouth
-  const openGroup = new THREE.Group();
-  const openRing = new THREE.Mesh(new THREE.TorusGeometry(0.0105, 0.003, 10, 20), mouthMat);
-  const openFill = new THREE.Mesh(new THREE.CircleGeometry(0.0095, 16), mouthInnerMat);
-  openFill.position.z = -0.0005;
-  openGroup.add(openRing, openFill);
-  openGroup.position.set(0, 0, 0.002);
-  openGroup.visible = false;
-  mouthRoot.add(openGroup);
-
-  // Flat / strained / limp mouth
-  const flatMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.0028, 0.020, 4, 10), mouthMat);
-  flatMesh.rotation.z = Math.PI / 2;
-  flatMesh.position.set(0, 0, 0.002);
-  flatMesh.visible = false;
-  mouthRoot.add(flatMesh);
-
-  group.add(mouthRoot);
-  return { group, eyeL, eyeR, mouthRoot, smileMesh, openGroup, flatMesh };
-}
-
-/**
- * Place a face feature from (origin, rightPt, upPt, headCentre).
- */
-function placeFeatureFromAnchors(obj, anc, idxOrigin, idxRight, idxUp, headIdx, outwardOffset) {
-  _vHead.set(anc[headIdx * 3], anc[headIdx * 3 + 1], anc[headIdx * 3 + 2]);
-  _vA.set(anc[idxOrigin * 3], anc[idxOrigin * 3 + 1], anc[idxOrigin * 3 + 2]);
-  _vB.set(anc[idxRight * 3], anc[idxRight * 3 + 1], anc[idxRight * 3 + 2]);
-  _vC.set(anc[idxUp * 3], anc[idxUp * 3 + 1], anc[idxUp * 3 + 2]);
-
-  _vR.subVectors(_vB, _vA);
-  _vU.subVectors(_vC, _vA);
-  if (_vR.lengthSq() < 1e-10 || _vU.lengthSq() < 1e-10) return;
-  _vR.normalize();
-  _vF.crossVectors(_vR, _vU);
-  if (_vF.lengthSq() < 1e-10) return;
-  _vF.normalize();
-
-  // Guarantee outward normal away from head centre
-  const toSurfX = _vA.x - _vHead.x;
-  const toSurfY = _vA.y - _vHead.y;
-  const toSurfZ = _vA.z - _vHead.z;
-  if (_vF.x * toSurfX + _vF.y * toSurfY + _vF.z * toSurfZ < 0) {
-    _vF.negate();
-  }
-  _vU.crossVectors(_vF, _vR).normalize();
-  _vR.crossVectors(_vU, _vF).normalize();
-
-  _mat4.makeBasis(_vR, _vU, _vF);
-  obj.quaternion.setFromRotationMatrix(_mat4);
-  obj.position.copy(_vA).addScaledVector(_vF, outwardOffset);
-}
-
 export class StudioScene {
   /**
    * @param {HTMLCanvasElement} canvas
@@ -430,8 +308,15 @@ export class StudioScene {
       side: THREE.DoubleSide,
     });
 
-    // Face rigs (up to max_bodies)
+    // Face rigs (pre-allocated pool up to max_bodies, keyed by buddy body id)
+    /** @type {BoopFaceRig[]} */
     this.faceRigs = [];
+    /** @type {Map<number, BoopFaceRig>} */
+    this.faceRigByBodyId = new Map();
+    this._bodySnapMap = new Map();
+    this._pointerRayOrigin = new Float32Array(3);
+    this._pointerRayDir = new Float32Array(3);
+    this._hasPointerRay = false;
     this.faceGroup = new THREE.Group();
     this.scene.add(this.faceGroup);
 
@@ -699,9 +584,9 @@ export class StudioScene {
       this.scene.add(this.skinMesh, this.interiorMesh);
     }
 
-    // Ensure enough face rigs
+    // Ensure enough reactive face rigs (pre-allocated once with distinct blink seeds)
     while (this.faceRigs.length < maxBodies) {
-      const rig = createFaceRig();
+      const rig = new BoopFaceRig(1337 + this.faceRigs.length * 7919);
       this.faceRigs.push(rig);
       this.faceGroup.add(rig.group);
     }
@@ -905,51 +790,100 @@ export class StudioScene {
     this.interiorGeo.attributes.color.needsUpdate = true;
   }
 
+  /**
+   * Store the current local pointer ray for zero-latency eye cursor tracking.
+   * @param {number[] | null} origin
+   * @param {number[] | null} dir
+   */
+  setPointerRay(origin, dir) {
+    if (!origin || !dir) {
+      this._hasPointerRay = false;
+      return;
+    }
+    this._pointerRayOrigin[0] = origin[0];
+    this._pointerRayOrigin[1] = origin[1];
+    this._pointerRayOrigin[2] = origin[2];
+    this._pointerRayDir[0] = dir[0];
+    this._pointerRayDir[1] = dir[1];
+    this._pointerRayDir[2] = dir[2];
+    this._hasPointerRay = true;
+  }
+
+  /**
+   * Route a protocol event record (impact, tear, heal) to the matching buddy's reactive face.
+   * @param {any} ev
+   */
+  handleFaceEvent(ev) {
+    if (!ev) return;
+    if (ev.body === 0xff) {
+      for (const rig of this.faceRigByBodyId.values()) {
+        rig.handleEvent(ev);
+      }
+      return;
+    }
+    const rig = this.faceRigByBodyId.get(ev.body) || this.faceRigs[ev.body];
+    if (rig) {
+      rig.handleEvent(ev);
+    }
+  }
+
+  /**
+   * Inspect blended face parameters & gaze for automated tests.
+   * @param {number} [bodyId=0]
+   */
+  getFaceState(bodyId = 0) {
+    const rig = this.faceRigByBodyId.get(bodyId) || this.faceRigs[bodyId];
+    if (!rig) return null;
+    return {
+      visible: rig.group.visible,
+      state: rig.controller.lastState,
+      blinkPhase: rig.controller.blinkPhase,
+      impactPulse: rig.controller.impactPulse,
+      tearPulse: rig.controller.tearPulse,
+      healPulse: rig.controller.healPulse,
+      gazeL: [rig.controller.gazeL[0], rig.controller.gazeL[1]],
+      gazeR: [rig.controller.gazeR[0], rig.controller.gazeR[1]],
+      params: { ...rig.controller.out },
+    };
+  }
+
   _updateFaces(state, frame) {
     const bodiesMeta = state.scene?.bodies || [{ id: 0, kind: "buddy", anchor_first: 0 }];
     const anchorCount = (state.hello?.anchors || []).length || 10;
-    const bodySnapMap = new Map(frame.bodies.map((b) => [b.body, b]));
+    const bodySnapMap = this._bodySnapMap;
+    bodySnapMap.clear();
+    if (frame.bodies) {
+      for (let i = 0; i < frame.bodies.length; i++) {
+        bodySnapMap.set(frame.bodies[i].body, frame.bodies[i]);
+      }
+    }
 
+    const dt = frame.dtSec ?? 1 / 60;
+    const discontinuity = Boolean(frame.discontinuity);
+    const rayOrigin = this._hasPointerRay ? this._pointerRayOrigin : null;
+    const rayDir = this._hasPointerRay ? this._pointerRayDir : null;
+
+    this.faceRigByBodyId.clear();
     let rigIdx = 0;
-    for (const bm of bodiesMeta) {
+    for (let i = 0; i < bodiesMeta.length; i++) {
+      const bm = bodiesMeta[i];
       if (bm.kind !== "buddy" || rigIdx >= this.faceRigs.length) continue;
       const rig = this.faceRigs[rigIdx++];
+      this.faceRigByBodyId.set(bm.id, rig);
+
       const base = bm.anchor_first || 0;
       if (base + anchorCount > frame.nAnchors || anchorCount < 10) {
         rig.group.visible = false;
         continue;
       }
       rig.group.visible = true;
-      const anc = frame.anchors;
-      // Order: 0 head_centre, 1 eye_l, 2 eye_l_right, 3 eye_l_up,
-      //        4 eye_r, 5 eye_r_right, 6 eye_r_up, 7 mouth, 8 mouth_right, 9 mouth_up
-      placeFeatureFromAnchors(rig.eyeL.root, anc, base + 1, base + 2, base + 3, base + 0, 0.0028);
-      placeFeatureFromAnchors(rig.eyeR.root, anc, base + 4, base + 5, base + 6, base + 0, 0.0028);
-      placeFeatureFromAnchors(rig.mouthRoot, anc, base + 7, base + 8, base + 9, base + 0, 0.0032);
 
-      // Simple state-driven expressions (M1; rich reactive face arrives in M3)
-      const bSnap = bodySnapMap.get(bm.id);
-      const st = bSnap ? bSnap.state : 0;
-      const strain = bSnap ? Math.min(1, bSnap.tear_progress || 0) : 0;
+      const bSnap = bodySnapMap.get(bm.id) || null;
+      const presetId = bSnap ? bSnap.preset : this.currentPreset;
+      const style = PRESET_STYLES[presetId] || PRESET_STYLES[1];
+      rig.setSkinColor(style.skin);
 
-      const surprised = st === 7 || st === 8 || st === 3;
-      const strained = strain > 0.55 || st === 4 || st === 6;
-
-      rig.smileMesh.visible = !surprised && !strained;
-      rig.openGroup.visible = surprised && !strained;
-      rig.flatMesh.visible = strained;
-
-      const eyeScaleY = st === 6 ? 0.65 : surprised ? 1.15 : 1.0;
-      const pupilScale = surprised ? 0.84 : strained ? 0.78 : 1.0;
-      rig.eyeL.sclera.scale.set(0.92, 1.08 * eyeScaleY, 0.46);
-      rig.eyeR.sclera.scale.set(0.92, 1.08 * eyeScaleY, 0.46);
-      rig.eyeL.pupil.scale.set(0.92 * pupilScale, 1.05 * pupilScale, 0.45);
-      rig.eyeR.pupil.scale.set(0.92 * pupilScale, 1.05 * pupilScale, 0.45);
-
-      // Eyebrow tilt (eyeL is +X, eyeR is -X)
-      const browTilt = strained ? 0.35 : surprised ? -0.22 : 0.06;
-      rig.eyeL.brow.rotation.z = Math.PI / 2 - browTilt;
-      rig.eyeR.brow.rotation.z = Math.PI / 2 + browTilt;
+      rig.update(dt, frame.anchors, base, bSnap, discontinuity, rayOrigin, rayDir);
     }
     for (let i = rigIdx; i < this.faceRigs.length; i++) {
       this.faceRigs[i].group.visible = false;

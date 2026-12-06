@@ -8,6 +8,7 @@
  *   ?ws=ws://127.0.0.1:<port>/ws
  */
 
+import { AudioManager, runOfflineAudioRenderTest } from "./audio.js";
 import { ConnectionManager } from "./connection.js";
 import { HudController } from "./hud.js";
 import { InputController } from "./input.js";
@@ -57,15 +58,25 @@ studioScene.setCameraPreset(camParam);
 
 let connection;
 let inputCtrl;
+let hud;
 
-const hud = new HudController({
+const audio = new AudioManager({
+  onStateChange(info) {
+    hud?.applyAudioState(info);
+  },
+});
+
+hud = new HudController({
   onSelectTool(tool) {
+    audio.unlockFromGesture();
     inputCtrl.setTool(tool.id);
   },
   onSelectPreset(presetId) {
+    audio.unlockFromGesture();
     connection.sendCommand({ cmd: "set_preset", preset: presetId }).catch(() => {});
   },
   onCommand(payload) {
+    audio.unlockFromGesture();
     connection.sendCommand(payload).catch(() => {});
   },
   onToggleDebug(on) {
@@ -73,16 +84,33 @@ const hud = new HudController({
       connection.sendCommand({ cmd: "set_debug", on }).catch(() => {});
     }
   },
+  onAudioToggleMute() {
+    audio.toggleMute();
+  },
+  onAudioVolume(vol) {
+    audio.setVolume(vol);
+  },
+  onAudioUnlock() {
+    audio.unlockFromGesture();
+  },
   onTakeControl() {
+    audio.unlockFromGesture();
     connection.takeControl();
   },
   onRetry() {
+    audio.unlockFromGesture();
     if (connection.connectionState === "error") {
       window.location.reload();
     } else {
       connection.takeControl();
     }
   },
+});
+
+hud.applyAudioState({
+  unlocked: audio.unlocked,
+  muted: audio.muted,
+  volume: audio.volume,
 });
 
 if (uiParam === "0" || uiParam === "false") {
@@ -120,6 +148,8 @@ connection = new ConnectionManager({
 });
 
 state.onEvent = (ev) => {
+  studioScene.handleFaceEvent(ev);
+  audio.handleEvent(ev);
   if (ev.type === EVENT_TYPE.UNLOCK) {
     const tool = (state.hello?.tools || []).find((t) => t.id === ev.a);
     hud.showToast(`Unlocked: ${tool ? tool.name : `tool ${ev.a}`}`);
@@ -133,11 +163,16 @@ inputCtrl = new InputController({
   scene: studioScene,
   state,
   connection,
+  onUserGesture() {
+    audio.unlockFromGesture();
+  },
   onShortcut(action, arg) {
     if (action === "toggle_debug") {
       hud.setDebugVisible(!hud.debugOn);
     } else if (action === "reset") {
       connection.sendCommand({ cmd: "reset" }).catch(() => {});
+    } else if (action === "toggle_mute") {
+      audio.toggleMute();
     } else if (action === "preset") {
       const exists = (state.hello?.presets || []).some((p) => p.id === arg);
       if (exists) {
@@ -206,6 +241,23 @@ window.__squishy = {
   sendCommand(payload) {
     return connection.sendCommand(payload);
   },
+  getFaceState(bodyId = 0) {
+    return studioScene.getFaceState(bodyId);
+  },
+  getAudioStatus() {
+    return audio.getStatus();
+  },
+  runOfflineAudioTest(opts = {}) {
+    return runOfflineAudioRenderTest(opts);
+  },
+  setPointerTarget(clientX, clientY) {
+    if (clientX == null || clientY == null) {
+      studioScene.setPointerRay(null, null);
+      return;
+    }
+    const ray = studioScene.getRayFromClientPoint(clientX, clientY);
+    studioScene.setPointerRay(ray.origin, ray.dir);
+  },
   /**
    * Compute projected CSS-pixel coordinates for parts of a body so E2E tests
    * can drive real mouse events onto Boop accurately.
@@ -265,6 +317,7 @@ function animate(nowMs) {
   const frame = state.sampleFrame(nowMs);
   if (frame) {
     studioScene.updateFromFrame(state, frame);
+    audio.updateBodies(frame.bodies, frame.dtSec);
   }
   studioScene.render();
   if (hud.debugOn && ++debugTick % 6 === 0) {

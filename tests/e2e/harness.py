@@ -11,6 +11,7 @@ Two modes:
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import subprocess
@@ -153,6 +154,9 @@ def run_harness(args: argparse.Namespace) -> int:
     angle_frames: list[tuple[str, Path]] = []
     session_frames: list[tuple[str, Path]] = []
     tear_ui_frames: list[tuple[str, Path]] = []
+    expression_frames: list[tuple[str, Path]] = []
+    deform_frames: list[tuple[str, Path]] = []
+    audio_offline_report: dict[str, Any] = {}
 
     try:
         with sync_playwright() as p:
@@ -216,6 +220,13 @@ def run_harness(args: argparse.Namespace) -> int:
                 page.screenshot(path=str(p_out))
                 bucket.append((label, p_out))
                 return p_out
+
+            # 0. Verify autoplay hint is visible before any user gesture (§M4)
+            audio_before = page.evaluate("() => window.__squishy.getAudioStatus()")
+            hint_visible_before = page.is_visible("#audio-unlock-hint")
+            checks["audio_autoplay_locked_before_gesture"] = (
+                (not audio_before["unlocked"]) and hint_visible_before
+            )
 
             # 1. Fixed camera angles filmstrip (UI hidden for clean framing)
             page.evaluate("() => window.__squishy.setUiVisible(false)")
@@ -343,6 +354,142 @@ def run_harness(args: argparse.Namespace) -> int:
             )
             snap_frame("09_after_reset", session_frames, "7. After reset")
 
+            # 9. Verify audio unlocked after user gestures, plus mute & volume persistence
+            audio_after = page.evaluate("() => window.__squishy.getAudioStatus()")
+            hint_hidden_after = not page.is_visible("#audio-unlock-hint")
+            page.click("#btn-audio-mute")
+            time.sleep(0.06)
+            saved_muted = page.evaluate("() => JSON.parse(localStorage.getItem('squishy_studio_audio_v1') || '{}')")
+            page.click("#btn-audio-mute")
+            time.sleep(0.06)
+            checks["audio_unlock_and_hud_persist"] = (
+                bool(audio_after["unlocked"])
+                and hint_hidden_after
+                and bool(saved_muted.get("muted"))
+            )
+
+            # 10. M4 OfflineAudioContext render test (runs in BOTH smoke and gate mode)
+            audio_offline_raw = page.evaluate(
+                "() => window.__squishy.runOfflineAudioTest({ includeWavBase64: true })"
+            )
+            wav_b64 = audio_offline_raw.pop("wavBase64", "")
+            wav_path = OUT_DIR / "audio_offline_render.wav"
+            if wav_b64:
+                wav_path.write_bytes(base64.b64decode(wav_b64))
+            audio_offline_report = audio_offline_raw
+            audio_offline_report["wav_path"] = "tests/e2e/out/audio_offline_render.wav"
+            checks["audio_offline_no_clipping"] = bool(audio_offline_report.get("noClipping"))
+            checks["audio_offline_no_nan"] = bool(audio_offline_report.get("noNan"))
+            checks["audio_offline_all_events_fired"] = bool(audio_offline_report.get("allWindowsNonSilent"))
+            checks["audio_offline_passed"] = bool(audio_offline_report.get("passed"))
+
+            # 11. M3 Reactive face expressions, cursor gaze, deformation, and second buddy (when mock scenarios available)
+            probe_face = page.evaluate(
+                "() => window.__squishy.sendCommand({cmd: 'test_face_scenario', state: 0, discontinuity: true})"
+            )
+            if probe_face.get("ok"):
+                page.evaluate("() => { window.__squishy.setUiVisible(false); window.__squishy.setCameraPreset('face_closeup'); }")
+                state_labels = [
+                    (0, "0: idle"),
+                    (1, "1: look"),
+                    (2, "2: lean"),
+                    (3, "3: flinch"),
+                    (4, "4: dazed"),
+                    (5, "5: get_up"),
+                    (6, "6: limp"),
+                    (7, "7: held"),
+                    (8, "8: airborne"),
+                    (9, "9: frozen"),
+                    (10, "10: happy"),
+                ]
+                for st_id, st_label in state_labels:
+                    page.evaluate(
+                        "([s]) => window.__squishy.sendCommand({cmd: 'test_face_scenario', state: s, tear_progress: 0.0, deform: 'normal', discontinuity: true})",
+                        [st_id],
+                    )
+                    # Let a few frames render so spirals/blends/animations settle visibly
+                    time.sleep(0.14)
+                    snap_frame(f"expr_{st_id:02d}", expression_frames, st_label)
+
+                # 12th tile: high tear_progress strain overlay
+                page.evaluate(
+                    "() => window.__squishy.sendCommand({cmd: 'test_face_scenario', state: 7, tear_progress: 0.94, deform: 'normal', discontinuity: true})"
+                )
+                time.sleep(0.14)
+                snap_frame("expr_11_strain", expression_frames, "Strain: tear=0.94")
+
+                # Cursor gaze tracking left vs right (local, no server round-trip)
+                page.evaluate(
+                    "() => window.__squishy.sendCommand({cmd: 'test_face_scenario', state: 1, tear_progress: 0.0, deform: 'normal', discontinuity: true})"
+                )
+                page.mouse.move(140, 300)
+                time.sleep(0.22)
+                fs_left = page.evaluate("() => window.__squishy.getFaceState(0)")
+                snap_frame("deform_01_gaze_left", deform_frames, "Gaze: cursor left")
+
+                page.mouse.move(1140, 300)
+                time.sleep(0.22)
+                fs_right = page.evaluate("() => window.__squishy.getFaceState(0)")
+                snap_frame("deform_02_gaze_right", deform_frames, "Gaze: cursor right")
+
+                checks["face_cursor_gaze_tracks"] = (
+                    fs_left is not None
+                    and fs_right is not None
+                    and fs_left["gazeL"][0] < -0.15
+                    and fs_right["gazeL"][0] > 0.15
+                )
+
+                # Strong head deformations (squash, stretch, shear) framed to show whole head + attached face
+                page.mouse.move(640, 360)
+                page.evaluate("() => window.__squishy.setCamera([0.0, 0.25, 0.68], [0.0, 0.21, 0.02])")
+                page.evaluate(
+                    "() => window.__squishy.sendCommand({cmd: 'test_face_scenario', state: 7, tear_progress: 0.3, deform: 'squash', discontinuity: true})"
+                )
+                time.sleep(0.16)
+                snap_frame("deform_03_squash", deform_frames, "Squashed (0.56Y / 1.34XZ)")
+
+                page.evaluate("() => window.__squishy.setCamera([0.0, 0.44, 0.72], [0.0, 0.40, 0.02])")
+                page.evaluate(
+                    "() => window.__squishy.sendCommand({cmd: 'test_face_scenario', state: 8, tear_progress: 0.5, deform: 'stretch', discontinuity: true})"
+                )
+                time.sleep(0.16)
+                snap_frame("deform_04_stretch", deform_frames, "Stretched (1.48Y / 0.82XZ)")
+
+                page.evaluate("() => window.__squishy.setCamera([0.12, 0.34, 0.66], [0.12, 0.30, 0.02])")
+                page.evaluate(
+                    "() => window.__squishy.sendCommand({cmd: 'test_face_scenario', state: 2, tear_progress: 0.2, deform: 'shear', discontinuity: true})"
+                )
+                time.sleep(0.16)
+                snap_frame("deform_05_shear", deform_frames, "Sheared head")
+
+                # Second buddy with independent expression (body 0 dazed, body 1 happy)
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'reset'})")
+                time.sleep(0.12)
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'second_body', on: true})")
+                page.evaluate(
+                    "() => window.__squishy.sendCommand({cmd: 'test_face_scenario', body: 0, state: 4, discontinuity: true})"
+                )
+                page.evaluate(
+                    "() => window.__squishy.sendCommand({cmd: 'test_face_scenario', body: 1, state: 10, discontinuity: true})"
+                )
+                page.evaluate("() => window.__squishy.setCamera([0.02, 0.34, 0.86], [0.02, 0.25, 0.02])")
+                time.sleep(0.22)
+                fs_b0 = page.evaluate("() => window.__squishy.getFaceState(0)")
+                fs_b1 = page.evaluate("() => window.__squishy.getFaceState(1)")
+                snap_frame("deform_06_second_buddy", deform_frames, "Two buddies (dazed + happy)")
+                checks["second_buddy_independent_face"] = (
+                    fs_b0 is not None
+                    and fs_b1 is not None
+                    and bool(fs_b0["visible"])
+                    and bool(fs_b1["visible"])
+                    and fs_b0["state"] == 4
+                    and fs_b1["state"] == 10
+                )
+
+                # Clean up back to single idle buddy
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'reset'})")
+                time.sleep(0.1)
+
             hook_errors = page.evaluate("() => window.__squishy.consoleErrors")
             browser.close()
 
@@ -350,6 +497,10 @@ def run_harness(args: argparse.Namespace) -> int:
         make_contact_sheet(angle_frames, OUT_DIR / "filmstrip_angles.png", cols=2)
         make_contact_sheet(session_frames, OUT_DIR / "filmstrip_session.png", cols=2)
         make_contact_sheet(tear_ui_frames, OUT_DIR / "filmstrip_tear_and_ui.png", cols=2)
+        if expression_frames:
+            make_contact_sheet(expression_frames, OUT_DIR / "filmstrip_expressions.png", cols=4, tile_w=420, tile_h=240)
+        if deform_frames:
+            make_contact_sheet(deform_frames, OUT_DIR / "filmstrip_face_deform.png", cols=3, tile_w=480, tile_h=270)
 
         all_console_errors = console_errors + page_errors + [e["message"] for e in hook_errors]
         checks["zero_console_errors"] = len(all_console_errors) == 0
@@ -380,10 +531,13 @@ def run_harness(args: argparse.Namespace) -> int:
                 "console_error_count": len(all_console_errors),
             },
             "console_errors": all_console_errors,
+            "audio_offline": audio_offline_report,
             "filmstrips": [
                 "tests/e2e/out/filmstrip_angles.png",
                 "tests/e2e/out/filmstrip_session.png",
                 "tests/e2e/out/filmstrip_tear_and_ui.png",
+                *(["tests/e2e/out/filmstrip_expressions.png"] if expression_frames else []),
+                *(["tests/e2e/out/filmstrip_face_deform.png"] if deform_frames else []),
             ],
         }
         (OUT_DIR / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

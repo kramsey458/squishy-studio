@@ -278,7 +278,7 @@ class MockSim:
         self.detached_offset = np.zeros(3, dtype=np.float32)
         self.detached_vel = np.zeros(3, dtype=np.float32)
 
-        # Deformation state
+        # Deformation & scenario state
         self.body_offset = np.zeros(3, dtype=np.float32)
         self.body_vel = np.zeros(3, dtype=np.float32)
         self.wobble_amp = 0.0
@@ -288,6 +288,13 @@ class MockSim:
         self.discontinuity_next = False
         self.rollback_next = False
         self.rollback_count = 0
+
+        # Second buddy & per-body test face scenarios (M3/M4 testing)
+        self.second_body_on = False
+        self.body2_offset = np.array([0.34, 0.0, 0.0], dtype=np.float32)
+        self.body2_state = 10  # happy by default so 2nd buddy is visually distinct
+        self.body2_preset = 0  # Jelly
+        self.face_scenarios: dict[int, dict[str, Any]] = {}
 
         # Interaction state
         self.prev_buttons = 0
@@ -326,11 +333,14 @@ class MockSim:
                 "sandbox": False,
                 "debug": False,
             }
+        self.second_body_on = False
+        self.face_scenarios.clear()
         self._restore_intact_topology()
         self.body_offset[:] = 0
         self.body_vel[:] = 0
         self.wobble_amp = 0.0
         self.body_state = 0
+        self.body2_state = 10
         self.tear_progress = 0.0
         self.grab_vert = None
         self.grab_target_hist.clear()
@@ -345,18 +355,34 @@ class MockSim:
         self.vattr_dirty = True
 
     def _restore_intact_topology(self) -> None:
-        if self.torn or len(self.rest_pos) != self.n_base_verts:
+        expected_verts = self.n_base_verts * (2 if self.second_body_on else 1)
+        if self.torn or len(self.rest_pos) != expected_verts:
             self.topo_epoch += 1
             self.topo_full_dirty = True
         self.torn = False
-        self.tris = self.base_tris.copy()
-        self.rest_pos = self.base_rest.copy()
-        self.weld = np.arange(self.n_base_verts, dtype=np.uint32)
-        self.piece = np.zeros(self.n_base_verts, dtype=np.uint16)
-        self.body_arr = np.zeros(self.n_base_verts, dtype=np.uint8)
-        self.part_arr = self.base_part.copy()
-        self.tri_material = np.zeros(len(self.tris), dtype=np.uint8)
-        self.vattr = np.zeros((self.n_base_verts, 4), dtype=np.uint8)
+        if self.second_body_on:
+            n0 = self.n_base_verts
+            self.tris = np.vstack([self.base_tris, self.base_tris + n0]).astype(np.uint32)
+            self.rest_pos = np.vstack([self.base_rest, self.base_rest]).astype(np.float32)
+            self.weld = np.arange(n0 * 2, dtype=np.uint32)
+            self.piece = np.concatenate(
+                [np.zeros(n0, dtype=np.uint16), np.full(n0, 10, dtype=np.uint16)]
+            )
+            self.body_arr = np.concatenate(
+                [np.zeros(n0, dtype=np.uint8), np.ones(n0, dtype=np.uint8)]
+            )
+            self.part_arr = np.concatenate([self.base_part, self.base_part]).astype(np.uint8)
+            self.tri_material = np.zeros(len(self.tris), dtype=np.uint8)
+            self.vattr = np.zeros((n0 * 2, 4), dtype=np.uint8)
+        else:
+            self.tris = self.base_tris.copy()
+            self.rest_pos = self.base_rest.copy()
+            self.weld = np.arange(self.n_base_verts, dtype=np.uint32)
+            self.piece = np.zeros(self.n_base_verts, dtype=np.uint16)
+            self.body_arr = np.zeros(self.n_base_verts, dtype=np.uint8)
+            self.part_arr = self.base_part.copy()
+            self.tri_material = np.zeros(len(self.tris), dtype=np.uint8)
+            self.vattr = np.zeros((self.n_base_verts, 4), dtype=np.uint8)
         self.extra_parents = np.zeros(0, dtype=np.int32)
         self.extra_is_detached = np.zeros(0, dtype=bool)
         self.extra_base_offsets = np.zeros((0, 3), dtype=np.float32)
@@ -395,9 +421,12 @@ class MockSim:
         }
 
     def scene_payload(self) -> dict[str, Any]:
+        bodies_meta = [{"id": 0, "kind": "buddy", "anchor_first": 0}]
+        if self.second_body_on:
+            bodies_meta.append({"id": 1, "kind": "buddy", "anchor_first": 10})
         return {
             "settings": dict(self.settings),
-            "bodies": [{"id": 0, "kind": "buddy", "anchor_first": 0}],
+            "bodies": bodies_meta,
             "parts": self.asset["part_names"],
             "props": list(self.props_meta),
             "unlocked_tools": list(self.unlocked_tools),
@@ -407,7 +436,7 @@ class MockSim:
     def topology_msg(self, flags: int = 0) -> TopologyMsg:
         return TopologyMsg(
             topo_epoch=self.topo_epoch,
-            n_bodies=1,
+            n_bodies=2 if self.second_body_on else 1,
             tri=self.tris,
             rest_pos=self.rest_pos,
             weld=self.weld,
@@ -428,6 +457,39 @@ class MockSim:
         if mode == "zero":
             return (0.0, 0.0, 0.0)
         return (0.0, -9.81, 0.0)
+
+    def _set_body_state(self, new_state: int, body_id: int = 0) -> None:
+        if body_id == 0:
+            old = self.body_state
+            self.body_state = new_state
+        else:
+            old = self.body2_state
+            self.body2_state = new_state
+        if new_state != old:
+            self.pending_events.append(
+                EventRecord(3, body_id, new_state, old, (0.0, 0.3, 0.0), (0.0, 1.0, 0.0), 0.0, 0.0)
+            )
+
+    def _apply_deform_mode(self, tv: np.ndarray, mode: str | None) -> np.ndarray:
+        if not mode or mode == "normal":
+            return tv
+        if mode == "squash":
+            tv[:, 1] *= 0.56
+            tv[:, 0] *= 1.34
+            tv[:, 2] *= 1.34
+        elif mode == "stretch":
+            tv[:, 1] *= 1.48
+            tv[:, 0] *= 0.82
+            tv[:, 2] *= 0.82
+        elif mode == "shear":
+            tv[:, 0] += 0.44 * np.maximum(0.0, tv[:, 1] - 0.04)
+        elif mode == "head_squash":
+            # Compress head locally around y=0.32 while leaving torso upright
+            w = np.exp(-((tv[:, 1] - 0.32) ** 2) / (0.08 * 0.08)).astype(np.float32)
+            tv[:, 1] = tv[:, 1] - w * (tv[:, 1] - 0.30) * 0.48
+            tv[:, 0] = tv[:, 0] * (1.0 + w * 0.36)
+            tv[:, 2] = tv[:, 2] * (1.0 + w * 0.28)
+        return tv
 
     def _eval_anchors(self, tet_verts: np.ndarray) -> np.ndarray:
         tv = tet_verts[self.asset["anchor_tet_verts"]]  # (10, 4, 3)
@@ -776,7 +838,7 @@ class MockSim:
                     self.grab_target = pt.copy()
                     self.grab_target_hist.clear()
                     self.grab_target_hist.append(pt.copy())
-                    self.body_state = 7  # held
+                    self._set_body_state(7, 0)  # held
             elif tool == 1:  # poke
                 v, pt = self._pick_surface_vertex(inp)
                 if v is not None:
@@ -784,7 +846,13 @@ class MockSim:
                     rd /= max(1e-6, float(np.linalg.norm(rd)))
                     self.body_vel += rd * 1.4
                     self.wobble_amp = min(0.04, self.wobble_amp + 0.025)
-                    self.body_state = 3
+                    self._set_body_state(3, 0)
+                    self.pending_events.append(
+                        EventRecord(4, 0, 1, 0, (float(pt[0]), float(pt[1]), float(pt[2])), (float(rd[0]), float(rd[1]), float(rd[2])), 0.8, 0.0)
+                    )
+                    self.pending_events.append(
+                        EventRecord(1, 0, 0x30000000, 0x20000000, (float(pt[0]), float(pt[1]), float(pt[2])), (float(rd[0]), float(rd[1]), float(rd[2])), 0.9, 2.2)
+                    )
             elif tool == 2:  # pin toggle
                 v, pt = self._pick_surface_vertex(inp)
                 if v is not None:
@@ -799,6 +867,9 @@ class MockSim:
                         slot = self.next_pin_slot
                         self.next_pin_slot = (self.next_pin_slot + 1) % 16
                         self.pins[slot] = (v, pt.copy(), 0)
+                    self.pending_events.append(
+                        EventRecord(4, 0, 2, 0, (float(pt[0]), float(pt[1]), float(pt[2])), (0.0, 1.0, 0.0), 0.6, 0.0)
+                    )
             elif tool in (3, 4, 5):  # ball, crate, bowling_ball
                 tgt = self._drag_target(inp, np.array([0.0, 0.35, 0.0], dtype=np.float32))
                 kind = 0 if tool == 3 else (1 if tool == 4 else 2)
@@ -912,7 +983,19 @@ class MockSim:
             self.scene_dirty = True
             return ok()
         if cmd == "second_body":
-            return ok({"on": bool(payload.get("on", False))})
+            on = bool(payload.get("on", False))
+            if on and not (self.settings["sandbox"] or 18 in self.unlocked_tools or self.test_commands):
+                return err("locked")
+            if on != self.second_body_on:
+                self.second_body_on = on
+                self.body_offset[0] = -0.18 if on else 0.0
+                self.body2_offset = np.array([0.22, 0.0, 0.0], dtype=np.float32)
+                self._restore_intact_topology()
+                self.discontinuity_next = True
+                self.scene_dirty = True
+                self.topo_full_dirty = True
+                self.vattr_dirty = True
+            return ok({"on": self.second_body_on})
         if cmd == "set_sandbox":
             self.settings["sandbox"] = bool(payload.get("on", False))
             self.scene_dirty = True
@@ -1018,6 +1101,64 @@ class MockSim:
             if cmd == "test_fake_tear":
                 did = self.trigger_fake_tear()
                 return ok({"torn": did})
+            if cmd == "test_face_scenario":
+                bid = int(payload.get("body", 0))
+                if payload.get("clear", False):
+                    self.face_scenarios.pop(bid, None)
+                    if bid == 0:
+                        self._set_body_state(0, 0)
+                        self.tear_progress = 0.0
+                    else:
+                        self._set_body_state(10, 1)
+                    if payload.get("discontinuity", False):
+                        self.discontinuity_next = True
+                    return ok({"body": bid, "cleared": True})
+                sc = self.face_scenarios.setdefault(bid, {})
+                if "state" in payload:
+                    st_val = int(payload["state"])
+                    if not (0 <= st_val <= 10):
+                        return err("range")
+                    sc["state"] = st_val
+                    self._set_body_state(st_val, bid)
+                if "tear_progress" in payload:
+                    sc["tear_progress"] = float(payload["tear_progress"])
+                if "core_speed" in payload:
+                    sc["core_speed"] = float(payload["core_speed"])
+                if "grabbed" in payload:
+                    sc["grabbed"] = bool(payload["grabbed"])
+                if "torn_flag" in payload:
+                    sc["torn_flag"] = bool(payload["torn_flag"])
+                if "pose_active" in payload:
+                    sc["pose_active"] = bool(payload["pose_active"])
+                if "preset" in payload:
+                    sc["preset"] = int(payload["preset"])
+                if "deform" in payload:
+                    sc["deform"] = str(payload["deform"])
+                if payload.get("discontinuity", False):
+                    self.discontinuity_next = True
+                return ok({"body": bid, "scenario": dict(sc)})
+            if cmd == "test_emit_event":
+                ev_type = int(payload.get("type", 1))
+                ev_body = int(payload.get("body", 0))
+                ev_a = int(payload.get("a", 0))
+                ev_b = int(payload.get("b", 0))
+                ev_pos = payload.get("pos", [0.0, 0.25, 0.0])
+                ev_vec = payload.get("vec", [0.0, 1.0, 0.0])
+                ev_mag = float(payload.get("magnitude", 0.5))
+                ev_param = float(payload.get("param", 1.0))
+                self.pending_events.append(
+                    EventRecord(
+                        ev_type,
+                        ev_body,
+                        ev_a,
+                        ev_b,
+                        (float(ev_pos[0]), float(ev_pos[1]), float(ev_pos[2])),
+                        (float(ev_vec[0]), float(ev_vec[1]), float(ev_vec[2])),
+                        ev_mag,
+                        ev_param,
+                    )
+                )
+                return ok({"emitted": ev_type})
             if cmd == "test_shutdown":
                 return ok({"shutdown": True})
             return err("unknown")
@@ -1073,7 +1214,8 @@ class MockSim:
                     self.body_offset[axis] = lim
                     self.body_vel[axis] = -abs(self.body_vel[axis]) * 0.5
             if abs(float(self.body_offset[1])) < 0.005 and float(np.linalg.norm(self.body_vel)) < 0.12:
-                self.body_state = 0
+                if 0 not in self.face_scenarios or "state" not in self.face_scenarios[0]:
+                    self.body_state = 0
         else:
             self.body_vel *= 0.8
 
@@ -1098,9 +1240,13 @@ class MockSim:
         sxz = 1.0 / math.sqrt(max(0.6, sy))
 
         tv = self.asset["tet_verts"].copy()
-        tv[:, 1] *= sy
-        tv[:, 0] *= sxz
-        tv[:, 2] *= sxz
+        sc0 = self.face_scenarios.get(0, {})
+        if sc0.get("deform") and sc0["deform"] != "normal":
+            tv = self._apply_deform_mode(tv, sc0["deform"])
+        else:
+            tv[:, 1] *= sy
+            tv[:, 0] *= sxz
+            tv[:, 2] *= sxz
         tv += self.body_offset[None, :]
 
         # Local Gaussian grab deformation
@@ -1134,18 +1280,41 @@ class MockSim:
         tv[:, 1] = np.maximum(tv[:, 1], 0.0)
         self.cur_tet_verts = tv
 
-        # Surface positions (base + any appended tear vertices)
+        # Surface positions (base + any appended tear vertices + optional second buddy)
         base_pos = tv[self.asset["surf_vert_ids"]]
         if len(self.extra_parents) > 0:
             ex_pos = base_pos[self.extra_parents] + self.extra_base_offsets
             if self.torn:
                 ex_pos[self.extra_is_detached] += self.detached_offset[None, :]
             ex_pos[:, 1] = np.maximum(ex_pos[:, 1], 0.0)
-            self.cur_surf_pos = np.vstack([base_pos, ex_pos]).astype(np.float32)
+            body0_surf = np.vstack([base_pos, ex_pos]).astype(np.float32)
         else:
-            self.cur_surf_pos = base_pos.astype(np.float32)
+            body0_surf = base_pos.astype(np.float32)
 
-        self.cur_anchors = self._eval_anchors(tv)
+        anc0 = self._eval_anchors(tv)
+
+        if self.second_body_on:
+            tv2 = self.asset["tet_verts"].copy()
+            sc1 = self.face_scenarios.get(1, {})
+            if sc1.get("deform") and sc1["deform"] != "normal":
+                tv2 = self._apply_deform_mode(tv2, sc1["deform"])
+            else:
+                b2 = 0.012 * math.sin(self.sim_time * 2.4 + 1.4)
+                sy2 = 1.0 + b2
+                sxz2 = 1.0 / math.sqrt(max(0.6, sy2))
+                tv2[:, 1] *= sy2
+                tv2[:, 0] *= sxz2
+                tv2[:, 2] *= sxz2
+            tv2 += self.body2_offset[None, :]
+            tv2[:, 1] = np.maximum(tv2[:, 1], 0.0)
+            body1_surf = tv2[self.asset["surf_vert_ids"]].astype(np.float32)
+            anc1 = self._eval_anchors(tv2)
+            self.cur_surf_pos = np.vstack([body0_surf, body1_surf]).astype(np.float32)
+            self.cur_anchors = np.vstack([anc0, anc1]).astype(np.float32)
+        else:
+            self.cur_surf_pos = body0_surf
+            self.cur_anchors = anc0
+
         self.frame_history.append((self.frame, self.cur_surf_pos.copy()))
 
         # Update props
@@ -1156,6 +1325,19 @@ class MockSim:
                 ps["pos"] += ps["vel"] * dt_tick
                 r = ps["radius"]
                 if ps["pos"][1] < r:
+                    if ps["vel"][1] < -0.35:
+                        self.pending_events.append(
+                            EventRecord(
+                                11,
+                                0xFF,
+                                0x20000000 | pid,
+                                0x10000000,
+                                (float(ps["pos"][0]), 0.0, float(ps["pos"][2])),
+                                (0.0, 1.0, 0.0),
+                                min(2.0, abs(float(ps["vel"][1])) * 0.25),
+                                abs(float(ps["vel"][1])),
+                            )
+                        )
                     ps["pos"][1] = r
                     ps["vel"][1] = -ps["vel"][1] * 0.55
                     ps["vel"][0] *= 0.92
@@ -1208,23 +1390,48 @@ class MockSim:
                     )
                 )
 
-        # Body record
-        bflags = (
-            (BODY_FLAG_GRABBED if self.grab_vert is not None else 0)
-            | (BODY_FLAG_TORN if self.torn else 0)
+        # Body records (with optional test_face_scenario overrides)
+        sc0 = self.face_scenarios.get(0, {})
+        b0_grabbed = sc0["grabbed"] if "grabbed" in sc0 else (self.grab_vert is not None)
+        b0_torn = sc0["torn_flag"] if "torn_flag" in sc0 else self.torn
+        b0_pose = sc0["pose_active"] if "pose_active" in sc0 else self.pose_on
+        b0_flags = (
+            (BODY_FLAG_GRABBED if b0_grabbed else 0)
+            | (BODY_FLAG_TORN if b0_torn else 0)
             | (BODY_FLAG_SUPPORT if self.body_offset[1] < 0.02 else 0)
-            | (BODY_FLAG_POSE_ACTIVE if self.pose_on else 0)
+            | (BODY_FLAG_POSE_ACTIVE if b0_pose else 0)
         )
-        body_rec = BodyRecord(
+        body0_rec = BodyRecord(
             body=0,
-            state=self.body_state,
-            preset=int(self.settings["preset"]),
-            flags=bflags,
-            tear_progress=float(self.tear_progress),
-            core_speed=float(np.linalg.norm(self.body_vel)),
+            state=int(sc0.get("state", self.body_state)),
+            preset=int(sc0.get("preset", self.settings["preset"])),
+            flags=b0_flags,
+            tear_progress=float(sc0.get("tear_progress", self.tear_progress)),
+            core_speed=float(sc0.get("core_speed", float(np.linalg.norm(self.body_vel)))),
             n_pieces=2 if self.torn else 1,
             core_piece=0,
         )
+        body_records = [body0_rec]
+        if self.second_body_on:
+            sc1 = self.face_scenarios.get(1, {})
+            b1_flags = (
+                (BODY_FLAG_GRABBED if sc1.get("grabbed", False) else 0)
+                | (BODY_FLAG_TORN if sc1.get("torn_flag", False) else 0)
+                | BODY_FLAG_SUPPORT
+                | (BODY_FLAG_POSE_ACTIVE if sc1.get("pose_active", True) else 0)
+            )
+            body_records.append(
+                BodyRecord(
+                    body=1,
+                    state=int(sc1.get("state", self.body2_state)),
+                    preset=int(sc1.get("preset", self.body2_preset)),
+                    flags=b1_flags,
+                    tear_progress=float(sc1.get("tear_progress", 0.0)),
+                    core_speed=float(sc1.get("core_speed", 0.0)),
+                    n_pieces=1,
+                    core_piece=10,
+                )
+            )
 
         sflags = 0
         if self.position_encoding == "u16":
@@ -1249,7 +1456,7 @@ class MockSim:
             frame_ms=frame_ms,
             gravity=self._gravity_vec(),
             substeps=self.substeps_per_frame,
-            bodies=[body_rec],
+            bodies=body_records,
             pos=self.cur_surf_pos,
             anchors=self.cur_anchors,
             props=prop_records,

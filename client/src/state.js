@@ -115,6 +115,7 @@ export class ClientState {
     this.snapshotsReceived = 0;
     this.lastSnapshotRecvMs = 0;
     this.drawnFrame = 0;
+    this.pendingDiscontinuity = false;
     this.eventLog = [];
 
     // Latency probe (§3)
@@ -366,6 +367,9 @@ export class ClientState {
     };
 
     const discontinuity = (snap.flags & SNAP_FLAG.DISCONTINUITY) !== 0;
+    if (discontinuity) {
+      this.pendingDiscontinuity = true;
+    }
     if (discontinuity || !this.currSnap || this.currSnap.n_verts !== stored.n_verts) {
       this.prevSnap = null;
       this.currSnap = stored;
@@ -388,11 +392,13 @@ export class ClientState {
    * @param {number} nowMs
    */
   sampleFrame(nowMs) {
+    let dtSec = 1 / 60;
     if (this.lastRafMs > 0) {
       const dtMs = nowMs - this.lastRafMs;
       if (dtMs > 0 && dtMs < 1000) {
         this.frameTimeSamples.push(dtMs);
         if (this.frameTimeSamples.length > 500) this.frameTimeSamples.shift();
+        dtSec = Math.min(0.1, Math.max(0.001, dtMs * 0.001));
       }
     }
     this.lastRafMs = nowMs;
@@ -509,9 +515,14 @@ export class ClientState {
       }
     }
 
+    const discontinuity = this.pendingDiscontinuity;
+    this.pendingDiscontinuity = false;
+
     return {
       frame: curr.frame,
       alpha,
+      dtSec,
+      discontinuity,
       bodies: curr.bodies,
       pos: outPos,
       anchors: outAnc,
