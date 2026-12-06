@@ -16,7 +16,7 @@ specification.
 | Milestone | **M0 — environment, tools, Boop mesh, measurements** |
 | Step | 1 of 3: parallel kickoff (Fable: environment + tools 1–4; Neon: Boop mesh) |
 | Gate status | M0 open |
-| Next action | Wait for both step-1 delegates. Review and merge Neon's mesh branch. Then start the sequential GPU sweep (step 2) with Fable. |
+| Next action | Wait for both step-1 delegates. Review and commit each one's files (Opus review at the orchestrator's discretion). Then start the sequential GPU sweep (step 2) with Fable. `docs/PROTOCOL.md` exists as a draft and is locked at the start of M1. |
 | Repository | Local only until the M0 gate passes. Then create public `kramsey458/squishy-studio` and push. |
 
 ## Milestone gates
@@ -99,6 +99,12 @@ None yet. M0 step 2 fills this in.
 ## Attempts log
 
 None yet.
+
+## Incidents
+
+| Date | What | Effect |
+|---|---|---|
+| 2026-12-06 | The host application restarted about 50 minutes into M0 step 1. | Both delegates were cut and resumed by themselves in the same threads. Fable restarted the environment install. Neon had only made its virtual environment by then and continued from there. No files were lost. |
 
 ## Long jobs and how to restart them
 
