@@ -28,4 +28,13 @@ Character mesh
   (BSD-3-Clause). Preview images are drawn with Pillow (MIT-CMU). None of these
   is vendored.
 
+three.js
+  https://github.com/mrdoob/three.js  (version 0.172.0)
+  Copyright 2010-2024 three.js authors. MIT License.
+  Vendored in client/vendor/three/ with its LICENSE.
+
+Development and test tools (not vendored, not needed to play): PyTorch,
+NVIDIA Warp, MuJoCo, NumPy, SciPy, pytest, websockets, aiohttp, Playwright and
+uv, each under its own licence.
+
 Further vendored libraries are added to this file as they enter the repository.

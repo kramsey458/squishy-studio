@@ -14,9 +14,9 @@ specification.
 | Field | Value |
 |---|---|
 | Milestone | **M0 — environment, tools, Boop mesh, measurements** |
-| Step | 2 of 3: sequential GPU sweep on Boop (Fable). In parallel, CPU only: Neon builds the M1 client, and Opus reviews the M0 measurement tools. |
+| Step | 2 of 3: sequential GPU sweep on Boop (Fable), with the tools review's fixes. The M1 client side is built and committed ahead of time. |
 | Gate status | M0 open |
-| Next action | Wait for the sweep, the tools review and Neon. Apply the review's must-fix items before the M0 gate. Then the M0 gate check, the first push, and M1. |
+| Next action | Wait for the sweep. Then the M0 gate check and the first push. Then M1: Fable builds `GameEnergy` and the real server against the locked protocol and the reference codec; integration and the real-GPU E2E follow. |
 | Repository | Local only until the M0 gate passes. Then create public `kramsey458/squishy-studio` and push. |
 
 ## Milestone gates
@@ -147,7 +147,7 @@ inside WSL gave 89 passed in 82 s.
 |---|---|---|---|---|---|
 | 2026-12-06 | M0 step 2 | Fable | shared, GPU | T0, `K_ref`, the §11 search on the T1–T3 proxies on Boop, profile, buffers, recapture time, spike causes, `docs/M0_BENCHMARKS.md`. Applies the tools review's must-fix items (the one fix pass of this gate). | running |
 | 2026-12-06 | M0 gate | Opus (reviewer) | shared, read-only | Adversarial review of the measurement tools and the sweep's validity logic. Findings go to `.local/reviews/m0-tools-opus-1.md`. | **done:** 4 must-fix, 9 should-fix, 10 notes. Counter kernel, brute-force reference, frame timer, `v_max` formula and the crash/NaN handling were checked and found correct. Handed to Fable (step 2) with the orchestrator's rulings. |
-| 2026-12-06 | M1 (early) | Neon | shared, CPU only | three.js client, full protocol codec, Python reference codec and fixtures, mock server, Playwright harness (smoke mode only for now), launcher | running |
+| 2026-12-06 | M1 (early) | Neon | shared, CPU only | three.js client, full protocol codec, Python reference codec and fixtures, mock server, Playwright harness (smoke mode only for now), launcher | **done.** Client (plain ES modules, three.js 0.172.0 vendored), full v1 codec in JS, reference codec in Python (`tests/e2e/protocol_ref.py`) with golden fixtures, mock server, harness with gate and smoke modes, launcher. Python tests 13 pass, Node tests 12 pass (the orchestrator re-ran the codec tests: 12 and 11 pass). Smoke E2E on software rendering: 9 of 9 checks in both position encodings, no console error. These smoke numbers are **not valid for any gate**. Not done: the real-GPU gate run and the launcher against the real server. Details: `docs/worklog/neon-m1.md`. |
 | 2026-12-06 | M1 prep | Opus (reviewer) | shared, read-only | Review of the protocol draft before the lock | done: 12 must-fix, 13 nice-to-have, all taken |
 | 2026-12-06 | M0 step 1 | Fable | shared | WSL environment at the pinned versions, vendored NeDO, golden rollout with DAT and CUDA graph, ten-minute detached job proof, MuJoCo, tools 1–4 with tests, sweep runner scaffolding | **done.** Environment exactly as pinned (Python 3.14.8, torch 2.14.1+cu126, numpy 2.5.3, warp-lang 1.18.0) plus mujoco 4.1.0. CUDA works and Warp graph capture works in WSL2. NeDO vendored byte-identical (53 files). Golden: the released squishy ball, 1200 steps, about 10.1 ms a step at 76,309 vertices. Ten-minute detached job: pass on attempt 2 (608 s). 89 tests pass. Details: `docs/worklog/fable-m0.md`. |
 | 2026-12-06 | M0 step 1 | Neon | worktree | Boop tet mesh | failed before start: worktree provisioning error. Replaced by the next row. |

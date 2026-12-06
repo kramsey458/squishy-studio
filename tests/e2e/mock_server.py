@@ -1,0 +1,1675 @@
+"""CPU-only mock physics server implementing docs/PROTOCOL.md v1.
+
+Serves the static client over HTTP on 127.0.0.1, enforces Host/Origin checks,
+manages runs/server.json and /healthz, simulates a loading phase, streams real
+Boop surface geometry from assets/boop/boop.npz with cheap NumPy deformations,
+supports grabs, throws, pins, shift-anchors, presets, fake tears (TOPO_DIFF with
+interior faces), fake props, fake rollbacks, and every protocol COMMAND.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import collections
+import json
+import math
+import mimetypes
+import os
+import signal
+import socket
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from aiohttp import WSMsgType, web
+
+E2E_DIR = Path(__file__).resolve().parent
+REPO_ROOT = E2E_DIR.parent.parent
+if str(E2E_DIR) not in sys.path:
+    sys.path.insert(0, str(E2E_DIR))
+
+from protocol_ref import (
+    BODY_FLAG_GRABBED,
+    BODY_FLAG_POSE_ACTIVE,
+    BODY_FLAG_SUPPORT,
+    BODY_FLAG_TORN,
+    BTN_ACT,
+    BTN_CANCEL,
+    CLOSE_LIMIT_OR_MALFORMED,
+    CLOSE_REPLACED,
+    CLOSE_VERSION,
+    DEFAULT_QUANT,
+    DEFAULT_RECORDS,
+    MAX_CLIENT_MSG_BYTES,
+    MAX_CLIENT_MSG_PER_SEC,
+    MIN_INPUT_BYTES,
+    MOD_SHIFT,
+    MSG_COMMAND,
+    MSG_HELLO,
+    MSG_INPUT,
+    MSG_METRICS,
+    MSG_REPLY,
+    MSG_SCENE,
+    MSG_STATS,
+    MSG_STATUS,
+    PROP_FLAG_HELD,
+    PROP_FLAG_NEW,
+    SNAP_FLAG_DISCONTINUITY,
+    SNAP_FLAG_ROLLBACK,
+    SNAP_FLAG_U16_POS,
+    TOPO_FLAG_RESYNC,
+    BodyRecord,
+    EventRecord,
+    InputMsg,
+    MarkerRecord,
+    PropRecord,
+    ProtocolError,
+    SnapshotMsg,
+    TopoDiffMsg,
+    TopologyMsg,
+    VersionMismatchError,
+    VertexAttrMsg,
+    pack_json,
+    pack_snapshot,
+    pack_topo_diff,
+    pack_topology,
+    pack_vertex_attr,
+    unpack_command,
+    unpack_header,
+    unpack_input,
+)
+
+ANCHOR_ORDER = [
+    "head_centre",
+    "eye_l",
+    "eye_l_right",
+    "eye_l_up",
+    "eye_r",
+    "eye_r_right",
+    "eye_r_up",
+    "mouth",
+    "mouth_right",
+    "mouth_up",
+]
+
+TOOLS_CATALOG = [
+    {"id": 0, "name": "grab", "tier": 1, "kind": "pointer"},
+    {"id": 1, "name": "poke", "tier": 1, "kind": "pointer"},
+    {"id": 2, "name": "pin", "tier": 1, "kind": "pointer"},
+    {"id": 3, "name": "ball", "tier": 1, "kind": "pointer"},
+    {"id": 4, "name": "crate", "tier": 1, "kind": "pointer"},
+    {"id": 5, "name": "bowling_ball", "tier": 2, "kind": "pointer"},
+    {"id": 6, "name": "bat", "tier": 2, "kind": "pointer"},
+    {"id": 7, "name": "gravity_flip", "tier": 2, "kind": "command"},
+    {"id": 8, "name": "zero_g", "tier": 2, "kind": "command"},
+    {"id": 9, "name": "slow_motion", "tier": 2, "kind": "command"},
+    {"id": 10, "name": "fan", "tier": 3, "kind": "pointer"},
+    {"id": 11, "name": "vortex", "tier": 3, "kind": "pointer"},
+    {"id": 12, "name": "freeze_ray", "tier": 3, "kind": "pointer"},
+    {"id": 13, "name": "soften_ray", "tier": 3, "kind": "pointer"},
+    {"id": 14, "name": "sticky", "tier": 3, "kind": "pointer"},
+    {"id": 15, "name": "blade", "tier": 4, "kind": "pointer"},
+    {"id": 16, "name": "shockwave", "tier": 4, "kind": "pointer"},
+    {"id": 17, "name": "heal", "tier": 4, "kind": "command"},
+    {"id": 18, "name": "second_body", "tier": 4, "kind": "command"},
+]
+
+PRESETS_CATALOG = [
+    {"id": 0, "name": "Jelly"},
+    {"id": 1, "name": "Gummy"},
+    {"id": 2, "name": "Rubber"},
+    {"id": 3, "name": "Dough"},
+]
+
+ROOM_MIN = np.array([-1.2, 0.0, -0.8], dtype=np.float32)
+ROOM_MAX = np.array([1.2, 1.5, 0.8], dtype=np.float32)
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _port_available(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("127.0.0.1", port))
+            return True
+        except OSError:
+            return False
+
+
+def _choose_port(requested: int | None, pid_file: Path | None) -> int:
+    if requested and requested > 0:
+        return requested
+    # §1.1: port in runs/server.json if its PID is dead, then 47800, then free port
+    if pid_file and pid_file.exists():
+        try:
+            info = json.loads(pid_file.read_text(encoding="utf-8"))
+            old_pid = int(info.get("pid", 0))
+            old_port = int(info.get("port", 0))
+            if old_port > 0 and not _pid_alive(old_pid) and _port_available(old_port):
+                return old_port
+        except Exception:
+            pass
+    if _port_available(47800):
+        return 47800
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _load_boop_asset() -> dict[str, Any]:
+    npz_path = REPO_ROOT / "assets" / "boop" / "boop.npz"
+    json_path = REPO_ROOT / "assets" / "boop" / "boop.json"
+    data = np.load(npz_path)
+    meta = json.loads(json_path.read_text(encoding="utf-8"))
+
+    tet_verts = data["verts"].astype(np.float32)  # (N_tet, 3)
+    tets = data["tets"].astype(np.int32)  # (M, 4)
+    surf_tris_global = data["surf_tris"].astype(np.int32)  # (F, 3)
+    tet_part = data["tet_part"].astype(np.int32)  # (M,)
+
+    # Map each tet vertex to its dominant part id
+    n_tet_verts = tet_verts.shape[0]
+    part_names = meta.get("part_names", ["head", "torso", "pelvis", "arm_l", "arm_r", "leg_l", "leg_r"])
+    votes = np.zeros((n_tet_verts, len(part_names)), dtype=np.int32)
+    for col in range(4):
+        np.add.at(votes, (tets[:, col], tet_part), 1)
+    vert_part_all = votes.argmax(axis=1).astype(np.uint8)
+
+    # Extract compact surface vertex subset
+    surf_vert_ids = np.unique(surf_tris_global.reshape(-1)).astype(np.int32)
+    global_to_local = np.full(n_tet_verts, -1, dtype=np.int32)
+    global_to_local[surf_vert_ids] = np.arange(len(surf_vert_ids), dtype=np.int32)
+    surf_tris = global_to_local[surf_tris_global].astype(np.uint32)
+    surf_rest = tet_verts[surf_vert_ids].copy()
+    surf_part = vert_part_all[surf_vert_ids].copy()
+
+    # Anchor evaluation tables (10 anchors from boop.json)
+    anchors_meta = meta.get("face_anchors") or meta.get("anchors") or {}
+    anchor_tet_verts = np.zeros((len(ANCHOR_ORDER), 4), dtype=np.int32)
+    anchor_bary = np.zeros((len(ANCHOR_ORDER), 4), dtype=np.float32)
+    for idx, name in enumerate(ANCHOR_ORDER):
+        a = anchors_meta[name]
+        anchor_tet_verts[idx] = tets[int(a["tet"])]
+        anchor_bary[idx] = np.asarray(a["bary"], dtype=np.float32)
+
+    return {
+        "tet_verts": tet_verts,
+        "surf_vert_ids": surf_vert_ids,
+        "surf_tris": surf_tris,
+        "surf_rest": surf_rest,
+        "surf_part": surf_part,
+        "part_names": part_names,
+        "anchor_tet_verts": anchor_tet_verts,
+        "anchor_bary": anchor_bary,
+        "vertex_sets": meta.get("vertex_sets", {}),
+    }
+
+
+class MockSim:
+    """Cheap CPU-only Boop deformation and protocol v1 simulation state."""
+
+    def __init__(self, *, seed: int = 1, test_commands: bool = False, position_encoding: str = "f32") -> None:
+        self.asset = _load_boop_asset()
+        self.rng = np.random.default_rng(seed)
+        self.seed = seed
+        self.test_commands = test_commands
+        self.position_encoding = position_encoding
+        self.build = "mock-v1"
+        self.tick_hz = 60
+        self.dt = 1.0 / 300.0
+        self.substeps_per_frame = 5
+        self.speed_cap = 8.5
+
+        self.frame = 0
+        self.topo_epoch = 1
+        self.last_input_seq = 0
+        self.sim_time = 0.0
+        self.t0_mono = time.monotonic()
+
+        self.settings: dict[str, Any] = {
+            "preset": 1,
+            "toughness": 1.0,
+            "gravity_mode": "normal",
+            "time_scale": 1.0,
+            "sandbox": False,
+            "debug": False,
+        }
+        self.unlocked_tools: list[int] = [0, 1, 2, 3, 4]
+        self.unlocks_restored = False
+        self.sticky_surfaces: list[int] = []
+        self.pose_on = True
+        self.metrics_every = 0
+        self.paused = False
+
+        # Live topology arrays
+        self.n_base_verts = len(self.asset["surf_rest"])
+        self.base_tris = self.asset["surf_tris"].copy()
+        self.base_rest = self.asset["surf_rest"].copy()
+        self.base_part = self.asset["surf_part"].copy()
+
+        self.tris = self.base_tris.copy()
+        self.rest_pos = self.base_rest.copy()
+        self.weld = np.arange(self.n_base_verts, dtype=np.uint32)
+        self.piece = np.zeros(self.n_base_verts, dtype=np.uint16)
+        self.body_arr = np.zeros(self.n_base_verts, dtype=np.uint8)
+        self.part_arr = self.base_part.copy()
+        self.tri_material = np.zeros(len(self.tris), dtype=np.uint8)
+        self.vattr = np.zeros((self.n_base_verts, 4), dtype=np.uint8)
+
+        # Fake tear state
+        self.torn = False
+        self.tear_id_counter = 0
+        self.extra_parents: np.ndarray = np.zeros(0, dtype=np.int32)
+        self.extra_is_detached: np.ndarray = np.zeros(0, dtype=bool)
+        self.extra_base_offsets: np.ndarray = np.zeros((0, 3), dtype=np.float32)
+        self.detached_tet_mask = np.zeros(len(self.asset["tet_verts"]), dtype=bool)
+        self.detached_offset = np.zeros(3, dtype=np.float32)
+        self.detached_vel = np.zeros(3, dtype=np.float32)
+
+        # Deformation state
+        self.body_offset = np.zeros(3, dtype=np.float32)
+        self.body_vel = np.zeros(3, dtype=np.float32)
+        self.wobble_amp = 0.0
+        self.wobble_phase = 0.0
+        self.body_state = 0
+        self.tear_progress = 0.0
+        self.discontinuity_next = False
+        self.rollback_next = False
+        self.rollback_count = 0
+
+        # Interaction state
+        self.prev_buttons = 0
+        self.grab_vert: int | None = None
+        self.grab_pick_point = np.zeros(3, dtype=np.float32)
+        self.grab_target = np.zeros(3, dtype=np.float32)
+        self.grab_target_hist: collections.deque[np.ndarray] = collections.deque(maxlen=4)
+        self.pins: dict[int, tuple[int, np.ndarray, int]] = {}  # slot -> (vert, target, kind 0=pin 2=anchor)
+        self.next_pin_slot = 0
+
+        # Props
+        self.props_meta: list[dict[str, Any]] = []
+        self.props_state: dict[int, dict[str, Any]] = {}
+        self.next_prop_id = 1
+        self.held_prop_id: int | None = None
+
+        # Pending tick outputs
+        self.pending_events: list[EventRecord] = []
+        self.scene_dirty = False
+        self.topo_full_dirty = False
+        self.topo_diff_pending: TopoDiffMsg | None = None
+        self.vattr_dirty = False
+        self.frame_history: collections.deque[tuple[int, np.ndarray]] = collections.deque(maxlen=16)
+
+        self.cur_tet_verts = self.asset["tet_verts"].copy()
+        self.cur_surf_pos = self.rest_pos.copy()
+        self.cur_anchors = self._eval_anchors(self.cur_tet_verts)
+
+    def reset_world(self, keep_settings: bool = True) -> None:
+        if not keep_settings:
+            self.settings = {
+                "preset": 1,
+                "toughness": 1.0,
+                "gravity_mode": "normal",
+                "time_scale": 1.0,
+                "sandbox": False,
+                "debug": False,
+            }
+        self._restore_intact_topology()
+        self.body_offset[:] = 0
+        self.body_vel[:] = 0
+        self.wobble_amp = 0.0
+        self.body_state = 0
+        self.tear_progress = 0.0
+        self.grab_vert = None
+        self.grab_target_hist.clear()
+        self.pins.clear()
+        self.props_meta.clear()
+        self.props_state.clear()
+        self.held_prop_id = None
+        self.sticky_surfaces.clear()
+        self.discontinuity_next = True
+        self.scene_dirty = True
+        self.topo_full_dirty = True
+        self.vattr_dirty = True
+
+    def _restore_intact_topology(self) -> None:
+        if self.torn or len(self.rest_pos) != self.n_base_verts:
+            self.topo_epoch += 1
+            self.topo_full_dirty = True
+        self.torn = False
+        self.tris = self.base_tris.copy()
+        self.rest_pos = self.base_rest.copy()
+        self.weld = np.arange(self.n_base_verts, dtype=np.uint32)
+        self.piece = np.zeros(self.n_base_verts, dtype=np.uint16)
+        self.body_arr = np.zeros(self.n_base_verts, dtype=np.uint8)
+        self.part_arr = self.base_part.copy()
+        self.tri_material = np.zeros(len(self.tris), dtype=np.uint8)
+        self.vattr = np.zeros((self.n_base_verts, 4), dtype=np.uint8)
+        self.extra_parents = np.zeros(0, dtype=np.int32)
+        self.extra_is_detached = np.zeros(0, dtype=bool)
+        self.extra_base_offsets = np.zeros((0, 3), dtype=np.float32)
+        self.detached_tet_mask[:] = False
+        self.detached_offset[:] = 0
+        self.detached_vel[:] = 0
+        self.vattr_dirty = True
+
+    def hello_payload(self) -> dict[str, Any]:
+        return {
+            "protocol": 1,
+            "game": "Squishy Studio",
+            "build": self.build,
+            "tick_hz": self.tick_hz,
+            "dt": self.dt,
+            "substeps_per_frame": self.substeps_per_frame,
+            "room": {"min": ROOM_MIN.tolist(), "max": ROOM_MAX.tolist()},
+            "position_encoding": self.position_encoding,
+            "quant": DEFAULT_QUANT,
+            "records": DEFAULT_RECORDS,
+            "tearing": "A",
+            "presets": PRESETS_CATALOG,
+            "default_preset": 1,
+            "tools": TOOLS_CATALOG,
+            "anchors": ANCHOR_ORDER,
+            "limits": {
+                "max_verts": 20000,
+                "max_tris": 40000,
+                "max_props": 32,
+                "max_pins": 16,
+                "max_bodies": 4,
+            },
+            "speed_cap": self.speed_cap,
+            "impact_min": 0.02,
+            "test_commands": self.test_commands,
+        }
+
+    def scene_payload(self) -> dict[str, Any]:
+        return {
+            "settings": dict(self.settings),
+            "bodies": [{"id": 0, "kind": "buddy", "anchor_first": 0}],
+            "parts": self.asset["part_names"],
+            "props": list(self.props_meta),
+            "unlocked_tools": list(self.unlocked_tools),
+            "sticky_surfaces": list(self.sticky_surfaces),
+        }
+
+    def topology_msg(self, flags: int = 0) -> TopologyMsg:
+        return TopologyMsg(
+            topo_epoch=self.topo_epoch,
+            n_bodies=1,
+            tri=self.tris,
+            rest_pos=self.rest_pos,
+            weld=self.weld,
+            piece=self.piece,
+            body=self.body_arr,
+            part=self.part_arr,
+            tri_material=self.tri_material,
+            flags=flags,
+        )
+
+    def vertex_attr_msg(self) -> VertexAttrMsg:
+        return VertexAttrMsg(topo_epoch=self.topo_epoch, attrs=self.vattr)
+
+    def _gravity_vec(self) -> tuple[float, float, float]:
+        mode = self.settings["gravity_mode"]
+        if mode == "flip":
+            return (0.0, 9.81, 0.0)
+        if mode == "zero":
+            return (0.0, 0.0, 0.0)
+        return (0.0, -9.81, 0.0)
+
+    def _eval_anchors(self, tet_verts: np.ndarray) -> np.ndarray:
+        tv = tet_verts[self.asset["anchor_tet_verts"]]  # (10, 4, 3)
+        bary = self.asset["anchor_bary"][:, :, None]  # (10, 4, 1)
+        return np.sum(tv * bary, axis=1).astype(np.float32)
+
+    def _pick_surface_vertex(self, inp: InputMsg) -> tuple[int | None, np.ndarray]:
+        # Lookup positions at view_frame (or current if older than history)
+        pos = self.cur_surf_pos
+        for f, hist_pos in self.frame_history:
+            if f == inp.view_frame and len(hist_pos) == len(self.rest_pos):
+                pos = hist_pos
+                break
+
+        if inp.pick_vertex != 0xFFFFFFFF and inp.pick_epoch == self.topo_epoch:
+            if inp.pick_vertex < len(pos):
+                return int(inp.pick_vertex), pos[inp.pick_vertex].copy()
+
+        ro = np.asarray(inp.ray_origin, dtype=np.float32)
+        rd = np.asarray(inp.ray_dir, dtype=np.float32)
+        n = float(np.linalg.norm(rd))
+        if n < 0.5:
+            return None, np.zeros(3, dtype=np.float32)
+        rd = rd / n
+
+        # Distance of each vertex to the ray (only vertices in front of camera)
+        diff = pos - ro[None, :]
+        t = diff @ rd
+        mask = t > 0.05
+        if not np.any(mask):
+            return None, np.zeros(3, dtype=np.float32)
+        proj = ro[None, :] + t[:, None] * rd[None, :]
+        d2 = np.sum((pos - proj) ** 2, axis=1)
+        d2[~mask] = 1e9
+        best = int(np.argmin(d2))
+        if d2[best] < 0.065 * 0.065:
+            return best, pos[best].copy()
+        return None, np.zeros(3, dtype=np.float32)
+
+    def _drag_target(self, inp: InputMsg, pick_pt: np.ndarray) -> np.ndarray | None:
+        ro = np.asarray(inp.ray_origin, dtype=np.float32)
+        rd = np.asarray(inp.ray_dir, dtype=np.float32)
+        cf = np.asarray(inp.cam_forward, dtype=np.float32)
+        rd = rd / max(1e-6, float(np.linalg.norm(rd)))
+        cf = cf / max(1e-6, float(np.linalg.norm(cf)))
+        depth = max(-3.0, min(3.0, float(inp.depth_offset)))
+        plane_p = pick_pt + depth * cf
+        denom = float(np.dot(rd, cf))
+        if abs(denom) < 1e-5:
+            return None
+        t = float(np.dot(plane_p - ro, cf)) / denom
+        if t <= 0:
+            return None
+        pt = ro + t * rd
+        return np.clip(pt, ROOM_MIN + 0.04, ROOM_MAX - 0.04).astype(np.float32)
+
+    def trigger_fake_tear(self) -> bool:
+        """Split Boop's left arm cleanly and emit a TOPO_DIFF with interior cap faces."""
+        if self.torn:
+            return False
+
+        # Partition surface triangles into detached left-arm tip vs main body
+        cut_x = 0.095
+        tri_centers_x = self.base_rest[self.base_tris].mean(axis=1)[:, 0]
+        tri_parts = self.base_part[self.base_tris[:, 0]]
+        detached_tri_mask = (tri_parts == 3) & (tri_centers_x > cut_x)
+        if not np.any(detached_tri_mask):
+            detached_tri_mask = tri_centers_x > cut_x
+
+        body_tri_verts = set(self.base_tris[~detached_tri_mask].reshape(-1).tolist())
+        det_tri_verts = set(self.base_tris[detached_tri_mask].reshape(-1).tolist())
+        rim_verts = sorted(body_tri_verts & det_tri_verts)
+        if len(rim_verts) < 3:
+            return False
+
+        # Order rim vertices cyclically around the cut centroid in YZ plane
+        rim_pts = self.base_rest[rim_verts]
+        rim_center = rim_pts.mean(axis=0).astype(np.float32)
+        angles = np.arctan2(rim_pts[:, 1] - rim_center[1], rim_pts[:, 2] - rim_center[2])
+        order = np.argsort(angles)
+        rim_ordered = [rim_verts[i] for i in order]
+
+        old_n_verts = len(self.rest_pos)
+        old_n_tris = len(self.tris)
+
+        # New vertices:
+        # 1) duplicate each rim vertex for the detached arm side
+        # 2) one center cap vertex for the body stump (piece 0)
+        # 3) one center cap vertex for the detached arm stump (piece 1)
+        new_rest_list: list[np.ndarray] = []
+        new_weld_list: list[int] = []
+        new_parent_list: list[int] = []
+        new_vert_set: list[tuple[int, int, int, int]] = []
+        extra_parents: list[int] = []
+        extra_detached: list[bool] = []
+        extra_offsets: list[np.ndarray] = []
+
+        rim_dup_map: dict[int, int] = {}
+        for rv in rim_ordered:
+            nv = old_n_verts + len(new_rest_list)
+            rim_dup_map[rv] = nv
+            new_rest_list.append(self.base_rest[rv].copy())
+            new_weld_list.append(nv)
+            new_parent_list.append(rv)
+            new_vert_set.append((nv, nv, 1, 0 | (3 << 8)))
+            extra_parents.append(rv)
+            extra_detached.append(True)
+            extra_offsets.append(np.zeros(3, dtype=np.float32))
+
+        body_cap_v = old_n_verts + len(new_rest_list)
+        new_rest_list.append(rim_center.copy())
+        new_weld_list.append(body_cap_v)
+        new_parent_list.append(rim_ordered[0])
+        new_vert_set.append((body_cap_v, body_cap_v, 0, 0 | (1 << 8)))
+        extra_parents.append(rim_ordered[0])
+        extra_detached.append(False)
+        extra_offsets.append(rim_center - self.base_rest[rim_ordered[0]])
+
+        det_cap_v = old_n_verts + len(new_rest_list)
+        new_rest_list.append(rim_center.copy())
+        new_weld_list.append(det_cap_v)
+        new_parent_list.append(rim_ordered[0])
+        new_vert_set.append((det_cap_v, det_cap_v, 1, 0 | (3 << 8)))
+        extra_parents.append(rim_ordered[0])
+        extra_detached.append(True)
+        extra_offsets.append(rim_center - self.base_rest[rim_ordered[0]])
+
+        # Mark exclusively detached original vertices as piece 1
+        det_only_verts = sorted(det_tri_verts - body_tri_verts)
+        for dv in det_only_verts:
+            new_vert_set.append((dv, dv, 1, 0 | (int(self.part_arr[dv]) << 8)))
+
+        # Build tri_set records:
+        # 1) overwrite detached surface triangles to use duplicated rim vertices
+        tri_set_list: list[tuple[int, int, int, int, int]] = []
+        for ti in np.nonzero(detached_tri_mask)[0]:
+            a, b, c = (int(self.tris[ti, 0]), int(self.tris[ti, 1]), int(self.tris[ti, 2]))
+            a2 = rim_dup_map.get(a, a)
+            b2 = rim_dup_map.get(b, b)
+            c2 = rim_dup_map.get(c, c)
+            tri_set_list.append((int(ti), a2, b2, c2, 0))
+
+        # 2) append interior-material (1) cap triangles on body stump (+X normal)
+        next_ti = old_n_tris
+        n_rim = len(rim_ordered)
+        for k in range(n_rim):
+            v0 = rim_ordered[k]
+            v1 = rim_ordered[(k + 1) % n_rim]
+            # Check outward normal (+X for body stump)
+            e1 = self.base_rest[v1] - rim_center
+            e2 = self.base_rest[v0] - rim_center
+            if np.cross(e1, e2)[0] >= 0:
+                tri_set_list.append((next_ti, body_cap_v, v1, v0, 1))
+            else:
+                tri_set_list.append((next_ti, body_cap_v, v0, v1, 1))
+            next_ti += 1
+
+        # 3) append interior-material (1) cap triangles on detached arm (-X normal)
+        for k in range(n_rim):
+            v0 = rim_dup_map[rim_ordered[k]]
+            v1 = rim_dup_map[rim_ordered[(k + 1) % n_rim]]
+            e1 = self.base_rest[rim_ordered[(k + 1) % n_rim]] - rim_center
+            e2 = self.base_rest[rim_ordered[k]] - rim_center
+            if np.cross(e1, e2)[0] <= 0:
+                tri_set_list.append((next_ti, det_cap_v, v1, v0, 1))
+            else:
+                tri_set_list.append((next_ti, det_cap_v, v0, v1, 1))
+            next_ti += 1
+
+        from_ep = self.topo_epoch
+        self.topo_epoch += 1
+        self.tear_id_counter += 1
+
+        diff = TopoDiffMsg(
+            from_epoch=from_ep,
+            to_epoch=self.topo_epoch,
+            tear_id=self.tear_id_counter,
+            rest_pos=np.asarray(new_rest_list, dtype=np.float32),
+            weld=np.asarray(new_weld_list, dtype=np.uint32),
+            parent=np.asarray(new_parent_list, dtype=np.uint32),
+            tri_set=np.asarray(tri_set_list, dtype=np.uint32),
+            vert_set=np.asarray(new_vert_set, dtype=np.uint32),
+        )
+
+        # Apply diff to local topology state
+        self.rest_pos = np.vstack([self.rest_pos, diff.rest_pos])
+        self.weld = np.concatenate([self.weld, diff.weld])
+        self.piece = np.concatenate([self.piece, np.zeros(len(new_rest_list), dtype=np.uint16)])
+        self.body_arr = np.concatenate([self.body_arr, np.zeros(len(new_rest_list), dtype=np.uint8)])
+        self.part_arr = np.concatenate([self.part_arr, np.zeros(len(new_rest_list), dtype=np.uint8)])
+        self.vattr = np.vstack([self.vattr, np.zeros((len(new_rest_list), 4), dtype=np.uint8)])
+
+        # Grow tris
+        new_tri_count = next_ti
+        grown_tris = np.zeros((new_tri_count, 3), dtype=np.uint32)
+        grown_tris[:old_n_tris] = self.tris
+        grown_mat = np.zeros(new_tri_count, dtype=np.uint8)
+        grown_mat[:old_n_tris] = self.tri_material
+        for ti, a, b, c, m in tri_set_list:
+            grown_tris[ti] = (a, b, c)
+            grown_mat[ti] = m
+        self.tris = grown_tris
+        self.tri_material = grown_mat
+
+        for v, w, pc, bp in new_vert_set:
+            self.weld[v] = w
+            self.piece[v] = pc & 0xFFFF
+            self.body_arr[v] = bp & 0xFF
+            self.part_arr[v] = (bp >> 8) & 0xFF
+
+        # Paint damage around cut rim
+        for rv in rim_ordered:
+            self.vattr[rv, 3] = 220
+            self.vattr[rim_dup_map[rv], 3] = 220
+        self.vattr[body_cap_v, 3] = 180
+        self.vattr[det_cap_v, 3] = 180
+        self.vattr_dirty = True
+
+        # Track detached vertices for animation
+        self.extra_parents = np.asarray(extra_parents, dtype=np.int32)
+        self.extra_is_detached = np.asarray(extra_detached, dtype=bool)
+        self.extra_base_offsets = np.asarray(extra_offsets, dtype=np.float32)
+        self.detached_tet_mask[:] = False
+        surf_ids = self.asset["surf_vert_ids"]
+        for dv in det_only_verts:
+            self.detached_tet_mask[surf_ids[dv]] = True
+        self.detached_offset = np.array([0.08, -0.02, 0.02], dtype=np.float32)
+        self.detached_vel = np.array([0.35, 0.25, 0.08], dtype=np.float32)
+        self.torn = True
+        self.tear_progress = 1.0
+        self.body_state = 3  # flinch
+        self.topo_diff_pending = diff
+        self.pending_events.append(
+            EventRecord(
+                type=2,
+                body=0,
+                a=self.tear_id_counter,
+                b=0x30000001,
+                pos=(float(rim_center[0]), float(rim_center[1]), float(rim_center[2])),
+                vec=(1.0, 0.0, 0.0),
+                magnitude=0.004,
+                param=1.05,
+            )
+        )
+        return True
+
+    def spawn_prop(
+        self,
+        *,
+        kind: int = 0,
+        shape: str | None = None,
+        size: list[float] | None = None,
+        round_r: float = 0.0,
+        pos: list[float] | None = None,
+        vel: list[float] | None = None,
+        held: bool = False,
+    ) -> int:
+        pid = self.next_prop_id
+        self.next_prop_id = 1 if self.next_prop_id >= 65535 else self.next_prop_id + 1
+        if shape is None:
+            if kind == 1:
+                shape, size, round_r, col = "box", [0.08, 0.08, 0.08], 0.015, "#e09f5a"
+            elif kind == 2:
+                shape, size, round_r, col = "sphere", [0.095, 0.0, 0.0], 0.0, "#334155"
+            elif kind == 3:
+                shape, size, round_r, col = "capsule", [0.028, 0.14, 0.0], 0.0, "#6366f1"
+            else:
+                shape, size, round_r, col = "sphere", [0.065, 0.0, 0.0], 0.0, "#ef4444"
+        else:
+            col = "#38bdf8"
+            size = size or [0.06, 0.06, 0.06]
+        meta = {
+            "id": pid,
+            "kind": kind,
+            "shape": shape,
+            "size": list(size),
+            "round": float(round_r),
+            "colour": col,
+        }
+        self.props_meta.append(meta)
+        p_pos = np.asarray(pos if pos is not None else [0.32, 0.42, 0.05], dtype=np.float32)
+        p_vel = np.asarray(vel if vel is not None else [-0.4, 0.1, 0.0], dtype=np.float32)
+        self.props_state[pid] = {
+            "kind": kind,
+            "pos": p_pos,
+            "vel": p_vel,
+            "quat": np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32),
+            "held": held,
+            "new": True,
+            "radius": float(size[0]),
+        }
+        self.scene_dirty = True
+        self.pending_events.append(
+            EventRecord(
+                type=8,
+                body=0xFF,
+                a=pid,
+                b=0,
+                pos=(float(p_pos[0]), float(p_pos[1]), float(p_pos[2])),
+                vec=(0.0, 0.0, 0.0),
+                magnitude=0.0,
+                param=0.0,
+            )
+        )
+        return pid
+
+    def apply_input(self, inp: InputMsg) -> None:
+        self.last_input_seq = max(self.last_input_seq, inp.seq)
+        # Validate finite floats and ray lengths (§1.1)
+        vals = (*inp.ray_origin, *inp.ray_dir, *inp.cam_forward, inp.depth_offset)
+        if not all(math.isfinite(x) for x in vals):
+            return
+        if math.sqrt(sum(c * c for c in inp.ray_dir)) < 0.5:
+            return
+        if math.sqrt(sum(c * c for c in inp.cam_forward)) < 0.5:
+            return
+
+        act_now = bool(inp.buttons & BTN_ACT)
+        act_prev = bool(self.prev_buttons & BTN_ACT)
+        cancel_now = bool(inp.buttons & BTN_CANCEL)
+        cancel_prev = bool(self.prev_buttons & BTN_CANCEL)
+        self.prev_buttons = inp.buttons
+
+        if cancel_now and not cancel_prev:
+            # Cancel ends current action without throw or anchor
+            self.grab_vert = None
+            self.grab_target_hist.clear()
+            if self.held_prop_id is not None and self.held_prop_id in self.props_state:
+                self.props_state[self.held_prop_id]["held"] = False
+                self.props_state[self.held_prop_id]["vel"][:] = 0
+                self.held_prop_id = None
+            return
+
+        tool = inp.tool
+        unlocked = self.settings["sandbox"] or (tool in self.unlocked_tools)
+        if not unlocked:
+            return
+
+        # Press edge
+        if act_now and not act_prev:
+            if tool == 0:  # grab
+                v, pt = self._pick_surface_vertex(inp)
+                if v is not None:
+                    self.grab_vert = v
+                    self.grab_pick_point = pt
+                    self.grab_target = pt.copy()
+                    self.grab_target_hist.clear()
+                    self.grab_target_hist.append(pt.copy())
+                    self.body_state = 7  # held
+            elif tool == 1:  # poke
+                v, pt = self._pick_surface_vertex(inp)
+                if v is not None:
+                    rd = np.asarray(inp.ray_dir, dtype=np.float32)
+                    rd /= max(1e-6, float(np.linalg.norm(rd)))
+                    self.body_vel += rd * 1.4
+                    self.wobble_amp = min(0.04, self.wobble_amp + 0.025)
+                    self.body_state = 3
+            elif tool == 2:  # pin toggle
+                v, pt = self._pick_surface_vertex(inp)
+                if v is not None:
+                    # Toggle off if close to an existing pin
+                    removed = False
+                    for slot, (pv, ptarget, _k) in list(self.pins.items()):
+                        if float(np.linalg.norm(ptarget - pt)) < 0.06:
+                            del self.pins[slot]
+                            removed = True
+                            break
+                    if not removed and len(self.pins) < 16:
+                        slot = self.next_pin_slot
+                        self.next_pin_slot = (self.next_pin_slot + 1) % 16
+                        self.pins[slot] = (v, pt.copy(), 0)
+            elif tool in (3, 4, 5):  # ball, crate, bowling_ball
+                tgt = self._drag_target(inp, np.array([0.0, 0.35, 0.0], dtype=np.float32))
+                kind = 0 if tool == 3 else (1 if tool == 4 else 2)
+                if tgt is not None:
+                    pid = self.spawn_prop(kind=kind, pos=tgt.tolist(), vel=[0.0, 0.0, 0.0], held=True)
+                    self.held_prop_id = pid
+            elif tool == 15:  # blade -> fake tear
+                self.trigger_fake_tear()
+
+        # Hold
+        if act_now:
+            if self.grab_vert is not None:
+                tgt = self._drag_target(inp, self.grab_pick_point)
+                if tgt is not None:
+                    self.grab_target = tgt
+                    self.grab_target_hist.append(tgt.copy())
+            elif self.held_prop_id is not None and self.held_prop_id in self.props_state:
+                tgt = self._drag_target(inp, self.props_state[self.held_prop_id]["pos"])
+                if tgt is not None:
+                    self.props_state[self.held_prop_id]["pos"] = tgt
+
+        # Release edge
+        if not act_now and act_prev:
+            if self.grab_vert is not None:
+                if inp.modifiers & MOD_SHIFT:
+                    # Leave anchor marker (kind=2) at last target (§3.1)
+                    if len(self.pins) < 16:
+                        slot = self.next_pin_slot
+                        self.next_pin_slot = (self.next_pin_slot + 1) % 16
+                        self.pins[slot] = (self.grab_vert, self.grab_target.copy(), 2)
+                elif len(self.grab_target_hist) >= 2:
+                    dt_hist = max(1, len(self.grab_target_hist) - 1) / float(self.tick_hz)
+                    vel = (self.grab_target_hist[-1] - self.grab_target_hist[0]) / dt_hist
+                    speed = float(np.linalg.norm(vel))
+                    if speed > self.speed_cap:
+                        vel = vel * (self.speed_cap / speed)
+                    self.body_vel = vel * 0.45
+                    self.wobble_amp = min(0.05, self.wobble_amp + 0.025)
+                    self.body_state = 8 if speed > 0.8 else 0
+                self.grab_vert = None
+                self.grab_target_hist.clear()
+            if self.held_prop_id is not None and self.held_prop_id in self.props_state:
+                self.props_state[self.held_prop_id]["held"] = False
+                self.held_prop_id = None
+
+    def apply_command(self, seq: int, payload: dict[str, Any]) -> dict[str, Any]:
+        self.last_input_seq = max(self.last_input_seq, seq)
+        cmd = payload.get("cmd", "")
+        next_frame = self.frame + 1
+
+        def ok(result: dict[str, Any] | None = None) -> dict[str, Any]:
+            return {"seq": seq, "ok": True, "frame": next_frame, "result": result or {}}
+
+        def err(code: str) -> dict[str, Any]:
+            return {"seq": seq, "ok": False, "frame": next_frame, "error": code, "result": {}}
+
+        if cmd == "set_preset":
+            pid = int(payload.get("preset", -1))
+            if pid not in (0, 1, 2, 3):
+                return err("range")
+            self.settings["preset"] = pid
+            self.wobble_amp = max(self.wobble_amp, 0.018)
+            self.scene_dirty = True
+            return ok()
+        if cmd == "set_toughness":
+            v = float(payload.get("value", 1.0))
+            if not (0.7 <= v <= 1.2):
+                return err("range")
+            self.settings["toughness"] = v
+            self.scene_dirty = True
+            return ok()
+        if cmd == "set_gravity":
+            mode = payload.get("mode")
+            if mode not in ("normal", "flip", "zero"):
+                return err("range")
+            if mode == "flip" and not (self.settings["sandbox"] or 7 in self.unlocked_tools):
+                return err("locked")
+            if mode == "zero" and not (self.settings["sandbox"] or 8 in self.unlocked_tools):
+                return err("locked")
+            self.settings["gravity_mode"] = mode
+            self.scene_dirty = True
+            return ok()
+        if cmd == "set_time_scale":
+            v = float(payload.get("value", 1.0))
+            if not (0.1 <= v <= 1.0):
+                return err("range")
+            self.settings["time_scale"] = v
+            self.scene_dirty = True
+            return ok()
+        if cmd == "reset":
+            self.reset_world(keep_settings=True)
+            return ok()
+        if cmd == "heal":
+            self._restore_intact_topology()
+            self.discontinuity_next = True
+            self.pending_events.append(
+                EventRecord(5, 0, 0, 0, (0.0, 0.2, 0.0), (0.0, 1.0, 0.0), 0.0, 0.0)
+            )
+            return ok()
+        if cmd == "clear_props":
+            self.props_meta.clear()
+            self.props_state.clear()
+            self.held_prop_id = None
+            self.scene_dirty = True
+            return ok()
+        if cmd == "clear_pins":
+            self.pins.clear()
+            return ok()
+        if cmd == "clear_tools":
+            self.sticky_surfaces.clear()
+            self.scene_dirty = True
+            return ok()
+        if cmd == "second_body":
+            return ok({"on": bool(payload.get("on", False))})
+        if cmd == "set_sandbox":
+            self.settings["sandbox"] = bool(payload.get("on", False))
+            self.scene_dirty = True
+            return ok()
+        if cmd == "restore_unlocks":
+            if not self.unlocks_restored:
+                tools = payload.get("tools", [])
+                if isinstance(tools, list):
+                    valid = sorted({int(t) for t in tools if 0 <= int(t) <= 18} | {0, 1, 2, 3, 4})
+                    self.unlocked_tools = valid
+                    self.scene_dirty = True
+                self.unlocks_restored = True
+            return ok()
+        if cmd == "set_debug":
+            self.settings["debug"] = bool(payload.get("on", False))
+            self.scene_dirty = True
+            return ok()
+        if cmd == "resync":
+            self.scene_dirty = True
+            self.topo_full_dirty = True
+            self.vattr_dirty = True
+            return ok()
+        if cmd == "client_stats":
+            return ok()
+
+        # Test commands (§3.2)
+        if cmd.startswith("test_"):
+            if not self.test_commands:
+                return err("test_off")
+            if cmd == "test_seed":
+                self.seed = int(payload.get("seed", 1))
+                self.rng = np.random.default_rng(self.seed)
+                self.reset_world(keep_settings=False)
+                return ok()
+            if cmd == "test_pause":
+                self.paused = bool(payload.get("on", True))
+                return ok()
+            if cmd == "test_step":
+                frames = max(0, int(payload.get("frames", 1)))
+                for _ in range(frames):
+                    self.step_tick()
+                return ok({"frame": self.frame})
+            if cmd == "test_place":
+                p = payload.get("pos", [0.0, 0.0, 0.0])
+                self.body_offset = np.asarray(p, dtype=np.float32)
+                self.body_vel = np.asarray(payload.get("vel", [0.0, 0.0, 0.0]), dtype=np.float32)
+                self.discontinuity_next = True
+                return ok()
+            if cmd == "test_launch":
+                v = np.asarray(payload.get("vel", [0.0, 2.0, 0.0]), dtype=np.float32)
+                sp = float(np.linalg.norm(v))
+                if sp > self.speed_cap:
+                    v = v * (self.speed_cap / sp)
+                self.body_vel = v
+                return ok()
+            if cmd == "test_spawn":
+                pid = self.spawn_prop(
+                    kind=int(payload.get("kind", 4)),
+                    shape=payload.get("shape"),
+                    size=payload.get("size"),
+                    round_r=float(payload.get("round", 0.0)),
+                    pos=payload.get("pos"),
+                    vel=payload.get("vel"),
+                    held=bool(payload.get("kinematic", False)),
+                )
+                return ok({"prop": pid})
+            if cmd == "test_move_prop":
+                pid = int(payload.get("prop", 0))
+                if pid in self.props_state and "pos" in payload:
+                    self.props_state[pid]["pos"] = np.asarray(payload["pos"], dtype=np.float32)
+                return ok()
+            if cmd == "test_pin":
+                slot = int(payload.get("slot", 0))
+                weight = float(payload.get("weight", 1.0))
+                if weight <= 0:
+                    self.pins.pop(slot, None)
+                else:
+                    v = int(payload.get("vertex", 0))
+                    tgt = np.asarray(payload.get("target", [0.0, 0.2, 0.0]), dtype=np.float32)
+                    self.pins[slot] = (min(v, len(self.rest_pos) - 1), tgt, 0)
+                return ok()
+            if cmd == "test_vertex_set":
+                sname = str(payload.get("set", "core"))
+                verts = self.asset["vertex_sets"].get(sname, [])
+                return ok({"vertices": verts[:32], "centroid": [0.0, 0.2, 0.0]})
+            if cmd == "test_pose":
+                self.pose_on = bool(payload.get("on", True))
+                return ok()
+            if cmd == "test_metrics":
+                self.metrics_every = max(0, int(payload.get("every", 0)))
+                return ok()
+            if cmd == "test_rollback":
+                cause = int(payload.get("cause", 1))
+                self.rollback_count += 1
+                self.body_offset *= 0.2
+                self.body_vel[:] = 0
+                self.discontinuity_next = True
+                self.rollback_next = True
+                self.pending_events.append(
+                    EventRecord(6, 0, cause, max(0, self.frame - 5), (0.0, 0.2, 0.0), (0.0, 1.0, 0.0), 0.0, 0.0)
+                )
+                return ok()
+            if cmd == "test_fake_tear":
+                did = self.trigger_fake_tear()
+                return ok({"torn": did})
+            if cmd == "test_shutdown":
+                return ok({"shutdown": True})
+            return err("unknown")
+
+        return err("unknown")
+
+    def step_tick(self) -> SnapshotMsg:
+        t_start = time.perf_counter()
+        self.frame += 1
+        dt_tick = (1.0 / self.tick_hz) * float(self.settings["time_scale"])
+        self.sim_time += dt_tick
+
+        # Preset-dependent damping & squash feel
+        preset = self.settings["preset"]
+        wobble_freq = {0: 8.5, 1: 11.5, 2: 15.0, 3: 6.5}.get(preset, 11.5)
+        wobble_decay = {0: 0.96, 1: 0.92, 2: 0.89, 3: 0.80}.get(preset, 0.92)
+        grav = np.asarray(self._gravity_vec(), dtype=np.float32)
+
+        # Body translation (clamped cleanly inside room; springy bounce on walls/floor)
+        if self.grab_vert is None and not self.pins:
+            self.body_vel += grav * dt_tick * 0.45
+            self.body_vel *= 0.965
+            self.body_offset += self.body_vel * dt_tick
+            # Keep feet on floor y = 0 and inside room walls
+            if self.body_offset[1] < 0.0:
+                if self.body_vel[1] < -0.3:
+                    self.wobble_amp = min(0.055, self.wobble_amp + abs(float(self.body_vel[1])) * 0.015)
+                    self.pending_events.append(
+                        EventRecord(
+                            1,
+                            0,
+                            0x30000000,
+                            0x10000000,
+                            (float(self.body_offset[0]), 0.0, float(self.body_offset[2])),
+                            (0.0, 1.0, 0.0),
+                            min(3.0, abs(float(self.body_vel[1])) * 0.4),
+                            abs(float(self.body_vel[1])),
+                        )
+                    )
+                self.body_offset[1] = 0.0
+                self.body_vel[1] = -self.body_vel[1] * 0.35
+                self.body_vel[0] *= 0.82
+                self.body_vel[2] *= 0.82
+            elif self.body_offset[1] > 1.05:
+                self.body_offset[1] = 1.05
+                self.body_vel[1] = -abs(self.body_vel[1]) * 0.35
+
+            for axis, lim in ((0, 0.92), (2, 0.56)):
+                if self.body_offset[axis] < -lim:
+                    self.body_offset[axis] = -lim
+                    self.body_vel[axis] = abs(self.body_vel[axis]) * 0.5
+                elif self.body_offset[axis] > lim:
+                    self.body_offset[axis] = lim
+                    self.body_vel[axis] = -abs(self.body_vel[axis]) * 0.5
+            if abs(float(self.body_offset[1])) < 0.005 and float(np.linalg.norm(self.body_vel)) < 0.12:
+                self.body_state = 0
+        else:
+            self.body_vel *= 0.8
+
+        # Detached torn piece motion
+        if self.torn:
+            self.detached_vel += grav * dt_tick * 0.5
+            self.detached_offset += self.detached_vel * dt_tick
+            if self.detached_offset[1] < -0.17:
+                self.detached_offset[1] = -0.17
+                self.detached_vel[1] = -self.detached_vel[1] * 0.3
+                self.detached_vel[0] *= 0.85
+                self.detached_vel[2] *= 0.85
+            self.detached_offset[0] = float(np.clip(self.detached_offset[0], -0.9, 0.95))
+            self.detached_offset[2] = float(np.clip(self.detached_offset[2], -0.6, 0.6))
+
+        # Breathing + squash-and-stretch wobble on full tet verts (for exact anchors!)
+        self.wobble_phase += dt_tick * wobble_freq
+        self.wobble_amp *= wobble_decay
+        breath = 0.012 * math.sin(self.sim_time * 2.4)
+        wobble = self.wobble_amp * math.sin(self.wobble_phase)
+        sy = 1.0 + breath - wobble
+        sxz = 1.0 / math.sqrt(max(0.6, sy))
+
+        tv = self.asset["tet_verts"].copy()
+        tv[:, 1] *= sy
+        tv[:, 0] *= sxz
+        tv[:, 2] *= sxz
+        tv += self.body_offset[None, :]
+
+        # Local Gaussian grab deformation
+        self.tear_progress = 0.0
+        if self.grab_vert is not None and self.grab_vert < self.n_base_verts:
+            anchor_rest = self.base_rest[self.grab_vert]
+            cur_v = tv[self.asset["surf_vert_ids"][self.grab_vert]]
+            delta = self.grab_target - cur_v
+            dist_pull = float(np.linalg.norm(delta))
+            self.tear_progress = min(1.2, dist_pull / 0.35)
+            d2 = np.sum((self.asset["tet_verts"] - anchor_rest[None, :]) ** 2, axis=1)
+            weights = np.exp(-d2 / (0.14 * 0.14)).astype(np.float32)
+            tv += weights[:, None] * delta[None, :] * 0.85
+            # Keep every vertex inside the room
+            tv = np.clip(tv, ROOM_MIN[None, :], ROOM_MAX[None, :])
+
+        # Local pin pull
+        for _slot, (pvert, ptarget, _kind) in self.pins.items():
+            if pvert < self.n_base_verts:
+                anchor_rest = self.base_rest[pvert]
+                cur_v = tv[self.asset["surf_vert_ids"][pvert]]
+                delta = ptarget - cur_v
+                d2 = np.sum((self.asset["tet_verts"] - anchor_rest[None, :]) ** 2, axis=1)
+                weights = np.exp(-d2 / (0.10 * 0.10)).astype(np.float32)
+                tv += weights[:, None] * delta[None, :] * 0.65
+
+        if self.torn:
+            tv[self.detached_tet_mask] += self.detached_offset[None, :]
+
+        # Floor clamp
+        tv[:, 1] = np.maximum(tv[:, 1], 0.0)
+        self.cur_tet_verts = tv
+
+        # Surface positions (base + any appended tear vertices)
+        base_pos = tv[self.asset["surf_vert_ids"]]
+        if len(self.extra_parents) > 0:
+            ex_pos = base_pos[self.extra_parents] + self.extra_base_offsets
+            if self.torn:
+                ex_pos[self.extra_is_detached] += self.detached_offset[None, :]
+            ex_pos[:, 1] = np.maximum(ex_pos[:, 1], 0.0)
+            self.cur_surf_pos = np.vstack([base_pos, ex_pos]).astype(np.float32)
+        else:
+            self.cur_surf_pos = base_pos.astype(np.float32)
+
+        self.cur_anchors = self._eval_anchors(tv)
+        self.frame_history.append((self.frame, self.cur_surf_pos.copy()))
+
+        # Update props
+        prop_records: list[PropRecord] = []
+        for pid, ps in self.props_state.items():
+            if not ps["held"]:
+                ps["vel"] += grav * dt_tick
+                ps["pos"] += ps["vel"] * dt_tick
+                r = ps["radius"]
+                if ps["pos"][1] < r:
+                    ps["pos"][1] = r
+                    ps["vel"][1] = -ps["vel"][1] * 0.55
+                    ps["vel"][0] *= 0.92
+                    ps["vel"][2] *= 0.92
+                for axis, lo, hi in ((0, ROOM_MIN[0] + r, ROOM_MAX[0] - r), (2, ROOM_MIN[2] + r, ROOM_MAX[2] - r)):
+                    if ps["pos"][axis] < lo:
+                        ps["pos"][axis] = lo
+                        ps["vel"][axis] = abs(ps["vel"][axis]) * 0.6
+                    elif ps["pos"][axis] > hi:
+                        ps["pos"][axis] = hi
+                        ps["vel"][axis] = -abs(ps["vel"][axis]) * 0.6
+            pflags = (PROP_FLAG_HELD if ps["held"] else 0) | (PROP_FLAG_NEW if ps["new"] else 0)
+            ps["new"] = False
+            prop_records.append(
+                PropRecord(
+                    prop=pid,
+                    kind=ps["kind"],
+                    flags=pflags,
+                    pos=(float(ps["pos"][0]), float(ps["pos"][1]), float(ps["pos"][2])),
+                    quat=(
+                        float(ps["quat"][0]),
+                        float(ps["quat"][1]),
+                        float(ps["quat"][2]),
+                        float(ps["quat"][3]),
+                    ),
+                )
+            )
+
+        # Markers
+        marker_records: list[MarkerRecord] = []
+        if self.grab_vert is not None and self.grab_vert < len(self.cur_surf_pos):
+            gp = self.cur_surf_pos[self.grab_vert]
+            marker_records.append(
+                MarkerRecord(
+                    slot=0,
+                    kind=1,
+                    point=(float(gp[0]), float(gp[1]), float(gp[2])),
+                    target=(float(self.grab_target[0]), float(self.grab_target[1]), float(self.grab_target[2])),
+                )
+            )
+        for slot, (pvert, ptarget, kind) in self.pins.items():
+            if pvert < len(self.cur_surf_pos):
+                pp = self.cur_surf_pos[pvert]
+                marker_records.append(
+                    MarkerRecord(
+                        slot=slot,
+                        kind=kind,
+                        point=(float(pp[0]), float(pp[1]), float(pp[2])),
+                        target=(float(ptarget[0]), float(ptarget[1]), float(ptarget[2])),
+                    )
+                )
+
+        # Body record
+        bflags = (
+            (BODY_FLAG_GRABBED if self.grab_vert is not None else 0)
+            | (BODY_FLAG_TORN if self.torn else 0)
+            | (BODY_FLAG_SUPPORT if self.body_offset[1] < 0.02 else 0)
+            | (BODY_FLAG_POSE_ACTIVE if self.pose_on else 0)
+        )
+        body_rec = BodyRecord(
+            body=0,
+            state=self.body_state,
+            preset=int(self.settings["preset"]),
+            flags=bflags,
+            tear_progress=float(self.tear_progress),
+            core_speed=float(np.linalg.norm(self.body_vel)),
+            n_pieces=2 if self.torn else 1,
+            core_piece=0,
+        )
+
+        sflags = 0
+        if self.position_encoding == "u16":
+            sflags |= SNAP_FLAG_U16_POS
+        if self.rollback_next:
+            sflags |= SNAP_FLAG_ROLLBACK
+            self.rollback_next = False
+        if self.discontinuity_next:
+            sflags |= SNAP_FLAG_DISCONTINUITY
+            self.discontinuity_next = False
+
+        events = self.pending_events
+        self.pending_events = []
+        frame_ms = (time.perf_counter() - t_start) * 1000.0
+        return SnapshotMsg(
+            frame=self.frame,
+            topo_epoch=self.topo_epoch,
+            last_input_seq=self.last_input_seq,
+            sim_time=self.sim_time,
+            server_time=time.monotonic() - self.t0_mono,
+            time_scale=float(self.settings["time_scale"]),
+            frame_ms=frame_ms,
+            gravity=self._gravity_vec(),
+            substeps=self.substeps_per_frame,
+            bodies=[body_rec],
+            pos=self.cur_surf_pos,
+            anchors=self.cur_anchors,
+            props=prop_records,
+            markers=marker_records,
+            events=events,
+            flags=sflags,
+        )
+
+
+class MockServerApp:
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.args = args
+        self.client_dir = Path(args.client_dir).resolve()
+        self.pid_file = None if args.no_pid_file else (REPO_ROOT / "runs" / "server.json")
+        self.port = _choose_port(args.port, self.pid_file)
+        self.sim = MockSim(
+            seed=args.seed,
+            test_commands=args.test_commands,
+            position_encoding=args.position_encoding,
+        )
+        self.phase = "loading" if args.loading_ms > 0 else "ready"
+        self.progress = 0.0 if args.loading_ms > 0 else 1.0
+        self.detail = "Compiling kernels (mock)" if args.loading_ms > 0 else "Ready"
+        self.active_ws: web.WebSocketResponse | None = None
+        self.shutdown_event = asyncio.Event()
+        self.cmdlog_path = self._open_cmdlog()
+
+    def _open_cmdlog(self) -> Path:
+        sess_dir = REPO_ROOT / "runs" / "sessions"
+        sess_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        p = sess_dir / f"{stamp}-mock-{os.getpid()}.cmdlog"
+        first = {
+            "seed": self.sim.seed,
+            "settings": self.sim.settings,
+            "build": self.sim.build,
+        }
+        p.write_text(json.dumps(first) + "\n", encoding="utf-8")
+        return p
+
+    def _log_cmd(self, record: dict[str, Any]) -> None:
+        try:
+            with self.cmdlog_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(record) + "\n")
+        except OSError:
+            pass
+
+    def _check_host(self, request: web.Request) -> bool:
+        host = (request.headers.get("Host") or "").strip().lower()
+        return host in (f"localhost:{self.port}", f"127.0.0.1:{self.port}")
+
+    def _check_origin(self, request: web.Request) -> bool:
+        origin = request.headers.get("Origin")
+        if origin is None:
+            return bool(self.args.allow_no_origin)
+        origin = origin.strip().lower()
+        if origin == "null":
+            return False
+        return origin in (f"http://localhost:{self.port}", f"http://127.0.0.1:{self.port}")
+
+    async def handle_healthz(self, request: web.Request) -> web.Response:
+        if not self._check_host(request):
+            return web.Response(status=403, text="Forbidden Host")
+        return web.json_response(
+            {
+                "status": "ok",
+                "phase": self.phase,
+                "progress": round(self.progress, 3),
+                "detail": self.detail,
+                "pid": os.getpid(),
+                "port": self.port,
+                "protocol": 1,
+                "build": self.sim.build,
+            },
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    async def handle_static(self, request: web.Request) -> web.StreamResponse:
+        if not self._check_host(request):
+            return web.Response(status=403, text="Forbidden Host")
+        rel = request.match_info.get("tail", "").lstrip("/")
+        if not rel:
+            rel = "index.html"
+        # Reject directory traversal and symlinks (§1.1)
+        candidate = self.client_dir
+        for part in Path(rel).parts:
+            if part in ("", ".", ".."):
+                return web.Response(status=403, text="Forbidden")
+            candidate = candidate / part
+            if candidate.is_symlink():
+                return web.Response(status=403, text="Symlinks forbidden")
+        resolved = candidate.resolve()
+        if not str(resolved).startswith(str(self.client_dir)):
+            return web.Response(status=403, text="Forbidden")
+        if not resolved.is_file():
+            return web.Response(status=404, text="Not Found")
+
+        ctype, _ = mimetypes.guess_type(str(resolved))
+        if resolved.suffix in (".js", ".mjs"):
+            ctype = "application/javascript"
+        elif resolved.suffix == ".css":
+            ctype = "text/css"
+        elif resolved.suffix == ".html":
+            ctype = "text/html"
+        elif not ctype:
+            ctype = "application/octet-stream"
+        return web.Response(
+            body=resolved.read_bytes(),
+            content_type=ctype,
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    async def handle_ws(self, request: web.Request) -> web.StreamResponse:
+        if not self._check_host(request) or not self._check_origin(request):
+            return web.Response(status=403, text="Forbidden Host or Origin")
+
+        ws = web.WebSocketResponse(max_msg_size=MAX_CLIENT_MSG_BYTES + 1024)
+        await ws.prepare(request)
+
+        # Replace previous controlling client with code 4001 (§1.1, §1.6)
+        if self.active_ws is not None and not self.active_ws.closed:
+            await self.active_ws.close(code=CLOSE_REPLACED, message=b"Replaced")
+        self.active_ws = ws
+        self._log_cmd({"tick": self.sim.frame, "event": "connect"})
+
+        # Connect sequence (§1.6): HELLO -> STATUS -> (when ready) SCENE, TOPOLOGY, VERTEX_ATTR
+        await ws.send_bytes(pack_json(MSG_HELLO, self.sim.hello_payload()))
+        if self.phase != "ready":
+            await ws.send_bytes(
+                pack_json(
+                    MSG_STATUS,
+                    {"phase": self.phase, "progress": self.progress, "detail": self.detail},
+                )
+            )
+        else:
+            await self._send_ready_burst(ws)
+
+        msg_times: collections.deque[float] = collections.deque()
+        try:
+            async for msg in ws:
+                if msg.type != WSMsgType.BINARY:
+                    await ws.close(code=CLOSE_LIMIT_OR_MALFORMED)
+                    break
+                raw = msg.data
+                now = time.monotonic()
+                msg_times.append(now)
+                while msg_times and now - msg_times[0] > 1.0:
+                    msg_times.popleft()
+                if len(raw) > MAX_CLIENT_MSG_BYTES or len(msg_times) > MAX_CLIENT_MSG_PER_SEC:
+                    await ws.close(code=CLOSE_LIMIT_OR_MALFORMED)
+                    break
+                try:
+                    _, mtype, _ = unpack_header(raw)
+                except VersionMismatchError:
+                    await ws.close(code=CLOSE_VERSION)
+                    break
+                except ProtocolError:
+                    await ws.close(code=CLOSE_LIMIT_OR_MALFORMED)
+                    break
+
+                if mtype == MSG_INPUT:
+                    if len(raw) < MIN_INPUT_BYTES:
+                        await ws.close(code=CLOSE_LIMIT_OR_MALFORMED)
+                        break
+                    inp = unpack_input(raw)
+                    self.sim.apply_input(inp)
+                    self._log_cmd(
+                        {
+                            "tick": self.sim.frame,
+                            "type": "INPUT",
+                            "seq": inp.seq,
+                            "buttons": inp.buttons,
+                            "modifiers": inp.modifiers,
+                            "tool": inp.tool,
+                        }
+                    )
+                elif mtype == MSG_COMMAND:
+                    try:
+                        cmd = unpack_command(raw)
+                    except ProtocolError:
+                        await ws.close(code=CLOSE_LIMIT_OR_MALFORMED)
+                        break
+                    self._log_cmd(
+                        {"tick": self.sim.frame, "type": "COMMAND", "seq": cmd.seq, "payload": cmd.payload}
+                    )
+                    reply = self.sim.apply_command(cmd.seq, cmd.payload)
+                    await ws.send_bytes(pack_json(MSG_REPLY, reply))
+                    if reply.get("ok") and cmd.payload.get("cmd") == "test_shutdown":
+                        self.shutdown_event.set()
+                        break
+                else:
+                    await ws.close(code=CLOSE_LIMIT_OR_MALFORMED)
+                    break
+        finally:
+            if self.active_ws is ws:
+                self.active_ws = None
+                self.sim.grab_vert = None
+                self.sim.prev_buttons = 0
+                if self.sim.held_prop_id is not None and self.sim.held_prop_id in self.sim.props_state:
+                    self.sim.props_state[self.sim.held_prop_id]["held"] = False
+                    self.sim.props_state[self.sim.held_prop_id]["vel"][:] = 0
+                    self.sim.held_prop_id = None
+                self._log_cmd({"tick": self.sim.frame, "event": "disconnect_pause"})
+        return ws
+
+    async def _send_ready_burst(self, ws: web.WebSocketResponse) -> None:
+        await ws.send_bytes(pack_json(MSG_STATUS, {"phase": "ready", "progress": 1.0, "detail": "Ready"}))
+        await ws.send_bytes(pack_json(MSG_SCENE, self.sim.scene_payload()))
+        await ws.send_bytes(pack_topology(self.sim.topology_msg(flags=TOPO_FLAG_RESYNC)))
+        await ws.send_bytes(pack_vertex_attr(self.sim.vertex_attr_msg()))
+
+    async def sim_loop(self) -> None:
+        # Simulated loading phase
+        if self.args.loading_ms > 0:
+            steps = max(2, self.args.loading_ms // 80)
+            for i in range(1, steps + 1):
+                if self.shutdown_event.is_set():
+                    return
+                await asyncio.sleep(self.args.loading_ms / 1000.0 / steps)
+                self.progress = min(0.99, i / float(steps))
+                self.detail = "Compiling kernels (mock)"
+                if self.active_ws and not self.active_ws.closed:
+                    try:
+                        await self.active_ws.send_bytes(
+                            pack_json(
+                                MSG_STATUS,
+                                {"phase": "loading", "progress": self.progress, "detail": self.detail},
+                            )
+                        )
+                    except Exception:
+                        pass
+            self.phase = "ready"
+            self.progress = 1.0
+            self.detail = "Ready"
+            if self.active_ws and not self.active_ws.closed:
+                try:
+                    await self._send_ready_burst(self.active_ws)
+                except Exception:
+                    pass
+
+        tick_period = 1.0 / self.sim.tick_hz
+        last_stats_t = time.monotonic()
+        while not self.shutdown_event.is_set():
+            t0 = time.monotonic()
+            ws = self.active_ws
+            if ws is not None and not ws.closed and not self.sim.paused:
+                snap = self.sim.step_tick()
+                try:
+                    # §1.4 rule 1 ordering: SCENE -> TOPOLOGY/TOPO_DIFF -> VERTEX_ATTR -> SNAPSHOT
+                    if self.sim.scene_dirty:
+                        self.sim.scene_dirty = False
+                        await ws.send_bytes(pack_json(MSG_SCENE, self.sim.scene_payload()))
+                    if self.sim.topo_full_dirty:
+                        self.sim.topo_full_dirty = False
+                        self.sim.topo_diff_pending = None
+                        await ws.send_bytes(pack_topology(self.sim.topology_msg()))
+                    elif self.sim.topo_diff_pending is not None:
+                        diff = self.sim.topo_diff_pending
+                        self.sim.topo_diff_pending = None
+                        await ws.send_bytes(pack_topo_diff(diff))
+                    if self.sim.vattr_dirty:
+                        self.sim.vattr_dirty = False
+                        await ws.send_bytes(pack_vertex_attr(self.sim.vertex_attr_msg()))
+
+                    await ws.send_bytes(pack_snapshot(snap, quant=DEFAULT_QUANT))
+
+                    if self.sim.settings.get("debug") and (t0 - last_stats_t) >= 0.25:
+                        last_stats_t = t0
+                        await ws.send_bytes(
+                            pack_json(
+                                MSG_STATS,
+                                {
+                                    "frame_ms_p50": round(snap.frame_ms, 2),
+                                    "frame_ms_p99": round(snap.frame_ms * 1.4, 2),
+                                    "hitches": 0,
+                                    "rollbacks": self.sim.rollback_count,
+                                    "rollback_causes": {},
+                                    "i_self": 0,
+                                    "k_iters": 15,
+                                    "k_burst_ticks": 0,
+                                    "n_pieces": 2 if self.sim.torn else 1,
+                                    "contact_pairs": 48,
+                                    "dat_refreshes": 0,
+                                    "overflows": 0,
+                                    "grace_pairs": 0,
+                                    "gpu_mem_mb": 0.0,
+                                    "host_rss_mb": 64.0,
+                                    "metrics_ms": 0.05,
+                                },
+                            )
+                        )
+                    if self.sim.metrics_every > 0 and self.sim.frame % self.sim.metrics_every == 0:
+                        await ws.send_bytes(
+                            pack_json(
+                                MSG_METRICS,
+                                {
+                                    "frame": snap.frame,
+                                    "sim_time": snap.sim_time,
+                                    "frame_ms": snap.frame_ms,
+                                    "metrics_ms": 0.05,
+                                    "i_self": 0,
+                                    "i_self_grace": 0,
+                                    "depth_mm": 0.0,
+                                    "depth_prop_mm": 0.0,
+                                    "inverted": 0,
+                                    "volume_ratio": [1.0],
+                                    "upright": [True],
+                                    "head_height": [0.34],
+                                    "ke": [0.01],
+                                    "ke_props": {},
+                                    "max_speed": float(np.linalg.norm(self.sim.body_vel)),
+                                    "tear_progress": float(self.sim.tear_progress),
+                                    "seam_gap_max_mm": 0.0,
+                                    "grace_pairs": 0,
+                                    "grace_s_min_mm": 0.0,
+                                    "n_pieces": 2 if self.sim.torn else 1,
+                                    "contact_rows": 0,
+                                    "contact_pairs": 48,
+                                    "k_iters": 15,
+                                    "rollbacks": self.sim.rollback_count,
+                                    "nan": False,
+                                    "step_ratio": 1.0,
+                                    "host_rss_mb": 64.0,
+                                    "gpu_mem_mb": 0.0,
+                                },
+                            )
+                        )
+                except Exception:
+                    pass
+            elapsed = time.monotonic() - t0
+            await asyncio.sleep(max(0.001, tick_period - elapsed))
+
+    def write_pid_file(self) -> None:
+        if not self.pid_file:
+            return
+        self.pid_file.parent.mkdir(parents=True, exist_ok=True)
+        self.pid_file.write_text(
+            json.dumps(
+                {
+                    "pid": os.getpid(),
+                    "port": self.port,
+                    "started": datetime.now(timezone.utc).isoformat(),
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+    def remove_pid_file(self) -> None:
+        if not self.pid_file or not self.pid_file.exists():
+            return
+        try:
+            info = json.loads(self.pid_file.read_text(encoding="utf-8"))
+            if int(info.get("pid", 0)) == os.getpid():
+                self.pid_file.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    async def run(self) -> None:
+        app = web.Application()
+        app.router.add_get("/healthz", self.handle_healthz)
+        app.router.add_get("/ws", self.handle_ws)
+        app.router.add_get("/", self.handle_static)
+        app.router.add_get("/{tail:.*}", self.handle_static)
+
+        runner = web.AppRunner(app, access_log=None)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", self.port)
+        await site.start()
+        self.write_pid_file()
+        print(f"MOCK_SERVER_READY http://127.0.0.1:{self.port}/ pid={os.getpid()}", flush=True)
+
+        loop_task = asyncio.create_task(self.sim_loop())
+        try:
+            await self.shutdown_event.wait()
+        finally:
+            self.shutdown_event.set()
+            loop_task.cancel()
+            try:
+                await loop_task
+            except asyncio.CancelledError:
+                pass
+            if self.active_ws and not self.active_ws.closed:
+                await self.active_ws.close()
+            await runner.cleanup()
+            self.remove_pid_file()
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(description="Squishy Studio CPU-only protocol v1 mock server")
+    ap.add_argument("--port", type=int, default=0, help="Port to bind on 127.0.0.1 (default: §1.1 rule)")
+    ap.add_argument("--pace", choices=("wall", "free", "step"), default="wall")
+    ap.add_argument("--test-commands", action="store_true", help="Enable test_* protocol commands")
+    ap.add_argument("--allow-no-origin", action="store_true", help="Allow WS without Origin header")
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--client-dir", default=str(REPO_ROOT / "client"))
+    ap.add_argument("--loading-ms", type=int, default=250, help="Simulated loading phase duration in ms")
+    ap.add_argument("--position-encoding", choices=("f32", "u16"), default="f32")
+    ap.add_argument("--no-pid-file", action="store_true", help="Do not touch runs/server.json")
+    return ap.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    server = MockServerApp(args)
+
+    def _handle_sig(_sig: int, _frame: Any) -> None:
+        server.shutdown_event.set()
+
+    signal.signal(signal.SIGINT, _handle_sig)
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _handle_sig)
+
+    try:
+        asyncio.run(server.run())
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

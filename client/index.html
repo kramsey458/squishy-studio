@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Squishy Studio</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <canvas id="viewport"></canvas>
+
+    <div id="hud-root">
+      <!-- Top bar -->
+      <header class="hud-top">
+        <div class="brand-card">
+          <span class="brand-dot"></span>
+          <span class="brand-title">Squishy Studio</span>
+          <span id="conn-badge" class="conn-badge" data-state="connecting">Connecting</span>
+        </div>
+
+        <div class="preset-card">
+          <span class="card-label">Material</span>
+          <div id="preset-bar" class="preset-bar"></div>
+        </div>
+
+        <div class="action-card">
+          <button id="btn-reset" class="action-btn" type="button" title="Reset scene (R)">Reset</button>
+          <button id="btn-clear-pins" class="action-btn" type="button" title="Remove all pins and anchors">Clear Pins</button>
+          <button id="btn-sandbox" class="action-btn" type="button" title="Unlock all toys">Sandbox</button>
+          <button id="btn-debug" class="action-btn" type="button" title="Toggle debug telemetry (F3)">Debug</button>
+        </div>
+      </header>
+
+      <!-- Debug HUD -->
+      <aside id="debug-panel" class="debug-panel hidden">
+        <div class="debug-title">Telemetry</div>
+        <pre id="debug-pre">Waiting for telemetry...</pre>
+      </aside>
+
+      <!-- Notice toast -->
+      <div id="notice-toast" class="notice-toast hidden"></div>
+
+      <!-- Bottom dock -->
+      <footer class="hud-bottom">
+        <div id="tool-bar" class="tool-bar"></div>
+        <div class="controls-hint">
+          <span><strong>LMB</strong> Act</span>
+          <span><strong>Shift+Release</strong> Anchor</span>
+          <span><strong>RMB</strong> Cancel</span>
+          <span><strong>MMB / Alt+Drag</strong> Orbit</span>
+          <span><strong>Wheel</strong> Depth / Zoom</span>
+        </div>
+      </footer>
+    </div>
+
+    <!-- Busy transition banner (§1.6) -->
+    <div id="busy-banner" class="busy-banner hidden">
+      <span class="spinner"></span>
+      <span id="busy-text">Updating solver...</span>
+    </div>
+
+    <!-- Loading screen (§1.6, §2.7) -->
+    <div id="loading-overlay" class="overlay">
+      <div class="overlay-card">
+        <div class="overlay-logo">Squishy Studio</div>
+        <div id="loading-detail" class="overlay-sub">Connecting to local server...</div>
+        <div class="progress-track">
+          <div id="loading-fill" class="progress-fill" style="width: 0%"></div>
+        </div>
+        <div id="loading-pct" class="progress-pct">0%</div>
+      </div>
+    </div>
+
+    <!-- Connection lost / replaced / error / not responding modal (§1.6) -->
+    <div id="conn-modal" class="overlay hidden">
+      <div class="overlay-card">
+        <div id="conn-modal-title" class="overlay-logo">Connection lost</div>
+        <div id="conn-modal-body" class="overlay-sub">Retrying every second...</div>
+        <button id="conn-modal-btn" class="primary-btn" type="button">Retry Now</button>
+      </div>
+    </div>
+
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>

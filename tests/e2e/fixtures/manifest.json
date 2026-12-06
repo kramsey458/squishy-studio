@@ -1,0 +1,972 @@
+{
+  "hello": {
+    "type": 1,
+    "flags": 0,
+    "payload": {
+      "protocol": 1,
+      "game": "Squishy Studio",
+      "build": "fixture-v1",
+      "tick_hz": 60,
+      "dt": 0.0033333333333333335,
+      "substeps_per_frame": 5,
+      "room": {
+        "min": [
+          -1.2,
+          0.0,
+          -0.8
+        ],
+        "max": [
+          1.2,
+          1.5,
+          0.8
+        ]
+      },
+      "position_encoding": "f32",
+      "quant": {
+        "min": [
+          -1.4,
+          -0.2,
+          -1.0
+        ],
+        "max": [
+          1.4,
+          1.7,
+          1.0
+        ]
+      },
+      "records": {
+        "body": 16,
+        "prop": 32,
+        "marker": 28,
+        "event": 44
+      },
+      "tearing": "A",
+      "presets": [
+        {
+          "id": 0,
+          "name": "Jelly"
+        },
+        {
+          "id": 1,
+          "name": "Gummy"
+        },
+        {
+          "id": 2,
+          "name": "Rubber"
+        },
+        {
+          "id": 3,
+          "name": "Dough"
+        }
+      ],
+      "default_preset": 1,
+      "tools": [
+        {
+          "id": 0,
+          "name": "grab",
+          "tier": 1,
+          "kind": "pointer"
+        },
+        {
+          "id": 2,
+          "name": "pin",
+          "tier": 1,
+          "kind": "pointer"
+        },
+        {
+          "id": 3,
+          "name": "ball",
+          "tier": 1,
+          "kind": "pointer"
+        }
+      ],
+      "anchors": [
+        "head_centre",
+        "eye_l",
+        "eye_l_right",
+        "eye_l_up",
+        "eye_r",
+        "eye_r_right",
+        "eye_r_up",
+        "mouth",
+        "mouth_right",
+        "mouth_up"
+      ],
+      "limits": {
+        "max_verts": 20000,
+        "max_tris": 40000,
+        "max_props": 32,
+        "max_pins": 16,
+        "max_bodies": 4
+      },
+      "speed_cap": 8.5,
+      "impact_min": 0.02,
+      "test_commands": true
+    },
+    "file": "hello.bin",
+    "byte_length": 879
+  },
+  "topology": {
+    "type": 2,
+    "flags": 3,
+    "topo_epoch": 7,
+    "n_verts": 5,
+    "n_tris": 3,
+    "n_bodies": 2,
+    "tri": [
+      0,
+      1,
+      2,
+      0,
+      2,
+      3,
+      1,
+      4,
+      2
+    ],
+    "rest_pos": [
+      0.0,
+      0.0,
+      0.0,
+      0.10000000149011612,
+      0.0,
+      0.0,
+      0.05000000074505806,
+      0.10000000149011612,
+      0.019999999552965164,
+      -0.05000000074505806,
+      0.07999999821186066,
+      -0.009999999776482582,
+      0.11999999731779099,
+      0.09000000357627869,
+      0.029999999329447746
+    ],
+    "weld": [
+      0,
+      1,
+      2,
+      3,
+      1
+    ],
+    "piece": [
+      0,
+      0,
+      0,
+      1,
+      65535
+    ],
+    "body": [
+      0,
+      0,
+      0,
+      0,
+      1
+    ],
+    "part": [
+      0,
+      1,
+      2,
+      3,
+      4
+    ],
+    "tri_material": [
+      0,
+      1,
+      2
+    ],
+    "file": "topology.bin",
+    "byte_length": 188
+  },
+  "topo_diff": {
+    "type": 4,
+    "flags": 0,
+    "from_epoch": 7,
+    "to_epoch": 8,
+    "tear_id": 42,
+    "n_new_verts": 2,
+    "n_tri_set": 2,
+    "n_vert_set": 3,
+    "rest_pos": [
+      0.10000000149011612,
+      0.0,
+      0.0,
+      0.05000000074505806,
+      0.10000000149011612,
+      0.019999999552965164
+    ],
+    "weld": [
+      5,
+      6
+    ],
+    "parent": [
+      1,
+      2
+    ],
+    "tri_set": [
+      2,
+      0,
+      0,
+      0,
+      2,
+      3,
+      5,
+      6,
+      4,
+      1
+    ],
+    "vert_set": [
+      5,
+      5,
+      2,
+      768,
+      6,
+      6,
+      2,
+      768,
+      4,
+      4,
+      2,
+      768
+    ],
+    "file": "topo_diff.bin",
+    "byte_length": 168
+  },
+  "snapshot_f32": {
+    "type": 3,
+    "frame": 1234,
+    "topo_epoch": 7,
+    "last_input_seq": 99,
+    "sim_time": 20.5666666667,
+    "server_time": 1001.25,
+    "time_scale": 0.5,
+    "frame_ms": 4.25,
+    "gravity": [
+      0.0,
+      -9.81,
+      0.0
+    ],
+    "n_verts": 5,
+    "substeps": 3,
+    "bodies": [
+      {
+        "body": 0,
+        "state": 7,
+        "preset": 1,
+        "flags": 13,
+        "tear_progress": 0.45,
+        "core_speed": 1.25,
+        "n_pieces": 1,
+        "core_piece": 0
+      },
+      {
+        "body": 1,
+        "state": 6,
+        "preset": 0,
+        "flags": 2,
+        "tear_progress": 1.1,
+        "core_speed": 3.5,
+        "n_pieces": 2,
+        "core_piece": 10
+      }
+    ],
+    "pos": [
+      -0.15000000596046448,
+      0.009999999776482582,
+      0.019999999552965164,
+      0.11999999731779099,
+      0.25,
+      -0.05000000074505806,
+      0.0,
+      0.38999998569488525,
+      0.07000000029802322,
+      -0.07999999821186066,
+      0.18000000715255737,
+      0.03999999910593033,
+      0.09000000357627869,
+      0.3100000023841858,
+      -0.019999999552965164
+    ],
+    "anchors": [
+      0.0,
+      0.32600000500679016,
+      0.003000000026077032,
+      0.027000000700354576,
+      0.3370000123977661,
+      0.07400000095367432,
+      0.039000000804662704,
+      0.3370000123977661,
+      0.07000000029802322
+    ],
+    "props": [
+      {
+        "prop": 3,
+        "kind": 0,
+        "flags": 4,
+        "pos": [
+          0.4,
+          0.2,
+          -0.1
+        ],
+        "quat": [
+          0.0,
+          0.70710677,
+          0.0,
+          0.70710677
+        ]
+      }
+    ],
+    "markers": [
+      {
+        "slot": 0,
+        "kind": 1,
+        "point": [
+          0.05,
+          0.3,
+          0.05
+        ],
+        "target": [
+          0.2,
+          0.45,
+          0.05
+        ]
+      },
+      {
+        "slot": 2,
+        "kind": 0,
+        "point": [
+          -0.1,
+          0.2,
+          0.0
+        ],
+        "target": [
+          -0.1,
+          0.2,
+          0.0
+        ]
+      }
+    ],
+    "events": [
+      {
+        "type": 1,
+        "body": 0,
+        "a": 805306368,
+        "b": 268435456,
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "vec": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "magnitude": 0.85,
+        "param": 2.4
+      },
+      {
+        "type": 2,
+        "body": 0,
+        "a": 42,
+        "b": 805306370,
+        "pos": [
+          0.08,
+          0.22,
+          0.01
+        ],
+        "vec": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "magnitude": 0.0025,
+        "param": 1.02
+      }
+    ],
+    "flags": 18,
+    "quantized": false,
+    "file": "snapshot_f32.bin",
+    "byte_length": 400
+  },
+  "snapshot_u16": {
+    "type": 3,
+    "frame": 1235,
+    "topo_epoch": 7,
+    "last_input_seq": 100,
+    "sim_time": 20.5833333333,
+    "server_time": 1001.2666666667,
+    "time_scale": 1.0,
+    "frame_ms": 5.5,
+    "gravity": [
+      0.0,
+      9.81,
+      0.0
+    ],
+    "n_verts": 5,
+    "substeps": 5,
+    "bodies": [
+      {
+        "body": 0,
+        "state": 7,
+        "preset": 1,
+        "flags": 13,
+        "tear_progress": 0.45,
+        "core_speed": 1.25,
+        "n_pieces": 1,
+        "core_piece": 0
+      },
+      {
+        "body": 1,
+        "state": 6,
+        "preset": 0,
+        "flags": 2,
+        "tear_progress": 1.1,
+        "core_speed": 3.5,
+        "n_pieces": 2,
+        "core_piece": 10
+      }
+    ],
+    "pos": [
+      -0.15000000596046448,
+      0.009999999776482582,
+      0.019999999552965164,
+      0.11999999731779099,
+      0.25,
+      -0.05000000074505806,
+      0.0,
+      0.38999998569488525,
+      0.07000000029802322,
+      -0.07999999821186066,
+      0.18000000715255737,
+      0.03999999910593033,
+      0.09000000357627869,
+      0.3100000023841858,
+      -0.019999999552965164
+    ],
+    "anchors": [
+      0.0,
+      0.32600000500679016,
+      0.003000000026077032,
+      0.027000000700354576,
+      0.3370000123977661,
+      0.07400000095367432,
+      0.039000000804662704,
+      0.3370000123977661,
+      0.07000000029802322
+    ],
+    "props": [
+      {
+        "prop": 3,
+        "kind": 0,
+        "flags": 4,
+        "pos": [
+          0.4,
+          0.2,
+          -0.1
+        ],
+        "quat": [
+          0.0,
+          0.70710677,
+          0.0,
+          0.70710677
+        ]
+      }
+    ],
+    "markers": [
+      {
+        "slot": 0,
+        "kind": 1,
+        "point": [
+          0.05,
+          0.3,
+          0.05
+        ],
+        "target": [
+          0.2,
+          0.45,
+          0.05
+        ]
+      },
+      {
+        "slot": 2,
+        "kind": 0,
+        "point": [
+          -0.1,
+          0.2,
+          0.0
+        ],
+        "target": [
+          -0.1,
+          0.2,
+          0.0
+        ]
+      }
+    ],
+    "events": [
+      {
+        "type": 1,
+        "body": 0,
+        "a": 805306368,
+        "b": 268435456,
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "vec": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "magnitude": 0.85,
+        "param": 2.4
+      },
+      {
+        "type": 2,
+        "body": 0,
+        "a": 42,
+        "b": 805306370,
+        "pos": [
+          0.08,
+          0.22,
+          0.01
+        ],
+        "vec": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "magnitude": 0.0025,
+        "param": 1.02
+      }
+    ],
+    "flags": 13,
+    "quantized": true,
+    "quant": {
+      "min": [
+        -1.4,
+        -0.2,
+        -1.0
+      ],
+      "max": [
+        1.4,
+        1.7,
+        1.0
+      ]
+    },
+    "file": "snapshot_u16.bin",
+    "byte_length": 344
+  },
+  "snapshot_ext_strides": {
+    "type": 3,
+    "frame": 1234,
+    "topo_epoch": 7,
+    "last_input_seq": 99,
+    "sim_time": 20.5666666667,
+    "server_time": 1001.25,
+    "time_scale": 0.5,
+    "frame_ms": 4.25,
+    "gravity": [
+      0.0,
+      -9.81,
+      0.0
+    ],
+    "n_verts": 5,
+    "substeps": 3,
+    "bodies": [
+      {
+        "body": 0,
+        "state": 7,
+        "preset": 1,
+        "flags": 13,
+        "tear_progress": 0.45,
+        "core_speed": 1.25,
+        "n_pieces": 1,
+        "core_piece": 0
+      },
+      {
+        "body": 1,
+        "state": 6,
+        "preset": 0,
+        "flags": 2,
+        "tear_progress": 1.1,
+        "core_speed": 3.5,
+        "n_pieces": 2,
+        "core_piece": 10
+      }
+    ],
+    "pos": [
+      -0.15000000596046448,
+      0.009999999776482582,
+      0.019999999552965164,
+      0.11999999731779099,
+      0.25,
+      -0.05000000074505806,
+      0.0,
+      0.38999998569488525,
+      0.07000000029802322,
+      -0.07999999821186066,
+      0.18000000715255737,
+      0.03999999910593033,
+      0.09000000357627869,
+      0.3100000023841858,
+      -0.019999999552965164
+    ],
+    "anchors": [
+      0.0,
+      0.32600000500679016,
+      0.003000000026077032,
+      0.027000000700354576,
+      0.3370000123977661,
+      0.07400000095367432,
+      0.039000000804662704,
+      0.3370000123977661,
+      0.07000000029802322
+    ],
+    "props": [
+      {
+        "prop": 3,
+        "kind": 0,
+        "flags": 4,
+        "pos": [
+          0.4,
+          0.2,
+          -0.1
+        ],
+        "quat": [
+          0.0,
+          0.70710677,
+          0.0,
+          0.70710677
+        ]
+      }
+    ],
+    "markers": [
+      {
+        "slot": 0,
+        "kind": 1,
+        "point": [
+          0.05,
+          0.3,
+          0.05
+        ],
+        "target": [
+          0.2,
+          0.45,
+          0.05
+        ]
+      },
+      {
+        "slot": 2,
+        "kind": 0,
+        "point": [
+          -0.1,
+          0.2,
+          0.0
+        ],
+        "target": [
+          -0.1,
+          0.2,
+          0.0
+        ]
+      }
+    ],
+    "events": [
+      {
+        "type": 1,
+        "body": 0,
+        "a": 805306368,
+        "b": 268435456,
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "vec": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "magnitude": 0.85,
+        "param": 2.4
+      },
+      {
+        "type": 2,
+        "body": 0,
+        "a": 42,
+        "b": 805306370,
+        "pos": [
+          0.08,
+          0.22,
+          0.01
+        ],
+        "vec": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "magnitude": 0.0025,
+        "param": 1.02
+      }
+    ],
+    "flags": 18,
+    "quantized": false,
+    "records": {
+      "body": 20,
+      "prop": 36,
+      "marker": 32,
+      "event": 52
+    },
+    "file": "snapshot_ext_strides.bin",
+    "byte_length": 436
+  },
+  "vertex_attr": {
+    "type": 5,
+    "flags": 0,
+    "topo_epoch": 7,
+    "n_verts": 5,
+    "attrs": [
+      0,
+      10,
+      20,
+      30,
+      255,
+      128,
+      64,
+      32,
+      12,
+      34,
+      56,
+      78,
+      90,
+      80,
+      70,
+      60,
+      1,
+      2,
+      3,
+      250
+    ],
+    "file": "vertex_attr.bin",
+    "byte_length": 32
+  },
+  "scene": {
+    "type": 6,
+    "flags": 0,
+    "payload": {
+      "settings": {
+        "preset": 1,
+        "toughness": 1.0,
+        "gravity_mode": "normal",
+        "time_scale": 1.0,
+        "sandbox": false,
+        "debug": true
+      },
+      "bodies": [
+        {
+          "id": 0,
+          "kind": "buddy",
+          "anchor_first": 0
+        }
+      ],
+      "parts": [
+        "head",
+        "torso",
+        "pelvis",
+        "arm_l",
+        "arm_r",
+        "leg_l",
+        "leg_r"
+      ],
+      "props": [
+        {
+          "id": 3,
+          "kind": 0,
+          "shape": "sphere",
+          "size": [
+            0.06,
+            0.0,
+            0.0
+          ],
+          "round": 0.0,
+          "colour": "#ff7a59"
+        },
+        {
+          "id": 4,
+          "kind": 1,
+          "shape": "box",
+          "size": [
+            0.09,
+            0.09,
+            0.09
+          ],
+          "round": 0.015,
+          "colour": "#d9a05b"
+        },
+        {
+          "id": 5,
+          "kind": 3,
+          "shape": "capsule",
+          "size": [
+            0.03,
+            0.14,
+            0.0
+          ],
+          "round": 0.0,
+          "colour": "#6b8afd"
+        }
+      ],
+      "unlocked_tools": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "sticky_surfaces": [
+        0,
+        4
+      ]
+    },
+    "file": "scene.bin",
+    "byte_length": 563
+  },
+  "status": {
+    "type": 7,
+    "flags": 0,
+    "payload": {
+      "phase": "loading",
+      "progress": 0.4,
+      "detail": "Compiling kernels",
+      "expected_ms": 1500,
+      "notice": "First start"
+    },
+    "file": "status.bin",
+    "byte_length": 109
+  },
+  "stats": {
+    "type": 8,
+    "flags": 0,
+    "payload": {
+      "frame_ms_p50": 4.1,
+      "frame_ms_p99": 7.8,
+      "hitches": 0,
+      "rollbacks": 0,
+      "rollback_causes": {},
+      "i_self": 0,
+      "k_iters": 15,
+      "k_burst_ticks": 0,
+      "n_pieces": 1,
+      "contact_pairs": 142,
+      "dat_refreshes": 1,
+      "overflows": 0,
+      "grace_pairs": 0,
+      "gpu_mem_mb": 512.0,
+      "host_rss_mb": 240.5,
+      "metrics_ms": 0.3
+    },
+    "file": "stats.bin",
+    "byte_length": 269
+  },
+  "reply": {
+    "type": 9,
+    "flags": 0,
+    "payload": {
+      "seq": 12,
+      "ok": true,
+      "frame": 1235,
+      "result": {
+        "prop": 3
+      }
+    },
+    "file": "reply.bin",
+    "byte_length": 57
+  },
+  "metrics": {
+    "type": 10,
+    "flags": 0,
+    "payload": {
+      "frame": 1235,
+      "sim_time": 20.5833,
+      "frame_ms": 4.2,
+      "metrics_ms": 0.4,
+      "i_self": 0,
+      "i_self_grace": 0,
+      "depth_mm": 0.8,
+      "depth_prop_mm": 0.0,
+      "inverted": 0,
+      "volume_ratio": [
+        1.001
+      ],
+      "upright": [
+        true
+      ],
+      "head_height": [
+        0.34
+      ],
+      "ke": [
+        0.02
+      ],
+      "ke_props": {
+        "3": 0.05
+      },
+      "max_speed": 0.4,
+      "tear_progress": 0.1,
+      "seam_gap_max_mm": 0.0,
+      "grace_pairs": 0,
+      "grace_s_min_mm": 0.0,
+      "n_pieces": 1,
+      "contact_rows": 64,
+      "contact_pairs": 142,
+      "k_iters": 15,
+      "rollbacks": 0,
+      "nan": false,
+      "step_ratio": 1.0,
+      "host_rss_mb": 240.5,
+      "gpu_mem_mb": 512.0
+    },
+    "file": "metrics.bin",
+    "byte_length": 481
+  },
+  "input": {
+    "type": 129,
+    "flags": 0,
+    "seq": 77,
+    "client_ms": 123456,
+    "ray_origin": [
+      0.0,
+      0.55,
+      1.35
+    ],
+    "ray_dir": [
+      0.0,
+      -0.24253562,
+      -0.9701425
+    ],
+    "cam_forward": [
+      0.0,
+      -0.19611613,
+      -0.9805807
+    ],
+    "depth_offset": -0.25,
+    "buttons": 1,
+    "modifiers": 1,
+    "tool": 0,
+    "view_frame": 1234,
+    "pick_vertex": 4294967295,
+    "pick_epoch": 7,
+    "file": "input.bin",
+    "byte_length": 72
+  },
+  "command": {
+    "type": 130,
+    "flags": 0,
+    "seq": 78,
+    "payload": {
+      "cmd": "set_preset",
+      "preset": 2
+    },
+    "file": "command.bin",
+    "byte_length": 39
+  }
+}
