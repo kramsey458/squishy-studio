@@ -37,6 +37,7 @@ specification.
 | Fable — physics, CUDA, systems | `claude-fable-5-2` | effort high | `third_party/nedo/` (+ `PATCHES.md`), `server/`, `physics/`, `tools/`, `tests/physics/`, `scripts/` (except `scripts/prepush_*`), `requirements/`, `docs/M0_BENCHMARKS.md`, `docs/worklog/fable-*.md` |
 | Neon — character, client, audio, audits | `gemini-4-neon` | thought level high | `assets/`, `client/`, `launcher/`, `tests/e2e/`, `tests/assets/`, `docs/worklog/neon-*.md` |
 | Opus — optional sub-tasks, at Fable's discretion | `claude-opus-5-5` | effort xhigh | nothing of its own; works inside Fable's files |
+| Opus — periodic reviewer, at the orchestrator's discretion (added by the owner on 2026-12-06) | `claude-opus-5-5` | effort xhigh | nothing; read-only reviews of work as it comes in. CPU only unless the GPU is free. |
 
 Rules of engagement:
 

@@ -59,9 +59,13 @@ TOKEN_PATTERNS = [
 FORBIDDEN_SUFFIXES = {".pdf", ".zip", ".7z", ".tar", ".gz", ".mp4", ".webm"}
 
 
-def git_files(staged: bool) -> list[str]:
-    cmd = ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"] if staged \
-        else ["git", "ls-files", "-z"]
+def git_files(mode: str) -> list[str]:
+    if mode == "staged":
+        cmd = ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"]
+    elif mode == "all":  # tracked, plus untracked files that are not ignored
+        cmd = ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+    else:
+        cmd = ["git", "ls-files", "-z"]
     out = subprocess.run(cmd, cwd=ROOT, check=True, capture_output=True).stdout
     return [p for p in out.decode("utf-8", "replace").split("\0") if p]
 
