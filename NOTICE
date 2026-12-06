@@ -1,0 +1,15 @@
+Squishy Studio
+Copyright 2026 the Squishy Studio contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes software developed by third parties:
+
+NeDO (Neural Deformable Optimizer)
+  https://github.com/zhojyu/nedo  (pinned at commit d858433)
+  Licensed under the Apache License, Version 2.0.
+  Vendored in third_party/nedo/ with its LICENSE. Every local change is listed
+  in third_party/nedo/PATCHES.md.
+
+Further vendored libraries and the mesher used to generate the character mesh
+are added to this file as they enter the repository.

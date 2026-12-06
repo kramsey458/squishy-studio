@@ -1,0 +1,61 @@
+# Local-only notes and prompts (never tracked)
+.local/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node / client build
+node_modules/
+client/dist/
+.vite/
+
+# Kernel and package caches
+.warp_cache/
+.triton/
+.cache/
+
+# Runs, logs, rollouts, sweeps, recordings
+runs/
+logs/
+*.log
+rollouts/
+sweeps/
+recordings/
+*.rollout.npz
+*.mp4
+*.webm
+*.gif
+tests/e2e/out/
+tests/e2e/filmstrips/
+playwright-report/
+test-results/
+
+# Upstream material that must not be tracked
+*.pdf
+third_party/nedo/examples/data/
+third_party/nedo/data/
+third_party/nedo/outputs/
+
+# Bulk data
+*.zip
+*.tar
+*.tar.gz
+*.7z
+*.usd
+*.usdc
+*.abc
+
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
