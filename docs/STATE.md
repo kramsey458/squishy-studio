@@ -104,7 +104,7 @@ None yet.
 
 | Date | What | Effect |
 |---|---|---|
-| 2026-12-06 | The host application restarted about 50 minutes into M0 step 1. | Both delegates were cut and resumed by themselves in the same threads. Fable restarted the environment install. Neon had only made its virtual environment by then and continued from there. No files were lost. |
+| 2026-12-06 | The PC rebooted without a clean shutdown several times (Windows System log, Kernel-Power event 41): twice in the night before the build began, then at about 10:32, 10:37 and 11:23 during M0 step 1. The host application was restarted again at about 12:12. | The first two reboots are older than this build, so the build did not start the problem. Whether GPU or WSL load makes it worse is not known. Each time, both delegates were cut and resumed by themselves in the same threads. Lost: Fable's first ten-minute job run and a partly written file. Neon lost about 100 minutes with no files written. Rule kept: every long job is resumable and writes one result per configuration. The owner is told. No system setting is changed. |
 
 ## Long jobs and how to restart them
 
