@@ -16,7 +16,7 @@ specification.
 | Milestone | **M0 — environment, tools, Boop mesh, measurements** |
 | Step | 2 of 3: sequential GPU sweep on Boop (Fable), with the tools review's fixes. The M1 client side is built and committed ahead of time. |
 | Gate status | M0 open |
-| Next action | **GPU hold since 15:36:50 on 2026-12-06 (see Incidents): no GPU work until the owner's game has ended.** Fable does CPU-only analysis meanwhile. Then send the resume order, and wait for the sweep. Then the M0 gate check and the first push. Then M1: Fable builds `GameEnergy` and the real server against the locked protocol and the reference codec; integration and the real-GPU E2E follow. |
+| Next action | **GPU hold since 15:36:50 on 2026-12-06 (see Incidents): no GPU work until the owner's game has ended.** Fable is paused with a list of owed GPU runs. Opus reviews the step-2 method meanwhile (no GPU). Open ruling for the orchestrator: Fable replaced the step-size divergence rule (median of the last 0.5 s, not the largest value); decide after the review. When the game has ended: send Fable the resume order with the review's findings and the ruling, and wait for the sweep. Then the M0 gate check and the first push. Then M1: Fable builds `GameEnergy` and the real server against the locked protocol and the reference codec; integration and the real-GPU E2E follow. |
 | Repository | Local only until the M0 gate passes. Then create public `kramsey458/squishy-studio` and push. |
 
 ## Milestone gates
@@ -105,7 +105,20 @@ Rules of engagement:
 
 ## Chosen settings
 
-None yet. M0 step 2 fills this in.
+**Provisional (2026-12-06): every gate but the frame time.** Source: `docs/M0_BENCHMARKS.md` section 9. Not final until `sim_p99` is measured on a quiet GPU.
+
+| Item | Value |
+|---|---|
+| dt | 1/300 s (the only step that passes the convergence gate) |
+| `K_ref` | 60 (120 for Dough T3 at r_q 10 mm) |
+| K | 10 passes for Gummy and Jelly at r_q 10, 15 and 20 mm |
+| r_q | 20 mm, provisional |
+| Body-contact stiffness / self-contact stiffness | 1e4 / 1e3, no damping |
+| `filter_rings` | 1 |
+| Step-scale floor | 1e-6 m (vendored patch, upstream default kept for the golden scene) |
+| Frame | co-moving |
+| Presets | Gummy and Jelly pass. Rubber fails the T3 one-frame error up to K = 15 (3.4 mm against 3 mm). Dough fails at K = 10 (13 mm). |
+| Fallbacks taken | none |
 
 ## Attempts log
 
@@ -113,6 +126,9 @@ None yet. M0 step 2 fills this in.
 |---|---|---|---|---|
 | 2026-12-06 | M0: ten-minute detached job outlives the shell call | 1 | A hidden PowerShell holder that runs `wsl.exe` in the foreground survives the shell call. | Ran 200 s, then the PC rebooted. Not a wrapper failure and not a proof. |
 | 2026-12-06 | same | 2 | Same wrapper, no change. | **Pass**: 608 s, exit code 0. |
+| 2026-12-06 | M0: `I_self` = 0 and `depth` < 5 mm on T1–T3 (Boop) | 1 | Released settings with a higher contact stiffness. | Fail: blow-up at high K (dead step-scale floor), folds in creases of the soft presets. |
+| 2026-12-06 | same | 2 | Run-time step-scale floor 1e-6 m, `filter_rings` 1, co-moving frame, body-contact stiffness 1e4. | **Pass** for Gummy and Jelly at K = 10 (gates mode, check after every substep). |
+| 2026-12-06 | M0: `sim_p99` ≤ 10 ms | 1 | The chosen setting at r_q 10 mm, Gummy, K = 10. | Not a clean measurement (4 runs set aside, started as the GPU hold began): T1 and T2 6.8–8.3 ms, T3 14.3 ms because wall-hit frames cost 14–15 ms. Attempt 2 (`frame_velocity="midrange"`) is written, not run. |
 
 ## Findings from M0 step 1 (measured on a placeholder mesh, not on Boop)
 
@@ -150,7 +166,8 @@ inside WSL gave 89 passed in 82 s.
 |---|---|---|---|---|---|
 | 2026-12-06 | ahead of M2–M4 | Neon | shared, CPU only | Tear visuals (interior material, welded seams, particles, heal transition), props and VFX for every toy, unlock and settings UI. Against the mock server only. | **done.** Node tests 26 pass (re-run by the orchestrator), Python 15, smoke E2E 26 of 26 in both encodings with every one of the 19 tools used and no console error. The orchestrator looked at the tear filmstrip: no seam on the welded pre-cut Boop, interior and rim visible on torn faces, face hidden when the head is parked. **Watch at integration:** the software-rendered frame time rose from p50 33 ms to 50 ms with the new shaders. The real-GPU gate (client p95 ≤ 16.7 ms) is not yet measured. Details: `docs/worklog/neon-m2-m4-client.md`. |
 | 2026-12-06 | ahead of M3 and M4 | Neon | shared, CPU only | Reactive face on the head anchors (every protocol state, blink, cursor tracking) and the procedural Web Audio synthesiser with its offline render test. Proven against the mock server only. | **done.** Face: 11 states plus strain, blending, blink, cursor gaze, second body. Audio: synthesiser with limiter, 16-voice cap, HUD volume and mute. Offline render (9 s): peak 0.666 (−3.5 dBFS), no NaN, 20 of 20 event windows non-silent. Node tests 19 pass (re-run by the orchestrator), Python 14, smoke E2E 17 of 17 in both encodings. The orchestrator looked at the expression filmstrip: every state is distinct and readable. Nobody has heard the audio. Details: `docs/worklog/neon-m3-face-audio.md`. |
-| 2026-12-06 | M0 step 2 | Fable | shared, GPU | T0, `K_ref`, the §11 search on the T1–T3 proxies on Boop, profile, buffers, recapture time, spike causes, `docs/M0_BENCHMARKS.md`. Applies the tools review's must-fix items (the one fix pass of this gate). | running |
+| 2026-12-06 | M0 step 2 | Fable | shared, GPU | T0, `K_ref`, the §11 search on the T1–T3 proxies on Boop, profile, buffers, recapture time, spike causes, `docs/M0_BENCHMARKS.md`. Applies the tools review's must-fix items (the one fix pass of this gate). | **paused at the GPU hold (2026-12-06 about 15:50).** Every gate but the frame time is measured: see Chosen settings and Attempts log. 68 CPU-only tests pass. The 60 GPU tests have not run since the last code changes. Owed on the GPU, in order (`docs/M0_BENCHMARKS.md` section 12): tests (5 min), `frame` (3 min), `times` (45 min), `stiff` (60 min), the choice of r_q and `K_base`, `burst` (25 min), `t0` and `literal` (5 min), `m0_measure.py` recapture, profile, spikes, iself (10 min). Its files are uncommitted until the gate check. |
+| 2026-12-06 | M0 step 2 | Opus (reviewer) | shared, read-only, no GPU | Static review of the co-moving frame, the vendored step-scale floor, the replaced step-size rule, `filter_rings` 1, the soundness of the gates-mode results, and remedies for the impact-frame cost. Started in the GPU hold at the orchestrator's discretion (owner's instruction of 2026-12-06). Report: `.local/reviews/m0-step2-opus-1.md`. | running |
 | 2026-12-06 | M0 gate | Opus (reviewer) | shared, read-only | Adversarial review of the measurement tools and the sweep's validity logic. Findings go to `.local/reviews/m0-tools-opus-1.md`. | **done:** 4 must-fix, 9 should-fix, 10 notes. Counter kernel, brute-force reference, frame timer, `v_max` formula and the crash/NaN handling were checked and found correct. Handed to Fable (step 2) with the orchestrator's rulings. |
 | 2026-12-06 | M1 (early) | Neon | shared, CPU only | three.js client, full protocol codec, Python reference codec and fixtures, mock server, Playwright harness (smoke mode only for now), launcher | **done.** Client (plain ES modules, three.js 0.172.0 vendored), full v1 codec in JS, reference codec in Python (`tests/e2e/protocol_ref.py`) with golden fixtures, mock server, harness with gate and smoke modes, launcher. Python tests 13 pass, Node tests 12 pass (the orchestrator re-ran the codec tests: 12 and 11 pass). Smoke E2E on software rendering: 9 of 9 checks in both position encodings, no console error. These smoke numbers are **not valid for any gate**. Not done: the real-GPU gate run and the launcher against the real server. Details: `docs/worklog/neon-m1.md`. |
 | 2026-12-06 | M1 prep | Opus (reviewer) | shared, read-only | Review of the protocol draft before the lock | done: 12 must-fix, 13 nice-to-have, all taken |
