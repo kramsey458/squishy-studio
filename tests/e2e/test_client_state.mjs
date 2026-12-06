@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { SurfaceBuffers } from "../../client/src/normals.js";
+import { SurfaceBuffers, isBodyPartAllParked } from "../../client/src/normals.js";
 import { ClientState } from "../../client/src/state.js";
 import { PROP_FLAG, SNAP_FLAG, TOPO_FLAG } from "../../client/src/protocol.js";
 
@@ -44,6 +44,88 @@ test("SurfaceBuffers averages welded positions and keeps sharp rims between skin
   assert.ok(Math.abs(sb.interiorNormals[2]) < 1e-5);
   // v4 shares v0's skin normal
   assert.ok(sb.skinNormals[14] > 0.99);
+  // v0 and v1 sit on the skin/interior rim (vertMatMask === 3)
+  assert.equal(sb.vertMatMask[0], 3);
+  assert.equal(sb.vertMatMask[1], 3);
+  assert.equal(sb.vertMatMask[2], 1);
+  assert.equal(sb.vertMatMask[3], 2);
+
+  // Welded VERTEX_ATTR averaging: v0 has frost=200, v4 (welded to v0) has frost=100 -> avg 150/255
+  const vattr = new Uint8Array(5 * 4);
+  vattr[0] = 200;
+  vattr[4 * 4] = 100;
+  sb.updateWeldedVertexAttrs(vattr, weld, 5);
+  assert.ok(Math.abs(sb.weldedVAttr[0] - 150 / 255) < 1e-5);
+  assert.ok(Math.abs(sb.weldedVAttr[16] - 150 / 255) < 1e-5);
+});
+
+test("isBodyPartAllParked distinguishes active torn-off head from parked head", () => {
+  const body = new Uint8Array([0, 0, 0, 0, 1, 1]);
+  const part = new Uint8Array([0, 0, 1, 1, 0, 1]); // part 0 = head
+  // Body 0 head detached into active piece 2 -> NOT parked
+  const pieceActive = new Uint16Array([2, 2, 0, 0, 10, 10]);
+  assert.equal(isBodyPartAllParked(body, part, pieceActive, 6, 0, 0), false);
+  // Body 0 head parked (0xFFFF) -> parked, body 1 head still active
+  const pieceParked = new Uint16Array([0xffff, 0xffff, 0, 0, 10, 10]);
+  assert.equal(isBodyPartAllParked(body, part, pieceParked, 6, 0, 0), true);
+  assert.equal(isBodyPartAllParked(body, part, pieceParked, 6, 1, 0), false);
+});
+
+test("ClientState handles candidate-B seam break (n_new_verts=0) and sliver parking via TOPO_DIFF", () => {
+  const st = new ClientState();
+  st.applyHello({ limits: { max_verts: 16, max_tris: 16, max_bodies: 1 }, anchors: ["head_centre"] });
+  // 4 verts: v3 welded to v0; tri 0 skin, tri 1 buried seam (mat=2)
+  st.applyTopology({
+    flags: 0,
+    topo_epoch: 1,
+    n_verts: 4,
+    n_tris: 2,
+    n_bodies: 1,
+    tri: new Uint32Array([0, 1, 2, 3, 2, 1]),
+    rest_pos: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0]),
+    weld: new Uint32Array([0, 1, 2, 0]),
+    piece: new Uint16Array([0, 0, 0, 0]),
+    body: new Uint8Array([0, 0, 0, 0]),
+    part: new Uint8Array([0, 0, 0, 3]),
+    tri_material: new Uint8Array([0, 2]),
+  });
+
+  // Seam break: n_new_verts=0, reveal tri 1 as interior (mat=1), unweld v3 into piece 1
+  st.applyTopoDiff({
+    from_epoch: 1,
+    to_epoch: 2,
+    n_new_verts: 0,
+    n_tri_set: 1,
+    n_vert_set: 1,
+    tear_id: 7,
+    rest_pos: new Float32Array(0),
+    weld: new Uint32Array(0),
+    parent: new Uint32Array(0),
+    tri_set: new Uint32Array([1, 3, 2, 1, 1]),
+    vert_set: new Uint32Array([3, 3, 1, 0 | (3 << 8)]),
+  });
+  assert.equal(st.topoEpoch, 2);
+  assert.equal(st.nVerts, 4);
+  assert.equal(st.weld[3], 3);
+  assert.equal(st.piece[3], 1);
+  assert.equal(st.triMaterial[1], 1);
+
+  // Sliver parking: v3 -> piece 0xFFFF, tri 1 -> (0,0,0) hidden (mat=2)
+  st.applyTopoDiff({
+    from_epoch: 2,
+    to_epoch: 3,
+    n_new_verts: 0,
+    n_tri_set: 1,
+    n_vert_set: 1,
+    tear_id: 0,
+    rest_pos: new Float32Array(0),
+    weld: new Uint32Array(0),
+    parent: new Uint32Array(0),
+    tri_set: new Uint32Array([1, 0, 0, 0, 2]),
+    vert_set: new Uint32Array([3, 3, 0xffff, 0 | (3 << 8)]),
+  });
+  assert.equal(st.piece[3], 0xffff);
+  assert.equal(st.triMaterial[1], 2);
 });
 
 test("ClientState handles epoch mismatch resync-once, undrawn events, TOPO_DIFF parent interp, discontinuity, and latency probe", () => {

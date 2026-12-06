@@ -29,17 +29,28 @@ export class SurfaceBuffers {
 
     this.skinIndexCount = 0;
     this.interiorIndexCount = 0;
+
+    // Bitmask per vertex: bit 0 = used by skin tri, bit 1 = used by interior tri.
+    // Vertices with (flags === 3) sit on the sharp tear rim between skin and interior.
+    this.vertMatMask = new Uint8Array(maxVerts);
+    this.weldedVAttr = new Float32Array(maxVerts * 4);
   }
 
   /**
    * Rebuild material index buffers when TOPOLOGY or TOPO_DIFF changes.
+   * Also updates vertMatMask to mark sharp skin/interior rim vertices.
    * @param {Uint32Array} tri
    * @param {Uint8Array} triMaterial
    * @param {number} nTris
+   * @param {number} [nVerts]
    */
-  rebuildIndices(tri, triMaterial, nTris) {
+  rebuildIndices(tri, triMaterial, nTris, nVerts = this.maxVerts) {
     const skinIdx = this.skinIndices;
     const intIdx = this.interiorIndices;
+    const matMask = this.vertMatMask;
+    const clearN = Math.min(nVerts, this.maxVerts);
+    matMask.fill(0, 0, clearN);
+
     let si = 0;
     let ii = 0;
     for (let t = 0; t < nTris; t++) {
@@ -53,14 +64,74 @@ export class SurfaceBuffers {
         intIdx[ii++] = a;
         intIdx[ii++] = b;
         intIdx[ii++] = c;
+        if (a < this.maxVerts) matMask[a] |= 2;
+        if (b < this.maxVerts) matMask[b] |= 2;
+        if (c < this.maxVerts) matMask[c] |= 2;
       } else {
         skinIdx[si++] = a;
         skinIdx[si++] = b;
         skinIdx[si++] = c;
+        if (a < this.maxVerts) matMask[a] |= 1;
+        if (b < this.maxVerts) matMask[b] |= 1;
+        if (c < this.maxVerts) matMask[c] |= 1;
       }
     }
     this.skinIndexCount = si;
     this.interiorIndexCount = ii;
+  }
+
+  /**
+   * Average normalized VERTEX_ATTR channels (frost, soften, glue, damage in [0, 1])
+   * across each weld group so intact seams show zero attribute discontinuity.
+   * @param {Uint8Array} vattr
+   * @param {Uint32Array} weld
+   * @param {number} nVerts
+   */
+  updateWeldedVertexAttrs(vattr, weld, nVerts) {
+    const out = this.weldedVAttr;
+    const wc = this.weldCount;
+    const inv255 = 1.0 / 255.0;
+
+    for (let i = 0; i < nVerts; i++) {
+      wc[i] = 0;
+      const o = i * 4;
+      out[o] = 0;
+      out[o + 1] = 0;
+      out[o + 2] = 0;
+      out[o + 3] = 0;
+    }
+    for (let i = 0; i < nVerts; i++) {
+      const r = weld[i] < nVerts ? weld[i] : i;
+      const ro = r * 4;
+      const io = i * 4;
+      out[ro] += vattr[io] * inv255;
+      out[ro + 1] += vattr[io + 1] * inv255;
+      out[ro + 2] += vattr[io + 2] * inv255;
+      out[ro + 3] += vattr[io + 3] * inv255;
+      wc[r]++;
+    }
+    for (let i = 0; i < nVerts; i++) {
+      const c = wc[i];
+      if (c > 1) {
+        const inv = 1.0 / c;
+        const o = i * 4;
+        out[o] *= inv;
+        out[o + 1] *= inv;
+        out[o + 2] *= inv;
+        out[o + 3] *= inv;
+      }
+    }
+    for (let i = 0; i < nVerts; i++) {
+      const r = weld[i] < nVerts ? weld[i] : i;
+      if (r !== i) {
+        const ro = r * 4;
+        const io = i * 4;
+        out[io] = out[ro];
+        out[io + 1] = out[ro + 1];
+        out[io + 2] = out[ro + 2];
+        out[io + 3] = out[ro + 3];
+      }
+    }
   }
 
   /**
@@ -82,7 +153,7 @@ export class SurfaceBuffers {
       wp[o + 2] = 0;
     }
     for (let i = 0; i < nVerts; i++) {
-      const r = weld[i];
+      const r = weld[i] < nVerts ? weld[i] : i;
       const ro = r * 3;
       const io = i * 3;
       wp[ro] += srcPos[io];
@@ -101,7 +172,7 @@ export class SurfaceBuffers {
       }
     }
     for (let i = 0; i < nVerts; i++) {
-      const r = weld[i];
+      const r = weld[i] < nVerts ? weld[i] : i;
       if (r !== i) {
         const ro = r * 3;
         const io = i * 3;
@@ -163,9 +234,9 @@ function accumulateMaterialNormals(pos, weld, indices, indexCount, outNorm, nVer
     const ny = abz * acx - abx * acz;
     const nz = abx * acy - aby * acx;
 
-    const ra = weld[a] * 3;
-    const rb = weld[b] * 3;
-    const rc = weld[c] * 3;
+    const ra = (weld[a] < nVerts ? weld[a] : a) * 3;
+    const rb = (weld[b] < nVerts ? weld[b] : b) * 3;
+    const rc = (weld[c] < nVerts ? weld[c] : c) * 3;
 
     outNorm[ra] += nx;
     outNorm[ra + 1] += ny;
@@ -200,7 +271,7 @@ function accumulateMaterialNormals(pos, weld, indices, indexCount, outNorm, nVer
     }
   }
   for (let i = 0; i < nVerts; i++) {
-    const r = weld[i];
+    const r = weld[i] < nVerts ? weld[i] : i;
     if (r !== i) {
       const ro = r * 3;
       const io = i * 3;
@@ -209,4 +280,30 @@ function accumulateMaterialNormals(pos, weld, indices, indexCount, outNorm, nVer
       outNorm[io + 2] = outNorm[ro + 2];
     }
   }
+}
+
+/**
+ * Determine whether all surface vertices of a given body's part (e.g. "head")
+ * are parked (piece === 0xFFFF). Returns false if the part has at least one
+ * active (non-parked) vertex or if no vertices belong to that part.
+ *
+ * @param {Uint8Array} bodyArr
+ * @param {Uint8Array} partArr
+ * @param {Uint16Array} pieceArr
+ * @param {number} nVerts
+ * @param {number} bodyId
+ * @param {number} partId
+ * @returns {boolean}
+ */
+export function isBodyPartAllParked(bodyArr, partArr, pieceArr, nVerts, bodyId, partId) {
+  let found = 0;
+  for (let i = 0; i < nVerts; i++) {
+    if (bodyArr[i] === bodyId && partArr[i] === partId) {
+      found++;
+      if (pieceArr[i] !== 0xffff) {
+        return false;
+      }
+    }
+  }
+  return found > 0;
 }

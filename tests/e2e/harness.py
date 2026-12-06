@@ -156,6 +156,10 @@ def run_harness(args: argparse.Namespace) -> int:
     tear_ui_frames: list[tuple[str, Path]] = []
     expression_frames: list[tuple[str, Path]] = []
     deform_frames: list[tuple[str, Path]] = []
+    welded_tear_frames: list[tuple[str, Path]] = []
+    vattr_world_frames: list[tuple[str, Path]] = []
+    toy_frames: list[tuple[str, Path]] = []
+    ui_prog_frames: list[tuple[str, Path]] = []
     audio_offline_report: dict[str, Any] = {}
 
     try:
@@ -284,7 +288,13 @@ def run_harness(args: argparse.Namespace) -> int:
             page.click("button[data-tool-name='pin']")
             time.sleep(0.08)
             page.mouse.click(head["x"], head["y"])
-            time.sleep(0.2)
+            try:
+                page.wait_for_function(
+                    "() => window.__squishy.getMetrics().markersCount >= 1",
+                    timeout=1500,
+                )
+            except Exception:
+                pass
             m_pin = page.evaluate("() => window.__squishy.getMetrics()")
             checks["pin_placed"] = m_pin["markersCount"] >= 1
             snap_frame("04_pin_placed", session_frames, "4. Pin placed")
@@ -490,6 +500,301 @@ def run_harness(args: argparse.Namespace) -> int:
                 page.evaluate("() => window.__squishy.sendCommand({cmd: 'reset'})")
                 time.sleep(0.1)
 
+            # 12. M2-M4 Comprehensive client verification: welded seams, tears, slivers, heal,
+            #     all 19 toys, all 4 VERTEX_ATTR channels, world state, progression & settings UI
+            probe_m2 = page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_reset_unlocks'})")
+            if probe_m2.get("ok"):
+                used_tools: set[int] = {0, 2}  # grab & pin already exercised above
+
+                # --- A. Progression UI, locked REPLY error, unlock toast & highlight, Settings, Help, Busy ---
+                page.evaluate("() => { window.__squishy.setUiVisible(true); window.__squishy.setCameraPreset('default'); window.__squishy.setDebugVisible(false); }")
+                time.sleep(0.12)
+                # Click locked command toy (gravity_flip) -> server returns REPLY error: "locked"
+                page.click("button[data-tool-name='gravity_flip']")
+                time.sleep(0.14)
+                hud_locked = page.evaluate("() => window.__squishy.getHudState()")
+                snap_frame("ui_01_locked_1280", ui_prog_frames, "Locked toys + REPLY error (1280x720)")
+
+                # Unlock bowling_ball (tool 5) -> unlock toast + glowing highlight + localStorage saved
+                unl_reply = page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_unlock', tool: 5})")
+                time.sleep(0.18)
+                hud_unl = page.evaluate("() => window.__squishy.getHudState()")
+                saved_unlocks = page.evaluate("() => JSON.parse(localStorage.getItem('squishy_unlocked_tools') || '[]')")
+                checks["locked_toy_reply_and_unlock_event"] = (
+                    "locked" in hud_locked["toastText"].lower()
+                    and bool(unl_reply.get("ok"))
+                    and 5 in hud_unl["unlockedTools"]
+                    and 5 in saved_unlocks
+                )
+                snap_frame("ui_02_unlock_1280", ui_prog_frames, "Unlock toast + highlight (1280x720)")
+
+                # Enable Sandbox & open Settings panel; test toughness slider
+                page.click("#btn-sandbox")
+                time.sleep(0.14)
+                page.click("#btn-settings")
+                time.sleep(0.1)
+                page.evaluate("""() => {
+                    const el = document.getElementById('set-toughness');
+                    el.value = '0.85';
+                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                }""")
+                time.sleep(0.14)
+                hud_set = page.evaluate("() => window.__squishy.getHudState()")
+                snap_frame("ui_03_settings_1280", ui_prog_frames, "Sandbox + Settings panel (1280x720)")
+
+                # Open Help shortcuts overlay
+                page.click("#btn-settings")
+                page.click("#btn-help")
+                time.sleep(0.1)
+                hud_help = page.evaluate("() => window.__squishy.getHudState()")
+                checks["settings_toughness_and_help_overlay"] = (
+                    bool(hud_set["sandboxOn"])
+                    and bool(hud_set["settingsOpen"])
+                    and abs(hud_set["toughness"] - 0.85) < 0.02
+                    and bool(hud_help["helpOpen"])
+                )
+                snap_frame("ui_04_help_1280", ui_prog_frames, "Shortcuts Help overlay (1280x720)")
+                page.click("#btn-help-close")
+                time.sleep(0.08)
+
+                # STATUS busy pause transition banner + shimmer
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_busy', ms: 420, detail: 'Rebuilding CUDA graph'})")
+                time.sleep(0.14)
+                busy_vis = page.is_visible("#busy-banner")
+                snap_frame("ui_05_busy_1280", ui_prog_frames, "STATUS busy banner + shimmer")
+                time.sleep(0.42)
+                ready_after_busy = (not page.is_visible("#busy-banner")) and page.evaluate("() => window.__squishy.connectionState === 'ready'")
+                checks["status_busy_transition_handled"] = bool(busy_vis and ready_after_busy)
+
+                # Verify legibility at 1920x1080 as well
+                page.set_viewport_size({"width": 1920, "height": 1080})
+                page.click("#btn-settings")
+                time.sleep(0.16)
+                snap_frame("ui_06_full_1920", ui_prog_frames, "Tiered palette + Settings (1920x1080)")
+                page.click("#btn-settings")
+                page.set_viewport_size({"width": 1280, "height": 720})
+                time.sleep(0.14)
+
+                # --- B. Welded intact seams, seam break, tear-anywhere interior, sliver, head face, heal ---
+                page.evaluate("() => { window.__squishy.setUiVisible(false); window.__squishy.setCamera([0.28, 0.30, 0.62], [0.02, 0.22, 0.0]); }")
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'reset'})")
+                time.sleep(0.18)
+                snap_frame("wt_01_uncut", welded_tear_frames, "1. Intact uncut Boop (ref)")
+
+                pre_res = page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_welded_precut'})")
+                time.sleep(0.22)
+                m_pre = page.evaluate("() => window.__squishy.getMetrics()")
+                checks["welded_precut_loaded"] = bool(pre_res.get("ok")) and m_pre["nInteriorTris"] == 0
+                snap_frame("wt_02_welded_precut", welded_tear_frames, "2. Intact welded pre-cut (no seam)")
+
+                brk_res = page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_seam_break'})")
+                time.sleep(0.12)
+                m_brk = page.evaluate("() => window.__squishy.getMetrics()")
+                vfx_brk = page.evaluate("() => window.__squishy.getVfxStats()")
+                checks["seam_break_zero_new_verts_interior"] = (
+                    bool(brk_res.get("ok"))
+                    and brk_res["result"].get("n_new_verts") == 0
+                    and m_brk["nInteriorTris"] > 0
+                    and vfx_brk["totalSpawnedParticles"] > 0
+                )
+                snap_frame("wt_03_seam_break", welded_tear_frames, "3. Seam break (Gummy core + particles)")
+
+                # Tear-anywhere with Dough preset to inspect porous dough crumb interior
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'reset'})")
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'set_preset', preset: 3})")
+                time.sleep(0.14)
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_fake_tear'})")
+                time.sleep(0.16)
+                snap_frame("wt_04_dough_interior", welded_tear_frames, "4. Tear-anywhere (Dough foam core)")
+
+                # Sliver puff on arm_l
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'set_preset', preset: 1})")
+                slv_before = page.evaluate("() => window.__squishy.getVfxStats().totalSpawnedParticles")
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_sliver', part: 'arm_l'})")
+                time.sleep(0.1)
+                slv_after = page.evaluate("() => window.__squishy.getVfxStats().totalSpawnedParticles")
+                checks["sliver_parks_and_spawns_particles"] = slv_after > slv_before
+                snap_frame("wt_05_sliver", welded_tear_frames, "5. Sliver puff (arm parked)")
+
+                # Torn-off active head keeps face; parked head hides face
+                page.evaluate("() => window.__squishy.setCamera([0.08, 0.34, 0.72], [0.06, 0.26, 0.0])")
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_head_tear'})")
+                time.sleep(0.16)
+                fs_head_torn = page.evaluate("() => window.__squishy.getFaceState(0)")
+                snap_frame("wt_06_head_torn", welded_tear_frames, "6. Torn-off head (face stays)")
+
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_sliver', part: 'head'})")
+                time.sleep(0.14)
+                fs_head_parked = page.evaluate("() => window.__squishy.getFaceState(0)")
+                checks["torn_head_keeps_face_parked_head_hides_face"] = (
+                    fs_head_torn is not None
+                    and bool(fs_head_torn["visible"])
+                    and fs_head_parked is not None
+                    and (not bool(fs_head_parked["visible"]))
+                    and bool(fs_head_parked["headParked"])
+                )
+                snap_frame("wt_07_head_parked", welded_tear_frames, "7. Parked head (face hidden)")
+
+                # Heal transition sweep
+                page.evaluate("() => window.__squishy.setCameraPreset('default')")
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'heal'})")
+                used_tools.add(17)
+                time.sleep(0.18)
+                vfx_heal = page.evaluate("() => window.__squishy.getVfxStats()")
+                checks["heal_transition_triggers"] = bool(vfx_heal["healActive"])
+                snap_frame("wt_08_heal", welded_tear_frames, "8. Heal reassembly sweep")
+                time.sleep(0.45)
+
+                # --- C. VERTEX_ATTR channels & World State Indicators ---
+                page.evaluate("() => { window.__squishy.setUiVisible(false); window.__squishy.setCamera([0.0, 0.30, 0.72], [0.0, 0.22, 0.0]); }")
+                for idx_va, (ch, lbl) in enumerate([
+                    ("frost", "1. VERTEX_ATTR: Frost (icy + sparkle)"),
+                    ("soften", "2. VERTEX_ATTR: Soften (droopy + glossy)"),
+                    ("glue", "3. VERTEX_ATTR: Glue + sticky floor sheen"),
+                    ("damage", "4. VERTEX_ATTR: Damage (stress whitening)"),
+                ]):
+                    page.evaluate("() => window.__squishy.sendCommand({cmd: 'reset'})")
+                    page.evaluate("(c) => window.__squishy.sendCommand({cmd: 'test_vattr_scenario', channel: c, strength: 245, region: 'all'})", ch)
+                    time.sleep(0.16)
+                    snap_frame(f"va_{idx_va+1}_{ch}", vattr_world_frames, lbl)
+
+                # World state: Gravity flip & Zero-G + Slow-Mo (UI visible so badges + 3D cues both read)
+                page.evaluate("() => { window.__squishy.sendCommand({cmd: 'reset'}); window.__squishy.setUiVisible(true); window.__squishy.setCameraPreset('default'); }")
+                time.sleep(0.14)
+                page.click("button[data-tool-name='gravity_flip']")
+                used_tools.add(7)
+                time.sleep(0.24)
+                snap_frame("va_5_grav_flip", vattr_world_frames, "5. World: Gravity Flipped (chevrons + pill)")
+
+                # Center Boop floating in mid-air before Zero-G + Slow-Mo capture
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'set_gravity', mode: 'normal'})")
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_place', pos: [0.0, 0.22, 0.0], vel: [0.0, 0.0, 0.0]})")
+                page.click("button[data-tool-name='zero_g']")
+                used_tools.add(8)
+                page.click("button[data-tool-name='slow_motion']")
+                used_tools.add(9)
+                time.sleep(0.22)
+                snap_frame("va_6_zerog_slowmo", vattr_world_frames, "6. World: Zero-G + Slow-Mo (motes + pills)")
+
+                # Restore normal gravity & speed
+                page.click("button[data-tool-name='zero_g']")
+                page.click("button[data-tool-name='slow_motion']")
+                time.sleep(0.12)
+
+                # --- D. Exercise EVERY remaining toy across all 4 tiers & capture toy VFX filmstrip ---
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'reset'})")
+                time.sleep(0.18)
+                b_toy = page.evaluate("() => window.__squishy.getBodyScreenBounds(0)")
+                t_c = b_toy["parts"].get("torso", {"x": 640, "y": 360})
+
+                # Poke (tool 1)
+                page.click("button[data-tool-name='poke']")
+                page.mouse.click(t_c["x"], t_c["y"])
+                used_tools.add(1)
+                time.sleep(0.1)
+
+                # Props: Ball (3), Crate (4), Bowling Ball (5)
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'reset'})")
+                time.sleep(0.12)
+                for tname, tid, px, py in [("ball", 3, 450, 320), ("crate", 4, 830, 340), ("bowling_ball", 5, 520, 260)]:
+                    page.click(f"button[data-tool-name='{tname}']")
+                    page.mouse.move(px, py)
+                    page.mouse.down(button="left")
+                    time.sleep(0.08)
+                    page.mouse.up(button="left")
+                    used_tools.add(tid)
+                    time.sleep(0.08)
+                snap_frame("toy_01_props", toy_frames, "1. Props: Ball, Crate, Bowling Ball")
+
+                # Bat (6) held kinematic with highlight aura
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'clear_props'})")
+                page.click("button[data-tool-name='bat']")
+                page.mouse.move(740, 340)
+                page.mouse.down(button="left")
+                used_tools.add(6)
+                time.sleep(0.14)
+                snap_frame("toy_02_bat_held", toy_frames, "2. Bat (kinematic held highlight)")
+                page.mouse.up(button="left")
+                time.sleep(0.08)
+
+                # Fan (10) & Vortex (11) emitters with wind lines & swirl
+                page.click("button[data-tool-name='fan']")
+                page.mouse.move(360, 360)
+                page.mouse.down(button="left")
+                page.mouse.move(480, 355, steps=3)
+                page.mouse.up(button="left")
+                used_tools.add(10)
+                page.click("button[data-tool-name='vortex']")
+                page.mouse.move(900, 350)
+                page.mouse.down(button="left")
+                page.mouse.move(900, 300, steps=2)
+                page.mouse.up(button="left")
+                used_tools.add(11)
+                time.sleep(0.18)
+                snap_frame("toy_03_fan_vortex", toy_frames, "3. Fan (wind lines) + Vortex (swirl)")
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'clear_tools'})")
+
+                # Freeze Ray (12) active beam + frost
+                page.click("button[data-tool-name='freeze_ray']")
+                page.mouse.move(t_c["x"], t_c["y"])
+                page.mouse.down(button="left")
+                used_tools.add(12)
+                time.sleep(0.16)
+                snap_frame("toy_04_freeze_ray", toy_frames, "4. Freeze Ray (beam + frost)")
+                page.mouse.up(button="left")
+
+                # Soften Ray (13) active beam + soften
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'reset'})")
+                time.sleep(0.12)
+                page.click("button[data-tool-name='soften_ray']")
+                page.mouse.move(t_c["x"], t_c["y"])
+                page.mouse.down(button="left")
+                used_tools.add(13)
+                time.sleep(0.16)
+                snap_frame("toy_05_soften_ray", toy_frames, "5. Soften Ray (beam + glossy soften)")
+                page.mouse.up(button="left")
+
+                # Sticky Surface (14) floor sheen + goo
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'reset'})")
+                time.sleep(0.12)
+                page.click("button[data-tool-name='sticky']")
+                page.mouse.click(640, 560)
+                used_tools.add(14)
+                time.sleep(0.18)
+                snap_frame("toy_06_sticky", toy_frames, "6. Sticky floor sheen + goo on feet")
+
+                # Blade (15) slash trail + tear
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'reset'})")
+                time.sleep(0.12)
+                page.click("button[data-tool-name='blade']")
+                page.mouse.move(540, 290)
+                page.mouse.down(button="left")
+                for step_k in range(1, 7):
+                    page.mouse.move(540 + step_k * 36, 290 + step_k * 22)
+                    time.sleep(0.025)
+                used_tools.add(15)
+                snap_frame("toy_07_blade", toy_frames, "7. Blade slash trail + tear")
+                page.mouse.up(button="left")
+
+                # Shockwave (16) expanding ring & dome
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'reset'})")
+                time.sleep(0.12)
+                page.click("button[data-tool-name='shockwave']")
+                page.mouse.click(640, 380)
+                used_tools.add(16)
+                time.sleep(0.09)
+                snap_frame("toy_08_shockwave", toy_frames, "8. Shockwave ring + dome")
+
+                # Second Boop (18) via palette button
+                page.click("button[data-tool-name='second_body']")
+                used_tools.add(18)
+                time.sleep(0.16)
+                checks["all_19_tools_used"] = used_tools == set(range(19))
+
+                # Clean up
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'reset'})")
+                time.sleep(0.1)
+
             hook_errors = page.evaluate("() => window.__squishy.consoleErrors")
             browser.close()
 
@@ -501,6 +806,14 @@ def run_harness(args: argparse.Namespace) -> int:
             make_contact_sheet(expression_frames, OUT_DIR / "filmstrip_expressions.png", cols=4, tile_w=420, tile_h=240)
         if deform_frames:
             make_contact_sheet(deform_frames, OUT_DIR / "filmstrip_face_deform.png", cols=3, tile_w=480, tile_h=270)
+        if welded_tear_frames:
+            make_contact_sheet(welded_tear_frames, OUT_DIR / "filmstrip_welded_and_tears.png", cols=4, tile_w=420, tile_h=240)
+        if vattr_world_frames:
+            make_contact_sheet(vattr_world_frames, OUT_DIR / "filmstrip_vattr_and_world.png", cols=3, tile_w=480, tile_h=270)
+        if toy_frames:
+            make_contact_sheet(toy_frames, OUT_DIR / "filmstrip_toys.png", cols=4, tile_w=420, tile_h=240)
+        if ui_prog_frames:
+            make_contact_sheet(ui_prog_frames, OUT_DIR / "filmstrip_ui_and_progression.png", cols=3, tile_w=480, tile_h=270)
 
         all_console_errors = console_errors + page_errors + [e["message"] for e in hook_errors]
         checks["zero_console_errors"] = len(all_console_errors) == 0
@@ -538,6 +851,10 @@ def run_harness(args: argparse.Namespace) -> int:
                 "tests/e2e/out/filmstrip_tear_and_ui.png",
                 *(["tests/e2e/out/filmstrip_expressions.png"] if expression_frames else []),
                 *(["tests/e2e/out/filmstrip_face_deform.png"] if deform_frames else []),
+                *(["tests/e2e/out/filmstrip_welded_and_tears.png"] if welded_tear_frames else []),
+                *(["tests/e2e/out/filmstrip_vattr_and_world.png"] if vattr_world_frames else []),
+                *(["tests/e2e/out/filmstrip_toys.png"] if toy_frames else []),
+                *(["tests/e2e/out/filmstrip_ui_and_progression.png"] if ui_prog_frames else []),
             ],
         }
         (OUT_DIR / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

@@ -1,20 +1,30 @@
 /**
  * Three.js WebGL2 scene for Squishy Studio:
  * - Toy lab room (2.4 x 1.6 x 1.5 m, crisp grid floor, studio lighting, soft shadows,
- *   camera-side wall z = +0.8 not drawn).
- * - Boop dual-material soft body (skin + torn interior, pre-allocated once to HELLO.limits,
- *   client-computed smooth normals honoring weld groups and sharp material rims).
- * - Anchor-driven expressive face rig(s).
- * - Props (sphere, rounded box, capsule) from SCENE & SNAPSHOT.
- * - Markers (pin, grab, anchor, fan, vortex, ray hit) from SNAPSHOT.
- * - Zero-latency local cursor and held-tool gizmo.
- * - Local orbit/zoom camera + fixed filmstrip camera presets.
+ *   camera-side wall z = +0.8 not drawn, glossy sticky-plane sheen overlays).
+ * - Boop dual-material soft body (skin + procedural rest_pos foam/gummy interior core,
+ *   pre-allocated once to HELLO.limits, client-computed smooth normals honoring weld
+ *   groups and sharp skin/interior rims, VERTEX_ATTR shading for frost/soften/glue/damage).
+ * - Anchor-driven expressive face rig(s) that follow detached heads and hide if parked.
+ * - Distinct styled props (ball, crate, bowling ball, bat, test) with spawn/remove VFX
+ *   and held-prop highlight.
+ * - Animated snapshot markers (pin, grab, anchor, fan wind lines, vortex swirl, ray beams).
+ * - Zero-latency local cursor & per-tool gizmo for all 14 pointer tools + blade slash trail.
+ * - Pooled tear particles, sliver puffs, shockwaves, heal sweep, and STATUS busy shimmer.
  */
 
 import * as THREE from "../vendor/three/three.module.min.js";
 import { BoopFaceRig } from "./face_rig.js";
-import { SurfaceBuffers } from "./normals.js";
-import { MARKER_KIND } from "./protocol.js";
+import {
+  MarkerPoolRig,
+  ToolCursorRig,
+  createStickyPlaneTexture,
+  createStyledPropMesh,
+  updatePropVisuals,
+} from "./gizmos.js";
+import { SurfaceBuffers, isBodyPartAllParked } from "./normals.js";
+import { EVENT_TYPE } from "./protocol.js";
+import { StudioVfx } from "./vfx.js";
 
 export const CAMERA_PRESETS = Object.freeze({
   default: { pos: [0.0, 0.42, 1.32], target: [0.0, 0.23, 0.0] },
@@ -27,11 +37,11 @@ export const CAMERA_PRESETS = Object.freeze({
   tear: { pos: [0.34, 0.32, 0.62], target: [0.06, 0.22, 0.0] },
 });
 
-const PRESET_STYLES = {
+export const PRESET_STYLES = Object.freeze({
   0: {
     // Jelly
     skin: 0x38d9a9,
-    interior: 0x0f8a6d,
+    interior: 0x109878,
     roughness: 0.18,
     metalness: 0.02,
     clearcoat: 0.85,
@@ -49,7 +59,7 @@ const PRESET_STYLES = {
   2: {
     // Rubber
     skin: 0x4f86f7,
-    interior: 0x24479e,
+    interior: 0x264ba8,
     roughness: 0.46,
     metalness: 0.02,
     clearcoat: 0.25,
@@ -64,59 +74,12 @@ const PRESET_STYLES = {
     clearcoat: 0.0,
     clearcoatRoughness: 0.9,
   },
-};
+});
 
 const _vA = new THREE.Vector3();
-const _vB = new THREE.Vector3();
-const _vC = new THREE.Vector3();
 const _vR = new THREE.Vector3();
 const _vU = new THREE.Vector3();
 const _vF = new THREE.Vector3();
-const _quat = new THREE.Quaternion();
-const _up = new THREE.Vector3(0, 1, 0);
-
-/**
- * Create a rounded box BufferGeometry whose half-extents (hx, hy, hz) include `round`.
- * @param {number} hx
- * @param {number} hy
- * @param {number} hz
- * @param {number} round
- */
-function createRoundedBoxGeometry(hx, hy, hz, round) {
-  const r = Math.min(Math.max(0, round || 0), hx * 0.95, hy * 0.95, hz * 0.95);
-  if (r <= 1e-4) {
-    return new THREE.BoxGeometry(hx * 2, hy * 2, hz * 2);
-  }
-  const segs = 10;
-  const geo = new THREE.BoxGeometry(hx * 2, hy * 2, hz * 2, segs, segs, segs);
-  const pos = geo.attributes.position;
-  const norm = geo.attributes.normal;
-  const ix = Math.max(0, hx - r);
-  const iy = Math.max(0, hy - r);
-  const iz = Math.max(0, hz - r);
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    const cx = Math.max(-ix, Math.min(ix, x));
-    const cy = Math.max(-iy, Math.min(iy, y));
-    const cz = Math.max(-iz, Math.min(iz, z));
-    let dx = x - cx;
-    let dy = y - cy;
-    let dz = z - cz;
-    const len = Math.hypot(dx, dy, dz);
-    if (len > 1e-6) {
-      dx /= len;
-      dy /= len;
-      dz /= len;
-      pos.setXYZ(i, cx + dx * r, cy + dy * r, cz + dz * r);
-      norm.setXYZ(i, dx, dy, dz);
-    }
-  }
-  pos.needsUpdate = true;
-  norm.needsUpdate = true;
-  return geo;
-}
 
 /**
  * Generate a crisp procedural studio grid texture for the 2.4 m x 1.6 m floor.
@@ -127,18 +90,16 @@ function createFloorTexture(roomW, roomD) {
   canvas.height = 800;
   const ctx = canvas.getContext("2d");
 
-  // Warm-cool studio alabaster mat base
   const grad = ctx.createRadialGradient(600, 400, 40, 600, 400, 680);
   grad.addColorStop(0, "#f2f5f9");
   grad.addColorStop(1, "#dde4ee");
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  const pxPerM = canvas.width / roomW; // 500 px / m
-  const minorStep = 0.05 * pxPerM; // 25 px
-  const majorStep = 0.2 * pxPerM; // 100 px
+  const pxPerM = canvas.width / roomW;
+  const minorStep = 0.05 * pxPerM;
+  const majorStep = 0.2 * pxPerM;
 
-  // Minor grid lines (5 cm)
   ctx.strokeStyle = "rgba(130, 150, 175, 0.22)";
   ctx.lineWidth = 1;
   ctx.beginPath();
@@ -152,7 +113,6 @@ function createFloorTexture(roomW, roomD) {
   }
   ctx.stroke();
 
-  // Major grid lines (20 cm)
   ctx.strokeStyle = "rgba(95, 118, 148, 0.42)";
   ctx.lineWidth = 1.5;
   ctx.beginPath();
@@ -166,7 +126,6 @@ function createFloorTexture(roomW, roomD) {
   }
   ctx.stroke();
 
-  // Subtle center studio ring & crosshairs for depth reading
   ctx.strokeStyle = "rgba(85, 115, 155, 0.35)";
   ctx.lineWidth = 2;
   ctx.beginPath();
@@ -179,7 +138,6 @@ function createFloorTexture(roomW, roomD) {
   ctx.arc(canvas.width / 2, canvas.height / 2, 0.5 * pxPerM, 0, Math.PI * 2);
   ctx.stroke();
 
-  // Room perimeter frame
   ctx.strokeStyle = "rgba(85, 110, 140, 0.55)";
   ctx.lineWidth = 6;
   ctx.strokeRect(3, 3, canvas.width - 6, canvas.height - 6);
@@ -207,7 +165,6 @@ function createWallTexture() {
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 512, 512);
 
-  // Subtle lab wall seam lines
   ctx.strokeStyle = "rgba(120, 140, 168, 0.16)";
   ctx.lineWidth = 2;
   ctx.beginPath();
@@ -222,6 +179,206 @@ function createWallTexture() {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
+}
+
+/**
+ * Create the skin MeshPhysicalMaterial with custom VERTEX_ATTR shader injection:
+ * - frost (x): icy cyan-white shift + crystalline sparkles
+ * - soften (y): glossy melty sheen + low roughness
+ * - glue (z): tacky lime-chartreuse goo patches + wet gloss
+ * - damage (w): chalky stress whitening warning before a tear
+ */
+function createSkinMaterial(uniforms) {
+  const style = PRESET_STYLES[1];
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: style.skin,
+    vertexColors: true,
+    roughness: style.roughness,
+    metalness: style.metalness,
+    clearcoat: style.clearcoat,
+    clearcoatRoughness: style.clearcoatRoughness,
+  });
+  mat.customProgramCacheKey = () => "squishy_skin_vattr_v1";
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = uniforms.uTime;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+attribute vec3 aRestPos;
+attribute vec4 aVAttr;
+varying vec3 vRestPos;
+varying vec4 vVAttr;`
+      )
+      .replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+vRestPos = aRestPos;
+vVAttr = aVAttr;`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+varying vec3 vRestPos;
+varying vec4 vVAttr;
+uniform float uTime;
+float squishyGyroid(vec3 p) {
+  return sin(p.x) * cos(p.y) + sin(p.y) * cos(p.z) + sin(p.z) * cos(p.x);
+}`
+      )
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+{
+  float frost = clamp(vVAttr.x, 0.0, 1.0);
+  float soften = clamp(vVAttr.y, 0.0, 1.0);
+  float glue = clamp(vVAttr.z, 0.0, 1.0);
+  float damage = clamp(vVAttr.w, 0.0, 1.0);
+
+  if (frost > 0.005) {
+    float iceGrain = 0.5 + 0.5 * squishyGyroid(vRestPos * 140.0);
+    vec3 frostCol = mix(vec3(0.72, 0.93, 1.0), vec3(0.95, 0.99, 1.0), iceGrain);
+    diffuseColor.rgb = mix(diffuseColor.rgb, frostCol, frost * 0.80);
+  }
+  if (soften > 0.005) {
+    float meltWave = 0.5 + 0.5 * squishyGyroid(vRestPos * 55.0 + vec3(0.0, uTime * 1.1, 0.0));
+    vec3 softCol = mix(vec3(1.0, 0.72, 0.84), vec3(1.0, 0.86, 0.76), meltWave);
+    diffuseColor.rgb = mix(diffuseColor.rgb, softCol, soften * 0.54);
+  }
+  if (glue > 0.005) {
+    float gooBlob = smoothstep(-0.35, 0.55, squishyGyroid(vRestPos * 85.0) + glue * 0.9);
+    vec3 gooCol = mix(vec3(0.54, 0.86, 0.14), vec3(0.78, 0.98, 0.34), gooBlob);
+    diffuseColor.rgb = mix(diffuseColor.rgb, gooCol, glue * (0.58 + 0.28 * gooBlob));
+  }
+  if (damage > 0.005) {
+    float craze = 0.5 + 0.5 * squishyGyroid(vRestPos * 185.0);
+    float whiteAmt = smoothstep(0.04, 0.95, damage) * (0.74 + 0.22 * craze);
+    vec3 stressWhite = vec3(0.98, 0.96, 0.95);
+    diffuseColor.rgb = mix(diffuseColor.rgb, stressWhite, clamp(whiteAmt, 0.0, 0.93));
+  }
+}`
+      )
+      .replace(
+        "#include <roughnessmap_fragment>",
+        `#include <roughnessmap_fragment>
+{
+  float frost = clamp(vVAttr.x, 0.0, 1.0);
+  float soften = clamp(vVAttr.y, 0.0, 1.0);
+  float glue = clamp(vVAttr.z, 0.0, 1.0);
+  float damage = clamp(vVAttr.w, 0.0, 1.0);
+  roughnessFactor = mix(roughnessFactor, 0.16, frost * 0.7);
+  roughnessFactor = mix(roughnessFactor, 0.06, soften * 0.9);
+  roughnessFactor = mix(roughnessFactor, 0.08, glue * 0.85);
+  roughnessFactor = mix(roughnessFactor, 0.74, damage * 0.65);
+}`
+      )
+      .replace(
+        "#include <emissivemap_fragment>",
+        `#include <emissivemap_fragment>
+{
+  float frost = clamp(vVAttr.x, 0.0, 1.0);
+  float soften = clamp(vVAttr.y, 0.0, 1.0);
+  float damage = clamp(vVAttr.w, 0.0, 1.0);
+  if (frost > 0.05) {
+    vec3 cellId = floor(vRestPos * 220.0);
+    float h = fract(sin(dot(cellId, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+    float twinkle = 0.5 + 0.5 * sin(uTime * 5.0 + h * 40.0);
+    float glint = step(0.84, h) * twinkle * frost;
+    totalEmissiveRadiance += vec3(0.55, 0.88, 1.0) * (glint * 0.65 + frost * 0.08);
+  }
+  if (soften > 0.05) {
+    totalEmissiveRadiance += vec3(0.28, 0.12, 0.18) * soften * 0.32;
+  }
+  if (damage > 0.55) {
+    float warn = smoothstep(0.55, 1.0, damage) * (0.65 + 0.35 * sin(uTime * 8.0));
+    totalEmissiveRadiance += vec3(0.22, 0.20, 0.19) * warn;
+  }
+}`
+      );
+  };
+  return mat;
+}
+
+/**
+ * Create the interior MeshPhysicalMaterial for torn faces (`tri_material == 1`):
+ * procedural 3D foam/gummy core driven by `rest_pos`, tinted by preset, crisp rim.
+ */
+function createInteriorMaterial(uniforms) {
+  const style = PRESET_STYLES[1];
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: style.interior,
+    vertexColors: true,
+    roughness: 0.26,
+    metalness: 0.0,
+    clearcoat: 0.58,
+    clearcoatRoughness: 0.2,
+    side: THREE.DoubleSide,
+  });
+  mat.customProgramCacheKey = () => "squishy_interior_foam_v1";
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uPresetId = uniforms.uPresetId;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+attribute vec3 aRestPos;
+attribute vec4 aVAttr;
+varying vec3 vRestPos;
+varying vec4 vVAttr;`
+      )
+      .replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+vRestPos = aRestPos;
+vVAttr = aVAttr;`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+varying vec3 vRestPos;
+varying vec4 vVAttr;
+uniform float uPresetId;
+float squishyGyroidInt(vec3 p) {
+  return sin(p.x) * cos(p.y) + sin(p.y) * cos(p.z) + sin(p.z) * cos(p.x);
+}`
+      )
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+{
+  float g1 = squishyGyroidInt(vRestPos * 95.0);
+  float g2 = squishyGyroidInt(vRestPos * 215.0 + vec3(1.7, 3.1, 2.3));
+  float cell = smoothstep(-0.75, 0.85, g1 * 0.62 + g2 * 0.38);
+  float pore = smoothstep(0.55, 1.15, abs(g1) * 0.45 + abs(g2) * 0.55);
+  float coreDepth = 1.0 - clamp(length(vRestPos.xz) / 0.11, 0.0, 1.0);
+
+  vec3 darkCore = diffuseColor.rgb * (0.58 + 0.14 * coreDepth);
+  vec3 brightFoam = diffuseColor.rgb * 1.34 + vec3(0.08, 0.06, 0.06);
+  vec3 coreRgb = mix(darkCore, brightFoam, cell);
+  coreRgb *= mix(1.0, 0.70, pore * (uPresetId > 2.5 ? 0.95 : 0.65));
+
+  float frost = clamp(vVAttr.x, 0.0, 1.0);
+  if (frost > 0.01) {
+    coreRgb = mix(coreRgb, vec3(0.74, 0.93, 1.0), frost * 0.55);
+  }
+  diffuseColor.rgb = coreRgb;
+}`
+      )
+      .replace(
+        "#include <roughnessmap_fragment>",
+        `#include <roughnessmap_fragment>
+{
+  float g1 = squishyGyroidInt(vRestPos * 95.0);
+  float g2 = squishyGyroidInt(vRestPos * 215.0 + vec3(1.7, 3.1, 2.3));
+  float pore = smoothstep(0.55, 1.15, abs(g1) * 0.45 + abs(g2) * 0.55);
+  float baseR = uPresetId < 0.5 ? 0.16 : (uPresetId < 1.5 ? 0.24 : (uPresetId < 2.5 ? 0.52 : 0.84));
+  roughnessFactor = clamp(baseR + pore * 0.24, 0.08, 0.96);
+}`
+      );
+  };
+  return mat;
 }
 
 export class StudioScene {
@@ -273,6 +430,12 @@ export class StudioScene {
     this._setupLights();
     this._buildRoom();
 
+    // Shared shader uniforms (zero per-frame allocation)
+    this.shaderUniforms = {
+      uTime: { value: 0 },
+      uPresetId: { value: 1 },
+    };
+
     // Soft-body buffers & meshes (allocated once on HELLO)
     /** @type {SurfaceBuffers | null} */
     this.surfaceBuffers = null;
@@ -288,32 +451,23 @@ export class StudioScene {
     this.skinColors = null;
     /** @type {Float32Array | null} */
     this.interiorColors = null;
+    /** @type {Float32Array | null} */
+    this.restPosBuf = null;
     this.currentPreset = 1;
+    this.activeToolId = 0;
 
-    this.skinMaterial = new THREE.MeshPhysicalMaterial({
-      color: PRESET_STYLES[1].skin,
-      vertexColors: true,
-      roughness: PRESET_STYLES[1].roughness,
-      metalness: PRESET_STYLES[1].metalness,
-      clearcoat: PRESET_STYLES[1].clearcoat,
-      clearcoatRoughness: PRESET_STYLES[1].clearcoatRoughness,
-    });
-    this.interiorMaterial = new THREE.MeshPhysicalMaterial({
-      color: PRESET_STYLES[1].interior,
-      vertexColors: true,
-      roughness: 0.24,
-      metalness: 0.0,
-      clearcoat: 0.65,
-      clearcoatRoughness: 0.18,
-      side: THREE.DoubleSide,
-    });
+    this.skinMaterial = createSkinMaterial(this.shaderUniforms);
+    this.interiorMaterial = createInteriorMaterial(this.shaderUniforms);
 
     // Face rigs (pre-allocated pool up to max_bodies, keyed by buddy body id)
     /** @type {BoopFaceRig[]} */
     this.faceRigs = [];
     /** @type {Map<number, BoopFaceRig>} */
     this.faceRigByBodyId = new Map();
+    /** @type {Map<number, boolean>} */
+    this.headParkedByBodyId = new Map();
     this._bodySnapMap = new Map();
+    this._bodyCenter = [0, 0.21, 0];
     this._pointerRayOrigin = new Float32Array(3);
     this._pointerRayDir = new Float32Array(3);
     this._hasPointerRay = false;
@@ -323,16 +477,27 @@ export class StudioScene {
     // Props
     this.propGroup = new THREE.Group();
     this.propMeshes = new Map();
+    this._seenProps = new Set();
     this.scene.add(this.propGroup);
 
-    // Markers (pooled)
-    this.markerGroup = new THREE.Group();
-    this.scene.add(this.markerGroup);
-    this.markerPool = [];
+    // Animated snapshot markers (pin, grab, anchor, fan, vortex, ray hit)
+    this.markerRig = new MarkerPoolRig();
+    this.scene.add(this.markerRig.group);
 
-    // Zero-latency local cursor + held tool gizmo
-    this.cursorGroup = this._createCursorGizmo();
-    this.scene.add(this.cursorGroup);
+    // Zero-latency local cursor + per-tool gizmo for all 14 pointer tools
+    this.cursorRig = new ToolCursorRig();
+    this.scene.add(this.cursorRig.group);
+    this._cursorState = {
+      visible: false,
+      worldPos: [0, 0.2, 0],
+      acting: false,
+      toolId: 0,
+      modifiers: 0,
+    };
+
+    // Pooled VFX (tear bursts, sliver puffs, shockwaves, heal sweep, blade trail, gravity cues)
+    this.vfx = new StudioVfx();
+    this.scene.add(this.vfx.group);
   }
 
   _readRendererInfo() {
@@ -421,7 +586,7 @@ export class StudioScene {
     ceiling.position.set(cx, this.roomMax[1], cz);
     this.roomGroup.add(ceiling);
 
-    // Recessed studio ceiling softboxes (purely decorative)
+    // Recessed studio ceiling softboxes
     const panelMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     for (const sx of [-0.48, 0.48]) {
       const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.42), panelMat);
@@ -452,66 +617,46 @@ export class StudioScene {
 
     // Plane 5 (front wall z = roomMax[2]) is deliberately NOT drawn (§2.9).
 
-    // Subtle corner trim lines for depth clarity
     const lineMat = new THREE.LineBasicMaterial({ color: 0xb4c2d4 });
     const cornerPts = [
-      // Back-left vertical
       new THREE.Vector3(this.roomMin[0], this.roomMin[1], this.roomMin[2]),
       new THREE.Vector3(this.roomMin[0], this.roomMax[1], this.roomMin[2]),
-      // Back-right vertical
       new THREE.Vector3(this.roomMax[0], this.roomMin[1], this.roomMin[2]),
       new THREE.Vector3(this.roomMax[0], this.roomMax[1], this.roomMin[2]),
-      // Back-bottom horizontal
       new THREE.Vector3(this.roomMin[0], this.roomMin[1] + 0.001, this.roomMin[2]),
       new THREE.Vector3(this.roomMax[0], this.roomMin[1] + 0.001, this.roomMin[2]),
     ];
-    this.roomGroup.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(cornerPts), lineMat));
+    this.roomGroup.add(
+      new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(cornerPts), lineMat)
+    );
 
-    // Sticky-surface overlays (hidden until plane id appears in SCENE.sticky_surfaces)
+    // Glossy sticky-surface sheen overlays (hidden until plane id appears in SCENE.sticky_surfaces)
     const stickyMat = new THREE.MeshPhysicalMaterial({
-      color: 0xa3e635,
-      roughness: 0.15,
+      color: 0xffffff,
+      map: createStickyPlaneTexture(),
+      roughness: 0.12,
+      metalness: 0.02,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.06,
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.78,
       depthWrite: false,
     });
     const specs = [
-      { id: 0, w, h: d, pos: [cx, this.roomMin[1] + 0.002, cz], rot: [-Math.PI / 2, 0, 0] },
-      { id: 1, w, h: d, pos: [cx, this.roomMax[1] - 0.002, cz], rot: [Math.PI / 2, 0, 0] },
-      { id: 2, w: d, h, pos: [this.roomMin[0] + 0.002, cy, cz], rot: [0, Math.PI / 2, 0] },
-      { id: 3, w: d, h, pos: [this.roomMax[0] - 0.002, cy, cz], rot: [0, -Math.PI / 2, 0] },
-      { id: 4, w, h, pos: [cx, cy, this.roomMin[2] + 0.002], rot: [0, 0, 0] },
+      { id: 0, w, h: d, pos: [cx, this.roomMin[1] + 0.003, cz], rot: [-Math.PI / 2, 0, 0] },
+      { id: 1, w, h: d, pos: [cx, this.roomMax[1] - 0.003, cz], rot: [Math.PI / 2, 0, 0] },
+      { id: 2, w: d, h, pos: [this.roomMin[0] + 0.003, cy, cz], rot: [0, Math.PI / 2, 0] },
+      { id: 3, w: d, h, pos: [this.roomMax[0] - 0.003, cy, cz], rot: [0, -Math.PI / 2, 0] },
+      { id: 4, w, h, pos: [cx, cy, this.roomMin[2] + 0.003], rot: [0, 0, 0] },
     ];
     for (const s of specs) {
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(s.w - 0.04, s.h - 0.04), stickyMat);
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(s.w - 0.03, s.h - 0.03), stickyMat);
       m.position.set(...s.pos);
       m.rotation.set(...s.rot);
       m.visible = false;
       this.roomGroup.add(m);
       this.stickyMeshes.set(s.id, m);
     }
-  }
-
-  _createCursorGizmo() {
-    const g = new THREE.Group();
-    g.visible = false;
-
-    const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(0.024, 0.0028, 10, 28),
-      new THREE.MeshBasicMaterial({ color: 0x2563eb, transparent: true, opacity: 0.85, depthTest: false })
-    );
-    ring.renderOrder = 20;
-    g.add(ring);
-
-    const dot = new THREE.Mesh(
-      new THREE.SphereGeometry(0.006, 12, 10),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false })
-    );
-    dot.renderOrder = 21;
-    g.add(dot);
-
-    g.userData = { ring, dot };
-    return g;
   }
 
   /**
@@ -547,9 +692,13 @@ export class StudioScene {
       this.surfaceBuffers = new SurfaceBuffers(maxVerts, maxTris);
       this.skinColors = new Float32Array(maxVerts * 3).fill(1.0);
       this.interiorColors = new Float32Array(maxVerts * 3).fill(1.0);
+      this.restPosBuf = new Float32Array(maxVerts * 3);
 
       const sharedPosAttr = new THREE.BufferAttribute(this.surfaceBuffers.weldedPos, 3);
       sharedPosAttr.setUsage(THREE.DynamicDrawUsage);
+      const sharedRestAttr = new THREE.BufferAttribute(this.restPosBuf, 3);
+      const sharedVAttr = new THREE.BufferAttribute(this.surfaceBuffers.weldedVAttr, 4);
+      sharedVAttr.setUsage(THREE.DynamicDrawUsage);
 
       this.skinGeo = new THREE.BufferGeometry();
       this.skinGeo.setAttribute("position", sharedPosAttr);
@@ -557,6 +706,8 @@ export class StudioScene {
       skinNormAttr.setUsage(THREE.DynamicDrawUsage);
       this.skinGeo.setAttribute("normal", skinNormAttr);
       this.skinGeo.setAttribute("color", new THREE.BufferAttribute(this.skinColors, 3));
+      this.skinGeo.setAttribute("aRestPos", sharedRestAttr);
+      this.skinGeo.setAttribute("aVAttr", sharedVAttr);
       this.skinGeo.setIndex(new THREE.BufferAttribute(this.surfaceBuffers.skinIndices, 1));
       this.skinGeo.setDrawRange(0, 0);
       this.skinGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.5, 0), 3.0);
@@ -567,6 +718,8 @@ export class StudioScene {
       intNormAttr.setUsage(THREE.DynamicDrawUsage);
       this.interiorGeo.setAttribute("normal", intNormAttr);
       this.interiorGeo.setAttribute("color", new THREE.BufferAttribute(this.interiorColors, 3));
+      this.interiorGeo.setAttribute("aRestPos", sharedRestAttr);
+      this.interiorGeo.setAttribute("aVAttr", sharedVAttr);
       this.interiorGeo.setIndex(new THREE.BufferAttribute(this.surfaceBuffers.interiorIndices, 1));
       this.interiorGeo.setDrawRange(0, 0);
       this.interiorGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.5, 0), 3.0);
@@ -584,7 +737,6 @@ export class StudioScene {
       this.scene.add(this.skinMesh, this.interiorMesh);
     }
 
-    // Ensure enough reactive face rigs (pre-allocated once with distinct blink seeds)
     while (this.faceRigs.length < maxBodies) {
       const rig = new BoopFaceRig(1337 + this.faceRigs.length * 7919);
       this.faceRigs.push(rig);
@@ -617,7 +769,7 @@ export class StudioScene {
     for (const p of sceneMsg.props || []) {
       liveIds.add(p.id);
       if (!this.propMeshes.has(p.id)) {
-        const mesh = this._createPropMesh(p);
+        const mesh = createStyledPropMesh(p);
         mesh.visible = false;
         this.propGroup.add(mesh);
         this.propMeshes.set(p.id, mesh);
@@ -628,40 +780,16 @@ export class StudioScene {
         this.propGroup.remove(mesh);
         mesh.geometry.dispose();
         mesh.material.dispose();
+        if (mesh.userData?.auraMat) mesh.userData.auraMat.dispose();
         this.propMeshes.delete(id);
       }
     }
   }
 
-  _createPropMesh(p) {
-    let geo;
-    const size = p.size || [0.06, 0.06, 0.06];
-    if (p.shape === "sphere") {
-      geo = new THREE.SphereGeometry(Math.max(0.01, size[0]), 24, 16);
-    } else if (p.shape === "capsule") {
-      geo = new THREE.CapsuleGeometry(Math.max(0.01, size[0]), Math.max(0.01, size[1] * 2), 10, 20);
-    } else {
-      geo = createRoundedBoxGeometry(
-        Math.max(0.01, size[0]),
-        Math.max(0.01, size[1]),
-        Math.max(0.01, size[2]),
-        p.round || 0
-      );
-    }
-    const mat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(p.colour || "#ff7a59"),
-      roughness: 0.36,
-      metalness: 0.08,
-    });
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    return mesh;
-  }
-
   _applyPresetStyle(presetId) {
     const style = PRESET_STYLES[presetId] || PRESET_STYLES[1];
     this.currentPreset = presetId;
+    this.shaderUniforms.uPresetId.value = presetId;
     this.skinMaterial.color.setHex(style.skin);
     this.skinMaterial.roughness = style.roughness;
     this.skinMaterial.metalness = style.metalness;
@@ -671,20 +799,58 @@ export class StudioScene {
   }
 
   /**
-   * Update soft-body geometry, face rigs, props, and markers for one rendered frame.
+   * Update STATUS busy transition shimmer (§1.6).
+   * @param {boolean} busy
+   */
+  setBusyTransition(busy) {
+    this.vfx.setBusy(busy);
+  }
+
+  /**
+   * Route any protocol event to reactive face + pooled VFX.
+   * @param {any} ev
+   */
+  handleProtocolEvent(ev) {
+    if (!ev) return;
+    this.handleFaceEvent(ev);
+    const style = PRESET_STYLES[this.currentPreset] || PRESET_STYLES[1];
+    let propColorHex;
+    if (ev.type === EVENT_TYPE.PROP_SPAWN || ev.type === EVENT_TYPE.PROP_REMOVE) {
+      const pm = this.propMeshes.get(ev.a);
+      if (pm) propColorHex = pm.userData.colorHex;
+    }
+    this.vfx.handleEvent(ev, {
+      skinHex: style.skin,
+      interiorHex: style.interior,
+      bodyCenter: this._bodyCenter,
+      propColorHex,
+    });
+  }
+
+  /**
+   * Update soft-body geometry, face rigs, props, markers, cursor, and VFX for one frame.
    * @param {import("./state.js").ClientState} state
    * @param {any} frame
    */
   updateFromFrame(state, frame) {
     if (!this.surfaceBuffers || !this.skinGeo || !this.interiorGeo) return;
+    const dt = frame.dtSec ?? 1 / 60;
+    this.shaderUniforms.uTime.value += dt;
 
-    // 1. Rebuild index buffers on topology change
+    // 1. Rebuild index buffers, restPos attribute, and parked-head tracking on topology change
     if (state.topoDirty) {
-      this.surfaceBuffers.rebuildIndices(state.tri, state.triMaterial, state.nTris);
+      this.surfaceBuffers.rebuildIndices(state.tri, state.triMaterial, state.nTris, state.nVerts);
       this.skinGeo.index.needsUpdate = true;
       this.skinGeo.setDrawRange(0, this.surfaceBuffers.skinIndexCount);
       this.interiorGeo.index.needsUpdate = true;
       this.interiorGeo.setDrawRange(0, this.surfaceBuffers.interiorIndexCount);
+
+      if (this.restPosBuf && state.restPos) {
+        this.restPosBuf.set(state.restPos.subarray(0, state.nVerts * 3), 0);
+        this.skinGeo.attributes.aRestPos.needsUpdate = true;
+      }
+      this._recomputeHeadParked(state);
+
       state.topoDirty = false;
       state.vattrDirty = true;
     }
@@ -697,8 +863,10 @@ export class StudioScene {
       }
     }
 
-    // 3. Update vertex colors from restPos shading + VERTEX_ATTR (frost, soften, glue, damage)
+    // 3. Update vertex colors & welded aVAttr (frost, soften, glue, damage)
     if (state.vattrDirty) {
+      this.surfaceBuffers.updateWeldedVertexAttrs(state.vattr, state.weld, state.nVerts);
+      this.skinGeo.attributes.aVAttr.needsUpdate = true;
       this._updateVertexColors(state);
       state.vattrDirty = false;
     }
@@ -711,25 +879,79 @@ export class StudioScene {
       this.interiorGeo.attributes.normal.needsUpdate = true;
     }
 
-    // 5. Update anchor-driven face rig(s)
+    // Estimate primary buddy center from head anchor (zero allocation)
+    if (frame.nAnchors >= 1) {
+      this._bodyCenter[0] = frame.anchors[0];
+      this._bodyCenter[1] = Math.max(0.14, frame.anchors[1] - 0.11);
+      this._bodyCenter[2] = frame.anchors[2];
+    }
+
+    // 5. Update anchor-driven face rig(s) (hides if head anchors' piece is parked)
     this._updateFaces(state, frame);
 
-    // 6. Update props
-    const seenProps = new Set();
-    for (const p of frame.props) {
+    // 6. Update props (distinct styled materials, pop-in, held highlight)
+    const seenProps = this._seenProps;
+    seenProps.clear();
+    const timeSec = this.shaderUniforms.uTime.value;
+    for (let i = 0; i < frame.props.length; i++) {
+      const p = frame.props[i];
       const mesh = this.propMeshes.get(p.prop);
       if (!mesh) continue;
       mesh.visible = true;
       mesh.position.set(p.pos[0], p.pos[1], p.pos[2]);
       mesh.quaternion.set(p.quat[0], p.quat[1], p.quat[2], p.quat[3]);
+      updatePropVisuals(mesh, p, dt, timeSec);
       seenProps.add(p.prop);
     }
     for (const [id, mesh] of this.propMeshes) {
       if (!seenProps.has(id)) mesh.visible = false;
     }
 
-    // 7. Update snapshot markers (pin, grab, anchor, fan, vortex, ray hit)
-    this._updateMarkers(frame.markers);
+    // 7. Update animated snapshot markers (pin, grab, anchor, fan, vortex, ray hit)
+    this.markerRig.update(frame.markers, dt, this.activeToolId);
+
+    // 8. Animate local cursor gizmo continuously
+    const cs = this._cursorState;
+    this.cursorRig.update(
+      cs.visible,
+      cs.visible ? cs.worldPos : null,
+      cs.acting,
+      cs.toolId,
+      cs.modifiers,
+      this.camera.quaternion,
+      dt
+    );
+
+    // 9. Update pooled VFX (particles, shockwaves, heal/busy, blade trail, gravity cues)
+    this.vfx.update(
+      dt,
+      frame.gravity,
+      this.roomMin,
+      this.roomMax,
+      this._bodyCenter,
+      this.camera,
+      this.skinMaterial
+    );
+  }
+
+  _recomputeHeadParked(state) {
+    this.headParkedByBodyId.clear();
+    const parts = state.scene?.parts || ["head", "torso", "pelvis", "arm_l", "arm_r", "leg_l", "leg_r"];
+    const headIdx = Math.max(0, parts.indexOf("head"));
+    const bodiesMeta = state.scene?.bodies || [{ id: 0, kind: "buddy", anchor_first: 0 }];
+    for (let i = 0; i < bodiesMeta.length; i++) {
+      const bm = bodiesMeta[i];
+      if (bm.kind !== "buddy") continue;
+      const parked = isBodyPartAllParked(
+        state.body,
+        state.part,
+        state.piece,
+        state.nVerts,
+        bm.id,
+        headIdx
+      );
+      this.headParkedByBodyId.set(bm.id, parked);
+    }
   }
 
   _updateVertexColors(state) {
@@ -737,53 +959,26 @@ export class StudioScene {
     const sc = this.skinColors;
     const ic = this.interiorColors;
     const rp = state.restPos;
-    const va = state.vattr;
+    const matMask = this.surfaceBuffers.vertMatMask;
 
     for (let i = 0; i < n; i++) {
       const o3 = i * 3;
-      const o4 = i * 4;
       const yNorm = Math.min(1, Math.max(0, rp[o3 + 1] / 0.42));
-      // Gentle vertical soft-toy shading gradient
-      let r = 0.90 + 0.10 * yNorm;
-      let g = 0.89 + 0.11 * yNorm;
-      let b = 0.90 + 0.10 * yNorm;
+      // Gentle studio shading gradient on skin; VERTEX_ATTR is handled smoothly in shader
+      const isRim = matMask[i] === 3;
+      const skinBase = 0.90 + 0.10 * yNorm;
+      // Subtle crisp bevel rim contrast right where skin meets torn interior
+      const skinRim = isRim ? 0.93 : 1.0;
+      sc[o3] = skinBase * skinRim;
+      sc[o3 + 1] = (0.89 + 0.11 * yNorm) * skinRim;
+      sc[o3 + 2] = skinBase * skinRim;
 
-      const frost = va[o4] / 255;
-      const soften = va[o4 + 1] / 255;
-      const glue = va[o4 + 2] / 255;
-      const damage = va[o4 + 3] / 255;
-
-      if (frost > 0) {
-        r = r * (1 - frost * 0.55) + 0.72 * (frost * 0.55);
-        g = g * (1 - frost * 0.55) + 0.96 * (frost * 0.55);
-        b = b * (1 - frost * 0.55) + 1.0 * (frost * 0.55);
-      }
-      if (soften > 0) {
-        r = r * (1 - soften * 0.4) + 1.0 * (soften * 0.4);
-        g = g * (1 - soften * 0.4) + 0.78 * (soften * 0.4);
-        b = b * (1 - soften * 0.4) + 0.88 * (soften * 0.4);
-      }
-      if (glue > 0) {
-        r = r * (1 - glue * 0.5) + 0.75 * (glue * 0.5);
-        g = g * (1 - glue * 0.5) + 0.98 * (glue * 0.5);
-        b = b * (1 - glue * 0.5) + 0.35 * (glue * 0.5);
-      }
-      if (damage > 0) {
-        r = Math.min(1, r + damage * 0.25);
-        g = Math.max(0.3, g - damage * 0.45);
-        b = Math.max(0.3, b - damage * 0.45);
-      }
-
-      sc[o3] = r;
-      sc[o3 + 1] = g;
-      sc[o3 + 2] = b;
-
-      // Subtle fleshy/jelly depth variation for interior material
+      // Interior vertex tint: slightly brightened rim edge, deeper core
       const radial = Math.min(1, Math.hypot(rp[o3], rp[o3 + 2]) / 0.12);
-      const shade = 0.82 + 0.18 * (1 - radial);
+      const shade = isRim ? 1.08 : 0.84 + 0.16 * (1 - radial);
       ic[o3] = shade;
-      ic[o3 + 1] = shade * 0.92;
-      ic[o3 + 2] = shade * 0.94;
+      ic[o3 + 1] = shade * 0.94;
+      ic[o3 + 2] = shade * 0.96;
     }
 
     this.skinGeo.attributes.color.needsUpdate = true;
@@ -836,6 +1031,7 @@ export class StudioScene {
     if (!rig) return null;
     return {
       visible: rig.group.visible,
+      headParked: Boolean(this.headParkedByBodyId.get(bodyId)),
       state: rig.controller.lastState,
       blinkPhase: rig.controller.blinkPhase,
       impactPulse: rig.controller.impactPulse,
@@ -872,7 +1068,14 @@ export class StudioScene {
       this.faceRigByBodyId.set(bm.id, rig);
 
       const base = bm.anchor_first || 0;
-      if (base + anchorCount > frame.nAnchors || anchorCount < 10) {
+      const headParked = Boolean(this.headParkedByBodyId.get(bm.id));
+      if (headParked || base + anchorCount > frame.nAnchors || anchorCount < 10) {
+        rig.group.visible = false;
+        continue;
+      }
+      // Also guard against NaN anchors
+      const a0x = frame.anchors[base * 3];
+      if (!Number.isFinite(a0x)) {
         rig.group.visible = false;
         continue;
       }
@@ -890,104 +1093,48 @@ export class StudioScene {
     }
   }
 
-  _ensureMarkerPool(count) {
-    while (this.markerPool.length < count) {
-      const group = new THREE.Group();
-      const sphereA = new THREE.Mesh(
-        new THREE.SphereGeometry(0.014, 14, 10),
-        new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.3 })
-      );
-      const sphereB = new THREE.Mesh(
-        new THREE.SphereGeometry(0.011, 14, 10),
-        new THREE.MeshStandardMaterial({ color: 0x60a5fa, roughness: 0.3 })
-      );
-      const rod = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.004, 0.004, 1.0, 8),
-        new THREE.MeshStandardMaterial({ color: 0x3b82f6, roughness: 0.35 })
-      );
-      group.add(sphereA, sphereB, rod);
-      group.visible = false;
-      this.markerGroup.add(group);
-      this.markerPool.push({ group, sphereA, sphereB, rod });
-    }
-  }
-
-  _updateMarkers(markers) {
-    this._ensureMarkerPool(markers.length);
-    for (let i = 0; i < this.markerPool.length; i++) {
-      const slot = this.markerPool[i];
-      if (i >= markers.length) {
-        slot.group.visible = false;
-        continue;
-      }
-      const m = markers[i];
-      slot.group.visible = true;
-
-      let colA = 0x2563eb;
-      let colB = 0x60a5fa;
-      if (m.kind === MARKER_KIND.PIN) {
-        colA = 0xe11d48;
-        colB = 0xfb7185;
-      } else if (m.kind === MARKER_KIND.GRAB) {
-        colA = 0x2563eb;
-        colB = 0x38bdf8;
-      } else if (m.kind === MARKER_KIND.ANCHOR) {
-        colA = 0xd97706;
-        colB = 0xfbbf24;
-      } else if (m.kind === MARKER_KIND.FAN || m.kind === MARKER_KIND.VORTEX) {
-        colA = 0x0d9488;
-        colB = 0x5eead4;
-      } else if (m.kind === MARKER_KIND.RAY_HIT) {
-        colA = 0x7c3aed;
-        colB = 0xc4b5fd;
-      }
-      slot.sphereA.material.color.setHex(colA);
-      slot.sphereB.material.color.setHex(colB);
-      slot.rod.material.color.setHex(colB);
-
-      _vA.set(m.point[0], m.point[1], m.point[2]);
-      _vB.set(m.target[0], m.target[1], m.target[2]);
-      slot.sphereA.position.copy(_vA);
-      slot.sphereB.position.copy(_vB);
-
-      _vC.subVectors(_vB, _vA);
-      const len = _vC.length();
-      if (len > 0.004) {
-        slot.rod.visible = true;
-        slot.rod.position.copy(_vA).addScaledVector(_vC, 0.5);
-        slot.rod.scale.set(1, len, 1);
-        _quat.setFromUnitVectors(_up, _vC.normalize());
-        slot.rod.quaternion.copy(_quat);
-      } else {
-        slot.rod.visible = false;
-      }
-    }
-  }
-
   /**
-   * Update zero-latency local cursor / held-tool gizmo (§6).
+   * Update zero-latency local cursor / held-tool gizmo (§6) & local blade slash trail.
    * @param {boolean} visible
    * @param {number[] | null} worldPos
    * @param {boolean} acting
    * @param {number} toolId
+   * @param {number} [modifiers=0]
    */
-  updateLocalCursor(visible, worldPos, acting, toolId) {
-    if (!visible || !worldPos) {
-      this.cursorGroup.visible = false;
-      return;
+  updateLocalCursor(visible, worldPos, acting, toolId, modifiers = 0) {
+    this.activeToolId = toolId;
+    const cs = this._cursorState;
+    const wasActing = cs.acting;
+    cs.visible = Boolean(visible && worldPos);
+    cs.acting = Boolean(acting);
+    cs.toolId = toolId;
+    cs.modifiers = modifiers;
+    if (worldPos) {
+      cs.worldPos[0] = worldPos[0];
+      cs.worldPos[1] = worldPos[1];
+      cs.worldPos[2] = worldPos[2];
     }
-    this.cursorGroup.visible = true;
-    this.cursorGroup.position.set(worldPos[0], worldPos[1], worldPos[2]);
-    this.cursorGroup.quaternion.copy(this.camera.quaternion);
-    const { ring, dot } = this.cursorGroup.userData;
-    const scale = acting ? 1.28 : 0.92;
-    ring.scale.setScalar(scale);
-    let color = 0x2563eb;
-    if (toolId === 2) color = 0xe11d48; // pin
-    else if (toolId === 15) color = 0xef4444; // blade
-    else if (toolId === 3 || toolId === 4 || toolId === 5) color = 0xf59e0b; // props
-    ring.material.color.setHex(acting ? 0x0ea5e9 : color);
-    dot.visible = acting;
+
+    // Local zero-latency blade slash trail & shockwave ring feedback
+    if (toolId === 15) {
+      if (cs.visible && cs.acting) {
+        this.vfx.bladeTrail.pushPoint(cs.worldPos[0], cs.worldPos[1], cs.worldPos[2]);
+      } else if (wasActing && !cs.acting) {
+        this.vfx.bladeTrail.endStroke();
+      }
+    } else if (toolId === 16 && cs.visible && cs.acting && !wasActing) {
+      this.vfx.triggerLocalShockwave(cs.worldPos);
+    }
+
+    this.cursorRig.update(
+      cs.visible,
+      cs.visible ? cs.worldPos : null,
+      cs.acting,
+      cs.toolId,
+      cs.modifiers,
+      this.camera.quaternion,
+      0.001
+    );
   }
 
   // ---- Camera API ----
@@ -1004,11 +1151,6 @@ export class StudioScene {
     this.camera.updateMatrixWorld();
   }
 
-  /**
-   * Orbit camera locally (never sent to server).
-   * @param {number} deltaX
-   * @param {number} deltaY
-   */
   orbitBy(deltaX, deltaY) {
     this.camSpherical.theta -= deltaX * 0.0065;
     this.camSpherical.phi = Math.max(
@@ -1018,27 +1160,24 @@ export class StudioScene {
     this._applyCamera();
   }
 
-  /**
-   * Pan camera target locally within room bounds.
-   * @param {number} deltaX
-   * @param {number} deltaY
-   */
   panBy(deltaX, deltaY) {
     const speed = this.camSpherical.radius * 0.0012;
     const right = _vR.setFromMatrixColumn(this.camera.matrixWorld, 0);
     const up = _vU.setFromMatrixColumn(this.camera.matrixWorld, 1);
     this.camTarget.addScaledVector(right, -deltaX * speed);
     this.camTarget.addScaledVector(up, deltaY * speed);
-    this.camTarget.x = Math.max(this.roomMin[0] * 0.7, Math.min(this.roomMax[0] * 0.7, this.camTarget.x));
+    this.camTarget.x = Math.max(
+      this.roomMin[0] * 0.7,
+      Math.min(this.roomMax[0] * 0.7, this.camTarget.x)
+    );
     this.camTarget.y = Math.max(0.05, Math.min(this.roomMax[1] - 0.15, this.camTarget.y));
-    this.camTarget.z = Math.max(this.roomMin[2] * 0.7, Math.min(this.roomMax[2] * 0.7, this.camTarget.z));
+    this.camTarget.z = Math.max(
+      this.roomMin[2] * 0.7,
+      Math.min(this.roomMax[2] * 0.7, this.camTarget.z)
+    );
     this._applyCamera();
   }
 
-  /**
-   * Zoom camera locally.
-   * @param {number} delta
-   */
   zoomBy(delta) {
     this.camSpherical.radius = Math.max(
       0.42,
@@ -1047,16 +1186,11 @@ export class StudioScene {
     this._applyCamera();
   }
 
-  /** @param {string} name */
   setCameraPreset(name) {
     const preset = CAMERA_PRESETS[name] || CAMERA_PRESETS.default;
     this.setCamera(preset.pos, preset.target);
   }
 
-  /**
-   * @param {number[]} pos
-   * @param {number[]} target
-   */
   setCamera(pos, target) {
     this.camPos.set(pos[0], pos[1], pos[2]);
     this.camTarget.set(target[0], target[1], target[2]);
@@ -1064,11 +1198,6 @@ export class StudioScene {
     this._applyCamera();
   }
 
-  /**
-   * Compute world ray from CSS pixel coordinates.
-   * @param {number} clientX
-   * @param {number} clientY
-   */
   getRayFromClientPoint(clientX, clientY) {
     const rect = this.canvas.getBoundingClientRect();
     const ndcX = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
@@ -1085,9 +1214,6 @@ export class StudioScene {
     };
   }
 
-  /**
-   * Intersect ray with plane passing through `planePoint` with normal `camForward`.
-   */
   intersectViewPlane(ray, planePoint, depthOffset = 0) {
     const px = planePoint[0] + ray.camForward[0] * depthOffset;
     const py = planePoint[1] + ray.camForward[1] * depthOffset;
@@ -1110,12 +1236,6 @@ export class StudioScene {
     ];
   }
 
-  /**
-   * Project a world point to CSS pixels for test hooks.
-   * @param {number} x
-   * @param {number} y
-   * @param {number} z
-   */
   projectToScreen(x, y, z) {
     const rect = this.canvas.getBoundingClientRect();
     _vA.set(x, y, z).project(this.camera);

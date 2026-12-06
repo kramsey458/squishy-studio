@@ -268,9 +268,15 @@ class MockSim:
         self.tri_material = np.zeros(len(self.tris), dtype=np.uint8)
         self.vattr = np.zeros((self.n_base_verts, 4), dtype=np.uint8)
 
-        # Fake tear state
+        # Fake tear & pre-cut welded seam state
         self.torn = False
         self.tear_id_counter = 0
+        self.precut_mode = False
+        self.precut_seam_broken = False
+        self.precut_seam_info: dict[str, Any] = {}
+        self.head_detached = False
+        self.head_detach_offset = np.zeros(3, dtype=np.float32)
+        self.head_vert_mask = np.zeros(self.n_base_verts, dtype=bool)
         self.extra_parents: np.ndarray = np.zeros(0, dtype=np.int32)
         self.extra_is_detached: np.ndarray = np.zeros(0, dtype=bool)
         self.extra_base_offsets: np.ndarray = np.zeros((0, 3), dtype=np.float32)
@@ -310,6 +316,20 @@ class MockSim:
         self.props_state: dict[int, dict[str, Any]] = {}
         self.next_prop_id = 1
         self.held_prop_id: int | None = None
+        self.bat_prop_id: int | None = None
+
+        # Emitters (fan=3, vortex=4) and active ray marker (ray_hit=5)
+        self.emitters: dict[tuple[int, int], dict[str, Any]] = {}
+        self.next_emitter_slot = 0
+        self.active_emitter_key: tuple[int, int] | None = None
+        self.active_emitter_moved = False
+        self.active_ray: dict[str, Any] | None = None
+        self.blade_active = False
+        self.blade_hits = 0
+
+        # Busy pause simulation (STATUS busy -> ready)
+        self.busy_until = 0.0
+        self.busy_pending: tuple[int, str] | None = None
 
         # Pending tick outputs
         self.pending_events: list[EventRecord] = []
@@ -348,6 +368,12 @@ class MockSim:
         self.props_meta.clear()
         self.props_state.clear()
         self.held_prop_id = None
+        self.bat_prop_id = None
+        self.emitters.clear()
+        self.active_emitter_key = None
+        self.active_ray = None
+        self.blade_active = False
+        self.blade_hits = 0
         self.sticky_surfaces.clear()
         self.discontinuity_next = True
         self.scene_dirty = True
@@ -356,10 +382,16 @@ class MockSim:
 
     def _restore_intact_topology(self) -> None:
         expected_verts = self.n_base_verts * (2 if self.second_body_on else 1)
-        if self.torn or len(self.rest_pos) != expected_verts:
+        if self.torn or self.precut_mode or self.head_detached or len(self.rest_pos) != expected_verts:
             self.topo_epoch += 1
             self.topo_full_dirty = True
         self.torn = False
+        self.precut_mode = False
+        self.precut_seam_broken = False
+        self.precut_seam_info = {}
+        self.head_detached = False
+        self.head_detach_offset[:] = 0
+        self.head_vert_mask = np.zeros(self.n_base_verts, dtype=bool)
         if self.second_body_on:
             n0 = self.n_base_verts
             self.tris = np.vstack([self.base_tris, self.base_tris + n0]).astype(np.uint32)
@@ -736,6 +768,395 @@ class MockSim:
         )
         return True
 
+    def setup_welded_precut(self) -> dict[str, Any]:
+        """Build a pre-cut, fully welded Boop (candidates B / B-fine style).
+
+        Splits Boop along the left-arm shoulder seam (x = 0.095) and waist seam (y = 0.175),
+        duplicating seam vertices with valid weld groups (`weld[dup] = rep`) and adding buried
+        interior seam cap triangles (`tri_material = 2`). During step_tick, duplicate seam
+        vertices receive subtle +-0.7 mm stitch separation jitter (within §8's 1.5 mm tolerance)
+        so the renderer's weld averaging is genuinely exercised and proved seamless.
+        """
+        self._restore_intact_topology()
+        base_tris = self.base_tris.copy()
+        base_rest = self.base_rest.copy()
+        base_part = self.base_part.copy()
+        n_base = len(base_rest)
+
+        # Partition triangles into 3 pre-cut chunks:
+        # chunk 0: upper torso + head + right arm
+        # chunk 1: left arm tip (arm_l, x > 0.095)
+        # chunk 2: lower body (y < 0.175)
+        tri_centers = base_rest[base_tris].mean(axis=1)
+        tri_parts = base_part[base_tris[:, 0]]
+        chunk1_mask = (tri_parts == 3) & (tri_centers[:, 0] > 0.095)
+        if not np.any(chunk1_mask):
+            chunk1_mask = tri_centers[:, 0] > 0.095
+        chunk2_mask = (~chunk1_mask) & (tri_centers[:, 1] < 0.175)
+
+        verts_c0 = set(base_tris[~chunk1_mask & ~chunk2_mask].reshape(-1).tolist())
+        verts_c1 = set(base_tris[chunk1_mask].reshape(-1).tolist())
+        verts_c2 = set(base_tris[chunk2_mask].reshape(-1).tolist())
+        verts_not_c1 = verts_c0 | verts_c2
+
+        arm_rim = sorted(verts_c1 & verts_not_c1)
+        waist_rim = sorted(verts_c0 & verts_c2)
+
+        new_rest: list[np.ndarray] = []
+        new_weld: list[int] = []
+        new_part: list[int] = []
+        extra_parents: list[int] = []
+        extra_detached: list[bool] = []
+        extra_offsets: list[np.ndarray] = []
+
+        # Duplicate arm seam rim vertices (welded to original rep)
+        arm_dup_map: dict[int, int] = {}
+        for rv in arm_rim:
+            nv = n_base + len(new_rest)
+            arm_dup_map[rv] = nv
+            new_rest.append(base_rest[rv].copy())
+            new_weld.append(rv)  # welded to rep!
+            new_part.append(int(base_part[rv]))
+            extra_parents.append(rv)
+            extra_detached.append(True)
+            extra_offsets.append(np.zeros(3, dtype=np.float32))
+
+        # Duplicate waist seam rim vertices (welded to original rep)
+        waist_dup_map: dict[int, int] = {}
+        for rv in waist_rim:
+            nv = n_base + len(new_rest)
+            waist_dup_map[rv] = nv
+            new_rest.append(base_rest[rv].copy())
+            new_weld.append(rv)  # welded to rep!
+            new_part.append(int(base_part[rv]))
+            extra_parents.append(rv)
+            extra_detached.append(False)
+            extra_offsets.append(np.zeros(3, dtype=np.float32))
+
+        # Center vertices for buried arm seam cap (body side + arm side, welded together)
+        arm_pts = base_rest[arm_rim]
+        arm_center = arm_pts.mean(axis=0).astype(np.float32)
+        arm_angles = np.arctan2(arm_pts[:, 1] - arm_center[1], arm_pts[:, 2] - arm_center[2])
+        arm_ordered = [arm_rim[i] for i in np.argsort(arm_angles)]
+
+        body_cap_v = n_base + len(new_rest)
+        new_rest.append(arm_center.copy())
+        new_weld.append(body_cap_v)
+        new_part.append(1)
+        extra_parents.append(arm_ordered[0])
+        extra_detached.append(False)
+        extra_offsets.append(arm_center - base_rest[arm_ordered[0]])
+
+        arm_cap_v = n_base + len(new_rest)
+        new_rest.append(arm_center.copy())
+        new_weld.append(body_cap_v)  # welded to body_cap_v until seam breaks
+        new_part.append(3)
+        extra_parents.append(arm_ordered[0])
+        extra_detached.append(True)
+        extra_offsets.append(arm_center - base_rest[arm_ordered[0]])
+
+        # Rewrite chunk 1 & chunk 2 triangles to reference their duplicated seam vertices
+        tris = base_tris.copy()
+        for ti in np.nonzero(chunk1_mask)[0]:
+            a, b, c = int(tris[ti, 0]), int(tris[ti, 1]), int(tris[ti, 2])
+            tris[ti] = (arm_dup_map.get(a, a), arm_dup_map.get(b, b), arm_dup_map.get(c, c))
+        for ti in np.nonzero(chunk2_mask)[0]:
+            a, b, c = int(tris[ti, 0]), int(tris[ti, 1]), int(tris[ti, 2])
+            tris[ti] = (waist_dup_map.get(a, a), waist_dup_map.get(b, b), waist_dup_map.get(c, c))
+
+        # Append buried arm seam cap triangles with tri_material = 2 (hidden while intact)
+        buried_tris: list[tuple[int, int, int]] = []
+        n_rim = len(arm_ordered)
+        for k in range(n_rim):
+            v0 = arm_ordered[k]
+            v1 = arm_ordered[(k + 1) % n_rim]
+            e1 = base_rest[v1] - arm_center
+            e2 = base_rest[v0] - arm_center
+            if np.cross(e1, e2)[0] >= 0:
+                buried_tris.append((body_cap_v, v1, v0))
+            else:
+                buried_tris.append((body_cap_v, v0, v1))
+        for k in range(n_rim):
+            v0 = arm_dup_map[arm_ordered[k]]
+            v1 = arm_dup_map[arm_ordered[(k + 1) % n_rim]]
+            e1 = base_rest[arm_ordered[(k + 1) % n_rim]] - arm_center
+            e2 = base_rest[arm_ordered[k]] - arm_center
+            if np.cross(e1, e2)[0] <= 0:
+                buried_tris.append((arm_cap_v, v1, v0))
+            else:
+                buried_tris.append((arm_cap_v, v0, v1))
+
+        buried_start = len(tris)
+        all_tris = np.vstack([tris, np.asarray(buried_tris, dtype=np.uint32)])
+        tri_mat = np.zeros(len(all_tris), dtype=np.uint8)
+        tri_mat[buried_start:] = 2  # hidden buried seam faces!
+
+        self.tris = all_tris
+        self.tri_material = tri_mat
+        self.rest_pos = np.vstack([base_rest, np.asarray(new_rest, dtype=np.float32)])
+        self.weld = np.concatenate([np.arange(n_base, dtype=np.uint32), np.asarray(new_weld, dtype=np.uint32)])
+        self.piece = np.zeros(len(self.rest_pos), dtype=np.uint16)
+        self.body_arr = np.zeros(len(self.rest_pos), dtype=np.uint8)
+        self.part_arr = np.concatenate([base_part, np.asarray(new_part, dtype=np.uint8)])
+        self.vattr = np.zeros((len(self.rest_pos), 4), dtype=np.uint8)
+
+        self.extra_parents = np.asarray(extra_parents, dtype=np.int32)
+        self.extra_is_detached = np.asarray(extra_detached, dtype=bool)
+        self.extra_base_offsets = np.asarray(extra_offsets, dtype=np.float32)
+
+        det_only = sorted(verts_c1 - verts_not_c1)
+        self.detached_tet_mask[:] = False
+        surf_ids = self.asset["surf_vert_ids"]
+        for dv in det_only:
+            self.detached_tet_mask[surf_ids[dv]] = True
+
+        self.precut_mode = True
+        self.precut_seam_broken = False
+        self.precut_seam_info = {
+            "arm_rim": arm_rim,
+            "arm_dup_map": arm_dup_map,
+            "arm_cap_v": arm_cap_v,
+            "body_cap_v": body_cap_v,
+            "det_only": det_only,
+            "buried_start": buried_start,
+            "buried_count": len(buried_tris),
+            "arm_center": arm_center,
+        }
+        self.topo_epoch += 1
+        self.topo_full_dirty = True
+        self.vattr_dirty = True
+        self.discontinuity_next = True
+        return {
+            "n_verts": len(self.rest_pos),
+            "n_welded_dups": len(arm_rim) + len(waist_rim) + 1,
+            "n_buried_tris": len(buried_tris),
+            "topo_epoch": self.topo_epoch,
+        }
+
+    def trigger_seam_break(self) -> dict[str, Any]:
+        """Break the pre-cut welded arm seam via TOPO_DIFF with n_new_verts == 0 (candidate B style)."""
+        if not self.precut_mode:
+            self.setup_welded_precut()
+        if self.precut_seam_broken:
+            return {"broken": False}
+
+        info = self.precut_seam_info
+        arm_dup_map: dict[int, int] = info["arm_dup_map"]
+        arm_cap_v: int = info["arm_cap_v"]
+        det_only: list[int] = info["det_only"]
+        buried_start: int = info["buried_start"]
+        buried_count: int = info["buried_count"]
+        arm_center: np.ndarray = info["arm_center"]
+
+        # Unweld arm seam vertices & assign them to piece 1
+        vert_set: list[tuple[int, int, int, int]] = []
+        for rv, nv in arm_dup_map.items():
+            vert_set.append((nv, nv, 1, 0 | (3 << 8)))
+        vert_set.append((arm_cap_v, arm_cap_v, 1, 0 | (3 << 8)))
+        for dv in det_only:
+            vert_set.append((dv, dv, 1, 0 | (int(self.part_arr[dv]) << 8)))
+
+        # Reveal buried seam cap triangles by switching tri_material from 2 -> 1 (interior)
+        tri_set: list[tuple[int, int, int, int, int]] = []
+        for ti in range(buried_start, buried_start + buried_count):
+            a, b, c = int(self.tris[ti, 0]), int(self.tris[ti, 1]), int(self.tris[ti, 2])
+            tri_set.append((ti, a, b, c, 1))
+            self.tri_material[ti] = 1
+
+        for v, w, pc, bp in vert_set:
+            self.weld[v] = w
+            self.piece[v] = pc & 0xFFFF
+            self.body_arr[v] = bp & 0xFF
+            self.part_arr[v] = (bp >> 8) & 0xFF
+
+        from_ep = self.topo_epoch
+        self.topo_epoch += 1
+        self.tear_id_counter += 1
+        diff = TopoDiffMsg(
+            from_epoch=from_ep,
+            to_epoch=self.topo_epoch,
+            tear_id=self.tear_id_counter,
+            rest_pos=np.zeros((0, 3), dtype=np.float32),
+            weld=np.zeros(0, dtype=np.uint32),
+            parent=np.zeros(0, dtype=np.uint32),
+            tri_set=np.asarray(tri_set, dtype=np.uint32),
+            vert_set=np.asarray(vert_set, dtype=np.uint32),
+        )
+        self.topo_diff_pending = diff
+        self.precut_seam_broken = True
+        self.torn = True
+        self.detached_offset = np.array([0.11, -0.01, 0.02], dtype=np.float32)
+        self.detached_vel = np.array([0.42, 0.28, 0.05], dtype=np.float32)
+        self.body_state = 3  # flinch
+        self.pending_events.append(
+            EventRecord(
+                type=2,
+                body=0,
+                a=self.tear_id_counter,
+                b=0x30000001,
+                pos=(float(arm_center[0]), float(arm_center[1]), float(arm_center[2])),
+                vec=(1.0, 0.0, 0.0),
+                magnitude=0.005,
+                param=1.08,
+            )
+        )
+        return {"broken": True, "n_new_verts": 0, "revealed_tris": buried_count, "topo_epoch": self.topo_epoch}
+
+    def trigger_sliver(self, part_name: str = "arm_l") -> dict[str, Any]:
+        """Park a piece via TOPO_DIFF (piece=0xFFFF, tris material=2) and emit SLIVER event."""
+        part_names = self.asset["part_names"]
+        pid = part_names.index(part_name) if part_name in part_names else 3
+        v_indices = np.nonzero((self.body_arr == 0) & (self.part_arr == pid))[0]
+        if len(v_indices) == 0:
+            return {"parked": 0}
+        v_set = set(v_indices.tolist())
+
+        vert_set: list[tuple[int, int, int, int]] = []
+        for v in v_indices:
+            vi = int(v)
+            self.piece[vi] = 0xFFFF
+            self.weld[vi] = vi
+            vert_set.append((vi, vi, 0xFFFF, 0 | (int(self.part_arr[vi]) << 8)))
+
+        tri_set: list[tuple[int, int, int, int, int]] = []
+        for ti in range(len(self.tris)):
+            if self.tri_material[ti] == 2:
+                continue
+            a, b, c = int(self.tris[ti, 0]), int(self.tris[ti, 1]), int(self.tris[ti, 2])
+            if a in v_set or b in v_set or c in v_set:
+                self.tris[ti] = (0, 0, 0)
+                self.tri_material[ti] = 2
+                tri_set.append((ti, 0, 0, 0, 2))
+
+        from_ep = self.topo_epoch
+        self.topo_epoch += 1
+        diff = TopoDiffMsg(
+            from_epoch=from_ep,
+            to_epoch=self.topo_epoch,
+            tear_id=0,
+            rest_pos=np.zeros((0, 3), dtype=np.float32),
+            weld=np.zeros(0, dtype=np.uint32),
+            parent=np.zeros(0, dtype=np.uint32),
+            tri_set=np.asarray(tri_set, dtype=np.uint32),
+            vert_set=np.asarray(vert_set, dtype=np.uint32),
+        )
+        self.topo_diff_pending = diff
+        center = self.cur_surf_pos[v_indices].mean(axis=0)
+        self.pending_events.append(
+            EventRecord(
+                type=10,
+                body=0,
+                a=1,
+                b=0,
+                pos=(float(center[0]), float(center[1]), float(center[2])),
+                vec=(0.45, 0.65, 0.15),
+                magnitude=0.00022,
+                param=0.0,
+            )
+        )
+        return {"parked": len(v_indices), "hidden_tris": len(tri_set), "part": part_name}
+
+    def trigger_head_tear(self) -> dict[str, Any]:
+        """Detach the head cleanly into an active piece (piece=2) so face rides the torn-off head."""
+        self._restore_intact_topology()
+        head_mask = self.base_part == 0
+        self.head_vert_mask = head_mask.copy()
+        head_verts = np.nonzero(head_mask)[0]
+        head_set = set(head_verts.tolist())
+        for v in head_verts:
+            self.piece[int(v)] = 2
+        # Hide neck-bridge triangles spanning head & torso so the detached head floats cleanly
+        for ti in range(len(self.tris)):
+            a, b, c = int(self.tris[ti, 0]), int(self.tris[ti, 1]), int(self.tris[ti, 2])
+            in_h = (a in head_set) + (b in head_set) + (c in head_set)
+            if 0 < in_h < 3:
+                self.tri_material[ti] = 2
+        self.head_detached = True
+        self.head_detach_offset = np.array([0.16, 0.08, 0.03], dtype=np.float32)
+        self.topo_epoch += 1
+        self.topo_full_dirty = True
+        self.discontinuity_next = True
+        self.pending_events.append(
+            EventRecord(
+                type=2,
+                body=0,
+                a=99,
+                b=0x30000002,
+                pos=(0.0, 0.25, 0.0),
+                vec=(0.0, 1.0, 0.0),
+                magnitude=0.006,
+                param=1.0,
+            )
+        )
+        return {"detached_head_verts": int(len(head_verts))}
+
+    def remove_prop(self, pid: int) -> bool:
+        ps = self.props_state.pop(pid, None)
+        if ps is None:
+            return False
+        self.props_meta = [m for m in self.props_meta if m["id"] != pid]
+        if self.held_prop_id == pid:
+            self.held_prop_id = None
+        if self.bat_prop_id == pid:
+            self.bat_prop_id = None
+        self.scene_dirty = True
+        p_pos = ps["pos"]
+        self.pending_events.append(
+            EventRecord(
+                type=9,
+                body=0xFF,
+                a=pid,
+                b=0,
+                pos=(float(p_pos[0]), float(p_pos[1]), float(p_pos[2])),
+                vec=(0.0, 1.0, 0.0),
+                magnitude=0.0,
+                param=0.0,
+            )
+        )
+        return True
+
+    def _intersect_room_plane(self, inp: InputMsg) -> tuple[int, np.ndarray]:
+        ro = np.asarray(inp.ray_origin, dtype=np.float32)
+        rd = np.asarray(inp.ray_dir, dtype=np.float32)
+        rd = rd / max(1e-6, float(np.linalg.norm(rd)))
+        candidates: list[tuple[float, int, np.ndarray]] = []
+        planes = [
+            (0, 1, float(ROOM_MIN[1])),  # floor
+            (1, 1, float(ROOM_MAX[1])),  # ceiling
+            (2, 0, float(ROOM_MIN[0])),  # left
+            (3, 0, float(ROOM_MAX[0])),  # right
+            (4, 2, float(ROOM_MIN[2])),  # back
+        ]
+        for pid, axis, coord in planes:
+            if abs(float(rd[axis])) < 1e-5:
+                continue
+            t = (coord - float(ro[axis])) / float(rd[axis])
+            if t <= 0.05:
+                continue
+            pt = ro + t * rd
+            if (
+                ROOM_MIN[0] - 0.05 <= pt[0] <= ROOM_MAX[0] + 0.05
+                and ROOM_MIN[1] - 0.05 <= pt[1] <= ROOM_MAX[1] + 0.05
+                and ROOM_MIN[2] - 0.05 <= pt[2] <= ROOM_MAX[2] + 0.05
+            ):
+                candidates.append((t, pid, pt))
+        if not candidates:
+            return 0, np.array([0.0, 0.0, 0.0], dtype=np.float32)
+        candidates.sort(key=lambda c: c[0])
+        _, best_pid, best_pt = candidates[0]
+        return best_pid, best_pt
+
+    def _paint_vattr_sphere(self, center: np.ndarray, channel: int, radius: float = 0.12, amount: int = 160) -> None:
+        n = min(len(self.cur_surf_pos), len(self.vattr))
+        if n <= 0:
+            return
+        d2 = np.sum((self.cur_surf_pos[:n] - center[None, :]) ** 2, axis=1)
+        w = np.clip(1.0 - np.sqrt(d2) / max(0.01, radius), 0.0, 1.0)
+        add = (w * amount).astype(np.int32)
+        cur = self.vattr[:n, channel].astype(np.int32)
+        self.vattr[:n, channel] = np.clip(cur + add, 0, 255).astype(np.uint8)
+        self.vattr_dirty = True
+
     def spawn_prop(
         self,
         *,
@@ -814,9 +1235,13 @@ class MockSim:
         self.prev_buttons = inp.buttons
 
         if cancel_now and not cancel_prev:
-            # Cancel ends current action without throw or anchor
             self.grab_vert = None
             self.grab_target_hist.clear()
+            self.active_ray = None
+            self.blade_active = False
+            self.active_emitter_key = None
+            if self.bat_prop_id is not None:
+                self.remove_prop(self.bat_prop_id)
             if self.held_prop_id is not None and self.held_prop_id in self.props_state:
                 self.props_state[self.held_prop_id]["held"] = False
                 self.props_state[self.held_prop_id]["vel"][:] = 0
@@ -856,9 +1281,8 @@ class MockSim:
             elif tool == 2:  # pin toggle
                 v, pt = self._pick_surface_vertex(inp)
                 if v is not None:
-                    # Toggle off if close to an existing pin
                     removed = False
-                    for slot, (pv, ptarget, _k) in list(self.pins.items()):
+                    for slot, (_pv, ptarget, _k) in list(self.pins.items()):
                         if float(np.linalg.norm(ptarget - pt)) < 0.06:
                             del self.pins[slot]
                             removed = True
@@ -876,8 +1300,103 @@ class MockSim:
                 if tgt is not None:
                     pid = self.spawn_prop(kind=kind, pos=tgt.tolist(), vel=[0.0, 0.0, 0.0], held=True)
                     self.held_prop_id = pid
-            elif tool == 15:  # blade -> fake tear
+            elif tool == 6:  # bat (kinematic while held, disappears on release)
+                tgt = self._drag_target(inp, np.array([0.0, 0.30, 0.0], dtype=np.float32))
+                if tgt is not None:
+                    pid = self.spawn_prop(kind=3, pos=tgt.tolist(), vel=[0.0, 0.0, 0.0], held=True)
+                    self.bat_prop_id = pid
+                    self.held_prop_id = pid
+            elif tool in (10, 11):  # fan (marker kind 3) / vortex (marker kind 4)
+                tgt = self._drag_target(inp, np.array([0.0, 0.25, 0.0], dtype=np.float32))
+                if tgt is not None:
+                    mkind = 3 if tool == 10 else 4
+                    # Check if clicking an existing emitter to pick/toggle-remove
+                    picked_key = None
+                    for key, em in self.emitters.items():
+                        if key[0] == mkind and float(np.linalg.norm(em["pos"] - tgt)) < 0.10:
+                            picked_key = key
+                            break
+                    if picked_key is not None:
+                        self.active_emitter_key = picked_key
+                        self.active_emitter_moved = False
+                    else:
+                        slot = self.next_emitter_slot
+                        self.next_emitter_slot = (self.next_emitter_slot + 1) % 8
+                        default_dir = np.array([1.0, 0.0, 0.0], dtype=np.float32) if tool == 10 else np.array([0.0, 1.0, 0.0], dtype=np.float32)
+                        # Point fan toward Boop by default
+                        if tool == 10:
+                            to_boop = (self.body_offset + np.array([0.0, 0.22, 0.0], dtype=np.float32)) - tgt
+                            n = float(np.linalg.norm(to_boop))
+                            if n > 0.05:
+                                default_dir = (to_boop / n).astype(np.float32)
+                        key = (mkind, slot)
+                        self.emitters[key] = {"pos": tgt.copy(), "dir": default_dir}
+                        self.active_emitter_key = key
+                        self.active_emitter_moved = True
+                        self.pending_events.append(
+                            EventRecord(4, 0xFF, tool, 0, (float(tgt[0]), float(tgt[1]), float(tgt[2])), (float(default_dir[0]), float(default_dir[1]), float(default_dir[2])), 0.85, 0.0)
+                        )
+            elif tool in (12, 13):  # freeze_ray (12) / soften_ray (13)
+                v, pt = self._pick_surface_vertex(inp)
+                if v is None:
+                    tgt = self._drag_target(inp, np.array([0.0, 0.24, 0.0], dtype=np.float32))
+                    pt = tgt if tgt is not None else np.array([0.0, 0.24, 0.0], dtype=np.float32)
+                # Offset emitter nozzle slightly off camera axis so the ray beam reads clearly in 3D
+                ro = np.asarray(inp.ray_origin, dtype=np.float32)
+                rd = np.asarray(inp.ray_dir, dtype=np.float32)
+                start = ro + rd * 0.42 + np.array([-0.34 if tool == 12 else 0.34, 0.16, -0.10], dtype=np.float32)
+                self.active_ray = {"tool": tool, "slot": 0 if tool == 12 else 1, "hit": pt.copy(), "start": start.copy()}
+                self._paint_vattr_sphere(pt, 0 if tool == 12 else 1, radius=0.14, amount=190)
+                if tool == 12:
+                    self._set_body_state(9, 0)  # frozen
+                else:
+                    self.wobble_amp = min(0.05, self.wobble_amp + 0.025)
+                self.pending_events.append(
+                    EventRecord(4, 0, tool, 0, (float(pt[0]), float(pt[1]), float(pt[2])), (0.0, 1.0, 0.0), 0.9, 0.0)
+                )
+            elif tool == 14:  # sticky plane toggle
+                plane_id, hit_pt = self._intersect_room_plane(inp)
+                if plane_id in self.sticky_surfaces:
+                    self.sticky_surfaces.remove(plane_id)
+                else:
+                    self.sticky_surfaces.append(plane_id)
+                    # Paint glue on nearby Boop vertices (e.g. feet when floor is sticky)
+                    if plane_id == 0:
+                        low_mask = self.cur_surf_pos[:, 1] < 0.12
+                        self.vattr[low_mask, 2] = 230
+                        self.vattr_dirty = True
+                self.scene_dirty = True
+                self.pending_events.append(
+                    EventRecord(4, 0xFF, 14, plane_id, (float(hit_pt[0]), float(hit_pt[1]), float(hit_pt[2])), (0.0, 1.0, 0.0), 0.8, 0.0)
+                )
+            elif tool == 15:  # blade cut path
+                self.blade_active = True
+                self.blade_hits = 0
+                v, pt = self._pick_surface_vertex(inp)
+                if v is not None:
+                    self._paint_vattr_sphere(pt, 3, radius=0.09, amount=220)
+                    self.pending_events.append(
+                        EventRecord(4, 0, 15, 0, (float(pt[0]), float(pt[1]), float(pt[2])), (1.0, 0.0, 0.0), 0.9, 0.0)
+                    )
                 self.trigger_fake_tear()
+            elif tool == 16:  # shockwave radial impulse
+                tgt = self._drag_target(inp, np.array([0.0, 0.22, 0.0], dtype=np.float32))
+                pt = tgt if tgt is not None else np.array([0.0, 0.22, 0.0], dtype=np.float32)
+                boop_c = self.body_offset + np.array([0.0, 0.22, 0.0], dtype=np.float32)
+                d = boop_c - pt
+                dn = float(np.linalg.norm(d))
+                push_dir = d / dn if dn > 0.03 else np.array([0.0, 1.0, 0.0], dtype=np.float32)
+                self.body_vel += push_dir * 2.4 + np.array([0.0, 1.2, 0.0], dtype=np.float32)
+                self.wobble_amp = min(0.06, self.wobble_amp + 0.04)
+                self._set_body_state(3, 0)
+                for ps in self.props_state.values():
+                    if not ps["held"]:
+                        pd = ps["pos"] - pt
+                        pn = max(0.05, float(np.linalg.norm(pd)))
+                        ps["vel"] += (pd / pn) * 2.2
+                self.pending_events.append(
+                    EventRecord(4, 0, 16, 0, (float(pt[0]), float(pt[1]), float(pt[2])), (float(push_dir[0]), float(push_dir[1]), float(push_dir[2])), 0.95, 0.0)
+                )
 
         # Hold
         if act_now:
@@ -887,15 +1406,50 @@ class MockSim:
                     self.grab_target = tgt
                     self.grab_target_hist.append(tgt.copy())
             elif self.held_prop_id is not None and self.held_prop_id in self.props_state:
-                tgt = self._drag_target(inp, self.props_state[self.held_prop_id]["pos"])
+                prev_p = self.props_state[self.held_prop_id]["pos"].copy()
+                tgt = self._drag_target(inp, prev_p)
                 if tgt is not None:
                     self.props_state[self.held_prop_id]["pos"] = tgt
+                    if self.held_prop_id == self.bat_prop_id:
+                        vel = (tgt - prev_p) * float(self.tick_hz)
+                        boop_c = self.body_offset + np.array([0.0, 0.22, 0.0], dtype=np.float32)
+                        if float(np.linalg.norm(tgt - boop_c)) < 0.25 and float(np.linalg.norm(vel)) > 0.2:
+                            self.body_vel += np.clip(vel * 0.25, -3.0, 3.0)
+                            self.wobble_amp = min(0.05, self.wobble_amp + 0.02)
+                            self._set_body_state(3, 0)
+            elif self.active_emitter_key is not None and self.active_emitter_key in self.emitters:
+                em = self.emitters[self.active_emitter_key]
+                tgt = self._drag_target(inp, em["pos"])
+                if tgt is not None:
+                    aim = tgt - em["pos"]
+                    al = float(np.linalg.norm(aim))
+                    if al > 0.04:
+                        em["dir"] = (aim / al).astype(np.float32)
+                        self.active_emitter_moved = True
+            elif self.active_ray is not None:
+                v, pt = self._pick_surface_vertex(inp)
+                if v is None:
+                    tgt = self._drag_target(inp, self.active_ray["hit"])
+                    if tgt is not None:
+                        pt = tgt
+                if pt is not None:
+                    ro = np.asarray(inp.ray_origin, dtype=np.float32)
+                    rd = np.asarray(inp.ray_dir, dtype=np.float32)
+                    start = ro + rd * 0.42 + np.array([-0.34 if self.active_ray["tool"] == 12 else 0.34, 0.16, -0.10], dtype=np.float32)
+                    self.active_ray["hit"] = pt.copy()
+                    self.active_ray["start"] = start.copy()
+                    ch = 0 if self.active_ray["tool"] == 12 else 1
+                    self._paint_vattr_sphere(pt, ch, radius=0.12, amount=35)
+            elif self.blade_active:
+                v, pt = self._pick_surface_vertex(inp)
+                if v is not None:
+                    self._paint_vattr_sphere(pt, 3, radius=0.07, amount=75)
+                    self.blade_hits += 1
 
         # Release edge
         if not act_now and act_prev:
             if self.grab_vert is not None:
                 if inp.modifiers & MOD_SHIFT:
-                    # Leave anchor marker (kind=2) at last target (§3.1)
                     if len(self.pins) < 16:
                         slot = self.next_pin_slot
                         self.next_pin_slot = (self.next_pin_slot + 1) % 16
@@ -911,9 +1465,18 @@ class MockSim:
                     self.body_state = 8 if speed > 0.8 else 0
                 self.grab_vert = None
                 self.grab_target_hist.clear()
-            if self.held_prop_id is not None and self.held_prop_id in self.props_state:
+            if self.bat_prop_id is not None:
+                self.remove_prop(self.bat_prop_id)
+            elif self.held_prop_id is not None and self.held_prop_id in self.props_state:
                 self.props_state[self.held_prop_id]["held"] = False
                 self.held_prop_id = None
+            if self.active_emitter_key is not None:
+                if not self.active_emitter_moved:
+                    # Press and release on existing emitter without moving removes it (§3.1)
+                    self.emitters.pop(self.active_emitter_key, None)
+                self.active_emitter_key = None
+            self.active_ray = None
+            self.blade_active = False
 
     def apply_command(self, seq: int, payload: dict[str, Any]) -> dict[str, Any]:
         self.last_input_seq = max(self.last_input_seq, seq)
@@ -925,6 +1488,9 @@ class MockSim:
 
         def err(code: str) -> dict[str, Any]:
             return {"seq": seq, "ok": False, "frame": next_frame, "error": code, "result": {}}
+
+        if time.monotonic() < self.busy_until and not cmd.startswith("test_"):
+            return err("busy")
 
         if cmd == "set_preset":
             pid = int(payload.get("preset", -1))
@@ -956,6 +1522,8 @@ class MockSim:
             v = float(payload.get("value", 1.0))
             if not (0.1 <= v <= 1.0):
                 return err("range")
+            if v < 0.99 and not (self.settings["sandbox"] or 9 in self.unlocked_tools):
+                return err("locked")
             self.settings["time_scale"] = v
             self.scene_dirty = True
             return ok()
@@ -963,6 +1531,8 @@ class MockSim:
             self.reset_world(keep_settings=True)
             return ok()
         if cmd == "heal":
+            if not (self.settings["sandbox"] or 17 in self.unlocked_tools or self.test_commands):
+                return err("locked")
             self._restore_intact_topology()
             self.discontinuity_next = True
             self.pending_events.append(
@@ -970,15 +1540,21 @@ class MockSim:
             )
             return ok()
         if cmd == "clear_props":
+            for pid in list(self.props_state.keys()):
+                self.remove_prop(pid)
             self.props_meta.clear()
             self.props_state.clear()
             self.held_prop_id = None
+            self.bat_prop_id = None
             self.scene_dirty = True
             return ok()
         if cmd == "clear_pins":
             self.pins.clear()
             return ok()
         if cmd == "clear_tools":
+            self.emitters.clear()
+            self.active_emitter_key = None
+            self.active_ray = None
             self.sticky_surfaces.clear()
             self.scene_dirty = True
             return ok()
@@ -1101,6 +1677,80 @@ class MockSim:
             if cmd == "test_fake_tear":
                 did = self.trigger_fake_tear()
                 return ok({"torn": did})
+            if cmd == "test_welded_precut":
+                res = self.setup_welded_precut()
+                return ok(res)
+            if cmd == "test_seam_break":
+                res = self.trigger_seam_break()
+                return ok(res)
+            if cmd == "test_sliver":
+                part_name = str(payload.get("part", "arm_l"))
+                res = self.trigger_sliver(part_name)
+                return ok(res)
+            if cmd == "test_head_tear":
+                res = self.trigger_head_tear()
+                return ok(res)
+            if cmd == "test_vattr_scenario":
+                ch = str(payload.get("channel", "clear"))
+                strength = int(max(0, min(255, int(payload.get("strength", 230)))))
+                region = str(payload.get("region", "all"))
+                self.vattr[:] = 0
+                if ch != "clear":
+                    ch_map = {"frost": 0, "soften": 1, "glue": 2, "damage": 3}
+                    idx = ch_map.get(ch, 0)
+                    y = self.rest_pos[:, 1]
+                    if region == "upper":
+                        mask = y > 0.18
+                    elif region == "lower":
+                        mask = y < 0.18
+                    elif region == "band":
+                        mask = (y > 0.16) & (y < 0.28)
+                    else:
+                        mask = np.ones(len(self.rest_pos), dtype=bool)
+                    self.vattr[mask, idx] = strength
+                    if ch == "glue" and 0 not in self.sticky_surfaces:
+                        self.sticky_surfaces.append(0)
+                        self.scene_dirty = True
+                self.vattr_dirty = True
+                return ok({"channel": ch, "strength": strength})
+            if cmd == "test_unlock":
+                tid = int(payload.get("tool", 5))
+                if not (0 <= tid <= 18):
+                    return err("range")
+                if tid not in self.unlocked_tools:
+                    self.unlocked_tools = sorted(set(self.unlocked_tools) | {tid})
+                    self.scene_dirty = True
+                self.pending_events.append(
+                    EventRecord(7, 0xFF, tid, 0, (0.0, 0.3, 0.0), (0.0, 1.0, 0.0), 0.0, 0.0)
+                )
+                return ok({"unlocked": tid, "unlocked_tools": list(self.unlocked_tools)})
+            if cmd == "test_reset_unlocks":
+                self.settings["sandbox"] = False
+                self.unlocked_tools = [0, 1, 2, 3, 4]
+                self.scene_dirty = True
+                return ok({"unlocked_tools": list(self.unlocked_tools)})
+            if cmd == "test_busy":
+                ms = int(max(120, min(3000, int(payload.get("ms", 420)))))
+                detail = str(payload.get("detail", "Rebuilding CUDA graph (mock)"))
+                self.busy_pending = (ms, detail)
+                self.busy_until = time.monotonic() + ms / 1000.0
+                return ok({"ms": ms, "detail": detail})
+            if cmd == "test_marker":
+                action = str(payload.get("action", "set"))
+                if action == "clear":
+                    self.emitters.clear()
+                    self.active_ray = None
+                    return ok({"cleared": True})
+                mkind = int(payload.get("kind", 3))
+                slot = int(payload.get("slot", 0))
+                pt = np.asarray(payload.get("point", [-0.45, 0.24, 0.0]), dtype=np.float32)
+                tgt = np.asarray(payload.get("target", [1.0, 0.0, 0.0]), dtype=np.float32)
+                if mkind in (3, 4):
+                    self.emitters[(mkind, slot)] = {"pos": pt, "dir": tgt}
+                elif mkind == 5:
+                    tool_id = int(payload.get("tool", 12 if slot == 0 else 13))
+                    self.active_ray = {"tool": tool_id, "slot": slot, "hit": pt, "start": tgt}
+                return ok({"kind": mkind, "slot": slot})
             if cmd == "test_face_scenario":
                 bid = int(payload.get("body", 0))
                 if payload.get("clear", False):
@@ -1275,15 +1925,30 @@ class MockSim:
 
         if self.torn:
             tv[self.detached_tet_mask] += self.detached_offset[None, :]
+        if self.head_detached:
+            surf_ids = self.asset["surf_vert_ids"]
+            head_tet_ids = surf_ids[self.head_vert_mask]
+            tv[head_tet_ids] += self.head_detach_offset[None, :]
+            # Also shift interior anchor tet vertices once so face anchors sit flush on the torn head
+            anc_tv_ids = np.unique(self.asset["anchor_tet_verts"].reshape(-1))
+            non_surf_anc = np.setdiff1d(anc_tv_ids, head_tet_ids)
+            tv[non_surf_anc] += self.head_detach_offset[None, :]
 
         # Floor clamp
         tv[:, 1] = np.maximum(tv[:, 1], 0.0)
         self.cur_tet_verts = tv
 
-        # Surface positions (base + any appended tear vertices + optional second buddy)
+        # Surface positions (base + any appended tear/precut vertices + optional second buddy)
         base_pos = tv[self.asset["surf_vert_ids"]]
         if len(self.extra_parents) > 0:
             ex_pos = base_pos[self.extra_parents] + self.extra_base_offsets
+            if self.precut_mode and not self.precut_seam_broken:
+                # Subtle +-0.7 mm stitch separation jitter within §8's 1.5 mm tolerance
+                # so welded intact seam averaging is genuinely exercised on the client.
+                jitter_x = 0.0007 * math.sin(self.sim_time * 3.1)
+                jitter_y = 0.0005 * math.cos(self.sim_time * 2.3)
+                ex_pos[:, 0] += jitter_x
+                ex_pos[:, 1] += jitter_y
             if self.torn:
                 ex_pos[self.extra_is_detached] += self.detached_offset[None, :]
             ex_pos[:, 1] = np.maximum(ex_pos[:, 1], 0.0)
@@ -1389,6 +2054,28 @@ class MockSim:
                         target=(float(ptarget[0]), float(ptarget[1]), float(ptarget[2])),
                     )
                 )
+        for (mkind, slot), em in self.emitters.items():
+            ep = em["pos"]
+            ed = em["dir"]
+            marker_records.append(
+                MarkerRecord(
+                    slot=slot,
+                    kind=mkind,
+                    point=(float(ep[0]), float(ep[1]), float(ep[2])),
+                    target=(float(ed[0]), float(ed[1]), float(ed[2])),
+                )
+            )
+        if self.active_ray is not None:
+            rh = self.active_ray["hit"]
+            rs = self.active_ray["start"]
+            marker_records.append(
+                MarkerRecord(
+                    slot=int(self.active_ray["slot"]),
+                    kind=5,
+                    point=(float(rh[0]), float(rh[1]), float(rh[2])),
+                    target=(float(rs[0]), float(rs[1]), float(rs[2])),
+                )
+            )
 
         # Body records (with optional test_face_scenario overrides)
         sc0 = self.face_scenarios.get(0, {})
@@ -1702,6 +2389,31 @@ class MockServerApp:
         while not self.shutdown_event.is_set():
             t0 = time.monotonic()
             ws = self.active_ws
+            if ws is not None and not ws.closed and self.sim.busy_pending is not None:
+                ms, detail = self.sim.busy_pending
+                self.sim.busy_pending = None
+                try:
+                    await ws.send_bytes(
+                        pack_json(
+                            MSG_STATUS,
+                            {"phase": "busy", "detail": detail, "expected_ms": ms},
+                        )
+                    )
+                except Exception:
+                    pass
+                await asyncio.sleep(ms / 1000.0)
+                self.sim.busy_until = 0.0
+                if ws is not None and not ws.closed:
+                    try:
+                        await ws.send_bytes(
+                            pack_json(
+                                MSG_STATUS,
+                                {"phase": "ready", "progress": 1.0, "detail": "Ready"},
+                            )
+                        )
+                    except Exception:
+                        pass
+                continue
             if ws is not None and not ws.closed and not self.sim.paused:
                 snap = self.sim.step_tick()
                 try:

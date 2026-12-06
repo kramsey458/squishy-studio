@@ -135,6 +135,7 @@ connection = new ConnectionManager({
     hud.applyScene(sceneMsg);
   },
   onStatus(status) {
+    studioScene.setBusyTransition(status?.phase === "busy");
     hud.applyStatus(status);
   },
   onStats() {
@@ -142,17 +143,16 @@ connection = new ConnectionManager({
   },
   onReply(reply) {
     if (!reply.ok && reply.error) {
-      hud.showToast(`Action unavailable: ${reply.error}`);
+      hud.showReplyError(reply.error);
     }
   },
 });
 
 state.onEvent = (ev) => {
-  studioScene.handleFaceEvent(ev);
+  studioScene.handleProtocolEvent(ev);
   audio.handleEvent(ev);
   if (ev.type === EVENT_TYPE.UNLOCK) {
-    const tool = (state.hello?.tools || []).find((t) => t.id === ev.a);
-    hud.showToast(`Unlocked: ${tool ? tool.name : `tool ${ev.a}`}`);
+    hud.notifyUnlock(ev.a);
   } else if (ev.type === EVENT_TYPE.ROLLBACK) {
     hud.showToast("Physics recovered");
   }
@@ -169,6 +169,13 @@ inputCtrl = new InputController({
   onShortcut(action, arg) {
     if (action === "toggle_debug") {
       hud.setDebugVisible(!hud.debugOn);
+    } else if (action === "toggle_settings") {
+      hud.setSettingsVisible(!hud.settingsOpen);
+    } else if (action === "toggle_help") {
+      hud.setHelpVisible(!hud.helpOpen);
+    } else if (action === "escape") {
+      if (hud.helpOpen) hud.setHelpVisible(false);
+      else if (hud.settingsOpen) hud.setSettingsVisible(false);
     } else if (action === "reset") {
       connection.sendCommand({ cmd: "reset" }).catch(() => {});
     } else if (action === "toggle_mute") {
@@ -178,6 +185,8 @@ inputCtrl = new InputController({
       if (exists) {
         connection.sendCommand({ cmd: "set_preset", preset: arg }).catch(() => {});
       }
+    } else if (action === "tool") {
+      hud.activateToolById(arg);
     }
   },
 });
@@ -234,6 +243,12 @@ window.__squishy = {
   setDebugVisible(visible) {
     hud.setDebugVisible(Boolean(visible));
   },
+  setSettingsVisible(visible) {
+    hud.setSettingsVisible(Boolean(visible));
+  },
+  setHelpVisible(visible) {
+    hud.setHelpVisible(Boolean(visible));
+  },
   selectTool(toolId) {
     inputCtrl.setTool(toolId);
     hud.setActiveTool(toolId);
@@ -243,6 +258,25 @@ window.__squishy = {
   },
   getFaceState(bodyId = 0) {
     return studioScene.getFaceState(bodyId);
+  },
+  getVfxStats() {
+    return studioScene.vfx.getStats();
+  },
+  getHudState() {
+    return {
+      activeToolId: hud.activeToolId,
+      activePresetId: hud.activePresetId,
+      toughness: hud.toughness,
+      sandboxOn: hud.sandboxOn,
+      debugOn: hud.debugOn,
+      settingsOpen: hud.settingsOpen,
+      helpOpen: hud.helpOpen,
+      gravityMode: hud.gravityMode,
+      timeScale: hud.timeScale,
+      secondBodyOn: hud.secondBodyOn,
+      unlockedTools: Array.from(hud.unlockedSet).sort((a, b) => a - b),
+      toastText: hud.toastEl && !hud.toastEl.classList.contains("hidden") ? hud.toastEl.textContent : "",
+    };
   },
   getAudioStatus() {
     return audio.getStatus();
@@ -317,6 +351,7 @@ function animate(nowMs) {
   const frame = state.sampleFrame(nowMs);
   if (frame) {
     studioScene.updateFromFrame(state, frame);
+    hud.updateFromSnapshotWorld(frame.gravity, frame.timeScale);
     audio.updateBodies(frame.bodies, frame.dtSec);
   }
   studioScene.render();

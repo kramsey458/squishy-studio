@@ -49,6 +49,8 @@ export class ConnectionManager {
     this.watchdogTimer = null;
     this.statsReportTimer = null;
     this.closedByApp = false;
+    this._restoringUnlocks = false;
+    this._unlocksRestoredOnce = false;
 
     /** @type {Map<number, {resolve: Function, reject: Function}>} */
     this.pendingReplies = new Map();
@@ -177,16 +179,24 @@ export class ConnectionManager {
         this.state.applyHello(msg.payload);
         this.onHello(msg.payload);
         // Restore locally saved unlocks once per session (§2.6)
-        try {
-          const saved = localStorage.getItem(UNLOCKS_STORAGE_KEY);
-          if (saved) {
-            const tools = JSON.parse(saved);
-            if (Array.isArray(tools) && tools.length > 0) {
-              this.sendCommand({ cmd: "restore_unlocks", tools }).catch(() => {});
+        if (!this._unlocksRestoredOnce) {
+          this._unlocksRestoredOnce = true;
+          try {
+            const saved = localStorage.getItem(UNLOCKS_STORAGE_KEY);
+            if (saved) {
+              const tools = JSON.parse(saved);
+              if (Array.isArray(tools) && tools.length > 0) {
+                this._restoringUnlocks = true;
+                this.sendCommand({ cmd: "restore_unlocks", tools })
+                  .catch(() => {})
+                  .finally(() => {
+                    this._restoringUnlocks = false;
+                  });
+              }
             }
+          } catch {
+            // ignore
           }
-        } catch {
-          // ignore
         }
         break;
       }
@@ -207,7 +217,7 @@ export class ConnectionManager {
       }
       case MSG.SCENE: {
         this.state.scene = msg.payload;
-        if (Array.isArray(msg.payload.unlocked_tools)) {
+        if (Array.isArray(msg.payload.unlocked_tools) && !this._restoringUnlocks) {
           try {
             localStorage.setItem(UNLOCKS_STORAGE_KEY, JSON.stringify(msg.payload.unlocked_tools));
           } catch {

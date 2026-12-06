@@ -10,8 +10,8 @@ the project folder.
 # 1. Python protocol v1 reference codec unit tests (also refreshes golden fixtures)
 .venv\Scripts\python.exe -m pytest tests/e2e/test_protocol_ref.py -v
 
-# 2. Node cross-codec, client state, reactive face & audio tests
-node --test tests/e2e/test_protocol_js.mjs tests/e2e/test_client_state.mjs tests/e2e/test_face_and_audio.mjs
+# 2. Node cross-codec, client state, reactive face, audio & VFX tests
+node --test tests/e2e/test_protocol_js.mjs tests/e2e/test_client_state.mjs tests/e2e/test_face_and_audio.mjs tests/e2e/test_vfx_and_ui.mjs
 
 # 3. CPU-only smoke E2E against the mock server (software rendered, NOT valid for gate)
 .venv\Scripts\python.exe tests/e2e/harness.py --smoke
@@ -53,9 +53,13 @@ captures and debugging:
 | `setCamera(pos, target)` | `void` | Places camera at `[x, y, z]` looking at `[tx, ty, tz]` and renders. |
 | `setUiVisible(bool)` | `void` | Toggles `#hud-root` visibility. |
 | `setDebugVisible(bool)` | `void` | Toggles the debug telemetry panel and sends `set_debug`. |
+| `setSettingsVisible(bool)` | `void` | Opens or closes the collapsible Settings panel. |
+| `setHelpVisible(bool)` | `void` | Opens or closes the keyboard shortcuts Help overlay. |
 | `selectTool(toolId)` | `void` | Selects an active pointer tool id locally and updates HUD highlight. |
 | `sendCommand(payload)` | `Promise<object>` | Sends a protocol `COMMAND` and resolves with its matching `REPLY`. |
-| `getFaceState(bodyId=0)` | `object \| null` | Blended reactive face parameters, active state, blink phase, transient pulses, and local eye gaze. |
+| `getFaceState(bodyId=0)` | `object \| null` | Blended reactive face parameters, `headParked`, active state, blink phase, transient pulses, and local eye gaze. |
+| `getVfxStats()` | `object` | Active/total pooled particles, shockwaves, heal/busy transition state, blade trail points, and gravity cues. |
+| `getHudState()` | `object` | Active tool/preset, toughness, sandbox/debug/settings/help flags, gravity mode, time scale, unlocked tools, and toast text. |
 | `getAudioStatus()` | `object` | Live Web Audio unlock state, mute, volume, voice counts, and context state. |
 | `runOfflineAudioTest(opts)` | `Promise<object>` | Renders every protocol event type + continuous `tear_progress` ramp in an `OfflineAudioContext` and checks non-silence, peak < 1.0 (no clipping), zero NaN, and voice stealing. |
 | `setPointerTarget(x, y)` | `void` | Updates local pointer gaze ray from CSS pixel coordinates (or `null` to clear). |

@@ -269,3 +269,129 @@ def test_mock_sim_face_scenarios_events_and_second_body() -> None:
     assert s2.bodies[0].state == 4
     assert s2.bodies[1].state == 10
 
+
+def test_mock_sim_m2_m4_scenarios_and_all_toys() -> None:
+    """Verify welded precut, seam break, sliver, head tear, vattr, unlocks, busy, and all pointer tools."""
+    from mock_server import MockSim
+    from protocol_ref import BTN_ACT, InputMsg
+
+    sim = MockSim(seed=11, test_commands=True)
+
+    # 1. Welded pre-cut Boop: duplicated seam verts welded to reps + buried tris (mat=2)
+    r_pre = sim.apply_command(1, {"cmd": "test_welded_precut"})
+    assert r_pre["ok"] is True
+    assert r_pre["result"]["n_welded_dups"] > 5
+    assert r_pre["result"]["n_buried_tris"] > 5
+    assert int((sim.tri_material == 2).sum()) == r_pre["result"]["n_buried_tris"]
+    # Verify weld idempotence: weld[weld[i]] == weld[i]
+    assert (sim.weld[sim.weld] == sim.weld).all()
+    sim.step_tick()
+
+    # 2. Seam break via TOPO_DIFF with n_new_verts == 0, revealing interior tris (mat=1)
+    r_brk = sim.apply_command(2, {"cmd": "test_seam_break"})
+    assert r_brk["ok"] is True
+    assert r_brk["result"]["n_new_verts"] == 0
+    assert sim.topo_diff_pending is not None
+    assert len(sim.topo_diff_pending.rest_pos) == 0
+    assert int((sim.tri_material == 1).sum()) == r_brk["result"]["revealed_tris"]
+    s_brk = sim.step_tick()
+    assert any(ev.type == 2 for ev in s_brk.events)  # TEAR event
+
+    # 3. Sliver parks piece (0xFFFF) and hides tris (mat=2) + emits SLIVER event (type 10)
+    r_slv = sim.apply_command(3, {"cmd": "test_sliver", "part": "arm_l"})
+    assert r_slv["ok"] is True
+    assert r_slv["result"]["parked"] > 0
+    assert int((sim.piece == 0xFFFF).sum()) == r_slv["result"]["parked"]
+    s_slv = sim.step_tick()
+    assert any(ev.type == 10 for ev in s_slv.events)
+
+    # 4. Head tear detaches head into active piece 2; parking head sets all head verts to 0xFFFF
+    r_ht = sim.apply_command(4, {"cmd": "test_head_tear"})
+    assert r_ht["ok"] is True
+    assert r_ht["result"]["detached_head_verts"] > 10
+    sim.step_tick()
+    r_ph = sim.apply_command(5, {"cmd": "test_sliver", "part": "head"})
+    assert r_ph["ok"] is True
+    head_idx = sim.asset["part_names"].index("head")
+    assert (sim.piece[sim.part_arr == head_idx] == 0xFFFF).all()
+
+    # 5. Heal restores intact topology and emits HEAL event (type 5)
+    r_heal = sim.apply_command(6, {"cmd": "heal"})
+    assert r_heal["ok"] is True
+    assert int((sim.piece == 0xFFFF).sum()) == 0
+    s_heal = sim.step_tick()
+    assert any(ev.type == 5 for ev in s_heal.events)
+
+    # 6. Locked-toy REPLY errors, unlock event, and out-of-range check
+    assert sim.apply_command(7, {"cmd": "set_gravity", "mode": "flip"})["error"] == "locked"
+    assert sim.apply_command(8, {"cmd": "set_gravity", "mode": "zero"})["error"] == "locked"
+    assert sim.apply_command(9, {"cmd": "set_time_scale", "value": 0.25})["error"] == "locked"
+    assert sim.apply_command(10, {"cmd": "set_toughness", "value": 2.5})["error"] == "range"
+    assert sim.apply_command(11, {"cmd": "set_toughness", "value": 0.85})["ok"] is True
+
+    r_unl = sim.apply_command(12, {"cmd": "test_unlock", "tool": 7})
+    assert r_unl["ok"] is True
+    s_unl = sim.step_tick()
+    assert any(ev.type == 7 and ev.a == 7 for ev in s_unl.events)
+    assert sim.apply_command(13, {"cmd": "set_gravity", "mode": "flip"})["ok"] is True
+
+    # 7. VERTEX_ATTR channels (frost, soften, glue, damage)
+    for ch_idx, ch_name in enumerate(("frost", "soften", "glue", "damage")):
+        r_va = sim.apply_command(20 + ch_idx, {"cmd": "test_vattr_scenario", "channel": ch_name, "strength": 240})
+        assert r_va["ok"] is True
+        assert int(sim.vattr[:, ch_idx].max()) == 240
+
+    # 8. Enable sandbox and exercise every pointer tool (bat, fan, vortex, rays, sticky, shockwave)
+    assert sim.apply_command(30, {"cmd": "set_sandbox", "on": True})["ok"] is True
+    seq = 40
+    for tid in (6, 10, 11, 12, 13, 14, 16):
+        seq += 1
+        sim.apply_input(
+            InputMsg(
+                seq=seq,
+                client_ms=seq * 16,
+                ray_origin=(0.0, 0.42, 1.32),
+                ray_dir=(0.0, -0.14, -0.99),
+                cam_forward=(0.0, -0.14, -0.99),
+                depth_offset=0.0,
+                buttons=BTN_ACT,
+                modifiers=0,
+                tool=tid,
+                view_frame=sim.frame,
+            )
+        )
+        snap = sim.step_tick()
+        if tid == 6:
+            assert any(p.kind == 3 for p in snap.props)
+        elif tid == 10:
+            assert any(m.kind == 3 for m in snap.markers)
+        elif tid == 11:
+            assert any(m.kind == 4 for m in snap.markers)
+        elif tid in (12, 13):
+            assert any(m.kind == 5 for m in snap.markers)
+        seq += 1
+        sim.apply_input(
+            InputMsg(
+                seq=seq,
+                client_ms=seq * 16,
+                ray_origin=(0.0, 0.42, 1.32),
+                ray_dir=(0.0, -0.14, -0.99),
+                cam_forward=(0.0, -0.14, -0.99),
+                depth_offset=0.0,
+                buttons=0,
+                modifiers=0,
+                tool=tid,
+                view_frame=sim.frame,
+            )
+        )
+        sim.step_tick()
+
+    assert sim.apply_command(100, {"cmd": "clear_tools"})["ok"] is True
+    assert len(sim.emitters) == 0 and len(sim.sticky_surfaces) == 0
+
+    # 9. STATUS busy simulation returns error="busy" for normal commands while busy
+    assert sim.apply_command(101, {"cmd": "test_busy", "ms": 300})["ok"] is True
+    assert sim.apply_command(102, {"cmd": "set_preset", "preset": 2})["error"] == "busy"
+    sim.busy_until = 0.0
+
+

@@ -224,10 +224,15 @@ export class InputController {
       if (ev.key === "F3" || ev.key === "`") {
         ev.preventDefault();
         if (this.onShortcut) this.onShortcut("toggle_debug");
+      } else if (ev.key === "F1" || ev.key === "?") {
+        ev.preventDefault();
+        if (this.onShortcut) this.onShortcut("toggle_help");
       } else if (ev.key === "r" || ev.key === "R") {
         if (this.onShortcut) this.onShortcut("reset");
       } else if (ev.key === "m" || ev.key === "M") {
         if (this.onShortcut) this.onShortcut("toggle_mute");
+      } else if (ev.key === "s" || ev.key === "S") {
+        if (this.onShortcut) this.onShortcut("toggle_settings");
       } else if (ev.key === "1" || ev.key === "2" || ev.key === "3" || ev.key === "4") {
         if (this.onShortcut) this.onShortcut("preset", Number(ev.key) - 1);
       } else if (ev.key === "Escape") {
@@ -236,6 +241,34 @@ export class InputController {
           this._sendNow();
           this.buttons = 0;
           this._sendNow();
+          this._updateLocalCursor();
+        } else if (this.onShortcut) {
+          this.onShortcut("escape");
+        }
+      } else if (!ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+        const k = ev.key.toLowerCase();
+        const keyToTool = {
+          q: 0, // grab
+          w: 1, // poke
+          e: 2, // pin
+          b: 3, // ball
+          c: 4, // crate
+          v: 5, // bowling_ball
+          t: 6, // bat
+          i: 7, // gravity_flip
+          o: 8, // zero_g
+          u: 9, // slow_motion
+          f: 10, // fan
+          x: 11, // vortex
+          z: 12, // freeze_ray
+          a: 13, // soften_ray
+          g: 14, // sticky
+          k: 15, // blade
+          p: 16, // shockwave
+          h: 17, // heal
+        };
+        if (Object.prototype.hasOwnProperty.call(keyToTool, k)) {
+          if (this.onShortcut) this.onShortcut("tool", keyToTool[k]);
         }
       }
     });
@@ -267,13 +300,19 @@ export class InputController {
 
   _updateLocalCursor() {
     if (!this.pointerInside || this.camDragMode) {
-      this.scene.updateLocalCursor(false, null, false, this.activeTool);
+      this.scene.updateLocalCursor(false, null, false, this.activeTool, this.modifiers);
       return;
     }
     const ray = this.scene.getRayFromClientPoint(this.lastClientX, this.lastClientY);
     this.scene.setPointerRay(ray.origin, ray.dir);
     const planePoint = [this.scene.camTarget.x, this.scene.camTarget.y, this.scene.camTarget.z];
     const hit = this.scene.intersectViewPlane(ray, planePoint, this.depthOffset);
-    this.scene.updateLocalCursor(Boolean(hit), hit, (this.buttons & BTN.ACT) !== 0, this.activeTool);
+    this.scene.updateLocalCursor(
+      Boolean(hit),
+      hit,
+      (this.buttons & BTN.ACT) !== 0,
+      this.activeTool,
+      this.modifiers
+    );
   }
 }
