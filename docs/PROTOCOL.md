@@ -1,28 +1,39 @@
 # Wire protocol, version 1
 
-**Status: DRAFT. Not locked.** The orchestrator locks this file at the start of
-M1. After the lock, neither the server side nor the client side changes it
-alone: a change is proposed to the orchestrator, who edits this file and bumps
-the version byte when the change is not backward compatible.
+**Status: LOCKED on 2026-12-06.** This file is the contract between the server
+and the client. Neither side changes it alone. A change is proposed to the
+orchestrator, who edits this file. The compatibility rules in §1.5 say which
+changes need a new version byte.
 
 One Python process in WSL2 does all physics. One browser page draws and plays
 sound. They talk over one WebSocket on the loopback interface. Scripted tests
 use exactly the same client-to-server messages as the browser.
 
-## 1. Transport
+The draft was reviewed once by an independent reviewer before the lock
+(12 must-fix and 13 smaller findings, all taken).
+
+## 1. Transport and common rules
+
+### 1.1 Transport
 
 | Item | Rule |
 |---|---|
-| HTTP | The server serves the client files at `/` and a health document at `/healthz` (JSON: `status`, `phase`, `progress`, `pid`, `port`, `protocol`). |
-| WebSocket | `ws://<host>:<port>/ws`, binary frames only. One message per WebSocket frame. |
-| Bind | Loopback only. Default port **47800**. If it is busy, the server takes a free port and writes the real one to `runs/server.json` (`pid`, `port`, `started`). |
-| Origin | The server rejects a WebSocket whose `Origin` header is not `http://localhost:<port>` or `http://127.0.0.1:<port>`. A client with no `Origin` header is accepted only when the server was started with `--allow-no-origin` (scripted tests). |
+| HTTP | The server serves the client files at `/` and a health document at `/healthz` (JSON: `status`, `phase`, `progress`, `pid`, `port`, `protocol`, `build`). Client files are served with `Cache-Control: no-cache`. |
+| Static files | Only files under the client directory. The resolved path is checked. No directory listing. No symlinks followed. |
+| WebSocket | `ws://127.0.0.1:<port>/ws`. Binary messages only, one protocol message per WebSocket message. The client sets `binaryType = "arraybuffer"`. |
+| Bind | Exactly `127.0.0.1`. Never `0.0.0.0`, and not the name `localhost`. Default port **47800**. A server start tries, in order: the port in `runs/server.json` if that file's PID is dead, 47800, then a free port. It writes the real one to `runs/server.json` (`pid`, `port`, `started`). The launcher opens `http://127.0.0.1:<port>/`. If the port changed after a restart, the launcher opens the new address. |
+| Host | Every HTTP request and WebSocket handshake whose `Host` header is not `localhost:<port>` or `127.0.0.1:<port>` gets HTTP 403. |
+| Origin | The handshake is refused with HTTP 403 unless `Origin` is `http://localhost:<port>` or `http://127.0.0.1:<port>`. `Origin: null` is always refused. A *missing* header is accepted only when the server was started with `--allow-no-origin` (scripted tests). The launcher never passes `--allow-no-origin` or `--test-commands`. |
+| Limits | Inbound message ≤ 64 KiB. `INPUT` ≥ 72 bytes. `COMMAND` JSON ≤ 16 KiB. At most 240 client messages per second. A breach closes with code 4004. |
+| Validation | Every float from the client must be finite. `ray_dir` and `cam_forward` are renormalised; a length under 0.5 drops the `INPUT`. `depth_offset` is clamped to ±3 m, and command values to their ranges. A rejected value never reaches the solver. |
 | Clients | One controlling client at a time. A new connection replaces the old one, which is closed with code 4001. |
+| Idle | While no client is connected the simulation pauses (the GPU is shared), and the pause is logged. |
 | Byte order | Little-endian everywhere. |
-| Alignment | Every numeric array starts at an offset that is a multiple of 4 from the start of the message, so the client can view it in place as a typed array. Padding bytes are zero. |
-| Units | Metres, seconds, kilograms. Right-handed, **Y up**. The room is centred on x = z = 0 with its floor at y = 0: x ∈ [−1.2, 1.2], y ∈ [0, 1.5], z ∈ [−0.8, 0.8]. The buddy faces +Z at rest. The default camera looks toward −Z. |
+| Alignment | Every numeric array starts at an offset that is a multiple of 4 from the start of the message, so the client can view it in place as a typed array. The two f64 fields sit on multiples of 8. Padding bytes are zero. |
+| Units | Metres, seconds, kilograms, newtons. Right-handed, **Y up**. The room is centred on x = z = 0 with its floor at y = 0: x ∈ [−1.2, 1.2], y ∈ [0, 1.5], z ∈ [−0.8, 0.8]. The buddy faces +Z at rest. Its left is +X. The default camera looks toward −Z. |
+| Quaternions | Order x, y, z, w. Unit length. They turn local coordinates into world coordinates. |
 
-### Message header (4 bytes, every message, both directions)
+### 1.2 Message header (4 bytes, every message, both directions)
 
 | Offset | Type | Field | Meaning |
 |---|---|---|---|
@@ -30,33 +41,105 @@ use exactly the same client-to-server messages as the browser.
 | 1 | u8 | `type` | Message type, see below. |
 | 2 | u16 | `flags` | Per-type flags. Unused bits are zero. |
 
-### Message types
+### 1.3 Message types
 
 | Type | Name | Direction | Payload | When |
 |---|---|---|---|---|
 | 0x01 | `HELLO` | S→C | JSON | Once, first message after connect. |
-| 0x02 | `TOPOLOGY` | S→C | binary | After `HELLO`, and whenever the surface topology changes and no diff is sent. |
-| 0x03 | `SNAPSHOT` | S→C | binary | Every simulated frame (60 per second of game time). |
-| 0x04 | `TOPO_DIFF` | S→C | binary | Optional, in place of `TOPOLOGY` for a tear. |
+| 0x02 | `TOPOLOGY` | S→C | binary | After `HELLO`, and whenever the surface changes and no diff is sent. |
+| 0x03 | `SNAPSHOT` | S→C | binary | Once per tick. |
+| 0x04 | `TOPO_DIFF` | S→C | binary | Optional, in place of `TOPOLOGY` for a small change. |
 | 0x05 | `VERTEX_ATTR` | S→C | binary | When per-vertex colour data changes, at most 10 per second. |
 | 0x06 | `SCENE` | S→C | JSON | After `HELLO`, and whenever props, bodies, unlocks or settings change. |
-| 0x07 | `STATUS` | S→C | JSON | Loading progress, notices, errors. |
-| 0x08 | `STATS` | S→C | JSON | Telemetry for the debug HUD, 4 per second. |
-| 0x81 | `INPUT` | C→S | binary | Pointer state, at most 120 per second. |
+| 0x07 | `STATUS` | S→C | JSON | Loading progress, busy notices, errors. |
+| 0x08 | `STATS` | S→C | JSON | Telemetry for the debug HUD, 4 per second, while debug is on. |
+| 0x09 | `REPLY` | S→C | JSON | One per `COMMAND`, in `seq` order. |
+| 0x0A | `METRICS` | S→C | JSON | Test mode only. Per-tick test measurements. |
+| 0x81 | `INPUT` | C→S | binary | Pointer state, when any field changes, at most 120 per second. |
 | 0x82 | `COMMAND` | C→S | u32 `seq` + JSON | Discrete actions and settings. |
 
-A JSON payload is UTF-8 text that follows the header directly. Receivers ignore
-JSON keys they do not know.
+A JSON payload is UTF-8 text that follows the header directly (after `seq` for
+`COMMAND`).
 
-### Connect sequence
+### 1.4 Ticks, ordering and interpolation
+
+A **tick** is one pass of the server loop, paced at `tick_hz` (60) per second
+of wall time. `frame` counts ticks. Each tick adds
+`time_scale × substeps_per_frame` to an accumulator and simulates its whole
+part in substeps of `dt`. Zero substeps is legal in deep slow motion. If a tick
+overruns, the next starts at once. The server never catches up by running more
+than one tick's substeps: game time slows instead.
+
+1. For each tick the server writes, back to back on the one socket: `SCENE` (if
+   changed), `TOPOLOGY` or `TOPO_DIFF` (if changed), `VERTEX_ATTR` (if
+   changed), then `SNAPSHOT`. A `SNAPSHOT` never names a prop, body or
+   `topo_epoch` the client has not been sent.
+2. `frame` never decreases, also across a rollback. It may skip.
+3. The simulation thread hands each `SNAPSHOT` to the socket through a one-slot
+   mailbox. If the previous `SNAPSHOT` is still unsent, it is dropped, its
+   events go in front of the new one's, and `flags` bit 4 is set. No other
+   message type is ever dropped.
+4. If a `SNAPSHOT`'s `topo_epoch` or `n_verts` does not match the client's
+   topology, the client handles its events and does not draw its positions. It
+   keeps the last good frame on screen and sends `resync` once, and not again
+   until a `TOPOLOGY` arrives. A `VERTEX_ATTR` of another epoch is ignored.
+5. The client handles the events of every `SNAPSHOT` it receives, also of those
+   it does not draw.
+6. `SNAPSHOT.flags` bit 3 (*discontinuity*) is set on a rollback, `reset`,
+   `heal`, `second_body`, `test_place`, and on the first snapshot after a full
+   `TOPOLOGY` with new numbering. The client draws that snapshot with no
+   interpolation from the one before (vertices, anchors, props, markers).
+7. Otherwise the client interpolates between the last two snapshots on the
+   `server_time` timeline. After a `TOPO_DIFF`, vertices below the old
+   `n_verts` interpolate, and a new vertex starts from its `parent`'s previous
+   position. Markers are matched across snapshots by (`kind`, `slot`), props by
+   id.
+8. The server sends no normals. The client computes them.
+
+### 1.5 Compatibility
+
+1. `HELLO` carries `"records": {"body": 16, "prop": 32, "marker": 28, "event": 44}`.
+   Readers step through record arrays by these strides and read only the fields
+   they know. A field may be added at the end of a record with no version
+   change.
+2. After its last array, a binary message may carry extension sections:
+   `u16 id, u16 reserved, u32 byte_length`, then the payload, padded to 4.
+   Readers skip unknown ids. New arrays are added only this way.
+3. Readers ignore unknown JSON keys, event types, marker kinds, states, flag
+   bits and `STATUS` phases.
+4. The version byte changes only when an existing field changes size, offset or
+   meaning.
+5. `pos` always holds render-surface positions computed by the server. A fine
+   embedded skin is evaluated on the server, or its embedding goes in an
+   extension section. `pos` never changes meaning.
+
+### 1.6 Connect sequence and lifecycle
 
 1. The client connects. The server sends `HELLO`.
-2. While the solver is not ready (kernel compilation at first start), the server
-   sends `STATUS` with `phase: "loading"` and a `progress` from 0 to 1.
-3. When ready the server sends `SCENE`, `TOPOLOGY`, `VERTEX_ATTR`, then one
-   `SNAPSHOT` per frame.
-4. If the socket drops, the client shows a clear message and retries once per
-   second. A fresh connection always starts again at step 1.
+2. While the solver is not ready (kernel compilation at first start), the
+   server sends `STATUS` with `phase: "loading"` and a `progress` from 0 to 1.
+3. When ready the server sends `STATUS` `ready`, `SCENE`, `TOPOLOGY`,
+   `VERTEX_ATTR`, then one `SNAPSHOT` per tick.
+4. Close codes and what the client does:
+
+| Code | Meaning | Client |
+|---|---|---|
+| 4001 | Replaced by a newer connection. | Shows "Open in another tab" with a button to take control. No automatic retry. |
+| 4002 | Protocol version mismatch. | Reloads the page once. If the version still differs, shows an error. |
+| 4003 | Reserved. | — |
+| 4004 | Malformed message or limit breach. | Shows an error. No automatic retry. |
+| other | Socket lost or server gone. | Shows a clear message and retries once per second. A fresh connection starts again at step 1. |
+
+- If `HELLO.build` differs from the build the page was loaded with, the client
+  reloads.
+- When a connection closes or is replaced, the server releases all it held:
+  grab (no anchor), held prop or bat (zero velocity), rays, blade path, buttons
+  up. Pins, anchors, emitters and sticky planes stay.
+- Before any pause in ticks over 100 ms (graph recapture, buffer growth, host
+  rebuild), the server sends `STATUS {"phase": "busy", "detail": "…", "expected_ms": n}`
+  and `{"phase": "ready"}` after it. The client draws a transition. If the
+  socket is open, no `SNAPSHOT` came for 2 s and no `busy` was sent, the client
+  shows "Server not responding".
 
 ## 2. Server to client
 
@@ -68,57 +151,83 @@ JSON keys they do not know.
   "game": "Squishy Studio",
   "build": "<short commit or 'dev'>",
   "tick_hz": 60,
+  "dt": 0.0033333333,
+  "substeps_per_frame": 5,
   "room": {"min": [-1.2, 0.0, -0.8], "max": [1.2, 1.5, 0.8]},
   "position_encoding": "f32",
   "quant": {"min": [-1.4, -0.2, -1.0], "max": [1.4, 1.7, 1.0]},
+  "records": {"body": 16, "prop": 32, "marker": 28, "event": 44},
   "tearing": "none",
-  "presets": [{"id": 0, "name": "Jelly"}, {"id": 1, "name": "Gummy"}],
+  "presets": [{"id": 0, "name": "Jelly"}, {"id": 1, "name": "Gummy"},
+              {"id": 2, "name": "Rubber"}, {"id": 3, "name": "Dough"}],
   "default_preset": 1,
-  "tools": [{"id": 0, "name": "grab", "tier": 1}],
-  "anchors": ["eye_l", "eye_l_right", "eye_l_up", "eye_r", "eye_r_right", "eye_r_up",
-              "mouth", "mouth_right", "mouth_up", "head_centre"],
-  "limits": {"max_verts": 65535, "max_props": 32, "max_pins": 16, "max_bodies": 4},
-  "speed_cap": 10.0,
+  "tools": [{"id": 0, "name": "grab", "tier": 1, "kind": "pointer"}],
+  "anchors": ["head_centre", "eye_l", "eye_l_right", "eye_l_up",
+              "eye_r", "eye_r_right", "eye_r_up",
+              "mouth", "mouth_right", "mouth_up"],
+  "limits": {"max_verts": 20000, "max_tris": 40000, "max_props": 32,
+             "max_pins": 16, "max_bodies": 4},
+  "speed_cap": 8.5,
+  "impact_min": 0.02,
   "test_commands": false
 }
 ```
 
-- `position_encoding` is `"f32"` or `"u16"` (the M1 fallback). With `"u16"`,
-  each coordinate is `quant.min + (value / 65535) * (quant.max - quant.min)`.
+- `position_encoding` is the default: `"f32"` or `"u16"` (the M1 fallback).
+  `SNAPSHOT.flags` bit 0 is authoritative per message. Encoding:
+  `q = clamp(round((p − min) / (max − min) × 65535), 0, 65535)` per axis with
+  `quant.min` and `quant.max`. Decoding is the inverse.
 - `tearing` is `"none"`, `"A"`, `"B-fine"` or `"B"`.
-- `presets` and `tools` list only what survived its gates. `anchors` gives the
-  order of the anchor points in every `SNAPSHOT`. Anchors repeat per buddy body
-  in body order.
+- `presets` and `tools` list only what survived its gates. Ids are fixed (see
+  §2.9) and never reused. A removed preset or toy is absent from the list.
+- `anchors` gives the order of the anchor points of one buddy in every
+  `SNAPSHOT`. Each feature has an origin, a point to its right and a point
+  above it, so the client can rebuild a local frame as the head deforms.
+- `limits.max_verts` and `limits.max_tris` are capacities for the session. The
+  client allocates its GPU buffers once and uses a draw range.
+- `impact_min` is the smallest impulse (N·s) that produces an impact event.
 
 ### 2.2 `TOPOLOGY` (0x02, binary)
 
-The full render surface of all soft bodies. Vertex and triangle numbering is
-**stable**: a later message never renumbers. Vertices are only appended. A
-removed triangle is overwritten with `(0, 0, 0)`.
+The full render surface of all soft bodies. A full `TOPOLOGY` replaces
+everything the client holds. It may renumber, add or remove vertices and
+triangles. `flags` bit 1 set: numbering continues from the previous epoch
+(vertex *i* below the old `n_verts` is the same vertex), so the client may
+interpolate those vertices. Bit 1 clear: new numbering.
+
+Between two full `TOPOLOGY` messages, `TOPO_DIFF` only appends vertices and
+only appends or overwrites triangles. A removed triangle becomes `(0, 0, 0)`
+with material 2. The server sends a full `TOPOLOGY` after: `resync`; a heal or
+reset that restores cut geometry; `second_body`; a rollback to a state older
+than the last topology change.
 
 | Offset | Type | Field |
 |---|---|---|
-| 0 | header | `flags` bit 0: this message answers a `resync` command |
-| 4 | u32 | `topo_epoch` (starts at 1, +1 per change) |
+| 0 | header | `flags` bit 0: this message answers a `resync`. Bit 1: numbering continues. |
+| 4 | u32 | `topo_epoch` — starts at 1, +1 per change, never decreases while the server runs, also across rollbacks |
 | 8 | u32 | `n_verts` |
 | 12 | u32 | `n_tris` |
 | 16 | u32 | `n_bodies` |
 | 20 | u32 | reserved (0) |
 | 24 | u32[3·n_tris] | `tri` — vertex indices, wound so the normal points out of the material |
 | … | f32[3·n_verts] | `rest_pos` — rest position, for shading and interior texturing |
-| … | u32[n_verts] | `weld` — index of the representative vertex. Vertices with the same `weld` value are drawn as one (shared position average and shared normal). Identity when not welded. Intact seams of candidates B and B-fine use this. |
-| … | u16[n_verts] | `piece` — connected-piece id, 0 is the core piece of body 0. Padded to 4. |
+| … | u32[n_verts] | `weld` — index of the representative vertex. Vertices with the same `weld` value are drawn as one (shared position average and shared normal). Identity when not welded. `weld[weld[i]] == weld[i]`. Intact seams of candidates B and B-fine use this. |
+| … | u16[n_verts] | `piece` — connected-piece id, global across bodies. 0xFFFF: the vertex left the solver (parked). Ids change only with the epoch. Padded to 4. |
 | … | u8[n_verts] | `body` — soft-body id. Padded to 4. |
 | … | u8[n_verts] | `part` — body-part label (table in `SCENE`). Padded to 4. |
 | … | u8[n_tris] | `tri_material` — 0 skin, 1 interior (a torn face), 2 hidden. Padded to 4. |
 
 Each array begins at the next multiple of 4 after the one before it.
 
+Normals: material-2 triangles add nothing. Normals are computed per material,
+so the rim between skin and interior stays sharp (the client may duplicate rim
+vertices locally).
+
 ### 2.3 `TOPO_DIFF` (0x04, binary)
 
 Optional. Turns topology `from_epoch` into `to_epoch`. A client that is not at
-`from_epoch` ignores the diff and sends the `resync` command. The server may
-always send a full `TOPOLOGY` instead.
+`from_epoch` ignores the diff and follows rule 4 of §1.4. The server may always
+send a full `TOPOLOGY` instead.
 
 | Offset | Type | Field |
 |---|---|---|
@@ -127,94 +236,121 @@ always send a full `TOPOLOGY` instead.
 | 12 | u32 | `n_new_verts` (appended after the current last vertex) |
 | 16 | u32 | `n_tri_set` |
 | 20 | u32 | `n_vert_set` |
-| 24 | u32 | `tear_id` (matches the `tear` event in the snapshot of the same frame) |
+| 24 | u32 | `tear_id` — matches the `tear` event of the same tick. 0: the change is not a tear (seam heal, sliver, rollback). |
 | 28 | f32[3·n_new_verts] | `rest_pos` of the new vertices |
 | … | u32[n_new_verts] | `weld` of the new vertices |
-| … | u32[5·n_tri_set] | records `(tri_index, a, b, c, material)`. `tri_index` equal to the current `n_tris`, `n_tris + 1`, … appends. A lower index overwrites. |
-| … | u32[4·n_vert_set] | records `(vertex, weld, piece, body_part)` where `body_part = body | part << 8`. Applies to old and new vertices. |
+| … | u32[n_new_verts] | `parent` — the existing vertex each new vertex was split from (start position for interpolation, start value for `VERTEX_ATTR`) |
+| … | u32[5·n_tri_set] | records `(tri_index, a, b, c, material)` |
+| … | u32[4·n_vert_set] | records `(vertex, weld, piece, body_part)` with `body_part = body | part << 8`. For old and new vertices. |
+
+Apply in this order: append the new vertices; apply the triangle records in
+array order; apply the vertex records in array order. An append record has
+`tri_index` equal to the triangle count at the moment it is applied; a lower
+index overwrites. Every new vertex has a vertex record. Where a vertex record
+and the `weld` array disagree, the record wins.
 
 ### 2.4 `SNAPSHOT` (0x03, binary)
 
 | Offset | Type | Field | Meaning |
 |---|---|---|---|
-| 0 | header | | `flags` bit 0: positions are u16-quantised. Bit 1: this frame was a hitch. Bit 2: a rollback happened this frame. |
-| 4 | u32 | `frame` | Server frame counter. |
+| 0 | header | | `flags`: bit 0 positions are u16-quantised, bit 1 this tick was a hitch, bit 2 a rollback happened, bit 3 discontinuity (§1.4), bit 4 events carried over from a dropped snapshot |
+| 4 | u32 | `frame` | Tick counter. Never decreases. May skip. |
 | 8 | u32 | `topo_epoch` | Topology these positions belong to. |
-| 12 | u32 | `last_input_seq` | Highest `seq` of an `INPUT` or `COMMAND` applied before this frame was simulated. |
-| 16 | f32 | `sim_time` | Game time in seconds. |
-| 20 | f32 | `time_scale` | 1 at full speed. Lower in slow motion or when the server is behind. |
-| 24 | f32 | `frame_ms` | Server wall time of this frame. |
-| 28 | f32[3] | `gravity` | Live gravity vector, m/s². |
-| 40 | u32 | `n_verts` | |
-| 44 | u16 | `n_bodies` | |
-| 46 | u16 | `n_anchors` | |
-| 48 | u16 | `n_props` | |
-| 50 | u16 | `n_markers` | |
-| 52 | u16 | `n_events` | |
-| 54 | u16 | reserved | |
-| 56 | body[n_bodies] | 16 bytes each | see below |
-| … | f32[3·n_verts] or u16[3·n_verts] | `pos` | Surface vertex positions, in topology order. Padded to 4. A vertex that left the solver (a sliver) keeps its last position. |
-| … | f32[3·n_anchors] | `anchor` | Face anchor points, in `HELLO.anchors` order per buddy body. |
+| 12 | u32 | `last_input_seq` | Highest `seq` of an `INPUT` or `COMMAND` applied before this tick was simulated. |
+| 16 | f64 | `sim_time` | Game time, seconds. |
+| 24 | f64 | `server_time` | Server monotonic clock, seconds, at the end of the tick. The client's interpolation timeline. |
+| 32 | f32 | `time_scale` | Requested scale. 1 at full speed. |
+| 36 | f32 | `frame_ms` | Server wall time of this tick. |
+| 40 | f32[3] | `gravity` | Live gravity vector, m/s². |
+| 52 | u32 | `n_verts` | |
+| 56 | u16 | `n_bodies` | |
+| 58 | u16 | `n_anchors` | |
+| 60 | u16 | `n_props` | |
+| 62 | u16 | `n_markers` | |
+| 64 | u16 | `n_events` | |
+| 66 | u16 | `substeps` | Substeps simulated in this tick. |
+| 68 | body[n_bodies] | 16 bytes each | see below |
+| … | f32[3·n_verts] or u16[3·n_verts] | `pos` | Surface vertex positions, in topology order. Padded to 4. Parked vertices keep their last position. |
+| … | f32[3·n_anchors] | `anchor` | Face anchor points, in `HELLO.anchors` order, for each `buddy` body in body order. |
 | … | prop[n_props] | 32 bytes each | see below |
 | … | marker[n_markers] | 28 bytes each | see below |
-| … | event[n_events] | 24 bytes each | see below |
+| … | event[n_events] | 44 bytes each | see below |
+| … | | | extension sections (§1.5) |
+
+When a piece leaves the solver, the same tick carries a `TOPO_DIFF` (or
+`TOPOLOGY`) that sets its vertices' `piece` to 0xFFFF and its triangles'
+material to 2. The `sliver` event only starts the particles.
 
 **Body record (16 bytes)**
 
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u8 | `body` id |
-| 1 | u8 | `state`: 0 idle, 1 look, 2 lean, 3 flinch, 4 dazed, 5 get_up, 6 limp, 7 held, 8 airborne, 9 frozen, 10 happy |
+| 1 | u8 | `state`, §2.9 |
 | 2 | u8 | `preset` id |
 | 3 | u8 | `flags`: bit 0 grabbed, bit 1 torn, bit 2 touching a support, bit 3 pose rig active |
-| 4 | f32 | `stretch` — largest boundary-edge stretch ratio divided by the current tear stretch, 0 to 1+. Drives the stretch sound and the face. |
+| 4 | f32 | `tear_progress` — largest value of the active tear criterion divided by its threshold, 0 to 1+ (candidate A: edge stretch; B and B-fine: mean principal stretch beside a seam; no tearing: boundary-edge stretch over the preset's tear stretch). Drives the stretch sound and the face. |
 | 8 | f32 | `core_speed` — speed of the core piece's centre, m/s |
 | 12 | u16 | `n_pieces` |
-| 14 | u16 | reserved |
+| 14 | u16 | `core_piece` — piece id of this body's core |
 
 **Prop record (32 bytes).** Shape, size and colour of a prop are in `SCENE`.
 
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u16 | `prop` id |
-| 2 | u8 | `kind` (table in `SCENE`) |
-| 3 | u8 | `flags`: bit 0 held by the cursor (kinematic), bit 1 asleep |
-| 4 | f32[3] | position of the centre |
-| 16 | f32[4] | orientation quaternion, order x, y, z, w |
+| 2 | u8 | `kind`, §2.9 |
+| 3 | u8 | `flags`: bit 0 held by the cursor (kinematic), bit 1 asleep, bit 2 new (spawned or teleported this tick: do not interpolate) |
+| 4 | f32[3] | position of the shape frame's origin (the geometric centre) |
+| 16 | f32[4] | orientation quaternion of the shape frame |
+
+The pose is of the shape frame given in `SCENE`: geometric centre, capsule
+axis along local +Y. (MuJoCo quaternions are w-first, its capsules lie along
+local Z, and a body frame may sit at the centre of mass: the server converts.)
 
 **Marker record (28 bytes).** Things the client draws as gizmos.
 
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u16 | `slot` |
-| 2 | u16 | `kind`: 0 pin, 1 grab, 2 anchor left by a grab, 3 tool emitter (fan, vortex) |
-| 4 | f32[3] | point on the body (or emitter position) |
-| 16 | f32[3] | spring target (or emitter direction) |
+| 2 | u16 | `kind`: 0 pin, 1 grab, 2 anchor left by a grab, 3 fan, 4 vortex, 5 ray hit (freeze or soften) |
+| 4 | f32[3] | point on the body (emitter position; ray hit point) |
+| 16 | f32[3] | spring target (emitter direction; ray start) |
 
-**Event record (24 bytes).** Drives sound, particles and the face.
+**Event record (44 bytes).** Drives sound, particles and the face.
 
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u8 | `type`, see table |
-| 1 | u8 | `subject` — body id or low byte of a prop id |
-| 2 | u16 | `aux` |
-| 4 | f32[3] | world position |
-| 16 | f32 | `magnitude` |
-| 20 | f32 | `param` |
+| 1 | u8 | `body` (0xFF none) |
+| 2 | u16 | reserved |
+| 4 | u32 | `a` |
+| 8 | u32 | `b` |
+| 12 | f32[3] | `pos`, world |
+| 24 | f32[3] | `vec`, see table |
+| 36 | f32 | `magnitude` |
+| 40 | f32 | `param` |
 
-| `type` | Name | `magnitude` | `param` | `aux` |
-|---|---|---|---|---|
-| 1 | `impact` | impulse, N·s | relative speed, m/s | other party: 0 room, else prop id + 1 |
-| 2 | `tear` | area of the new faces, m² | stretch at the tear | `tear_id` (low 16 bits) |
-| 3 | `state` | 0 | 0 | new state |
-| 4 | `tool` | strength 0–1 | 0 | tool id |
-| 5 | `heal` | 0 | 0 | 0 |
-| 6 | `rollback` | 0 | 0 | cause: 1 tangle, 2 NaN, 3 runaway, 4 stretch |
-| 7 | `unlock` | 0 | 0 | tool id |
-| 8 | `prop_spawn` | 0 | 0 | prop id |
-| 9 | `prop_remove` | 0 | 0 | prop id |
-| 10 | `sliver` | piece volume, m³ | 0 | piece id (a small piece became particles) |
-| 11 | `prop_impact` | impulse, N·s | relative speed | prop id + 1 (prop against room or prop) |
+Party code (u32): 0 none; `0x10000000 | plane` (room plane id, §2.9);
+`0x20000000 | prop id`; `0x30000000 | body << 16 | piece`.
+
+| `type` | Name | `a` | `b` | `vec` | `magnitude` | `param` |
+|---|---|---|---|---|---|---|
+| 1 | `impact` | soft party | other party | unit contact normal, into the soft body | impulse, N·s | relative speed, m/s |
+| 2 | `tear` | `tear_id` | party of the new piece | unit normal of the new surface | new area, m² | tear progress at the tear |
+| 3 | `state` | new state | old state | 0 | 0 | 0 |
+| 4 | `tool` | tool id | 0 | direction | strength 0–1 | 0 |
+| 5 | `heal` | 0 | 0 | 0 | 0 | 0 |
+| 6 | `rollback` | cause: 1 tangle, 2 NaN, 3 runaway, 4 stretch | frame restored | 0 | 0 | 0 |
+| 7 | `unlock` | tool id | 0 | 0 | 0 | 0 |
+| 8 | `prop_spawn` | prop id | 0 | 0 | 0 | 0 |
+| 9 | `prop_remove` | prop id | 0 | 0 | 0 | 0 |
+| 10 | `sliver` | piece id before parking | 0 | mean velocity, m/s | volume, m³ | 0 |
+| 11 | `prop_impact` | prop party | other party | unit normal | impulse, N·s | relative speed, m/s |
+
+At most one `impact` or `prop_impact` per (`a`, `b`) per tick. The impulse is
+summed over the tick's substeps, and `pos` is impulse-weighted. One is emitted
+only when the impulse is at least `HELLO.impact_min`.
 
 ### 2.5 `VERTEX_ATTR` (0x05, binary)
 
@@ -222,7 +358,10 @@ always send a full `TOPOLOGY` instead.
 |---|---|---|
 | 4 | u32 | `topo_epoch` |
 | 8 | u32 | `n_verts` |
-| 12 | u8[4·n_verts] | per vertex: `frost`, `soften`, `sticky`, `damage`, each 0–255 |
+| 12 | u8[4·n_verts] | per vertex: `frost`, `soften`, `glue`, `damage`, each 0–255 |
+
+`glue` is the share of this vertex's contact held by a sticky plane (the client
+draws goo). `damage` is progress toward a tear at this vertex.
 
 ### 2.6 `SCENE` (0x06, JSON)
 
@@ -230,39 +369,108 @@ always send a full `TOPOLOGY` instead.
 {
   "settings": {"preset": 1, "toughness": 1.0, "gravity_mode": "normal",
                "time_scale": 1.0, "sandbox": false, "debug": false},
-  "bodies": [{"id": 0, "kind": "buddy"}],
+  "bodies": [{"id": 0, "kind": "buddy", "anchor_first": 0}],
   "parts": ["head", "torso", "pelvis", "arm_l", "arm_r", "leg_l", "leg_r"],
-  "prop_kinds": [{"id": 0, "name": "ball"}],
   "props": [{"id": 3, "kind": 0, "shape": "sphere", "size": [0.06, 0, 0],
              "round": 0.0, "colour": "#ff7a59"}],
-  "unlocked_tools": [0, 1, 2],
-  "sticky_surfaces": []
+  "unlocked_tools": [0, 1, 2, 3, 4],
+  "sticky_surfaces": [0]
 }
 ```
 
-`shape` is `"sphere"` (`size[0]` radius), `"box"` (half extents, `round` is the
-edge radius) or `"capsule"` (`size[0]` radius, `size[1]` half length along the
-local Y axis).
+- `bodies[].kind` is `"buddy"` or `"ball"`. Only `buddy` bodies have anchors.
+  `anchor_first` is the index of the body's first anchor in `SNAPSHOT.anchor`.
+- `shape` is `"sphere"` (`size[0]` radius), `"box"` (half extents, `round` is
+  the edge radius, included in the half extents) or `"capsule"` (`size[0]`
+  radius, `size[1]` half length of the axis segment along local +Y).
+- `sticky_surfaces` is an array of room plane ids (§2.9).
+- Unlock state belongs to the server. The client may store `unlocked_tools`
+  and give it back after a restart with `restore_unlocks`.
 
 ### 2.7 `STATUS` (0x07, JSON)
 
-`{"phase": "loading" | "ready" | "error", "progress": 0.4, "detail": "Compiling kernels", "notice": "optional short text for the player"}`
+`{"phase": "loading" | "ready" | "busy" | "error", "progress": 0.4, "detail": "Compiling kernels", "expected_ms": 0, "notice": "optional short text for the player"}`
 
-### 2.8 `STATS` (0x08, JSON)
+### 2.8 `STATS` (0x08), `REPLY` (0x09), `METRICS` (0x0A), JSON
 
-Free-form telemetry for the debug HUD. Keys the client may rely on:
-`frame_ms_p50`, `frame_ms_p99`, `hitches`, `rollbacks`, `i_self`, `k_iters`,
-`n_pieces`, `contact_pairs`, `gpu_mem_mb`.
+`STATS` is free-form telemetry for the debug HUD. Keys the client may rely on:
+`frame_ms_p50`, `frame_ms_p99`, `hitches`, `rollbacks`, `rollback_causes`,
+`i_self`, `k_iters`, `k_burst_ticks`, `n_pieces`, `contact_pairs`,
+`dat_refreshes`, `overflows`, `grace_pairs`, `gpu_mem_mb`, `host_rss_mb`,
+`metrics_ms`.
+
+`REPLY`, one per `COMMAND`, in `seq` order:
+`{"seq": n, "ok": true, "frame": f, "error": "locked" | "range" | "unknown" | "test_off" | "busy", "result": {}}`.
+`frame` is the first tick simulated after the command was applied. `error` is
+absent when `ok` is true.
+
+`METRICS`, test mode only, every `every` ticks after `test_metrics`:
+`{"frame", "sim_time", "frame_ms", "metrics_ms", "i_self", "i_self_grace", "depth_mm", "depth_prop_mm", "inverted", "volume_ratio": [per body], "upright": [per body], "head_height": [per body], "ke": [per body], "ke_props": {"<prop id>": J}, "max_speed", "tear_progress", "seam_gap_max_mm", "grace_pairs", "grace_s_min_mm", "n_pieces", "contact_rows", "contact_pairs", "k_iters", "rollbacks", "nan", "step_ratio", "host_rss_mb", "gpu_mem_mb"}`.
+The time to compute metrics goes in `metrics_ms` and is not counted in
+`frame_ms`.
+
+### 2.9 Fixed ids
+
+**Tools** (`kind` says how the toy is used; a `command` toy has no pointer
+action and is used through the command named beside it):
+
+| Id | Name | Tier | Kind |
+|---|---|---|---|
+| 0 | `grab` | 1 | pointer |
+| 1 | `poke` | 1 | pointer |
+| 2 | `pin` | 1 | pointer |
+| 3 | `ball` | 1 | pointer |
+| 4 | `crate` | 1 | pointer |
+| 5 | `bowling_ball` | 2 | pointer |
+| 6 | `bat` | 2 | pointer |
+| 7 | `gravity_flip` | 2 | command (`set_gravity` `flip`) |
+| 8 | `zero_g` | 2 | command (`set_gravity` `zero`) |
+| 9 | `slow_motion` | 2 | command (`set_time_scale`) |
+| 10 | `fan` | 3 | pointer |
+| 11 | `vortex` | 3 | pointer |
+| 12 | `freeze_ray` | 3 | pointer |
+| 13 | `soften_ray` | 3 | pointer |
+| 14 | `sticky` | 3 | pointer |
+| 15 | `blade` | 4 | pointer |
+| 16 | `shockwave` | 4 | pointer |
+| 17 | `heal` | 4 | command (`heal`) |
+| 18 | `second_body` | 4 | command (`second_body`) |
+
+A command for a locked toy gets `REPLY` `error: "locked"`. `INPUT.tool` must be
+an unlocked pointer tool, else its presses are ignored.
+
+**Presets:** 0 Jelly, 1 Gummy, 2 Rubber, 3 Dough.
+
+**Buddy states:** 0 idle (stand and breathe), 1 look, 2 lean, 3 flinch,
+4 dazed, 5 get_up, 6 limp (pose weights zero, a ragdoll), 7 held, 8 airborne,
+9 frozen, 10 happy.
+
+**Room planes:** 0 floor y = 0, 1 ceiling y = 1.5, 2 wall x = −1.2, 3 wall
+x = +1.2, 4 back wall z = −0.8, 5 front wall z = +0.8 (the camera side; the
+client does not draw it).
+
+**Prop kinds:** 0 ball, 1 crate, 2 bowling_ball, 3 bat, 4 test (shape from
+`test_spawn`). Prop ids are u16, given in rising order and never reused while
+the server runs (wrap at 65535, skip live ids).
 
 ## 3. Client to server
 
 `seq` is one counter shared by `INPUT` and `COMMAND`. It starts at 1 for each
-connection and rises by 1 per message. The server applies messages in `seq`
-order at the start of the next frame and echoes the highest applied value in
-`SNAPSHOT.last_input_seq`. The latency probe measures the time from sending
-`seq` to drawing the first snapshot whose `last_input_seq ≥ seq`.
+connection and rises by 1 per message. The server applies every message, in
+`seq` order, at the start of the next tick and echoes the highest applied value
+in `SNAPSHOT.last_input_seq`.
 
-### 3.1 `INPUT` (0x81, binary, 60 bytes)
+**Latency probe.** For a `seq`: from `performance.now()` at send to the first
+`requestAnimationFrame` that draws with a `SNAPSHOT` whose
+`last_input_seq ≥ seq` as an interpolation end with weight > 0. The client also
+records the receive time of that snapshot.
+
+The headless physics tests may hand the same message bytes to the server in
+process (`Server.handle(bytes)`) with `--pace free` (ticks back to back) or
+`--pace step`. The WebSocket adds nothing to their meaning. E2E always uses the
+socket.
+
+### 3.1 `INPUT` (0x81, binary, 72 bytes)
 
 | Offset | Type | Field | Meaning |
 |---|---|---|---|
@@ -271,81 +479,132 @@ order at the start of the next frame and echoes the highest applied value in
 | 8 | u32 | `client_ms` | Client clock, milliseconds, wraps. Logged only. |
 | 12 | f32[3] | `ray_origin` | Camera position. |
 | 24 | f32[3] | `ray_dir` | Unit vector through the cursor. |
-| 36 | f32[3] | `cam_forward` | Unit view direction. A drag moves its target in the plane through the picked point with this normal. |
-| 48 | f32 | `depth_offset` | Metres. Moves the drag plane along `cam_forward` (mouse wheel). |
-| 52 | u16 | `buttons` | Bit 0 primary, bit 1 secondary, bit 2 middle. |
+| 36 | f32[3] | `cam_forward` | Unit view direction. |
+| 48 | f32 | `depth_offset` | Absolute: metres along `cam_forward` since the current press, 0 at each press (mouse wheel). |
+| 52 | u16 | `buttons` | Game actions, not raw mouse buttons: bit 0 act, bit 1 cancel. Other bits 0. |
 | 54 | u16 | `modifiers` | Bit 0 shift (leave an anchor when a grab is released), bit 1 ctrl, bit 2 alt. |
-| 56 | u8 | `tool` | Active tool id from `HELLO.tools`. |
+| 56 | u8 | `tool` | Active tool id. |
 | 57 | u8[3] | reserved | |
+| 60 | u32 | `view_frame` | `frame` of the newest `SNAPSHOT` drawn when this input was made. The server picks against its stored surface positions and prop poses of that tick (it keeps at least 8 ticks; older means current). |
+| 64 | u32 | `pick_vertex` | 0xFFFFFFFF: pick with the ray. Otherwise the surface vertex a press attaches to (tests). |
+| 68 | u32 | `pick_epoch` | Topology epoch of `pick_vertex`. On mismatch the server picks with the ray. |
 
-The server does all picking: it casts the ray against the bodies and props. The
-client draws its cursor and held-tool gizmo locally with no delay.
+Rules:
 
-Meaning of the primary button, by tool:
+- Button bits are compared with the previous `INPUT`: each 0→1 is a press and
+  each 1→0 a release, in message order, so a press and a release in one tick
+  both act. The pointer fields of the last `INPUT` applied in a tick drive the
+  target for every substep of that tick.
+- The server does all picking: it casts the ray against the bodies and props as
+  they were at `view_frame`. The client draws its cursor and held-tool gizmo
+  locally with no delay.
+- Drag target = the current ray's intersection with the plane through
+  *P* + `depth_offset`·`cam_forward` with normal `cam_forward` (both from the
+  current `INPUT`). *P* is the picked point as it was at `view_frame`. If the
+  ray is parallel to the plane or meets it behind `ray_origin`, the target does
+  not move.
+- A `tool` change takes effect at the next press. On window blur or lost
+  pointer capture the client sends `buttons` = 0.
+- Camera controls stay in the client and are never sent.
+- The release velocity of a grab or a held prop is the target's velocity over
+  the last 3 ticks of game time, capped at the speed cap.
+
+Meaning of *act*, by tool:
 
 | Tool | Press | Hold | Release |
 |---|---|---|---|
-| `grab` | Pick the nearest surface vertex under the ray and attach the grab spring. | The spring target follows the ray in the drag plane. | Release. The buddy keeps its velocity (a throw), capped at the speed cap. With shift held, leave an anchor pin at the last target. |
+| `grab` | Pick the nearest surface vertex under the ray and attach the grab spring. | The spring target follows the drag target. | Release (a throw). With shift held, leave an anchor pin at the last target. |
 | `poke` | A short capped impulse at the hit point along the ray. | — | — |
 | `pin` | Toggle a pin at the hit vertex. | — | — |
-| prop tools (`ball`, `crate`, `bowling_ball`) | Spawn the prop at the ray's first hit in the room, or pick an existing prop. | A held prop follows the ray, kinematic. | Release with the cursor's capped velocity. |
-| `bat` | The bat appears at the cursor, kinematic. | Follows the ray at capped speed. | Disappears. |
-| `fan`, `vortex` | Place or move the emitter. | Aim it. | Leave it in place. A second click on it removes it. |
+| `ball`, `crate`, `bowling_ball` | Spawn the prop at the ray's first hit in the room, or pick an existing prop. | A held prop follows the drag target, kinematic, at capped speed. | Release with the capped velocity. |
+| `bat` | The bat appears at the cursor, kinematic. | Follows the drag target at capped speed. | Disappears. |
+| `fan`, `vortex` | Place the emitter, or pick it. | Aim it. | Leave it in place. A press and release on it without a move removes it. |
 | `freeze_ray`, `soften_ray` | Start the ray. | Affects tets near the hit point. | Stop. |
-| `sticky` | Toggle stickiness of the room surface under the ray. | — | — |
+| `sticky` | Toggle stickiness of the whole room plane under the ray. | — | — |
 | `blade` | Start a cut path. | Raise damage along the path through the body. | End the path. |
 | `shockwave` | A radial impulse at the hit point. | — | — |
 
-The secondary button always cancels the current action.
+*Cancel* always ends the current action with no throw and no anchor.
 
 ### 3.2 `COMMAND` (0x82)
 
 Bytes 4–7 are `seq` (u32). A UTF-8 JSON object follows: `{"cmd": "<name>", ...}`.
+Every command gets one `REPLY`.
 
 | `cmd` | Arguments | Effect |
 |---|---|---|
-| `set_preset` | `preset` (id) | Switch material live. |
+| `set_preset` | `preset` (id), `body` (optional, default all) | Switch material live. |
 | `set_toughness` | `value` 0.7–1.2 | Scale tear stretch. |
 | `set_gravity` | `mode`: `"normal"`, `"flip"`, `"zero"` | Live gravity. |
 | `set_time_scale` | `value` 0.1–1.0 | Slow motion. |
-| `reset` | — | Buddy back to the start pose, props and pins cleared, settings kept. |
-| `heal` | — | Reassemble the buddy. |
+| `reset` | `body` (optional, default all) | Buddy back to the start pose, intact. With no `body`: props, pins and emitters cleared too. Settings kept. |
+| `heal` | `body` (optional, default all) | Reassemble the buddy. |
 | `clear_props` | — | Remove all props. |
 | `clear_pins` | — | Remove all pins and anchors. |
+| `clear_tools` | — | Remove all emitters and sticky planes. |
 | `second_body` | `on` | Add or remove the second buddy (or its replacement). |
 | `set_sandbox` | `on` | Unlock every tool. |
+| `restore_unlocks` | `tools` (ids) | Give back unlocks saved by the client. Accepted once per server run. |
 | `set_debug` | `on` | Start or stop `STATS`. |
 | `resync` | — | Ask for a full `TOPOLOGY`, `VERTEX_ATTR` and `SCENE`. |
 | `client_stats` | `frame_ms_p95`, `latency_ms_p50`, `latency_ms_p95` | The client reports its own numbers, once a second. Logged only. |
 
 **Test commands.** Accepted only when the server was started with
-`--test-commands` (`HELLO.test_commands` is then `true`). They exist so the
-scripted physics tests can set up a scene through the same interface.
+`--test-commands` (`HELLO.test_commands` is then `true`); otherwise `REPLY`
+`error: "test_off"`. They let the scripted tests set up and measure a scene
+through the same interface.
 
-| `cmd` | Arguments | Effect |
+| `cmd` | Arguments (default) | Effect |
 |---|---|---|
-| `test_seed` | `seed` | Seed every random source. |
-| `test_place` | `pos`, `vel` (optional) | Put the buddy's core at a position with a velocity. |
-| `test_launch` | `vel` | Give the whole buddy a velocity, capped at the speed cap. |
-| `test_spawn` | `kind`, `pos`, `vel`, `mass` (optional), `kinematic` (optional) | Spawn a prop exactly. |
-| `test_move_prop` | `prop`, `pos`, `vel` | Drive a kinematic prop. |
+| `test_seed` | `seed` | Seed every random source, then reset the world and the settings to defaults. Starts a new command-log segment. |
+| `test_pause` | `on` | Stop or restart the wall-clock loop. While paused, messages queue. |
+| `test_step` | `frames` | While paused, run exactly that many ticks. Queued messages apply before the first. `REPLY` comes after the last. |
+| `test_place` | `body` (0), `pos`, `orient` (identity), `vel` ([0,0,0]), `rest` (true) | Put the body in its rest shape (if `rest`), rotated by `orient`, with its rest-frame origin (sole level, between the feet) at `pos`. Sets *discontinuity*. |
+| `test_launch` | `body` (0), `vel` | Give the whole body a velocity, capped at the speed cap. |
+| `test_spawn` | `kind`, or `shape` + `size` + `round`; `pos`, `orient`, `vel`, `mass`, `kinematic` | Spawn a prop exactly. `result.prop` is its id. |
+| `test_move_prop` | `prop`, `pos`, `orient`, `vel` | Drive a kinematic prop. |
+| `test_pin` | `slot`, `body`, `set` (a vertex-set name of the buddy's metadata, or a part name) or `vertex`, `target`, `weight` | Set a pin slot. Weight 0 frees it. |
+| `test_vertex_set` | `body`, `set` | `result.vertices` = topology indices of the surface vertices in the set; `result.centroid`. |
 | `test_pose` | `on` | Pose springs on or off. |
-| `test_metrics` | — | The server answers with a `STATUS` whose `detail` is a JSON string of the current test metrics (`i_self`, `depth`, inverted tets, volume ratio, upright, kinetic energy). |
+| `test_metrics` | `every` (0 stops) | Start or stop `METRICS`. |
+| `test_rollback` | `cause` | Force one rollback. |
+| `test_shutdown` | — | Clean exit. Tests never kill the process. |
 
 ## 4. Command log
 
 The server records every session to `runs/sessions/<stamp>.cmdlog`, one JSON
-object per line: the first line holds the seed, the settings and the build. Each
-later line holds the frame at which the message was applied and the message
-itself (`INPUT` decoded to JSON). Replaying a log with its seed through the same
-entry point reproduces the session. The log holds no personal data and no
-absolute path.
+object per line. The first line holds the seed, the settings and the build.
+Each later line holds the tick at which a message was applied and the message
+itself (`INPUT` decoded to JSON). Connection open and close (`seq` restarts),
+rollbacks with cause, and `test_*` commands are logged too. A replay applies
+each message before its recorded tick, through the same entry point, and with
+the seed reproduces the session. The log holds no personal data and no absolute
+path.
 
-## 5. Close codes
+## 5. Process contract (launcher and server)
 
-| Code | Meaning |
-|---|---|
-| 4001 | Replaced by a newer connection. |
-| 4002 | Protocol version mismatch. |
-| 4003 | Origin rejected. |
-| 4004 | Malformed message. |
+- **Entry point.** `scripts/run_server.sh`, run inside WSL from the project
+  root. It activates the environment and runs the server as the foreground
+  command of its `wsl.exe` process. Flags: `--port N`, `--pace wall|free|step`
+  (default `wall`), `--test-commands`, `--allow-no-origin`, `--seed N`,
+  `--client-dir PATH` (default `client/`, which holds `index.html`).
+- **Early HTTP.** HTTP and the WebSocket are up within 5 s of process start,
+  before kernel compilation. Until the solver is ready, `/healthz` and `STATUS`
+  report `phase: "loading"` with a `progress`.
+- **PID file.** `runs/server.json` is written when HTTP is up and removed on a
+  clean exit. A new start stops a stale server of its own that the file names.
+- **Exit.** `SIGTERM`, `SIGINT` or `test_shutdown` gives a clean exit with
+  code 0.
+- **Launcher.** One file the player double-clicks. It starts
+  `wsl.exe [-d <distribution>] --cd <project> -- bash scripts/run_server.sh`
+  with no visible console, waits for `runs/server.json` and `/healthz`, opens
+  the default browser at `http://127.0.0.1:<port>/` as soon as HTTP is up (the
+  page shows the loading progress), shows progress itself during first-start
+  kernel compilation, and restarts a dead server. The distribution is the
+  default one unless the environment variable `SQUISHY_WSL_DISTRO` names
+  another. The launcher holds no absolute path: it finds the project from its
+  own location.
+- **Benchmark flag.** While a timing benchmark runs, the file
+  `runs/BENCH_ACTIVE` exists and its modification time is refreshed at least
+  every 60 s. A file older than 5 minutes is stale. While it is fresh, nobody
+  starts a browser, a test run or another heavy job.

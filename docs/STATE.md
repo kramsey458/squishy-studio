@@ -16,7 +16,7 @@ specification.
 | Milestone | **M0 — environment, tools, Boop mesh, measurements** |
 | Step | 1 of 3: parallel kickoff. Neon's Boop mesh is done and committed. Fable (environment + tools 1–4) is still running. |
 | Gate status | M0 open |
-| Next action | Wait for both step-1 delegates. Review and commit each one's files (Opus review at the orchestrator's discretion). Then start the sequential GPU sweep (step 2) with Fable. `docs/PROTOCOL.md` exists as a draft and is locked at the start of M1. |
+| Next action | Wait for Fable (M0 step 1), then review and commit its files and start the sequential GPU sweep (M0 step 2). Neon builds the M1 client early, CPU only, against the locked protocol. |
 | Repository | Local only until the M0 gate passes. Then create public `kramsey458/squishy-studio` and push. |
 
 ## Milestone gates
@@ -92,6 +92,11 @@ Rules of engagement:
 | 2026-12-06 | Parallel delegates run in the shared main checkout with strict directory ownership, not in per-delegate worktrees. | The host tool's worktree isolation failed at "provision worktree" with a symlink permission error (Windows without symlink rights), before the delegate started. Making a delegate's checkout by hand is against the host's orchestration rules. Edits still cannot collide, because the owned directories are disjoint and only the orchestrator runs git writes. |
 | 2026-12-06 | Opus 5.5 at xhigh is also a periodic reviewer at the orchestrator's discretion. | Added by the owner after kickoff. |
 
+| 2026-12-06 | `docs/PROTOCOL.md` version 1 is **locked**, earlier than planned (the plan locks it at the start of M1). | The protocol does not depend on M0 numbers. Locking now lets Neon build the M1 client on the CPU while Fable holds the GPU for M0. One Opus xhigh review ran first: 12 must-fix and 13 smaller findings, all taken (review file kept in `.local/reviews/`). |
+| 2026-12-06 | Neon starts its M1 client work before the M0 gate. CPU only: software-rendered smoke tests and a mock server. Real-GPU browser tests wait for integration. | Saves wall-clock time. No gate is weakened. If M0 ends in a stop condition, this work is lost. |
+| 2026-12-06 | The client is plain ES modules with three.js vendored in `client/vendor/`. No build step is needed to run the game. | The launcher must work with one click and nothing to compile on the Windows side. |
+| 2026-12-06 | `runs/BENCH_ACTIVE` (refreshed every 60 s, stale after 5 minutes) marks a running timing benchmark. Nobody starts a browser or a heavy job while it is fresh. | CPU load from the other delegate would pollute `sim_p99`. |
+
 ## Chosen settings
 
 None yet. M0 step 2 fills this in.
@@ -116,6 +121,7 @@ one result file per configuration so a restart skips finished work.
 
 | Date | Milestone | Who | Isolation | Task | Result |
 |---|---|---|---|---|---|
+| 2026-12-06 | M1 prep | Opus (reviewer) | shared, read-only | Review of the protocol draft before the lock | done: 12 must-fix, 13 nice-to-have, all taken |
 | 2026-12-06 | M0 step 1 | Fable | shared | WSL environment at the pinned versions, vendored NeDO, golden rollout with DAT and CUDA graph, ten-minute detached job proof, MuJoCo, tools 1–4 with tests, sweep runner scaffolding | running |
 | 2026-12-06 | M0 step 1 | Neon | worktree | Boop tet mesh | failed before start: worktree provisioning error. Replaced by the next row. |
 | 2026-12-06 | M0 step 1 | Neon | shared | Boop procedural implicit model, tet mesher, main mesh (~3K vertices) and fallback mesh (~2.2K), metadata, tests, previews | **done.** Main: 3,004 vertices, 12,660 tets, 3,052 surface triangles, 5.76 kg. Fallback: 2,199 vertices, 9,002 tets. Dihedral 17.9°–157.0° (fallback 16.9°–145.5°). Surface edge 9.1–19.0 mm, ratio 2.07 (fallback 2.27). Smallest rest gap 25.9 mm. Limb thickness 68.6 mm. 19 tests pass. The orchestrator checked both meshes with a separate script: 0 inverted tets, closed manifold boundary (Euler 2), one component, and looked at the previews. Details: `docs/worklog/neon-m0.md`. |
