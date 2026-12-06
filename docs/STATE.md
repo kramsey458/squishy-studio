@@ -16,7 +16,7 @@ specification.
 | Milestone | **M0 — environment, tools, Boop mesh, measurements** |
 | Step | 2 of 3: sequential GPU sweep on Boop (Fable), with the tools review's fixes. The M1 client side is built and committed ahead of time. |
 | Gate status | M0 open |
-| Next action | Wait for the sweep. Then the M0 gate check and the first push. Then M1: Fable builds `GameEnergy` and the real server against the locked protocol and the reference codec; integration and the real-GPU E2E follow. |
+| Next action | **GPU hold since 15:36:50 on 2026-12-06 (see Incidents): no GPU work until the owner's game has ended.** Fable does CPU-only analysis meanwhile. Then send the resume order, and wait for the sweep. Then the M0 gate check and the first push. Then M1: Fable builds `GameEnergy` and the real server against the locked protocol and the reference codec; integration and the real-GPU E2E follow. |
 | Repository | Local only until the M0 gate passes. Then create public `kramsey458/squishy-studio` and push. |
 
 ## Milestone gates
@@ -130,6 +130,7 @@ None yet. M0 step 2 fills this in.
 | Date | What | Effect |
 |---|---|---|
 | 2026-12-06 | The PC rebooted without a clean shutdown several times (Windows System log, Kernel-Power event 41): twice in the night before the build began, then at about 10:32, 10:37 and 11:23 during M0 step 1. The host application was restarted again at about 12:12. | The first two reboots are older than this build, so the build did not start the problem. Whether GPU or WSL load makes it worse is not known. Each time, both delegates were cut and resumed by themselves in the same threads. Lost: Fable's first ten-minute job run and a partly written file. Neon lost about 100 minutes with no files written. Rule kept: every long job is resumable and writes one result per configuration. The owner is told. No system setting is changed. |
+| 2026-12-06 | **GPU hold.** The owner started a game at 15:22:03 and at about 15:36 asked for less GPU use. The orchestrator stopped the `presets` sweep at 15:36:50 (SIGTERM to the supervisor, then to its worker) and told Fable to start no GPU work until the hold is lifted. | The `presets` supervisor started at about 15:22:20, so every timing number in `runs/sweeps/presets` (65 results) was taken with a game on the GPU. Those `sim_p99`, `max_ms` and hitch numbers are not clean and cannot pass or fail a gate. The physics results (`I_self`, `depth`, inversions, convergence, `v_max`) stay usable. One attempt was cut by the stop and does not count against its budget. Every timed pass for the `sim_p99` gate runs again with `--require-clean` after the hold. No gate is changed. The hold ends when the game process has ended: a background watcher wakes the orchestrator, which then sends the resume order to Fable. |
 
 ## Long jobs and how to restart them
 
