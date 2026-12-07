@@ -720,35 +720,28 @@ def run_harness(args: argparse.Namespace) -> int:
 
             # 12. M2-M4 Comprehensive client verification: welded seams, tears, slivers, heal,
             #     all 19 toys, all 4 VERTEX_ATTR channels, world state, progression & settings UI
-            probe_m2 = page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_reset_unlocks'})")
+            probe_m2 = page.evaluate("() => window.__squishy.sendCommand({cmd: 'restore_unlocks', tools: []})")
             if probe_m2.get("ok"):
                 used_tools: set[int] = {0, 2}  # grab & pin already exercised above
 
-                # --- A. Progression UI, locked REPLY error, unlock toast & highlight, Settings, Help, Busy ---
+                # --- A. Every toy open (the play room locks nothing, docs/MVP.md), Settings, Help, Busy ---
                 page.evaluate("() => { window.__squishy.setUiVisible(true); window.__squishy.setCameraPreset('default'); window.__squishy.setDebugVisible(false); }")
                 time.sleep(0.12)
-                # Click locked command toy (gravity_flip) -> server returns REPLY error: "locked"
+                # A tier-3 command toy (gravity_flip) works at once: no lock, no "locked" REPLY
                 page.click("button[data-tool-name='gravity_flip']")
                 time.sleep(0.14)
-                hud_locked = page.evaluate("() => window.__squishy.getHudState()")
-                snap_frame("ui_01_locked_1280", ui_prog_frames, "Locked toys + REPLY error (1280x720)")
-
-                # Unlock bowling_ball (tool 5) -> unlock toast + glowing highlight + localStorage saved
-                unl_reply = page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_unlock', tool: 5})")
-                time.sleep(0.18)
-                hud_unl = page.evaluate("() => window.__squishy.getHudState()")
-                saved_unlocks = page.evaluate("() => JSON.parse(localStorage.getItem('squishy_unlocked_tools') || '[]')")
-                checks["locked_toy_reply_and_unlock_event"] = (
-                    "locked" in hud_locked["toastText"].lower()
-                    and bool(unl_reply.get("ok"))
-                    and 5 in hud_unl["unlockedTools"]
-                    and 5 in saved_unlocks
+                hud_open = page.evaluate("() => window.__squishy.getHudState()")
+                n_locked = page.evaluate("() => document.querySelectorAll('.tool-btn.locked, #btn-sandbox').length")
+                checks["every_toy_open_with_no_unlock"] = (
+                    "locked" not in hud_open["toastText"].lower()
+                    and hud_open["gravityMode"] == "flip"
+                    and n_locked == 0
                 )
-                snap_frame("ui_02_unlock_1280", ui_prog_frames, "Unlock toast + highlight (1280x720)")
+                snap_frame("ui_01_open_1280", ui_prog_frames, "Every toy open (1280x720)")
+                page.click("button[data-tool-name='gravity_flip']")
+                time.sleep(0.1)
 
-                # Enable Sandbox & open Settings panel; test toughness slider
-                page.click("#btn-sandbox")
-                time.sleep(0.14)
+                # Open Settings panel; test toughness slider
                 page.click("#btn-settings")
                 time.sleep(0.1)
                 page.evaluate("""() => {
@@ -758,7 +751,7 @@ def run_harness(args: argparse.Namespace) -> int:
                 }""")
                 time.sleep(0.14)
                 hud_set = page.evaluate("() => window.__squishy.getHudState()")
-                snap_frame("ui_03_settings_1280", ui_prog_frames, "Sandbox + Settings panel (1280x720)")
+                snap_frame("ui_03_settings_1280", ui_prog_frames, "Settings panel (1280x720)")
 
                 # Open Help shortcuts overlay
                 page.click("#btn-settings")
@@ -766,8 +759,7 @@ def run_harness(args: argparse.Namespace) -> int:
                 time.sleep(0.1)
                 hud_help = page.evaluate("() => window.__squishy.getHudState()")
                 checks["settings_toughness_and_help_overlay"] = (
-                    bool(hud_set["sandboxOn"])
-                    and bool(hud_set["settingsOpen"])
+                    bool(hud_set["settingsOpen"])
                     and abs(hud_set["toughness"] - 0.85) < 0.02
                     and bool(hud_help["helpOpen"])
                 )

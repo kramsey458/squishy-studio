@@ -16,12 +16,16 @@ Sessions (docs/FEEL.md, "Sound"):
      charge, slaps, the bat, fast drags and shakes.
   D  30 s of nail and stretch: Boop nailed in the air by one hand, a limb
      pulled far, held, released, a fast yank.
+  E  20 s of absurd hits at the safety limit (400 m/s, server/limits.py): a
+     bowling ball, a ball and a crate into Boop and the wall, Boop flung into
+     a wall, a bowling ball overcharged by a long hold, and five bowling balls
+     in one second.
 
 Output: out/sound/sessions/<name>.json (frames) and <name>.pos.f32 (surface
 positions of every frame, float32), plus topology.json. `out/` is not tracked.
 
 Usage:
-    python tests/e2e/sound_sessions.py [--only A,B,C,D] [--preset 1]
+    python tests/e2e/sound_sessions.py [--only A,B,C,D,E] [--preset 1]
 """
 from __future__ import annotations
 
@@ -39,6 +43,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from server.backend import ButtonEdges, PickFrame, ValidatedInput  # noqa: E402
+from server.limits import SAFETY_SPEED_MS  # noqa: E402
 from server.protocol import BTN_ACT  # noqa: E402
 from server.toy_backend import ToyBackend  # noqa: E402
 
@@ -421,11 +426,51 @@ def session_d(d: Driver) -> dict[str, Any]:
     return {"desc": "30 s of nail and stretch: nailed in the air, limbs pulled far and held, a yank, the drop"}
 
 
+def _sling(d: Driver, kind: int, speed: float, target: str) -> None:
+    """Throw prop ``kind`` at ``speed`` m/s into Boop or into the right wall (as the slingshot does)."""
+    b = d.tb._bodies[0]
+    com = b.pos.mean(axis=0).astype(np.float64)
+    lo = np.asarray(d.tb._room_min, dtype=np.float64)
+    hi = np.asarray(d.tb._room_max, dtype=np.float64)
+    if target == "boop":
+        start = np.array([lo[0] + 0.2, com[1], com[2]])
+        aim = com
+    else:
+        y = min(hi[1] - 0.2, float(b.pos[:, 1].max()) + 0.25)
+        start = np.array([com[0] + 0.3, y, com[2]])
+        aim = np.array([hi[0], y, com[2]])
+    v = (aim - start) / np.linalg.norm(aim - start) * speed
+    d.command("throw_prop", {"kind": kind, "pos": start.tolist(), "vel": v.tolist()})
+
+
+def session_e(d: Driver) -> dict[str, Any]:
+    v = SAFETY_SPEED_MS
+    d.idle(0.8)
+    _sling(d, 2, v, "boop")  # the bowling ball into Boop
+    d.idle(2.2)
+    _sling(d, 0, v, "boop")  # the ball into Boop
+    d.idle(2.0)
+    _sling(d, 1, v, "wall")  # the crate into the wall
+    d.idle(2.0)
+    d.command("test_launch", {"body": 0, "vel": [v, 0.0, 0.0]})  # Boop into the right wall
+    d.idle(2.5)
+    # The bowling ball tool held 3.2 s: the overcharge reaches the safety limit
+    x, y, pv = d.part_point("centre")
+    d.stroke(3.2, hold_path((x, y)), TOOL_BOWLING, pick=pv)
+    d.idle(2.0)
+    for _ in range(5):  # five bowling balls in one second
+        _sling(d, 2, v, "boop")
+        d.idle(0.2)
+    d.run_to(20.0)
+    return {"desc": "20 s of absurd hits at the 400 m/s safety limit: props into Boop and the wall, Boop into a wall, an overcharge, five balls in a second"}
+
+
 SESSIONS: dict[str, Callable[[Driver], dict[str, Any]]] = {
     "A": session_a,
     "B": session_b,
     "C": session_c,
     "D": session_d,
+    "E": session_e,
 }
 
 

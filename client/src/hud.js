@@ -8,7 +8,6 @@ import {
   CONTROL_META,
   FirstPlayGuideController,
   getControlMeta,
-  getLockedToolHint,
   getToolHint,
   getToolLabel,
   isToolMergedOutOfPalette,
@@ -48,7 +47,7 @@ const PRESET_SWATCH = {
 };
 
 const REPLY_ERROR_TEXT = {
-  locked: "Locked toy — keep playing or enable Sandbox",
+  locked: "This toy is not in this build",
   range: "Setting value out of allowed range",
   busy: "Physics busy — try again in a moment",
   test_off: "Test commands are disabled on this server",
@@ -83,7 +82,6 @@ export class HudController {
     this.debugPanel = document.getElementById("debug-panel");
     this.debugPre = document.getElementById("debug-pre");
     this.debugBtn = document.getElementById("btn-debug");
-    this.sandboxBtn = document.getElementById("btn-sandbox");
     this.settingsBtn = document.getElementById("btn-settings");
     this.settingsPanel = document.getElementById("settings-panel");
     this.settingsCloseBtn = document.getElementById("btn-settings-close");
@@ -101,9 +99,12 @@ export class HudController {
     this.toughnessSlider = document.getElementById("set-toughness");
     this.toughnessValEl = document.getElementById("set-toughness-val");
     this.setReflexesCheck = document.getElementById("set-reflexes");
-    this.setSandboxCheck = document.getElementById("set-sandbox");
     this.setTouchOrbitCheck = document.getElementById("set-touch-orbit");
     this.setDebugCheck = document.getElementById("set-debug");
+    // The play room locks nothing (docs/MVP.md). A page that still has the old
+    // "Unlock All" controls (client/webgpu.html) hides them: they do nothing now.
+    for (const id of ["btn-sandbox", "badge-sandbox"]) document.getElementById(id)?.classList.add("hidden");
+    document.getElementById("set-sandbox")?.closest(".setting-toggle-row")?.classList.add("hidden");
 
     // On-screen camera rail (Zoom In / Zoom Out / Fit)
     this.camControls = document.getElementById("cam-controls");
@@ -151,7 +152,6 @@ export class HudController {
     this.badgeGravity = document.getElementById("badge-gravity");
     this.badgeSlowMo = document.getElementById("badge-slowmo");
     this.badgeSecondBody = document.getElementById("badge-second-body");
-    this.badgeSandbox = document.getElementById("badge-sandbox");
     this.slowMoVignette = document.getElementById("slowmo-vignette");
 
     this.toastEl = document.getElementById("notice-toast");
@@ -189,8 +189,6 @@ export class HudController {
 
     this.tools = [];
     this.presets = [];
-    this.unlockedSet = new Set([0, 1, 2, 3, 4]);
-    this.recentUnlocks = new Map(); // toolId -> expiry timestamp
     this.activeToolId = 0;
     // Hooks of the room builder (client/src/room_build.js):
     // toolBarOverride(bar) renders the build tray instead of the tools and returns true;
@@ -205,7 +203,6 @@ export class HudController {
     this.toughness = 1.0;
     this.reflexesOn = true;
     this.touchOrbitOn = false;
-    this.sandboxOn = false;
     this.debugOn = false;
     this.settingsOpen = false;
     this.helpOpen = false;
@@ -278,7 +275,6 @@ export class HudController {
       this.settingsBtn.textContent = "";
       this.settingsBtn.append(createIconSvg("settings", "btn-icon"), document.createTextNode("Settings"));
     }
-    this._renderSandboxBtn();
     if (this.camZoomInBtn) {
       this.camZoomInBtn.textContent = "";
       const lbl = document.createElement("span");
@@ -332,9 +328,6 @@ export class HudController {
       this.touchOrbitOn = on;
       this.cb.onTouchOrbit?.(on);
     });
-    this.sandboxBtn?.addEventListener("click", () => {
-      this.cb.onCommand({ cmd: "set_sandbox", on: !this.sandboxOn });
-    });
     this.badgeGravity?.addEventListener("click", () => {
       this.cb.onCommand({ cmd: "set_gravity", mode: "normal" });
     });
@@ -343,12 +336,6 @@ export class HudController {
     });
     this.badgeSecondBody?.addEventListener("click", () => {
       this.cb.onCommand({ cmd: "second_body", on: false });
-    });
-    this.badgeSandbox?.addEventListener("click", () => {
-      this.cb.onCommand({ cmd: "set_sandbox", on: false });
-    });
-    this.setSandboxCheck?.addEventListener("change", (ev) => {
-      this.cb.onCommand({ cmd: "set_sandbox", on: Boolean(ev.target.checked) });
     });
 
     this.camZoomInBtn?.addEventListener("click", () => {
@@ -510,28 +497,6 @@ export class HudController {
     }
   }
 
-  _renderSandboxBtn() {
-    if (!this.sandboxBtn) return;
-    this.sandboxBtn.classList.toggle("active", this.sandboxOn);
-    this.sandboxBtn.classList.toggle("switch-on", this.sandboxOn);
-    this.sandboxBtn.setAttribute("aria-pressed", this.sandboxOn ? "true" : "false");
-    this.sandboxBtn.textContent = "";
-    const sLbl = document.createElement("span");
-    sLbl.textContent = "Unlock All";
-    const track = document.createElement("span");
-    track.className = this.sandboxOn ? "switch-track is-on" : "switch-track";
-    const knob = document.createElement("span");
-    knob.className = "switch-knob";
-    track.appendChild(knob);
-    this.sandboxBtn.append(sLbl, track);
-    if (this.sandboxOn) {
-      const chip = document.createElement("span");
-      chip.className = "state-chip state-on";
-      chip.textContent = "ON";
-      this.sandboxBtn.append(chip);
-    }
-  }
-
   /** Render the 3-step non-blocking first-play guide (hidden while another tool is active so hints never clash). */
   _renderGuide() {
     if (!this.guideEl || !this.guideTextEl) return;
@@ -683,9 +648,6 @@ export class HudController {
 
   /** @param {any} scene */
   applyScene(scene) {
-    if (Array.isArray(scene.unlocked_tools)) {
-      this.unlockedSet = new Set(scene.unlocked_tools);
-    }
     if (Array.isArray(scene.bodies)) {
       this.secondBodyOn = scene.bodies.length > 1;
     }
@@ -705,14 +667,6 @@ export class HudController {
       if (typeof scene.settings.reflexes === "boolean") {
         this.reflexesOn = scene.settings.reflexes;
         if (this.setReflexesCheck) this.setReflexesCheck.checked = this.reflexesOn;
-      }
-      if (typeof scene.settings.sandbox === "boolean") {
-        this.sandboxOn = scene.settings.sandbox;
-        this._renderSandboxBtn();
-        if (typeof document !== "undefined" && document.body) {
-          document.body.classList.toggle("free-play-on", this.sandboxOn);
-        }
-        if (this.setSandboxCheck) this.setSandboxCheck.checked = this.sandboxOn;
       }
       if (typeof scene.settings.gravity_mode === "string") {
         this.gravityMode = scene.settings.gravity_mode;
@@ -756,7 +710,6 @@ export class HudController {
     const showGrav = this.gravityMode === "flip" || this.gravityMode === "zero";
     const showSlow = this.timeScale < 0.92;
     const showSecond = Boolean(this.secondBodyOn);
-    const showSandbox = Boolean(this.sandboxOn);
 
     if (this.badgeGravity) {
       this.badgeGravity.classList.toggle("hidden", !showGrav);
@@ -780,14 +733,8 @@ export class HudController {
         this.badgeSecondBody.textContent = "2 Boops \u00d7";
       }
     }
-    if (this.badgeSandbox) {
-      this.badgeSandbox.classList.toggle("hidden", !showSandbox);
-      if (showSandbox) {
-        this.badgeSandbox.textContent = "Unlock All ON \u00d7";
-      }
-    }
     if (this.worldStateBar) {
-      this.worldStateBar.classList.toggle("hidden", !showGrav && !showSlow && !showSecond && !showSandbox);
+      this.worldStateBar.classList.toggle("hidden", !showGrav && !showSlow && !showSecond);
     }
     if (this.slowMoVignette) {
       this.slowMoVignette.classList.toggle("hidden", !showSlow);
@@ -842,13 +789,7 @@ export class HudController {
   activateToolById(toolId) {
     const tool = this.tools.find((t) => t.id === toolId);
     if (!tool) return;
-    const unlocked = this.sandboxOn || this.unlockedSet.has(tool.id);
     if (tool.kind === "pointer") {
-      if (!unlocked) {
-        const label = TOOL_LABELS[tool.name] || tool.name;
-        this.showToast(`Locked: ${label} — keep playing or enable Sandbox`, "error");
-        return;
-      }
       this.activeToolId = tool.id;
       this.cb.onSelectTool(tool);
       this._renderTools();
@@ -856,27 +797,6 @@ export class HudController {
     } else {
       this._runCommandTool(tool);
     }
-  }
-
-  /**
-   * Highlight a newly unlocked tool and display a celebratory toast (EVENT_TYPE.UNLOCK).
-   * @param {number} toolId
-   */
-  notifyUnlock(toolId) {
-    const tool = this.tools.find((t) => t.id === toolId);
-    const label = tool ? TOOL_LABELS[tool.name] || tool.name : `Toy #${toolId}`;
-    const tierSuffix = tool ? ` (Tier ${tool.tier})` : "";
-    this.unlockedSet.add(toolId);
-    const expireAt = performance.now() + 3600;
-    this.recentUnlocks.set(toolId, expireAt);
-    this._renderTools();
-    this.showToast(`Unlocked: ${label}${tierSuffix}`, "unlock");
-    setTimeout(() => {
-      if ((this.recentUnlocks.get(toolId) || 0) <= performance.now() + 50) {
-        this.recentUnlocks.delete(toolId);
-        this._renderTools();
-      }
-    }, 3700);
   }
 
   /**
@@ -904,7 +824,6 @@ export class HudController {
     }
     const prevScrollLeft = this.toolBar.scrollLeft;
     this.toolBar.innerHTML = "";
-    const now = performance.now();
 
     // Separate pointer tools (1 active in hand, solid blue) from world switches
     // (independent ON/OFF toggle pills with sliding switch knob) so two things never look ambiguously "on".
@@ -940,7 +859,6 @@ export class HudController {
 
       for (const tool of g.list) {
         const tier = tool.tier ?? 1;
-        const unlocked = this.sandboxOn || this.unlockedSet.has(tool.id);
         const isCmd = tool.kind !== "pointer";
         const isCmdOn = isCmd && this._isCommandToolActive(tool);
         const meta = getControlMeta(tool.name);
@@ -948,35 +866,23 @@ export class HudController {
         btn.type = "button";
         btn.className = "tool-btn";
         if (isCmd) btn.classList.add("cmd-tool");
-        if (!unlocked) btn.classList.add("locked");
         btn.dataset.toolId = String(tool.id);
         btn.dataset.toolName = tool.name;
         btn.dataset.tier = String(tier);
-        btn.dataset.locked = unlocked ? "0" : "1";
-        btn.dataset.active = unlocked && ((!isCmd && tool.id === this.activeToolId) || isCmdOn) ? "1" : "0";
+        btn.dataset.active = (!isCmd && tool.id === this.activeToolId) || isCmdOn ? "1" : "0";
         btn.setAttribute("aria-pressed", btn.dataset.active === "1" ? "true" : "false");
 
-        if (unlocked) {
-          if (!isCmd && tool.id === this.activeToolId) {
-            btn.classList.add("active");
-          } else if (isCmdOn) {
-            btn.classList.add("switch-on");
-          }
-        }
-        if ((this.recentUnlocks.get(tool.id) || 0) > now) {
-          btn.classList.add("just-unlocked");
+        if (!isCmd && tool.id === this.activeToolId) {
+          btn.classList.add("active");
+        } else if (isCmdOn) {
+          btn.classList.add("switch-on");
         }
 
         const label = getToolLabel(tool.name);
         const shortcut = TOOL_SHORTCUTS[tool.name];
         const hintDesc = getToolHint(tool.name, { coarse: this._isCoarsePointer, isOn: isCmdOn });
-        btn.title = unlocked
-          ? `${label}${shortcut ? ` (${shortcut})` : ""}: ${hintDesc}`
-          : `${label} — Locked; ${meta?.lockedSummary || "buy in Shop or turn on Free Play"}`;
+        btn.title = `${label}${shortcut ? ` (${shortcut})` : ""}: ${hintDesc}`;
 
-        if (!unlocked) {
-          btn.appendChild(createIconSvg("lock", "lock-icon"));
-        }
         btn.appendChild(createIconSvg(meta?.icon || "hand", "tool-icon"));
 
         const txt = document.createElement("span");
@@ -984,7 +890,7 @@ export class HudController {
         txt.textContent = label;
         btn.appendChild(txt);
 
-        if (isCmd && unlocked && tool.name !== "heal") {
+        if (isCmd && tool.name !== "heal") {
           const track = document.createElement("span");
           track.className = isCmdOn ? "switch-track is-on" : "switch-track";
           const knob = document.createElement("span");
@@ -993,7 +899,7 @@ export class HudController {
           btn.appendChild(track);
         }
 
-        if (isCmdOn && unlocked) {
+        if (isCmdOn) {
           const onChip = document.createElement("span");
           onChip.className = "on-chip";
           onChip.textContent = "ON";
@@ -1001,17 +907,6 @@ export class HudController {
         }
 
         btn.addEventListener("click", () => {
-          if (!unlocked) {
-            const lockedMsg = getLockedToolHint(tool.name, { coarse: this._isCoarsePointer });
-            this.showToolHintText(lockedMsg, 3200);
-            if (isCmd) {
-              // Let server enforce and return REPLY error: "locked"
-              this._runCommandTool(tool);
-            } else {
-              this.showToast(lockedMsg, "error");
-            }
-            return;
-          }
           if (!isCmd) {
             this.activeToolId = tool.id;
             this.cb.onSelectTool(tool);

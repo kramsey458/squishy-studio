@@ -1,0 +1,171 @@
+# The Range: design of record
+
+Status: 2026-12-07. The outcome of two rounds of design discussion between
+the orchestrator and big dawg, on the owner's request. The owner's words on
+the identity of the Range are in `docs/MVP.md`, section "The Range: its core
+identity". They are fixed. This page says how the first slice is built.
+
+Target: a desktop browser, 1280x720 and 1920x1080, mouse and keyboard.
+A number with the mark (dv) is a design value until a script measures it.
+
+## 1. The idea in one paragraph
+
+The Range is a soft-body stunt lab. The right wall of the play room opens on
+a Stunt Track: a row of rigs made by hand. In each rig the player launches
+Boop to break a barrier or to hit a target, and Boop must stay whole. Too
+weak, and the goal is not met. Too hard, and Boop is knocked out or loses a
+limb. Every launch pays. Money buys gear that Boop wears and stronger
+launchers. Only ideas of the classic launch game carry over: short runs, no
+dead run, a buy every few runs, each buy visible on the next run.
+
+## 2. Why there is a window to calibrate
+
+A barrier that needs 3 kN pushes back with 3 kN. If one number judged the
+barrier and Boop, there would be no window, only a gear check. The Range
+uses what a soft body has and a rigid ball has not:
+
+- **The barrier breaks on the push of the whole body** (the impulse of all
+  of Boop into its face, shown in newtons).
+- **Boop is hurt locally:** by the crush of one part, or by a limb that
+  stretches too far.
+- So the same hit breaks the barrier and keeps Boop whole when it lands
+  square on an armoured part, and it knocks him out when it lands crooked on
+  a bare one.
+- **"Too hard" has three real causes**, each a real contact in the
+  simulation and none a hidden multiplier: the launcher itself, the hit
+  before the barrier gives way, and the hard surface behind the barrier.
+
+## 3. The loop and the structure
+
+- Six stages in sequence. A cleared rig goes, and "Next" brings the next
+  one. A small drawer goes back to a cleared stage.
+- No stars, no timers, no ads, no second currency. The one score is the
+  count of launches for the whole track.
+- After a knock-out or a limb pop, Boop tumbles for 1.2 s (dv). Then the run
+  card shows three items: one line with the result or the cause, the pay
+  with at most two one-click buys (the buy that answers the failure first),
+  and "Again" or "Next". The next launch is ready in 2 s or less.
+- The same launch gives the same result: `range_again` resets the air tick,
+  the barrier accumulators and puts Boop in one exact rest pose.
+
+## 4. The six stages
+
+| # | Rig | Size (dv) | Layout | Goal | It teaches |
+|---|---|---|---|---|---|
+| 1 | Cardboard Door | 12 x 5.5 m | Sling. A cardboard barrier (1.2 kN) at 8 m. A foam backstop | Break the door, stay whole | Pull, and tuck to hit harder |
+| 2 | Skylight Drop | 18 x 8.5 m | Sling. A divider 4.5 m high at 8 m. A glass roof (1.8 kN) at 10 to 15 m over a concrete floor | Lob over the divider, dive through the glass, survive the floor | Spread to line up, tuck to dive, spread to land. It gives the Spring Cannon for free |
+| 3 | Bullseye Bell | 18 x 5.5 m | Sling or cannon. A low steel beam at 9 m. A bell (0.5 kN) at 15.5 m. A concrete backstop | Pass under the beam, ring the bell, survive the stop | The choice of launcher, and the upper limit |
+| 4 | Brick Wall | 20 x 6 m | A brick barrier (3.0 kN) at 12 m. A concrete backstop at 19 m | Break the bricks, brake before the backstop | Gear, and the spread as a brake after the break |
+| 5 | Skip and Dunk | 26 x 6.5 m | A ledge 3 m high. A low ceiling. A bounce pad on the floor at 12 m. A wood shutter (2.4 kN) on a shelf at 24 m | Stay low, skip off the pad, break the shutter, land whole | Materials: Rubber skips, Dough stops dead. It shows the material switch |
+| 6 | The Big Wall | 36 x 9 m | A tower 4 m high. Glass (1.6 kN), a bounce pad, timber (2.8 kN), a big brick wall (3.8 kN), a foam mountain | Break all three in one launch, land whole | Everything together |
+
+The rigs are data. They are built from the same pieces as the room builder
+(plank, peg, spike board, bounce pad, fan), plus three Range pieces: a
+barrier, a target and foam.
+
+## 5. Launchers and gear
+
+- **Sling** (owned at the start): 14, 20, 26 m/s (dv). A long soft stroke, so
+  a low load at launch. Good for lobs.
+- **Spring Cannon** (free after stage 2): 18, 26, 34 m/s (dv). A short hard
+  stroke, so a high crush on the torso at launch. A full charge with no chest
+  pad knocks Boop out in the barrel.
+- Both push Boop with a real moving surface. The launch load comes from the
+  simulation.
+- **Gear, worn on Boop's body, two tiers each (dv):**
+  - Helmet: the head takes 1.6 times, then 2.4 times the load. It adds mass,
+    so a tuck hits harder.
+  - Kneepads: the legs take 1.6 times, then 2.4 times.
+  - Chest pad: the torso and the pelvis take 1.6 times, then 2.4 times.
+
+## 6. The measures
+
+- **Barrier:** the normal impulse of the whole body into its face, summed in
+  each substep. It breaks in the substep where the sum reaches its need. Boop
+  keeps the speed that physics leaves him.
+- **Crush of a part:** the mean elastic energy of the part for each kilogram,
+  as a moving mean over 3 ticks (50 ms), so that a spike of one substep never
+  kills. Over the limit on the head, the torso or the pelvis: a knock-out.
+  Over the limit on an arm or a leg: the limb pops. Bare limits (dv): head
+  85, torso 95, pelvis 95, legs 65, arms 55 J/kg, times the gear factor.
+- **Tear of a limb:** the stretch ratio of a limb bone, held for 2 ticks.
+  Over 1.70 for an arm or 1.75 times the kneepad factor for a leg (dv): the
+  limb pops.
+- **In the air:** release is the tuck, a head-first dart along the velocity.
+  Hold is the spread, belly and knees down, with high drag. So the pose sets
+  which armoured part hits.
+- On the real solver, the launch load, the contacts and the energy of each
+  part come from the solver itself. The break of a barrier is a small switch
+  on the host.
+
+## 7. The pay (dv)
+
+| Stage | Test Pay rate | First clear | Repeat clear |
+|---|---|---|---|
+| 1 | $10 | $50 | $5 |
+| 2 | $16 | $80 | $8 |
+| 3 | $26 | $130 | $14 |
+| 4 | $42 | $210 | $22 |
+| 5 | $66 | $330 | $35 |
+| 6 | $100 | $500 | $55 |
+
+- A failed run on a stage that is not cleared pays the rate times the share
+  of the goal reached (0.25 to 1.0). A knock-out and a limb pop pay the same.
+  A pull under 2 m pays nothing.
+- The first clear pays 5 times the rate. Only a whole Boop clears a stage.
+- A failed run on a cleared stage pays half of its repeat prize times the
+  share.
+- Two rules that a script checks: the next buy is never more than 3 runs
+  away, and a failed try on the newest stage always pays more than a repeat
+  of an old one.
+- The ten buys, in price order (dv): Helmet 1 $30, Kneepads 1 $45, Sling 2
+  $60, Chest pad 1 $80, Cannon 2 $115, Helmet 2 $150, Kneepads 2 $190,
+  Sling 3 $210, Chest pad 2 $240, Cannon 3 $290.
+
+## 8. The screen, the camera and the controls
+
+- No text and no numbers over the play space. Strain shows on Boop's own
+  body: the part warms from 50 to 100 percent of its limit, and the gear
+  sparks from 75 percent. The barrier carries its need and the best hit as a
+  bar painted on itself.
+- **The ghost of the last pull:** a faint stub of the last launch stays at
+  the launcher, 1.5 m long. Grey means that it was too soft. Red means that
+  it ended in a knock-out or a limb pop. It gives the player a reference to
+  calibrate against, with no number.
+- **No motion that can cause nausea.** A stage opens on one still frame of
+  the whole rig for 1.0 s (dv), then a cross-fade of 0.25 s to the still view
+  at the launcher. No pan and no zoom. A click or a key skips it. `Tab`
+  shows the still overview again. In flight the camera follows on X and Y
+  only, critically damped, with no shake, no roll and no zoom. The view is
+  9.6 x 5.4 m (dv), so Boop is 50 px tall or more at 720p.
+- **Controls:** drag on the launcher and release to fire. A right click
+  cancels. Hold the left mouse button or Space to spread, release to tuck.
+  Keys 1 and 2 or a small icon pick the launcher, from stage 3. Four colour
+  swatches pick the material, from stage 5. Space, Enter or R is "Again" or
+  "Next" on the run card.
+
+## 9. The three proofs before the owner plays (at 1280x720)
+
+1. **Window, fairness and economy, by script.** On each stage: a weak launch
+   fails safely. The right launch clears over a measured band of pull (the
+   target is 20 percent or more, the measured band is recorded). A launch
+   that is too hard or has no armour gives a real knock-out or limb pop and
+   still pays. A scripted new player clears the six stages in about 7 to 10
+   minutes, with each buy at most 3 runs away and no gain from an old stage.
+2. **Readability and comfort, automated.** 0 console errors. 60 frames a
+   second on the stand-in. Boop 48 px tall or more in flight. No text over
+   the play space. No shake, roll, zoom or pan. Each buy shows on Boop at
+   the next launch. The ghost of the last pull shows on a retry.
+3. **The grin check.** A recording of 60 to 90 s with sound, over stages 1,
+   2, 3 and 6. If it does not make the viewer grin in 10 seconds, tune the
+   squash, the debris and the sound before the owner gets it.
+
+## 10. Not in this slice
+
+More wings and their big walls, the catapult arm and the room's tools as
+launchers, spikes as hazards, more gear with real trade-offs, challenge
+rigs, low gravity, a fresh track for the launch count, and "build your own
+rig" from the shared pieces.
+
+The discussion itself is in the private notes:
+`.local/research/range-design/01` to `04`.
