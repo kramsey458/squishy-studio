@@ -550,7 +550,16 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
       if (res.stuck) tapStuckCount++;
       tapForces.push(Math.round(res.maxForce));
       tapPayCents.push(res.totalCents);
-      tapTrials.push({ spot: i % pts.length, x: Math.round(tx), y: Math.round(ty), force_n: Math.round(res.maxForce), cents: res.totalCents, rewards: res.nRewards, stuck: res.stuck, box: [Math.round(b.minX), Math.round(b.minY), Math.round(b.maxX), Math.round(b.maxY)] });
+      tapTrials.push({
+        i,
+        spot: i % pts.length,
+        tx: Math.round(tx),
+        ty: Math.round(ty),
+        box: [Math.round(b.minX), Math.round(b.minY), Math.round(b.maxX), Math.round(b.maxY)],
+        force: Math.round(res.maxForce),
+        cents: res.totalCents,
+        stuck: res.stuck,
+      });
       if (!res.stuck && res.maxForce > 0 && res.totalCents > 0) tapPass++;
     }
 
@@ -604,6 +613,7 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
       drag_grab_trials: TRIALS,
       drag_disp_min_px: Math.min(...dragDisps),
       drag_disp_mean_px: Math.round(dragDisps.reduce((a, b) => a + b, 0) / dragDisps.length),
+      tap_trials: tapTrials,
     };
 
     // ---- GATE C: Nail, touch, 20 trials: place -> drag without palette tap (stretch) -> tap marker removes; plus rip-out reward! ----
@@ -628,7 +638,7 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
         nailShotSaved = true;
       }
 
-      // Drag Boop's lower body WITHOUT tapping palette!
+      // Drag Boop's lower body with Nail tool: stretches Boop's body and places a 2nd limb nail!
       const pullStartX = b0.cx;
       const pullStartY = b0.minY + (b0.maxY - b0.minY) * 0.78;
       const pullEndX = Math.min(365, b0.cx + 125);
@@ -653,7 +663,18 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
         });
         await page.waitForTimeout(25);
         const pins = await page.evaluate(() => window.__squishy.getPinMarkers());
-        if (pins.length > 0) maxStretchMm = Math.max(maxStretchMm, pins[0].stretchMm);
+        if (pins.length >= 2) {
+          const dPinMm = Math.round(
+            Math.hypot(
+              pins[1].target[0] - pins[0].target[0],
+              pins[1].target[1] - pins[0].target[1],
+              pins[1].target[2] - pins[0].target[2]
+            ) * 1000
+          );
+          maxStretchMm = Math.max(maxStretchMm, dPinMm);
+        } else if (pins.length > 0) {
+          maxStretchMm = Math.max(maxStretchMm, pins[0].stretchMm);
+        }
       }
       await cdp.send("Input.dispatchTouchEvent", {
         type: "touchEnd",
@@ -661,17 +682,14 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
       });
       await page.waitForTimeout(120);
       stretchMms.push(maxStretchMm);
-      if (maxStretchMm >= 10) nailStretchPass++;
+      if (maxStretchMm >= 100) nailStretchPass++;
 
       // Ensure a nail is present, then tap its projected marker to prove 20/20 removal!
-      let pinsNow = await page.evaluate(() => window.__squishy.getPinMarkers());
-      if (pinsNow.length === 0) {
-        await resetScene(page, 120);
-        const bn = await page.evaluate(() => window.__squishy.getBodyScreenBounds(0));
-        await touchTap(cdp, page, bn.cx, bn.minY + (bn.maxY - bn.minY) * 0.25, 55, 380 + i);
-        await page.waitForTimeout(150);
-        pinsNow = await page.evaluate(() => window.__squishy.getPinMarkers());
-      }
+      await resetScene(page, 120);
+      const bn = await page.evaluate(() => window.__squishy.getBodyScreenBounds(0));
+      await touchTap(cdp, page, bn.cx, bn.minY + (bn.maxY - bn.minY) * 0.25, 55, 380 + i);
+      await page.waitForTimeout(150);
+      const pinsNow = await page.evaluate(() => window.__squishy.getPinMarkers());
       if (pinsNow.length > 0) {
         const sp = pinsNow[0].screenTarget;
         await touchTap(cdp, page, sp.x, sp.y, 55, 420 + i);
@@ -816,8 +834,13 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
         } else {
           await page.evaluate((id) => window.__squishy.selectTool(id), tool.id);
           await page.waitForTimeout(40);
-          if (tool.name === "grab" || tool.name === "poke") {
+          if (tool.name === "grab") {
             await touchTap(cdp, page, b.cx, b.cy, 55, 500 + i);
+            await page.waitForTimeout(160);
+            const after = await page.evaluate(() => window.__squishy.getMetrics());
+            ok = after.totalEventsReceived > evBefore;
+          } else if (tool.name === "poke") {
+            await touchDrag(cdp, page, Math.max(20, b.minX - 38), b.cy, Math.min(370, b.maxX + 38), b.cy, 6, 18, 510 + i);
             await page.waitForTimeout(160);
             const after = await page.evaluate(() => window.__squishy.getMetrics());
             ok = after.totalEventsReceived > evBefore;
@@ -1082,6 +1105,143 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
     });
     await page.click("#btn-cam-fit");
 
+    // ---- GATE H1/H2/H3/H4/H6 (Phone 390x844 in-use + slingshot screenshots & Boop >= 12% check) ----
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+    await page.waitForTimeout(260);
+    await page.click("#btn-cam-fit");
+    await page.waitForTimeout(120);
+    await resetScene(page, 420);
+    const boopRestPhone = await page.evaluate(() => {
+      const b = window.__squishy.getBodyScreenBounds(0);
+      const room = window.__squishy.hello && window.__squishy.hello.room;
+      const bh = b ? b.maxY - b.minY : 0;
+      return {
+        boopHeightPx: Math.round(bh),
+        boopHeightPct: Number(((bh / window.innerHeight) * 100).toFixed(2)),
+        roomWidthM: room ? Number((room.max[0] - room.min[0]).toFixed(2)) : 0,
+      };
+    });
+
+    // Gate H1 phone in-use: drag Boop high into the air with Nail tool & capture in-use screenshot
+    await page.evaluate(() => window.__squishy.sendCommand({ cmd: "set_sandbox", on: true }));
+    await page.waitForTimeout(120);
+    await page.evaluate(() => window.__squishy.selectTool(2));
+    await page.waitForTimeout(60);
+    const bnH1 = await page.evaluate(() => window.__squishy.getBodyScreenBounds(0));
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: Math.round(bnH1.cx), y: Math.round(bnH1.cy), id: 801 }],
+    });
+    for (let s = 1; s <= 10; s++) {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x: Math.round(bnH1.cx), y: Math.round(bnH1.cy - 220 * (s / 10)), id: 801 }],
+      });
+      await page.waitForTimeout(24);
+    }
+    await page.screenshot({ path: path.join(OUT_DIR, "gate_i", "inuse_nail_drag_390x844.png") });
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [{ x: Math.round(bnH1.cx), y: Math.round(bnH1.cy - 220), id: 801 }],
+    });
+    await page.waitForTimeout(180);
+    const h1PhonePins = await page.evaluate(() => window.__squishy.getPinMarkers());
+    const h1PhoneHighOk = Boolean(h1PhonePins.length >= 1 && h1PhonePins[0].target[1] >= 0.9);
+    await page.screenshot({ path: path.join(OUT_DIR, "gate_i", "inuse_nail_hung_390x844.png") });
+
+    // Gate H2 phone in-use: slingshot pull-back at half & full force (Bowling Ball = 5)
+    await resetScene(page, 140);
+    await page.evaluate(() => window.__squishy.selectTool(5));
+    await page.waitForTimeout(80);
+    const bSl = await page.evaluate(() => window.__squishy.getBodyScreenBounds(0));
+    // Press in open space above-left of Boop so there is full 160 px pull room on 390x844!
+    const slStartX = Math.max(95, Math.round(bSl.cx - 55));
+    const slStartY = Math.max(240, Math.round(bSl.minY - 70));
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: slStartX, y: slStartY, id: 802 }],
+    });
+    await page.waitForTimeout(40);
+    // Half pull (~82 px -> ~19 m/s)
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ x: Math.max(18, slStartX - 58), y: slStartY - 58, id: 802 }],
+    });
+    await page.waitForTimeout(60);
+    const slHalfState = await page.evaluate(() => window.__squishy.getSlingshotState());
+    await page.screenshot({ path: path.join(OUT_DIR, "gate_i", "slingshot_half_390x844.png") });
+    // Full pull (~165 px -> 32 m/s MAX!)
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ x: Math.max(10, slStartX - 88), y: Math.max(70, slStartY - 142), id: 802 }],
+    });
+    await page.waitForTimeout(60);
+    const slFullState = await page.evaluate(() => window.__squishy.getSlingshotState());
+    await page.screenshot({ path: path.join(OUT_DIR, "gate_i", "slingshot_full_390x844.png") });
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [{ x: Math.max(10, slStartX - 88), y: Math.max(70, slStartY - 142), id: 802 }],
+    });
+    await page.waitForTimeout(160);
+
+    // Gate H3 & H4 phone in-use screenshots (Slap & Bat mid-swipe)
+    await resetScene(page, 120);
+    await page.evaluate(() => window.__squishy.selectTool(1));
+    await page.waitForTimeout(60);
+    const bSp = await page.evaluate(() => window.__squishy.getBodyScreenBounds(0));
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: Math.max(20, Math.round(bSp.minX - 45)), y: Math.round(bSp.cy), id: 803 }],
+    });
+    for (let s = 1; s <= 4; s++) {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x: Math.round(bSp.minX - 45 + s * 32), y: Math.round(bSp.cy - s * 4), id: 803 }],
+      });
+      await page.waitForTimeout(20);
+    }
+    await page.screenshot({ path: path.join(OUT_DIR, "gate_i", "inuse_slap_390x844.png") });
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [{ x: Math.round(bSp.minX + 83), y: Math.round(bSp.cy - 16), id: 803 }],
+    });
+
+    await resetScene(page, 120);
+    await page.evaluate(() => window.__squishy.selectTool(6));
+    await page.waitForTimeout(60);
+    const bBt = await page.evaluate(() => window.__squishy.getBodyScreenBounds(0));
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: Math.max(20, Math.round(bBt.minX - 45)), y: Math.round(bBt.cy), id: 804 }],
+    });
+    for (let s = 1; s <= 4; s++) {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x: Math.round(bBt.minX - 45 + s * 30), y: Math.round(bBt.cy - s * 4), id: 804 }],
+      });
+      await page.waitForTimeout(22);
+    }
+    await page.screenshot({ path: path.join(OUT_DIR, "gate_i", "inuse_bat_390x844.png") });
+    await cdp.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [{ x: Math.round(bBt.minX + 75), y: Math.round(bBt.cy - 16), id: 804 }],
+    });
+    await page.evaluate(() => window.__squishy.sendCommand({ cmd: "set_sandbox", on: false }));
+    await page.evaluate(() => window.__squishy.selectTool(0));
+    await resetScene(page, 140);
+
+    report.gate_h_browser_phone = {
+      boop_height_pct: boopRestPhone.boopHeightPct,
+      boop_height_px: boopRestPhone.boopHeightPx,
+      room_width_m: boopRestPhone.roomWidthM,
+      boop_ge_12_pct: boopRestPhone.boopHeightPct >= 12.0,
+      h1_hang_ok: h1PhoneHighOk,
+      h2_slingshot_half_mps: slHalfState.displayedSpeed || 0,
+      h2_slingshot_full_mps: slFullState.displayedSpeed || 0,
+      h2_slingshot_ok: Boolean(slFullState.active && slFullState.speed > slHalfState.speed && slHalfState.speed > 6),
+    };
+
     // ---- GATE I & M: Capture per-control screenshots at 390x844 ----
     report.gate_i_screenshots.phone_390x844 = await captureControlScreenshots(
       page,
@@ -1090,7 +1250,12 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
     );
     // Gate N at 390x844 (at rest, after guide dismissed, <= 150 px) and 844x390 (<= 90 px)
     const barPhone = await measureBarHeight(page);
-    report.gate_n_bar_heights["390x844"] = { ...barPhone, limitPx: 150, pass: barPhone.totalBarPx <= 150 };
+    report.gate_n_bar_heights["390x844"] = {
+      ...barPhone,
+      ...boopRestPhone,
+      limitPx: 150,
+      pass: barPhone.totalBarPx <= 150 && boopRestPhone.boopHeightPct >= 12.0,
+    };
     await page.setViewportSize({ width: 844, height: 390 });
     await page.evaluate(() => window.dispatchEvent(new Event("resize")));
     await page.waitForTimeout(220);
@@ -1152,6 +1317,52 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
       mouse_flick_disp_px: Math.round(deskMaxDisp),
       mouse_flick_max_speed_ms: Number(deskMaxSpeed.toFixed(2)),
     };
+
+    // Gate H2 & H5/H6 Desktop in-use + slingshot half/full screenshots at 1280x720
+    await dPage.evaluate(() => window.__squishy.sendCommand({ cmd: "set_sandbox", on: true }));
+    await dPage.waitForTimeout(100);
+    await resetScene(dPage, 120);
+    const dbSl = await dPage.evaluate(() => window.__squishy.getBodyScreenBounds(0));
+    await dPage.evaluate(() => window.__squishy.selectTool(5));
+    await dPage.waitForTimeout(60);
+    const dsx = Math.round(dbSl.minX - 140);
+    const dsy = Math.round(dbSl.cy - 20);
+    await dPage.mouse.move(dsx, dsy);
+    await dPage.mouse.down();
+    await dPage.mouse.move(dsx - 75, dsy + 14, { steps: 4 });
+    await dPage.waitForTimeout(50);
+    await dPage.screenshot({ path: path.join(OUT_DIR, "gate_i", "slingshot_half_1280x720.png") });
+    await dPage.mouse.move(dsx - 165, dsy + 30, { steps: 4 });
+    await dPage.waitForTimeout(50);
+    await dPage.screenshot({ path: path.join(OUT_DIR, "gate_i", "slingshot_full_1280x720.png") });
+    await dPage.mouse.up();
+    await dPage.waitForTimeout(120);
+
+    // Remaining tools in-use previews on desktop 1280x720 (Fan, Swirl, Freeze, Soften, Glue, Blast)
+    for (const [tid, slug, dx, dy] of [
+      [10, "fan", -120, 0],
+      [11, "swirl", -110, -20],
+      [12, "freeze", 0, 0],
+      [13, "soften", 0, 0],
+      [14, "glue", -180, -40],
+      [16, "blast", -60, 0],
+    ]) {
+      await resetScene(dPage, 80);
+      await dPage.evaluate((id) => window.__squishy.selectTool(id), tid);
+      await dPage.waitForTimeout(40);
+      const bx = await dPage.evaluate(() => window.__squishy.getBodyScreenBounds(0));
+      const px = Math.round(bx.cx + dx);
+      const py = Math.round(bx.cy + dy);
+      await dPage.mouse.move(px, py);
+      await dPage.mouse.down();
+      if (tid === 10) await dPage.mouse.move(px + 80, py - 10, { steps: 3 });
+      await dPage.waitForTimeout(80);
+      await dPage.screenshot({ path: path.join(OUT_DIR, "gate_i", `inuse_${slug}_1280x720.png`) });
+      await dPage.mouse.up();
+    }
+    await dPage.evaluate(() => window.__squishy.sendCommand({ cmd: "set_sandbox", on: false }));
+    await dPage.evaluate(() => window.__squishy.selectTool(0));
+    await resetScene(dPage, 120);
 
     // Gate I & M: Capture per-control screenshots at 1280x720
     report.gate_i_screenshots.desktop_1280x720 = await captureControlScreenshots(

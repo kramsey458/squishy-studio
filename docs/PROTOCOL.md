@@ -844,6 +844,11 @@ A charged prop faster than `HELLO.speed_cap` gets swept contact with Boop and
 the room. Each substep, the server finds the first time at which the prop
 touches a surface point of Boop (sphere or box against points) and moves the
 prop back to that time, `skin` of a radius inside the surface. The normal
-contact then gives the reduced-mass impulse. The room box keeps the prop
-inside. The cap of such a prop only goes down. When the prop is at the normal
-cap or slower, it is a normal prop again.
+contact then gives the reduced-mass impulse. The room box keeps the prop inside. The cap of such a prop only goes down. When
+the prop is at the normal cap or slower, it is a normal prop again.
+
+### 8.5 Command `throw_prop`
+
+| `cmd` | Arguments | Effect |
+|---|---|---|
+| `throw_prop` | `kind` (`0` ball, `1` crate, `2` bowling ball), `pos` (`[x,y,z]` m), `vel` (`[vx,vy,vz]` m/s) | Spawns and launches a prop from `pos` (clamped inside the room box shrunk by prop radius) with velocity `vel` (capped to that kind's `at_full` speed in `HELLO.charged_throw`). Enforces tool unlock (tools 3/4/5) unless sandbox is on. Launches faster than `HELLO.speed_cap` enter the same fast-prop swept-contact path (§8.4). Returns `result: {prop, speed}` and emits `SCENE` and `EV_TOOL`. |

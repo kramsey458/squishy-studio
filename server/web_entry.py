@@ -45,7 +45,7 @@ from .protocol import (
 from .toy_backend import ToyBackend
 
 STANDIN_NOTICE = (
-    "Web preview: stand-in physics on the CPU. The real NeDO solver runs in the GPU build."
+    "Web preview (stand-in physics — full physics runs in the desktop app)."
 )
 
 FrameSink = Callable[[bytes], None]
