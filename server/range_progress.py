@@ -242,7 +242,7 @@ def run_pay(record: Mapping[str, Any], clears_before: int) -> RunPay:
     "measures": {"distance_m": ...}} (server/range_world.py).
 
     - A clear pays the first-clear prize, or the repeat prize on a cleared stage.
-    - A fail on a stage that is not cleared pays rate x share (share in [0.25, 1]).
+    - A fail on a stage that is not cleared pays rate x share (share in [SHARE_MIN, 1]).
     - A fail on a cleared stage pays half of the repeat prize x share.
     - A run shorter than VOID_RUN_M pays nothing.
     """

@@ -74,7 +74,9 @@ def test_upgrades_never_pass_the_backend_limits():
 
 def test_a_run_record_of_any_measure_gives_a_book_entry_goals_and_pay():
     e = Economy(ALL_TOOLS)
-    out = e.on_run({"mode": "range", "measures": RANGE, "point": [3.0, 0.2, 0.0]}, sim_time=1.0, act_seq=1)
+    # A failed try on stage 1 (docs/RANGE.md section 7: it pays the stage's rate times its share)
+    rec = {"mode": "range", "level": "s1", "result": "weak", "share": 0.5, "measures": RANGE, "point": [3.0, 0.2, 0.0]}
+    out = e.on_run(rec, sim_time=1.0, act_seq=1)
     assert out.rewards and out.rewards[0].kind == "run" and out.rewards[0].amount_cents > 0
     book = {row["key"]: row for row in e.ramp.book_rows(e.profile.records)}
     assert book["range.distance_m"]["stars"] == 2 and book["range.distance_m"]["next"] == 50
@@ -95,19 +97,21 @@ def test_a_run_record_of_any_measure_gives_a_book_entry_goals_and_pay():
 
 def test_a_run_goal_asks_for_the_next_distance_milestone_and_pays_when_reached():
     e = Economy(ALL_TOOLS)
-    e.on_run({"mode": "range", "measures": {"distance_m": 12.0}}, sim_time=1.0, act_seq=1)
+    try1 = {"mode": "range", "level": "s1", "result": "weak", "share": 0.5}
+    e.on_run({**try1, "measures": {"distance_m": 12.0}}, sim_time=1.0, act_seq=1)
     g = next(g for g in e.ramp.state.goals if g.slot == "run")
     assert g.thing == "range.distance_m" and e.ramp.reach_target(g) == 25.0
     assert e.ramp.goal_text(g) == "Farthest flight: reach 25 m"
     before = e.ledger.balance_cents
-    out = e.on_run({"mode": "range", "measures": {"distance_m": 30.0}}, sim_time=2.0, act_seq=2)
+    out = e.on_run({**try1, "measures": {"distance_m": 30.0}}, sim_time=2.0, act_seq=2)
     assert any(n.kind == "goal" for n in out.news)
+    # The Range carries all pay (docs/RANGE.md section 7): the goal is news, the run pays
     assert e.ledger.balance_cents > before
 
 
 def test_one_act_pays_one_run_and_sandbox_pays_nothing():
     e = Economy(ALL_TOOLS)
-    rec = {"mode": "range", "measures": RANGE}
+    rec = {"mode": "range", "level": "s1", "result": "weak", "share": 0.5, "measures": RANGE}
     assert e.on_run(rec, sim_time=1.0, act_seq=5).rewards
     assert not e.on_run(rec, sim_time=2.0, act_seq=5).rewards
     money = e.ledger.balance_cents

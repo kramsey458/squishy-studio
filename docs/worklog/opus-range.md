@@ -768,3 +768,14 @@ helmet and the clear on stage 2; the bell and a knock-out in the launcher on
 stage 3; a soft try and the clear of the Big Wall on stage 6. The video is the
 CPU renderer's screen cast (about 22 frames a second), not the GPU's 60. The
 grin check needs a person: the recording goes to the orchestrator.
+
+### 12.9 Suites
+
+- `pytest tests/server` (without the memory soak): 226 pass, 1 skipped, after
+  three tests in `tests/server/test_ramp.py` got a run record of the design of
+  record (`level`, `result`, `share`). They fed a lane run (measures only) and
+  expected pay; now such a record pays nothing (`run_pay`: no stage), and the
+  ramp's goals are news with no prize.
+- `node --test tests/e2e/*.mjs`: 175 of 176 pass. The one failure is the
+  environment: "Python reference codec" starts `<checkout>/.venv`, which a git
+  worktree does not have.
