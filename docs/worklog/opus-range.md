@@ -55,7 +55,7 @@ and the sandbox view never moves by itself. The camera moves only when the run
 has started.
 
 Money is not this session's. The run sends a generic record (event 13 and the
-hook `window.__squishyRange.onRunEnd`). `docs/GAME.md` §9.2 lists upgrade ideas
+hook `window.__squishyRange.onRunEnd`). `docs/GAME.md` §11.2 lists upgrade ideas
 for the economy session.
 
 ## 3. The flight model
@@ -209,7 +209,7 @@ Behind, Eyes in the Range, and Room, Behind, Eyes in the sandbox.
 | The air force through the clusters | exactly dissipative, and the skin is never pushed in alone |
 | The air at 30 Hz | cost (G7). The force changes slowly at these speeds |
 | Relative sums only beyond 64 m | the f64 sums cost 19 % in the room. f32 relative sums cost nothing and keep precision at 2 km |
-| Positions as f32 (the default encoding) with the Range | the u16 position encoding is clamped to the room box. PROTOCOL.md §9.6 |
+| Positions as f32 (the default encoding) with the Range | the u16 position encoding is clamped to the room box. PROTOCOL.md §10.6 |
 | HELLO body speed 40 m/s | the highest speed that passes G4 |
 | Tuck relaxes only on the floor | a tumbled tuck in the air kept tets flipped. On the floor it lets go and the get-up runs |
 | Fan 55 m/s | at 45 m/s a spread Boop sank. 55 m/s is inside the range of real wind tunnels and makes the spread and tuck differ |
@@ -302,7 +302,7 @@ A way to pass without fake physics, for the owner and the economy session: a
 "wing suit" upgrade (a membrane between the arms and legs, real panels with a
 real lift to drag ratio). With it, spread is the long-flight pose, and the gap
 between spread and tuck grows with each upgrade. This is in `docs/GAME.md`
-§9.2. I did not build it: it is a new body part, and `limbs` owns the pieces.
+§11.2. I did not build it: it is a new body part, and `limbs` owns the pieces.
 
 ### G4: speed
 
@@ -414,7 +414,7 @@ For the economy (`ramp`):
 - Event 13 is the Range event (a = 1 start, 2 end, 3 bounce). Check that it
   does not clash with a new event number.
 - The run record: `distance_m`, `max_height_m`, `top_speed_mps`,
-  `air_time_s`, `bounces`, `peak_force_n` (PROTOCOL.md §9.4,
+  `air_time_s`, `bounces`, `peak_force_n` (PROTOCOL.md §10.4,
   `window.__squishyRange.onRunEnd`).
 
 For `controls-2`: the Settings group `#settings-experimental-views` is appended

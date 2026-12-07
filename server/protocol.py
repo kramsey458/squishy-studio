@@ -93,7 +93,7 @@ EV_PROP_IMPACT = 11
 
 # Additions for the force economy (additive, version 1; docs/PROTOCOL.md §6)
 EV_REWARD = 12
-# Addition for the Range (additive, version 1; docs/PROTOCOL.md §9)
+# Addition for the Range (additive, version 1; docs/PROTOCOL.md §10)
 EV_RANGE = 13
 # Reason bits of a reward event: EventRecord.a, bits 0..15
 REWARD_HIT = 1 << 0
@@ -106,6 +106,11 @@ REWARD_COMBO = 1 << 6
 REWARD_AIR = 1 << 7
 REWARD_TIRED = 1 << 8
 REWARD_IDLE = 1 << 9
+# Additions for the progress ramp (additive, version 1; docs/PROTOCOL.md §9)
+REWARD_GOAL = 1 << 10  # a goal was done: this reward is its prize
+REWARD_STAR = 1 << 11  # a new star in the record book
+REWARD_RANK = 1 << 12  # a new rank
+REWARD_TIER_SHIFT = 13  # bits 13..15: size of the hit, 0..7 (the pop grows with it)
 REWARD_COMBO_SHIFT = 16  # bits 16..23: hits in the combo (0..255)
 REWARD_FRESH_SHIFT = 24  # bits 24..31: freshness, 255 = full pay
 

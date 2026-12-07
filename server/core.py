@@ -102,6 +102,7 @@ _NORMAL_COMMANDS = frozenset({
     "reset",
     "heal",
     "clear_props",
+    "throw_prop",
     "clear_pins",
     "clear_tools",
     "second_body",
@@ -114,7 +115,7 @@ _NORMAL_COMMANDS = frozenset({
     "resync",
     "client_stats",
 })
-_NORMAL_COMMANDS = _NORMAL_COMMANDS | RANGE_COMMANDS  # the Range (docs/PROTOCOL.md section 9)
+_NORMAL_COMMANDS = _NORMAL_COMMANDS | RANGE_COMMANDS  # the Range (docs/PROTOCOL.md section 10)
 
 _TEST_COMMANDS = frozenset({
     "test_seed",
@@ -216,12 +217,23 @@ class ServerCore:
         self.unlocked_tools: list[int] = sorted(TIER1_TOOL_IDS & self.caps.tool_ids)
         self._unlocks_restored: bool = False
         # Force economy: money from measured physics buys more tools (server/economy.py)
+        # The ramp (server/ramp.py) reads the backend's limits; a physical upgrade is on
+        # sale only when the backend can apply it (``set_boosts``) and never passes the limits.
+        offers = set(getattr(backend, "ramp_offers", ()) or ())
+        if self.caps.tearing != "none":
+            offers.add("tearing")
         self.economy = Economy(
             self.caps.tools,
             topology_fn=backend.get_topology,
             report_fn=getattr(backend, "force_report", None),
+            limits=self.caps.limits_dict(),
+            boosts=tuple(getattr(backend, "BOOSTS", ())) if hasattr(backend, "set_boosts") else (),
+            offers=offers,
         )
         self._prev_buttons: int = 0
+        # Count of the player's acts: button presses and releases, and commands to the
+        # physics. The economy pays Boop's bounces after an act less (docs/GAME.md §2).
+        self.act_seq: int = 0
 
         # Inbound message queue drained at the start of every tick
         self._queued: collections.deque[_QueuedClientMsg] = collections.deque()
@@ -373,6 +385,13 @@ class ServerCore:
         if hasattr(self.backend, "range_scene"):
             payload["range"] = self.backend.range_scene()
         return payload
+
+    def _push_boosts(self) -> None:
+        """Give the ramp's boosts to the backend. It clamps each to its own limits."""
+        self.economy.boosts_dirty = False
+        setter = getattr(self.backend, "set_boosts", None)
+        if setter is not None:
+            setter(self.economy.boosts())
 
     def build_ready_burst(self) -> list[bytes]:
         """Connect-ready sequence (§1.6 step 3): STATUS ready, SCENE, TOPOLOGY, VERTEX_ATTR."""
@@ -651,7 +670,9 @@ class ServerCore:
             self._sim_time_acc = max(0.0, self._sim_time_acc - consumed)
             self.sim_time += consumed
 
-        # 3. Step physics backend
+        # 3. Step physics backend (first the ramp's boosts, when a purchase or a restore changed them)
+        if self.economy.boosts_dirty:
+            self._push_boosts()
         busy_cb = self._make_busy_cb()
         out = self.backend.step(n_substeps, step_dt, cur_frame, self.sim_time, busy_cb=busy_cb)
 
@@ -738,9 +759,21 @@ class ServerCore:
             parts=scene_after.parts,
             input_seq=self.last_input_seq,
             sandbox=self.sandbox,
+            act_seq=self.act_seq,
+            unlocked=self.unlocked_tools,
         )
         events.extend(econ.events)
         cmd_scene_dirty = cmd_scene_dirty or econ.scene_dirty
+        # A mode that ends in a run (the Range) gives one record of measures (PROTOCOL.md §9.6)
+        take_run = getattr(self.backend, "take_run_record", None)
+        if take_run is not None:
+            record = take_run()
+            if record is not None:
+                run = self.economy.on_run(
+                    record, sim_time=self.sim_time, act_seq=self.act_seq, sandbox=self.sandbox, unlocked=self.unlocked_tools
+                )
+                events.extend(run.events)
+                cmd_scene_dirty = cmd_scene_dirty or run.scene_dirty
 
         if cmd_scene_dirty or out.scene_changed:
             reliable.append(pack_json(MSG_SCENE, self.scene_payload(scene_after)))
@@ -872,6 +905,8 @@ class ServerCore:
             act_released=bool((prev & BTN_ACT) and not (cur & BTN_ACT)),
             cancel_pressed=bool((cur & BTN_CANCEL) and not (prev & BTN_CANCEL)),
         )
+        if edges.act_pressed or edges.act_released or edges.cancel_pressed:
+            self.act_seq += 1
         v_inp = ValidatedInput(
             seq=inp.seq,
             client_ms=inp.client_ms,
@@ -1118,6 +1153,8 @@ class ServerCore:
                 extra,
                 flags,
             )
+        if not cmd.startswith("test_"):
+            self.act_seq += 1  # a command to the physics is an act of the player
 
         flags["scene"] = outcome.scene_changed
         flags["topo"] = outcome.topology_changed
@@ -1147,6 +1184,11 @@ class ServerCore:
         elif cmd == "heal":
             if not self._is_tool_allowed(17):
                 return "locked"
+        elif cmd == "throw_prop":
+            kind = payload.get("kind")
+            tool_for_kind = {0: 3, 1: 4, 2: 5}.get(kind) if isinstance(kind, int) and not isinstance(kind, bool) else None
+            if tool_for_kind is not None and not self._is_tool_allowed(tool_for_kind):
+                return "locked"
         elif cmd == "second_body":
             if bool(payload.get("on", False)) and not self._is_tool_allowed(18):
                 return "locked"
@@ -1163,6 +1205,24 @@ class ServerCore:
                 return "range"
         elif cmd == "set_gravity":
             if payload.get("mode") not in ("normal", "flip", "zero"):
+                return "range"
+        elif cmd == "throw_prop":
+            kind = payload.get("kind")
+            if isinstance(kind, bool) or not isinstance(kind, int) or kind not in (0, 1, 2):
+                return "range"
+            pos = payload.get("pos")
+            vel = payload.get("vel")
+            if (
+                not isinstance(pos, list)
+                or len(pos) != 3
+                or not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in pos)
+            ):
+                return "range"
+            if (
+                not isinstance(vel, list)
+                or len(vel) != 3
+                or not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in vel)
+            ):
                 return "range"
         elif cmd == "set_time_scale":
             v = payload.get("value")

@@ -14,7 +14,7 @@ itself. ``server/toy_backend.py`` calls it through a few small hooks:
   right wall (the ceiling and the side walls exist only over the room).
 - ``object_contacts``: the bouncer pads that the player places.
 - ``substep_split``: a fast body near a surface steps in smaller substeps.
-- ``command`` / ``scene`` / ``hello``: the wire (docs/PROTOCOL.md section 9).
+- ``command`` / ``scene`` / ``hello``: the wire (docs/PROTOCOL.md section 10).
 
 The air model (one honest model, its constants and sources in
 ``docs/worklog/opus-range.md``):
@@ -66,8 +66,6 @@ RANGE_RELATIVE_FROM_M = 64.0  # m: beyond this the cluster sums are relative to 
 BODY_SPEED_MAX_MPS = 40.0  # the fastest whole-body speed that passes G4 (45 m/s into the floor leaves 25 tets flipped)
 VERTEX_SPEED_LIMIT_MPS = 60.0  # safety clamp per vertex (spin adds to the body speed)
 ROLLBACK_SPEED_MPS = 80.0  # a vertex faster than this is a runaway (rollback cause 3)
-PROP_SPEED_MAX_MPS = 32.0  # the charged throw's cap (server/prop_throw.py)
-PROP_MASS_MAX_KG = 7.5  # the heaviest prop kind (the bowling ball)
 SPLIT_STEP_M = 0.03  # a fast body near a surface moves at most this far per substep
 SPLIT_FROM_MPS = 21.0  # below this speed (15 m/s x 1.4, the old vertex clamp) nothing changes
 SPLIT_MAX = 8
@@ -141,7 +139,7 @@ BOUNCER = {
 OBJECT_KINDS = {"fan": FAN, "bouncer": BOUNCER}
 
 # Upgrades: one number each (1 to LEVEL_MAX), each a real physical quantity. The economy sets them with
-# the command `range_levels` (docs/PROTOCOL.md section 9.3).
+# the command `range_levels` (docs/PROTOCOL.md section 10.3).
 LEVEL_MAX = 10
 # Launch: a slingshot band. A linear band that pulls with F at its full stretch PULL_LENGTH_M stores
 # F * PULL_LENGTH_M / 2 and gives it to Boop: v = sqrt(F * PULL_LENGTH_M / m). The exit speed at full pull

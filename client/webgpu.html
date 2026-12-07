@@ -11,6 +11,124 @@
     />
     <link rel="stylesheet" href="./styles.css" />
     <link rel="stylesheet" href="./preview.css" />
+    <style>
+      /* WebGPU experimental page additions: tappable banner, compact read-out, 390x844 touch fit */
+      #webgpu-experimental-banner {
+        pointer-events: auto;
+        cursor: pointer;
+        touch-action: manipulation;
+        user-select: none;
+        -webkit-user-select: none;
+        padding: 3px 10px;
+        max-width: calc(100vw - 12px);
+      }
+      #webgpu-experimental-banner a {
+        color: #93c5fd;
+        text-decoration: underline;
+        pointer-events: auto;
+      }
+      .webgpu-readout {
+        pointer-events: auto;
+        position: fixed;
+        top: calc(56px + env(safe-area-inset-top, 0px));
+        left: calc(8px + env(safe-area-inset-left, 0px));
+        z-index: 28;
+        width: min(352px, calc(100vw - 16px));
+        background: rgba(15, 23, 42, 0.92);
+        color: #f8fafc;
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        border-radius: 10px;
+        padding: 8px 10px;
+        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.34);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 11.5px;
+        line-height: 1.35;
+        font-variant-numeric: tabular-nums;
+      }
+      .webgpu-readout-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 5px;
+        padding-bottom: 4px;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.25);
+        font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+        font-size: 11px;
+        font-weight: 700;
+        color: #93c5fd;
+        letter-spacing: 0.03em;
+        text-transform: uppercase;
+      }
+      .webgpu-readout-close {
+        appearance: none;
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        background: rgba(255, 255, 255, 0.08);
+        color: #f8fafc;
+        border-radius: 6px;
+        min-width: 24px;
+        min-height: 24px;
+        font-size: 14px;
+        line-height: 1;
+        cursor: pointer;
+        padding: 0 6px;
+      }
+      .webgpu-readout-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 4px 10px;
+      }
+      .webgpu-ro-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 6px;
+        min-width: 0;
+      }
+      .webgpu-ro-row.span-2 {
+        grid-column: 1 / -1;
+      }
+      .webgpu-ro-k {
+        color: #94a3b8;
+        font-size: 10.5px;
+        flex-shrink: 0;
+      }
+      .webgpu-ro-v {
+        color: #f8fafc;
+        font-weight: 700;
+        text-align: right;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .webgpu-slow-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        justify-content: center;
+        margin-top: 12px;
+      }
+      @media (max-width: 560px) {
+        .hud-bottom {
+          padding-bottom: calc(36px + env(safe-area-inset-bottom, 0px));
+        }
+        #webgpu-experimental-banner {
+          width: calc(100vw - 12px);
+          font-size: 9.5px;
+          line-height: 1.2;
+          padding: 3px 7px;
+          white-space: normal;
+        }
+        .webgpu-readout {
+          top: calc(56px + env(safe-area-inset-top, 0px));
+          left: calc(8px + env(safe-area-inset-left, 0px));
+          right: calc(8px + env(safe-area-inset-right, 0px));
+          width: auto;
+          font-size: 12px;
+          padding: 8px 10px;
+        }
+      }
+    </style>
   </head>
   <body>
     <canvas id="viewport"></canvas>
@@ -182,7 +300,9 @@
       <!-- Bottom dock: Tiered Tool Palette -->
       <footer class="hud-bottom">
         <div id="tool-hint-pill" class="tool-hint-pill hidden" role="status" aria-live="polite"></div>
-        <div id="tool-bar" class="tool-bar"></div>
+        <div id="dock-row" class="dock-row">
+          <div id="tool-bar" class="tool-bar"></div>
+        </div>
         <div class="controls-hint">
           <span class="preview-touch-hint">One finger: grab and throw. Two fingers: turn the camera, pinch to zoom.</span>
           <span><strong>LMB</strong> Act</span>
@@ -262,6 +382,64 @@
       </div>
     </div>
 
+    <!-- Honest notice when a device's GPU is too slow even at the lightest adaptation tier -->
+    <div id="webgpu-too-slow" class="overlay hidden" role="dialog" aria-label="Device too slow for WebGPU solver">
+      <div class="overlay-card">
+        <div class="overlay-logo">GPU Too Slow</div>
+        <div id="webgpu-too-slow-detail" class="overlay-sub">
+          This device could not keep up with the experimental WebGPU neural solver. You can play Boop at full speed in the normal preview.
+        </div>
+        <div class="webgpu-slow-actions">
+          <a id="webgpu-too-slow-link" class="primary-btn" href="./index.html" style="display: inline-block; text-decoration: none">
+            Open Normal Preview
+          </a>
+          <button id="webgpu-too-slow-continue" class="action-btn" type="button">Keep trying anyway</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Compact WebGPU solver read-out (starts hidden; toggled by tapping the experimental banner; stays above Boop) -->
+    <aside id="webgpu-readout" class="webgpu-readout hidden" role="region" aria-label="WebGPU solver read-out" aria-hidden="true">
+      <div class="webgpu-readout-head">
+        <span>WebGPU Read-Out</span>
+        <button id="webgpu-readout-close" class="webgpu-readout-close" type="button" aria-label="Hide read-out">&times;</button>
+      </div>
+      <div class="webgpu-readout-grid">
+        <div class="webgpu-ro-row span-2">
+          <span class="webgpu-ro-k">Adapter</span>
+          <span id="wgpu-ro-adapter" class="webgpu-ro-v" data-field="adapter">Detecting...</span>
+        </div>
+        <div class="webgpu-ro-row">
+          <span class="webgpu-ro-k">Precision</span>
+          <span id="wgpu-ro-precision" class="webgpu-ro-v" data-field="precision">--</span>
+        </div>
+        <div class="webgpu-ro-row">
+          <span class="webgpu-ro-k">Tier</span>
+          <span id="wgpu-ro-tier" class="webgpu-ro-v" data-field="tier">--</span>
+        </div>
+        <div class="webgpu-ro-row">
+          <span class="webgpu-ro-k">Ticks/s</span>
+          <span id="wgpu-ro-ticks" class="webgpu-ro-v" data-field="ticks_per_s">--</span>
+        </div>
+        <div class="webgpu-ro-row">
+          <span class="webgpu-ro-k">Real-time</span>
+          <span id="wgpu-ro-rt" class="webgpu-ro-v" data-field="realtime_ratio">--</span>
+        </div>
+        <div class="webgpu-ro-row">
+          <span class="webgpu-ro-k">Tick p50</span>
+          <span id="wgpu-ro-p50" class="webgpu-ro-v" data-field="tick_ms_p50">--</span>
+        </div>
+        <div class="webgpu-ro-row">
+          <span class="webgpu-ro-k">Tick p95</span>
+          <span id="wgpu-ro-p95" class="webgpu-ro-v" data-field="tick_ms_p95">--</span>
+        </div>
+        <div class="webgpu-ro-row span-2">
+          <span class="webgpu-ro-k">Frames/s</span>
+          <span id="wgpu-ro-fps" class="webgpu-ro-v" data-field="fps">--</span>
+        </div>
+      </div>
+    </aside>
+
     <!-- Connection lost / replaced / error / not responding modal (§1.6) -->
     <div id="conn-modal" class="overlay hidden">
       <div class="overlay-card">
@@ -271,7 +449,7 @@
       </div>
     </div>
 
-    <div id="webgpu-experimental-banner" class="preview-standin" role="note">
+    <div id="webgpu-experimental-banner" class="preview-standin" role="note" tabindex="0" aria-expanded="false" aria-controls="webgpu-readout" title="Tap to show or hide live WebGPU numbers">
       Experimental: the neural solver in your browser (WebGPU). Not the gate-checked build. <a href="./webgpu/NOTICE.txt">Notice</a> · <a href="./webgpu/LICENSE-NeDO.txt">NeDO licence</a>
     </div>
 

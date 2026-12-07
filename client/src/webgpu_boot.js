@@ -5,9 +5,11 @@
  * Loaded before src/main.js so setSocketFactory() installs LocalHub -> webgpu_worker.js
  * before ConnectionManager.connect(). Existing client modules run unchanged.
  *
- * If WebGPU or a GPU adapter is unavailable, shows a friendly fallback notice
- * with a link to the normal preview (./index.html). If shader-f16 is missing,
- * the worker automatically falls back to FP32 compute pipelines.
+ * Also drives:
+ * - friendly fallback notice (./index.html) when WebGPU or adapter is unavailable
+ * - honest too-slow notice (./index.html) when a GPU cannot keep up even at the lightest tier
+ * - compact, toggleable on-page read-out (starts hidden, toggled by tapping the banner, above Boop)
+ * - static responsive camera framing at load/resize/orientationchange only (no automatic camera motion)
  */
 
 import { setSocketFactory } from "./connection.js";
@@ -22,6 +24,42 @@ const loadingFill = document.getElementById("loading-fill");
 const loadingPct = document.getElementById("loading-pct");
 const fallbackOverlay = document.getElementById("webgpu-fallback");
 const fallbackDetail = document.getElementById("webgpu-fallback-detail");
+const tooSlowOverlay = document.getElementById("webgpu-too-slow");
+const tooSlowDetail = document.getElementById("webgpu-too-slow-detail");
+const tooSlowContinueBtn = document.getElementById("webgpu-too-slow-continue");
+const bannerEl = document.getElementById("webgpu-experimental-banner");
+const readoutEl = document.getElementById("webgpu-readout");
+const readoutCloseBtn = document.getElementById("webgpu-readout-close");
+
+const roAdapter = document.getElementById("wgpu-ro-adapter");
+const roPrecision = document.getElementById("wgpu-ro-precision");
+const roTier = document.getElementById("wgpu-ro-tier");
+const roTicks = document.getElementById("wgpu-ro-ticks");
+const roRt = document.getElementById("wgpu-ro-rt");
+const roP50 = document.getElementById("wgpu-ro-p50");
+const roP95 = document.getElementById("wgpu-ro-p95");
+const roFps = document.getElementById("wgpu-ro-fps");
+
+// Rolling 1-second requestAnimationFrame FPS meter for the read-out
+let rafFramesInWindow = 0;
+let rafWindowStartMs = performance.now();
+let liveRafFps = 0;
+
+function trackRafFps(nowMs) {
+  rafFramesInWindow += 1;
+  const elapsed = nowMs - rafWindowStartMs;
+  if (elapsed >= 500) {
+    liveRafFps = (rafFramesInWindow * 1000) / elapsed;
+    rafFramesInWindow = 0;
+    rafWindowStartMs = nowMs;
+    proof.rafFps = Number(liveRafFps.toFixed(1));
+    if (proof.readoutVisible && roFps) {
+      roFps.textContent = `${liveRafFps.toFixed(1)} fps`;
+    }
+  }
+  requestAnimationFrame(trackRafFps);
+}
+requestAnimationFrame(trackRafFps);
 
 const proof = {
   bootStartMs,
@@ -29,12 +67,80 @@ const proof = {
   readyMs: null,
   fatal: null,
   fallbackShown: false,
+  tooSlowShown: false,
+  tooSlowInfo: null,
+  readoutVisible: false,
+  adapterName: null,
+  adapterInfo: null,
   useF16: null,
+  rafFps: 0,
   workerPerf: null,
   perfHistory: [],
   setVisibility: () => {},
+  setGpuWorkMultiplier: () => {},
+  setAdaptTier: () => {},
+  toggleReadout: (force) => setReadoutVisible(force === undefined ? !proof.readoutVisible : Boolean(force)),
 };
 window.__squishyWebGpu = proof;
+
+function renderReadout(perf) {
+  if (!readoutEl) return;
+  if (perf) {
+    if (roAdapter && perf.adapter_name) roAdapter.textContent = perf.adapter_name;
+    if (roPrecision) roPrecision.textContent = perf.precision || (perf.use_f16 ? "fp16" : "fp32");
+    if (roTier) {
+      roTier.textContent = perf.adapt_tier_name || `T${perf.adapt_tier ?? 0}`;
+    }
+    if (roTicks && Number.isFinite(perf.ticks_per_s)) {
+      roTicks.textContent = `${perf.ticks_per_s.toFixed(1)} /s`;
+    }
+    if (roRt && Number.isFinite(perf.realtime_ratio)) {
+      roRt.textContent = `${perf.realtime_ratio.toFixed(2)}x`;
+    }
+    if (roP50 && Number.isFinite(perf.tick_ms_p50)) {
+      roP50.textContent = `${perf.tick_ms_p50.toFixed(1)} ms`;
+    }
+    if (roP95 && Number.isFinite(perf.tick_ms_p95)) {
+      roP95.textContent = `${perf.tick_ms_p95.toFixed(1)} ms`;
+    }
+  }
+  if (roFps) {
+    const fps = liveRafFps > 0 ? liveRafFps : (window.__squishy?.getMetrics?.()?.fps || 0);
+    roFps.textContent = `${fps.toFixed(1)} fps`;
+  }
+}
+
+function setReadoutVisible(visible) {
+  proof.readoutVisible = Boolean(visible);
+  if (readoutEl) {
+    readoutEl.classList.toggle("hidden", !proof.readoutVisible);
+    readoutEl.setAttribute("aria-hidden", proof.readoutVisible ? "false" : "true");
+  }
+  if (bannerEl) {
+    bannerEl.setAttribute("aria-expanded", proof.readoutVisible ? "true" : "false");
+  }
+  if (proof.readoutVisible) {
+    renderReadout(proof.workerPerf);
+  }
+}
+
+if (bannerEl) {
+  bannerEl.addEventListener("click", (ev) => {
+    if (ev.target && typeof ev.target.closest === "function" && ev.target.closest("a")) {
+      return; // Notice / NeDO licence links remain normal links
+    }
+    setReadoutVisible(!proof.readoutVisible);
+  });
+  bannerEl.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      setReadoutVisible(!proof.readoutVisible);
+    }
+  });
+}
+if (readoutCloseBtn) {
+  readoutCloseBtn.addEventListener("click", () => setReadoutVisible(false));
+}
 
 function showFallback(reason) {
   proof.fatal = reason;
@@ -46,6 +152,15 @@ function showFallback(reason) {
       "You can still play Boop right now in the normal preview, which works on any browser.";
   }
   if (fallbackOverlay) fallbackOverlay.classList.remove("hidden");
+}
+
+function showTooSlow(info) {
+  proof.tooSlowShown = true;
+  proof.tooSlowInfo = info;
+  if (tooSlowDetail && info?.detail) {
+    tooSlowDetail.textContent = info.detail;
+  }
+  if (tooSlowOverlay) tooSlowOverlay.classList.remove("hidden");
 }
 
 function makeSilentSocket(url) {
@@ -68,6 +183,26 @@ if (typeof navigator === "undefined" || !navigator.gpu) {
   let socketOpened = false;
 
   proof.setVisibility = (hidden) => hub.setVisibility(Boolean(hidden));
+  proof.setGpuWorkMultiplier = (multiplier) => {
+    worker.postMessage({ t: "gpu_load", multiplier: Number(multiplier) || 1.0 });
+  };
+  proof.setAdaptTier = (tier) => {
+    worker.postMessage({ t: "set_tier", tier: tier === null || tier === undefined ? null : Number(tier) });
+  };
+
+  if (tooSlowContinueBtn) {
+    tooSlowContinueBtn.addEventListener("click", () => {
+      proof.tooSlowShown = false;
+      if (tooSlowOverlay) tooSlowOverlay.classList.add("hidden");
+      worker.postMessage({ t: "continue_anyway" });
+    });
+  }
+
+  worker.addEventListener("message", (ev) => {
+    if (ev.data?.t === "too_slow") {
+      showTooSlow(ev.data);
+    }
+  });
 
   worker.addEventListener("error", (ev) => {
     showFallback(ev.message || "WebGPU worker failed to start");
@@ -87,10 +222,14 @@ if (typeof navigator === "undefined" || !navigator.gpu) {
   });
 
   hub.addEventListener("perf", (ev) => {
-    proof.workerPerf = ev.detail;
-    if (typeof ev.detail?.use_f16 === "boolean") proof.useF16 = ev.detail.use_f16;
-    proof.perfHistory.push(ev.detail);
-    if (proof.perfHistory.length > 120) proof.perfHistory.shift();
+    const d = ev.detail;
+    proof.workerPerf = d;
+    if (typeof d?.use_f16 === "boolean") proof.useF16 = d.use_f16;
+    if (typeof d?.adapter_name === "string" && d.adapter_name) proof.adapterName = d.adapter_name;
+    if (d?.adapter_info) proof.adapterInfo = d.adapter_info;
+    proof.perfHistory.push(d);
+    if (proof.perfHistory.length > 180) proof.perfHistory.shift();
+    renderReadout(d);
   });
 
   const openSocket = hub.open.bind(hub);

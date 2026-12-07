@@ -63,6 +63,193 @@ export const WEBGPU_TOOLS = Object.freeze([
   { id: 9, name: "slow_motion", tier: 2, kind: "command" },
 ]);
 
+/**
+ * Adaptation tier ladder (chosen by Metal-3 GPU measurement + CPU substep audit):
+ * every tier maintains exact nominal real time (substeps * dt == 1 / tickHz) and
+ * keeps NeDO's trained substep dt = 1/300 s with full K=10 impact resolution via
+ * GPU-resident adaptive-K early exit on calm/converged substeps, plus full DAT
+ * self-contact + XPBD tet-volume un-inversion + co-moving frame + rigid Kabsch pre-move.
+ */
+export const WEBGPU_ADAPT_TIERS = Object.freeze([
+  Object.freeze({ id: 0, name: "T0 · 60Hz 5×10",   tickHz: 60, substeps: 5, dt: 1 / 300, iterations: 10, minIters: 0, adaptScaleTol: 0.0,    adaptGradTol: 0.0 }),
+  Object.freeze({ id: 1, name: "T1 · 60Hz 5×6-10", tickHz: 60, substeps: 5, dt: 1 / 300, iterations: 10, minIters: 6, adaptScaleTol: 0.0018, adaptGradTol: 50.0 }),
+  Object.freeze({ id: 2, name: "T2 · 60Hz 5×4-10", tickHz: 60, substeps: 5, dt: 1 / 300, iterations: 10, minIters: 4, adaptScaleTol: 0.0022, adaptGradTol: 70.0 }),
+  Object.freeze({ id: 3, name: "T3 · 50Hz 6×3-10", tickHz: 50, substeps: 6, dt: 1 / 300, iterations: 10, minIters: 3, adaptScaleTol: 0.0028, adaptGradTol: 90.0 }),
+  Object.freeze({ id: 4, name: "T4 · 30Hz 10×3-10", tickHz: 30, substeps: 10, dt: 1 / 300, iterations: 10, minIters: 3, adaptScaleTol: 0.0032, adaptGradTol: 110.0 }),
+  Object.freeze({ id: 5, name: "T5 · 30Hz 10×2-10", tickHz: 30, substeps: 10, dt: 1 / 300, iterations: 10, minIters: 2, adaptScaleTol: 0.0040, adaptGradTol: 130.0 }),
+]);
+
+export const TOO_SLOW_RT_THRESHOLD = 0.50;
+export const TOO_SLOW_TICKS_THRESHOLD = 10.0;
+export const TOO_SLOW_WARMUP_SEC = 2.0;
+export const TOO_SLOW_CONSECUTIVE_WINDOWS = 4;
+
+export function formatAdapterName(info) {
+  if (!info || typeof info !== "object") return "WebGPU GPU";
+  const desc = typeof info.description === "string" ? info.description.trim() : "";
+  if (desc) return desc;
+  const parts = [];
+  for (const key of ["vendor", "architecture", "device"]) {
+    const val = typeof info[key] === "string" ? info[key].trim() : "";
+    if (val && !parts.some((p) => p.toLowerCase() === val.toLowerCase())) {
+      parts.push(val);
+    }
+  }
+  return parts.length ? parts.join(" ") : "WebGPU GPU (name hidden)";
+}
+
+/**
+ * Pure, deterministic adaptation controller shared by WebGpuPort and unit/audit tests.
+ * Steps down promptly when tick cost approaches or exceeds the tick period so
+ * simulated time stays equal to wall time while leaving GPU headroom for rendering.
+ */
+export class WebGpuAdaptiveController {
+  constructor(opts = {}) {
+    this.tiers = opts.tiers || WEBGPU_ADAPT_TIERS;
+    this.fixedTier = opts.fixedTier != null && Number.isInteger(opts.fixedTier)
+      ? Math.max(0, Math.min(this.tiers.length - 1, opts.fixedTier))
+      : null;
+    this.tierIndex = this.fixedTier !== null ? this.fixedTier : Math.max(0, Math.min(this.tiers.length - 1, opts.initialTier ?? 0));
+    this.tooSlowRtThreshold = opts.tooSlowRtThreshold ?? TOO_SLOW_RT_THRESHOLD;
+    this.tooSlowTicksThreshold = opts.tooSlowTicksThreshold ?? TOO_SLOW_TICKS_THRESHOLD;
+    this.tooSlowWarmupSec = opts.tooSlowWarmupSec ?? TOO_SLOW_WARMUP_SEC;
+    this.tooSlowWindows = opts.tooSlowWindows ?? TOO_SLOW_CONSECUTIVE_WINDOWS;
+
+    const initPeriod = 1000 / this.currentTier.tickHz;
+    this.ewmaCostMs = initPeriod * 0.55;
+    this.overBudgetStreak = 0;
+    this.severeOverStreak = 0;
+    this.underBudgetStreak = 0;
+    this.cooldownTicks = 0;
+    this.warmupSec = 0;
+    this.tooSlowStreak = 0;
+    this.tooSlowTriggered = false;
+    this.tooSlowSuppressed = false;
+    this.transitions = [];
+  }
+
+  get currentTier() {
+    return this.tiers[this.tierIndex] || this.tiers[0];
+  }
+
+  _tierWork(tier) {
+    const effK = tier.minIters > 0 ? (tier.minIters * 0.65 + tier.iterations * 0.35) : tier.iterations;
+    return tier.substeps * effK;
+  }
+
+  setFixedTier(tierIdx) {
+    if (tierIdx === null || tierIdx === undefined) {
+      this.fixedTier = null;
+      return this.currentTier;
+    }
+    const clamped = Math.max(0, Math.min(this.tiers.length - 1, Math.trunc(Number(tierIdx))));
+    this.fixedTier = clamped;
+    this.tierIndex = clamped;
+    this.overBudgetStreak = 0;
+    this.severeOverStreak = 0;
+    this.underBudgetStreak = 0;
+    this.cooldownTicks = 0;
+    return this.currentTier;
+  }
+
+  suppressTooSlow() {
+    this.tooSlowSuppressed = true;
+    this.tooSlowTriggered = false;
+    this.tooSlowStreak = 0;
+  }
+
+  /**
+   * Observe one completed tick cost (wall ms and optional GPU timestamp ms).
+   * Returns `{ changed: boolean, tier: object }`.
+   */
+  observeTick(costMs, gpuMs = null) {
+    const cur = this.currentTier;
+    const effMs = Math.max(0.1, gpuMs != null ? Math.max(costMs, gpuMs) : costMs);
+    this.ewmaCostMs = this.ewmaCostMs * 0.72 + effMs * 0.28;
+
+    if (this.fixedTier !== null) {
+      return { changed: false, tier: cur };
+    }
+    if (this.cooldownTicks > 0) this.cooldownTicks -= 1;
+
+    const periodMs = 1000 / cur.tickHz;
+    if (effMs > periodMs * 1.08) {
+      this.severeOverStreak += 1;
+    } else {
+      this.severeOverStreak = 0;
+    }
+
+    // Target <= 74% of tick period so WebGL2 rendering keeps >= 26% GPU headroom (R3)
+    if (this.ewmaCostMs > periodMs * 0.74 || effMs > periodMs * 0.90) {
+      this.overBudgetStreak += 1;
+      this.underBudgetStreak = 0;
+      if ((this.severeOverStreak >= 2 || this.overBudgetStreak >= 4) && this.tierIndex < this.tiers.length - 1) {
+        const oldIdx = this.tierIndex;
+        const oldWork = this._tierWork(cur);
+        this.tierIndex += 1;
+        const next = this.currentTier;
+        this.ewmaCostMs *= this._tierWork(next) / Math.max(1, oldWork);
+        this.overBudgetStreak = 0;
+        this.severeOverStreak = 0;
+        this.underBudgetStreak = 0;
+        this.cooldownTicks = Math.round(next.tickHz * 6.0);
+        this.transitions.push({ from: oldIdx, to: this.tierIndex, reason: "down", effMs });
+        return { changed: true, tier: next };
+      }
+    } else {
+      this.overBudgetStreak = 0;
+      if (this.tierIndex > 0 && this.cooldownTicks === 0) {
+        const faster = this.tiers[this.tierIndex - 1];
+        const fasterPeriod = 1000 / faster.tickHz;
+        const estFaster = this.ewmaCostMs * (this._tierWork(faster) / Math.max(1, this._tierWork(cur)));
+        if (estFaster < fasterPeriod * 0.50 && effMs < periodMs * 0.55) {
+          this.underBudgetStreak += 1;
+          if (this.underBudgetStreak >= Math.round(cur.tickHz * 5.0)) {
+            const oldIdx = this.tierIndex;
+            this.tierIndex -= 1;
+            const next = this.currentTier;
+            this.ewmaCostMs = estFaster;
+            this.underBudgetStreak = 0;
+            this.overBudgetStreak = 0;
+            this.severeOverStreak = 0;
+            this.cooldownTicks = Math.round(next.tickHz * 4.0);
+            this.transitions.push({ from: oldIdx, to: this.tierIndex, reason: "up", effMs });
+            return { changed: true, tier: next };
+          }
+        } else {
+          this.underBudgetStreak = 0;
+        }
+      }
+    }
+    return { changed: false, tier: cur };
+  }
+
+  /**
+   * Observe one ~1 s performance window to decide whether the device is too slow
+   * even at the lowest tier (Item 4).
+   * Returns `true` on the window that trips the too-slow threshold.
+   */
+  observePerfWindow({ elapsedSec, realtimeRatio, ticksPerSec, timeScale = 1.0, pageHidden = false }) {
+    if (pageHidden) return false;
+    this.warmupSec += Math.max(0, elapsedSec);
+    if (this.tooSlowSuppressed || this.tooSlowTriggered) return false;
+    if (this.warmupSec < this.tooSlowWarmupSec || timeScale < 0.99 || this.tierIndex < this.tiers.length - 1) {
+      this.tooSlowStreak = 0;
+      return false;
+    }
+    if (realtimeRatio < this.tooSlowRtThreshold || ticksPerSec < this.tooSlowTicksThreshold) {
+      this.tooSlowStreak += 1;
+      if (this.tooSlowStreak >= this.tooSlowWindows) {
+        this.tooSlowTriggered = true;
+        return true;
+      }
+    } else {
+      this.tooSlowStreak = 0;
+    }
+    return false;
+  }
+}
+
 const SUPPORTED_TOOL_IDS = new Set(WEBGPU_TOOLS.map((t) => t.id));
 const DEFAULT_UNLOCKED_TOOLS = Object.freeze([0, 1, 2, 7, 8, 9]);
 
@@ -380,7 +567,7 @@ export function decodeClientFrame(rawBuf) {
 // Ray picking & drag-plane geometry (§3.1)
 // ---------------------------------------------------------------------------
 
-export function pickSurfaceTriangle(surfPos, surfTris, rayOrigin, rayDir, fallbackRadius = 0.045) {
+export function pickSurfaceTriangle(surfPos, surfTris, rayOrigin, rayDir, fallbackRadius = 0.075) {
   const ox = rayOrigin[0], oy = rayOrigin[1], oz = rayOrigin[2];
   const dx = rayDir[0], dy = rayDir[1], dz = rayDir[2];
   let bestT = Infinity;
@@ -459,7 +646,7 @@ export function intersectDragPlane(rayOrigin, rayDir, planePoint, planeNormal, d
   ];
 }
 
-function clampToRoom(pt, margin = 0.03) {
+function clampToRoom(pt, margin = 0.05) {
   return [
     Math.max(ROOM_MIN[0] + margin, Math.min(ROOM_MAX[0] - margin, pt[0])),
     Math.max(ROOM_MIN[1] + margin, Math.min(ROOM_MAX[1] - margin, pt[1])),
@@ -498,12 +685,14 @@ export class WebGpuProtocolSession {
     this.iterations = opts.iterations ?? 10;
     this.speedCap = opts.speedCap ?? 8.5;
     this.impactMin = opts.impactMin ?? 0.02;
-    this.grabStiffness = opts.grabStiffness ?? 900.0; // critically damped mass-proportional omega^2 (s^-2), v_term ~ 6 m/s
-    this.grabRadius = opts.grabRadius ?? 0.08;
+    this.grabStiffness = opts.grabStiffness ?? 1300.0; // critically damped mass-proportional omega^2 (s^-2)
+    this.grabRadius = opts.grabRadius ?? 0.16;
     this.pokeSpeed = opts.pokeSpeed ?? 5.5;
     this.pokeRadius = opts.pokeRadius ?? 0.09;
     this.testCommands = Boolean(opts.testCommands);
     this.nowSec = opts.nowSec || (() => (typeof performance !== "undefined" ? performance.now() : Date.now()) / 1000);
+    this.adaptTierId = opts.adaptTierId ?? 0;
+    this.effectiveTickHz = opts.tickHz ?? 60;
 
     // Protocol state
     this.topoEpoch = 1;
@@ -542,6 +731,23 @@ export class WebGpuProtocolSession {
     this._hitches = 0;
     this._lastStatsSec = -1e9;
     this._lastDatMeta = null;
+  }
+
+  setAdaptationTier(tier) {
+    if (!tier) return;
+    this.adaptTierId = tier.id;
+    this.effectiveTickHz = tier.tickHz;
+    this.iterations = tier.iterations;
+    if (typeof this.backend.setStepConfig === "function") {
+      this.backend.setStepConfig(tier.dt, tier.substeps, 1.0 / tier.tickHz, {
+        minIters: tier.minIters ?? 0,
+        adaptScaleTol: tier.adaptScaleTol ?? 0.0,
+        adaptGradTol: tier.adaptGradTol ?? 0.0,
+      });
+    } else {
+      this.backend.dt = tier.dt;
+      this.backend.substepsPerFrame = tier.substeps;
+    }
   }
 
   get gravityVec() {
@@ -715,6 +921,7 @@ export class WebGpuProtocolSession {
 
     if (inp.tool === 0) {
       // Grab & Throw
+      const sampleT = Number.isFinite(inp.client_ms) && inp.client_ms > 0 ? inp.client_ms * 0.001 : this.simTime;
       if (actPressed) {
         const hit = doPick();
         if (hit) {
@@ -725,7 +932,7 @@ export class WebGpuProtocolSession {
             mortonVert: mv,
             planePoint: hit.point.slice(),
             target: clamped,
-            history: [{ t: this.simTime, pt: clamped }],
+            history: [{ t: sampleT, simT: this.simTime, pt: clamped }],
           };
           const invTwoR2 = 1.0 / (2.0 * this.grabRadius * this.grabRadius);
           this.backend.setGrab(
@@ -741,12 +948,22 @@ export class WebGpuProtocolSession {
         if (hitPt) {
           const clamped = clampToRoom(hitPt, 0.03);
           this.grab.target = clamped;
-          this.grab.history.push({ t: this.simTime, pt: clamped });
-          if (this.grab.history.length > 4) this.grab.history.shift();
+          this.grab.history.push({ t: sampleT, simT: this.simTime, pt: clamped });
+          while (this.grab.history.length > 8) this.grab.history.shift();
         }
       }
       if (actReleased && this.grab) {
         const g = this.grab;
+        // Include the release packet's own ray (which carries touch flick lead from input.js!)
+        const relHit = intersectDragPlane(
+          inp.ray_origin, inp.ray_dir, g.planePoint, inp.cam_forward, inp.depth_offset
+        );
+        if (relHit) {
+          const clampedRel = clampToRoom(relHit, 0.03);
+          g.target = clampedRel;
+          g.history.push({ t: sampleT, simT: this.simTime, pt: clampedRel });
+          while (g.history.length > 8) g.history.shift();
+        }
         this.grab = null;
         this.backend.setGrab([0, 0, 0, 0], [0, 0, 0, 0]);
         if ((inp.modifiers & MOD.SHIFT) !== 0) {
@@ -762,21 +979,27 @@ export class WebGpuProtocolSession {
             await this._syncPinsToBackend();
           }
         } else if (g.history.length >= 2) {
-          // Compute release velocity over last <= 3 ticks of game time, capped at speedCap (§3.1)
-          const first = g.history[0];
+          // Compute release velocity over recent ~85 ms of client time (falling back to sim time), capped at speedCap (§3.1)
           const last = g.history[g.history.length - 1];
-          const dtHist = Math.max(1 / 60, last.t - first.t);
+          let first = g.history[0];
+          for (let k = g.history.length - 2; k >= 0; k--) {
+            first = g.history[k];
+            if (last.t - first.t >= 0.085) break;
+          }
+          const dtClient = last.t - first.t;
+          const dtSim = last.simT - first.simT;
+          const dtHist = Math.max(1 / 60, dtClient > 0.004 ? dtClient : dtSim);
           let vx = (last.pt[0] - first.pt[0]) / dtHist;
           let vy = (last.pt[1] - first.pt[1]) / dtHist;
           let vz = (last.pt[2] - first.pt[2]) / dtHist;
           const spd = Math.hypot(vx, vy, vz);
           if (spd > 0.25) {
             const capSpd = Math.min(spd, this.speedCap);
-            const scale = (capSpd / spd) * 0.65;
+            const scale = (capSpd / spd) * 0.85;
             await this.backend.applyVelocityImpulse(
               g.mortonVert,
               [vx * scale, vy * scale, vz * scale],
-              0.22,
+              0.30,
               this.speedCap
             );
           }
@@ -1262,6 +1485,20 @@ export class WebGpuSolverBackend {
     for (let i = 0; i < this.nVerts; i++) {
       this._restMinY = Math.min(this._restMinY, this.restMorton[i * 3 + 1]);
     }
+    this._lastPosMorton = null;
+    this._lastDatMeta = null;
+  }
+
+  setStepConfig(dt, substepsPerFrame, frameDt, adaptIterOpts = null) {
+    this.dt = dt;
+    this.substepsPerFrame = substepsPerFrame;
+    const cfg = { dt, frameDt };
+    if (adaptIterOpts) {
+      cfg.minIters = adaptIterOpts.minIters ?? 0;
+      cfg.adaptScaleTol = adaptIterOpts.adaptScaleTol ?? 0.0;
+      cfg.adaptGradTol = adaptIterOpts.adaptGradTol ?? 0.0;
+    }
+    this.solver.setConfig(cfg);
   }
 
   setMaterial(presetId) {
@@ -1314,19 +1551,39 @@ export class WebGpuSolverBackend {
       pos[i * 3 + 2] = this.restMorton[i * 3 + 2];
     }
     this.solver.setStateMorton(pos, vel);
-    await this.solver.forceDetect();
+    this._lastPosMorton = pos;
+    this._lastDatMeta = await this.solver.forceDetect();
   }
 
   async step(substeps, iterations) {
-    let gpuMs = 0;
-    if (substeps > 0) {
-      const res = await this.solver.stepSubsteps(substeps, iterations, { sync: true });
-      gpuMs = res?.gpuMs ?? null;
+    if (substeps <= 0) {
+      if (!this._lastPosMorton) this._lastPosMorton = await this.solver.readPositionsMorton();
+      if (!this._lastDatMeta) this._lastDatMeta = await this.solver.readDatMeta();
+      return { posMorton: this._lastPosMorton, gpuMs: 0, datMeta: this._lastDatMeta };
     }
-    const posMorton = await this.solver.readPositionsMorton();
-    const datMeta = await this.solver.readDatMeta();
-    return { posMorton, gpuMs, datMeta };
+    const res = await this.solver.stepSubsteps(substeps, iterations, { sync: true, readPositions: true });
+    this._lastPosMorton = res?.positions || await this.solver.readPositionsMorton();
+    this._lastDatMeta = res?.datMeta || await this.solver.readDatMeta();
+    return { posMorton: this._lastPosMorton, gpuMs: res?.gpuMs ?? null, datMeta: this._lastDatMeta };
   }
+}
+
+// Zero-delay macrotask yield so incoming INPUT/COMMAND postMessages are drained without
+// incurring browser setTimeout(1) clamping (1.5–4 ms).
+function makeYielder() {
+  if (typeof MessageChannel === "function") {
+    const ch = new MessageChannel();
+    const queue = [];
+    ch.port1.onmessage = () => {
+      const fn = queue.shift();
+      if (fn) fn();
+    };
+    return () => new Promise((resolve) => {
+      queue.push(resolve);
+      ch.port2.postMessage(null);
+    });
+  }
+  return () => new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 // ---------------------------------------------------------------------------
@@ -1341,6 +1598,10 @@ export class WebGpuPort extends EventTarget {
    * @param {number} [opts.iterations]
    * @param {number} [opts.queryRadius]
    * @param {boolean} [opts.forceFp32] - disable shader-f16 even if adapter supports it
+   * @param {boolean} [opts.enableRigidRef] - GPU rigid Kabsch pre-move (default true)
+   * @param {number} [opts.gpuWorkMultiplier] - honest slow-GPU test switch (default 1.0)
+   * @param {number|null} [opts.fixedTier] - lock adaptation tier for testing (default null = auto)
+   * @param {number} [opts.maxSubstepsPerSubmit] - GPU preemption granularity (default 1 for smooth 60 fps render)
    * @param {number} [opts.dropHeight]
    */
   constructor(opts = {}) {
@@ -1350,9 +1611,17 @@ export class WebGpuPort extends EventTarget {
     this.iterations = opts.iterations ?? 10;
     this.queryRadius = opts.queryRadius ?? 0.02;
     this.forceFp32 = Boolean(opts.forceFp32);
-    this.enableRigidRef = Boolean(opts.enableRigidRef);
+    this.enableRigidRef = opts.enableRigidRef !== false;
+    this.gpuWorkMultiplier = Math.max(1.0, Number(opts.gpuWorkMultiplier) || 1.0);
+    this.maxSubstepsPerSubmit = opts.maxSubstepsPerSubmit ?? 1;
     this.dropHeight = opts.dropHeight ?? 0.25;
+    this.adapt = new WebGpuAdaptiveController({
+      tiers: opts.tiers || WEBGPU_ADAPT_TIERS,
+      fixedTier: opts.fixedTier ?? null,
+    });
 
+    this.adapterInfo = { vendor: "", architecture: "", device: "", description: "" };
+    this.adapterName = "WebGPU GPU";
     this.liveGen = 0;
     this.pendingGen = 0;
     this.booted = false;
@@ -1361,6 +1630,8 @@ export class WebGpuPort extends EventTarget {
     this.solver = null;
     this.session = null;
     this._running = false;
+    this._pausedTooSlow = false;
+    this._yield = makeYielder();
     this._bootPromise = this._boot();
   }
 
@@ -1381,6 +1652,21 @@ export class WebGpuPort extends EventTarget {
       if (!adapter) {
         throw new Error("No WebGPU GPU adapter was found on this device");
       }
+      let rawInfo = null;
+      try {
+        if (adapter.info) rawInfo = adapter.info;
+        else if (typeof adapter.requestAdapterInfo === "function") rawInfo = await adapter.requestAdapterInfo();
+      } catch {
+        rawInfo = null;
+      }
+      this.adapterInfo = {
+        vendor: typeof rawInfo?.vendor === "string" ? rawInfo.vendor : "",
+        architecture: typeof rawInfo?.architecture === "string" ? rawInfo.architecture : "",
+        device: typeof rawInfo?.device === "string" ? rawInfo.device : "",
+        description: typeof rawInfo?.description === "string" ? rawInfo.description : "",
+      };
+      this.adapterName = formatAdapterName(this.adapterInfo);
+
       const reqFeatures = [];
       const wantF16 = !this.forceFp32 && adapter.features.has("shader-f16");
       if (wantF16) reqFeatures.push("shader-f16");
@@ -1408,10 +1694,13 @@ export class WebGpuPort extends EventTarget {
       ]);
 
       this._emit({ t: "progress", fraction: 0.75, detail: "Compiling WGSL neural & DAT contact pipelines" });
+      const initTier = this.adapt.currentTier;
       // Self-contact, DAT, and co-moving frame are ALWAYS ON (never ship Tier A!)
       this.solver = new WebGpuNedoSolver(device, meshMeta, meshBin, w32Bin, {
         useF16: Boolean(wantF16 && w16Bin && device.features.has("shader-f16")),
         weightsFp16Bin: w16Bin,
+        dt: initTier.dt,
+        frameDt: 1.0 / initTier.tickHz,
         enableRoom: true,
         floorY: ROOM_MIN[1],
         ceilY: ROOM_MAX[1],
@@ -1422,15 +1711,49 @@ export class WebGpuPort extends EventTarget {
         comoving: true,
         enableRigidRef: this.enableRigidRef,
         queryRadius: this.queryRadius,
+        gpuWorkMultiplier: this.gpuWorkMultiplier,
+        maxSubstepsPerSubmit: this.maxSubstepsPerSubmit,
+        minIters: initTier.minIters ?? 0,
+        adaptScaleTol: initTier.adaptScaleTol ?? 0.0,
+        adaptGradTol: initTier.adaptGradTol ?? 0.0,
       });
       this.solver.setMaterial(1); // Gummy default
 
-      const backend = new WebGpuSolverBackend(this.solver, meshMeta, meshBin, this.substeps);
+      const backend = new WebGpuSolverBackend(this.solver, meshMeta, meshBin, initTier.substeps);
       await backend.reset(this.dropHeight);
-      this.session = new WebGpuProtocolSession(backend, { iterations: this.iterations });
+      this.session = new WebGpuProtocolSession(backend, {
+        iterations: initTier.iterations,
+        adaptTierId: initTier.id,
+        tickHz: initTier.tickHz,
+      });
 
       this.booted = true;
       this._emit({ t: "progress", fraction: 1.0, detail: "WebGPU NeDO solver ready" });
+      this._emit({
+        t: "perf",
+        adapter_name: this.adapterName,
+        adapter_info: this.adapterInfo,
+        precision: this.solver.useF16 ? "fp16" : "fp32",
+        use_f16: this.solver.useF16,
+        tick_hz: initTier.tickHz,
+        adapt_tier: initTier.id,
+        adapt_tier_name: initTier.name,
+        substeps: initTier.substeps,
+        iterations: initTier.iterations,
+        dt: initTier.dt,
+        ticks_per_s: 0,
+        realtime_ratio: 1.0,
+        sim_time: 0,
+        wall_time: 0,
+        tick_ms_mean: 0,
+        tick_ms_p50: 0,
+        tick_ms_p95: 0,
+        gpu_ms_p50: null,
+        gpu_ms_p95: null,
+        total_ticks: 0,
+        gpu_work_multiplier: this.solver.config.gpuWorkMultiplier,
+        too_slow: false,
+      });
       if (this.pendingGen) {
         const g = this.pendingGen;
         this.pendingGen = 0;
@@ -1451,47 +1774,142 @@ export class WebGpuPort extends EventTarget {
   }
 
   async _startLoop() {
-    if (this._running) return;
+    if (this._running || this._pausedTooSlow) return;
     this._running = true;
     let perfTicks = 0;
     let perfSumMs = 0;
-    let perfWindowStart = performance.now();
+    const loopStartMs = performance.now();
+    const loopStartSim = this.session.simTime;
+    let perfWindowStart = loopStartMs;
+    let simTimeWindowStart = loopStartSim;
+    let nextDeadline = loopStartMs;
+    let lastTickSaturated = false;
     const perfCosts = [];
+    const perfGpuCosts = [];
 
     try {
-      while (this._running && this.liveGen && !this.pageHidden) {
+      while (this._running && this.liveGen && !this.pageHidden && !this._pausedTooSlow) {
+        const tier = this.adapt.currentTier;
+        const periodMs = 1000 / tier.tickHz;
+
+        // Wait cleanly until nextDeadline; give the compositor a brief 1 ms GPU breather
+        // if the previous tick overran > 115% of its period so WebGL2 never drops a vsync (R3).
+        const nowPre = performance.now();
+        const waitMs = nextDeadline - nowPre;
+        if (waitMs > 1.8) {
+          await new Promise((r) => setTimeout(r, Math.max(1, Math.floor(waitMs - 0.8))));
+        } else if (lastTickSaturated) {
+          await new Promise((r) => setTimeout(r, 1));
+        } else {
+          await this._yield();
+        }
+        if (!this._running || !this.liveGen || this.pageHidden || this._pausedTooSlow) break;
+
         const t0 = performance.now();
         const frames = await this.session.tick();
-        const costMs = performance.now() - t0;
+        const t1 = performance.now();
+        const costMs = t1 - t0;
+        lastTickSaturated = costMs > Math.min(periodMs * 1.15, 22.0);
+        const lastFrameMs = this.session._frameMsWindow.length
+          ? this.session._frameMsWindow[this.session._frameMsWindow.length - 1]
+          : null;
+
         if (this.liveGen && frames.length > 0) {
           this._emit({ t: "frames", gen: this.liveGen, bufs: frames }, frames);
+        }
+
+        const adaptRes = this.adapt.observeTick(costMs, lastFrameMs);
+        if (adaptRes.changed) {
+          this.session.setAdaptationTier(adaptRes.tier);
+        }
+
+        // Advance wall deadline by the simulated time this tick produced (exact 1.0x real-time pacing)
+        const nextPeriodMs = 1000 / this.adapt.currentTier.tickHz;
+        nextDeadline += periodMs;
+        if (t1 - nextDeadline > nextPeriodMs * 6.0) {
+          // Never accumulate runaway debt across stalls or tab switches
+          nextDeadline = t1;
         }
 
         perfTicks += 1;
         perfSumMs += costMs;
         perfCosts.push(costMs);
-        const now = performance.now();
-        if (now - perfWindowStart >= 1000) {
-          const secs = Math.max(0.001, (now - perfWindowStart) / 1000);
+        if (lastFrameMs != null && Number.isFinite(lastFrameMs)) perfGpuCosts.push(lastFrameMs);
+
+        if (t1 - perfWindowStart >= 1000) {
+          const secs = Math.max(0.001, (t1 - perfWindowStart) / 1000);
+          const simNow = this.session.simTime;
+          const simDelta = Math.max(0, simNow - simTimeWindowStart);
+          const ticksPerSec = perfCosts.length / secs;
+          const realtimeRatio = simDelta / secs;
+          const totalWallSec = Math.max(0.001, (t1 - loopStartMs) / 1000);
+          const curTier = this.adapt.currentTier;
+
           const sorted = perfCosts.slice().sort((a, b) => a - b);
-          this._emit({
+          const sortedGpu = perfGpuCosts.slice().sort((a, b) => a - b);
+
+          const trippedTooSlow = this.adapt.observePerfWindow({
+            elapsedSec: secs,
+            realtimeRatio,
+            ticksPerSec,
+            timeScale: this.session.timeScale,
+            pageHidden: this.pageHidden,
+          });
+
+          const perfMsg = {
             t: "perf",
-            tick_hz: 60,
-            ticks_per_s: perfCosts.length / secs,
-            sim_time: this.session.simTime,
+            adapter_name: this.adapterName,
+            adapter_info: this.adapterInfo,
+            precision: this.solver.useF16 ? "fp16" : "fp32",
+            use_f16: this.solver.useF16,
+            tick_hz: curTier.tickHz,
+            adapt_tier: curTier.id,
+            adapt_tier_name: curTier.name,
+            substeps: curTier.substeps,
+            iterations: curTier.iterations,
+            dt: curTier.dt,
+            ticks_per_s: ticksPerSec,
+            realtime_ratio: realtimeRatio,
+            sim_time: simNow,
+            wall_time: totalWallSec,
+            cum_realtime_ratio: Math.max(0, simNow - loopStartSim) / totalWallSec,
             tick_ms_mean: perfSumMs / perfCosts.length,
             tick_ms_p50: sorted[Math.floor(sorted.length * 0.5)],
             tick_ms_p95: sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))],
+            gpu_ms_p50: sortedGpu.length ? sortedGpu[Math.floor(sortedGpu.length * 0.5)] : null,
+            gpu_ms_p95: sortedGpu.length ? sortedGpu[Math.min(sortedGpu.length - 1, Math.floor(sortedGpu.length * 0.95))] : null,
             total_ticks: perfTicks,
-            use_f16: this.solver.useF16,
-          });
-          perfCosts.length = 0;
-          perfSumMs = 0;
-          perfWindowStart = now;
-        }
+            gpu_work_multiplier: this.solver.config.gpuWorkMultiplier,
+            too_slow: this.adapt.tooSlowTriggered,
+          };
+          this._emit(perfMsg);
 
-        const sleepMs = Math.max(1, 16.667 - (performance.now() - t0));
-        await new Promise((r) => setTimeout(r, sleepMs));
+          if (trippedTooSlow) {
+            this._pausedTooSlow = true;
+            this._emit({
+              t: "too_slow",
+              adapter_name: this.adapterName,
+              precision: this.solver.useF16 ? "fp16" : "fp32",
+              adapt_tier: curTier.id,
+              adapt_tier_name: curTier.name,
+              realtime_ratio: realtimeRatio,
+              ticks_per_s: ticksPerSec,
+              threshold_rt: this.adapt.tooSlowRtThreshold,
+              threshold_ticks: this.adapt.tooSlowTicksThreshold,
+              detail:
+                `Your GPU (${this.adapterName}) ran the experimental WebGPU neural solver at ` +
+                `${realtimeRatio.toFixed(2)}x real time (${ticksPerSec.toFixed(1)} ticks/s) at the lightest tier (${curTier.name}). ` +
+                `You can play Boop at full speed in the normal preview.`,
+            });
+            break;
+          }
+
+          perfCosts.length = 0;
+          perfGpuCosts.length = 0;
+          perfSumMs = 0;
+          perfWindowStart = t1;
+          simTimeWindowStart = simNow;
+        }
       }
     } finally {
       this._running = false;
@@ -1520,6 +1938,19 @@ export class WebGpuPort extends EventTarget {
       }
     } else if (msg.t === "visibility") {
       this.pageHidden = Boolean(msg.hidden);
+      if (!this.pageHidden && this.liveGen && this.booted && !this._pausedTooSlow) {
+        this._startLoop();
+      }
+    } else if (msg.t === "gpu_load") {
+      const mult = Math.max(1.0, Math.min(32.0, Number(msg.multiplier) || 1.0));
+      this.gpuWorkMultiplier = mult;
+      this.solver?.setConfig({ gpuWorkMultiplier: mult });
+    } else if (msg.t === "set_tier") {
+      const tier = this.adapt.setFixedTier(msg.tier);
+      this.session?.setAdaptationTier(tier);
+    } else if (msg.t === "continue_anyway") {
+      this._pausedTooSlow = false;
+      this.adapt.suppressTooSlow();
       if (!this.pageHidden && this.liveGen && this.booted) {
         this._startLoop();
       }

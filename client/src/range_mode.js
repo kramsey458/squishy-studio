@@ -1,5 +1,5 @@
 /**
- * The Range in the page (docs/GAME.md "The Range", docs/PROTOCOL.md section 9).
+ * The Range in the page (docs/GAME.md "The Range", docs/PROTOCOL.md section 10).
  *
  * - One button enters the Range and leaves it. The sandbox stays as it is.
  * - In the room: fling Boop out through the open right wall with any toy.

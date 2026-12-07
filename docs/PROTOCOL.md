@@ -850,7 +850,134 @@ contact then gives the reduced-mass impulse. The room box keeps the prop
 inside. The cap of such a prop only goes down. When the prop is at the normal
 cap or slower, it is a normal prop again.
 
-## 9. Additions for the Range (additive, version 1)
+### 8.5 Command `throw_prop`
+
+| `cmd` | Arguments | Effect |
+|---|---|---|
+| `throw_prop` | `kind` (`0` ball, `1` crate, `2` bowling ball), `pos` (`[x,y,z]` m), `vel` (`[vx,vy,vz]` m/s) | Spawns and launches a prop from `pos` (clamped inside the room box shrunk by prop radius) with velocity `vel` (capped to that kind's `at_full` speed in `HELLO.charged_throw`). Enforces tool unlock (tools 3/4/5) unless sandbox is on. Launches faster than `HELLO.speed_cap` enter the same fast-prop swept-contact path (§8.4). Returns `result: {prop, speed}` and emits `SCENE` and `EV_TOOL`. |
+
+## 9. Additions for the progress ramp (additive, version 1)
+
+The progress ramp (`docs/GAME.md` §10, `server/ramp.py`) adds three `HELLO`
+limits, three reward bits and a size field, one `SCENE.economy` object, one
+argument of `buy`, a backend hook for boosts and a backend hook for the record
+of a run. All are additive: the protocol version stays 1, and a client that
+does not know them ignores them (§1.5).
+
+### 9.1 `HELLO.limits`
+
+| Key | Unit | Meaning |
+|---|---|---|
+| `prop_speed_max_mps` | m/s | the fastest a thrown prop can go with all upgrades |
+| `body_speed_max_mps` | m/s | the fastest Boop can be thrown with all upgrades |
+| `prop_mass_max_kg` | kg | the heaviest a prop can be with all upgrades |
+
+A backend that does not give a key has no physical upgrade for it on sale. A
+physical upgrade never passes the limit: the backend clamps each boost to it,
+and the shop says the limit in plain words ("Never more than 15 kg."). An
+upgrade that names a limit key ending in `_scale_max` or `_scale_min`
+(for the Range: `gravity_scale_min`, `spring_scale_max`) is also clamped by the
+economy.
+
+### 9.2 Reward event additions
+
+`a` bits 10..12 are three more reasons. A reward with one of them is a prize of
+the ramp, not an act of force: `vec` and `param` are 0.
+
+| Bit | Name | Meaning |
+|---|---|---|
+| 10 | `GOAL` | a goal was done: this reward is its prize |
+| 11 | `STAR` | a new star in the record book (with `RECORD`) |
+| 12 | `RANK` | a new rank |
+
+`a` bits 13..15 are the size of a hit, 0..7 ("Bump" to "Mega hit", the words
+are in `SCENE.economy.ramp.sizes`). The pop grows with it. Reasons now take
+bits 0..12 only.
+
+`b` (money after the reward, u32 cents) holds at most `0xFFFFFFFF`. Above it
+the field holds `0xFFFFFFFF`, and the client adds `magnitude` to the money of
+the last `SCENE`. Money stops at 10^15 cents.
+
+A run of a mode (§9.6) pays one reward with the `AIR` bit, `body` 0, `pos` the
+record's point, `vec` (0, first measure, 0) and `param` the run's
+`peak_force_n` or 0.
+
+### 9.3 `SCENE.economy.ramp`
+
+```json
+"ramp": {
+  "pay_factor": 1.94,
+  "rank": {"rank": 3, "push": 470.2, "at": 410.9, "next_at": 678.8},
+  "upgrades": [{"key": "pay", "name": "Bigger pay", "icon": "coin",
+                "hint": "All pay is 25 % more for each level.",
+                "level": 2, "top": null, "price": 63, "now": "×1.56"}],
+  "goals": [{"slot": "try", "family": "toy", "text": "Hit Boop with the ball 6 times", "have": 2, "need": 6},
+            {"slot": "run", "family": "reach", "text": "Farthest flight: reach 25 m",
+             "have": 12.0, "need": 25.0, "unit": "m"}],
+  "goal_prize_cents": 412, "goals_done": 7,
+  "book": [{"key": "force_n", "label": "Hardest hit", "unit": "N", "group": "room",
+            "best": 1630.2, "stars": 2, "of": 8, "next": 2000.0, "prev": 1000.0}],
+  "stars": 14, "hits": 312, "active_s": 402.5,
+  "boosts": {"prop_mass_scale": 1.2},
+  "sizes": [{"at": 0.0, "word": "Bump"}, {"at": 250.0, "word": "Hit"}],
+  "runs": 0, "modes": {},
+  "next_steps": [{"type": "upgrade", "key": "pay", "name": "Bigger pay", "price": 63, "level": 3},
+                 {"type": "tool", "id": 6, "name": "bat", "price": 60}],
+  "pay_per_min_cents": 2412,
+  "calibration": {"force_ref_n": 1000.0, "impulse_ref_ns": 10.0}
+}
+```
+
+- `next_steps` is the cheapest two things on sale now (a tool not owned or the
+  next level of an upgrade); at one price a tool comes first. The HUD shows
+  both at all times.
+- `upgrades[].price` is null at the top level. `top` is null for no end
+  ("Bigger pay").
+- `book[].of` is null for an entry with no last star. `next` is null when all
+  stars are reached. `group` is `room` or the mode of a run (§9.6).
+- `goals[].have` and `need` are counts, or, for `family` `reach`, values in
+  `unit`.
+- `record_units` (§6.2) gets `impulse_10s`.
+
+### 9.4 Commands
+
+| `cmd` | Arguments | Effect |
+|---|---|---|
+| `buy` | `upgrade` (key) | Buy the next level of an upgrade. On success: `REPLY` `ok` with `result` `{"upgrade", "level", "price", "money_cents"}` and a `SCENE`. Too little money: error `funds`. An unknown key, one not on sale here or one at its top level: error `range`. |
+
+### 9.5 Boosts (backend hook, not on the wire)
+
+A backend that lists names in `BOOSTS` and has `set_boosts(dict)` gets the
+boosts of the bought upgrades before each tick that follows a purchase or a
+restore: `prop_mass_scale`, `prop_speed_scale`, `fling_scale` (1 or more) and
+`charge_ramp_s` (seconds to full charge). The backend clamps each to its
+`limits`. A physical upgrade is on sale only when its boost name is in
+`BOOSTS`. Places wait for the Range (`spring_scale`, `pull_scale`,
+`gravity_scale`, `drag_scale`, `floor_friction_scale`).
+
+### 9.6 The record of a run (backend hook, not on the wire)
+
+A mode that ends in a run (the Range) gives one record at the end of a run.
+The core calls `backend.take_run_record()` after each tick. It returns `None`
+or:
+
+```json
+{"mode": "range", "point": [12.0, 0.1, 0.0],
+ "measures": {"distance_m": 42.0, "max_height_m": 3.1, "top_speed_mps": 9.5,
+              "air_time_s": 2.2, "bounces": 4, "peak_force_n": 1800.0,
+              "spins": [3, "turns"]}}
+```
+
+`mode` and each measure name are 1 to 24 and 1 to 40 of `[a-z0-9_]`. A value
+is a number, `[number, unit]` or `{"value": number, "unit": text}`. Any name
+works with no code for it: the unit comes from the record or from the end of
+the name (`_m`, `_s`, `_mps`, `_n`, `_ns`, `_kg`, `_deg`, `_hz`). Each measure
+gets a book entry (`<mode>.<name>`) with stars on a 1-2.5-5 scale with no end,
+a goal of the `run` slot asks for its next star, and the run pays. One act of
+the player pays one run: a second record with no new act pays nothing. In
+Sandbox a run pays nothing.
+
+## 10. Additions for the Range (additive, version 1)
 
 The Range (`docs/GAME.md` "The Range", `server/range_world.py`) is a play mode
 that the player enters on purpose. The right wall of the room opens onto a long
@@ -860,7 +987,7 @@ event type. All are additive: the protocol version stays 1, and a client that
 does not know them ignores them (§1.5). When the Range is off, the room and its
 physics are exactly as before.
 
-### 9.1 `HELLO.limits` and `HELLO.range`
+### 10.1 `HELLO.limits` and `HELLO.range`
 
 ```json
 "limits": {"max_verts": 20000, "max_tris": 40000, "max_props": 32,
@@ -884,7 +1011,7 @@ physics are exactly as before.
 | `limits.prop_mass_max_kg` | the heaviest prop (the bowling ball) |
 | `range.open_x` | x of the open wall (m). Distance is measured from here. |
 | `range.signs_m` | the distances (m) of the signposts along the lane |
-| `range.measures` | the names in a run record (§9.4), in display order |
+| `range.measures` | the names in a run record (§10.4), in display order |
 | `range.objects` | the kinds that `range_place` takes, with their sizes (m) and strengths |
 | `range.max_objects` | the most placed objects at one time |
 | `range.air` | air density (kg/m³) and the flat-plate pressure coefficient of the air model |
@@ -893,7 +1020,7 @@ The lane: the floor, the left wall and the lane sides z = `room.min[2]` and
 z = `room.max[2]` go on along the whole lane. The ceiling (plane 1) is open (sky) while the Range is on.
 The right wall (§2.9 plane 3) is open while the Range is on.
 
-### 9.2 `SCENE.range`
+### 10.2 `SCENE.range`
 
 ```json
 "range": {
@@ -920,9 +1047,9 @@ The right wall (§2.9 plane 3) is open while the Range is on.
   share of a hit's lost speed that the sprung lane gives back.
 - `hold`: the player holds (spread). It is false outside a flight.
 - A `SCENE` comes when the Range turns on or off, when a run starts or ends, and
-  after each command of §9.3 that changes something.
+  after each command of §10.3 that changes something.
 
-### 9.3 Commands
+### 10.3 Commands
 
 | `cmd` | Arguments | Effect |
 |---|---|---|
@@ -933,9 +1060,9 @@ The right wall (§2.9 plane 3) is open while the Range is on.
 | `range_place` | `kind` (`fan` or `bouncer`), `x` (m), `z` (m, optional) | Place an object. `x` from `open_x + 1` to `open_x + 2000`. `result` `{"object": {...}}`. A bad kind or position, or `max_objects` reached: error `range`. |
 | `range_remove` | `id` | Take an object away. An unknown id: error `range`. |
 | `range_clear` | none | Take all objects away. |
-| `range_restore` | `objects` (list of `{kind, x, z}`), `best` (object of §9.4 names) | Give back what a client saved. Objects come back only when none are placed. Each best takes the larger value. Unknown names are dropped. `result` `{"placed": n}`. |
+| `range_restore` | `objects` (list of `{kind, x, z}`), `best` (object of §10.4 names) | Give back what a client saved. Objects come back only when none are placed. Each best takes the larger value. Unknown names are dropped. `result` `{"placed": n}`. |
 | `range_launch` | `dir` ([x, y], any length), `pull` (0 to 1) | The slingshot. Only in `room`. Exit speed = `levels.launch_speed_max_mps` × `pull`, angle clamped to 5..80 degrees up, toward +x. The run starts now. A pull under 0.08: `result` `{"launched": false}`. Else `{"launched": true, "speed_mps", "angle_deg"}`. |
-| `range_levels` | any of `launch_power_level`, `glide_level`, `bounce_level` (numbers, clamped to 1..10) | Set the upgrade levels (the economy's hook). `result` `{"levels": {...}}` as in §9.2. Works at any time. |
+| `range_levels` | any of `launch_power_level`, `glide_level`, `bounce_level` (numbers, clamped to 1..10) | Set the upgrade levels (the economy's hook). `result` `{"levels": {...}}` as in §10.2. Works at any time. |
 
 `range_hold`, `range_end`, `range_again` and `range_launch` need the Range on
 (else error `range`). The object commands, `range_restore` and `range_levels`
@@ -944,7 +1071,7 @@ work at any time.
 In the Range, `test_place` and `test_launch` (§3.2) take speeds up to
 `limits.body_speed_max_mps` (40 m/s). In the room they keep `speed_cap`.
 
-### 9.4 The run record
+### 10.4 The run record
 
 At the end of each run the server sends one record of name and value pairs:
 `SCENE.range.last_run.measures` (and event 13 with `a` = 2). The client hook
@@ -967,7 +1094,7 @@ The Reset button ends a run with no record. A run that ends under 2 m (not by
 goes back to the room on the next tick (with a discontinuity) and event 13 has
 `a` = 4.
 
-### 9.5 Event type 13 `range`
+### 10.5 Event type 13 `range`
 
 | Field | Value |
 |---|---|
@@ -980,7 +1107,7 @@ goes back to the room on the next tick (with a discontinuity) and event 13 has
 
 Events of type 13 never change the physics.
 
-### 9.6 Positions far from the room
+### 10.6 Positions far from the room
 
 Boop can be 2 km from the origin. `SNAPSHOT` positions in `f32` (§2.1) carry
 that. The `u16` encoding (`quant` is the room box) cannot: use `f32` with the

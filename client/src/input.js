@@ -12,6 +12,7 @@
 
 import { BODY_FLAG, BTN, MARKER_KIND, MOD, PROP_FLAG } from "./protocol.js";
 import {
+  computeSlingshotLaunch,
   createTwoFingerSession,
   decidePointerDownMode,
   decidePointerUpOutcome,
@@ -20,6 +21,7 @@ import {
   isEmptyDoubleTap,
   isQuickTap,
   stepTwoFingerSession,
+  traceBallisticHitOnBoop,
   chargeRingStyle,
 } from "./controls_logic.js";
 import { PseudoHapticsController } from "./pseudo_haptics.js";
@@ -36,6 +38,21 @@ import {
 
 const BODY_PICK_TOOLS = new Set([0, 1, 2, 3, 4, 5, 12, 13, 16]);
 const PROP_THROW_TOOLS = new Set([3, 4, 5]);
+
+/**
+ * The ramp's throw upgrades for the slingshot (SCENE.economy.ramp.boosts,
+ * docs/PROTOCOL.md §9.5): "Faster throws" scales the speed range, "Quick
+ * charge" makes full power need a shorter pull (charge_ramp_s / ramp_s).
+ */
+function slingshotBoosts(state) {
+  const b = state?.scene?.economy?.ramp?.boosts || {};
+  const baseRamp = Number(state?.hello?.charged_throw?.ramp_s) || 0.9;
+  const ramp = Number(b.charge_ramp_s);
+  return {
+    speedScale: Number(b.prop_speed_scale) > 1 ? Number(b.prop_speed_scale) : 1,
+    pullScale: ramp > 0 ? Math.min(1, ramp / baseRamp) : 1,
+  };
+}
 
 export class InputController {
   /**
@@ -86,13 +103,19 @@ export class InputController {
     this._lastEmptyTap = null;
     this.hasUserGesture = false;
 
-    // Held-prop aim-arc tracking (for Ball / Crate / Bowling predicted arc)
+    // Held-prop aim-arc tracking & slingshot throw state (Ball=3 / Crate=4 / Bowling=5)
     /** @type {Array<{ tMs: number, pos: [number, number, number] }>} */
     this._heldPropTrail = [];
     /** @type {[number, number, number] | null} */
     this._heldPropStartPos = null;
     this._heldPropMaxDrag = 0;
     this._heldPropIdSeen = -1;
+    this._slingshot = null;
+    this._lastSlingshotThrow = null;
+    this._strike = null;
+    this._strikeFlash = null;
+    this._batTrail = [];
+    this._blastFlash = null;
 
     // Local camera drag state
     this.camDragMode = null; // null | "orbit" | "pan" | "pinch"
@@ -252,6 +275,12 @@ export class InputController {
 
   /** @param {number} toolId */
   setTool(toolId) {
+    if (this._slingshot && toolId !== this._slingshot.toolId) {
+      this._cancelSlingshot();
+    }
+    if (this._strike && toolId !== 1) {
+      this._endStrike(true);
+    }
     this.activeTool = toolId;
     if (!(this.buttons & BTN.ACT)) {
       this._wireTool = toolId;
@@ -264,8 +293,300 @@ export class InputController {
     this.touchOrbitEnabled = Boolean(on);
   }
 
+  _getPrimaryBoopCenter() {
+    const pos = this.scene.surfaceBuffers?.weldedPos || this.state.interpPos || this.state.currSnap?.pos;
+    const nVerts = this.state.nVerts || 0;
+    if (pos && nVerts > 0) {
+      const stride = Math.max(1, Math.floor(nVerts / 120));
+      let sx = 0, sy = 0, sz = 0, cnt = 0;
+      for (let i = 0; i < nVerts; i += stride) {
+        const o = i * 3;
+        sx += pos[o];
+        sy += pos[o + 1];
+        sz += pos[o + 2];
+        cnt++;
+      }
+      if (cnt > 0) return [sx / cnt, sy / cnt, sz / cnt];
+    }
+    return [this.scene.camTarget.x, this.scene.camTarget.y, this.scene.camTarget.z];
+  }
+
+  _beginSlingshot(clientX, clientY, isTouch) {
+    const toolId = this.activeTool;
+    const kind = toolId - 3;
+    const propR = PROP_RADII[toolId] ?? 0.08;
+    const roomMin = this.scene.roomMin || [-1.2, 0.0, -0.8];
+    const roomMax = this.scene.roomMax || [1.2, 1.5, 0.8];
+    const ray = this.scene.getRayFromClientPoint(clientX, clientY);
+    const pick = this._computeForgivingTouchPick(clientX, clientY);
+    const surfPos = this.scene.surfaceBuffers?.weldedPos || this.state.interpPos;
+    const pressedOnBoop = Boolean(
+      pick && surfPos && pick.vertex * 3 + 2 < surfPos.length && (isTouch || pick.distPx <= 24)
+    );
+    let aimWorld;
+    let startWorld;
+    if (pressedOnBoop) {
+      const o = pick.vertex * 3;
+      aimWorld = [surfPos[o], surfPos[o + 1], surfPos[o + 2]];
+      startWorld = aimWorld.slice();
+    } else {
+      const boopCenter = this._getPrimaryBoopCenter();
+      startWorld = this.scene.intersectViewPlane(ray, boopCenter, 0) || [0, 0.4, 0];
+      aimWorld = startWorld.slice();
+    }
+    const camSideStart = computeCameraSideSpawnPoint(
+      ray.origin,
+      ray.dir,
+      aimWorld,
+      propR,
+      roomMin,
+      roomMax
+    );
+    this._slingshot = {
+      toolId,
+      kind,
+      pressX: clientX,
+      pressY: clientY,
+      curX: clientX,
+      curY: clientY,
+      maxPullPx: 0,
+      pressedOnBoop,
+      startWorld,
+      camSideStart,
+      aimWorld,
+      propRadius: propR,
+      isTouch,
+      launch: null,
+      trace: null,
+    };
+    this._updateSlingshot(clientX, clientY);
+  }
+
+  _updateSlingshot(clientX, clientY) {
+    const sl = this._slingshot;
+    if (!sl) return null;
+    sl.curX = clientX;
+    sl.curY = clientY;
+    const pull = Math.hypot(sl.pressX - clientX, sl.pressY - clientY);
+    if (pull > sl.maxPullPx) sl.maxPullPx = pull;
+
+    const snap = this.state.currSnap;
+    const grav = snap?.gravity || [0, -9.81, 0];
+    const roomMin = this.scene.roomMin || [-1.2, 0.0, -0.8];
+    const roomMax = this.scene.roomMax || [1.2, 1.5, 0.8];
+    const basis = this.scene.getCameraBasis();
+
+    const launch = computeSlingshotLaunch({
+      toolId: sl.toolId,
+      pressX: sl.pressX,
+      pressY: sl.pressY,
+      curX: sl.curX,
+      curY: sl.curY,
+      maxPullPx: sl.maxPullPx,
+      pressedOnBoop: sl.pressedOnBoop,
+      startWorld: sl.startWorld,
+      camSideStart: sl.camSideStart,
+      aimWorld: sl.aimWorld,
+      camRight: basis.right,
+      camUp: basis.up,
+      gravity: grav,
+      roomMin,
+      roomMax,
+      propRadius: sl.propRadius,
+      chargedThrow: this.state.hello?.charged_throw || null,
+      ...slingshotBoosts(this.state),
+    });
+    sl.launch = launch;
+
+    if (!launch.cancelled) {
+      const surfPos = this.scene.surfaceBuffers?.weldedPos || this.state.interpPos || snap?.pos;
+      const nVerts = this.state.nVerts || 0;
+      sl.trace = traceBallisticHitOnBoop({
+        startPos: launch.startPos,
+        vel: launch.vel,
+        gravity: grav,
+        roomMin,
+        roomMax,
+        propRadius: sl.propRadius,
+        surfPos,
+        nVerts,
+        steps: 36,
+        maxTime: 0.65,
+      });
+      if (this.scene.setThrowPreview) {
+        this.scene.setThrowPreview(sl.kind, launch.startPos, true);
+      }
+    } else {
+      sl.trace = null;
+      if (this.scene.setThrowPreview) {
+        this.scene.setThrowPreview(sl.kind, null, false);
+      }
+    }
+    return launch;
+  }
+
+  _cancelSlingshot() {
+    if (!this._slingshot) return;
+    if (this.scene.setThrowPreview) {
+      this.scene.setThrowPreview(this._slingshot.kind, null, false);
+    }
+    this._slingshot = null;
+  }
+
+  _finishSlingshot(clientX, clientY, isCancel) {
+    const sl = this._slingshot;
+    if (!sl) return false;
+    const launch = this._updateSlingshot(clientX, clientY);
+    this._cancelSlingshot();
+    if (isCancel || !launch || launch.cancelled) return true;
+    const cmd = {
+      cmd: "throw_prop",
+      kind: sl.kind,
+      pos: launch.startPos,
+      vel: launch.vel,
+    };
+    this.connection.sendCommand(cmd);
+    this._lastSlingshotThrow = {
+      kind: sl.kind,
+      mode: launch.mode,
+      charge: launch.charge,
+      speed: launch.speed,
+      displayedSpeed: Math.round(launch.speed),
+      startPos: launch.startPos.slice(),
+      vel: launch.vel.slice(),
+      hitBoop: Boolean(sl.trace?.hitBoop),
+      tMs: performance.now(),
+    };
+    return true;
+  }
+
+  getSlingshotState() {
+    const sl = this._slingshot;
+    if (!sl || !sl.launch) {
+      return {
+        active: false,
+        lastThrow: this._lastSlingshotThrow ? { ...this._lastSlingshotThrow } : null,
+      };
+    }
+    return {
+      active: true,
+      toolId: sl.toolId,
+      kind: sl.kind,
+      mode: sl.launch.mode,
+      cancelled: sl.launch.cancelled,
+      charge: sl.launch.charge,
+      speed: sl.launch.speed,
+      displayedSpeed: Math.round(sl.launch.speed),
+      pullPx: sl.launch.pullPx,
+      startPos: sl.launch.startPos.slice(),
+      vel: sl.launch.vel.slice(),
+      hitBoop: Boolean(sl.trace?.hitBoop),
+      hitPoint: sl.trace?.hitPoint ? sl.trace.hitPoint.slice() : null,
+      lastThrow: this._lastSlingshotThrow ? { ...this._lastSlingshotThrow } : null,
+    };
+  }
+
+  _beginStrike(clientX, clientY, isTouch, pick) {
+    const nowMs = performance.now();
+    this._wireTool = 1;
+    const boopCenter = this._getPrimaryBoopCenter();
+    const ray = this.scene.getRayFromClientPoint(clientX, clientY);
+    const w0 = this.scene.intersectViewPlane(ray, boopCenter, 0) || boopCenter;
+    this._strike = {
+      startX: clientX,
+      startY: clientY,
+      curX: clientX,
+      curY: clientY,
+      downMs: nowMs,
+      maxMovePx: 0,
+      trail: [{ tMs: nowMs, x: clientX, y: clientY, w: w0 }],
+      vel2d: [0, 0],
+      vel3d: [0, 0, 0],
+      speedWorld: 0,
+      startedOnBoop: Boolean(pick),
+      tapPickVertex: pick ? pick.vertex : 0xffffffff,
+      tapPickEpoch: this.state.topoEpoch,
+      actStarted: !pick,
+      isTouch,
+    };
+    if (this.scene.setStrikePreview) {
+      this.scene.setStrikePreview(w0, [0, 0, 0], true);
+    }
+    if (!pick) {
+      this.buttons |= BTN.ACT;
+      this._sendNow();
+    } else {
+      // Send hover input at start point so server's pointer_hist anchors at press position
+      this.buttons &= ~BTN.ACT;
+      this._sendNow();
+    }
+  }
+
+  _updateStrike(clientX, clientY, sampleMs) {
+    const st = this._strike;
+    if (!st) return;
+    st.curX = clientX;
+    st.curY = clientY;
+    const moveD = Math.hypot(clientX - st.startX, clientY - st.startY);
+    if (moveD > st.maxMovePx) st.maxMovePx = moveD;
+    const boopCenter = this._getPrimaryBoopCenter();
+    const ray = this.scene.getRayFromClientPoint(clientX, clientY);
+    const wNow = this.scene.intersectViewPlane(ray, boopCenter, 0) || boopCenter;
+    st.trail.push({ tMs: sampleMs, x: clientX, y: clientY, w: wNow });
+    while (st.trail.length > 10 || (st.trail.length > 2 && sampleMs - st.trail[0].tMs > 110)) {
+      st.trail.shift();
+    }
+    const oldest = st.trail[0];
+    const dt = Math.max(0.012, (sampleMs - oldest.tMs) * 0.001);
+    st.vel2d = [(clientX - oldest.x) / dt, (clientY - oldest.y) / dt];
+    st.vel3d = [
+      (wNow[0] - oldest.w[0]) / dt,
+      (wNow[1] - oldest.w[1]) / dt,
+      (wNow[2] - oldest.w[2]) / dt,
+    ];
+    st.speedWorld = Math.hypot(st.vel3d[0], st.vel3d[1], st.vel3d[2]);
+    if (this.scene.setStrikePreview) {
+      this.scene.setStrikePreview(wNow, st.vel3d, true);
+    }
+    if (!st.actStarted && st.maxMovePx >= 6) {
+      st.actStarted = true;
+      this._wireTool = 1;
+      this.buttons |= BTN.ACT;
+    }
+    this._sendNow();
+  }
+
+  _endStrike(isCancel) {
+    const st = this._strike;
+    if (!st) return false;
+    this._strike = null;
+    if (this.scene.setStrikePreview) {
+      this.scene.setStrikePreview(null, null, false);
+    }
+    const wasTap = !isCancel && st.maxMovePx < 12 && st.startedOnBoop;
+    if (!isCancel && st.speedWorld > 0.25) {
+      this._strikeFlash = {
+        x: st.curX,
+        y: st.curY,
+        vx: st.vel2d[0],
+        vy: st.vel2d[1],
+        speedMps: st.speedWorld,
+        tMs: performance.now(),
+      };
+    }
+    this.buttons &= ~BTN.ACT;
+    this._sendNow();
+    if (wasTap) {
+      this._sendToolPulseAt(1, st.startX, st.startY, st.tapPickVertex, st.tapPickEpoch);
+    }
+    this._wireTool = this.activeTool;
+    return true;
+  }
+
   /** Cleanly release any active grab/drag/touch (called on blur, hide, cancel). */
   releaseAll() {
+    this._cancelSlingshot();
+    this._endStrike(true);
     this._activeTouches.clear();
     this._pinchGesture = null;
     this._gesture = null;
@@ -399,26 +720,78 @@ export class InputController {
     const markers = this.state.interpMarkers || this.state.currSnap?.markers;
     if (!markers || !markers.length) return;
     const isNailTool = this.activeTool === 2;
+    const isDraggingNail = isNailTool && (this.buttons & BTN.ACT) !== 0;
+    const rMin = this.scene.roomMin || [-1.2, 0.0, -0.8];
+    const rMax = this.scene.roomMax || [1.2, 1.5, 0.8];
+    const clampPt = (p, pad = 0.03) => [
+      Math.max(rMin[0] + pad, Math.min(rMax[0] - pad, p[0])),
+      Math.max(rMin[1] + pad, Math.min(rMax[1] - pad, p[1])),
+      Math.max(rMin[2] + pad, Math.min(rMax[2] - pad, p[2])),
+    ];
+    const rightFlipX = rMin[0] + (rMax[0] - rMin[0]) * 0.8;
     ctx.save();
     for (let i = 0; i < markers.length; i++) {
       const m = markers[i];
-      if (!m || m.kind !== MARKER_KIND.PIN || !m.target) continue;
-      const sp = this.scene.projectToScreen(m.target[0], m.target[1], m.target[2]);
+      if (!m || !m.target) continue;
+      // Show subtle remove "x" cue on placed Fan (kind 3) / Swirl (kind 4) when that tool is active
+      if (
+        (m.kind === MARKER_KIND.FAN && this.activeTool === 10) ||
+        (m.kind === MARKER_KIND.VORTEX && this.activeTool === 11)
+      ) {
+        const pt = clampPt(m.point || m.target, m.kind === MARKER_KIND.VORTEX ? 0.1 : 0.065);
+        const spE = this.scene.projectToScreen(pt[0], pt[1], pt[2]);
+        if (spE && Number.isFinite(spE.x) && Number.isFinite(spE.y)) {
+          const side = pt[0] > rightFlipX ? -1 : 1;
+          const bx = spE.x + side * 14;
+          const by = spE.y - 14;
+          ctx.beginPath();
+          ctx.arc(bx, by, 7, 0, Math.PI * 2);
+          ctx.fillStyle = "#e11d48";
+          ctx.fill();
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(bx - 2.6, by - 2.6);
+          ctx.lineTo(bx + 2.6, by + 2.6);
+          ctx.moveTo(bx + 2.6, by - 2.6);
+          ctx.lineTo(bx - 2.6, by + 2.6);
+          ctx.stroke();
+        }
+        continue;
+      }
+      if (m.kind !== MARKER_KIND.PIN) continue;
+      const pinPt = clampPt(m.target, 0.03);
+      const sp = this.scene.projectToScreen(pinPt[0], pinPt[1], pinPt[2]);
       if (!sp || !Number.isFinite(sp.x) || !Number.isFinite(sp.y)) continue;
-      const r = isNailTool ? 16 : 13;
+      // Draw recognizable brushed-steel nail head cap + outer ring so hung state reads as a real nail!
+      const headR = 7.5;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, headR, 0, Math.PI * 2);
+      ctx.fillStyle = "#cbd5e1";
+      ctx.fill();
+      ctx.strokeStyle = "#334155";
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(sp.x - 2.2, sp.y - 2.2, 2.3, 0, Math.PI * 2);
+      ctx.fillStyle = "#ffffff";
+      ctx.fill();
+
+      const r = isNailTool ? 15 : 12;
       ctx.beginPath();
       ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2);
       ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
-      ctx.lineWidth = 3.5;
+      ctx.lineWidth = 3.2;
       ctx.setLineDash([5, 4]);
       ctx.stroke();
       ctx.strokeStyle = "#e11d48";
-      ctx.lineWidth = 1.9;
+      ctx.lineWidth = 1.8;
       ctx.stroke();
       ctx.setLineDash([]);
-      if (isNailTool) {
-        // Subtle "x" badge beside the pin ring so players know tapping removes it
-        const bx = sp.x + r * 0.78;
+      if (isNailTool && !isDraggingNail) {
+        // Subtle "x" badge beside placed nails (hidden while still dragging!) so players know tapping removes it
+        const side = pinPt[0] > rightFlipX ? -1 : 1;
+        const bx = sp.x + side * r * 0.78;
         const by = sp.y - r * 0.78;
         ctx.beginPath();
         ctx.arc(bx, by, 6.5, 0, Math.PI * 2);
@@ -481,6 +854,655 @@ export class InputController {
     }
   }
 
+  _drawNailDragPreview(ctx) {
+    if (this._wireTool !== 2 || (this.buttons & BTN.ACT) === 0 || !this._gesture) return;
+    if (this._gesture.downMode !== "drag_nail") return;
+    const sx = this._gesture.startX;
+    const sy = this._gesture.startY;
+    const cx = this.lastClientX;
+    const cy = this.lastClientY;
+    const d = Math.hypot(cx - sx, cy - sy);
+    ctx.save();
+    if (d > 8) {
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(cx, cy);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+      ctx.lineWidth = 4;
+      ctx.setLineDash([6, 5]);
+      ctx.stroke();
+      ctx.strokeStyle = "#e11d48";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.beginPath();
+    ctx.arc(cx, cy, 15, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, cy, 15, 0, Math.PI * 2);
+    ctx.strokeStyle = "#e11d48";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    const lbl = this._activePointerType === "touch" ? "Let go to nail" : "Release to nail";
+    ctx.font = "700 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.lineWidth = 3.2;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.95)";
+    ctx.strokeText(lbl, cx, cy - 22);
+    ctx.fillStyle = "#9f1239";
+    ctx.fillText(lbl, cx, cy - 22);
+    ctx.restore();
+  }
+
+  _drawSlingshotOverlay(ctx, width) {
+    const sl = this._slingshot;
+    if (!sl || !sl.launch) return;
+    const launch = sl.launch;
+    const trace = sl.trace;
+    const startSp = this.scene.projectToScreen(launch.startPos[0], launch.startPos[1], launch.startPos[2]);
+    const pressSp = { x: sl.pressX, y: sl.pressY };
+    const curSp = { x: sl.curX, y: sl.curY };
+    const anchorSp = launch.mode === "side_slingshot" ? startSp : pressSp;
+
+    ctx.save();
+    // Color ramps cool blue -> amber -> red with charge (0..1)
+    const hue = Math.round(215 - 210 * launch.charge);
+    const accent = launch.cancelled
+      ? "#64748b"
+      : launch.mode === "tap"
+      ? "#2563eb"
+      : `hsl(${hue}, 90%, ${launch.charge >= 0.99 ? 46 : 50}%)`;
+
+    // 1. Slingshot pull-back elastic band (from start anchor to finger/handle)
+    const pullDist = Math.hypot(anchorSp.x - curSp.x, anchorSp.y - curSp.y);
+    if (pullDist > 6) {
+      ctx.beginPath();
+      ctx.moveTo(anchorSp.x, anchorSp.y);
+      ctx.lineTo(curSp.x, curSp.y);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.88)";
+      ctx.lineWidth = 5;
+      ctx.lineCap = "round";
+      ctx.stroke();
+      ctx.strokeStyle = launch.cancelled ? "#94a3b8" : "rgba(15, 23, 42, 0.55)";
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+
+      // Pull handle dot
+      ctx.beginPath();
+      ctx.arc(curSp.x, curSp.y, 7, 0, Math.PI * 2);
+      ctx.fillStyle = accent;
+      ctx.fill();
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
+    if (!launch.cancelled && trace && trace.points.length >= 2) {
+      // 2. Crisp dotted ballistic flight path up to hit point on Boop or wall
+      ctx.beginPath();
+      for (let i = 0; i < trace.points.length; i++) {
+        const p = trace.points[i];
+        const sp = this.scene.projectToScreen(p[0], p[1], p[2]);
+        if (i === 0) ctx.moveTo(sp.x, sp.y);
+        else ctx.lineTo(sp.x, sp.y);
+      }
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+      ctx.lineWidth = 4.6;
+      ctx.lineCap = "round";
+      ctx.setLineDash([7, 7]);
+      ctx.stroke();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // 3. Bold directional launch arrow (length scales with launch speed)
+      if (launch.mode === "side_slingshot") {
+        const dx = sl.pressX - sl.curX;
+        const dy = sl.pressY - sl.curY;
+        const dn = Math.hypot(dx, dy);
+        if (dn > 8) {
+          const ux = dx / dn;
+          const uy = dy / dn;
+          const arrowLen = Math.min(130, Math.max(32, dn * 0.92));
+          const tipX = startSp.x + ux * arrowLen;
+          const tipY = startSp.y + uy * arrowLen;
+          ctx.beginPath();
+          ctx.moveTo(startSp.x, startSp.y);
+          ctx.lineTo(tipX, tipY);
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.94)";
+          ctx.lineWidth = 6.5;
+          ctx.lineCap = "round";
+          ctx.stroke();
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = 3.8;
+          ctx.stroke();
+
+          // Arrowhead
+          const headLen = 13;
+          const ang = Math.atan2(uy, ux);
+          ctx.beginPath();
+          ctx.moveTo(tipX, tipY);
+          ctx.lineTo(tipX - headLen * Math.cos(ang - 0.5), tipY - headLen * Math.sin(ang - 0.5));
+          ctx.lineTo(tipX - headLen * Math.cos(ang + 0.5), tipY - headLen * Math.sin(ang + 0.5));
+          ctx.closePath();
+          ctx.fillStyle = accent;
+          ctx.fill();
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+      } else if (launch.mode === "front_slingshot" && launch.aimWorld) {
+        // Front-into-screen power ring around aimed point on Boop
+        const aimSp = this.scene.projectToScreen(launch.aimWorld[0], launch.aimWorld[1], launch.aimWorld[2]);
+        const r = 24;
+        ctx.beginPath();
+        ctx.arc(aimSp.x, aimSp.y, r, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(15, 23, 42, 0.30)";
+        ctx.lineWidth = 7;
+        ctx.stroke();
+        if (launch.charge > 0.005) {
+          ctx.beginPath();
+          ctx.arc(aimSp.x, aimSp.y, r, -Math.PI / 2, -Math.PI / 2 + launch.charge * Math.PI * 2);
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = 5;
+          ctx.lineCap = "round";
+          ctx.stroke();
+        }
+      }
+
+      // 4. Target impact bullseye on Boop (or wall)
+      const hitPt = launch.mode === "front_slingshot" && launch.aimWorld ? launch.aimWorld : trace.hitPoint;
+      if (hitPt) {
+        const hitSp = this.scene.projectToScreen(hitPt[0], hitPt[1], hitPt[2]);
+        const onBoop = Boolean(trace.hitBoop || launch.mode === "front_slingshot");
+        const ringR = onBoop ? 14 : 9;
+        ctx.beginPath();
+        ctx.arc(hitSp.x, hitSp.y, ringR, 0, Math.PI * 2);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.95)";
+        ctx.lineWidth = 4;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(hitSp.x, hitSp.y, ringR, 0, Math.PI * 2);
+        ctx.strokeStyle = onBoop ? "#ea580c" : "#64748b";
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+        if (onBoop) {
+          ctx.beginPath();
+          ctx.moveTo(hitSp.x - 6, hitSp.y);
+          ctx.lineTo(hitSp.x + 6, hitSp.y);
+          ctx.moveTo(hitSp.x, hitSp.y - 6);
+          ctx.lineTo(hitSp.x, hitSp.y + 6);
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 3;
+          ctx.stroke();
+          ctx.strokeStyle = "#ea580c";
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+      }
+    }
+
+    // 5. Crisp speed/cancel pill positioned WELL ABOVE finger so touch never covers it
+    const speedInt = Math.round(launch.speed);
+    const label = launch.cancelled
+      ? "Let go to cancel"
+      : launch.mode === "tap"
+      ? `${speedInt} m/s · Pull to aim`
+      : launch.charge >= 0.99
+      ? `${speedInt} m/s · MAX`
+      : `${speedInt} m/s`;
+    ctx.font = "700 13px system-ui, -apple-system, 'Segoe UI', sans-serif";
+    const textW = ctx.measureText(label).width;
+    const padX = 10;
+    const pillW = textW + padX * 2;
+    const pillH = 26;
+    const rawX = launch.mode === "side_slingshot" ? startSp.x : pressSp.x;
+    const pillX = Math.max(12, Math.min(width - pillW - 12, rawX - pillW * 0.5));
+    const topAnchorY = Math.min(sl.pressY, sl.curY, startSp.y);
+    const pillY = Math.max(60, topAnchorY - 56);
+
+    ctx.beginPath();
+    ctx.roundRect(pillX, pillY, pillW, pillH, 13);
+    ctx.fillStyle = launch.cancelled ? "rgba(51, 65, 85, 0.92)" : "rgba(15, 23, 42, 0.88)";
+    ctx.fill();
+    ctx.strokeStyle = launch.cancelled ? "#94a3b8" : accent;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = "#ffffff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, pillX + pillW * 0.5, pillY + pillH * 0.5 + 0.5);
+    ctx.restore();
+  }
+
+  _drawStrikeOverlay(ctx, width) {
+    const st = this._strike;
+    const nowMs = performance.now();
+    if (st && st.trail.length >= 1) {
+      ctx.save();
+      const spd = st.speedWorld;
+      const power = Math.max(0, Math.min(1, spd / 7.0));
+      const hue = Math.round(38 - 34 * power);
+      const color = `hsl(${hue}, 94%, 50%)`;
+
+      // Motion ribbon trail
+      if (st.trail.length >= 2) {
+        ctx.beginPath();
+        for (let i = 0; i < st.trail.length; i++) {
+          const p = st.trail[i];
+          if (i === 0) ctx.moveTo(p.x, p.y);
+          else ctx.lineTo(p.x, p.y);
+        }
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.88)";
+        ctx.lineWidth = 8;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.stroke();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 4.5;
+        ctx.stroke();
+      }
+
+      // Directional strike arrow ahead of the fist
+      const v2 = Math.hypot(st.vel2d[0], st.vel2d[1]);
+      if (v2 > 40) {
+        const ux = st.vel2d[0] / v2;
+        const uy = st.vel2d[1] / v2;
+        const arrowLen = Math.min(84, Math.max(26, v2 * 0.065));
+        const tx = st.curX + ux * arrowLen;
+        const ty = st.curY + uy * arrowLen;
+        ctx.beginPath();
+        ctx.moveTo(st.curX, st.curY);
+        ctx.lineTo(tx, ty);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.94)";
+        ctx.lineWidth = 6.5;
+        ctx.lineCap = "round";
+        ctx.stroke();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 3.8;
+        ctx.stroke();
+        const ang = Math.atan2(uy, ux);
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(tx - 12 * Math.cos(ang - 0.5), ty - 12 * Math.sin(ang - 0.5));
+        ctx.lineTo(tx - 12 * Math.cos(ang + 0.5), ty - 12 * Math.sin(ang + 0.5));
+        ctx.closePath();
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+
+      // Impact ring around fist
+      ctx.beginPath();
+      ctx.arc(st.curX, st.curY, 16 + power * 6, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Speed readout pill well above finger (consistent m/s unit across Slap, Bat, and Slingshot)
+      const spdInt = spd > 0.35 ? Math.max(1, Math.round(spd)) : 0;
+      const label = spdInt > 0 ? `Slap · ${spdInt} m/s` : "Swipe across Boop";
+      ctx.font = "700 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
+      const pillW = ctx.measureText(label).width + 18;
+      const pillH = 24;
+      const pillX = Math.max(12, Math.min(width - pillW - 12, st.curX - pillW * 0.5));
+      const pillY = Math.max(60, st.curY - 52);
+      ctx.beginPath();
+      ctx.roundRect(pillX, pillY, pillW, pillH, 12);
+      ctx.fillStyle = "rgba(15, 23, 42, 0.86)";
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.fillStyle = "#ffffff";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, pillX + pillW * 0.5, pillY + pillH * 0.5 + 0.5);
+      ctx.restore();
+      return;
+    }
+
+    if (this._strikeFlash) {
+      const age = nowMs - this._strikeFlash.tMs;
+      if (age > 340) {
+        this._strikeFlash = null;
+      } else {
+        const alpha = 1 - age / 340;
+        const sf = this._strikeFlash;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.font = "800 14px system-ui, -apple-system, 'Segoe UI', sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "bottom";
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.95)";
+        const lbl = `${Math.max(1, Math.round(sf.speedMps || 3))} m/s`;
+        ctx.strokeText(lbl, sf.x, sf.y - 24 - age * 0.04);
+        ctx.fillStyle = "#ea580c";
+        ctx.fillText(lbl, sf.x, sf.y - 24 - age * 0.04);
+        ctx.restore();
+      }
+    }
+  }
+
+  _drawBatSwingOverlay(ctx, width) {
+    if (this._wireTool !== 6 || (this.buttons & BTN.ACT) === 0) {
+      if (this._batTrail.length) this._batTrail.length = 0;
+      return;
+    }
+    const nowMs = performance.now();
+    this._batTrail.push({ tMs: nowMs, x: this.lastClientX, y: this.lastClientY });
+    while (this._batTrail.length > 10 || (this._batTrail.length > 2 && nowMs - this._batTrail[0].tMs > 120)) {
+      this._batTrail.shift();
+    }
+    const trail = this._batTrail;
+    if (trail.length < 2) return;
+    const oldest = trail[0];
+    const newest = trail[trail.length - 1];
+    const dt = Math.max(0.016, (newest.tMs - oldest.tMs) * 0.001);
+    const vx = (newest.x - oldest.x) / dt;
+    const vy = (newest.y - oldest.y) / dt;
+    const spdPx = Math.hypot(vx, vy);
+    const estMps = Math.min(14, spdPx * 0.011);
+    const power = Math.max(0, Math.min(1, estMps / 10));
+    const hue = Math.round(40 - 36 * power);
+    const color = `hsl(${hue}, 92%, 48%)`;
+
+    ctx.save();
+    // Bat swing arc trail
+    ctx.beginPath();
+    for (let i = 0; i < trail.length; i++) {
+      if (i === 0) ctx.moveTo(trail[i].x, trail[i].y);
+      else ctx.lineTo(trail[i].x, trail[i].y);
+    }
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+    ctx.lineWidth = 9;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.stroke();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 4.5;
+    ctx.stroke();
+
+    if (spdPx > 60) {
+      const ux = vx / spdPx;
+      const uy = vy / spdPx;
+      const len = Math.min(72, Math.max(24, spdPx * 0.055));
+      const tx = newest.x + ux * len;
+      const ty = newest.y + uy * len;
+      ctx.beginPath();
+      ctx.moveTo(newest.x, newest.y);
+      ctx.lineTo(tx, ty);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+      ctx.lineWidth = 6;
+      ctx.stroke();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+      const ang = Math.atan2(uy, ux);
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(tx - 12 * Math.cos(ang - 0.5), ty - 12 * Math.sin(ang - 0.5));
+      ctx.lineTo(tx - 12 * Math.cos(ang + 0.5), ty - 12 * Math.sin(ang + 0.5));
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+
+    const label = estMps >= 0.8 ? `Bat · ${Math.round(estMps)} m/s` : "Swing across Boop";
+    ctx.font = "700 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
+    const pillW = ctx.measureText(label).width + 18;
+    const pillH = 24;
+    const pillX = Math.max(12, Math.min(width - pillW - 12, newest.x - pillW * 0.5));
+    const pillY = Math.max(60, newest.y - 54);
+    ctx.beginPath();
+    ctx.roundRect(pillX, pillY, pillW, pillH, 12);
+    ctx.fillStyle = "rgba(15, 23, 42, 0.86)";
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, pillX + pillW * 0.5, pillY + pillH * 0.5 + 0.5);
+    ctx.restore();
+  }
+
+  _drawToolPreviewOverlay(ctx, width) {
+    const tool = this.activeTool;
+    const isActing = (this.buttons & BTN.ACT) !== 0;
+    const nowMs = performance.now();
+
+    // Expanding fiery shockwave burst flash after Blast tap/click
+    if (this._blastFlash) {
+      const age = nowMs - this._blastFlash.tMs;
+      if (age > 320) {
+        this._blastFlash = null;
+      } else {
+        const p = age / 320;
+        const bf = this._blastFlash;
+        ctx.save();
+        ctx.globalAlpha = 1 - p;
+        for (const mul of [0.55, 1.0]) {
+          ctx.beginPath();
+          ctx.arc(bf.x, bf.y, (18 + p * 82) * mul, 0, Math.PI * 2);
+          ctx.strokeStyle = mul < 0.8 ? "#fef08a" : "#f97316";
+          ctx.lineWidth = 4 * (1 - p) + 1.5;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+
+    const previewTools = tool === 10 || tool === 11 || tool === 12 || tool === 13 || tool === 14 || tool === 16;
+    if (!previewTools || this.camDragMode) return;
+    const showHover = !isActing && this.pointerInside && this._activePointerType !== "touch";
+    if (!isActing && !showHover) return;
+
+    const sx = isActing && this._gesture ? this._gesture.startX : this.lastClientX;
+    const sy = isActing && this._gesture ? this._gesture.startY : this.lastClientY;
+    const cx = this.lastClientX;
+    const cy = this.lastClientY;
+
+    ctx.save();
+    ctx.globalAlpha = isActing ? 0.98 : 0.72;
+
+    const drawBadge = (text, accent, ax, ay) => {
+      ctx.font = "700 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
+      const pw = ctx.measureText(text).width + 18;
+      const ph = 24;
+      const px = Math.max(12, Math.min(width - pw - 12, ax - pw * 0.5));
+      const py = Math.max(60, ay - 52);
+      ctx.beginPath();
+      ctx.roundRect(px, py, pw, ph, 12);
+      ctx.fillStyle = "rgba(15, 23, 42, 0.86)";
+      ctx.fill();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.fillStyle = "#ffffff";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(text, px + pw * 0.5, py + ph * 0.5 + 0.5);
+    };
+
+    if (tool === 10) {
+      // Fan: blue wind-cone housing + 3 directional wind arrows along drag (or toward Boop)
+      let dx = cx - sx;
+      let dy = cy - sy;
+      let d = Math.hypot(dx, dy);
+      if (d < 12) {
+        const bc = this._getPrimaryBoopCenter();
+        const bsp = this.scene.projectToScreen(bc[0], bc[1], bc[2]);
+        dx = bsp.x - sx;
+        dy = bsp.y - sy;
+        d = Math.hypot(dx, dy) || 1;
+      }
+      const ux = dx / d;
+      const uy = dy / d;
+      const px = -uy;
+      const py = ux;
+      const len = Math.min(96, Math.max(44, d));
+      ctx.beginPath();
+      ctx.arc(sx, sy, 14, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(14, 165, 233, 0.24)";
+      ctx.fill();
+      ctx.strokeStyle = "#0284c7";
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      for (const off of [-10, 0, 10]) {
+        const bx = sx + px * off + ux * 16;
+        const by = sy + py * off + uy * 16;
+        const ex = bx + ux * (len - 12);
+        const ey = by + uy * (len - 12);
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.lineTo(ex, ey);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+        ctx.lineWidth = 4.2;
+        ctx.lineCap = "round";
+        ctx.stroke();
+        ctx.strokeStyle = "#0ea5e9";
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+        const ang = Math.atan2(uy, ux);
+        ctx.beginPath();
+        ctx.moveTo(ex, ey);
+        ctx.lineTo(ex - 8 * Math.cos(ang - 0.55), ey - 8 * Math.sin(ang - 0.55));
+        ctx.lineTo(ex - 8 * Math.cos(ang + 0.55), ey - 8 * Math.sin(ang + 0.55));
+        ctx.closePath();
+        ctx.fillStyle = "#0284c7";
+        ctx.fill();
+      }
+      drawBadge(isActing ? "Fan · Drag to aim" : "Fan · Blows wind", "#0ea5e9", sx, sy);
+    } else if (tool === 11) {
+      // Swirl: violet double spiral funnel + curved spin arrows
+      const phase = nowMs * 0.004;
+      ctx.strokeStyle = "#8b5cf6";
+      ctx.lineWidth = 2.6;
+      for (let arm = 0; arm < 2; arm++) {
+        ctx.beginPath();
+        for (let i = 0; i <= 26; i++) {
+          const t = i / 26;
+          const a = phase + arm * Math.PI + t * Math.PI * 2.4;
+          const r = 6 + t * 26;
+          const x = cx + Math.cos(a) * r;
+          const y = cy + Math.sin(a) * r;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+      drawBadge("Swirl · Spins Boop", "#8b5cf6", cx, cy);
+    } else if (tool === 12) {
+      // Freeze: crisp icy cyan 6-point hexagonal snowflake crystal (totally distinct from Soften!)
+      const r = isActing ? 26 : 20;
+      ctx.beginPath();
+      for (let k = 0; k < 6; k++) {
+        const a = (k * Math.PI) / 3 - Math.PI / 6;
+        const hx = cx + Math.cos(a) * r;
+        const hy = cy + Math.sin(a) * r;
+        if (k === 0) ctx.moveTo(hx, hy);
+        else ctx.lineTo(hx, hy);
+      }
+      ctx.closePath();
+      ctx.fillStyle = "rgba(34, 211, 238, 0.22)";
+      ctx.fill();
+      ctx.strokeStyle = "#06b6d4";
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      for (let k = 0; k < 3; k++) {
+        const a = (k * Math.PI) / 3;
+        ctx.beginPath();
+        ctx.moveTo(cx - Math.cos(a) * (r + 5), cy - Math.sin(a) * (r + 5));
+        ctx.lineTo(cx + Math.cos(a) * (r + 5), cy + Math.sin(a) * (r + 5));
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 3.2;
+        ctx.stroke();
+        ctx.strokeStyle = "#0891b2";
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+      }
+      drawBadge("Freeze · Solid ice", "#06b6d4", cx, cy);
+    } else if (tool === 13) {
+      // Soften: warm pink-coral wavy melty jelly rings + melt drops (totally distinct from Freeze!)
+      const r = isActing ? 24 : 18;
+      ctx.beginPath();
+      for (let i = 0; i <= 32; i++) {
+        const a = (i / 32) * Math.PI * 2;
+        const wob = 1 + 0.16 * Math.sin(a * 5 + nowMs * 0.006);
+        const x = cx + Math.cos(a) * r * wob;
+        const y = cy + Math.sin(a) * r * wob;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+      ctx.fillStyle = "rgba(244, 114, 182, 0.26)";
+      ctx.fill();
+      ctx.strokeStyle = "#ec4899";
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+      for (const [ox, oy, dr] of [[-12, 16, 4.5], [14, 14, 3.8], [0, 22, 5.2]]) {
+        ctx.beginPath();
+        ctx.arc(cx + ox, cy + oy, dr, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(236, 72, 153, 0.72)";
+        ctx.fill();
+      }
+      drawBadge("Soften · Melty jelly", "#ec4899", cx, cy);
+    } else if (tool === 14) {
+      // Glue Wall: lime-green sticky splat preview
+      ctx.beginPath();
+      for (let i = 0; i <= 24; i++) {
+        const a = (i / 24) * Math.PI * 2;
+        const rad = 16 + 5 * Math.sin(a * 6);
+        const x = cx + Math.cos(a) * rad;
+        const y = cy + Math.sin(a) * rad;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+      ctx.fillStyle = "rgba(132, 204, 22, 0.34)";
+      ctx.fill();
+      ctx.strokeStyle = "#65a30d";
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      drawBadge(
+        this._activePointerType === "touch" ? "Glue Wall · Tap surface" : "Glue Wall · Click surface",
+        "#65a30d",
+        cx,
+        cy
+      );
+    } else if (tool === 16) {
+      // Blast: concentric fiery orange shockwave rings
+      for (const [r, dash] of [[14, []], [26, [6, 4]], [38, [4, 5]]]) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.setLineDash(dash);
+        ctx.strokeStyle = "#f97316";
+        ctx.lineWidth = r < 20 ? 2.8 : 2.0;
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      drawBadge("Blast · Shockwave", "#f97316", cx, cy);
+    }
+    ctx.restore();
+  }
+
   /**
    * Draw active nail marker halos and predicted ballistic arc/reticle for prop tools
    * (Ball / Crate / Bowling) onto the 2D overlay canvas.
@@ -491,7 +1513,15 @@ export class InputController {
   drawPropAimOverlay(ctx, width, height) {
     ctx.clearRect(0, 0, width, height);
     this._drawNailOverlayMarkers(ctx);
+    this._drawNailDragPreview(ctx);
     this._drawChargeRing(ctx);
+    this._drawStrikeOverlay(ctx, width);
+    this._drawBatSwingOverlay(ctx, width);
+    this._drawToolPreviewOverlay(ctx, width);
+    if (this._slingshot) {
+      this._drawSlingshotOverlay(ctx, width);
+      return;
+    }
     if (!PROP_THROW_TOOLS.has(this.activeTool) || this.camDragMode) return;
     const isActing = (this.buttons & BTN.ACT) !== 0;
     // Show subtle hover reticle on mouse before click; full bright arc while pressing/holding
@@ -713,22 +1743,29 @@ export class InputController {
             // ignore
           }
 
-          // Instant Nail remove or place (no stuck grab possible)
+          if (PROP_THROW_TOOLS.has(this.activeTool)) {
+            this._touchPickedBody = false;
+            this._gesture = null;
+            this._beginSlingshot(ev.clientX, ev.clientY, true);
+            this._updateLocalCursor();
+            return;
+          }
+
+          if (this.activeTool === 1) {
+            this._touchPickedBody = false;
+            this._gesture = null;
+            this._beginStrike(ev.clientX, ev.clientY, true, pick);
+            this._updateLocalCursor();
+            return;
+          }
+
+          // Instant Nail remove (no stuck grab possible); drag_nail sends tool=2 live so drag lifts & pins on release!
           if (downMode === "remove_nail" && nearNail) {
             this._touchPickedBody = false;
             this._gesture = null;
             this._wireTool = this.activeTool;
             this.buttons = 0;
             this._sendToolPulseAt(2, nearNail.screenX, nearNail.screenY, 0xffffffff, this.state.topoEpoch);
-            this._updateLocalCursor();
-            return;
-          }
-          if (downMode === "place_nail" && pick) {
-            this._touchPickedBody = false;
-            this._gesture = null;
-            this._wireTool = this.activeTool;
-            this.buttons = 0;
-            this._sendToolPulseAt(2, ev.clientX, ev.clientY, pick.vertex, this.state.topoEpoch);
             this._updateLocalCursor();
             return;
           }
@@ -743,10 +1780,9 @@ export class InputController {
             this._touchPickedBody = false;
           }
 
-          // When Nail mode grabs Boop (nail already exists) or Hand grabs Boop, wire tool is 0 (grab)
+          // Hand grabs use wire tool 0; Nail drag_nail uses wire tool 2 directly so server drags & pins on release!
           const useGrabWire =
             downMode === "grab_or_tap_poke" ||
-            downMode === "nail_grab_or_add" ||
             downMode === "pending_nail_remove";
           this._wireTool = useGrabWire ? 0 : this.activeTool;
 
@@ -765,6 +1801,9 @@ export class InputController {
           };
 
           this.buttons |= BTN.ACT;
+          if (this._wireTool === 16) {
+            this._blastFlash = { x: ev.clientX, y: ev.clientY, tMs: nowMs };
+          }
           if (this._wireTool === 0 && pick) {
             this._pendingGrabProbe = {
               pressMs: nowMs,
@@ -798,6 +1837,12 @@ export class InputController {
             return;
           }
           // Cancel any tentative touch grab cleanly (zero throw, zero grab stuck!)
+          if (this._slingshot) {
+            this._cancelSlingshot();
+          }
+          if (this._strike) {
+            this._endStrike(true);
+          }
           if (this.buttons & BTN.ACT) {
             this.buttons = BTN.CANCEL;
             this._sendNow();
@@ -876,6 +1921,22 @@ export class InputController {
           // ignore
         }
 
+        if (PROP_THROW_TOOLS.has(this.activeTool)) {
+          this._gesture = null;
+          this._beginSlingshot(ev.clientX, ev.clientY, false);
+          this._updateLocalCursor();
+          return;
+        }
+
+        if (this.activeTool === 1) {
+          this._gesture = null;
+          const strikePick = this._computeForgivingTouchPick(ev.clientX, ev.clientY);
+          const directStrikePick = strikePick && strikePick.distPx <= 22 ? strikePick : null;
+          this._beginStrike(ev.clientX, ev.clientY, false, directStrikePick);
+          this._updateLocalCursor();
+          return;
+        }
+
         if (downMode === "remove_nail" && nearNail) {
           this._gesture = null;
           this._wireTool = this.activeTool;
@@ -884,20 +1945,15 @@ export class InputController {
           this._updateLocalCursor();
           return;
         }
-        if (downMode === "place_nail" && directMousePick) {
-          this._gesture = null;
-          this._wireTool = this.activeTool;
-          this.buttons = 0;
-          this._sendToolPulseAt(2, ev.clientX, ev.clientY, 0xffffffff, this.state.topoEpoch);
-          this._updateLocalCursor();
-          return;
-        }
 
         const useGrabWire =
           downMode === "grab_or_tap_poke" ||
-          downMode === "nail_grab_or_add" ||
           downMode === "pending_nail_remove";
         this._wireTool = useGrabWire ? 0 : this.activeTool;
+        if (downMode === "drag_nail" && directMousePick) {
+          this._pendingPickVertex = directMousePick.vertex;
+          this._pendingPickEpoch = this.state.topoEpoch;
+        }
         this._touchPickedBody = Boolean(directMousePick);
         this._gesture = {
           downMode,
@@ -914,6 +1970,9 @@ export class InputController {
         };
 
         this.buttons |= BTN.ACT;
+        if (this._wireTool === 16) {
+          this._blastFlash = { x: ev.clientX, y: ev.clientY, tMs: nowMs };
+        }
         if (this._wireTool === 0) {
           this._pendingGrabProbe = {
             pressMs: this._lastMoveMs,
@@ -924,6 +1983,12 @@ export class InputController {
         this._sendNow();
         this._updateLocalCursor();
       } else if (ev.button === 2) {
+        if (this._slingshot) {
+          this._cancelSlingshot();
+          this.activePointerId = null;
+          this._updateLocalCursor();
+          return;
+        }
         this.buttons |= BTN.CANCEL;
         this.buttons &= ~BTN.ACT;
         this.depthOffset = 0;
@@ -985,6 +2050,29 @@ export class InputController {
         if (tracked.consumedByCamera) {
           return;
         }
+      }
+
+      if (this._slingshot) {
+        const newest = samples[samples.length - 1];
+        this.lastClientX = newest.clientX;
+        this.lastClientY = newest.clientY;
+        this._virtualClientX = newest.clientX;
+        this._virtualClientY = newest.clientY;
+        this._updateSlingshot(newest.clientX, newest.clientY);
+        this._updateLocalCursor();
+        return;
+      }
+
+      if (this._strike) {
+        const newest = samples[samples.length - 1];
+        const tMs = Number.isFinite(newest.timeStamp) && newest.timeStamp > 0 ? newest.timeStamp : performance.now();
+        this.lastClientX = newest.clientX;
+        this.lastClientY = newest.clientY;
+        this._virtualClientX = newest.clientX;
+        this._virtualClientY = newest.clientY;
+        this._updateStrike(newest.clientX, newest.clientY, tMs);
+        this._updateLocalCursor();
+        return;
       }
 
       if (this.camDragMode) {
@@ -1189,6 +2277,26 @@ export class InputController {
         }
 
         const isCancel = ev.type === "pointercancel";
+        if (this._slingshot) {
+          this._finishSlingshot(ev.clientX, ev.clientY, isCancel);
+          this.activePointerId = null;
+          if (this._activeTouches.size === 0) {
+            this.pointerInside = false;
+            this.scene.setPointerRay(null, null);
+          }
+          this._updateLocalCursor();
+          return;
+        }
+        if (this._strike) {
+          this._endStrike(isCancel);
+          this.activePointerId = null;
+          if (this._activeTouches.size === 0) {
+            this.pointerInside = false;
+            this.scene.setPointerRay(null, null);
+          }
+          this._updateLocalCursor();
+          return;
+        }
         const nowMs = performance.now();
         this.lastClientX = ev.clientX;
         this.lastClientY = ev.clientY;
@@ -1358,6 +2466,24 @@ export class InputController {
         return;
       }
 
+      if (this._slingshot && (ev.button === 0 || ev.type === "pointercancel")) {
+        this._finishSlingshot(ev.clientX, ev.clientY, ev.type === "pointercancel");
+        if (this.activePointerId === ev.pointerId) {
+          this.activePointerId = null;
+        }
+        this._updateLocalCursor();
+        return;
+      }
+
+      if (this._strike && (ev.button === 0 || ev.type === "pointercancel")) {
+        this._endStrike(ev.type === "pointercancel");
+        if (this.activePointerId === ev.pointerId) {
+          this.activePointerId = null;
+        }
+        this._updateLocalCursor();
+        return;
+      }
+
       const nowMs = performance.now();
       const g = this._gesture;
       this._gesture = null;
@@ -1513,6 +2639,14 @@ export class InputController {
       } else if (ev.key === "F1" || ev.key === "?") {
         ev.preventDefault();
         if (this.onShortcut) this.onShortcut("toggle_help");
+      } else if ((ev.key === "n" || ev.key === "N") && this._wireTool === 0 && (this.buttons & BTN.ACT)) {
+        // Desktop shortcut: while Hand holds Boop in the air, press N to nail that held point in place!
+        ev.preventDefault();
+        const pick = this._computeForgivingTouchPick(this.lastClientX, this.lastClientY);
+        this.buttons = 0;
+        this._sendNow();
+        this._sendToolPulseAt(2, this.lastClientX, this.lastClientY, pick ? pick.vertex : 0xffffffff, this.state.topoEpoch);
+        this._updateLocalCursor();
       } else if (ev.key === "r" || ev.key === "R") {
         if (this.onShortcut) this.onShortcut("reset");
       } else if (ev.key === "m" || ev.key === "M") {
@@ -1612,8 +2746,30 @@ export class InputController {
     const ray = this.scene.getRayFromClientPoint(cx, cy);
     this.scene.setPointerRay(ray.origin, ray.dir);
     const planePoint = [this.scene.camTarget.x, this.scene.camTarget.y, this.scene.camTarget.z];
-    const hit = this.scene.intersectViewPlane(ray, planePoint, this.depthOffset);
-    if (hit) {
+    const rawHit = this.scene.intersectViewPlane(ray, planePoint, this.depthOffset);
+    const acting = (this.buttons & BTN.ACT) !== 0;
+    const rMin = this.scene.roomMin || [-1.2, 0.0, -0.8];
+    const rMax = this.scene.roomMax || [1.2, 1.5, 0.8];
+    let hit = rawHit;
+    let visible = Boolean(rawHit);
+    if (rawHit) {
+      const outside =
+        rawHit[0] < rMin[0] || rawHit[0] > rMax[0] ||
+        rawHit[1] < rMin[1] || rawHit[1] > rMax[1] ||
+        rawHit[2] < rMin[2] || rawHit[2] > rMax[2];
+      if (outside && !acting) {
+        // Never draw a 3D tool cursor icon floating outside the room walls
+        visible = false;
+      } else {
+        const pad = 0.04;
+        hit = [
+          Math.max(rMin[0] + pad, Math.min(rMax[0] - pad, rawHit[0])),
+          Math.max(rMin[1] + pad, Math.min(rMax[1] - pad, rawHit[1])),
+          Math.max(rMin[2] + pad, Math.min(rMax[2] - pad, rawHit[2])),
+        ];
+      }
+    }
+    if (hit && visible) {
       const nowMs = performance.now();
       if (this.lastCursorWorldPos && this._lastCursorTimeMs > 0) {
         const dt = Math.max(0.004, Math.min(0.1, (nowMs - this._lastCursorTimeMs) * 0.001));
@@ -1627,9 +2783,9 @@ export class InputController {
       this.lastCursorWorldPos = null;
     }
     this.scene.updateLocalCursor(
-      Boolean(hit),
-      hit,
-      (this.buttons & BTN.ACT) !== 0,
+      visible,
+      visible ? hit : null,
+      acting,
       this.activeTool,
       this.modifiers
     );

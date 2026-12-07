@@ -1,4 +1,4 @@
-"""The Range (docs/GAME.md "The Range", docs/PROTOCOL.md section 9) on the CPU stand-in."""
+"""The Range (docs/GAME.md "The Range", docs/PROTOCOL.md section 10) on the CPU stand-in."""
 from __future__ import annotations
 
 import math
@@ -69,7 +69,7 @@ def test_hello_reports_limits_and_the_range() -> None:
     core = make_core()
     hello = core.hello_payload()
     lim = hello["limits"]
-    assert lim["body_speed_max_mps"] >= 40.0
+    assert lim["range_launch_max_mps"] >= 40.0
     assert lim["prop_speed_max_mps"] > 0.0 and lim["prop_mass_max_kg"] > 0.0
     rng = hello["range"]
     assert rng["signs_m"] == [10, 25, 50, 100, 150, 250, 400, 600, 1000]

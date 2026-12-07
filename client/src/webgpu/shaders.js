@@ -412,6 +412,7 @@ ${SIM_PARAMS_STRUCT}
 var<workgroup> sm_peak: array<f32, 64>;
 var<workgroup> sm_sq: array<f32, 64>;
 var<workgroup> sm_free: array<f32, 64>;
+var<workgroup> sm_rpen: array<f32, 64>;
 
 fn add_plane_contact(
   g_in: vec3<f32>, xi: vec3<f32>, x0i: vec3<f32>,
@@ -436,6 +437,7 @@ fn vertex_grad_reduce(
   let valid = i < params.n_verts;
   var g = vec3<f32>(0.0);
   var is_free = 0.0;
+  var local_rpen = 0.0;
 
   if (valid) {
     let xi = x_cand[i].xyz;
@@ -459,15 +461,22 @@ fn vertex_grad_reduce(
 
     if (params.enable_room != 0u) {
       let zero = vec3<f32>(0.0);
+      let br = params.body_radius;
+      local_rpen = max(local_rpen, br - (xi_w.y - params.floor_y));
       g = add_plane_contact(g, xi_w, x0_w, vec3<f32>(0.0, params.floor_y, 0.0), vec3<f32>(0.0, 1.0, 0.0), zero);
       if (params.ceil_y > params.floor_y) {
+        local_rpen = max(local_rpen, br - (params.ceil_y - xi_w.y));
         g = add_plane_contact(g, xi_w, x0_w, vec3<f32>(0.0, params.ceil_y, 0.0), vec3<f32>(0.0, -1.0, 0.0), zero);
       }
       if (params.room_hx > 0.0) {
+        local_rpen = max(local_rpen, br - (xi_w.x + params.room_hx));
+        local_rpen = max(local_rpen, br - (params.room_hx - xi_w.x));
         g = add_plane_contact(g, xi_w, x0_w, vec3<f32>(-params.room_hx, 0.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), zero);
         g = add_plane_contact(g, xi_w, x0_w, vec3<f32>( params.room_hx, 0.0, 0.0), vec3<f32>(-1.0, 0.0, 0.0), zero);
       }
       if (params.room_hz > 0.0) {
+        local_rpen = max(local_rpen, br - (xi_w.z + params.room_hz));
+        local_rpen = max(local_rpen, br - (params.room_hz - xi_w.z));
         g = add_plane_contact(g, xi_w, x0_w, vec3<f32>(0.0, 0.0, -params.room_hz), vec3<f32>(0.0, 0.0, 1.0), zero);
         g = add_plane_contact(g, xi_w, x0_w, vec3<f32>(0.0, 0.0,  params.room_hz), vec3<f32>(0.0, 0.0, -1.0), zero);
       }
@@ -515,7 +524,7 @@ fn vertex_grad_reduce(
         let dx_w = xi_w - x0_w;
         let v_w = dx_w / params.dt;
         let g_grab = (m * w_grab) * (k_acc * (dx_w - delta) + c_acc * v_w);
-        let g_max = 120.0 * m;
+        let g_max = select(120.0 * m, 195.0 * m, delta.y > 0.0);
         let g_len = length(g_grab);
         g = g + select(g_grab, g_grab * (g_max / g_len), g_len > g_max);
       }
@@ -533,12 +542,14 @@ fn vertex_grad_reduce(
   let local_peak = max(abs(g.x), max(abs(g.y), abs(g.z)));
   sm_peak[l] = local_peak;
   sm_free[l] = is_free;
+  sm_rpen[l] = local_rpen;
   workgroupBarrier();
 
   for (var s = 32u; s > 0u; s = s >> 1u) {
     if (l < s) {
       sm_peak[l] = max(sm_peak[l], sm_peak[l + s]);
       sm_free[l] = sm_free[l] + sm_free[l + s];
+      sm_rpen[l] = max(sm_rpen[l], sm_rpen[l + s]);
     }
     workgroupBarrier();
   }
@@ -557,7 +568,7 @@ fn vertex_grad_reduce(
   }
 
   if (l == 0u) {
-    stat[wid.x] = vec4<f32>(wg_peak, sm_sq[0], sm_free[0], 0.0);
+    stat[wid.x] = vec4<f32>(wg_peak, sm_sq[0], sm_free[0], sm_rpen[0]);
   }
 }
 
@@ -2220,6 +2231,183 @@ fn dat_apply_predictor(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
+// Deterministic XPBD tet-volume un-inversion pass (runs at substep end, gated via
+// iter_indirect so 0 extra work runs on the >99% of substeps where all tets have J >= 0.15).
+// All corrective displacements are room-clamped and projected through DAT (preserving I_self == 0).
+export const SHADER_TET_XPBD = /* wgsl */ `
+${SIM_PARAMS_STRUCT}
+
+@group(0) @binding(0) var<uniform> params: SimParams;
+@group(0) @binding(1) var<storage, read_write> x_cand: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read_write> x_work: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> tets: array<vec4<u32>>;
+@group(0) @binding(4) var<storage, read> tet_rest: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read_write> acc_i32: array<atomic<i32>>;
+@group(0) @binding(6) var<storage, read_write> cnt_u32: array<atomic<u32>>;
+@group(0) @binding(7) var<storage, read_write> dir_or_disp: array<vec4<f32>>;
+@group(0) @binding(8) var<storage, read_write> x0: array<vec4<f32>>;
+
+fn scatter_dx(v: u32, d: vec3<f32>) {
+  let b = v * 3u;
+  let sc = clamp(d, vec3<f32>(-0.05), vec3<f32>(0.05)) * 1.0e6;
+  let ix = i32(round(sc.x));
+  let iy = i32(round(sc.y));
+  let iz = i32(round(sc.z));
+  if (ix != 0) { atomicAdd(&acc_i32[b], ix); }
+  if (iy != 0) { atomicAdd(&acc_i32[b + 1u], iy); }
+  if (iz != 0) { atomicAdd(&acc_i32[b + 2u], iz); }
+  atomicAdd(&cnt_u32[v], 1u);
+}
+
+@compute @workgroup_size(64)
+fn tet_xpbd_init(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i < params.n_verts) {
+    x_work[i] = vec4<f32>(x_cand[i].xyz, 1.0);
+    atomicStore(&cnt_u32[i], 0u);
+    let b = i * 3u;
+    atomicStore(&acc_i32[b], 0);
+    atomicStore(&acc_i32[b + 1u], 0);
+    atomicStore(&acc_i32[b + 2u], 0);
+  }
+  if (i == 0u) {
+    atomicStore(&cnt_u32[params.n_verts], 0u);
+    atomicStore(&cnt_u32[params.n_verts + 2u], 0u);
+  }
+}
+
+@compute @workgroup_size(64)
+fn tet_xpbd_init_next(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i < params.n_verts) {
+    // Preserve DAT-unblocked weight learned from previous round in x_work[i].w
+    let w_prev = x_work[i].w;
+    x_work[i] = vec4<f32>(x_cand[i].xyz, w_prev);
+    atomicStore(&cnt_u32[i], 0u);
+    let b = i * 3u;
+    atomicStore(&acc_i32[b], 0);
+    atomicStore(&acc_i32[b + 1u], 0);
+    atomicStore(&acc_i32[b + 2u], 0);
+  }
+  if (i == 0u) {
+    atomicStore(&cnt_u32[params.n_verts], 0u);
+    atomicStore(&cnt_u32[params.n_verts + 2u], 0u);
+  }
+}
+
+@compute @workgroup_size(64)
+fn tet_xpbd_accum(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let t = gid.x;
+  if (t >= params.n_tets) { return; }
+  let idx = tets[t];
+  let p04 = x_work[idx.x];
+  let p14 = x_work[idx.y];
+  let p24 = x_work[idx.z];
+  let p34 = x_work[idx.w];
+  let p0 = p04.xyz;
+  let p1 = p14.xyz;
+  let p2 = p24.xyz;
+  let p3 = p34.xyz;
+
+  let base = t * 3u;
+  let r0 = tet_rest[base].xyz;
+  let r1 = tet_rest[base + 1u].xyz;
+  let r2 = tet_rest[base + 2u].xyz;
+
+  let d0 = p1 - p0;
+  let d1 = p2 - p0;
+  let d2 = p3 - p0;
+  let f0 = d0 * r0.x + d1 * r1.x + d2 * r2.x;
+  let f1 = d0 * r0.y + d1 * r1.y + d2 * r2.y;
+  let f2 = d0 * r0.z + d1 * r1.z + d2 * r2.z;
+  let c0 = cross(f1, f2);
+  let c1 = cross(f2, f0);
+  let c2 = cross(f0, f1);
+  let J = dot(f0, c0);
+  let j_min = 0.03;
+  if (J >= j_min) { return; }
+
+  atomicStore(&cnt_u32[params.n_verts + 2u], 1u);
+
+  let w0 = select(p04.w, 0.0, x0[idx.x].w < 0.0);
+  let w1 = select(p14.w, 0.0, x0[idx.y].w < 0.0);
+  let w2 = select(p24.w, 0.0, x0[idx.z].w < 0.0);
+  let w3 = select(p34.w, 0.0, x0[idx.w].w < 0.0);
+
+  let g1 = c0 * r0.x + c1 * r0.y + c2 * r0.z;
+  let g2 = c0 * r1.x + c1 * r1.y + c2 * r1.z;
+  let g3 = c0 * r2.x + c1 * r2.y + c2 * r2.z;
+  let g0 = -(g1 + g2 + g3);
+  let denom = w0 * dot(g0, g0) + w1 * dot(g1, g1) + w2 * dot(g2, g2) + w3 * dot(g3, g3) + 1.0e-8;
+  let lam = 1.2 * (j_min - J) / denom;
+  if (w0 > 0.0) { scatter_dx(idx.x, (lam * w0) * g0); }
+  if (w1 > 0.0) { scatter_dx(idx.y, (lam * w1) * g1); }
+  if (w2 > 0.0) { scatter_dx(idx.z, (lam * w2) * g2); }
+  if (w3 > 0.0) { scatter_dx(idx.w, (lam * w3) * g3); }
+}
+
+@compute @workgroup_size(64)
+fn tet_xpbd_step(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= params.n_verts) { return; }
+  let cnt = atomicExchange(&cnt_u32[i], 0u);
+  let b = i * 3u;
+  let ix = atomicExchange(&acc_i32[b], 0);
+  let iy = atomicExchange(&acc_i32[b + 1u], 0);
+  let iz = atomicExchange(&acc_i32[b + 2u], 0);
+  if (cnt == 0u || x0[i].w < 0.0) { return; }
+  var dx = (vec3<f32>(f32(ix), f32(iy), f32(iz)) * 1.0e-6) / sqrt(f32(cnt));
+  let dlen = length(dx);
+  if (dlen > 0.0025) {
+    dx = dx * (0.0025 / dlen);
+  }
+  let cur = x_work[i];
+  x_work[i] = vec4<f32>(cur.xyz + dx, cur.w);
+}
+
+@compute @workgroup_size(64)
+fn tet_xpbd_finalize(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= params.n_verts) { return; }
+  let xc = x_cand[i].xyz;
+  var delta = select(x_work[i].xyz - xc, vec3<f32>(0.0), x0[i].w < 0.0);
+  if (params.enable_room != 0u) {
+    let xw0 = xc + params.frame_offset_next.xyz;
+    var xw1 = xw0 + delta;
+    xw1.y = max(xw1.y, min(xw0.y, params.floor_y));
+    if (params.ceil_y > params.floor_y) {
+      xw1.y = min(xw1.y, max(xw0.y, params.ceil_y));
+    }
+    if (params.room_hx > 0.0) {
+      xw1.x = clamp(xw1.x, min(xw0.x, -params.room_hx), max(xw0.x, params.room_hx));
+    }
+    if (params.room_hz > 0.0) {
+      xw1.z = clamp(xw1.z, min(xw0.z, -params.room_hz), max(xw0.z, params.room_hz));
+    }
+    delta = xw1 - xw0;
+  }
+  let dlen = length(delta);
+  if (dlen > 0.007) {
+    delta = delta * (0.007 / dlen);
+  }
+  dir_or_disp[i] = vec4<f32>(delta, 0.0);
+  x_cand[i] = vec4<f32>(xc, length(delta));
+}
+
+@compute @workgroup_size(64)
+fn tet_xpbd_sync_x0(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let i = gid.x;
+  if (i >= params.n_verts) { return; }
+  let dat_frac = bitcast<f32>(atomicLoad(&cnt_u32[i]));
+  let w_next = clamp(dat_frac * dat_frac, 0.02, 1.0);
+  let xc = x_cand[i].xyz;
+  x_work[i] = vec4<f32>(xc, w_next);
+  let p0 = x0[i];
+  if (p0.w < 0.0) { return; }
+  x0[i] = vec4<f32>(xc, p0.w);
+}
+`;
+
 // Dedicated helper shader that ONLY runs via direct dispatchWorkgroups() and updates
 // the separate indirect_args buffer cleanly (zero Indirect|Storage conflict!).
 export const SHADER_DAT_DISPATCH = /* wgsl */ `
@@ -2308,6 +2496,73 @@ fn dat_update_pair_indirect() {
   indirect_args[19] = 1u; indirect_args[20] = 1u;
   indirect_args[21] = select(0u, params.n_stat_wg, continue_pred);
   indirect_args[22] = 1u; indirect_args[23] = 1u;
+}
+`;
+
+// GPU-resident adaptive-iteration early-exit gate (zero CPU roundtrip).
+// Uses params.frame_offset_next.w = scale_tol (m) and params.frame_step.w = grad_tol (N).
+// Writes into dedicated iter_indirect[0..17] (strictly separate from DAT indirect_args):
+//   [0..2] tet_forces, [3..5] vertex/dat (n_stat_wg), [6..8] nn_enc/upd (n_pool_wg),
+//   [9..11] nn_finish (n_fin_wg), [12..14] iter_vt, [15..17] iter_ee.
+export const SHADER_ITER_GATE = /* wgsl */ `
+${SIM_PARAMS_STRUCT}
+
+@group(0) @binding(0) var<uniform> params: SimParams;
+@group(0) @binding(1) var<storage, read> stat_and_ls: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> pair_counts: array<u32>;
+@group(0) @binding(3) var<storage, read_write> iter_indirect: array<u32>;
+@group(0) @binding(4) var<storage, read> fractions_u32: array<u32>;
+
+fn set_iter_active(enabled: bool) {
+  let ovf = (params.enable_dat != 0u) && (pair_counts[5] != 0u);
+  let run = enabled && !ovf;
+  let wg_tet = (params.n_tets + 63u) / 64u;
+  let wg_fin = (params.n_verts + 255u) / 256u;
+  let vt_wg = (pair_counts[0] + 255u) / 256u;
+  let ee_wg = (pair_counts[1] + 255u) / 256u;
+
+  iter_indirect[0]  = select(0u, wg_tet, run);          iter_indirect[1]  = 1u; iter_indirect[2]  = 1u;
+  iter_indirect[3]  = select(0u, params.n_stat_wg, run); iter_indirect[4]  = 1u; iter_indirect[5]  = 1u;
+  iter_indirect[6]  = select(0u, params.n_pool_wg, run); iter_indirect[7]  = 1u; iter_indirect[8]  = 1u;
+  iter_indirect[9]  = select(0u, wg_fin, run);          iter_indirect[10] = 1u; iter_indirect[11] = 1u;
+  iter_indirect[12] = select(0u, vt_wg, run);           iter_indirect[13] = 1u; iter_indirect[14] = 1u;
+  iter_indirect[15] = select(0u, ee_wg, run);           iter_indirect[16] = 1u; iter_indirect[17] = 1u;
+}
+
+@compute @workgroup_size(1)
+fn iter_gate_reset() {
+  set_iter_active(true);
+}
+
+@compute @workgroup_size(1)
+fn iter_gate_check() {
+  if (iter_indirect[6] == 0u) {
+    set_iter_active(false);
+    return;
+  }
+  let scale_tol = params.frame_offset_next.w;
+  let grad_tol = params.frame_step.w;
+  if (scale_tol <= 0.0 || grad_tol <= 0.0) {
+    set_iter_active(true);
+    return;
+  }
+  let ls = stat_and_ls[params.n_stat_wg].xyz;
+  let max_scale = max(exp(ls.x), max(exp(ls.y), exp(ls.z)));
+  var peak_g = 0.0;
+  var max_rpen = 0.0;
+  for (var w = 0u; w < params.n_stat_wg; w = w + 1u) {
+    peak_g = max(peak_g, stat_and_ls[w].x);
+    max_rpen = max(max_rpen, stat_and_ls[w].w);
+  }
+  // Never exit early while any vertex penetrates past a room plane by > 0.5 mm
+  // (local_rpen = body_radius - gap, body_radius = 2 mm; gentle floor rest has local_rpen <= 2.5 mm).
+  let converged = (max_rpen <= 0.0025) && (max_scale <= scale_tol) && (peak_g <= grad_tol);
+  set_iter_active(!converged);
+}
+
+@compute @workgroup_size(1)
+fn iter_gate_xpbd() {
+  set_iter_active(fractions_u32[params.n_verts + 2u] != 0u);
 }
 `;
 

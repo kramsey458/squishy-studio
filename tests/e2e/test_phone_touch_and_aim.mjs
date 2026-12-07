@@ -420,6 +420,39 @@ test("InputController fast flick (5 and 10 world units/s) delivers >= 90% speed 
     docTarget.dispatchEvent(new Event("visibilitychange"));
     assert.equal(ctrl2.buttons, 0, "hiding page releases grab cleanly");
     assert.equal(ctrl2.activePointerId, null);
+
+    // Room-bounds cursor guard: narrow upright phone room [-0.65, +0.65] must never draw a 3D cursor outside the right wall
+    const cursorCalls = [];
+    const narrowScene = {
+      ...scene,
+      roomMin: [-0.65, 0.0, -0.8],
+      roomMax: [0.65, 1.9, 0.8],
+      intersectViewPlane() {
+        // Point right of the +0.65 right wall
+        return [0.92, 0.4, 0.0];
+      },
+      updateLocalCursor(visible, worldPos, acting) {
+        cursorCalls.push({ visible, worldPos: worldPos ? worldPos.slice() : null, acting });
+      },
+    };
+    const ctrl3 = new InputController({
+      canvas,
+      scene: narrowScene,
+      state,
+      connection: { sendInput() {} },
+    });
+    ctrl3.pointerInside = true;
+    ctrl3.lastClientX = 900; // maps to ray.origin[0] > 0.1 -> rawHit x = +0.92 outside room
+    ctrl3.lastClientY = 500;
+    ctrl3.buttons = 0;
+    ctrl3._updateLocalCursor();
+    const hoverCall = cursorCalls[cursorCalls.length - 1];
+    assert.equal(hoverCall.visible, false, "hovering right of right wall must hide 3D cursor");
+    ctrl3.buttons = 1;
+    ctrl3._updateLocalCursor();
+    const actCall = cursorCalls[cursorCalls.length - 1];
+    assert.equal(actCall.visible, true, "acting keeps 3D cursor visible");
+    assert.ok(actCall.worldPos[0] <= 0.65 - 0.039, `acting cursor x (${actCall.worldPos[0]}) must stay inside right wall (0.65)`);
   } finally {
     globalThis.window = origWindow;
     globalThis.document = origDoc;

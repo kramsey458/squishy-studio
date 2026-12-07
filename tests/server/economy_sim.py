@@ -150,12 +150,18 @@ class Player:
     # -- actions --------------------------------------------------------
 
     def grab_fling(self, part: str, delta: tuple[float, float, float], ticks: int = 6) -> None:
-        """Grab ``part``, drag it by ``delta`` metres in ``ticks`` ticks, let go."""
+        """Grab ``part``, drag it by ``delta`` metres in ``ticks`` ticks, let go.
+
+        The drag stops 0.2 m inside the walls, as a player's drag does (Boop cannot be
+        dragged through a wall). In a narrow room the same gesture is shorter.
+        """
         v, p = self.part_vertex(part)
         self.send_input(p, buttons=BTN_ACT, tool=0, pick_vertex=v)
         self.tick(2)
         f = self.fwd
-        dl = np.asarray(delta, dtype=np.float64)
+        lo = np.asarray(self.core.caps.room_min, dtype=np.float64) + 0.2
+        hi = np.asarray(self.core.caps.room_max, dtype=np.float64) - 0.2
+        dl = np.clip(p + np.asarray(delta, dtype=np.float64), lo, hi) - p
         dl = dl - f * float(np.dot(dl, f))  # stay on the drag plane
         for k in range(1, ticks + 1):
             self.send_input(p + dl * (k / ticks), buttons=BTN_ACT, tool=0)

@@ -1,12 +1,14 @@
 // The force economy, client side: a pure view model with no DOM (docs/GAME.md).
 //
 // The server owns the money (SCENE.economy and the `reward` event, PROTOCOL.md
-// §6). This module only reads, formats and stores what the server sent:
+// §6 and §9). This module only reads, formats and stores what the server sent:
 // reward events become pop texts, SCENE.economy becomes the money line, the
-// next thing to buy, the records line, the ways found and the challenges.
-// The save blob is kept in localStorage and can go out and come in as text.
+// next two steps of the ramp, the goals, the rank, the record book, the ways
+// found. The save blob is kept in localStorage and can go out and come in as
+// text. Every word on screen is plain: no unit or word that a new player must
+// guess at (docs/GAME.md §10.7).
 
-import { EVENT_TYPE, REWARD_COMBO_SHIFT, REWARD_FLAG, REWARD_FRESH_SHIFT } from "./protocol.js";
+import { EVENT_TYPE, REWARD_COMBO_SHIFT, REWARD_FLAG, REWARD_FRESH_SHIFT, REWARD_TIER_SHIFT } from "./protocol.js";
 
 export const SAVE_STORAGE_KEY = "squishy_economy_v1";
 export const SAVE_BACKUP_KEY = "squishy_economy_v1_backup";
@@ -16,7 +18,7 @@ export const SAVE_FORMAT = "squishy-economy";
 /** Names for the shop and the tool bar. A tool missing here shows its id name. */
 export const ITEM_NAMES = Object.freeze({
   grab: "Grab",
-  poke: "Poke",
+  poke: "Slap",
   pin: "Nail",
   ball: "Ball",
   crate: "Crate",
@@ -45,19 +47,72 @@ export function itemName(name) {
 // Formatting (real units)
 // ---------------------------------------------------------------------------
 
-/** @param {number} cents */
+/**
+ * A number in short form, with no end: 7, 950, 1.2k, 34k, 5.6M, 1.2B, 3.4T, then 1.2e15.
+ * The same rule as server/ramp.py short_number.
+ */
+export function shortNumber(v) {
+  const x = Number(v);
+  if (!Number.isFinite(x)) return "0";
+  const a = Math.abs(x);
+  if (a < 10) return String(Math.round(x * 100) / 100);
+  if (a < 1000) return String(Math.round(x));
+  for (const [div, suffix] of [
+    [1e3, "k"],
+    [1e6, "M"],
+    [1e9, "B"],
+    [1e12, "T"],
+  ]) {
+    const y = x / div;
+    if (Math.abs(y) < 999.5) {
+      return (Math.abs(y) < 10 ? String(Math.round(y * 10) / 10) : String(Math.round(y))) + suffix;
+    }
+  }
+  return x.toExponential(1).replace("e+", "e");
+}
+
+/** Money: $0.42, $12.40, $950.00, $1,234, then short: $12k, $5.6M, $1.2B. */
 export function formatMoney(cents, currency = "$") {
   const c = Math.max(0, Math.round(Number(cents) || 0));
   const dollars = c / 100;
-  if (dollars >= 1000) {
-    return `${currency}${Math.floor(dollars).toLocaleString("en-US")}`;
-  }
-  return `${currency}${dollars.toFixed(2)}`;
+  if (dollars < 1000) return `${currency}${dollars.toFixed(2)}`;
+  if (dollars < 10000) return `${currency}${Math.floor(dollars).toLocaleString("en-US")}`;
+  return `${currency}${shortNumber(dollars)}`;
 }
 
-/** Whole dollars, for prices. */
+/** Whole dollars, for prices: $40, $1,234, $12k. */
 export function formatPrice(dollars, currency = "$") {
-  return `${currency}${Math.round(Number(dollars) || 0).toLocaleString("en-US")}`;
+  const d = Math.max(0, Math.round(Number(dollars) || 0));
+  if (d < 10000) return `${currency}${d.toLocaleString("en-US")}`;
+  return `${currency}${shortNumber(d)}`;
+}
+
+/**
+ * A measured value in its unit, plain: "1,600 N", "11.4 m/s", "2.3 s", "85%", "$25", "42 m", "4 hits".
+ * Big values go short: "120k N", "1.2k m".
+ */
+export function formatValue(value, unit = "") {
+  const v = Math.max(0, Number(value) || 0);
+  switch (unit) {
+    case "N":
+      return v < 100000 ? `${Math.round(v).toLocaleString("en-US")} N` : `${shortNumber(v)} N`;
+    case "m/s":
+      return v < 1000 ? `${v.toFixed(1)} m/s` : `${shortNumber(v)} m/s`;
+    case "N·s":
+      return v < 10 ? `${v.toFixed(1)} N·s` : v < 10000 ? `${Math.round(v)} N·s` : `${shortNumber(v)} N·s`;
+    case "s":
+      return v < 1000 ? `${v.toFixed(1)} s` : `${shortNumber(v)} s`;
+    case "m":
+      return v < 10 ? `${v.toFixed(1)} m` : `${shortNumber(v)} m`;
+    case "%":
+      return `${Math.round(v * 100)}%`;
+    case "$":
+      return formatMoney(v * 100);
+    case "":
+      return shortNumber(v);
+    default:
+      return `${v < 10 && !Number.isInteger(v) ? v.toFixed(1) : shortNumber(Math.round(v))} ${unit}`;
+  }
 }
 
 /** @param {number} n newtons */
@@ -82,7 +137,7 @@ export function formatSeconds(s) {
   return `${Math.max(0, Number(s) || 0).toFixed(1)} s`;
 }
 
-/** One record value in its unit: force_n 4422 -> "4.4 kN". */
+/** One record value in its unit (old records line): force_n 4422 -> "4.4 kN". */
 export function formatRecord(key, value) {
   switch (key) {
     case "force_n":
@@ -127,9 +182,12 @@ export const RECORD_LABELS = Object.freeze({
  */
 export function decodeReward(ev) {
   const a = ev.a >>> 0;
-  const reasons = a & 0xffff;
+  const reasons = a & 0x1fff;
   let kind = "hit";
-  if (reasons & REWARD_FLAG.PUSH) kind = "push";
+  if (reasons & REWARD_FLAG.RANK) kind = "rank";
+  else if (reasons & REWARD_FLAG.GOAL) kind = "goal";
+  else if (reasons & REWARD_FLAG.STAR) kind = "star";
+  else if (reasons & REWARD_FLAG.PUSH) kind = "push";
   else if (reasons & REWARD_FLAG.STRETCH) kind = "stretch";
   else if (reasons & REWARD_FLAG.TEAR) kind = "tear";
   else if (!(reasons & REWARD_FLAG.HIT) && reasons & REWARD_FLAG.AIR) kind = "flight";
@@ -140,6 +198,9 @@ export function decodeReward(ev) {
     reasons,
     amountCents: Math.round((Number(ev.magnitude) || 0) * 100),
     balanceCents: ev.b >>> 0,
+    // The balance field holds at most 0xFFFFFFFF cents; above it the client adds the amount (PROTOCOL.md §9).
+    balanceSaturated: ev.b >>> 0 === 0xffffffff,
+    size: (a >>> REWARD_TIER_SHIFT) & 7,
     combo: (a >>> REWARD_COMBO_SHIFT) & 0xff,
     fresh: ((a >>> REWARD_FRESH_SHIFT) & 0xff) / 255,
     force: Number(ev.param) || 0,
@@ -167,27 +228,38 @@ export function decodeReward(ev) {
   return out;
 }
 
+/** The words of the hit sizes 0..7 (SCENE.economy.ramp.sizes gives the same words). */
+export const HIT_SIZE_WORDS = Object.freeze(["Bump", "Hit", "Good hit", "Hard hit", "Big hit", "Huge hit", "Massive hit", "Mega hit"]);
+
 /**
- * The text of a pop at the impact point: "+$1.20 · 3.4 kN" and its tags.
+ * The text of a pop at the impact point, in plain words: "+$1.20 Hard hit" and
+ * its tags ("first time", "best ever", "combo ×3", "in the air").
  * @param {ReturnType<typeof decodeReward>} r
+ * @param {string} [currency]
+ * @param {readonly string[]} [words] the hit size words
  */
-export function popText(r, currency = "$") {
-  let main = `+${formatMoney(r.amountCents, currency)}`;
-  if (r.kind === "hit" || r.kind === "push") {
-    if (r.force > 0) main += ` · ${formatForce(r.force)}`;
-  } else if (r.kind === "stretch") {
-    main += ` · stretch ${Math.round(r.stretch * 100)}%`;
-  } else if (r.kind === "tear") {
-    main += ` · tear ${(r.area * 1e4).toFixed(1)} cm²`;
-  }
+export function popText(r, currency = "$", words = HIT_SIZE_WORDS) {
+  const main = `+${formatMoney(r.amountCents, currency)}`;
+  let word = "";
+  if (r.kind === "hit" || r.kind === "push") word = words[r.size] || words[0] || "";
+  // A stretch in words, not in percent of the tear limit (a number a new player cannot read).
+  else if (r.kind === "stretch") word = r.stretch >= 0.95 ? "Huge stretch" : r.stretch >= 0.8 ? "Big stretch" : "Stretch";
+  else if (r.kind === "tear") word = "Tear";
+  else if (r.kind === "flight") word = "Flight";
+  else if (r.kind === "goal") word = "Goal done";
+  else if (r.kind === "star") word = "New star";
+  else if (r.kind === "rank") word = "Rank up";
   const tags = [];
-  if (r.isNew) tags.push("new");
-  if (r.isRecord) tags.push("record");
-  if (r.reasons & REWARD_FLAG.COMBO && r.combo >= 2) tags.push(`×${r.combo}`);
-  if (r.reasons & REWARD_FLAG.AIR) tags.push("air");
-  if (r.idle) tags.push("idle");
-  else if (r.tired) tags.push("again");
-  return { main, tags };
+  const prize = r.kind === "goal" || r.kind === "star" || r.kind === "rank";
+  if (!prize) {
+    if (r.isNew) tags.push("first time");
+    if (r.isRecord) tags.push("best ever");
+    if (r.reasons & REWARD_FLAG.COMBO && r.combo >= 2) tags.push(`combo ×${r.combo}`);
+    if (r.reasons & REWARD_FLAG.AIR && (r.kind === "hit" || r.kind === "push")) tags.push("in the air");
+    if (r.idle) tags.push("idle: less pay");
+    else if (r.tired) tags.push("same again: less pay");
+  }
+  return { main, word, tags, size: prize ? 5 : r.size };
 }
 
 // ---------------------------------------------------------------------------
@@ -361,7 +433,8 @@ export class EconomyModel {
   applyEvent(ev) {
     if (!ev || ev.type !== EVENT_TYPE.REWARD) return null;
     const r = decodeReward(ev);
-    this.balanceCents = r.balanceCents;
+    this.balanceCents = r.balanceSaturated ? this.balanceCents + r.amountCents : r.balanceCents;
+    r.balanceCents = this.balanceCents;
     this.lastReward = r;
     return r;
   }
@@ -394,6 +467,12 @@ export class EconomyModel {
   nextLine() {
     if (!this.data) return "";
     if (!this.active) return "Sandbox: free play. Money is off.";
+    const steps = this.nextSteps();
+    if (steps.length) {
+      const s = steps[0];
+      if (s.affordable) return `Next: ${s.label} ${formatPrice(s.price, this.currency)}. Tap it to buy.`;
+      return `Next: ${s.label} ${formatPrice(s.price, this.currency)}. Need ${formatMoney(s.needCents, this.currency)} more.`;
+    }
     const n = this.next();
     const c = this.currency;
     if (!n) {
@@ -414,9 +493,102 @@ export class EconomyModel {
     if (!it) return "";
     const c = this.currency;
     const price = formatPrice(it.price, c);
+    if (it.available === false) return `${itemName(it.name)} comes in a later version.`;
     const need = Math.max(0, Math.round(it.price * 100) - this.balanceCents);
-    const tail = need > 0 ? `Need ${formatMoney(need, c)} more.` : "Tap again to buy.";
-    return `${itemName(it.name)}, ${price}. ${it.hint || ""} ${tail}`.replace(/\s+/g, " ").trim();
+    const tail = need > 0 ? `You need ${formatMoney(need, c)} more. Hit Boop to earn it.` : "Tap again to buy it.";
+    return `${itemName(it.name)} costs ${price}. ${it.hint || ""} ${tail}`.replace(/\s+/g, " ").trim();
+  }
+
+  // -- the ramp (SCENE.economy.ramp, PROTOCOL.md §9) ------------------------
+
+  /** The raw ramp object, or null (an old server sends none). */
+  ramp() {
+    const rp = this.data?.ramp;
+    return rp && typeof rp === "object" ? rp : null;
+  }
+
+  sizeWords() {
+    const sz = this.ramp()?.sizes;
+    if (Array.isArray(sz) && sz.length) return sz.map((x) => String(x.word || ""));
+    return HIT_SIZE_WORDS;
+  }
+
+  /** The next two things to buy (cheapest first), with what is missing. */
+  nextSteps() {
+    const rp = this.ramp();
+    const raw = Array.isArray(rp?.next_steps) ? rp.next_steps : [];
+    return raw.map((s) => {
+      const priceCents = Math.round(Number(s.price) * 100);
+      const needCents = Math.max(0, priceCents - this.balanceCents);
+      const isTool = s.type === "tool";
+      const label = isTool ? itemName(s.name) : `${s.name}${s.level ? ` (level ${s.level})` : ""}`;
+      return {
+        ...s,
+        label,
+        priceCents,
+        needCents,
+        affordable: needCents === 0,
+        frac: priceCents > 0 ? Math.min(1, this.balanceCents / priceCents) : 1,
+      };
+    });
+  }
+
+  /** Rank, push points and how far to the next rank (0..1). */
+  rankInfo() {
+    const r = this.ramp()?.rank;
+    if (!r) return null;
+    const span = Math.max(1e-9, Number(r.next_at) - Number(r.at));
+    return {
+      rank: Number(r.rank) || 0,
+      frac: Math.max(0, Math.min(1, (Number(r.push) - Number(r.at)) / span)),
+      toNext: Math.max(0, Number(r.next_at) - Number(r.push)),
+    };
+  }
+
+  /** The goals, with their progress in plain words. */
+  goals() {
+    const g = this.ramp()?.goals;
+    if (!Array.isArray(g)) return [];
+    return g.map((x) => {
+      const need = Number(x.need) || 1;
+      const have = Math.max(0, Math.min(need, Number(x.have) || 0));
+      const unit = typeof x.unit === "string" ? x.unit : "";
+      const progress = x.family === "reach" ? `${formatValue(have, unit)} of ${formatValue(need, unit)}` : `${Math.floor(have)} of ${need}`;
+      return { ...x, have, need, frac: have / need, progress };
+    });
+  }
+
+  goalPrizeCents() {
+    return Math.max(0, Number(this.ramp()?.goal_prize_cents) || 0);
+  }
+
+  /** The record book: each entry with its best, its stars and the next star. */
+  book() {
+    const b = this.ramp()?.book;
+    if (!Array.isArray(b)) return [];
+    return b.map((row) => {
+      const unit = typeof row.unit === "string" ? row.unit : "";
+      const next = row.next === null || row.next === undefined ? null : Number(row.next);
+      const prev = Number(row.prev) || 0;
+      const best = Number(row.best) || 0;
+      const frac = next === null ? 1 : Math.max(0, Math.min(1, (best - prev) / Math.max(1e-9, next - prev)));
+      return {
+        ...row,
+        unit,
+        bestText: best > 0 ? formatValue(best, unit) : "not yet",
+        nextText: next === null ? "" : formatValue(next, unit),
+        frac,
+      };
+    });
+  }
+
+  upgrades() {
+    const u = this.ramp()?.upgrades;
+    return Array.isArray(u) ? u : [];
+  }
+
+  payPerMinCents() {
+    return Math.max(0, Number(this.ramp()?.pay_per_min_cents) || 0);
   }
 
   records() {
