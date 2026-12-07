@@ -741,3 +741,24 @@ export function isEmptyDoubleTap(opts) {
   return Math.hypot(x - prevTap.x, y - prevTap.y) <= DOUBLE_TAP_MAX_DIST_PX;
 }
 
+/**
+ * How the charge ring of a charged throw looks. The charge comes from the server
+ * (marker kind 6, docs/PROTOCOL.md section 8.3). The client never measures the hold.
+ * @param {number} charge 0 to 1
+ * @param {number} speedMps the launch speed at this charge (m/s)
+ * @returns {{sweep: number, color: string, width: number, full: boolean, label: string}}
+ */
+export function chargeRingStyle(charge, speedMps) {
+  const c = Number.isFinite(charge) ? Math.max(0, Math.min(1, charge)) : 0;
+  const full = c >= 0.995;
+  // Amber at the start, red at full charge.
+  const hue = Math.round(42 - 42 * c);
+  const speed = Number.isFinite(speedMps) && speedMps > 0 ? Math.round(speedMps) : 0;
+  return {
+    sweep: c * Math.PI * 2,
+    color: `hsl(${hue}, 92%, ${full ? 48 : 52}%)`,
+    width: full ? 6 : 4.5,
+    full,
+    label: speed > 0 ? `${speed} m/s` : "",
+  };
+}

@@ -20,6 +20,7 @@ import {
   isEmptyDoubleTap,
   isQuickTap,
   stepTwoFingerSession,
+  chargeRingStyle,
 } from "./controls_logic.js";
 import { PseudoHapticsController } from "./pseudo_haptics.js";
 import {
@@ -437,6 +438,50 @@ export class InputController {
   }
 
   /**
+   * The charge of a charged throw, as a ring that fills at the aimed point.
+   * The value is the server's (marker kind 6): this draws it and decides nothing.
+   * @param {CanvasRenderingContext2D} ctx
+   */
+  _drawChargeRing(ctx) {
+    const markers = this.state.interpMarkers || this.state.currSnap?.markers;
+    if (!markers || !markers.length) return;
+    for (const m of markers) {
+      if (m.kind !== MARKER_KIND.CHARGE) continue;
+      const sp = this.scene.projectToScreen(m.point[0], m.point[1], m.point[2]);
+      if (!sp || !Number.isFinite(sp.x) || !Number.isFinite(sp.y)) continue;
+      const st = chargeRingStyle(m.target[0], m.target[1]);
+      const r = 22;
+      ctx.save();
+      // The track of the ring.
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(15, 23, 42, 0.28)";
+      ctx.lineWidth = st.width + 3;
+      ctx.stroke();
+      // The filled part, from the top, clockwise.
+      if (st.sweep > 0.001) {
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, r, -Math.PI / 2, -Math.PI / 2 + st.sweep);
+        ctx.strokeStyle = st.color;
+        ctx.lineWidth = st.width;
+        ctx.lineCap = "round";
+        ctx.stroke();
+      }
+      if (st.label) {
+        ctx.font = "700 13px system-ui, -apple-system, 'Segoe UI', sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "bottom";
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+        ctx.strokeText(st.label, sp.x, sp.y - r - 8);
+        ctx.fillStyle = st.full ? "#b91c1c" : "#7c2d12";
+        ctx.fillText(st.label, sp.x, sp.y - r - 8);
+      }
+      ctx.restore();
+    }
+  }
+
+  /**
    * Draw active nail marker halos and predicted ballistic arc/reticle for prop tools
    * (Ball / Crate / Bowling) onto the 2D overlay canvas.
    * @param {CanvasRenderingContext2D} ctx
@@ -446,6 +491,7 @@ export class InputController {
   drawPropAimOverlay(ctx, width, height) {
     ctx.clearRect(0, 0, width, height);
     this._drawNailOverlayMarkers(ctx);
+    this._drawChargeRing(ctx);
     if (!PROP_THROW_TOOLS.has(this.activeTool) || this.camDragMode) return;
     const isActing = (this.buttons & BTN.ACT) !== 0;
     // Show subtle hover reticle on mouse before click; full bright arc while pressing/holding
@@ -576,7 +622,6 @@ export class InputController {
     ctx.arc(endSp.x, endSp.y, 3, 0, Math.PI * 2);
     ctx.fillStyle = accent;
     ctx.fill();
-    // Charge ring slot: server-driven prop charge (0..1) renders as an outer arc at (endSp.x, endSp.y, ringR + 6)
     ctx.restore();
   }
 

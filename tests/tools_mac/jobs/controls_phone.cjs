@@ -689,12 +689,20 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
     const pullPt = { x: bRip.cx - (bRip.maxX - bRip.minX) * 0.12, y: bRip.cy };
     await touchTap(cdp, page, pinPt.x, pinPt.y, 55, 480);
     await page.waitForTimeout(160);
+    let ripNailPlaced = (await page.evaluate(() => window.__squishy.getPinMarkers())).length > 0;
+    if (!ripNailPlaced) {
+      // The first tap can miss the small body at this zoom: tap the middle of the body.
+      await touchTap(cdp, page, bRip.cx, bRip.minY + (bRip.maxY - bRip.minY) * 0.45, 55, 482);
+      await page.waitForTimeout(180);
+      ripNailPlaced = (await page.evaluate(() => window.__squishy.getPinMarkers())).length > 0;
+    }
     // Pan camera slightly left so dragging to the far-left edge pulls >0.8 m horizontally (zero ceiling block!)
     await twoFingerGesture(cdp, page, [120, 260], [190, 260], [260, 260], [330, 260], 6, 15);
     await page.waitForTimeout(80);
     const bRipAfterPan = await page.evaluate(() => window.__squishy.getBodyScreenBounds(0));
     const pullStart = { x: bRipAfterPan.cx - 8, y: bRipAfterPan.cy };
     const rewBeforeRip = await page.evaluate(() => window.__ctlRewards.length);
+    const ripNailBeforePull = (await page.evaluate(() => window.__squishy.getPinMarkers())).length > 0;
     let rippedOut = false;
     let ripMaxStretchMm = 0;
     await cdp.send("Input.dispatchTouchEvent", {
@@ -716,7 +724,8 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
       const pins = await page.evaluate(() => window.__squishy.getPinMarkers());
       if (pins.length > 0) ripMaxStretchMm = Math.max(ripMaxStretchMm, pins[0].stretchMm);
       else {
-        rippedOut = true;
+        // A rip-out counts only when a nail was there at the start of the pull.
+        rippedOut = ripNailBeforePull;
         break;
       }
     }
@@ -751,6 +760,8 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
       remove_pass: nailRemovePass,
       remove_trials: TRIALS,
       rip_out_ok: rippedOut,
+      rip_nail_placed: ripNailPlaced,
+      rip_nail_before_pull: ripNailBeforePull,
       rip_max_stretch_mm: ripMaxStretchMm,
       rip_reward_fired: ripRewardInfo.nRewards > 0,
       rip_reward_cents: ripRewardInfo.totalCents,
@@ -1035,12 +1046,16 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
       const cam = window.__squishy.getCameraState();
       const vw = window.innerWidth;
       const vh = window.innerHeight;
+      const room = window.__squishy.hello && window.__squishy.hello.room;
+      const rmin = room ? room.min : [-1.2, 0.0, -0.8];
+      const rmax = room ? room.max : [1.2, 2.0, 0.8];
       const corners = [
-        [-1.2, 0.0, -0.8],
-        [1.2, 0.0, -0.8],
-        [-1.2, 0.0, 0.8],
-        [1.2, 0.0, 0.8],
+        [rmin[0], rmin[1], rmin[2]],
+        [rmax[0], rmin[1], rmin[2]],
+        [rmin[0], rmin[1], rmax[2]],
+        [rmax[0], rmin[1], rmax[2]],
       ];
+      const halfWidth = Math.max(Math.abs(rmin[0]), Math.abs(rmax[0]));
       const projected = corners.map(([x, y, z]) => {
         const p = window.__squishy.projectWorldPoint(x, y, z);
         const inside = p.x >= 0 && p.x <= vw && p.y >= 0 && p.y <= vh;
@@ -1050,13 +1065,15 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
       const halfFovVRad = ((cam.fov || 45) * Math.PI) / 360;
       const aspect = vw / vh;
       const halfFovHRad = Math.atan(Math.tan(halfFovVRad) * aspect);
-      const neededRadiusForFullFloor = Number((1.2 / Math.tan(halfFovHRad) + 0.85).toFixed(2));
+      const neededRadiusForFullFloor = Number((halfWidth / Math.tan(halfFovHRad) + 0.85).toFixed(2));
       return {
         pass: allInside,
         max_radius_m: Number(cam.radius.toFixed(3)),
         fov_deg: cam.fov,
         aspect: Number(aspect.toFixed(4)),
         needed_radius_for_full_floor_m: neededRadiusForFullFloor,
+        room_min: rmin,
+        room_max: rmax,
         floor_corners: projected,
       };
     });

@@ -1072,6 +1072,12 @@ export class MarkerPoolRig {
         continue;
       }
       const m = markers[i];
+      if (m.kind === MARKER_KIND.CHARGE) {
+        // The charge of a charged throw is a 2D ring on the aim overlay (input.js), not a 3D gizmo.
+        // Its target field holds numbers (charge, speed, hold time), not a point.
+        slot.root.visible = false;
+        continue;
+      }
       slot.root.visible = true;
       slot.nailGroup.visible = false;
       slot.tetherGroup.visible = false;

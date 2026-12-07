@@ -21,6 +21,7 @@ import {
   isQuickTap,
   isToolMergedOutOfPalette,
   stepTwoFingerSession,
+  chargeRingStyle,
 } from "../../client/src/controls_logic.js";
 import { InputController } from "../../client/src/input.js";
 import { MARKER_KIND } from "../../client/src/protocol.js";
@@ -392,4 +393,25 @@ test("InputController touch: Hand tap pokes cleanly, simultaneous pinch zooms wi
     globalThis.window = origWindow;
     globalThis.document = origDoc;
   }
+});
+
+test("chargeRingStyle: the ring follows the server's charge and never invents one", () => {
+  const zero = chargeRingStyle(0, 5.8);
+  assert.equal(zero.sweep, 0);
+  assert.equal(zero.full, false);
+  assert.equal(zero.label, "6 m/s");
+  const half = chargeRingStyle(0.5, 18.9);
+  assert.ok(Math.abs(half.sweep - Math.PI) < 1e-9);
+  assert.equal(half.label, "19 m/s");
+  const full = chargeRingStyle(1, 32);
+  assert.ok(Math.abs(full.sweep - Math.PI * 2) < 1e-9);
+  assert.equal(full.full, true);
+  assert.ok(full.width > half.width);
+  assert.equal(full.label, "32 m/s");
+  // Out-of-range and missing values stay inside the ring.
+  assert.equal(chargeRingStyle(7, 32).sweep, Math.PI * 2);
+  assert.equal(chargeRingStyle(-1, 32).sweep, 0);
+  assert.equal(chargeRingStyle(NaN, NaN).sweep, 0);
+  assert.equal(chargeRingStyle(0.3, 0).label, "");
+  assert.equal(MARKER_KIND.CHARGE, 6);
 });
