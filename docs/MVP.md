@@ -61,6 +61,8 @@ minutes and wants one more run. Stand-in physics, labelled as such.
 | 4 | A clean screen: no text and no numbers over the play space | in build |
 | 5 | A clean sound: crisp, tied to contact, with a budget against spam | in build |
 | 6 | A first-play guide of three steps, and a save that survives a reload | live |
+| 7 | The room with no felt caps: every tool and prop goes far past sane force and speed, with one very high safety limit (the owner: "the absurdity is the fun") | in build |
+| 8 | The room builder: a room size set by the player with a smooth side scroll, and placed pieces (walls, pegs, spikes, bouncy pads, fans), all free and saved | in build |
 
 The limb switch is in the build as it is (off by default). It gets no more
 work before the MVP. It joins only if it joins with no conflict.
@@ -103,7 +105,7 @@ Three lanes. A new lane needs the owner's word.
 
 | Lane | What | Who | Rule |
 |---|---|---|---|
-| 1. The MVP line | parts 2 to 5, joined on one branch, live at each join | Claude sessions, the orchestrator joins and checks | at most three sessions at once |
+| 1. The MVP line | parts 2 to 5, joined on one branch, live at each join | Claude sessions, the orchestrator joins and checks | at most four sessions at once (the room builder came by the owner's word) |
 | 2. Real physics | M1 on the real solver; the real solver in the browser, the wall hit first | the M1 session; big dawg | runs in the background, never blocks lane 1, costs the orchestrator only the reading of reports. No second Range screen before the owner has played slice 1 |
 | 3. Training | the night ladder | big dawg owns it | the GPU when nothing higher needs it |
 
@@ -133,6 +135,8 @@ The Range is half of the essence, so it waits for nothing.
 2. The room with no money (pay, pops, ranks, goals and the strip removed,
    every toy free) joins when it is ready and clean. It is never a condition
    for step 1.
+   The room with no felt caps and the room builder (parts 7 and 8, asked by
+   the owner) join the same way, each when ready.
 3. One feel pass on the live candidate at 390x844, by script: the time from
    the stop of a run to the next launch is 3 seconds or less, a buy shows on
    the next run, and no text is over the play space.
