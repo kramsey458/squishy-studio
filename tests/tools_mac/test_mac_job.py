@@ -372,3 +372,12 @@ def test_clean_passes_the_prefix_and_refuses_a_bad_one(monkeypatch):
     assert words[words.index("--prefix") + 1] == "neon-phone-"
     with pytest.raises(SystemExit):
         mj.build_parser().parse_args(["clean", "--prefix", "x; rm -rf ~"])
+
+
+def test_clean_with_no_prefix_is_refused_and_calls_nothing(monkeypatch):
+    fake = FakeSSH()
+    monkeypatch.setattr(mj, "RUN", fake)
+    args = mj.build_parser().parse_args(["clean", "--mac", "m6", "--older-than-hours", "0"])
+    assert mj.cmd_clean(args) == 2
+    assert fake.calls == []
+

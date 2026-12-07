@@ -518,12 +518,20 @@ def cmd_stop(a) -> int:
 
 
 def _prefix(s: str) -> str:
+    if s == "":
+        return s  # no prefix given: cmd_clean refuses it unless --all-sessions is set
     if not re.fullmatch(r"[a-z0-9-]{1,40}", s):
         raise argparse.ArgumentTypeError("a prefix is 1 to 40 of [a-z0-9-]")
     return s
 
 
 def cmd_clean(a) -> int:
+    if not (a.prefix or a.all_sessions or a.everything):
+        # Several sessions share the helper computers. A clean with no prefix deleted results that
+        # another session had not fetched yet (2026-12-06), so it is refused.
+        emit({"ok": False, "why": "give --prefix <start of your job names> (or --all-sessions if every "
+                                  "session's finished jobs may go)"})
+        return 2
     code = 0
     for m in ([a.mac] if a.mac else ORDER):
         args = ["--older-than-hours", a.older_than_hours]
@@ -1224,6 +1232,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--everything", action="store_true", help="all of ~/boop (no job of ours may run)")
     p.add_argument("--prefix", default="", type=_prefix,
                    help="only finished jobs whose name starts with this: use it to delete only your own jobs")
+    p.add_argument("--all-sessions", action="store_true",
+                   help="the finished jobs of every session (their results may not be fetched yet)")
     return ap
 
 
