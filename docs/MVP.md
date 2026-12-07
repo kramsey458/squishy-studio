@@ -1,6 +1,6 @@
 # The MVP: one loop that is fun
 
-Status: draft 7 of 2026-12-07. It has big dawg's review, the owner's decision
+Status: draft 8 of 2026-12-07. It has big dawg's review, the owner's decision
 that the play room pays no money, and the owner's core identity of the Range. This page is the plan of record
 until the MVP is live. `docs/ROADMAP.md` is the long view; where the two
 disagree, this page wins.
@@ -89,10 +89,13 @@ The same thing as rules:
    runs, an instant retry, a buy that shows on the next run. Only ideas
    carry over, never names, art, text or tables.
 
+How the first slice is built is in `docs/RANGE.md`, the design of record
+after two rounds of discussion between the orchestrator and big dawg.
+
 The orchestrator's readings (the owner can change each one):
 
-- A failed run costs nothing but the run: the retry is instant and a buy is
-  never taken away.
+- A failed run costs nothing: every launch pays, the retry is instant and a
+  buy is never taken away. Only a whole Boop clears a stage.
 - "Dies" is a knock-out in Boop's own style, with no gore. A lost limb pops
   off and is back on the next run.
 - The goal's need and Boop's limit show as meters on the barrier and at the
@@ -104,13 +107,14 @@ The orchestrator's readings (the owner can change each one):
 
 ## What the MVP is
 
-One web page, phone first, where a new player with no help has fun for 10
+One web page for a desktop browser (the owner, 2026-12-07: "dont worry about
+phone for now its a waste of resources"), where a new player with no help has fun for 10
 minutes and wants one more run. Stand-in physics, labelled as such.
 
 | # | Part | State |
 |---|---|---|
 | 1 | The room: Hand (grab, throw), Slap, Nail and stretch, three props with a slingshot throw, four materials, a body that gets up again | live |
-| 2 | The Range, slice 1: the first levels made by hand (targets and barriers with a stated force), two launch mechanisms to pick from (the slingshot and one more), spread and tuck in the air, a durability limit for each body part with a knock-out or a lost limb above it, first gear (helmet, kneepads and one more), a power ladder, a run card of three items (the result against the goal, the pay with the next buy as one tap, "Again") | in build, redirected from the distance game |
+| 2 | The Range, slice 1 (`docs/RANGE.md`): a Stunt Track of six rigs made by hand that ends in the Big Wall, the Sling and the Spring Cannon, a helmet, kneepads and a chest pad in two tiers each, the crush and tear limits of each body part with a knock-out or a limb pop above them, pay on every launch, a run card of three items | in build |
 | 3 | One wallet, on the Range only. The next buy is one tap on the run card. The room pays nothing and shows no money | in build |
 | 4 | A clean screen: no text and no numbers over the play space | in build |
 | 5 | A clean sound: crisp, tied to contact, with a budget against spam | in build |
@@ -132,12 +136,12 @@ quiet money display (motes to the pill, a log at the side) moves to the Range.
    on the next run (a harder hit that Boop survives, or a stronger launch).
    On each level a launch that is too weak fails the goal, and a launch that
    is too hard knocks Boop out or costs a limb. Both are tested.
-2. The page loads with 0 console errors at 390x844, 844x390 and 1280x720, and
+2. The page loads with 0 console errors at 1280x720 and 1920x1080, and
    holds 60 frames a second on the stand-in.
 3. The tests pass on a clean export.
 4. Default settings: no text node appears over the play space in play, and the
    sound budget holds.
-5. The owner plays it on his phone and says that it is fun. Only he can give
+5. The owner plays it and says that it is fun. Only he can give
    this one. His notes then make the next list.
 
 ## Not in the MVP
@@ -176,7 +180,7 @@ Four lanes. A new lane needs the owner's word.
 4. A new idea goes on the list "After the MVP". It does not become a session,
    unless the owner asks for it.
 5. Checks at a join: tests on a clean export, 0 console errors, one look at
-   the phone screen, one live check. Nothing more.
+   the desktop screen, one live check. No phone checks for now. Nothing more.
 6. A report to the owner says what he can play, what changed in the feel, and
    what failed. No gate tables.
 7. Each brief answers one question first: does this make Boop's body more fun
@@ -194,7 +198,7 @@ The Range is half of the essence, so it waits for nothing.
    for step 1.
    The room with no felt caps and the room builder (parts 7 and 8, asked by
    the owner) join the same way, each when ready.
-3. One feel pass on the live candidate at 390x844, by script: the time from
+3. One feel pass on the live candidate at 1280x720, by script: the time from
    the stop of a run to the next launch is 3 seconds or less, a buy shows on
    the next run, and no text is over the play space.
 4. The owner plays. His notes decide what comes next.

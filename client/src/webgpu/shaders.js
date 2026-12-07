@@ -253,6 +253,8 @@ ${SIM_PARAMS_STRUCT}
 var<workgroup> sm_mv: array<vec4<f32>, 64>;
 var<workgroup> sm_vmin: array<vec3<f32>, 64>;
 var<workgroup> sm_vmax: array<vec3<f32>, 64>;
+var<workgroup> sm_xmin: array<vec3<f32>, 64>;
+var<workgroup> sm_xmax: array<vec3<f32>, 64>;
 
 @compute @workgroup_size(64)
 fn prepare_substep(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -300,19 +302,25 @@ fn finish_substep(
   var mv = vec4<f32>(0.0);
   var vmin = vec3<f32>(1.0e30);
   var vmax = vec3<f32>(-1.0e30);
+  var xmin = vec3<f32>(1.0e30);
+  var xmax = vec3<f32>(-1.0e30);
   if (valid) {
     let p0 = x0[i];
     var v_out = vel[i].xyz;
+    var x_out = p0.xyz;
     if (!overflowed) {
       let xc = x_cand[i].xyz;
       v_out = (xc - p0.xyz) / params.dt;
       vel[i] = vec4<f32>(v_out, vel[i].w);
       x0[i] = vec4<f32>(xc, p0.w);
+      x_out = xc;
     }
     let m = inertial[i].w;
     mv = vec4<f32>(v_out * m, m);
     vmin = v_out;
     vmax = v_out;
+    xmin = x_out;
+    xmax = x_out;
   }
   if (i == 0u && !overflowed) {
     pair_counts[7] = pair_counts[7] + 1u;
@@ -321,6 +329,8 @@ fn finish_substep(
   sm_mv[l] = mv;
   sm_vmin[l] = vmin;
   sm_vmax[l] = vmax;
+  sm_xmin[l] = xmin;
+  sm_xmax[l] = xmax;
   workgroupBarrier();
 
   for (var s = 32u; s > 0u; s = s >> 1u) {
@@ -328,15 +338,19 @@ fn finish_substep(
       sm_mv[l] = sm_mv[l] + sm_mv[l + s];
       sm_vmin[l] = min(sm_vmin[l], sm_vmin[l + s]);
       sm_vmax[l] = max(sm_vmax[l], sm_vmax[l + s]);
+      sm_xmin[l] = min(sm_xmin[l], sm_xmin[l + s]);
+      sm_xmax[l] = max(sm_xmax[l], sm_xmax[l + s]);
     }
     workgroupBarrier();
   }
 
   if (l == 0u) {
-    let b = wid.x * 3u;
+    let b = wid.x * 5u;
     vel_stats[b] = sm_mv[0];
     vel_stats[b + 1u] = vec4<f32>(sm_vmin[0], 0.0);
     vel_stats[b + 2u] = vec4<f32>(sm_vmax[0], 0.0);
+    vel_stats[b + 3u] = vec4<f32>(sm_xmin[0], 0.0);
+    vel_stats[b + 4u] = vec4<f32>(sm_xmax[0], 0.0);
   }
 }
 `;
@@ -1456,12 +1470,9 @@ var<workgroup> pooled: array<vec4<f32>, 24>;
 var<workgroup> s_hidden_f: array<f32, 96>;
 var<workgroup> shared_scale: vec3<f32>;
 
-@compute @workgroup_size(256)
-fn nn_finish(
-  @builtin(global_invocation_id) gid: vec3<u32>,
-  @builtin(local_invocation_id) lid: vec3<u32>,
-  @builtin(workgroup_id) wid: vec3<u32>
-) {
+// Race-free 1-workgroup scale head (eliminates inter-workgroup read/write hazard on stat_and_ls[n_stat_wg])
+@compute @workgroup_size(128)
+fn nn_scale_head(@builtin(local_invocation_id) lid: vec3<u32>) {
   let l = lid.x;
 
   if (l < 24u) {
@@ -1503,10 +1514,17 @@ fn nn_finish(
     );
     let ls_old = stat_and_ls[params.n_stat_wg].xyz;
     let ls_new = max(ls_old + delta_ls, vec3<f32>(params.min_log_scale));
-    shared_scale = exp(ls_new);
-    if (wid.x == 0u) {
-      stat_and_ls[params.n_stat_wg] = vec4<f32>(ls_new, 0.0);
-    }
+    stat_and_ls[params.n_stat_wg] = vec4<f32>(ls_new, 0.0);
+  }
+}
+
+@compute @workgroup_size(256)
+fn nn_finish(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>
+) {
+  if (lid.x == 0u) {
+    shared_scale = exp(stat_and_ls[params.n_stat_wg].xyz);
   }
   workgroupBarrier();
 
@@ -2015,6 +2033,22 @@ fn pair_eps(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, d: vec3<f32>) -> f32 {
 @group(0) @binding(5) var<storage, read> pairs_in: array<vec4<u32>>;
 @group(0) @binding(6) var<storage, read_write> fractions_u32: array<atomic<u32>>;
 @group(0) @binding(7) var<storage, read> pair_counts: array<u32>;
+@group(0) @binding(8) var<storage, read> tets: array<vec4<u32>>;
+
+const ROOM_MARGIN: f32 = 1.0e-5;
+const TET_MIN_EPS: f32 = 2.0e-5;
+
+fn clamp_lo_disp(x: f32, d: f32, lim: f32) -> f32 {
+  if (x + d >= lim) { return d; }
+  if (x < lim) { return max(d, 0.0); }
+  return lim - x;
+}
+
+fn clamp_hi_disp(x: f32, d: f32, lim: f32) -> f32 {
+  if (x + d <= lim) { return d; }
+  if (x > lim) { return min(d, 0.0); }
+  return lim - x;
+}
 
 fn clip_vertex(v: u32, pos: vec3<f32>, delta: vec3<f32>, n: vec3<f32>, plane: vec3<f32>, gamma: f32, eps: f32) {
   let t = plane_truncation_t(pos, delta, n, plane, gamma, eps);
@@ -2030,10 +2064,33 @@ fn dat_init(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (i < params.n_verts) {
     let init_f = select(bitcast<u32>(1.0), bitcast<u32>(0.0), overflowed);
     atomicStore(&fractions_u32[i], init_f);
+    if (!overflowed && params.enable_room != 0u) {
+      let xc = x_cand[i].xyz;
+      let xw = xc + params.frame_offset_next.xyz;
+      var dv = dir_or_disp[i].xyz;
+      dv.y = clamp_lo_disp(xw.y, dv.y, params.floor_y + ROOM_MARGIN);
+      if (params.ceil_y > params.floor_y) {
+        dv.y = clamp_hi_disp(xw.y, dv.y, params.ceil_y - ROOM_MARGIN);
+      }
+      if (params.room_hx > 0.0) {
+        dv.x = clamp_lo_disp(xw.x, dv.x, -params.room_hx + ROOM_MARGIN);
+        dv.x = clamp_hi_disp(xw.x, dv.x,  params.room_hx - ROOM_MARGIN);
+      }
+      if (params.room_hz > 0.0) {
+        dv.z = clamp_lo_disp(xw.z, dv.z, -params.room_hz + ROOM_MARGIN);
+        dv.z = clamp_hi_disp(xw.z, dv.z,  params.room_hz - ROOM_MARGIN);
+      }
+      if (params.plate.w > 0.0) {
+        dv.y = clamp_hi_disp(xw.y, dv.y, params.plate.y - ROOM_MARGIN);
+      }
+      dir_or_disp[i] = vec4<f32>(dv, 0.0);
+      x_cand[i] = vec4<f32>(xc, length(dv));
+    }
   }
   if (i == 0u) {
     atomicStore(&fractions_u32[params.n_verts], 0u);
     atomicStore(&fractions_u32[params.n_verts + 1u], 0u);
+    atomicStore(&fractions_u32[params.n_verts + 2u], 0u);
   }
 }
 
@@ -2156,6 +2213,140 @@ fn dat_ee_truncate(@builtin(global_invocation_id) gid: vec3<u32>) {
   clip_vertex(pr.w, pb1, db1, -best.n, plane, params.dat_gamma, eps);
 }
 
+fn tet_vf_pair(
+  iv: u32, ia: u32, ib: u32, ic: u32,
+  pv: vec3<f32>, pa: vec3<f32>, pb: vec3<f32>, pc: vec3<f32>,
+  dv: vec3<f32>, da: vec3<f32>, db: vec3<f32>, dc: vec3<f32>,
+  eps: f32
+) {
+  let fn_raw = cross(pb - pa, pc - pa);
+  var best = SepResult(0u, vec3<f32>(0.0), pa, 0.0);
+  if (length(fn_raw) > SMALL_LEN_EPS) {
+    best = certify_unoriented(fn_raw, pv, pv, 1u, pa, pb, pc, 3u);
+    if (best.valid != 0u && best.gap > 2.0 * eps) {
+      let v_app = max(-dot(best.n, dv), 0.0);
+      let t_app = max(0.0, max(dot(best.n, da), max(dot(best.n, db), dot(best.n, dc))));
+      let total = v_app + t_app;
+      if (total <= 0.0) { return; }
+      let lo = max(0.05, eps / best.gap);
+      let ratio = clamp(t_app / total, lo, 1.0 - lo);
+      if (v_app <= (1.0 - ratio) * best.gap - eps && t_app <= ratio * best.gap - eps) {
+        return;
+      }
+    }
+  }
+  let cl = triangle_closest_point(pa, pb, pc, pv);
+  let r_cl = certify_unoriented(pv - cl.point, pv, pv, 1u, pa, pb, pc, 3u);
+  if (r_cl.valid != 0u && r_cl.gap > best.gap) {
+    best = r_cl;
+  }
+  if (best.valid == 0u || best.gap < 2.0 * eps) {
+    let fn_n = feature_cross(pb - pa, pc - pa);
+    var axes = array<vec3<f32>, 3>(cross(fn_n, pb - pa), cross(fn_n, pc - pa), cross(fn_n, pc - pb));
+    for (var k = 0u; k < 3u; k = k + 1u) {
+      let r = certify_unoriented(axes[k], pv, pv, 1u, pa, pb, pc, 3u);
+      if (r.valid != 0u && r.gap > best.gap) { best = r; }
+    }
+  }
+  if (best.valid == 0u || best.gap <= 0.0) { return; }
+  let v_app = max(-dot(best.n, dv), 0.0);
+  let t_app = max(0.0, max(dot(best.n, da), max(dot(best.n, db), dot(best.n, dc))));
+  let plane = division_plane_pt(best.n, best.support, best.gap, v_app, t_app, eps);
+  clip_vertex(iv, pv, dv,  best.n, plane, params.dat_gamma, eps);
+  clip_vertex(ia, pa, da, -best.n, plane, params.dat_gamma, eps);
+  clip_vertex(ib, pb, db, -best.n, plane, params.dat_gamma, eps);
+  clip_vertex(ic, pc, dc, -best.n, plane, params.dat_gamma, eps);
+}
+
+fn tet_ee_pair(
+  ia0: u32, ia1: u32, ib0: u32, ib1: u32,
+  pa0: vec3<f32>, pa1: vec3<f32>, pb0: vec3<f32>, pb1: vec3<f32>,
+  da0: vec3<f32>, da1: vec3<f32>, db0: vec3<f32>, db1: vec3<f32>,
+  eps: f32
+) {
+  let ea = pa1 - pa0;
+  let eb = pb1 - pb0;
+  let cx = cross(ea, eb);
+  var best = SepResult(0u, vec3<f32>(0.0), pb0, 0.0);
+  if (length(cx) > SMALL_LEN_EPS) {
+    best = certify_unoriented(cx, pa0, pa1, 2u, pb0, pb1, pb1, 2u);
+    if (best.valid != 0u && best.gap > 2.0 * eps) {
+      let a_app = max(0.0, max(-dot(best.n, da0), -dot(best.n, da1)));
+      let b_app = max(0.0, max( dot(best.n, db0),  dot(best.n, db1)));
+      let total = a_app + b_app;
+      if (total <= 0.0) { return; }
+      let lo = max(0.05, eps / best.gap);
+      let ratio = clamp(b_app / total, lo, 1.0 - lo);
+      if (a_app <= (1.0 - ratio) * best.gap - eps && b_app <= ratio * best.gap - eps) {
+        return;
+      }
+    }
+  }
+  let st = closest_point_edge_edge(pa0, pa1, pb0, pb1, SMALL_LEN_EPS * SMALL_LEN_EPS);
+  let axis0 = pa0 + st.x * ea - pb0 - st.y * eb;
+  let r_cl = certify_unoriented(axis0, pa0, pa1, 2u, pb0, pb1, pb1, 2u);
+  if (r_cl.valid != 0u && r_cl.gap > best.gap) {
+    best = r_cl;
+  }
+  if (best.valid == 0u || best.gap < 2.0 * eps) {
+    let ea2 = dot(ea, ea);
+    let eb2 = dot(eb, eb);
+    var axes = array<vec3<f32>, 6>(
+      pa0 - closest_on_seg(pa0, pb0, pb1),
+      pa1 - closest_on_seg(pa1, pb0, pb1),
+      closest_on_seg(pb0, pa0, pa1) - pb0,
+      closest_on_seg(pb1, pa0, pa1) - pb1,
+      select(vec3<f32>(0.0), axis0 - (dot(axis0, ea) / ea2) * ea, ea2 > SMALL_LEN_EPS * SMALL_LEN_EPS),
+      select(vec3<f32>(0.0), axis0 - (dot(axis0, eb) / eb2) * eb, eb2 > SMALL_LEN_EPS * SMALL_LEN_EPS)
+    );
+    for (var k = 0u; k < 6u; k = k + 1u) {
+      let r = certify_unoriented(axes[k], pa0, pa1, 2u, pb0, pb1, pb1, 2u);
+      if (r.valid != 0u && r.gap > best.gap) { best = r; }
+    }
+  }
+  if (best.valid == 0u || best.gap <= 0.0) { return; }
+  let a_app = max(0.0, max(-dot(best.n, da0), -dot(best.n, da1)));
+  let b_app = max(0.0, max( dot(best.n, db0),  dot(best.n, db1)));
+  let plane = division_plane_pt(best.n, best.support, best.gap, a_app, b_app, eps);
+  clip_vertex(ia0, pa0, da0,  best.n, plane, params.dat_gamma, eps);
+  clip_vertex(ia1, pa1, da1,  best.n, plane, params.dat_gamma, eps);
+  clip_vertex(ib0, pb0, db0, -best.n, plane, params.dat_gamma, eps);
+  clip_vertex(ib1, pb1, db1, -best.n, plane, params.dat_gamma, eps);
+}
+
+@compute @workgroup_size(256)
+fn dat_tet_truncate(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (pair_counts[5] != 0u) { return; }
+  let t = gid.x;
+  if (t >= params.n_tets) { return; }
+  let idx = tets[t];
+  let p04 = x_cand[idx.x];
+  let p14 = x_cand[idx.y];
+  let p24 = x_cand[idx.z];
+  let p34 = x_cand[idx.w];
+  if (max(max(p04.w, p14.w), max(p24.w, p34.w)) == 0.0) { return; }
+  let p0 = p04.xyz;
+  let p1 = p14.xyz;
+  let p2 = p24.xyz;
+  let p3 = p34.xyz;
+  let d0 = dir_or_disp[idx.x].xyz;
+  let d1 = dir_or_disp[idx.y].xyz;
+  let d2 = dir_or_disp[idx.z].xyz;
+  let d3 = dir_or_disp[idx.w].xyz;
+  let eps = max(pair_eps(p0, p1, p2, p3), TET_MIN_EPS);
+
+  // All 7 bipartitions of {0,1,2,3} (4 VF + 3 EE): by Radon's theorem in R^2,
+  // keeping all 7 strictly separated preserves J > 0 for any per-vertex t_k in [0, 1].
+  tet_vf_pair(idx.x, idx.y, idx.z, idx.w, p0, p1, p2, p3, d0, d1, d2, d3, eps);
+  tet_vf_pair(idx.y, idx.x, idx.z, idx.w, p1, p0, p2, p3, d1, d0, d2, d3, eps);
+  tet_vf_pair(idx.z, idx.x, idx.y, idx.w, p2, p0, p1, p3, d2, d0, d1, d3, eps);
+  tet_vf_pair(idx.w, idx.x, idx.y, idx.z, p3, p0, p1, p2, d3, d0, d1, d2, eps);
+
+  tet_ee_pair(idx.x, idx.y, idx.z, idx.w, p0, p1, p2, p3, d0, d1, d2, d3, eps);
+  tet_ee_pair(idx.x, idx.z, idx.y, idx.w, p0, p2, p1, p3, d0, d2, d1, d3, eps);
+  tet_ee_pair(idx.x, idx.w, idx.y, idx.z, p0, p3, p1, p2, d0, d3, d1, d2, eps);
+}
+
 @compute @workgroup_size(64)
 fn dat_apply_iter(@builtin(global_invocation_id) gid: vec3<u32>) {
   let i = gid.x;
@@ -2225,8 +2416,11 @@ fn dat_apply_predictor(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (!overflowed && (budget < 1.0 || length(pos - ref_p) >= params.dat_refresh_radius)) {
     atomicMax(&fractions_u32[params.n_verts], 1u);
   }
-  if (!overflowed && dot(rem, rem) > 1.0e-12) {
+  if (!overflowed && dot(rem, rem) > 1.0e-10) {
     atomicMax(&fractions_u32[params.n_verts + 1u], 1u);
+  }
+  if (!overflowed && dot(step, step) > 1.0e-12) {
+    atomicMax(&fractions_u32[params.n_verts + 2u], 1u);
   }
 }
 `;
@@ -2473,12 +2667,14 @@ fn dat_update_pair_indirect() {
     indirect_args[15] = 0u; indirect_args[16] = 1u; indirect_args[17] = 1u;
     indirect_args[18] = 0u; indirect_args[19] = 1u; indirect_args[20] = 1u;
     indirect_args[21] = 0u; indirect_args[22] = 1u; indirect_args[23] = 1u;
+    indirect_args[24] = 0u; indirect_args[25] = 1u; indirect_args[26] = 1u;
     return;
   }
   let vt_n = pair_counts[0];
   let ee_n = pair_counts[1];
   let vt_wg = (vt_n + 255u) / 256u;
   let ee_wg = (ee_n + 255u) / 256u;
+  let tet_wg = (params.n_tets + 255u) / 256u;
   indirect_args[0] = vt_wg;
   indirect_args[1] = 1u;
   indirect_args[2] = 1u;
@@ -2486,16 +2682,22 @@ fn dat_update_pair_indirect() {
   indirect_args[4] = 1u;
   indirect_args[5] = 1u;
 
-  // Match vendored solver.py: continue predictor DAT rounds only if a refresh occurred and remainder exists
-  let continue_pred = (fractions_u32[params.n_verts] != 0u) && (fractions_u32[params.n_verts + 1u] != 0u);
+  // Continue predictor DAT rounds whenever remainder exists AND either a refresh occurred or vertices made progress
+  let has_refresh = fractions_u32[params.n_verts] != 0u;
+  let has_rem = fractions_u32[params.n_verts + 1u] != 0u;
+  let made_prog = fractions_u32[params.n_verts + 2u] != 0u;
+  let continue_pred = has_rem && (has_refresh || made_prog);
   fractions_u32[params.n_verts] = 0u;
   fractions_u32[params.n_verts + 1u] = 0u;
+  fractions_u32[params.n_verts + 2u] = 0u;
   indirect_args[15] = select(0u, vt_wg, continue_pred);
   indirect_args[16] = 1u; indirect_args[17] = 1u;
   indirect_args[18] = select(0u, ee_wg, continue_pred);
   indirect_args[19] = 1u; indirect_args[20] = 1u;
   indirect_args[21] = select(0u, params.n_stat_wg, continue_pred);
   indirect_args[22] = 1u; indirect_args[23] = 1u;
+  indirect_args[24] = select(0u, tet_wg, continue_pred);
+  indirect_args[25] = 1u; indirect_args[26] = 1u;
 }
 `;
 
@@ -2517,16 +2719,19 @@ fn set_iter_active(enabled: bool) {
   let ovf = (params.enable_dat != 0u) && (pair_counts[5] != 0u);
   let run = enabled && !ovf;
   let wg_tet = (params.n_tets + 63u) / 64u;
+  let wg_tet_dat = (params.n_tets + 255u) / 256u;
   let wg_fin = (params.n_verts + 255u) / 256u;
   let vt_wg = (pair_counts[0] + 255u) / 256u;
   let ee_wg = (pair_counts[1] + 255u) / 256u;
 
-  iter_indirect[0]  = select(0u, wg_tet, run);          iter_indirect[1]  = 1u; iter_indirect[2]  = 1u;
-  iter_indirect[3]  = select(0u, params.n_stat_wg, run); iter_indirect[4]  = 1u; iter_indirect[5]  = 1u;
-  iter_indirect[6]  = select(0u, params.n_pool_wg, run); iter_indirect[7]  = 1u; iter_indirect[8]  = 1u;
-  iter_indirect[9]  = select(0u, wg_fin, run);          iter_indirect[10] = 1u; iter_indirect[11] = 1u;
-  iter_indirect[12] = select(0u, vt_wg, run);           iter_indirect[13] = 1u; iter_indirect[14] = 1u;
-  iter_indirect[15] = select(0u, ee_wg, run);           iter_indirect[16] = 1u; iter_indirect[17] = 1u;
+  iter_indirect[0]  = select(0u, wg_tet, run);            iter_indirect[1]  = 1u; iter_indirect[2]  = 1u;
+  iter_indirect[3]  = select(0u, params.n_stat_wg, run);  iter_indirect[4]  = 1u; iter_indirect[5]  = 1u;
+  iter_indirect[6]  = select(0u, params.n_pool_wg, run);  iter_indirect[7]  = 1u; iter_indirect[8]  = 1u;
+  iter_indirect[9]  = select(0u, wg_fin, run);            iter_indirect[10] = 1u; iter_indirect[11] = 1u;
+  iter_indirect[12] = select(0u, vt_wg, run);             iter_indirect[13] = 1u; iter_indirect[14] = 1u;
+  iter_indirect[15] = select(0u, ee_wg, run);             iter_indirect[16] = 1u; iter_indirect[17] = 1u;
+  iter_indirect[18] = select(0u, wg_tet_dat, run);        iter_indirect[19] = 1u; iter_indirect[20] = 1u;
+  iter_indirect[21] = select(0u, 1u, run);                iter_indirect[22] = 1u; iter_indirect[23] = 1u;
 }
 
 @compute @workgroup_size(1)
@@ -2590,6 +2795,7 @@ var<workgroup> sm_r0: vec3<f32>;
 var<workgroup> sm_r1: vec3<f32>;
 var<workgroup> sm_r2: vec3<f32>;
 var<workgroup> sm_ok: u32;
+var<workgroup> sm_viol: array<u32, 64>;
 
 @compute @workgroup_size(64)
 fn rigid_centroids(
@@ -2669,107 +2875,175 @@ fn rigid_cov(
   }
 }
 
+// Single-workgroup Horn 4x4 Jacobi eigensolve (eliminates 47x redundant solve)
 @compute @workgroup_size(64)
-fn rigid_solve_apply(
+fn rigid_solve(@builtin(local_invocation_id) lid: vec3<u32>) {
+  if (lid.x != 0u) { return; }
+  var ok = 0.0;
+  var cref = vec3<f32>(0.0);
+  var ctar = vec3<f32>(0.0);
+  var r0 = vec3<f32>(1.0, 0.0, 0.0);
+  var r1 = vec3<f32>(0.0, 1.0, 0.0);
+  var r2 = vec3<f32>(0.0, 0.0, 1.0);
+  if (pair_counts[5] == 0u) {
+    var sr = vec3<f32>(0.0);
+    var st = vec3<f32>(0.0);
+    for (var w = 0u; w < params.n_stat_wg; w = w + 1u) {
+      sr = sr + rigid_partials[w * 2u].xyz;
+      st = st + rigid_partials[w * 2u + 1u].xyz;
+    }
+    let inv_n = 1.0 / f32(params.n_verts);
+    cref = sr * inv_n;
+    ctar = st * inv_n;
+
+    var s0 = vec3<f32>(0.0);
+    var s1 = vec3<f32>(0.0);
+    var s2 = vec3<f32>(0.0);
+    let cov_base = params.n_stat_wg * 2u;
+    for (var w = 0u; w < params.n_stat_wg; w = w + 1u) {
+      s0 = s0 + rigid_partials[cov_base + w * 3u].xyz;
+      s1 = s1 + rigid_partials[cov_base + w * 3u + 1u].xyz;
+      s2 = s2 + rigid_partials[cov_base + w * 3u + 2u].xyz;
+    }
+
+    // Horn 1987 4x4 symmetric Davenport K-matrix (verified to 8.9e-16)
+    var A = array<array<f32, 4>, 4>(
+      array<f32, 4>( s0.x + s1.y + s2.z, s1.z - s2.y,        s2.x - s0.z,        s0.y - s1.x),
+      array<f32, 4>( s1.z - s2.y,        s0.x - s1.y - s2.z, s0.y + s1.x,        s2.x + s0.z),
+      array<f32, 4>( s2.x - s0.z,        s0.y + s1.x,       -s0.x + s1.y - s2.z, s1.z + s2.y),
+      array<f32, 4>( s0.y - s1.x,        s2.x + s0.z,        s1.z + s2.y,       -s0.x - s1.y + s2.z)
+    );
+    var V = array<array<f32, 4>, 4>(
+      array<f32, 4>(1.0, 0.0, 0.0, 0.0),
+      array<f32, 4>(0.0, 1.0, 0.0, 0.0),
+      array<f32, 4>(0.0, 0.0, 1.0, 0.0),
+      array<f32, 4>(0.0, 0.0, 0.0, 1.0)
+    );
+    for (var sweep = 0u; sweep < 16u; sweep = sweep + 1u) {
+      for (var p = 0u; p < 3u; p = p + 1u) {
+        for (var q = p + 1u; q < 4u; q = q + 1u) {
+          let apq = A[p][q];
+          if (abs(apq) > 1.0e-12) {
+            let tau = (A[q][q] - A[p][p]) / (2.0 * apq);
+            let t = select(-1.0 / (-tau + sqrt(1.0 + tau * tau)), 1.0 / (tau + sqrt(1.0 + tau * tau)), tau >= 0.0);
+            let c = 1.0 / sqrt(1.0 + t * t);
+            let s = t * c;
+            let app = A[p][p];
+            let aqq = A[q][q];
+            A[p][p] = app - t * apq;
+            A[q][q] = aqq + t * apq;
+            A[p][q] = 0.0;
+            A[q][p] = 0.0;
+            for (var r = 0u; r < 4u; r = r + 1u) {
+              if (r != p && r != q) {
+                let arp = A[r][p];
+                let arq = A[r][q];
+                A[r][p] = c * arp - s * arq;
+                A[p][r] = A[r][p];
+                A[r][q] = s * arp + c * arq;
+                A[q][r] = A[r][q];
+              }
+              let vrp = V[r][p];
+              let vrq = V[r][q];
+              V[r][p] = c * vrp - s * vrq;
+              V[r][q] = s * vrp + c * vrq;
+            }
+          }
+        }
+      }
+    }
+    var best = 0u;
+    var best_v = A[0][0];
+    for (var k = 1u; k < 4u; k = k + 1u) {
+      if (A[k][k] > best_v) { best_v = A[k][k]; best = k; }
+    }
+    var qv = vec4<f32>(V[0][best], V[1][best], V[2][best], V[3][best]);
+    let qn = length(qv);
+    if (qn > 1.0e-6) {
+      qv = qv / qn;
+      let qw = qv.x; let qx = qv.y; let qy = qv.z; let qz = qv.w;
+      let mr0 = vec3<f32>(1.0 - 2.0 * (qy * qy + qz * qz), 2.0 * (qx * qy - qw * qz), 2.0 * (qx * qz + qw * qy));
+      let mr1 = vec3<f32>(2.0 * (qx * qy + qw * qz), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - qw * qx));
+      let mr2 = vec3<f32>(2.0 * (qx * qz - qw * qy), 2.0 * (qy * qz + qw * qx), 1.0 - 2.0 * (qx * qx + qy * qy));
+      let e00 = abs(dot(mr0, mr0) - 1.0); let e11 = abs(dot(mr1, mr1) - 1.0); let e22 = abs(dot(mr2, mr2) - 1.0);
+      let e01 = abs(dot(mr0, mr1));       let e02 = abs(dot(mr0, mr2));       let e12 = abs(dot(mr1, mr2));
+      let ortho_err = max(max(e00, max(e11, e22)), max(e01, max(e02, e12)));
+      let det_r = dot(mr0, cross(mr1, mr2));
+      if (ortho_err <= 1.0e-5 && det_r > 0.99) {
+        r0 = mr0; r1 = mr1; r2 = mr2;
+        ok = 1.0;
+      }
+    }
+  }
+  rigid_partials[0] = vec4<f32>(cref, ok);
+  rigid_partials[1] = vec4<f32>(ctar, 0.0);
+  rigid_partials[2] = vec4<f32>(r0, 0.0);
+  rigid_partials[3] = vec4<f32>(r1, 0.0);
+  rigid_partials[4] = vec4<f32>(r2, 0.0);
+}
+
+// Room-plane guard for rigid pre-move (H2): skips rigid pre-move on any substep where it would cross a plane
+@compute @workgroup_size(64)
+fn rigid_plane_check(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(workgroup_id) wid: vec3<u32>
+) {
+  let i = gid.x;
+  let l = lid.x;
+  var viol = 0u;
+  if (params.enable_room != 0u && rigid_partials[0].w > 0.5 && i < params.n_verts) {
+    let cref = rigid_partials[0].xyz;
+    let ctar = rigid_partials[1].xyz;
+    let r0 = rigid_partials[2].xyz;
+    let r1 = rigid_partials[3].xyz;
+    let r2 = rigid_partials[4].xyz;
+    let xc_old = x_cand[i].xyz;
+    let ac = xc_old - cref;
+    let xc_new = vec3<f32>(dot(r0, ac), dot(r1, ac), dot(r2, ac)) + ctar;
+    let xw = xc_new + params.frame_offset_next.xyz;
+    let margin = 1.0e-5;
+    if (xw.y < params.floor_y + margin) { viol = 1u; }
+    if (params.ceil_y > params.floor_y && xw.y > params.ceil_y - margin) { viol = 1u; }
+    if (params.room_hx > 0.0 && abs(xw.x) > params.room_hx - margin) { viol = 1u; }
+    if (params.room_hz > 0.0 && abs(xw.z) > params.room_hz - margin) { viol = 1u; }
+    if (params.plate.w > 0.0 && xw.y > params.plate.y - margin) { viol = 1u; }
+  }
+  sm_viol[l] = viol;
+  workgroupBarrier();
+  for (var s = 32u; s > 0u; s = s >> 1u) {
+    if (l < s) { sm_viol[l] = sm_viol[l] | sm_viol[l + s]; }
+    workgroupBarrier();
+  }
+  if (l == 0u) {
+    rigid_partials[5u + wid.x] = vec4<f32>(f32(sm_viol[0]), 0.0, 0.0, 0.0);
+  }
+}
+
+@compute @workgroup_size(64)
+fn rigid_apply(
   @builtin(global_invocation_id) gid: vec3<u32>,
   @builtin(local_invocation_id) lid: vec3<u32>
 ) {
   let i = gid.x;
   let l = lid.x;
   if (l == 0u) {
-    sm_ok = 0u;
-    if (pair_counts[5] == 0u) {
-      var sr = vec3<f32>(0.0);
-      var st = vec3<f32>(0.0);
+    var ok = rigid_partials[0].w > 0.5;
+    if (ok && params.enable_room != 0u) {
       for (var w = 0u; w < params.n_stat_wg; w = w + 1u) {
-        sr = sr + rigid_partials[w * 2u].xyz;
-        st = st + rigid_partials[w * 2u + 1u].xyz;
-      }
-      let inv_n = 1.0 / f32(params.n_verts);
-      sm_cref = sr * inv_n;
-      sm_ctar = st * inv_n;
-
-      var s0 = vec3<f32>(0.0);
-      var s1 = vec3<f32>(0.0);
-      var s2 = vec3<f32>(0.0);
-      let cov_base = params.n_stat_wg * 2u;
-      for (var w = 0u; w < params.n_stat_wg; w = w + 1u) {
-        s0 = s0 + rigid_partials[cov_base + w * 3u].xyz;
-        s1 = s1 + rigid_partials[cov_base + w * 3u + 1u].xyz;
-        s2 = s2 + rigid_partials[cov_base + w * 3u + 2u].xyz;
-      }
-
-      // Horn 1987 4x4 symmetric Davenport K-matrix (verified to 8.9e-16)
-      var A = array<array<f32, 4>, 4>(
-        array<f32, 4>( s0.x + s1.y + s2.z, s1.z - s2.y,        s2.x - s0.z,        s0.y - s1.x),
-        array<f32, 4>( s1.z - s2.y,        s0.x - s1.y - s2.z, s0.y + s1.x,        s2.x + s0.z),
-        array<f32, 4>( s2.x - s0.z,        s0.y + s1.x,       -s0.x + s1.y - s2.z, s1.z + s2.y),
-        array<f32, 4>( s0.y - s1.x,        s2.x + s0.z,        s1.z + s2.y,       -s0.x - s1.y + s2.z)
-      );
-      var V = array<array<f32, 4>, 4>(
-        array<f32, 4>(1.0, 0.0, 0.0, 0.0),
-        array<f32, 4>(0.0, 1.0, 0.0, 0.0),
-        array<f32, 4>(0.0, 0.0, 1.0, 0.0),
-        array<f32, 4>(0.0, 0.0, 0.0, 1.0)
-      );
-      for (var sweep = 0u; sweep < 16u; sweep = sweep + 1u) {
-        for (var p = 0u; p < 3u; p = p + 1u) {
-          for (var q = p + 1u; q < 4u; q = q + 1u) {
-            let apq = A[p][q];
-            if (abs(apq) > 1.0e-12) {
-              let tau = (A[q][q] - A[p][p]) / (2.0 * apq);
-              let t = select(-1.0 / (-tau + sqrt(1.0 + tau * tau)), 1.0 / (tau + sqrt(1.0 + tau * tau)), tau >= 0.0);
-              let c = 1.0 / sqrt(1.0 + t * t);
-              let s = t * c;
-              let app = A[p][p];
-              let aqq = A[q][q];
-              A[p][p] = app - t * apq;
-              A[q][q] = aqq + t * apq;
-              A[p][q] = 0.0;
-              A[q][p] = 0.0;
-              for (var r = 0u; r < 4u; r = r + 1u) {
-                if (r != p && r != q) {
-                  let arp = A[r][p];
-                  let arq = A[r][q];
-                  A[r][p] = c * arp - s * arq;
-                  A[p][r] = A[r][p];
-                  A[r][q] = s * arp + c * arq;
-                  A[q][r] = A[r][q];
-                }
-                let vrp = V[r][p];
-                let vrq = V[r][q];
-                V[r][p] = c * vrp - s * vrq;
-                V[r][q] = s * vrp + c * vrq;
-              }
-            }
-          }
+        if (rigid_partials[5u + w].x > 0.5) {
+          ok = false;
+          break;
         }
       }
-      var best = 0u;
-      var best_v = A[0][0];
-      for (var k = 1u; k < 4u; k = k + 1u) {
-        if (A[k][k] > best_v) { best_v = A[k][k]; best = k; }
-      }
-      var qv = vec4<f32>(V[0][best], V[1][best], V[2][best], V[3][best]);
-      let qn = length(qv);
-      if (qn > 1.0e-6) {
-        qv = qv / qn;
-        let qw = qv.x; let qx = qv.y; let qy = qv.z; let qz = qv.w;
-        let r0 = vec3<f32>(1.0 - 2.0 * (qy * qy + qz * qz), 2.0 * (qx * qy - qw * qz), 2.0 * (qx * qz + qw * qy));
-        let r1 = vec3<f32>(2.0 * (qx * qy + qw * qz), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - qw * qx));
-        let r2 = vec3<f32>(2.0 * (qx * qz - qw * qy), 2.0 * (qy * qz + qw * qx), 1.0 - 2.0 * (qx * qx + qy * qy));
-        // Guard §2.1: verify R is finite, orthonormal (|R^T R - I| <= 1e-5), and proper (det > 0.99)
-        let e00 = abs(dot(r0, r0) - 1.0); let e11 = abs(dot(r1, r1) - 1.0); let e22 = abs(dot(r2, r2) - 1.0);
-        let e01 = abs(dot(r0, r1));       let e02 = abs(dot(r0, r2));       let e12 = abs(dot(r1, r2));
-        let ortho_err = max(max(e00, max(e11, e22)), max(e01, max(e02, e12)));
-        let det_r = dot(r0, cross(r1, r2));
-        if (ortho_err <= 1.0e-5 && det_r > 0.99) {
-          sm_r0 = r0;
-          sm_r1 = r1;
-          sm_r2 = r2;
-          sm_ok = 1u;
-        }
-      }
+    }
+    sm_ok = select(0u, 1u, ok);
+    if (ok) {
+      sm_cref = rigid_partials[0].xyz;
+      sm_ctar = rigid_partials[1].xyz;
+      sm_r0 = rigid_partials[2].xyz;
+      sm_r1 = rigid_partials[3].xyz;
+      sm_r2 = rigid_partials[4].xyz;
     }
   }
   workgroupBarrier();

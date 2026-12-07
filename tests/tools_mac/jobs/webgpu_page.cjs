@@ -18,7 +18,12 @@
 //   node tests/tools_mac/jobs/webgpu_page.cjs --dir dist/preview --out out/webgpu_page.json
 "use strict";
 
-const { chromium } = require("playwright");
+let chromium;
+try {
+  ({ chromium } = require("playwright"));
+} catch {
+  ({ chromium } = require("playwright-core"));
+}
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
@@ -323,8 +328,12 @@ async function dispatchTouch(cdp, type, x, y, id = 1) {
     console_errors: [],
     bad_responses: [],
   };
-  const args = ["--use-angle=metal", "--enable-gpu", "--ignore-gpu-blocklist", "--enable-unsafe-webgpu"];
-  const browser = await chromium.launch({ headless: true, args });
+  const args = process.platform === "darwin"
+    ? ["--use-angle=metal", "--enable-gpu", "--ignore-gpu-blocklist", "--enable-unsafe-webgpu"]
+    : ["--enable-gpu", "--ignore-gpu-blocklist", "--enable-unsafe-webgpu"];
+  const launchOpts = { headless: true, args };
+  if (process.platform === "win32") launchOpts.channel = "chrome";
+  const browser = await chromium.launch(launchOpts);
 
   try {
     // =========================================================================
