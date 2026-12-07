@@ -859,6 +859,37 @@ def test_a_boop_at_34_m_s_does_not_pass_through_a_thin_piece(
     assert np.isfinite(b.pos).all()
 
 
+@pytest.mark.parametrize("speed", [100.0, 400.0])
+@pytest.mark.parametrize("kind", ["plank", "pad", "spikes", "peg"])
+def test_a_boop_flung_at_the_safety_limit_does_not_pass_through_a_piece(
+    kind: str, speed: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The room has no felt caps (docs/MVP.md): Boop can fly at up to 400 m/s (server/limits.py)."""
+    r = _Run(_backend())
+    r.cmd("set_room", width=19.2, height=4.5)
+    _lift_speed_caps(r.tb, monkeypatch, speed)
+    x_p = 5.0
+    if kind == "peg":
+        r.cmd("place_piece", kind="peg", pos=[x_p, 0.25])
+    else:
+        r.cmd("place_piece", kind=kind, pos=[x_p, 1.0], angle=math.pi / 2, length=2.0)
+    r.place_boop(-5.0, 0.02, (speed, 0.0, 0.0))
+    b = r.tb._bodies[0]
+    reached = -1e9
+    for _ in range(30):
+        r.step()
+        assert np.isfinite(b.pos).all()
+        reached = max(reached, float(b.pos[:, 0].max()))
+        if kind == "peg":
+            # A peg is a small circle: Boop can wrap round it, but no point goes through its core.
+            d = np.hypot(b.pos[:, 0] - x_p, b.pos[:, 1] - 0.25)
+            assert float(d.min()) > 0.5 * 0.035, f"a vertex in the core of the peg at {speed} m/s: {float(d.min()):.4f} m"
+        else:
+            far = int((b.pos[:, 0] > x_p + 0.06).sum())
+            assert far == 0, f"{far} vertices went through the {kind} at {speed} m/s"
+    assert reached > x_p - 0.3, "Boop reached the piece"
+
+
 def test_a_stage_space_stops_a_boop_at_34_m_s_with_a_long_plank(monkeypatch: pytest.MonkeyPatch) -> None:
     """A Range-like space: its own bounds (wider than the room), a long plank, the Range pad cap."""
     r = _Run(_backend())

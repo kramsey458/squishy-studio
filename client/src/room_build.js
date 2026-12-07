@@ -926,6 +926,8 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
     /** Screen point of a world point on the front plane, for tests. */
     screenAt: (x, y) => scene.projectToScreen(x, y, pieces3d.frontZ),
     scrollTo: (x, y) => scroll.scrollTo(x, y),
+    /** Put a piece as the mouse does (for tests): {kind, pos, angle, length}. */
+    place: (spec) => place(spec),
     follow: () => scroll.follow(),
     segmentKinds: [...SEGMENT_KINDS],
   };
