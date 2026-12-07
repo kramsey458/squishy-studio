@@ -584,7 +584,7 @@ def run_harness(args: argparse.Namespace) -> int:
             hint_hidden_after = not page.is_visible("#audio-unlock-hint")
             page.click("#btn-audio-mute")
             time.sleep(0.06)
-            saved_muted = page.evaluate("() => JSON.parse(localStorage.getItem('squishy_studio_audio_v1') || '{}')")
+            saved_muted = page.evaluate("() => JSON.parse(localStorage.getItem('squishy_studio_audio_v2') || '{}')")
             page.click("#btn-audio-mute")
             time.sleep(0.06)
             checks["audio_unlock_and_hud_persist"] = (

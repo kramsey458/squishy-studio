@@ -210,3 +210,73 @@ After any hit (tap bowling ball, full-charged 32 m/s bowling ball, 14 m/s wall s
 - **Anti-pancake & get-up floor (Gates S7–S8):** At rest on the floor after any hit or 1.2 m flat back/face drop, **torso thickness and height above floor `>= 60%` of rest**, **every limb thickness `>= 60%` of rest**, and **default-camera silhouette area `>= 70%` of rest** (stand-in measured across all 20 cells × 5 seeds = 100 runs: torso thickness `0.99–1.00`, torso height `0.96–0.98`, limb thickness `0.99–1.00`, silhouette `0.89–0.99`). Peak impact squash, min volume during impact, and peak force remain within `5%` of baseline (`0.00%–2.42%` measured, Gate S2).
 
 
+
+---
+
+## 8. Sound: Crisp, Not Spammy (Owner Request, 2026-12-07)
+
+The owner said the sound was loud, screechy, spammy and not crisp or tactile. The rule is restraint: fewer, shorter, lower and softer sounds, and each sound is tied to something the player did. This section replaces the master chain of §5.1 item 4 and §5.4 (the old `0.88` limiter). Code: `client/src/audio.js`. Tests: `tests/e2e/test_sound_budget.mjs`.
+
+### 8.1 Rules
+
+1. **Four families sound by default.**
+   - **Contact:** one short hit for each real impact. A sine body falls from 70–400 Hz to 60–300 Hz, and a noise click sits in a 0.5–2.8 kHz band. Small hits end in 110 ms or less. Only hits over +1 dB add a low tail of 0.12–0.30 s. A prop hit is a rigid knock: its tonal partials are under 1.1 kHz, and its click is at 1–2.6 kHz. Under each Boop hit, the modal synth adds the body sound for the hit location, at the same moment and size.
+   - **Stretch:** a quiet, low creak. It is a noise band of 190–300 Hz, cut into stick-slip grains. It sounds only while a high strain changes: the smoothed `tear_progress` is over 0.6 and its rate is over 0.6/s. A strain that is held still makes no sound. A tear is a short, low rip under 1.1 kHz with a low pop.
+   - **Air:** a quiet, low-passed whoosh over 2.5 m/s.
+   - **Reward:** an unlock plays one short note, not an arpeggio. `playRewardTick()` is ready for money ticks. No protocol event calls it yet, and `REWARD` stays silent.
+2. **More sounds** is one switch in Settings. It is off by default, and the game saves it. It adds:
+   - Boop's voice (the vocal tract), mind cues and state chirps
+   - tool cues, the heal arpeggio, slivers, prop pops and the rollback cue
+   - the modal synth's sliding and rolling texture, at `CONTACT_TEXTURE_LEVEL` 0.15
+
+   These sounds play through a quieter bus with a 2 kHz low-pass.
+3. **The budget against spam:**
+   - 6 or fewer one-shot starts in any 1 s window, over all families.
+   - The same kind does not start twice in 90 ms. For state chirps, the gap is 0.4 s.
+   - When 3, 4 or 5 sounds started in the last second, a new sound must be at least -12, -6 or 0 dB. So room stays free for big hits.
+   - The contacts of one snapshot give one sound, sized by the largest. It plays in a microtask after the event loop of the snapshot, with no added delay.
+   - A Boop that rests, rolls or slides makes no stream of hits (`ContactSoundTracker`). A prop does not either (`PropContactGate`): it needs a fresh touch at 0.3 m/s or more, or a slam of at least 2.5× its resting impulse.
+   - 6 or fewer voices sound at once. When the cap is full, the oldest voice of the lowest priority stops.
+4. **Loudness:**
+   - `computeHitSizeDb()` compresses speed and impulse into a size in dB. A middle hit (1 N·s at 1.5 m/s) is 0 dB, and small hits go down to -20 dB. A huge hit is +6 dB or less, which is 2× the amplitude of a middle hit.
+   - The master chain is: 5 kHz low-pass, then a compressor that catches only stacked hits (threshold -3 dB, ratio 4), then volume × `MASTER_TRIM` 0.85, then a soft ceiling at -4 dBFS. The ceiling is exactly linear up to -8 dBFS.
+   - Measured gain for normal signals at 75 %: the old chain was +3.0 dB, because its compressor added make-up gain and its limiter added drive. The new chain is -3.5 dB, which is 6.5 dB lower.
+   - Settings now save under `squishy_studio_audio_v2`. An old v1 volume is capped at the 75 % default, so an old save never makes the new mix louder.
+5. **No screech:**
+   - The old stretch voice is gone. It was a band-pass at Q 7.5 plus a sawtooth through a band-pass at Q 6.
+   - Modal band-B modes over 600 Hz have Q ≤ 4 + 3000/f. Frost can triple that value, for the ice chime.
+6. **Tactile:** each sound starts at the audio time of its snapshot, and its size follows the measured force.
+
+### 8.2 Measured Before and After
+
+Method: `tests/e2e/sound_sessions.py` records four play sessions from the stand-in physics:
+
+- **A:** 20 s idle.
+- **B:** 30 s gentle play: taps, slow drags, a lift and a drop.
+- **C:** 30 s violent play: wall throws, a full-charge bowling ball, slaps, the bat and shakes.
+- **D:** 30 s of nail and stretch.
+
+`tests/e2e/sound_measure.py --solo` renders each session through the real client sound code in Chromium. It uses an `OfflineAudioContext` at 48 kHz that stops at each 60 Hz tick, with default settings and 75 % volume. `--table before,after,after_extras` prints this table.
+
+| session | mix | events/s (worst 1 s) | voices | LUFS | true peak dBTP | power > 3 kHz dB | share > 3 kHz | power > 1.5 kHz dB | longest tone > 1.5 kHz |
+|---|---|---|---|---|---|---|---|---|---|
+| A | before | 0 (0) | 0 | silent | silent | — | — | — | 0 ms |
+| A | after | 0 (0) | 0 | silent | silent | — | — | — | 0 ms |
+| B | before | 5.47 (16) | 7 | -12.9 | -5.4 | -54.5 | 0.011 % | -42.0 | 180 ms |
+| B | after | 0.63 (4) | 2 | -28.4 | -5.0 | -67.4 | 0.093 % | -59.8 | 0 ms |
+| B | More sounds | 2.90 (6) | 5 | -25.4 | -4.9 | -67.5 | 0.012 % | -57.8 | 185 ms |
+| C | before | 30.63 (51) | 12 | -10.6 | -5.1 | -52.1 | 0.011 % | -41.0 | 50 ms |
+| C | after | 2.63 (6) | 3 | -26.5 | -4.4 | -57.1 | 0.163 % | -50.7 | 0 ms |
+| C | More sounds | 4.00 (6) | 4 | -22.0 | -4.4 | -57.2 | 0.052 % | -50.4 | 100 ms |
+| D | before | 4.07 (20) | 7 | -13.6 | -5.4 | -52.9 | 0.025 % | -40.5 | 210 ms |
+| D | after | 0.53 (4) | 2 | -32.1 | -5.7 | -69.0 | 0.125 % | -62.1 | 0 ms |
+| D | More sounds | 2.37 (5) | 5 | -26.4 | -5.1 | -69.3 | 0.012 % | -59.6 | 145 ms |
+
+- **Events** are one-shot starts plus modal strikes. A strike within 5 ms of a start counts as part of that sound. **Voices** are SoundSynth voices after the cap.
+- **Share above 3 kHz:** the share went up, but the energy went down. In C, the absolute power above 3 kHz fell 5 dB, and above 1.5 kHz it fell 10 dB. The share went up because the loud low drone left the default mix. That drone was the modal rolling texture (-13.8 LUFS in C) and the vocal tract (-10.0 LUFS). So rule 5 is judged on absolute energy and on the longest tone, not on the share. The screech of the old mix sat at 1.5–2.5 kHz, under the 3 kHz line.
+- **The suspects in the old mix**, from per-layer solos:
+  - **Spam:** prop impacts, with 685 starts in C and a worst second of 30. A resting bowling ball sent its weight every tick. State chirps had 92 starts in B and a worst second of 15, because held and dazed flapped. Each impact also came with a modal strike.
+  - **Loudness:** the vocal tract (-10.0 LUFS in C), the modal rolling texture (-13.8) and the state chirps (-15.1 in B).
+  - **Screech:** the stretch voice sounded for 22–30 s of each 30 s session, with 21–31 % of its power above 1.5 kHz. The vocal squeak made tones at 1.6–1.7 kHz of up to 565 ms. The state chirps made a 110 ms tone at 2.34 kHz.
+- **More sounds** keeps the budget, with a worst second of 6. Boop's voice still makes tonal squeaks of 145–185 ms at 1.8–1.9 kHz, and a state chirp makes a tone of 100 ms at 2.25 kHz. This is why these sounds are off by default.
+- **Audio files:** `out/sound/before_violent.wav` and `out/sound/after_violent.wav` are session C, 48 kHz, 16-bit. Git ignores them.

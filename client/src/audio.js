@@ -1,12 +1,30 @@
 /**
- * Procedural Web Audio synthesiser for Squishy Studio (M4).
+ * Procedural Web Audio sound for Squishy Studio.
  *
- * - Zero audio files: every sound is synthesized from physics events and signals.
- * - Same graph-building code (SoundSynth) runs in live AudioContext and OfflineAudioContext.
- * - Master DynamicsCompressor + smooth ceiling WaveShaper guarantees peak < 1.0 (no clipping).
- * - Hard voice cap with priority/oldest voice stealing and per-event rate limiting.
- * - Autoplay-compliant AudioManager with localStorage persistence for volume & mute.
- * - Includes deterministic offline render self-test and 16-bit PCM WAV encoder.
+ * Restraint first (docs/FEEL.md, "Sound"): fewer, shorter, lower, softer sounds, each one
+ * tied to something the player did or felt.
+ *
+ * - Four families sound by default:
+ *   contact  one short hit for each real impact: a body of 80..400 Hz and a crisp transient
+ *            of 1..3 kHz, 120 ms or shorter for small hits, a low tail only for big ones;
+ *   stretch  a quiet, low creak only while a high strain changes (no tone, no squeal),
+ *            and a short low rip when Boop tears;
+ *   air      a quiet low whoosh when Boop flies fast;
+ *   reward   one short note for an unlock, and a tick that other sessions may use.
+ * - "More sounds" (off by default, one switch in Settings) adds the rest: Boop's voice
+ *   (vocal tract), mind cues, state chirps, tool cues, arpeggios, slivers, prop pops, the
+ *   rollback cue and the sliding/rolling contact texture of the modal synth.
+ * - A budget against spam: 6 or fewer one-shot sounds start in any second over all families,
+ *   the same kind never starts twice in 90 ms, the contacts of one tick give one sound sized
+ *   by the largest, a body that rests, rolls slowly or slides makes no stream of hits, and
+ *   6 voices or fewer sound at once.
+ * - Loudness follows the force through a compressed curve (a huge hit is at most +6 dB over
+ *   a middle one). The master is 6 dB under the old master, with a gentle low-pass and a soft
+ *   ceiling, so no sample clips.
+ *
+ * Zero audio files: every sound is synthesised. The same SoundSynth graph runs in a live
+ * AudioContext and in an OfflineAudioContext (tests/e2e/sound_measure.py renders recorded
+ * play sessions through it).
  */
 
 import { ContactSoundTracker } from "./contact_sound.js";
@@ -14,113 +32,203 @@ import { ModalSynth } from "./modal_synth.js";
 import { EVENT_TYPE } from "./protocol.js";
 import { VocalTractSynth } from "./vocal_tract.js";
 
-export const AUDIO_STORAGE_KEY = "squishy_studio_audio_v1";
-export const MAX_SIMULTANEOUS_VOICES = 16;
+/** Saved volume, mute and "More sounds" (version 2: the new, quieter mix). */
+export const AUDIO_STORAGE_KEY = "squishy_studio_audio_v2";
+/** Version 1 key (the old, louder mix). Read once; its volume can only go down. */
+export const LEGACY_AUDIO_STORAGE_KEY = "squishy_studio_audio_v1";
+/** Hard cap of one-shot voices that sound at once. */
+export const MAX_SIMULTANEOUS_VOICES = 6;
+/** Default position of the volume slider (75 %), as before. */
+export const DEFAULT_VOLUME = 0.75;
+/**
+ * Fixed trim after the volume slider. The slider keeps its meaning (0..100 % of the master).
+ * Measured gain of the master chain for normal signals at 75 %: old chain +3.0 dB (its
+ * compressor added make-up gain and its limiter +1.9 dB), new chain -3.5 dB. So the master
+ * is 6.5 dB under the old one at every slider position (tests/e2e/test_sound_budget.mjs).
+ */
+export const MASTER_TRIM = 0.85;
 
-/** Acoustic profiles per material preset (0 Jelly, 1 Gummy, 2 Rubber, 3 Dough). */
+/** The budget against spam (rule 3 of docs/FEEL.md, "Sound"). */
+export const SOUND_BUDGET = Object.freeze({
+  /** One-shot sounds that may start in any 1 s window, over all families. */
+  maxStartsPerSecond: 6,
+  windowSec: 1.0,
+  /** The same kind of sound never starts twice within this time. */
+  sameKindGapSec: 0.09,
+});
+
+/** Sound families. Only `extra` waits for "More sounds". */
+export const SOUND_FAMILY = Object.freeze({
+  CONTACT: "contact",
+  STRETCH: "stretch",
+  AIR: "air",
+  REWARD: "reward",
+  EXTRA: "extra",
+});
+
+/** The family of each protocol event type. */
+export const EVENT_FAMILY = Object.freeze({
+  [EVENT_TYPE.IMPACT]: SOUND_FAMILY.CONTACT,
+  [EVENT_TYPE.PROP_IMPACT]: SOUND_FAMILY.CONTACT,
+  [EVENT_TYPE.TEAR]: SOUND_FAMILY.STRETCH,
+  [EVENT_TYPE.UNLOCK]: SOUND_FAMILY.REWARD,
+  [EVENT_TYPE.STATE]: SOUND_FAMILY.EXTRA,
+  [EVENT_TYPE.TOOL]: SOUND_FAMILY.EXTRA,
+  [EVENT_TYPE.HEAL]: SOUND_FAMILY.EXTRA,
+  [EVENT_TYPE.ROLLBACK]: SOUND_FAMILY.EXTRA,
+  [EVENT_TYPE.PROP_SPAWN]: SOUND_FAMILY.EXTRA,
+  [EVENT_TYPE.PROP_REMOVE]: SOUND_FAMILY.EXTRA,
+  [EVENT_TYPE.SLIVER]: SOUND_FAMILY.EXTRA,
+});
+
+/**
+ * Smallest spacing (s) between two starts of the same kind. Never under
+ * SOUND_BUDGET.sameKindGapSec. Kinds are event types, plus "mind" and "reward_tick".
+ */
+export const EVENT_RATE_LIMITS = Object.freeze({
+  [EVENT_TYPE.IMPACT]: 0.09,
+  [EVENT_TYPE.PROP_IMPACT]: 0.09,
+  [EVENT_TYPE.TEAR]: 0.12,
+  [EVENT_TYPE.STATE]: 0.4,
+  [EVENT_TYPE.TOOL]: 0.12,
+  [EVENT_TYPE.HEAL]: 0.3,
+  [EVENT_TYPE.ROLLBACK]: 0.3,
+  [EVENT_TYPE.UNLOCK]: 0.3,
+  [EVENT_TYPE.PROP_SPAWN]: 0.12,
+  [EVENT_TYPE.PROP_REMOVE]: 0.12,
+  [EVENT_TYPE.SLIVER]: 0.12,
+  mind: 0.25,
+  reward_tick: 0.12,
+});
+
+// Family levels at the mix bus (before the master trim and the volume slider).
+const CONTACT_LEVEL = 0.42;
+const PROP_LEVEL = 0.3;
+const TEAR_LEVEL = 0.22;
+const STRETCH_LEVEL = 0.24;
+const AIR_LEVEL = 0.3;
+const REWARD_LEVEL = 0.14;
+const EXTRA_LEVEL = 0.5;
+/** Modal synth strike gain (the location-dependent body under each Boop hit). */
+export const MODAL_STRIKE_GAIN = 1.0;
+/** Vocal tract gain (only with "More sounds"). */
+export const VOCAL_GAIN = 0.2;
+/**
+ * Linear level of the modal synth's sliding/rolling texture (only with "More sounds"): at
+ * full level it droned at about 100 Hz for most of every session (-15 LUFS). 0.15 is -16.5 dB.
+ */
+export const CONTACT_TEXTURE_LEVEL = 0.15;
+
+/** Contact timbre per material preset (0 Jelly, 1 Gummy, 2 Rubber, 3 Dough). */
 export const PRESET_ACOUSTICS = Object.freeze({
   0: Object.freeze({
     name: "Jelly",
-    baseFreq: 132,
-    endFreq: 56,
-    pitchBounce: 0.14,
-    decaySec: 0.21,
-    filterHz: 680,
-    filterQ: 5.5,
-    noiseMix: 0.34,
+    bodyHz: 150,
+    bodyEndHz: 80,
+    bodyDecaySec: 0.09,
+    clickHz: 1150,
+    clickDecaySec: 0.011,
     wetness: 0.85,
-    oscType: "sine",
   }),
   1: Object.freeze({
     name: "Gummy",
-    baseFreq: 162,
-    endFreq: 74,
-    pitchBounce: 0.06,
-    decaySec: 0.14,
-    filterHz: 920,
-    filterQ: 2.2,
-    noiseMix: 0.28,
+    bodyHz: 185,
+    bodyEndHz: 92,
+    bodyDecaySec: 0.075,
+    clickHz: 1600,
+    clickDecaySec: 0.008,
     wetness: 0.35,
-    oscType: "triangle",
   }),
   2: Object.freeze({
     name: "Rubber",
-    baseFreq: 215,
-    endFreq: 138,
-    pitchBounce: 0.32,
-    decaySec: 0.22,
-    filterHz: 1550,
-    filterQ: 4.0,
-    noiseMix: 0.18,
+    bodyHz: 240,
+    bodyEndHz: 138,
+    bodyDecaySec: 0.065,
+    clickHz: 2200,
+    clickDecaySec: 0.006,
     wetness: 0.1,
-    oscType: "sine",
   }),
   3: Object.freeze({
     name: "Dough",
-    baseFreq: 96,
-    endFreq: 42,
-    pitchBounce: 0.0,
-    decaySec: 0.085,
-    filterHz: 460,
-    filterQ: 1.0,
-    noiseMix: 0.42,
+    bodyHz: 120,
+    bodyEndHz: 72,
+    bodyDecaySec: 0.06,
+    clickHz: 950,
+    clickDecaySec: 0.012,
     wetness: 0.05,
-    oscType: "triangle",
   }),
 });
 
-/** Per-event minimum spacing in seconds to prevent contact storms from flooding the mix. */
-export const EVENT_RATE_LIMITS = Object.freeze({
-  [EVENT_TYPE.IMPACT]: 0.032,
-  [EVENT_TYPE.TEAR]: 0.05,
-  [EVENT_TYPE.STATE]: 0.06,
-  [EVENT_TYPE.TOOL]: 0.04,
-  [EVENT_TYPE.HEAL]: 0.08,
-  [EVENT_TYPE.ROLLBACK]: 0.08,
-  [EVENT_TYPE.UNLOCK]: 0.08,
-  [EVENT_TYPE.PROP_SPAWN]: 0.035,
-  [EVENT_TYPE.PROP_REMOVE]: 0.035,
-  [EVENT_TYPE.SLIVER]: 0.04,
-  [EVENT_TYPE.PROP_IMPACT]: 0.032,
+/** Pitch and transient factors for the other party of a contact. */
+const PARTY_TIMBRE = Object.freeze({
+  floor: { pitch: 0.92, click: 0.95 },
+  wall: { pitch: 1.08, click: 1.12 },
+  prop: { pitch: 1.12, click: 1.2 },
+  soft: { pitch: 0.88, click: 0.8 },
+  none: { pitch: 1.0, click: 1.0 },
 });
+
+/** STATE event values that have a chirp (only with "More sounds"). */
+const STATE_CHIRP_STATES = new Set([3, 4, 5, 6, 7, 8, 9, 10]);
 
 function clamp(x, lo, hi) {
   return x < lo ? lo : x > hi ? hi : x;
 }
 
+function smoothstep(e0, e1, x) {
+  const u = clamp((x - e0) / (e1 - e0), 0, 1);
+  return u * u * (3 - 2 * u);
+}
+
+/** @param {number} db */
+export function dbToGain(db) {
+  return Math.pow(10, db / 20);
+}
+
 /**
- * Pure monotonic loudness curve for impact events: rises smoothly with impulse (N*s)
- * and relative speed (m/s). Exported for unit tests and offline audio validation.
+ * Size of a hit in dB relative to a middle hit (1 N*s at 1.5 m/s): the compressed
+ * force-to-loudness curve. Below the middle: 12 dB per decade, down to -20 dB (a small hit
+ * is quiet but can be heard). Above the middle: a soft knee to +6 dB at most, so a huge hit
+ * is at most twice the amplitude of a middle one. Speed weighs more than impulse, because
+ * the first contact tick of a soft body carries only part of the impulse.
+ * @param {number} impulse N*s
+ * @param {number} speed m/s
+ */
+export function computeHitSizeDb(impulse, speed) {
+  const imp = Math.max(0.005, Number.isFinite(impulse) ? impulse : 0.25);
+  const spd = Math.max(0.05, Number.isFinite(speed) ? speed : 1.0);
+  const decades = 0.7 * Math.log10(spd / 1.5) + 0.3 * Math.log10(imp / 1.0);
+  return decades < 0 ? Math.max(-20, 12 * decades) : 6 * Math.tanh(decades / 0.8);
+}
+
+/**
+ * Peak gain of the contact sound for a hit (0.05 .. 1.0; a middle hit is 0.5).
+ * Rises strictly with impulse and speed. Exported for unit tests.
  * @param {number} impulse N*s
  * @param {number} speed m/s
  */
 export function computeImpactLoudness(impulse, speed) {
-  const imp = Math.max(0.02, Number.isFinite(impulse) ? impulse : 0.25);
-  const spd = Math.max(0.05, Number.isFinite(speed) ? speed : 1.0);
-  const impNorm = Math.log1p(imp * 1.35) / Math.log1p(18.0);
-  const spdNorm = clamp(spd / 8.5, 0, 1.1);
-  return clamp(0.11 + impNorm * 0.62 + spdNorm * 0.16, 0.10, 0.88);
+  return 0.5 * dbToGain(computeHitSizeDb(impulse, speed));
 }
 
 /**
- * Dedicated sub-bass body thump gain driven by impulse (N*s).
+ * Relative gain of the low tail (only big hits use it). Rises with impulse.
  * @param {number} impulse N*s
  */
 export function computeImpactSubGain(impulse) {
-  const imp = Math.max(0.02, Number.isFinite(impulse) ? impulse : 0.25);
-  const impNorm = Math.log1p(imp * 1.4) / Math.log1p(16.0);
-  return clamp(0.05 + impNorm * 0.56, 0.05, 0.62);
+  const imp = Math.max(0, Number.isFinite(impulse) ? impulse : 0.25);
+  return 0.6 * (1 - Math.exp(-imp / 4));
 }
 
 /**
- * Wet slap / transient crack gain driven by relative contact speed (m/s) and material wetness.
+ * Relative gain of the transient (click or slap). Rises with contact speed; wetter
+ * materials slap a little more.
  * @param {number} speed m/s
  * @param {number} wetness [0, 1]
  */
 export function computeImpactSlapGain(speed, wetness = 0.35) {
-  const spd = Math.max(0.05, Number.isFinite(speed) ? speed : 1.0);
-  const spdNorm = clamp(spd / 8.0, 0, 1.15);
-  return clamp((0.06 + spdNorm * 0.44) * (0.75 + clamp(wetness, 0, 1) * 0.55), 0.05, 0.64);
+  const spd = Math.max(0, Number.isFinite(speed) ? speed : 1.0);
+  return (0.3 + 0.4 * (1 - Math.exp(-spd / 4))) * (0.85 + 0.3 * clamp(wetness, 0, 1));
 }
 
 /**
@@ -130,6 +238,18 @@ export function computeImpactSlapGain(speed, wetness = 0.35) {
 export function computeSizePitchScale(sizeScale = 1.0) {
   const s = clamp(Number.isFinite(sizeScale) ? sizeScale : 1.0, 0.35, 1.5);
   return clamp(1.0 / Math.pow(s, 0.45), 0.78, 1.65);
+}
+
+/**
+ * Smallest hit size (dB) that the budget still lets start when `n` sounds already started
+ * in the last second: room stays free for big hits when the second fills up.
+ * @param {number} n
+ */
+export function budgetSizeFloorDb(n) {
+  if (n < 3) return -Infinity;
+  if (n === 3) return -12;
+  if (n === 4) return -6;
+  return 0;
 }
 
 /**
@@ -165,6 +285,43 @@ export function buildSoftLimiterCurve(ceiling = 0.88, samples = 2049) {
   return curve;
 }
 
+/** Output ceiling of the master (about -4 dBFS): no sample and no true peak reaches -3 dBFS. */
+export const MASTER_CEILING = 0.63;
+
+/**
+ * Master safety curve for a WaveShaperNode: exactly linear up to `knee` (no distortion in
+ * normal play), then a soft approach to `ceiling`. |output| <= ceiling for every input.
+ * @param {number} [knee=0.4]
+ * @param {number} [ceiling=MASTER_CEILING]
+ * @param {number} [samples=4097]
+ */
+export function buildSoftKneeCurve(knee = 0.4, ceiling = MASTER_CEILING, samples = 4097) {
+  const curve = new Float32Array(samples);
+  const room = Math.max(1e-3, ceiling - knee);
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / (samples - 1) - 1;
+    const ax = Math.abs(x);
+    const y = ax <= knee ? ax : knee + room * Math.tanh((ax - knee) / room);
+    curve[i] = Math.sign(x) * Math.min(ceiling, y);
+  }
+  return curve;
+}
+
+/**
+ * WaveShaper curve that turns a sine LFO into short, peaky pulses (the stick-slip grains
+ * of the stretch creak). Output 0 for most of the cycle.
+ * @param {number} [samples=1025]
+ */
+export function buildCreakPulseCurve(samples = 1025) {
+  const curve = new Float32Array(samples);
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / (samples - 1) - 1;
+    const u = x > 0.8 ? (x - 0.8) / 0.2 : 0;
+    curve[i] = u * u;
+  }
+  return curve;
+}
+
 /**
  * Deterministic PRNG (xorshift32) for reproducible noise buffers.
  */
@@ -182,53 +339,141 @@ function createSeededNoiseData(length, seed = 0x51a7beef) {
 }
 
 /**
+ * Prop contacts (PROP_IMPACT) have no contact tracker of their own: this gate lets a hit
+ * through on a fresh touch with a real closing speed, or on a sharp new slam during a
+ * contact, and keeps a prop that rests, rolls or slides silent (the stand-in physics sends
+ * one PROP_IMPACT per tick for a bowling ball that lies on the floor).
+ */
+export class PropContactGate {
+  constructor() {
+    /** @type {Map<string, { lastTime: number, lpImpulse: number }>} */
+    this._pairs = new Map();
+    this.stats = { hits: 0, suppressed: 0 };
+  }
+
+  reset() {
+    this._pairs.clear();
+  }
+
+  /**
+   * @param {any} ev PROP_IMPACT event record
+   * @param {number} t seconds
+   * @returns {{ impulse: number, speed: number } | null} the hit, or null
+   */
+  ingest(ev, t) {
+    const key = `${ev.a >>> 0}:${ev.b >>> 0}`;
+    const imp = Math.max(0, Number(ev.magnitude) || 0);
+    const spd = Math.max(0, Number(ev.param) || 0);
+    let p = this._pairs.get(key);
+    const fresh = !p || t - p.lastTime > 0.085 || t < p.lastTime;
+    let hit;
+    if (fresh) {
+      hit = spd >= 0.3;
+    } else {
+      hit = spd >= 0.65 && imp > Math.max(2.5 * p.lpImpulse, p.lpImpulse + 0.5);
+    }
+    if (!p) {
+      p = { lastTime: t, lpImpulse: imp };
+      this._pairs.set(key, p);
+    }
+    p.lpImpulse = fresh ? imp : p.lpImpulse + 0.3 * (imp - p.lpImpulse);
+    p.lastTime = t;
+    if (this._pairs.size > 64) {
+      for (const [k, v] of this._pairs) {
+        if (t - v.lastTime > 2.0) this._pairs.delete(k);
+      }
+    }
+    if (hit) {
+      this.stats.hits++;
+      return { impulse: imp, speed: spd };
+    }
+    this.stats.suppressed++;
+    return null;
+  }
+}
+
+/**
  * Core Web Audio synthesiser that operates identically on AudioContext and OfflineAudioContext.
  */
 export class SoundSynth {
   /**
    * @param {BaseAudioContext} ctx
-   * @param {{ maxVoices?: number, volume?: number, muted?: boolean, bypassRateLimit?: boolean }} [opts]
+   * @param {{ maxVoices?: number, volume?: number, muted?: boolean, bypassRateLimit?: boolean, extraSounds?: boolean }} [opts]
    */
   constructor(ctx, opts = {}) {
     this.ctx = ctx;
-    this.maxVoices = Math.max(4, opts.maxVoices ?? MAX_SIMULTANEOUS_VOICES);
-    this.volume = clamp(opts.volume ?? 0.75, 0, 1);
+    this.maxVoices = Math.max(1, opts.maxVoices ?? MAX_SIMULTANEOUS_VOICES);
+    this.volume = clamp(opts.volume ?? DEFAULT_VOLUME, 0, 1);
     this.muted = Boolean(opts.muted);
     this.bypassRateLimit = Boolean(opts.bypassRateLimit);
+    this.extraEnabled = Boolean(opts.extraSounds);
 
     // Telemetry counters
     this.voicesStarted = 0;
     this.voicesStolen = 0;
     this.rateLimitedCount = 0;
+    this.budgetRejectedCount = 0;
+    this.familyBlockedCount = 0;
 
     /** @type {Array<{ id: number, startTime: number, endTime: number, priority: number, stop: (t: number) => void }>} */
     this.activeVoices = [];
     this._nextVoiceId = 1;
-    /** @type {Map<number, number>} */
+    /** @type {Map<number | string, number>} */
     this._lastEventTime = new Map();
+    /** @type {number[]} start times of one-shot sounds in the last budget window */
+    this._budgetStarts = [];
 
-    // Master chain: mixBus -> compressor -> softLimiter -> masterGain -> destination
+    // Master chain: family buses -> mixBus -> gentle low-pass -> compressor (catches
+    //   stacked hits only) -> masterGain (volume * MASTER_TRIM) -> linear soft-knee ceiling
+    //   (MASTER_CEILING) -> destination
     this.mixBus = ctx.createGain();
-    this.mixBus.gain.value = 0.85;
+    this.mixBus.gain.value = 1.0;
+
+    this.toneLowpass = ctx.createBiquadFilter();
+    this.toneLowpass.type = "lowpass";
+    this.toneLowpass.frequency.value = 5000;
+    this.toneLowpass.Q.value = 0.5;
 
     this.compressor = ctx.createDynamicsCompressor();
-    this.compressor.threshold.value = -12;
-    this.compressor.knee.value = 8;
-    this.compressor.ratio.value = 12;
-    this.compressor.attack.value = 0.0015;
-    this.compressor.release.value = 0.08;
-
-    this.limiter = ctx.createWaveShaper();
-    this.limiter.curve = buildSoftLimiterCurve(0.88);
-    this.limiter.oversample = "2x";
+    // A high threshold: single hits pass with their size; only stacks are caught. (The
+    // node adds make-up gain from threshold and ratio: a low threshold made the old mix loud.)
+    this.compressor.threshold.value = -3;
+    this.compressor.knee.value = 6;
+    this.compressor.ratio.value = 4;
+    this.compressor.attack.value = 0.002;
+    this.compressor.release.value = 0.12;
 
     this.masterGain = ctx.createGain();
-    this.masterGain.gain.value = this.muted ? 0 : this.volume;
+    this.masterGain.gain.value = this.muted ? 0 : this.volume * MASTER_TRIM;
 
-    this.mixBus.connect(this.compressor);
-    this.compressor.connect(this.limiter);
-    this.limiter.connect(this.masterGain);
-    this.masterGain.connect(ctx.destination);
+    this.limiter = ctx.createWaveShaper();
+    this.limiter.curve = buildSoftKneeCurve(0.4, MASTER_CEILING);
+    this.limiter.oversample = "4x";
+
+    this.mixBus.connect(this.toneLowpass);
+    this.toneLowpass.connect(this.compressor);
+    this.compressor.connect(this.masterGain);
+    this.masterGain.connect(this.limiter);
+    this.limiter.connect(ctx.destination);
+
+    // Family buses
+    this.contactBus = ctx.createGain();
+    this.stretchBus = ctx.createGain();
+    this.airBus = ctx.createGain();
+    this.rewardBus = ctx.createGain();
+    for (const b of [this.contactBus, this.stretchBus, this.airBus, this.rewardBus]) {
+      b.gain.value = 1.0;
+      b.connect(this.mixBus);
+    }
+    // "More sounds": a softer, darker bus that is silent unless the switch is on
+    this.extraBus = ctx.createGain();
+    this.extraBus.gain.value = this.extraEnabled ? EXTRA_LEVEL : 0.0;
+    this.extraLowpass = ctx.createBiquadFilter();
+    this.extraLowpass.type = "lowpass";
+    this.extraLowpass.frequency.value = 2000;
+    this.extraLowpass.Q.value = 0.5;
+    this.extraBus.connect(this.extraLowpass);
+    this.extraLowpass.connect(this.mixBus);
 
     // Pre-generate deterministic 2-second noise buffer
     const sr = ctx.sampleRate || 44100;
@@ -236,15 +481,30 @@ export class SoundSynth {
     this.noiseBuffer = ctx.createBuffer(1, noiseLen, sr);
     this.noiseBuffer.getChannelData(0).set(createSeededNoiseData(noiseLen));
 
-    // Continuous stretch-creak voice (silent until tear_progress rises)
+    // Continuous stretch creak (silent unless a high strain changes)
     this._stretchReady = false;
     this._stretchNodes = null;
     this._initStretchVoice();
 
-    // Continuous fast-throw air whoosh voice (silent below 2.0 m/s)
+    // Continuous flight whoosh (silent below 2.5 m/s)
     this._whooshReady = false;
     this._whooshNodes = null;
     this._initWhooshVoice();
+  }
+
+  /**
+   * Turn the "More sounds" family on or off.
+   * @param {boolean} on
+   * @param {number} [atTime]
+   */
+  setExtraEnabled(on, atTime) {
+    this.extraEnabled = Boolean(on);
+    const t = atTime ?? this.ctx.currentTime;
+    try {
+      this.extraBus.gain.setTargetAtTime(this.extraEnabled ? EXTRA_LEVEL : 0.0, t, 0.02);
+    } catch {
+      this.extraBus.gain.value = this.extraEnabled ? EXTRA_LEVEL : 0.0;
+    }
   }
 
   _initWhooshVoice() {
@@ -255,19 +515,19 @@ export class SoundSynth {
       noiseSrc.loop = true;
 
       const filter = ctx.createBiquadFilter();
-      filter.type = "bandpass";
-      filter.frequency.value = 260;
-      filter.Q.value = 1.8;
+      filter.type = "lowpass";
+      filter.frequency.value = 300;
+      filter.Q.value = 0.5;
 
       const gain = ctx.createGain();
       gain.gain.value = 0.0;
 
       noiseSrc.connect(filter);
       filter.connect(gain);
-      gain.connect(this.mixBus);
+      gain.connect(this.airBus);
 
       noiseSrc.start(0, 0.31);
-      this._whooshNodes = { noiseSrc, filter, gain };
+      this._whooshNodes = { noiseSrc, filter, gain, out: gain };
       this._whooshReady = true;
     } catch {
       this._whooshReady = false;
@@ -275,7 +535,7 @@ export class SoundSynth {
   }
 
   /**
-   * Drive continuous fast-throw air whoosh from body speed (m/s). Silent below 2.0 m/s.
+   * Drive the flight whoosh from body speed (m/s). Silent below 2.5 m/s, low and quiet above.
    * @param {number} speed m/s
    * @param {number} [feelIntensity=1.0]
    * @param {number} [atTime]
@@ -286,16 +546,13 @@ export class SoundSynth {
     const spd = Math.max(0, Number.isFinite(speed) ? speed : 0);
     const fInt = clamp(Number.isFinite(feelIntensity) ? feelIntensity : 1.0, 0, 1.5);
     const n = this._whooshNodes;
-    if (spd < 2.0 || fInt <= 0.01) {
-      n.gain.gain.setTargetAtTime(0.0, t, 0.035);
+    if (spd < 2.5 || fInt <= 0.01) {
+      n.gain.gain.setTargetAtTime(0.0, t, 0.05);
       return;
     }
-    const u = clamp((spd - 2.0) / 6.5, 0, 1.0);
-    const freq = 220 + u * 720;
-    const amp = Math.pow(u, 1.25) * 0.22 * Math.min(1.2, fInt);
-    n.filter.frequency.setTargetAtTime(freq, t, 0.025);
-    n.filter.Q.setTargetAtTime(1.6 + u * 1.4, t, 0.03);
-    n.gain.gain.setTargetAtTime(amp, t, 0.025);
+    const u = clamp((spd - 2.5) / 7.5, 0, 1.0);
+    n.filter.frequency.setTargetAtTime(280 + 520 * u, t, 0.04);
+    n.gain.gain.setTargetAtTime(Math.pow(u, 1.5) * AIR_LEVEL * Math.min(1.2, fInt), t, 0.04);
   }
 
   /**
@@ -307,74 +564,72 @@ export class SoundSynth {
     if (!this._whooshReady || !this._whooshNodes) return;
     const spd = Math.max(0, Number.isFinite(speed) ? speed : 0);
     const n = this._whooshNodes;
-    if (spd < 2.0) {
+    if (spd < 2.5) {
       n.gain.gain.linearRampToValueAtTime(0.0, atTime);
       return;
     }
-    const u = clamp((spd - 2.0) / 6.5, 0, 1.0);
-    n.filter.frequency.linearRampToValueAtTime(220 + u * 720, atTime);
-    n.gain.gain.linearRampToValueAtTime(Math.pow(u, 1.25) * 0.24, atTime);
+    const u = clamp((spd - 2.5) / 7.5, 0, 1.0);
+    n.filter.frequency.linearRampToValueAtTime(280 + 520 * u, atTime);
+    n.gain.gain.linearRampToValueAtTime(Math.pow(u, 1.5) * AIR_LEVEL, atTime);
   }
 
   _initStretchVoice() {
     const ctx = this.ctx;
     try {
+      // Low band of noise, cut into short stick-slip grains: a creak with no tone in it
       const noiseSrc = ctx.createBufferSource();
       noiseSrc.buffer = this.noiseBuffer;
       noiseSrc.loop = true;
 
-      const noiseFilter = ctx.createBiquadFilter();
-      noiseFilter.type = "bandpass";
-      noiseFilter.frequency.value = 340;
-      noiseFilter.Q.value = 7.5;
+      const bp = ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.value = 220;
+      bp.Q.value = 0.9;
 
-      const noiseGain = ctx.createGain();
-      noiseGain.gain.value = 0.0;
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.value = 650;
+      lp.Q.value = 0.5;
 
-      // Rubbery creak oscillator with FM/AM flutter
-      const toneOsc = ctx.createOscillator();
-      toneOsc.type = "sawtooth";
-      toneOsc.frequency.value = 120;
+      // Make-up gain: a narrow low band of white noise is about -25 dB under full scale
+      const makeup = ctx.createGain();
+      makeup.gain.value = 6.0;
 
-      const toneFilter = ctx.createBiquadFilter();
-      toneFilter.type = "bandpass";
-      toneFilter.frequency.value = 420;
-      toneFilter.Q.value = 6.0;
+      const grain = ctx.createGain();
+      grain.gain.value = 0.0;
 
-      const toneGain = ctx.createGain();
-      toneGain.gain.value = 0.0;
+      const out = ctx.createGain();
+      out.gain.value = 0.0;
 
-      // Creak LFO modulates tone frequency for organic rubber/jelly stick-slip creak
+      // Grain clock: a sine LFO shaped into short pulses, its rate wobbled by a slow LFO
       const lfo = ctx.createOscillator();
       lfo.type = "sine";
-      lfo.frequency.value = 14;
-      const lfoDepth = ctx.createGain();
-      lfoDepth.gain.value = 18;
-      lfo.connect(lfoDepth);
-      lfoDepth.connect(toneOsc.frequency);
+      lfo.frequency.value = 8;
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = buildCreakPulseCurve();
+      const jitter = ctx.createOscillator();
+      jitter.type = "sine";
+      jitter.frequency.value = 2.3;
+      const jitterDepth = ctx.createGain();
+      jitterDepth.gain.value = 2.5;
 
-      noiseSrc.connect(noiseFilter);
-      noiseFilter.connect(noiseGain);
-      noiseGain.connect(this.mixBus);
+      jitter.connect(jitterDepth);
+      jitterDepth.connect(lfo.frequency);
+      lfo.connect(shaper);
+      shaper.connect(grain.gain);
 
-      toneOsc.connect(toneFilter);
-      toneFilter.connect(toneGain);
-      toneGain.connect(this.mixBus);
+      noiseSrc.connect(bp);
+      bp.connect(lp);
+      lp.connect(makeup);
+      makeup.connect(grain);
+      grain.connect(out);
+      out.connect(this.stretchBus);
 
-      noiseSrc.start(0);
-      toneOsc.start(0);
+      noiseSrc.start(0, 0.77);
       lfo.start(0);
+      jitter.start(0);
 
-      this._stretchNodes = {
-        noiseSrc,
-        noiseFilter,
-        noiseGain,
-        toneOsc,
-        toneFilter,
-        toneGain,
-        lfo,
-        lfoDepth,
-      };
+      this._stretchNodes = { noiseSrc, bp, lp, makeup, grain, out, lfo, shaper, jitter, jitterDepth, noiseGain: out };
       this._stretchReady = true;
     } catch {
       this._stretchReady = false;
@@ -382,16 +637,17 @@ export class SoundSynth {
   }
 
   /**
-   * Update master volume (0..1) and mute immediately.
+   * Update master volume (0..1) and mute immediately. The slider keeps its meaning; the
+   * fixed MASTER_TRIM keeps every position 6 dB under the old mix.
    * @param {number} volume
    * @param {boolean} muted
    * @param {number} [atTime]
    */
   setMaster(volume, muted, atTime) {
-    this.volume = clamp(Number.isFinite(volume) ? volume : 0.75, 0, 1);
+    this.volume = clamp(Number.isFinite(volume) ? volume : DEFAULT_VOLUME, 0, 1);
     this.muted = Boolean(muted);
     const t = atTime ?? this.ctx.currentTime;
-    const target = this.muted ? 0 : this.volume;
+    const target = this.muted ? 0 : this.volume * MASTER_TRIM;
     try {
       this.masterGain.gain.setTargetAtTime(target, t, 0.015);
     } catch {
@@ -400,41 +656,37 @@ export class SoundSynth {
   }
 
   /**
-   * Drive the continuous stretch-creak voice from tear_progress (0..1+) and rate of change (1/s).
+   * Creak activity (0..1) from strain and its rate: only a high strain that changes creaks.
+   * A strain that is held still is silent: no steady tone.
+   * @param {number} strain tear_progress (smoothed), 0..1+
+   * @param {number} strainRate its rate of change (1/s, smoothed)
+   * @param {number} [work=1] 1 while the player pulls (grabbed), lower when Boop moves alone
+   */
+  static stretchActivity(strain, strainRate, work = 1) {
+    const gate = smoothstep(0.6, 1.1, Number.isFinite(strain) ? strain : 0);
+    const motion = clamp((Math.abs(Number.isFinite(strainRate) ? strainRate : 0) - 0.6) / 3.0, 0, 1);
+    return { gate, motion, activity: gate * motion * clamp(Number.isFinite(work) ? work : 1, 0, 1) };
+  }
+
+  /**
+   * Drive the stretch creak from tear_progress and its rate of change (1/s).
    * @param {number} tearProgress
    * @param {number} tearRate
    * @param {number} [atTime]
+   * @param {number} [work=1]
    */
-  updateStretch(tearProgress, tearRate, atTime) {
+  updateStretch(tearProgress, tearRate, atTime, work = 1) {
     if (!this._stretchReady || !this._stretchNodes) return;
     const t = atTime ?? this.ctx.currentTime;
-    const prog = clamp(Number.isFinite(tearProgress) ? tearProgress : 0, 0, 1.4);
-    const rate = clamp(Math.abs(Number.isFinite(tearRate) ? tearRate : 0), 0, 8.0);
     const n = this._stretchNodes;
-
-    // Silent when unstrained
-    if (prog < 0.12 && rate < 0.08) {
-      n.noiseGain.gain.setTargetAtTime(0.0, t, 0.025);
-      n.toneGain.gain.setTargetAtTime(0.0, t, 0.025);
+    const s = SoundSynth.stretchActivity(tearProgress, tearRate, work);
+    if (s.activity < 0.02) {
+      n.out.gain.setTargetAtTime(0.0, t, 0.06);
       return;
     }
-
-    const strain = clamp((prog - 0.1) / 0.9, 0, 1.15);
-    const rateBoost = clamp(rate * 0.45, 0, 1.0);
-    const activity = clamp(strain * 0.65 + strain * rateBoost * 0.65 + rateBoost * 0.18, 0, 1.0);
-
-    const freqNoise = 280 + strain * 1050 + rateBoost * 320;
-    const freqTone = 95 + strain * 210 + rateBoost * 45;
-    const lfoHz = 11 + strain * 22 + rateBoost * 14;
-
-    n.noiseFilter.frequency.setTargetAtTime(freqNoise, t, 0.025);
-    n.toneOsc.frequency.setTargetAtTime(freqTone, t, 0.025);
-    n.toneFilter.frequency.setTargetAtTime(freqTone * 2.8, t, 0.025);
-    n.lfo.frequency.setTargetAtTime(lfoHz, t, 0.025);
-    n.lfoDepth.gain.setTargetAtTime(10 + strain * 34, t, 0.025);
-
-    n.noiseGain.gain.setTargetAtTime(activity * 0.16, t, 0.02);
-    n.toneGain.gain.setTargetAtTime(activity * 0.13, t, 0.02);
+    n.lfo.frequency.setTargetAtTime(6 + 10 * s.motion, t, 0.05);
+    n.bp.frequency.setTargetAtTime(190 + 110 * s.gate, t, 0.05);
+    n.out.gain.setTargetAtTime(STRETCH_LEVEL * Math.sqrt(s.activity), t, 0.05);
   }
 
   /**
@@ -445,28 +697,15 @@ export class SoundSynth {
    */
   scheduleStretchPoint(tearProgress, tearRate, atTime) {
     if (!this._stretchReady || !this._stretchNodes) return;
-    const prog = clamp(tearProgress, 0, 1.4);
-    const rate = clamp(Math.abs(tearRate), 0, 8.0);
     const n = this._stretchNodes;
-    if (prog < 0.12 && rate < 0.08) {
-      n.noiseGain.gain.linearRampToValueAtTime(0.0, atTime);
-      n.toneGain.gain.linearRampToValueAtTime(0.0, atTime);
+    const s = SoundSynth.stretchActivity(tearProgress, tearRate, 1);
+    if (s.activity < 0.02) {
+      n.out.gain.linearRampToValueAtTime(0.0, atTime);
       return;
     }
-    const strain = clamp((prog - 0.1) / 0.9, 0, 1.15);
-    const rateBoost = clamp(rate * 0.45, 0, 1.0);
-    const activity = clamp(strain * 0.65 + strain * rateBoost * 0.65 + rateBoost * 0.18, 0, 1.0);
-    const freqNoise = 280 + strain * 1050 + rateBoost * 320;
-    const freqTone = 95 + strain * 210 + rateBoost * 45;
-    const lfoHz = 11 + strain * 22 + rateBoost * 14;
-
-    n.noiseFilter.frequency.linearRampToValueAtTime(freqNoise, atTime);
-    n.toneOsc.frequency.linearRampToValueAtTime(freqTone, atTime);
-    n.toneFilter.frequency.linearRampToValueAtTime(freqTone * 2.8, atTime);
-    n.lfo.frequency.linearRampToValueAtTime(lfoHz, atTime);
-    n.lfoDepth.gain.linearRampToValueAtTime(10 + strain * 34, atTime);
-    n.noiseGain.gain.linearRampToValueAtTime(activity * 0.18, atTime);
-    n.toneGain.gain.linearRampToValueAtTime(activity * 0.15, atTime);
+    n.lfo.frequency.linearRampToValueAtTime(6 + 10 * s.motion, atTime);
+    n.bp.frequency.linearRampToValueAtTime(190 + 110 * s.gate, atTime);
+    n.out.gain.linearRampToValueAtTime(STRETCH_LEVEL * Math.sqrt(s.activity), atTime);
   }
 
   /**
@@ -512,16 +751,67 @@ export class SoundSynth {
     this.voicesStarted++;
   }
 
-  _checkRateLimit(eventType, t) {
+  /**
+   * The one gate of every one-shot sound: family switch, same-kind spacing, and the
+   * budget of starts per second (sized: when the second fills up, only bigger hits start).
+   * @param {number | string} kind event type, or "mind" / "reward_tick"
+   * @param {string} family SOUND_FAMILY value
+   * @param {number} t start time (s)
+   * @param {number} [sizeDb=0] hit size relative to a middle hit
+   * @returns {boolean} true when the sound may start (and is counted)
+   */
+  _admit(kind, family, t, sizeDb = 0) {
+    if (family === SOUND_FAMILY.EXTRA && !this.extraEnabled) {
+      this.familyBlockedCount++;
+      return false;
+    }
     if (this.bypassRateLimit) return true;
-    const minDt = EVENT_RATE_LIMITS[eventType] ?? 0.03;
-    const prev = this._lastEventTime.get(eventType);
-    if (prev !== undefined && t - prev < minDt) {
+    const gap = Math.max(SOUND_BUDGET.sameKindGapSec, EVENT_RATE_LIMITS[kind] ?? 0);
+    const prev = this._lastEventTime.get(kind);
+    if (prev !== undefined && t - prev < gap && t >= prev) {
       this.rateLimitedCount++;
       return false;
     }
-    this._lastEventTime.set(eventType, t);
+    const w0 = t - SOUND_BUDGET.windowSec;
+    let k = 0;
+    while (k < this._budgetStarts.length && this._budgetStarts[k] <= w0) k++;
+    if (k > 0) this._budgetStarts.splice(0, k);
+    const n = this._budgetStarts.length;
+    if (n >= SOUND_BUDGET.maxStartsPerSecond || sizeDb < budgetSizeFloorDb(n)) {
+      this.budgetRejectedCount++;
+      return false;
+    }
+    this._budgetStarts.push(t);
+    this._lastEventTime.set(kind, t);
     return true;
+  }
+
+  /** Kept for callers of the old name: same-kind spacing only (no budget slot taken). */
+  _checkRateLimit(eventType, t) {
+    if (this.bypassRateLimit) return true;
+    const gap = Math.max(SOUND_BUDGET.sameKindGapSec, EVENT_RATE_LIMITS[eventType] ?? 0);
+    const prev = this._lastEventTime.get(eventType);
+    if (prev !== undefined && t - prev < gap && t >= prev) {
+      this.rateLimitedCount++;
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * One contact sound for a hit. `spec.sizeDb` comes from computeHitSizeDb().
+   * @param {{ kind?: number, isProp?: boolean, sizeDb: number, impulse?: number, speed?: number,
+   *   party?: string, presetId?: number, sizeScale?: number }} spec
+   * @param {number} [atTime]
+   * @returns {boolean} true if a sound started
+   */
+  playContact(spec, atTime) {
+    if (!spec) return false;
+    const t = Math.max(this.ctx.currentTime, atTime ?? this.ctx.currentTime);
+    const kind = spec.kind ?? (spec.isProp ? EVENT_TYPE.PROP_IMPACT : EVENT_TYPE.IMPACT);
+    const sizeDb = Number.isFinite(spec.sizeDb) ? spec.sizeDb : 0;
+    if (!this._admit(kind, SOUND_FAMILY.CONTACT, t, sizeDb)) return false;
+    return spec.isProp ? this._playPropImpact(spec, t) : this._playImpact(spec, t);
   }
 
   /**
@@ -535,202 +825,154 @@ export class SoundSynth {
   triggerEvent(ev, presetId = 1, atTime, sizeScale = 1.0) {
     if (!ev) return false;
     const t = Math.max(this.ctx.currentTime, atTime ?? this.ctx.currentTime);
-    if (!this._checkRateLimit(ev.type, t)) return false;
 
     switch (ev.type) {
       case EVENT_TYPE.IMPACT:
-        return this._playImpact(ev, presetId, t, sizeScale);
-      case EVENT_TYPE.PROP_IMPACT:
-        return this._playPropImpact(ev, t);
-      case EVENT_TYPE.TEAR:
+      case EVENT_TYPE.PROP_IMPACT: {
+        const isProp = ev.type === EVENT_TYPE.PROP_IMPACT;
+        const impulse = Math.max(0.005, Number(ev.magnitude) || 0.25);
+        const speed = Math.max(0.05, Number(ev.param) || 1.0);
+        return this.playContact(
+          {
+            kind: ev.type,
+            isProp,
+            sizeDb: computeHitSizeDb(impulse, speed) - (isProp ? 2 : 0),
+            impulse,
+            speed,
+            party: classifyParty(ev.b ?? 0),
+            presetId,
+            sizeScale,
+          },
+          t
+        );
+      }
+      case EVENT_TYPE.TEAR: {
+        const area = Math.max(0.0005, Number(ev.magnitude) || 0.004);
+        const sizeDb = 6 * clamp((Math.sqrt(area) - 0.05) / 0.1, -1, 1);
+        if (!this._admit(EVENT_TYPE.TEAR, SOUND_FAMILY.STRETCH, t, sizeDb)) return false;
         return this._playTear(ev, presetId, t);
+      }
+      case EVENT_TYPE.UNLOCK:
+        if (!this._admit(EVENT_TYPE.UNLOCK, SOUND_FAMILY.REWARD, t, 3)) return false;
+        return this._playUnlock(t);
       case EVENT_TYPE.SLIVER:
+        if (!this._admit(ev.type, SOUND_FAMILY.EXTRA, t, -6)) return false;
         return this._playSliver(ev, presetId, t);
       case EVENT_TYPE.STATE:
+        if (!STATE_CHIRP_STATES.has(ev.a)) return false;
+        if (!this._admit(ev.type, SOUND_FAMILY.EXTRA, t, -3)) return false;
         return this._playStateChirp(ev.a, t);
       case EVENT_TYPE.TOOL:
+        if (!this._admit(ev.type, SOUND_FAMILY.EXTRA, t, 0)) return false;
         return this._playToolCue(ev.a, ev.magnitude, t);
       case EVENT_TYPE.HEAL:
+        if (!this._admit(ev.type, SOUND_FAMILY.EXTRA, t, 0)) return false;
         return this._playHeal(t);
-      case EVENT_TYPE.UNLOCK:
-        return this._playUnlock(t);
       case EVENT_TYPE.ROLLBACK:
+        if (!this._admit(ev.type, SOUND_FAMILY.EXTRA, t, 0)) return false;
         return this._playRollback(t);
       case EVENT_TYPE.PROP_SPAWN:
-        return this._playPropPop(true, t);
       case EVENT_TYPE.PROP_REMOVE:
-        return this._playPropPop(false, t);
+        if (!this._admit(ev.type, SOUND_FAMILY.EXTRA, t, -6)) return false;
+        return this._playPropPop(ev.type === EVENT_TYPE.PROP_SPAWN, t);
       default:
         return false;
     }
   }
 
-  _playImpact(ev, presetId, t, sizeScale = 1.0) {
+  /**
+   * A Boop hit: a crisp, short transient (band-limited noise, 1..3 kHz) over a short body
+   * thump (a sine that drops from about 150..400 Hz to 70..140 Hz). Small hits end within
+   * 120 ms; only big hits add a low tail.
+   */
+  _playImpact(spec, t) {
     const ctx = this.ctx;
-    const prof = PRESET_ACOUSTICS[presetId] || PRESET_ACOUSTICS[1];
-    const party = classifyParty(ev.b ?? 0);
+    const bus = this.contactBus;
+    const prof = PRESET_ACOUSTICS[spec.presetId] || PRESET_ACOUSTICS[1];
+    const party = PARTY_TIMBRE[spec.party] || PARTY_TIMBRE.none;
+    const sizeDb = Number.isFinite(spec.sizeDb) ? spec.sizeDb : 0;
+    const amp = CONTACT_LEVEL * dbToGain(sizeDb);
+    const big = clamp((sizeDb - 1) / 4, 0, 1);
+    const speed = Math.max(0.05, Number(spec.speed) || 1.0);
+    const spdN = clamp(speed / 6, 0, 1);
+    const sizePitch = computeSizePitchScale(spec.sizeScale ?? 1.0);
 
-    const impulse = Math.max(0.02, Number(ev.magnitude) || 0.25);
-    const speed = Math.max(0.05, Number(ev.param) || 1.0);
-    const loud = computeImpactLoudness(impulse, speed);
-    const subGainAmt = computeImpactSubGain(impulse);
-    const slapGainAmt = computeImpactSlapGain(speed, prof.wetness);
-    const sizePitch = computeSizePitchScale(sizeScale);
-    const bright = clamp(0.72 + speed * 0.20 + Math.log1p(impulse) * 0.14, 0.7, 2.5);
+    // 1. Body thump
+    const bodyDur = clamp(prof.bodyDecaySec * (1 + 0.5 * big), 0.05, 0.11);
+    const f0 = clamp(prof.bodyHz * party.pitch * sizePitch * (1 - 0.18 * big), 70, 400);
+    const f1 = clamp(prof.bodyEndHz * party.pitch * sizePitch * (1 - 0.12 * big), 60, 300);
+    const body = ctx.createOscillator();
+    body.type = "sine";
+    body.frequency.setValueAtTime(f0, t);
+    body.frequency.exponentialRampToValueAtTime(f1, t + bodyDur * 0.6);
+    const bodyGain = ctx.createGain();
+    bodyGain.gain.setValueAtTime(0.0001, t);
+    bodyGain.gain.linearRampToValueAtTime(amp * 0.9, t + 0.0015);
+    bodyGain.gain.exponentialRampToValueAtTime(0.0001, t + bodyDur);
+    body.connect(bodyGain);
+    bodyGain.connect(bus);
 
-    // Party surface modifier: floor = deeper solid thump, wall = resonant mid-panel, prop = crisp knock
-    let partyPitch = 1.0;
-    let partyCutoff = 1.0;
-    let partyKnock = 0.0;
-    if (party === "floor") {
-      partyPitch = 0.86;
-      partyCutoff = 0.92;
-    } else if (party === "wall") {
-      partyPitch = 1.18;
-      partyCutoff = 1.28;
-      partyKnock = 0.22;
-    } else if (party === "prop") {
-      partyPitch = 1.26;
-      partyCutoff = 1.55;
-      partyKnock = 0.44;
-    } else if (party === "soft") {
-      partyPitch = 0.82;
-      partyCutoff = 0.74;
-    }
-
-    const dur = prof.decaySec + 0.05 + clamp(Math.log1p(impulse) * 0.03, 0, 0.09);
-
-    // 1. Sub-bass body thump (scales with impulse; +low-end punch on hard hits per issue 8)
-    const hardBassBoost = 1.0 + clamp((impulse - 2.0) / 5.0, 0, 1) * 0.55;
-    const subDur = clamp(0.08 + Math.log1p(impulse) * 0.045, 0.08, 0.23);
-    const subOsc = ctx.createOscillator();
-    subOsc.type = "sine";
-    const subStart = clamp(96 * partyPitch * sizePitch, 54, 155);
-    const subEnd = clamp(36 * partyPitch * sizePitch, 28, 72);
-    subOsc.frequency.setValueAtTime(subStart, t);
-    subOsc.frequency.exponentialRampToValueAtTime(subEnd, t + subDur * 0.78);
-    const subGain = ctx.createGain();
-    subGain.gain.setValueAtTime(0.0001, t);
-    subGain.gain.linearRampToValueAtTime(clamp(subGainAmt * 0.72 * hardBassBoost, 0.04, 0.76), t + 0.0025);
-    subGain.gain.exponentialRampToValueAtTime(0.0001, t + subDur);
-    subOsc.connect(subGain);
-    subGain.connect(this.mixBus);
-
-    // 2. Material resonant body tone (pitch follows material & piece size)
-    const voiceGain = ctx.createGain();
-    voiceGain.gain.setValueAtTime(0.0001, t);
-    voiceGain.gain.linearRampToValueAtTime(loud * 0.56, t + 0.002);
-    voiceGain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    voiceGain.connect(this.mixBus);
-
-    const osc = ctx.createOscillator();
-    osc.type = prof.oscType;
-    const f0 = clamp(prof.baseFreq * partyPitch * sizePitch * (0.9 + bright * 0.16), 44, 1100);
-    const f1 = clamp(prof.endFreq * partyPitch * sizePitch, 32, 560);
-    osc.frequency.setValueAtTime(f0, t);
-    osc.frequency.exponentialRampToValueAtTime(f1, t + prof.decaySec * 0.62);
-    if (prof.pitchBounce > 0.02) {
-      osc.frequency.exponentialRampToValueAtTime(f1 * (1 + prof.pitchBounce), t + prof.decaySec * 0.95);
-    }
-
-    const bodyFilter = ctx.createBiquadFilter();
-    bodyFilter.type = "lowpass";
-    bodyFilter.frequency.setValueAtTime(clamp(prof.filterHz * partyCutoff * bright, 220, 6800), t);
-    bodyFilter.frequency.exponentialRampToValueAtTime(clamp(prof.filterHz * 0.45, 160, 2200), t + dur);
-    bodyFilter.Q.value = prof.filterQ;
-
-    osc.connect(bodyFilter);
-    bodyFilter.connect(voiceGain);
-
-    // 3. Wet slap / transient contact crack (scales with relative contact speed)
-    const slapDur = clamp(0.045 + prof.wetness * 0.065, 0.045, 0.12);
+    // 2. Transient: a click (dry materials) or a slap (wet ones), band-limited to 1..3 kHz
+    const clickHz = clamp(prof.clickHz * party.click * (0.9 + 0.25 * spdN), 900, 2400);
+    const clickDur = clamp(prof.clickDecaySec * 6, 0.03, 0.075);
     const noise = ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
-    const nFilter = ctx.createBiquadFilter();
-    nFilter.type = prof.wetness > 0.3 ? "bandpass" : "lowpass";
-    nFilter.frequency.setValueAtTime(clamp(prof.filterHz * 1.25 * partyCutoff * bright, 280, 6200), t);
-    if (prof.wetness > 0.3) {
-      nFilter.frequency.exponentialRampToValueAtTime(clamp(260 * sizePitch, 180, 520), t + slapDur);
-      nFilter.Q.value = 2.6 + prof.wetness * 3.0;
-    }
-    const nGain = ctx.createGain();
-    nGain.gain.setValueAtTime(0.0001, t);
-    nGain.gain.linearRampToValueAtTime(slapGainAmt * (0.45 + prof.noiseMix * 0.55), t + 0.0018);
-    nGain.gain.exponentialRampToValueAtTime(0.0001, t + slapDur);
-    noise.connect(nFilter);
-    nFilter.connect(nGain);
-    nGain.connect(this.mixBus);
+    const hp = ctx.createBiquadFilter();
+    hp.type = "highpass";
+    hp.frequency.value = clickHz * 0.55;
+    hp.Q.value = 0.7;
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = Math.min(2800, clickHz * 1.35);
+    lp.Q.value = 0.7;
+    const clickGain = ctx.createGain();
+    const clickAmp = amp * computeImpactSlapGain(speed, prof.wetness) * 0.9;
+    clickGain.gain.setValueAtTime(0.0001, t);
+    clickGain.gain.linearRampToValueAtTime(clickAmp, t + 0.0006);
+    clickGain.gain.exponentialRampToValueAtTime(0.0001, t + clickDur);
+    noise.connect(hp);
+    hp.connect(lp);
+    lp.connect(clickGain);
+    clickGain.connect(bus);
 
-    // 4. Optional crisp surface knock overtone for wall/prop hits
-    let knockOsc = null;
-    if (partyKnock > 0.05) {
-      knockOsc = ctx.createOscillator();
-      knockOsc.type = "triangle";
-      knockOsc.frequency.setValueAtTime(clamp((party === "prop" ? 640 : 410) * bright * sizePitch, 220, 2400), t);
-      knockOsc.frequency.exponentialRampToValueAtTime(190, t + 0.055);
-      const kGain = ctx.createGain();
-      kGain.gain.setValueAtTime(0.0001, t);
-      kGain.gain.linearRampToValueAtTime(loud * partyKnock * 0.34, t + 0.0015);
-      kGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.06);
-      knockOsc.connect(kGain);
-      kGain.connect(this.mixBus);
-      knockOsc.start(t);
-      knockOsc.stop(t + 0.07);
-    }
-
-    // 5. Elastic jelly/gummy wobble modulation + heavy-slam room bass resonance tail
-    let wobbleLfo = null;
-    if (prof.wetness >= 0.35 && impulse >= 0.4) {
-      wobbleLfo = ctx.createOscillator();
-      wobbleLfo.type = "sine";
-      wobbleLfo.frequency.value = presetId === 0 ? 11.5 : 14.5;
-      const wobDepth = ctx.createGain();
-      wobDepth.gain.setValueAtTime(f1 * (presetId === 0 ? 0.16 : 0.09), t);
-      wobDepth.gain.exponentialRampToValueAtTime(0.5, t + dur);
-      wobbleLfo.connect(wobDepth);
-      wobDepth.connect(osc.frequency);
-      wobbleLfo.start(t);
-      wobbleLfo.stop(t + dur + 0.01);
-    }
-    let roomOsc = null;
-    if (impulse >= 2.2 && (party === "floor" || party === "wall")) {
-      const rDur = 0.22;
-      roomOsc = ctx.createOscillator();
-      roomOsc.type = "sine";
-      roomOsc.frequency.setValueAtTime(party === "floor" ? 58 : 74, t);
-      roomOsc.frequency.exponentialRampToValueAtTime(34, t + rDur);
-      const rGain = ctx.createGain();
-      const rAmp = clamp((Math.log1p(impulse) / Math.log1p(18)) * 0.28, 0.06, 0.28);
-      rGain.gain.setValueAtTime(0.0001, t);
-      rGain.gain.linearRampToValueAtTime(rAmp, t + 0.008);
-      rGain.gain.exponentialRampToValueAtTime(0.0001, t + rDur);
-      roomOsc.connect(rGain);
-      rGain.connect(this.mixBus);
-      roomOsc.start(t);
-      roomOsc.stop(t + rDur + 0.01);
+    // 3. Low tail, big hits only
+    let tail = null;
+    let tailGain = null;
+    let tailDur = 0;
+    if (big > 0.01) {
+      tailDur = 0.12 + 0.18 * big;
+      tail = ctx.createOscillator();
+      tail.type = "sine";
+      tail.frequency.setValueAtTime(clamp(68 * party.pitch, 50, 80), t);
+      tail.frequency.exponentialRampToValueAtTime(44, t + tailDur);
+      tailGain = ctx.createGain();
+      tailGain.gain.setValueAtTime(0.0001, t);
+      tailGain.gain.linearRampToValueAtTime(amp * big * (0.4 + computeImpactSubGain(spec.impulse ?? 2)), t + 0.004);
+      tailGain.gain.exponentialRampToValueAtTime(0.0001, t + tailDur);
+      tail.connect(tailGain);
+      tailGain.connect(bus);
     }
 
-    subOsc.start(t);
-    osc.start(t);
+    body.start(t);
     noise.start(t, (t * 0.37) % 1.2);
-    subOsc.stop(t + subDur + 0.01);
-    osc.stop(t + dur + 0.01);
-    noise.stop(t + slapDur + 0.015);
+    body.stop(t + bodyDur + 0.01);
+    noise.stop(t + clickDur + 0.01);
+    if (tail) {
+      tail.start(t);
+      tail.stop(t + tailDur + 0.01);
+    }
 
-    this._registerVoice(t, Math.max(dur, subDur) + 0.02, 5, (stopAt) => {
-      subGain.gain.cancelScheduledValues(stopAt);
-      subGain.gain.setTargetAtTime(0.0001, stopAt, 0.005);
-      voiceGain.gain.cancelScheduledValues(stopAt);
-      voiceGain.gain.setTargetAtTime(0.0001, stopAt, 0.005);
-      nGain.gain.cancelScheduledValues(stopAt);
-      nGain.gain.setTargetAtTime(0.0001, stopAt, 0.005);
+    const dur = Math.max(bodyDur, clickDur, tailDur);
+    this._registerVoice(t, dur + 0.01, 5, (stopAt) => {
+      for (const g of [bodyGain, clickGain, tailGain]) {
+        if (!g) continue;
+        g.gain.cancelScheduledValues(stopAt);
+        g.gain.setTargetAtTime(0.0001, stopAt, 0.004);
+      }
       try {
-        subOsc.stop(stopAt + 0.02);
-        osc.stop(stopAt + 0.02);
+        body.stop(stopAt + 0.02);
         noise.stop(stopAt + 0.02);
-        if (knockOsc) knockOsc.stop(stopAt + 0.02);
-        if (wobbleLfo) wobbleLfo.stop(stopAt + 0.02);
-        if (roomOsc) roomOsc.stop(stopAt + 0.02);
+        if (tail) tail.stop(stopAt + 0.02);
       } catch {
         // ignore
       }
@@ -738,60 +980,76 @@ export class SoundSynth {
     return true;
   }
 
-  _playPropImpact(ev, t) {
+  /**
+   * A prop hit (ball, crate, bowling ball, bat on the floor or a wall): a short rigid knock.
+   * Heavier props knock lower. Every partial stays under 1.1 kHz; the click is 1..2.6 kHz.
+   */
+  _playPropImpact(spec, t) {
     const ctx = this.ctx;
-    const party = classifyParty(ev.b ?? 0);
-    const impulse = Math.max(0.02, Number(ev.magnitude) || 0.2);
-    const speed = Math.max(0.05, Number(ev.param) || 1.0);
-    const loud = clamp(0.16 + Math.pow(impulse, 0.5) * 0.32 + speed * 0.045, 0.14, 0.78);
-
-    // Rigid prop clack/knock: two short inharmonic modal tones + tight click burst
-    const baseHz = party === "floor" ? 290 : party === "wall" ? 380 : 520;
-    const dur = 0.11;
+    const bus = this.contactBus;
+    const sizeDb = Number.isFinite(spec.sizeDb) ? spec.sizeDb : 0;
+    const amp = PROP_LEVEL * dbToGain(sizeDb);
+    const big = clamp((sizeDb - 1) / 4, 0, 1);
+    const speed = Math.max(0.3, Number(spec.speed) || 1.0);
+    const massEst = clamp((Number(spec.impulse) || 0.5) / speed, 0.3, 10);
+    const party = spec.party === "wall" ? 1.05 : spec.party === "floor" ? 0.95 : 1.0;
+    const base = clamp((430 / Math.pow(massEst, 0.25)) * party, 150, 430);
+    const dur = 0.07 + 0.08 * big;
 
     const vGain = ctx.createGain();
     vGain.gain.setValueAtTime(0.0001, t);
-    vGain.gain.linearRampToValueAtTime(loud * 0.48, t + 0.002);
+    vGain.gain.linearRampToValueAtTime(amp * 0.8, t + 0.0015);
     vGain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    vGain.connect(this.mixBus);
+    vGain.connect(bus);
 
     const osc1 = ctx.createOscillator();
     osc1.type = "triangle";
-    osc1.frequency.setValueAtTime(baseHz, t);
-    osc1.frequency.exponentialRampToValueAtTime(baseHz * 0.62, t + dur);
+    osc1.frequency.setValueAtTime(base, t);
+    osc1.frequency.exponentialRampToValueAtTime(base * 0.8, t + dur);
+    const lp1 = ctx.createBiquadFilter();
+    lp1.type = "lowpass";
+    lp1.frequency.value = 1100;
+    lp1.Q.value = 0.5;
 
     const osc2 = ctx.createOscillator();
     osc2.type = "sine";
-    osc2.frequency.setValueAtTime(baseHz * 2.38, t);
-    osc2.frequency.exponentialRampToValueAtTime(baseHz * 1.45, t + dur * 0.7);
+    osc2.frequency.setValueAtTime(base * 2.32, t);
     const o2Gain = ctx.createGain();
-    o2Gain.gain.value = 0.45;
+    o2Gain.gain.setValueAtTime(0.25, t);
+    o2Gain.gain.exponentialRampToValueAtTime(0.001, t + 0.035);
 
     const click = ctx.createBufferSource();
     click.buffer = this.noiseBuffer;
-    const cFilt = ctx.createBiquadFilter();
-    cFilt.type = "bandpass";
-    cFilt.frequency.value = clamp(1400 + speed * 420, 900, 4800);
-    cFilt.Q.value = 2.4;
+    const cHp = ctx.createBiquadFilter();
+    cHp.type = "highpass";
+    cHp.frequency.value = 1000;
+    cHp.Q.value = 0.7;
+    const cLp = ctx.createBiquadFilter();
+    cLp.type = "lowpass";
+    cLp.frequency.value = 2600;
+    cLp.Q.value = 0.7;
     const cGain = ctx.createGain();
-    cGain.gain.setValueAtTime(loud * 0.36, t);
-    cGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.035);
+    cGain.gain.setValueAtTime(0.0001, t);
+    cGain.gain.linearRampToValueAtTime(amp * 0.45, t + 0.0005);
+    cGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.03);
 
-    osc1.connect(vGain);
+    osc1.connect(lp1);
+    lp1.connect(vGain);
     osc2.connect(o2Gain);
     o2Gain.connect(vGain);
-    click.connect(cFilt);
-    cFilt.connect(cGain);
-    cGain.connect(this.mixBus);
+    click.connect(cHp);
+    cHp.connect(cLp);
+    cLp.connect(cGain);
+    cGain.connect(bus);
 
     osc1.start(t);
     osc2.start(t);
     click.start(t, (t * 0.53) % 1.2);
     osc1.stop(t + dur + 0.01);
     osc2.stop(t + dur + 0.01);
-    click.stop(t + 0.045);
+    click.stop(t + 0.04);
 
-    this._registerVoice(t, dur + 0.02, 4, (stopAt) => {
+    this._registerVoice(t, dur + 0.01, 4, (stopAt) => {
       vGain.gain.cancelScheduledValues(stopAt);
       vGain.gain.setTargetAtTime(0.0001, stopAt, 0.004);
       try {
@@ -805,65 +1063,66 @@ export class SoundSynth {
     return true;
   }
 
+  /** A tear: a short, low, crackly rip and a low pop as the seam lets go. */
   _playTear(ev, presetId, t) {
     const ctx = this.ctx;
     const area = Math.max(0.0005, Number(ev.magnitude) || 0.004);
     const scale = clamp(0.45 + Math.sqrt(area) * 8.5, 0.45, 1.0);
-    const dur = 0.16 + scale * 0.13;
+    const dur = 0.12 + scale * 0.08;
 
-    // Bandpass noise rip with rapid zip/tear amplitude modulation
     const noise = ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = presetId === 2 ? 1300 : 1100;
+    lp.Q.value = 0.5;
     const bp = ctx.createBiquadFilter();
     bp.type = "bandpass";
-    const startHz = presetId === 0 ? 520 : presetId === 3 ? 420 : 680;
-    bp.frequency.setValueAtTime(startHz, t);
-    bp.frequency.exponentialRampToValueAtTime(startHz * 3.1, t + dur * 0.72);
-    bp.frequency.exponentialRampToValueAtTime(startHz * 0.9, t + dur);
-    bp.Q.value = 3.2;
+    bp.frequency.setValueAtTime(presetId === 0 ? 380 : 460, t);
+    bp.frequency.exponentialRampToValueAtTime(300, t + dur);
+    bp.Q.value = 0.8;
 
     const ripGain = ctx.createGain();
     ripGain.gain.setValueAtTime(0.0001, t);
-    ripGain.gain.linearRampToValueAtTime(0.46 * scale, t + 0.015);
-    ripGain.gain.setValueAtTime(0.42 * scale, t + dur * 0.65);
+    ripGain.gain.linearRampToValueAtTime(TEAR_LEVEL * scale, t + 0.006);
     ripGain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
 
-    // AM flutter for granular rip texture
+    // Crackle: a square LFO on the rip gain (stick-slip of the seam)
     const modOsc = ctx.createOscillator();
     modOsc.type = "square";
-    modOsc.frequency.setValueAtTime(38, t);
-    modOsc.frequency.linearRampToValueAtTime(64, t + dur);
+    modOsc.frequency.setValueAtTime(32, t);
+    modOsc.frequency.linearRampToValueAtTime(46, t + dur);
     const modDepth = ctx.createGain();
-    modDepth.gain.value = 0.16 * scale;
+    modDepth.gain.value = TEAR_LEVEL * scale * 0.45;
     modOsc.connect(modDepth);
     modDepth.connect(ripGain.gain);
 
-    // Wet snap-pop transient as the seam finishes splitting
     const popOsc = ctx.createOscillator();
     popOsc.type = "sine";
-    const popT = t + dur * 0.58;
-    popOsc.frequency.setValueAtTime(240, popT);
-    popOsc.frequency.exponentialRampToValueAtTime(72, popT + 0.08);
+    const popT = t + dur * 0.6;
+    popOsc.frequency.setValueAtTime(150, popT);
+    popOsc.frequency.exponentialRampToValueAtTime(60, popT + 0.07);
     const popGain = ctx.createGain();
     popGain.gain.setValueAtTime(0.0001, t);
     popGain.gain.setValueAtTime(0.0001, popT - 0.002);
-    popGain.gain.linearRampToValueAtTime(0.38 * scale, popT + 0.004);
-    popGain.gain.exponentialRampToValueAtTime(0.0001, popT + 0.09);
+    popGain.gain.linearRampToValueAtTime(TEAR_LEVEL * scale * 1.1, popT + 0.004);
+    popGain.gain.exponentialRampToValueAtTime(0.0001, popT + 0.08);
 
-    noise.connect(bp);
+    noise.connect(lp);
+    lp.connect(bp);
     bp.connect(ripGain);
-    ripGain.connect(this.mixBus);
+    ripGain.connect(this.stretchBus);
     popOsc.connect(popGain);
-    popGain.connect(this.mixBus);
+    popGain.connect(this.stretchBus);
 
     noise.start(t, (t * 0.71) % 1.1);
     modOsc.start(t);
     popOsc.start(popT);
     noise.stop(t + dur + 0.02);
     modOsc.stop(t + dur + 0.02);
-    popOsc.stop(popT + 0.1);
+    popOsc.stop(popT + 0.09);
 
-    this._registerVoice(t, dur + 0.05, 9, (stopAt) => {
+    this._registerVoice(t, Math.max(dur, dur * 0.6 + 0.08) + 0.02, 9, (stopAt) => {
       ripGain.gain.cancelScheduledValues(stopAt);
       ripGain.gain.setTargetAtTime(0.0001, stopAt, 0.005);
       popGain.gain.cancelScheduledValues(stopAt);
@@ -898,7 +1157,7 @@ export class SoundSynth {
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
 
     osc.connect(g);
-    g.connect(this.mixBus);
+    g.connect(this.extraBus);
     osc.start(t);
     osc.stop(t + dur + 0.01);
 
@@ -915,7 +1174,7 @@ export class SoundSynth {
   }
 
   _playStateChirp(newState, t) {
-    // Charming original formant-filtered synth voice blips for expressive state transitions
+    // Formant-filtered synth voice blips for state transitions ("More sounds" only)
     const ctx = this.ctx;
     const recipes = {
       3: { f0: 660, f1: 320, f2: 290, dur: 0.11, formant: 1150, q: 4.5, vib: 0, gain: 0.34 }, // flinch
@@ -971,7 +1230,7 @@ export class SoundSynth {
     osc.connect(formant);
     formant.connect(formG);
     formG.connect(env);
-    env.connect(this.mixBus);
+    env.connect(this.extraBus);
 
     osc.start(t);
     osc.stop(t + r.dur + 0.02);
@@ -998,7 +1257,7 @@ export class SoundSynth {
     env.gain.setValueAtTime(0.0001, t);
     env.gain.linearRampToValueAtTime(0.32 * s, t + 0.006);
     env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    env.connect(this.mixBus);
+    env.connect(this.extraBus);
 
     const osc = ctx.createOscillator();
     if (toolId === 2) {
@@ -1007,7 +1266,7 @@ export class SoundSynth {
       osc.frequency.setValueAtTime(980, t);
       osc.frequency.exponentialRampToValueAtTime(420, t + 0.05);
     } else if (toolId === 15) {
-      // Blade metallic swish
+      // Blade swish
       osc.type = "sawtooth";
       osc.frequency.setValueAtTime(1400, t);
       osc.frequency.exponentialRampToValueAtTime(520, t + dur);
@@ -1053,8 +1312,77 @@ export class SoundSynth {
     return this._playArpeggio([392.0, 493.88, 587.33, 783.99], 0.055, 0.14, "sine", 0.28, 8, t);
   }
 
+  /** An unlock: one short, soft, pleasant note (no arpeggio). */
   _playUnlock(t) {
-    return this._playArpeggio([523.25, 659.25, 783.99, 1046.5], 0.06, 0.15, "triangle", 0.30, 8, t);
+    const ctx = this.ctx;
+    const dur = 0.22;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(REWARD_LEVEL, t + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    g.connect(this.rewardBus);
+    const osc = ctx.createOscillator();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(659.25, t);
+    const osc2 = ctx.createOscillator();
+    osc2.type = "sine";
+    osc2.frequency.setValueAtTime(1318.5, t);
+    const g2 = ctx.createGain();
+    g2.gain.setValueAtTime(0.12, t);
+    g2.gain.exponentialRampToValueAtTime(0.001, t + dur * 0.5);
+    osc.connect(g);
+    osc2.connect(g2);
+    g2.connect(g);
+    osc.start(t);
+    osc2.start(t);
+    osc.stop(t + dur + 0.01);
+    osc2.stop(t + dur + 0.01);
+    this._registerVoice(t, dur + 0.02, 8, (stopAt) => {
+      g.gain.cancelScheduledValues(stopAt);
+      g.gain.setTargetAtTime(0.0001, stopAt, 0.005);
+      try {
+        osc.stop(stopAt + 0.02);
+        osc2.stop(stopAt + 0.02);
+      } catch {
+        // ignore
+      }
+    });
+    return true;
+  }
+
+  /**
+   * A money tick (reward family, on by default): a soft, very short blip. Other sessions
+   * call it through AudioManager.playRewardTick(); no protocol event plays it yet.
+   * @param {number} [size=0.5] 0..1
+   * @param {number} [atTime]
+   */
+  playRewardTick(size = 0.5, atTime) {
+    const t = Math.max(this.ctx.currentTime, atTime ?? this.ctx.currentTime);
+    if (!this._admit("reward_tick", SOUND_FAMILY.REWARD, t, 0)) return false;
+    const ctx = this.ctx;
+    const s = clamp(Number.isFinite(size) ? size : 0.5, 0, 1);
+    const dur = 0.05;
+    const osc = ctx.createOscillator();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(880, t);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(REWARD_LEVEL * (0.4 + 0.3 * s), t + 0.002);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(g);
+    g.connect(this.rewardBus);
+    osc.start(t);
+    osc.stop(t + dur + 0.01);
+    this._registerVoice(t, dur + 0.01, 6, (stopAt) => {
+      g.gain.cancelScheduledValues(stopAt);
+      g.gain.setTargetAtTime(0.0001, stopAt, 0.004);
+      try {
+        osc.stop(stopAt + 0.015);
+      } catch {
+        // ignore
+      }
+    });
+    return true;
   }
 
   _playArpeggio(notes, stepSec, noteDur, oscType, gainLevel, priority, t) {
@@ -1063,7 +1391,7 @@ export class SoundSynth {
     const oscs = [];
     const masterV = ctx.createGain();
     masterV.gain.value = 1.0;
-    masterV.connect(this.mixBus);
+    masterV.connect(this.extraBus);
 
     for (let i = 0; i < notes.length; i++) {
       const nt = t + i * stepSec;
@@ -1110,7 +1438,7 @@ export class SoundSynth {
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
 
     osc.connect(g);
-    g.connect(this.mixBus);
+    g.connect(this.extraBus);
     osc.start(t);
     osc.stop(t + dur + 0.015);
 
@@ -1140,7 +1468,7 @@ export class SoundSynth {
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
 
     osc.connect(g);
-    g.connect(this.mixBus);
+    g.connect(this.extraBus);
     osc.start(t);
     osc.stop(t + dur + 0.01);
 
@@ -1157,16 +1485,18 @@ export class SoundSynth {
   }
 
   /**
-   * Synthesise an expressive BoopMind voice cue ("purr"|"gasp"|"groan"|"whimper"|"sigh"|"relief_chirp")
-   * routed through mixBus -> compressor -> softLimiter and governed by MAX_SIMULTANEOUS_VOICES.
+   * Synthesise an expressive BoopMind voice cue ("purr"|"gasp"|"groan"|"whimper"|"sigh"|"relief_chirp").
+   * "More sounds" only; counted in the budget like every one-shot.
    * @param {string} cue
    * @param {number} [atTime]
    */
   playMindCue(cue, atTime) {
     if (!cue) return false;
     const t = Math.max(this.ctx.currentTime, atTime ?? this.ctx.currentTime);
-    if (!this._checkRateLimit(EVENT_TYPE.STATE, t)) return false;
+    if (!["purr", "gasp", "sigh", "groan", "whimper", "relief_chirp"].includes(cue)) return false;
+    if (!this._admit("mind", SOUND_FAMILY.EXTRA, t, -6)) return false;
     const ctx = this.ctx;
+    const bus = this.extraBus;
 
     if (cue === "purr") {
       const dur = 0.28;
@@ -1191,7 +1521,7 @@ export class SoundSynth {
       lfoGain.connect(g.gain);
       osc.connect(lp);
       lp.connect(g);
-      g.connect(this.mixBus);
+      g.connect(bus);
       osc.start(t);
       lfo.start(t);
       osc.stop(t + dur + 0.02);
@@ -1225,7 +1555,7 @@ export class SoundSynth {
       g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
       src.connect(bp);
       bp.connect(g);
-      g.connect(this.mixBus);
+      g.connect(bus);
       src.start(t, (t * 0.51) % 1.0);
       src.stop(t + dur + 0.02);
       this._registerVoice(t, dur + 0.02, 2, (stopAt) => {
@@ -1240,44 +1570,42 @@ export class SoundSynth {
       return true;
     }
 
-    if (cue === "groan" || cue === "whimper" || cue === "relief_chirp") {
-      const dur = cue === "relief_chirp" ? 0.24 : 0.22;
-      const osc = ctx.createOscillator();
-      osc.type = cue === "groan" ? "sawtooth" : "sine";
-      const f0 = cue === "groan" ? 175 : cue === "whimper" ? 540 : 480;
-      const f1 = cue === "groan" ? 115 : cue === "whimper" ? 370 : 740;
-      osc.frequency.setValueAtTime(f0, t);
-      osc.frequency.exponentialRampToValueAtTime(f1, t + dur * 0.85);
-      const filt = ctx.createBiquadFilter();
-      filt.type = "bandpass";
-      filt.frequency.value = cue === "groan" ? 420 : 1200;
-      filt.Q.value = 2.4;
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.linearRampToValueAtTime(cue === "groan" ? 0.14 : 0.15, t + 0.015);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-      osc.connect(filt);
-      filt.connect(g);
-      g.connect(this.mixBus);
-      osc.start(t);
-      osc.stop(t + dur + 0.02);
-      this._registerVoice(t, dur + 0.02, 3, (stopAt) => {
-        g.gain.cancelScheduledValues(stopAt);
-        g.gain.setTargetAtTime(0.0001, stopAt, 0.008);
-        try {
-          osc.stop(stopAt + 0.02);
-        } catch {
-          // ignore
-        }
-      });
-      return true;
-    }
-    return false;
+    // groan | whimper | relief_chirp
+    const dur = cue === "relief_chirp" ? 0.24 : 0.22;
+    const osc = ctx.createOscillator();
+    osc.type = cue === "groan" ? "sawtooth" : "sine";
+    const f0 = cue === "groan" ? 175 : cue === "whimper" ? 540 : 480;
+    const f1 = cue === "groan" ? 115 : cue === "whimper" ? 370 : 740;
+    osc.frequency.setValueAtTime(f0, t);
+    osc.frequency.exponentialRampToValueAtTime(f1, t + dur * 0.85);
+    const filt = ctx.createBiquadFilter();
+    filt.type = "bandpass";
+    filt.frequency.value = cue === "groan" ? 420 : 1200;
+    filt.Q.value = 2.4;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(cue === "groan" ? 0.14 : 0.15, t + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(filt);
+    filt.connect(g);
+    g.connect(bus);
+    osc.start(t);
+    osc.stop(t + dur + 0.02);
+    this._registerVoice(t, dur + 0.02, 3, (stopAt) => {
+      g.gain.cancelScheduledValues(stopAt);
+      g.gain.setTargetAtTime(0.0001, stopAt, 0.008);
+      try {
+        osc.stop(stopAt + 0.02);
+      } catch {
+        // ignore
+      }
+    });
+    return true;
   }
 
   dispose() {
     if (this._stretchNodes) {
-      for (const k of ["noiseSrc", "toneOsc", "lfo"]) {
+      for (const k of ["noiseSrc", "lfo", "jitter"]) {
         try {
           this._stretchNodes[k].stop();
         } catch {
@@ -1300,12 +1628,12 @@ export class SoundSynth {
 }
 
 /**
- * Browser AudioManager: enforces autoplay user-gesture unlock, persists volume/mute
- * in localStorage, and feeds protocol events & continuous tear_progress to SoundSynth.
+ * Browser AudioManager: enforces autoplay user-gesture unlock, persists volume, mute and
+ * "More sounds" in localStorage, and feeds protocol events and per-frame signals to SoundSynth.
  */
 export class AudioManager {
   /**
-   * @param {{ onStateChange?: (info: { unlocked: boolean, muted: boolean, volume: number }) => void }} [opts]
+   * @param {{ onStateChange?: (info: { unlocked: boolean, muted: boolean, volume: number, extraSounds: boolean }) => void }} [opts]
    */
   constructor(opts = {}) {
     this.onStateChange = opts.onStateChange || null;
@@ -1317,28 +1645,39 @@ export class AudioManager {
     const saved = this._loadPrefs();
     this.volume = saved.volume;
     this.muted = saved.muted;
+    /** "More sounds" (off by default) */
+    this.extraSounds = saved.extraSounds;
 
     this._lastTearProgress = 0;
+    this._tpSmooth = 0;
+    this._tpRate = 0;
+    this._tpInit = false;
     this._bodyPresets = new Map();
     this._bodySizeScales = new Map();
     this._eventsProcessed = 0;
     this.feelIntensity = 1.0;
 
-    // C4 Modal Synth & C6 Vocal Tract Synth (routed through SoundSynth.mixBus -> compressor -> softLimiter)
+    // C4 Modal Synth (contact bus) & C6 Vocal Tract Synth ("More sounds" bus)
     this.modalEnabled = true;
     this.vocalEnabled = true;
     this.mindAudioEnabled = true;
-    this._lastModalStrikeMs = -Infinity;
     this._modalStrikesSent = 0;
     this._vocalUpdatesSent = 0;
     this._mindCuesPlayed = 0;
+    this._contactSoundsPlayed = 0;
 
     this.modalSynth = new ModalSynth();
+    // The sliding/rolling texture: only with "More sounds", and quiet
+    this.modalSynth.setOptions({ continuousContact: this.extraSounds, contactLevel: CONTACT_TEXTURE_LEVEL });
     this.vocalSynth = new VocalTractSynth();
     this.contactTracker = new ContactSoundTracker();
+    this.propGate = new PropContactGate();
     this._contactUpdatesSent = 0;
     this._lastContactActive = false;
     this._audioSimTime = 0;
+    /** The largest contact of the current snapshot, waiting for its one sound */
+    this._pendingContact = null;
+    this._flushScheduled = false;
 
     // Preload modal binary via relative module URL (safe for root & sub-path static preview)
     if (typeof fetch === "function" && typeof window !== "undefined") {
@@ -1348,22 +1687,32 @@ export class AudioManager {
   }
 
   _loadPrefs() {
+    const out = { volume: DEFAULT_VOLUME, muted: false, extraSounds: false };
     try {
       if (typeof localStorage !== "undefined") {
         const raw = localStorage.getItem(AUDIO_STORAGE_KEY);
         if (raw) {
           const parsed = JSON.parse(raw);
           const vol = clamp(Number(parsed.volume), 0, 1);
-          return {
-            volume: Number.isFinite(vol) ? vol : 0.75,
-            muted: Boolean(parsed.muted),
-          };
+          out.volume = Number.isFinite(vol) ? vol : DEFAULT_VOLUME;
+          out.muted = Boolean(parsed.muted);
+          out.extraSounds = Boolean(parsed.extraSounds);
+          return out;
+        }
+        // Old saved settings keep their mute, and their volume can only go down to the new
+        // default: an old save never makes the new mix louder than its default.
+        const legacy = localStorage.getItem(LEGACY_AUDIO_STORAGE_KEY);
+        if (legacy) {
+          const parsed = JSON.parse(legacy);
+          const vol = clamp(Number(parsed.volume), 0, 1);
+          out.volume = Number.isFinite(vol) ? Math.min(vol, DEFAULT_VOLUME) : DEFAULT_VOLUME;
+          out.muted = Boolean(parsed.muted);
         }
       }
     } catch {
       // ignore storage errors
     }
-    return { volume: 0.75, muted: false };
+    return out;
   }
 
   _savePrefs() {
@@ -1371,7 +1720,11 @@ export class AudioManager {
       if (typeof localStorage !== "undefined") {
         localStorage.setItem(
           AUDIO_STORAGE_KEY,
-          JSON.stringify({ volume: Number(this.volume.toFixed(3)), muted: this.muted })
+          JSON.stringify({
+            volume: Number(this.volume.toFixed(3)),
+            muted: this.muted,
+            extraSounds: this.extraSounds,
+          })
         );
       }
     } catch {
@@ -1385,8 +1738,45 @@ export class AudioManager {
         unlocked: this.unlocked,
         muted: this.muted,
         volume: this.volume,
+        extraSounds: this.extraSounds,
       });
     }
+  }
+
+  /**
+   * Build the synth graph on `ctx` (a live AudioContext, or an OfflineAudioContext for
+   * the offline session renders). The live path calls it from `unlockFromGesture()`.
+   * @param {BaseAudioContext} ctx
+   * @returns {Promise<void>} resolves when both AudioWorklets are loaded and routed
+   */
+  attachContext(ctx) {
+    this.ctx = ctx;
+    this.synth = new SoundSynth(ctx, {
+      volume: this.volume,
+      muted: this.muted,
+      extraSounds: this.extraSounds,
+    });
+    // Load C4 modal & C6 vocal AudioWorklets strictly after user gesture
+    const modalReady = this.modalSynth
+      .init(ctx)
+      .then((ok) => {
+        if (ok && this.synth) {
+          this.modalSynth.setGain(this.modalEnabled ? MODAL_STRIKE_GAIN : 0.0);
+          this.modalSynth.setOptions({ continuousContact: this.extraSounds, contactLevel: CONTACT_TEXTURE_LEVEL });
+          this.modalSynth.connect(this.synth.contactBus);
+        }
+      })
+      .catch(() => {});
+    const vocalReady = this.vocalSynth
+      .init(ctx)
+      .then((ok) => {
+        if (ok && this.synth) {
+          this.vocalSynth.setGain(this._vocalGain());
+          this.vocalSynth.connect(this.synth.extraBus);
+        }
+      })
+      .catch(() => {});
+    return Promise.all([modalReady, vocalReady]).then(() => {});
   }
 
   /**
@@ -1399,30 +1789,7 @@ export class AudioManager {
 
     if (!this.ctx) {
       try {
-        this.ctx = new AudioCtx();
-        this.synth = new SoundSynth(this.ctx, {
-          volume: this.volume,
-          muted: this.muted,
-        });
-        // Load C4 modal & C6 vocal AudioWorklets strictly after user gesture; route into SoundSynth.mixBus
-        this.modalSynth
-          .init(this.ctx)
-          .then((ok) => {
-            if (ok && this.synth) {
-              this.modalSynth.setGain(this.modalEnabled ? 0.88 : 0.0);
-              this.modalSynth.connect(this.synth.mixBus);
-            }
-          })
-          .catch(() => {});
-        this.vocalSynth
-          .init(this.ctx)
-          .then((ok) => {
-            if (ok && this.synth) {
-              this.vocalSynth.setGain(this.vocalEnabled ? 0.68 : 0.0);
-              this.vocalSynth.connect(this.synth.mixBus);
-            }
-          })
-          .catch(() => {});
+        this.attachContext(new AudioCtx());
       } catch {
         return false;
       }
@@ -1439,7 +1806,7 @@ export class AudioManager {
 
   /** @param {number} volume 0..1 */
   setVolume(volume) {
-    this.volume = clamp(Number.isFinite(volume) ? volume : 0.75, 0, 1);
+    this.volume = clamp(Number.isFinite(volume) ? volume : DEFAULT_VOLUME, 0, 1);
     if (this.volume > 0 && this.muted) {
       this.muted = false;
     }
@@ -1460,12 +1827,36 @@ export class AudioManager {
     this.setMuted(!this.muted);
   }
 
+  _vocalGain() {
+    return this.vocalEnabled && this.extraSounds ? VOCAL_GAIN : 0.0;
+  }
+
+  /**
+   * "More sounds": Boop's voice, mind cues, state chirps, tool cues, arpeggios, slivers,
+   * prop pops, the rollback cue and the sliding/rolling contact texture.
+   * @param {boolean} on
+   */
+  setExtraSounds(on) {
+    this.extraSounds = Boolean(on);
+    if (this.synth) this.synth.setExtraEnabled(this.extraSounds);
+    this.vocalSynth.setGain(this._vocalGain());
+    this.modalSynth.setOptions({ continuousContact: this.extraSounds });
+    if (!this.extraSounds) {
+      this.vocalSynth.reset();
+      if (this._lastContactActive) {
+        this.modalSynth.setContact({ active: false, speed: 0, normalForce: 0 });
+        this._lastContactActive = false;
+      }
+    }
+    this._savePrefs();
+    this._emitState();
+  }
+
   /** @param {boolean} on */
   setModalEnabled(on) {
     this.modalEnabled = Boolean(on);
-    this.modalSynth.setGain(this.modalEnabled ? 0.88 : 0.0);
+    this.modalSynth.setGain(this.modalEnabled ? MODAL_STRIKE_GAIN : 0.0);
     if (!this.modalEnabled) {
-      this.contactTracker.reset();
       this._lastContactActive = false;
       this.modalSynth.setContact({ active: false, speed: 0, normalForce: 0 });
       this.modalSynth.reset();
@@ -1497,22 +1888,69 @@ export class AudioManager {
 
   /**
    * Update Paper 15 modal audio options (`baryGains`, `continuousContact`, `activeModes`).
+   * Continuous contact stays off unless "More sounds" is on.
    * @param {{ baryGains?: boolean, continuousContact?: boolean, activeModes?: number }} opts
    */
   setModalOptions(opts = {}) {
-    this.modalSynth.setOptions(opts);
+    const o = { ...opts };
+    if (o.continuousContact !== undefined) o.continuousContact = Boolean(o.continuousContact) && this.extraSounds;
+    this.modalSynth.setOptions(o);
   }
 
   /** @param {boolean} on */
   setVocalEnabled(on) {
     this.vocalEnabled = Boolean(on);
-    this.vocalSynth.setGain(this.vocalEnabled ? 0.68 : 0.0);
+    this.vocalSynth.setGain(this._vocalGain());
     if (!this.vocalEnabled) this.vocalSynth.reset();
   }
 
   /** @param {boolean} on */
   setMindAudioEnabled(on) {
     this.mindAudioEnabled = Boolean(on);
+  }
+
+  /**
+   * Keep the largest contact of this snapshot; one sound stands for all of them.
+   * The events of one snapshot arrive in one synchronous loop (state.js), so a microtask
+   * plays the sound right after the last of them, with no added delay.
+   */
+  _queueContact(c) {
+    if (!this._pendingContact || c.sizeDb > this._pendingContact.sizeDb) this._pendingContact = c;
+    if (!this._flushScheduled) {
+      this._flushScheduled = true;
+      const run = () => this.flushContacts();
+      if (typeof queueMicrotask === "function") queueMicrotask(run);
+      else Promise.resolve().then(run);
+    }
+  }
+
+  /**
+   * Play the one contact sound of the waiting snapshot (and its modal body strike).
+   * @returns {boolean} true if a sound started
+   */
+  flushContacts() {
+    this._flushScheduled = false;
+    const c = this._pendingContact;
+    this._pendingContact = null;
+    if (!c || !this.synth || !this.unlocked) return false;
+    const ok = this.synth.playContact(c);
+    if (!ok) return false;
+    this._contactSoundsPlayed++;
+    if (c.kind === EVENT_TYPE.IMPACT && this.modalEnabled && this.modalSynth.ready) {
+      const ev = c.ev;
+      const px = ev.pos && Number.isFinite(ev.pos[0]) ? clamp(ev.pos[0] / 1.2, -0.85, 0.85) : 0;
+      this.modalSynth.strike({
+        pos: ev.pos,
+        vec: ev.vec,
+        impulse: 1.2 * dbToGain(c.sizeDb),
+        speed: clamp(c.speed, 0.05, 6),
+        presetId: c.presetId,
+        pieceVolumeRatio: c.sizeScale * c.sizeScale * c.sizeScale,
+        pan: px,
+      });
+      this._modalStrikesSent++;
+    }
+    return true;
   }
 
   /**
@@ -1526,42 +1964,36 @@ export class AudioManager {
     if (!this.synth || !this.unlocked) return;
     const presetId = this._bodyPresets.get(ev.body) ?? this._bodyPresets.get(0) ?? 1;
     const sizeScale = this._bodySizeScales.get(ev.body) ?? 1.0;
+    const tSec = Number.isFinite(ctx.timeSec)
+      ? ctx.timeSec
+      : this.ctx
+        ? this.ctx.currentTime
+        : this._audioSimTime;
 
-    // Paper 15 two-rate split: classify per-tick IMPACT events so resting/sliding contacts
-    // drive continuous audio-force instead of re-striking as a 60 Hz buzz.
-    if (ev.type === EVENT_TYPE.IMPACT && this.modalEnabled && this.modalSynth.ready) {
-      const tSec = Number.isFinite(ctx.timeSec)
-        ? ctx.timeSec
-        : this.ctx
-          ? this.ctx.currentTime
-          : this._audioSimTime;
+    if (ev.type === EVENT_TYPE.IMPACT) {
+      // Paper 15 two-rate split: resting and sliding contacts never re-strike as a 60 Hz buzz.
       const cls = this.contactTracker.ingestImpactEvent(ev, tSec, {
         pos: ctx.pos || null,
         nVerts: ctx.nVerts || 0,
         comVel: ctx.comVel || null,
       });
-
       if (cls.shouldStrike) {
-        this.synth.triggerEvent(ev, presetId, undefined, sizeScale);
-        const nowMs = this.ctx ? this.ctx.currentTime * 1000 : performance.now();
-        const minGapMs = (EVENT_RATE_LIMITS[EVENT_TYPE.IMPACT] || 0.032) * 1000;
-        if (nowMs - this._lastModalStrikeMs >= minGapMs) {
-          this._lastModalStrikeMs = nowMs;
-          const px = ev.pos && Number.isFinite(ev.pos[0]) ? clamp(ev.pos[0] / 1.2, -0.85, 0.85) : 0;
-          this.modalSynth.strike({
-            pos: ev.pos,
-            vec: ev.vec,
-            impulse: cls.strikeImpulse > 0 ? cls.strikeImpulse : ev.magnitude,
-            speed: ev.param,
-            presetId,
-            pieceVolumeRatio: sizeScale * sizeScale * sizeScale,
-            pan: px,
-          });
-          this._modalStrikesSent++;
-        }
+        const impulse = cls.strikeImpulse > 0 ? cls.strikeImpulse : Number(ev.magnitude) || 0.25;
+        const speed = Math.max(0.05, Number(ev.param) || 1.0);
+        this._queueContact({
+          kind: EVENT_TYPE.IMPACT,
+          isProp: false,
+          sizeDb: computeHitSizeDb(impulse, speed),
+          impulse,
+          speed,
+          party: classifyParty(ev.b ?? 0),
+          presetId,
+          sizeScale,
+          ev,
+        });
       }
-
-      if (cls.contact.active) {
+      // Sliding / rolling texture: "More sounds" only
+      if (this.extraSounds && this.modalEnabled && this.modalSynth.ready && cls.contact.active) {
         this.modalSynth.setContact({
           active: true,
           pos: cls.contact.pos,
@@ -1578,12 +2010,30 @@ export class AudioManager {
       return;
     }
 
+    if (ev.type === EVENT_TYPE.PROP_IMPACT) {
+      const hit = this.propGate.ingest(ev, tSec);
+      if (hit) {
+        this._queueContact({
+          kind: EVENT_TYPE.PROP_IMPACT,
+          isProp: true,
+          sizeDb: computeHitSizeDb(hit.impulse, hit.speed) - 2,
+          impulse: hit.impulse,
+          speed: hit.speed,
+          party: classifyParty(ev.b ?? 0),
+          presetId,
+          sizeScale: 1.0,
+          ev,
+        });
+      }
+      return;
+    }
+
     this.synth.triggerEvent(ev, presetId, undefined, sizeScale);
   }
 
   /**
-   * Per-frame continuous contact update from live protocol v1 surface positions & body state
-   * (drives floor/wall sliding squeaks and rolling rumbles, and fades cleanly to silence when contact ends).
+   * Per-frame sliding/rolling contact texture ("More sounds" only): fades to silence when
+   * contact ends or when the switch is off.
    * @param {{
    *   timeSec?: number,
    *   dtSec?: number,
@@ -1595,7 +2045,7 @@ export class AudioManager {
    * }} frameInfo
    */
   updateContinuousContact(frameInfo) {
-    if (!this.unlocked || !this.modalEnabled || !this.modalSynth.ready) {
+    if (!this.unlocked || !this.extraSounds || !this.modalEnabled || !this.modalSynth.ready) {
       if (this._lastContactActive) {
         this.modalSynth.setContact({ active: false, speed: 0, normalForce: 0 });
         this._lastContactActive = false;
@@ -1635,13 +2085,14 @@ export class AudioManager {
   }
 
   /**
-   * Stream physical torso-volume & neck-pinch control signals to the C6 Vocal Tract AudioWorklet.
+   * Stream physical torso-volume & neck-pinch control signals to the C6 Vocal Tract AudioWorklet
+   * ("More sounds" only).
    * @param {{ squeakLevel: number, gruntLevel: number, gaspLevel: number, neckAreaRatio: number }} vm
    * @param {number} [pan=0]
    * @param {number} [wobbleMod=0]
    */
   updateVocalTract(vm, pan = 0, wobbleMod = 0) {
-    if (!this.unlocked || !this.vocalEnabled || !this.vocalSynth.workletLoaded || !vm) return;
+    if (!this.unlocked || !this.extraSounds || !this.vocalEnabled || !this.vocalSynth.workletLoaded || !vm) return;
     this.vocalSynth.setControl({
       squeakLevel: vm.squeakLevel,
       gruntLevel: vm.gruntLevel,
@@ -1655,17 +2106,27 @@ export class AudioManager {
 
   /**
    * Trigger a discrete BoopMind vocal cue ("purr", "gasp", "groan", "whimper", "sigh", "relief_chirp").
+   * "More sounds" only.
    * @param {string} cue
    */
   playMindVoice(cue) {
-    if (!this.unlocked || !this.synth || !this.mindAudioEnabled || !cue) return false;
+    if (!this.unlocked || !this.synth || !this.mindAudioEnabled || !this.extraSounds || !cue) return false;
     const ok = this.synth.playMindCue(cue);
     if (ok) this._mindCuesPlayed++;
     return ok;
   }
 
   /**
-   * Update preset cache, continuous stretch creak voice, and fast-throw air whoosh.
+   * A money tick for other sessions (the reward family, on by default, inside the budget).
+   * @param {number} [size=0.5] 0..1
+   */
+  playRewardTick(size = 0.5) {
+    if (!this.unlocked || !this.synth) return false;
+    return this.synth.playRewardTick(size);
+  }
+
+  /**
+   * Update preset cache, the stretch creak, and the flight whoosh.
    * @param {any[]} bodies
    * @param {number} dt Seconds since last update
    * @param {number} [derivedSpeed=0] Optional client-derived COM speed (m/s)
@@ -1674,6 +2135,7 @@ export class AudioManager {
     if (!bodies || bodies.length === 0) return;
     let maxTear = 0;
     let maxSpeed = Math.max(0, Number.isFinite(derivedSpeed) ? derivedSpeed : 0);
+    let grabbed = false;
     for (let i = 0; i < bodies.length; i++) {
       const b = bodies[i];
       this._bodyPresets.set(b.body, b.preset);
@@ -1683,12 +2145,23 @@ export class AudioManager {
       if (tp > maxTear) maxTear = tp;
       const cs = Math.max(0, Number(b.core_speed) || 0);
       if (cs > maxSpeed) maxSpeed = cs;
+      if ((Number(b.flags) || 0) & 1) grabbed = true;
     }
     const safeDt = Math.max(1e-3, Number.isFinite(dt) ? dt : 0.016);
-    const rate = (maxTear - this._lastTearProgress) / safeDt;
+    // tear_progress jitters from frame to frame (it is a max over edges): smooth it, then
+    // smooth its rate, so only a real pull or release drives the creak.
+    if (!this._tpInit) {
+      this._tpSmooth = maxTear;
+      this._tpInit = true;
+    }
+    const prevS = this._tpSmooth;
+    this._tpSmooth += (maxTear - prevS) * (1 - Math.exp(-safeDt / 0.12));
+    const rawRate = (this._tpSmooth - prevS) / safeDt;
+    this._tpRate += (rawRate - this._tpRate) * (1 - Math.exp(-safeDt / 0.08));
     this._lastTearProgress = maxTear;
+    const work = grabbed ? 1.0 : 0.3 * clamp((maxSpeed - 0.5) / 2.0, 0, 1);
     if (this.synth && this.unlocked) {
-      this.synth.updateStretch(maxTear, rate);
+      this.synth.updateStretch(this._tpSmooth, this._tpRate, undefined, work);
       this.synth.updateWhoosh(maxSpeed, this.feelIntensity);
       if (this.modalEnabled && this.modalSynth.ready) {
         const b0 = bodies[0];
@@ -1703,10 +2176,15 @@ export class AudioManager {
       unlocked: this.unlocked,
       muted: this.muted,
       volume: this.volume,
+      extraSounds: this.extraSounds,
       eventsProcessed: this._eventsProcessed,
       voicesStarted: this.synth ? this.synth.voicesStarted : 0,
       voicesStolen: this.synth ? this.synth.voicesStolen : 0,
       rateLimitedCount: this.synth ? this.synth.rateLimitedCount : 0,
+      budgetRejectedCount: this.synth ? this.synth.budgetRejectedCount : 0,
+      familyBlockedCount: this.synth ? this.synth.familyBlockedCount : 0,
+      contactSoundsPlayed: this._contactSoundsPlayed,
+      propGateStats: { ...this.propGate.stats },
       contextState: this.ctx ? this.ctx.state : "uninitialized",
       modalEnabled: this.modalEnabled,
       modalReady: this.modalSynth.ready,
@@ -1805,7 +2283,8 @@ export async function runOfflineAudioRenderTest(opts = {}) {
   const durationSec = 11.5;
   const totalFrames = Math.ceil(sampleRate * durationSec);
   const ctx = new OfflineCtx(2, totalFrames, sampleRate);
-  const synth = new SoundSynth(ctx, { volume: 0.9, muted: false, maxVoices: MAX_SIMULTANEOUS_VOICES });
+  // "More sounds" on: the self-test plays every sound once.
+  const synth = new SoundSynth(ctx, { volume: 0.9, muted: false, maxVoices: MAX_SIMULTANEOUS_VOICES, extraSounds: true });
 
   /** @type {Array<{ name: string, startSec: number, endSec: number, preset?: number, ev?: any }>} */
   const scripted = [
@@ -1867,71 +2346,71 @@ export async function runOfflineAudioRenderTest(opts = {}) {
     },
     {
       name: "state_dazed",
-      startSec: 3.12,
-      endSec: 3.48,
+      startSec: 3.22,
+      endSec: 3.58,
       preset: 1,
       ev: { type: EVENT_TYPE.STATE, body: 0, a: 4, b: 3, magnitude: 0, param: 0 },
     },
     {
       name: "state_get_up",
-      startSec: 3.58,
-      endSec: 3.84,
+      startSec: 3.64,
+      endSec: 3.9,
       preset: 1,
       ev: { type: EVENT_TYPE.STATE, body: 0, a: 5, b: 4, magnitude: 0, param: 0 },
     },
     {
       name: "state_held",
-      startSec: 3.94,
-      endSec: 4.18,
+      startSec: 4.06,
+      endSec: 4.3,
       preset: 1,
       ev: { type: EVENT_TYPE.STATE, body: 0, a: 7, b: 0, magnitude: 0, param: 0 },
     },
     {
       name: "state_happy",
-      startSec: 4.28,
-      endSec: 4.58,
+      startSec: 4.48,
+      endSec: 4.78,
       preset: 1,
       ev: { type: EVENT_TYPE.STATE, body: 0, a: 10, b: 0, magnitude: 0, param: 0 },
     },
     {
       name: "tool_cue",
-      startSec: 4.7,
-      endSec: 4.95,
+      startSec: 4.86,
+      endSec: 5.1,
       preset: 1,
       ev: { type: EVENT_TYPE.TOOL, body: 0, a: 16, b: 0, magnitude: 0.9, param: 0 },
     },
     {
       name: "heal_cue",
-      startSec: 5.05,
-      endSec: 5.45,
+      startSec: 5.18,
+      endSec: 5.58,
       preset: 1,
       ev: { type: EVENT_TYPE.HEAL, body: 0, a: 0, b: 0, magnitude: 0, param: 0 },
     },
     {
       name: "unlock_cue",
-      startSec: 5.55,
-      endSec: 5.98,
+      startSec: 5.66,
+      endSec: 6.08,
       preset: 1,
       ev: { type: EVENT_TYPE.UNLOCK, body: 0xff, a: 15, b: 0, magnitude: 0, param: 0 },
     },
     {
       name: "rollback_cue",
-      startSec: 6.08,
-      endSec: 6.34,
+      startSec: 6.16,
+      endSec: 6.42,
       preset: 1,
       ev: { type: EVENT_TYPE.ROLLBACK, body: 0, a: 1, b: 100, magnitude: 0, param: 0 },
     },
     {
       name: "prop_spawn",
-      startSec: 6.44,
-      endSec: 6.62,
+      startSec: 6.5,
+      endSec: 6.68,
       preset: 1,
       ev: { type: EVENT_TYPE.PROP_SPAWN, body: 0xff, a: 1, b: 0, magnitude: 0, param: 0 },
     },
     {
       name: "prop_remove",
-      startSec: 6.72,
-      endSec: 6.9,
+      startSec: 6.76,
+      endSec: 6.94,
       preset: 1,
       ev: { type: EVENT_TYPE.PROP_REMOVE, body: 0xff, a: 1, b: 0, magnitude: 0, param: 0 },
     },
@@ -1966,14 +2445,22 @@ export async function runOfflineAudioRenderTest(opts = {}) {
     },
   ];
 
-  // Schedule every discrete event
+  // Schedule the discrete events in time order around the burst below: a voice that is
+  // scheduled for later already counts against the voice cap, so a burst scheduled after
+  // later hits would steal them.
+  const burstStart = 8.15;
   const triggered = [];
-  for (const item of scripted) {
-    const did = synth.triggerEvent(item.ev, item.preset ?? 1, item.startSec);
-    triggered.push({ name: item.name, triggered: did });
-  }
+  const scheduleScripted = (fromSec, toSec) => {
+    for (const item of scripted) {
+      if (item.startSec < fromSec || item.startSec >= toSec) continue;
+      const did = synth.triggerEvent(item.ev, item.preset ?? 1, item.startSec);
+      triggered.push({ name: item.name, triggered: did });
+    }
+  };
+  scheduleScripted(0, burstStart);
 
-  // Schedule continuous tear_progress ramp: 0 -> 0.96 -> 0 across 7.05..7.95s
+  // Schedule a hard pull: tear_progress 0 -> 1.2 -> 0 across 7.05..7.95s (the creak
+  // sounds only while a high strain changes)
   const stretchStart = 7.05;
   const stretchPeak = 7.65;
   const stretchEnd = 7.95;
@@ -1982,13 +2469,12 @@ export async function runOfflineAudioRenderTest(opts = {}) {
   for (let i = 1; i <= rampSteps; i++) {
     const u = i / rampSteps;
     const ts = stretchStart + u * (stretchPeak - stretchStart);
-    synth.scheduleStretchPoint(u * 0.96, 0.96 / (stretchPeak - stretchStart), ts);
+    synth.scheduleStretchPoint(u * 1.2, 1.2 / (stretchPeak - stretchStart), ts);
   }
-  synth.scheduleStretchPoint(0.45, 1.5, stretchPeak + 0.14);
+  synth.scheduleStretchPoint(0.9, -2.5, stretchPeak + 0.14);
   synth.scheduleStretchPoint(0.0, 0.0, stretchEnd);
 
   // Dense simultaneous burst stress test at 8.15s (exceeds MAX_SIMULTANEOUS_VOICES to prove limiter & stealing)
-  const burstStart = 8.15;
   synth.bypassRateLimit = true;
   for (let k = 0; k < 20; k++) {
     synth.triggerEvent(
@@ -2005,6 +2491,7 @@ export async function runOfflineAudioRenderTest(opts = {}) {
     );
   }
   synth.bypassRateLimit = false;
+  scheduleScripted(burstStart, Infinity);
 
   // Schedule fast-throw air whoosh ramp: 0 -> 7.8 -> 0 m/s across 10.35..11.15s
   const whooshStart = 10.35;

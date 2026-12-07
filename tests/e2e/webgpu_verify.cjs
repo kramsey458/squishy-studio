@@ -6,7 +6,12 @@
 //   node tests/e2e/webgpu_verify.cjs --bundle out/bundle --preview out/preview --out out/webgpu_verify.json --dump-dir out/dumps
 "use strict";
 
-const { chromium } = require("playwright");
+let chromium;
+try {
+  ({ chromium } = require("playwright"));
+} catch {
+  ({ chromium } = require("playwright-core"));
+}
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
@@ -107,8 +112,12 @@ function startStaticServer() {
   const { srv, baseUrl } = await startStaticServer();
   let browser;
   try {
-    const args = ["--use-angle=metal", "--enable-gpu", "--ignore-gpu-blocklist", "--enable-unsafe-webgpu"];
-    browser = await chromium.launch({ headless: true, args });
+    const args = process.platform === "darwin"
+      ? ["--use-angle=metal", "--enable-gpu", "--ignore-gpu-blocklist", "--enable-unsafe-webgpu"]
+      : ["--enable-gpu", "--ignore-gpu-blocklist", "--enable-unsafe-webgpu"];
+    const launchOpts = { headless: true, args };
+    if (process.platform === "win32") launchOpts.channel = "chrome";
+    browser = await chromium.launch(launchOpts);
     const ctx = await browser.newContext({ viewport: { width: 1024, height: 700 } });
     const page = await ctx.newPage();
     page.on("console", (m) => {
@@ -229,11 +238,11 @@ function startStaticServer() {
         let minX = Infinity, maxX = -Infinity;
         let minY = Infinity, maxY = -Infinity;
         let minZ = Infinity, maxZ = -Infinity;
-        let sumY = 0;
+        let sumX = 0, sumY = 0;
         for (let i = 0; i < nVerts; i++) {
           const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
           if (!Number.isFinite(x)) nonFiniteCoords += 1;
-          else { if (x < minX) minX = x; if (x > maxX) maxX = x; }
+          else { if (x < minX) minX = x; if (x > maxX) maxX = x; sumX += x; }
           if (!Number.isFinite(y)) nonFiniteCoords += 1;
           else { if (y < minY) minY = y; if (y > maxY) maxY = y; sumY += y; }
           if (!Number.isFinite(z)) nonFiniteCoords += 1;
@@ -245,8 +254,11 @@ function startStaticServer() {
         const wallZPenMm = Math.max(0, -room.roomHz - minZ, maxZ - room.roomHz) * 1000.0;
         return {
           nonFiniteCoords,
+          minX,
+          maxX,
           minY,
           maxY,
+          comX: sumX / nVerts,
           comY: sumY / nVerts,
           floorPenMm,
           wallCeilPenMm: Math.max(ceilPenMm, wallXPenMm, wallZPenMm),
@@ -432,6 +444,10 @@ function startStaticServer() {
         let postImpactPeakComY_mm = -Infinity;
         let touchedFloor = false;
         let touchSubstep = -1;
+        let wallTouchStart = -1;
+        let wallTouchLast = -1;
+        let wallReboundVx = 0;
+        let prevComX = inspectState(initPos, ROOM).comX;
         let substep100 = null;
         const dt = s.config.dt;
         const g = s.config.gravity;
@@ -442,9 +458,16 @@ function startStaticServer() {
           const pos = await s.readPositionsMorton();
           await dumper.push(pos);
           const st = inspectState(pos, ROOM);
+          const comVx = (st.comX - prevComX) / dt;
+          prevComX = st.comX;
           totalNonFinite += st.nonFiniteCoords;
           if (st.floorPenMm > maxFloorPenMm) maxFloorPenMm = st.floorPenMm;
           if (st.wallCeilPenMm > maxWallCeilPenMm) maxWallCeilPenMm = st.wallCeilPenMm;
+          if (st.maxX > ROOM.roomHx - 0.005) {
+            if (wallTouchStart < 0) wallTouchStart = k;
+            wallTouchLast = k;
+          }
+          if (wallTouchStart >= 0 && comVx < wallReboundVx) wallReboundVx = comVx;
           const hRatio = (st.maxY - st.minY) / restHeight;
           if (!touchedFloor && st.minY < 0.005) {
             touchedFloor = true;
@@ -488,6 +511,8 @@ function startStaticServer() {
           minHeightRatio: Number.isFinite(minHeightRatio) ? Math.round(minHeightRatio * 1000) / 1000 : null,
           impactMinComY_mm: Number.isFinite(impactMinComY_mm) ? Math.round(impactMinComY_mm * 10) / 10 : null,
           postImpactPeakComY_mm: Number.isFinite(postImpactPeakComY_mm) ? Math.round(postImpactPeakComY_mm * 10) / 10 : null,
+          wallContactMs: wallTouchStart >= 0 ? Math.round((wallTouchLast - wallTouchStart + 1) * dt * 1000 * 10) / 10 : null,
+          wallReboundVx: wallTouchStart >= 0 ? Math.round(wallReboundVx * 1000) / 1000 : null,
           substep100,
           totalRefreshes: endMeta.totalRefreshes,
           refreshesPerFrame: Math.round((endMeta.totalRefreshes / nFrames) * 1000) / 1000,

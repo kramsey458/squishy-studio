@@ -252,6 +252,8 @@ export class ModalSynthDSP {
     // Feature switches (Paper 15)
     this.baryGainsEnabled = true;
     this.continuousContactEnabled = true;
+    /** Linear level of the sliding/rolling texture only (strikes keep their level) */
+    this.contactLevel = 1.0;
 
     // Live physical state parameters
     this.presetId = 1; // Gummy
@@ -469,7 +471,10 @@ export class ModalSynthDSP {
       const isBandA = this.band[m] === 0;
       // High-frequency modes damp slightly faster in soft tissue (Kelvin-Voigt viscosity)
       const viscFactor = isBandA ? 1.0 : 1.0 / (1.0 + (1.0 - frost) * 0.0008 * fm);
-      const qm = Math.max(1.2, (isBandA ? qA : qBBase) * viscFactor);
+      let qm = Math.max(1.2, (isBandA ? qA : qBBase) * viscFactor);
+      // No narrow ringing above 600 Hz (docs/FEEL.md, "Sound", no screech): Q 9 at 600 Hz,
+      // 5 at 3 kHz. Frost may triple it (the ice chime): it still falls 20 dB in 32 ms or less.
+      if (!isBandA && fm > 600) qm = Math.min(qm, (4.0 + 3000 / fm) * (1.0 + 2.0 * frost));
       const r = Math.exp((-Math.PI * fm * invSr) / qm);
       const w = 2.0 * Math.PI * fm * invSr;
       this.c[m] = r * Math.cos(w);
@@ -893,6 +898,7 @@ export class ModalSynthDSP {
     let anyPulse = pActive[0] | pActive[1] | pActive[2] | pActive[3];
     let anyMicro = mActive[0] | mActive[1] | mActive[2] | mActive[3];
     const hasContact = this.continuousContactEnabled && (contactDsp.active || contactDsp.curEnv > 0.0);
+    const contactLevel = this.contactLevel;
 
     // Block-level smooth pan (or per-sample if pan is changing)
     const panChanging = Math.abs(targetPan - curPan) > 1e-4;
@@ -952,7 +958,7 @@ export class ModalSynthDSP {
       // 1c. Continuous sliding/rolling audio-force through smoothly blended barycentric modal gains
       let asperityDirect = 0.0;
       if (hasContact) {
-        const uContact = contactDsp.stepSample();
+        const uContact = contactDsp.stepSample() * contactLevel;
         cSubCur += alphaCG * (cSubTgt - cSubCur);
         if (uContact !== 0.0) {
           for (let m = 0; m < nModes; m++) {

@@ -62,6 +62,7 @@ export class BoopModalWorkletProcessor extends BaseProcessor {
             }
           }
           if (msg.activeModes !== undefined) this.dsp.setActiveModes(msg.activeModes);
+          if (Number.isFinite(msg.contactLevel)) this.dsp.contactLevel = Math.max(0, Math.min(2, msg.contactLevel));
           break;
         case "set_material":
           this.dsp.setMaterial(msg.presetId);
