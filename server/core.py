@@ -758,6 +758,16 @@ class ServerCore:
         )
         events.extend(econ.events)
         cmd_scene_dirty = cmd_scene_dirty or econ.scene_dirty
+        # A mode that ends in a run (the Range) gives one record of measures (PROTOCOL.md §9.6)
+        take_run = getattr(self.backend, "take_run_record", None)
+        if take_run is not None:
+            record = take_run()
+            if record is not None:
+                run = self.economy.on_run(
+                    record, sim_time=self.sim_time, act_seq=self.act_seq, sandbox=self.sandbox, unlocked=self.unlocked_tools
+                )
+                events.extend(run.events)
+                cmd_scene_dirty = cmd_scene_dirty or run.scene_dirty
 
         if cmd_scene_dirty or out.scene_changed:
             reliable.append(pack_json(MSG_SCENE, self.scene_payload(scene_after)))

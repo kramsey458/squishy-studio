@@ -28,6 +28,11 @@ Parts, in the order the data flows:
    rank). It stays in the save and leaves the device only when the player
    copies the save text.
 6. The pay factor: what all pay is multiplied by. It only goes up.
+7. Measures (``MEASURES``): a mode that ends in a run (the Range) reports one
+   record of named values with units (``distance_m``, ``air_time_s``...). Any
+   name works with no code for it: it gets a book entry with stars on a
+   1-2.5-5 scale with no end, goals ("reach the next star") and pay. The rows
+   of ``MEASURES`` only give a better label, a first star or a pay weight.
 
 Prices and pay are in dollars here. ``Economy`` (server/economy.py) owns the
 money and calls this module.
@@ -60,10 +65,23 @@ RAMP: dict[str, float] = {
     "goal_slots": 3,
     # Play log: lines kept in the save (one line is one minute of active play).
     "log_max_lines": 720,
+    # Runs (a mode that reports measures, MEASURES): a run pays run_dollars *
+    # the sum of weight * (value / first star) ** run_power over its measures,
+    # each term at most run_term_cap, times the pay factor. Push points of a
+    # run: run_push times the same sum.
+    "run_dollars": 2.0,
+    "run_power": 0.75,
+    "run_term_cap": 1000.0,
+    "run_push": 1.0,
 }
 
 # key: name, icon, first price ($), price growth per level, top level (None = no end),
 # effect step per level, the backend boost it drives ("" = a rule of the economy), hint.
+# A boost is 1 + step * level ("dir": -1 makes it 1 - step * level, for less
+# gravity or less drag). "limit" names a key of HELLO.limits and the words that
+# tell it. A limit key that ends in "_scale_max" or "_scale_min" also clamps
+# the boost here. The backend clamps every boost to its own limits too.
+# An upgrade with a boost is on sale only when the backend lists that boost.
 UPGRADES: dict[str, dict[str, Any]] = {
     "pay": {
         "name": "Bigger pay",
@@ -94,6 +112,7 @@ UPGRADES: dict[str, dict[str, Any]] = {
         "step": 0.2,
         "boost": "prop_mass_scale",
         "hint": "Ball, crate and bowling ball are 20 % heavier.",
+        "limit": ("prop_mass_max_kg", "Never more than {v:g} kg."),
     },
     "speed": {
         "name": "Faster throws",
@@ -104,6 +123,7 @@ UPGRADES: dict[str, dict[str, Any]] = {
         "step": 0.12,
         "boost": "prop_speed_scale",
         "hint": "Thrown toys fly 12 % faster.",
+        "limit": ("prop_speed_max_mps", "Never faster than {v:g} m/s."),
     },
     "arm": {
         "name": "Strong arm",
@@ -114,6 +134,7 @@ UPGRADES: dict[str, dict[str, Any]] = {
         "step": 0.1,
         "boost": "fling_scale",
         "hint": "When you throw Boop, Boop flies 10 % faster.",
+        "limit": ("body_speed_max_mps", "Never faster than {v:g} m/s."),
     },
     "combo": {
         "name": "Longer combos",
@@ -125,6 +146,67 @@ UPGRADES: dict[str, dict[str, Any]] = {
         "boost": "",
         "hint": "Hits chain 0.1 s longer, and a combo pays more.",
     },
+    # Places for the physics upgrades of the Range (its list is in docs/GAME.md).
+    # Each is off sale until a backend lists its boost; the names of the boosts
+    # follow that list. The prices are first guesses for the calibration tool.
+    "spring": {
+        "name": "Springier Boop",
+        "icon": "spring",
+        "price": 150.0,
+        "growth": 1.8,
+        "top": 6,
+        "step": 0.1,
+        "boost": "spring_scale",
+        "hint": "Boop bounces back 10 % harder.",
+        "limit": ("spring_scale_max", "Never more than {v:g} times."),
+    },
+    "pull": {
+        "name": "Longer pull",
+        "icon": "pull",
+        "price": 180.0,
+        "growth": 1.8,
+        "top": 6,
+        "step": 0.1,
+        "boost": "pull_scale",
+        "hint": "The slingshot pulls 10 % farther.",
+        "limit": ("pull_scale_max", "Never more than {v:g} times."),
+    },
+    "gravity": {
+        "name": "Lower gravity",
+        "icon": "feather",
+        "price": 250.0,
+        "growth": 1.9,
+        "top": 6,
+        "step": 0.05,
+        "dir": -1,
+        "boost": "gravity_scale",
+        "hint": "Gravity on the Range is 5 % less.",
+        "limit": ("gravity_scale_min", "Never less than {v:g} times."),
+    },
+    "air": {
+        "name": "Thinner air",
+        "icon": "wind",
+        "price": 220.0,
+        "growth": 1.85,
+        "top": 6,
+        "step": 0.1,
+        "dir": -1,
+        "boost": "drag_scale",
+        "hint": "Air slows Boop 10 % less.",
+        "limit": ("drag_scale_min", "Never less than {v:g} times."),
+    },
+    "ice": {
+        "name": "Ice floor",
+        "icon": "ice",
+        "price": 300.0,
+        "growth": 1.9,
+        "top": 5,
+        "step": 0.15,
+        "dir": -1,
+        "boost": "floor_friction_scale",
+        "hint": "The floor of the Range is 15 % more slippery.",
+        "limit": ("floor_friction_scale_min", "Never less than {v:g} times."),
+    },
 }
 
 # The record book. key: label, how the client shows the value, tiers.
@@ -132,33 +214,51 @@ UPGRADES: dict[str, dict[str, Any]] = {
 # or ("geo", first, factor): a geometric list with no end.
 # "needs" names what the backend must offer for the entry to show (see places()).
 BOOK: dict[str, dict[str, Any]] = {
-    "force_n": {"label": "Hardest hit", "tiers": ("ref", "force_ref_n", (0.5, 1, 2, 5, 10, 15, 20, 30))},
-    "speed_ms": {"label": "Fastest hit", "tiers": ("ref", "speed_cap_ms", (0.25, 0.4, 0.55, 0.7, 0.85, 0.97))},
-    "impulse_ns": {"label": "Biggest single push", "tiers": ("ref", "impulse_ref_ns", (1, 2, 4, 6, 8, 10))},
-    "impulse_3s": {"label": "Most push in 3 s", "tiers": ("ref", "impulse_ref_ns", (5, 10, 15, 30, 45, 60))},
-    "impulse_10s": {"label": "Most push in 10 s", "tiers": ("ref", "impulse_ref_ns", (10, 20, 35, 60, 90, 130))},
-    "combo": {"label": "Longest combo", "tiers": ("abs", (3, 5, 8, 12, 16, 20))},
-    "juggle": {"label": "Hits before Boop lands", "tiers": ("abs", (2, 3, 5, 8, 12))},
-    "air_s": {"label": "Time in the air before a hit", "tiers": ("abs", (0.5, 1.0, 1.5, 2.0, 3.0))},
-    "flight_s": {"label": "Longest time off the ground", "tiers": ("abs", (1.0, 2.0, 3.0, 5.0, 8.0, 12.0))},
-    "stretch": {"label": "Biggest stretch", "tiers": ("abs", (0.7, 0.8, 0.9, 1.0))},
-    "hits_60s": {"label": "Most hits in one minute", "tiers": ("abs", (10, 20, 30, 45, 60, 80))},
-    "ways_60s": {"label": "Most different hits in one minute", "tiers": ("abs", (3, 5, 8, 12, 16, 20, 25))},
-    "pay_60s": {"label": "Best minute of pay", "tiers": ("geo", 25.0, 2.5)},
+    "force_n": {"label": "Hardest hit", "unit": "N", "tiers": ("ref", "force_ref_n", (0.5, 1, 2, 5, 10, 15, 20, 30))},
+    "speed_ms": {"label": "Fastest hit", "unit": "m/s", "tiers": ("ref", "speed_cap_ms", (0.25, 0.4, 0.55, 0.7, 0.85, 0.97))},
+    "impulse_ns": {"label": "Biggest single push", "unit": "N·s", "tiers": ("ref", "impulse_ref_ns", (1, 2, 4, 6, 8, 10))},
+    "impulse_3s": {"label": "Most push in 3 s", "unit": "N·s", "tiers": ("ref", "impulse_ref_ns", (5, 10, 15, 30, 45, 60))},
+    "impulse_10s": {"label": "Most push in 10 s", "unit": "N·s", "tiers": ("ref", "impulse_ref_ns", (10, 20, 35, 60, 90, 130))},
+    "combo": {"label": "Longest combo", "unit": "hits", "tiers": ("abs", (3, 5, 8, 12, 16, 20))},
+    "juggle": {"label": "Hits before Boop lands", "unit": "hits", "tiers": ("abs", (2, 3, 5, 8, 12))},
+    "air_s": {"label": "Time in the air before a hit", "unit": "s", "tiers": ("abs", (0.5, 1.0, 1.5, 2.0, 3.0))},
+    "flight_s": {"label": "Longest time off the ground", "unit": "s", "tiers": ("abs", (1.0, 2.0, 3.0, 5.0, 8.0, 12.0))},
+    "stretch": {"label": "Biggest stretch", "unit": "%", "tiers": ("abs", (0.7, 0.8, 0.9, 1.0))},
+    "hits_60s": {"label": "Most hits in one minute", "unit": "hits", "tiers": ("abs", (10, 20, 30, 45, 60, 80))},
+    "ways_60s": {"label": "Most different hits in one minute", "unit": "ways", "tiers": ("abs", (3, 5, 8, 12, 16, 20, 25))},
+    "pay_60s": {"label": "Best minute of pay", "unit": "$", "tiers": ("geo", 25.0, 2.5)},
 }
 
 # Places for features that are on the way (docs/GAME.md §9). Each shows when the
 # backend offers what it needs; until then it is not in play and not on screen.
 PLANNED_BOOK: dict[str, dict[str, Any]] = {
-    "stretch_m": {"label": "Longest stretch", "needs": "measure:stretch_m", "tiers": ("abs", (0.5, 0.8, 1.2, 1.6, 2.0))},
-    "sling_ms": {"label": "Fastest slingshot", "needs": "measure:sling_ms", "tiers": ("ref", "speed_cap_ms", (0.4, 0.6, 0.8, 0.95))},
-    "limbs_off": {"label": "Limbs broken off at once", "needs": "tearing", "tiers": ("abs", (1, 2, 3, 4))},
-    "nails_hang": {"label": "Nails holding Boop up", "needs": "measure:nails_hang", "tiers": ("abs", (2, 3, 4))},
+    "stretch_m": {"label": "Longest stretch", "unit": "m", "needs": "measure:stretch_m", "tiers": ("abs", (0.5, 0.8, 1.2, 1.6, 2.0))},
+    "sling_ms": {"label": "Fastest slingshot", "unit": "m/s", "needs": "measure:sling_ms", "tiers": ("ref", "speed_cap_ms", (0.4, 0.6, 0.8, 0.95))},
+    "limbs_off": {"label": "Limbs broken off at once", "unit": "limbs", "needs": "tearing", "tiers": ("abs", (1, 2, 3, 4))},
+    "nails_hang": {"label": "Nails holding Boop up", "unit": "nails", "needs": "measure:nails_hang", "tiers": ("abs", (2, 3, 4))},
 }
 
+# Measures of a run (a mode such as the Range reports them at the end of a run).
+# A name with no row here works too: its unit comes from the record or from the
+# end of its name (MEASURE_UNITS), its first star is 1, and it pays with
+# MEASURE_DEFAULT["pays"]. Stars are on a 1-2.5-5 scale from "first", with no
+# end (10, 25, 50, 100, 250, 500 m and on for distance_m).
+MEASURE_UNITS: dict[str, str] = {"m": "m", "s": "s", "mps": "m/s", "n": "N", "ns": "N·s", "kg": "kg", "deg": "°", "hz": "Hz"}
+MEASURE_DEFAULT: dict[str, Any] = {"first": 1.0, "pays": 0.25}
+MEASURES: dict[str, dict[str, Any]] = {
+    "distance_m": {"label": "Farthest flight", "first": 10.0, "pays": 1.0},
+    "max_height_m": {"label": "Highest point", "first": 1.0, "pays": 0.3},
+    "top_speed_mps": {"label": "Top speed", "first": 2.5, "pays": 0.3},
+    "air_time_s": {"label": "Longest time in the air", "first": 1.0, "pays": 0.3},
+    "bounces": {"label": "Most bounces", "first": 1.0, "pays": 0.2, "unit": "bounces"},
+    "peak_force_n": {"label": "Hardest landing", "first": 500.0, "pays": 0.2},
+}
+MODE_NAMES: dict[str, str] = {"range": "The Range", "room": "The room"}
+
 # Goals, by slot. "try": the least used thing (pulls to new physics). "skill": a
-# feat of play. "long": a bigger count. Each family: text, base need, need step
-# per goal of the family done, top need, and what counts.
+# feat of play. "long": a bigger count. "run": the next star of a measure of a
+# run (only when a mode reports measures). Each family: text, base need, need
+# step per goal of the family done, top need, and what counts.
 GOALS: dict[str, dict[str, Any]] = {
     "toy": {"slot": "try", "text": "Hit Boop with the {thing} {n} times", "need": 3, "step": 1, "top": 10},
     "plane": {"slot": "try", "text": "Throw Boop at {thing} {n} times", "need": 3, "step": 1, "top": 10},
@@ -171,8 +271,10 @@ GOALS: dict[str, dict[str, Any]] = {
     "ways": {"slot": "long", "text": "Find {n} new ways to hit Boop", "need": 2, "step": 1, "top": 6},
     "variety": {"slot": "long", "text": "Hit Boop {n} different ways in one minute", "need": 4, "step": 1, "top": 14},
     "hits": {"slot": "long", "text": "Make {n} hits that pay", "need": 15, "step": 5, "top": None},
+    # need is the star to reach (1 = the first); the text comes from the measure
+    "reach": {"slot": "run", "text": "{thing}: reach {n}", "need": 1, "step": 0, "top": None},
 }
-GOAL_SLOTS = ("try", "skill", "long")
+GOAL_SLOTS = ("try", "skill", "long", "run")
 
 # Things a "try" goal can name. (key, the words in the goal, what the player must own)
 GOAL_THINGS: dict[str, tuple[tuple[str, str, str], ...]] = {
@@ -208,6 +310,20 @@ HIT_SIZES: tuple[tuple[float, str], ...] = (
 )
 
 
+def short_number(v: float) -> str:
+    """A number in short form, as the HUD shows it: 950, 1.2k, 34k, 5.6M, 1.2B, 3.4T, then 1.2e15."""
+    if not math.isfinite(v):
+        return "0"
+    a = abs(v)
+    if a < 1000.0:
+        return f"{v:.3g}" if a < 10.0 else f"{round(v):d}"
+    for div, suffix in ((1e3, "k"), (1e6, "M"), (1e9, "B"), (1e12, "T")):
+        x = v / div
+        if abs(x) < 999.5:
+            return (f"{x:.1f}".rstrip("0").rstrip(".") if abs(x) < 10 else f"{round(x):d}") + suffix
+    return f"{v:.1e}".replace("e+", "e")
+
+
 def hit_size(force_n: float, force_ref_n: float) -> int:
     """Size 0..7 of a hit of this force (the pop and the "big" goals use it)."""
     if not math.isfinite(force_n) or force_n <= 0.0 or force_ref_n <= 0.0:
@@ -231,8 +347,52 @@ def upgrade_price(key: str, level: int) -> float:
     return float(round(p / mag) * mag)
 
 
+def measure_parts(key: str) -> tuple[str, str]:
+    """("range", "distance_m") from "range.distance_m"; ("", key) for a book key."""
+    mode, dot, name = key.partition(".")
+    return (mode, name) if dot else ("", key)
+
+
+def measure_row(name: str) -> dict[str, Any]:
+    """The data of a measure: its row in MEASURES over MEASURE_DEFAULT, with a label and a unit."""
+    row: dict[str, Any] = {**MEASURE_DEFAULT, **MEASURES.get(name, {})}
+    tail = name.rsplit("_", 1)
+    has_unit = len(tail) == 2 and tail[1].lower() in MEASURE_UNITS
+    if "unit" not in row:
+        row["unit"] = MEASURE_UNITS[tail[1].lower()] if has_unit else ""
+    if "label" not in row:
+        words = tail[0] if has_unit else name
+        row["label"] = words.replace("_", " ").strip().capitalize() or name
+    first = row.get("first")
+    if isinstance(first, bool) or not isinstance(first, (int, float)) or not math.isfinite(first) or first <= 0.0:
+        row["first"] = 1.0
+    return row
+
+
+def series_125(first: float, count: int) -> list[float]:
+    """``count`` values of the 1-2.5-5 scale from ``first``: 10, 25, 50, 100, 250..."""
+    out = []
+    for i in range(max(0, count)):
+        dec, step = divmod(i, 3)
+        out.append(round(first * (1.0, 2.5, 5.0)[step] * 10.0**dec, 6))
+    return out
+
+
+def stars_125(first: float, value: float) -> int:
+    """How many values of the 1-2.5-5 scale from ``first`` this value reaches."""
+    if not math.isfinite(value) or first <= 0.0 or value < first * (1.0 - 1e-9):
+        return 0
+    dec = int(math.floor(math.log10(value / first) + 1e-9))
+    base = first * 10.0**dec
+    step = sum(1 for m in (1.0, 2.5, 5.0) if value >= base * m * (1.0 - 1e-9))
+    return dec * 3 + step
+
+
 def book_tier_values(key: str, cal: Mapping[str, float], count: int = 0) -> list[float]:
     """The tier values of a book entry with this calibration. A "geo" list gets ``count`` + 1 values."""
+    mode, name = measure_parts(key)
+    if mode:
+        return series_125(float(measure_row(name)["first"]), count + 1)
     entry = BOOK.get(key) or PLANNED_BOOK.get(key)
     if entry is None:
         return []
@@ -250,6 +410,9 @@ def stars_for(key: str, value: float, cal: Mapping[str, float]) -> int:
     """How many tiers of a book entry this value reaches."""
     if not math.isfinite(value) or value <= 0.0:
         return 0
+    mode, name = measure_parts(key)
+    if mode:
+        return stars_125(float(measure_row(name)["first"]), value)
     entry = BOOK.get(key) or PLANNED_BOOK.get(key)
     if entry is None:
         return 0
@@ -328,6 +491,8 @@ class RampState:
     hits: int = 0  # paid hits in total
     active_s: float = 0.0  # seconds of active play in total
     log: list[list[float]] = field(default_factory=list)  # [minute, pay $, hits, purchases, rank]
+    units: dict[str, str] = field(default_factory=dict)  # the unit of each measure seen ("range.distance_m": "m")
+    runs: int = 0  # runs that paid
     extra: dict[str, Any] = field(default_factory=dict)
 
     def to_json(self) -> dict[str, Any]:
@@ -346,6 +511,8 @@ class RampState:
                 "hits": int(self.hits),
                 "active_s": round(self.active_s, 2),
                 "log": [list(line) for line in self.log],
+                "units": dict(sorted(self.units.items())),
+                "runs": int(self.runs),
             }
         )
         return out
@@ -400,7 +567,12 @@ class RampState:
             for line in log[-int(RAMP["log_max_lines"]) :]:
                 if isinstance(line, list) and len(line) >= 5 and all(num(x) is not None for x in line[:5]):
                     st.log.append([float(x) for x in line[:5]])
-        known = {"f", "push", "levels", "stars", "best", "goals_done", "family_done", "goals", "use", "hits", "active_s", "log"}
+        units = obj.get("units")
+        if isinstance(units, dict):
+            st.units = {k: v[:12] for k, v in units.items() if isinstance(k, str) and "." in k and isinstance(v, str)}
+        runs = obj.get("runs")
+        st.runs = runs if isinstance(runs, int) and not isinstance(runs, bool) and runs >= 0 else 0
+        known = {"f", "push", "levels", "stars", "best", "goals_done", "family_done", "goals", "use", "hits", "active_s", "log", "units", "runs"}
         st.extra = {k: v for k, v in obj.items() if k not in known}
         return st
 
@@ -504,19 +676,11 @@ class Ramp:
     def upgrade_hint(self, key: str) -> str:
         u = UPGRADES[key]
         hint = str(u["hint"])
-        lim = None
-        if u["boost"] == "prop_mass_scale":
-            lim = self.limits.get("prop_mass_max_kg")
-            if lim:
-                hint += f" Never more than {float(lim):g} kg."
-        elif u["boost"] in ("prop_speed_scale",):
-            lim = self.limits.get("prop_speed_max_mps")
-            if lim:
-                hint += f" Never faster than {float(lim):g} m/s."
-        elif u["boost"] == "fling_scale":
-            lim = self.limits.get("body_speed_max_mps")
-            if lim:
-                hint += f" Never faster than {float(lim):g} m/s."
+        lim = u.get("limit")
+        if lim:
+            v = self.limits.get(lim[0])
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+                hint += " " + str(lim[1]).format(v=float(v))
         return hint
 
     def upgrade_now(self, key: str) -> str:
@@ -529,7 +693,10 @@ class Ramp:
             return f"{self.boosts_now().get('charge_ramp_s', 0.9):.1f} s"
         if key == "combo":
             return f"{self.combo_window():.1f} s"
-        return f"+{round(step * lv * 100)} %"
+        b = UPGRADES[key]["boost"]
+        val = self.boosts_now().get(b, 1.0) if b else 1.0 + step * lv
+        pct = round((val - 1.0) * 100)
+        return f"+{pct} %" if pct >= 0 else f"−{-pct} %"
 
     # -- effects -------------------------------------------------------------
 
@@ -559,8 +726,17 @@ class Ramp:
             lv = self.level(key)
             if b == "charge_ramp_s":
                 out[b] = round(max(0.3, 0.9 - float(u["step"]) * lv), 3)
-            else:
-                out[b] = round(1.0 + float(u["step"]) * lv, 4)
+                continue
+            val = 1.0 + float(u.get("dir", 1)) * float(u["step"]) * lv
+            lim = u.get("limit")
+            if lim:
+                v = self.limits.get(lim[0])
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+                    if lim[0].endswith("_scale_max"):
+                        val = min(val, float(v))
+                    elif lim[0].endswith("_scale_min"):
+                        val = max(val, float(v))
+            out[b] = round(max(0.05, val), 4)
         return out
 
     # -- rank ------------------------------------------------------------------
@@ -591,7 +767,38 @@ class Ramp:
         for k, e in PLANNED_BOOK.items():
             if e["needs"] in self.offers:
                 keys.append(k)
+        keys += self.measure_keys()
         return keys
+
+    def measure_keys(self) -> list[str]:
+        """Book keys of run measures: seen in a record, or offered ("measure:range.distance_m")."""
+        seen = set(self.state.units) | {k for k in self.state.best if "." in k}
+        seen |= {o.split(":", 1)[1] for o in self.offers if o.startswith("measure:") and "." in o}
+        order = {n: i for i, n in enumerate(MEASURES)}
+
+        def sort_key(k: str) -> tuple[str, int, str]:
+            mode, name = measure_parts(k)
+            return (mode, order.get(name, len(order)), name)
+
+        return sorted(seen, key=sort_key)
+
+    def measure_unit(self, key: str) -> str:
+        _mode, name = measure_parts(key)
+        return self.state.units.get(key) or str(measure_row(name)["unit"])
+
+    def book_label(self, key: str) -> str:
+        mode, name = measure_parts(key)
+        if mode:
+            return str(measure_row(name)["label"])
+        entry = BOOK.get(key) or PLANNED_BOOK.get(key) or {}
+        return str(entry.get("label", key))
+
+    def book_unit(self, key: str) -> str:
+        mode, _name = measure_parts(key)
+        if mode:
+            return self.measure_unit(key)
+        entry = BOOK.get(key) or PLANNED_BOOK.get(key) or {}
+        return str(entry.get("unit", ""))
 
     def book_value(self, key: str, records: Mapping[str, float]) -> float:
         if key in records:
@@ -604,7 +811,8 @@ class Ramp:
     def book_rows(self, records: Mapping[str, float]) -> list[dict[str, Any]]:
         rows = []
         for key in self.book_keys():
-            entry = BOOK.get(key) or PLANNED_BOOK[key]
+            mode, _name = measure_parts(key)
+            endless = bool(mode) or (BOOK.get(key) or PLANNED_BOOK[key])["tiers"][0] == "geo"
             val = self.book_value(key, records)
             stars = stars_for(key, val, self.cal)
             tiers = book_tier_values(key, self.cal, stars)
@@ -612,10 +820,12 @@ class Ramp:
             rows.append(
                 {
                     "key": key,
-                    "label": entry["label"],
+                    "label": self.book_label(key),
+                    "unit": self.book_unit(key),
+                    "group": mode or "room",
                     "best": round(val, 4),
                     "stars": stars,
-                    "of": None if entry["tiers"][0] == "geo" else len(tiers),
+                    "of": None if endless else len(tiers),
                     "next": nxt,
                     "prev": tiers[stars - 1] if stars >= 1 and stars - 1 < len(tiers) else 0.0,
                 }
@@ -631,10 +841,9 @@ class Ramp:
             have = stars_for(key, val, self.cal)
             given = int(self.state.stars.get(key, 0))
             if have > given:
-                entry = BOOK.get(key) or PLANNED_BOOK[key]
                 dollars = float(self.r["star_dollars"]) * (have - given) * f
                 self.state.stars[key] = have
-                news.append(News("star", key, f"{entry['label']}: star {have}", dollars=dollars, value=val))
+                news.append(News("star", key, f"{self.book_label(key)}: star {have}", dollars=dollars, value=val))
         return news
 
     # -- goals -------------------------------------------------------------------
@@ -650,6 +859,8 @@ class Ramp:
 
     def _pick_goal(self, slot: str, owned: set[str], ways_left: int, avoid: set[tuple[str, str]]) -> Goal:
         """The goal for a slot: the least used option; ties go by a fixed order and the goals done."""
+        if slot == "run":
+            return self._pick_reach(avoid)
         cands: list[tuple[float, int, str, str]] = []
         order = 0
         for fam, g in GOALS.items():
@@ -682,15 +893,44 @@ class Ramp:
             thing = str(self._big_size())
         return Goal(slot=slot, family=fam, thing=thing, need=self._goal_need(fam))
 
+    def _pick_reach(self, avoid: set[tuple[str, str]]) -> Goal:
+        """The next star of the run measure with the fewest reach goals done (the best payer first)."""
+        keys = self.measure_keys()
+        cands = []
+        for i, k in enumerate(keys):
+            if ("reach", k) in avoid:
+                continue
+            done = float(self.state.use.get(f"reach:{k}", 0.0))
+            pays = float(measure_row(measure_parts(k)[1])["pays"])
+            cands.append((done, -pays, i, k))
+        if not cands:
+            return Goal(slot="run", family="reach", thing=keys[0] if keys else "", need=1)
+        cands.sort()
+        k = cands[0][3]
+        star = stars_for(k, self.book_value(k, {}), self.cal) + 1
+        return Goal(slot="run", family="reach", thing=k, need=star)
+
+    def reach_target(self, g: Goal) -> float:
+        """The value a reach goal asks for: its star on the 1-2.5-5 scale."""
+        tiers = book_tier_values(g.thing, self.cal, max(0, g.need - 1))
+        return tiers[g.need - 1] if 0 < g.need <= len(tiers) else float("inf")
+
     def _big_size(self) -> int:
         """The hit size a "big" goal asks for: one above the player's usual, at least "Hard hit"."""
         done = int(self.state.family_done.get("big", 0))
         return min(len(HIT_SIZES) - 2, 3 + done // 2)
 
+    def goal_slots(self) -> tuple[str, ...]:
+        """The slots in play: "run" only when a mode reports measures."""
+        slots = tuple(s for s in GOAL_SLOTS if s != "run")[: int(self.r["goal_slots"])]
+        if self.measure_keys():
+            slots = slots + ("run",)
+        return slots
+
     def fill_goals(self, owned: set[str], ways_left: int) -> None:
         have = {g.slot for g in self.state.goals}
         avoid = {(g.family, g.thing) for g in self.state.goals}
-        for slot in GOAL_SLOTS[: int(self.r["goal_slots"])]:
+        for slot in self.goal_slots():
             if slot not in have:
                 g = self._pick_goal(slot, owned, ways_left, avoid)
                 avoid.add((g.family, g.thing))
@@ -699,6 +939,10 @@ class Ramp:
         self.state.goals.sort(key=lambda g: order[g.slot])
 
     def goal_text(self, g: Goal) -> str:
+        if g.family == "reach":
+            unit = self.measure_unit(g.thing)
+            target = self.reach_target(g)
+            return f"{self.book_label(g.thing)}: reach {short_number(target)}{(' ' + unit) if unit else ''}"
         words = g.thing
         for key, w, _need in GOAL_THINGS.get(g.family, ()):
             if key == g.thing:
@@ -793,13 +1037,71 @@ class Ramp:
                 if g.thing:
                     st.use[f"{g.family}:{g.thing}"] = st.use.get(f"{g.family}:{g.thing}", 0.0) + 5.0
                 news.append(News("goal", g.family, self.goal_text(g), dollars=prize))
-        if len(st.goals) < int(self.r["goal_slots"]):
+        if len(st.goals) < len(self.goal_slots()):
             self.fill_goals(owned, ways_left)
         news += self.check_stars(records)
-        rank_after = self.rank()
-        for r in range(rank_before + 1, rank_after + 1):
-            news.append(News("rank", f"rank_{r}", f"Rank {r}", dollars=float(self.r["rank_dollars"]) * r * self.pay_factor(), value=r))
+        news += self._rank_news(rank_before)
         return news
+
+    def _rank_news(self, rank_before: int) -> list[News]:
+        return [
+            News("rank", f"rank_{r}", f"Rank {r}", dollars=float(self.r["rank_dollars"]) * r * self.pay_factor(), value=r)
+            for r in range(rank_before + 1, self.rank() + 1)
+        ]
+
+    # -- runs (a mode that reports measures) ------------------------------------
+
+    def run_pay(self, measures: Mapping[str, float]) -> float:
+        """The pay of one run before the pay factor (dollars), from its measures."""
+        total = 0.0
+        power = float(self.r["run_power"])
+        cap = float(self.r["run_term_cap"])
+        for key, v in measures.items():
+            row = measure_row(measure_parts(key)[1])
+            x = min(cap, max(0.0, float(v)) / float(row["first"]))
+            total += float(row["pays"]) * x**power
+        return float(self.r["run_dollars"]) * total
+
+    def on_run(
+        self, measures: Mapping[str, float], units: Mapping[str, str], now: float, owned: set[str], ways_left: int
+    ) -> tuple[float, list[News]]:
+        """One run with its measures (keys "<mode>.<name>"): records, goals, stars, rank. Gives (pay $, news)."""
+        st = self.state
+        news: list[News] = []
+        rank_before = self.rank()
+        for key, unit in units.items():
+            if unit and key not in st.units:
+                st.units[key] = unit[:12]
+        for key, v in measures.items():
+            old = st.best.get(key)
+            if old is None or v > old + 1e-9:
+                if old is not None and old > 0.0:
+                    news.append(News("record", key, self.book_label(key), value=v))
+                st.best[key] = round(v, 4)
+        raw = self.run_pay(measures)
+        pay = raw * self.pay_factor()
+        st.push += raw / max(1e-9, float(self.r["run_dollars"])) * float(self.r["run_push"])
+        st.runs += 1
+        st.hits += 1
+        self._minute_hits += 1
+        self._minute_pay += pay
+        self._window = [x for x in self._window if now - x[0] < 60.0]
+        self._window.append((now, pay, ""))
+        for g in list(st.goals):
+            if g.family != "reach" or g.thing not in measures:
+                continue
+            g.have = max(g.have, float(measures[g.thing]))
+            if g.have >= self.reach_target(g) * (1.0 - 1e-9):
+                st.goals.remove(g)
+                st.goals_done += 1
+                st.family_done["reach"] = st.family_done.get("reach", 0) + 1
+                st.use[f"reach:{g.thing}"] = st.use.get(f"reach:{g.thing}", 0.0) + 1.0
+                news.append(News("goal", "reach", self.goal_text(g), dollars=self.goal_prize()))
+        if len(st.goals) < len(self.goal_slots()):
+            self.fill_goals(owned, ways_left)
+        news += self.check_stars({})
+        news += self._rank_news(rank_before)
+        return pay, news
 
     def on_time(self, now: float, active: bool) -> None:
         """Count active play and close the minutes of the play log."""
@@ -844,10 +1146,7 @@ class Ramp:
             "pay_factor": round(self.pay_factor(), 4),
             "rank": {"rank": r, "push": round(self.state.push, 2), "at": round(here, 2), "next_at": round(nxt, 2)},
             "upgrades": self.upgrade_rows(),
-            "goals": [
-                {"slot": g.slot, "family": g.family, "text": self.goal_text(g), "have": min(g.need, int(math.floor(g.have + 1e-9))), "need": g.need}
-                for g in self.state.goals
-            ],
+            "goals": [self._goal_row(g) for g in self.state.goals],
             "goal_prize_cents": int(round(self.goal_prize() * 100)),
             "goals_done": self.state.goals_done,
             "book": self.book_rows(records),
@@ -856,4 +1155,19 @@ class Ramp:
             "active_s": round(self.state.active_s, 1),
             "boosts": self.boosts_now(),
             "sizes": [{"at": round(m * float(self.cal.get("force_ref_n", 1000.0)), 1), "word": w} for m, w in HIT_SIZES],
+            "runs": self.state.runs,
+            "modes": {m: MODE_NAMES.get(m, m.capitalize()) for m in sorted({measure_parts(k)[0] for k in self.measure_keys()})},
         }
+
+    def _goal_row(self, g: Goal) -> dict[str, Any]:
+        if g.family == "reach":
+            target = self.reach_target(g)
+            return {
+                "slot": g.slot,
+                "family": g.family,
+                "text": self.goal_text(g),
+                "have": round(min(g.have, target), 2),
+                "need": round(target, 2),
+                "unit": self.measure_unit(g.thing),
+            }
+        return {"slot": g.slot, "family": g.family, "text": self.goal_text(g), "have": min(g.need, int(math.floor(g.have + 1e-9))), "need": g.need}

@@ -67,7 +67,7 @@ from .protocol import (
     STATE_GET_UP,
     EventRecord,
 )
-from .ramp import UPGRADES, Act, News, Ramp, RampState, hit_size, stars_for, upgrade_price
+from .ramp import RAMP, UPGRADES, Act, News, Ramp, RampState, hit_size, stars_for, upgrade_price
 
 Vec3 = tuple[float, float, float]
 
@@ -1519,6 +1519,7 @@ class Economy:
         self._last_scene_time = -1e9
         self.last_report: ForceReport | None = None
         self.last_news: list[News] = []
+        self._last_run_act: int | None = None
         self.boosts_dirty = True
         self.errors = 0
         self.last_error = ""
@@ -1704,6 +1705,79 @@ class Economy:
             size=7 if n.kind == "rank" else 5,
             label=f"{n.kind}/{n.key}",
         )
+
+    # -- runs ------------------------------------------------------------
+
+    def on_run(
+        self,
+        record: Any,
+        *,
+        sim_time: float,
+        act_seq: int | None = None,
+        sandbox: bool = False,
+        unlocked: Iterable[int] = (),
+    ) -> TickEconomy:
+        """Pay one run of a mode such as the Range (PROTOCOL.md §9.6). A fault never stops the physics.
+
+        ``record`` is ``{"mode": "range", "measures": {name: value | [value, unit]
+        | {"value": v, "unit": u}}, "point": [x, y, z]}``. Any measure name works:
+        server/ramp.py gives it a book entry, goals and pay with no code for it.
+        One act pays one run: a second record with the same act pays nothing.
+        """
+        try:
+            return self._on_run(record, sim_time=sim_time, act_seq=act_seq, sandbox=sandbox, unlocked=unlocked)
+        except Exception as exc:  # the game layer must not break the simulation
+            self.errors += 1
+            self.last_error = f"{type(exc).__name__}: {exc}"
+            return TickEconomy(events=[], scene_dirty=False, rewards=[])
+
+    def _on_run(
+        self, record: Any, *, sim_time: float, act_seq: int | None, sandbox: bool, unlocked: Iterable[int]
+    ) -> TickEconomy:
+        parsed = parse_run_record(record)
+        if parsed is None or sandbox:
+            return TickEconomy(events=[], scene_dirty=False, rewards=[])
+        mode, measures, units, point = parsed
+        if act_seq is not None:
+            if act_seq == self._last_run_act:
+                return TickEconomy(events=[], scene_dirty=False, rewards=[])
+            self._last_run_act = act_seq
+        now = float(sim_time)
+        self.ramp.on_time(now, True)
+        dollars, news = self.ramp.on_run(measures, units, now, self.owned_names(unlocked), self.ways_left())
+        evs: list[EventRecord] = []
+        rewards: list[Reward] = []
+        prizes: list[Reward] = []
+        cents = int(round(max(0.0, dollars) * 100.0))
+        if cents > 0:
+            first = next(iter(measures.values()), 0.0)
+            r = Reward(
+                body=0,
+                reasons=REWARD_AIR,
+                amount_cents=cents,
+                point=point,
+                kind="run",
+                other=mode,
+                note=self.ramp.book_label(next(iter(measures), "")),
+                size=3,
+                label=f"run/{mode}",
+                force=float(measures.get(f"{mode}.peak_force_n", 0.0)),
+                speed=float(first),
+            )
+            self.ledger.credit(cents)
+            evs.append(reward_event(r, self.ledger.balance_cents))
+            rewards.append(r)
+        for n in news:
+            prize = self._prize(n, point, 0)
+            if prize is not None:
+                self.ledger.credit(prize.amount_cents)
+                evs.append(reward_event(prize, self.ledger.balance_cents))
+                prizes.append(prize)
+        self._sync_engine()
+        self.last_news = news
+        self._scene_pending = False
+        self._last_scene_time = now
+        return TickEconomy(events=evs, scene_dirty=True, rewards=rewards, prizes=prizes, news=news)
 
     # -- commands --------------------------------------------------------
 
@@ -1896,6 +1970,46 @@ class Economy:
         }
 
 
+_NAME_OK = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_")
+
+
+def _name_ok(v: Any, n: int) -> bool:
+    return isinstance(v, str) and 0 < len(v) <= n and set(v) <= _NAME_OK
+
+
+def parse_run_record(
+    record: Any,
+) -> tuple[str, dict[str, float], dict[str, str], Vec3] | None:
+    """Check a run record. Gives (mode, {"mode.name": value}, {"mode.name": unit}, point) or None."""
+    if not isinstance(record, Mapping):
+        return None
+    mode = record.get("mode")
+    raw = record.get("measures")
+    if not _name_ok(mode, 24) or not isinstance(raw, Mapping) or not raw or len(raw) > 32:
+        return None
+    measures: dict[str, float] = {}
+    units: dict[str, str] = {}
+    for name, v in raw.items():
+        unit = ""
+        if isinstance(v, (list, tuple)) and len(v) == 2:
+            v, unit = v
+        elif isinstance(v, Mapping):
+            v, unit = v.get("value"), v.get("unit", "")
+        if not _name_ok(name, 40) or isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            return None
+        key = f"{mode}.{name}"
+        measures[key] = max(0.0, float(v))
+        if isinstance(unit, str) and unit:
+            units[key] = unit[:12]
+    point: Vec3 = (0.0, 0.0, 0.0)
+    pt = record.get("point")
+    if isinstance(pt, (list, tuple)) and len(pt) == 3 and all(
+        isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in pt
+    ):
+        point = (float(pt[0]), float(pt[1]), float(pt[2]))
+    return str(mode), measures, units, point
+
+
 def merge_ramp(a: RampState, b: RampState) -> RampState:
     """Join two ramp states (a restore at the start of a run): nothing is lost."""
     out = RampState()
@@ -1914,7 +2028,9 @@ def merge_ramp(a: RampState, b: RampState) -> RampState:
         out.use[k] = float(a.use.get(k, 0.0)) + float(b.use.get(k, 0.0))
     out.hits = a.hits + b.hits
     out.active_s = a.active_s + b.active_s
-    out.log = (list(b.log) + list(a.log))[-int(720) :]
+    out.log = (list(b.log) + list(a.log))[-int(RAMP["log_max_lines"]) :]
+    out.units = {**b.units, **a.units}
+    out.runs = a.runs + b.runs
     out.extra = {**b.extra, **a.extra}
     return out
 
