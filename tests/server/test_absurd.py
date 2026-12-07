@@ -77,23 +77,41 @@ def test_nail_hold_grows_with_the_room_width() -> None:
     assert math.isfinite(nail_stretch_gain(float("nan")))
 
 
-def test_shape_speed_clamp_keeps_momentum_and_the_bound() -> None:
+def test_shape_speed_clamp_keeps_the_bound_and_adds_no_momentum() -> None:
     rng = np.random.default_rng(3)
     m = rng.uniform(0.5, 1.5, 3004).astype(np.float32)
+    M = float(m.sum())
+
+    def mean_v(v: np.ndarray) -> np.ndarray:
+        return (m[:, None] * v).sum(axis=0) / M
+
+    def rel_max(v: np.ndarray, vm: np.ndarray) -> float:
+        return float(np.linalg.norm(v - vm[None, :], axis=1).max())
+
+    # A hit: a 400 m/s ball makes a few vertices fast. The clamp takes that momentum
+    # away, as the old vertex cap did, and never adds any.
     v = rng.normal(0.0, 3.0, (3004, 3)).astype(np.float32)
-    v[:60] += np.array([380.0, -20.0, 5.0], dtype=np.float32)  # a 400 m/s hit on a few vertices
+    v[:60] += np.array([380.0, -20.0, 5.0], dtype=np.float32)
     p0 = (m[:, None] * v).sum(axis=0)
-    assert _clamp_shape_speed(v, m, float(m.sum()), BODY_SHAPE_SPEED_MS)
+    vm0 = mean_v(v)
+    assert _clamp_shape_speed(v, m, M, BODY_SHAPE_SPEED_MS)
     p1 = (m[:, None] * v).sum(axis=0)
-    np.testing.assert_allclose(p1, p0, rtol=1e-4, atol=1e-2)
-    v_mean = p1 / m.sum()
-    rel = np.linalg.norm(v - v_mean[None, :], axis=1)
-    assert float(rel.max()) <= BODY_SHAPE_SPEED_MS * 1.001
+    assert float(np.linalg.norm(p1)) <= float(np.linalg.norm(p0))
+    assert rel_max(v, vm0) <= BODY_SHAPE_SPEED_MS * 1.001  # against the mean before the clamp
+    # A wall: Boop flies at 350 m/s and the wall stopped his front. The clamp gives
+    # those vertices speed back, and the same momentum comes off the whole body.
+    w = np.tile(np.array([[350.0, 0.0, 0.0]], dtype=np.float32), (3004, 1))
+    w[:200] = 0.0
+    q0 = (m[:, None] * w).sum(axis=0)
+    assert _clamp_shape_speed(w, m, M, BODY_SHAPE_SPEED_MS)
+    q1 = (m[:, None] * w).sum(axis=0)
+    np.testing.assert_allclose(q1, q0, rtol=1e-4, atol=1.0)
+    assert rel_max(w, mean_v(w)) <= BODY_SHAPE_SPEED_MS * 1.01
     # A whole body that flies fast but keeps its shape is not touched.
     v2 = np.tile(np.array([[350.0, 0.0, 0.0]], dtype=np.float32), (3004, 1))
     v2 += rng.normal(0.0, 1.0, v2.shape).astype(np.float32)
     before = v2.copy()
-    assert not _clamp_shape_speed(v2, m, float(m.sum()), BODY_SHAPE_SPEED_MS)
+    assert not _clamp_shape_speed(v2, m, M, BODY_SHAPE_SPEED_MS)
     np.testing.assert_array_equal(v2, before)
 
 
@@ -160,7 +178,7 @@ def test_last_resort_heal_turns_stuck_tets_right_side_out() -> None:
     assert np.isfinite(b.pos).all()
 
 
-def test_heal_leaves_nailed_vertices_and_a_healthy_body_alone() -> None:
+def test_heal_waits_for_a_nail_and_leaves_a_healthy_body_alone() -> None:
     rig, k = _mirrored_rig()
     tb = rig.tb
     b = tb._bodies[0]
@@ -169,7 +187,13 @@ def test_heal_leaves_nailed_vertices_and_a_healthy_body_alone() -> None:
     before = b.pos[corners].copy()
     tb._heal_stuck_tets(b, rig.asset, HEAL_AFTER_S)
     np.testing.assert_array_equal(b.pos[corners], before)
+    # Its region waits while the nail holds it, and heals when the nail goes.
+    tb._heal_stuck_tets(b, rig.asset, HEAL_CHECK_S)
+    assert _inverted(rig)[k]
     tb._pins = {}
+    for _ in range(10):
+        tb._heal_stuck_tets(b, rig.asset, HEAL_CHECK_S)
+    assert int(_inverted(rig).sum()) == 0
     # A body with no tet inside out is never moved.
     calm = Rig("default", preset=2, hook=False)
     calm.step(30)

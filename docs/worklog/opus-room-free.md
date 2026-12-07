@@ -81,11 +81,15 @@ general defy the limits the absurdity is the fun". Each limit has one home:
   wall, in each of the 4 materials. The first breaks come at 1000 m/s (a crate
   tunnels through Boop, Gummy is out of shape for 5.8 s). At 2000 m/s Boop
   leaves the room. So 400 m/s keeps a margin of 2.5.
+  With the heal (decision 10), the grid of 140 runs at 30 to 400 m/s passes
+  140 of 140: no NaN, no tunnel, no rollback, the worst skin edge 29 times
+  rest for one frame, no tet inverted for more than 2.0 s, the worst tick in
+  the first second after a hit 11 ms.
 - **The shape speed, 21 m/s relative.** With no relative cap, a 400 m/s
   bowling ball threw single vertices across the room: skin edges 207 times
-  their rest length for one frame. The clamp keeps momentum (the body as a
-  whole flies at up to 400 m/s). With it, the worst edge is 29 times rest for
-  one frame, and the skin is back in shape within the material's time.
+  their rest length for one frame. The clamp is relative: the body as a whole
+  flies at up to 400 m/s. With it, the worst edge is 29 times rest for one
+  frame, and the skin is back in shape within the material's time.
 
 ### Decisions
 
@@ -98,8 +102,12 @@ general defy the limits the absurdity is the fun". Each limit has one home:
     left 19 for 8 s. Shape matching cannot turn a tet that it fits right side
     out. So, after 2 s inverted, the heal moves the tet and the tets that share
     a corner with it a quarter of the way to a rigid fit of their rest shape,
-    10 times a second. It never moves a nailed vertex and never touches a
-    healthy body. The 120 m/s case now clears at 2.0 s. Cost: 0.5 ms for a
+    10 times a second. It never touches a healthy body. A region within one
+    tet of a nailed vertex waits until the nail goes: a nail can hold tets
+    inside out (55 in the four-limb hang of gate H1), and to move the free
+    vertices around them only fought the nail (that Boop never came to rest,
+    0.073 m/s after 10 s). The stuck time goes on, so the region heals as soon
+    as the nail goes. The 120 m/s case now clears at 2.0 s. Cost: 0.5 ms for a
     check with nothing stuck, 2.2 ms for 9 stuck tets.
 11. **The nail hold grows with the room's width.** With a hold of 4 the nail
     never ripped in any room: that loses the rip-out. In the phone room
@@ -113,7 +121,15 @@ general defy the limits the absurdity is the fun". Each limit has one home:
 13. **The slingshot pull is set for a desktop mouse** (the owner: desktop is
     the target). The touch path stays: the same curve scales with the short
     side of the screen.
-14. **The sound budget holds at 400 m/s.** Session E of
+14. **The shape clamp adds no momentum along the body's motion.** A first
+    version gave all the momentum that it took from fast vertices back to the
+    whole body. The old vertex cap lost that momentum, so a sane 32 m/s bowling
+    ball now threw Rubber Boop harder than before: his head came up at 2.18 s
+    (the gate is 1.5 s, `tests/server/test_recovery.py`). Now the clamp gives
+    momentum back only when it would push the body on along its motion (Boop
+    flung into a wall). A hit keeps the loss, as before. A 400 m/s bowling ball
+    still sends Boop off at 30 m/s (35 m/s with the full give-back).
+15. **The sound budget holds at 400 m/s.** Session E of
     `tests/e2e/sound_sessions.py` (20 s: each prop at 400 m/s into Boop and
     the wall, Boop flung at 400 m/s into a wall, an overcharged bowling ball,
     five bowling balls in one second) rendered through the real AudioManager:

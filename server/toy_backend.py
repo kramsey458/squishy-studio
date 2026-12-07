@@ -432,15 +432,18 @@ def _rodrigues_rot(axis: np.ndarray, angle: float) -> np.ndarray:
 
 
 def _clamp_shape_speed(vel: np.ndarray, mass: np.ndarray, total_mass: float, v_shape: float) -> bool:
-    """Limit each vertex's speed relative to the body's mean velocity, and keep the momentum.
+    """Limit each vertex's speed relative to the body's mean velocity.
 
     The body as a whole may move at any speed up to the safety limit. Its shape
     changes at most at ``v_shape`` per vertex, so that a hit far past sane
     speeds squashes Boop instead of throwing single vertices across the room
     (measured: a 400 m/s bowling ball gave skin edges 207 times their rest
-    length for one frame). The momentum taken from the fast vertices goes back
-    to the whole body, so the hit moves Boop as hard as before. Returns True
-    when it changed ``vel``.
+    length for one frame). The clamp never adds momentum along the body's
+    motion: when Boop flies into a wall, the momentum that it gives back to the
+    vertices that the wall stopped comes off the whole body. When a hit makes
+    some vertices fast, the clamp takes that momentum away, as the old vertex
+    cap did, so a sane hit moves Boop as before (tests/server/test_recovery.py).
+    Returns True when it changed ``vel``.
     """
     lim_axis = v_shape * 0.2887  # 1 / (2 * sqrt(3)): no vertex can be over the limit below this
     if float(vel.max()) <= lim_axis and float(vel.min()) >= -lim_axis:
@@ -450,7 +453,7 @@ def _clamp_shape_speed(vel: np.ndarray, mass: np.ndarray, total_mass: float, v_s
     rel = vel - v_mean[None, :]
     lim2 = np.float32(v_shape * v_shape)
     changed = False
-    # A few passes: giving the momentum back shifts every vertex a little (the mean stays fixed).
+    # A few passes: giving momentum back shifts every vertex a little.
     for _ in range(4):
         speed2 = np.einsum("ij,ij->i", rel, rel)
         over = speed2 > lim2 * np.float32(1.0001)
@@ -458,8 +461,11 @@ def _clamp_shape_speed(vel: np.ndarray, mass: np.ndarray, total_mass: float, v_s
             break
         changed = True
         rel[over] *= (np.float32(v_shape) / np.sqrt(speed2[over]))[:, None]
-        # Give the momentum that the clamp removed back to the whole body.
-        rel -= ((mass @ rel) * inv_m)[None, :]
+        # The change of the mean velocity that the clamp made. Undo it only when it
+        # points along the motion (the clamp would push Boop on into the wall).
+        d_mean = (mass @ rel) * inv_m
+        if float(np.dot(d_mean, v_mean)) > 0.0:
+            rel -= d_mean[None, :]
     if not changed:
         return False
     vel[:] = rel + v_mean[None, :]
@@ -4068,15 +4074,30 @@ class ToyBackend(PhysicsBackend):
             return 0
         # Each stuck tet and every tet that shares a corner with it move as one rigid piece
         # toward their rest shape (Kabsch fit), so the heal turns no neighbour inside out.
+        # A nail holds its region where it is: a region within one tet of a nailed vertex
+        # waits for the nail to go (to move its free vertices only fights the nail, and the
+        # body never comes to rest). Its stuck time goes on, so it heals when the nail goes.
+        pinned = np.zeros(len(body.pos), dtype=bool)
+        for pin in self._pins.values():
+            if pin.body_id == body.body_id:
+                pinned[np.asarray(pin.tet_verts, dtype=np.int64)] = True
+        if pinned.any():
+            pinned[asset.tets[pinned[asset.tets].any(axis=1)].ravel()] = True
         acc = np.zeros((len(body.pos), 3), dtype=np.float64)
         cnt = np.zeros(len(body.pos), dtype=np.float64)
         tets = asset.tets
         assert self._vert_tets is not None
         starts, tet_of = self._vert_tets
-        for tid in ids[:64]:
+        healed = 0
+        for tid in ids:
+            if healed >= 64:
+                break
             core = tets[int(tid)].astype(np.int64)
             near = np.concatenate([tet_of[starts[v] : starts[v + 1]] for v in core])
             ring = np.unique(tets[near].ravel()).astype(np.int64)
+            if pinned[ring].any():
+                continue
+            healed += 1
             p = body.pos[ring].astype(np.float64)
             q = asset.tet_verts[ring].astype(np.float64)
             w = np.where(np.isin(ring, core), 1.0, 0.5)
@@ -4088,9 +4109,6 @@ class ToyBackend(PhysicsBackend):
             target = pc + (q - qc) @ (u @ vt).T
             np.add.at(acc, ring, (target - p) * (HEAL_RATE * w)[:, None])
             np.add.at(cnt, ring, 1.0)  # regions that hold this vertex
-        for pin in self._pins.values():
-            if pin.body_id == body.body_id:
-                cnt[np.asarray(pin.tet_verts, dtype=np.int64)] = 0.0
         moved = np.flatnonzero(cnt > 0.0)
         if len(moved) == 0:
             return 0
