@@ -216,6 +216,8 @@ class BackendSceneState:
     parts: list[str]
     props: list[dict[str, Any]]  # [{"id", "kind", "shape", "size", "round", "colour"}, ...]
     sticky_surfaces: list[int]
+    reflexes: bool = True
+    mood: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(slots=True)

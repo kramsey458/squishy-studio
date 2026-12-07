@@ -288,6 +288,10 @@ connection = new ConnectionManager({
   onScene(sceneMsg) {
     studioScene.applyScene(sceneMsg);
     hud.applyScene(sceneMsg);
+    if (Array.isArray(sceneMsg?.mood)) {
+      const m0 = sceneMsg.mood.find((m) => m && m.body === 0) || sceneMsg.mood[0];
+      if (m0) boopMind.syncServerMood(m0);
+    }
   },
   onStatus(status) {
     studioScene.setBusyTransition(status?.phase === "busy");

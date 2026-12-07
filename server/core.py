@@ -104,6 +104,7 @@ _NORMAL_COMMANDS = frozenset({
     "clear_pins",
     "clear_tools",
     "second_body",
+    "set_reflexes",  # body reflexes switch (docs/PROTOCOL.md §7)
     "set_sandbox",
     "restore_unlocks",
     "buy",  # force economy (docs/GAME.md)
@@ -346,13 +347,14 @@ class ServerCore:
             "toughness": float(scene.toughness),
             "gravity_mode": str(scene.gravity_mode),
             "time_scale": float(scene.time_scale),
+            "reflexes": bool(scene.reflexes),
             "sandbox": bool(self.sandbox),
             "debug": bool(self.debug),
         }
 
     def scene_payload(self, scene: BackendSceneState | None = None) -> dict[str, Any]:
         sc = scene or self.backend.get_scene_state()
-        return {
+        payload: dict[str, Any] = {
             "settings": self._settings_dict(sc),
             "bodies": list(sc.bodies),
             "parts": list(sc.parts),
@@ -361,6 +363,9 @@ class ServerCore:
             "sticky_surfaces": list(sc.sticky_surfaces),
             "economy": self.economy.scene_payload(self.unlocked_tools, self.sandbox),
         }
+        if sc.mood:
+            payload["mood"] = list(sc.mood)
+        return payload
 
     def build_ready_burst(self) -> list[bytes]:
         """Connect-ready sequence (§1.6 step 3): STATUS ready, SCENE, TOPOLOGY, VERTEX_ATTR."""
@@ -712,6 +717,9 @@ class ServerCore:
         # 6. Deduplicate impact events per (a, b) per tick and enforce impact_min (§2.4),
         #    then the force economy pays for the measured physics of this tick (docs/GAME.md)
         events = self._dedup_events(cmd_events + list(out.events))
+        set_seq = getattr(self.backend, "set_last_input_seq", None)
+        if set_seq is not None:
+            set_seq(self.last_input_seq)
         econ = self.economy.on_tick(
             out,
             events,

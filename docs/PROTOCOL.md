@@ -716,3 +716,41 @@ after each `HELLO`.
   the client does not know shows as its key.
 - Export as text: `SQUISHY-SAVE-1 ` and then the base64 of the UTF-8 JSON. An
   import also takes the plain JSON.
+
+## 7. Additions for body reflexes and mood (additive, version 1)
+
+Active body reflexes and server-tracked mood add one `SCENE.settings` key, one
+optional `SCENE` array, and one `COMMAND`. All are additive: the protocol
+version stays 1, and a client that does not know them ignores them (§1.5).
+
+### 7.1 `SCENE.settings.reflexes` and `SCENE.mood`
+
+- `SCENE.settings.reflexes` (bool, default `true`): whether server-side body
+  reflexes (pointer cower, pre-impact brace, floor scramble/curl, gentle-touch
+  lean) are enabled. Setting it `false` disables active reflex goal offsets for
+  isolated physics tests.
+- `SCENE.mood` (optional array, one object per soft body in body order):
+
+```json
+"mood": [
+  {"body": 0, "fear": 0.15, "trust": 0.55, "stun": 0.0, "mode": "idle"}
+]
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `body` | int | soft-body id |
+| `fear` | float `[0, 1]` | acute + recent-hit fear level; rises on hard hits and fast looming pointers, decays with calm time |
+| `trust` | float `[0, 1]` | gentle-interaction trust level; rises with calm time and gentle touch, falls on hard hits |
+| `stun` | float `>= 0` | remaining post-hit limp/stun window in seconds (`0` when active) |
+| `mode` | string | active reflex regime: `"idle"`, `"cower"`, `"brace"`, `"stunned"`, `"scramble"`, `"curl"`, or `"affectionate"` |
+
+`SCENE` is emitted when a body's `mode` changes or when `fear` or `trust` moves
+by at least `0.05`, rate-limited to at most once every `0.25 s` of `sim_time`
+(deterministic under command-log replay).
+
+### 7.2 Command `set_reflexes`
+
+| `cmd` | Arguments | Effect |
+|---|---|---|
+| `set_reflexes` | `on` (bool) | Enable or disable server body reflexes live. Emits `SCENE`. Kept across `reset`; reset to `true` on `test_seed`. |

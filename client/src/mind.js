@@ -172,6 +172,7 @@ export class BoopMind {
     this.loomingTau = Infinity;
     this.loomingDir = [0, 0, 1];
     this.loomingPos = [0, 0.25, 0.5];
+    this._serverMood = null;
   }
 
   /**
@@ -203,6 +204,31 @@ export class BoopMind {
     this.looming = 0.0;
     this.loomingTau = Infinity;
     this.regime = "idle";
+    this._serverMood = null;
+  }
+
+  /**
+   * Sync optional additive server mood state (`SCENE.mood[]`, PROTOCOL.md §7).
+   * Keeps client face expressions aligned with server body reflexes (cower, brace, curl, affectionate).
+   * @param {{ fear?: number, trust?: number, stun?: number, mode?: string } | null} mood
+   */
+  syncServerMood(mood) {
+    if (!mood || typeof mood !== "object") {
+      this._serverMood = null;
+      return;
+    }
+    const fear = clamp(finiteOr(mood.fear, 0.15), 0, 1);
+    const trust = clamp(finiteOr(mood.trust, this.trust), 0, 1);
+    const stun = Math.max(0, finiteOr(mood.stun, 0));
+    const mode = typeof mood.mode === "string" ? mood.mode : "idle";
+    this._serverMood = { fear, trust, stun, mode };
+    this.trust = clamp(this.trust * 0.5 + trust * 0.5, 0, 1);
+    if (fear >= 0.4) {
+      this.arousal = Math.max(this.arousal, clamp(fear * 0.85, 0, 1));
+    }
+    if (stun > 0) {
+      this.stun = Math.max(this.stun, clamp(stun, 0, 1));
+    }
   }
 
   /** Get episodic threat level H[toolId] in [0, 1]. */
@@ -659,6 +685,17 @@ export class BoopMind {
       regime = "affectionate";
     } else if (cursorPos && this.arousal > 0.22 && !toolFeared) {
       regime = "curious";
+    }
+    // Reflect server reflex mode on the face when client mind is otherwise calm
+    if (this._serverMood && (regime === "idle" || regime === "curious")) {
+      const sm = this._serverMood.mode;
+      if (sm === "brace") {
+        regime = "brace";
+      } else if (sm === "cower" || sm === "curl") {
+        regime = "cower";
+      } else if (sm === "affectionate" && this.trust > 0.58) {
+        regime = "affectionate";
+      }
     }
     this.regime = regime;
 
