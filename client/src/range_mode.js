@@ -50,8 +50,15 @@ font:600 14px/1.25 system-ui,-apple-system,"Segoe UI",sans-serif;text-align:cent
 .rg-card{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:20;pointer-events:auto;
 width:min(360px,calc(100vw - 32px));padding:16px;border-radius:16px;background:rgba(255,255,255,0.97);color:#111827;
 box-shadow:0 12px 40px rgba(17,24,39,0.25);font:500 14px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif}
-.rg-card h2{margin:0 0 10px;font:800 20px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif}
-.rg-rows{display:grid;grid-template-columns:1fr auto auto;gap:6px 12px;align-items:baseline;margin-bottom:14px}
+.rg-card h2{margin:0 0 4px;font:700 14px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;color:#6b7280}
+.rg-hero{text-align:center;margin:0 0 10px}
+.rg-hero .n{font:800 56px/1 system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums;letter-spacing:-1px}
+.rg-hero .u{font:800 24px/1 system-ui,-apple-system,"Segoe UI",sans-serif;margin-left:4px}
+.rg-hero .b{margin-top:4px;font:700 14px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;color:#6b7280}
+.rg-hero .b.new{color:#15803d}
+.rg-pay:empty{display:none}
+.rg-pay{text-align:center;margin:0 0 10px;font:800 18px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif}
+.rg-rows{display:grid;grid-template-columns:1fr auto auto;gap:4px 12px;align-items:baseline;margin-bottom:14px;font-size:13px}
 .rg-rows .v{font-weight:800;font-variant-numeric:tabular-nums;text-align:right}
 .rg-rows .b{color:#6b7280;font-size:12px;text-align:right;font-variant-numeric:tabular-nums}
 .rg-rows .new{color:#15803d;font-weight:800}
@@ -186,6 +193,10 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
   card.setAttribute("role", "dialog");
   card.setAttribute("aria-label", "Run result");
   const cardTitle = el("h2", "", "Run");
+  const hero = el("div", "rg-hero");
+  // The economy fills this (the pay of the run) from window.__squishyRange.onRunEnd; empty, it takes no room
+  const pay = el("div", "rg-pay");
+  pay.dataset.rangePay = "";
   const rows = el("div", "rg-rows");
   const actions = el("div", "rg-actions");
   const againBtn = el("button", "rg-btn primary", "Again");
@@ -195,7 +206,7 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
   cardBuildBtn.type = "button";
   cardBuildBtn.id = "btn-range-card-build";
   actions.append(cardBuildBtn, againBtn);
-  card.append(cardTitle, rows, actions);
+  card.append(cardTitle, hero, pay, rows, actions);
 
   const buildBar = el("div", "rg-build");
   buildBar.hidden = true;
@@ -364,7 +375,19 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
     cardTitle.textContent = run.end === "tap" ? `Run ${run.id} (ended)` : `Run ${run.id}`;
     rows.textContent = "";
     const newBest = new Set(run.records || []);
+    // Distance first and big
+    hero.textContent = "";
+    const d = run.measures?.distance_m;
+    const n = el("span", "n", Number.isFinite(d) ? d.toFixed(1) : "-");
+    const u = el("span", "u", "m");
+    const hb = el(
+      "div",
+      newBest.has("distance_m") ? "b new" : "b",
+      newBest.has("distance_m") ? "New best distance!" : `best ${formatMeasure("distance_m", s.best?.distance_m)}`
+    );
+    hero.append(n, u, hb);
     for (const name of Object.keys(MEASURE_LABELS)) {
+      if (name === "distance_m") continue;
       const v = run.measures?.[name];
       const lab = el("span", "", MEASURE_LABELS[name][0]);
       const val = el("span", "v", formatMeasure(name, v));
@@ -428,7 +451,7 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
     } else if (s.phase === "room") {
       setPill("Fling Boop out through the open wall →");
     } else if (s.phase === "flight") {
-      setPill(s.hold ? "Spread: Boop catches the air" : "Hold to spread · let go to tuck");
+      setPill(s.hold ? "Gliding · let go to dive" : "Hold to glide · let go to dive");
     } else {
       setPill("");
     }

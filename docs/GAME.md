@@ -171,8 +171,11 @@ Code: `server/range_world.py`, `client/src/range_mode.js`,
 2. In the room: fling Boop out through the open wall with any toy (the hand
    is enough). The run starts when Boop's centre passes the wall.
 3. In the air: hold one finger anywhere (or Space) and Boop spreads its arms
-   and legs and catches the air. Let go and Boop tucks: less drag, and it
-   keeps more speed when it lands. The pose comes from Boop's own body.
+   and legs and glides on the skin between them (like a flying squirrel): it
+   climbs while it is fast and then sails down slowly. Let go and Boop tucks
+   into a ball and dives: less drag, and it rolls on after the landing. Glide
+   at the top of the arc, dive before the landing: that flies farthest. The
+   pose comes from Boop's own body.
 4. Bounces and slides on the real stand-in contact. Placed objects change the
    flight: a fan lifts a spread Boop (not a tucked one), a bouncer throws it
    back up.
@@ -197,6 +200,6 @@ physics, not a bonus. The economy owner picks the prices and the order.
 | Lower gravity | `g` on the Range only (for example 0.6 g) | longer arcs, more air time, the fan lifts more |
 | Thinner air | air density `rho` (1.225 kg/m³ at sea level; 0.9 at 3 km) | less drag: a tucked Boop flies farther |
 | Ice floor | floor friction on the lane | Boop slides far after the landing |
-| Wing suit | a light membrane between the arms and legs (more outline when spread) | spread becomes a real glide: today a spread Boop needs about 45 m/s to carry its weight |
+| Bigger membrane | `GLIDE_AREA_M2` (0.18 m² today, a wing suit's loading) and its lift to drag | longer glides at lower speed |
 | More objects | `max_objects` and the object kinds (a ramp, a long fan) | build a course |
 | Launch pad | a spring pad in the room that the player charges | strong launches without a fast flick |

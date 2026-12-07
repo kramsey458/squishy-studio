@@ -226,7 +226,7 @@ Measures: `python tests/server/measure_range.py` (CPU, this PC),
 
 ### G1: one finger plays the full loop
 
-PENDING_G1
+Not measured on the Mac: at 00:53 the owner moved the priority to the core loop, and the long runs were stopped. Local smoke runs (CPU only, no GPU): 2/2 loops on 1280x720 and 2/2 on 390x844, 0 console errors, "Again" back in the room in 110 ms (by the hook).
 
 ### G2: air model, energy, repeat
 
@@ -284,6 +284,9 @@ top of the arc. Fan at the measured landing point of the tuck.
 | Dough | 54.1 | 56.8 | +4.9 % | 54.2 / 55.6 | +2.5 % | 0.14 / 0.25 | 0.56 |
 
 **FAIL** (needs spread +25 % and a tucked landing keeps 15 % more speed).
+These numbers are from before the glide membrane (section 10). With it, at
+30 m/s, spread from the top of the arc flies +16 % on Jelly. G3 is not
+measured again.
 
 Why, in physics: a spread Boop has a lift to drag ratio of about 0.2 (5.1 N
 lift, 24 N drag at 30 m/s). Lift equal to the weight (56.5 N) needs about
@@ -324,7 +327,7 @@ m/s^2, max |jerk| 29.8 m/s^3, the track never goes backward. Roll, pitch and
 FOV cannot change (the camera only translates). The camera does not move while
 Boop stays in the room (600 frames). Pass.
 
-PENDING_G5
+Not measured on the Mac: at 00:53 the owner moved the priority to the core loop, and the long runs were stopped. Local smoke: roll, pitch and FOV constant; camera state |a| 5.16 m/s^2, |jerk| 25.8 m/s^3; no sign change of the x speed; the sandbox camera did not move.
 
 **Framing FAIL, by arithmetic.** A launcher sends Boop to 25 m/s in under 0.1 s.
 A camera that starts at rest and accelerates at 6 m/s^2 needs 4.2 s to reach
@@ -344,7 +347,7 @@ By construction (10 tumbles each, hard bounces, a head that spins): up vector
 always the world up (roll 0), max turn 90.0 deg/s, pitch within 25 degrees.
 Pass.
 
-PENDING_G6
+Not measured on the Mac: at 00:53 the owner moved the priority to the core loop, and the long runs were stopped. Local smoke: off by default, the view button hidden, Reduced Motion locks the group, Behind turns at most 90 deg/s with roll 0.
 
 ### G7: cost
 
@@ -360,11 +363,11 @@ The flight costs 7.8 % more than a throw in the room: the air force (30 Hz) and
 the substep split near the floor. The room's own tick does no air work, so
 the two are not the same work. **FAIL** as written.
 
-PENDING_G7
+60 fps on a phone: not measured (the Mac run was stopped).
 
 ### G8: pictures
 
-PENDING_G8
+Not measured on the Mac: at 00:53 the owner moved the priority to the core loop, and the long runs were stopped. Local shots of each element exist from the smoke runs (not committed: `out/` is not tracked). The two videos: not made.
 
 ### G9: tests
 
@@ -386,7 +389,7 @@ same one-line mask is now in `tests/server/test_reflexes.py` too.
 ## 7. What failed
 
 - G2 energy: +4.94 J in one tick, passive, at take-off after a bounce. Also with the air off: the base solver's elastic model.
-- G3: spread +12 % at best (Rubber), tucked landing better only on Jelly and Gummy. Boop cannot glide (lift to drag 0.2).
+- G3: spread +12 % at best (Rubber), tucked landing better only on Jelly and Gummy, before the glide membrane. With it: +16 % (Jelly, 30 m/s, spread from the top). Not measured again per material.
 - G5 framing: incompatible with a <= 6 m/s^2 for a fast launch (section G5).
 - G7 flight: +7.8 % against a room throw.
 - 45 m/s into the floor leaves 25 tets flipped (so HELLO says 40).
@@ -428,3 +431,34 @@ left column.
   bit-identical (test).
 - The Range needs the f32 snapshot positions (the default). The u16 encoding
   is clamped to the room box.
+
+## 10. Core loop pass (2026-12-07, the owner's priority)
+
+The owner: "focus less on specifics and more on getting the core gameplay loop
+right". Changes:
+
+- **Glide.** A spread Boop could not glide (lift to drag 0.2), so "hold" felt
+  like nothing. Boop now has a glide membrane between its arms and legs (like a
+  flying squirrel's skin, or a wing suit). Area 0.18 m^2, C_L 0.9 at the
+  membrane's best angle (Boop trims it to the flight path), lift to drag of the
+  membrane alone 5. Wing loading 310 N/m^2, the loading of a wing-suit pilot.
+  Lift is square to the flight path in the vertical plane, so it does no work
+  in still air; the membrane drag is against the motion. Full lift within 45
+  degrees of belly down, none on the back. `server/range_world.py`
+  `_add_glide`.
+- Measured (Jelly, 35 degrees, CPU stand-in):
+
+  | Launch | Tuck all the way | Spread all the way | Spread from the top of the arc |
+  |---|---|---|---|
+  | 20 m/s | 53.0 m, 6.6 m high, 4.0 s in the air | 55.3 m, 8.2 m, 6.3 s | 55.3 m, 6.6 m, 5.5 s |
+  | 30 m/s | 102.3 m, 13.9 m, 5.5 s | 105.9 m, 24.4 m, 9.4 s | 118.8 m, 17.1 m, 9.5 s |
+
+  Hold makes Boop climb and hang in the air. Release makes it dive and roll on.
+  Glide at the top, dive before the landing: that flies farthest.
+- Hints: "Hold to glide · let go to dive", "Gliding · let go to dive".
+- Run card: the distance first, 56 px, with "New best distance!" or the best
+  under it. An empty slot `[data-range-pay]` under it for the pay (the
+  economy fills it from `onRunEnd`). The other measures smaller below.
+- The run ends sooner: under 0.5 m/s for 0.4 s on the ground (was 0.3 m/s for
+  0.6 s). From the stop to the next launch: 0.4 s to the card, one tap on
+  "Again" (Boop back in the room in about 0.1 s), then the fling.

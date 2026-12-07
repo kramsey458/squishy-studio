@@ -81,6 +81,16 @@ STEER_OMEGA = 9.0  # rad/s, natural frequency of the righting reflex (critically
 GLIDE_PITCH_DEG = 20.0  # nose up from the horizontal that the reflex holds (measured, see the worklog)
 STEER_MIN_SPEED = 3.0  # m/s
 
+# The glide membrane of a spread Boop: skin between the arms and the legs, like a flying squirrel's
+# patagium or a wing suit. Boop's wing loading with it (56.5 N on 0.18 m^2, about 310 N/m^2) is that of a
+# wing-suit pilot, so it glides at about 25 m/s. Lift is square to the flight path (no work in still
+# air); the membrane's own drag is lift / GLIDE_LD (always against the motion).
+# Boop trims the membrane to its best angle to the flight path (as gliding animals do), so C_L is
+# fixed while the belly faces down; on its back or side the membrane gives no lift.
+GLIDE_AREA_M2 = 0.18
+GLIDE_CL = 0.9  # a cambered membrane at its best angle (wing suits: 0.6 to 1.0)
+GLIDE_LD = 5.0  # lift to drag of the membrane alone (the body's own drag comes from the outline)
+
 # Flight pose (cluster goal offsets in Boop's body frame: x left, y up, z front)
 POSE_TAU_S = 0.10  # muscle time constant of a pose change
 POSE_POWER_MAX_W = 40.0  # bounded active power, like the body reflexes
@@ -100,8 +110,8 @@ TUCK_RELAX_MPS = 3.0  # slower than this, the tuck lets go
 TUCK_FLEX = 0.25  # bones shorten by this part in a full tuck (the curl reflex goes to 0.52; at 0.3 two tets stay flipped)
 
 # The run
-REST_SPEED_MPS = 0.30
-REST_HOLD_S = 0.60
+REST_SPEED_MPS = 0.50  # the run card comes fast: slower than this for REST_HOLD_S is a stop
+REST_HOLD_S = 0.40
 REST_LOW_M = 0.30  # a centre this low is on the floor in any pose (Boop stands at 0.21)
 RUN_MAX_S = 60.0
 BOUNCE_MIN_AIR_S = 0.15
@@ -207,6 +217,8 @@ class AirReport:
     speed_mps: float = 0.0  # speed of the centre relative to the air
     area_m2: float = 0.0  # windward area projected on the plane square to the flow
     steer_nm: float = 0.0
+    glide_n: float = 0.0  # lift of the glide membrane
+    glide_force: np.ndarray = field(default_factory=lambda: np.zeros(3))  # N, the membrane's lift and drag (not in `force`)
     u: np.ndarray = field(default_factory=lambda: np.array([1.0, 0.0, 0.0]))  # flow direction (body vs air)
 
 
@@ -501,6 +513,8 @@ class RangeWorld:
                 if self._air_active:
                     assert self._acc_air is not None
                     np.matmul(self._G, f_k.astype(np.float32), out=self._acc_air)
+                    if self.phase == "flight" and self.spread > 0.05 and not body.touching_support:
+                        self._add_glide(body, asset)
 
         # Steering of a spread Boop in the air
         if (
@@ -510,6 +524,29 @@ class RangeWorld:
             and self.air.speed_mps > STEER_MIN_SPEED
         ):
             self._compute_steer(body, asset, dt_tick)
+
+    def _add_glide(self, body: Any, asset: Any) -> None:
+        """Add the glide membrane's lift and drag to the air acceleration (same on every vertex)."""
+        wind = self.wind_at(self._com[None, :])
+        va = self._vcom - (wind[0] if wind is not None else 0.0)
+        sp = float(np.linalg.norm(va))
+        if sp < STEER_MIN_SPEED:
+            return
+        u = va / sp
+        up = np.array([0.0, 1.0, 0.0])
+        front = np.asarray(body.core_rot, dtype=np.float64)[:, 2]  # Boop's front (face and belly)
+        belly_down = min(1.0, max(0.0, -float(front @ up)) / 0.7)  # full lift within 45 deg of belly down
+        ldir = up - float(up @ u) * u  # square to the flight path, in the vertical plane
+        ln = float(np.linalg.norm(ldir))
+        lift = 0.5 * RHO_AIR * sp * sp * GLIDE_AREA_M2 * GLIDE_CL * float(self.spread) * belly_down
+        if ln < 0.2 or lift <= 0.0:  # flying straight up or down: no glide
+            return
+        f = lift * (ldir / ln) - (lift / GLIDE_LD) * u
+        mass = float(np.sum(asset.vert_mass))
+        assert self._acc_air is not None
+        self._acc_air += (f / mass).astype(np.float32)[None, :]
+        self.air.glide_n = lift
+        self.air.glide_force = f
 
     def _compute_steer(self, body: Any, asset: Any, dt_tick: float) -> None:
         pos = body.pos.astype(np.float64)

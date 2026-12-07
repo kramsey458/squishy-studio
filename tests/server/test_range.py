@@ -200,7 +200,7 @@ def test_free_flight_internal_forces_sum_to_zero() -> None:
         p0 = r.momentum()
         r.step(1)
         dp = r.momentum() - p0
-        f_air = r.rw.air.force if r.rw._air_active else np.zeros(3)
+        f_air = (r.rw.air.force + r.rw.air.glide_force) if r.rw._air_active else np.zeros(3)
         assert np.linalg.norm(dp - f_air * (5 * DT)) < 2e-3
 
 

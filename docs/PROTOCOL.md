@@ -950,7 +950,7 @@ economy) as `{id, end, measures, best, records}`.
 | `bounces` | count | new contacts with the floor or a bouncer after 0.15 s or more in the air, at 1 m/s or more |
 | `peak_force_n` | N | the hardest hit of the run (§6.1 force) |
 
-`end` is `rest` (speed under 0.3 m/s for 0.6 s on the ground), `tap`
+`end` is `rest` (speed under 0.5 m/s for 0.4 s on the ground), `tap`
 (`range_end`) or `time` (60 s). `records` lists the names that beat the best.
 The Reset button ends a run with no record.
 
