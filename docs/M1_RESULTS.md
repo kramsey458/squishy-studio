@@ -407,8 +407,21 @@ stop"). That is a decision for the design of the Range, not a result.
    that the clamp holds at the plane feels less friction than its true
    load gives.
 
-Owed: `m1guard`, `m1range`, `m1guardspeed` and `m1rangespeed` (every gate
-of section 11 with the guards, three runs), `m1guardtimes` and
+### 4.3 The gates of section 11 with the guards (run 1 of 3)
+
+- `m1guard1` and `m1range1`: T1, T2 and T3 at 8.5 m/s pass every gate but
+  the frame time with the set `guard` and with the set `range`, for both
+  presets (6 of 6 rows valid each).
+- `m1guardspeed1`, the speed ladder of T3 with `guard`: the depth gate,
+  "finite", "no inverted tet" and "no energy gain" pass at every speed up
+  to 40 m/s. The gates of convergence (the one-frame error against the
+  reference, `K_ref`) fail from 10 m/s for Jelly and from 14 m/s for
+  Gummy. So by the gates the cap with `guard` is 8.5 m/s for Jelly and
+  12 m/s for Gummy in this run: 10 iterations are too few for a harder
+  hit. The ladder with `range` is owed.
+
+Owed: runs 2 and 3 of `m1guard`, `m1range` and `m1guardspeed`, the three
+runs of `m1rangespeed`, runs 2 and 3 of `m1guardtimes` and
 `m1rangetimes` (timed), the prop ladder with the guards, a ball with a finite mass (M2 by the spec), and the numbers in
 `SPEED_CAP`, `RUNAWAY_SPEED` and `LIMITS`.
 

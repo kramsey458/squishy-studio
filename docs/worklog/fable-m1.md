@@ -951,3 +951,30 @@ What to do when it ends:
   costs +0.05 to +0.3 ms on the mean and at most +0.9 ms on the slowest
   frames. The reading of Jelly T3 in that batch has a baseline of 7.74 ms
   (5.6 ms in four other readings), so I do not use it.
+
+### 2026-12-07, 14:40 UTC: gate sweeps with the guards, run 1
+
+- **`m1guard1` and `m1range1`: 6 of 6 rows valid each.** T1, T2 and T3 at
+  8.5 m/s pass every gate of section 11 (but the frame time, which is the
+  timed sweep) with the set `guard` and with the set `range`, for Jelly
+  and for Gummy.
+- **`m1guardspeed1`** (the speed ladder of T3 with `guard`, 16 of 18 rows
+  done; a row takes 7 to 10 minutes, because each speed needs its own
+  reference run):
+
+  | Speed, m/s | Jelly: gates that fail | Gummy: gates that fail |
+  |---|---|---|
+  | 8.5 | none | none |
+  | 10 | one-frame error | none |
+  | 12 | `K_ref`, one-frame error | none |
+  | 14 | `K_ref`, one-frame error | `K_ref`, one-frame error |
+  | 16 | `K_ref`, one-frame error | one-frame error |
+  | 19 | `K_ref`, one-frame error, step scale | `K_ref`, one-frame error |
+  | 25 | the same | `I_self`, `K_ref`, one-frame error |
+  | 30, 40 | the same | (they run) |
+
+  The depth gate, "finite", "no inverted tet" and "no energy gain" pass in
+  every row. The gates that fail are the gates of convergence: K = 10
+  iterations are too few for a hit above 8.5 m/s (Jelly) or 12 m/s
+  (Gummy). So by the gates of section 11 the cap with `guard` is 8.5 m/s
+  for Jelly and 12 m/s for Gummy in this run. `m1rangespeed1` is next.
