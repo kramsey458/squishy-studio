@@ -45,7 +45,7 @@ from .economy import (
     ForceSample,
     classify_party,
 )
-from .prop_throw import HOLD_RADIUS_M, PropThrow, hello_info
+from .prop_throw import CHARGED_SPEED_CAP, HOLD_RADIUS_M, PropThrow, hello_info
 from .protocol import (
     ALL_PRESETS,
     ALL_TOOLS,
@@ -859,7 +859,13 @@ class ToyBackend(PhysicsBackend):
             speed_cap=15.0,
             impact_min=0.02,
             charged_throw=hello_info(),
+            # The ramp's physical upgrades stop here (HELLO.limits, docs/PROTOCOL.md section 9)
+            prop_speed_max_mps=CHARGED_SPEED_CAP,
+            body_speed_max_mps=15.0,
+            prop_mass_max_kg=15.0,
         )
+        # Boosts of the ramp's upgrades (set_boosts), clamped to the limits above
+        self._boosts: dict[str, float] = {}
 
         self._asset: _BoopAsset | None = None
         self._rng = np.random.default_rng(self._seed)
@@ -948,6 +954,26 @@ class ToyBackend(PhysicsBackend):
 
     def capabilities(self) -> BackendCapabilities:
         return self._caps
+
+    # Boosts that set_boosts() applies (server/ramp.py, the physical upgrades)
+    BOOSTS = ("prop_mass_scale", "prop_speed_scale", "fling_scale", "charge_ramp_s")
+
+    def set_boosts(self, boosts: dict[str, float]) -> None:
+        """The ramp's physical upgrades. Each is clamped; the results never pass HELLO.limits."""
+        out: dict[str, float] = {}
+        for key, lo, hi in (("prop_mass_scale", 1.0, 4.0), ("prop_speed_scale", 1.0, 3.0), ("fling_scale", 1.0, 2.0), ("charge_ramp_s", 0.2, 2.0)):
+            v = boosts.get(key) if isinstance(boosts, dict) else None
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+                out[key] = max(lo, min(hi, float(v)))
+        self._boosts = out
+
+    def _boosted_mass(self, kind: int) -> float | None:
+        """A thrown toy's mass with the "Heavier toys" upgrade, never over prop_mass_max_kg."""
+        scale = self._boosts.get("prop_mass_scale", 1.0)
+        if scale <= 1.0:
+            return None
+        base = float(_PROP_DEFAULTS.get(kind, _PROP_DEFAULTS[4])["mass"])
+        return min(float(self._caps.prop_mass_max_kg or base), base * scale)
 
     def initialize(self, progress_cb: ProgressCallback) -> None:
         progress_cb(0.1, "Loading Boop mesh (ToyBackend CPU stand-in)")
@@ -1221,7 +1247,7 @@ class ToyBackend(PhysicsBackend):
         self, start_pos: np.ndarray, aim_pt: np.ndarray, prop_kind: int
     ) -> np.ndarray:
         launch_speeds = {0: 6.2, 1: 5.4, 2: 5.8}
-        spd = min(self._caps.speed_cap, launch_speeds.get(prop_kind, 5.8))
+        spd = min(self._caps.speed_cap, launch_speeds.get(prop_kind, 5.8) * self._boosts.get("prop_speed_scale", 1.0))
         disp = aim_pt - start_pos
         dist = float(np.linalg.norm(disp))
         if dist < 1e-4:
@@ -1353,9 +1379,10 @@ class ToyBackend(PhysicsBackend):
         # Generous flick gain above 1 m/s so fast throws easily reach 10-14+ m/s
         if sp > 1.0:
             gain = 1.0 + 0.35 * min(1.0, (sp - 1.0) / 4.0)
+            gain *= self._boosts.get("fling_scale", 1.0)  # the "Strong arm" upgrade (server/ramp.py)
             vel = vel * gain
             sp *= gain
-        cap = self._caps.speed_cap
+        cap = min(self._caps.speed_cap, float(self._caps.body_speed_max_mps or self._caps.speed_cap))
         if sp > cap and sp > 1e-6:
             vel = vel * (cap / sp)
         return vel.astype(np.float32)
@@ -1808,7 +1835,7 @@ class ToyBackend(PhysicsBackend):
                             float(s) for s in defaults["size"]
                         )
                         spawn_pt = self._prop_camera_side_spawn(inp, aim_pt, r_hint)
-                        pid = self._spawn_prop(kind=kind, pos=spawn_pt, held=True)
+                        pid = self._spawn_prop(kind=kind, pos=spawn_pt, held=True, mass=self._boosted_mass(kind))
                         if pid is not None:
                             self._held_prop_id = pid
                             self._held_prop_pick = spawn_pt.copy()

@@ -85,17 +85,24 @@ def hello_info() -> dict[str, Any]:
     return out
 
 
-def charge_of(hold_s: float) -> float | None:
-    """Charge 0..1 for a still hold of ``hold_s`` seconds, or None for a tap."""
+def charge_of(hold_s: float, ramp_s: float = RAMP_S) -> float | None:
+    """Charge 0..1 for a still hold of ``hold_s`` seconds, or None for a tap.
+
+    ``ramp_s`` is shorter after the "Quick charge" upgrade of the ramp (server/ramp.py).
+    """
     if hold_s < TAP_S - 1e-9:
         return None
-    return max(0.0, min(1.0, (hold_s - TAP_S) / RAMP_S))
+    return max(0.0, min(1.0, (hold_s - TAP_S) / max(1e-3, float(ramp_s))))
 
 
-def launch_speed(kind: int, charge: float) -> float:
+def launch_speed(kind: int, charge: float, scale: float = 1.0, cap: float = CHARGED_SPEED_CAP) -> float:
+    """Launch speed at a charge. ``scale`` (the "Faster throws" upgrade) raises the
+    speed at charge 0; the result never passes ``cap`` (the backend's limit)."""
     _tool, v0, v1 = _SPEEDS.get(int(kind), _SPEEDS[2])
     c = max(0.0, min(1.0, float(charge)))
-    return min(CHARGED_SPEED_CAP, v0 + (v1 - v0) * c)
+    lo = v0 * max(1.0, float(scale))
+    hi = max(v1, lo)
+    return min(CHARGED_SPEED_CAP, float(cap), lo + (hi - lo) * c)
 
 
 def aim_velocity(start: np.ndarray, aim: np.ndarray, speed: float, grav: np.ndarray) -> np.ndarray:
@@ -357,10 +364,18 @@ class PropThrow:
         surf = self._owner._require_asset().surf_vert_ids
         return (bodies[bi].pos[surf[j]] + off).astype(np.float32)
 
+    def _boost(self, key: str, dflt: float) -> float:
+        """A boost of the ramp, as the stand-in holds it (``ToyBackend.set_boosts``)."""
+        return float(getattr(self._owner, "_boosts", {}).get(key, dflt))
+
+    def _speed(self, kind: int, c: float) -> float:
+        cap = float(getattr(self._owner._caps, "prop_speed_max_mps", None) or CHARGED_SPEED_CAP)
+        return launch_speed(kind, c, self._boost("prop_speed_scale", 1.0), cap)
+
     def charge(self) -> float | None:
         if self.prop_id is None or self.cancelled:
             return None
-        return charge_of(self.hold_s)
+        return charge_of(self.hold_s, self._boost("charge_ramp_s", RAMP_S))
 
     def tick(self, dt_tick: float, markers: list[MarkerRecord]) -> None:
         """Once per tick, after the substeps: count the hold and send the charge marker."""
@@ -382,7 +397,7 @@ class PropThrow:
         aim_pt = tb._held_prop_aim_pt
         if self._aim_seen is None or not np.array_equal(aim_pt, self._aim_seen):
             self._anchor_aim(aim_pt)
-        c = charge_of(self.hold_s)
+        c = charge_of(self.hold_s, self._boost("charge_ramp_s", RAMP_S))
         if c is None:
             return
         ps = tb._props[pid]
@@ -392,7 +407,7 @@ class PropThrow:
                 slot=pid & 0xFFFF,
                 kind=MARKER_CHARGE,
                 point=(float(aim[0]), float(aim[1]), float(aim[2])),
-                target=(float(c), float(launch_speed(ps.kind, c)), float(self.hold_s)),
+                target=(float(c), float(self._speed(ps.kind, c)), float(self.hold_s)),
             )
         )
 
@@ -411,10 +426,10 @@ class PropThrow:
             surf = tb._require_asset().surf_vert_ids
             body = tb._bodies[self._anchor[0]]
             target = best_line_target(
-                ps.pos, aim, r_in, body.pos[surf], launch_speed(ps.kind, c),
+                ps.pos, aim, r_in, body.pos[surf], self._speed(ps.kind, c),
                 tb._gravity_vec(), float(tb._room_min[1]),
             )
-        speed = launch_speed(ps.kind, c)
+        speed = self._speed(ps.kind, c)
         vel = aim_velocity(ps.pos, target, speed, tb._gravity_vec())
         sp = float(np.linalg.norm(vel))
         if sp > tb._caps.speed_cap:

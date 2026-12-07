@@ -26,6 +26,8 @@ for _p in (str(REPO_ROOT), str(REPO_ROOT / "tests" / "e2e"), str(Path(__file__).
 import protocol_ref as ref  # noqa: E402
 from economy_sim import Player, make_core  # noqa: E402
 
+from server.ramp import BOOK  # noqa: E402
+
 from server.economy import (  # noqa: E402
     ECONOMY_VERSION,
     FEATS,
@@ -52,6 +54,7 @@ from server.protocol import (  # noqa: E402
     REWARD_AIR,
     REWARD_COMBO,
     REWARD_COMBO_SHIFT,
+    REWARD_TIER_SHIFT,
     REWARD_FRESH_SHIFT,
     REWARD_HIT,
     REWARD_IDLE,
@@ -246,19 +249,26 @@ def test_records_pay_by_how_much_they_improve():
     # Records of one act pay at most record_max_dollars_per_act.
     huge = Sim()
     r = huge.strike(hit(force=60000.0, speed=11.0))[0]
-    base = TUNING["base_dollars_per_kn"] * 60.0 ** TUNING["force_exponent"]
+    base = TUNING["base_dollars"] * (60000.0 / TUNING["force_ref_n"]) ** TUNING["force_exponent"]
     cap = TUNING["record_max_dollars_per_act"]
-    feats = TUNING["discovery_feat_dollars"] * 2  # one force feat and one speed feat
     disc = TUNING["discovery_hit_dollars"]
-    assert r.amount_cents <= round((base + cap + feats + disc) * 100) + 1
+    # A measure no longer pays a challenge: the record book's stars do (one prize event each act).
+    assert r.amount_cents <= round((base + cap + disc) * 100) + 1
 
 
-def test_one_act_pays_one_feat_of_a_kind():
+def test_one_act_gives_every_star_it_reaches_once():
     s = Sim()
-    r = s.strike(hit(force=25000.0))[0]
-    found = [d for d in r.discoveries if d.startswith("feat:force_")]
-    assert len(found) == 4  # 2, 5, 10 and 20 kN are all found
-    assert all(f"feat:{k}" in s.eco.profile.discoveries for k in ("force_2k", "force_5k", "force_10k", "force_20k"))
+    s.tick([hit(force=25000.0)])
+    s.wait(0.25)
+    stars = s.eco.ramp.state.stars
+    # 0.5, 1, 2, 5, 10, 15 and 20 times force_ref_n: seven stars from one hit of 25 kN
+    assert stars.get("force_n") == 7
+    before = s.eco.ledger.balance_cents
+    acts = s.strike(hit(force=25000.0, part="torso"))
+    assert s.eco.ramp.state.stars.get("force_n") == 7  # the same value again gives no star
+    # The money is the act's own pay and no star prize (a goal or a rank may still come)
+    assert not [n for n in s.eco.last_news if n.kind == "star"]
+    assert s.eco.ledger.balance_cents - before >= sum(r.amount_cents for r in acts)
 
 
 def test_combo_grows_caps_and_landings_are_not_part_of_it():
@@ -372,7 +382,7 @@ def test_stretch_pays_once_per_stretch_and_rest_pays_nothing():
     r = got[0]
     assert r.reasons & REWARD_STRETCH
     assert r.stretch == pytest.approx(TUNING["stretch_cap"])
-    assert "feat:stretch_100" in r.discoveries
+    assert s.eco.ramp.state.stars.get("stretch") == 4  # 70, 80, 90 and 100 % of the tear limit
 
 
 def test_a_tear_pays_by_area():
@@ -393,8 +403,8 @@ def test_the_force_report_has_no_tool_in_it():
 
 def test_unknown_tuning_keys_are_refused_and_tuning_is_data():
     with pytest.raises(ValueError):
-        Economy(ALL_TOOLS, tuning={"base_dolars_per_kn": 3.0})
-    rich = Sim(eco=Economy(ALL_TOOLS, tuning={"base_dollars_per_kn": TUNING["base_dollars_per_kn"] * 10}))
+        Economy(ALL_TOOLS, tuning={"base_dolars": 3.0})
+    rich = Sim(eco=Economy(ALL_TOOLS, tuning={"base_dollars": TUNING["base_dollars"] * 10}))
     poor = Sim()
     assert rich.strike(hit())[0].amount_cents > poor.strike(hit())[0].amount_cents
 
@@ -424,7 +434,8 @@ def test_reward_event_fields():
     assert ev.magnitude == pytest.approx(r.amount_cents / 100.0)
     assert ev.param == pytest.approx(3000.0)
     assert ev.vec[0] == pytest.approx(3000.0 * DT) and ev.vec[1] == pytest.approx(5.0)
-    assert ev.a & 0xFFFF == r.reasons
+    assert ev.a & 0x1FFF == r.reasons
+    assert (ev.a >> REWARD_TIER_SHIFT) & 0x7 == r.size == 4  # 3 kN: a "Big hit" (2 to 4 times force_ref_n)
     assert (ev.a >> REWARD_COMBO_SHIFT) & 0xFF == r.combo
     assert (ev.a >> REWARD_FRESH_SHIFT) & 0xFF == round(r.fresh * 255)
 
@@ -559,6 +570,8 @@ def test_feats_and_records_tables_are_consistent():
         assert measure == "" or measure in RECORDS, key
     for name, (unit, floor, rate) in RECORDS.items():
         assert unit and floor > 0 and rate >= 0, name
+    # Every measure that the reward function records has a page in the record book.
+    assert set(RECORDS) <= set(BOOK)
 
 
 def test_a_planned_top_prize_is_shown_and_cannot_be_bought():
@@ -585,22 +598,24 @@ def test_a_combination_of_two_things_is_a_new_way():
     assert discovery_name("with:push:zero_g") == "A push in zero gravity"
 
 
-def test_challenges_are_shown_from_the_start_and_judged_by_the_physics():
+def test_the_record_book_is_shown_from_the_start_and_judged_by_the_physics():
     s = Sim()
     pay = s.eco.scene_payload(s.eco.catalog.free_ids(), False)
-    assert len(pay["challenges"]) == len(FEATS) and not any(c["done"] for c in pay["challenges"])
-    assert all(c["name"] for c in pay["challenges"])
+    book = {row["key"]: row for row in pay["ramp"]["book"]}
+    assert set(BOOK) == set(book) and not any(row["stars"] for row in book.values())
+    assert all(row["label"] and row["next"] for row in book.values())
     s.wait(1.0)
     s.wait(2.5, supported=False)  # a flight of 2.5 s, then a landing
     got = s.wait(0.1)
-    assert got and got[0].reasons & REWARD_AIR and "feat:flight_2" in got[0].discoveries
+    assert got and got[0].reasons & REWARD_AIR and "flight_s" in got[0].records
+    assert s.eco.ramp.state.stars.get("flight_s") == 2  # 1 s and 2 s
     s.wait(1.0)
     for _ in range(3):  # three hits of 60 N·s in 1 s
         s.strike(hit("ball", prop_party(1), force=3600.0, part="torso"))
-    assert s.eco.profile.has("feat:impulse_150")
+    assert s.eco.ramp.state.stars.get("impulse_3s", 0) >= 3  # 50, 100 and 150 N·s
     pay = s.eco.scene_payload(s.eco.catalog.free_ids(), False)
-    done = {c["key"] for c in pay["challenges"] if c["done"]}
-    assert {"feat:flight_2", "feat:impulse_150"} <= done
+    book = {row["key"]: row for row in pay["ramp"]["book"]}
+    assert book["flight_s"]["stars"] == 2 and book["impulse_3s"]["stars"] >= 3
     assert not any(f["key"].startswith("feat:") for f in pay["discoveries"]["found"])
 
 
@@ -621,8 +636,10 @@ SAVE_V1 = {
 def test_a_version_1_save_loads_with_no_loss():
     ledger, profile = load_save(SAVE_V1)
     again = make_save(ledger, profile)
+    assert again["v"] == ECONOMY_VERSION  # the version goes up, nothing else changes
     for k, v in SAVE_V1.items():
-        assert again[k] == v, k
+        if k != "v":
+            assert again[k] == v, k
 
 
 def test_a_save_of_version_n_loads_in_version_n_plus_1_with_no_loss(monkeypatch):

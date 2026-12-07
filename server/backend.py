@@ -109,6 +109,11 @@ class BackendCapabilities:
     impact_min: float = 0.02
     # Charged throw constants for HELLO.charged_throw (docs/PROTOCOL.md section 8), or None
     charged_throw: dict[str, Any] | None = None
+    # Limits of the physics for the progress ramp (HELLO.limits, docs/PROTOCOL.md section 9).
+    # A physical upgrade never passes them. None: the backend does not say (the upgrade is off).
+    prop_speed_max_mps: float | None = None  # fastest a thrown toy may fly
+    body_speed_max_mps: float | None = None  # fastest Boop may fly after a throw
+    prop_mass_max_kg: float | None = None  # heaviest a toy may be
 
     @property
     def tool_ids(self) -> frozenset[int]:
@@ -118,14 +123,19 @@ class BackendCapabilities:
     def preset_ids(self) -> frozenset[int]:
         return frozenset(int(p["id"]) for p in self.presets)
 
-    def limits_dict(self) -> dict[str, int]:
-        return {
+    def limits_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
             "max_verts": self.max_verts,
             "max_tris": self.max_tris,
             "max_props": self.max_props,
             "max_pins": self.max_pins,
             "max_bodies": self.max_bodies,
         }
+        for key in ("prop_speed_max_mps", "body_speed_max_mps", "prop_mass_max_kg"):
+            val = getattr(self, key)
+            if val is not None:
+                out[key] = float(val)
+        return out
 
 
 @dataclass(frozen=True, slots=True)
