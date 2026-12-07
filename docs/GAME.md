@@ -186,7 +186,8 @@ names the data that changes it.
 4. **Pops.** Decided: every paid hit has a pop with words, not newtons. The
    pop grows in size and colour with the hit size (Bump, Hit, Good hit, Hard
    hit, Big hit, Huge hit, Massive hit, Mega hit), and its sound rises in
-   pitch. A setting to turn pops off belongs to the Settings panel (another
+   pitch. A stretch says "Stretch", "Big stretch" or "Huge stretch", not a
+   percent. A setting to turn pops off belongs to the Settings panel (another
    branch owns it). Data: `HIT_SIZES` in `server/ramp.py`.
 5. **The idle rule.** Decided: kept (20 s of grace, then pay halves every
    10 s). It stops a fan or a bounce loop from paying with no player, and one
@@ -315,14 +316,26 @@ titles: a number and a bar need no words to learn.
 
 ### 10.5 The record book and stars
 
-Each record has tiers (`BOOK`): the hardest hit, the fastest hit, the biggest
-push, the most push in 3 s and in 10 s, the longest combo, hits before Boop
-lands, time in the air, the biggest stretch, the most hits and the most
-different hits in one minute, the best minute of pay. Force tiers are
-multiples of `force_ref_n`, so they move with the calibration. The best
-minute of pay has tiers with no end (×2.5 each). Each tier reached is a star:
-it pays once ($0.15 · factor) and adds +0.3 % to all pay, for good. A new star
-shows "A star in your record book! +$0.26" in the strip.
+Each record has tiers (`BOOK`). Two kinds:
+
+- **Bests**: the hardest hit, the fastest hit, the biggest push, the most push
+  in 3 s and in 10 s, the longest combo, hits before Boop lands, time in the
+  air, the biggest stretch, the most hits and the most different hits in one
+  minute, the best minute of pay. Force, speed and push tiers are multiples of
+  the calibration (`force_ref_n`, `speed_cap_ms`, `impulse_ref_ns`), so they
+  move with it. The best minute of pay has tiers with no end (×2.5 each).
+- **Lifetime totals**: paid hits in all (100, 250, 500, 1,000 …), ways found
+  in all (10, 25, 50, 100 …) and goals done in all (10, 25, 50 …), on the
+  1-2.5-5 scale with no end.
+
+Bests stop growing after the first minutes of play, because a player soon
+hits as hard as the tools allow. The first tier of a best needs more than the
+first few hits, and the lifetime totals keep stars coming at the scale of
+minutes and sessions. Measured before this rule: 37 of 40 stars came in the
+first minute. Each tier reached is a star: it pays once ($0.15 · factor) and
+adds +0.3 % to all pay, for good. A new star shows "A star in your record
+book! +$0.26" in the strip. Stars that come together share one pop ("+$0.90
+3 new stars").
 
 ### 10.6 Goals
 
@@ -335,9 +348,12 @@ Three goals show at one time, one in each slot:
 - **long**: a bigger count ("Make 40 paid hits").
 
 A fourth slot, **run**, shows when a mode reports runs (§10.7). A goal pays
-`$1 · (1 + 0.15 · goals done) · factor`, so later goals pay more. When a goal is done, the next goal of
-that family needs a little more (`step`), up to its top. The pick is exact:
-the same play gives the same goals.
+`$1 · (1 + 0.15 · goals done) · factor`, so later goals pay more. When a
+goal is done, the next goal of that family needs a little more (`step`), up to
+its top. A goal that counts things also needs more with all goals done:
+`× (1 + 0.08 · goals done)`, at most ×3. So goals do not come in a flood in
+the first minutes, and later goals are worth the wait. The pick is exact: the
+same play gives the same goals.
 
 ### 10.7 Runs: the Range as the main line
 

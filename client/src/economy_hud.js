@@ -34,6 +34,7 @@ import { createIconSvg } from "./tool_icons.js";
 
 const POP_POOL = 10;
 const POP_MS = 1100;
+const STAR_JOIN_MS = 700; // stars this close together share one pop
 const CONFIRM_MS = 3000;
 const MSG_MS = 6000;
 const CHEER_MS = 2600;
@@ -95,7 +96,7 @@ const CSS = `
 @media (max-width:700px) and (orientation:portrait){.econ-panel{width:calc(100vw - 16px);bottom:auto;max-height:40vh}}
 .econ-panel-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;flex:0 0 auto}
 .econ-tabs{display:flex;flex-wrap:wrap;gap:4px;flex:1 1 auto}
-.econ-tabs button{border:1px solid rgba(24,34,52,0.12);background:#f1f5f9;border-radius:999px;padding:3px 9px;font:inherit;font-size:11.5px;cursor:pointer;color:#182234;white-space:nowrap}
+.econ-tabs button{min-height:26px;border:1px solid rgba(24,34,52,0.12);background:#f1f5f9;border-radius:999px;padding:3px 9px;font:inherit;font-size:11.5px;cursor:pointer;color:#182234;white-space:nowrap}
 .econ-tabs button[aria-selected="true"]{background:#0f766e;color:#fff;border-color:#0f766e}
 .econ-close{appearance:none;border:1px solid rgba(24,34,52,0.15);background:#fff;color:#334155;font:inherit;font-weight:700;min-width:36px;min-height:32px;border-radius:8px;cursor:pointer;flex-shrink:0;padding:0 8px}
 .econ-close:hover{background:rgba(24,34,52,0.08);color:#0f172a}
@@ -885,13 +886,24 @@ export function mountEconomyHud({ connection, state, scene, hud, storage, audio 
 
   // -- pops -------------------------------------------------------------
   let popIdx = 0;
+  // Stars that come together (one act can reach several) share one pop: "+$0.90 3 new stars".
+  let starRun = { at: -1e9, n: 0, cents: 0, slot: null };
   function showPop(r) {
     if (!r || r.amountCents <= 0 || !scene?.projectToScreen) return;
     const p = scene.projectToScreen(r.pos[0], r.pos[1], r.pos[2]);
     if (!Number.isFinite(p?.x) || !Number.isFinite(p?.y)) return;
-    const slot = pool[popIdx];
-    popIdx = (popIdx + 1) % pool.length;
-    const t = popText(r, model.currency, model.sizeWords());
+    const now = performance.now();
+    let slot;
+    let t = popText(r, model.currency, model.sizeWords());
+    if (r.kind === "star" && starRun.slot && now - starRun.at < STAR_JOIN_MS) {
+      starRun = { at: now, n: starRun.n + 1, cents: starRun.cents + r.amountCents, slot: starRun.slot };
+      slot = starRun.slot;
+      t = { ...t, main: `+${formatMoney(starRun.cents, model.currency)}`, word: `${starRun.n} new stars` };
+    } else {
+      slot = pool[popIdx];
+      popIdx = (popIdx + 1) % pool.length;
+      starRun = r.kind === "star" ? { at: now, n: 1, cents: r.amountCents, slot } : { at: -1e9, n: 0, cents: 0, slot: null };
+    }
     const e = slot.el;
     e.className = "econ-pop";
     e.dataset.size = String(t.size);
@@ -922,7 +934,11 @@ export function mountEconomyHud({ connection, state, scene, hud, storage, audio 
   function cheerFor(r) {
     const c = model.currency;
     if (r.kind === "goal") showCheer(`Goal done! +${formatMoney(r.amountCents, c)}. A new goal is up.`);
-    else if (r.kind === "star") showCheer(`A star in your record book! +${formatMoney(r.amountCents, c)}`);
+    else if (r.kind === "star") {
+      const n = starRun.n > 1 ? starRun.n : 1;
+      const cents = n > 1 ? starRun.cents : r.amountCents;
+      showCheer(`${n > 1 ? `${n} stars` : "A star"} in your record book! +${formatMoney(cents, c)}`);
+    }
     else if (r.kind === "rank") {
       const rk = model.rankInfo();
       showCheer(`Rank up${rk ? ` to ${rk.rank + 1}` : ""}! All pay is higher for good. +${formatMoney(r.amountCents, c)}`, "rank");

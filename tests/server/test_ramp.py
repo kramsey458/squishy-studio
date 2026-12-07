@@ -206,8 +206,10 @@ def test_todays_save_loads_with_no_loss_and_its_old_records_do_not_pay_twice():
             assert blob[k] == v, k
     assert blob["v"] == 2 and "ramp" in blob
     # The stars that the old records reach count as given, with no pay
-    assert e.ramp.state.stars.get("force_n") == 3  # 4.4 kN reaches the tiers 0.5, 1 and 2 kN
-    assert e.ramp.state.stars.get("flight_s") == 2
+    assert e.ramp.state.stars.get("force_n") == 1  # 4.4 kN reaches the tier of 2 kN
+    assert e.ramp.state.stars.get("flight_s") == 2  # 2.4 s reaches 1.5 s and 2 s
+    # The ways it found count toward "Ways found in all" (the feat key is not a way)
+    assert e.ramp.state.best.get("total_ways") == 3.0
     assert e.ledger.balance_cents == 4250
     assert len(e.ramp.state.goals) == 3
 

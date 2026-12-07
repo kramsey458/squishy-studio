@@ -261,11 +261,11 @@ def test_one_act_gives_every_star_it_reaches_once():
     s.tick([hit(force=25000.0)])
     s.wait(0.25)
     stars = s.eco.ramp.state.stars
-    # 0.5, 1, 2, 5, 10, 15 and 20 times force_ref_n: seven stars from one hit of 25 kN
-    assert stars.get("force_n") == 7
+    # 2, 5, 10, 15 and 20 times force_ref_n: five stars from one hit of 25 kN
+    assert stars.get("force_n") == 5
     before = s.eco.ledger.balance_cents
     acts = s.strike(hit(force=25000.0, part="torso"))
-    assert s.eco.ramp.state.stars.get("force_n") == 7  # the same value again gives no star
+    assert s.eco.ramp.state.stars.get("force_n") == 5  # the same value again gives no star
     # The money is the act's own pay and no star prize (a goal or a rank may still come)
     assert not [n for n in s.eco.last_news if n.kind == "star"]
     assert s.eco.ledger.balance_cents - before >= sum(r.amount_cents for r in acts)
@@ -382,7 +382,7 @@ def test_stretch_pays_once_per_stretch_and_rest_pays_nothing():
     r = got[0]
     assert r.reasons & REWARD_STRETCH
     assert r.stretch == pytest.approx(TUNING["stretch_cap"])
-    assert s.eco.ramp.state.stars.get("stretch") == 4  # 70, 80, 90 and 100 % of the tear limit
+    assert s.eco.ramp.state.stars.get("stretch") == 2  # 90 and 100 % of the tear limit
 
 
 def test_a_tear_pays_by_area():
@@ -608,14 +608,16 @@ def test_the_record_book_is_shown_from_the_start_and_judged_by_the_physics():
     s.wait(2.5, supported=False)  # a flight of 2.5 s, then a landing
     got = s.wait(0.1)
     assert got and got[0].reasons & REWARD_AIR and "flight_s" in got[0].records
-    assert s.eco.ramp.state.stars.get("flight_s") == 2  # 1 s and 2 s
+    assert s.eco.ramp.state.stars.get("flight_s") == 2  # 1.5 s and 2 s
     s.wait(1.0)
-    for _ in range(3):  # three hits of 60 N·s in 1 s
+    for _ in range(5):  # five hits of 60 N·s in under 3 s
         s.strike(hit("ball", prop_party(1), force=3600.0, part="torso"))
-    assert s.eco.ramp.state.stars.get("impulse_3s", 0) >= 3  # 50, 100 and 150 N·s
+    assert s.eco.ramp.state.stars.get("impulse_3s", 0) >= 2  # 150 and 250 N·s
     pay = s.eco.scene_payload(s.eco.catalog.free_ids(), False)
     book = {row["key"]: row for row in pay["ramp"]["book"]}
-    assert book["flight_s"]["stars"] == 2 and book["impulse_3s"]["stars"] >= 3
+    assert book["flight_s"]["stars"] == 2 and book["impulse_3s"]["stars"] >= 2
+    # The lifetime totals have stars with no end
+    assert book["total_hits"]["of"] is None and book["total_hits"]["next"] == 100.0
     assert not any(f["key"].startswith("feat:") for f in pay["discoveries"]["found"])
 
 

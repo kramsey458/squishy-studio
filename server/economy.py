@@ -1897,7 +1897,10 @@ class Economy:
             self.profile.extra = merged_extra
             self.ramp.state = merge_ramp(self.ramp.state, ramp_state)
         if stars_from_records:
-            # A save of version 1: the stars its records already reach count as given (no second pay).
+            # A save of version 1: the ways it found count, and the stars its records
+            # already reach count as given (no second pay).
+            found = sum(1 for d in self.profile.discoveries if not d.startswith("feat:"))
+            self.ramp.state.best["total_ways"] = max(float(found), self.ramp.state.best.get("total_ways", 0.0))
             for key in self.ramp.book_keys():
                 have = stars_for(key, self.ramp.book_value(key, self.profile.records), self.tuning)
                 if have > int(self.ramp.state.stars.get(key, 0)):

@@ -62,6 +62,9 @@ RAMP: dict[str, float] = {
     # Goals
     "goal_dollars": 1.0,  # a goal pays this * (1 + goal_growth * goals done) * the pay factor
     "goal_growth": 0.15,
+    # The need of a counting goal: times (1 + goal_need_growth * goals done), at most goal_need_cap times
+    "goal_need_growth": 0.08,
+    "goal_need_cap": 3.0,
     "goal_slots": 3,
     # Play log: lines kept in the save (one line is one minute of active play).
     "log_max_lines": 720,
@@ -213,20 +216,28 @@ UPGRADES: dict[str, dict[str, Any]] = {
 # A tier list is ("ref", name of the calibration value, multiples) or ("abs", values)
 # or ("geo", first, factor): a geometric list with no end.
 # "needs" names what the backend must offer for the entry to show (see places()).
+# The first star of an entry needs more than the first few hits, so the first
+# minute gives a few stars and not the whole book (measured: 37 of 40 stars in
+# the first minute with lower tiers). Bests stop growing after the first
+# minutes; the lifetime totals ("s125": the 1-2.5-5 scale from a first value,
+# with no end) give stars at the scale of minutes and sessions.
 BOOK: dict[str, dict[str, Any]] = {
-    "force_n": {"label": "Hardest hit", "unit": "N", "tiers": ("ref", "force_ref_n", (0.5, 1, 2, 5, 10, 15, 20, 30))},
-    "speed_ms": {"label": "Fastest hit", "unit": "m/s", "tiers": ("ref", "speed_cap_ms", (0.25, 0.4, 0.55, 0.7, 0.85, 0.97))},
-    "impulse_ns": {"label": "Biggest single push", "unit": "N·s", "tiers": ("ref", "impulse_ref_ns", (1, 2, 4, 6, 8, 10))},
-    "impulse_3s": {"label": "Most push in 3 s", "unit": "N·s", "tiers": ("ref", "impulse_ref_ns", (5, 10, 15, 30, 45, 60))},
-    "impulse_10s": {"label": "Most push in 10 s", "unit": "N·s", "tiers": ("ref", "impulse_ref_ns", (10, 20, 35, 60, 90, 130))},
-    "combo": {"label": "Longest combo", "unit": "hits", "tiers": ("abs", (3, 5, 8, 12, 16, 20))},
+    "force_n": {"label": "Hardest hit", "unit": "N", "tiers": ("ref", "force_ref_n", (2, 5, 10, 15, 20, 30, 45))},
+    "speed_ms": {"label": "Fastest hit", "unit": "m/s", "tiers": ("ref", "speed_cap_ms", (1.25, 1.65, 2.1, 2.5, 2.9, 3.3))},
+    "impulse_ns": {"label": "Biggest single push", "unit": "N·s", "tiers": ("ref", "impulse_ref_ns", (8, 15, 20, 30, 40, 60))},
+    "impulse_3s": {"label": "Most push in 3 s", "unit": "N·s", "tiers": ("ref", "impulse_ref_ns", (15, 25, 35, 50, 70, 100))},
+    "impulse_10s": {"label": "Most push in 10 s", "unit": "N·s", "tiers": ("ref", "impulse_ref_ns", (40, 60, 80, 100, 130, 160))},
+    "combo": {"label": "Longest combo", "unit": "hits", "tiers": ("abs", (4, 6, 8, 12, 16, 20))},
     "juggle": {"label": "Hits before Boop lands", "unit": "hits", "tiers": ("abs", (2, 3, 5, 8, 12))},
-    "air_s": {"label": "Time in the air before a hit", "unit": "s", "tiers": ("abs", (0.5, 1.0, 1.5, 2.0, 3.0))},
-    "flight_s": {"label": "Longest time off the ground", "unit": "s", "tiers": ("abs", (1.0, 2.0, 3.0, 5.0, 8.0, 12.0))},
-    "stretch": {"label": "Biggest stretch", "unit": "%", "tiers": ("abs", (0.7, 0.8, 0.9, 1.0))},
-    "hits_60s": {"label": "Most hits in one minute", "unit": "hits", "tiers": ("abs", (10, 20, 30, 45, 60, 80))},
-    "ways_60s": {"label": "Most different hits in one minute", "unit": "ways", "tiers": ("abs", (3, 5, 8, 12, 16, 20, 25))},
-    "pay_60s": {"label": "Best minute of pay", "unit": "$", "tiers": ("geo", 25.0, 2.5)},
+    "air_s": {"label": "Time in the air before a hit", "unit": "s", "tiers": ("abs", (1.0, 1.5, 2.0, 3.0))},
+    "flight_s": {"label": "Longest time off the ground", "unit": "s", "tiers": ("abs", (1.5, 2.0, 3.0, 5.0, 8.0, 12.0))},
+    "stretch": {"label": "Biggest stretch", "unit": "%", "tiers": ("abs", (0.9, 1.0))},
+    "hits_60s": {"label": "Most hits in one minute", "unit": "hits", "tiers": ("abs", (40, 70, 100, 130, 160))},
+    "ways_60s": {"label": "Most different hits in one minute", "unit": "ways", "tiers": ("abs", (20, 30, 40, 50, 60))},
+    "pay_60s": {"label": "Best minute of pay", "unit": "$", "tiers": ("geo", 50.0, 2.5)},
+    "total_hits": {"label": "Paid hits in all", "unit": "hits", "tiers": ("s125", 100.0)},
+    "total_ways": {"label": "Ways found in all", "unit": "ways", "tiers": ("s125", 10.0)},
+    "total_goals": {"label": "Goals done in all", "unit": "goals", "tiers": ("s125", 10.0)},
 }
 
 # Places for features that are on the way (docs/GAME.md §10.9). Each shows when the
@@ -258,19 +269,21 @@ MODE_NAMES: dict[str, str] = {"range": "The Range", "room": "The room"}
 # Goals, by slot. "try": the least used thing (pulls to new physics). "skill": a
 # feat of play. "long": a bigger count. "run": the next star of a measure of a
 # run (only when a mode reports measures). Each family: text, base need, need
-# step per goal of the family done, top need, and what counts.
+# step per goal of the family done, top need, and what counts. A family with
+# "grows" counts things: its need also grows with all goals done (RAMP
+# goal_need_growth), so goals do not come in a flood in the first minutes.
 GOALS: dict[str, dict[str, Any]] = {
-    "toy": {"slot": "try", "text": "Hit Boop with the {thing} {n} times", "need": 6, "step": 2, "top": 16},
-    "plane": {"slot": "try", "text": "Throw Boop at {thing} {n} times", "need": 5, "step": 2, "top": 14},
-    "ctx": {"slot": "try", "text": "Hit Boop {thing} {n} times", "need": 4, "step": 2, "top": 12},
-    "part": {"slot": "try", "text": "Hit Boop on the {thing} {n} times", "need": 6, "step": 2, "top": 16},
-    "from": {"slot": "try", "text": "Hit Boop from {thing} {n} times", "need": 4, "step": 2, "top": 12},
+    "toy": {"slot": "try", "text": "Hit Boop with the {thing} {n} times", "need": 6, "step": 2, "top": 16, "grows": True},
+    "plane": {"slot": "try", "text": "Throw Boop at {thing} {n} times", "need": 5, "step": 2, "top": 14, "grows": True},
+    "ctx": {"slot": "try", "text": "Hit Boop {thing} {n} times", "need": 4, "step": 2, "top": 12, "grows": True},
+    "part": {"slot": "try", "text": "Hit Boop on the {thing} {n} times", "need": 6, "step": 2, "top": 16, "grows": True},
+    "from": {"slot": "try", "text": "Hit Boop from {thing} {n} times", "need": 4, "step": 2, "top": 12, "grows": True},
     "combo": {"slot": "skill", "text": "Make a combo of {n} hits", "need": 4, "step": 1, "top": 10},
-    "air": {"slot": "skill", "text": "Hit Boop in mid-air {n} times", "need": 4, "step": 2, "top": 14},
-    "big": {"slot": "skill", "text": "Make {n} hits of size {thing} or more", "need": 3, "step": 1, "top": 8},
+    "air": {"slot": "skill", "text": "Hit Boop in mid-air {n} times", "need": 4, "step": 2, "top": 14, "grows": True},
+    "big": {"slot": "skill", "text": "Make {n} hits of size {thing} or more", "need": 3, "step": 1, "top": 8, "grows": True},
     "ways": {"slot": "long", "text": "Find {n} new ways to hit Boop", "need": 2, "step": 1, "top": 6},
     "variety": {"slot": "long", "text": "Hit Boop {n} different ways in one minute", "need": 5, "step": 1, "top": 14},
-    "hits": {"slot": "long", "text": "Make {n} hits that pay", "need": 40, "step": 10, "top": None},
+    "hits": {"slot": "long", "text": "Make {n} hits that pay", "need": 40, "step": 10, "top": None, "grows": True},
     # need is the star to reach (1 = the first); the text comes from the measure
     "reach": {"slot": "run", "text": "{thing}: reach {n}", "need": 1, "step": 0, "top": None},
 }
@@ -397,6 +410,8 @@ def book_tier_values(key: str, cal: Mapping[str, float], count: int = 0) -> list
     if entry is None:
         return []
     spec = entry["tiers"]
+    if spec[0] == "s125":
+        return series_125(float(spec[1]), count + 1)
     if spec[0] == "ref":
         ref = float(cal.get(spec[1], 1.0))
         return [round(ref * float(m), 4) for m in spec[2]]
@@ -417,6 +432,8 @@ def stars_for(key: str, value: float, cal: Mapping[str, float]) -> int:
     if entry is None:
         return 0
     spec = entry["tiers"]
+    if spec[0] == "s125":
+        return stars_125(float(spec[1]), value)
     if spec[0] == "geo":
         first, factor = float(spec[1]), float(spec[2])
         if value < first:
@@ -801,6 +818,10 @@ class Ramp:
         return str(entry.get("unit", ""))
 
     def book_value(self, key: str, records: Mapping[str, float]) -> float:
+        if key == "total_hits":
+            return float(self.state.hits)
+        if key == "total_goals":
+            return float(self.state.goals_done)
         if key in records:
             return float(records[key])
         return float(self.state.best.get(key, 0.0))
@@ -812,7 +833,7 @@ class Ramp:
         rows = []
         for key in self.book_keys():
             mode, _name = measure_parts(key)
-            endless = bool(mode) or (BOOK.get(key) or PLANNED_BOOK[key])["tiers"][0] == "geo"
+            endless = bool(mode) or (BOOK.get(key) or PLANNED_BOOK[key])["tiers"][0] in ("geo", "s125")
             val = self.book_value(key, records)
             stars = stars_for(key, val, self.cal)
             tiers = book_tier_values(key, self.cal, stars)
@@ -855,7 +876,11 @@ class Ramp:
         g = GOALS[family]
         n = int(g["need"]) + int(g["step"]) * int(self.state.family_done.get(family, 0))
         top = g["top"]
-        return n if top is None else min(int(top), n)
+        n = n if top is None else min(int(top), n)
+        if g.get("grows"):
+            k = min(float(self.r["goal_need_cap"]), 1.0 + float(self.r["goal_need_growth"]) * int(self.state.goals_done))
+            n = int(math.ceil(n * k - 1e-9))
+        return max(1, n)
 
     def _pick_goal(self, slot: str, owned: set[str], ways_left: int, avoid: set[tuple[str, str]]) -> Goal:
         """The goal for a slot: the least used option; ties go by a fixed order and the goals done."""
@@ -1015,6 +1040,8 @@ class Ramp:
                 st.use[f"from:{act.direction}"] = st.use.get(f"from:{act.direction}", 0.0) + 1.0
             for c in act.contexts:
                 st.use[f"ctx:{c}"] = st.use.get(f"ctx:{c}", 0.0) + 1.0
+        if act.new_ways > 0:
+            st.best["total_ways"] = st.best.get("total_ways", 0.0) + float(act.new_ways)
         way = f"{act.kind}:{act.other}:{act.part}" if act.kind in ("hit", "push") and act.weight >= 0.5 else ""
         self._window = [x for x in self._window if now - x[0] < 60.0]
         self._window.append((now, act.dollars, way))

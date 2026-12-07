@@ -134,7 +134,7 @@ test("a reward event decodes with its flags, combo, freshness and balance", () =
   assert.deepEqual(popText(big).tags, ["best ever"]);
   const s = decodeReward(rewardEvent({ reasons: REWARD_FLAG.STRETCH, vec: [1, 0, 0], force: 0 }));
   assert.equal(s.kind, "stretch");
-  assert.equal(popText(s).word, "Stretch 100%");
+  assert.equal(popText(s).word, "Huge stretch");
   for (const [flag, kind, word] of [
     [REWARD_FLAG.GOAL, "goal", "Goal done"],
     [REWARD_FLAG.STAR | REWARD_FLAG.RECORD, "star", "New star"],

@@ -242,7 +242,8 @@ export function popText(r, currency = "$", words = HIT_SIZE_WORDS) {
   const main = `+${formatMoney(r.amountCents, currency)}`;
   let word = "";
   if (r.kind === "hit" || r.kind === "push") word = words[r.size] || words[0] || "";
-  else if (r.kind === "stretch") word = `Stretch ${Math.round(r.stretch * 100)}%`;
+  // A stretch in words, not in percent of the tear limit (a number a new player cannot read).
+  else if (r.kind === "stretch") word = r.stretch >= 0.95 ? "Huge stretch" : r.stretch >= 0.8 ? "Big stretch" : "Stretch";
   else if (r.kind === "tear") word = "Tear";
   else if (r.kind === "flight") word = "Flight";
   else if (r.kind === "goal") word = "Goal done";
