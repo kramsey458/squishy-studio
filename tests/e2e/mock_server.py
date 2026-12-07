@@ -243,11 +243,10 @@ class MockSim:
             "toughness": 1.0,
             "gravity_mode": "normal",
             "time_scale": 1.0,
-            "sandbox": False,
             "debug": False,
         }
-        self.unlocked_tools: list[int] = [0, 1, 2, 3, 4]
-        self.unlocks_restored = False
+        # The play room locks nothing (docs/MVP.md): every tool is open from the start
+        self.unlocked_tools: list[int] = sorted(int(t["id"]) for t in TOOLS_CATALOG)
         self.sticky_surfaces: list[int] = []
         self.pose_on = True
         self.metrics_every = 0
@@ -354,7 +353,6 @@ class MockSim:
                 "toughness": 1.0,
                 "gravity_mode": "normal",
                 "time_scale": 1.0,
-                "sandbox": False,
                 "debug": False,
             }
         self.second_body_on = False
@@ -1255,8 +1253,7 @@ class MockSim:
             return
 
         tool = inp.tool
-        unlocked = self.settings["sandbox"] or (tool in self.unlocked_tools)
-        if not unlocked:
+        if tool not in self.unlocked_tools:
             return
 
         # Press edge
@@ -1517,10 +1514,6 @@ class MockSim:
             mode = payload.get("mode")
             if mode not in ("normal", "flip", "zero"):
                 return err("range")
-            if mode == "flip" and not (self.settings["sandbox"] or 7 in self.unlocked_tools):
-                return err("locked")
-            if mode == "zero" and not (self.settings["sandbox"] or 8 in self.unlocked_tools):
-                return err("locked")
             self.settings["gravity_mode"] = mode
             self.scene_dirty = True
             return ok()
@@ -1528,8 +1521,6 @@ class MockSim:
             v = float(payload.get("value", 1.0))
             if not (0.1 <= v <= 1.0):
                 return err("range")
-            if v < 0.99 and not (self.settings["sandbox"] or 9 in self.unlocked_tools):
-                return err("locked")
             self.settings["time_scale"] = v
             self.scene_dirty = True
             return ok()
@@ -1537,7 +1528,7 @@ class MockSim:
             self.reset_world(keep_settings=True)
             return ok()
         if cmd == "heal":
-            if not (self.settings["sandbox"] or 17 in self.unlocked_tools or self.test_commands):
+            if 17 not in self.unlocked_tools and not self.test_commands:
                 return err("locked")
             self._restore_intact_topology()
             self.discontinuity_next = True
@@ -1566,7 +1557,7 @@ class MockSim:
             return ok()
         if cmd == "second_body":
             on = bool(payload.get("on", False))
-            if on and not (self.settings["sandbox"] or 18 in self.unlocked_tools or self.test_commands):
+            if on and 18 not in self.unlocked_tools and not self.test_commands:
                 return err("locked")
             if on != self.second_body_on:
                 self.second_body_on = on
@@ -1578,19 +1569,8 @@ class MockSim:
                 self.topo_full_dirty = True
                 self.vattr_dirty = True
             return ok({"on": self.second_body_on})
-        if cmd == "set_sandbox":
-            self.settings["sandbox"] = bool(payload.get("on", False))
-            self.scene_dirty = True
-            return ok()
-        if cmd == "restore_unlocks":
-            if not self.unlocks_restored:
-                tools = payload.get("tools", [])
-                if isinstance(tools, list):
-                    valid = sorted({int(t) for t in tools if 0 <= int(t) <= 18} | {0, 1, 2, 3, 4})
-                    self.unlocked_tools = valid
-                    self.scene_dirty = True
-                self.unlocks_restored = True
-            return ok()
+        if cmd in ("set_sandbox", "restore_unlocks"):
+            return ok()  # every tool is open already (docs/PROTOCOL.md §2.9)
         if cmd == "set_debug":
             self.settings["debug"] = bool(payload.get("on", False))
             self.scene_dirty = True
@@ -1721,22 +1701,6 @@ class MockSim:
                         self.scene_dirty = True
                 self.vattr_dirty = True
                 return ok({"channel": ch, "strength": strength})
-            if cmd == "test_unlock":
-                tid = int(payload.get("tool", 5))
-                if not (0 <= tid <= 18):
-                    return err("range")
-                if tid not in self.unlocked_tools:
-                    self.unlocked_tools = sorted(set(self.unlocked_tools) | {tid})
-                    self.scene_dirty = True
-                self.pending_events.append(
-                    EventRecord(7, 0xFF, tid, 0, (0.0, 0.3, 0.0), (0.0, 1.0, 0.0), 0.0, 0.0)
-                )
-                return ok({"unlocked": tid, "unlocked_tools": list(self.unlocked_tools)})
-            if cmd == "test_reset_unlocks":
-                self.settings["sandbox"] = False
-                self.unlocked_tools = [0, 1, 2, 3, 4]
-                self.scene_dirty = True
-                return ok({"unlocked_tools": list(self.unlocked_tools)})
             if cmd == "test_busy":
                 ms = int(max(120, min(3000, int(payload.get("ms", 420)))))
                 detail = str(payload.get("detail", "Rebuilding CUDA graph (mock)"))

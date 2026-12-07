@@ -1,5 +1,14 @@
 # The game: force pays (version 0)
 
+> **The play room pays no money (the owner's decision, 2026-12-07; `docs/MVP.md`).**
+> The room has no pay, pops, motes, money pill, ranks, goals, stars or shop, and
+> every tool, prop and material is open from the start. `ServerCore` holds no
+> economy. `server/economy.py` stays as a library: the Range builds its wallet
+> and its pay on it. The quiet money parts for the Range (wallet, count-up pill,
+> motes, side log) are in `client/src/range_money.js`. The room's client files
+> `client/src/economy.js` and `client/src/economy_hud.js` are gone. The rest of
+> this page is the record of version 0.
+
 The owner's words (2026-12-06): money "for the amount of physical
 force/newtons applied to Boop", so that the player explores the soft body
 physics. A fist is one example of a tool, not a core part. This document is

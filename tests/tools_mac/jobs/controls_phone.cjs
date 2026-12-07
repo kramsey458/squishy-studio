@@ -161,8 +161,7 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
   });
   await page.waitForTimeout(100);
 
-  // 0. Palette at rest (normal economy mode, showing locked prices + camera rail + top bar)
-  await page.evaluate(() => window.__squishy.sendCommand({ cmd: "set_sandbox", on: false }));
+  // 0. Palette at rest (every tool open, camera rail + top bar; the play room shows no money)
   await resetScene(page, 220);
   await page.evaluate(() => window.__squishy.selectTool(0));
   await page.waitForTimeout(120);
@@ -170,7 +169,7 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
   await page.screenshot({ path: f });
   saved.push(path.relative(OUT_DIR, f));
 
-  // Locked tool tap screenshot (Bowling $40)
+  // Bowling ball tap: open from the start (the play room locks nothing)
   await page.evaluate(() => {
     const b = document.querySelector('.tool-btn[data-tool-id="5"]');
     if (b) {
@@ -179,26 +178,11 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
     }
   });
   await page.waitForTimeout(120);
-  f = path.join(dir, "ctrl_locked_bowling.png");
+  f = path.join(dir, "ctrl_bowling_open.png");
   await page.screenshot({ path: f });
   saved.push(path.relative(OUT_DIR, f));
 
-  // Shop panel open
-  await page.evaluate(() => {
-    const b = document.querySelector(".econ-more");
-    if (b) b.click();
-  });
-  await page.waitForTimeout(140);
-  f = path.join(dir, "ctrl_shop_panel.png");
-  await page.screenshot({ path: f });
-  saved.push(path.relative(OUT_DIR, f));
-  await page.evaluate(() => {
-    const b = document.querySelector(".econ-more");
-    if (b) b.click();
-  });
-  await page.waitForTimeout(80);
-
-  // Settings panel open (shows Reflexes, Sandbox, Touch 2-Finger Orbit, Camera Controls)
+  // Settings panel open (shows Reflexes, Touch 2-Finger Orbit, Camera Controls)
   await page.click("#btn-settings");
   await page.waitForTimeout(140);
   f = path.join(dir, "ctrl_settings_panel.png");
@@ -226,9 +210,7 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
   await page.click("#btn-cam-fit");
   await page.waitForTimeout(100);
 
-  // Enable Sandbox so every tool in HELLO.tools can be selected & captured
-  await page.evaluate(() => window.__squishy.sendCommand({ cmd: "set_sandbox", on: true }));
-  await page.waitForTimeout(180);
+  // Every tool in HELLO.tools is open: select and capture each one
 
   const tools = await page.evaluate(() => window.__squishy.hello.tools || []);
   for (const t of tools) {
@@ -271,7 +253,6 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
     }
   }
 
-  await page.evaluate(() => window.__squishy.sendCommand({ cmd: "set_sandbox", on: false }));
   await resetScene(page, 180);
   return { label: labelPrefix, count: saved.length, files: saved };
 }
@@ -453,7 +434,6 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
     };
 
     // ---- GATE A: Every pointer tool shows <=60 char hint within 300 ms, no "click" under coarse ----
-    await page.evaluate(() => window.__squishy.sendCommand({ cmd: "set_sandbox", on: true }));
     await page.waitForTimeout(160);
     const pointerTools = await page.evaluate(() =>
       (window.__squishy.hello.tools || []).filter((t) => t.kind === "pointer")
@@ -490,41 +470,37 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
     };
 
     // ---- GATE B: Hand tool, touch, 20 tap-pokes + 20 press-and-drags ----
-    await page.evaluate(() => window.__squishy.sendCommand({ cmd: "set_sandbox", on: false }));
     await page.evaluate(() => window.__squishy.selectTool(0));
     await page.waitForTimeout(150);
 
-    // Install reward listener on window.__squishyEconomy
-    await page.evaluate(() => {
-      window.__ctlRewards = [];
-      if (window.__squishyEconomy && typeof window.__squishyEconomy.onReward === "function") {
-        window.__squishyEconomy.onReward((r) => window.__ctlRewards.push(r));
-      }
-    });
-
+    // A tap-poke counts when Boop's core speed jumps (the play room pays nothing, so no pay
+    // event carries the force). The page samples the snapshot's core speed every frame.
+    const TAP_SPEED_JUMP_MS = 0.05;
     let tapPass = 0;
     let tapStuckCount = 0;
-    const tapForces = [];
-    const tapPayCents = [];
+    const tapJumps = [];
     const tapTrials = [];
     for (let i = 0; i < TRIALS; i++) {
-      // Mid-way through 20 back-to-back identical pokes, reload once so trials 10..19 measure
-      // fresh force-economy pay rather than hitting anti-spam repetition decay (<0.5c -> 0c).
-      if (i === 10) {
-        await page.reload({ waitUntil: "domcontentloaded", timeout: 60000 });
-        await waitReady(page);
-        await page.evaluate(() => {
-          window.__squishy.selectTool(0);
-          window.__ctlRewards = [];
-          if (window.__squishyEconomy && typeof window.__squishyEconomy.onReward === "function") {
-            window.__squishyEconomy.onReward((r) => window.__ctlRewards.push(r));
-          }
-        });
-        await page.waitForTimeout(140);
-      }
       await resetScene(page, 130);
       const b = await page.evaluate(() => window.__squishy.getBodyScreenBounds(0));
-      const rewBefore = await page.evaluate(() => window.__ctlRewards.length);
+      await page.evaluate(() => {
+        const w = window;
+        w.__ctlSpeed = { base: 0, peak: 0, phase: "base", on: true };
+        const tick = () => {
+          const st = w.__ctlSpeed;
+          if (!st || !st.on) return;
+          const m = w.__squishy.getMetrics();
+          const v = m.bodies[0] ? Number(m.bodies[0].core_speed) || 0 : 0;
+          if (st.phase === "base") st.base = Math.max(st.base, v);
+          else st.peak = Math.max(st.peak, v);
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });
+      await page.waitForTimeout(100);
+      await page.evaluate(() => {
+        window.__ctlSpeed.phase = "tap";
+      });
       const bh = b.maxY - b.minY;
       const bw = b.maxX - b.minX;
       // Spread taps across 6 guaranteed on-body spots (head, upper torso, belly, left/right shoulders, thighs)
@@ -539,28 +515,25 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
       const [tx, ty] = pts[i % pts.length];
       await touchTap(cdp, page, tx, ty, 65, 100 + i);
       await page.waitForTimeout(230);
-      const res = await page.evaluate((rb) => {
-        const rews = window.__ctlRewards.slice(rb);
+      const res = await page.evaluate(() => {
+        const st = window.__ctlSpeed;
+        st.on = false;
         const m = window.__squishy.getMetrics();
         const stuck = Boolean((m.bodies[0] && (m.bodies[0].flags & 1) !== 0) || m.markersCount > 0);
-        const maxForce = rews.reduce((acc, r) => Math.max(acc, r.force || 0), 0);
-        const totalCents = rews.reduce((acc, r) => acc + (r.amountCents || 0), 0);
-        return { stuck, maxForce, totalCents, nRewards: rews.length };
-      }, rewBefore);
+        return { stuck, jump: st.peak - st.base, peak: st.peak };
+      });
       if (res.stuck) tapStuckCount++;
-      tapForces.push(Math.round(res.maxForce));
-      tapPayCents.push(res.totalCents);
+      tapJumps.push(Math.round(res.jump * 100) / 100);
       tapTrials.push({
         i,
         spot: i % pts.length,
         tx: Math.round(tx),
         ty: Math.round(ty),
         box: [Math.round(b.minX), Math.round(b.minY), Math.round(b.maxX), Math.round(b.maxY)],
-        force: Math.round(res.maxForce),
-        cents: res.totalCents,
+        speed_jump_ms: Math.round(res.jump * 100) / 100,
         stuck: res.stuck,
       });
-      if (!res.stuck && res.maxForce > 0 && res.totalCents > 0) tapPass++;
+      if (!res.stuck && res.jump >= TAP_SPEED_JUMP_MS) tapPass++;
     }
 
     let dragPass = 0;
@@ -605,9 +578,8 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
       tap_poke_pass: tapPass,
       tap_poke_trials: TRIALS,
       tap_stuck_grabs: tapStuckCount,
-      tap_force_min_n: Math.min(...tapForces),
-      tap_force_mean_n: Math.round(tapForces.reduce((a, b) => a + b, 0) / tapForces.length),
-      tap_pay_min_cents: Math.min(...tapPayCents),
+      tap_speed_jump_min_ms: Math.min(...tapJumps),
+      tap_speed_jump_mean_ms: Math.round((tapJumps.reduce((a, b) => a + b, 0) / tapJumps.length) * 100) / 100,
       tap_trials: tapTrials,
       drag_grab_pass: dragPass,
       drag_grab_trials: TRIALS,
@@ -616,7 +588,7 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
       tap_trials: tapTrials,
     };
 
-    // ---- GATE C: Nail, touch, 20 trials: place -> drag without palette tap (stretch) -> tap marker removes; plus rip-out reward! ----
+    // ---- GATE C: Nail, touch, 20 trials: place -> drag without palette tap (stretch) -> tap marker removes; plus a rip-out ----
     await page.evaluate(() => window.__squishy.selectTool(2));
     await page.waitForTimeout(120);
     let nailStretchPass = 0;
@@ -722,7 +694,6 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
     await page.waitForTimeout(80);
     const bRipAfterPan = await page.evaluate(() => window.__squishy.getBodyScreenBounds(0));
     const pullStart = { x: bRipAfterPan.cx - 8, y: bRipAfterPan.cy };
-    const rewBeforeRip = await page.evaluate(() => window.__ctlRewards.length);
     const ripNailBeforePull = (await page.evaluate(() => window.__squishy.getPinMarkers())).length > 0;
     let rippedOut = false;
     let ripMaxStretchMm = 0;
@@ -757,21 +728,11 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
     await page.waitForTimeout(260);
     await page.click("#btn-cam-fit");
     await page.waitForTimeout(80);
-    const ripRewardInfo = await page.evaluate((rb) => {
-      const rews = window.__ctlRewards.slice(rb);
-      return {
-        nRewards: rews.length,
-        totalCents: rews.reduce((a, r) => a + (r.amountCents || 0), 0),
-        maxForce: Math.round(rews.reduce((a, r) => Math.max(a, r.force || 0), 0)),
-      };
-    }, rewBeforeRip);
-
     report.gate_c_nail = {
       pass: Boolean(
         nailStretchPass === TRIALS &&
           nailRemovePass === TRIALS &&
           rippedOut &&
-          ripRewardInfo.nRewards > 0 &&
           nailShotSaved
       ),
       stretch_pass: nailStretchPass,
@@ -784,14 +745,10 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
       rip_nail_placed: ripNailPlaced,
       rip_nail_before_pull: ripNailBeforePull,
       rip_max_stretch_mm: ripMaxStretchMm,
-      rip_reward_fired: ripRewardInfo.nRewards > 0,
-      rip_reward_cents: ripRewardInfo.totalCents,
-      rip_reward_max_force_n: ripRewardInfo.maxForce,
       marker_screenshot: "nail_marker_390x844.png",
     };
 
     // ---- GATE J: 20/20 first-use on touch for EVERY tool (using only the gesture in its hint!) ----
-    await page.evaluate(() => window.__squishy.sendCommand({ cmd: "set_sandbox", on: true }));
     await page.waitForTimeout(160);
     const allTools = await page.evaluate(() => window.__squishy.hello.tools || []);
     const gateJResults = [];
@@ -903,7 +860,6 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
     };
 
     // ---- GATE K: Camera touch controls (390x844 and 844x390, 20 trials each!) ----
-    await page.evaluate(() => window.__squishy.sendCommand({ cmd: "set_sandbox", on: false }));
     await page.evaluate(() => window.__squishy.selectTool(0));
 
     for (const [vpLabel, vw, vh] of [
@@ -1124,7 +1080,6 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
     });
 
     // Gate H1 phone in-use: drag Boop high into the air with Nail tool & capture in-use screenshot
-    await page.evaluate(() => window.__squishy.sendCommand({ cmd: "set_sandbox", on: true }));
     await page.waitForTimeout(120);
     await page.evaluate(() => window.__squishy.selectTool(2));
     await page.waitForTimeout(60);
@@ -1227,7 +1182,6 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
       type: "touchEnd",
       touchPoints: [{ x: Math.round(bBt.minX + 75), y: Math.round(bBt.cy - 16), id: 804 }],
     });
-    await page.evaluate(() => window.__squishy.sendCommand({ cmd: "set_sandbox", on: false }));
     await page.evaluate(() => window.__squishy.selectTool(0));
     await resetScene(page, 140);
 
@@ -1319,7 +1273,6 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
     };
 
     // Gate H2 & H5/H6 Desktop in-use + slingshot half/full screenshots at 1280x720
-    await dPage.evaluate(() => window.__squishy.sendCommand({ cmd: "set_sandbox", on: true }));
     await dPage.waitForTimeout(100);
     await resetScene(dPage, 120);
     const dbSl = await dPage.evaluate(() => window.__squishy.getBodyScreenBounds(0));
@@ -1360,7 +1313,6 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
       await dPage.screenshot({ path: path.join(OUT_DIR, "gate_i", `inuse_${slug}_1280x720.png`) });
       await dPage.mouse.up();
     }
-    await dPage.evaluate(() => window.__squishy.sendCommand({ cmd: "set_sandbox", on: false }));
     await dPage.evaluate(() => window.__squishy.selectTool(0));
     await resetScene(dPage, 120);
 

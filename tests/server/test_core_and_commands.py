@@ -136,10 +136,12 @@ def test_hello_labels_toy_backend_as_standin_and_omits_unsupported_tear_tools() 
         core.shutdown()
 
 
-def test_all_normal_commands_and_locking_and_ranges() -> None:
+def test_all_normal_commands_every_tool_open_and_ranges() -> None:
     core = _make_core(pace="free", test_commands=False)
     try:
-        # Locked tier-2/4 commands return error="locked"
+        # The play room locks nothing (docs/MVP.md): every tool of the backend is open from the start
+        assert core.unlocked_tools == sorted(core.caps.tool_ids)
+        # Tier 2 to 4 commands work at once. Heal is refused only because this backend has no heal tool.
         core.handle(_cmd(1, {"cmd": "set_gravity", "mode": "flip"}))
         core.handle(_cmd(2, {"cmd": "set_gravity", "mode": "zero"}))
         core.handle(_cmd(3, {"cmd": "set_time_scale", "value": 0.25}))
@@ -157,11 +159,11 @@ def test_all_normal_commands_and_locking_and_ranges() -> None:
 
         dec = _decode_frames(core.step_tick())
         replies = {r["seq"]: r for r in dec[MSG_REPLY]}
-        assert replies[1]["error"] == "locked"
-        assert replies[2]["error"] == "locked"
-        assert replies[3]["error"] == "locked"
-        assert replies[4]["error"] == "locked"
-        assert replies[5]["error"] == "locked"
+        assert replies[1]["ok"] is True
+        assert replies[2]["ok"] is True
+        assert replies[3]["ok"] is True
+        assert replies[4]["ok"] is True
+        assert replies[5]["error"] == "locked"  # no heal tool in this backend (tearing == "none")
         assert replies[6]["error"] == "test_off"
         assert replies[7]["error"] == "range"
         assert replies[8]["error"] == "range"
@@ -169,19 +171,16 @@ def test_all_normal_commands_and_locking_and_ranges() -> None:
         assert replies[10]["error"] == "unknown"
         assert replies[11]["error"] == "range"
 
-        # restore_unlocks accepted ONCE per run (and ignores unsupported tool 15/17)
+        # restore_unlocks and set_sandbox (older clients, the WebGPU hub) are accepted and change nothing
+        before = list(core.unlocked_tools)
         core.handle(_cmd(12, {"cmd": "restore_unlocks", "tools": [7, 8, 9, 15, 17]}))
+        core.handle(_cmd(13, {"cmd": "set_sandbox", "on": False}))
         dec = _decode_frames(core.step_tick())
-        assert dec[MSG_REPLY][0]["ok"] is True
-        assert 7 in core.unlocked_tools and 8 in core.unlocked_tools and 9 in core.unlocked_tools
+        assert all(r["ok"] for r in dec[MSG_REPLY])
+        assert core.unlocked_tools == before
         assert 15 not in core.unlocked_tools and 17 not in core.unlocked_tools
 
-        # Second restore_unlocks is a no-op (accepted once per run per §3.2)
-        core.handle(_cmd(13, {"cmd": "restore_unlocks", "tools": [18]}))
-        core.step_tick()
-        assert 18 not in core.unlocked_tools
-
-        # Now gravity flip, zero-g, slow-mo succeed!
+        # Gravity flip, zero-g and slow-mo work with no unlock
         core.handle(_cmd(14, {"cmd": "set_preset", "preset": 2}))
         core.handle(_cmd(15, {"cmd": "set_toughness", "value": 0.9}))
         core.handle(_cmd(16, {"cmd": "set_gravity", "mode": "flip"}))
@@ -199,8 +198,8 @@ def test_all_normal_commands_and_locking_and_ranges() -> None:
         assert snap.bodies[0].preset == 2
         assert snap.last_input_seq == 20
 
-        # Sandbox unlocks second_body, clear_props, clear_pins, clear_tools, reset
-        core.handle(_cmd(21, {"cmd": "set_sandbox", "on": True}))
+        # second_body, clear_props, clear_pins, clear_tools, reset
+        core.handle(_cmd(21, {"cmd": "second_body", "on": False}))
         core.handle(_cmd(22, {"cmd": "second_body", "on": True}))
         dec = _decode_frames(core.step_tick())
         assert all(r["ok"] for r in dec[MSG_REPLY])

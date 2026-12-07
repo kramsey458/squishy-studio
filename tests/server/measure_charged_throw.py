@@ -10,7 +10,6 @@ Gates (the brief of 2026-12-06):
     t2  no tunnelling: seeded random throws that cross Boop (3 props, charge 0..1, 2 rooms)
     t3  peak contact force of a full-charge bowling ball against a tap; Boop after the hit
     t4  tick cost with a charged prop in flight against a tap; real-time ratio of a paced loop
-    t6  money of a player that only repeats full-charge bowling throws for 60 s
     t7  a press that moves beyond the hold radius is the carry and fling of before
 
 The press, the hold and the release go through ``apply_input`` as the server
@@ -607,23 +606,6 @@ def gate_t4_realtime(seconds: float = 20.0) -> dict[str, Any]:
     return {"seconds_wall": round(wall, 3), "seconds_sim": round(sim, 3), "ratio": round(sim / wall, 4), "worst_tick_ms": round(worst_ms, 2), "hitches": core._hitches}
 
 
-def gate_t6() -> dict[str, Any]:
-    from measure_economy import run as run_economy
-
-    varied = run_economy(60.0, verbose=False, player="varied")
-    charged = run_economy(60.0, verbose=False, player="charged_bowling")
-    ratio = charged["earned_dollars"] / max(1e-9, varied["earned_dollars"])
-    return {
-        "varied_dollars": varied["earned_dollars"],
-        "charged_bowling_dollars": charged["earned_dollars"],
-        "ratio": round(ratio, 2),
-        "charged_rewards": charged["rewards"],
-        "charged_records": charged["records"],
-        "charged_discoveries": charged["discoveries"],
-        "finding": ratio > 2.0,
-    }
-
-
 def gate_t7() -> dict[str, Any]:
     """A press that moves beyond the hold radius: no charge, the drag velocity of before."""
     rig = Rig("default")
@@ -678,7 +660,6 @@ def main() -> int:
         ("t3", gate_t3),
         ("t4", gate_t4),
         ("t4rt", gate_t4_realtime),
-        ("t6", gate_t6),
         ("t7", gate_t7),
     ):
         if name in want:

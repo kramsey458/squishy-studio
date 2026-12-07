@@ -10,6 +10,9 @@ import {
   GUIDE_STORAGE_KEY,
   MAX_HINT_LENGTH,
   SLINGSHOT_SPEEDS,
+  SLINGSHOT_PULL_MAX_PX,
+  SLINGSHOT_OVER_PX,
+  slingshotPxScale,
   computeSlingshotLaunch,
   createTwoFingerSession,
   decidePointerDownMode,
@@ -394,14 +397,15 @@ test("InputController touch: Hand tap pokes cleanly, simultaneous pinch zooms wi
     canvas.dispatchEvent(mk("touchstart", { touches: [{ clientX: 195, clientY: 422 }], cancelable: true, preventDefault() { touchDefaultPrevented = true; } }));
     assert.equal(touchDefaultPrevented, true, "touchstart on canvas must prevent long-press callout");
 
-    // Pull back on Boop -> front slingshot throws at high speed
+    // Pull back on Boop -> front slingshot throws at high speed (a full pull, scaled to the phone screen)
+    const fullPullPx = Math.round(SLINGSHOT_PULL_MAX_PX * slingshotPxScale(390, 844));
     canvas.dispatchEvent(mk("pointerdown", { pointerId: 6, pointerType: "touch", clientX: 195, clientY: 422, preventDefault() {} }));
-    canvas.dispatchEvent(mk("pointermove", { pointerId: 6, pointerType: "touch", clientX: 195, clientY: 575, getCoalescedEvents: () => [] }));
+    canvas.dispatchEvent(mk("pointermove", { pointerId: 6, pointerType: "touch", clientX: 195, clientY: 422 + fullPullPx, getCoalescedEvents: () => [] }));
     const slFull = ctrl.getSlingshotState();
     assert.equal(slFull.active, true);
     assert.equal(slFull.mode, "front_slingshot");
     assert.ok(slFull.speed >= 31.5 && slFull.speed <= 32.1, `expected ~32 m/s full pull, got ${slFull.speed}`);
-    canvas.dispatchEvent(mk("pointerup", { pointerId: 6, pointerType: "touch", clientX: 195, clientY: 575 }));
+    canvas.dispatchEvent(mk("pointerup", { pointerId: 6, pointerType: "touch", clientX: 195, clientY: 422 + fullPullPx }));
     assert.equal(ctrl.getSlingshotState().active, false);
     assert.equal(sentCmds.length, 1);
     assert.equal(sentCmds[0].cmd, "throw_prop");
@@ -440,7 +444,7 @@ test("computeSlingshotLaunch & traceBallisticHitOnBoop: tap, side/above/front sp
   // Side pull left -> launches RIGHT (+X) with increasing speed
   const low = computeSlingshotLaunch({ ...base, pressedOnBoop: false, curX: 70, curY: 300, maxPullPx: 30 });
   const mid = computeSlingshotLaunch({ ...base, pressedOnBoop: false, curX: 15, curY: 300, maxPullPx: 85 });
-  const full = computeSlingshotLaunch({ ...base, pressedOnBoop: false, curX: -60, curY: 300, maxPullPx: 160 });
+  const full = computeSlingshotLaunch({ ...base, pressedOnBoop: false, curX: 100 - SLINGSHOT_PULL_MAX_PX, curY: 300, maxPullPx: SLINGSHOT_PULL_MAX_PX });
   assert.ok(low.vel[0] > 0 && mid.vel[0] > low.vel[0] && full.vel[0] > mid.vel[0]);
   assert.ok(Math.abs(full.speed - SLINGSHOT_SPEEDS[5][1]) < 0.05);
 
@@ -482,4 +486,31 @@ test("chargeRingStyle: the ring follows the server's charge and never invents on
   assert.equal(chargeRingStyle(NaN, NaN).sweep, 0);
   assert.equal(chargeRingStyle(0.3, 0).label, "");
   assert.equal(MARKER_KIND.CHARGE, 6);
+});
+
+
+test("slingshot pulls are set for a desktop mouse: sane at 200 px, the safety limit at a long drag", () => {
+  assert.equal(slingshotPxScale(1280, 720), 1);
+  assert.equal(slingshotPxScale(1920, 1080), 1);
+  assert.ok(Math.abs(slingshotPxScale(390, 844) - 390 / 720) < 1e-9, "a phone screen scales the pulls down");
+  assert.equal(slingshotPxScale(100, 100), 0.4);
+  assert.equal(slingshotPxScale(NaN, 720), 1);
+  const base = {
+    toolId: 5, pressX: 700, pressY: 360, curY: 360,
+    startWorld: [-0.6, 0.35, 0.0], camSideStart: [0.0, 0.35, 0.55], aimWorld: [0.0, 0.30, 0.0],
+    camRight: [1, 0, 0], camUp: [0, 1, 0], gravity: [0, -9.81, 0],
+    roomMin: [-1.2, 0.0, -0.8], roomMax: [1.2, 1.5, 0.8], propRadius: 0.095, pressedOnBoop: false,
+  };
+  const at = (px) => computeSlingshotLaunch({ ...base, curX: 700 - px, maxPullPx: px });
+  assert.ok(Math.abs(at(SLINGSHOT_PULL_MAX_PX).speed - 32) < 0.5, "the full pull gives the sane speed");
+  const safetyPx = SLINGSHOT_PULL_MAX_PX + SLINGSHOT_OVER_PX * Math.log(400 / 32);
+  assert.ok(safetyPx > 450 && safetyPx < 600, `the safety limit needs a long drag, got ${safetyPx} px`);
+  assert.ok(at(Math.ceil(safetyPx) + 5).speed > 395, "a long drag reaches the safety limit");
+  assert.ok(at(700).speed <= 400.5, "never past the safety limit");
+  let prev = 0;
+  for (let px = 20; px <= 650; px += 10) {
+    const s = at(px).speed;
+    assert.ok(s >= prev - 0.6, `speed must grow with the pull (${px} px: ${s} < ${prev})`);
+    prev = s;
+  }
 });
