@@ -101,13 +101,14 @@ Recorded where it was measured, and parked. No session works on these now.
 
 ## Lanes
 
-Three lanes. A new lane needs the owner's word.
+Four lanes. A new lane needs the owner's word.
 
 | Lane | What | Who | Rule |
 |---|---|---|---|
 | 1. The MVP line | parts 2 to 5, joined on one branch, live at each join | Claude sessions, the orchestrator joins and checks | at most four sessions at once (the room builder came by the owner's word) |
 | 2. Real physics | M1 on the real solver; the real solver in the browser, the wall hit first | the M1 session; big dawg | runs in the background, never blocks lane 1, costs the orchestrator only the reading of reports. No second Range screen before the owner has played slice 1 |
 | 3. Training | the night ladder | big dawg owns it | the GPU when nothing higher needs it |
+| 4. Clothes on Boop | a first proof on the real solver: garments of our own on Boop, three scenes, measured (the owner asked, 2026-12-07) | big dawg | background, never blocks lane 1. The wardrobe for the player comes after the proof and after the MVP |
 
 ## Rules that keep it tight
 
