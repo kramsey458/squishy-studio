@@ -1,0 +1,2058 @@
+"""The Range: the room's right wall opens onto a Stunt Track of six rigs (docs/RANGE.md).
+
+The player launches Boop to break a barrier or to ring a target, and Boop must stay
+whole: too weak fails the goal, too hard knocks Boop out or pops a limb. This module
+holds everything of the Range that is not the stand-in solver itself.
+``server/toy_backend.py`` calls it through a few small hooks:
+
+- ``tick_begin`` / ``tick_end``: once per tick, before and after the substeps
+  (air forces of the tick, flight pose levels, steering, the run, the crush and
+  the tear of the parts, the goals).
+- ``apply_air``: once per substep, adds the tick's air force and steering
+  couple to the vertex velocities.
+- ``flight_pose``: once per substep, adds the spread or tuck pose to the
+  cluster goals (zero net force, bounded power, like the body reflexes).
+- ``strain_sample``: once per substep, the elastic energy of each part (crush).
+- ``room_plane_hits`` / ``prop_plane_active`` / ``contact_box``: the open
+  right wall (the ceiling and the right wall are gone; the floor and the sides
+  of the lane stay).
+- ``object_contacts``: the launcher's moving surface and the rig's pieces
+  (``server/range_pieces.py``).
+- ``substep_split``: a fast body near a surface steps in smaller substeps.
+- ``command`` / ``scene`` / ``hello``: the wire (docs/PROTOCOL.md section 10).
+
+The measures of the body (docs/RANGE.md section 6):
+
+    Crush of a part p: its mean elastic energy per kilogram, from the solver's own
+    shape-matching error (goal - position) of each vertex i in p,
+
+        u_p = 1/2 * omega0^2 * sum_i m_i |g_i - x_i|^2 / sum_i m_i     [J/kg]
+
+    sampled in every substep, as a moving mean over 3 ticks (50 ms), so that a
+    spike of one substep never knocks Boop out, plus the kinetic energy per
+    kilogram that the contacts took from the part in the same 3 ticks:
+
+        k_p = sum over the window of sum_i 1/2 m_i (|v_i|^2 before - after the contacts)+ / M_p
+
+    (The stand-in's contacts stop a vertex at once and its stiff clusters keep a
+    hit body nearly rigid, so a hit stores little elastic energy: a 22 m/s hit on
+    a wall gives under 10 J/kg. A real soft body stores that energy as strain; the
+    stand-in loses it at the contact, so it is counted there. A part that stops
+    dead from v takes v^2 / 2 per kg: the head's 85 J/kg is a stop from 13 m/s.)
+    Over its limit
+    (range_levels.PART_LIMIT_JKG times the factor of its gear) the head, the
+    torso or the pelvis knocks Boop out, and an arm or a leg pops off.
+
+    Tear of a limb: the stretch ratio of the limb (the distance from the cluster that it
+    hangs on, the shoulder or the hip, to its last cluster, over its rest length), held
+    for 2 ticks. (A short bone alone, the hand, doubles its length at every launch of the
+    soft stand-in: the work log has the measures.) Over
+    range_levels.TEAR_LIMIT (the legs' limit times the kneepads' factor) the limb
+    pops off.
+
+    The launch, the hits and the hard surfaces behind a barrier are all real
+    contacts: nothing in these measures is a multiplier.
+
+The air model (one honest model, its constants and sources in
+``docs/worklog/opus-range.md``):
+
+    For each surface triangle t of the real, deformed skin, with vector area
+    c_t (outward normal times area) and velocity relative to the air v_t:
+
+        F_t = -1/2 * rho * C_max * max(0, c_t . v_t) * |v_t| * c_t / |c_t|
+
+    That is a pressure p = 1/2 rho |v|^2 C_max cos(phi) on each face that
+    meets the air (the "sine law" of inclined flat plates), and nothing on the
+    lee side or in the shadow of a face nearer the oncoming air (a depth
+    buffer seen from the flow). The velocity of a triangle comes from the 11
+    shape-matching clusters (v_t = A v_k), and its force goes back to them by
+    the same weights (F_k = A^T F_t); each cluster spreads its force over its
+    vertices by mass. So the power of the air on the body is
+    sum_t F_t . v_t <= 0 exactly: the air never adds energy, and the thin skin
+    is never pushed in alone.
+
+    rho   = 1.225 kg/m^3  (ISA sea level, 15 C)
+    C_max = 1.17          (square flat plate normal to the flow, Hoerner,
+                           Fluid-Dynamic Drag, 1965)
+"""
+from __future__ import annotations
+
+import math
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+
+from .backend import CommandOutcome
+from . import range_levels as rl
+from . import range_progress as rp
+from .range_pieces import RangeRig, rows_json
+from .range_wallet import RangeWallet
+from .protocol import EV_RANGE, EventRecord
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+RHO_AIR = 1.225  # kg/m^3, ISA sea level, 15 C
+CP_MAX = 1.17  # pressure coefficient of a face square to the flow (flat plate, Hoerner 1965)
+AIR_MIN_SPEED = 0.6  # m/s: below this the air force is under 0.02 N and is skipped
+AIR_EVERY_TICKS = 2  # the air force is computed at 30 Hz and held for 2 ticks (cost, see the worklog)
+SHADOW_CELL_M = 0.025  # cell of the depth buffer seen from the oncoming air (surface edges are ~1.5 cm)
+SHADOW_DEPTH_M = 0.03  # a face this far behind the front face of its cell is in its shadow
+
+# Limits of the CPU stand-in (HELLO.limits, measured by tests/server/measure_range.py G4)
+RANGE_RELATIVE_FROM_M = 64.0  # m: beyond this the cluster sums are relative to one vertex (float32 precision)
+BODY_SPEED_MAX_MPS = 40.0  # the fastest whole-body speed that passes G4 (45 m/s into the floor leaves 25 tets flipped)
+VERTEX_SPEED_LIMIT_MPS = 60.0  # safety clamp per vertex (spin adds to the body speed)
+ROLLBACK_SPEED_MPS = 80.0  # a vertex faster than this is a runaway (rollback cause 3)
+SPIN_KEEP_RADS = 14.0  # the spin of the whole body that the damping keeps (the room lifted it to 100)
+SPLIT_STEP_M = 0.03  # a fast body near a surface moves at most this far per substep
+SPLIT_FROM_MPS = 21.0  # below this speed (15 m/s x 1.4, the old vertex clamp) nothing changes
+SPLIT_MAX = 8
+
+# Steering of a spread Boop (a flying squirrel's reflex): a couple from the air, bounded by
+# q * S * c * Cm_max. Boop steers with its spread limbs; the panels above give the forces.
+STEER_AREA_M2 = 0.12  # Boop's spread planform
+STEER_CHORD_M = 0.40  # Boop's length head to feet
+STEER_CM_MAX = 0.15  # control moment coefficient (order of an elevator's authority)
+STEER_OMEGA = 9.0  # rad/s, natural frequency of the righting reflex (critically damped, settles in about 0.4 s)
+GLIDE_PITCH_DEG = 20.0  # nose up from the horizontal that the reflex holds (measured, see the worklog)
+STEER_MIN_SPEED = 3.0  # m/s
+
+# The glide membrane of a spread Boop: skin between the arms and the legs, like a flying squirrel's
+# patagium or a wing suit. Lift is square to the flight path (no work in still air); the membrane's
+# own drag is lift / GLIDE_LD (always against the motion). Boop trims the membrane to its best angle
+# to the flight path, so C_L is fixed while the belly faces down; on its back or side it gives no lift.
+GLIDE_AREA_M2 = 0.18
+GLIDE_CL = 0.9  # a cambered membrane at its best angle (wing suits: 0.6 to 1.0)
+GLIDE_LD = 5.0  # lift to drag of the membrane alone (the body's own drag comes from the outline)
+GLIDE_LOAD_MAX = 1.3  # the most lift, in Boop's weights: a gentle climb when fast, never a loop
+G_MPS2 = 9.81
+
+# Flight pose (cluster goal offsets in Boop's body frame: x left, y up, z front)
+POSE_TAU_S = 0.10  # muscle time constant of a pose change
+POSE_POWER_MAX_W = 40.0  # bounded active power, like the body reflexes
+POSE_MAX_OFFSET_M = 0.15  # largest goal offset of one cluster
+SPREAD_TARGETS: dict[int, tuple[float, float, float]] = {
+    # cluster: rest centre in the body frame -> spread centre (arms up and out, legs apart)
+    4: (0.135, 0.230, -0.010),
+    5: (0.215, 0.265, -0.020),
+    6: (-0.135, 0.230, -0.010),
+    7: (-0.215, 0.265, -0.020),
+    8: (0.115, 0.030, -0.010),
+    9: (-0.115, 0.030, -0.010),
+    0: (0.0, 0.340, 0.0),
+}
+SPREAD_GAIN = {0: 0.30, 4: 0.55, 5: 0.65, 6: 0.55, 7: 0.65, 8: 0.50, 9: 0.50}
+TUCK_RELAX_MPS = 3.0  # slower than this, the tuck lets go
+TUCK_FLEX = 0.25  # bones shorten by this part in a full tuck (the curl reflex goes to 0.52; at 0.3 two tets stay flipped)
+
+# The run. It ends when Boop is slow on the ground (no long roll to a stop: the stop of a run to the
+# next launch is 3 s or less), FAIL_END_S after a part gave out, or after RUN_MAX_S.
+REST_SPEED_MPS = 1.5
+REST_HOLD_S = 0.25
+REST_LOW_M = 0.30  # a centre this low is on the floor in any pose (Boop stands at 0.21)
+RUN_MAX_S = 30.0
+FAIL_END_S = 1.2  # time to see the knock-out or the pop before the card
+# A stall ends a run too: no new distance for STALL_S while slower than STALL_SPEED_MPS on the ground,
+# or no new distance for STALL_WALL_S after a hit on the goal that did not break it
+STALL_S = 2.5
+STALL_GAIN_M = 0.5
+STALL_SPEED_MPS = 3.0
+STALL_WALL_S = 1.0
+BOUNCE_MIN_AIR_S = 0.15
+BOUNCE_MIN_SPEED_MPS = 1.0
+MEASURES = ("distance_m", "max_height_m", "top_speed_mps", "air_time_s", "bounces", "peak_force_n")
+
+# The crush of a part: the moving mean of its elastic energy per kilogram over CRUSH_TICKS ticks, plus
+# half the square of the speed that the contacts took from Boop through that part over the same time:
+# the contact impulse on the part's vertices over Boop's whole mass (the launcher's push and a pad's
+# whole-body kick are no hit). A head-first stop from v puts about (1.15 v)^2 / 2 on the head; a flat
+# landing shares it among the parts that touch; a slow stop in foam spreads it over more time.
+CRUSH_TICKS = 3
+CRUSH_WINDOW_S = CRUSH_TICKS / 60.0
+# The tear of a limb: its bone's stretch ratio, held for TEAR_TICKS ticks.
+TEAR_TICKS = 2
+# A part's strain passes these shares of its limit: an event (the part warms from 0.5, the gear
+# sparks from 0.75). The client fades the warmth by itself.
+LOAD_STEPS = (0.5, 0.6, 0.7, 0.75, 0.8, 0.9)
+
+# Objects of the range (test toys that range_place puts on the track)
+FAN = {
+    "kind": "fan",
+    "radius": 2.0,  # m, the column of rising air
+    "height": 14.0,  # m
+    "w0": 55.0,  # m/s at the vent, like a vertical wind tunnel that people fly in (50-80 m/s).
+}
+BOUNCER = {
+    "kind": "bouncer",
+    "half_x": 0.7,  # m
+    "half_z": 0.8,  # m (the lane is 1.6 m wide)
+    "top": 0.14,  # m, the membrane height
+    "restitution": 0.90,  # membrane energy return 0.81 (trampoline)
+    "slip_keep": 0.995,  # tangential speed kept per substep on the membrane
+}
+OBJECT_KINDS = {"fan": FAN, "bouncer": BOUNCER}
+
+# Launchers (docs/RANGE.md section 5). The power of a launcher is its exit speed at a full pull
+# (server/range_progress.py KIT). A launch is a real contact: a plate square to the launch line (the
+# sling's pouch, the cannon's piston) pushes the vertices of Boop's trunk (PUSHED_PARTS). It moves
+# over its stroke L to the launch speed v (the cannon like a released spring, a(s) = (v^2 / L)(1 - s / L);
+# the sling's band with a constant pull, a = v^2 / (2 L)), keeps v until Boop's centre is as fast, and
+# stops. The rest of the body follows by its own elasticity (the head and the limbs lag:
+# a squash and a stretch), so the push loads the trunk: its crush comes from the solver.
+# Sling: v = pull x its top speed over the stroke pull x the band's length (0.5, 0.75, 1.0 m by
+# tier), a long soft stroke. Cannon: v = charge x its top speed over a short fixed stroke, so the
+# crush grows with the square of the charge: a full charge with no chest pad knocks Boop out.
+# The cannon fires Boop head first along the barrel.
+LAUNCHERS = ("sling", "cannon")
+PUSHED_PARTS = ("torso", "pelvis")
+SLING_BAND_M = ((14.0, 0.50), (20.0, 0.75), (26.0, 1.00))  # (top speed, band length) of each tier
+CANNON_STROKE_M = 0.30
+FOLLOW_SHARE = 0.97  # the plate keeps its speed until Boop's centre moves at this share of it
+FOLLOW_MAX_S = 0.15  # and at most this long in all
+LAUNCH_ANGLE_MIN_DEG = -30.0
+LAUNCH_ANGLE_MAX_DEG = 85.0
+PULL_MIN = 0.08  # a shorter pull is no launch
+CANNON_REACH_M = 0.30  # from the launcher's x = 0 (at the trunk's height) to Boop's centre along the barrel
+VOID_RUN_M = 2.0  # a run that went less far is no run (no pay, no card)
+# The dart of a tucked Boop: head first along the flight, by the same bounded righting reflex as the
+# spread, with the tucked planform. A ball has little aerodynamic moment, so it turns slowly when slow.
+DART_AREA_M2 = 0.06
+# The run leaves the rig: past its right end by this much, it ends
+OUT_OF_RIG_M = 4.0
+
+RANGE_EV_START = 1
+RANGE_EV_END = 2
+RANGE_EV_BOUNCE = 3
+RANGE_EV_VOID = 4  # a run under VOID_RUN_M
+RANGE_EV_HIT = 5  # a hit on a goal ended or met it: vec = [piece id, met 0/1, force N], magnitude = force / need
+RANGE_EV_GAVE = 6  # a part gave out: vec = [part index, 1 knock-out / 0 pop, 1 crush / 2 tear], magnitude = strain / limit
+RANGE_EV_LOAD = 7  # a part's strain passed a step of its limit: vec = [part index, strain, limit], magnitude = share
+RANGE_EV_LAUNCHED = 8  # the launcher's plate stopped: vec = Boop's velocity, magnitude = the trunk's crush share
+
+RANGE_COMMANDS = frozenset({
+    "range",
+    "range_hold",
+    "range_again",
+    "range_end",
+    "range_launch",
+    "range_level",
+    "range_kit",
+    "range_place",
+    "range_remove",
+    "range_clear",
+    "range_restore",
+    "range_buy",
+})
+
+# The boosts of the kit in real units (server/range_progress.py boosts, set_kit)
+RANGE_BOOSTS = (*(row["boost"] for row in rp.KIT.values()), *rp.FIXED_BOOSTS, "range_open")
+
+# Room planes that the open range changes: 1 ceiling (open sky, also over the room), 3 right wall (gone).
+# The floor, the left wall and the back and front walls (the sides of the lane) stay at every x.
+OPEN_PLANES = frozenset({1, 3})
+
+
+def plane_party(plane: int) -> int:
+    return 0x10000000 | int(plane)
+
+
+def soft_party(body: int, piece: int) -> int:
+    return 0x30000000 | (int(body) << 16) | int(piece)
+
+
+@dataclass(slots=True)
+class RangeObject:
+    oid: int
+    kind: str
+    x: float  # world x of the centre
+    z: float = 0.0
+
+    def to_json(self) -> dict[str, Any]:
+        return {"id": self.oid, "kind": self.kind, "x": round(self.x, 3), "z": round(self.z, 3)}
+
+
+@dataclass(slots=True)
+class RunState:
+    run_id: int
+    t_start: float
+    start_x: float
+    level: str = ""
+    launcher: str = ""
+    distance_m: float = 0.0
+    max_height_m: float = 0.0
+    top_speed_mps: float = 0.0
+    air_time_s: float = 0.0
+    bounces: int = 0
+    peak_force_n: float = 0.0
+    airborne_s: float = 0.0
+    rest_s: float = 0.0
+    time_s: float = 0.0
+    end: str = ""
+    final_x: float = 0.0
+    prog_m: float = 0.0  # the distance at the last progress (stall rule)
+    stall_s: float = 0.0
+    pull: float = 0.0
+    angle_deg: float = 0.0
+    launch_mps: float = 0.0
+    # The goals
+    goal_hits: int = 0
+    goal_met: bool = False  # all the goals of the rig are met
+    # The body
+    crush: np.ndarray = field(default_factory=lambda: np.zeros(len(rl.PARTS)))  # the peak crush of each part (J/kg)
+    crush_share: np.ndarray = field(default_factory=lambda: np.zeros(len(rl.PARTS)))  # peak crush / limit
+    tear: np.ndarray = field(default_factory=lambda: np.ones(len(rl.PARTS)))  # the peak held stretch of each limb
+    tear_share: np.ndarray = field(default_factory=lambda: np.zeros(len(rl.PARTS)))  # peak held stretch / limit
+    load_step: np.ndarray = field(default_factory=lambda: np.zeros(len(rl.PARTS), dtype=np.int64))
+    gave: list[int] = field(default_factory=list)  # parts that gave out, in order
+    gave_share: dict[int, float] = field(default_factory=dict)  # strain / limit when it gave out
+    gave_how: dict[int, str] = field(default_factory=dict)  # "crush" or "tear"
+    gave_when: dict[int, str] = field(default_factory=dict)  # "launch" or "flight"
+    launch_crush: float = 0.0  # the peak crush share of the trunk during the launch push
+    launch_crush_jkg: float = 0.0  # the same in J/kg
+    launching: bool = True  # the launcher's plate still pushes
+    ko: bool = False
+    fail_s: float = -1.0  # time since the first part gave out (-1: none)
+
+    def measures(self) -> dict[str, float]:
+        return {
+            "distance_m": round(self.distance_m, 3),
+            "max_height_m": round(self.max_height_m, 3),
+            "top_speed_mps": round(self.top_speed_mps, 3),
+            "air_time_s": round(self.air_time_s, 3),
+            "bounces": int(self.bounces),
+            "peak_force_n": round(self.peak_force_n, 1),
+        }
+
+
+@dataclass(slots=True)
+class AirReport:
+    """The air force of the last tick (tests and the HUD read it)."""
+
+    force: np.ndarray = field(default_factory=lambda: np.zeros(3))  # N, total
+    drag_n: float = 0.0
+    lift_n: float = 0.0
+    speed_mps: float = 0.0  # speed of the centre relative to the air
+    area_m2: float = 0.0  # windward area projected on the plane square to the flow
+    steer_nm: float = 0.0
+    glide_n: float = 0.0  # lift of the glide membrane
+    glide_force: np.ndarray = field(default_factory=lambda: np.zeros(3))  # N, the membrane's lift and drag (not in `force`)
+    u: np.ndarray = field(default_factory=lambda: np.array([1.0, 0.0, 0.0]))  # flow direction (body vs air)
+
+
+class RangeWorld:
+    """State of the Range for one backend. All methods run on the simulation thread."""
+
+    def __init__(self, room_min: np.ndarray, room_max: np.ndarray) -> None:
+        self.room_min = np.asarray(room_min, dtype=np.float32).copy()
+        self.room_max = np.asarray(room_max, dtype=np.float32).copy()
+        self.open_x = float(self.room_max[0])
+        self.on = False
+        self.objects: dict[int, RangeObject] = {}  # the level's fans and bouncers, and test objects
+        self._next_oid = 1
+        self.hold = False
+        self.spread = 0.0
+        self.tuck = 0.0
+        self.phase = "off"  # off | room | flight | tally
+        self.run: RunState | None = None
+        self.last_run: dict[str, Any] | None = None
+        self.best: dict[str, float] = {}
+        self.runs_done = 0
+        self.kit: dict[str, float] = rp.boosts({}, 0)  # the kit in real units (set_kit)
+        self.wallet = RangeWallet()  # the one money of the game (server/range_wallet.py)
+        self.kit_levels: dict[str, int] = {}  # the test kit (range_kit)
+        self.level_idx = 0
+        self.launcher = "sling"
+        self.pieces = RangeRig()  # the rig on the shared piece engine (server/range_pieces.py)
+        self.best_goal: dict[str, float] = {}  # "stage/piece" -> the hardest hit (the bar's mark, N)
+        self.limp = False  # knocked out: no flight pose
+        self._t_sub = 0.0  # time of the substeps (the barriers' window)
+        self._vcom_prev = np.zeros(3, dtype=np.float64)
+        self._record: dict[str, Any] | None = None  # the record of the last run (take_run_record)
+        self._void_reset = False
+        self._mass_kg = 5.76  # Boop's mass; set from the asset
+        self._w_com: np.ndarray | None = None
+        self._next_run_id = 1
+        self.scene_dirty = False
+        self.events: list[Any] = []
+        self.air = AirReport()
+        # Crush and tear (docs/RANGE.md section 6)
+        self._vpart: np.ndarray | None = None  # (N,) part index of each vertex
+        self._part_mass = np.ones(len(rl.PARTS))
+        self._vmass64: np.ndarray | None = None
+        self._u_sum = np.zeros(len(rl.PARTS))  # elastic energy per kg summed over the substeps of this tick
+        self._u_n = 0
+        self._u_ring: deque[tuple[np.ndarray, int]] = deque()
+        # (time, contact impulse on each part) of each substep in the last CRUSH_WINDOW_S (N s)
+        self._dv_ring: deque[tuple[float, np.ndarray]] = deque()
+        self._dv_tick = np.zeros(len(rl.PARTS))  # the most speed taken through each part in this tick (m/s)
+        self._v_before: np.ndarray | None = None
+        self._kick_before = np.zeros(3)
+        self.part_elastic = np.zeros(len(rl.PARTS))
+        self.part_dv = np.zeros(len(rl.PARTS))
+        self.part_crush = np.zeros(len(rl.PARTS))  # the crush of each part now (J/kg, moving mean)
+        self._limb_bones: list[tuple[int, int, int, float]] = []  # (root cluster, end cluster, part, rest length)
+        self._stretch_ring: deque[np.ndarray] = deque()
+        self.part_tear = np.ones(len(rl.PARTS))  # the held stretch of each limb now (1 for the core)
+        self._piston: dict[str, Any] | None = None  # the launch push in progress
+        # Per-tick caches (allocated when the asset is known)
+        self._asset: Any = None
+        self._acc_air: np.ndarray | None = None  # (N, 3) m/s^2 of the air on every vertex
+        self._air_active = False
+        self._steer_dv: np.ndarray | None = None  # (n_tet, 3) m/s per substep (a pure rotation)
+        self._steer_active = False
+        self._touch_prev = True
+        self._com = np.zeros(3, dtype=np.float64)
+        self._vcom = np.zeros(3, dtype=np.float64)
+        self.last_split = 1
+        self.max_split = 1
+        self._w_com32: np.ndarray | None = None
+        self.muscle_work_j = 0.0  # positive work of the flight pose so far (tests read it)
+        self.pose_enabled = True  # False: a passive Boop with no flight pose (measurements of the physics alone)
+        self._air_tick = 0
+        self._air_fresh = False
+        self._wm_rows: dict[int, np.ndarray] = {}
+        self._build_level()
+
+    # ------------------------------------------------------------------
+    # Asset
+    # ------------------------------------------------------------------
+
+    def bind_asset(self, asset: Any) -> None:
+        if self._asset is asset:
+            return
+        self._asset = asset
+        tris = np.asarray(asset.surf_tris, dtype=np.int64)
+        self._t0 = tris[:, 0]
+        self._t1 = tris[:, 1]
+        self._t2 = tris[:, 2]
+        self._tri_flat = tris.reshape(-1)
+        self._tris = tris
+        self._idx9 = (tris[:, :, None] * 3 + np.arange(3)[None, None, :]).reshape(-1)
+        self._n_surf = int(len(asset.surf_vert_ids))
+        self._surf_ids = np.asarray(asset.surf_vert_ids, dtype=np.int64)
+        # The air acts through the material: the force on a face goes to the shape-matching
+        # clusters that the face belongs to (membership w, a partition of 1 at each vertex) and is
+        # spread over each cluster's mass. A face moves with the velocity of its clusters.
+        n_p = asset.n_part_clusters
+        m64 = np.asarray(asset.vert_mass, dtype=np.float64)
+        wn = np.asarray(asset.Wm_norm_T[:n_p], dtype=np.float64)  # (P, N): m_j w_jk / M_k
+        w = wn * np.asarray(asset.cluster_mass, dtype=np.float64)[:, None] / m64[None, :]  # (P, N)
+        w /= np.maximum(1e-12, w.sum(axis=0, keepdims=True))
+        w_surf = w[:, self._surf_ids].T  # (n_surf, P)
+        self._A_tri = np.ascontiguousarray(
+            (w_surf[tris[:, 0]] + w_surf[tris[:, 1]] + w_surf[tris[:, 2]]) / 3.0, dtype=np.float32
+        )  # (T, P)
+        self._wn32 = np.ascontiguousarray(wn, dtype=np.float32)  # cluster velocity V_k = wn @ vel
+        self._G = np.ascontiguousarray((wn / m64[None, :]).T, dtype=np.float32)  # (N, P): accel = G @ F_k
+        self._acc_air = np.zeros((len(m64), 3), dtype=np.float32)
+        self._w_com = np.asarray(asset.Wm_norm_T[asset.n_part_clusters], dtype=np.float64)
+        self._mass_kg = float(np.sum(np.asarray(asset.vert_mass, dtype=np.float64)))
+        self._w_com32 = np.ascontiguousarray(asset.Wm_norm_T[asset.n_part_clusters], dtype=np.float32)
+        m = np.asarray(asset.vert_mass, dtype=np.float64)
+        self._colw = {
+            int(pid): (m @ np.asarray(W, dtype=np.float64)[:, :n_p]).astype(np.float32)
+            for pid, W in asset.W_fused_presets.items()
+        }
+        self._wm_rows = {
+            int(pid): np.ascontiguousarray((np.asarray(W, dtype=np.float64)[:, :n_p] * m[:, None]).T, dtype=np.float32)
+            for pid, W in asset.W_fused_presets.items()
+        }
+        # The part of each vertex: the most common part of its tets (as the solver's own clusters)
+        votes = np.zeros((len(m64), len(asset.part_names)), dtype=np.float32)
+        tets = np.asarray(asset.tets)
+        for col in range(4):
+            np.add.at(votes, (tets[:, col], np.asarray(asset.tet_part)), 1.0)
+        part_of_name = np.array([rl.PARTS.index(n) if n in rl.PARTS else 1 for n in asset.part_names], dtype=np.int64)
+        self._vpart = part_of_name[votes.argmax(axis=1)]
+        self.surf_part = self._vpart[self._surf_ids].astype(np.int64)
+        self._pushed = np.nonzero(np.isin(self._vpart, [rl.PARTS.index(p) for p in PUSHED_PARTS]))[0]
+        self._vmass64 = m64
+        self._part_mass = np.maximum(1e-6, np.bincount(self._vpart, weights=m64, minlength=len(rl.PARTS)))
+        self._wc32 = np.ascontiguousarray(asset.Wm_norm_T[:n_p], dtype=np.float32)
+        # The part of each cluster (by mass), and the limb bones: a bone whose child cluster is in an
+        # arm or a leg (the upper arms, the hands and the legs)
+        cl_part = [
+            int(np.argmax(np.bincount(self._vpart, weights=np.asarray(asset.Wm_norm_T[k], dtype=np.float64), minlength=len(rl.PARTS))))
+            for k in range(n_p)
+        ]
+        # A limb's chain: from the cluster it hangs on (the shoulder or the hip) to its last cluster
+        rc = np.asarray(asset.cluster_rest_centers, dtype=np.float64)
+        self._limb_bones = []
+        bones = [(int(asset.bone_p[b]), int(asset.bone_c[b])) for b in range(len(asset.bone_p))]
+        for part in range(len(rl.PARTS)):
+            if rl.PARTS[part] not in rl.TEAR_LIMIT:
+                continue
+            limb = [(pa, ch) for pa, ch in bones if cl_part[ch] == part]
+            if not limb:
+                continue
+            parents = {pa for pa, _ in limb}
+            root = next(pa for pa, ch in limb if cl_part[pa] != part)
+            end = next(ch for _, ch in limb if ch not in parents)
+            self._limb_bones.append((root, end, part, float(np.linalg.norm(rc[end] - rc[root]))))
+
+    # ------------------------------------------------------------------
+    # The level
+    # ------------------------------------------------------------------
+
+    @property
+    def open(self) -> bool:
+        return self.on
+
+    def level_row(self) -> dict[str, Any]:
+        return rl.level(self.level_idx)
+
+    def levels_open(self) -> int:
+        return max(1, min(rl.level_count(), int(self.kit.get("range_open", 1.0))))
+
+    def rig_origin(self) -> tuple[float, float]:
+        """World x and y of the rig's x = 0, y = 0."""
+        return self.open_x + rl.RIG_GAP_M, float(self.room_min[1])
+
+    def launch_point(self) -> np.ndarray:
+        """World x, y of the launcher's x = 0 at the stage's ledge."""
+        ox, oy = self.rig_origin()
+        lp = self.level_row().get("launch", [0.0, 0.0])
+        return np.array([ox + float(lp[0]), oy + float(lp[1])])
+
+    def _build_level(self) -> None:
+        """The rig of the stage, fresh (a broken barrier stands again)."""
+        ox, oy = self.rig_origin()
+        row = self.level_row()
+        if self.on:
+            self.pieces.build(row.get("pieces", []), ox, oy, row.get("size", [20.0, 6.0]))
+        else:
+            self.pieces = RangeRig()  # no rig while the Range is off: the room keeps its own kinds only
+        self.objects = {k: o for k, o in self.objects.items() if o.oid > 0}
+
+    def goal_next(self) -> Any:
+        """The first goal that is not met (the run card names it)."""
+        for pc in self.pieces.goals():
+            if not pc.met:
+                return pc
+        return None
+
+    def goal_share(self) -> float:
+        """The share of the rig's goals reached: met goals, plus the best hit on the next over its need."""
+        goals = self.pieces.goals()
+        if not goals:
+            return 0.0
+        met = sum(1 for pc in goals if pc.met)
+        nxt = self.goal_next()
+        frac = 0.0 if nxt is None else min(1.0, nxt.best_n / max(1.0, nxt.need_n))
+        return min(1.0, (met + frac) / len(goals))
+
+    # ------------------------------------------------------------------
+    # The kit in real units
+    # ------------------------------------------------------------------
+
+    def power_mps(self, launcher: str | None = None) -> float:
+        """Exit speed (m/s) of a full pull with the launcher (0: not owned)."""
+        key = {"sling": "range_sling_mps", "cannon": "range_cannon_mps"}.get(launcher or self.launcher, "range_sling_mps")
+        return max(0.0, min(BODY_SPEED_MAX_MPS, float(self.kit.get(key, 0.0))))
+
+    def launch_speed_max(self) -> float:
+        return max(1.0, self.power_mps("sling"))
+
+    def launchers(self) -> list[str]:
+        return [k for k in LAUNCHERS if self.power_mps(k) > 0.0]
+
+    def pull_length_m(self) -> float:
+        """The sling's band length (its stroke at a full pull): longer with a better band."""
+        v = self.power_mps("sling")
+        xs = [a for a, _ in SLING_BAND_M]
+        ys = [b for _, b in SLING_BAND_M]
+        return float(np.interp(v, xs, ys))
+
+    def stroke_m(self, launcher: str, pull: float) -> float:
+        if launcher == "cannon":
+            return CANNON_STROKE_M
+        return max(0.05, pull * self.pull_length_m())
+
+    def gear(self, part: str) -> float:
+        return max(1.0, float(self.kit.get(rl.PART_GEAR[part], 1.0)))
+
+    def limits(self) -> np.ndarray:
+        """The crush limit of each part now (J/kg): its bare limit times the factor of its gear."""
+        return np.array([float(rl.PART_LIMIT_JKG[p]) * self.gear(p) for p in rl.PARTS])
+
+    def tear_limits(self) -> np.ndarray:
+        """The tear limit of each part now (stretch ratio; no limit for the core). Kneepads raise the legs'."""
+        out = np.full(len(rl.PARTS), np.inf)
+        for i, p in enumerate(rl.PARTS):
+            if p in rl.TEAR_LIMIT:
+                out[i] = float(rl.TEAR_LIMIT[p]) * (self.gear(p) if p.startswith("leg") else 1.0)
+        return out
+
+    def sync_kit(self) -> None:
+        """The wallet's kit (a buy, a restore, a stage cleared). The test hook range_kit sets it in between."""
+        self.set_kit(self.wallet.boosts())
+
+    def set_kit(self, boosts: dict[str, float]) -> None:
+        """A kit in real units, clamped to the stand-in's limits."""
+        for k in RANGE_BOOSTS:
+            v = boosts.get(k)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
+                if k.endswith("_mps"):
+                    self.kit[k] = max(0.0, min(BODY_SPEED_MAX_MPS, float(v)))
+                elif k == "range_open":
+                    self.kit[k] = max(1.0, min(float(rl.level_count()), float(v)))
+                else:
+                    self.kit[k] = max(1.0, min(10.0, float(v)))
+        if self.launcher not in self.launchers():
+            self.launcher = "sling"
+        self.scene_dirty = True
+
+    def surface_params(self, restitution: float, friction: float, com_x: float) -> tuple[float, float]:
+        """Restitution and friction of the room planes (the track's floor is the room's own floor)."""
+        return restitution, friction
+
+    def kit_json(self) -> dict[str, Any]:
+        lim = self.limits()
+        tl = self.tear_limits()
+        return {
+            "levels": dict(self.kit_levels),
+            "launch_speed_max_mps": round(self.launch_speed_max(), 2),
+            "power_mps": {k: round(self.power_mps(k), 2) for k in LAUNCHERS},
+            "pull_length_m": round(self.pull_length_m(), 3),
+            "gear": {k: round(float(v), 3) for k, v in self.kit.items() if k.startswith("range_gear_")},
+            "limits": {p: round(float(lim[i]), 1) for i, p in enumerate(rl.PARTS)},
+            "tear_limits": {p: round(float(tl[i]), 3) for i, p in enumerate(rl.PARTS) if math.isfinite(float(tl[i]))},
+        }
+
+    # ------------------------------------------------------------------
+    # Geometry of the open room
+    # ------------------------------------------------------------------
+
+    def room_plane_hits(self, plane_id: int, pos: np.ndarray, hit_idx: np.ndarray) -> np.ndarray:
+        """The vertices that a room plane still holds when the right wall is open."""
+        if plane_id in OPEN_PLANES:
+            return hit_idx[:0]
+        return hit_idx
+
+    def prop_plane_active(self, plane_id: int, prop_pos: np.ndarray) -> bool:
+        return plane_id not in OPEN_PLANES
+
+    def contact_box(self, room_min: np.ndarray, room_max: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The safety box of positions (open to +x and up when the Range is on)."""
+        if not self.on:
+            return room_min, room_max
+        lo = np.array([room_min[0], room_min[1], room_min[2]], dtype=np.float32)
+        hi = np.array([1e7, 1e6, room_max[2]], dtype=np.float32)
+        return lo, hi
+
+    # ------------------------------------------------------------------
+    # Crush and tear
+    # ------------------------------------------------------------------
+
+    def strain_sample(self, body: Any, err: np.ndarray, omega0: float) -> None:
+        """Hook of the solver, once per substep: err = goal - position of every vertex (the
+        shape-matching error). Adds the elastic energy per kilogram of each part to the tick's sum."""
+        if not self.on or body.body_id != 0 or self.phase != "flight" or self._vpart is None or self._vmass64 is None:
+            return
+        e2 = np.einsum("ij,ij->i", err, err).astype(np.float64)
+        e_part = np.bincount(self._vpart, weights=self._vmass64 * e2, minlength=len(rl.PARTS))
+        self._u_sum += (0.5 * float(omega0) * float(omega0)) * e_part / self._part_mass
+        self._u_n += 1
+
+    def contacts_begin(self, body: Any, vel: np.ndarray) -> None:
+        """Hook of the solver, once per substep before the contacts: the velocity of every vertex."""
+        if not self.on or body.body_id != 0 or self.phase != "flight" or self._vpart is None:
+            self._v_before = None
+            return
+        if self._v_before is None or self._v_before.shape != vel.shape:
+            self._v_before = vel.copy()
+        else:
+            np.copyto(self._v_before, vel)
+        self._kick_before = self.pieces.kick_total()
+
+    def contacts_end(self, body: Any, vel: np.ndarray) -> None:
+        """Hook of the solver, once per substep after the contacts (room planes, the rig's pieces, the
+        room's pieces): the contact impulse on each part, less the launcher's push and the pads' kicks."""
+        vb = self._v_before
+        if vb is None or body.body_id != 0 or self._vpart is None or self._vmass64 is None:
+            return
+        self._v_before = None
+        m = self._vmass64
+        n_p = len(rl.PARTS)
+        dv = (vel - vb).astype(np.float64)
+        j = np.empty((n_p, 3))
+        for k in range(3):
+            j[:, k] = np.bincount(self._vpart, weights=m * dv[:, k], minlength=n_p)
+        kick = self.pieces.kick_total() - self._kick_before
+        if np.any(kick):
+            j -= self._part_mass[:, None] * kick[None, :]
+        t = self._t_sub
+        ring = self._dv_ring
+        ring.append((t, j))
+        while ring and ring[0][0] <= t - CRUSH_WINDOW_S:
+            ring.popleft()
+        tot = np.zeros((n_p, 3))
+        for _, jj in ring:
+            tot += jj
+        took = np.sqrt(np.einsum("ij,ij->i", tot, tot)) / max(1e-6, self._mass_kg)
+        np.maximum(self._dv_tick, took, out=self._dv_tick)
+
+    def _strain_tick(self, body: Any) -> None:
+        """The crush (moving mean over CRUSH_TICKS ticks) and the held tear of each part now."""
+        self._u_ring.append((self._u_sum.copy(), self._u_n))
+        while len(self._u_ring) > CRUSH_TICKS:
+            self._u_ring.popleft()
+        tot = np.zeros(len(rl.PARTS))
+        n = 0
+        for s, k in self._u_ring:
+            tot += s
+            n += k
+        # Elastic energy per kg (moving mean) plus half the square of the hardest speed change in the window
+        self.part_elastic = tot / max(1, n)
+        self.part_dv = self._dv_tick.copy()
+        self.part_crush = self.part_elastic + 0.5 * self.part_dv * self.part_dv
+        self._u_sum[:] = 0.0
+        self._u_n = 0
+        self._dv_tick[:] = 0.0
+        # Tear: the stretch of each limb's chain from the cluster centres (relative to one vertex: exact far away)
+        x_ref = body.pos[0]
+        c = (self._wc32 @ (body.pos - x_ref[None, :])).astype(np.float64)
+        st = np.ones(len(rl.PARTS))
+        for pa, ch, part, l0 in self._limb_bones:
+            lam = float(np.linalg.norm(c[ch] - c[pa])) / max(1e-6, l0)
+            st[part] = max(st[part], lam)
+        self._stretch_ring.append(st)
+        while len(self._stretch_ring) > TEAR_TICKS:
+            self._stretch_ring.popleft()
+        held = self._stretch_ring[0].copy()
+        for s in self._stretch_ring:
+            held = np.minimum(held, s)
+        self.part_tear = held if len(self._stretch_ring) >= TEAR_TICKS else np.ones(len(rl.PARTS))
+
+    def _reset_loads(self) -> None:
+        self._u_sum[:] = 0.0
+        self._u_n = 0
+        self._dv_tick[:] = 0.0
+        self._dv_ring.clear()
+        self._v_before = None
+        self._u_ring.clear()
+        self._stretch_ring.clear()
+        self.part_crush = np.zeros(len(rl.PARTS))
+        self.part_tear = np.ones(len(rl.PARTS))
+
+    # ------------------------------------------------------------------
+    # Wind of the objects
+    # ------------------------------------------------------------------
+
+    def wind_at(self, pts: np.ndarray) -> np.ndarray | None:
+        """Air velocity (m/s) at points (N, 3), or None when the air is still everywhere."""
+        fans = [o for o in self.objects.values() if o.kind == "fan"]
+        if not fans:
+            return None
+        w = None
+        for o in fans:
+            dx = pts[:, 0] - o.x
+            if float(np.min(np.abs(dx))) > FAN["radius"]:
+                continue
+            dz = pts[:, 2] - o.z
+            r2 = (dx * dx + dz * dz) / (FAN["radius"] ** 2)
+            prof = np.clip(1.0 - r2, 0.0, None) * np.clip(1.0 - pts[:, 1] / FAN["height"], 0.0, 1.0)
+            if not np.any(prof > 0.0):
+                continue
+            if w is None:
+                w = np.zeros_like(pts)
+            w[:, 1] += FAN["w0"] * prof
+        return w
+
+    # ------------------------------------------------------------------
+    # The air force of one tick
+    # ------------------------------------------------------------------
+
+    def cluster_vel(self, vel: np.ndarray) -> np.ndarray:
+        """Velocity of each part cluster (P, 3) from the vertex velocities (N, 3)."""
+        return self._wn32 @ np.asarray(vel, dtype=np.float32)
+
+    def air_forces(self, spos: np.ndarray, vel: np.ndarray) -> tuple[np.ndarray, AirReport]:
+        """Air force (N) on each part cluster (P, 3) for the surface positions and the vertex velocities.
+
+        Positions may be far from the origin: the sums use positions relative to the first
+        surface vertex, in float32 (the solver's own precision).
+        """
+        x_ref = np.asarray(spos[0], dtype=np.float64)
+        rel = (np.asarray(spos, dtype=np.float64) - x_ref[None, :]).astype(np.float32)
+        P = np.take(rel.reshape(-1), self._idx9).reshape(-1, 3, 3)  # (T, 3, 3)
+        p0 = P[:, 0]
+        e1 = P[:, 1] - p0
+        e2 = P[:, 2] - p0
+        c = np.cross(e1, e2)
+        c *= np.float32(0.5)  # outward vector area
+        v = self._A_tri @ self.cluster_vel(vel)  # (T, 3) face velocity
+        cent = p0 + (e1 + e2) * np.float32(1.0 / 3.0)
+        if self.objects:
+            wind = self.wind_at(cent.astype(np.float64) + x_ref[None, :])
+            if wind is not None:
+                v = v - wind.astype(np.float32)
+        cv = np.einsum("ij,ij->i", c, v)
+        np.maximum(cv, 0.0, out=cv)
+        vmag = np.sqrt(np.einsum("ij,ij->i", v, v))
+        cmag = np.sqrt(np.einsum("ij,ij->i", c, c))
+        np.maximum(cmag, np.float32(1e-12), out=cmag)
+        # Relative velocity of the body as a whole (area-weighted mean of the faces)
+        vb = (cmag @ v).astype(np.float64) / max(1e-12, float(cmag.sum()))
+        sp = float(np.linalg.norm(vb))
+        u = vb / sp if sp > 1e-6 else None
+        if u is not None:
+            cv *= self._exposed(cent, cv, u)  # faces behind other faces get no pressure
+        s = cv * vmag / cmag
+        s *= np.float32(-0.5 * RHO_AIR * CP_MAX)
+        F = c * s[:, None]  # (T, 3) N
+        f_k = self._A_tri.T @ F  # (P, 3)
+        rep = AirReport()
+        ftot = F.sum(axis=0).astype(np.float64)
+        rep.force = ftot
+        rep.speed_mps = sp
+        if u is not None:
+            rep.u = u
+            rep.drag_n = float(-np.dot(ftot, u))
+            rep.lift_n = float(np.linalg.norm(ftot + rep.drag_n * u))
+            rep.area_m2 = float(np.sum(cv)) / max(sp, 1e-9)
+        return f_k, rep
+
+    def _exposed(self, cent: np.ndarray, cv: np.ndarray, u: np.ndarray) -> np.ndarray:
+        """1 for a windward face that the oncoming air reaches, 0 for a face in the shadow of another."""
+        out = np.zeros(len(cv), dtype=np.float32)
+        wi = np.nonzero(cv > 0.0)[0]
+        if len(wi) == 0:
+            return out
+        a = np.array([1.0, 0.0, 0.0]) if abs(u[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+        b1 = np.cross(u, a)
+        b1 /= np.linalg.norm(b1)
+        b2 = np.cross(u, b1)
+        basis = np.stack([b1, b2, u], axis=1).astype(np.float32)  # (3, 3)
+        q = cent[wi] @ basis  # (k, 3): plane coordinates and depth (larger = farther upstream)
+        inv = np.float32(1.0 / SHADOW_CELL_M)
+        i1 = ((q[:, 0] - q[:, 0].min()) * inv).astype(np.int64)
+        i2 = ((q[:, 1] - q[:, 1].min()) * inv).astype(np.int64)
+        key = i1 * (int(i2.max()) + 1) + i2
+        dmax = np.full(int(key.max()) + 1, -np.inf, dtype=np.float32)
+        np.maximum.at(dmax, key, q[:, 2])
+        out[wi] = q[:, 2] >= dmax[key] - np.float32(SHADOW_DEPTH_M)
+        return out
+
+    # ------------------------------------------------------------------
+    # Hooks: per tick
+    # ------------------------------------------------------------------
+
+    def tick_begin(self, tb: Any, asset: Any, dt_tick: float, sim_time: float) -> None:
+        """Pose levels, the tick's air force and the steering couple (Range on only)."""
+        self.events = []
+        self.set_room(tb._room_min, tb._room_max)
+        self.pieces.tick(tb, dt_tick, sim_time)
+        if self._void_reset:
+            self._void_reset = False
+            if self.on:
+                self.reset_body(tb)
+                self.spread = 0.0
+                self.tuck = 0.0
+        self._steer_active = False
+        self.last_split = 1
+        if not self.on or not tb._bodies or dt_tick <= 0.0:
+            self._air_active = False
+            self._air_fresh = False
+            return
+        self.bind_asset(asset)
+        body = tb._bodies[0]
+        # Centre and its velocity, summed relative to one vertex (exact far from the origin)
+        x_ref = body.pos[0]
+        self._com = (self._w_com32 @ (body.pos - x_ref[None, :])).astype(np.float64) + x_ref.astype(np.float64)
+        self._vcom = (self._w_com32 @ body.vel).astype(np.float64)
+
+        # Pose levels: during a run the player picks the pose (not while the launcher pushes);
+        # otherwise the pose fades out
+        if self.phase == "flight" and self.pose_enabled and not self.limp and self._piston is None:
+            # The tuck is for the air and the bounce: slow (on the ground or at the top of an arc),
+            # Boop lets go, so that a tumbled body can take its shape back
+            settled = float(np.linalg.norm(self._vcom)) < TUCK_RELAX_MPS and (
+                body.touching_support or float(self._com[1]) - float(self.room_min[1]) < REST_LOW_M + 0.15
+            )
+            spread_tgt = 1.0 if self.hold else 0.0
+            tuck_tgt = 0.0 if (self.hold or settled) else 1.0
+        else:
+            spread_tgt = 0.0
+            tuck_tgt = 0.0
+        k = 1.0 - math.exp(-dt_tick / POSE_TAU_S)
+        self.spread += (spread_tgt - self.spread) * k
+        self.tuck += (tuck_tgt - self.tuck) * k
+        if self.spread < 1e-3:
+            self.spread = 0.0
+        if self.tuck < 1e-3:
+            self.tuck = 0.0
+
+        # Air force on the surface: computed every AIR_EVERY_TICKS ticks, held in between
+        moving = float(np.linalg.norm(self._vcom)) > AIR_MIN_SPEED or (
+            self.objects and any(o.kind == "fan" for o in self.objects.values())
+        )
+        if not moving:
+            self._air_active = False
+            self._air_fresh = False
+            self.air = AirReport()
+        else:
+            self._air_tick += 1
+            if self._air_tick >= AIR_EVERY_TICKS or not self._air_fresh:
+                self._air_tick = 0
+                self._air_fresh = True
+                f_k, rep = self.air_forces(body.pos[self._surf_ids], body.vel)
+                self.air = rep
+                self._air_active = rep.speed_mps > AIR_MIN_SPEED or float(np.abs(rep.force).max()) > 0.02
+                if self._air_active:
+                    assert self._acc_air is not None
+                    np.matmul(self._G, f_k.astype(np.float32), out=self._acc_air)
+                    if self.phase == "flight" and self.spread > 0.05 and not body.touching_support:
+                        self._add_glide(body, asset)
+
+        # Steering in the air: a spread Boop rights himself belly down, a tucked one darts head first
+        if (
+            self.phase == "flight"
+            and self._piston is None
+            and not self.limp
+            and not body.touching_support
+            and self.air.speed_mps > STEER_MIN_SPEED
+        ):
+            if self.spread > 0.5:
+                self._compute_steer(body, asset, dt_tick)
+            elif self.tuck > 0.5:
+                self._compute_steer(body, asset, dt_tick, dart=True)
+
+    def _add_glide(self, body: Any, asset: Any) -> None:
+        """Add the glide membrane's lift and drag to the air acceleration (same on every vertex)."""
+        wind = self.wind_at(self._com[None, :])
+        va = self._vcom - (wind[0] if wind is not None else 0.0)
+        sp = float(np.linalg.norm(va))
+        if sp < STEER_MIN_SPEED:
+            return
+        u = va / sp
+        up = np.array([0.0, 1.0, 0.0])
+        front = np.asarray(body.core_rot, dtype=np.float64)[:, 2]  # Boop's front (face and belly)
+        belly_down = min(1.0, max(0.0, -float(front @ up)) / 0.7)  # full lift within 45 deg of belly down
+        ldir = up - float(up @ u) * u  # square to the flight path, in the vertical plane
+        ln = float(np.linalg.norm(ldir))
+        mass = float(np.sum(asset.vert_mass))
+        # Trim: when fast, Boop flattens the skin to the flight path (as gliders do), so the lift
+        # never passes GLIDE_LOAD_MAX x its weight.
+        lift_cap = GLIDE_LOAD_MAX * mass * G_MPS2
+        lift = min(0.5 * RHO_AIR * sp * sp * GLIDE_AREA_M2 * GLIDE_CL, lift_cap)
+        lift *= float(self.spread) * belly_down
+        if ln < 0.2 or lift <= 0.0:  # flying straight up or down: no glide
+            return
+        f = lift * (ldir / ln) - (lift / GLIDE_LD) * u
+        assert self._acc_air is not None
+        self._acc_air += (f / mass).astype(np.float32)[None, :]
+        self.air.glide_n = lift
+        self.air.glide_force = f
+
+    def _compute_steer(self, body: Any, asset: Any, dt_tick: float, dart: bool = False) -> None:
+        """The righting reflex in the air: a couple on the body, bounded by the air's own moment.
+
+        Spread: belly down, the head along the heading, nose up GLIDE_PITCH_DEG.
+        Dart (a tuck): the head along the flight path (the roll stays free).
+        """
+        if dart:
+            self._compute_dart(body, asset, dt_tick)
+            return
+        pos = body.pos.astype(np.float64)
+        r = pos - self._com[None, :]
+        m = np.asarray(asset.vert_mass, dtype=np.float64)
+        vrel = body.vel.astype(np.float64) - self._vcom[None, :]
+        L = (m[:, None] * np.cross(r, vrel)).sum(axis=0)
+        inertia = float(np.dot(m, np.einsum("ij,ij->i", r, r))) * (2.0 / 3.0) + 1e-4
+        omega = L / inertia
+        wind = self.wind_at(self._com[None, :])
+        va = self._vcom - (wind[0] if wind is not None else 0.0)
+        sp = float(np.linalg.norm(va))
+        if sp < STEER_MIN_SPEED:
+            return
+        up = np.array([0.0, 1.0, 0.0])
+        R = np.asarray(body.core_rot, dtype=np.float64)
+        # The righting reflex of gliders and skydivers: belly down, head along the horizontal
+        # heading, nose up by GLIDE_PITCH_DEG.
+        h = np.array([va[0], 0.0, va[2]])
+        hn = float(np.linalg.norm(h))
+        if hn < 0.3 * sp:  # the air is mostly vertical: keep the head's own heading
+            h = R[:, 1] - float(R[:, 1] @ up) * up
+            hn = float(np.linalg.norm(h))
+            if hn < 1e-3:
+                h = np.array([1.0, 0.0, 0.0])
+                hn = 1.0
+        h = h / hn
+        th = math.radians(GLIDE_PITCH_DEG)
+        e_head = math.cos(th) * h + math.sin(th) * up
+        e_front = math.sin(th) * h - math.cos(th) * up  # Boop's front (face and belly) faces down
+        e_left = np.cross(e_head, e_front)
+        R_t = np.stack([e_left, e_head, e_front], axis=1)
+        R_err = R_t @ R.T
+        theta = _rotvec(R_err)
+        tau = inertia * (STEER_OMEGA * STEER_OMEGA * theta - 2.0 * STEER_OMEGA * omega)
+        q = 0.5 * RHO_AIR * sp * sp
+        tau_max = q * STEER_AREA_M2 * STEER_CHORD_M * STEER_CM_MAX
+        tn = float(np.linalg.norm(tau))
+        if tn > tau_max:
+            tau *= tau_max / tn
+        self.air.steer_nm = float(np.linalg.norm(tau))
+        n_sub = max(1, int(round(dt_tick / (1.0 / 300.0))))
+        d_omega = tau / inertia * (dt_tick / n_sub)
+        self._steer_dv = np.cross(np.broadcast_to(d_omega, r.shape), r).astype(np.float32)
+        self._steer_active = True
+
+    def _compute_dart(self, body: Any, asset: Any, dt_tick: float) -> None:
+        pos = body.pos.astype(np.float64)
+        r = pos - self._com[None, :]
+        m = np.asarray(asset.vert_mass, dtype=np.float64)
+        vrel = body.vel.astype(np.float64) - self._vcom[None, :]
+        L = (m[:, None] * np.cross(r, vrel)).sum(axis=0)
+        inertia = float(np.dot(m, np.einsum("ij,ij->i", r, r))) * (2.0 / 3.0) + 1e-4
+        omega = L / inertia
+        wind = self.wind_at(self._com[None, :])
+        va = self._vcom - (wind[0] if wind is not None else 0.0)
+        sp = float(np.linalg.norm(va))
+        if sp < STEER_MIN_SPEED:
+            return
+        u = va / sp
+        head = np.asarray(body.core_rot, dtype=np.float64)[:, 1]
+        axis = np.cross(head, u)
+        sn = float(np.linalg.norm(axis))
+        cs = float(head @ u)
+        ang = math.atan2(sn, cs)
+        if sn < 1e-6:
+            theta = np.zeros(3) if cs > 0.0 else np.array([0.0, 0.0, math.pi])
+        else:
+            theta = axis / sn * ang
+        # Damp only the turn of the head axis (the roll about the flight path stays free)
+        omega_t = omega - float(omega @ head) * head
+        tau = inertia * (STEER_OMEGA * STEER_OMEGA * theta - 2.0 * STEER_OMEGA * omega_t)
+        q = 0.5 * RHO_AIR * sp * sp
+        tau_max = q * DART_AREA_M2 * STEER_CHORD_M * STEER_CM_MAX
+        tn = float(np.linalg.norm(tau))
+        if tn > tau_max:
+            tau *= tau_max / tn
+        self.air.steer_nm = float(np.linalg.norm(tau))
+        n_sub = max(1, int(round(dt_tick / (1.0 / 300.0))))
+        d_omega = tau / inertia * (dt_tick / n_sub)
+        self._steer_dv = np.cross(np.broadcast_to(d_omega, r.shape), r).astype(np.float32)
+        self._steer_active = True
+
+    # ------------------------------------------------------------------
+    # Hooks: per substep
+    # ------------------------------------------------------------------
+
+    # The Range keeps its own measured limits (docs/worklog/opus-range.md). The room's lifted
+    # limits (server/limits.py, 400 m/s) come in as ``room`` and never change a Range launch.
+
+    def vertex_speed_limit(self, room: float) -> float:
+        """Safety clamp of one vertex: the Range's own, else the room's."""
+        return VERTEX_SPEED_LIMIT_MPS if self.on else room
+
+    def rollback_speed(self, room: float) -> float:
+        return ROLLBACK_SPEED_MPS if self.on else room
+
+    def test_speed_cap(self, room: float) -> float:
+        """Cap of test_launch and test_place (docs/PROTOCOL.md section 3.2 and 10)."""
+        return BODY_SPEED_MAX_MPS if self.on else room
+
+    def spin_limit(self, room: float) -> float:
+        """The whole-body spin that the damping keeps, rad/s: the Range keeps the 14 rad/s it was measured with."""
+        return SPIN_KEEP_RADS if self.on else room
+
+    def keep_air(self, dt: float) -> float:
+        """Velocity kept per substep by the old uniform air damping; 1 when the real air is on."""
+        return 1.0 if self.on else math.exp(-0.14 * dt)
+
+    def air_body(self, tb: Any, body: Any, asset: Any, dt: float, force_scale: float) -> None:
+        """Hook of the solver before the substep moves the body: the rig's space keeps the start positions."""
+        if self.on and body.body_id == 0:
+            self.pieces.air_body(tb, body, asset, dt, force_scale)
+
+    def apply_air(self, body: Any, vel: np.ndarray, dt: float) -> None:
+        if not self.on or body.body_id != 0:
+            return
+        if self._air_active and self._acc_air is not None:
+            vel += self._acc_air * np.float32(dt)
+        if self._steer_active and self._steer_dv is not None:
+            vel += self._steer_dv * np.float32(dt * 300.0)
+
+    def internal_begin(self, body: Any, vel: np.ndarray, grabbed: bool) -> np.ndarray | None:
+        """Mean velocity before the solver's internal step, in free flight in the Range.
+
+        In free flight only gravity and the air act from outside. internal_end removes the net
+        change of the solver's internal step, so the internal forces obey Newton's third law.
+        """
+        # During a whole run too (the launch push, the hits, the landings): the contacts come after
+        # this step, so the internal forces of the stand-in (whose stiffness differs from vertex to
+        # vertex) never push Boop as a whole. Otherwise a launch that leaves the floor a tick later
+        # gains a speed that does not grow with the pull.
+        on_ground = body.touching_support and self.phase != "flight"
+        if not self.on or body.body_id != 0 or on_ground or grabbed or self._w_com32 is None:
+            return None
+        return self._w_com32 @ vel
+
+    def internal_end(self, vel: np.ndarray, v_mark: np.ndarray | None) -> None:
+        if v_mark is None or self._w_com32 is None:
+            return
+        vel -= (self._w_com32 @ vel - v_mark)[None, :]
+
+    def flight_pose(
+        self,
+        body: Any,
+        asset: Any,
+        dt: float,
+        centers: np.ndarray,
+        prev_centers: np.ndarray,
+        c_goal: np.ndarray,
+        k_base: float,
+        R: np.ndarray | None = None,
+        params: dict[str, float] | None = None,
+    ) -> np.ndarray:
+        """Spread or tuck goal offsets of the clusters (zero net force, bounded power).
+
+        Spread: the arms and legs go out to a star (cluster goal centres in Boop's frame).
+        Tuck: the joints flex as in the body's own curl reflex (the bones shorten to
+        1 - TUCK_FLEX of their length and the joint angles relax), so Boop rolls into a ball.
+        """
+        if not self.on or body.body_id != 0 or (self.spread <= 1e-3 and self.tuck <= 1e-3):
+            return c_goal
+        n_p = asset.n_part_clusters
+        cm = asset.cluster_mass
+        R1 = body.core_rot
+        c1 = c_goal[1]
+        rest = asset.cluster_rest_centers
+        dc = np.zeros((n_p, 3), dtype=np.float32)
+        if self.spread > 1e-3:
+            for k, tgt_b in SPREAD_TARGETS.items():
+                off = np.asarray(tgt_b, dtype=np.float32) - rest[1]
+                tgt = c1 + R1 @ off
+                dc[k] += (tgt - c_goal[k]) * np.float32(SPREAD_GAIN[k] * self.spread)
+        if self.tuck > 1e-3 and R is not None and params is not None:
+            s = np.float32(self.tuck)
+            bp = asset.bone_p
+            bc = asset.bone_c
+            v_cur = centers[bc] - centers[bp]
+            l_cur = np.maximum(np.float32(1e-4), np.sqrt(np.einsum("ij,ij->i", v_cur, v_cur)))
+            d_len = v_cur * (asset.bone_l_rest * np.float32(-TUCK_FLEX) * s / l_cur)[:, None]
+            r_mid = np.float32(0.5) * (R[bp] + R[bc])
+            d_ang = np.einsum("bij,bj->bi", r_mid, asset.bone_d_rest) - v_cur
+            corr = d_len * np.float32(params["joint_len"]) - d_ang * np.float32(params["joint_ang"] * 0.85) * s
+            dc += asset.bone_scatter @ corr
+        # Zero net force on the vertices: internal muscles only (see bind_asset)
+        colw = self._colw.get(int(body.preset))
+        if colw is None:
+            colw = cm
+        dc -= ((colw @ dc) / float(colw.sum()))[None, :]
+        dn = np.linalg.norm(dc, axis=1)
+        over = dn > POSE_MAX_OFFSET_M
+        if np.any(over):
+            dc[over] *= (np.float32(POSE_MAX_OFFSET_M) / dn[over])[:, None]
+        # Muscle power governor: the exact power of the pose forces on the vertices
+        rows = self._wm_rows.get(int(body.preset))
+        if rows is not None:
+            J = rows @ body.vel  # (P, 3)
+            p = float(k_base) * float(np.sum(dc * J))
+            if p > POSE_POWER_MAX_W:
+                dc *= np.float32(POSE_POWER_MAX_W / p)
+                p = POSE_POWER_MAX_W
+            if p > 0.0:
+                self.muscle_work_j += p * dt
+        return c_goal + dc
+
+    def object_contacts(
+        self,
+        tb: Any,
+        body: Any,
+        asset: Any,
+        pos: np.ndarray,
+        vel: np.ndarray,
+        dt: float,
+        impact_acc: Any,
+        params: dict[str, float],
+        grabbed: bool,
+        up_vec: np.ndarray,
+        com: np.ndarray,
+        v_lim: float,
+    ) -> tuple[int, bool]:
+        """The launcher's plate, the rig's pieces and the bouncer pads. Returns (contact pairs, support)."""
+        if not self.on:
+            return 0, False
+        pairs = 0
+        support = False
+        soft_p = soft_party(body.body_id, body.piece_id)
+        if body.body_id == 0:
+            self._t_sub += dt
+            if self._piston is not None:
+                pairs += self._piston_step(pos, vel, dt)
+            # A run that ended in a knock-out or a pop hits no goal: the barriers stay whole and rigid,
+            # the bell stays quiet (a failed shot reads at once)
+            counting = self.phase == "flight" and self.run is not None and not self.run.gave
+            cp, sup, met_now = self.pieces.collide(
+                tb, body, asset, dt, impact_acc, params, grabbed, up_vec, com, v_lim, self._t_sub, counting
+            )
+            pairs += cp
+            support = support or sup
+            for pc in met_now:
+                self._goal_met_now(pc)
+        b = BOUNCER
+        for o in self.objects.values():
+            if o.kind != "bouncer":
+                continue
+            x0, x1 = o.x - b["half_x"], o.x + b["half_x"]
+            z0, z1 = o.z - b["half_z"], o.z + b["half_z"]
+            top = b["top"]
+            px = pos[:, 0]
+            cand = np.nonzero((px > x0) & (px < x1))[0]
+            if len(cand) == 0:
+                continue
+            pz = pos[cand, 2]
+            py = pos[cand, 1]
+            inside = (pz > z0) & (pz < z1) & (py < top)
+            idx = cand[inside]
+            if len(idx) == 0:
+                continue
+            pairs += len(idx)
+            depth_top = top - pos[idx, 1]
+            depth_x = np.minimum(pos[idx, 0] - x0, x1 - pos[idx, 0])
+            from_top = depth_top <= depth_x
+            top_idx = idx[from_top]
+            side_idx = idx[~from_top]
+            if len(top_idx):
+                support = True
+                pos[top_idx, 1] = top
+                vn = vel[top_idx, 1]
+                closing = vn < 0.0
+                if np.any(closing):
+                    c_idx = top_idx[closing]
+                    rel_v = -vn[closing]
+                    new_vn = np.where(rel_v > 0.30, rel_v * b["restitution"], 0.0)
+                    vel[c_idx, 1] = new_vn
+                    imp = asset.vert_mass[c_idx] * (rel_v + new_vn)
+                    total = float(imp.sum())
+                    if total > 1e-6:
+                        w_pos = (pos[c_idx] * imp[:, None]).sum(axis=0) / total
+                        v_close = float(np.sum(imp * rel_v) / total)
+                        tb._add_impact(
+                            impact_acc, soft_p, plane_party(0), body.body_id, total,
+                            w_pos.astype(np.float32), np.array([0.0, 1.0, 0.0], dtype=np.float32),
+                            v_close, False, peak_force=total / dt,
+                        )
+                keep = np.float32(b["slip_keep"])
+                vel[top_idx, 0] *= keep
+                vel[top_idx, 2] *= keep
+            if len(side_idx):
+                left = (pos[side_idx, 0] - x0) < (x1 - pos[side_idx, 0])
+                li = side_idx[left]
+                ri = side_idx[~left]
+                if len(li):
+                    pos[li, 0] = x0
+                    vel[li, 0] = np.minimum(vel[li, 0], 0.0) * np.float32(-0.5) * -1.0
+                if len(ri):
+                    pos[ri, 0] = x1
+                    vel[ri, 0] = np.maximum(vel[ri, 0], 0.0) * np.float32(-0.5) * -1.0
+        return pairs, support
+
+    def _piston_step(self, pos: np.ndarray, vel: np.ndarray, dt: float) -> int:
+        """One substep of the launcher's plate: it moves like a released spring and pushes the trunk."""
+        pst = self._piston
+        assert pst is not None
+        d = pst["d"]
+        L = pst["L"]
+        if pst["s"] < L:
+            # The cannon's spring: a(s) = a0 (1 - s / L), a0 = v^2 / L. The sling's band: a constant
+            # pull, a = v^2 / (2 L) (a soft pouch: half the peak for the same exit speed).
+            a = pst["a0"] * (max(0.0, 1.0 - pst["s"] / L) if pst["spring"] else 1.0)
+            pst["v"] = min(pst["v_end"], pst["v"] + a * dt)
+            if pst["v"] >= pst["v_end"] - 1e-9 or pst["s"] + pst["v"] * dt >= L:
+                pst["v"] = pst["v_end"]
+        pst["s"] += pst["v"] * dt
+        pst["t"] = pst.get("t", 0.0) + dt
+        plane = pst["s0"] + pst["s"]
+        idx = self._pushed
+        proj = pos[idx, 0].astype(np.float64) * d[0] + pos[idx, 1].astype(np.float64) * d[1]
+        behind = proj < plane
+        n = int(np.count_nonzero(behind))
+        m = self._vmass64
+        vc = self._w_com32 @ vel if self._w_com32 is not None else np.zeros(3)
+        v_com = float(vc[0]) * d[0] + float(vc[1]) * d[1]
+        if n:
+            bi = idx[behind]
+            gap = plane - proj[behind]
+            pos[bi, 0] += (gap * d[0]).astype(pos.dtype)
+            pos[bi, 1] += (gap * d[1]).astype(pos.dtype)
+            vn = vel[bi, 0].astype(np.float64) * d[0] + vel[bi, 1].astype(np.float64) * d[1]
+            dv = np.maximum(0.0, pst["v"] - vn)
+            # The plate gives Boop no more momentum than his rated exit speed needs: a compressed trunk
+            # that springs back against it is not pushed on past that speed (a pouch lets go)
+            if m is not None:
+                p_add = float(np.dot(m[bi], dv))
+                room = (pst["v_end"] - v_com) * self._mass_kg
+                if p_add > 1e-9 and p_add > room:
+                    dv *= max(0.0, room) / p_add
+            vel[bi, 0] += (dv * d[0]).astype(vel.dtype)
+            vel[bi, 1] += (dv * d[1]).astype(vel.dtype)
+            if self._v_before is not None:  # the plate's push is no hit (the crush measure)
+                self._v_before[bi, 0] += (dv * d[0]).astype(vel.dtype)
+                self._v_before[bi, 1] += (dv * d[1]).astype(vel.dtype)
+        # Follow-through: past its stroke the plate keeps its speed until Boop's centre moves as fast
+        # (the head and the limbs catch up through the body), as a pouch that Boop leaves
+        if pst["s"] >= L - 1e-9 and self._w_com32 is not None:
+            vc = self._w_com32 @ vel
+            if float(vc[0]) * d[0] + float(vc[1]) * d[1] >= FOLLOW_SHARE * pst["v_end"] or pst["t"] >= pst["t_max"]:
+                pst["done"] = True
+        return n
+
+    def _goal_met_now(self, pc: Any) -> None:
+        """A barrier broke or a target rang in this substep."""
+        run = self.run
+        if run is None:
+            return
+        self.scene_dirty = True
+        key = f"{self.level_row()['key']}/{pc.key}"
+        self.best_goal[key] = max(self.best_goal.get(key, 0.0), pc.best_n)
+        self._event(RANGE_EV_HIT, run.run_id, self._com, np.array([float(pc.pid), 1.0, pc.best_n]), pc.best_n / max(1.0, pc.need_n))
+
+    def substep_split(self, body: Any, dt: float) -> int:
+        """Smaller substeps for a fast body near a surface (Range only).
+
+        Near the rig's pieces (thin capsules) no vertex moves more than SPLIT_STEP_M in one substep,
+        so none passes through a piece. Near the room's planes (half spaces) only above SPLIT_FROM_MPS.
+        """
+        if not self.on or body.body_id != 0:
+            return 1
+        sp2 = np.einsum("ij,ij->i", body.vel, body.vel)
+        vmax = math.sqrt(float(sp2.max()))
+        if self._piston is not None:
+            vmax = max(vmax, float(self._piston["v_end"]))
+        if vmax * dt <= SPLIT_STEP_M:
+            return 1
+        reach = vmax * dt * 5.0 * 2.0 + 0.05  # two ticks of travel
+        lo = body.pos.min(axis=0)
+        hi = body.pos.max(axis=0)
+        near = self._piston is not None or self.pieces.near_body(body.pos, body.vel, dt * 10.0)
+        if not near and vmax >= SPLIT_FROM_MPS:
+            near = float(lo[1]) - float(self.room_min[1]) < reach or float(lo[0]) - float(self.room_min[0]) < reach
+            if not near:
+                near = float(lo[2]) - float(self.room_min[2]) < reach or float(self.room_max[2]) - float(hi[2]) < reach
+        if not near:
+            for o in self.objects.values():
+                if o.kind == "bouncer" and float(lo[1]) < BOUNCER["top"] + reach and (
+                    float(lo[0]) < o.x + BOUNCER["half_x"] + reach and float(hi[0]) > o.x - BOUNCER["half_x"] - reach
+                ):
+                    near = True
+                    break
+        if not near:
+            return 1
+        n = int(math.ceil(vmax * dt / SPLIT_STEP_M))
+        n = max(1, min(SPLIT_MAX, n))
+        self.last_split = max(self.last_split, n)
+        self.max_split = max(self.max_split, n)
+        return n
+
+    # ------------------------------------------------------------------
+    # The run
+    # ------------------------------------------------------------------
+
+    def tick_end(self, tb: Any, asset: Any, dt_tick: float, sim_time: float) -> None:
+        if not self.on or not tb._bodies or dt_tick <= 0.0:
+            return
+        body = tb._bodies[0]
+        x_ref = body.pos[0]
+        com = (self._w_com32 @ (body.pos - x_ref[None, :])).astype(np.float64) + x_ref.astype(np.float64)
+        vcom = (self._w_com32 @ body.vel).astype(np.float64)
+        self._com = com
+        speed = float(np.linalg.norm(vcom))
+        touching = bool(body.touching_support)
+        grounded = touching or float(com[1]) - float(self.room_min[1]) < REST_LOW_M
+        run = self.run
+        ended = self.pieces.end_tick(self._t_sub)
+        if self.phase != "flight" or run is None:
+            self._touch_prev = touching
+            return
+        if self._piston is not None and self._piston.get("done"):
+            self._piston = None
+            run.launching = False
+            share = float(run.launch_crush)
+            self._event(RANGE_EV_LAUNCHED, run.run_id, com, vcom, share)
+        x0 = float(self.launch_point()[0])
+        run.time_s += dt_tick
+        run.distance_m = max(run.distance_m, float(com[0]) - x0)
+        run.final_x = float(com[0])
+        run.max_height_m = max(run.max_height_m, float(com[1]) - float(self.room_min[1]))
+        run.top_speed_mps = max(run.top_speed_mps, speed)
+        if not touching:
+            run.air_time_s += dt_tick
+            run.airborne_s += dt_tick
+        else:
+            if (not self._touch_prev) and run.airborne_s >= BOUNCE_MIN_AIR_S and speed >= BOUNCE_MIN_SPEED_MPS:
+                run.bounces += 1
+                self._event(RANGE_EV_BOUNCE, run.run_id, com, vcom, speed)
+            run.airborne_s = 0.0
+        self._goal_tick(run, com, ended)
+        self._body_tick(body, run, com)
+        for fs in tb._last_tick_force_samples:
+            if fs.body == 0 and fs.other != "push":
+                run.peak_force_n = max(run.peak_force_n, float(fs.force))
+        self._touch_prev = touching
+        if speed < REST_SPEED_MPS and grounded:
+            run.rest_s += dt_tick
+        else:
+            run.rest_s = 0.0
+        if run.distance_m > run.prog_m + STALL_GAIN_M:
+            run.prog_m = run.distance_m
+            run.stall_s = 0.0
+        else:
+            run.stall_s += dt_tick
+        nxt = self.goal_next()
+        stalled = (run.stall_s >= STALL_S and speed < STALL_SPEED_MPS and grounded) or (
+            run.stall_s >= STALL_WALL_S and nxt is not None and nxt.hits > 0 and speed < STALL_SPEED_MPS
+        )
+        size = self.level_row().get("size", [20.0, 6.0])
+        out = float(com[0]) > self.rig_origin()[0] + float(size[0]) + OUT_OF_RIG_M
+        if run.fail_s >= 0.0:
+            run.fail_s += dt_tick
+        if run.fail_s >= FAIL_END_S or (run.fail_s >= 0.0 and run.rest_s >= REST_HOLD_S):
+            self._finish_run("gave", com, vcom)
+        elif run.launching:
+            return
+        elif run.rest_s >= REST_HOLD_S or stalled:
+            self._finish_run("rest", com, vcom)
+        elif out:
+            self._finish_run("out", com, vcom)
+        elif run.time_s >= RUN_MAX_S:
+            self._finish_run("time", com, vcom)
+
+    def _goal_tick(self, run: RunState, com: np.ndarray, ended: list[Any]) -> None:
+        """Hits on the goals that ended this tick under their need (a soft hit). None after a knock-out or a pop."""
+        for pc in [] if run.gave else ended:
+            if pc.met:
+                continue
+            run.goal_hits += 1
+            key = f"{self.level_row()['key']}/{pc.key}"
+            self.best_goal[key] = max(self.best_goal.get(key, 0.0), pc.best_n)
+            self.scene_dirty = True
+            self._event(RANGE_EV_HIT, run.run_id, com, np.array([float(pc.pid), 0.0, pc.best_n]), pc.best_n / max(1.0, pc.need_n))
+        goals = self.pieces.goals()
+        run.goal_met = bool(goals) and all(pc.met for pc in goals)
+
+    def _body_tick(self, body: Any, run: RunState, com: np.ndarray) -> None:
+        """The crush and the tear of each part against its limits: a knock-out or a pop above them."""
+        self._strain_tick(body)
+        lim = self.limits()
+        tlim = self.tear_limits()
+        crush = self.part_crush
+        tear = self.part_tear
+        c_share = crush / np.maximum(1e-6, lim)
+        t_share = np.where(np.isfinite(tlim), (tear - 1.0) / np.maximum(1e-6, tlim - 1.0), 0.0)
+        run.crush = np.maximum(run.crush, crush)
+        run.crush_share = np.maximum(run.crush_share, c_share)
+        run.tear = np.maximum(run.tear, tear)
+        run.tear_share = np.maximum(run.tear_share, t_share)
+        if run.launching:
+            run.launch_crush = max(run.launch_crush, float(max(c_share[1], c_share[2])))
+            run.launch_crush_jkg = max(run.launch_crush_jkg, float(max(crush[1], crush[2])))
+        for i in range(len(rl.PARTS)):
+            if i in run.gave:
+                continue
+            share = max(float(c_share[i]), float(t_share[i]))
+            step = int(sum(1 for x in LOAD_STEPS if share >= x))
+            if step > run.load_step[i]:
+                run.load_step[i] = step
+                if c_share[i] >= t_share[i]:
+                    self._event(RANGE_EV_LOAD, run.run_id, com, np.array([float(i), float(crush[i]), float(lim[i])]), share)
+                else:
+                    self._event(RANGE_EV_LOAD, run.run_id, com, np.array([float(i), float(tear[i]), float(tlim[i])]), share)
+            crushed = crush[i] > lim[i]
+            torn = tear[i] > tlim[i]
+            if not (crushed or torn):
+                continue
+            run.gave.append(i)
+            run.gave_how[i] = "crush" if crushed else "tear"
+            run.gave_share[i] = float(c_share[i] if crushed else tear[i] / tlim[i])
+            run.gave_when[i] = "launch" if run.launching else "flight"
+            core = rl.PARTS[i] in rl.CORE_PARTS
+            if run.fail_s < 0.0:
+                run.fail_s = 0.0
+            if core and not run.ko:
+                run.ko = True
+                self.limp = True
+                self.hold = False
+                body.dazed_timer = max(body.dazed_timer, 4.0)
+            self.scene_dirty = True
+            self._event(
+                RANGE_EV_GAVE, run.run_id, com,
+                np.array([float(i), 1.0 if core else 0.0, 1.0 if crushed else 2.0]), run.gave_share[i],
+            )
+
+    def _start_run(self, com: np.ndarray, vcom: np.ndarray, sim_time: float, launcher: str) -> None:
+        run_id = self._next_run_id
+        self._next_run_id += 1
+        self.run = RunState(run_id=run_id, t_start=sim_time, start_x=float(com[0]), level=self.level_row()["key"], launcher=launcher)
+        self.run.top_speed_mps = float(np.linalg.norm(vcom))
+        self._vcom_prev = np.asarray(vcom, dtype=np.float64).copy()
+        self.pieces.reset()
+        self._reset_loads()
+        self.limp = False
+        self.phase = "flight"
+        self._touch_prev = False
+        self.scene_dirty = True
+        self._event(RANGE_EV_START, run_id, com, vcom, float(np.linalg.norm(vcom)))
+
+    def _result(self, run: RunState) -> tuple[str, str, str, str]:
+        """(result, part, why, piece): clear | weak | ko | pop, the part that gave out, why (one short
+        key), and the key of the goal piece that the card names."""
+        if run.gave:
+            core = [i for i in run.gave if rl.PARTS[i] in rl.CORE_PARTS]
+            first = core[0] if core else run.gave[0]
+            how = run.gave_how.get(first, "crush")
+            when = run.gave_when.get(first, "flight")
+            return ("ko" if core else "pop"), rl.PARTS[first], (f"{how}_launch" if when == "launch" else how), ""
+        if run.goal_met:
+            return "clear", "", "", ""
+        nxt = self.goal_next()
+        if nxt is None:
+            return "weak", "", "short", ""
+        if nxt.hits == 0:
+            past = run.final_x > nxt.x1 or run.distance_m + float(self.launch_point()[0]) > nxt.x1
+            return "weak", "", ("over" if past else "short"), nxt.key
+        if nxt.kind == "target":
+            return "weak", "", "soft", nxt.key
+        return "weak", "", "soft", nxt.key
+
+    def _finish_run(self, why: str, com: np.ndarray, vcom: np.ndarray) -> None:
+        run = self.run
+        if run is None:
+            return
+        run.end = why
+        meas = run.measures()
+        if meas["distance_m"] < VOID_RUN_M and not run.gave and not run.goal_met and why != "tap":
+            # No run: no card. Boop goes back to the launcher at the start of the next tick.
+            self.phase = "room"
+            self.hold = False
+            self.run = None
+            self._piston = None
+            self._void_reset = True
+            self.scene_dirty = True
+            self._event(RANGE_EV_VOID, run.run_id, com, vcom, meas["distance_m"])
+            return
+        result, part, reason, piece = self._result(run)
+        records = []
+        for k, v in meas.items():
+            if v > self.best.get(k, -1.0):
+                if k in self.best or v > 0:
+                    records.append(k)
+                self.best[k] = v
+        row = self.level_row()
+        lim = self.limits()
+        tlim = self.tear_limits()
+        goals = []
+        for pc in self.pieces.goals():
+            key = f"{row['key']}/{pc.key}"
+            self.best_goal[key] = max(self.best_goal.get(key, 0.0), pc.best_n)
+            goals.append(
+                {
+                    "key": pc.key, "kind": pc.kind, "need_n": round(pc.need_n, 1), "force_n": round(pc.best_n, 1),
+                    "met": bool(pc.met), "hits": int(pc.hits),
+                }
+            )
+        share = 1.0 if run.goal_met else self.goal_share()
+        pi = rl.PARTS.index(part) if part else -1
+        self.last_run = {
+            "id": run.run_id,
+            "end": why,
+            "level": row["key"],
+            "level_index": int(self.level_idx),
+            "launcher": run.launcher,
+            "launch": {"pull": round(run.pull, 4), "angle_deg": round(run.angle_deg, 2), "speed_mps": round(run.launch_mps, 3)},
+            "result": result,
+            "part": part,
+            "why": reason,
+            "piece": piece,
+            "share": round(share, 4),
+            "part_share": round(float(run.gave_share.get(pi, 0.0)), 3) if part else 0.0,
+            "gave": [rl.PARTS[i] for i in run.gave],
+            "goals": goals,
+            "crush": {p: round(float(run.crush[i]), 2) for i, p in enumerate(rl.PARTS)},
+            "crush_share": {p: round(float(run.crush_share[i]), 3) for i, p in enumerate(rl.PARTS)},
+            "tear": {p: round(float(run.tear[i]), 3) for i, p in enumerate(rl.PARTS) if p in rl.TEAR_LIMIT},
+            "tear_share": {p: round(float(run.tear_share[i]), 3) for i, p in enumerate(rl.PARTS) if p in rl.TEAR_LIMIT},
+            "launch_crush": round(float(run.launch_crush), 3),
+            "launch_crush_jkg": round(float(run.launch_crush_jkg), 2),
+            "limits": {p: round(float(lim[i]), 1) for i, p in enumerate(rl.PARTS)},
+            "tear_limits": {p: round(float(tlim[i]), 3) for i, p in enumerate(rl.PARTS) if p in rl.TEAR_LIMIT},
+            "measures": meas,
+            "records": records,
+            "time_s": round(run.time_s, 3),
+        }
+        self._record = {
+            "mode": "range",
+            "level": row["key"],
+            "launcher": run.launcher,
+            "result": result,
+            "part": part,
+            "share": share,
+            "measures": meas,
+            "goals": goals,
+            "point": [float(com[0]), float(com[1]), float(com[2])],
+        }
+        # The wallet pays the run (docs/RANGE.md section 7); a cleared stage opens the next and its kit
+        walls_before = self.wallet.walls
+        self.last_run["pay"] = self.wallet.settle(self._record)
+        if self.wallet.walls != walls_before:
+            self.sync_kit()
+        self.runs_done += 1
+        self.phase = "tally"
+        self.hold = False
+        self._piston = None
+        self.scene_dirty = True
+        self._event(RANGE_EV_END, run.run_id, com, vcom, meas["distance_m"])
+        self.run = None
+
+    def take_run_record(self) -> dict[str, Any] | None:
+        """The record of the run that just ended, once (the wallet has paid it already)."""
+        rec = self._record
+        self._record = None
+        return rec
+
+    def _event(self, kind: int, run_id: int, com: np.ndarray, vcom: np.ndarray, mag: float) -> None:
+        self.events.append((kind, run_id, com.copy(), vcom.copy(), float(mag)))
+
+    # ------------------------------------------------------------------
+    # Wire
+    # ------------------------------------------------------------------
+
+    def hello(self) -> dict[str, Any]:
+        levels = []
+        for row in rl.LEVELS:
+            levels.append(
+                {
+                    "key": row["key"],
+                    "name": row["name"],
+                    "goal_text": row.get("goal_text", ""),
+                    "size": list(row.get("size", [20.0, 6.0])),
+                    "launch": list(row.get("launch", [0.0, 0.0])),
+                    "pieces": rows_json(row.get("pieces", [])),
+                    "pay": dict(row["pay"]),
+                }
+            )
+        surf = "".join(str(int(x)) for x in getattr(self, "surf_part", np.zeros(0, dtype=np.int64)))
+        return {
+            "open_x": round(self.open_x, 4),
+            "rig_gap_m": rl.RIG_GAP_M,
+            "stand_x_m": rl.STAND_X_M,
+            "view_m": list(rl.VIEW_M),
+            "measures": list(MEASURES),
+            "objects": {
+                "fan": {"radius": FAN["radius"], "height": FAN["height"], "w0": FAN["w0"]},
+                "bouncer": {
+                    "half_x": BOUNCER["half_x"],
+                    "half_z": BOUNCER["half_z"],
+                    "top": BOUNCER["top"],
+                    "restitution": BOUNCER["restitution"],
+                },
+            },
+            "air": {"rho": RHO_AIR, "cp_max": CP_MAX},
+            "levels": levels,
+            "launchers": list(LAUNCHERS),
+            "cannon": {"reach_m": CANNON_REACH_M, "stroke_m": CANNON_STROKE_M},
+            "sling_band_m": [list(x) for x in SLING_BAND_M],
+            "pull_min": PULL_MIN,
+            "angle_deg": [LAUNCH_ANGLE_MIN_DEG, LAUNCH_ANGLE_MAX_DEG],
+            "launcher_pick_from": rp.LAUNCHER_PICK_FROM,
+            "material_from": rp.MATERIAL_FROM,
+            "parts": {
+                "names": list(rl.PARTS),
+                "core": sorted(rl.CORE_PARTS),
+                "limit_jkg": dict(rl.PART_LIMIT_JKG),
+                "tear_limit": dict(rl.TEAR_LIMIT),
+                "gear": dict(rl.PART_GEAR),
+                "surf_part": surf,
+            },
+            "load": {"crush_ticks": CRUSH_TICKS, "tear_ticks": TEAR_TICKS, "steps": list(LOAD_STEPS)},
+            "fail_end_s": FAIL_END_S,
+        }
+
+    def scene(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "on": self.on,
+            "phase": self.phase,
+            "open_x": round(self.open_x, 4),
+            "rig_x": round(self.rig_origin()[0], 4),
+            "hold": bool(self.hold),
+            "objects": [o.to_json() for o in sorted(self.objects.values(), key=lambda o: o.oid) if o.oid > 0],
+            "best": dict(self.best),
+            "runs": self.runs_done,
+            "level": int(self.level_idx),
+            "levels_open": int(self.levels_open()),
+            "launcher": self.launcher,
+            "launchers": self.launchers(),
+            "kit": self.kit_json(),
+            "broken": [g.key for g in self.pieces.goals() if g.broken],
+            "met": [g.key for g in self.pieces.goals() if g.met],
+            "best_goal": {k: round(v, 1) for k, v in self.best_goal.items()},
+            "wallet": self.wallet.payload(),
+        }
+        if self.run is not None:
+            out["run"] = {"id": self.run.run_id, "launcher": self.run.launcher}
+        if self.last_run is not None:
+            out["last_run"] = self.last_run
+        return out
+
+    def set_room(self, room_min: np.ndarray, room_max: np.ndarray) -> None:
+        if float(room_max[0]) != self.open_x or float(room_min[1]) != float(self.room_min[1]):
+            self.room_min = np.asarray(room_min, dtype=np.float32).copy()
+            self.room_max = np.asarray(room_max, dtype=np.float32).copy()
+            self.open_x = float(self.room_max[0])
+            self._build_level()
+
+    def flush(self, tb: Any) -> None:
+        """Hand this tick's Range events (type 13) and the scene flag to the backend."""
+        for kind, run_id, com, vcom, mag in self.events:
+            tb._pending_events.append(
+                EventRecord(
+                    type=EV_RANGE,
+                    body=0,
+                    a=int(kind),
+                    b=int(run_id),
+                    pos=(float(com[0]), float(com[1]), float(com[2])),
+                    vec=(float(vcom[0]), float(vcom[1]), float(vcom[2])),
+                    magnitude=float(mag),
+                    param=float(self.runs_done),
+                )
+            )
+        self.events = []
+        if self.scene_dirty:
+            tb._scene_dirty = True
+            self.scene_dirty = False
+
+    def on_world_reset(self, tb: Any) -> None:
+        """The Reset button: Boop is back in the room, the run ends with no tally."""
+        self.run = None
+        self.hold = False
+        self.spread = 0.0
+        self.tuck = 0.0
+        self.limp = False
+        self._piston = None
+        self.phase = "room" if self.on else "off"
+        self._build_level()
+        if self.on and tb._bodies:
+            self._fresh_body(tb)
+        self.scene_dirty = True
+
+    def _fresh_body(self, tb: Any) -> Any:
+        """A new Boop at the launcher, standing, at rest, calm: the same body for every launch.
+
+        A stage is a force window, so the same launch must give the same flight: no mood, no
+        sag, no wobble and no random draw of an earlier run carries over (docs/worklog/opus-range.md,
+        "Repeatable launch").
+        """
+        b0 = tb._bodies[0]
+        lp = self.launch_point()
+        body = tb._make_body(0, 0.0, b0.preset)
+        dx = float(lp[0]) + rl.STAND_X_M
+        dy = float(lp[1]) - float(self.room_min[1])
+        body.pos[:, 0] += np.float32(dx)
+        body.pos[:, 1] += np.float32(dy)
+        body.cluster_centers[:, 0] += np.float32(dx)
+        body.cluster_centers[:, 1] += np.float32(dy)
+        tb._bodies[0] = body
+        tb._rng = np.random.default_rng(tb._seed)
+        if tb._grab is not None and tb._grab.body_id == 0:
+            tb._grab = None
+        for slot in [s for s, p in tb._pins.items() if p.body_id == 0]:
+            tb._pins.pop(slot, None)
+        tb._healthy_ring.clear()
+        tb._vattr_dirty = True
+        tb._scene_dirty = True
+        self.spread = 0.0
+        self.tuck = 0.0
+        self.hold = False
+        self.limp = False
+        self._piston = None
+        self._air_tick = 0
+        self._air_fresh = False
+        self._air_active = False
+        self._steer_active = False
+        self._t_sub = 0.0
+        self._reset_loads()
+        return body
+
+    def reset_body(self, tb: Any) -> None:
+        """Put Boop back at the launcher (Again, a new stage, or the Range on). Props out on the range go."""
+        if not tb._bodies:
+            return
+        self._fresh_body(tb)
+        gone = [pid for pid, ps in tb._props.items() if float(ps.pos[0]) > self.open_x and not ps.held]
+        for pid in gone:
+            tb._props.pop(pid, None)
+        tb._discontinuity_next = True
+
+    def apply(self, tb: Any, cmd: str, args: dict[str, Any]) -> CommandOutcome:
+        ok, err, result, disc = self.command(tb, cmd, args)
+        if not ok:
+            return CommandOutcome(ok=False, error=err)
+        if disc:
+            self.reset_body(tb)
+        changed = self.scene_dirty
+        if changed:
+            tb._scene_dirty = True
+            self.scene_dirty = False
+        return CommandOutcome(
+            ok=True,
+            result=result,
+            scene_changed=changed or disc,
+            discontinuity=disc,
+            vertex_attr_changed=disc,
+        )
+
+    def _place(self, kind: str, x: float, z: float = 0.0, level: bool = False) -> RangeObject | None:
+        if kind not in OBJECT_KINDS:
+            return None
+        if not (math.isfinite(x) and math.isfinite(z)):
+            return None
+        if not level and (len(self.objects) >= 16 or not (self.open_x + 1.0 <= x <= self.open_x + 2000.0)):
+            return None
+        z = max(float(self.room_min[2]), min(float(self.room_max[2]), z))
+        oid = self._next_oid
+        self._next_oid += 1
+        o = RangeObject(oid=-oid if level else oid, kind=kind, x=float(x), z=float(z))
+        self.objects[o.oid] = o
+        return o
+
+    def _launch(self, tb: Any, args: dict[str, Any]) -> tuple[bool, str | None, dict[str, Any], bool]:
+        """range_launch: dir = [x, y] (toward +x, up or down), pull = 0..1 of the full stretch, launcher.
+
+        Boop starts from the exact rest pose at the launcher (a fresh body). The launcher's plate then
+        pushes his trunk over its stroke (``_piston_step``): the launch is a real contact.
+        """
+        d = args.get("dir")
+        pull = args.get("pull")
+        launcher = args.get("launcher", self.launcher)
+        if (
+            self.phase not in ("room",)
+            or not tb._bodies
+            or self._w_com is None
+            or not isinstance(d, list)
+            or len(d) != 2
+            or not all(isinstance(c, (int, float)) and not isinstance(c, bool) for c in d)
+            or not isinstance(pull, (int, float))
+            or isinstance(pull, bool)
+            or launcher not in LAUNCHERS
+            or self.power_mps(launcher) <= 0.0
+        ):
+            return False, "range", {}, False
+        pull = float(pull)
+        if not math.isfinite(pull) or pull < PULL_MIN:
+            return True, None, {"launched": False}, False
+        pull = min(1.0, pull)
+        ang = math.degrees(math.atan2(float(d[1]), float(d[0])))
+        if not math.isfinite(ang):
+            return False, "range", {}, False
+        ang = max(LAUNCH_ANGLE_MIN_DEG, min(LAUNCH_ANGLE_MAX_DEG, ang))
+        self.launcher = launcher
+        speed = self.power_mps(launcher) * pull  # a linear band or charge: the exit speed grows with the pull
+        a = math.radians(ang)
+        u = np.array([math.cos(a), math.sin(a), 0.0])
+        self._build_level()
+        body = self._fresh_body(tb)
+        rest = body.pos.astype(np.float64)
+        com0 = self._w_com @ rest
+        if launcher == "cannon":
+            # Head first along the barrel: turn the standing body (head up) onto the launch line, its
+            # centre CANNON_REACH_M along the barrel from the launcher's x = 0 at the trunk's height
+            rot = a - math.pi / 2.0
+            c, s_ = math.cos(rot), math.sin(rot)
+            Rz = np.array([[c, -s_, 0.0], [s_, c, 0.0], [0.0, 0.0, 1.0]])
+            lp = self.launch_point()
+            pivot = np.array([float(lp[0]), float(com0[1]), 0.0])
+            centre = pivot + CANNON_REACH_M * u
+            centre[1] = max(centre[1], float(lp[1]) + 0.22)
+            pos = (rest - com0[None, :]) @ Rz.T + centre[None, :]
+            body.pos[:] = pos.astype(body.pos.dtype)
+            body.cluster_centers[:] = ((np.asarray(body.cluster_centers, dtype=np.float64) - com0[None, :]) @ Rz.T + centre[None, :]).astype(np.float32)
+        pos = body.pos.astype(np.float64)
+        com = self._w_com @ pos
+        L = self.stroke_m(launcher, pull)
+        d2 = np.array([u[0], u[1]])
+        proj = pos[self._pushed, 0] * d2[0] + pos[self._pushed, 1] * d2[1]
+        self._piston = {
+            "d": d2,
+            "L": float(L),
+            "a0": float(speed * speed / max(1e-6, L) * (1.0 if launcher == "cannon" else 0.5)),
+            "spring": launcher == "cannon",
+            "s0": float(proj.min()),
+            "s": 0.0,
+            "v": 0.0,
+            "v_end": float(speed),
+            "t": 0.0,
+            "t_max": 1.6 * float(L) / max(0.5, float(speed)) + FOLLOW_MAX_S,
+            "done": False,
+        }
+        body.dazed_timer = max(body.dazed_timer, 0.4)
+        tb._last_external_action_time = tb._last_sim_time
+        tb._discontinuity_next = True
+        self._start_run(com, np.zeros(3), float(tb._last_sim_time), launcher)
+        assert self.run is not None
+        self.run.pull = pull
+        self.run.angle_deg = ang
+        self.run.launch_mps = speed
+        return True, None, {"launched": True, "speed_mps": round(speed, 2), "angle_deg": round(ang, 1), "launcher": launcher, "stroke_m": round(L, 3)}, False
+
+    def command(self, tb: Any, cmd: str, args: dict[str, Any]) -> tuple[bool, str | None, dict[str, Any], bool]:
+        """Returns (ok, error, result, discontinuity). The caller marks the scene dirty."""
+        if cmd == "range":
+            on = bool(args.get("on", False))
+            if on and not self.on:
+                self.on = True
+                self.phase = "room"
+                self.hold = False
+                self.run = None
+                self._build_level()
+                self.scene_dirty = True
+                return True, None, {"on": True}, True
+            if (not on) and self.on:
+                self.on = False
+                self.phase = "off"
+                self.hold = False
+                self.run = None
+                self.spread = 0.0
+                self.tuck = 0.0
+                self.limp = False
+                return True, None, {"on": False}, True
+            self.scene_dirty = True
+            return True, None, {"on": self.on}, False
+        if cmd == "range_kit":
+            # Test hook: the kit by level ({"sling": 3, "helmet": 1, ...}) and the levels open ("open": n)
+            for k in rp.KIT:
+                v = args.get(k)
+                if v is None:
+                    continue
+                if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(float(v)):
+                    return False, "range", {}, False
+                lv = int(max(0, min(rp.kit_top(k), round(float(v)))))
+                self.kit_levels[k] = lv
+                self.kit[rp.KIT[k]["boost"]] = rp.kit_value(k, lv)
+            op = args.get("open")
+            if isinstance(op, int) and not isinstance(op, bool):
+                self.kit["range_open"] = float(max(1, min(rl.level_count(), op)))
+            if self.launcher not in self.launchers():
+                self.launcher = "sling"
+            self.scene_dirty = True
+            return True, None, {"kit": self.kit_json()}, False
+        if cmd == "range_buy":
+            ok, err, res = self.wallet.buy(args.get("key"))
+            if not ok:
+                return False, err or "range", res, False
+            self.sync_kit()
+            return True, None, res, False
+        if not self.on and cmd not in ("range_restore", "range_place", "range_remove", "range_clear", "range_level"):
+            return False, "range", {}, False
+        if cmd == "range_hold":
+            self.hold = bool(args.get("on", False)) and self.phase == "flight" and not self.limp
+            return True, None, {"hold": self.hold}, False
+        if cmd == "range_launch":
+            return self._launch(tb, args)
+        if cmd == "range_level":
+            lv = args.get("level")
+            launcher = args.get("launcher")
+            if launcher is not None:
+                if launcher not in self.launchers():
+                    return False, "range", {}, False
+                self.launcher = str(launcher)
+            if lv is None:
+                self.scene_dirty = True
+                return True, None, {"level": self.level_idx, "launcher": self.launcher}, False
+            if not isinstance(lv, int) or isinstance(lv, bool) or not 0 <= lv < self.levels_open():
+                return False, "range", {}, False
+            self.level_idx = lv
+            self.run = None
+            self.phase = "room" if self.on else "off"
+            self.hold = False
+            self._build_level()
+            self.scene_dirty = True
+            return True, None, {"level": lv, "launcher": self.launcher}, self.on
+        if cmd == "range_end":
+            if self.phase == "flight" and self.run is not None:
+                body = tb._bodies[0]
+                self._finish_run("tap", self._w_com @ body.pos.astype(np.float64), self._w_com @ body.vel.astype(np.float64))
+                return True, None, {"ended": True}, False
+            return True, None, {"ended": False}, False
+        if cmd == "range_again":
+            nxt = bool(args.get("next", False))
+            if nxt and self.level_idx + 1 < self.levels_open():
+                self.level_idx += 1
+            self.run = None
+            self.phase = "room"
+            self.hold = False
+            self.spread = 0.0
+            self.tuck = 0.0
+            self.limp = False
+            self._build_level()
+            self.scene_dirty = True
+            return True, None, {"phase": "room", "level": self.level_idx}, True
+        if cmd == "range_place":
+            kind = str(args.get("kind", ""))
+            x = args.get("x")
+            z = args.get("z", 0.0)
+            if not isinstance(x, (int, float)) or isinstance(x, bool) or not isinstance(z, (int, float)):
+                return False, "range", {}, False
+            o = self._place(kind, float(x), float(z))
+            if o is None:
+                return False, "range", {}, False
+            self.scene_dirty = True
+            return True, None, {"object": o.to_json()}, False
+        if cmd == "range_remove":
+            oid = args.get("id")
+            if not isinstance(oid, int) or isinstance(oid, bool) or oid not in self.objects or oid < 0:
+                return False, "range", {}, False
+            del self.objects[oid]
+            self.scene_dirty = True
+            return True, None, {"removed": oid}, False
+        if cmd == "range_clear":
+            self.objects = {k: o for k, o in self.objects.items() if o.oid < 0}
+            self.scene_dirty = True
+            return True, None, {}, False
+        if cmd == "range_restore":
+            best = args.get("best", {})
+            goals = args.get("best_goal", {})
+            if not isinstance(best, dict) or not isinstance(goals, dict):
+                return False, "range", {}, False
+            applied = False
+            if "wallet" in args:  # the saved wallet (server/range_wallet.py), once per server session
+                applied = self.wallet.restore(args.get("wallet"))
+                if applied:
+                    self.sync_kit()
+            for k in MEASURES:
+                v = best.get(k)
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) and v >= 0:
+                    self.best[k] = max(self.best.get(k, 0.0), float(v))
+            keys = {row["key"] for row in rl.LEVELS}
+            for k, v in goals.items():
+                if str(k).split("/")[0] in keys and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) and v >= 0:
+                    self.best_goal[k] = max(self.best_goal.get(k, 0.0), float(v))
+            self.scene_dirty = True
+            return True, None, {"restored": True, "wallet": applied, "money_cents": self.wallet.cents}, False
+        return False, "unknown", {}, False
+
+
+def _rotvec(R: np.ndarray) -> np.ndarray:
+    """Rotation vector (axis times angle, radians) of a 3x3 rotation matrix."""
+    c = max(-1.0, min(1.0, (float(np.trace(R)) - 1.0) * 0.5))
+    ang = math.acos(c)
+    v = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]])
+    if ang < 1e-6:
+        return 0.5 * v
+    if math.pi - ang < 1e-3:
+        # Near 180 degrees: axis from the largest diagonal entry
+        i = int(np.argmax(np.diag(R)))
+        axis = np.zeros(3)
+        axis[i] = math.sqrt(max(0.0, (R[i, i] + 1.0) * 0.5))
+        j, k = (i + 1) % 3, (i + 2) % 3
+        if axis[i] > 1e-6:
+            axis[j] = R[i, j] / (2.0 * axis[i])
+            axis[k] = R[i, k] / (2.0 * axis[i])
+        n = float(np.linalg.norm(axis))
+        return axis / max(1e-9, n) * ang
+    return v * (ang / (2.0 * math.sin(ang)))

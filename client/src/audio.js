@@ -422,6 +422,8 @@ export class SoundSynth {
     this._lastEventTime = new Map();
     /** @type {number[]} start times of one-shot sounds in the last budget window */
     this._budgetStarts = [];
+    /** @type {Array<{t: number, kind: string}>} the last one-shot starts (a check counts them per second) */
+    this.startLog = [];
 
     // Master chain: family buses -> mixBus -> gentle low-pass -> compressor (catches
     //   stacked hits only) -> masterGain (volume * MASTER_TRIM) -> linear soft-knee ceiling
@@ -783,7 +785,29 @@ export class SoundSynth {
     }
     this._budgetStarts.push(t);
     this._lastEventTime.set(kind, t);
+    this._logStart(kind, t);
     return true;
+  }
+
+  _logStart(kind, t) {
+    this.startLog.push({ t, kind: String(kind) });
+    if (this.startLog.length > 2000) this.startLog.splice(0, 500);
+  }
+
+  /**
+   * A one-shot that another module plays itself (the Range's own sounds, client/src/range_sound.js):
+   * it always starts, and it takes a slot of the budget, so the contact sounds of that second
+   * give way to it.
+   * @param {string} kind
+   * @param {number} t start time (s)
+   */
+  claimStart(kind, t) {
+    const w0 = t - SOUND_BUDGET.windowSec;
+    let k = 0;
+    while (k < this._budgetStarts.length && this._budgetStarts[k] <= w0) k++;
+    if (k > 0) this._budgetStarts.splice(0, k);
+    this._budgetStarts.push(t);
+    this._logStart(kind, t);
   }
 
   /** Kept for callers of the old name: same-kind spacing only (no budget slot taken). */
@@ -1656,6 +1680,14 @@ export class AudioManager {
     this._bodySizeScales = new Map();
     this._eventsProcessed = 0;
     this.feelIntensity = 1.0;
+    /**
+     * A mode's gate of Boop's contact sounds (the Range, client/src/range_mode.js): called with
+     * the contact; false drops it, a number changes its size (dB). Null: every contact as usual.
+     * @type {null | ((c: any) => (false | number))}
+     */
+    this.contactGate = null;
+    /** The level of the flight whoosh (1 = as usual; the Range sets it lower). */
+    this.airScale = 1.0;
 
     // C4 Modal Synth (contact bus) & C6 Vocal Tract Synth ("More sounds" bus)
     this.modalEnabled = true;
@@ -1933,6 +1965,11 @@ export class AudioManager {
     const c = this._pendingContact;
     this._pendingContact = null;
     if (!c || !this.synth || !this.unlocked) return false;
+    if (this.contactGate) {
+      const db = this.contactGate(c);
+      if (db === false || !Number.isFinite(db)) return false;
+      c.sizeDb += db;
+    }
     const ok = this.synth.playContact(c);
     if (!ok) return false;
     this._contactSoundsPlayed++;
@@ -2162,7 +2199,7 @@ export class AudioManager {
     const work = grabbed ? 1.0 : 0.3 * clamp((maxSpeed - 0.5) / 2.0, 0, 1);
     if (this.synth && this.unlocked) {
       this.synth.updateStretch(this._tpSmooth, this._tpRate, undefined, work);
-      this.synth.updateWhoosh(maxSpeed, this.feelIntensity);
+      this.synth.updateWhoosh(maxSpeed, this.feelIntensity * this.airScale);
       if (this.modalEnabled && this.modalSynth.ready) {
         const b0 = bodies[0];
         this.modalSynth.setMaterial(b0.preset);

@@ -55,6 +55,12 @@ from .limits import (
     boost_past_sane,
 )
 from .prop_throw import CHARGED_SPEED_CAP, HOLD_RADIUS_M, PropThrow, hello_info, launch_speed
+from .range_world import (
+    BODY_SPEED_MAX_MPS,
+    RANGE_COMMANDS,
+    RANGE_RELATIVE_FROM_M,
+    RangeWorld,
+)
 from .room_build import BUILD_COMMANDS, RoomBuild
 from .protocol import (
     ALL_PRESETS,
@@ -999,6 +1005,8 @@ class ToyBackend(PhysicsBackend):
             speed_cap=15.0,
             impact_min=0.02,
             charged_throw=hello_info(),
+            # The Range's fastest launch (HELLO.limits, docs/PROTOCOL.md section 10)
+            range_launch_max_mps=BODY_SPEED_MAX_MPS,
         )
 
         self._asset: _BoopAsset | None = None
@@ -1064,6 +1072,8 @@ class ToyBackend(PhysicsBackend):
         self._fan_boost: float = 0.0
         # Charged throw of a held prop, and swept contact of fast props (server/prop_throw.py)
         self._throw = PropThrow(self)
+        # The Range: the open right wall, air, flight pose, placed objects, runs (server/range_world.py)
+        self._range = RangeWorld(self._room_min, self._room_max)
 
         # Pending tick bookkeeping & true force report state (board issue 19)
         self._pending_events: list[EventRecord] = []
@@ -1104,6 +1114,15 @@ class ToyBackend(PhysicsBackend):
 
     def capabilities(self) -> BackendCapabilities:
         return self._caps
+
+    @property
+    def range_active(self) -> bool:
+        """The Range is on."""
+        return bool(self._range.on)
+
+    def take_run_record(self) -> dict[str, Any] | None:
+        """The record of a finished Range run, once (docs/PROTOCOL.md section 10.4). The Range's wallet paid it."""
+        return self._range.take_run_record()
 
     def initialize(self, progress_cb: ProgressCallback) -> None:
         progress_cb(0.1, "Loading Boop mesh (ToyBackend CPU stand-in)")
@@ -1222,6 +1241,7 @@ class ToyBackend(PhysicsBackend):
         self._vattr_dirty = True
         self._scene_dirty = True
         self._discontinuity_next = True
+        self._range.on_world_reset(self)
 
     def _set_body_state(self, body: _SoftBody, new_state: int) -> None:
         if body.state == new_state:
@@ -2517,6 +2537,8 @@ class ToyBackend(PhysicsBackend):
     ) -> CommandOutcome:
         asset = self._require_asset()
 
+        if cmd in RANGE_COMMANDS:  # the Range (server/range_world.py, docs/PROTOCOL.md section 10)
+            return self._range.apply(self, cmd, args)
         if cmd in BUILD_COMMANDS:  # the room builder (server/room_build.py, docs/PROTOCOL.md section 11)
             return self._build.apply(self, cmd, args)
 
@@ -2747,8 +2769,9 @@ class ToyBackend(PhysicsBackend):
             p_world = np.asarray(pos_arg, dtype=np.float32)
             v_world = np.asarray(vel_arg, dtype=np.float32)
             sp = float(np.linalg.norm(v_world))
-            if sp > SAFETY_SPEED_MS:
-                v_world = v_world * (SAFETY_SPEED_MS / sp)
+            cap_t = self._range.test_speed_cap(SAFETY_SPEED_MS)
+            if sp > cap_t:
+                v_world = v_world * (cap_t / sp)
             if rest_flag:
                 b.pos = (asset.tet_verts @ R.T + p_world[None, :]).astype(np.float32)
             else:
@@ -2788,8 +2811,9 @@ class ToyBackend(PhysicsBackend):
                 return CommandOutcome(ok=False, error="range")
             v = np.asarray(vel_arg, dtype=np.float32)
             sp = float(np.linalg.norm(v))
-            if sp > SAFETY_SPEED_MS:
-                v = v * (SAFETY_SPEED_MS / sp)
+            cap_t = self._range.test_speed_cap(SAFETY_SPEED_MS)
+            if sp > cap_t:
+                v = v * (cap_t / sp)
             self._bodies[bid].vel[:] = v[None, :]
             self._bodies[bid].dazed_timer = max(self._bodies[bid].dazed_timer, 0.4)
             self._last_external_action_time = self._last_sim_time
@@ -3708,6 +3732,8 @@ class ToyBackend(PhysicsBackend):
         # Update mood & reflex targets once per tick (before substeps)
         for body in self._bodies:
             self._update_body_mood_and_reflexes(body, asset, dt_tick, sim_time, grav_mag, up_vec)
+        # The Range: the air force of this tick, the flight pose levels, the steering couple
+        self._range.tick_begin(self, asset, dt_tick, sim_time)
 
         # Accumulators for §2.4 deduplicated impact events across substeps:
         # key (party_a, party_b) -> [body_id, total_imp, weighted_pos(3), weighted_n(3), max_rel_speed, is_prop, peak_force]
@@ -3726,19 +3752,22 @@ class ToyBackend(PhysicsBackend):
 
             # 2. Advance each soft body (clustered shape matching + room/prop contacts)
             for body in self._bodies:
-                cp = self._step_soft_body(
-                    body,
-                    asset,
-                    dt,
-                    sim_time,
-                    grav,
-                    grav_mag,
-                    up_vec,
-                    force_scale,
-                    impact_acc,
-                    compute_strain=is_last_sub,
-                )
-                contact_pairs += cp
+                # A fast body near a surface takes smaller substeps (server/range_world.py)
+                n_split = self._range.substep_split(body, dt)
+                for k_split in range(n_split):
+                    cp = self._step_soft_body(
+                        body,
+                        asset,
+                        dt / n_split,
+                        sim_time,
+                        grav,
+                        grav_mag,
+                        up_vec,
+                        force_scale,
+                        impact_acc,
+                        compute_strain=is_last_sub and k_split == n_split - 1,
+                    )
+                    contact_pairs += cp
 
             # 3. Soft-body to soft-body cluster separation when 2nd body is active
             if len(self._bodies) >= 2:
@@ -3752,9 +3781,10 @@ class ToyBackend(PhysicsBackend):
                 self._perform_rollback(cause=2, current_frame=frame)
                 break
             max_abs_v = float(np.max(np.abs(b.vel)))
-            if max_abs_v * 1.7321 > SAFETY_SPEED_MS * 1.5:
+            v_roll = self._range.rollback_speed(SAFETY_SPEED_MS * 1.5)
+            if max_abs_v * 1.7321 > v_roll:
                 max_v = float(np.sqrt(np.einsum("ij,ij->i", b.vel, b.vel).max()))
-                if max_v > SAFETY_SPEED_MS * 1.5:
+                if max_v > v_roll:
                     self._perform_rollback(cause=3, current_frame=frame)
                     break
         else:
@@ -3852,6 +3882,9 @@ class ToyBackend(PhysicsBackend):
                     self._set_body_state(hb, STATE_FLINCH)
 
         self._last_tick_force_samples = [tick_force_samples[k] for k in sorted(tick_force_samples)]
+        # The Range: the run and its measures, events of type 13
+        self._range.tick_end(self, asset, dt_tick, sim_time)
+        self._range.flush(self)
 
         # Build surface positions, face anchors, body records, props, markers
         surf_blocks = []
@@ -4191,6 +4224,8 @@ class ToyBackend(PhysicsBackend):
                 (5, 2, float(self._room_max[2]) - r, -1.0),
             )
             for plane_id, axis, bound, sign in planes:
+                if self._range.on and not self._range.prop_plane_active(plane_id, ps.pos):
+                    continue
                 pen = (bound - float(ps.pos[axis])) * sign
                 if pen > 0.0:
                     ps.pos[axis] = bound
@@ -4264,8 +4299,8 @@ class ToyBackend(PhysicsBackend):
                             -vn,
                             True,
                         )
-        # Any prop may be fast now (no felt cap): every free prop stays in the room box
-        self._throw.keep_in_room(props_list, self._room_min, self._room_max)
+        # Any prop may be fast now (no felt cap): every free prop stays in the room box (open in the Range)
+        self._throw.keep_in_room(props_list, *self._range.contact_box(self._room_min, self._room_max))
 
     def _step_soft_body(
         self,
@@ -4291,6 +4326,7 @@ class ToyBackend(PhysicsBackend):
 
         # 1. External accelerations (gravity + emitters with true non-contact impulse reporting)
         vel += grav[None, :] * dt
+        self._range.apply_air(body, vel, dt)  # the air of the Range (server/range_world.py)
 
         if self._fan_boost > 0.0:
             self._fan_boost = max(0.0, self._fan_boost - 2.8 * dt)
@@ -4370,6 +4406,7 @@ class ToyBackend(PhysicsBackend):
 
         # 1b. Fans placed with the room builder (server/room_build.py)
         self._build.space.air_body(self, body, asset, dt, force_scale)
+        self._range.air_body(self, body, asset, dt, force_scale)  # the Range rig's pieces keep the start too
 
         # 2. Grab Gaussian spring force — scales strongly with cursor speed (Goal 3)
         grabbed = self._grab is not None and self._grab.body_id == body.body_id
@@ -4421,11 +4458,20 @@ class ToyBackend(PhysicsBackend):
                 denom_p = 1.0 + c_pin * dt + k_pin * dt * dt
                 vel[ids] += ((delta[None, :] * k_pin - vel[ids] * c_pin) * dt) / denom_p
 
+        v_mark = self._range.internal_begin(body, vel, grabbed)  # the Range: internal forces sum to zero
         # 4. Second-order 11-cluster viscoelastic shape matching + volume-preserving bulge + joint skeleton
         prev_centers = body.cluster_centers
-        centers = asset.Wm_norm_T @ pos  # (11, 3)
+        if self._range.on and abs(float(pos[0, 0])) > RANGE_RELATIVE_FROM_M:
+            # Sums relative to one point of the body, so that float32 stays exact far from the origin
+            # (the Range). Identical maths: each column block of WQ_flat sums to zero.
+            x_ref = pos[0].copy()
+            pos_rel = pos - x_ref[None, :]
+            centers = asset.Wm_norm_T @ pos_rel + x_ref[None, :]  # (11, 3)
+        else:
+            pos_rel = pos
+            centers = asset.Wm_norm_T @ pos  # (11, 3)
         body.cluster_centers = centers[:n_p].copy()
-        A_all = (pos.T @ asset.WQ_flat).reshape(3, asset.n_clusters, 3).transpose(1, 0, 2)
+        A_all = (pos_rel.T @ asset.WQ_flat).reshape(3, asset.n_clusters, 3).transpose(1, 0, 2)
         F_all = A_all @ asset.A_qq_inv  # (11, 3, 3) deformation gradients
         U, S, Vt = np.linalg.svd(F_all)
         R = U @ Vt  # (11, 3, 3)
@@ -4599,6 +4645,8 @@ class ToyBackend(PhysicsBackend):
             k_base_nom,
             grabbed,
         )
+        # The Range: spread (finger held) or tuck (finger up) in flight
+        c_goal = self._range.flight_pose(body, asset, dt, centers, prev_centers, c_goal, k_base_nom, R, params)
 
         # ONE single fused BLAS SGEMM computes part clusters + global cluster blend simultaneously!
         goal_rhs = np.empty((4 * n_p + 4, 3), dtype=np.float32)
@@ -4889,6 +4937,8 @@ class ToyBackend(PhysicsBackend):
             # Elastic potential energy of the clustered solver (J) once per tick (board issue 19)
             err2_cached = np.einsum("ij,ij->i", err, err)
             body.strain_energy = float(0.5 * (omega0 * omega0) * float(np.dot(asset.vert_mass, err2_cached)))
+        if self._range.on:  # the crush of each part (server/range_world.py, "The measures of the body")
+            self._range.strain_sample(body, err, omega0)
         if has_vattr_mod:
             frost_f = body.vattr[:, 0].astype(np.float32) * np.float32(1.0 / 255.0)
             soft_f = body.vattr[:, 1].astype(np.float32) * np.float32(1.0 / 255.0)
@@ -4948,8 +4998,9 @@ class ToyBackend(PhysicsBackend):
         inv_I = 1.0 / I_eff
         ox, oy, oz = lx * inv_I, ly * inv_I, lz * inv_I
         om2 = ox * ox + oy * oy + oz * oz
-        if om2 > BODY_SPIN_SAFETY_RADS * BODY_SPIN_SAFETY_RADS:  # no felt cap (was 14 rad/s)
-            sc_om = BODY_SPIN_SAFETY_RADS / math.sqrt(om2)
+        spin_max = self._range.spin_limit(BODY_SPIN_SAFETY_RADS)  # no felt cap in the room (was 14 rad/s)
+        if om2 > spin_max * spin_max:
+            sc_om = spin_max / math.sqrt(om2)
             ox *= sc_om
             oy *= sc_om
             oz *= sc_om
@@ -4961,7 +5012,7 @@ class ToyBackend(PhysicsBackend):
             else 1.0
         )
         keep_def = np.float32(math.exp(-params["damp_mul"] * creep_damp * gamma * dt))
-        keep_air = np.float32(math.exp(-0.14 * dt))
+        keep_air = np.float32(self._range.keep_air(dt))  # 1 in the Range: the real air replaces it
         add_rig = np.float32(keep_air - keep_def)
         vel *= keep_def
         vel += v_g[None, :] * add_rig
@@ -4975,8 +5026,9 @@ class ToyBackend(PhysicsBackend):
             vel += err @ skew_T_s
 
         # The one safety limit on a vertex speed (server/limits.py; was 1.4 x 15 = 21 m/s, a felt cap).
-        # The zero-alloc min/max check skips the einsum on almost every substep.
-        v_lim = SAFETY_SPEED_MS
+        # The Range keeps its own measured limit (server/range_world.py). The zero-alloc min/max
+        # check skips the einsum on almost every substep.
+        v_lim = self._range.vertex_speed_limit(SAFETY_SPEED_MS)
         v_lim_axis = v_lim * 0.577
         if float(vel.max()) > v_lim_axis or float(vel.min()) < -v_lim_axis:
             speed2 = np.einsum("ij,ij->i", vel, vel)
@@ -4984,11 +5036,15 @@ class ToyBackend(PhysicsBackend):
             if np.any(over):
                 vel[over] *= (np.float32(v_lim) / np.sqrt(speed2[over]))[:, None]
         # The body may fly at absurd speed, but its shape changes at most at BODY_SHAPE_SPEED_MS.
-        _clamp_shape_speed(vel, asset.vert_mass, asset.total_mass, BODY_SHAPE_SPEED_MS)
+        # Not in the Range: its absolute vertex limit above does this job, as measured.
+        if not self._range.on:
+            _clamp_shape_speed(vel, asset.vert_mass, asset.total_mass, BODY_SHAPE_SPEED_MS)
 
+        self._range.internal_end(vel, v_mark)
         # Symplectic position advance
         pos_before_pin = pos.copy() if surviving_nails else None
         pos += vel * dt32
+        self._range.contacts_begin(body, vel)  # the contact impulse on each part (server/range_world.py)
 
         # Post-step XPBD nail constraint projection: derives velocity directly from actual
         # projected displacement (dx/dt) so multi-nailed limbs hold statically with zero jitter!
@@ -5016,6 +5072,8 @@ class ToyBackend(PhysicsBackend):
         splat_k = params["splat_k"]
 
         cx_b, cy_b, cz_b = float(centers[n_p, 0]), float(centers[n_p, 1]), float(centers[n_p, 2])
+        if self._range.on:  # a sprung lane surface (the Range's bounce level)
+            restit, fric = self._range.surface_params(restit, fric, cx_b)
         r_min = self._room_min
         r_max = self._room_max
         # Generous reach so even a violently stretched / shaken limb never bypasses room containment
@@ -5038,6 +5096,8 @@ class ToyBackend(PhysicsBackend):
                 if sign > 0.0
                 else np.nonzero(pos[:, axis] > coord)[0]
             )
+            if self._range.on:
+                hit_idx = self._range.room_plane_hits(plane_id, pos, hit_idx)
             if len(hit_idx) == 0:
                 continue
             contact_pairs += len(hit_idx)
@@ -5137,13 +5197,22 @@ class ToyBackend(PhysicsBackend):
             self._vattr_dirty = True
 
         # 7b. Pieces placed with the room builder (server/room_build.py). The floor is the
-        # support height, unless a piece under the feet raises it.
+        # support height, unless a piece under the feet raises it. Then the Range's launcher and
+        # objects, then the pieces (the room's and the Range rig's).
         body.support_y = float(self._room_min[1])
+        if self._range.on:
+            cp_r, sup_r = self._range.object_contacts(
+                self, body, asset, pos, vel, dt, impact_acc, params, grabbed, up_vec, centers[n_p], v_lim
+            )
+            contact_pairs += cp_r
+            touching_support = touching_support or sup_r
         cp_b, sup_b = self._build.space.collide_body(
             self, body, asset, dt, impact_acc, params, grabbed, up_vec, centers[n_p], v_lim
         )
         contact_pairs += cp_b
         touching_support = touching_support or sup_b
+        if self._range.on:
+            self._range.contacts_end(body, vel)  # the contact impulse on each part (server/range_world.py)
 
         # 8. Two-way soft-body <-> prop collisions
         inv_dt = 1.0 / dt
@@ -5156,7 +5225,8 @@ class ToyBackend(PhysicsBackend):
                     prop_hit_any = True
             # Strict room-box safety clamp so a heavy prop can never push Boop outside a wall
             if prop_hit_any:
-                np.clip(pos, self._room_min[None, :], self._room_max[None, :], out=pos)
+                box_lo, box_hi = self._range.contact_box(self._room_min, self._room_max)
+                np.clip(pos, box_lo[None, :], box_hi[None, :], out=pos)
                 if self._throw.fast_caps:
                     PropThrow.clamp_body_speed(vel, v_lim)
 
@@ -5486,6 +5556,14 @@ class ToyBackend(PhysicsBackend):
             else np.vstack([b.vattr for b in self._bodies]).astype(np.uint8)
         )
         return VertexAttrMsg(topo_epoch=self._topo_epoch, attrs=attrs)
+
+    def range_hello(self) -> dict[str, Any]:
+        if getattr(self, "_asset", None) is not None:
+            self._range.bind_asset(self._asset)  # the part of each surface vertex (the client's gear)
+        return self._range.hello()
+
+    def range_scene(self) -> dict[str, Any]:
+        return self._range.scene()
 
     def get_scene_state(self) -> BackendSceneState:
         asset = self._require_asset()

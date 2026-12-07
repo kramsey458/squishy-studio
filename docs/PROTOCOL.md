@@ -868,6 +868,221 @@ the prop is at the normal cap or slower, it is a normal prop again.
 |---|---|---|
 | `throw_prop` | `kind` (`0` ball, `1` crate, `2` bowling ball), `pos` (`[x,y,z]` m), `vel` (`[vx,vy,vz]` m/s) | Spawns and launches a prop from `pos` (clamped inside the room box shrunk by prop radius) with velocity `vel` (capped to the safety limit `HELLO.charged_throw.speed_cap`). Launches faster than `HELLO.speed_cap` enter the same fast-prop swept-contact path (§8.4). Returns `result: {prop, speed}` and emits `SCENE` and `EV_TOOL`. |
 
+## 10. Additions for the Range (additive, version 1)
+
+The Range (`docs/RANGE.md`, the design of record; `server/range_world.py`) is a
+play mode that the player enters on purpose. The right wall of the room opens
+onto a row of hand-made stunt rigs (six stages). In each rig the player launches
+Boop with a launcher to break a barrier or ring a bell, and Boop must stay
+whole. The Range carries all pay and progress of the game: its wallet is the
+one money (the play room pays nothing, §6). The Range adds `HELLO` fields, a
+`SCENE` field, commands and one event type. All are additive: the protocol version stays 1, and a client that does
+not know them ignores them (§1.5). When the Range is off, the room and its
+physics are exactly as before.
+
+### 10.1 `HELLO.range`
+
+```json
+"range": {
+  "open_x": 1.2, "rig_gap_m": 2.0, "stand_x_m": -0.35, "view_m": [6.8, 3.825],
+  "measures": ["distance_m", "max_height_m", "top_speed_mps", "air_time_s", "bounces", "peak_force_n"],
+  "levels": [{"key": "s1", "name": "Cardboard Door", "goal_text": "Break the door. Stay whole.",
+              "size": [12.0, 5.5], "launch": [0.0, 0.0],
+              "pieces": [{"id": 1, "key": "door", "kind": "barrier", "pos": [8.0, 3.0], "angle": 1.5708,
+                          "length": 6.0, "r": 0.12, "goal": true,
+                          "params": {"need_n": 1200.0, "mat": "cardboard"}}, ...],
+              "pay": {"rate": 10, "first": 50, "repeat": 5}}, ...],
+  "launchers": ["sling", "cannon"],
+  "cannon": {"reach_m": 0.3, "stroke_m": 0.3},
+  "sling_band_m": [[14.0, 0.5], [20.0, 0.75], [26.0, 1.0]],
+  "pull_min": 0.08, "angle_deg": [-30.0, 85.0],
+  "launcher_pick_from": 3, "material_from": 5,
+  "parts": {"names": ["head", "torso", "pelvis", "arm_l", "arm_r", "leg_l", "leg_r"],
+            "core": ["head", "pelvis", "torso"],
+            "limit_jkg": {"head": 40.0, ...}, "tear_limit": {"arm_l": 3.4, ...},
+            "gear": {"head": "range_gear_head", ...}, "surf_part": "4444...3333"},
+  "load": {"crush_ticks": 3, "tear_ticks": 2, "steps": [0.5, 0.6, 0.7, 0.75, 0.8, 0.9]},
+  "fail_end_s": 1.2
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `open_x` | x of the open wall (m) |
+| `rig_gap_m` | from the open wall to a rig's x = 0 (m). A rig's y = 0 is the floor. |
+| `stand_x_m` | where Boop stands from the launcher's x = 0 (m) |
+| `view_m` | the play view, width and height at Boop's plane (m) |
+| `levels` | the six stages in order: the still overview's `size` (m), where Boop stands (`launch`, rig coordinates: y is the top of a ledge), the pieces in the room builder's schema (`pos` is the centre, `angle` in radians, `r` the kind's radius; barriers and targets are goals with `params.need_n`, in N: the impulse need is `need_n` × 1/30 s), and the pay ($) |
+| `launchers` | the launcher keys. The Spring Cannon comes free with the clear of stage 2. |
+| `sling_band_m` | each Sling tier's top speed (m/s) and band length (m) |
+| `pull_min`, `angle_deg` | the shortest pull that launches, the aim's range (degrees, + is up) |
+| `launcher_pick_from`, `material_from` | the stage (1-based) from which the page shows the launcher pick and the material swatches |
+| `parts` | Boop's parts, the core parts (a knock-out), each part's bare crush limit (J/kg) and each limb's tear limit (stretch ratio), the boost of each part's gear, and the part of each surface vertex (one digit for each vertex of `SNAPSHOT` body 0) |
+| `load` | the crush mean (ticks), the tear hold (ticks), the shares of a limit at which event 7 comes |
+| `fail_end_s` | the time between a knock-out or a pop and the card (s) |
+
+The lane: the floor goes on along the whole lane. The ceiling (plane 1) is
+open (sky) and the right wall (§2.9 plane 3) is open while the Range is on.
+
+### 10.2 `SCENE.range`
+
+```json
+"range": {
+  "on": true, "phase": "tally", "open_x": 1.2, "rig_x": 3.2, "hold": false,
+  "objects": [], "best": {"distance_m": 11.4, ...}, "runs": 3,
+  "level": 0, "levels_open": 2, "launcher": "sling", "launchers": ["sling", "cannon"],
+  "kit": {"levels": {}, "launch_speed_max_mps": 14.0, "power_mps": {"sling": 14.0, "cannon": 18.0},
+          "pull_length_m": 0.5, "gear": {"range_gear_head": 1.6, "range_gear_legs": 1.0, "range_gear_body": 1.0},
+          "limits": {"head": 64.0, ...}, "tear_limits": {"leg_l": 3.0, ...}},
+  "broken": ["door"], "met": ["door"], "best_goal": {"s1/door": 1031.6},
+  "run": {"id": 4, "launcher": "sling"},
+  "last_run": {...}
+}
+```
+
+- `phase`: `off` (the sandbox), `room` (Boop stands at the launcher; a run
+  starts at `range_launch`), `flight` (a run is on; `run` is present) or
+  `tally` (the run ended; `last_run` holds it).
+- `rig_x`: the world x of the stage's x = 0. `level`: the stage (0-based);
+  `levels_open`: the stages the player may pick (the cleared ones and the next).
+- `launcher`: the launcher of the next launch; `launchers`: the ones the kit has.
+- `kit`: the kit in real units: each launcher's speed at a full pull, the Sling
+  band, the gear factor of each part group, and each part's limit with its gear.
+  `kit.levels` is set only by the test hook `range_kit`.
+- `broken`, `met`: this run's goals (piece keys). `best_goal`: the best hit on
+  each goal of each stage, `"<stage>/<piece>"`, in N.
+- A `SCENE` comes when the Range turns on or off, when a run starts or ends, and
+  after each command of §10.3 that changes something.
+
+### 10.3 Commands
+
+| `cmd` | Arguments | Effect |
+|---|---|---|
+| `range` | `on` (bool) | Turn the Range on (`phase` `room`, Boop at the launcher of the stage) or off. Off puts Boop back in the room (discontinuity) and closes the wall. |
+| `range_level` | `level` (int, optional), `launcher` (`sling` or `cannon`, optional) | Pick an open stage (a fresh rig, Boop at its launcher, discontinuity) and/or the launcher. An unopened stage or a launcher the kit has not: error `range`. |
+| `range_launch` | `dir` ([x, y], any length), `pull` (0 to 1), `launcher` (optional) | Only in `room`. Boop starts from one exact rest pose at the launcher; the launcher's plate pushes his trunk over its stroke (a real contact; the Sling's long stroke, the Spring Cannon's 0.30 m). Exit speed = the launcher's speed at a full pull × `pull`. The angle is clamped to `angle_deg`. A pull under `pull_min`: `result` `{"launched": false}`. Else `{"launched": true, "speed_mps", "angle_deg", "launcher", "stroke_m"}`. The run starts now. |
+| `range_hold` | `on` (bool) | Spread while true, tuck (a head-first dart along the flight) while false. Only in `flight`, and not after a knock-out. |
+| `range_end` | none | End the run now (`end` `tap`). `result` `{"ended": bool}`. |
+| `range_again` | `next` (bool, optional) | Back to the launcher (`phase` `room`) with a fresh rig and one exact rest pose: the same launch gives the same run. `next`: the next stage when it is open. |
+| `range_kit` | any of `sling`, `cannon`, `helmet`, `kneepads`, `chestpad` (levels), `open` (stages open) | A test hook: set the kit with no money. The wallet sets the kit again after a buy, a restore or a stage cleared (§10.7). `result` `{"kit": {...}}` as in §10.2. Works at any time. |
+| `range_buy` | `key` (a kit key) | Buy the next tier with the wallet's money (§10.7). `result` `{"range": key, "level", "price", "money_cents"}`. Error `range` if the key is not for sale or at its top, `funds` if the wallet is short. |
+| `range_restore` | `best`, `best_goal` (the records, as in §10.2), `wallet` (optional: the save blob of §10.7) | Restore a save. Records keep the larger value. The wallet loads once per server session; a later or broken blob changes nothing. `result` `{"restored": true, "wallet": bool, "money_cents"}`. |
+
+`range_hold`, `range_end`, `range_again`, `range_launch` need the Range on
+(else error `range`). `range_level`, `range_kit`, `range_buy` and
+`range_restore` work at any time.
+
+### 10.4 The run record
+
+At the end of each run `SCENE.range.last_run` holds it (and event 13 with `a`
+= 2). The client hook `window.__squishyRange.onRunEnd(cb)` gives it to other
+modules.
+
+```json
+{"id": 3, "end": "rest", "level": "s1", "level_index": 0, "launcher": "sling",
+ "launch": {"pull": 0.85, "angle_deg": 20.0, "speed_mps": 11.9},
+ "result": "clear", "part": "", "why": "", "piece": "", "share": 1.0, "part_share": 0.0, "gave": [],
+ "goals": [{"key": "door", "kind": "barrier", "need_n": 1200.0, "force_n": 1200.0, "met": true, "hits": 1}],
+ "crush": {"head": 6.1, ...}, "crush_share": {...}, "tear": {"leg_l": 1.21, ...}, "tear_share": {...},
+ "launch_crush": 0.31, "launch_crush_jkg": 18.4, "limits": {...}, "tear_limits": {...},
+ "measures": {"distance_m": 9.1, ...}, "records": [], "time_s": 2.3,
+ "pay": {"run": 4, "lines": [...], "total_cents": 5000, "walls_before": 0, "money_cents": 5000}}
+```
+
+- `result`: `clear` (every goal met and Boop whole), `weak` (a goal not met),
+  `ko` (a core part gave out) or `pop` (a limb gave out). A knock-out or a pop
+  wins over a met goal: only a whole Boop clears.
+- `part`, `why`: the part that gave out and how (`crush`, `tear`, `crush_launch`
+  in the launcher); for a weak run `why` is `short` (no hit on the goal),
+  `over` (past it) or `soft` (a hit under the need), and `piece` names the goal.
+- `share`: the part of the goal reached (1 for a clear); it sets the pay.
+- `goals[].force_n`: the best hit, the impulse into the face over a 0.1 s
+  window divided by 1/30 s (N). A barrier breaks in the substep where it
+  reaches `need_n`; the impulse past the need goes back to Boop.
+- `crush`: each part's peak crush (J/kg): the mean elastic energy over 3 ticks
+  plus half the square of the part's contact impulse over 3/60 s per kg of Boop.
+  `tear`: each limb's peak stretch held 2 ticks. `launch_crush_jkg`: the trunk's
+  peak crush during the launcher's push.
+- `end`: `rest`, `gave` (`fail_end_s` after a knock-out or a pop), `out` (past
+  the rig), `tap` or `time`. A run that ends under 2 m with no goal met and
+  nothing given out is no run: no record, no pay, `phase` back to `room`, and
+  event 13 with `a` = 4.
+
+- `pay`: what the wallet paid for this run, as `SCENE.range.wallet.last` (§10.7).
+
+### 10.5 Event type 13 `range`
+
+| Field | Value |
+|---|---|
+| `body` | 0 |
+| `a` | 1 = run start, 2 = run end, 3 = bounce, 4 = no run (under 2 m), 5 = goal hit, 6 = a part gave out, 7 = a part's load passed a step, 8 = the launcher's push ended |
+| `b` | the run id |
+| `pos` | Boop's centre |
+| `vec` | 1 to 4, 8: Boop's velocity. 5: [piece id, 1 if met, best hit N]. 6: [part index, 1 knock-out / 0 pop, 1 crush / 2 tear]. 7: [part index, strain, limit]. |
+| `magnitude` | start: the speed (m/s). End, no run: the distance (m). Bounce: the speed. 5: hit / need. 6, 7: strain / limit. 8: the trunk's crush share of the launch. |
+| `param` | the number of runs done |
+
+Events of type 13 never change the physics.
+
+### 10.6 Positions far from the room
+
+`SNAPSHOT` positions in `f32` (§2.1) carry the rigs. The `u16` encoding
+(`quant` is the room box) cannot: use `f32` with the Range.
+
+### 10.7 `SCENE.range.wallet` and the Range's buys
+
+The Range's wallet (`server/range_wallet.py`) holds the money in whole cents and
+the player's progress: the kit levels, the clears and the runs. It pays each run
+as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
+
+```json
+"wallet": {
+  "currency": "$", "money_cents": 5000, "earned_cents": 5000,
+  "kit": [{"key": "helmet", "name": "Helmet", "tier": "Hard Hat", "kind": "gear", "parts": ["head"],
+           "level": 1, "top": 2, "value": 1.6, "now": "x1.6", "price": 150.0, "text": "..."}, ...],
+  "levels": [{"key": "s1", "name": "Cardboard Door", "cleared": 1, "open": true,
+              "pay_rate": 10, "pay_first": 50, "pay_repeat": 5}, ...],
+  "open": 2, "walls_broken": 1, "runs": 4, "last_fail": "weak_sling",
+  "next": [{"key": "kneepads", "name": "Kneepads", "tier": "Foam Pads", "kind": "gear", "level": 1,
+            "now": "none", "next": "x1.6", "price": 55.0, "runs": 2, "text": "..."}, ...],
+  "launcher_pick_from": 3, "material_from": 5, "fill": "air", "fills": [...],
+  "last": {"run": 4, "lines": [{"kind": "first", "key": "s1", "text": "Cardboard Door: first clear", "cents": 5000}],
+           "total_cents": 5000, "walls_before": 0, "money_cents": 5000},
+  "restored": true,
+  "save": {"format": "squishy-range-wallet", "version": 1, "cents": 5000, "earned_cents": 5000,
+           "spent_cents": 0, "progress": {"kit": {}, "cleared": {"s1": 1}, "runs": 4}}
+}
+```
+
+- `kit`: each row, its level, value and the price of the next tier (null at
+  the top or not for sale: the Spring Cannon's first tier is the clear of
+  stage 2).
+- `levels`: the stages, their clears and pay. `walls_broken`: the stages
+  cleared in order from the first.
+- `next`: the run card's two buys. The buy that answers the last failure comes
+  first when the wallet holds it (`last_fail`: the part that gave out, or
+  `weak_<launcher>`), then the cheapest; the launcher that the last run did not
+  use comes after the gear. `runs`: the failed runs of the newest stage that
+  each still needs (0 when the money is there).
+- `last.lines`: the pay of the last run (`kind` `first`, `clear` or `test`), in
+  cents. `total_cents` is the wallet's gain.
+- Pay: a clear pays the first-clear prize, then the repeat prize. A fail on a
+  stage not cleared pays the rate × the share (at least 0.4); on a cleared
+  stage half the repeat prize × the share. A knock-out and a pop pay the same
+  as a weak run. No run (under 2 m) pays nothing.
+- `save`: the blob that the client keeps in `localStorage` (key
+  `squishy_range_v1`, with the records `best` and `best_goal`) and sends back
+  with `range_restore` on the next connect. The format name is the one of
+  `client/src/range_money.js`. The money of a restore is the saved money plus
+  what this server session earned before it; the kit levels and the clears are
+  the larger of the two.
+
+The Range's limits stay its own: the room's safety limit (`server/limits.py`,
+400 m/s) never changes a Range launch. While the Range is on, a vertex keeps
+the Range's absolute limit (60 m/s), the rollback guard is 80 m/s, the whole
+body's spin keeps 14 rad/s, and `test_launch` / `test_place` cap at
+`HELLO.limits.range_launch_max_mps` (40 m/s).
+
 ## 11. Additions for the room builder (additive, version 1)
 
 In the play room, the player can make the room larger and put pieces in it

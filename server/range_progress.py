@@ -1,0 +1,431 @@
+"""The Range's progression (docs/RANGE.md sections 5 and 7): the kit, the clears, the pay.
+
+Pure module. No I/O, no clock, no randomness. ``server/range_world.py`` reads the
+kit in real units (``boosts``), ``server/range_wallet.py`` holds a ``RangeProgress`` in
+the save, pays a run with ``settle`` and sells the kit with ``can_buy``.
+
+1. ``KIT``: what money buys. Each row is a ladder of tiers with a value in real
+   units and a price: the top speed of a launcher (m/s at a full pull) or the
+   factor of a piece of gear on the limits of the parts that it covers.
+2. ``run_pay``: every launch pays. A fail pays the stage's Test Pay rate times
+   the share of the goal that it reached; a clear pays the Clear Prize.
+3. ``RangeProgress``: the player's kit levels and clears (kept in the save).
+
+All numbers are design values (dv) until ``tests/server/range_new_player.py``
+measures a scripted player.
+"""
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from . import range_levels as rl
+
+# ---------------------------------------------------------------------------
+# Data. Change these, not the code.
+# ---------------------------------------------------------------------------
+
+# Prices (the grin check, 2026-12-07): Hard Hat $15 (was 30), Foam Pads $55 (was 45) and Spring Guards
+# $180 (was 190) put each buy 3 runs or fewer from the last one for the scripted new player
+# (tests/server/range_proof.py; it had two gaps of 4 runs). The pay is as it was: the no-farm rule
+# holds as before.
+# Kit: key -> name, unit, the backend boost that it sets, its kind ("launcher" or "gear"), the parts
+# that it covers (gear), tiers ((value, price $ or None), ...) from level 0, and the names of the tiers.
+# A price of None is not for sale: the Spring Cannon's first tier comes free with the clear of
+# stage FREE_CANNON_AT.
+KIT: dict[str, dict[str, Any]] = {
+    "sling": {
+        "name": "Sling", "unit": "m/s", "boost": "range_sling_mps", "kind": "launcher",
+        "tiers": ((14.0, 0.0), (20.0, 60.0), (26.0, 210.0)),
+        "tier_names": ("Sling", "Thick Band", "Giant Band"),
+        "text": "A long soft stroke: gentle on Boop at launch.",
+    },
+    "cannon": {
+        "name": "Spring Cannon", "unit": "m/s", "boost": "range_cannon_mps", "kind": "launcher",
+        "tiers": ((0.0, 0.0), (18.0, None), (26.0, 115.0), (34.0, 290.0)),
+        "tier_names": ("", "Spring Cannon", "Heavy Coil", "Super Coil"),
+        "text": "A short hard stroke: fast, and hard on the chest.",
+    },
+    "helmet": {
+        "name": "Helmet", "unit": "x", "boost": "range_gear_head", "kind": "gear", "parts": ("head",),
+        "tiers": ((1.0, 0.0), (1.6, 15.0), (2.4, 150.0)),
+        "tier_names": ("", "Hard Hat", "Crash Helmet"),
+        "text": "The head takes a harder hit.",
+    },
+    "kneepads": {
+        "name": "Kneepads", "unit": "x", "boost": "range_gear_legs", "kind": "gear", "parts": ("leg_l", "leg_r"),
+        "tiers": ((1.0, 0.0), (1.6, 55.0), (2.4, 180.0)),
+        "tier_names": ("", "Foam Pads", "Spring Guards"),
+        "text": "The legs take a harder landing and a harder stretch.",
+    },
+    "chestpad": {
+        "name": "Chest Pad", "unit": "x", "boost": "range_gear_body", "kind": "gear", "parts": ("torso", "pelvis"),
+        "tiers": ((1.0, 0.0), (1.6, 80.0), (2.4, 240.0)),
+        "tier_names": ("", "Puffy Vest", "Stunt Armor"),
+        "text": "The chest takes a harder hit and a harder launch.",
+    },
+}
+# Boosts that no row sets yet stay at these values (a later row: elbow pads, range_gear_arms).
+FIXED_BOOSTS: dict[str, float] = {"range_gear_arms": 1.0}
+# The clear of this stage (1-based) gives the Spring Cannon's first tier.
+FREE_CANNON_AT = 2
+# The launcher pick shows from this stage (1-based), the material swatches from this one.
+LAUNCHER_PICK_FROM = 3
+MATERIAL_FROM = 5
+
+# Pay rules (docs/RANGE.md section 7)
+# A failed run that left the launcher pays at least this share. RANGE.md section 7 gives 0.25, but its
+# rule "a failed try on the newest stage always pays more than a repeat of an old one" then fails on
+# every stage (stage 2: 0.25 x $16 = $4 < $5, the repeat of stage 1). 0.4 keeps the rule on all six.
+SHARE_MIN = 0.4
+VOID_RUN_M = 2.0  # a run shorter than this pays nothing
+REPEAT_FAIL_SHARE = 0.5  # a failed run on a cleared stage pays this part of its repeat prize
+
+# Fills: what is inside Boop. Slice 1 has air only.
+FILLS: dict[str, dict[str, Any]] = {
+    "air": {"name": "Air", "mass": 1.0, "opens": 0},
+}
+
+# The kit that answers a run that failed for each reason (the run card offers it first). A weak run's
+# answer is the launcher that it used ("weak_sling", "weak_cannon").
+ANSWER: dict[str, tuple[str, ...]] = {
+    "weak": ("sling", "cannon"),
+    "weak_sling": ("sling",),
+    "weak_cannon": ("cannon",),
+    "head": ("helmet",),
+    "torso": ("chestpad",),
+    "pelvis": ("chestpad",),
+    "leg_l": ("kneepads",),
+    "leg_r": ("kneepads",),
+    "arm_l": (),
+    "arm_r": (),
+}
+
+
+# ---------------------------------------------------------------------------
+# The kit
+# ---------------------------------------------------------------------------
+
+
+def kit_top(key: str) -> int:
+    return len(KIT[key]["tiers"]) - 1
+
+
+def kit_value(key: str, level: int) -> float:
+    lv = max(0, min(kit_top(key), int(level)))
+    return float(KIT[key]["tiers"][lv][0])
+
+
+def kit_price(key: str, level: int) -> float | None:
+    """Price of the next level from ``level``; None at the top or when it is not for sale."""
+    if level >= kit_top(key):
+        return None
+    p = KIT[key]["tiers"][level + 1][1]
+    return None if p is None else float(p)
+
+
+def tier_name(key: str, level: int) -> str:
+    names = KIT[key].get("tier_names", ())
+    lv = max(0, min(kit_top(key), int(level)))
+    return str(names[lv]) if lv < len(names) else ""
+
+
+def fill_open(name: str, _cleared: int = 0) -> bool:
+    return name in FILLS
+
+
+def kit_levels(levels: Mapping[str, int], cleared: int) -> dict[str, int]:
+    """The levels of the kit, with the free Spring Cannon once its stage is cleared."""
+    out = {key: max(0, min(kit_top(key), int(levels.get(key, 0)))) for key in KIT}
+    if cleared >= FREE_CANNON_AT:
+        out["cannon"] = max(1, out["cannon"])
+    return out
+
+
+def boosts(levels: Mapping[str, int], cleared: int) -> dict[str, float]:
+    """The physics of the kit, in real units, for the backend (``set_boosts``)."""
+    lv = kit_levels(levels, cleared)
+    out = {row["boost"]: kit_value(key, lv[key]) for key, row in KIT.items()}
+    out.update(FIXED_BOOSTS)
+    out["range_open"] = float(min(rl.level_count(), int(cleared) + 1))
+    return out
+
+
+def format_value(key: str, v: float) -> str:
+    row = KIT[key]
+    if row["kind"] == "gear":
+        return "none" if v <= 1.0 else f"x{v:g}"
+    if v <= 0.0:
+        return "none"
+    return f"{v:g} {row['unit']}"
+
+
+def next_buys(
+    levels: Mapping[str, int],
+    money: float,
+    pay_per_run: float,
+    n: int = 2,
+    *,
+    answer: tuple[str, ...] = (),
+    used: str = "",
+) -> list[dict[str, Any]]:
+    """The next ``n`` buys: what the card offers (the first one is its one click).
+
+    ``answer``: the kit that answers the last run's failure comes first when the wallet holds its
+    price, then the cheapest. ``used``: the launcher of the last run; the other launcher comes after
+    the gear and this launcher (a Sling buy does not help a cannon stage).
+    """
+    rows = []
+    for key, row in KIT.items():
+        lv = int(levels.get(key, 0))
+        price = kit_price(key, lv)
+        if price is None:
+            continue
+        runs = 0 if money >= price else int(math.ceil((price - money) / max(0.01, pay_per_run)))
+        rows.append(
+            {
+                "key": key,
+                "name": row["name"],
+                "tier": tier_name(key, lv + 1),
+                "kind": row["kind"],
+                "level": lv + 1,
+                "now": format_value(key, kit_value(key, lv)),
+                "next": format_value(key, float(row["tiers"][lv + 1][0])),
+                "price": price,
+                "runs": runs,
+                "text": row["text"],
+            }
+        )
+    rank = {k: i for i, k in enumerate(answer)}
+
+    def order(r: dict[str, Any]) -> tuple[int, int, float, str]:
+        first = rank.get(r["key"], len(rank)) if r["price"] <= money else len(rank)
+        other = 1 if used and r["kind"] == "launcher" and r["key"] != used else 0
+        return first, other, r["price"], r["key"]
+
+    rows.sort(key=order)
+    return rows[:n]
+
+
+# ---------------------------------------------------------------------------
+# Pay
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class PayLine:
+    kind: str  # "test" | "first" | "clear"
+    key: str  # the stage key
+    text: str
+    dollars: float
+    value: float = 0.0  # the share of the goal (test pay)
+
+
+@dataclass(slots=True)
+class RunPay:
+    lines: list[PayLine] = field(default_factory=list)
+
+    @property
+    def total(self) -> float:
+        return sum(x.dollars for x in self.lines)
+
+
+def _level_row(key: str) -> dict[str, Any] | None:
+    for row in rl.LEVELS:
+        if row["key"] == key:
+            return row
+    return None
+
+
+def run_pay(record: Mapping[str, Any], clears_before: int) -> RunPay:
+    """The pay of one launch (docs/RANGE.md section 7).
+
+    record: {"level": key, "result": "clear" | "weak" | "ko" | "pop", "share": 0..1,
+    "measures": {"distance_m": ...}} (server/range_world.py).
+
+    - A clear pays the first-clear prize, or the repeat prize on a cleared stage.
+    - A fail on a stage that is not cleared pays rate x share (share in [SHARE_MIN, 1]).
+    - A fail on a cleared stage pays half of the repeat prize x share.
+    - A run shorter than VOID_RUN_M pays nothing.
+    """
+    out = RunPay()
+    key = str(record.get("level", ""))
+    row = _level_row(key)
+    if row is None:
+        return out
+    pay = row["pay"]
+    res = str(record.get("result", ""))
+    if res == "clear":
+        if clears_before <= 0:
+            out.lines.append(PayLine("first", key, f"{row['name']}: first clear", float(pay["first"])))
+        else:
+            out.lines.append(PayLine("clear", key, f"{row['name']}: clear", float(pay["repeat"])))
+        return out
+    dist = float(record.get("measures", {}).get("distance_m", 0.0) or 0.0)
+    if dist < VOID_RUN_M:
+        return out
+    share = max(SHARE_MIN, min(1.0, float(record.get("share", 0.0) or 0.0)))
+    if clears_before <= 0:
+        dollars = float(round(float(pay["rate"]) * share))
+    else:
+        dollars = float(round(REPEAT_FAIL_SHARE * float(pay["repeat"]) * share))
+    if dollars > 0.0:
+        out.lines.append(PayLine("test", key, f"{row['name']}: test pay", dollars, share))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# The player's progress (kept in the wallet's save, server/range_wallet.py)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class RangeProgress:
+    levels: dict[str, int] = field(default_factory=dict)  # kit key -> level bought
+    cleared: dict[str, int] = field(default_factory=dict)  # stage key -> clears
+    runs: int = 0  # every launch on the Range (the one score: launches for the whole track)
+    last_pay: float = 0.0  # the pay of the last run
+    last_fail: str = ""  # why the last run failed ("weak_<launcher>" or the part that gave out); not saved
+    last_launcher: str = ""  # the launcher of the last run; not saved
+    fill: str = "air"
+
+    @property
+    def walls(self) -> int:
+        """Stages cleared in order from the first (the next one is open). The wallet reads this name."""
+        n = 0
+        for row in rl.LEVELS:
+            if self.cleared.get(row["key"], 0) <= 0:
+                break
+            n += 1
+        return n
+
+    def level(self, key: str) -> int:
+        return kit_levels(self.levels, self.walls)[key] if key in KIT else 0
+
+    def boosts(self) -> dict[str, float]:
+        return boosts(self.levels, self.walls)
+
+    def settle(self, record: Mapping[str, Any]) -> RunPay:
+        """Pay one run and keep what it changed (clears)."""
+        key = str(record.get("level", ""))
+        before = int(self.cleared.get(key, 0))
+        pay = run_pay(record, before)
+        self.runs += 1
+        self.last_launcher = str(record.get("launcher", ""))
+        res = str(record.get("result", ""))
+        if res == "clear" and _level_row(key) is not None:
+            self.cleared[key] = before + 1
+            self.last_fail = ""
+        elif res in ("ko", "pop"):
+            self.last_fail = str(record.get("part", "")) or "weak"
+        else:
+            launcher = str(record.get("launcher", ""))
+            self.last_fail = f"weak_{launcher}" if f"weak_{launcher}" in ANSWER else "weak"
+        self.last_pay = pay.total
+        return pay
+
+    def pay_per_run(self) -> float:
+        """What a failed run pays now, about: the Test Pay of the newest open stage at half its goal."""
+        idx = min(rl.level_count() - 1, self.walls)
+        row = rl.LEVELS[idx]
+        return max(1.0, 0.5 * float(row["pay"]["rate"]))
+
+    def next_buys(self, money: float, n: int = 2) -> list[dict[str, Any]]:
+        """The card's next buys for the wallet now (the first one is its one click)."""
+        answer = ANSWER.get(self.last_fail, ())
+        return next_buys(
+            kit_levels(self.levels, self.walls), money, self.pay_per_run(), n, answer=answer, used=self.last_launcher
+        )
+
+    def can_buy(self, key: str) -> bool:
+        return key in KIT and kit_price(key, self.level(key)) is not None
+
+    def buy(self, key: str) -> None:
+        self.levels[key] = self.level(key) + 1
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "kit": {k: int(v) for k, v in sorted(self.levels.items()) if v > 0},
+            "cleared": {k: int(v) for k, v in sorted(self.cleared.items()) if v > 0},
+            "runs": int(self.runs),
+        }
+
+    @staticmethod
+    def from_json(obj: Any) -> RangeProgress:
+        p = RangeProgress()
+        if not isinstance(obj, dict):
+            return p
+
+        def whole(v: Any, hi: int) -> int:
+            return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= hi else 0
+
+        kit = obj.get("kit")
+        if isinstance(kit, dict):
+            p.levels = {k: whole(v, kit_top(k)) for k, v in kit.items() if k in KIT}
+        keys = {row["key"] for row in rl.LEVELS}
+        cl = obj.get("cleared")
+        if isinstance(cl, dict):
+            p.cleared = {k: whole(v, 10**9) for k, v in cl.items() if k in keys}
+        p.runs = whole(obj.get("runs"), 10**9)
+        return p
+
+    @staticmethod
+    def merge(a: RangeProgress, b: RangeProgress) -> RangeProgress:
+        """Join two saves: nothing bought or cleared is lost."""
+        out = RangeProgress()
+        for k in set(a.levels) | set(b.levels):
+            out.levels[k] = max(int(a.levels.get(k, 0)), int(b.levels.get(k, 0)))
+        for k in set(a.cleared) | set(b.cleared):
+            out.cleared[k] = max(a.cleared.get(k, 0), b.cleared.get(k, 0))
+        out.runs = a.runs + b.runs
+        return out
+
+    def payload(self, money: float) -> dict[str, Any]:
+        """Part of ``SCENE.range.wallet``: the kit, the stages, the next two buys."""
+        lvs = kit_levels(self.levels, self.walls)
+        kit = []
+        for key, row in KIT.items():
+            lv = lvs[key]
+            kit.append(
+                {
+                    "key": key,
+                    "name": row["name"],
+                    "tier": tier_name(key, lv),
+                    "kind": row["kind"],
+                    "parts": list(row.get("parts", ())),
+                    "level": lv,
+                    "top": kit_top(key),
+                    "value": kit_value(key, lv),
+                    "now": format_value(key, kit_value(key, lv)),
+                    "price": kit_price(key, lv),
+                    "text": row["text"],
+                }
+            )
+        open_n = min(rl.level_count(), self.walls + 1)
+        levels = [
+            {
+                "key": row["key"],
+                "name": row["name"],
+                "cleared": int(self.cleared.get(row["key"], 0)),
+                "open": i < open_n,
+                "pay_rate": row["pay"]["rate"],
+                "pay_first": row["pay"]["first"],
+                "pay_repeat": row["pay"]["repeat"],
+            }
+            for i, row in enumerate(rl.LEVELS)
+        ]
+        return {
+            "kit": kit,
+            "levels": levels,
+            "open": open_n,
+            "walls_broken": self.walls,
+            "runs": self.runs,
+            "last_fail": self.last_fail,
+            "next": self.next_buys(money),
+            "launcher_pick_from": LAUNCHER_PICK_FROM,
+            "material_from": MATERIAL_FROM,
+            "fill": self.fill,
+            "fills": [{"key": k, "name": f["name"], "mass": f["mass"], "open": True} for k, f in FILLS.items()],
+        }

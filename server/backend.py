@@ -109,6 +109,8 @@ class BackendCapabilities:
     impact_min: float = 0.02
     # Charged throw constants for HELLO.charged_throw (docs/PROTOCOL.md section 8), or None
     charged_throw: dict[str, Any] | None = None
+    # The Range's fastest launch (HELLO.limits, docs/PROTOCOL.md section 10). None: no Range.
+    range_launch_max_mps: float | None = None  # passes gate G4 (server/range_world.py)
 
     @property
     def tool_ids(self) -> frozenset[int]:
@@ -118,14 +120,19 @@ class BackendCapabilities:
     def preset_ids(self) -> frozenset[int]:
         return frozenset(int(p["id"]) for p in self.presets)
 
-    def limits_dict(self) -> dict[str, int]:
-        return {
+    def limits_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
             "max_verts": self.max_verts,
             "max_tris": self.max_tris,
             "max_props": self.max_props,
             "max_pins": self.max_pins,
             "max_bodies": self.max_bodies,
         }
+        for key in ("range_launch_max_mps",):
+            val = getattr(self, key)
+            if val is not None:
+                out[key] = float(val)
+        return out
 
 
 @dataclass(frozen=True, slots=True)
