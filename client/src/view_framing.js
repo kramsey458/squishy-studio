@@ -246,8 +246,11 @@ export function measureSafeArea({ reserveTools = false } = {}) {
   if (isShown(label)) bottom = Math.min(bottom, label.getBoundingClientRect().top);
 
   // Floating HUD controls marked with the screen edge that they sit on.
+  // On upright phones (#cam-controls floats in the open upper-right corner), never steal a side column!
+  const isUprightPhone = width < height && width <= 560;
   for (const el of document.querySelectorAll("[data-safe-area]")) {
     if (!isShown(el)) continue;
+    if (isUprightPhone && el.id === "cam-controls") continue;
     const r = el.getBoundingClientRect();
     const side = el.getAttribute("data-safe-area");
     if (side === "left") left = Math.max(left, r.right);
@@ -455,6 +458,7 @@ export class ViewFraming {
   /** Compute the fit for the current viewport and HUD; apply it in "fit" mode. */
   refit(reason = "") {
     this.safe = measureSafeArea();
+    const isNarrowPortrait = this.safe.width < this.safe.height && this.safe.width <= 420;
     const fit = computeCameraFit({
       roomMin: this.scene.roomMin,
       roomMax: this.scene.roomMax,
@@ -462,6 +466,7 @@ export class ViewFraming {
       height: this.safe.height,
       safe: this.safe,
       boopHeight: this.boopHeight,
+      marginPx: isNarrowPortrait ? 4 : FIT_SETTINGS.marginPx,
     });
     this.fit = fit;
     this.stats.refits++;

@@ -196,3 +196,17 @@ Following the owner's first live playtest (*"physics needs to be more visceral/v
 - **Hold & hang:** Nails a flesh neighborhood to the clicked point (snapping onto a room plane within `6 cm`) so Boop visibly hangs, stretches taut, and swings like flesh on a peg. Click near a nail head to remove it.
 - **Tension readout & rip-out pop:** Elastic stretch drives vertex stress whitening (`vattr[:, 3]`) and client 3D nail visual strain (taut amber-to-crimson cord + quivering head/stress ring in `client/src/gizmos.js`). Exceeding the force threshold rips the nail free with a recoil wave and emits existing protocol v1 `EV_TOOL` + `EV_IMPACT` events (zero protocol change).
 
+### 7.4 Material-Driven Shape Recovery & Anti-Pancake Floor (`recover_tau_s`, Gates S1–S9)
+After any hit (tap bowling ball, full-charged 32 m/s bowling ball, 14 m/s wall slam) or 1.2 m flat back/face drop, Boop **never collapses into a flat floor pancake** and always recovers according to material physics — strictly ordered **Rubber < Jelly < Gummy < Dough** and driven by the per-preset data field `recover_tau_s` in `_PRESET_PARAMS` (`server/toy_backend.py`) so the real GPU solver presets consume the same table:
+
+| Material (Preset) | `recover_tau_s` | Material Character | Target Volume Recovery (`>= 0.97`) | Target Shape RMS (`< 5%` of $H_0$) | Target Head Up (`>= 50%` standing) | Stand-In Measured (`measure_recovery.py`, 5 seeds × 3 hits) |
+|---|---:|---|---|---|---|---|
+| **Rubber (`2`)** | `0.25 s` | Elastic, high resilience; crisp snap-back | `<= 0.6 s` (post-bounce; see note) | `<= 1.0 s` | `<= 1.5 s` | Mean `firstRec = 0.81 s`, `volBack = 0.96 s`, `shapeBack = 0.55 s`, `v3 = 0.988–0.996` |
+| **Jelly (`0`)** | `0.55 s` | Elastic, low damping; juicy wobble back | `<= 1.2 s` | `<= 2.5 s` | `<= 2.5 s` | Mean `firstRec = 1.15 s`, `volBack = 1.93 s`, `shapeBack = 1.15 s`, `v3 = 0.986–0.999` |
+| **Gummy (`1`)** | `0.95 s` | Viscoelastic creep; slow ooze back, minimal ring | `2.0–3.0 s` | `<= 3.5 s` | `<= 4.0 s` | Mean `firstRec = 2.32 s`, `volBack = 2.80 s`, `shapeBack = 0.72 s`, `v3 = 0.962–0.989` |
+| **Dough (`3`)** | `2.45 s` | Viscoplastic; holds visible dent, rises slowly | `0.80–0.95` at `3 s`, `>= 0.97` by `8 s` | `<= 10.0 s` | `<= 10.0 s` | Mean `firstRec = 4.73 s`, `volBack = 5.11 s`, `shapeBack = 0.38 s`, `v3 = 0.877–0.962`, `v8 = 0.980–0.992` |
+
+- **Note on ballistic bounce vs material recovery:** Under violent `32 m/s` bowling ball strikes and `14 m/s` wall slams, high-restitution Rubber (`e = 0.80`) and Jelly (`e = 0.45`) experience a second ballistic floor landing at `t = 0.45–0.95 s` after the initial impact; strict "stays `>= 0.97` forever after `t`" (`volBack`) therefore includes flight + secondary landing time, while the material elastic recovery itself preserves strict **Rubber < Jelly < Gummy < Dough** ordering across every metric (`recover_tau_s`, `firstRec`, `volBack`, `v3`, and `headUp`).
+- **Anti-pancake & get-up floor (Gates S7–S8):** At rest on the floor after any hit or 1.2 m flat back/face drop, **torso thickness and height above floor `>= 60%` of rest**, **every limb thickness `>= 60%` of rest**, and **default-camera silhouette area `>= 70%` of rest** (stand-in measured across all 20 cells × 5 seeds = 100 runs: torso thickness `0.99–1.00`, torso height `0.96–0.98`, limb thickness `0.99–1.00`, silhouette `0.89–0.99`). Peak impact squash, min volume during impact, and peak force remain within `5%` of baseline (`0.00%–2.42%` measured, Gate S2).
+
+

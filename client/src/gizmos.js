@@ -836,6 +836,8 @@ export class MarkerPoolRig {
     this._geoNailStud = new THREE.SphereGeometry(0.008, 10, 8);
     this._geoNailWasher = new THREE.TorusGeometry(0.023, 0.0044, 8, 20);
     this._geoNailShaft = new THREE.CylinderGeometry(0.0052, 0.002, 0.06, 10);
+    this._geoNailWallShaft = new THREE.CylinderGeometry(0.0036, 0.0036, 1.0, 8);
+    this._geoNailWallShadow = new THREE.CircleGeometry(0.036, 20);
     this._geoNailStressRing = new THREE.TorusGeometry(0.030, 0.0036, 8, 24);
     this._geoNailPinch = new THREE.SphereGeometry(0.009, 10, 8);
   }
@@ -907,7 +909,26 @@ export class MarkerPoolRig {
       nailCord.visible = false;
       const nailPinch = new THREE.Mesh(this._geoNailPinch, nailCordMat);
       nailPinch.visible = false;
-      nailGroup.add(nailCord, nailPinch);
+      // Back-wall mounting pin & soft shadow so nails held "in the air" read clearly as pinned to the back wall
+      const nailWallShaftMat = new THREE.MeshStandardMaterial({
+        color: 0xcbd5e1,
+        roughness: 0.35,
+        metalness: 0.45,
+        transparent: true,
+        opacity: 0.72,
+      });
+      const nailWallShaft = new THREE.Mesh(this._geoNailWallShaft, nailWallShaftMat);
+      nailWallShaft.rotation.x = Math.PI / 2;
+      nailWallShaft.visible = false;
+      const nailWallShadowMat = new THREE.MeshBasicMaterial({
+        color: 0x0f172a,
+        transparent: true,
+        opacity: 0.24,
+        depthWrite: false,
+      });
+      const nailWallShadow = new THREE.Mesh(this._geoNailWallShadow, nailWallShadowMat);
+      nailWallShadow.visible = false;
+      nailGroup.add(nailCord, nailPinch, nailWallShaft, nailWallShadow);
       nailGroup.visible = false;
       root.add(nailGroup);
 
@@ -1031,6 +1052,8 @@ export class MarkerPoolRig {
         nailCord,
         nailCordMat,
         nailPinch,
+        nailWallShaft,
+        nailWallShadow,
         tetherGroup,
         sphereA,
         sphereB,
@@ -1059,8 +1082,10 @@ export class MarkerPoolRig {
    * @param {any[]} markers
    * @param {number} dt
    * @param {number} activeToolId
+   * @param {number[] | null} [roomMin]
+   * @param {number[] | null} [roomMax]
    */
-  update(markers, dt, activeToolId) {
+  update(markers, dt, activeToolId, roomMin = null, roomMax = null) {
     this.animTime += Math.min(0.05, Math.max(0.001, dt || 1 / 60));
     this._ensurePool(markers.length);
     const t = this.animTime;
@@ -1085,11 +1110,21 @@ export class MarkerPoolRig {
       slot.vortexGroup.visible = false;
       slot.rayGroup.visible = false;
 
+      const rMinX = roomMin ? roomMin[0] : -1.2;
+      const rMaxX = roomMax ? roomMax[0] : 1.2;
+      const rMinY = roomMin ? roomMin[1] : 0.0;
+      const rMaxY = roomMax ? roomMax[1] : 1.5;
+      const rMinZ = roomMin ? roomMin[2] : -0.8;
+      const rMaxZ = roomMax ? roomMax[2] : 0.8;
+      const clampX = (x, pad) => Math.max(rMinX + pad, Math.min(rMaxX - pad, x));
+      const clampY = (y, pad) => Math.max(rMinY + pad, Math.min(rMaxY - pad, y));
+      const clampZ = (z, pad) => Math.max(rMinZ + pad, Math.min(rMaxZ - pad, z));
+
       if (m.kind === MARKER_KIND.PIN) {
         // Physical 3D Nail pinned at m.target, holding stretched flesh at m.point!
         slot.nailGroup.visible = true;
-        _vA.set(m.point[0], m.point[1], m.point[2]); // flesh vertex
-        _vB.set(m.target[0], m.target[1], m.target[2]); // nail anchor
+        _vA.set(clampX(m.point[0], 0.02), clampY(m.point[1], 0.02), clampZ(m.point[2], 0.02)); // flesh vertex
+        _vB.set(clampX(m.target[0], 0.025), clampY(m.target[1], 0.025), clampZ(m.target[2], 0.025)); // nail anchor
         _vC.subVectors(_vA, _vB);
         const stretch = _vC.length();
         const load = Math.min(1.0, stretch / 0.16);
@@ -1098,18 +1133,30 @@ export class MarkerPoolRig {
         let nx = 0;
         let ny = 0;
         let nz = 1;
-        if (_vB.y < 0.09) {
+        if (_vB.y < rMinY + 0.09) {
           nx = 0; ny = 1; nz = 0;
-        } else if (_vB.y > 1.41) {
+        } else if (_vB.y > rMaxY - 0.09) {
           nx = 0; ny = -1; nz = 0;
-        } else if (_vB.x < -1.11) {
+        } else if (_vB.x < rMinX + 0.09) {
           nx = 1; ny = 0; nz = 0;
-        } else if (_vB.x > 1.11) {
+        } else if (_vB.x > rMaxX - 0.09) {
           nx = -1; ny = 0; nz = 0;
-        } else if (_vB.z < -0.71) {
+        } else if (_vB.z < rMinZ + 0.09) {
           nx = 0; ny = 0; nz = 1;
-        } else if (_vB.z > 0.71) {
+        } else if (_vB.z > rMaxZ - 0.09) {
           nx = 0; ny = 0; nz = -1;
+        }
+        // When pinned in open air, extend steel shaft + drop shadow onto the back wall so depth reads clearly
+        const distBack = _vB.z - (rMinZ + 0.004);
+        if (nz === 1 && distBack > 0.05) {
+          slot.nailWallShaft.visible = true;
+          slot.nailWallShaft.position.set(_vB.x, _vB.y, rMinZ + 0.004 + distBack * 0.5);
+          slot.nailWallShaft.scale.set(1, distBack, 1);
+          slot.nailWallShadow.visible = true;
+          slot.nailWallShadow.position.set(_vB.x, _vB.y, rMinZ + 0.006);
+        } else {
+          slot.nailWallShaft.visible = false;
+          slot.nailWallShadow.visible = false;
         }
         // Subtle taut tremor on the nail head as pull approaches the rip-out force limit
         let jitterX = 0;
@@ -1160,7 +1207,10 @@ export class MarkerPoolRig {
         }
       } else if (m.kind === MARKER_KIND.FAN) {
         slot.fanGroup.visible = true;
-        slot.fanGroup.position.set(m.point[0], m.point[1], m.point[2]);
+        const fx = clampX(m.point[0], 0.065);
+        const fy = clampY(m.point[1], 0.065);
+        const fz = clampZ(m.point[2], 0.065);
+        slot.fanGroup.position.set(fx, fy, fz);
         _vC.set(m.target[0], m.target[1], m.target[2]);
         if (_vC.lengthSq() < 1e-6) _vC.set(1, 0, 0);
         else _vC.normalize();
@@ -1173,12 +1223,20 @@ export class MarkerPoolRig {
           const prog = (t * 2.2 + ud.phase) % 1.0;
           const dist = 0.05 + prog * 0.44;
           wl.position.set(Math.cos(ud.ang) * ud.rad, dist, Math.sin(ud.ang) * ud.rad);
+          // Hide any wind streak that would poke outside the room walls
+          const wx = fx + _vC.x * (dist + 0.05);
+          const wy = fy + _vC.y * (dist + 0.05);
+          const wz = fz + _vC.z * (dist + 0.05);
+          wl.visible =
+            wx >= rMinX + 0.02 && wx <= rMaxX - 0.02 &&
+            wy >= rMinY + 0.02 && wy <= rMaxY - 0.02 &&
+            wz >= rMinZ + 0.02 && wz <= rMaxZ - 0.02;
           const s = Math.sin(prog * Math.PI);
           wl.scale.set(1, 0.5 + s * 1.1, 1);
         }
       } else if (m.kind === MARKER_KIND.VORTEX) {
         slot.vortexGroup.visible = true;
-        slot.vortexGroup.position.set(m.point[0], m.point[1], m.point[2]);
+        slot.vortexGroup.position.set(clampX(m.point[0], 0.1), clampY(m.point[1], 0.1), clampZ(m.point[2], 0.1));
         _vC.set(m.target[0], m.target[1], m.target[2]);
         if (_vC.lengthSq() < 1e-6) _vC.set(0, 1, 0);
         else _vC.normalize();
@@ -1194,7 +1252,7 @@ export class MarkerPoolRig {
         // §2.4: point = ray hit point, target = ray start
         slot.rayGroup.visible = true;
         _vA.set(m.target[0], m.target[1], m.target[2]); // start
-        _vB.set(m.point[0], m.point[1], m.point[2]); // hit
+        _vB.set(clampX(m.point[0], 0.02), clampY(m.point[1], 0.02), clampZ(m.point[2], 0.02)); // hit
         _vC.subVectors(_vB, _vA);
         const len = _vC.length();
         // Color by active ray tool (12 freeze cyan, 13 soften magenta-amber; fallback via slot parity)
@@ -1241,8 +1299,8 @@ export class MarkerPoolRig {
         slot.matB.color.setHex(colB);
         slot.matRod.color.setHex(colB);
 
-        _vA.set(m.point[0], m.point[1], m.point[2]);
-        _vB.set(m.target[0], m.target[1], m.target[2]);
+        _vA.set(clampX(m.point[0], 0.02), clampY(m.point[1], 0.02), clampZ(m.point[2], 0.02));
+        _vB.set(clampX(m.target[0], 0.025), clampY(m.target[1], 0.025), clampZ(m.target[2], 0.025));
         slot.sphereA.position.copy(_vA);
         const isAnchor = m.kind === MARKER_KIND.ANCHOR;
         slot.sphereB.visible = !isAnchor;

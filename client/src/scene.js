@@ -967,6 +967,7 @@ export class StudioScene {
     this.propGroup = new THREE.Group();
     this.propMeshes = new Map();
     this._seenProps = new Set();
+    this._throwPreviewMeshes = new Map();
     this.scene.add(this.propGroup);
 
     // Animated snapshot markers (pin, grab, anchor, fan, vortex, ray hit)
@@ -2403,7 +2404,7 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     }
 
     // 8. Update animated snapshot markers (pin, grab, anchor, fan, vortex, ray hit)
-    this.markerRig.update(frame.markers, dt, this.activeToolId);
+    this.markerRig.update(frame.markers, dt, this.activeToolId, this.roomMin, this.roomMax);
 
     // 9. Animate local cursor gizmo continuously
     const cs = this._cursorState;
@@ -2806,6 +2807,94 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     this.cameraFeel.reset();
     this._syncSphericalFromPos();
     this._applyCamera();
+  }
+
+  getCameraBasis() {
+    _vA.set(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
+    _vF.set(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+    return {
+      right: [_vA.x, _vA.y, _vA.z],
+      up: [_vF.x, _vF.y, _vF.z],
+    };
+  }
+
+  /**
+   * Show or hide a live 3D prop preview in hand during slingshot aiming (ball=0, crate=1, bowling=2).
+   * @param {number} kind
+   * @param {number[] | null} pos
+   * @param {boolean} visible
+   */
+  setThrowPreview(kind, pos, visible) {
+    for (const [k, m] of this._throwPreviewMeshes) {
+      if (!visible || k !== kind) m.visible = false;
+    }
+    if (!visible || !pos) return;
+    let mesh = this._throwPreviewMeshes.get(kind);
+    if (!mesh) {
+      const specs = {
+        0: { kind: 0, shape: "sphere", size: [0.065, 0.065, 0.065] },
+        1: { kind: 1, shape: "box", size: [0.085, 0.085, 0.085] },
+        2: { kind: 2, shape: "sphere", size: [0.095, 0.095, 0.095] },
+      };
+      const spec = specs[kind] || specs[0];
+      mesh = createStyledPropMesh(spec);
+      mesh.renderOrder = 5;
+      this.propGroup.add(mesh);
+      this._throwPreviewMeshes.set(kind, mesh);
+    }
+    mesh.position.set(pos[0], pos[1], pos[2]);
+    mesh.visible = true;
+  }
+
+  /**
+   * Visible 3D boxing-glove / strike fist shown at the pointer while using Slap (tool 1).
+   * Orbits/orients along swipe velocity so the strike direction and body are unmistakable.
+   * @param {number[] | null} pos
+   * @param {number[] | null} vel
+   * @param {boolean} visible
+   */
+  setStrikePreview(pos, vel, visible) {
+    if (!visible || !pos) {
+      if (this._strikeMesh) this._strikeMesh.visible = false;
+      return;
+    }
+    if (!this._strikeMesh) {
+      const grp = new THREE.Group();
+      const gloveMat = new THREE.MeshStandardMaterial({
+        color: 0xf97316,
+        roughness: 0.34,
+        metalness: 0.08,
+      });
+      const cuffMat = new THREE.MeshStandardMaterial({
+        color: 0xf8fafc,
+        roughness: 0.48,
+        metalness: 0.05,
+      });
+      const fist = new THREE.Mesh(new THREE.SphereGeometry(0.055, 20, 14), gloveMat);
+      fist.scale.set(1.18, 0.95, 0.95);
+      fist.position.set(0.02, 0, 0);
+      grp.add(fist);
+      const thumb = new THREE.Mesh(new THREE.SphereGeometry(0.026, 12, 10), gloveMat);
+      thumb.position.set(0.015, 0.042, 0.028);
+      grp.add(thumb);
+      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.04, 0.045, 16), cuffMat);
+      cuff.rotation.z = Math.PI * 0.5;
+      cuff.position.set(-0.042, 0, 0);
+      grp.add(cuff);
+      grp.renderOrder = 6;
+      this.propGroup.add(grp);
+      this._strikeMesh = grp;
+    }
+    this._strikeMesh.position.set(pos[0], pos[1], pos[2]);
+    const vx = vel?.[0] || 0;
+    const vy = vel?.[1] || 0;
+    const spd = Math.hypot(vx, vy);
+    if (spd > 0.15) {
+      this._strikeMesh.rotation.set(0, 0, Math.atan2(vy, vx));
+    }
+    const sc = 1.0 + Math.min(0.28, spd * 0.035);
+    this._strikeMesh.scale.setScalar(sc);
+    this._strikeMesh.visible = true;
   }
 
   getRayFromClientPoint(clientX, clientY) {

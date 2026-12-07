@@ -29,21 +29,20 @@ export const CONTROL_META = Object.freeze({
     icon: "hand",
     kind: "pointer",
     gesture: "tap_drag",
-    hintCoarse: "Tap Boop to poke, drag to grab & throw",
-    hintFine: "Click to poke, drag Boop to grab & throw",
-    lockedSummary: "Poke, grab and throw Boop",
+    hintCoarse: "Drag Boop to grab & throw; tap to nudge",
+    hintFine: "Drag Boop to grab & throw; click to nudge",
+    lockedSummary: "Grab and throw Boop",
   }),
   poke: Object.freeze({
     id: 1,
     name: "poke",
-    label: "Poke",
+    label: "Slap",
     icon: "poke",
     kind: "pointer",
-    mergedInto: "grab",
     gesture: "tap_swipe",
-    hintCoarse: "Tap or swipe Boop to poke & slap",
-    hintFine: "Click or drag fast across Boop to poke & slap",
-    lockedSummary: "Poke or slap Boop",
+    hintCoarse: "Swipe across Boop to slap; faster = harder",
+    hintFine: "Drag across Boop to slap; faster = harder",
+    lockedSummary: "Swipe across Boop to slap in any direction",
   }),
   pin: Object.freeze({
     id: 2,
@@ -51,10 +50,10 @@ export const CONTROL_META = Object.freeze({
     label: "Nail",
     icon: "pin",
     kind: "pointer",
-    gesture: "tap_drag_pin",
-    hintCoarse: "Tap Boop to pin, drag Boop to yank, tap nail to free",
-    hintFine: "Click Boop to pin, drag Boop to yank, click nail to free",
-    lockedSummary: "Pin Boop in place, yank to rip out",
+    gesture: "drag_nail",
+    hintCoarse: "Drag Boop anywhere & let go to nail; tap nail to free",
+    hintFine: "Drag Boop anywhere & release to nail; click nail to free",
+    lockedSummary: "Drag Boop into the air or wall and nail in place",
   }),
   ball: Object.freeze({
     id: 3,
@@ -62,9 +61,9 @@ export const CONTROL_META = Object.freeze({
     label: "Ball",
     icon: "ball",
     kind: "pointer",
-    gesture: "tap_hold_drag",
-    hintCoarse: "Tap to throw ball, hold to charge, drag to fling",
-    hintFine: "Click to throw ball, hold to charge, drag to fling",
+    gesture: "tap_slingshot",
+    hintCoarse: "Pull back anywhere to aim & power, or tap Boop",
+    hintFine: "Drag back anywhere to aim & power, or click Boop",
     lockedSummary: "Throw a bouncy ball at Boop",
   }),
   crate: Object.freeze({
@@ -73,9 +72,9 @@ export const CONTROL_META = Object.freeze({
     label: "Crate",
     icon: "crate",
     kind: "pointer",
-    gesture: "tap_hold_drag",
-    hintCoarse: "Tap to throw crate, hold to charge, drag to fling",
-    hintFine: "Click to throw crate, hold to charge, drag to fling",
+    gesture: "tap_slingshot",
+    hintCoarse: "Pull back anywhere to aim & power, or tap Boop",
+    hintFine: "Drag back anywhere to aim & power, or click Boop",
     lockedSummary: "Throw a heavy box at Boop",
   }),
   bowling_ball: Object.freeze({
@@ -84,9 +83,9 @@ export const CONTROL_META = Object.freeze({
     label: "Bowling",
     icon: "bowling",
     kind: "pointer",
-    gesture: "tap_hold_drag",
-    hintCoarse: "Tap to throw heavy ball; hold to charge, drag to fling",
-    hintFine: "Click to throw heavy ball; hold to charge, drag to fling",
+    gesture: "tap_slingshot",
+    hintCoarse: "Pull back anywhere to aim & power, or tap Boop",
+    hintFine: "Drag back anywhere to aim & power, or click Boop",
     lockedSummary: "Throw a heavy bowling ball",
   }),
   bat: Object.freeze({
@@ -96,9 +95,9 @@ export const CONTROL_META = Object.freeze({
     icon: "bat",
     kind: "pointer",
     gesture: "drag",
-    hintCoarse: "Drag across Boop to swing the bat",
-    hintFine: "Click and drag across Boop to swing bat",
-    lockedSummary: "Swing a bat through Boop",
+    hintCoarse: "Drag across Boop to swing bat; faster = harder",
+    hintFine: "Drag across Boop to swing bat; faster = harder",
+    lockedSummary: "Swing a weighted bat through Boop",
   }),
   gravity_flip: Object.freeze({
     id: 7,
@@ -146,8 +145,8 @@ export const CONTROL_META = Object.freeze({
     icon: "fan",
     kind: "pointer",
     gesture: "tap_drag",
-    hintCoarse: "Tap or drag to aim fan; tap fan to remove",
-    hintFine: "Click or drag to aim fan; click fan to remove",
+    hintCoarse: "Drag anywhere to aim fan; tap fan to remove",
+    hintFine: "Drag anywhere to aim fan; click fan to remove",
     lockedSummary: "Place a fan that blows Boop",
   }),
   vortex: Object.freeze({
@@ -395,10 +394,8 @@ export function decidePointerDownMode(opts) {
     return "empty_or_swipe_slap";
   }
   if (activeTool === 2) {
-    if (nearNail) return "remove_nail";
-    if (pickedBody) {
-      return hasActiveNail ? "nail_grab_or_add" : "place_nail";
-    }
+    if (nearNail) return "pending_nail_remove";
+    if (pickedBody) return "drag_nail";
     return "passthrough";
   }
   return "passthrough";
@@ -477,8 +474,8 @@ export const GUIDE_STEPS = Object.freeze([
   Object.freeze({
     id: "poke",
     index: 2,
-    coarseText: "3/3 · Tap Boop to poke",
-    fineText: "3/3 · Click Boop to poke",
+    coarseText: "3/3 · Tap Boop to nudge",
+    fineText: "3/3 · Click Boop to nudge",
   }),
 ]);
 
@@ -761,4 +758,270 @@ export function chargeRingStyle(charge, speedMps) {
     full,
     label: speed > 0 ? `${speed} m/s` : "",
   };
+}
+
+export const SLINGSHOT_PULL_MIN_PX = 16;
+export const SLINGSHOT_PULL_MAX_PX = 148;
+export const SLINGSHOT_CANCEL_PX = 14;
+export const SLINGSHOT_SPEEDS = Object.freeze({
+  3: Object.freeze([6.2, 30.0]), // ball
+  4: Object.freeze([5.4, 26.0]), // crate
+  5: Object.freeze([5.8, 32.0]), // bowling_ball
+});
+
+/**
+ * Resolve [v0, vMax] speed bounds (m/s) for a prop tool id, reading HELLO.charged_throw when available.
+ * @param {number} toolId
+ * @param {object | null | undefined} chargedThrow
+ * @returns {[number, number]}
+ */
+export function getSlingshotSpeedRange(toolId, chargedThrow = null) {
+  const props = chargedThrow?.props;
+  if (Array.isArray(props)) {
+    const found = props.find((p) => p && p.tool === toolId);
+    if (found && Number.isFinite(found.at_zero) && Number.isFinite(found.at_full)) {
+      return [found.at_zero, found.at_full];
+    }
+  }
+  const fallback = SLINGSHOT_SPEEDS[toolId] || SLINGSHOT_SPEEDS[5];
+  return [fallback[0], fallback[1]];
+}
+
+/**
+ * Gravity-compensated launch velocity from `start` to `aim` at exact launch magnitude `speed`
+ * (mirrors `server/prop_throw.py::aim_velocity` so displayed speed matches measured speed <1%).
+ */
+export function computeGravityCompensatedVel(start, aim, speed, gravity, maxSpeed = 32.0) {
+  const dx = aim[0] - start[0];
+  const dy = aim[1] - start[1];
+  const dz = aim[2] - start[2];
+  const dist = Math.hypot(dx, dy, dz);
+  const spd = Math.max(0.5, Math.min(maxSpeed, Number(speed) || 6.0));
+  if (dist < 1e-4) return [0, 0, -spd];
+  const gx = gravity?.[0] ?? 0;
+  const gy = gravity?.[1] ?? -9.81;
+  const gz = gravity?.[2] ?? 0;
+  let t = Math.max(0.001, Math.min(0.42, dist / spd));
+  let vx = (dx - 0.5 * gx * t * t) / t;
+  let vy = (dy - 0.5 * gy * t * t) / t;
+  let vz = (dz - 0.5 * gz * t * t) / t;
+  for (let i = 0; i < 3; i++) {
+    const sp = Math.hypot(vx, vy, vz);
+    if (dist / spd >= 0.42 || sp < 1e-6) break;
+    t = Math.max(0.001, (t * sp) / spd);
+    vx = (dx - 0.5 * gx * t * t) / t;
+    vy = (dy - 0.5 * gy * t * t) / t;
+    vz = (dz - 0.5 * gz * t * t) / t;
+  }
+  const sp = Math.hypot(vx, vy, vz);
+  if (sp > maxSpeed && sp > 1e-6) {
+    const s = maxSpeed / sp;
+    vx *= s;
+    vy *= s;
+    vz *= s;
+  }
+  return [vx, vy, vz];
+}
+
+/**
+ * Unified slingshot throw solver for Ball (3), Crate (4), and Bowling Ball (5).
+ *
+ * - Quick tap (< SLINGSHOT_PULL_MIN_PX): fires camera-side tap throw directly at `aimWorld`.
+ * - Press on Boop + pull back: front-into-screen slingshot aimed at `aimWorld` with pull-controlled force.
+ * - Press in open space (left/right/above Boop) + pull back: launches from `startWorld` along opposite of pull.
+ * - Pull out (>= 18 px) then return inside SLINGSHOT_CANCEL_PX: cancels cleanly with zero throw.
+ */
+export function computeSlingshotLaunch({
+  toolId,
+  pressX,
+  pressY,
+  curX,
+  curY,
+  maxPullPx,
+  pressedOnBoop,
+  startWorld,
+  camSideStart,
+  aimWorld,
+  camRight,
+  camUp,
+  gravity,
+  roomMin,
+  roomMax,
+  propRadius = 0.08,
+  chargedThrow = null,
+}) {
+  const [v0, vFull] = getSlingshotSpeedRange(toolId, chargedThrow);
+  const dx = pressX - curX;
+  const dy = pressY - curY;
+  const pullPx = Math.hypot(dx, dy);
+  const peakPull = Math.max(pullPx, Number(maxPullPx) || 0);
+
+  const clampStart = (pt) => {
+    const pad = propRadius + 0.006;
+    const lo = roomMin || [-1.2, 0.0, -0.8];
+    const hi = roomMax || [1.2, 1.5, 0.8];
+    return [
+      Math.max(lo[0] + pad, Math.min(hi[0] - pad, pt[0])),
+      Math.max(lo[1] + pad, Math.min(hi[1] - pad, pt[1])),
+      Math.max(lo[2] + pad, Math.min(hi[2] - pad, pt[2])),
+    ];
+  };
+
+  if (peakPull >= 18 && pullPx < SLINGSHOT_CANCEL_PX) {
+    return {
+      mode: "cancel",
+      cancelled: true,
+      charge: 0,
+      speed: 0,
+      pullPx,
+      startPos: clampStart(pressedOnBoop ? camSideStart : startWorld),
+      vel: [0, 0, 0],
+      aimWorld,
+    };
+  }
+
+  if (peakPull < SLINGSHOT_PULL_MIN_PX) {
+    const startPos = clampStart(camSideStart);
+    const vel = computeGravityCompensatedVel(startPos, aimWorld, v0, gravity, vFull);
+    return {
+      mode: "tap",
+      cancelled: false,
+      charge: 0,
+      speed: Math.hypot(vel[0], vel[1], vel[2]),
+      pullPx,
+      startPos,
+      vel,
+      aimWorld,
+    };
+  }
+
+  const charge = Math.max(
+    0,
+    Math.min(1, (pullPx - SLINGSHOT_PULL_MIN_PX) / Math.max(1, SLINGSHOT_PULL_MAX_PX - SLINGSHOT_PULL_MIN_PX))
+  );
+  const speed = v0 + (vFull - v0) * charge;
+
+  if (pressedOnBoop) {
+    const startPos = clampStart(camSideStart);
+    const vel = computeGravityCompensatedVel(startPos, aimWorld, speed, gravity, vFull);
+    return {
+      mode: "front_slingshot",
+      cancelled: false,
+      charge,
+      speed: Math.hypot(vel[0], vel[1], vel[2]),
+      pullPx,
+      startPos,
+      vel,
+      aimWorld,
+    };
+  }
+
+  // Open-space slingshot: launch from press point in Boop's depth plane along opposite of pull-back
+  const startPos = clampStart(startWorld);
+  const ux = pullPx > 1e-4 ? dx / pullPx : 1;
+  const uy = pullPx > 1e-4 ? dy / pullPx : 0;
+  // Screen +y points down, so world direction is +camRight * ux - camUp * uy
+  let lx = camRight[0] * ux - camUp[0] * uy;
+  let ly = camRight[1] * ux - camUp[1] * uy;
+  let lz = camRight[2] * ux - camUp[2] * uy;
+  const ln = Math.hypot(lx, ly, lz);
+  if (ln > 1e-6) {
+    lx /= ln;
+    ly /= ln;
+    lz /= ln;
+  } else {
+    lx = 1;
+    ly = 0;
+    lz = 0;
+  }
+  const vel = [lx * speed, ly * speed, lz * speed];
+  return {
+    mode: "side_slingshot",
+    cancelled: false,
+    charge,
+    speed,
+    pullPx,
+    startPos,
+    vel,
+    aimWorld: null,
+  };
+}
+
+/**
+ * Trace a ballistic trajectory and detect the exact first hit on Boop's surface vertices
+ * or room walls so the player sees both the dotted flight path and hit reticle before release.
+ */
+export function traceBallisticHitOnBoop({
+  startPos,
+  vel,
+  gravity,
+  roomMin,
+  roomMax,
+  propRadius = 0.08,
+  surfPos = null,
+  nVerts = 0,
+  steps = 36,
+  maxTime = 0.65,
+}) {
+  const gx = gravity?.[0] ?? 0;
+  const gy = gravity?.[1] ?? -9.81;
+  const gz = gravity?.[2] ?? 0;
+  const lo = roomMin || [-1.2, 0.0, -0.8];
+  const hi = roomMax || [1.2, 1.5, 0.8];
+  const r = Math.max(0.03, propRadius);
+  const hitR2 = (r + 0.025) * (r + 0.025);
+  const stride = nVerts > 240 ? Math.max(1, Math.floor(nVerts / 240)) : 1;
+
+  const points = [[startPos[0], startPos[1], startPos[2]]];
+  let hitBoop = false;
+  let hitPoint = null;
+  let hitTime = 0;
+  let hitWall = false;
+
+  for (let i = 1; i <= steps; i++) {
+    const t = (maxTime * i) / steps;
+    const x = startPos[0] + vel[0] * t + 0.5 * gx * t * t;
+    const y = startPos[1] + vel[1] * t + 0.5 * gy * t * t;
+    const z = startPos[2] + vel[2] * t + 0.5 * gz * t * t;
+
+    if (surfPos && nVerts > 0) {
+      let bestD2 = hitR2;
+      let bestV = -1;
+      for (let v = 0; v < nVerts; v += stride) {
+        const o = v * 3;
+        const ddx = surfPos[o] - x;
+        const ddy = surfPos[o + 1] - y;
+        const ddz = surfPos[o + 2] - z;
+        const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          bestV = v;
+        }
+      }
+      if (bestV >= 0) {
+        const o = bestV * 3;
+        hitBoop = true;
+        hitPoint = [surfPos[o], surfPos[o + 1], surfPos[o + 2]];
+        hitTime = t;
+        points.push(hitPoint);
+        break;
+      }
+    }
+
+    const cx = Math.max(lo[0] + r, Math.min(hi[0] - r, x));
+    const cy = Math.max(lo[1] + r, Math.min(hi[1] - r, y));
+    const cz = Math.max(lo[2] + r, Math.min(hi[2] - r, z));
+    points.push([cx, cy, cz]);
+    if (cx !== x || cy !== y || cz !== z) {
+      hitWall = true;
+      hitPoint = [cx, cy, cz];
+      hitTime = t;
+      break;
+    }
+  }
+  if (!hitPoint) {
+    hitPoint = points[points.length - 1];
+    hitTime = maxTime;
+  }
+  return { points, hitBoop, hitWall, hitPoint, hitTime };
 }
