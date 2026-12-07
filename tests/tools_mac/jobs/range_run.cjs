@@ -14,6 +14,10 @@
 //   G7  frame rate during the runs.
 //   G8  screenshots of each element and gesture (--shots).
 // With --video it records the page and writes the seconds of the first launch and tally (to cut the video).
+//
+// Time limits: every wait has one. --budget-s (default 420) is the whole run: no new loop starts when the
+// rest of the run would not fit, and at the budget plus 40 s the script writes a partial report and exits
+// (code 4). Start the Mac job with --max-minutes 8 and one size per job.
 "use strict";
 
 const http = require("http");
@@ -38,6 +42,7 @@ const SANDBOX_S = Number(arg("--sandbox-s", "60"));
 const SHOTS = has("--shots");
 const VIDEO = has("--video");
 const VIEWS = !has("--no-views");
+const BUDGET_S = Number(arg("--budget-s", "420"));
 const GPU = has("--cpu")
   ? ["--disable-gpu"]
   : ["--use-angle=metal", "--enable-gpu", "--ignore-gpu-blocklist", "--enable-gpu-rasterization"];
@@ -107,6 +112,21 @@ async function main() {
   const mark = (k) => {
     if (rep.marks[k] == null) rep.marks[k] = (Date.now() - t0) / 1000;
   };
+  const left = () => BUDGET_S - (Date.now() - t0) / 1000;
+  // Hard limit: a hung page (an evaluate with no answer) must not hold the Mac slot
+  const hard = setTimeout(() => {
+    try {
+      fs.writeFileSync(
+        path.join(OUT, `range_run_${TAG}.partial.json`),
+        JSON.stringify({ size: TAG, budget_s: BUDGET_S, marks: rep.marks, console_errors: rep.console_errors.slice(0, 20),
+          loops: rep.loops.map((l) => ({ ...l, samples: undefined })) }, null, 1)
+      );
+    } catch (e) {
+      // nothing more to save
+    }
+    console.log(`${TAG}: hard time limit (${BUDGET_S + 40} s) reached, partial report written`);
+    process.exit(4);
+  }, (BUDGET_S + 40) * 1000);
 
   const browser = await chromium.launch({ headless: true, channel: "chromium", args: GPU });
   const ctx = await browser.newContext({
@@ -123,11 +143,11 @@ async function main() {
   page.on("pageerror", (e) => rep.console_errors.push("pageerror: " + String(e).slice(0, 300)));
   const cdp = PHONE ? await ctx.newCDPSession(page) : null;
 
-  await page.goto(url, { waitUntil: "domcontentloaded", timeout: 120000 });
+  await page.goto(url, { waitUntil: "domcontentloaded", timeout: 60000 });
   await page.waitForFunction(
     () => window.__squishy && window.__squishy.connectionState === "ready" && window.__squishy.getBodyScreenBounds(0) && window.__squishyRange,
     null,
-    { timeout: 300000 }
+    { timeout: 150000 }
   );
   await sleep(page, 1200);
   mark("ready");
@@ -254,7 +274,14 @@ async function main() {
   // ---- G1 + G5 + G7: the loops --------------------------------------------------------------
   const frameTimes = [];
   let pass = 0;
+  let loopsSkipped = 0;
   for (let k = 0; k < LOOPS; k++) {
+    // keep time for the build, the settings, the views and the leave
+    if (left() < (VIEWS ? 75 : 25)) {
+      loopsSkipped = LOOPS - k;
+      console.log(`${TAG}: time budget: ${loopsSkipped} loops not run`);
+      break;
+    }
     const loop = { k, attempts: 0 };
     let s = await rs();
     let started = false;
@@ -439,7 +466,7 @@ async function main() {
   };
   g7.pass_60fps = g7.fps_median >= 58;
   const errors = rep.console_errors.length + (rep.app_errors || []).length;
-  const g1 = { loops: LOOPS, passed: pass, console_errors: errors, pass: pass === LOOPS && errors === 0 };
+  const g1 = { loops: LOOPS, passed: pass, not_run: loopsSkipped, console_errors: errors, pass: pass === LOOPS && errors === 0 };
   const out = {
     size: TAG,
     g1,
@@ -457,6 +484,7 @@ async function main() {
     loops: rep.loops.map((l) => ({ ...l, samples: undefined, n_samples: l.samples ? l.samples.length : 0 })),
   };
   fs.writeFileSync(path.join(OUT, `range_run_${TAG}.json`), JSON.stringify(out, null, 1));
+  clearTimeout(hard);
   console.log(JSON.stringify({ size: TAG, g1, g5: { ...g5, runs: undefined }, g5_sandbox: sandbox, g6: out.g6, g7, build, leave_ok }, null, 1));
 }
 
@@ -564,7 +592,7 @@ function analyseChase(smp) {
 function runPlan() {
   const { spawnSync } = require("child_process");
   const base = [];
-  for (const k of ["--dir", "--url", "--loops", "--sandbox-s"]) {
+  for (const k of ["--dir", "--url", "--loops", "--sandbox-s", "--budget-s"]) {
     const v = arg(k, null);
     if (v != null) base.push(k, v);
   }
@@ -578,7 +606,8 @@ function runPlan() {
     const r = spawnSync(
       process.execPath,
       [__filename, ...(arg("--dir", null) ? ["--dir", arg("--dir", null)] : ["--url", arg("--url", null)]), ...(has("--cpu") ? ["--cpu"] : []),
-        "--size", sz, "--out", path.join(OUT, "video"), "--loops", "1", "--sandbox-s", "0", "--no-views", "--video"],
+        "--size", sz, "--out", path.join(OUT, "video"), "--loops", "1", "--sandbox-s", "0", "--no-views", "--video",
+        "--budget-s", arg("--budget-s", "200")],
       { stdio: "inherit" }
     );
     rc = rc || r.status || 0;
