@@ -978,3 +978,50 @@ What to do when it ends:
   iterations are too few for a hit above 8.5 m/s (Jelly) or 12 m/s
   (Gummy). So by the gates of section 11 the cap with `guard` is 8.5 m/s
   for Jelly and 12 m/s for Gummy in this run. `m1rangespeed1` is next.
+
+### 2026-12-07, 16:45 UTC: the speed ladder with `range`, run 1 (13 of 18 rows)
+
+- The last rows of `m1guardspeed1`: Gummy at 30 m/s fails `K_ref` and the
+  one-frame error. Gummy at 40 m/s fails these two, `I_self` (1) and the
+  step scale.
+- **`m1rangespeed1`** (the speed ladder of T3 with `range`). Jelly is
+  complete, Gummy runs:
+
+  | Speed, m/s | Jelly: gates that fail | Gummy: gates that fail |
+  |---|---|---|
+  | 8.5 | none | none |
+  | 10 | `K_ref`, one-frame error | none |
+  | 12 | `K_ref`, one-frame error | one-frame error |
+  | 14 | `K_ref`, one-frame error | one-frame error |
+  | 16, 19, 25 | `K_ref`, one-frame error, step scale | (they run) |
+  | 30 | `I_self` (2), `K_ref`, one-frame error | (they run) |
+  | 40 | `K_ref`, one-frame error | (they run) |
+
+- **`range` does not raise the cap of the gates.** Jelly passes at
+  8.5 m/s only, as with `guard`. Gummy passes to 10 m/s (12 m/s with
+  `guard`: at 12 m/s the worst frame differs by 8.9 mm with `range` and by
+  2.6 mm with `guard`). One run of three.
+- **What the two gates say.** `K_ref` fails when the reference does not
+  settle: one more doubling of the iterations still moves the frame by
+  more than 0.3 mm at 3840 iterations. So from 10 to 14 m/s the hit has no
+  settled reference at `dt` 1/300 s. The one-frame error is then a
+  distance to a reference that moves. It is large in the frames of the
+  impact only: the mean over all states stays below 1.8 mm at every
+  speed, and the worst frame is 9 to 70 mm from 12 m/s.
+- So more iterations in the frames of an impact (`K_BURST`) are not the
+  cure: the reference with 3840 iterations does not settle either. The
+  cause is in the size of the step at the impact (a substep moves 47 mm
+  at 14 m/s and 113 mm at 34 m/s, and the truncation radius is 8.5 mm).
+  The candidate cure is a shorter substep in the frames of an impact. It
+  is not tried: it is a new mechanism, and the frame time of such frames
+  goes up in proportion.
+- **The facts for the decision on the speed of the Range** (14 to 34 m/s
+  in docs/RANGE.md):
+  1. By the gates of section 11 the cap is 8.5 m/s (Jelly) and 10 to
+     12 m/s (Gummy). `SPEED_CAP` stays 8.5 until three runs say more.
+  2. Above the cap a hit with `range` is valid (finite, no inverted tet,
+     no energy gain, depth gate, 64 of 64 wall hits with no self
+     intersection) and it keeps its speed to the wall. It is not proved
+     to be converged: the loads of such a hit are plausible, not exact.
+  3. `I_self` is not zero in two ladder rows of T3 (Jelly 30 m/s with
+     `range`, Gummy 25 and 40 m/s with `guard`).
