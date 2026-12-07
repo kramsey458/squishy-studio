@@ -1860,7 +1860,7 @@ class Economy:
                 error="funds",
                 result={"range": key, "level": lv, "price": price, "money_cents": self.ledger.balance_cents},
             )
-        self.range.levels[key] = lv + 1
+        self.range.buy(key)
         self.ramp.on_buy()
         self.boosts_dirty = True
         return CommandResult(
@@ -1978,7 +1978,8 @@ class Economy:
             self.ramp.state = ramp_state
             for k, v in self.range.levels.items():
                 range_state.levels[k] = max(int(v), range_state.level(k))
-            range_state.walls = max(range_state.walls, self.range.walls)
+            for k, v in self.range.cleared.items():
+                range_state.cleared[k] = max(int(v), int(range_state.cleared.get(k, 0)))
             self.range = range_state
         else:
             self.profile.version = max(self.profile.version, profile.version)

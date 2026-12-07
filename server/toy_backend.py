@@ -4787,6 +4787,8 @@ class ToyBackend(PhysicsBackend):
             # Elastic potential energy of the clustered solver (J) once per tick (board issue 19)
             err2_cached = np.einsum("ij,ij->i", err, err)
             body.strain_energy = float(0.5 * (omega0 * omega0) * float(np.dot(asset.vert_mass, err2_cached)))
+        if self._range.on:  # the crush of each part (server/range_world.py, "The measures of the body")
+            self._range.strain_sample(body, err, omega0)
         if has_vattr_mod:
             frost_f = body.vattr[:, 0].astype(np.float32) * np.float32(1.0 / 255.0)
             soft_f = body.vattr[:, 1].astype(np.float32) * np.float32(1.0 / 255.0)
@@ -4885,6 +4887,7 @@ class ToyBackend(PhysicsBackend):
         # Symplectic position advance
         pos_before_pin = pos.copy() if surviving_nails else None
         pos += vel * dt32
+        self._range.contacts_begin(body, vel)  # the energy that the contacts take (server/range_world.py)
 
         # Post-step XPBD nail constraint projection: derives velocity directly from actual
         # projected displacement (dx/dt) so multi-nailed limbs hold statically with zero jitter!
@@ -5041,6 +5044,7 @@ class ToyBackend(PhysicsBackend):
             cp_r, sup_r = self._range.object_contacts(self, body, asset, pos, vel, dt, impact_acc)
             contact_pairs += cp_r
             touching_support = touching_support or sup_r
+            self._range.contacts_end(body, vel)
 
         # 8. Two-way soft-body <-> prop collisions
         inv_dt = 1.0 / dt
