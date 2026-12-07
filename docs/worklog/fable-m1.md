@@ -1057,3 +1057,41 @@ What to do when it ends:
   when the queue has ended, with the other limits.
 - Rule for myself: no change of `physics/`, `server/` or `scripts/` while
   queue 9b runs. Its timed rows must come from one state of the code.
+
+### 2026-12-07, 18:30 UTC: the timed sweeps, three runs each
+
+- **`m1times` (the M1 gate at 12 ms, no guard): 18 of 18 rows pass.**
+  Jelly T3 9.12 / 9.02 / 8.48 ms, Gummy T3 7.70 / 7.75 / 7.65 ms.
+- **The guards, `sim_p99` of T3 at 8.5 m/s, runs 1 / 2 / 3:**
+  - `room`: Jelly 9.86 / 9.44 / 9.58, Gummy 8.48 / 7.71 / 8.03. Passes.
+  - `guard`: Jelly **12.83** / 11.18 / **12.14**, Gummy 10.09 / 9.81 /
+    8.77. Jelly fails in 2 of 3.
+  - `guard` with the grid build 32 with scatter: Jelly 11.32 / 10.24 /
+    9.61, Gummy 8.43 / 8.64 / 8.07. Passes.
+  - `range`: Jelly **15.77** / **16.67** / **14.95**, Gummy 9.74 / 9.49 /
+    10.26. Jelly fails.
+  - `range` with that grid build: Jelly **14.45** / **12.58** /
+    **13.20**, Gummy 8.73 / 8.29 / 8.85. Jelly fails.
+- **Attempt 4 on `sim_p99` (the grid build), verdict: fail by the numbers
+  of its hypothesis.** T3 falls by 0.8 ms or more for Jelly only (1.30 ms
+  on the proxies, 0.95 ms on the solver of the game). Gummy 0.3 to
+  0.6 ms, Rubber 0.1 to 0.2 ms. The change stays as an option: no T3 row
+  is slower in the median, and it is what makes `guard` pass.
+- **On the solver of the game every candidate of attempt 4 passes 12 ms
+  in three runs, Rubber too** (K 15, at most 9.46 ms). The other gates of
+  Rubber on the solver of the game decide if it can come back.
+- **Polluted rows.** Six timed rows had other GPU load in the reading
+  before them (8 to 24 % utilisation, 300 to 850 MiB more memory): four
+  Jelly rows of `m1rangetimes2`, one Rubber row of `m1bgametimes2`, and
+  one Gummy row of `m1bgametimes3` (13.72 ms on T2, 5.69 ms in the
+  re-run). The tool counted them as clean. I moved each to the folder
+  `polluted` of its sweep and ran the sweeps again (job `m1-rerun-1`).
+  The tables hold the new rows.
+- **Decision: the default `GUARDS` stays "none" until the gates of
+  section 11 pass with `guard` and the grid build 32 with scatter** (the
+  candidate default). Job `m1-gates-b` runs them three times from a grid
+  file (`.local/fable/grid_m1guardb.json`, made from
+  `grids._m1guard("gates", ("guard",), builds=("scatter32",))`), and
+  `m1bgame` three times. No code changes while queue 9b runs.
+- `range` cannot be the default of the play room (Jelly fails the frame
+  time). It stays the set for a faithful hard hit in the Range.

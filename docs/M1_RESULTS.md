@@ -95,9 +95,12 @@ What follows:
 
 ## 2. Item B: attempt 4 on `sim_p99` (a cheaper refresh)
 
-**State: the change is in and tested. One timed run of three is done. In
-that run Rubber fails with both builds, and Gummy with no damping passes
-with both.** No verdict before runs 2 and 3.
+**State: the change is in and tested. The three timed runs are done on the
+M0 proxies and on the solver of the game. Verdict by the numbers of the
+hypothesis: fail (the gain is 0.8 ms or more for Jelly only). The change
+stays: it makes no row slower in the median of T3, and with it the set
+`guard` passes the frame time (section 4.1). It is not the default: the
+other gates with the new build are owed (they run).**
 
 ### 2.1 The measurement before the change
 
@@ -151,37 +154,71 @@ defaults are the build of the release. The pairs are the same sets
 | The builds side by side, untimed (beside the training, only the ratios count), one detection, us: | 64 stable 365, 32 stable 339, 64 scatter 187, 32 scatter 176, 16 scatter 178 |
 | The same on a quiet GPU, median of 5 rounds, us (`runs/m1/refresh_builds_jelly.json`) | Jelly: 64 stable 180, 32 stable 167, 64 scatter 114, 32 scatter 110, 16 scatter 106 |
 | (`runs/m1/refresh_builds_gummy.json`) | Gummy: 64 stable 144, 32 stable 129, 64 scatter 78, 32 scatter 74, 16 scatter 73 |
-| `sim_p99` on the M0 proxies, both builds side by side (`m1btimes`), run 1 of 3 | the table below. Runs 2 and 3 owed |
-| The same on the solver of the game (`m1bgametimes`) | owed |
-| Every other gate with the new build (`m1b`, `m1bgame`) | owed |
+| `sim_p99` on the M0 proxies, both builds side by side (`m1btimes`), three runs | the first table below |
+| The same on the solver of the game (`m1bgametimes`), three runs | the second table below |
+| Every other gate with the new build (`m1b`, `m1bgame`) | `m1bgame` runs (three runs). `m1b` is owed |
 
-`m1btimes1` (timed, every row with a clean reading before it, limit 10 ms,
-`runs/sweeps/m1btimes1/`). "Release" is 64^3 with the stable sort,
-"new" is 32^3 with the scatter. `sim_p99` in ms.
+"Release" is 64^3 with the stable sort, "new" is 32^3 with the scatter.
+`sim_p99` in ms, timed, clean rows only. A row with other GPU load before
+it ran again (the first file is in the folder `polluted` of its sweep).
 
-| Candidate | T1 release / new | T2 release / new | T3 release / new | Run 1 |
+The M0 proxies (`m1btimes1` to `m1btimes3`, limit 10 ms):
+
+| Candidate | Test | Release, runs 1 / 2 / 3 | New, runs 1 / 2 / 3 | Median: release, new, change |
 |---|---|---|---|---|
-| Jelly, K 10, no damping | 6.44 / 6.10 | 7.06 / 7.54 | **10.36** / 9.28 | release fails T3 by 0.36 ms, new passes |
-| Gummy, K 10, damping 1 /s | 6.51 / 6.24 | 7.68 / 9.13 | 9.47 / 9.07 | both pass |
-| Gummy, K 10, no damping | 6.68 / 6.16 | 7.94 / 7.70 | 9.86 / 9.08 | both pass |
-| Rubber, K 15, damping 1 /s | 8.49 / 8.20 | 9.35 / 9.47 | **10.31** / **11.01** | both fail T3 |
+| Jelly, K 10, no damping | T1 | 6.44 / 5.92 / 6.25 | 6.10 / 6.03 / 5.92 | 6.25, 6.03, -0.22 |
+| Jelly, K 10, no damping | T2 | 7.06 / 6.54 / 6.95 | 7.54 / 6.98 / 6.82 | 6.95, 6.98, +0.03 |
+| Jelly, K 10, no damping | T3 | **10.36** / 9.80 / 9.27 | 9.28 / 8.50 / 8.47 | 9.80, 8.50, -1.30 |
+| Gummy, K 10, damping 1 /s | T1 | 6.51 / 6.23 / 5.69 | 6.24 / 5.84 / 5.59 | 6.23, 5.84, -0.39 |
+| Gummy, K 10, damping 1 /s | T2 | 7.68 / 6.68 / 6.41 | 9.13 / 6.25 / 6.66 | 6.68, 6.66, -0.01 |
+| Gummy, K 10, damping 1 /s | T3 | 9.47 / 8.29 / 7.88 | 9.07 / 8.01 / 7.33 | 8.29, 8.01, -0.28 |
+| Gummy, K 10, no damping | T1 | 6.68 / 6.73 / 5.61 | 6.16 / 5.52 / 5.76 | 6.68, 5.76, -0.91 |
+| Gummy, K 10, no damping | T2 | 7.94 / 7.02 / 6.66 | 7.70 / 6.49 / 6.34 | 7.02, 6.49, -0.53 |
+| Gummy, K 10, no damping | T3 | 9.86 / 8.83 / 8.96 | 9.08 / 8.67 / 8.40 | 8.96, 8.67, -0.29 |
+| Rubber, K 15, damping 1 /s | T1 | 8.49 / 7.50 / 7.29 | 8.20 / 7.42 / 7.43 | 7.50, 7.43, -0.07 |
+| Rubber, K 15, damping 1 /s | T2 | 9.35 / 8.27 / 8.34 | 9.47 / 8.19 / 8.09 | 8.34, 8.19, -0.14 |
+| Rubber, K 15, damping 1 /s | T3 | **10.31** / 9.87 / 9.53 | **11.01** / 9.06 / 9.78 | 9.87, 9.78, -0.09 |
 
-What run 1 says against the hypothesis:
+The solver of the game (`m1bgametimes1` to `m1bgametimes3`, limit 12 ms):
+
+| Candidate | Test | Release, runs 1 / 2 / 3 | New, runs 1 / 2 / 3 | Median: release, new, change |
+|---|---|---|---|---|
+| Jelly, K 10, no damping | T1 | 5.85 / 6.10 / 6.38 | 5.53 / 5.68 / 5.88 | 6.10, 5.68, -0.41 |
+| Jelly, K 10, no damping | T2 | 5.27 / 5.21 / 5.80 | 5.19 / 5.30 / 5.82 | 5.27, 5.30, +0.03 |
+| Jelly, K 10, no damping | T3 | 8.77 / 8.62 / 9.08 | 7.85 / 7.50 / 7.82 | 8.77, 7.82, -0.95 |
+| Gummy, K 10, damping 1 /s | T1 | 5.86 / 5.54 / 6.64 | 5.72 / 5.31 / 6.28 | 5.86, 5.72, -0.13 |
+| Gummy, K 10, damping 1 /s | T2 | 5.48 / 5.18 / 6.05 | 5.16 / 5.05 / 5.69 | 5.48, 5.16, -0.31 |
+| Gummy, K 10, damping 1 /s | T3 | 7.37 / 7.26 / 7.70 | 6.48 / 6.84 / 7.08 | 7.37, 6.84, -0.53 |
+| Gummy, K 10, no damping | T1 | 6.04 / 5.78 / 6.22 | 5.60 / 5.68 / 6.17 | 6.04, 5.68, -0.36 |
+| Gummy, K 10, no damping | T2 | 5.21 / 5.24 / 5.96 | 5.14 / 7.22 / 6.40 | 5.24, 6.40, +1.16 |
+| Gummy, K 10, no damping | T3 | 8.24 / 8.44 / 8.85 | 7.16 / 7.85 / 7.94 | 8.44, 7.85, -0.59 |
+| Rubber, K 15, damping 1 /s | T1 | 7.13 / 8.06 / 7.88 | 7.17 / 8.12 / 7.77 | 7.88, 7.77, -0.11 |
+| Rubber, K 15, damping 1 /s | T2 | 6.96 / 7.33 / 7.61 | 6.91 / 8.22 / 7.67 | 7.33, 7.67, +0.34 |
+| Rubber, K 15, damping 1 /s | T3 | 9.03 / 8.91 / 9.30 | 8.21 / 9.46 / 8.87 | 9.03, 8.87, -0.16 |
+
+The verdict against the hypothesis of 2.2:
 
 * One refresh in the isolated measure: 74 us for Gummy (target: at most
-  75) and 110 us for Jelly (target missed). The scatter gives almost all
-  of the gain, the smaller table 4 to 5 us.
-* `sim_p99` of T3: 1.08 ms lower for Jelly, 0.78 ms for Gummy with no
-  damping, 0.40 ms for Gummy, and 0.70 ms **higher** for Rubber. T2 is
-  higher in three of four pairs (by 1.45 ms for Gummy). One run for each
-  cell does not separate these from the scatter of single runs (about
-  0.5 ms in M0). Three runs decide.
-* The release build of Jelly fails the 10 ms limit of M0 in this run
-  (10.36 ms). M0 passed it in three runs. Reported as measured.
-
-The tool ran three rows again, because their load reading was not clean
-(Gummy T3 new, Jelly T1 release, Rubber T1 release). The folder holds both
-files of each. The table holds the clean rows only.
+  75, reached) and 110 us for Jelly (target missed). The scatter gives
+  almost all of the gain, the smaller table 4 to 5 us.
+* `sim_p99` of T3, median of three runs (target: at least 0.8 ms lower):
+  Jelly 1.30 ms lower on the proxies and 0.95 ms on the solver of the
+  game (reached). Gummy 0.28 and 0.53 ms, Gummy with no damping 0.29 and
+  0.59 ms, Rubber 0.09 and 0.16 ms (missed).
+* T1 and T2 do not change beyond the scatter of single runs (about
+  0.5 ms), with one exception that I cannot explain: T2 of Gummy with no
+  damping on the solver of the game is 1.16 ms higher in the median.
+* By the numbers the attempt **fails** for three of four candidates. It
+  is attempt 4 of 4 on `sim_p99`.
+* What it gives all the same: with the release build Jelly fails the
+  10 ms limit of M0 in one run of three on the proxies (10.36 ms). With
+  the new build Jelly passes in three runs. Rubber fails 10 ms in run 1
+  with both builds and passes in runs 2 and 3.
+* **On the solver of the game every candidate passes 12 ms in three
+  runs, with both builds. This includes Rubber (K 15, at most 9.46 ms)
+  and Gummy with no damping.** The ruling of M0 holds Rubber out for the
+  frame time at 10 ms. Its other gates on the solver of the game
+  (`m1bgame`, three runs) decide if Rubber can come back.
 
 ## 3. Item C: `NedoBackend`, `GameEnergy`, the spring gate
 
@@ -226,7 +263,8 @@ in `physics/game_settings.py`.
 ## 4. Item D: the speed cap and the parity targets
 
 **State: the guards of the WebGPU port are in and stop the failure (section
-4.1). The gate runs with the guards are owed. No limit is written into
+4.1). The timed runs with the guards are done (4.1). Run 1 of the gate
+sweeps and of the speed ladders is done (4.3). No limit is written into
 HELLO yet (`LIMITS` holds no number).**
 
 The ladder of launch speeds is the grid `m1speed` (T3 on the solver of the
@@ -335,24 +373,38 @@ slowest frames.
   +1.9 ms more on the frames of a hit at 8.5 m/s.** At 34 m/s it costs
   much more (section 4.2).
 - These are not gate readings. The gate readings with the guards are the
-  sweeps `m1guardtimes` and `m1rangetimes` (timed, three runs). **Run 1
-  of 3** (`sim_p99` in ms, limit 12, every row with a clean reading):
+  sweeps `m1times`, `m1guardtimes` and `m1rangetimes` (timed, three runs,
+  `sim_p99` in ms, limit 12, clean rows only, T3 at 8.5 m/s):
 
-  | Set | Jelly T1 / T2 / T3 | Gummy T1 / T2 / T3 |
-  |---|---|---|
-  | none | 6.26 / 5.80 / 8.97 | 6.24 / 5.65 / 8.13 |
-  | `room` | 6.64 / 5.70 / 9.86 | 6.79 / 5.75 / 8.48 |
-  | `guard` | 6.41 / 5.71 / **12.83** | 6.81 / 5.89 / 10.09 |
-  | `guard`, grid build 32 with scatter | 7.00 / 5.67 / 11.32 | 6.31 / 5.67 / 8.43 |
-  | `range` | 7.76 / 5.88 / **15.77** | 6.68 / 5.82 / 9.74 |
-  | `range`, grid build 32 with scatter | 7.05 / 5.89 / **14.45** | 6.77 / 5.90 / 8.73 |
+  | Set | Jelly T3, runs 1 / 2 / 3 | Gummy T3, runs 1 / 2 / 3 | T1 and T2, both presets, the highest | In three runs |
+  |---|---|---|---|---|
+  | none (`m1times`) | 9.12 / 9.02 / 8.48 | 7.70 / 7.75 / 7.65 | 7.27 | passes |
+  | none | 8.97 / 8.82 / 8.51 | 8.13 / 7.45 / 7.61 | 6.26 | passes |
+  | `room` | 9.86 / 9.44 / 9.58 | 8.48 / 7.71 / 8.03 | 6.79 | passes |
+  | `guard` | **12.83** / 11.18 / **12.14** | 10.09 / 9.81 / 8.77 | 6.81 | Jelly T3 fails in 2 of 3 |
+  | `guard`, grid build 32 with scatter | 11.32 / 10.24 / 9.61 | 8.43 / 8.64 / 8.07 | 7.00 | passes |
+  | `range` | **15.77** / **16.67** / **14.95** | 9.74 / 9.49 / 10.26 | 7.76 | Jelly T3 fails in 3 of 3 |
+  | `range`, grid build 32 with scatter | **14.45** / **12.58** / **13.20** | 8.73 / 8.29 / 8.85 | 7.24 | Jelly T3 fails in 3 of 3 |
 
-  So far: `room` passes everywhere. `guard` passes for Gummy, and for
-  Jelly only with the grid build of item B. `range` passes for Gummy and
-  fails on the first hit of Jelly T3. Runs 2 and 3 are owed.
-  The default of the game (which set, or none) waits for them. For a
-  trial, the environment variable `SQUISHY_GUARDS` (`room`, `guard` or
-  `range`) turns a set on when the server starts.
+- **`room` passes.** It costs 0.4 to 0.8 ms on `sim_p99` of T3.
+- **`guard` fails for Jelly** (T3 above 12 ms in two runs of three) and
+  passes for Gummy. It costs 3.3 ms (Jelly) and 2.2 ms (Gummy) on
+  `sim_p99` of T3, median of three runs.
+- **`guard` with the grid build of item B passes for both presets in
+  three runs.** Its price falls to 1.4 ms (Jelly) and 0.8 ms (Gummy).
+- **`range` fails for Jelly in every run**, with both grid builds (12.6 to
+  16.7 ms on the first hit of T3). It passes for Gummy.
+- T1 and T2 pass in every row (at most 7.8 ms).
+
+**The default of the game stays "none" for now.** The candidate is
+`guard` with the grid build 32 with scatter: it is the one set with both
+guards that passes the frame time. Its other gates of section 11 (T1 to
+T3, three runs, the sweep `m1guardb`) run now. If they pass, it becomes
+the default. `range` cannot be the default of the play room: Jelly fails
+the frame time at 8.5 m/s. It stays a set for the Range, where a slow
+frame at a very hard hit can be a wanted effect. For a trial, the
+environment variable `SQUISHY_GUARDS` (`room`, `guard` or `range`) turns
+a set on when the server starts.
 
 ### 4.2 A valid hit and a faithful hit
 
@@ -475,7 +527,7 @@ Owed: runs 2 and 3 of `m1guard`, `m1range`, `m1guardspeed` and
 | Part of the gate | Result |
 |---|---|
 | T2 and T3 pass with the analytic room, T2 with a kinematic weight. The M0 settings pass the gates of section 11 on the solver of the game (grid `m1gate`, T1 to T3, Jelly and Gummy, three runs, untimed) | **18 of 18 rows valid.** Caveat: Jelly T3 has 4 to 6 inverted tets at the first wall hit in each run (a check of the tool, not a gate of section 11) |
-| The same at 12 ms (`m1times`, timed, three runs) | owed |
+| The same at 12 ms (`m1times`, timed, three runs) | **18 of 18 rows pass.** The highest `sim_p99`: Jelly T3 9.12 ms, Gummy T3 7.75 ms, T1 and T2 at most 7.27 ms |
 | The frame time at the pace of 60 Hz (item A) | fails on one number (section 1) |
 | E2E for grab, throw, pin and preset change against `NedoBackend` (`tests/server/e2e_nedo.py`) | **every function check passes** (grab, throw with hit events, pin under flipped gravity, preset change, Rubber refused, no console error). Latency: median 32.6 ms, 95th percentile 49.8 ms (limits 60 and 90). Client frame time, 95th percentile: 16.7 ms (limit 16.7). One run, headless, with the GPU shared, so the three times are not gate readings. The gate run (a visible window, a quiet GPU) is owed |
 | The kernel compile time at the first start | 10.8 s and 30.8 s to "ready" with empty caches of both kernel compilers (two readings on a shared machine, `e2e_nedo.py --cold --start-only`). A warm start takes 4.7 s |
