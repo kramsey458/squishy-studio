@@ -23,8 +23,10 @@ import {
   stepTwoFingerSession,
   traceBallisticHitOnBoop,
   chargeRingStyle,
+  AIM_SPEED_NUMBERS,
   boostPastSane,
   getThrowLimits,
+  throwDanger,
   throwDangerStyle,
   trembleOffset,
 } from "./controls_logic.js";
@@ -811,6 +813,17 @@ export class InputController {
       const sp = this.scene.projectToScreen(m.point[0], m.point[1], m.point[2]);
       if (!sp || !Number.isFinite(sp.x) || !Number.isFinite(sp.y)) continue;
       const st = chargeRingStyle(m.target[0], m.target[1]);
+      // Overcharge past the sane speed (no felt cap): violet, thicker, trembling, with no text.
+      const lim = getThrowLimits(this.state.hello?.charged_throw || null);
+      const reduceMotion = Boolean(globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+      const dz = throwDangerStyle(throwDanger(m.target[1], lim.sane, lim.safety), reduceMotion);
+      if (dz.color) {
+        st.color = dz.color;
+        st.width *= dz.widthScale;
+        const [jx, jy] = trembleOffset(m.slot, performance.now(), dz.tremblePx);
+        sp.x += jx;
+        sp.y += jy;
+      }
       const r = 22;
       ctx.save();
       // The track of the ring.
@@ -828,7 +841,7 @@ export class InputController {
         ctx.lineCap = "round";
         ctx.stroke();
       }
-      if (st.label) {
+      if (st.label && AIM_SPEED_NUMBERS) {
         ctx.font = "700 13px system-ui, -apple-system, 'Segoe UI', sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "bottom";
@@ -1045,13 +1058,21 @@ export class InputController {
       }
     }
 
-    // 5. Crisp speed/cancel pill positioned WELL ABOVE finger so touch never covers it
+    // 5. Crisp cancel/aim pill positioned WELL ABOVE finger so touch never covers it.
+    // The speed number shows only with AIM_SPEED_NUMBERS (off: no numbers over the play space).
     const speedInt = Math.round(launch.speed);
+    const num = AIM_SPEED_NUMBERS ? `${speedInt} m/s` : "";
     const label = launch.cancelled
       ? "Let go to cancel"
       : launch.mode === "tap"
-      ? `${speedInt} m/s · Pull to aim`
-      : `${speedInt} m/s`;
+      ? num
+        ? `${num} · Pull to aim`
+        : "Pull to aim"
+      : num;
+    if (!label) {
+      ctx.restore();
+      return;
+    }
     ctx.font = "700 13px system-ui, -apple-system, 'Segoe UI', sans-serif";
     const textW = ctx.measureText(label).width;
     const padX = 10;
@@ -1148,7 +1169,11 @@ export class InputController {
 
       // Speed readout pill well above finger (consistent m/s unit across Slap, Bat, and Slingshot)
       const spdInt = spd > 0.35 ? Math.max(1, Math.round(spd)) : 0;
-      const label = spdInt > 0 ? `Slap · ${spdInt} m/s` : "Swipe across Boop";
+      const label = spdInt > 0 ? (AIM_SPEED_NUMBERS ? `Slap · ${spdInt} m/s` : "") : "Swipe across Boop";
+      if (!label) {
+        ctx.restore();
+        return;
+      }
       ctx.font = "700 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
       const pillW = ctx.measureText(label).width + 18;
       const pillH = 24;
@@ -1169,6 +1194,7 @@ export class InputController {
       return;
     }
 
+    if (this._strikeFlash && !AIM_SPEED_NUMBERS) this._strikeFlash = null;
     if (this._strikeFlash) {
       const age = nowMs - this._strikeFlash.tMs;
       if (age > 340) {
@@ -1259,7 +1285,11 @@ export class InputController {
       ctx.stroke();
     }
 
-    const label = estMps >= 0.8 ? `Bat · ${Math.round(estMps)} m/s` : "Swing across Boop";
+    const label = estMps >= 0.8 ? (AIM_SPEED_NUMBERS ? `Bat · ${Math.round(estMps)} m/s` : "") : "Swing across Boop";
+    if (!label) {
+      ctx.restore();
+      return;
+    }
     ctx.font = "700 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
     const pillW = ctx.measureText(label).width + 18;
     const pillH = 24;

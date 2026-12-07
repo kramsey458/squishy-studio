@@ -760,6 +760,13 @@ export function chargeRingStyle(charge, speedMps) {
   };
 }
 
+/**
+ * Speed numbers next to the finger while aiming, slapping or swinging, and on
+ * the charge ring. Off: the owner wants no numbers over the play space
+ * (2026-12-07). The aim's colour, width and tremble show the speed instead.
+ */
+export const AIM_SPEED_NUMBERS = false;
+
 export const SLINGSHOT_PULL_MIN_PX = 16;
 // The full pull of before. A pull past it has no felt ceiling (docs/MVP.md, the
 // play room has no caps): the speed grows by e for each SLINGSHOT_OVER_PX more,

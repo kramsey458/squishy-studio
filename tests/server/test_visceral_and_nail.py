@@ -151,6 +151,8 @@ def test_goal2_nail_holds_under_gravity_stretches_and_rips_out_with_pop() -> Non
         assert any(m.kind == MARKER_PIN for m in out.markers), f"Nail dropped prematurely at frame {f}"
 
     # Now grab Boop's opposite foot and YANK hard to the left (-X) and down (-Y) until the nail rips out!
+    # A firm mouse yank: 6 m/s. The nail's hold grows with the room width (server/limits.py):
+    # in the 2.4 m room a slow pull stretches Boop to the wall and holds; a yank rips.
     spos2 = tb._bodies[0].pos[asset.surf_vert_ids]
     foot_v = int(np.argmin(spos2[:, 1]))
     foot_pt = spos2[foot_v].copy()
@@ -170,8 +172,8 @@ def test_goal2_nail_holds_under_gravity_stretches_and_rips_out_with_pop() -> Non
     for k in range(1, 55):
         seq += 1
         sim_t += dt_tick
-        tx = max(-1.12, float(foot_pt[0]) - 0.045 * k)
-        ty = max(0.06, float(foot_pt[1]) - 0.015 * k)
+        tx = max(-1.12, float(foot_pt[0]) - 0.10 * k)
+        ty = max(0.06, float(foot_pt[1]) - 0.025 * k)
         tb.apply_input(
             ValidatedInput(
                 seq, 500 + k * 16, (tx, ty, 1.32), (0, 0, -1), (0, 0, -1),

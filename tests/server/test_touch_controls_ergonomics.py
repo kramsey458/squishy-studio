@@ -185,7 +185,8 @@ def test_nail_tap_removal_and_ripout() -> None:
     snap = _step_snap(core)
     assert snap is not None and not any(m.kind == MARKER_PIN for m in snap.markers), "nail must remove on tap within 7 cm"
 
-    # 3. Place nail on arm, then grab opposite leg and yank hard -> the nail rips out
+    # 3. Place nail on arm, then grab opposite leg and yank hard -> the nail rips out.
+    # A firm yank: 6 m/s (the nail's hold grows with the room width, server/limits.py).
     arm_v = int(np.nonzero(asset.surf_part == 3)[0][0])
     leg_v = int(np.nonzero(asset.surf_part == 6)[0][0])
     apos = backend._bodies[0].pos[asset.surf_vert_ids[arm_v]].copy()
@@ -200,8 +201,8 @@ def test_nail_tap_removal_and_ripout() -> None:
     ripped = False
     for step in range(45):
         seq += 1
-        tx = float(lpos[0]) - 0.04 * step
-        ty = float(lpos[1]) + 0.015 * step
+        tx = float(lpos[0]) - 0.10 * step
+        ty = float(lpos[1]) + 0.0375 * step
         ray_o = np.array([0.0, 0.42, 1.32], dtype=np.float32)
         d = np.array([tx, ty, 0.0], dtype=np.float32) - ray_o
         d /= np.linalg.norm(d)

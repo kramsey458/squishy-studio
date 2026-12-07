@@ -28,6 +28,47 @@ SANE_SPEED_MS: float = 32.0
 # stretch, m (the room is 2.4 m wide, so this is never reached in play).
 SAFETY_STRETCH_M: float = 6.0
 
+# A Hand yank away from a nail: the nail rips at this many times the pull of
+# before. The room stops Boop before a long stretch in a narrow room, so the
+# hold grows with the room's width (measured, tests/server/measure_nail_stretch.py):
+# - 1.3 m (the phone room): the old hold (1.0) rips when the cord between the
+#   nail and the skin is about 0.33 m long. The room stops Boop at a cord of
+#   0.36 m: with a hold of 3, no yank at 1.5 to 30 m/s rips (load 0.40 to 0.49).
+# - 2.4 m (the default room): with a hold of 2, a yank at 6 to 30 m/s rips at a
+#   cord of 0.48 to 0.57 m. A slow 3 m/s pull stretches Boop to the wall and
+#   holds. With a hold of 2.5, no yank rips.
+# The cord has no cap of its own any more (was 0.14 m of slip): at the rip it
+# is 0.16 * (gain - 0.15) m of slip, plus the stretch of the skin.
+NAIL_STRETCH_GAIN: float = 2.0  # at NAIL_STRETCH_WIDE_M
+NAIL_STRETCH_NARROW_M: float = 1.3  # the room width with the old hold (1.0)
+NAIL_STRETCH_WIDE_M: float = 2.4
+
+
+def nail_stretch_gain(room_width_m: float) -> float:
+    """The nail's hold under a Hand yank, as a multiple of the old hold, for this room width."""
+    w = max(NAIL_STRETCH_NARROW_M, float(room_width_m)) if math.isfinite(float(room_width_m)) else NAIL_STRETCH_WIDE_M
+    k = (NAIL_STRETCH_GAIN - 1.0) / (NAIL_STRETCH_WIDE_M - NAIL_STRETCH_NARROW_M)
+    return 1.0 + (w - NAIL_STRETCH_NARROW_M) * k
+
+
+def nail_rip_cord_m(gain: float = NAIL_STRETCH_GAIN) -> float:
+    """The length of the cord between a nail and the skin at the rip, m."""
+    return min(SAFETY_STRETCH_M, 0.16 * (float(gain) - 0.15))
+
+
+# The speed at which Boop's shape may change, per vertex, relative to the
+# body's mean velocity, m/s. It is the old vertex cap (1.4 x 15 m/s). The body
+# as a whole has no cap but the safety limit. This one stays because the
+# stand-in breaks without it: a 400 m/s bowling ball threw single vertices
+# across the room (skin edges 207 times their rest length for one frame,
+# measured with tests/server/measure_absurd.py).
+BODY_SHAPE_SPEED_MS: float = 21.0
+
+# The spin of Boop's whole body that the damping keeps, rad/s (was 14 rad/s, a
+# felt cap: a faster spin was damped away like a wobble). The shape speed
+# above holds a spin of a 0.4 m body below about 100 rad/s anyway.
+BODY_SPIN_SAFETY_RADS: float = 100.0
+
 
 def clamp_speed(speed: float, limit: float = SAFETY_SPEED_MS) -> float:
     """A finite speed no larger than the safety limit (NaN and inf give 0 and the limit)."""

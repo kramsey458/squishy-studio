@@ -45,7 +45,14 @@ from .economy import (
     ForceSample,
     classify_party,
 )
-from .limits import SAFETY_SPEED_MS, SAFETY_STRETCH_M, boost_past_sane
+from .limits import (
+    BODY_SHAPE_SPEED_MS,
+    BODY_SPIN_SAFETY_RADS,
+    nail_stretch_gain,
+    SAFETY_SPEED_MS,
+    SAFETY_STRETCH_M,
+    boost_past_sane,
+)
 from .prop_throw import CHARGED_SPEED_CAP, HOLD_RADIUS_M, PropThrow, hello_info, launch_speed
 from .protocol import (
     ALL_PRESETS,
@@ -107,6 +114,18 @@ HAND_GAIN_MS = 4.0
 SLAP_SANE_MS = 14.5  # the old cap of the Slap
 SLAP_GAIN_MS = 6.0
 BAT_OMEGA_SAFETY = 160.0  # rad/s, the bat's swing (the old cap was 18 rad/s)
+
+# The last-resort heal of tets that stay inside out. The shape recovery clears
+# them by itself: the old code keeps one inverted for at most 2.7 s, and the
+# 30 to 400 m/s grid did the same in 139 of 140 runs (tests/server/measure_absurd.py).
+# The one other run kept one tet inverted for 4.2 s (Jelly, a bowling ball into
+# a wall at 120 m/s). A tet below -5 % of its rest volume for HEAL_AFTER_S with
+# no break is pulled toward its rest shape, rotated to fit, by HEAL_RATE of the
+# gap at each check (every HEAL_CHECK_S). Nailed vertices are left alone.
+HEAL_AFTER_S = 2.0
+HEAL_RATE = 0.25
+HEAL_CHECK_S = 0.1
+HEAL_INVERTED_REL = -0.05
 
 # Material preset dynamics parameters — designed from physical wobble frequency,
 # exact 10%-envelope ring time (2.0 / 1.0 / 0.6 / 0.2 s), Poisson bulge coupling,
@@ -410,6 +429,41 @@ def _rodrigues_rot(axis: np.ndarray, angle: float) -> np.ndarray:
         ],
         dtype=np.float32,
     )
+
+
+def _clamp_shape_speed(vel: np.ndarray, mass: np.ndarray, total_mass: float, v_shape: float) -> bool:
+    """Limit each vertex's speed relative to the body's mean velocity, and keep the momentum.
+
+    The body as a whole may move at any speed up to the safety limit. Its shape
+    changes at most at ``v_shape`` per vertex, so that a hit far past sane
+    speeds squashes Boop instead of throwing single vertices across the room
+    (measured: a 400 m/s bowling ball gave skin edges 207 times their rest
+    length for one frame). The momentum taken from the fast vertices goes back
+    to the whole body, so the hit moves Boop as hard as before. Returns True
+    when it changed ``vel``.
+    """
+    lim_axis = v_shape * 0.2887  # 1 / (2 * sqrt(3)): no vertex can be over the limit below this
+    if float(vel.max()) <= lim_axis and float(vel.min()) >= -lim_axis:
+        return False
+    inv_m = np.float32(1.0 / max(1e-9, total_mass))
+    v_mean = (mass @ vel) * inv_m
+    rel = vel - v_mean[None, :]
+    lim2 = np.float32(v_shape * v_shape)
+    changed = False
+    # A few passes: giving the momentum back shifts every vertex a little (the mean stays fixed).
+    for _ in range(4):
+        speed2 = np.einsum("ij,ij->i", rel, rel)
+        over = speed2 > lim2 * np.float32(1.0001)
+        if not np.any(over):
+            break
+        changed = True
+        rel[over] *= (np.float32(v_shape) / np.sqrt(speed2[over]))[:, None]
+        # Give the momentum that the clamp removed back to the whole body.
+        rel -= ((mass @ rel) * inv_m)[None, :]
+    if not changed:
+        return False
+    vel[:] = rel + v_mean[None, :]
+    return True
 
 
 def _tet_signed_volumes(verts: np.ndarray, tets: np.ndarray) -> np.ndarray:
@@ -1018,6 +1072,12 @@ class ToyBackend(PhysicsBackend):
         self._healthy_ring: collections.deque[
             tuple[int, list[tuple[int, np.ndarray, np.ndarray]]]
         ] = collections.deque(maxlen=16)
+        # The last-resort heal: seconds each tet has stayed inverted, per body
+        self._tet_stuck: dict[int, np.ndarray] = {}
+        self._tet_rest_vols: np.ndarray | None = None
+        self._vert_tets: tuple[np.ndarray, np.ndarray] | None = None  # (starts, tet ids) per vertex
+        self._heal_clock = 0.0
+        self._heal_count = 0
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -1131,6 +1191,8 @@ class ToyBackend(PhysicsBackend):
         self._last_external_action_time = -1e9
         self._last_poke_swipe_time = -1.0
         self._fan_boost = 0.0
+        self._tet_stuck.clear()
+        self._heal_clock = 0.0
         self._throw = PropThrow(self)
         self._healthy_ring.clear()
         self._halved_force_substeps = 0
@@ -2277,7 +2339,8 @@ class ToyBackend(PhysicsBackend):
                         em.direction = (aim / al).astype(np.float32)
                         self._active_emitter_moved = True
                     if em.kind == MARKER_FAN and ptr_speed > 1.0:
-                        self._fan_boost = max(self._fan_boost, min(2.0, ptr_speed * 0.25))
+                        # No felt cap (docs/MVP.md; was a boost of 2.0): the pointer speed is held to the safety limit
+                        self._fan_boost = max(self._fan_boost, 0.25 * min(SAFETY_SPEED_MS, ptr_speed))
             elif self._active_ray is not None:
                 v, pt = self._pick_surface_vertex(inp, pick_frame)
                 if v is None:
@@ -3669,6 +3732,12 @@ class ToyBackend(PhysicsBackend):
                     self._perform_rollback(cause=3, current_frame=frame)
                     break
         else:
+            # The last-resort heal of tets that stay inside out (see HEAL_AFTER_S)
+            self._heal_clock += dt_tick
+            if self._heal_clock >= HEAL_CHECK_S:
+                for b in self._bodies:
+                    self._heal_count += self._heal_stuck_tets(b, asset, self._heal_clock)
+                self._heal_clock = 0.0
             # Record healthy snapshot into ring buffer
             self._healthy_ring.append(
                 (frame, [(b.body_id, b.pos.copy(), b.vel.copy()) for b in self._bodies])
@@ -3975,6 +4044,59 @@ class ToyBackend(PhysicsBackend):
                 entry[4] = rel_speed
             if pf > entry[6]:
                 entry[6] = pf
+
+    def _heal_stuck_tets(self, body: _SoftBody, asset: _BoopAsset, elapsed: float) -> int:
+        """Ease the tets that stay inside out back toward their rest shape. Returns how many."""
+        n_tet = len(asset.tets)
+        if self._tet_rest_vols is None or len(self._tet_rest_vols) != n_tet:
+            rv = _tet_signed_volumes(asset.tet_verts, asset.tets).astype(np.float32)
+            self._tet_rest_vols = np.where(np.abs(rv) > 1e-12, rv, np.float32(1e-12)).astype(np.float32)
+            flat = asset.tets.ravel().astype(np.int64)
+            order = np.argsort(flat, kind="stable")
+            starts = np.searchsorted(flat[order], np.arange(len(asset.tet_verts) + 1))
+            self._vert_tets = (starts, (order // 4).astype(np.int64))
+        stuck = self._tet_stuck.get(body.body_id)
+        if stuck is None or len(stuck) != n_tet:
+            stuck = np.zeros(n_tet, dtype=np.float32)
+            self._tet_stuck[body.body_id] = stuck
+        rel = _tet_signed_volumes(body.pos, asset.tets) / self._tet_rest_vols
+        inv = rel < np.float32(HEAL_INVERTED_REL)
+        np.add(stuck, np.float32(elapsed), out=stuck, where=inv)
+        stuck[~inv] = 0.0
+        ids = np.flatnonzero(stuck >= np.float32(HEAL_AFTER_S))
+        if len(ids) == 0:
+            return 0
+        # Each stuck tet and every tet that shares a corner with it move as one rigid piece
+        # toward their rest shape (Kabsch fit), so the heal turns no neighbour inside out.
+        acc = np.zeros((len(body.pos), 3), dtype=np.float64)
+        cnt = np.zeros(len(body.pos), dtype=np.float64)
+        tets = asset.tets
+        assert self._vert_tets is not None
+        starts, tet_of = self._vert_tets
+        for tid in ids[:64]:
+            core = tets[int(tid)].astype(np.int64)
+            near = np.concatenate([tet_of[starts[v] : starts[v + 1]] for v in core])
+            ring = np.unique(tets[near].ravel()).astype(np.int64)
+            p = body.pos[ring].astype(np.float64)
+            q = asset.tet_verts[ring].astype(np.float64)
+            w = np.where(np.isin(ring, core), 1.0, 0.5)
+            pc = (p * w[:, None]).sum(axis=0) / w.sum()
+            qc = (q * w[:, None]).sum(axis=0) / w.sum()
+            u, _s, vt = np.linalg.svd(((p - pc) * w[:, None]).T @ (q - qc))
+            if np.linalg.det(u @ vt) < 0.0:
+                u[:, 2] *= -1.0
+            target = pc + (q - qc) @ (u @ vt).T
+            np.add.at(acc, ring, (target - p) * (HEAL_RATE * w)[:, None])
+            np.add.at(cnt, ring, 1.0)  # regions that hold this vertex
+        for pin in self._pins.values():
+            if pin.body_id == body.body_id:
+                cnt[np.asarray(pin.tet_verts, dtype=np.int64)] = 0.0
+        moved = np.flatnonzero(cnt > 0.0)
+        if len(moved) == 0:
+            return 0
+        new_pos = body.pos[moved] + (acc[moved] / cnt[moved, None]).astype(np.float32)
+        body.pos[moved] = np.clip(new_pos, self._room_min[None, :], self._room_max[None, :])
+        return int(len(ids))
 
     def _step_props(
         self,
@@ -4628,11 +4750,15 @@ class ToyBackend(PhysicsBackend):
                             if tug > 0.12:
                                 pull_dist += (tug - 0.12) * 0.55
                                 pull_vec = away
-                    eff_break = max(0.08, pin.break_dist)
+                    # No felt cap on the stretch (docs/MVP.md): a yank stretches the nailed
+                    # limb far before the nail rips (was a rip at max(0.08, break_dist)).
+                    base_break = max(0.08, pin.break_dist)
+                    eff_break = base_break * nail_stretch_gain(float(self._room_max[0] - self._room_min[0]))
                 else:
                     # Static multi-nail hanging/posing: strong steel hold so stretching 4 limbs
                     # holds 10 s+ with 0 unintended rip-outs, while extreme impacts still rip.
                     eff_break = max(0.75, pin.break_dist)
+                    base_break = eff_break
                 # Hanging weight alone produces ~0.06-0.14 m pull; a hard yank exceeds eff_break
                 pin.load = pull_dist / eff_break
                 if pin.load > 0.45:
@@ -4678,10 +4804,14 @@ class ToyBackend(PhysicsBackend):
                         False,
                     )
                 else:
-                    # Zero sag/slip while statically holding limbs (not grabbed); dramatic taut cord
-                    # stretch up to 14 cm when yanked hard by Hand right before rip-out!
+                    # Zero sag/slip while statically holding limbs (not grabbed); a taut cord
+                    # that stretches with the pull when yanked by the Hand, up to the rip-out
+                    # (no felt cap, docs/MVP.md: was 14 cm; the safety limit is SAFETY_STRETCH_M).
                     if grabbed:
-                        slip = min(0.14, max(0.0, (pin.load - 0.15) * 0.16))
+                        slip = min(
+                            SAFETY_STRETCH_M,
+                            max(0.0, (pull_dist - 0.15 * base_break) * (0.16 / base_break)),
+                        )
                     else:
                         slip = 0.0
                     anchor_pt = pin.target + (pull_vec / max(1e-5, pull_dist)) * np.float32(slip)
@@ -4775,8 +4905,8 @@ class ToyBackend(PhysicsBackend):
         inv_I = 1.0 / I_eff
         ox, oy, oz = lx * inv_I, ly * inv_I, lz * inv_I
         om2 = ox * ox + oy * oy + oz * oz
-        if om2 > 196.0:  # cap 14 rad/s
-            sc_om = 14.0 / math.sqrt(om2)
+        if om2 > BODY_SPIN_SAFETY_RADS * BODY_SPIN_SAFETY_RADS:  # no felt cap (was 14 rad/s)
+            sc_om = BODY_SPIN_SAFETY_RADS / math.sqrt(om2)
             ox *= sc_om
             oy *= sc_om
             oz *= sc_om
@@ -4810,6 +4940,8 @@ class ToyBackend(PhysicsBackend):
             over = speed2 > (v_lim * v_lim)
             if np.any(over):
                 vel[over] *= (np.float32(v_lim) / np.sqrt(speed2[over]))[:, None]
+        # The body may fly at absurd speed, but its shape changes at most at BODY_SHAPE_SPEED_MS.
+        _clamp_shape_speed(vel, asset.vert_mass, asset.total_mass, BODY_SHAPE_SPEED_MS)
 
         # Symplectic position advance
         pos_before_pin = pos.copy() if surviving_nails else None

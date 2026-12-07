@@ -63,6 +63,9 @@ CHARGED_THROW: dict[str, Any] = {
     "speed_cap": SAFETY_SPEED_MS,
     # Past this speed a throw is absurd: the aim arrow shows the danger.
     "sane_speed": SANE_SPEED_MS,
+    # Overcharge: a still hold past full_s keeps going. The speed grows by e for
+    # each over_s more seconds, from at_full up to speed_cap (no felt cap).
+    "over_s": 0.8,
     # Launch speed is linear in the charge: at_zero + (at_full - at_zero) * charge.
     "props": [
         {"kind": k, "tool": t, "at_zero": v0, "at_full": v1}
@@ -104,6 +107,24 @@ def launch_speed(kind: int, charge: float) -> float:
     _tool, v0, v1 = _SPEEDS.get(int(kind), _SPEEDS[2])
     c = max(0.0, min(1.0, float(charge)))
     return min(CHARGED_SPEED_CAP, v0 + (v1 - v0) * c)
+
+
+def hold_speed(kind: int, hold_s: float) -> float:
+    """Launch speed of a still hold of ``hold_s`` seconds (0 for a tap).
+
+    Up to ``full_s`` it is ``launch_speed`` of the charge. Past it the speed
+    grows by e for each ``over_s`` seconds more, with no felt cap, up to the
+    safety limit (docs/MVP.md: no felt caps in the play room).
+    """
+    c = charge_of(hold_s)
+    if c is None:
+        return 0.0
+    over = float(hold_s) - float(CHARGED_THROW["full_s"])
+    if over <= 0.0:
+        return launch_speed(kind, c)
+    _tool, _v0, v1 = _SPEEDS.get(int(kind), _SPEEDS[2])
+    x = min(50.0, over / float(CHARGED_THROW["over_s"]))
+    return min(CHARGED_SPEED_CAP, v1 * math.exp(x))
 
 
 def aim_velocity(start: np.ndarray, aim: np.ndarray, speed: float, grav: np.ndarray) -> np.ndarray:
@@ -400,7 +421,7 @@ class PropThrow:
                 slot=pid & 0xFFFF,
                 kind=MARKER_CHARGE,
                 point=(float(aim[0]), float(aim[1]), float(aim[2])),
-                target=(float(c), float(launch_speed(ps.kind, c)), float(self.hold_s)),
+                target=(float(c), float(hold_speed(ps.kind, self.hold_s)), float(self.hold_s)),
             )
         )
 
@@ -419,10 +440,10 @@ class PropThrow:
             surf = tb._require_asset().surf_vert_ids
             body = tb._bodies[self._anchor[0]]
             target = best_line_target(
-                ps.pos, aim, r_in, body.pos[surf], launch_speed(ps.kind, c),
+                ps.pos, aim, r_in, body.pos[surf], hold_speed(ps.kind, self.hold_s),
                 tb._gravity_vec(), float(tb._room_min[1]),
             )
-        speed = launch_speed(ps.kind, c)
+        speed = hold_speed(ps.kind, self.hold_s)
         vel = aim_velocity(ps.pos, target, speed, tb._gravity_vec())
         sp = float(np.linalg.norm(vel))
         if sp > tb._caps.speed_cap:

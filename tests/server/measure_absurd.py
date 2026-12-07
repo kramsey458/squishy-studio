@@ -12,7 +12,13 @@ records, as measured:
 - health rollbacks;
 - Boop's volume: the lowest ratio to rest, the seconds after the throw until
   it is back to 0.9 of rest, and the ratio at the end;
-- inverted tets (a body left inside out): the most during the run, and at the end;
+- inverted tets (a body left inside out): a tet counts when its signed volume
+  is below -5 % of its rest volume. A tet pressed flat on the floor (volume
+  about 0, measured: the sole under a planted foot) is "flat", not inverted.
+  The run records the most at once, the count at the end, and the longest time
+  that one tet stays inverted with no break;
+- the longest skin edge, as a ratio to its rest length (a body thrown apart
+  into spikes has edges many times their rest length);
 - the tick time (ms) after the throw.
 
 Usage:
@@ -52,11 +58,30 @@ MATERIALS: tuple[tuple[int, str], ...] = ((2, "Rubber"), (0, "Jelly"), (1, "Gumm
 SPEEDS: tuple[float, ...] = (30.0, 60.0, 120.0, 250.0, 400.0)
 TARGETS: tuple[str, ...] = ("boop", "wall")
 VOLUME_BACK = 0.9
-# "Within a few seconds": the volume is back to 0.9 of rest this many seconds after the throw.
-VOLUME_BACK_MAX_S = 3.0
-# The stand-in inverts some tets in a hard hit even at the old 15 m/s cap, and
-# its shape recovery clears them in about 3 to 5 s. A run fails if any are left
-# at the end of the follow (a body left inside out for good).
+# The volume is back to 0.9 of rest this many seconds after the throw: 3 s plus
+# 2.5 times the material's shape recovery time (recover_tau_s). The slow
+# materials keep a dent by design. The old code at its own 15 m/s cap needs up
+# to 5.9 s in Dough and 4.1 s in Gummy (measured with this script on eecbc1a).
+VOLUME_BACK_BASE_S = 3.0
+VOLUME_BACK_TAU_MUL = 2.5
+
+
+def volume_back_max_s(preset: int) -> float:
+    """Seconds allowed until Boop's volume is back to 0.9 of rest, by material."""
+    tau = float(toy_backend_mod._PRESET_PARAMS[preset]["recover_tau_s"])
+    return round(VOLUME_BACK_BASE_S + VOLUME_BACK_TAU_MUL * tau, 3)
+# The stand-in inverts some tets in a hard hit and in a get-up even at a 6 m/s
+# launch with the old code (measured), and its shape recovery clears them. A
+# tet is inverted below this ratio of its rest volume. Above it and below
+# +FLAT_REL it is flat (the sole on the floor: all four corners at y = 0).
+INVERTED_REL = -0.05
+FLAT_REL = 0.05
+# A body left inside out: one tet inverted for longer than this, with no break.
+STUCK_S = 3.0
+# A body thrown apart into spikes: a skin edge longer than this many times its
+# rest length. The old code reaches about 21 at its own top speeds (a 30 m/s
+# fling of Jelly into a wall; measured with tests/server/splat probes).
+EDGE_STRETCH_MAX = 30.0
 FOLLOW_S = 8.0
 TAG_MASK = 0xF0000000
 # The prop's centre inside Boop for this many ticks in a row is a pass-through.
@@ -92,7 +117,15 @@ class Run:
     def __init__(self, rig: Rig) -> None:
         self.rig = rig
         self.asset = rig.asset
-        self.rest_sign = np.sign(_tet_signed_volumes(self.asset.tet_verts, self.asset.tets))
+        self.rest_vols = _tet_signed_volumes(self.asset.tet_verts, self.asset.tets).astype(np.float64)
+        self.inv_run = np.zeros(len(self.rest_vols), dtype=np.int32)
+        tris = self.asset.surf_tris.astype(np.int64)
+        self.edges = np.unique(np.sort(np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]]), axis=1), axis=0)
+        rest_s = self.asset.tet_verts[self.asset.surf_vert_ids].astype(np.float64)
+        self.edge_rest = np.linalg.norm(rest_s[self.edges[:, 0]] - rest_s[self.edges[:, 1]], axis=1)
+        self.edge_max = 0.0
+        self.inv_longest = 0
+        self.flat_end = 0
         self.vol_min = 1.0
         self.vol_end = 1.0
         self.back_s: float | None = None
@@ -115,9 +148,17 @@ class Run:
             return
         vols = _tet_signed_volumes(b.pos, self.asset.tets)
         ratio = float(vols.sum()) / float(self.asset.rest_volume)
-        inv = int(np.count_nonzero(np.sign(vols) != self.rest_sign))
+        rel = vols.astype(np.float64) / self.rest_vols
+        inv_mask = rel < INVERTED_REL
+        inv = int(np.count_nonzero(inv_mask))
+        self.inv_run = np.where(inv_mask, self.inv_run + 1, 0).astype(np.int32)
+        self.inv_longest = max(self.inv_longest, int(self.inv_run.max()))
         self.inv_max = max(self.inv_max, inv)
         self.inv_end = inv
+        self.flat_end = int(np.count_nonzero(np.abs(rel) <= FLAT_REL))
+        s = b.pos[self.asset.surf_vert_ids].astype(np.float64)
+        e_len = np.linalg.norm(s[self.edges[:, 0]] - s[self.edges[:, 1]], axis=1) / self.edge_rest
+        self.edge_max = max(self.edge_max, float(e_len.max()))
         if inv:
             self.inv_clear_s = None
         elif self.inv_clear_s is None:
@@ -144,6 +185,11 @@ class Run:
             "inverted_end": self.inv_end,
             # seconds after the throw from which no tet stays inverted (None: some at the end)
             "inverted_clear_s": self.inv_clear_s,
+            # the longest time one tet stayed inverted with no break, s
+            "inverted_longest_s": round(self.inv_longest / 60.0, 3),
+            "flat_end": self.flat_end,
+            # the longest skin edge in the run, as a ratio to its rest length
+            "edge_stretch_max": round(self.edge_max, 2),
             "peak_core_ms": round(self.peak_core, 2),
             "tick_ms_first_s_mean": round(float(ms.mean()), 2),
             "tick_ms_first_s_max": round(float(ms.max()), 2),
@@ -157,7 +203,7 @@ def _inside_room(tb: Any, p: np.ndarray, r: float, tol: float = 0.01) -> bool:
     return bool(np.all(p >= lo) and np.all(p <= hi))
 
 
-def sling(rig: Rig, kind: int, speed: float, target: str, follow_s: float) -> dict[str, Any]:
+def sling(rig: Rig, kind: int, speed: float, target: str, follow_s: float, preset: int) -> dict[str, Any]:
     """Throw prop ``kind`` at ``speed`` into Boop or the right wall, and follow it."""
     rig.reset(settle=30)
     tb = rig.tb
@@ -255,14 +301,15 @@ def sling(rig: Rig, kind: int, speed: float, target: str, follow_s: float) -> di
         and not res["nan"]
         and not prop_nan
         and res["vol_back_s"] is not None
-        and res["vol_back_s"] <= VOLUME_BACK_MAX_S
-        and res["inverted_end"] == 0
+        and res["vol_back_s"] <= volume_back_max_s(preset)
+        and res["inverted_longest_s"] <= STUCK_S
+        and res["edge_stretch_max"] <= EDGE_STRETCH_MAX
     )
     tb.apply_command("clear_props", {}, frame=rig.frame, busy_cb=_nobusy)
     return res
 
 
-def fling_boop(rig: Rig, speed: float, follow_s: float) -> dict[str, Any]:
+def fling_boop(rig: Rig, speed: float, follow_s: float, preset: int) -> dict[str, Any]:
     """Launch Boop at ``speed`` into the right wall (the hand's fling takes the same path)."""
     rig.reset(settle=30)
     tb = rig.tb
@@ -295,8 +342,9 @@ def fling_boop(rig: Rig, speed: float, follow_s: float) -> dict[str, Any]:
         not res["tunnel"]
         and not res["nan"]
         and res["vol_back_s"] is not None
-        and res["vol_back_s"] <= VOLUME_BACK_MAX_S
-        and res["inverted_end"] == 0
+        and res["vol_back_s"] <= volume_back_max_s(preset)
+        and res["inverted_longest_s"] <= STUCK_S
+        and res["edge_stretch_max"] <= EDGE_STRETCH_MAX
     )
     return res
 
@@ -329,13 +377,13 @@ def main(argv: list[str] | None = None) -> int:
             for kind in kinds:
                 for target in targets:
                     for sp in speeds:
-                        res = sling(rig, kind, sp, target, args.follow)
+                        res = sling(rig, kind, sp, target, args.follow, preset)
                         res["material"] = names.get(preset, str(preset))
                         rows.append(res)
                         print(json.dumps(res), flush=True)
         if args.boop:
             for sp in speeds:
-                res = fling_boop(rig, sp, args.follow)
+                res = fling_boop(rig, sp, args.follow, preset)
                 res["material"] = names.get(preset, str(preset))
                 rows.append(res)
                 print(json.dumps(res), flush=True)
@@ -345,7 +393,7 @@ def main(argv: list[str] | None = None) -> int:
         "runs": len(rows),
         "passed": len(rows) - len(fails),
         "failed": [
-            {k: r.get(k) for k in ("material", "kind", "target", "speed_asked", "tunnel", "nan", "vol_back_s", "inverted_end", "inverted_clear_s", "rollbacks", "why")}
+            {k: r.get(k) for k in ("material", "kind", "target", "speed_asked", "tunnel", "nan", "vol_back_s", "inverted_end", "inverted_longest_s", "edge_stretch_max", "rollbacks", "why")}
             for r in fails
         ],
         "lowest_failing_speed": min((float(r["speed_asked"]) for r in fails), default=None),
