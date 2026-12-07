@@ -52,7 +52,6 @@ const MATERIALS = Object.freeze([
   { id: 2, name: "Rubber" },
   { id: 3, name: "Dough" },
 ]);
-const GEAR_OF = Object.freeze({ helmet: "range_gear_head", kneepads: "range_gear_legs", chestpad: "range_gear_body" });
 const SAVE_KEY = "squishy_range_v1"; // the wallet's save blob and the records (docs/PROTOCOL.md section 10.7)
 
 function storage() {
@@ -341,10 +340,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     }
     return s.frames;
   }
+  /** Each gear row's tier, from the server (SCENE.range.kit.tiers: one home for the tier values). */
   function gearLevels() {
-    const g = s.kit?.gear || {};
-    const tier = (v) => (Number(v) >= 2.39 ? 2 : Number(v) >= 1.59 ? 1 : 0);
-    return { helmet: tier(g[GEAR_OF.helmet]), kneepads: tier(g[GEAR_OF.kneepads]), chestpad: tier(g[GEAR_OF.chestpad]) };
+    const t = s.kit?.tiers || {};
+    const tier = (v) => Math.max(0, Math.min(2, Math.round(Number(v) || 0)));
+    return { helmet: tier(t.helmet), kneepads: tier(t.kneepads), chestpad: tier(t.chestpad) };
   }
   /** Each launcher's tier from its speed at a full pull (RANGE.md section 5: 14/20/26 and 18/26/34 m/s). */
   function launcherLevels() {

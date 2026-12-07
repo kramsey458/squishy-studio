@@ -15,8 +15,13 @@ The sound check: the sound engine logs each sound that starts (the contact sound
 own). The report gives the starts in each second of the recording and the most in any one second
 (the sound budget: at most 6), by kind.
 
+``--clip calibrate --stages 3,4``: a short clip in place of the tour. On each stage, with the kit of
+its ``tests`` row: a full pull by a mouse drag (too hard: a knock-out or a pop, and the card says
+so), Again, then the calibrated pull of the stage's clear launch (the clear). Each pair must give a
+fail and then a clear.
+
 Usage:
-    python tests/e2e/range_record.py [--port 8792] [--out tests/e2e/out/range_record]
+    python tests/e2e/range_record.py [--port 8792] [--out tests/e2e/out/range_record] [--clip calibrate --stages 3,4]
 Needs ffmpeg on the PATH. Writes range_record.mp4 and a timeline (timeline.json) in --out.
 """
 from __future__ import annotations
@@ -131,7 +136,10 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--port", type=int, default=8792)
     ap.add_argument("--out", default=str(E2E_DIR / "out" / "range_record"))
+    ap.add_argument("--clip", default="", choices=("", "calibrate"))
+    ap.add_argument("--stages", default="3,4", help="1-based stages of the calibrate clip")
     args = ap.parse_args()
+    clip_ok = True
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     vid_dir = out / "video"
@@ -192,60 +200,10 @@ def main() -> int:
                 time.sleep(0.3)
                 audio_t0_ms = pg.evaluate("() => window.__squishyRange.startAudioRecording()")
 
-            # Stage 1: a soft try by drag, Again, the clear, a buy, Next
-            P.ready()
-            P.run("stage 1, too soft", 0.5, 22.0, by_drag=True)
-            pg.click("#btn-range-again")
-            P.ready(1.0)
-            _l, pull, ang, _h = rl.LEVELS[0]["tests"]["clear"]
-            P.run("stage 1, the clear", pull, ang, by_drag=True)
-            P.buy_first()
-            pg.click("#btn-range-next")
-
-            # Stage 2: too hard with no helmet first (the test kit: a knock-out), then the clear
-            P.ready()
-            t = rl.LEVELS[1]["tests"]
-            zero = {"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0}
-            _hl, hpull, hang, _hh, change = t["hard"]
-            P.cmd({"cmd": "range_kit", **zero, **t["kit"], **change, "open": 6})
-            time.sleep(0.3)
-            P.run("stage 2, too hard with no helmet", hpull, hang)
-            P.cmd({"cmd": "range_kit", **zero, **t["kit"], "open": 6})
-            time.sleep(0.3)
-            pg.click("#btn-range-again")
-            P.ready(1.0)
-            _l, pull, ang, _h = t["clear"]
-            P.run("stage 2, the clear", pull, ang)
-            pg.click("#btn-range-next")
-
-            # Stage 3: the Cannon by key 2, the bell
-            P.ready()
-            pg.keyboard.press("Digit2")
-            time.sleep(0.5)
-            t = rl.LEVELS[2]["tests"]
-            P.cmd({"cmd": "range_kit", **{"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, **t["kit"]}, "open": 6})
-            time.sleep(0.3)
-            _l, pull, ang, _h = t["clear"]
-            P.run("stage 3, the bell", pull, ang)
-            hl, hpull, hang, _hh, change = t["hard"]
-            P.cmd({"cmd": "range_kit", **{"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, **t["kit"], **change}, "open": 6})
-            time.sleep(0.3)
-            pg.click("#btn-range-again")
-            P.ready(1.0)
-            P.run("stage 3, too hard (a knock-out in the launcher)", hpull, hang)
-
-            # Stage 6 with its proof kit
-            t = rl.LEVELS[5]["tests"]
-            P.cmd({"cmd": "range_kit", **{"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, **t["kit"]}, "open": 6})
-            time.sleep(0.3)
-            cl, cpull, cang, _ch = t["clear"]
-            P.cmd({"cmd": "range_level", "level": 5, "launcher": cl})
-            P.ready()
-            _wl, wpull, wang, _wh = t["weak"]
-            P.run("stage 6, too soft", wpull, wang)
-            pg.click("#btn-range-again")
-            P.ready(1.0)
-            P.run("stage 6, the Big Wall", cpull, cang)
+            if args.clip == "calibrate":
+                clip_ok = play_calibrate(P, pg, [int(x) - 1 for x in args.stages.split(",") if x.strip()])
+            else:
+                play_tour(P, pg)
             time.sleep(1.0)
             end = time.time()
             starts = pg.evaluate("() => window.__squishyRange.soundStarts()")
@@ -259,7 +217,116 @@ def main() -> int:
         except Exception:
             proc.kill()
         log.close()
+    return finish(out, vid_dir, ffmpeg, start, end, video_t0, audio_t0_ms, b64, starts, sound_t0, errs, P, args.clip, clip_ok)
 
+
+ZERO_KIT = {"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0}
+
+
+def play_calibrate(P: Player, pg: Any, stages: list[int]) -> bool:
+    """On each stage: a full pull (too hard), Again, the calibrated pull (the clear).
+
+    The first stage starts from a saved wallet (``range_restore``, once per server session) that owns
+    the stage's test kit and has cleared the stages before it: the card's buys and its advice then
+    match the gear that Boop wears. A later stage of the list gets its kit by the test hook.
+    """
+    from server import range_wallet as rwal
+
+    ok = True
+    for n, idx in enumerate(stages):
+        t = rl.LEVELS[idx]["tests"]
+        launcher, band_ang, _hold = t["band"]
+        _cl, cpull, cang, _ch = t["clear"]
+        if n == 0:
+            blob = {
+                "format": rwal.WALLET_FORMAT,
+                "version": rwal.WALLET_VERSION,
+                "cents": 0,
+                "earned_cents": 0,
+                "spent_cents": 0,
+                "progress": {"kit": {k: v for k, v in t["kit"].items() if v > 0}, "cleared": {rl.LEVELS[j]["key"]: 1 for j in range(idx)}, "runs": 0},
+            }
+            P.cmd({"cmd": "range_restore", "best": {}, "best_goal": {}, "wallet": blob})
+        else:
+            P.cmd({"cmd": "range_kit", **ZERO_KIT, **t["kit"], "open": 6})
+        time.sleep(0.3)
+        P.cmd({"cmd": "range_level", "level": idx, "launcher": launcher})
+        P.ready()
+        P.pg.keyboard.press("Digit2" if launcher == "cannon" else "Digit1")
+        time.sleep(0.4)
+        # A drag past the full length: the pull stops at 1 (aimFromDrag)
+        s = P.run(f"stage {idx + 1}, a full pull", 1.1, band_ang, by_drag=True)
+        hard = (s.get("lastRun") or {}).get("result")
+        pg.click("#btn-range-again")
+        P.ready(1.0)
+        s = P.run(f"stage {idx + 1}, a calibrated pull", cpull, cang, by_drag=True)
+        clear = (s.get("lastRun") or {}).get("result")
+        good = hard in ("ko", "pop") and clear == "clear"
+        P.mark(f"stage {idx + 1}: full pull {hard}, calibrated pull {clear} {'ok' if good else 'FAIL'}")
+        ok = ok and good
+    return ok
+
+
+def play_tour(P: Player, pg: Any) -> None:
+    """Stages 1, 2, 3 and 6 as a new player would (the module's docstring)."""
+    # Stage 1: a soft try by drag, Again, the clear, a buy, Next
+    P.ready()
+    P.run("stage 1, too soft", 0.5, 22.0, by_drag=True)
+    pg.click("#btn-range-again")
+    P.ready(1.0)
+    _l, pull, ang, _h = rl.LEVELS[0]["tests"]["clear"]
+    P.run("stage 1, the clear", pull, ang, by_drag=True)
+    P.buy_first()
+    pg.click("#btn-range-next")
+
+    # Stage 2: too hard with no helmet first (the test kit: a knock-out), then the clear
+    P.ready()
+    t = rl.LEVELS[1]["tests"]
+    _hl, hpull, hang, _hh, change = t["hard"]
+    P.cmd({"cmd": "range_kit", **ZERO_KIT, **t["kit"], **change, "open": 6})
+    time.sleep(0.3)
+    P.run("stage 2, too hard with no helmet", hpull, hang)
+    P.cmd({"cmd": "range_kit", **ZERO_KIT, **t["kit"], "open": 6})
+    time.sleep(0.3)
+    pg.click("#btn-range-again")
+    P.ready(1.0)
+    _l, pull, ang, _h = t["clear"]
+    P.run("stage 2, the clear", pull, ang)
+    pg.click("#btn-range-next")
+
+    # Stage 3: the Cannon by key 2, the bell
+    P.ready()
+    pg.keyboard.press("Digit2")
+    time.sleep(0.5)
+    t = rl.LEVELS[2]["tests"]
+    P.cmd({"cmd": "range_kit", **ZERO_KIT, **t["kit"], "open": 6})
+    time.sleep(0.3)
+    _l, pull, ang, _h = t["clear"]
+    P.run("stage 3, the bell", pull, ang)
+    hl, hpull, hang, _hh, change = t["hard"]
+    P.cmd({"cmd": "range_kit", **ZERO_KIT, **t["kit"], **change, "open": 6})
+    time.sleep(0.3)
+    pg.click("#btn-range-again")
+    P.ready(1.0)
+    P.run("stage 3, too hard (a knock-out in the launcher)", hpull, hang)
+
+    # Stage 6 with its proof kit
+    t = rl.LEVELS[5]["tests"]
+    P.cmd({"cmd": "range_kit", **ZERO_KIT, **t["kit"], "open": 6})
+    time.sleep(0.3)
+    cl, cpull, cang, _ch = t["clear"]
+    P.cmd({"cmd": "range_level", "level": 5, "launcher": cl})
+    P.ready()
+    _wl, wpull, wang, _wh = t["weak"]
+    P.run("stage 6, too soft", wpull, wang)
+    pg.click("#btn-range-again")
+    P.ready(1.0)
+    P.run("stage 6, the Big Wall", cpull, cang)
+
+
+def finish(out: Path, vid_dir: Path, ffmpeg: str, start: float, end: float, video_t0: float, audio_t0_ms: Any,
+           b64: Any, starts: dict[str, Any], sound_t0: float, errs: list[str], P: Player, clip: str, clip_ok: bool) -> int:
+    """Join the picture and the sound, write the timeline, print the report."""
     vids = sorted(vid_dir.glob("*.webm"))
     if not vids:
         print("no video was written")
@@ -289,6 +356,8 @@ def main() -> int:
           f"(budget {MAX_STARTS_PER_S}); by kind {snd['by_kind']}")
     print("  per second: " + " ".join(str(n) for n in snd["per_second"]))
     sound_ok = snd["most_in_any_1s"] <= MAX_STARTS_PER_S
+    if clip:
+        return 0 if clip_ok and b64 and not errs and sound_ok else 1
     return 0 if 60.0 <= length <= 90.0 and b64 and not errs and sound_ok else 1
 
 

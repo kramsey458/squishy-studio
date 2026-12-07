@@ -314,6 +314,7 @@ class RunState:
     launch_crush: float = 0.0  # the peak crush share of the trunk during the launch push
     launch_crush_jkg: float = 0.0  # the same in J/kg
     launching: bool = True  # the launcher's plate still pushes
+    launch_end_s: float = -1.0  # run time when the plate stopped (the crush window still holds the push)
     ko: bool = False
     fail_s: float = -1.0  # time since the first part gave out (-1: none)
 
@@ -610,11 +611,21 @@ class RangeWorld:
         """Restitution and friction of the room planes (the track's floor is the room's own floor)."""
         return restitution, friction
 
+    def kit_tiers(self) -> dict[str, int]:
+        """The tier of each kit row that the kit's values match now (range_progress.KIT): the
+        gear and the tier marks that the client shows. One home for the tier values."""
+        out: dict[str, int] = {}
+        for key, row in rp.KIT.items():
+            v = float(self.kit.get(row["boost"], row["tiers"][0][0]))
+            out[key] = max([i for i, (tv, _pr) in enumerate(row["tiers"]) if v >= float(tv) - 1e-6], default=0)
+        return out
+
     def kit_json(self) -> dict[str, Any]:
         lim = self.limits()
         tl = self.tear_limits()
         return {
             "levels": dict(self.kit_levels),
+            "tiers": self.kit_tiers(),
             "launch_speed_max_mps": round(self.launch_speed_max(), 2),
             "power_mps": {k: round(self.power_mps(k), 2) for k in LAUNCHERS},
             "pull_length_m": round(self.pull_length_m(), 3),
@@ -1374,6 +1385,7 @@ class RangeWorld:
         if self._piston is not None and self._piston.get("done"):
             self._piston = None
             run.launching = False
+            run.launch_end_s = run.time_s
             share = float(run.launch_crush)
             self._event(RANGE_EV_LAUNCHED, run.run_id, com, vcom, share)
         x0 = float(self.launch_point()[0])
@@ -1450,7 +1462,9 @@ class RangeWorld:
         run.crush_share = np.maximum(run.crush_share, c_share)
         run.tear = np.maximum(run.tear, tear)
         run.tear_share = np.maximum(run.tear_share, t_share)
-        if run.launching:
+        # The crush is a mean over CRUSH_WINDOW_S: for that long after the plate stops, it still holds the push
+        in_launch = run.launching or (run.launch_end_s >= 0.0 and run.time_s - run.launch_end_s <= CRUSH_WINDOW_S + 1e-9)
+        if in_launch:
             run.launch_crush = max(run.launch_crush, float(max(c_share[1], c_share[2])))
             run.launch_crush_jkg = max(run.launch_crush_jkg, float(max(crush[1], crush[2])))
         for i in range(len(rl.PARTS)):
@@ -1471,7 +1485,7 @@ class RangeWorld:
             run.gave.append(i)
             run.gave_how[i] = "crush" if crushed else "tear"
             run.gave_share[i] = float(c_share[i] if crushed else tear[i] / tlim[i])
-            run.gave_when[i] = "launch" if run.launching else "flight"
+            run.gave_when[i] = "launch" if in_launch else "flight"
             core = rl.PARTS[i] in rl.CORE_PARTS
             if run.fail_s < 0.0:
                 run.fail_s = 0.0

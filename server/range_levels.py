@@ -56,15 +56,18 @@ PART_GEAR: dict[str, str] = {
 # - head 40: the hardest clear (stage 4, Cannon 2 full, Helmet 1) reaches 62 (limit 64 with the helmet).
 # - torso 70: Sling 3 at full pull on stage 1 reaches 78 (a knock-out); the stage 6 clears reach 153
 #   in the barrel with Chest 2 (limit 168).
-# - pelvis 64: the cannon's plate pushes it. Cannon 1 full reaches 58 to 61 (no knock-out), Cannon 2
-#   from 0.8 pull goes over it (the Chest Pad is the answer), Cannon 3 full reaches 133 (Chest 2: 154).
-# - legs 26: a spread landing on stages 2 and 3 reaches 26 to 29 (a pop; Kneepads 1 hold it), the
-#   stage 4 and 5 clears reach 39 (Kneepads 1: 42), the stage 6 clears 58 (Kneepads 2: 62).
+# - pelvis 56: the cannon's plate pushes it. A full charge is always too hard (docs/RANGE.md section
+#   5, 2026-12-07): Cannon 1 full reaches 58 at every angle (a knock-out in the barrel on stage 3;
+#   0.9 of the charge reaches 55), Cannon 2 full with the Puffy Vest (x1.43: 80) reaches 84 to 86
+#   on stages 4 and 5, Cannon 3 full reaches 133 (Stunt Armor x2.4: 134).
+# - legs 26: a spread landing on stages 2 and 3 reaches 26 to 29 (a pop; Kneepads 1 hold it). The
+#   cannon's launch loads the legs: Cannon 2 full reaches 39 (Foam Pads x1.45: 37.7, a pop on stage
+#   4; 0.9 of the charge reaches 32), Cannon 3 full 58 (Spring Guards x2.1: 54.6, a pop on stage 6).
 # - arms 55: no clear goes over it (stage 6 at full pull reaches 49).
 PART_LIMIT_JKG: dict[str, float] = {
     "head": 40.0,
     "torso": 70.0,
-    "pelvis": 64.0,
+    "pelvis": 56.0,
     "arm_l": 55.0,
     "arm_r": 55.0,
     "leg_l": 26.0,
@@ -152,7 +155,7 @@ LEVELS: tuple[dict[str, Any], ...] = (
             seg("plank", (26.225, 0.0), (26.225, 6.5), key="end", mat="concrete", w=0.4, side=-1),
         ],
         "pay": {"rate": 66.0, "first": 330.0, "repeat": 35.0},
-        "tests": {"kit": {"helmet": 2, "kneepads": 1, "sling": 1, "cannon": 2, "chestpad": 1}, "band": ["cannon", -8.0, ""], "weak": ["cannon", 0.6, -8.0, ""], "clear": ["cannon", 0.9, -8.0, ""], "hard": ["cannon", 1.0, -8.0, "", {"kneepads": 0}]},
+        "tests": {"kit": {"helmet": 2, "kneepads": 1, "sling": 1, "cannon": 2, "chestpad": 1}, "band": ["cannon", -6.0, ""], "weak": ["cannon", 0.6, -6.0, ""], "clear": ["cannon", 0.8, -6.0, ""], "hard": ["cannon", 1.0, -6.0, "", {"kneepads": 0}]},
     },
     {
         "key": "s6",

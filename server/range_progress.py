@@ -27,6 +27,9 @@ from . import range_levels as rl
 # Data. Change these, not the code.
 # ---------------------------------------------------------------------------
 
+# Gear factors (2026-12-07): Foam Pads x1.45, Spring Guards x2.1 and the Puffy Vest x1.43 hold the
+# launch of the stage's cannon up to about 0.95 of a full charge, not the full charge: a full pull is
+# always too hard (docs/RANGE.md section 5; the measures are in server/range_levels.py).
 # Prices (the grin check, 2026-12-07): Hard Hat $15 (was 30), Foam Pads $55 (was 45) and Spring Guards
 # $180 (was 190) put each buy 3 runs or fewer from the last one for the scripted new player
 # (tests/server/range_proof.py; it had two gaps of 4 runs). The pay is as it was: the no-farm rule
@@ -56,13 +59,13 @@ KIT: dict[str, dict[str, Any]] = {
     },
     "kneepads": {
         "name": "Kneepads", "unit": "x", "boost": "range_gear_legs", "kind": "gear", "parts": ("leg_l", "leg_r"),
-        "tiers": ((1.0, 0.0), (1.6, 55.0), (2.4, 180.0)),
+        "tiers": ((1.0, 0.0), (1.45, 55.0), (2.1, 180.0)),
         "tier_names": ("", "Foam Pads", "Spring Guards"),
         "text": "The legs take a harder landing and a harder stretch.",
     },
     "chestpad": {
         "name": "Chest Pad", "unit": "x", "boost": "range_gear_body", "kind": "gear", "parts": ("torso", "pelvis"),
-        "tiers": ((1.0, 0.0), (1.6, 80.0), (2.4, 240.0)),
+        "tiers": ((1.0, 0.0), (1.43, 80.0), (2.4, 240.0)),
         "tier_names": ("", "Puffy Vest", "Stunt Armor"),
         "text": "The chest takes a harder hit and a harder launch.",
     },
