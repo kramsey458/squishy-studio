@@ -233,6 +233,9 @@ window.__squishy = {
   get currentFrame() {
     return state.drawnFrame;
   },
+  get hello() {
+    return state.hello;
+  },
   getMetrics() {
     const timing = state.getTimingSummary();
     return {
@@ -261,6 +264,9 @@ window.__squishy = {
   },
   setCamera(pos, target) {
     studioScene.setCamera(pos, target);
+    studioScene.render();
+  },
+  render() {
     studioScene.render();
   },
   setUiVisible(visible) {
@@ -300,6 +306,9 @@ window.__squishy = {
   getRenderStats() {
     return studioScene.getRenderStats();
   },
+  getFaceHeadAlignment(bodyId = 0) {
+    return studioScene.getFaceHeadAlignment(state, bodyId);
+  },
   getHudState() {
     return {
       activeToolId: hud.activeToolId,
@@ -335,7 +344,7 @@ window.__squishy = {
    * can drive real mouse events onto Boop accurately.
    */
   getBodyScreenBounds(bodyId = 0) {
-    const pos = state.interpPos;
+    const pos = studioScene.surfaceBuffers?.weldedPos || state.interpPos;
     if (!pos || state.nVerts === 0) return null;
     let minX = Infinity;
     let minY = Infinity;

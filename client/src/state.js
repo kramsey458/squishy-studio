@@ -358,12 +358,16 @@ export class ClientState {
       return;
     }
 
+    const hasImpactEvent = Boolean(
+      snap.events && snap.events.some((ev) => ev.type === 1 || ev.type === 11)
+    );
     // Copy pos & anchors out of the WebSocket buffer so they persist across ticks
     const stored = {
       ...snap,
       pos: new Float32Array(snap.pos),
       anchors: new Float32Array(snap.anchors),
       recvMs,
+      impactSnap: hasImpactEvent,
     };
 
     const discontinuity = (snap.flags & SNAP_FLAG.DISCONTINUITY) !== 0;
@@ -408,7 +412,7 @@ export class ClientState {
 
     const prev = this.prevSnap;
     let alpha = 1.0;
-    if (prev && prev.n_verts === curr.n_verts) {
+    if (prev && prev.n_verts === curr.n_verts && !curr.impactSnap) {
       const spanMs = Math.max(4, (curr.server_time - prev.server_time) * 1000);
       const elapsed = Math.max(0, nowMs - curr.recvMs);
       // Weight > 0 on the first rAF after curr arrives so §3 latency probe resolves cleanly

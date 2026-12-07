@@ -16,15 +16,18 @@
 import * as THREE from "../vendor/three/three.module.min.js";
 import { BoopFaceRig } from "./face_rig.js";
 import {
+  AtomicPoseHold,
   CameraFeelRig,
   FEEL_STORAGE_KEY,
   HitStopController,
   ImpactReplayBuffer,
   MAX_REPLAY_FRAMES,
+  MAX_SKIN_FEEL_EMISSIVE,
   RoomShockState,
   VignettePulseState,
   clamp,
   classifyImpactStrength,
+  computeBodySpanAlongNormal,
   computeImpactAnticipation,
   createDefaultFeelSettings,
 } from "./feel_logic.js";
@@ -212,7 +215,7 @@ function createSkinMaterial(uniforms) {
     clearcoat: style.clearcoat,
     clearcoatRoughness: style.clearcoatRoughness,
   });
-  mat.customProgramCacheKey = () => "squishy_skin_vattr_strain_v3";
+  mat.customProgramCacheKey = () => "squishy_skin_vattr_strain_v4";
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uPresetId = uniforms.uPresetId;
@@ -339,19 +342,21 @@ float squishyGyroid(vec3 p) {
     float wobble = clamp(vStrain.y, 0.0, 1.0);
     float stretch = clamp(vStrain.x, 0.0, 1.0);
     float comp = clamp(-vStrain.x, 0.0, 1.0);
+    // Silhouette-popping rim sheen follows wobble ripples & impact contact WITHOUT washing out Boop's front pixels
     float ndotv = abs(dot(normalize(vNormal), normalize(vViewPosition)));
-    float rim = pow(clamp(1.0 - ndotv, 0.0, 1.0), 2.5);
-    // Traveling rim sheen follows surface wobble ripples and stretched edges
-    float sheenAmt = (wobble * 0.34 + stretch * 0.20 + comp * 0.10) * wetPreset * fScale * rim;
-    totalEmissiveRadiance += vec3(0.95, 0.98, 1.0) * sheenAmt;
+    float rim = pow(clamp(1.0 - ndotv, 0.0, 1.0), 3.2);
+    float sheenAmt = (wobble * 0.28 + stretch * 0.16 + comp * 0.14) * wetPreset * fScale * rim;
+    vec3 feelGlow = vec3(0.96, 0.98, 1.0) * sheenAmt;
 
-    // Localized subsurface contact pressure bloom radiating from exact impact point (~180 ms)
+    // Rim-masked contact outline pop near impact point (~200 ms) — never bleaches Boop's face or torso interior
     if (uImpactStrength > 0.05 && uImpactAge < 0.22) {
       float tFade = pow(clamp(1.0 - uImpactAge / 0.22, 0.0, 1.0), 1.6);
       float dHit = length(vSquishyWorldPos - uImpactPos);
-      float zone = exp(-dHit * dHit * 48.0);
-      totalEmissiveRadiance += (diffuseColor.rgb * 0.45 + vec3(0.36, 0.32, 0.28)) * zone * tFade * uImpactStrength * 0.32 * fScale;
+      float zone = exp(-dHit * dHit * 24.0);
+      feelGlow += (diffuseColor.rgb * 0.45 + vec3(0.45, 0.38, 0.30)) * rim * zone * tFade * uImpactStrength * 0.42 * fScale;
     }
+    // Hard ceiling guarantees Boop's own pixels never clip to white from feel lighting
+    totalEmissiveRadiance += min(feelGlow, vec3(${MAX_SKIN_FEEL_EMISSIVE.toFixed(2)}));
   }
   if (frost > 0.05) {
     vec3 cellId = floor(vRestPos * 220.0);
@@ -511,6 +516,12 @@ export class StudioScene {
     this.derivedComSpeed = 0;
     this._anticipationOut = { level: 0, tti: Infinity, nx: 0, ny: 1, nz: 0 };
     this._propRadii = new Map();
+    this.poseHold = new AtomicPoseHold(64);
+    this._lastDrawnAnchors = this.poseHold.heldAnchors;
+    this._lastDrawnNAnchors = 0;
+    this._lastDrawnMeshFrame = -1;
+    this._lastDrawnAnchorFrame = -1;
+    this._lastHoldActive = false;
     this._lastDrawCalls = 0;
     this._peakDrawCalls = 0;
     this._lastHasReplayClip = false;
@@ -716,6 +727,8 @@ export class StudioScene {
       this.vignette.reset();
       this.vfx.decals.clear();
       this.vfx.stars.clear();
+      this.vfx.shockwaves.clear();
+      this.vfx.particles.clear();
       this.vfx.motionTrail.clear();
       if (this.impactLight) this.impactLight.intensity = 0;
       if (this.ceilingPanelMat) this.ceilingPanelMat.color.setHex(0xffffff);
@@ -771,6 +784,8 @@ export class StudioScene {
       lastKickMagnitude: Number(this.cameraFeel.lastKickMagnitude.toFixed(4)),
       hitStopRemainingMs: Number(this.hitStop.remainingMs.toFixed(2)),
       hitStopTriggers: this.hitStop.totalTriggers,
+      hitStopHolding: Boolean(this._lastHoldActive),
+      hitStopSeeking: this.hitStop.isSeekingPeak(),
       roomShockStrength: Number(this.roomShock.strength.toFixed(4)),
       impactLightIntensity: Number(this.roomShock.lightIntensity.toFixed(4)),
       vignetteOpacity: Number(this.vignette.opacity.toFixed(4)),
@@ -779,6 +794,90 @@ export class StudioScene {
       derivedComSpeed: Number(this.derivedComSpeed.toFixed(3)),
       hasReplayClip: Boolean(this.replayBuffer?.hasClip),
       replayPlaying: Boolean(this.replayBuffer?.playing),
+    };
+  }
+
+  /**
+   * Measure alignment between the drawn face anchors and the drawn head mesh vertices
+   * (used by tests to prove face and head never separate during hit-stop holds).
+   * @param {import("./state.js").ClientState} state
+   * @param {number} [bodyId=0]
+   */
+  getFaceHeadAlignment(state, bodyId = 0) {
+    if (!this.surfaceBuffers || !state || state.nVerts === 0 || !this._lastDrawnAnchors) {
+      return null;
+    }
+    const parts = state.scene?.parts || ["head", "torso", "pelvis", "arm_l", "arm_r", "leg_l", "leg_r"];
+    const headIdx = Math.max(0, parts.indexOf("head"));
+    const bodiesMeta = state.scene?.bodies || [{ id: 0, kind: "buddy", anchor_first: 0 }];
+    const meta = bodiesMeta.find((b) => b.id === bodyId) || bodiesMeta[0];
+    const base = meta ? meta.anchor_first || 0 : 0;
+    if (base + 10 > this._lastDrawnNAnchors) return null;
+
+    const wp = this.surfaceBuffers.weldedPos;
+    const anc = this._lastDrawnAnchors;
+    // Compute drawn head vertex centroid & bounding box + nearest vertex distance to eye_l, eye_r, mouth
+    let cx = 0;
+    let cy = 0;
+    let cz = 0;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let count = 0;
+    const eLx = anc[(base + 1) * 3];
+    const eLy = anc[(base + 1) * 3 + 1];
+    const eLz = anc[(base + 1) * 3 + 2];
+    const eRx = anc[(base + 4) * 3];
+    const eRy = anc[(base + 4) * 3 + 1];
+    const eRz = anc[(base + 4) * 3 + 2];
+    const mx = anc[(base + 7) * 3];
+    const my = anc[(base + 7) * 3 + 1];
+    const mz = anc[(base + 7) * 3 + 2];
+    let minDistL = Infinity;
+    let minDistR = Infinity;
+    let minDistM = Infinity;
+
+    for (let i = 0; i < state.nVerts; i++) {
+      if (state.body[i] !== bodyId || state.piece[i] === 0xffff || state.part[i] !== headIdx) continue;
+      const o = i * 3;
+      const x = wp[o];
+      const y = wp[o + 1];
+      const z = wp[o + 2];
+      cx += x;
+      cy += y;
+      cz += z;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      count++;
+      const dL = (x - eLx) ** 2 + (y - eLy) ** 2 + (z - eLz) ** 2;
+      if (dL < minDistL) minDistL = dL;
+      const dR = (x - eRx) ** 2 + (y - eRy) ** 2 + (z - eRz) ** 2;
+      if (dR < minDistR) minDistR = dR;
+      const dM = (x - mx) ** 2 + (y - my) ** 2 + (z - mz) ** 2;
+      if (dM < minDistM) minDistM = dM;
+    }
+    if (count === 0) return null;
+    cx /= count;
+    cy /= count;
+    cz /= count;
+
+    const hx = anc[base * 3];
+    const hy = anc[base * 3 + 1];
+    const hz = anc[base * 3 + 2];
+    const headCenterDeltaMm = Math.hypot(hx - cx, hy - cy, hz - cz) * 1000;
+    const maxFeatureSurfaceDistMm = Math.sqrt(Math.max(minDistL, minDistR, minDistM)) * 1000;
+
+    const bb = this.surfaceBuffers.bodyBounds[bodyId];
+    return {
+      holdActive: Boolean(this._lastHoldActive),
+      meshSnapshotFrame: this._lastDrawnMeshFrame,
+      anchorSnapshotFrame: this._lastDrawnAnchorFrame,
+      sameSnapshot: this._lastDrawnMeshFrame === this._lastDrawnAnchorFrame,
+      headCenterDeltaMm: Number(headCenterDeltaMm.toFixed(3)),
+      maxFeatureSurfaceDistMm: Number(maxFeatureSurfaceDistMm.toFixed(3)),
+      headCentroidY: Number(cy.toFixed(4)),
+      anchorHeadY: Number(hy.toFixed(4)),
+      drawnBodyHeight: Number((bb ? bb.maxY - bb.minY : 0).toFixed(4)),
+      drawnBodyWidth: Number((bb ? bb.maxX - bb.minX : 0).toFixed(4)),
     };
   }
 
@@ -1078,6 +1177,7 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       const replayVertCap = Math.min(maxVerts, 6144);
       const replayAncCap = Math.max(20, maxBodies * ((hello.anchors || []).length || 10));
       this.replayBuffer = new ImpactReplayBuffer(MAX_REPLAY_FRAMES, replayVertCap, replayAncCap);
+      this.poseHold.ensureCapacity(replayAncCap);
 
       this.interiorGeo = new THREE.BufferGeometry();
       this.interiorGeo.setAttribute("position", sharedPosAttr);
@@ -1203,7 +1303,14 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       const strength = classifyImpactStrength(ev.magnitude, ev.param, this.impactMin);
       this.cameraFeel.onImpact(ev.vec, strength, this.feelSettings, isProp);
       if (!isProp) {
-        this.hitStop.trigger(strength, this.isPointerActing, this._lastAnyBodyGrabbed, this.feelSettings);
+        this.hitStop.trigger(
+          strength,
+          this.isPointerActing,
+          this._lastAnyBodyGrabbed,
+          this.feelSettings,
+          ev.vec,
+          ev.body
+        );
         this.vignette.trigger(strength, false, this.feelSettings);
         this.roomShock.trigger(ev.pos || this._bodyCenter, strength, style.skin, this.feelSettings);
         const bid = ev.body < this._bodyImpactPulses.length ? ev.body : 0;
@@ -1221,7 +1328,7 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       }
     } else if (ev.type === EVENT_TYPE.TEAR) {
       this.cameraFeel.onTear(ev.vec, ev.magnitude, this.feelSettings);
-      this.hitStop.trigger(0.75, this.isPointerActing, this._lastAnyBodyGrabbed, this.feelSettings);
+      this.hitStop.trigger(0.75, this.isPointerActing, this._lastAnyBodyGrabbed, this.feelSettings, ev.vec, ev.body);
       this.roomShock.trigger(ev.pos || this._bodyCenter, 0.75, style.interior, this.feelSettings);
       this.vignette.trigger(0.85, true, this.feelSettings);
       if (this.replayBuffer) this.replayBuffer.markHeavyImpact(0.8);
@@ -1302,7 +1409,8 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       state.vattrDirty = false;
     }
 
-    // 4. Weld positions, smooth normals, and honest strain (or hold during latency-safe hit-stop / slow-mo replay)
+    // 4. Weld positions, smooth normals, honest strain, AND face anchors atomically together
+    //    so during a peak-squash hold the face stays mathematically glued to the held head.
     let drawPos = frame.pos;
     let drawAnchors = frame.anchors;
     let drawNAnchors = frame.nAnchors;
@@ -1326,8 +1434,40 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       }
     }
 
-    const holdMesh = !replayActive && this.hitStop.step(dt * 1000, this.isPointerActing, anyGrabbed, Boolean(frame.discontinuity));
-    if (!holdMesh) {
+    let incomingSpan = null;
+    if (!replayActive && this.hitStop.isSeekingPeak()) {
+      incomingSpan = computeBodySpanAlongNormal(
+        drawPos,
+        state.body,
+        state.piece,
+        state.nVerts,
+        this.hitStop.impactBody,
+        this.hitStop.impactNormal
+      );
+    }
+
+    const wantsHold =
+      !replayActive &&
+      this.hitStop.step(
+        dt * 1000,
+        this.isPointerActing,
+        anyGrabbed,
+        Boolean(frame.discontinuity),
+        frame.alpha ?? 1.0,
+        incomingSpan,
+        frame.frame ?? null
+      );
+    const pose = this.poseHold.resolve(wantsHold, drawAnchors, drawNAnchors, frame.frame ?? -1);
+    const holdMesh = pose.holdActive;
+    drawAnchors = pose.anchors;
+    drawNAnchors = pose.nAnchors;
+    this._lastHoldActive = holdMesh;
+    this._lastDrawnAnchors = drawAnchors;
+    this._lastDrawnNAnchors = drawNAnchors;
+    this._lastDrawnMeshFrame = pose.meshSnapshotFrame;
+    this._lastDrawnAnchorFrame = pose.anchorSnapshotFrame;
+
+    if (pose.updateMesh) {
       this.surfaceBuffers.updatePositionsAndNormals(
         drawPos,
         state.weld,
@@ -1428,11 +1568,12 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     this.shaderUniforms.uImpactStrength.value = rs.strength;
     this.shaderUniforms.uImpactColor.value.setRGB(rs.color[0], rs.color[1], rs.color[2]);
     if (this.impactLight) {
-      this.impactLight.position.set(rs.pos[0], Math.max(0.08, rs.pos[1] + 0.10), rs.pos[2] + 0.08);
+      // Position behind/below contact so bounce light rims the silhouette & lights the floor/wall without bleaching Boop's front
+      this.impactLight.position.set(rs.pos[0], Math.max(0.05, rs.pos[1] + 0.06), rs.pos[2] - 0.16);
       this.impactLight.color.setRGB(
-        0.55 + 0.45 * rs.color[0],
-        0.55 + 0.45 * rs.color[1],
-        0.55 + 0.45 * rs.color[2]
+        0.52 + 0.48 * rs.color[0],
+        0.48 + 0.44 * rs.color[1],
+        0.44 + 0.40 * rs.color[2]
       );
       this.impactLight.intensity = rs.lightIntensity;
     }

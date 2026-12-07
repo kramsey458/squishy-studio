@@ -105,7 +105,9 @@ function createImpactDecalTexture() {
 }
 
 /**
- * Procedural crisp radial comic/impact starburst flash texture (80 ms hit-confirm pop).
+ * Procedural hollow-center radial kinetic impact burst texture:
+ * transparent center so Boop's squashed silhouette is NEVER washed out, with crisp
+ * outward radial speed spikes framing the contact perimeter on the floor/wall.
  */
 function createImpactStarTexture() {
   const canvas = document.createElement("canvas");
@@ -114,30 +116,32 @@ function createImpactStarTexture() {
   const ctx = canvas.getContext("2d");
   ctx.clearRect(0, 0, 128, 128);
 
-  // Hot white radial core
-  const core = ctx.createRadialGradient(64, 64, 2, 64, 64, 34);
-  core.addColorStop(0.0, "rgba(255, 255, 255, 1.0)");
-  core.addColorStop(0.45, "rgba(255, 252, 240, 0.72)");
-  core.addColorStop(1.0, "rgba(255, 255, 255, 0.0)");
-  ctx.fillStyle = core;
+  // Subtle luminous ring at contact perimeter (hollow center r < 22 px stays clear)
+  const ring = ctx.createRadialGradient(64, 64, 18, 64, 64, 42);
+  ring.addColorStop(0.0, "rgba(255, 255, 255, 0.0)");
+  ring.addColorStop(0.35, "rgba(255, 250, 238, 0.52)");
+  ring.addColorStop(0.68, "rgba(255, 245, 224, 0.25)");
+  ring.addColorStop(1.0, "rgba(255, 255, 255, 0.0)");
+  ctx.fillStyle = ring;
   ctx.beginPath();
-  ctx.arc(64, 64, 34, 0, Math.PI * 2);
+  ctx.arc(64, 64, 44, 0, Math.PI * 2);
   ctx.fill();
 
-  // Sharp tapered radial speed spikes
-  const spikes = 10;
-  ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
+  // Crisp outward-radiating kinetic spikes starting OUTSIDE the hollow center
+  const spikes = 12;
+  ctx.fillStyle = "rgba(255, 252, 244, 0.92)";
   for (let i = 0; i < spikes; i++) {
     const ang = (i / spikes) * Math.PI * 2;
-    const len = i % 2 === 0 ? 60 : 45;
-    const halfW = i % 2 === 0 ? 5.2 : 3.4;
+    const innerR = i % 2 === 0 ? 22 : 26;
+    const outerR = i % 2 === 0 ? 61 : 47;
+    const halfW = i % 2 === 0 ? 4.4 : 2.8;
     ctx.save();
     ctx.translate(64, 64);
     ctx.rotate(ang);
     ctx.beginPath();
-    ctx.moveTo(8, -halfW);
-    ctx.lineTo(len, 0);
-    ctx.lineTo(8, halfW);
+    ctx.moveTo(innerR, -halfW);
+    ctx.lineTo(outerR, 0);
+    ctx.lineTo(innerR, halfW);
     ctx.closePath();
     ctx.fill();
     ctx.restore();
@@ -427,14 +431,17 @@ export class StudioVfx {
     starGeo.setAttribute("aAlpha", starAlphaAttr);
     const starMat = createInstancedAlphaMaterial(
       createImpactStarTexture(),
-      "squishy_impact_star_v1",
+      "squishy_impact_star_v2",
       0xffffff
     );
-    starMat.blending = THREE.AdditiveBlending;
+    // NormalBlending + depthTest keeps Boop's squashed silhouette cleanly ON TOP of floor/wall bursts
+    starMat.blending = THREE.NormalBlending;
+    starMat.depthTest = true;
+    starMat.depthWrite = false;
     this.starMesh = new THREE.InstancedMesh(starGeo, starMat, MAX_IMPACT_STARS);
     this.starMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.starMesh.frustumCulled = false;
-    this.starMesh.renderOrder = 17;
+    this.starMesh.renderOrder = 7;
     this.starMesh.count = 0;
     for (let i = 0; i < MAX_IMPACT_STARS; i++) {
       _mat4.makeScale(0, 0, 0);
@@ -554,6 +561,10 @@ export class StudioVfx {
       const isProp = ev.type === EVENT_TYPE.PROP_IMPACT;
       const strength = classifyImpactStrength(ev.magnitude, ev.param, ctx.impactMin ?? 0.02);
       if (strength <= 0.02) return;
+      if (!isProp && strength >= 0.32) {
+        // Clear approach speed ribbon on solid contact so it never lingers as a spike behind Boop's squashed head
+        this.motionTrail.clear();
+      }
 
       // 1. Normal-oriented radial dust skirt + preset-tinted droplet burst
       this.particles.spawnImpactBurst(
@@ -567,27 +578,28 @@ export class StudioVfx {
         isProp
       );
 
-      // 2. Contact shockwave ring(s) oriented flush with surface normal (double-wave on heavy slams!)
+      // 2. Contact shockwave ring(s) oriented flush with surface normal (no dome haze over Boop!)
       if (strength >= 0.14) {
-        const ringRad = (0.09 + strength * 0.28) * Math.min(1.3, intensity);
+        const ringRad = (0.10 + strength * 0.28) * Math.min(1.3, intensity);
         const ringDur = 0.20 + strength * 0.18;
-        const ringCol = isProp ? 0xfbbf24 : strength > 0.60 ? 0xffffff : ctx.skinHex;
+        const ringCol = isProp ? 0xf59e0b : strength > 0.60 ? 0xfef3c7 : ctx.skinHex;
         const liftPos = [pos[0] + vec[0] * 0.004, pos[1] + vec[1] * 0.004, pos[2] + vec[2] * 0.004];
-        this.shockwaves.spawn(liftPos, vec, ringRad, ringDur, ringCol, !isProp && strength >= 0.68);
+        this.shockwaves.spawn(liftPos, vec, ringRad, ringDur, ringCol, false);
         if (!isProp && strength >= 0.60) {
           // Secondary outer tinted elastic floor/wall ripple
-          this.shockwaves.spawn(liftPos, vec, ringRad * 1.42, ringDur * 1.45, ctx.skinHex, false);
+          this.shockwaves.spawn(liftPos, vec, ringRad * 1.44, ringDur * 1.45, ctx.skinHex, false);
         }
       }
 
-      // 3. Crisp 80 ms contact starburst flash on medium/heavy impacts
+      // 3. Hollow-center kinetic starburst framing the contact perimeter (flush on floor/wall, compact at prop seam)
+      const otherTag = ((ev.b ?? 0) >>> 28) & 0xf;
       if (!ctx.reducedMotion && strength >= 0.28) {
-        const starCol = isProp ? 0xfde68a : strength >= 0.68 ? 0xfffbeb : ctx.skinHex;
-        this.stars.spawn(pos, vec, strength, starCol, intensity);
+        const isPropSeam = isProp || otherTag === 2;
+        const starCol = isPropSeam ? 0xfbbf24 : strength >= 0.68 ? 0xffedd5 : ctx.skinHex;
+        this.stars.spawn(pos, vec, strength, starCol, intensity, isPropSeam);
       }
 
       // 4. Short-lived splat/scuff decal when impacting a room surface (party tag 1)
-      const otherTag = ((ev.b ?? 0) >>> 28) & 0xf;
       if (otherTag === 1 && strength >= 0.15) {
         const decalCol = isProp ? 0x475569 : presetId === 3 ? 0xc29754 : ctx.skinHex;
         const decalKind = isProp ? DECAL_KIND.SCUFF : presetId === 3 ? DECAL_KIND.DENT : DECAL_KIND.SPLAT;
@@ -1063,8 +1075,14 @@ export class StudioVfx {
         if (!st.active[i]) continue;
         const o3 = i * 3;
         _pos.set(st.pos[o3], st.pos[o3 + 1], st.pos[o3 + 2]);
-        // Billboard subtly toward camera while keeping surface-normal pop
-        _quat.copy(camera.quaternion);
+        if (st.billboard[i]) {
+          // Compact mid-air prop-contact seam spark
+          _quat.copy(camera.quaternion);
+        } else {
+          // Flush with floor/wall contact normal so Boop's squashed pancake sits crisply on top
+          _dir.set(st.normal[o3], st.normal[o3 + 1], st.normal[o3 + 2]).normalize();
+          _quat.setFromUnitVectors(_zAxis, _dir);
+        }
         _spinQuat.setFromAxisAngle(_zAxis, st.spin[i]);
         _quat.multiply(_spinQuat);
         const r = st.curRadius[i];

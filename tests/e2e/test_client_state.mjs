@@ -314,4 +314,32 @@ test("ClientState handles epoch mismatch resync-once, undrawn events, TOPO_DIFF 
   assert.equal(f3.alpha, 1.0);
   assert.equal(f3.pos[3], 5);
   assert.equal(f3.pos[9], 6);
+
+  // Snapshot with an IMPACT event (type 1) snaps alpha=1.0 immediately so contact pose lands in sync with VFX
+  st.applySnapshot(
+    {
+      flags: 0,
+      frame: 15,
+      topo_epoch: 2,
+      last_input_seq: 1,
+      sim_time: 0.26,
+      server_time: 10.06,
+      time_scale: 1.0,
+      frame_ms: 4.0,
+      gravity: [0, -9.81, 0],
+      n_verts: 4,
+      substeps: 5,
+      bodies: [],
+      pos: new Float32Array([0, 0, 0, 5, 0, 0, 0, 0.4, 0, 6, 0, 0]),
+      anchors: new Float32Array([0, 0.15, 0]),
+      props: [],
+      markers: [],
+      events: [{ type: 1, body: 0, magnitude: 8.5, param: 6.2, pos: [0, 0, 0], vec: [0, 1, 0] }],
+    },
+    190
+  );
+  const f4 = st.sampleFrame(191);
+  assert.equal(f4.alpha, 1.0, "impact snapshot must render at exact contact pose without pre-impact air-gap");
+  assert.ok(Math.abs(f4.pos[7] - 0.4) < 1e-5);
+  assert.ok(Math.abs(f4.anchors[1] - 0.15) < 1e-5);
 });

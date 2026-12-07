@@ -25,6 +25,7 @@ import {
 } from "../../client/src/audio.js";
 import { BuddyFaceController } from "../../client/src/face_logic.js";
 import {
+  AtomicPoseHold,
   CameraFeelRig,
   DECAL_KIND,
   HitStopController,
@@ -33,19 +34,26 @@ import {
   ImpactStarPool,
   MAX_HITSTOP_MS,
   MAX_IMPACT_DECALS,
+  MAX_IMPACT_LIGHT_INTENSITY,
   MAX_IMPACT_STARS,
+  MAX_IMPACT_STAR_ALPHA,
   MAX_MOTION_TRAIL_POINTS,
+  MAX_SKIN_FEEL_EMISSIVE,
+  MAX_SKIN_FRONT_EMISSIVE,
   MotionTrailBuffer,
   RoomShockState,
   VignettePulseState,
   classifyImpactStrength,
+  computeBodySpanAlongNormal,
   computeContactShadowParams,
   computeImpactAnticipation,
   computeImpactParticleCount,
+  computeSkinFeelEmissive,
   createDefaultFeelSettings,
 } from "../../client/src/feel_logic.js";
 import { SurfaceBuffers } from "../../client/src/normals.js";
 import { EVENT_TYPE } from "../../client/src/protocol.js";
+import { ClientState } from "../../client/src/state.js";
 import { MAX_PARTICLES, MAX_SHOCKWAVES, ParticlePool, ShockwavePool } from "../../client/src/vfx_logic.js";
 
 test("Impulse -> strength, particle counts, and audio loudness rise monotonically", () => {
@@ -134,39 +142,279 @@ test("CameraFeelRig produces directional spring kick along -normal, FOV pull, Du
   assert.ok(Math.abs(cam.targetOffset[0]) < 0.01);
 });
 
-test("HitStopController never triggers or holds during pointer drag or body grab, caps at 42 ms, and honors cooldown", () => {
+test("HitStopController sweeps to deepest squash, never freezes under-interpolated airborne frames, never holds during drag/grab", () => {
   const hs = new HitStopController();
   const settings = createDefaultFeelSettings(false);
 
   // Never triggers while pointer is acting
   assert.equal(hs.trigger(1.0, true, false, settings), 0);
-  assert.equal(hs.step(16.67, true, false), false);
+  assert.equal(hs.step(16.67, true, false, false, 1.0, 0.2), false);
 
   // Never triggers while any body is grabbed
   assert.equal(hs.trigger(1.0, false, true, settings), 0);
-  assert.equal(hs.step(16.67, false, true), false);
+  assert.equal(hs.step(16.67, false, true, false, 1.0, 0.2), false);
 
   // Never triggers on light/medium hits below threshold
   assert.equal(hs.trigger(0.4, false, false, settings), 0);
 
   // Heavy ungrabbed slam triggers <= MAX_HITSTOP_MS (42 ms)
-  const dur = hs.trigger(0.95, false, false, settings);
+  const dur = hs.trigger(0.95, false, false, settings, [0, 1, 0], 0);
   assert.ok(dur >= 20 && dur <= MAX_HITSTOP_MS, `hit-stop duration must be in [20, ${MAX_HITSTOP_MS}], got ${dur}`);
-  // Impact frame itself ALWAYS renders peak squash first (never freezes the pre-impact airborne frame!)
-  assert.equal(hs.step(16.67, false, false), false, "impact frame must draw peak squash first");
-  // Next frame holds that squashed impact pose
-  assert.equal(hs.step(16.67, false, false), true, "frame after impact should hold peak squash");
+
+  // Frame A: alpha = 0.05 (95% airborne!) -> MUST NOT freeze!
+  assert.equal(hs.step(16.67, false, false, false, 0.05, 0.38), false, "never freeze under-interpolated airborne frame");
+  // Frame B: alpha = 1.0, first squashed tick (0.24 m) -> renders squash first!
+  assert.equal(hs.step(16.67, false, false, false, 1.0, 0.24), false, "first full-alpha squash frame must render");
+  // Frame C: multi-tick deeper squash (0.19 m < 0.24 m) -> sweeps into deeper pancake!
+  assert.equal(hs.step(16.67, false, false, false, 1.0, 0.19), false, "must sweep into deeper compression frame");
+  // Frame D: rebound snapshot arrives even at alpha = 0.05 (0.20 m > 0.19 m) -> LOCKS immediately on 0.19 m pancake!
+  assert.equal(hs.step(16.67, false, false, false, 0.05, 0.20), true, "must lock immediately when rebound begins");
+  assert.equal(hs.isHolding(), true);
 
   // Cooldown prevents consecutive hit-stop spam
   assert.equal(hs.trigger(1.0, false, false, settings), 0);
 
   // Immediate cancellation if player clicks mid-hold
-  assert.equal(hs.step(16.67, true, false), false, "starting pointer act must cancel hold immediately");
+  assert.equal(hs.step(16.67, true, false, false, 1.0, 0.25), false, "starting pointer act must cancel hold immediately");
   assert.equal(hs.remainingMs, 0);
 
   // After cooldown expires (> 350 ms), heavy slam can trigger again
-  for (let i = 0; i < 25; i++) hs.step(16.67, false, false);
+  for (let i = 0; i < 25; i++) hs.step(16.67, false, false, false, 1.0, 0.4);
   assert.ok(hs.trigger(0.9, false, false, settings) > 0);
+});
+
+test("HitStopController waits across 120 Hz duplicate frames and locks on exact deepest wall-squash frame", () => {
+  const hs = new HitStopController();
+  const settings = createDefaultFeelSettings(false);
+  // Wall hit along right wall normal [-1, 0, 0]
+  assert.ok(hs.trigger(0.94, false, false, settings, [-1, 0, 0], 0) > 0);
+
+  const bodyArr = new Uint8Array([0, 0]);
+  const pieceArr = new Uint16Array([0, 0]);
+  // Progressive horizontal squash against x = +1.2: 0.30 m (contact) -> 0.21 m -> 0.17 m (deepest!) -> 0.24 m (rebound)
+  const makeWallPos = (w) => new Float32Array([1.2 - w, 0.45, 0, 1.2, 0.45, 0]);
+  const rAFs = [
+    { dt: 8.33, simFrame: 12, alpha: 1.0, w: 0.30 }, // tick 12 first rAF
+    { dt: 8.33, simFrame: 12, alpha: 1.0, w: 0.30 }, // tick 12 duplicate 120 Hz rAF -> must NOT lock yet!
+    { dt: 8.33, simFrame: 13, alpha: 0.5, w: 0.255 }, // tick 13 deepening
+    { dt: 8.33, simFrame: 13, alpha: 1.0, w: 0.21 }, // tick 13 full
+    { dt: 8.33, simFrame: 14, alpha: 1.0, w: 0.17 }, // tick 14 DEEPEST SQUASH
+    { dt: 8.33, simFrame: 15, alpha: 0.2, w: 0.184 }, // tick 15 rebound begins -> LOCK on tick 14 (0.17 m)!
+    { dt: 8.33, simFrame: 15, alpha: 1.0, w: 0.24 }, // still holding tick 14 (0.17 m)!
+  ];
+
+  let drawnW = 0.36;
+  let drawnFrame = 11;
+  let holdFrames = 0;
+  for (const r of rAFs) {
+    const span = computeBodySpanAlongNormal(makeWallPos(r.w), bodyArr, pieceArr, 2, 0, hs.impactNormal);
+    const hold = hs.step(r.dt, false, false, false, r.alpha, span, r.simFrame);
+    if (!hold) {
+      drawnW = r.w;
+      drawnFrame = r.simFrame;
+    } else {
+      holdFrames++;
+      assert.equal(drawnFrame, 14, "hit-stop hold must freeze on exact deepest-squash tick (14)");
+      assert.ok(Math.abs(drawnW - 0.17) < 1e-6, `held width must be deepest 0.17 m, got ${drawnW}`);
+    }
+  }
+  assert.ok(holdFrames >= 2, `expected >= 2 held 120 Hz frames on deepest squash, got ${holdFrames}`);
+});
+
+test("Impact flash and skin bloom over Boop stay strictly under silhouette-preserving ceilings", () => {
+  const settingsMax = { intensity: 1.5, cameraShake: true, reducedMotion: false };
+  const shock = new RoomShockState();
+  shock.trigger([1.2, 0.48, 0.0], 1.0, 0xff7f5c, settingsMax);
+  assert.ok(
+    shock.lightIntensity > 0 && shock.lightIntensity <= MAX_IMPACT_LIGHT_INTENSITY,
+    `bounce light intensity must stay <= ${MAX_IMPACT_LIGHT_INTENSITY}, got ${shock.lightIntensity}`
+  );
+
+  // Even at max slam (strength 1.0, intensity 1.5, t=0, dist=0), front-facing pixels (|N.V| >= 0.65)
+  // stay below MAX_SKIN_FRONT_EMISSIVE (0.05) and grazing silhouette rim stays <= MAX_SKIN_FEEL_EMISSIVE (0.22).
+  // Note: stretch & comp are mutually exclusive (sign of vStrain.x).
+  for (const ndotv of [1.0, 0.85, 0.75, 0.65]) {
+    const frontGlow = computeSkinFeelEmissive(ndotv, 1.0, 0.0, 1.0, 1.2, 0.0, 0.0, 1.05, 1.5);
+    assert.ok(
+      frontGlow <= MAX_SKIN_FRONT_EMISSIVE,
+      `front-facing skin emissive (ndotv=${ndotv}) must stay <= ${MAX_SKIN_FRONT_EMISSIVE}, got ${frontGlow}`
+    );
+  }
+  const rimGlow = computeSkinFeelEmissive(0.0, 1.0, 0.0, 1.0, 1.2, 0.0, 0.0, 1.05, 1.5);
+  assert.ok(
+    rimGlow > 0.10 && rimGlow <= MAX_SKIN_FEEL_EMISSIVE,
+    `silhouette rim glow must be visible yet <= ${MAX_SKIN_FEEL_EMISSIVE}, got ${rimGlow}`
+  );
+
+  // Contact starburst for surface hits lies flush on the wall/floor (billboard=0), capped <= MAX_IMPACT_STAR_ALPHA,
+  // and decays strictly monotonically (never spikes brighter on step 1).
+  const stars = new ImpactStarPool(MAX_IMPACT_STARS);
+  const idx = stars.spawn([1.2, 0.48, 0.0], [-1, 0, 0], 1.0, 0xffedd5, 1.5, false);
+  assert.ok(idx >= 0);
+  assert.equal(stars.billboard[idx], 0, "surface impact starburst must lie flush on floor/wall, never billboarded over Boop");
+  assert.ok(stars.curAlpha[idx] <= MAX_IMPACT_STAR_ALPHA);
+  let prevAlpha = stars.curAlpha[idx];
+  for (let k = 0; k < 6; k++) {
+    stars.step(1 / 60);
+    assert.ok(stars.curAlpha[idx] <= prevAlpha + 1e-6, "starburst alpha must decay monotonically");
+    assert.ok(stars.curAlpha[idx] <= MAX_IMPACT_STAR_ALPHA);
+    prevAlpha = stars.curAlpha[idx];
+  }
+});
+
+test("ClientState + HitStopController + AtomicPoseHold + SurfaceBuffers keep face anchors and head mesh on the exact same snapshot in every frame", () => {
+  const st = new ClientState();
+  const sb = new SurfaceBuffers(8, 3);
+  const hs = new HitStopController();
+  const poseHold = new AtomicPoseHold(16);
+  const settings = createDefaultFeelSettings(false);
+
+  const tri = new Uint32Array([0, 1, 2]);
+  const triMat = new Uint8Array([0]);
+  const weld = new Uint32Array([0, 1, 2]);
+  const bodyArr = new Uint8Array([0, 0, 0]);
+  const pieceArr = new Uint16Array([0, 0, 0]);
+  const restPos = new Float32Array([0, 0, 0, 0.34, 0, 0, 0.17, 0.40, 0]);
+  st.applyHello({ limits: { max_verts: 16, max_tris: 16, max_bodies: 1 }, anchors: ["head_centre"] });
+  st.applyTopology({
+    flags: 0,
+    topo_epoch: 1,
+    n_verts: 3,
+    n_tris: 1,
+    n_bodies: 1,
+    tri,
+    rest_pos: restPos,
+    weld,
+    piece: pieceArr,
+    body: bodyArr,
+    part: new Uint8Array([0, 0, 0]),
+    tri_material: triMat,
+  });
+  sb.rebuildIndices(tri, triMat, 1, 3, restPos);
+
+  // Wall-hit snapshots: approach (11) -> contact (12) -> deepest squash (13) -> rebound (14) -> flight (15)
+  const snaps = [
+    { frame: 11, t: 0.183, xLeft: 0.72, xRight: 1.06, headY: 0.65, events: [] },
+    {
+      frame: 12,
+      t: 0.200,
+      xLeft: 0.94,
+      xRight: 1.20,
+      headY: 0.68,
+      events: [{ type: EVENT_TYPE.IMPACT, body: 0, magnitude: 9.4, param: 7.8, pos: [1.2, 0.48, 0], vec: [-1, 0, 0] }],
+    },
+    { frame: 13, t: 0.217, xLeft: 1.01, xRight: 1.20, headY: 0.72, events: [] }, // deepest squash (w=0.19 m)
+    { frame: 14, t: 0.233, xLeft: 0.86, xRight: 1.13, headY: 0.62, events: [] }, // rebound (w=0.27 m)
+    { frame: 15, t: 0.250, xLeft: 0.68, xRight: 1.00, headY: 0.54, events: [] }, // flying away (w=0.32 m)
+  ];
+
+  let nowMs = 1000;
+  let sawHold = false;
+  for (const s of snaps) {
+    const midX = 0.5 * (s.xLeft + s.xRight);
+    const pos = new Float32Array([s.xLeft, 0.30, 0, s.xRight, 0.30, 0, midX, s.headY, 0]);
+    // Head anchor 0 sits identically at vertex 2 (midX, headY, 0) in every snapshot
+    const anchors = new Float32Array([midX, s.headY, 0]);
+    st.applySnapshot(
+      {
+        flags: 0,
+        frame: s.frame,
+        topo_epoch: 1,
+        last_input_seq: 0,
+        sim_time: s.t,
+        server_time: s.t,
+        time_scale: 1.0,
+        frame_ms: 4.0,
+        gravity: [0, -9.81, 0],
+        n_verts: 3,
+        substeps: 5,
+        bodies: [{ body: 0, state: 3, flags: 0, preset: 1, n_pieces: 1, tear_progress: 0, core_speed: 0 }],
+        pos,
+        anchors,
+        props: [],
+        markers: [],
+        events: s.events,
+      },
+      nowMs
+    );
+    for (const ev of s.events) {
+      if (ev.type === EVENT_TYPE.IMPACT) {
+        hs.trigger(classifyImpactStrength(ev.magnitude, ev.param, 0.02), false, false, settings, ev.vec, ev.body);
+      }
+    }
+
+    // Advance 20 ms so non-impact snapshots interpolate fully (alpha=1.0)
+    const frame = st.sampleFrame(nowMs + 20);
+    const span = hs.isSeekingPeak()
+      ? computeBodySpanAlongNormal(frame.pos, st.body, st.piece, st.nVerts, hs.impactBody, hs.impactNormal)
+      : null;
+    const wantsHold = hs.step(16.67, false, false, Boolean(frame.discontinuity), frame.alpha, span, frame.frame);
+    const pose = poseHold.resolve(wantsHold, frame.anchors, frame.nAnchors, frame.frame);
+    if (pose.updateMesh) {
+      sb.updatePositionsAndNormals(frame.pos, st.weld, st.nVerts, 1 / 60, Boolean(frame.discontinuity));
+    }
+
+    // INVARIANT 1: mesh and face anchors ALWAYS come from the exact same snapshot frame!
+    assert.equal(pose.meshSnapshotFrame, pose.anchorSnapshotFrame);
+    // INVARIANT 2: drawn head vertex (index 2) and drawn head anchor (index 0) match to 0.000 mm!
+    const headDriftMm = Math.hypot(
+      sb.weldedPos[6] - pose.anchors[0],
+      sb.weldedPos[7] - pose.anchors[1],
+      sb.weldedPos[8] - pose.anchors[2]
+    ) * 1000;
+    assert.ok(headDriftMm < 1e-4, `frame ${s.frame} (hold=${pose.holdActive}): head-face drift ${headDriftMm} mm`);
+
+    if (pose.holdActive) {
+      sawHold = true;
+      // INVARIANT 3: held frame is frozen on deepest squash (frame 13: w = 0.19 m, headY = 0.72), not frame 12 or 14!
+      assert.equal(pose.meshSnapshotFrame, 13);
+      assert.ok(Math.abs(sb.weldedPos[7] - 0.72) < 1e-5);
+      assert.ok(Math.abs(pose.anchors[1] - 0.72) < 1e-5);
+    }
+    nowMs += 17;
+  }
+  assert.equal(sawHold, true, "must enter hit-stop hold on rebound after deepest squash");
+});
+
+test("computeBodySpanAlongNormal measures compression thickness accurately and atomic hold keeps face-to-head drift at 0", () => {
+  // 2-vertex vertical body (height 0.40 -> 0.19 -> 0.28) + matching head anchor
+  const bodyArr = new Uint8Array([0, 0]);
+  const pieceArr = new Uint16Array([0, 0]);
+  const posAir = new Float32Array([0, 0.30, 0, 0, 0.70, 0]);
+  const posPeak = new Float32Array([0, 0.00, 0, 0, 0.19, 0]);
+  const posRebound = new Float32Array([0, 0.04, 0, 0, 0.32, 0]);
+
+  assert.ok(Math.abs(computeBodySpanAlongNormal(posAir, bodyArr, pieceArr, 2, 0, [0, 1, 0]) - 0.40) < 1e-5);
+  assert.ok(Math.abs(computeBodySpanAlongNormal(posPeak, bodyArr, pieceArr, 2, 0, [0, 1, 0]) - 0.19) < 1e-5);
+
+  // Simulate atomic mesh + anchor lock across a HitStop hold:
+  const hs = new HitStopController();
+  const settings = createDefaultFeelSettings(false);
+  hs.trigger(0.92, false, false, settings, [0, 1, 0], 0);
+
+  let heldPosY = 0.70;
+  let heldAnchorY = 0.70;
+  const frames = [
+    { alpha: 0.05, pos: posAir, headY: 0.70, anchorY: 0.70 },
+    { alpha: 1.0, pos: posPeak, headY: 0.19, anchorY: 0.19 },
+    { alpha: 1.0, pos: posRebound, headY: 0.32, anchorY: 0.32 },
+  ];
+  let sawHold = false;
+  for (const f of frames) {
+    const span = computeBodySpanAlongNormal(f.pos, bodyArr, pieceArr, 2, 0, hs.impactNormal);
+    const hold = hs.step(16.67, false, false, false, f.alpha, span);
+    if (!hold) {
+      heldPosY = f.headY;
+      heldAnchorY = f.anchorY;
+    } else {
+      sawHold = true;
+      // During hold, drawn pose is the peak pancake (0.19 m), NOT airborne (0.70) or rebound (0.32)
+      assert.equal(heldPosY, 0.19);
+    }
+    // Distance between drawn anchor and drawn head vertex is ALWAYS identically 0!
+    assert.equal(Math.abs(heldAnchorY - heldPosY), 0);
+  }
+  assert.equal(sawHold, true);
 });
 
 test("Reduced-motion path disables camera kick, FOV pull, roll, hit-stop, and vignette while keeping shadow", () => {

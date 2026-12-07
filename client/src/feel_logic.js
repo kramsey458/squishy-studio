@@ -13,6 +13,22 @@ export const MAX_MOTION_TRAIL_POINTS = 24;
 export const MAX_REPLAY_FRAMES = 48;
 export const MAX_HITSTOP_MS = 42;
 
+/**
+ * Impact flash / bloom ceilings chosen to keep Boop's squashed silhouette and face
+ * contrast crisp on every impact frame without white washout:
+ * - MAX_IMPACT_LIGHT_INTENSITY (0.78): bounce PointLight behind/below contact frames edges
+ *   and illuminates the floor/wall without saturating Boop's front coral/orange albedo.
+ * - MAX_SKIN_FEEL_EMISSIVE (0.22): hard linear emissive cap on Boop's grazing Fresnel rim
+ *   (ndotv -> 0), keeping ACES/sRGB highlights lively while preventing pixel clipping.
+ * - MAX_SKIN_FRONT_EMISSIVE (0.05): upper bound on front-facing body pixels (|N.V| >= 0.65)
+ *   guaranteed by the rim^3.2 mask so Boop's face and belly never bleach during a slam.
+ * - MAX_IMPACT_STAR_ALPHA (0.78): peak opacity of the hollow-center contact starburst.
+ */
+export const MAX_IMPACT_LIGHT_INTENSITY = 0.78;
+export const MAX_SKIN_FEEL_EMISSIVE = 0.22;
+export const MAX_SKIN_FRONT_EMISSIVE = 0.05;
+export const MAX_IMPACT_STAR_ALPHA = 0.78;
+
 export const DECAL_KIND = Object.freeze({
   SPLAT: 0,
   SCUFF: 1,
@@ -503,41 +519,229 @@ export class CameraFeelRig {
 }
 
 /**
- * Latency-safe impact hit-stop controller.
+ * Compute the bounding span (thickness) of active body vertices along a unit axis
+ * (typically the impact surface normal) so HitStopController can sweep smoothly into
+ * the deepest pancake compression frame before locking. Zero allocations.
+ *
+ * @param {Float32Array} pos Flat vertex positions [x0,y0,z0, ...]
+ * @param {Uint8Array | null} bodyArr
+ * @param {Uint16Array | null} pieceArr
+ * @param {number} nVerts
+ * @param {number} targetBodyId
+ * @param {number[] | Float32Array} normal Unit axis
+ * @returns {number} Span in metres (or NaN if no active vertices)
+ */
+export function computeBodySpanAlongNormal(pos, bodyArr, pieceArr, nVerts, targetBodyId, normal) {
+  if (!pos || nVerts <= 0) return NaN;
+  const nx = normal ? normal[0] : 0;
+  const ny = normal ? normal[1] : 1;
+  const nz = normal ? normal[2] : 0;
+  let minP = Infinity;
+  let maxP = -Infinity;
+  let count = 0;
+  // Stride by 2 on large meshes for sub-0.02 ms speed; exact on small test meshes
+  const stride = nVerts > 512 ? 2 : 1;
+  for (let i = 0; i < nVerts; i += stride) {
+    if (pieceArr && pieceArr[i] === 0xffff) continue;
+    if (bodyArr && bodyArr[i] !== targetBodyId) continue;
+    const o = i * 3;
+    const d = pos[o] * nx + pos[o + 1] * ny + pos[o + 2] * nz;
+    if (d < minP) minP = d;
+    if (d > maxP) maxP = d;
+    count++;
+  }
+  return count > 0 ? Math.max(0, maxP - minP) : NaN;
+}
+
+/**
+ * Latency-safe, peak-squash-locked impact hit-stop controller.
  * Rules:
  * - Only triggers on heavy impacts (strength >= 0.62) or tears.
  * - NEVER triggers or holds while pointer is acting or any body is grabbed.
  * - NEVER triggers under prefers-reduced-motion or intensity <= 0.
+ * - NEVER freezes an under-interpolated pre-impact frame (waits for interpAlpha >= 0.92).
+ * - Sweeps smoothly through deepening compression and locks right at the deepest squash frame.
  * - Strictly capped at MAX_HITSTOP_MS (42 ms, ~2 frames at 60 Hz) with 350 ms cooldown.
  */
+/**
+ * Pure mirror of the skin shader's feel-glow emissive radiance calculation (used to verify
+ * in Node tests that front-facing body pixels stay <= MAX_SKIN_FRONT_EMISSIVE and grazing
+ * silhouette rim glow stays <= MAX_SKIN_FEEL_EMISSIVE even at maximum slam & 150% intensity).
+ *
+ * @param {number} ndotv |N . V| in [0, 1] (1 = facing camera head-on, 0 = silhouette rim)
+ * @param {number} wobble [0, 1]
+ * @param {number} stretch [0, 1]
+ * @param {number} comp [0, 1]
+ * @param {number} impactStrength [0, 1.2]
+ * @param {number} impactAge seconds since impact
+ * @param {number} distToHit metres from contact point
+ * @param {number} [wetPreset=1.0] preset glossiness factor (0.28..1.05)
+ * @param {number} [feelIntensity=1.0] [0, 1.5]
+ * @returns {number} Peak RGB channel linear emissive radiance added to Boop's skin
+ */
+export function computeSkinFeelEmissive(
+  ndotv,
+  wobble,
+  stretch,
+  comp,
+  impactStrength,
+  impactAge,
+  distToHit,
+  wetPreset = 1.0,
+  feelIntensity = 1.0
+) {
+  const fScale = clamp(feelIntensity, 0, 1.5);
+  if (fScale <= 0.01) return 0;
+  const rim = Math.pow(clamp(1.0 - Math.abs(ndotv), 0, 1), 3.2);
+  const w = clamp(wobble, 0, 1);
+  const st = clamp(stretch, 0, 1);
+  const cp = clamp(comp, 0, 1);
+  let glow = (w * 0.28 + st * 0.16 + cp * 0.14) * clamp(wetPreset, 0, 1.1) * fScale * rim;
+  if (impactStrength > 0.05 && impactAge >= 0 && impactAge < 0.22) {
+    const tFade = Math.pow(clamp(1.0 - impactAge / 0.22, 0, 1), 1.6);
+    const zone = Math.exp(-distToHit * distToHit * 24.0);
+    // Peak channel coefficient matches shader: max(diffuse*0.45 + vec3(0.45,0.38,0.30)) <= 0.90
+    glow += 0.90 * rim * zone * tFade * Math.min(1.2, impactStrength) * 0.42 * fScale;
+  }
+  return Math.min(glow, MAX_SKIN_FEEL_EMISSIVE);
+}
+
+/**
+ * Atomic, zero-allocation pose hold latch pairing rendered mesh snapshot identity with
+ * face anchor coordinates so face and head ALWAYS come from the exact same snapshot
+ * (including during peak-squash hit-stop holds).
+ */
+export class AtomicPoseHold {
+  constructor(maxAnchors = 64) {
+    this.heldAnchors = new Float32Array(Math.max(16, maxAnchors) * 3);
+    this.heldNAnchors = 0;
+    this.heldSnapshotFrame = -1;
+    this.hasPose = false;
+    this._out = {
+      holdActive: false,
+      updateMesh: true,
+      anchors: this.heldAnchors,
+      nAnchors: 0,
+      meshSnapshotFrame: -1,
+      anchorSnapshotFrame: -1,
+    };
+  }
+
+  ensureCapacity(maxAnchors) {
+    const needed = Math.max(16, maxAnchors) * 3;
+    if (this.heldAnchors.length < needed) {
+      this.heldAnchors = new Float32Array(needed);
+    }
+    this.reset();
+  }
+
+  reset() {
+    this.heldNAnchors = 0;
+    this.heldSnapshotFrame = -1;
+    this.hasPose = false;
+    this._out.holdActive = false;
+    this._out.updateMesh = true;
+    this._out.anchors = this.heldAnchors;
+    this._out.nAnchors = 0;
+    this._out.meshSnapshotFrame = -1;
+    this._out.anchorSnapshotFrame = -1;
+  }
+
+  /**
+   * Resolve whether the mesh and face anchors update to the incoming snapshot or remain
+   * atomically locked on the held peak-squash snapshot. Zero heap allocations.
+   *
+   * @param {boolean} wantsHold
+   * @param {Float32Array | null} anchors
+   * @param {number} nAnchors
+   * @param {number} snapshotFrame
+   */
+  resolve(wantsHold, anchors, nAnchors, snapshotFrame) {
+    const out = this._out;
+    if (wantsHold && this.hasPose) {
+      out.holdActive = true;
+      out.updateMesh = false;
+      out.anchors = this.heldAnchors;
+      out.nAnchors = this.heldNAnchors;
+      out.meshSnapshotFrame = this.heldSnapshotFrame;
+      out.anchorSnapshotFrame = this.heldSnapshotFrame;
+      return out;
+    }
+    const copyCount = anchors && nAnchors > 0
+      ? Math.min(nAnchors, Math.floor(this.heldAnchors.length / 3))
+      : 0;
+    if (copyCount > 0) {
+      this.heldAnchors.set(anchors.subarray(0, copyCount * 3), 0);
+      this.heldNAnchors = copyCount;
+      this.heldSnapshotFrame = snapshotFrame;
+      this.hasPose = true;
+    } else {
+      this.heldNAnchors = 0;
+      this.heldSnapshotFrame = snapshotFrame;
+      this.hasPose = false;
+    }
+    out.holdActive = false;
+    out.updateMesh = true;
+    out.anchors = anchors || this.heldAnchors;
+    out.nAnchors = nAnchors || 0;
+    out.meshSnapshotFrame = snapshotFrame;
+    out.anchorSnapshotFrame = snapshotFrame;
+    return out;
+  }
+}
+
 export class HitStopController {
   constructor() {
     this.remainingMs = 0;
     this.cooldownMs = 0;
     this.totalTriggers = 0;
     this.lastDurationMs = 0;
-    // Draw the impact snapshot itself first (peak squash!), then hold that squashed pose
-    this._drawImpactFirst = false;
+    this._armedDurationMs = 0;
+    this._seekingPeak = false;
+    this._hasRenderedPeak = false;
+    this._seekElapsedMs = 0;
+    this._minSpan = Infinity;
+    this._peakSimFrame = -1;
+    this._holdingThisFrame = false;
+    this.impactNormal = new Float32Array([0, 1, 0]);
+    this.impactBody = 0;
   }
 
   reset() {
     this.remainingMs = 0;
     this.cooldownMs = 0;
-    this._drawImpactFirst = false;
+    this._armedDurationMs = 0;
+    this._seekingPeak = false;
+    this._hasRenderedPeak = false;
+    this._seekElapsedMs = 0;
+    this._minSpan = Infinity;
+    this._peakSimFrame = -1;
+    this._holdingThisFrame = false;
+  }
+
+  isSeekingPeak() {
+    return this._seekingPeak;
+  }
+
+  isHolding() {
+    return this._holdingThisFrame || (this.remainingMs > 0 && !this._seekingPeak);
   }
 
   /**
-   * Attempt to start a brief hit-stop hold on a heavy impact.
+   * Attempt to arm a brief hit-stop hold on a heavy impact.
    * @param {number} strength [0, 1]
    * @param {boolean} isPointerActing
    * @param {boolean} isAnyBodyGrabbed
    * @param {{ intensity: number, reducedMotion: boolean }} settings
-   * @returns {number} Duration triggered in ms (0 if skipped)
+   * @param {number[]} [normal] Impact surface normal pointing into soft body
+   * @param {number} [bodyId=0]
+   * @returns {number} Duration armed in ms (0 if skipped)
    */
-  trigger(strength, isPointerActing, isAnyBodyGrabbed, settings) {
+  trigger(strength, isPointerActing, isAnyBodyGrabbed, settings, normal = null, bodyId = 0) {
     if (isPointerActing || isAnyBodyGrabbed) {
       this.remainingMs = 0;
-      this._drawImpactFirst = false;
+      this._seekingPeak = false;
+      this._armedDurationMs = 0;
       return 0;
     }
     if (!settings || settings.reducedMotion) return 0;
@@ -550,8 +754,28 @@ export class HitStopController {
 
     const u = (s - 0.62) / 0.38;
     const durMs = Math.min(MAX_HITSTOP_MS, (20 + u * 22) * Math.min(1.2, intensity));
-    this.remainingMs = durMs;
-    this._drawImpactFirst = true;
+    this._armedDurationMs = durMs;
+    this._seekingPeak = true;
+    this._hasRenderedPeak = false;
+    this._seekElapsedMs = 0;
+    this._minSpan = Infinity;
+    this._peakSimFrame = -1;
+    this.impactBody = bodyId >= 0 && bodyId < 4 ? bodyId : 0;
+
+    let nx = normal ? Number(normal[0]) || 0 : 0;
+    let ny = normal ? Number(normal[1]) || 0 : 1;
+    let nz = normal ? Number(normal[2]) || 0 : 0;
+    const nl = Math.hypot(nx, ny, nz);
+    if (nl > 1e-5) {
+      this.impactNormal[0] = nx / nl;
+      this.impactNormal[1] = ny / nl;
+      this.impactNormal[2] = nz / nl;
+    } else {
+      this.impactNormal[0] = 0;
+      this.impactNormal[1] = 1;
+      this.impactNormal[2] = 0;
+    }
+
     this.cooldownMs = 350;
     this.lastDurationMs = durMs;
     this.totalTriggers++;
@@ -559,34 +783,91 @@ export class HitStopController {
   }
 
   /**
-   * Advance timers and report whether the current frame should hold mesh positions.
-   * Always allows the impact frame itself to draw peak squash first, then holds on
-   * subsequent frame(s). Immediately cancels any hold if the player starts acting/grabbing.
+   * Advance timers and report whether the current frame should hold mesh+anchor pose.
+   * - While seeking peak: waits until interpAlpha >= 0.92 so pre-impact airborne frames
+   *   are never frozen; allows deeper squash frames to render; locks immediately once
+   *   compression stops deepening (so the deepest pancake frame stays frozen on screen!).
+   * - Immediately cancels any hold if the player starts acting/grabbing or on discontinuity.
+   *
    * @param {number} dtMs
    * @param {boolean} isPointerActing
    * @param {boolean} isAnyBodyGrabbed
    * @param {boolean} [discontinuity=false]
-   * @returns {boolean} true if visual snapshot positions should hold this frame
+   * @param {number} [interpAlpha=1.0]
+   * @param {number | null} [incomingSpan=null] Incoming body thickness along impactNormal
+   * @param {number | null} [simFrame=null] Current snapshot frame counter (prevents 120 Hz duplicate-frame premature lock)
+   * @returns {boolean} true if visual mesh + face anchors should hold their last rendered pose
    */
-  step(dtMs, isPointerActing, isAnyBodyGrabbed, discontinuity = false) {
+  step(
+    dtMs,
+    isPointerActing,
+    isAnyBodyGrabbed,
+    discontinuity = false,
+    interpAlpha = 1.0,
+    incomingSpan = null,
+    simFrame = null
+  ) {
     const safeDt = clamp(Number.isFinite(dtMs) ? dtMs : 16.67, 0, 100);
     if (this.cooldownMs > 0) {
       this.cooldownMs = Math.max(0, this.cooldownMs - safeDt);
     }
     if (isPointerActing || isAnyBodyGrabbed || discontinuity) {
       this.remainingMs = 0;
-      this._drawImpactFirst = false;
+      this._seekingPeak = false;
+      this._hasRenderedPeak = false;
+      this._armedDurationMs = 0;
+      this._peakSimFrame = -1;
+      this._holdingThisFrame = false;
       return false;
     }
-    if (this._drawImpactFirst) {
-      // Let the impact frame render peak squash on screen right now; hold starts on the next rAF
-      this._drawImpactFirst = false;
-      return false;
-    }
-    if (this.remainingMs > 0) {
-      this.remainingMs = Math.max(0, this.remainingMs - safeDt);
+    if (this._seekingPeak) {
+      this._seekElapsedMs += safeDt;
+      const hasSpan = incomingSpan !== null && Number.isFinite(incomingSpan);
+      if (!this._hasRenderedPeak) {
+        // Never freeze a half-airborne interpolated frame; wait until the full impact pose arrives
+        if (interpAlpha < 0.92 && this._seekElapsedMs < 90) {
+          this._holdingThisFrame = false;
+          return false;
+        }
+        // Render the first full-alpha squashed frame now and record its thickness
+        this._hasRenderedPeak = true;
+        if (hasSpan) this._minSpan = incomingSpan;
+        this._peakSimFrame = simFrame !== null && Number.isFinite(simFrame) ? simFrame : -1;
+        this._holdingThisFrame = false;
+        return false;
+      }
+      // If a subsequent tick is still squashing deeper (> 0.5 mm tighter), sweep into it!
+      if (hasSpan && incomingSpan < this._minSpan - 0.0005 && this._seekElapsedMs < 85) {
+        this._minSpan = incomingSpan;
+        if (simFrame !== null && Number.isFinite(simFrame)) this._peakSimFrame = simFrame;
+        this._holdingThisFrame = false;
+        return false;
+      }
+      // On high-refresh monitors (120/144 Hz), wait briefly if we are still on the exact same
+      // simulation snapshot so the next 60 Hz tick gets a chance to compress even deeper.
+      if (
+        simFrame !== null &&
+        Number.isFinite(simFrame) &&
+        simFrame === this._peakSimFrame &&
+        this._seekElapsedMs < 24
+      ) {
+        this._holdingThisFrame = false;
+        return false;
+      }
+      // Peak squash is already on screen (rebound or steady next tick incoming) -> lock it immediately!
+      this._seekingPeak = false;
+      this.remainingMs = Math.max(0, this._armedDurationMs - safeDt);
+      this._armedDurationMs = 0;
+      this._holdingThisFrame = true;
       return true;
     }
+    if (this.remainingMs > 0) {
+      const holdFrame = this.remainingMs >= safeDt * 0.5;
+      this.remainingMs = Math.max(0, this.remainingMs - safeDt);
+      this._holdingThisFrame = holdFrame;
+      return holdFrame;
+    }
+    this._holdingThisFrame = false;
     return false;
   }
 }
@@ -876,7 +1157,8 @@ export class RoomShockState {
     this.age = 0;
     this.duration = 0.34 + Math.min(1, eff) * 0.24;
     this.strength = Math.min(1.2, eff);
-    this.lightIntensity = settings.reducedMotion ? 0 : Math.min(2.4, eff * 1.9);
+    // Restrained bounce light (<= MAX_IMPACT_LIGHT_INTENSITY) behind/under contact frames silhouette without bleaching Boop
+    this.lightIntensity = settings.reducedMotion ? 0 : Math.min(MAX_IMPACT_LIGHT_INTENSITY, eff * 0.64);
     this.ceilingFlicker = (!settings.reducedMotion && eff >= 0.70) ? Math.min(1.0, (eff - 0.65) * 2.4) : 0;
     return this.strength;
   }
@@ -915,6 +1197,7 @@ export class ImpactStarPool {
     this.activeCount = 0;
 
     this.active = new Uint8Array(capacity);
+    this.billboard = new Uint8Array(capacity); // 0 = flush on surface plane (under/behind Boop), 1 = compact seam spark
     this.pos = new Float32Array(capacity * 3);
     this.normal = new Float32Array(capacity * 3);
     this.color = new Float32Array(capacity * 3);
@@ -923,6 +1206,7 @@ export class ImpactStarPool {
     this.spin = new Float32Array(capacity);
     this.age = new Float32Array(capacity);
     this.life = new Float32Array(capacity);
+    this.baseAlpha = new Float32Array(capacity);
     this.curAlpha = new Float32Array(capacity);
   }
 
@@ -931,7 +1215,7 @@ export class ImpactStarPool {
     this.activeCount = 0;
   }
 
-  spawn(pos, normal, strength, colorHex = 0xfff7ed, intensity = 1.0) {
+  spawn(pos, normal, strength, colorHex = 0xfff7ed, intensity = 1.0, isPropSeam = false) {
     const eff = clamp(strength * clamp(intensity, 0, 1.5), 0, 1.3);
     if (eff < 0.28 || !pos) return -1;
 
@@ -966,9 +1250,12 @@ export class ImpactStarPool {
     }
 
     const o3 = idx * 3;
-    this.pos[o3] = pos[0] + nx * 0.016;
-    this.pos[o3 + 1] = pos[1] + ny * 0.016;
-    this.pos[o3 + 2] = pos[2] + nz * 0.016;
+    // Surface hits lie flush on the floor/wall under/behind Boop; prop hits sit at the contact seam
+    const lift = isPropSeam ? 0.008 : 0.0045;
+    this.billboard[idx] = isPropSeam ? 1 : 0;
+    this.pos[o3] = pos[0] + nx * lift;
+    this.pos[o3 + 1] = pos[1] + ny * lift;
+    this.pos[o3 + 2] = pos[2] + nz * lift;
     this.normal[o3] = nx;
     this.normal[o3 + 1] = ny;
     this.normal[o3 + 2] = nz;
@@ -976,12 +1263,13 @@ export class ImpactStarPool {
     this.color[o3 + 1] = ((colorHex >> 8) & 0xff) / 255;
     this.color[o3 + 2] = (colorHex & 0xff) / 255;
 
-    this.maxRadius[idx] = 0.09 + eff * 0.22;
-    this.curRadius[idx] = this.maxRadius[idx] * 0.45;
+    this.maxRadius[idx] = isPropSeam ? (0.075 + eff * 0.095) : (0.14 + eff * 0.24);
+    this.curRadius[idx] = this.maxRadius[idx] * 0.55;
     this.spin[idx] = (idx * 1.17 + strength * 5.0) % (Math.PI * 2);
     this.age[idx] = 0;
-    this.life[idx] = 0.068 + eff * 0.045;
-    this.curAlpha[idx] = clamp(0.55 + eff * 0.40, 0.45, 0.95);
+    this.life[idx] = 0.075 + eff * 0.045;
+    this.baseAlpha[idx] = clamp(0.42 + eff * 0.34, 0.38, MAX_IMPACT_STAR_ALPHA);
+    this.curAlpha[idx] = this.baseAlpha[idx];
     return idx;
   }
 
@@ -1000,10 +1288,10 @@ export class ImpactStarPool {
       }
       this.age[i] = age;
       const t = age / life;
-      // Snappy pop-out and crisp fade
+      // Snappy pop-out and strictly monotonic fade (never jumps above baseAlpha)
       const pop = 1 - Math.pow(1 - t, 3);
       this.curRadius[i] = this.maxRadius[i] * (0.45 + 0.55 * pop);
-      this.curAlpha[i] = Math.pow(1 - t, 1.35) * 0.92;
+      this.curAlpha[i] = this.baseAlpha[i] * Math.pow(1 - t, 1.35);
       alive++;
     }
     this.activeCount = alive;

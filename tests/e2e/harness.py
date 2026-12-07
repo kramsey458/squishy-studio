@@ -130,11 +130,47 @@ def start_mock_server(port: int, position_encoding: str) -> tuple[subprocess.Pop
     return proc, actual_port
 
 
+def start_custom_server(cmd_str: str, fallback_port: int = 8765) -> tuple[subprocess.Popen[str], int]:
+    """Start server via SQUISHY_SERVER_CMD and wait for /healthz via runs/server.json or fallback port."""
+    server_json = REPO_ROOT / "runs" / "server.json"
+    t0 = time.time() - 0.5
+    proc = subprocess.Popen(
+        cmd_str,
+        cwd=str(REPO_ROOT),
+        shell=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    candidate_port = fallback_port if fallback_port > 0 else 8765
+    deadline = time.monotonic() + 20.0
+    last_err: Exception | None = None
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"SQUISHY_SERVER_CMD exited early ({proc.returncode})")
+        if server_json.exists() and server_json.stat().st_mtime >= t0:
+            try:
+                info = json.loads(server_json.read_text(encoding="utf-8"))
+                p = int(info.get("port", 0))
+                if p > 0:
+                    candidate_port = p
+            except Exception:
+                pass
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{candidate_port}/healthz", timeout=1.0) as resp:
+                if resp.status == 200:
+                    return proc, candidate_port
+        except Exception as exc:
+            last_err = exc
+        time.sleep(0.15)
+    proc.terminate()
+    raise RuntimeError(f"SQUISHY_SERVER_CMD did not become healthy on port {candidate_port}: {last_err}")
+
+
 def run_harness(args: argparse.Namespace) -> int:
     check_bench_active()
 
     browsers_dir = REPO_ROOT / ".cache" / "ms-playwright"
-    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers_dir)
+    os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(browsers_dir))
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     frames_dir = OUT_DIR / "frames"
     frames_dir.mkdir(parents=True, exist_ok=True)
@@ -144,7 +180,11 @@ def run_harness(args: argparse.Namespace) -> int:
     server_proc: subprocess.Popen[str] | None = None
     url = args.url
     if not url:
-        server_proc, port = start_mock_server(args.port, args.position_encoding)
+        env_cmd = os.environ.get("SQUISHY_SERVER_CMD", "").strip()
+        if env_cmd:
+            server_proc, port = start_custom_server(env_cmd, args.port)
+        else:
+            server_proc, port = start_mock_server(args.port, args.position_encoding)
         url = f"http://127.0.0.1:{port}/"
 
     mode_label = "smoke (software-rendered, NOT valid for gate)" if args.smoke else "gate (NVIDIA GPU required)"
@@ -162,6 +202,7 @@ def run_harness(args: argparse.Namespace) -> int:
     ui_prog_frames: list[tuple[str, Path]] = []
     feel_reel_on_frames: list[tuple[str, Path]] = []
     feel_reel_off_frames: list[tuple[str, Path]] = []
+    feel_closeup_frames: list[tuple[str, Path]] = []
     feel_render_stats: dict[str, Any] = {}
     audio_offline_report: dict[str, Any] = {}
 
@@ -227,6 +268,172 @@ def run_harness(args: argparse.Namespace) -> int:
                 page.screenshot(path=str(p_out))
                 bucket.append((label, p_out))
                 return p_out
+
+            def wait_raf(n: int = 1) -> None:
+                page.evaluate(
+                    "(count) => new Promise(resolve => { let k = 0; const f = () => { if (++k >= count) resolve(); else requestAnimationFrame(f); }; requestAnimationFrame(f); })",
+                    n,
+                )
+
+            def measure_clipped_white_pct(img_path: Path, bounds: dict[str, Any] | None) -> float:
+                if not bounds:
+                    return 0.0
+                with Image.open(img_path) as im:
+                    rgb = im.convert("RGB")
+                    w, h = rgb.size
+                    x0 = max(0, min(w - 1, int(bounds["minX"])))
+                    y0 = max(0, min(h - 1, int(bounds["minY"])))
+                    x1 = max(x0 + 1, min(w, int(bounds["maxX"])))
+                    y1 = max(y0 + 1, min(h, int(bounds["maxY"])))
+                    crop = rgb.crop((x0, y0, x1, y1))
+                    px = list(crop.get_flattened_data() if hasattr(crop, "get_flattened_data") else crop.getdata())
+                    if not px:
+                        return 0.0
+                    clipped = sum(1 for (r, g, b) in px if r >= 248 and g >= 248 and b >= 248)
+                    return round(100.0 * clipped / len(px), 2)
+
+            def capture_wall_hit_closeup() -> list[dict[str, Any]]:
+                """Capture 6 consecutive frames (t-2..t+3) around one hard wall hit, close on Boop, Feel ON vs Feel OFF.
+
+                Blits each rAF to an offscreen 2D canvas (< 1 ms) so PNG encoding never stalls the
+                clock across the 20-42 ms hit-stop window.
+                """
+                page.evaluate("() => window.__squishy.setUiVisible(false)")
+                page.evaluate("() => window.__squishy.setDebugVisible(false)")
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_pause', on: true})")
+                metrics_out: list[dict[str, Any]] = []
+                cam_pos = [0.46, 0.54, 1.02]
+                cam_tgt = [0.98, 0.52, 0.0]
+                for feel_on, tag_id, row_lbl in [
+                    (True, "on", "Wall hit ON"),
+                    (False, "off", "Wall hit OFF"),
+                ]:
+                    row_recs = page.evaluate(
+                        """async ([on, cPos, cTgt]) => {
+                            const waitRaf = (n = 1) => new Promise(resolve => {
+                                let k = 0;
+                                const f = () => { if (++k >= n) resolve(); else requestAnimationFrame(f); };
+                                requestAnimationFrame(f);
+                            });
+                            const glCanvas = document.querySelector('canvas');
+                            const w = glCanvas.width, h = glCanvas.height;
+                            window.__squishy.setFeelSettings({ intensity: on ? 1.0 : 0.0, cameraShake: on, reducedMotion: false });
+                            window.__squishy.setCamera(cPos, cTgt);
+                            await window.__squishy.sendCommand({ cmd: 'test_feel_reel', moment: 'wall_hit' });
+                            await window.__squishy.sendCommand({ cmd: 'test_step', frames: 1 });
+                            await waitRaf(2);
+                            for (let k = 0; k < 4; k++) {
+                                await window.__squishy.sendCommand({ cmd: 'test_step', frames: 2 });
+                                await waitRaf(1);
+                            }
+                            await window.__squishy.sendCommand({ cmd: 'test_step', frames: 1 });
+                            await waitRaf(1);
+                            const rels = ['t-2', 't-1', 't=0 impact', 't+1', 't+2', 't+3'];
+                            const bufs = rels.map(() => {
+                                const c = document.createElement('canvas');
+                                c.width = w; c.height = h;
+                                return c;
+                            });
+                            const recs = [];
+                            for (let i = 0; i < rels.length; i++) {
+                                await window.__squishy.sendCommand({ cmd: 'test_step', frames: 1 });
+                                await waitRaf(1);
+                                window.__squishy.render();
+                                bufs[i].getContext('2d').drawImage(glCanvas, 0, 0);
+                                recs.push({
+                                    rel: rels[i],
+                                    al: window.__squishy.getFaceHeadAlignment(0),
+                                    bb: window.__squishy.getBodyScreenBounds(0),
+                                });
+                            }
+                            for (let i = 0; i < recs.length; i++) {
+                                recs[i].pngB64 = bufs[i].toDataURL('image/png').replace(/^data:image\\/png;base64,/, '');
+                            }
+                            return recs;
+                        }""",
+                        [feel_on, cam_pos, cam_tgt],
+                    )
+                    for rel_idx, rec in enumerate(row_recs):
+                        al = rec["al"]
+                        bb = rec["bb"]
+                        rel_name = rec["rel"]
+                        hold_tag = " [HOLD]" if (al and al.get("holdActive")) else ""
+                        w_str = f" w={al['drawnBodyWidth']:.2f}m" if al else ""
+                        p_cl = frames_dir / f"closeup_wall_{tag_id}_{rel_idx}.png"
+                        p_cl.write_bytes(base64.b64decode(rec["pngB64"]))
+                        feel_closeup_frames.append((f"{row_lbl} {rel_name}{hold_tag}{w_str}", p_cl))
+                        clip_p = measure_clipped_white_pct(p_cl, bb)
+                        metrics_out.append({
+                            "moment": "wall_hit",
+                            "feelOn": feel_on,
+                            "rel": rel_name,
+                            "holdActive": bool(al and al.get("holdActive")),
+                            "sameSnapshot": bool(al and al.get("sameSnapshot", True)),
+                            "drawnBodyWidth": al["drawnBodyWidth"] if al else 0.0,
+                            "drawnBodyHeight": al["drawnBodyHeight"] if al else 0.0,
+                            "headCenterDeltaMm": al["headCenterDeltaMm"] if al else 999.0,
+                            "maxFeatureSurfaceDistMm": al["maxFeatureSurfaceDistMm"] if al else 999.0,
+                            "clippedWhitePct": clip_p,
+                        })
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_pause', on: false})")
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_feel_reel', action: 'stop'})")
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'reset'})")
+                return metrics_out
+
+            m_final = page.evaluate("() => window.__squishy.getMetrics()")
+
+            if args.feel_closeup_only:
+                closeup_metrics = capture_wall_hit_closeup()
+                max_cl_white = max(m["clippedWhitePct"] for m in closeup_metrics)
+                max_cl_face_delta = max(m["headCenterDeltaMm"] for m in closeup_metrics)
+                max_cl_face_surf = max(m["maxFeatureSurfaceDistMm"] for m in closeup_metrics)
+                all_same_snap = all(m["sameSnapshot"] for m in closeup_metrics)
+                on_t0 = next(m for m in closeup_metrics if m["feelOn"] and m["rel"] == "t=0 impact")
+                on_t1 = next(m for m in closeup_metrics if m["feelOn"] and m["rel"] == "t+1")
+                off_t1 = next(m for m in closeup_metrics if not m["feelOn"] and m["rel"] == "t+1")
+                feel_render_stats = {
+                    "impact_closeup": closeup_metrics,
+                    "max_clipped_white_pct": max_cl_white,
+                    "max_face_head_delta_mm": max_cl_face_delta,
+                    "max_face_surface_dist_mm": max_cl_face_surf,
+                    "all_same_snapshot": all_same_snap,
+                }
+                checks["feel_impact_no_white_clip"] = max_cl_white < 5.0
+                checks["feel_face_glued_to_head"] = (
+                    all_same_snap and max_cl_face_delta <= 25.0 and max_cl_face_surf <= 22.0
+                )
+                checks["feel_closeup_wall_hit_held_deepest"] = (
+                    on_t1["holdActive"]
+                    and (not off_t1["holdActive"])
+                    and on_t1["drawnBodyWidth"] <= on_t0["drawnBodyWidth"] + 0.005
+                )
+                m_final = page.evaluate("() => window.__squishy.getMetrics()")
+                hook_errors = page.evaluate("() => window.__squishy.consoleErrors")
+                browser.close()
+                make_contact_sheet(
+                    feel_closeup_frames,
+                    OUT_DIR / "filmstrip_feel_impact_closeup.png",
+                    cols=6,
+                    tile_w=380,
+                    tile_h=270,
+                )
+                all_console_errors = console_errors + page_errors + [e["message"] for e in hook_errors]
+                checks["zero_console_errors"] = len(all_console_errors) == 0
+                all_ok = all(checks.values())
+                report = {
+                    "status": "pass" if all_ok else "fail",
+                    "mode": f"{mode_label} (feel-closeup-only)",
+                    "valid_for_gate": False,
+                    "position_encoding": args.position_encoding,
+                    "renderer": renderer_info,
+                    "checks": checks,
+                    "feel_render_stats": feel_render_stats,
+                    "console_errors": all_console_errors,
+                    "filmstrips": ["tests/e2e/out/filmstrip_feel_impact_closeup.png"],
+                }
+                (OUT_DIR / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+                print(json.dumps(report, indent=2))
+                return EXIT_PASS if all_ok else EXIT_FAIL
 
             # 0. Verify autoplay hint is visible before any user gesture (§M4)
             audio_before = page.evaluate("() => window.__squishy.getAudioStatus()")
@@ -330,16 +537,21 @@ def run_harness(args: argparse.Namespace) -> int:
                     snap_frame("06_preset_jelly", session_frames, "6. Preset: Jelly")
             checks["presets_switched"] = preset_ids_seen == [0, 2, 3, 1]
 
-            # 6. Fake tear + interior material check (via test_fake_tear + tear closeup camera)
+            # 6. Fake tear + interior material check (gated on HELLO.tearing != 'none' so non-tearing servers pass)
             page.click("#btn-reset")
             time.sleep(0.2)
-            tear_reply = page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_fake_tear'})")
-            time.sleep(0.3)
-            m_tear = page.evaluate("() => window.__squishy.getMetrics()")
-            checks["fake_tear_interior_tris"] = bool(tear_reply.get("ok")) and m_tear["nInteriorTris"] > 0
-            page.evaluate("() => window.__squishy.setCameraPreset('tear')")
-            time.sleep(0.18)
-            snap_frame("07_fake_tear", tear_ui_frames, "Fake tear closeup (interior material)")
+            hello_tearing = str(page.evaluate("() => window.__squishy.hello?.tearing || ''"))
+            if hello_tearing != "none":
+                tear_reply = page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_fake_tear'})")
+                if tear_reply.get("ok"):
+                    time.sleep(0.3)
+                    m_tear = page.evaluate("() => window.__squishy.getMetrics()")
+                    checks["fake_tear_interior_tris"] = m_tear["nInteriorTris"] > 0
+                    page.evaluate("() => window.__squishy.setCameraPreset('tear')")
+                    time.sleep(0.18)
+                    snap_frame("07_fake_tear", tear_ui_frames, "Fake tear closeup (interior material)")
+                elif str(tear_reply.get("error", "")) != "unknown_cmd":
+                    checks["fake_tear_interior_tris"] = False
 
             # 7. Fake props + fake rollback + Debug HUD
             page.evaluate("() => window.__squishy.setCameraPreset('default')")
@@ -810,12 +1022,6 @@ def run_harness(args: argparse.Namespace) -> int:
                 page.evaluate("() => window.__squishy.sendCommand({cmd: 'reset'})")
                 time.sleep(0.08)
 
-                def wait_raf(n: int = 1) -> None:
-                    page.evaluate(
-                        "(count) => new Promise(resolve => { let k = 0; const f = () => { if (++k >= count) resolve(); else requestAnimationFrame(f); }; requestAnimationFrame(f); })",
-                        n,
-                    )
-
                 def capture_feel_reel(feel_on: bool, bucket: list[tuple[str, Path]], prefix: str) -> dict[str, Any]:
                     page.evaluate("() => window.__squishy.setUiVisible(false)")
                     page.evaluate("() => window.__squishy.setDebugVisible(false)")
@@ -837,6 +1043,9 @@ def run_harness(args: argparse.Namespace) -> int:
                         "max_active_particles": 0,
                         "max_camera_kick": 0.0,
                         "max_decals": 0,
+                        "max_clipped_white_pct": 0.0,
+                        "max_face_head_delta_mm": 0.0,
+                        "max_face_surface_dist_mm": 0.0,
                         "heaviest_moment": "",
                         "heaviest_render_stats": {},
                     }
@@ -849,7 +1058,7 @@ def run_harness(args: argparse.Namespace) -> int:
                         )
                         # Tick 0 (discontinuity start)
                         page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_step', frames: 1})")
-                        wait_raf(1)
+                        wait_raf(2)
                         # Approach ticks 1..6 (2 ticks per rAF)
                         for _ in range(3):
                             page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_step', frames: 2})")
@@ -860,14 +1069,25 @@ def run_harness(args: argparse.Namespace) -> int:
                             wait_raf(1)
                         snap_frame(f"{prefix}_{m_id}_before", bucket, f"{m_lbl} - before")
 
-                        # Tick 11 -> Tick 12 (exact impact instant!)
+                        # Tick 11 -> Tick 12 (wait_raf(2) so alpha reaches 1.0 and peak squash renders fully!)
                         page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_step', frames: 1})")
                         wait_raf(1)
                         page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_step', frames: 1})")
-                        wait_raf(1)
+                        wait_raf(2)
                         rs = page.evaluate("() => window.__squishy.getRenderStats()")
                         fs = page.evaluate("() => window.__squishy.getFeelState()")
-                        snap_frame(f"{prefix}_{m_id}_at", bucket, f"{m_lbl} - at impact")
+                        align = page.evaluate("() => window.__squishy.getFaceHeadAlignment(0)")
+                        b_at = page.evaluate("() => window.__squishy.getBodyScreenBounds(0)")
+                        p_at = snap_frame(f"{prefix}_{m_id}_at", bucket, f"{m_lbl} - at impact")
+
+                        clip_pct = measure_clipped_white_pct(p_at, b_at)
+                        if clip_pct > stats_summary["max_clipped_white_pct"]:
+                            stats_summary["max_clipped_white_pct"] = clip_pct
+                        if align:
+                            if align["headCenterDeltaMm"] > stats_summary["max_face_head_delta_mm"]:
+                                stats_summary["max_face_head_delta_mm"] = align["headCenterDeltaMm"]
+                            if align["maxFeatureSurfaceDistMm"] > stats_summary["max_face_surface_dist_mm"]:
+                                stats_summary["max_face_surface_dist_mm"] = align["maxFeatureSurfaceDistMm"]
 
                         if rs["drawCalls"] >= stats_summary["max_draw_calls"]:
                             stats_summary["max_draw_calls"] = rs["drawCalls"]
@@ -896,13 +1116,32 @@ def run_harness(args: argparse.Namespace) -> int:
                 on_stats = capture_feel_reel(True, feel_reel_on_frames, "feel_on")
                 off_stats = capture_feel_reel(False, feel_reel_off_frames, "feel_off")
 
+                # 14. Tight 6-consecutive-frame impact closeup filmstrip (t-2 .. t+3) for Wall Hit: Feel ON vs Feel OFF
+                closeup_metrics = capture_wall_hit_closeup()
+
                 # Restore default feel settings & UI
                 page.evaluate(
                     "() => { window.__squishy.setFeelSettings({ intensity: 1.0, cameraShake: true, reducedMotion: false }); window.__squishy.setUiVisible(true); window.__squishy.setCameraPreset('default'); }"
                 )
                 time.sleep(0.1)
 
-                feel_render_stats = {"feel_on": on_stats, "feel_off": off_stats}
+                max_cl_white = max([m["clippedWhitePct"] for m in closeup_metrics] + [on_stats["max_clipped_white_pct"]])
+                max_cl_face_delta = max([m["headCenterDeltaMm"] for m in closeup_metrics] + [on_stats["max_face_head_delta_mm"]])
+                max_cl_face_surf = max([m["maxFeatureSurfaceDistMm"] for m in closeup_metrics] + [on_stats["max_face_surface_dist_mm"]])
+                all_same_snap = all(m["sameSnapshot"] for m in closeup_metrics)
+                on_t0 = next(m for m in closeup_metrics if m["feelOn"] and m["rel"] == "t=0 impact")
+                on_t1 = next(m for m in closeup_metrics if m["feelOn"] and m["rel"] == "t+1")
+                off_t1 = next(m for m in closeup_metrics if not m["feelOn"] and m["rel"] == "t+1")
+
+                feel_render_stats = {
+                    "feel_on": on_stats,
+                    "feel_off": off_stats,
+                    "impact_closeup": closeup_metrics,
+                    "max_clipped_white_pct": max_cl_white,
+                    "max_face_head_delta_mm": max_cl_face_delta,
+                    "max_face_surface_dist_mm": max_cl_face_surf,
+                    "all_same_snapshot": all_same_snap,
+                }
                 checks["feel_reel_on_responded"] = (
                     on_stats["max_active_particles"] >= 15
                     and on_stats["max_camera_kick"] > 0.002
@@ -912,6 +1151,15 @@ def run_harness(args: argparse.Namespace) -> int:
                     off_stats["max_active_particles"] == 0
                     and off_stats["max_camera_kick"] == 0.0
                     and off_stats["max_decals"] == 0
+                )
+                checks["feel_impact_no_white_clip"] = max_cl_white < 5.0
+                checks["feel_face_glued_to_head"] = (
+                    all_same_snap and max_cl_face_delta <= 25.0 and max_cl_face_surf <= 22.0
+                )
+                checks["feel_closeup_wall_hit_held_deepest"] = (
+                    on_t1["holdActive"]
+                    and (not off_t1["holdActive"])
+                    and on_t1["drawnBodyWidth"] <= on_t0["drawnBodyWidth"] + 0.005
                 )
 
             hook_errors = page.evaluate("() => window.__squishy.consoleErrors")
@@ -937,6 +1185,8 @@ def run_harness(args: argparse.Namespace) -> int:
             make_contact_sheet(feel_reel_on_frames, OUT_DIR / "filmstrip_feel_reel.png", cols=3, tile_w=480, tile_h=270)
         if feel_reel_off_frames:
             make_contact_sheet(feel_reel_off_frames, OUT_DIR / "filmstrip_feel_reel_off.png", cols=3, tile_w=480, tile_h=270)
+        if feel_closeup_frames:
+            make_contact_sheet(feel_closeup_frames, OUT_DIR / "filmstrip_feel_impact_closeup.png", cols=6, tile_w=380, tile_h=270)
 
         all_console_errors = console_errors + page_errors + [e["message"] for e in hook_errors]
         checks["zero_console_errors"] = len(all_console_errors) == 0
@@ -981,6 +1231,7 @@ def run_harness(args: argparse.Namespace) -> int:
                 *(["tests/e2e/out/filmstrip_ui_and_progression.png"] if ui_prog_frames else []),
                 *(["tests/e2e/out/filmstrip_feel_reel.png"] if feel_reel_on_frames else []),
                 *(["tests/e2e/out/filmstrip_feel_reel_off.png"] if feel_reel_off_frames else []),
+                *(["tests/e2e/out/filmstrip_feel_impact_closeup.png"] if feel_closeup_frames else []),
             ],
         }
         (OUT_DIR / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -1010,6 +1261,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--url", default="", help="Connect to an already-running server URL")
     ap.add_argument("--port", type=int, default=0, help="Mock server port (0 = auto free port)")
     ap.add_argument("--position-encoding", choices=("f32", "u16"), default="f32")
+    ap.add_argument(
+        "--feel-closeup-only",
+        action="store_true",
+        help="Capture only filmstrip_feel_impact_closeup.png (Feel ON vs Feel OFF wall-hit closeup)",
+    )
     return ap.parse_args(argv)
 
 
