@@ -900,3 +900,37 @@ New grids: `m1range`, `m1rangetimes`, `m1rangespeed`. Queue 9 (job
 come first (`runs/m1/range_wall_p48_<preset>.json`), then the price for
 T1 to T3 on a quiet GPU, then the timed and the gate sweeps of both sets.
 The rows of job J with 5% progress are in `range_wall_p48_share5_jelly.json`.
+
+### 2026-12-07, 12:25 UTC: state note (commit `3348063` on `main`, no push)
+
+What runs: job `m1-queue-9b` (`runs/jobs/m1-queue-9b/log.txt`). Its steps,
+in order, each resumable:
+
+1. Wall hits with the set `range`, both presets
+   (`runs/m1/range_wall_p48_<preset>.json`).
+2. The price of each guard set for T1 to T3, both presets, on a quiet GPU
+   (`runs/m1/guard_cost10q_<preset>_<test>.json`).
+3. `m1guardtimes1` and `m1rangetimes1` (timed).
+4. `m1guard1`, `m1range1`, `m1guardspeed1`, `m1rangespeed1` (gates).
+5. The landing, the flight and the prop with `guard`.
+6. `m1times` 1 to 3, `m1guardtimes` and `m1rangetimes` 2 and 3, `m1btimes`
+   2 and 3, `m1bgametimes` 1 to 3 (timed).
+7. Runs 2 and 3 of the gate grids, then the cap ladders of the springs.
+
+To hold the queue between two steps: make the file `.local/fable/GPU_HOLD`.
+To go on: remove it. To restart after a stop: start the same script under
+a new job name. Done steps are skipped.
+
+What to do when it ends:
+
+1. `python scripts/m1_report.py` for the gate tables. Put the verdict of
+   attempt 4 on `sim_p99` (the grid build) and the timed price of each
+   guard set into `docs/M1_RESULTS.md`, sections 2 and 4.1.
+2. Decide the default of the game by the timed rows: `GUARDS` in
+   `physics/game_settings.py` ("none", "guard" or "range").
+3. From `m1guardspeed` and `m1rangespeed` (three runs each): the highest
+   speed that passes every gate goes into `SPEED_CAP` and `LIMITS`.
+4. Section 6: replace the tables by the rows of `range` when both presets
+   are done. Section 7: the landing, the flight and the prop.
+5. The gate run of the E2E (a visible window, a quiet GPU):
+   `tests/server/e2e_nedo.py --headed`.
