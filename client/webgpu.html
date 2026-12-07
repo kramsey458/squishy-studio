@@ -108,6 +108,22 @@
         justify-content: center;
         margin-top: 12px;
       }
+      .webgpu-quiet-pill {
+        pointer-events: none;
+        position: fixed;
+        top: calc(56px + env(safe-area-inset-top, 0px));
+        right: calc(10px + env(safe-area-inset-right, 0px));
+        z-index: 26;
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: rgba(15, 23, 42, 0.78);
+        color: #cbd5e1;
+        border: 1px solid rgba(148, 163, 184, 0.28);
+        font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.01em;
+      }
       @media (max-width: 560px) {
         .hud-bottom {
           padding-bottom: calc(36px + env(safe-area-inset-bottom, 0px));
@@ -382,18 +398,23 @@
       </div>
     </div>
 
-    <!-- Honest notice when a device's GPU is too slow even at the lightest adaptation tier -->
-    <div id="webgpu-too-slow" class="overlay hidden" role="dialog" aria-label="Device too slow for WebGPU solver">
+    <!-- Quiet non-blocking notice when GPU load engages automatic slow-motion (never kicks the player out) -->
+    <div id="webgpu-auto-slowmo" class="webgpu-quiet-pill hidden" role="status" aria-live="polite">
+      Slow motion · GPU busy
+    </div>
+
+    <!-- Real GPU device-loss recovery overlay (shown only on actual WebGPU device loss, with one-click restart) -->
+    <div id="webgpu-device-lost" class="overlay hidden" role="dialog" aria-label="GPU device reset">
       <div class="overlay-card">
-        <div class="overlay-logo">GPU Too Slow</div>
-        <div id="webgpu-too-slow-detail" class="overlay-sub">
-          This device could not keep up with the experimental WebGPU neural solver. You can play Boop at full speed in the normal preview.
+        <div id="webgpu-device-lost-title" class="overlay-logo">GPU Reset</div>
+        <div id="webgpu-device-lost-detail" class="overlay-sub">
+          The GPU device was reset while another app was using it. Restarting the WebGPU solver...
         </div>
         <div class="webgpu-slow-actions">
-          <a id="webgpu-too-slow-link" class="primary-btn" href="./index.html" style="display: inline-block; text-decoration: none">
+          <button id="webgpu-device-lost-restart" class="primary-btn" type="button">Restart Solver</button>
+          <a id="webgpu-device-lost-link" class="action-btn" href="./index.html" style="display: inline-block; text-decoration: none">
             Open Normal Preview
           </a>
-          <button id="webgpu-too-slow-continue" class="action-btn" type="button">Keep trying anyway</button>
         </div>
       </div>
     </div>
@@ -433,9 +454,13 @@
           <span class="webgpu-ro-k">Tick p95</span>
           <span id="wgpu-ro-p95" class="webgpu-ro-v" data-field="tick_ms_p95">--</span>
         </div>
-        <div class="webgpu-ro-row span-2">
+        <div class="webgpu-ro-row">
           <span class="webgpu-ro-k">Frames/s</span>
           <span id="wgpu-ro-fps" class="webgpu-ro-v" data-field="fps">--</span>
+        </div>
+        <div class="webgpu-ro-row">
+          <span class="webgpu-ro-k">Render</span>
+          <span id="wgpu-ro-scale" class="webgpu-ro-v" data-field="render_scale">100%</span>
         </div>
       </div>
     </aside>

@@ -28,6 +28,9 @@ import {
   ANCHOR_ORDER,
   ROOM_MAX,
   ROOM_MIN,
+  WEBGPU_ADAPT_TIERS,
+  WebGpuAdaptiveController,
+  WebGpuPort,
   WebGpuProtocolSession,
 } from "../../client/src/webgpu/webgpu_hub.js";
 
@@ -466,4 +469,92 @@ test("wire validation enforces version 4002, malformed 4004, and non-finite inpu
   });
   assert.equal(sess.enqueueRaw(badRay).closeCode, null);
   assert.equal(sess._queued.length, 0);
+});
+
+test("WEBGPU_ADAPT_TIERS uses direct dispatch only, degrades gracefully without kick-out, and recovers up", () => {
+  assert.ok(WEBGPU_ADAPT_TIERS.length >= 6);
+  let prevScale = 1.0;
+  for (const tier of WEBGPU_ADAPT_TIERS) {
+    assert.equal(tier.minIters, 0, `${tier.name} must avoid D3D12 indirect adaptive-K`);
+    assert.ok(Math.abs(tier.dt - 1 / 300) < 1e-9);
+    assert.ok(tier.renderScale <= prevScale + 1e-9);
+    prevScale = tier.renderScale;
+  }
+  const lastTier = WEBGPU_ADAPT_TIERS[WEBGPU_ADAPT_TIERS.length - 1];
+  assert.equal(lastTier.autoSlowMo, true);
+  assert.ok(lastTier.renderScale < 0.7);
+
+  // Cold-boot warmup ignores mild startup jitter
+  const ctrl = new WebGpuAdaptiveController({ warmupTicks: 10 });
+  for (let i = 0; i < 10; i++) {
+    assert.equal(ctrl.observeTick(24.0, 12.0).changed, false);
+  }
+  assert.equal(ctrl.tierIndex, 0);
+
+  // Sustained load steps down cleanly through iterations -> renderScale -> autoSlowMo
+  for (let i = 0; i < 60; i++) {
+    ctrl.observeTick(42.0, 35.0);
+  }
+  assert.equal(ctrl.tierIndex, WEBGPU_ADAPT_TIERS.length - 1);
+  assert.equal(ctrl.inAutoSlowMo, true);
+  assert.ok(ctrl.renderScale < 0.7);
+
+  // Perf windows NEVER kick out even at low real-time ratio
+  for (let w = 0; w < 10; w++) {
+    const kick = ctrl.observePerfWindow({ elapsedSec: 1.0, realtimeRatio: 0.35, ticksPerSec: 12.0 });
+    assert.equal(kick, false);
+  }
+  assert.equal(ctrl.tooSlowTriggered, false);
+
+  // Removing load climbs back up even with occasional single-tick jitter
+  for (let i = 0; i < 600; i++) {
+    const jitter = (i % 25 === 0) ? 29.0 : 8.5;
+    ctrl.observeTick(jitter, 6.0);
+  }
+  assert.ok(ctrl.tierIndex <= 2, `expected recovery to 60Hz tier, got T${ctrl.tierIndex}`);
+  assert.equal(ctrl.inAutoSlowMo, false);
+});
+
+test("WebGpuPort device-loss handler auto-recovers and falls back to one-click manual restart", async () => {
+  // Construct a lightweight instance without running _boot() (no real GPU needed in Node)
+  const port = Object.create(WebGpuPort.prototype);
+  const events = [];
+  port._emit = (data) => events.push(data);
+  port._running = true;
+  port._recovering = false;
+  port._deviceLostWaitingUser = false;
+  port.deviceLossCount = 0;
+  port.adapterName = "Mock GPU";
+  port.liveGen = 1;
+  port.booted = true;
+  port.pageHidden = false;
+  let loopStarted = 0;
+  port._startLoop = () => { loopStarted += 1; };
+
+  // 1) First loss: auto-recovery fails -> emits plain can_restart=true prompt
+  let attempt = 0;
+  port._recreateDeviceAndRestore = async () => {
+    attempt += 1;
+    if (attempt === 1) throw new Error("GPU driver still resetting");
+    port.solver = { useF16: true };
+    return { restoredState: true, tier: WEBGPU_ADAPT_TIERS[1] };
+  };
+
+  await port._handleDeviceLost({ reason: "unknown", message: "DXGI_ERROR_DEVICE_RESET" });
+  assert.equal(port.deviceLossCount, 1);
+  assert.equal(port._deviceLostWaitingUser, true);
+  assert.equal(loopStarted, 0);
+  const promptEvt = events[events.length - 1];
+  assert.equal(promptEvt.t, "device_lost");
+  assert.equal(promptEvt.recovering, false);
+  assert.equal(promptEvt.can_restart, true);
+
+  // 2) User clicks Restart -> _restartFromUser succeeds and resumes loop
+  await port._restartFromUser();
+  assert.equal(port._deviceLostWaitingUser, false);
+  assert.equal(loopStarted, 1);
+  const recEvt = events[events.length - 1];
+  assert.equal(recEvt.t, "device_recovered");
+  assert.equal(recEvt.restored_state, true);
+  assert.equal(recEvt.adapt_tier, 1);
 });
