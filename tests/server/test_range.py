@@ -72,7 +72,7 @@ def test_hello_reports_limits_and_the_range() -> None:
     assert lim["body_speed_max_mps"] >= 40.0
     assert lim["prop_speed_max_mps"] > 0.0 and lim["prop_mass_max_kg"] > 0.0
     rng = hello["range"]
-    assert rng["signs_m"][:6] == [10, 25, 50, 100, 250, 500]
+    assert rng["signs_m"] == [10, 25, 50, 100, 150, 250, 400, 600, 1000]
     assert set(rng["measures"]) == set(RW.MEASURES)
     assert "fan" in rng["objects"] and "bouncer" in rng["objects"]
     assert core.scene_payload()["range"]["on"] is False
@@ -274,3 +274,54 @@ def test_a_landing_at_speed_keeps_boop_whole(speed: float) -> None:
                 whole = True
                 break
     assert whole
+
+
+def test_slingshot_levels_give_their_exit_speed() -> None:
+    r = _Rig()
+    r.step(2)
+    lv = r.rw.levels_json(r.rw._mass_kg)
+    assert abs(lv["launch_speed_max_mps"] - RW.LAUNCH_V1_MPS) < 1e-6
+    # the band that gives it: F * L / 2 = m v^2 / 2
+    assert abs(lv["band_force_n"] * RW.PULL_LENGTH_M - r.rw._mass_kg * RW.LAUNCH_V1_MPS**2) < 1.0
+    out = r.cmd("range_launch", {"dir": [1.0, 1.0], "pull": 1.0})
+    assert out.ok and out.result["launched"]
+    assert abs(out.result["speed_mps"] - RW.LAUNCH_V1_MPS) < 0.01
+    assert r.rw.phase == "flight"
+    vx = float(r.m @ r.body.vel[:, 0].astype(np.float64)) / float(r.m.sum())
+    assert abs(vx - RW.LAUNCH_V1_MPS * math.cos(math.radians(45.0))) < 0.3
+    # the top level is the speed that HELLO reports as the limit
+    assert r.cmd("range_levels", {"launch_power_level": 99, "glide_level": 3, "bounce_level": 2}).ok
+    lv = r.rw.levels_json(r.rw._mass_kg)
+    assert lv["launch_power_level"] == RW.LEVEL_MAX
+    assert abs(lv["launch_speed_max_mps"] - RW.BODY_SPEED_MAX_MPS) < 1e-6
+    assert lv["glide_area_m2"] > RW.GLIDE_AREA_M2 and lv["lane_spring_share"] > 0.0
+    # a launch only from the room
+    assert not r.cmd("range_launch", {"dir": [1.0, 0.5], "pull": 1.0}).ok
+
+
+def test_a_run_under_two_metres_is_no_run() -> None:
+    r = _Rig()
+    r.step(2)
+    best0 = dict(r.rw.best)
+    assert r.cmd("range_launch", {"dir": [1.0, 0.2], "pull": 0.12}).ok  # about 1.4 m/s: it stays in the room
+    for _ in range(600):
+        r.step(1)
+        if r.rw.phase == "room" and r.rw.run is None and r.frame > 10:
+            break
+    assert r.rw.phase == "room"
+    assert r.rw.best == best0 and r.rw.last_run is None and r.rw.runs_done == 0
+    r.step(2)
+    v = (r.m @ r.body.vel.astype(np.float64)) / float(r.m.sum())
+    assert float(np.linalg.norm(v)) < 1.0  # Boop is back, standing
+    kinds = [e.a for e in r.events if e.type == RW.EV_RANGE]
+    assert RW.RANGE_EV_VOID in kinds
+
+
+def test_the_sprung_lane_only_acts_on_the_lane() -> None:
+    rw = RW.RangeWorld(np.array([-1.2, 0.0, -0.8]), np.array([1.2, 1.5, 0.8]))
+    rw.on = True
+    assert rw.surface_params(0.5, 0.8, 5.0) == (0.5, 0.8)  # level 1: a plain floor
+    rw.levels["bounce_level"] = 6
+    e, f = rw.surface_params(0.5, 0.8, 5.0)
+    assert e > 0.5 and f < 0.8
+    assert rw.surface_params(0.5, 0.8, 0.0) == (0.5, 0.8)  # in the room: no change

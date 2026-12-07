@@ -4280,6 +4280,8 @@ class ToyBackend(PhysicsBackend):
         splat_k = params["splat_k"]
 
         cx_b, cy_b, cz_b = float(centers[n_p, 0]), float(centers[n_p, 1]), float(centers[n_p, 2])
+        if self._range.on:  # a sprung lane surface (the Range's bounce level)
+            restit, fric = self._range.surface_params(restit, fric, cx_b)
         r_min = self._room_min
         r_max = self._room_max
         # Generous reach so even a violently stretched / shaken limb never bypasses room containment

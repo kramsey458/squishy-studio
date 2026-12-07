@@ -890,7 +890,7 @@ physics are exactly as before.
 | `range.air` | air density (kg/m³) and the flat-plate pressure coefficient of the air model |
 
 The lane: the floor, the left wall and the lane sides z = `room.min[2]` and
-z = `room.max[2]` go on along the whole lane. The ceiling is only over the room.
+z = `room.max[2]` go on along the whole lane. The ceiling (plane 1) is open (sky) while the Range is on.
 The right wall (§2.9 plane 3) is open while the Range is on.
 
 ### 9.2 `SCENE.range`

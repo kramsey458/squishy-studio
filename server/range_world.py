@@ -140,9 +140,31 @@ BOUNCER = {
 }
 OBJECT_KINDS = {"fan": FAN, "bouncer": BOUNCER}
 
+# Upgrades: one number each (1 to LEVEL_MAX), each a real physical quantity. The economy sets them with
+# the command `range_levels` (docs/PROTOCOL.md section 9.3).
+LEVEL_MAX = 10
+# Launch: a slingshot band. A linear band that pulls with F at its full stretch PULL_LENGTH_M stores
+# F * PULL_LENGTH_M / 2 and gives it to Boop: v = sqrt(F * PULL_LENGTH_M / m). The exit speed at full pull
+# goes from LAUNCH_V1_MPS (level 1) to LAUNCH_VMAX_MPS (the top level, the highest speed that passes G4).
+PULL_LENGTH_M = 0.6
+LAUNCH_V1_MPS = 12.0
+LAUNCH_VMAX_MPS = 40.0
+LAUNCH_ANGLE_MIN_DEG = 5.0
+LAUNCH_ANGLE_MAX_DEG = 80.0
+PULL_MIN = 0.08  # a shorter pull is no launch
+# Glide: membrane area +15 % of level 1 per level and its lift to drag +0.5 per level (a bigger and
+# better-made skin, like the step from a beginner's wing suit to a big one).
+GLIDE_AREA_STEP = 0.15
+GLIDE_LD_STEP = 0.5
+# Bounce: a sprung lane surface (like a sprung gym floor). The lane gives back this share of the speed
+# that Boop's own material loses at a hit, and its friction drops by the same share (longer skips).
+BOUNCE_SHARE_STEP = 0.06
+VOID_RUN_M = 2.0  # a run shorter than this is no run: no card, no best, Boop goes back at once
+
 RANGE_EV_START = 1
 RANGE_EV_END = 2
 RANGE_EV_BOUNCE = 3
+RANGE_EV_VOID = 4  # a run under VOID_RUN_M: Boop goes back
 
 RANGE_COMMANDS = frozenset({
     "range",
@@ -153,9 +175,11 @@ RANGE_COMMANDS = frozenset({
     "range_remove",
     "range_clear",
     "range_restore",
+    "range_launch",
+    "range_levels",
 })
 
-# Room planes that the open range changes: 1 ceiling (only over the room), 3 right wall (gone).
+# Room planes that the open range changes: 1 ceiling (open sky, also over the room), 3 right wall (gone).
 # The floor, the left wall and the back and front walls (the sides of the lane) stay at every x.
 OPEN_PLANES = frozenset({1, 3})
 
@@ -240,6 +264,10 @@ class RangeWorld:
         self.last_run: dict[str, Any] | None = None
         self.best: dict[str, float] = {}
         self.runs_done = 0
+        self.levels: dict[str, int] = {"launch_power_level": 1, "glide_level": 1, "bounce_level": 1}
+        self._void_reset = False
+        self._mass_kg = 5.76  # Boop's mass; set from the asset
+        self._w_com: np.ndarray | None = None
         self._next_run_id = 1
         self.scene_dirty = False
         self.events: list[Any] = []
@@ -299,6 +327,7 @@ class RangeWorld:
         self._G = np.ascontiguousarray((wn / m64[None, :]).T, dtype=np.float32)  # (N, P): accel = G @ F_k
         self._acc_air = np.zeros((len(m64), 3), dtype=np.float32)
         self._w_com = np.asarray(asset.Wm_norm_T[asset.n_part_clusters], dtype=np.float64)
+        self._mass_kg = float(np.sum(np.asarray(asset.vert_mass, dtype=np.float64)))
         self._w_com32 = np.ascontiguousarray(asset.Wm_norm_T[asset.n_part_clusters], dtype=np.float32)
         # Mass of the vertex goals that follow each cluster goal centre (per preset). A pose offset
         # dc gives the net force k * (colw @ dc); colw is not the cluster mass (the goals blend clusters
@@ -324,19 +353,65 @@ class RangeWorld:
     def open(self) -> bool:
         return self.on
 
+    # ------------------------------------------------------------------
+    # Upgrade levels in real units
+    # ------------------------------------------------------------------
+
+    def launch_speed_max(self) -> float:
+        """Exit speed (m/s) of a full pull at the launch level."""
+        lv = self.levels["launch_power_level"]
+        return LAUNCH_V1_MPS * (LAUNCH_VMAX_MPS / LAUNCH_V1_MPS) ** ((lv - 1) / (LEVEL_MAX - 1))
+
+    def band_force_n(self, mass_kg: float) -> float:
+        """The band's pull at full stretch that gives that exit speed: F = m v^2 / L."""
+        v = self.launch_speed_max()
+        return mass_kg * v * v / PULL_LENGTH_M
+
+    def glide_area_m2(self) -> float:
+        return GLIDE_AREA_M2 * (1.0 + GLIDE_AREA_STEP * (self.levels["glide_level"] - 1))
+
+    def glide_ld(self) -> float:
+        return GLIDE_LD + GLIDE_LD_STEP * (self.levels["glide_level"] - 1)
+
+    def lane_spring_share(self) -> float:
+        return BOUNCE_SHARE_STEP * (self.levels["bounce_level"] - 1)
+
+    def surface_params(self, restitution: float, friction: float, com_x: float) -> tuple[float, float]:
+        """Restitution and friction of the room planes for a body whose centre is at com_x.
+
+        On the lane (past the open wall) a sprung surface gives back part of the speed that the
+        material loses, and slides better. In the room, and at bounce level 1, nothing changes.
+        """
+        s = self.lane_spring_share()
+        if not self.on or s <= 0.0 or com_x <= self.open_x:
+            return restitution, friction
+        return restitution + (1.0 - restitution) * s, friction * (1.0 - s)
+
+    def levels_json(self, mass_kg: float) -> dict[str, Any]:
+        return {
+            **self.levels,
+            "level_max": LEVEL_MAX,
+            "launch_speed_max_mps": round(self.launch_speed_max(), 2),
+            "band_force_n": round(self.band_force_n(mass_kg), 1),
+            "pull_length_m": PULL_LENGTH_M,
+            "glide_area_m2": round(self.glide_area_m2(), 4),
+            "glide_lift_to_drag": round(self.glide_ld(), 2),
+            "lane_spring_share": round(self.lane_spring_share(), 3),
+        }
+
     def room_plane_hits(self, plane_id: int, pos: np.ndarray, hit_idx: np.ndarray) -> np.ndarray:
         """The vertices that a room plane still holds when the right wall is open."""
         if plane_id == 3:
             return hit_idx[:0]
-        if plane_id == 1:  # the ceiling exists only over the room
-            return hit_idx[pos[hit_idx, 0] <= self.open_x]
+        if plane_id == 1:  # open sky: a launch from the room may go higher than the room
+            return hit_idx[:0]
         return hit_idx
 
     def prop_plane_active(self, plane_id: int, prop_pos: np.ndarray) -> bool:
         if plane_id == 3:
             return False
         if plane_id == 1:
-            return float(prop_pos[0]) <= self.open_x
+            return False
         return True
 
     def contact_box(self, room_min: np.ndarray, room_max: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -461,6 +536,12 @@ class RangeWorld:
         """Pose levels, the tick's air force and the steering couple (Range on only)."""
         self.events = []
         self.set_room(tb._room_min, tb._room_max)
+        if self._void_reset:
+            self._void_reset = False
+            if self.on:
+                self.reset_body(tb)
+                self.spread = 0.0
+                self.tuck = 0.0
         self._steer_active = False
         self.last_split = 1
         if not self.on or not tb._bodies or dt_tick <= 0.0:
@@ -538,10 +619,10 @@ class RangeWorld:
         belly_down = min(1.0, max(0.0, -float(front @ up)) / 0.7)  # full lift within 45 deg of belly down
         ldir = up - float(up @ u) * u  # square to the flight path, in the vertical plane
         ln = float(np.linalg.norm(ldir))
-        lift = 0.5 * RHO_AIR * sp * sp * GLIDE_AREA_M2 * GLIDE_CL * float(self.spread) * belly_down
+        lift = 0.5 * RHO_AIR * sp * sp * self.glide_area_m2() * GLIDE_CL * float(self.spread) * belly_down
         if ln < 0.2 or lift <= 0.0:  # flying straight up or down: no glide
             return
-        f = lift * (ldir / ln) - (lift / GLIDE_LD) * u
+        f = lift * (ldir / ln) - (lift / self.glide_ld()) * u
         mass = float(np.sum(asset.vert_mass))
         assert self._acc_air is not None
         self._acc_air += (f / mass).astype(np.float32)[None, :]
@@ -883,6 +964,15 @@ class RangeWorld:
             return
         run.end = why
         meas = run.measures()
+        if meas["distance_m"] < VOID_RUN_M and why != "tap":
+            # No run: no card, no best. Boop goes back to the room at the start of the next tick.
+            self.phase = "room"
+            self.hold = False
+            self.run = None
+            self._void_reset = True
+            self.scene_dirty = True
+            self._event(RANGE_EV_VOID, run.run_id, com, vcom, meas["distance_m"])
+            return
         records = []
         for k, v in meas.items():
             if v > self.best.get(k, -1.0):
@@ -913,7 +1003,7 @@ class RangeWorld:
     def hello(self) -> dict[str, Any]:
         return {
             "open_x": round(self.open_x, 4),
-            "signs_m": [10, 25, 50, 100, 250, 500, 1000],
+            "signs_m": [10, 25, 50, 100, 150, 250, 400, 600, 1000],
             "measures": list(MEASURES),
             "objects": {
                 "fan": {"radius": FAN["radius"], "height": FAN["height"], "w0": FAN["w0"]},
@@ -937,6 +1027,7 @@ class RangeWorld:
             "objects": [o.to_json() for o in sorted(self.objects.values(), key=lambda o: o.oid)],
             "best": dict(self.best),
             "runs": self.runs_done,
+            "levels": self.levels_json(self._mass_kg),
         }
         if self.run is not None:
             out["run"] = {"id": self.run.run_id}
@@ -1048,11 +1139,54 @@ class RangeWorld:
                 return True, None, {"on": False}, True
             self.scene_dirty = True
             return True, None, {"on": self.on}, False
-        if not self.on and cmd not in ("range_restore", "range_place", "range_remove", "range_clear"):
+        if not self.on and cmd not in ("range_restore", "range_place", "range_remove", "range_clear", "range_levels"):
             return False, "range", {}, False
         if cmd == "range_hold":
             self.hold = bool(args.get("on", False)) and self.phase == "flight"
             return True, None, {"hold": self.hold}, False
+        if cmd == "range_launch":
+            # The slingshot: dir = [x, y] (any length, toward +x and up), pull = 0..1 of the full stretch
+            d = args.get("dir")
+            pull = args.get("pull")
+            if (
+                self.phase != "room"
+                or not tb._bodies
+                or self._w_com is None
+                or not isinstance(d, list)
+                or len(d) != 2
+                or not all(isinstance(c, (int, float)) and not isinstance(c, bool) for c in d)
+                or not isinstance(pull, (int, float))
+                or isinstance(pull, bool)
+            ):
+                return False, "range", {}, False
+            pull = float(pull)
+            if not math.isfinite(pull) or pull < PULL_MIN:
+                return True, None, {"launched": False}, False
+            pull = min(1.0, pull)
+            ang = math.degrees(math.atan2(float(d[1]), float(d[0])))
+            if not math.isfinite(ang):
+                return False, "range", {}, False
+            ang = max(LAUNCH_ANGLE_MIN_DEG, min(LAUNCH_ANGLE_MAX_DEG, ang))
+            speed = self.launch_speed_max() * pull  # a linear band: the exit speed grows with the pull
+            a = math.radians(ang)
+            v = np.array([speed * math.cos(a), speed * math.sin(a), 0.0], dtype=np.float32)
+            body = tb._bodies[0]
+            body.vel[:] = v[None, :]
+            body.dazed_timer = max(body.dazed_timer, 0.4)
+            tb._last_external_action_time = tb._last_sim_time
+            com = self._w_com @ body.pos.astype(np.float64)
+            self._start_run(com, v.astype(np.float64), float(tb._last_sim_time))
+            return True, None, {"launched": True, "speed_mps": round(speed, 2), "angle_deg": round(ang, 1)}, False
+        if cmd == "range_levels":
+            for k in self.levels:
+                v = args.get(k)
+                if v is None:
+                    continue
+                if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(float(v)):
+                    return False, "range", {}, False
+                self.levels[k] = int(max(1, min(LEVEL_MAX, round(float(v)))))
+            self.scene_dirty = True
+            return True, None, {"levels": self.levels_json(self._mass_kg)}, False
         if cmd == "range_end":
             if self.phase == "flight" and self.run is not None:
                 body = tb._bodies[0]
