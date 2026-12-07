@@ -77,6 +77,27 @@ CHARGED_THROW: dict[str, Any] = {
     "marker_kind": MARKER_CHARGE,
 }
 
+# The size of a thrown prop, set by the player (the owner, 2026-12-07: "i now ball can control
+# force but size would be nice"). A scale factor of the prop's own radius (a box: its half
+# sides). The mass grows with the cube of the scale (the same density), so a big ball hits
+# like a big ball. 1 is the prop of before. 0.25 makes a ball a marble (3.2 cm). No felt cap
+# (docs/MVP.md): the limits are safety limits of the stand-in. Below 0.25 the smallest props
+# are smaller than the contact floor of Boop's points (1.5 cm). The largest size of each kind
+# is the largest size that the stand-in survives at 30 to 400 m/s in all four materials,
+# less one or two runs at the edge of the stretch rule: a ball 4 (a boulder 0.52 m wide,
+# more than one and a half times Boop's height), a bowling ball 3 (0.57 m wide), a crate 2
+# (0.34 m wide: from 3 its corners overstretch Jelly's skin). The runs at the edge are in
+# docs/worklog/room-tune.md. The live room also limits the radius (``prop_scale_for_room``).
+# Measured: tests/server/measure_room_tune.py.
+PROP_SIZE_MIN: float = 0.25
+PROP_SIZE_MAX_BY_KIND: dict[int, float] = {0: 4.0, 1: 2.0, 2: 3.0}
+PROP_SIZE_MAX: float = max(PROP_SIZE_MAX_BY_KIND.values())
+# A prop's radius may be at most this share of the smaller of the room's height and depth.
+PROP_ROOM_SHARE: float = 0.45
+CHARGED_THROW["prop_size"] = [PROP_SIZE_MIN, PROP_SIZE_MAX]
+for _p in CHARGED_THROW["props"]:
+    _p["size_max"] = PROP_SIZE_MAX_BY_KIND[int(_p["kind"])]
+
 TAP_S: float = float(CHARGED_THROW["tap_s"])
 RAMP_S: float = float(CHARGED_THROW["ramp_s"])
 HOLD_RADIUS_M: float = float(CHARGED_THROW["hold_radius_m"])
@@ -93,7 +114,27 @@ def hello_info() -> dict[str, Any]:
     """The constants for ``HELLO.charged_throw`` (a copy)."""
     out = dict(CHARGED_THROW)
     out["props"] = [dict(p) for p in CHARGED_THROW["props"]]
+    out["prop_size"] = list(CHARGED_THROW["prop_size"])
     return out
+
+
+def prop_scale_for_room(
+    scale: float, base_radius: float, room_min: np.ndarray, room_max: np.ndarray, kind: int | None = None
+) -> float:
+    """The player's prop size, held inside the safety limits and inside the live room.
+
+    ``base_radius`` is the prop's own outer radius at scale 1 (a box: its largest half side).
+    ``kind`` picks the largest size of that prop kind (``PROP_SIZE_MAX_BY_KIND``).
+    """
+    s = float(scale)
+    if not math.isfinite(s) or s <= 0.0:
+        return 1.0
+    s_max = PROP_SIZE_MAX_BY_KIND.get(int(kind), PROP_SIZE_MAX) if kind is not None else PROP_SIZE_MAX
+    s = min(s_max, max(PROP_SIZE_MIN, s))
+    room = float(min(room_max[1] - room_min[1], room_max[2] - room_min[2]))
+    if base_radius > 1e-6 and room > 0.0:
+        s = min(s, PROP_ROOM_SHARE * room / base_radius)
+    return round(max(PROP_SIZE_MIN, s), 4)
 
 
 def charge_of(hold_s: float) -> float | None:
@@ -344,6 +385,8 @@ class PropThrow:
         self.sweeps: int = 0
         self.rewinds: int = 0
         self.last_throw: dict[str, Any] | None = None
+        # The last move of a slingshot throw's aim by the server (m), for tests
+        self.last_reaim: np.ndarray | None = None
 
     # -- the press ---------------------------------------------------------
 

@@ -11,16 +11,35 @@
  * - peg: a brass rod with a cap at the front
  * - fan: a dark blower with turning rotors and soft air lines along its jet
  *
+ * Size and strength show on the piece itself, with no numbers: a bigger piece is
+ * thicker (a fan: bigger, with a wider and longer jet); a stronger fan has faster,
+ * longer and brighter air lines and faster rotors; a stronger pad has a hotter colour.
+ *
  * No text and no numbers in the play space (docs/GAME.md). A selected piece
- * gets a blue outline and round handles.
+ * gets a blue outline, round handles at its ends, a square size grip at its top
+ * corner, and (a fan, a pad) a strength arrow out of its face.
  */
 import * as THREE from "../vendor/three/three.module.min.js";
-import { FALLBACK_KINDS, handlePoints } from "./room_build_logic.js";
+import {
+  FALLBACK_KINDS,
+  handlePoints,
+  pieceHalfLength,
+  piecePower,
+  pieceRadius,
+  pieceSize,
+  tuneLimits,
+} from "./room_build_logic.js";
 
 const PARTY_PLANE_TAG = 0x10000000;
 const PIECE_PLANE_BASE = 256;
-const FAN_RANGE = 2.6; // m: the jet length of server/room_build.py
 const STREAKS_PER_FAN = 10;
+
+/** 0 at the weakest strength of a kind, 1 at the strongest (a log scale), 0.5-ish at 1. */
+function powerShare(kind, power, tune) {
+  const [lo, hi] = tuneLimits(tune).power[kind] || [1, 1];
+  if (!(hi > lo)) return 0.5;
+  return Math.max(0, Math.min(1, Math.log(power / lo) / Math.log(hi / lo)));
+}
 const SPIKE_ALONG_M = 0.07;
 const SPIKE_ACROSS_M = 0.14;
 
@@ -66,6 +85,8 @@ export class RoomPieces {
     /** @type {Map<number, any>} id -> entry */
     this.entries = new Map();
     this.kinds = FALLBACK_KINDS;
+    this.tune = null;
+    this.room = null;
     this.selectedId = -1;
     this.hoverId = -1;
     this.time = 0;
@@ -91,6 +112,9 @@ export class RoomPieces {
       spike: new THREE.ConeGeometry(0.016, 0.05, 6),
       handle: new THREE.SphereGeometry(0.034, 14, 10),
       handleRing: new THREE.SphereGeometry(0.046, 14, 10),
+      grip: new THREE.BoxGeometry(0.06, 0.06, 0.02),
+      gripRing: new THREE.BoxGeometry(0.084, 0.084, 0.016),
+      arrowHead: new THREE.ConeGeometry(0.034, 0.075, 14),
       blade: new THREE.BoxGeometry(0.11, 0.012, 0.03),
     };
     this.geos.spike.translate(0, 0.025, 0);
@@ -104,6 +128,12 @@ export class RoomPieces {
 
     this.ghost = null;
     this.ghostKey = "";
+  }
+
+  /** The limits of size and strength (SCENE.room.tune) and the live room (for the handles). */
+  setTune(tune, room) {
+    this.tune = tune || null;
+    this.room = room || null;
   }
 
   /** The depth of the room (the pieces go through it). */
@@ -132,7 +162,7 @@ export class RoomPieces {
     for (const p of pieces || []) {
       if (!p || typeof p.id !== "number") continue;
       seen.add(p.id);
-      const key = `${p.kind}|${p.pos[0]}|${p.pos[1]}|${p.angle}|${p.length}|${p.on}`;
+      const key = `${p.kind}|${p.pos[0]}|${p.pos[1]}|${p.angle}|${p.length}|${p.on}|${p.size}|${p.power}`;
       const old = this.entries.get(p.id);
       if (old && old.key === key) continue;
       if (old) this._dropEntry(old);
@@ -155,9 +185,10 @@ export class RoomPieces {
 
   /** Build the meshes of one piece. */
   _makeEntry(p, ghostMat = null) {
-    const spec = this.kinds[p.kind] || FALLBACK_KINDS[p.kind] || FALLBACK_KINDS.plank;
-    const r = spec.r;
-    const hl = Math.max(0, (p.length || 0) * 0.5);
+    const r = pieceRadius(p, this.kinds);
+    const hl = Math.max(0, pieceHalfLength(p));
+    const size = pieceSize(p);
+    const power = piecePower(p);
     const depth = this._depth();
     const root = new THREE.Group();
     root.position.set(p.pos[0], p.pos[1], (this.zMin + this.zMax) * 0.5);
@@ -174,7 +205,19 @@ export class RoomPieces {
       return m;
     };
     let body = null;
-    const e = { id: p.id, piece: p, root, owned, body, squash: 0, rotors: [], streaks: null, outline: null };
+    const e = {
+      id: p.id,
+      piece: p,
+      root,
+      owned,
+      ownedMats: [],
+      body,
+      squash: 0,
+      rotors: [],
+      spin: 26,
+      streaks: null,
+      outline: null,
+    };
 
     if (p.kind === "peg") {
       const g = own(new THREE.CylinderGeometry(r, r, depth, 18));
@@ -195,7 +238,8 @@ export class RoomPieces {
         for (let i = 0; i < n; i++) {
           const z = -depth * 0.5 + (depth * (i + 0.5)) / n;
           const rotor = new THREE.Group();
-          rotor.position.set(0, r + 0.006, z);
+          rotor.position.set(0, r + 0.006 * size, z);
+          rotor.scale.setScalar(size);
           for (let k = 0; k < 3; k++) {
             const blade = new THREE.Mesh(this.geos.blade, this.mats.fanBlade);
             blade.rotation.y = (k * 2 * Math.PI) / 3;
@@ -205,26 +249,53 @@ export class RoomPieces {
           root.add(rotor);
           e.rotors.push(rotor);
         }
-        // Air lines along the jet: short segments that drift out and fade.
-        const pos = new Float32Array(STREAKS_PER_FAN * 6);
+        // Air lines along the jet: short segments that drift out and fade. The jet's width
+        // and reach grow with the size (server/room_build.py: reach and mouth width times the
+        // size); a stronger fan's lines move faster, are longer and brighter.
+        const lim = tuneLimits(this.tune);
+        const share = powerShare("fan", power, this.tune);
+        const count = Math.round(STREAKS_PER_FAN * Math.min(2.5, Math.max(1, Math.sqrt(size))));
+        const pos = new Float32Array(count * 6);
         const g = own(new THREE.BufferGeometry());
         g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-        const lines = new THREE.LineSegments(g, this.mats.air);
+        const airMat = this.mats.air.clone();
+        airMat.opacity = 0.25 + 0.6 * share;
+        e.ownedMats.push(airMat);
+        const lines = new THREE.LineSegments(g, airMat);
         lines.frustumCulled = false;
         root.add(lines);
+        const speed = Math.min(4, Math.max(0.25, Math.sqrt(power)));
+        e.spin = 26 * Math.min(4, Math.max(0.3, Math.sqrt(power)));
         e.streaks = {
           pos,
           geo: g,
-          seeds: Array.from({ length: STREAKS_PER_FAN }, (_, i) => ({
-            t: (i / STREAKS_PER_FAN + 0.37 * i) % 1,
+          seeds: Array.from({ length: count }, (_, i) => ({
+            t: (i / count + 0.37 * i) % 1,
             lat: ((i * 0.618) % 1) - 0.5,
             z: -depth * 0.5 + depth * ((i * 0.381 + 0.2) % 1),
           })),
           r,
+          reach: lim.fan.reach * size,
+          mouthW: lim.fan.mouth_w * size,
+          spread: lim.fan.spread,
+          speed,
         };
       }
     } else {
-      const mat = p.kind === "pad" ? this.mats.rubber : p.kind === "spikes" ? this.mats.board : this.mats.wood;
+      let mat = p.kind === "spikes" ? this.mats.board : this.mats.wood;
+      if (p.kind === "pad") {
+        // The pad's strength in its colour: dull at the weakest, coral at 1, hot red at the strongest.
+        const share = powerShare("pad", power, this.tune);
+        const share1 = powerShare("pad", 1, this.tune);
+        mat = this.mats.rubber.clone();
+        const dull = new THREE.Color(0xc9a9a4);
+        const base = new THREE.Color(0xff6b5e);
+        const hot = new THREE.Color(0xff1f4b);
+        if (share <= share1) mat.color.copy(dull).lerp(base, share1 > 0 ? share / share1 : 1);
+        else mat.color.copy(base).lerp(hot, (share - share1) / Math.max(1e-6, 1 - share1));
+        mat.emissive = new THREE.Color(0xff2a3a).multiplyScalar(Math.max(0, share - share1) * 0.35);
+        e.ownedMats.push(mat);
+      }
       body = mesh(own(slabGeometry(hl, r, depth)), mat);
       root.add(body);
       if (!ghostMat && p.kind === "pad") {
@@ -272,6 +343,7 @@ export class RoomPieces {
     this.group.remove(e.root);
     if (e.outline) e.outline.geometry.dispose();
     for (const g of e.owned) g.dispose();
+    for (const m of e.ownedMats || []) m.dispose();
     e.root.traverse((o) => {
       if (o.isInstancedMesh) o.dispose();
     });
@@ -315,22 +387,46 @@ export class RoomPieces {
       this.handles.visible = false;
       return;
     }
-    const hp = handlePoints(sel.piece);
+    const p = sel.piece;
+    const hp = handlePoints(p, this.kinds, this.tune, this.room);
     const z = this.zMax + 0.01;
-    hp.forEach((h) => {
+    // The strength arrow (a fan: place 1, a pad: place 3): a line out of the face, a head at the tip.
+    const tip = p.kind === "fan" ? hp[1] : p.kind === "pad" ? hp[3] : null;
+    hp.forEach((h, i) => {
       if (!h) return;
+      if (i === 2) {
+        // The size grip: a square (the round handles move ends; the square scales)
+        const ring = new THREE.Mesh(this.geos.gripRing, this.mats.handleRing);
+        ring.position.set(h[0], h[1], z - 0.004);
+        ring.rotation.z = p.angle || 0;
+        const dot = new THREE.Mesh(this.geos.grip, this.mats.handle);
+        dot.position.set(h[0], h[1], z);
+        dot.rotation.z = p.angle || 0;
+        this.handles.add(ring, dot);
+        return;
+      }
+      if (h === tip) {
+        const head = new THREE.Mesh(this.geos.arrowHead, this.mats.handle);
+        head.position.set(h[0], h[1], z);
+        head.rotation.z = Math.atan2(h[1] - p.pos[1], h[0] - p.pos[0]) - Math.PI / 2;
+        this.handles.add(head);
+        return;
+      }
       const ring = new THREE.Mesh(this.geos.handleRing, this.mats.handleRing);
       ring.position.set(h[0], h[1], z - 0.004);
       const dot = new THREE.Mesh(this.geos.handle, this.mats.handle);
       dot.position.set(h[0], h[1], z);
       this.handles.add(ring, dot);
     });
-    if (sel.piece.kind === "fan" && hp[1]) {
+    if (tip) {
+      const a = p.angle || 0;
+      const r = pieceRadius(p, this.kinds);
+      const fx = p.pos[0] - Math.sin(a) * r;
+      const fy = p.pos[1] + Math.cos(a) * r;
       const g = this.aimLine.geometry;
-      g.setAttribute(
-        "position",
-        new THREE.BufferAttribute(new Float32Array([sel.piece.pos[0], sel.piece.pos[1], z, hp[1][0], hp[1][1], z]), 3)
-      );
+      const sx = p.kind === "fan" ? p.pos[0] : fx;
+      const sy = p.kind === "fan" ? p.pos[1] : fy;
+      g.setAttribute("position", new THREE.BufferAttribute(new Float32Array([sx, sy, z, tip[0], tip[1], z]), 3));
       g.attributes.position.needsUpdate = true;
       g.computeBoundingSphere();
       this.aimLine.visible = true;
@@ -344,7 +440,9 @@ export class RoomPieces {
    * @param {boolean} [ok=true]
    */
   setGhost(spec, ok = true) {
-    const key = spec ? `${spec.kind}|${spec.pos[0]}|${spec.pos[1]}|${spec.angle}|${spec.length}|${ok}` : "";
+    const key = spec
+      ? `${spec.kind}|${spec.pos[0]}|${spec.pos[1]}|${spec.angle}|${spec.length}|${spec.size}|${spec.power}|${ok}`
+      : "";
     if (key === this.ghostKey) return;
     this.ghostKey = key;
     if (this.ghost) {
@@ -380,7 +478,7 @@ export class RoomPieces {
         if (e.outline) e.outline.scale.copy(e.body.scale);
       }
       if (e.rotors.length) {
-        for (const rot of e.rotors) rot.rotation.y += d * 26;
+        for (const rot of e.rotors) rot.rotation.y += d * e.spin;
       }
       if (e.streaks && e.root.visible) this._driftStreaks(e, d);
     }
@@ -391,11 +489,12 @@ export class RoomPieces {
     const pos = st.pos;
     for (let i = 0; i < st.seeds.length; i++) {
       const sd = st.seeds[i];
-      sd.t += d * 0.55;
+      // A line crosses the whole reach in a time set by the strength only: a big jet looks as lively.
+      sd.t += d * 0.55 * st.speed;
       if (sd.t > 1) sd.t -= 1;
-      const y0 = st.r + 0.02 + sd.t * FAN_RANGE;
-      const len = 0.16 + 0.12 * (1 - sd.t);
-      const width = 0.16 + sd.t * FAN_RANGE * 0.12;
+      const y0 = st.r + 0.02 + sd.t * st.reach;
+      const len = (0.16 + 0.12 * (1 - sd.t)) * Math.min(2.5, Math.max(0.6, st.speed)) * Math.max(1, Math.sqrt(st.reach / 2.6));
+      const width = st.mouthW + sd.t * st.reach * st.spread;
       const x = sd.lat * width * 1.4;
       const o = i * 6;
       pos[o] = x;

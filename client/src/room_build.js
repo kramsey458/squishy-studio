@@ -8,7 +8,9 @@
  * - drag on empty space: draw a plank, spike board or pad (from the press point)
  * - click on empty space: put a peg, a fan, or a short piece
  * - drag a piece: move it (it moves in the world while you drag: push Boop with it)
- * - drag a round handle: change the length and the angle (a fan: its aim)
+ * - drag a round handle: change the length and the angle
+ * - drag the square at a piece's top corner: make it bigger or smaller ([ and ] too)
+ * - drag the arrow tip of a fan or a pad: longer is stronger (a fan's arrow also aims it)
  * - right-click a piece, or Delete: remove it. "Clear all" asks one time more.
  * - 1 to 5: choose a piece. Shift while drawing: angles in steps of 15 degrees.
  * - Escape: drop the selection, then leave build mode
@@ -22,24 +24,31 @@
  */
 import { computeCameraFit } from "./camera_fit.js";
 import { BTN, EVENT_TYPE } from "./protocol.js";
+import { flightPieces } from "./controls_logic.js";
 import { RoomPieces, pieceIdOfParty } from "./room_pieces.js";
 import {
   CLICK_DRAG_M,
   EDIT_HINT,
   FALLBACK_KINDS,
+  HANDLE,
   PIECE_UI,
+  POWER_HINT,
   SAVE_KEY,
   SEGMENT_KINDS,
+  SIZE_HINT,
   buildSaveFromScene,
   clampToRoom,
   dragHandle,
   handleAt,
+  handlePoints,
   isEmptySave,
   nearestStep,
   parseSave,
   pieceAt,
   pieceFromDrag,
+  pieceSize,
   sizeSteps,
+  tuneLimits,
 } from "./room_build_logic.js";
 import { SideScroll } from "./side_scroll_logic.js";
 import { createIconSvg } from "./tool_icons.js";
@@ -101,6 +110,8 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
     building: false,
     kind: "plank",
     selected: -1,
+    /** A placed piece to select when the SCENE with it comes (the reply comes first). */
+    selectOnScene: -1,
     hover: -1,
     drag: null,
     restorePending: false,
@@ -116,7 +127,13 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
     wheelScrolls: false,
     hallMap: null,
     notice: "",
+    hoverHandle: -1,
   };
+
+  // The aim line of a thrown prop flies past the room's pieces and through its fans' air.
+  if (input) {
+    input.flightPiecesFn = () => flightPieces(st.pieces, st.kinds, st.room?.tune?.fan || null);
+  }
 
   if (typeof document !== "undefined") {
     const style = document.createElement("style");
@@ -144,10 +161,15 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
   }
 
   function place(spec) {
-    send({ cmd: "place_piece", kind: spec.kind, pos: spec.pos, angle: spec.angle, length: spec.length })
+    const cmd = { cmd: "place_piece", kind: spec.kind, pos: spec.pos, angle: spec.angle, length: spec.length };
+    if (Number.isFinite(spec.size)) cmd.size = spec.size;
+    if (Number.isFinite(spec.power)) cmd.power = spec.power;
+    send(cmd)
       .then((rep) => {
         if (rep?.ok && typeof rep.result?.id === "number") {
-          select(rep.result.id);
+          // The server sends the reply before the SCENE that holds the new piece
+          if (pieceById(rep.result.id)) select(rep.result.id);
+          else st.selectOnScene = rep.result.id;
         } else if (rep?.result?.reason === "max_pieces") {
           showHint(`The room holds ${st.room?.max_pieces ?? 120} pieces. Remove a piece first.`, 3400);
         }
@@ -176,6 +198,7 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
   }
 
   function select(id) {
+    st.selectOnScene = -1;
     st.selected = pieceById(id) ? id : -1;
     pieces3d.setSelected(st.selected);
     hud._updateToolHint?.();
@@ -409,11 +432,23 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
   hud.toolHintOverride = () => {
     if (st.notice) return st.notice;
     if (!st.building) return null;
+    const sel = pieceById(st.selected);
+    if (sel && st.hoverHandle === HANDLE.SIZE) return SIZE_HINT;
+    if (sel && st.hoverHandle >= 0 && isPowerHandle(sel, st.hoverHandle)) return POWER_HINT;
     if (st.hover >= 0 || st.selected >= 0) return EDIT_HINT;
     const ui = PIECE_UI.find((u) => u.kind === st.kind);
     if (!ui) return null;
     return scroll.active ? `${ui.hint} Wheel: move along the room.` : ui.hint;
   };
+
+  /** True for the strength tip of a fan (place 1) or a pad (place 3). */
+  function isPowerHandle(p, h) {
+    return (p.kind === "fan" && h === HANDLE.END1) || (p.kind === "pad" && h === HANDLE.POWER);
+  }
+
+  function handleUnder(sel, q, mpp) {
+    return sel ? handleAt(sel, q, HANDLE_PX * mpp, st.kinds, st.room?.tune || null, st.room) : -1;
+  }
 
   // ---- Pointer to the world -----------------------------------------------
 
@@ -469,7 +504,7 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
       if (ev.button !== 0) return;
       canvas.setPointerCapture?.(ev.pointerId);
       const sel = pieceById(st.selected);
-      const h = sel ? handleAt(sel, q, HANDLE_PX * mpp) : -1;
+      const h = handleUnder(sel, q, mpp);
       if (sel && h >= 0) {
         st.drag = { mode: "handle", pid: sel.id, handle: h, base: { ...sel }, spec: null, sentMs: 0 };
         return;
@@ -524,10 +559,14 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
         if (!q) return;
         const mpp = metresPerPx(ev.clientX, ev.clientY);
         const sel = pieceById(st.selected);
-        const onHandle = sel && handleAt(sel, q, HANDLE_PX * mpp) >= 0;
+        const h = handleUnder(sel, q, mpp);
+        if (h !== st.hoverHandle) {
+          st.hoverHandle = h;
+          hud._updateToolHint?.();
+        }
         const hit = pieceAt(st.pieces, q, PICK_PX * mpp, st.kinds);
         setHover(hit ? hit.id : -1);
-        canvas.style.cursor = onHandle ? "grab" : hit ? "move" : "crosshair";
+        canvas.style.cursor = h === HANDLE.SIZE ? "nwse-resize" : h >= 0 ? "grab" : hit ? "move" : "crosshair";
         return;
       }
       if (d.mode === "pan") {
@@ -545,12 +584,13 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
         const p = clampToRoom([q[0] + d.grab[0], q[1] + d.grab[1]], st.room);
         if (!d.moved && Math.hypot(q[0] - d.start[0], q[1] - d.start[1]) < CLICK_DRAG_M * 0.5) return;
         d.moved = true;
-        d.spec = { kind: d.base.kind, pos: p, angle: d.base.angle, length: d.base.length };
+        d.spec = { ...d.base, pos: p };
         pieces3d.setGhost(d.spec, true);
         sendMoveSoon(d, { pos: p });
       } else if (d.mode === "handle") {
-        const f = dragHandle(d.base, d.handle, clampToRoom(q, st.room), st.kinds, { shift: ev.shiftKey });
-        d.spec = { kind: d.base.kind, ...f };
+        const qq = d.handle === HANDLE.SIZE || isPowerHandle(d.base, d.handle) ? q : clampToRoom(q, st.room);
+        const f = dragHandle(d.base, d.handle, qq, st.kinds, { shift: ev.shiftKey, tune: st.room?.tune || null });
+        d.spec = { ...d.base, ...f };
         pieces3d.setGhost(d.spec, true);
         sendMoveSoon(d, f);
       }
@@ -583,7 +623,13 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
     }
     if (cancel) {
       if ((d.mode === "move" || d.mode === "handle") && d.lastSent) {
-        movePiece(d.pid, { pos: d.base.pos, angle: d.base.angle, length: d.base.length });
+        movePiece(d.pid, {
+          pos: d.base.pos,
+          angle: d.base.angle,
+          length: d.base.length,
+          size: pieceSize(d.base),
+          ...(Number.isFinite(d.base.power) ? { power: d.base.power } : {}),
+        });
       }
       return;
     }
@@ -594,10 +640,11 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
       }
       place(pieceFromDrag(st.kind, d.start, d.end, st.kinds, { shift: Boolean(ev?.shiftKey) }));
     } else if ((d.mode === "move" || d.mode === "handle") && d.spec) {
-      const f =
-        d.mode === "move"
-          ? { pos: d.spec.pos }
-          : { pos: d.spec.pos, angle: d.spec.angle, length: d.spec.length };
+      const f = d.mode === "move" ? { pos: d.spec.pos } : { pos: d.spec.pos, angle: d.spec.angle, length: d.spec.length };
+      if (d.mode === "handle") {
+        if (Number.isFinite(d.spec.size)) f.size = d.spec.size;
+        if (Number.isFinite(d.spec.power)) f.power = d.spec.power;
+      }
       movePiece(d.pid, f);
     }
   }
@@ -672,6 +719,15 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
       } else if (k === "Delete" || k === "Backspace") {
         if (st.selected >= 0) removePiece(st.selected);
         stop(ev);
+      } else if ((k === "[" || k === "]") && st.selected >= 0) {
+        // A smaller or a bigger selected piece, one step (the size grip does the same)
+        const sel = pieceById(st.selected);
+        if (sel) {
+          const [lo, hi] = tuneLimits(st.room?.tune || null).size;
+          const next = Math.min(hi, Math.max(lo, pieceSize(sel) * (k === "]" ? 1.25 : 0.8)));
+          movePiece(sel.id, { size: Math.round(next * 100) / 100 });
+        }
+        stop(ev);
       } else if (k >= "1" && k <= String(PIECE_UI.length) && k.length === 1) {
         chooseKind(PIECE_UI[Number(k) - 1].kind);
         stop(ev);
@@ -736,10 +792,12 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
       }
       changed = true;
     }
+    if (st.room) pieces3d.setTune(st.room.tune || null, st.room);
     if (Array.isArray(sceneMsg.pieces)) {
       st.pieces = sceneMsg.pieces;
       pieces3d.sync(st.pieces, st.kinds);
-      if (st.selected >= 0 && !pieceById(st.selected)) select(-1);
+      if (st.selectOnScene >= 0 && pieceById(st.selectOnScene)) select(st.selectOnScene);
+      else if (st.selected >= 0 && !pieceById(st.selected)) select(-1);
       else pieces3d.setSelected(st.selected);
       changed = true;
     }
@@ -926,8 +984,16 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
     /** Screen point of a world point on the front plane, for tests. */
     screenAt: (x, y) => scene.projectToScreen(x, y, pieces3d.frontZ),
     scrollTo: (x, y) => scroll.scrollTo(x, y),
-    /** Put a piece as the mouse does (for tests): {kind, pos, angle, length}. */
+    /** Put a piece as the mouse does (for tests): {kind, pos, angle, length, size?, power?}. */
     place: (spec) => place(spec),
+    /**
+     * The handle points of a piece (for tests): [end 0, end 1, size grip, strength tip], each
+     * [x, y] or null. `extra` (such as {size: 4}) gives where they are at another size or power.
+     */
+    handles: (id, extra = null) => {
+      const p = pieceById(id);
+      return p ? handlePoints({ ...p, ...(extra || {}) }, st.kinds, st.room?.tune || null, st.room) : null;
+    },
     follow: () => scroll.follow(),
     segmentKinds: [...SEGMENT_KINDS],
   };

@@ -121,6 +121,7 @@ minutes and wants one more run. Stand-in physics, labelled as such.
 | 6 | A first-play guide of three steps, and a save that survives a reload | live |
 | 7 | The room with no felt caps: every tool and prop goes far past sane force and speed, with one very high safety limit (the owner: "the absurdity is the fun") | live (2026-12-07, build `web-preview-bcff61048f32`) |
 | 8 | The room builder: a room size set by the player with a smooth side scroll, and placed pieces (walls, pegs, spikes, bouncy pads, fans), all free and saved | live (2026-12-07, build `web-preview-bcff61048f32`) |
+| 9 | Size and strength in the room (the owner: "i want some ability to scale/control the size and magnitude of forces for like fans ... also aiming in a 3d space is hard sometimes and it misses boop"): a size grip on each placed piece, a strength arrow on each fan and pad, a size slider for each thrown prop (a marble to a boulder), and an aim line that is the path of the prop, with throws that hit a moving Boop | built on branch `room-tune` (2026-12-07), not joined (`docs/worklog/room-tune.md`) |
 
 The limb switch is in the build as it is (off by default). It gets no more
 work before the MVP. It joins only if it joins with no conflict.

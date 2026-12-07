@@ -52,7 +52,7 @@ from server.protocol import (  # noqa: E402
     pack_snapshot,
     room_box,
 )
-from server.toy_backend import ToyBackend  # noqa: E402
+from server.toy_backend import PROP_DRAG, ToyBackend  # noqa: E402
 
 BOWLING = 2
 BOWLING_TOOL = 5
@@ -77,7 +77,17 @@ def test_hello_sends_the_charged_throw_constants_and_protocol_stays_1() -> None:
         core.shutdown()
     assert PROTOCOL_VERSION == 1 and hello["protocol"] == 1
     ct = hello["charged_throw"]
-    assert ct == CHARGED_THROW
+    # The constants of prop_throw, and what the aim line needs: each prop's radius and mass at
+    # size 1, and the drag of the flight (docs/PROTOCOL.md section 8.2)
+    for k, v in CHARGED_THROW.items():
+        if k != "props":
+            assert ct[k] == v, k
+    by_kind = {p["kind"]: p for p in ct["props"]}
+    for p0 in CHARGED_THROW["props"]:
+        p = by_kind[p0["kind"]]
+        assert {k: p[k] for k in p0} == p0
+        assert p["radius"] > 0 and p["mass"] > 0
+    assert ct["flight"] == {"drag": pytest.approx(PROP_DRAG)}
     assert ct["marker_kind"] == MARKER_CHARGE == 6
     assert ct["tap_s"] == pytest.approx(0.15)
     assert ct["full_s"] == pytest.approx(ct["tap_s"] + ct["ramp_s"])
