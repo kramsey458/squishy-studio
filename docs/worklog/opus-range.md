@@ -886,3 +886,71 @@ moves only to follow Boop in flight (X and Y, critically damped, no zoom).
 With no motion at all, a stage would need a still frame of its whole rig:
 stage 6 is 36 m long, and at 1280 px a still frame of it gives Boop about
 14 px. So the follow stays, and the closer view (74 px) is the size gain.
+
+## 14. The second grin check: a small pass (2026-12-07)
+
+The review (`.local/reviews/range-grin-check-2.md`) says yes. `range` took
+in main `9e063b7` (a fast-forward: the same tree as `a506919`).
+
+### 14.1 The fixes
+
+- **Sound outside the flight.** The air sound and the stretch creak play only
+  in flight on the Range (`rangeLoopLevels`: air 0.2, creak 0.25), and are
+  silent at the launcher, at the aim and in the tally. The creak's level is
+  new: `AudioManager.stretchScale`, passed to `SoundSynth.updateStretch`.
+- **The cannon in the floor.** Each stage and each launcher keeps its own rest
+  angle (`REST_DEG`: Sling 30 deg, Cannon 10 deg; then the last aim of that
+  stage and that launcher). Aimed up, the cannon rises on a post
+  (`cannonLift`) so that no part of the barrel goes under the floor at any
+  angle from -30 to 85 deg (a test). Boop rises in it, and the shift fades out
+  0.12 s into the flight. The lift is 0.14 m at 0 deg, 0.25 m at the rest,
+  0.56 m at 70 deg.
+- **The bell's clear** says "rang the bell" (a clear with no barrier).
+
+### 14.2 The pace: measured, not changed
+
+Proof 1 now prints where the time goes and plays a second player that always
+pulls fully (`--persona full`; a measure only).
+
+| Player | Runs | Minutes | Seconds a run | Flights | Aim, card, reset, buys, stage opens |
+|---|---|---|---|---|---|
+| steady (the proof) | 23 (4, 4, 3, 3, 5, 4) | 4.99 | 13.0 | 55.6 s | 243.5 s (time model) |
+| full pull | 15 (1, 2, 2, 2, 6, 2) | 3.42 | 13.7 | 37.4 s | 167.5 s (time model) |
+
+- The cause is the time model, not too few runs. The steady player needs 23
+  runs, more than the design's trace (17 runs in 7 to 9 minutes: about 27 s
+  a run). Its run is 13 s: the flight 2.4 s (simulated) and 10.6 s of
+  assumed person time (aim 5 s, card 3 s, reset 1.5 s, the buys). It knows
+  the band angle that it learns toward and reads nothing. At the design's
+  27 s a run its 23 runs take 10.4 minutes; at 20 s, 7.7 minutes. No
+  person's time is measured yet: the owner's play gives it.
+- To reach 7 minutes at 13 s a run the steady player would need about 32 runs:
+  stages much harder than the design's trace. I did not do that.
+- A design finding for the orchestrator: at a full pull with the stage's own
+  kit, stage 1 clears from -5 to 50 deg and stage 4 from -10 to 30 deg
+  (stages 3 and 6: about 15 to 20 deg wide). A player who pulls fully and aims
+  near the goal clears most stages in one or two runs; only the kit changes
+  give "too hard". A stage 4 brick panel under a concrete lintel (aim low) or
+  a hard stop close behind the goal on stages 1 and 6 would give each one an
+  upper bound with its own kit.
+- The first try of the script's players is at 30 deg with either launcher: a
+  person sets the angle by the drag; the rest angle is only the picture. With
+  the first try at the Cannon's new rest (10 deg), stage 5 cleared at once and
+  stage 6 then left a gap of 5 runs: the rest angle sits inside the windows.
+
+### 14.3 The camera in the tally, and the proofs
+
+- Proof 2 first failed on its shake check: 1 at 720p, 3 at 1080p. Two
+  causes. The check joined the samples of two runs across the cut back to
+  the launcher and counted the cut as a turn: it now compares samples only
+  inside one unbroken flight and tally. And in the tally the camera chased
+  the rock of a Boop that comes to rest (turns of 0.6 mm and 0.2 mm, under a
+  pixel): the tally now has a dead zone (`restHold`, 6 cm, a test). The
+  camera holds still for a rock and moves for a roll.
+- Proof 1: all six stages pass (bands 0.25, 0.20, 0.30, 0.35, 0.20, 0.25 of
+  the pull), stage 5 clears with every material, the steady player has no
+  gap over 3 runs, the stuck check and the old-stage rule pass. It fails only
+  on its time: 4.99 minutes against 7 to 10 (14.2).
+- Proof 2: PASS at 1280x720 and 1920x1080 (errors 0, Boop 73.7 and 110.6 px,
+  no text over the play, camera 0 shakes, buys, ghost, debris, frame).
+- Node tests 25 pass.

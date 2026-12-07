@@ -16,7 +16,8 @@ Three parts (all by default):
 ``player``: a scripted new player with no test hook: it buys with its own money from the run card.
   The plain rule:
   - the launcher: the stage's band launcher when it has one, else the Sling;
-  - the aim: the first launch of a stage at START_DEG (where the launcher rests); after each run
+  - the aim: the first launch of a stage at START_DEG, a middle angle (a person sets the angle by
+    the drag; the launcher's rest angle is only its picture before the drag); after each run
     that missed the goal the player corrects LEARN of the error to the stage's band angle (the goal
     and the ghost of the last pull are on the screen), and snaps to it within SNAP_DEG;
   - the pull: FIRST_PULL on a new stage; a run that hit the goal too softly or fell short of it
@@ -75,7 +76,7 @@ STUCK_SHARE = 0.75
 FIRST_PULL = 0.5
 PULL_UP = 0.1
 PULL_DOWN = 0.1
-START_DEG = 30.0
+START_DEG = 30.0  # the first try on a stage, with either launcher
 LEARN = 0.5
 SNAP_DEG = 3.0
 RUNS_MAX = 120
@@ -239,7 +240,11 @@ def _hold_at(hold: Any, t: float) -> bool:
     return StageRig._hold_at(hold, t)
 
 
-def play(out: dict[str, Any], quiet: bool = False) -> bool:
+def play(out: dict[str, Any], quiet: bool = False, persona: str = "steady") -> bool:
+    """The scripted new player. ``persona``: "steady" (the rule above), or "full": the same
+    aim, but each launch at a full pull, less by PULL_DOWN only after a knock-out, a pop or an
+    overshoot near the right angle (a player who always pulls as far as the launcher goes)."""
+    first_pull = 1.0 if persona == "full" else FIRST_PULL
     core = make_core(seed=11)
     p = Player(core)
     rw = core.backend._range
@@ -251,10 +256,11 @@ def play(out: dict[str, Any], quiet: bool = False) -> bool:
     stage_runs: dict[str, int] = {}
     stage_time: dict[str, float] = {}
     far_buys: list[str] = []
-    pull = FIRST_PULL
-    aim = START_DEG
+    pull = first_pull
+    aim: float | None = None
     new_stage = True
     answered = False
+    flight_total = 0.0
     last_buy_run = 0
     stuck: list[dict[str, Any]] = []
     while eco.walls < rl.level_count() and len(rows) < RUNS_MAX:
@@ -265,6 +271,8 @@ def play(out: dict[str, Any], quiet: bool = False) -> bool:
         launcher, band_ang, hold = row["tests"]["band"]
         if launcher not in rw.launchers():
             launcher = "sling"
+        if aim is None:
+            aim = START_DEG
         ang = aim
         if rw.launcher != launcher:
             p.command({"cmd": "range_level", "launcher": launcher})
@@ -285,6 +293,7 @@ def play(out: dict[str, Any], quiet: bool = False) -> bool:
             p.tick(1)
             t += TICK_S
         p.tick(2)
+        flight_total += t
         t_run += t + CARD_S + RESET_S
         lr = dict(rw.last_run or {})
         pay = (eco.cents - money0) / 100.0
@@ -330,14 +339,21 @@ def play(out: dict[str, Any], quiet: bool = False) -> bool:
         if res == "clear":
             p.command({"cmd": "range_again", "next": True})
             clock += NEXT_S
-            pull = FIRST_PULL
-            aim = START_DEG
+            pull = first_pull
+            aim = None
             new_stage = True
         else:
             p.command({"cmd": "range_again"})
             why = lr.get("why", "")
             near = abs(aim - band_ang) <= SNAP_DEG
-            if res in ("weak", "void"):
+            if persona == "full":
+                if res in ("ko", "pop") or (why == "over" and near):
+                    pull = max(PULL_LO, pull - PULL_DOWN)
+                if res in ("weak", "void") and not near:
+                    aim += LEARN * (band_ang - aim)
+                    if abs(aim - band_ang) <= SNAP_DEG:
+                        aim = band_ang
+            elif res in ("weak", "void"):
                 if not (why == "over" and not near):
                     pull = min(1.0, pull + PULL_UP)  # too soft, or short: pull more
                 if not near:
@@ -370,9 +386,25 @@ def play(out: dict[str, Any], quiet: bool = False) -> bool:
         "old_stage_rule": table,
         "lowest_fail_pay": lowest,
         "kit": {k: eco.progress.level(k) for k in rp.KIT},
+        "persona": persona,
+        # Where the time goes: the flights are simulated; the rest is the time model (a person)
+        "time_s": {
+            "flight": round(flight_total, 1),
+            "aim": round(AIM_S * len(rows), 1),
+            "card": round(CARD_S * len(rows), 1),
+            "reset": round(RESET_S * len(rows), 1),
+            "buys": round(BUY_S * sum(len(r["bought"]) for r in rows), 1),
+            "stage_open_and_next": round(STAGE_OPEN_S * len(stage_runs) + NEXT_S * max(0, len(stage_runs) - 1), 1),
+        },
+        "seconds_per_run": round(clock / max(1, len(rows)), 1),
     }
-    out["player"] = played
+    out["player" if persona == "steady" else f"player_{persona}"] = played
     time_ok = 7.0 <= played["minutes"] <= 10.0
+    print(f"time ({persona}): {played['seconds_per_run']} s a run; " + ", ".join(f"{k} {v:g} s" for k, v in played["time_s"].items()), flush=True)
+    if persona != "steady":
+        print(f"player ({persona}): {played['cleared']} stages in {played['minutes']:.2f} min, {len(rows)} runs, "
+              f"runs by stage {stage_runs}", flush=True)
+        return played["cleared"] == rl.level_count()
     ok = played["cleared"] == rl.level_count() and not stuck_bad and all(x["ok"] for x in table)
     print(
         f"player: {played['cleared']} stages in {played['minutes']:.2f} min ({len(rows)} runs; "
@@ -413,6 +445,7 @@ def _stuck_check(eco: Any, row: dict[str, Any]) -> dict[str, Any]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--part", default="all", choices=("stages", "materials", "player", "all"))
+    ap.add_argument("--persona", default="steady", choices=("steady", "full", "both"))
     ap.add_argument("--json", default="")
     ap.add_argument("--quick", action="store_true")
     args = ap.parse_args()
@@ -423,7 +456,10 @@ def main() -> int:
     if args.part in ("materials", "all"):
         ok = prove_materials(0.10, out) and ok
     if args.part in ("player", "all"):
-        ok = play(out) and ok
+        if args.persona in ("steady", "both"):
+            ok = play(out) and ok
+        if args.persona in ("full", "both"):
+            play(out, persona="full")  # a measure: it does not decide the proof
     out["ok"] = ok
     if args.json:
         Path(args.json).write_text(json.dumps(out, indent=1), encoding="utf-8")

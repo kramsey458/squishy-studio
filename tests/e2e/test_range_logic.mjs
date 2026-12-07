@@ -3,6 +3,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  CANNON,
+  REST_DEG,
+  cannonLift,
+  cannonLowest,
+  rangeLoopLevels,
+  restAngleFor,
   DEBRIS,
   FOLLOW,
   FollowCamera,
@@ -25,6 +31,7 @@ import {
   startsPerSecond,
   stepDamped,
   warmth,
+  restHold,
 } from "../../client/src/range_logic.js";
 
 const S1 = {
@@ -326,4 +333,60 @@ test("starts per second: whole seconds and the busiest window", () => {
   assert.deepEqual(r.bins, [3, 4, 0, 1]);
   assert.equal(r.most, 5); // 0.3 .. 1.25
   assert.equal(r.total, 8);
+});
+
+test("the air and the stretch creak play in flight only on the Range, and as usual in the room", () => {
+  for (const phase of ["room", "tally", "off", ""]) {
+    assert.deepEqual(rangeLoopLevels(true, phase), { air: 0, stretch: 0 });
+  }
+  const f = rangeLoopLevels(true, "flight");
+  assert.ok(f.air > 0 && f.air <= RANGE_SOUND.airScale && f.stretch > 0 && f.stretch <= 0.3);
+  assert.deepEqual(rangeLoopLevels(false, "tally"), { air: 1, stretch: 1 });
+});
+
+test("each stage and each launcher starts at its own rest angle, then keeps its own last aim", () => {
+  const rests = {};
+  assert.equal(restAngleFor(rests, 1, "sling"), REST_DEG.sling);
+  rests["1|sling"] = 70; // stage 2's high lob
+  assert.equal(restAngleFor(rests, 2, "cannon"), REST_DEG.cannon); // stage 3's cannon does not take it
+  assert.equal(restAngleFor(rests, 2, "sling"), REST_DEG.sling);
+  assert.equal(restAngleFor(rests, 1, "sling"), 70);
+});
+
+test("the Spring Cannon's breech stays over the floor at every aim angle", () => {
+  for (let deg = -30; deg <= 85; deg += 0.5) {
+    const low = CANNON.pivotY + cannonLift(deg) + cannonLowest(deg);
+    assert.ok(low >= CANNON.marginM - 1e-9, `${deg} deg: ${low}`);
+  }
+  // The breech end itself (0.66 m behind Boop) at 70 deg, the angle that sank it
+  const a = (70 * Math.PI) / 180;
+  const breechLow = CANNON.pivotY + cannonLift(70) - CANNON.backM * Math.sin(a) - CANNON.radiusM * Math.cos(a);
+  assert.ok(breechLow >= CANNON.marginM - 1e-9);
+  // At its rest the lift stays small: a short post
+  assert.ok(cannonLift(REST_DEG.cannon) < 0.35);
+});
+
+test("the bell's clear says the bell", () => {
+  const bell = causeLine({ result: "clear", goals: [{ key: "bell", kind: "target", met: true }] });
+  assert.ok(bell.includes("rang the bell"));
+  const wall = causeLine({ result: "clear", goals: [{ key: "door", kind: "barrier", met: true }] });
+  assert.ok(wall.includes("broke through"));
+});
+
+test("in the tally the camera target holds still for a rock and moves for a roll", () => {
+  let held = restHold(null, 9.28, 1.56);
+  assert.deepEqual(held, [9.28, 1.56]);
+  // A rock of a few millimetres each way: the held target does not move
+  for (const dx of [0.001, -0.0006, -0.0002, 0.0025, 0.007, -0.004]) {
+    held = restHold(held, 9.28 + dx, 1.56 + 0.5 * dx);
+    assert.deepEqual(held, [9.28, 1.56]);
+  }
+  // A real roll of 0.3 m: the target follows to the edge of the dead zone, one way only
+  let last = held[0];
+  for (let i = 1; i <= 30; i += 1) {
+    held = restHold(held, 9.28 + 0.01 * i, 1.56);
+    assert.ok(held[0] >= last);
+    last = held[0];
+  }
+  assert.ok(Math.abs(held[0] - (9.58 - FOLLOW.restDeadM)) < 1e-9);
 });

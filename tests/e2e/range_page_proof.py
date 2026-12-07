@@ -533,21 +533,31 @@ def camera_check(samples: list[dict[str, Any]]) -> dict[str, Any]:
     for a, b in zip(samples, samples[1:]):
         if a["phase"] == b["phase"] == "room" and a["intro"] == b["intro"] and a["intro"] in ("still", "done") and a["overview"] == b["overview"]:
             pan = max(pan, abs(b["x"] - a["x"]), abs(b["y"] - a["y"]))
-    # No shake: two turns of direction on one axis within SHAKE_WINDOW_S in the follow
+    # No shake: two turns of direction on one axis within SHAKE_WINDOW_S in the follow. Only
+    # samples of one unbroken follow count together: the cut back to the launcher between two runs
+    # is a cut, not a turn.
+    runs: list[list[dict[str, Any]]] = [[]]
+    for s in samples:
+        if s["phase"] in ("flight", "tally") and not s["overview"]:
+            runs[-1].append(s)
+        elif runs[-1]:
+            runs.append([])
     shakes = 0
     worst = None
     for axis in ("x", "y"):
         turns: list[float] = []
-        fl = [s for s in samples if s["phase"] in ("flight", "tally") and not s["overview"]]
-        for a, b, c in zip(fl, fl[1:], fl[2:]):
-            d1 = b[axis] - a[axis]
-            d2 = c[axis] - b[axis]
-            if abs(d1) > 1e-4 and abs(d2) > 1e-4 and d1 * d2 < 0:
-                turns.append(b["t"])
-        for t0, t1 in zip(turns, turns[1:]):
-            if t1 - t0 < SHAKE_WINDOW_S:
-                shakes += 1
-                worst = worst or {"axis": axis, "t0": round(t0, 3), "t1": round(t1, 3)}
+        for fl in runs:
+            run_turns: list[float] = []
+            for a, b, c in zip(fl, fl[1:], fl[2:]):
+                d1 = b[axis] - a[axis]
+                d2 = c[axis] - b[axis]
+                if abs(d1) > 1e-4 and abs(d2) > 1e-4 and d1 * d2 < 0:
+                    run_turns.append(b["t"])
+            for t0, t1 in zip(run_turns, run_turns[1:]):
+                if t1 - t0 < SHAKE_WINDOW_S:
+                    shakes += 1
+                    worst = worst or {"axis": axis, "t0": round(t0, 3), "t1": round(t1, 3)}
+            turns += run_turns
     ok = len(fovs) == 1 and roll < 1e-6 and z_span < 1e-6 and pan < 1e-6 and shakes == 0
     return {
         "ok": ok,

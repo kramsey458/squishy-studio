@@ -28,13 +28,15 @@ import {
   AIM,
   FOLLOW,
   FollowCamera,
-  RANGE_SOUND,
   RangeContactGate,
+  rangeLoopLevels,
+  restAngleFor,
   aimFromDrag,
   cameraDistance,
   cardModel,
   dollars,
   followTarget,
+  restHold,
   introAt,
   sparks,
   stageFrames,
@@ -178,6 +180,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     lastHitAt: null,
     aim: null,
     restAngle: 30,
+    restAngles: {}, // "level|launcher" -> the last aim there (a stage never takes over another's angle)
+    restKey: "",
     ghost: null,
     hold: false,
     keyHold: false,
@@ -188,6 +192,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     cardFor: -1,
     lastSpark: new Float64Array(7),
     lead: [0, 0],
+    restHeld: null,
     overrideOn: false,
     saved: null,
     samples: [],
@@ -479,11 +484,15 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       s.lead[0] += (s.vel[0] - s.lead[0]) * k;
       s.lead[1] += (s.vel[1] - s.lead[1]) * k;
       const g = 2 / FOLLOW.omega;
-      const [tx, ty] = followTarget([s.com[0] + g * s.lead[0], s.com[1] + g * s.lead[1]], f.launcher, f.box);
+      let [tx, ty] = followTarget([s.com[0] + g * s.lead[0], s.com[1] + g * s.lead[1]], f.launcher, f.box);
+      // In the tally Boop comes to rest: a dead zone, so the camera does not chase his rock
+      s.restHeld = s.phase === "tally" ? restHold(s.restHeld, tx, ty) : null;
+      if (s.restHeld) [tx, ty] = s.restHeld;
       cam.follow(tx, ty, dt);
       cam.keepInside(s.com[0], s.com[1], f.box.y0 - FOLLOW.floorMarginM + 0.5 * cam.h, s.vel[0]);
     } else {
       s.lead = [0, 0];
+      s.restHeld = null;
       cam.cut(f.launcher);
     }
   }
@@ -542,13 +551,18 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.bestGoal = r.best_goal || {};
     if (Number.isFinite(r.rig_x)) s.rigX = r.rig_x;
     contactGate.setPhase(s.phase, performance.now() / 1000);
+    if (audio) {
+      // The air and the creak only in flight: no flutter at the launcher or under the card
+      const lv = rangeLoopLevels(s.on, s.phase);
+      audio.airScale = lv.air;
+      audio.stretchScale = lv.stretch;
+    }
     const newLevel = s.on && (s.level !== prevLevel || !wasOn || s.builtLevel !== s.level);
     if (s.on !== wasOn) {
       document.body.classList.toggle("rg-on", s.on);
       if (s.on) roomBuild?.exit?.(); // the Build tray belongs to the room
       if (audio) {
         audio.contactGate = s.on ? (c) => contactGate.admit(c, performance.now() / 1000) : null;
-        audio.airScale = s.on ? RANGE_SOUND.airScale : 1.0;
       }
       view.setOn(s.on);
       setOverride(s.on);
@@ -571,6 +585,12 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       }
     }
     view.setLauncher(s.launcher);
+    const restKey = `${s.level}|${s.launcher}`;
+    if (s.on && restKey !== s.restKey) {
+      s.restKey = restKey;
+      s.restAngle = restAngleFor(s.restAngles, s.level, s.launcher);
+      view.setRestAngle(s.restAngle);
+    }
     if (s.phase === "room" && prevPhase !== "room") {
       // Again, a new stage, or the Range on: a fresh rig and the gear of the kit now
       view.resetRun();
@@ -853,6 +873,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   function fire(pull, angleDeg) {
     const a = (angleDeg * Math.PI) / 180;
     s.restAngle = angleDeg;
+    s.restAngles[`${s.level}|${s.launcher}`] = angleDeg;
     view.setRestAngle(angleDeg);
     sound.launch(s.launcher, pull);
     return send({ cmd: "range_launch", dir: [Math.cos(a), Math.sin(a)], pull, launcher: s.launcher });
