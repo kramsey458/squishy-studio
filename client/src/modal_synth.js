@@ -1,11 +1,15 @@
 /**
- * Main-thread wrapper for Boop's Dual-Band Volumetric Modal Synthesiser (C4).
+ * Main-thread wrapper for Boop's Dual-Band Volumetric Modal Synthesiser
+ * (C4 + Paper 15 FoleyAutomatic continuous sliding/rolling & barycentric gains).
  *
  * Clean API for wiring into `client/src/audio.js` / `main.js`:
  *   - `init(audioCtx, workletUrl?)` -> registers AudioWorkletNode (`boop-modal-synth`)
  *   - `loadModes(urlOrBuffer)` -> fetches or accepts `client/assets/boop_modes.bin`,
  *     transfers a copy to the audio thread and keeps local metadata for fast lookup
+ *   - `setSurfaceTriangles(tris, nTris)` -> supplies surface triangles for exact barycentric gains
  *   - `strike({ pos, vec, impulse, speed, pan, frost, stretch, pieceVolumeRatio, presetId })`
+ *   - `setContact({ active, pos, vec, speed, normalForce, rollRatio, roughness, pan, presetId, frost })`
+ *   - `setOptions({ baryGains, continuousContact, activeModes })`
  *   - `setMaterial(presetId)`, `setFrost(v)`, `setStretch(v)`, `setPieceVolume(ratio)`, `setPan(p)`
  *   - `connect(dest)`, `disconnect()`, `reset()`
  *   - `renderOffline(scriptEvents, durationSec, sampleRate)` -> renders directly through
@@ -31,6 +35,8 @@ export class ModalSynth {
 
     this.modes = null;
     this._rawModesBuffer = null;
+    this._surfaceTris = null;
+    this._surfaceNTris = 0;
     this.ready = false;
     this.workletLoaded = false;
 
@@ -41,6 +47,8 @@ export class ModalSynth {
     this.pieceVolumeRatio = 1.0;
     this.pan = 0.0;
     this.gain = 0.92;
+    this.baryGains = true;
+    this.continuousContact = true;
   }
 
   /**
@@ -69,9 +77,12 @@ export class ModalSynth {
     this.node.connect(this.output);
     this.workletLoaded = true;
 
-    // Push any already-loaded modes & state immediately
+    // Push any already-loaded modes, surface triangles & state immediately
     if (this._rawModesBuffer) {
       this._postModesToWorklet(this._rawModesBuffer);
+    }
+    if (this._surfaceTris && this._surfaceNTris > 0) {
+      this._postSurfaceTrisToWorklet(this._surfaceTris, this._surfaceNTris);
     }
     this._syncParamsToWorklet();
     return true;
@@ -107,15 +118,41 @@ export class ModalSynth {
 
     if (this.node) {
       this._postModesToWorklet(rawBuf);
+      if (this._surfaceTris && this._surfaceNTris > 0) {
+        this._postSurfaceTrisToWorklet(this._surfaceTris, this._surfaceNTris);
+      }
       this._syncParamsToWorklet();
     }
     return this.modes.header;
+  }
+
+  /**
+   * Supply surface triangles (`TOPOLOGY.tri`) for exact triangle-barycentric gain lookup.
+   * @param {Uint32Array | Int32Array | number[]} tris
+   * @param {number} [nTris]
+   */
+  setSurfaceTriangles(tris, nTris) {
+    if (!tris || tris.length < 3) return;
+    const count = nTris != null ? (nTris | 0) : Math.floor(tris.length / 3);
+    const copy = new Uint32Array(count * 3);
+    for (let i = 0; i < count * 3; i++) copy[i] = tris[i] >>> 0;
+    this._surfaceTris = copy;
+    this._surfaceNTris = count;
+    if (this.node) {
+      this._postSurfaceTrisToWorklet(copy, count);
+    }
   }
 
   _postModesToWorklet(rawBuf) {
     if (!this.node) return;
     const copy = rawBuf.slice(0);
     this.node.port.postMessage({ type: "load_modes", buffer: copy }, [copy]);
+  }
+
+  _postSurfaceTrisToWorklet(tris, nTris) {
+    if (!this.node) return;
+    const copy = tris.slice(0);
+    this.node.port.postMessage({ type: "set_surface_tris", tris: copy.buffer, nTris }, [copy.buffer]);
   }
 
   _syncParamsToWorklet() {
@@ -126,6 +163,11 @@ export class ModalSynth {
     this.node.port.postMessage({ type: "set_piece_volume", value: this.pieceVolumeRatio });
     this.node.port.postMessage({ type: "set_pan", value: this.pan });
     this.node.port.postMessage({ type: "set_gain", value: this.gain });
+    this.node.port.postMessage({
+      type: "set_options",
+      baryGains: this.baryGains,
+      continuousContact: this.continuousContact,
+    });
   }
 
   /**
@@ -166,6 +208,55 @@ export class ModalSynth {
       presetId: params.presetId,
     });
     return true;
+  }
+
+  /**
+   * Update continuous sliding / rolling contact excitation (Paper 15 §4.2–4.3).
+   *
+   * @param {{
+   *   active?: boolean,
+   *   pos?: number[] | Float32Array,
+   *   vec?: number[] | Float32Array,
+   *   speed?: number,
+   *   normalForce?: number,
+   *   rollRatio?: number,
+   *   roughness?: number,
+   *   pan?: number,
+   *   presetId?: number,
+   *   frost?: number,
+   * }} params
+   */
+  setContact(params = {}) {
+    if (!this.node) return false;
+    this.node.port.postMessage({
+      type: "set_contact",
+      active: Boolean(params.active),
+      pos: params.pos ? [params.pos[0], params.pos[1], params.pos[2]] : undefined,
+      vec: params.vec ? [params.vec[0], params.vec[1], params.vec[2]] : undefined,
+      speed: params.speed,
+      normalForce: params.normalForce,
+      rollRatio: params.rollRatio,
+      roughness: params.roughness,
+      pan: params.pan,
+      presetId: params.presetId,
+      frost: params.frost,
+    });
+    return true;
+  }
+
+  /**
+   * Toggle Paper 15 options (barycentric gains, continuous contact, active mode budget).
+   * @param {{ baryGains?: boolean, continuousContact?: boolean, activeModes?: number }} opts
+   */
+  setOptions(opts = {}) {
+    if (opts.baryGains !== undefined) this.baryGains = Boolean(opts.baryGains);
+    if (opts.continuousContact !== undefined) this.continuousContact = Boolean(opts.continuousContact);
+    this.node?.port.postMessage({
+      type: "set_options",
+      baryGains: this.baryGains,
+      continuousContact: this.continuousContact,
+      activeModes: opts.activeModes,
+    });
   }
 
   /** @param {number} presetId */
@@ -224,10 +315,10 @@ export class ModalSynth {
   }
 
   /**
-   * Render a scripted sequence of strikes offline via `ModalSynthDSP` (exact same
-   * DSP as the AudioWorklet) into stereo Float32Arrays.
+   * Render a scripted sequence of strikes and/or contact updates offline via
+   * `ModalSynthDSP` (exact same DSP as the AudioWorklet) into stereo Float32Arrays.
    *
-   * @param {Array<{ timeSec: number, strike: Parameters<ModalSynthDSP["strike"]>[0] }>} events
+   * @param {Array<{ timeSec: number, strike?: any, contact?: any }>} events
    * @param {number} durationSec
    * @param {number} [sampleRate=48000]
    * @param {number} [blockSize=128]
@@ -238,6 +329,11 @@ export class ModalSynth {
     }
     const dsp = new ModalSynthDSP(sampleRate);
     dsp.loadModes(this.modes);
+    if (this._surfaceTris && this._surfaceNTris > 0) {
+      dsp.setSurfaceTriangles(this._surfaceTris, this._surfaceNTris);
+    }
+    dsp.baryGainsEnabled = this.baryGains;
+    dsp.continuousContactEnabled = this.continuousContact;
     dsp.setMaterial(this.presetId);
     dsp.setFrost(this.frost);
     dsp.setStretch(this.stretch);
@@ -258,7 +354,9 @@ export class ModalSynth {
       const len = Math.min(blockSize, totalSamples - pos);
       const tEnd = (pos + len) / sampleRate;
       while (evIdx < sorted.length && sorted[evIdx].timeSec < tEnd) {
-        dsp.strike(sorted[evIdx].strike);
+        const item = sorted[evIdx];
+        if (item.strike) dsp.strike(item.strike);
+        if (item.contact) dsp.setContact(item.contact);
         evIdx++;
       }
       dsp.processBlock(blkL, blkR, len);

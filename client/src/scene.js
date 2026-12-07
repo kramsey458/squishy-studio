@@ -39,6 +39,14 @@ import {
   updatePropVisuals,
 } from "./gizmos.js";
 import { SurfaceBuffers, isBodyPartAllParked } from "./normals.js";
+import {
+  PHONG_GRAD_TEX_W,
+  PHONG_SKIN_GLSL_COMMON,
+  PHONG_TEX_H,
+  PHONG_TEX_W,
+  PhongSkinDeformer,
+  parsePhongSkinBinary,
+} from "./phong_skin.js";
 import { BODY_FLAG, EVENT_TYPE } from "./protocol.js";
 import { SKIN_WAVES_GLSL, SKIN_WAVES_GLSL_MAX, SkinWaves } from "./skin_waves.js";
 import { PrincipalStrainField } from "./strain_wrinkles.js";
@@ -419,6 +427,270 @@ float squishyGyroid(vec3 p) {
 }
 
 /**
+ * Create the GPU Phong-deformed high-resolution skin material (Paper 17: James 2020)
+ * sharing all PBR, VERTEX_ATTR, strain-shading, wrinkle, and GPU SKIN_WAVES_GLSL
+ * logic with `createSkinMaterial` while deforming 48,832 fine triangles directly
+ * from the 3,004-vertex position & vertex-gradient float textures.
+ */
+function createPhongSkinMaterial(uniforms, phongUniforms) {
+  const style = PRESET_STYLES[1];
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: style.skin,
+    vertexColors: false,
+    roughness: style.roughness,
+    metalness: style.metalness,
+    clearcoat: style.clearcoat,
+    clearcoatRoughness: style.clearcoatRoughness,
+  });
+  mat.customProgramCacheKey = () => "squishy_phong_skin_v1";
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = uniforms.uTime;
+    shader.uniforms.uPresetId = uniforms.uPresetId;
+    shader.uniforms.uFeelIntensity = uniforms.uFeelIntensity;
+    shader.uniforms.uImpactPos = uniforms.uImpactPos;
+    shader.uniforms.uImpactAge = uniforms.uImpactAge;
+    shader.uniforms.uImpactStrength = uniforms.uImpactStrength;
+    shader.uniforms.uWrinkleEnabled = uniforms.uWrinkleEnabled;
+    shader.uniforms.uWaveC = uniforms.uWaveC;
+    shader.uniforms.uWaveF = uniforms.uWaveF;
+    shader.uniforms.uWaveSpeed = uniforms.uWaveSpeed;
+    shader.uniforms.uWaveTime = uniforms.uWaveTime;
+    shader.uniforms.uWaveCount = uniforms.uWaveCount;
+    shader.uniforms.uWaveBound = uniforms.uWaveBound;
+    shader.uniforms.uPhongRestTex = phongUniforms.uPhongRestTex;
+    shader.uniforms.uPhongPosTex = phongUniforms.uPhongPosTex;
+    shader.uniforms.uPhongGradTex = phongUniforms.uPhongGradTex;
+    shader.uniforms.uPhongVAttrTex = phongUniforms.uPhongVAttrTex;
+    shader.uniforms.uPhongAlpha = phongUniforms.uPhongAlpha;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+varying vec3 vRestPos;
+varying vec4 vVAttr;
+varying vec2 vStrain;
+varying vec4 vWrinkle;
+varying vec4 vPrincipalStrain;
+varying vec3 vSquishyWorldPos;
+${PHONG_SKIN_GLSL_COMMON}
+${SKIN_WAVES_GLSL}`
+      )
+      .replace(
+        "#include <beginnormal_vertex>",
+        `vec3 phongPos;
+vec3 phongNorm;
+vec4 phongVAttr;
+vec2 phongStrain;
+vec4 phongWrinkle;
+evalPhongSkin(position, normal, phongPos, phongNorm, phongVAttr, phongStrain, phongWrinkle);
+vec3 objectNormal = phongNorm;
+#ifdef USE_TANGENT
+  vec3 objectTangent = vec3( tangent.xyz );
+#endif`
+      )
+      .replace(
+        "#include <begin_vertex>",
+        `vec3 transformed = phongPos;
+if (uWaveCount > 0) {
+  transformed += skinWaveDisplacement(transformed, normalize(objectNormal));
+}
+vRestPos = position;
+vVAttr = phongVAttr;
+vStrain = phongStrain;
+vWrinkle = phongWrinkle;
+vPrincipalStrain = vec4(0.0, 0.0, 1.0, 0.0);
+vSquishyWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+varying vec3 vRestPos;
+varying vec4 vVAttr;
+varying vec2 vStrain;
+varying vec4 vWrinkle;
+varying vec4 vPrincipalStrain;
+varying vec3 vSquishyWorldPos;
+uniform float uTime;
+uniform float uPresetId;
+uniform float uFeelIntensity;
+uniform float uWrinkleEnabled;
+uniform vec3 uImpactPos;
+uniform float uImpactAge;
+uniform float uImpactStrength;
+float squishyGyroid(vec3 p) {
+  return sin(p.x) * cos(p.y) + sin(p.y) * cos(p.z) + sin(p.z) * cos(p.x);
+}`
+      )
+      .replace(
+        "#include <color_fragment>",
+        `#include <color_fragment>
+{
+  float frost = clamp(vVAttr.x, 0.0, 1.0);
+  float soften = clamp(vVAttr.y, 0.0, 1.0);
+  float glue = clamp(vVAttr.z, 0.0, 1.0);
+  float damage = clamp(vVAttr.w, 0.0, 1.0);
+  float fScale = clamp(uFeelIntensity, 0.0, 1.5);
+
+  if (fScale > 0.01) {
+    float comp = clamp(-vStrain.x, 0.0, 1.0);
+    float stretch = clamp(vStrain.x, 0.0, 1.0);
+    if (comp > 0.01) {
+      vec3 deepTint = diffuseColor.rgb * vec3(0.84, 0.74, 0.70);
+      diffuseColor.rgb = mix(diffuseColor.rgb, deepTint, clamp(comp * 0.44 * fScale, 0.0, 0.55));
+    }
+    if (stretch > 0.01) {
+      vec3 thinTint = diffuseColor.rgb * 1.18 + vec3(0.08, 0.07, 0.05);
+      diffuseColor.rgb = mix(diffuseColor.rgb, thinTint, clamp(stretch * 0.36 * fScale, 0.0, 0.45));
+    }
+  }
+  if (uWrinkleEnabled > 0.5) {
+    float wAmp = clamp(vWrinkle.y, 0.0, 1.0);
+    float gbAmp = clamp(vWrinkle.z, 0.0, 1.0);
+    if (wAmp > 0.015) {
+      float fold = 0.5 + 0.5 * sin(vRestPos.y * 145.0 + 0.65 * squishyGyroid(vRestPos * 60.0));
+      diffuseColor.rgb *= (1.0 - (1.0 - fold) * wAmp * 0.19);
+    }
+    if (gbAmp > 0.02) {
+      float dimple = smoothstep(0.35, 0.95, 0.5 + 0.5 * squishyGyroid(vRestPos * 260.0));
+      diffuseColor.rgb *= (1.0 - dimple * gbAmp * 0.06);
+    }
+  }
+  if (frost > 0.005) {
+    float iceGrain = 0.5 + 0.5 * squishyGyroid(vRestPos * 140.0);
+    vec3 frostCol = mix(vec3(0.72, 0.93, 1.0), vec3(0.95, 0.99, 1.0), iceGrain);
+    diffuseColor.rgb = mix(diffuseColor.rgb, frostCol, frost * 0.80);
+  }
+  if (soften > 0.005) {
+    float meltWave = 0.5 + 0.5 * squishyGyroid(vRestPos * 55.0 + vec3(0.0, uTime * 1.1, 0.0));
+    vec3 softCol = mix(vec3(1.0, 0.72, 0.84), vec3(1.0, 0.86, 0.76), meltWave);
+    diffuseColor.rgb = mix(diffuseColor.rgb, softCol, soften * 0.54);
+  }
+  if (glue > 0.005) {
+    float gooBlob = smoothstep(-0.35, 0.55, squishyGyroid(vRestPos * 85.0) + glue * 0.9);
+    vec3 gooCol = mix(vec3(0.54, 0.86, 0.14), vec3(0.78, 0.98, 0.34), gooBlob);
+    diffuseColor.rgb = mix(diffuseColor.rgb, gooCol, glue * (0.58 + 0.28 * gooBlob));
+  }
+  if (damage > 0.005) {
+    float craze = 0.5 + 0.5 * squishyGyroid(vRestPos * 185.0);
+    float whiteAmt = smoothstep(0.04, 0.95, damage) * (0.74 + 0.22 * craze);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.98, 0.96, 0.95), clamp(whiteAmt, 0.0, 0.93));
+  }
+}`
+      )
+      .replace(
+        "#include <roughnessmap_fragment>",
+        `#include <roughnessmap_fragment>
+{
+  float frost = clamp(vVAttr.x, 0.0, 1.0);
+  float soften = clamp(vVAttr.y, 0.0, 1.0);
+  float glue = clamp(vVAttr.z, 0.0, 1.0);
+  float damage = clamp(vVAttr.w, 0.0, 1.0);
+  float fScale = clamp(uFeelIntensity, 0.0, 1.5);
+  if (fScale > 0.01) {
+    float wetPreset = uPresetId < 0.5 ? 1.0 : (uPresetId < 1.5 ? 0.72 : (uPresetId < 2.5 ? 0.45 : 0.15));
+    float comp = clamp(-vStrain.x, 0.0, 1.0);
+    float wobble = clamp(vStrain.y, 0.0, 1.0);
+    roughnessFactor = clamp(roughnessFactor - (comp * 0.10 + wobble * 0.14) * wetPreset * fScale, 0.06, 0.96);
+  }
+  roughnessFactor = mix(roughnessFactor, 0.16, frost * 0.7);
+  roughnessFactor = mix(roughnessFactor, 0.06, soften * 0.9);
+  roughnessFactor = mix(roughnessFactor, 0.08, glue * 0.85);
+  roughnessFactor = mix(roughnessFactor, 0.74, damage * 0.65);
+}`
+      )
+      .replace(
+        "#include <emissivemap_fragment>",
+        `#include <emissivemap_fragment>
+{
+  float frost = clamp(vVAttr.x, 0.0, 1.0);
+  float soften = clamp(vVAttr.y, 0.0, 1.0);
+  float damage = clamp(vVAttr.w, 0.0, 1.0);
+  float fScale = clamp(uFeelIntensity, 0.0, 1.5);
+  if (fScale > 0.01) {
+    float wetPreset = uPresetId < 0.5 ? 1.0 : (uPresetId < 1.5 ? 0.68 : (uPresetId < 2.5 ? 0.40 : 0.12));
+    float wobble = clamp(vStrain.y, 0.0, 1.0);
+    float stretch = clamp(vStrain.x, 0.0, 1.0);
+    float comp = clamp(-vStrain.x, 0.0, 1.0);
+    float ndotv = abs(dot(normalize(vNormal), normalize(vViewPosition)));
+    float rim = pow(clamp(1.0 - ndotv, 0.0, 1.0), 3.2);
+    float sheenAmt = (wobble * 0.28 + stretch * 0.16 + comp * 0.14) * wetPreset * fScale * rim;
+    vec3 feelGlow = vec3(0.96, 0.98, 1.0) * sheenAmt;
+    if (uImpactStrength > 0.05 && uImpactAge < 0.22) {
+      float tFade = pow(clamp(1.0 - uImpactAge / 0.22, 0.0, 1.0), 1.6);
+      float dHit = length(vSquishyWorldPos - uImpactPos);
+      float zone = exp(-dHit * dHit * 24.0);
+      feelGlow += (diffuseColor.rgb * 0.45 + vec3(0.45, 0.38, 0.30)) * rim * zone * tFade * uImpactStrength * 0.42 * fScale;
+    }
+    totalEmissiveRadiance += min(feelGlow, vec3(${MAX_SKIN_FEEL_EMISSIVE.toFixed(2)}));
+  }
+  if (frost > 0.05) {
+    vec3 cellId = floor(vRestPos * 220.0);
+    float h = fract(sin(dot(cellId, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+    float twinkle = 0.5 + 0.5 * sin(uTime * 5.0 + h * 40.0);
+    float glint = step(0.84, h) * twinkle * frost;
+    totalEmissiveRadiance += vec3(0.55, 0.88, 1.0) * (glint * 0.65 + frost * 0.08);
+  }
+  if (soften > 0.05) {
+    totalEmissiveRadiance += vec3(0.28, 0.12, 0.18) * soften * 0.32;
+  }
+  if (damage > 0.55) {
+    float warn = smoothstep(0.55, 1.0, damage) * (0.65 + 0.35 * sin(uTime * 8.0));
+    totalEmissiveRadiance += vec3(0.22, 0.20, 0.19) * warn;
+  }
+}`
+      );
+  };
+  return mat;
+}
+
+/**
+ * Custom shadow depth material so the GPU Phong-deformed fine skin casts an
+ * exact high-resolution shadow onto the room floor and walls.
+ */
+function createPhongDepthMaterial(uniforms, phongUniforms) {
+  const mat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  mat.customProgramCacheKey = () => "squishy_phong_depth_v1";
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWaveC = uniforms.uWaveC;
+    shader.uniforms.uWaveF = uniforms.uWaveF;
+    shader.uniforms.uWaveSpeed = uniforms.uWaveSpeed;
+    shader.uniforms.uWaveTime = uniforms.uWaveTime;
+    shader.uniforms.uWaveCount = uniforms.uWaveCount;
+    shader.uniforms.uWaveBound = uniforms.uWaveBound;
+    shader.uniforms.uPhongRestTex = phongUniforms.uPhongRestTex;
+    shader.uniforms.uPhongPosTex = phongUniforms.uPhongPosTex;
+    shader.uniforms.uPhongGradTex = phongUniforms.uPhongGradTex;
+    shader.uniforms.uPhongVAttrTex = phongUniforms.uPhongVAttrTex;
+    shader.uniforms.uPhongAlpha = phongUniforms.uPhongAlpha;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+${PHONG_SKIN_GLSL_COMMON}
+${SKIN_WAVES_GLSL}`
+      )
+      .replace(
+        "#include <begin_vertex>",
+        `vec3 phongPos;
+vec3 phongNorm;
+vec4 phongVAttr;
+vec2 phongStrain;
+vec4 phongWrinkle;
+evalPhongSkin(position, vec3(0.0, 1.0, 0.0), phongPos, phongNorm, phongVAttr, phongStrain, phongWrinkle);
+vec3 transformed = phongPos;
+if (uWaveCount > 0) {
+  transformed += skinWaveDisplacement(transformed, phongNorm);
+}`
+      );
+  };
+  return mat;
+}
+
+/**
  * Create the interior MeshPhysicalMaterial for torn faces (`tri_material == 1`):
  * procedural 3D foam/gummy core driven by `rest_pos`, tinted by preset, crisp rim.
  */
@@ -582,12 +854,35 @@ export class StudioScene {
     this.sensesEffective = {
       strainWrinkles: true,
       skinWaves: true,
+      phongSkin: false,
     };
     this._pendingMindOut = null;
     this._lastSimTime = 0;
     this._lastWrinkleMs = 0;
     this._lastSkinWaveMs = 0;
     this._skinWaveMode = "off"; // "off" | "cpu" | "shader"
+
+    // Paper 17 GPU Phong high-resolution embedded skin state (48,832 tris, loaded lazily)
+    /** @type {PhongSkinDeformer | null} */
+    this.phongDeformer = null;
+    /** @type {THREE.BufferGeometry | null} */
+    this.phongSkinGeo = null;
+    /** @type {THREE.Mesh | null} */
+    this.phongSkinMesh = null;
+    /** @type {THREE.MeshPhysicalMaterial | null} */
+    this.phongSkinMat = null;
+    /** @type {THREE.MeshDepthMaterial | null} */
+    this.phongDepthMat = null;
+    this.phongRestTex = null;
+    this.phongPosTex = null;
+    this.phongGradTex = null;
+    this.phongVAttrTex = null;
+    this.phongUniforms = null;
+    this.phongReady = false;
+    this.phongActive = false;
+    this._phongFallbackReason = "loading";
+    this._lastPhongCpuMs = 0;
+    this._phongLoadStarted = false;
 
     const waveCInit = Array.from({ length: SKIN_WAVES_GLSL_MAX }, () => new THREE.Vector4(0, 0, 0, 0));
     const waveFInit = Array.from({ length: SKIN_WAVES_GLSL_MAX }, () => new THREE.Vector4(0, 0, 0, 0.025));
@@ -646,6 +941,9 @@ export class StudioScene {
 
     this.skinMaterial = createSkinMaterial(this.shaderUniforms);
     this.interiorMaterial = createInteriorMaterial(this.shaderUniforms);
+
+    // Preload Paper 17 fine Phong skin asset via relative module URL (safe on root & sub-path hosting)
+    this._startPhongSkinLoad();
 
     // Face rigs (pre-allocated pool up to max_bodies, keyed by buddy body id)
     /** @type {BoopFaceRig[]} */
@@ -1212,6 +1510,100 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
         }
       }
     }
+    if (eff.phongSkin !== undefined) {
+      this.sensesEffective.phongSkin = Boolean(eff.phongSkin);
+      if (!this.sensesEffective.phongSkin) {
+        this.phongActive = false;
+        this._phongFallbackReason = "off";
+        this._lastPhongCpuMs = 0;
+        if (this.phongSkinMesh) this.phongSkinMesh.visible = false;
+        if (this.skinMesh) this.skinMesh.visible = true;
+      }
+    }
+  }
+
+  _startPhongSkinLoad() {
+    if (this._phongLoadStarted || typeof fetch !== "function" || typeof window === "undefined") {
+      return;
+    }
+    this._phongLoadStarted = true;
+    const url = new URL("../assets/boop_phong_skin.bin", import.meta.url).href;
+    fetch(url)
+      .then((resp) => {
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        return resp.arrayBuffer();
+      })
+      .then((buf) => {
+        this._initPhongSkinFromAsset(parsePhongSkinBinary(buf));
+      })
+      .catch(() => {
+        this.phongReady = false;
+        this._phongFallbackReason = "load_failed";
+      });
+  }
+
+  _initPhongSkinFromAsset(asset) {
+    const def = new PhongSkinDeformer(asset);
+    this.phongDeformer = def;
+
+    const makeFloatTex = (data, w, h) => {
+      const tex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat, THREE.FloatType);
+      tex.minFilter = THREE.NearestFilter;
+      tex.magFilter = THREE.NearestFilter;
+      tex.generateMipmaps = false;
+      tex.flipY = false;
+      tex.needsUpdate = true;
+      return tex;
+    };
+    this.phongRestTex = makeFloatTex(def.restTexData, PHONG_TEX_W, PHONG_TEX_H);
+    this.phongPosTex = makeFloatTex(def.posTexData, PHONG_TEX_W, PHONG_TEX_H);
+    this.phongGradTex = makeFloatTex(def.gradTexData, PHONG_GRAD_TEX_W, PHONG_TEX_H);
+
+    this.phongVAttrTex = new THREE.DataTexture(
+      def.vattrTexData,
+      PHONG_TEX_W,
+      PHONG_TEX_H,
+      THREE.RGBAFormat,
+      THREE.UnsignedByteType
+    );
+    this.phongVAttrTex.minFilter = THREE.NearestFilter;
+    this.phongVAttrTex.magFilter = THREE.NearestFilter;
+    this.phongVAttrTex.generateMipmaps = false;
+    this.phongVAttrTex.flipY = false;
+    this.phongVAttrTex.needsUpdate = true;
+
+    this.phongUniforms = {
+      uPhongRestTex: { value: this.phongRestTex },
+      uPhongPosTex: { value: this.phongPosTex },
+      uPhongGradTex: { value: this.phongGradTex },
+      uPhongVAttrTex: { value: this.phongVAttrTex },
+      uPhongAlpha: { value: 0.5 },
+    };
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(asset.fineVerts, 3));
+    geo.setAttribute("normal", new THREE.BufferAttribute(asset.fineNormals, 3));
+    geo.setAttribute("aTetVerts", new THREE.BufferAttribute(def.fineTetVertsAttr, 4));
+    geo.setAttribute("aTetBary", new THREE.BufferAttribute(def.fineTetBaryAttr, 4));
+    geo.setIndex(new THREE.BufferAttribute(asset.fineTris, 1));
+    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.5, 0), 3.0);
+    this.phongSkinGeo = geo;
+
+    this.phongSkinMat = createPhongSkinMaterial(this.shaderUniforms, this.phongUniforms);
+    this.phongDepthMat = createPhongDepthMaterial(this.shaderUniforms, this.phongUniforms);
+
+    const mesh = new THREE.Mesh(geo, this.phongSkinMat);
+    mesh.customDepthMaterial = this.phongDepthMat;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.frustumCulled = false;
+    mesh.visible = false;
+    this.phongSkinMesh = mesh;
+    this.scene.add(mesh);
+
+    this.phongReady = true;
+    this._phongFallbackReason = this.sensesEffective.phongSkin ? "ready" : "off";
+    this._applyPresetStyle(this.currentPreset);
   }
 
   /**
@@ -1246,6 +1638,13 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       skinWaveMode: this._skinWaveMode,
       skinWaveLastMs: Number(this._lastSkinWaveMs.toFixed(4)),
       skinWaveStats: this.skinWaves ? { ...this.skinWaves.stats } : null,
+      phongSkinEnabled: Boolean(this.sensesEffective.phongSkin),
+      phongSkinReady: Boolean(this.phongReady),
+      phongSkinActive: Boolean(this.phongActive),
+      phongSkinFallbackReason: this._phongFallbackReason,
+      phongSkinCpuMs: Number(this._lastPhongCpuMs.toFixed(4)),
+      phongSkinFineTris: this.phongDeformer ? this.phongDeformer.nFineTris : 0,
+      phongSkinFineVerts: this.phongDeformer ? this.phongDeformer.nFineVerts : 0,
     };
   }
 
@@ -1417,6 +1816,13 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     this.skinMaterial.metalness = style.metalness;
     this.skinMaterial.clearcoat = style.clearcoat;
     this.skinMaterial.clearcoatRoughness = style.clearcoatRoughness;
+    if (this.phongSkinMat) {
+      this.phongSkinMat.color.setHex(style.skin);
+      this.phongSkinMat.roughness = style.roughness;
+      this.phongSkinMat.metalness = style.metalness;
+      this.phongSkinMat.clearcoat = style.clearcoat;
+      this.phongSkinMat.clearcoatRoughness = style.clearcoatRoughness;
+    }
     this.interiorMaterial.color.setHex(style.interior);
     this.skinWaves?.setPreset(presetId);
   }
@@ -1647,9 +2053,34 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     }
 
     if (pose.updateMesh) {
+      // Decide whether Paper 17 GPU Phong fine skin renders intact single-body Boop this frame,
+      // falling back seamlessly to the live coarse skin on tears (`TOPO_DIFF` / `n_pieces > 1`)
+      // or multi-body scenes (`n_bodies > 1`).
+      const b0Rec = frame.bodies && frame.bodies.length > 0 ? frame.bodies[0] : null;
+      const bodyCount = frame.bodies ? frame.bodies.length : 1;
+      let usePhong = false;
+      if (!this.sensesEffective.phongSkin) {
+        this._phongFallbackReason = "off";
+      } else if (!this.phongReady || !this.phongDeformer || !this.phongSkinMesh) {
+        this._phongFallbackReason = "loading";
+      } else if (bodyCount > 1) {
+        this._phongFallbackReason = "multi_body";
+      } else if (
+        state.nVerts !== this.phongDeformer.nSurf ||
+        this.surfaceBuffers.interiorIndexCount > 0 ||
+        (b0Rec && ((b0Rec.n_pieces || 1) > 1 || (b0Rec.flags & BODY_FLAG.TORN) !== 0))
+      ) {
+        this._phongFallbackReason = "torn_topology";
+      } else {
+        usePhong = true;
+        this._phongFallbackReason = "active";
+      }
+
       let meshPos = drawPos;
-      // Paper 01 impact skin waves: CPU form (exact affine complement) for 1..4 active waves;
-      // automatic GLSL vertex-shader form above 4 active waves!
+      // Paper 01 impact skin waves:
+      // - When Phong fine skin is active, evaluate SKIN_WAVES_GLSL directly on the 48k fine skin
+      //   in the GPU vertex shader with a sharper 1.2 cm regularisation radius (Card 17 twist!).
+      // - Otherwise: CPU form (exact affine complement) for 1..4 active waves; GPU shader > 4 waves.
       if (this.sensesEffective.skinWaves && this.skinWaves) {
         const sw = this.skinWaves;
         let liveWaves = 0;
@@ -1662,16 +2093,17 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
           }
           if (wt > 0) liveWaves++;
         }
-        if (liveWaves > 4) {
-          // GPU shader path (> 4 simultaneous waves)
+        if (liveWaves > 4 || (usePhong && liveWaves > 0)) {
+          // GPU shader path (Phong fine-skin resolution OR > 4 simultaneous waves)
           const t0 = performance.now();
           let outIdx = 0;
           const uC = this.shaderUniforms.uWaveC.value;
           const uF = this.shaderUniforms.uWaveF.value;
+          const epsScale = usePhong ? 0.48 : 1.0; // 2.5 cm -> 1.2 cm sharper front on 48k fine skin!
           for (let w = 0; w < sw.maxWaves && outIdx < SKIN_WAVES_GLSL_MAX; w++) {
             if (!sw.active[w]) continue;
             uC[outIdx].set(sw.cx[3 * w], sw.cx[3 * w + 1], sw.cx[3 * w + 2], sw.t0[w]);
-            uF[outIdx].set(sw.fx[3 * w], sw.fx[3 * w + 1], sw.fx[3 * w + 2], sw.eps[w]);
+            uF[outIdx].set(sw.fx[3 * w], sw.fx[3 * w + 1], sw.fx[3 * w + 2], Math.max(0.01, sw.eps[w] * epsScale));
             outIdx++;
           }
           this.shaderUniforms.uWaveSpeed.value.set(sw.alpha, sw.beta);
@@ -1679,7 +2111,7 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
           this.shaderUniforms.uWaveCount.value = outIdx;
           this.shaderUniforms.uWaveBound.value.set(sw.opts.maxDisp, sw.opts.maxInward);
           sw.stats.active = outIdx;
-          this._skinWaveMode = "shader";
+          this._skinWaveMode = usePhong ? "phong_shader" : "shader";
           this._lastSkinWaveMs = performance.now() - t0;
         } else if (liveWaves > 0) {
           // CPU path (1..4 active waves, ~0.16 ms for 1 wave, includes affine complementary projection)
@@ -1731,6 +2163,28 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       }
       if (this.surfaceBuffers.interiorIndexCount > 0) {
         this.interiorGeo.attributes.normal.needsUpdate = true;
+      }
+
+      // Paper 17 GPU Phong fine-skin texture update (~0.4 ms CPU, 196 KB upload)
+      if (usePhong && this.phongDeformer && this.phongSkinMesh) {
+        const tP0 = performance.now();
+        this.phongDeformer.updateFromSurfacePositions(this.surfaceBuffers.weldedPos, {
+          vattr: this.surfaceBuffers.weldedVAttr,
+          strain: this.surfaceBuffers.vertStrain,
+          wrinkle: this.sensesEffective.strainWrinkles && this.strainField ? this.strainField.vertexWrinkle : null,
+        });
+        this._lastPhongCpuMs = performance.now() - tP0;
+        this.phongPosTex.needsUpdate = true;
+        this.phongGradTex.needsUpdate = true;
+        this.phongVAttrTex.needsUpdate = true;
+        this.phongSkinMesh.visible = true;
+        if (this.skinMesh) this.skinMesh.visible = false;
+        this.phongActive = true;
+      } else {
+        this._lastPhongCpuMs = 0;
+        if (this.phongSkinMesh) this.phongSkinMesh.visible = false;
+        if (this.skinMesh) this.skinMesh.visible = true;
+        this.phongActive = false;
       }
     }
 

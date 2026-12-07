@@ -33,6 +33,7 @@ from .backend import (
     ValidatedInput,
 )
 from .cmdlog import CommandLogWriter, StructuredLogger, entry_to_wire_bytes, load_cmdlog
+from .economy import ECONOMY_COMMANDS, Economy
 from .protocol import (
     BTN_ACT,
     BTN_CANCEL,
@@ -105,6 +106,8 @@ _NORMAL_COMMANDS = frozenset({
     "second_body",
     "set_sandbox",
     "restore_unlocks",
+    "buy",  # force economy (docs/GAME.md)
+    "restore_economy",  # force economy (docs/GAME.md)
     "set_debug",
     "resync",
     "client_stats",
@@ -197,6 +200,7 @@ class ServerCore:
         self.sim_time: float = 0.0
         self._t0_mono: float = time.monotonic()
         self._substep_acc: float = 0.0
+        self._sim_time_acc: float = 0.0
         self.last_input_seq: int = 0
         self.paused: bool = self.config.pace == "step"
         self.shutdown_requested: bool = False
@@ -208,6 +212,12 @@ class ServerCore:
         self.metrics_every: int = 0
         self.unlocked_tools: list[int] = sorted(TIER1_TOOL_IDS & self.caps.tool_ids)
         self._unlocks_restored: bool = False
+        # Force economy: money from measured physics buys more tools (server/economy.py)
+        self.economy = Economy(
+            self.caps.tools,
+            topology_fn=backend.get_topology,
+            report_fn=getattr(backend, "force_report", None),
+        )
         self._prev_buttons: int = 0
 
         # Inbound message queue drained at the start of every tick
@@ -349,6 +359,7 @@ class ServerCore:
             "props": list(sc.props),
             "unlocked_tools": list(self.unlocked_tools),
             "sticky_surfaces": list(sc.sticky_surfaces),
+            "economy": self.economy.scene_payload(self.unlocked_tools, self.sandbox),
         }
 
     def build_ready_burst(self) -> list[bytes]:
@@ -370,6 +381,7 @@ class ServerCore:
     def on_client_connect(self) -> None:
         self._prev_buttons = 0
         self.last_input_seq = 0
+        self._sim_time_acc = 0.0
         self._queued.clear()
         if self._cmdlog is not None:
             self._cmdlog.log_connect(tick=self.frame)
@@ -508,15 +520,25 @@ class ServerCore:
     # Tick execution (§1.4)
     # ------------------------------------------------------------------
 
-    def step_tick(self) -> list[bytes]:
+    def step_tick(
+        self,
+        *,
+        wall_dt: float | None = None,
+        max_substeps: int | None = None,
+    ) -> list[bytes]:
         """Advance one tick and return all encoded wire messages in §1.4 rule 1 order."""
-        bundle = self.step_tick_bundle()
+        bundle = self.step_tick_bundle(wall_dt=wall_dt, max_substeps=max_substeps)
         frames = list(bundle.reliable_frames)
         if bundle.snapshot is not None:
             frames.append(self.encode_snapshot(bundle.snapshot))
         return frames
 
-    def step_tick_bundle(self) -> TickBundle:
+    def step_tick_bundle(
+        self,
+        *,
+        wall_dt: float | None = None,
+        max_substeps: int | None = None,
+    ) -> TickBundle:
         """Advance one simulation tick and return ``TickBundle(reliable_frames, snapshot)``."""
         if not self._initialized:
             self.initialize()
@@ -572,17 +594,54 @@ class ServerCore:
                     cmd_rollback_cause = flags["rollback_cause"]
                 cmd_events.extend(flags["events"])
 
-        # 2. Substep accumulator (§1.4): time_scale * substeps_per_frame, 0 substeps legal
+        # 2. Substep accumulator (§1.4): time_scale * substeps_per_frame, 0 substeps legal.
+        #    When ``wall_dt`` is supplied (adaptive real-time pacing for slow CPUs / web
+        #    preview), scale substep size so simulated time stays at 1.0x wall time even
+        #    when the device cannot hold nominal tick_hz.
         scene_before = self.backend.get_scene_state()
         time_scale = max(0.1, min(1.0, float(scene_before.time_scale)))
-        self._substep_acc += time_scale * float(self.caps.substeps_per_frame)
-        n_substeps = int(math.floor(self._substep_acc + 1e-9))
-        self._substep_acc = max(0.0, self._substep_acc - n_substeps)
-        self.sim_time += n_substeps * self.caps.dt
+        dt_nom = float(self.caps.dt)
+        if wall_dt is None:
+            self._substep_acc += time_scale * float(self.caps.substeps_per_frame)
+            n_substeps = int(math.floor(self._substep_acc + 1e-9))
+            self._substep_acc = max(0.0, self._substep_acc - n_substeps)
+            step_dt = dt_nom
+            self.sim_time += n_substeps * step_dt
+        else:
+            w_dt = max(0.0, min(0.10, float(wall_dt)))
+            self._sim_time_acc += w_dt * time_scale
+            if self._sim_time_acc < dt_nom * 0.5:
+                n_substeps = 0
+                step_dt = dt_nom
+                consumed = 0.0
+            else:
+                sub_cap = (
+                    self.caps.substeps_per_frame
+                    if max_substeps is None
+                    else max(1, min(self.caps.substeps_per_frame, int(max_substeps)))
+                )
+                if time_scale < 0.999 and self._sim_time_acc <= sub_cap * dt_nom * 1.05:
+                    n_substeps = int(math.floor(self._sim_time_acc / dt_nom + 1e-9))
+                    step_dt = dt_nom
+                    consumed = n_substeps * step_dt
+                else:
+                    min_sub = 2 if self._sim_time_acc >= 0.025 else 1
+                    ideal = max(min_sub, int(round(self._sim_time_acc / dt_nom)))
+                    n_substeps = max(min_sub, min(sub_cap, ideal))
+                    step_dt = self._sim_time_acc / n_substeps
+                    if step_dt > 0.025 and n_substeps < self.caps.substeps_per_frame:
+                        n_substeps = min(
+                            self.caps.substeps_per_frame,
+                            max(n_substeps, int(math.ceil(self._sim_time_acc / 0.025))),
+                        )
+                        step_dt = self._sim_time_acc / n_substeps
+                    consumed = n_substeps * step_dt
+            self._sim_time_acc = max(0.0, self._sim_time_acc - consumed)
+            self.sim_time += consumed
 
         # 3. Step physics backend
         busy_cb = self._make_busy_cb()
-        out = self.backend.step(n_substeps, self.caps.dt, cur_frame, self.sim_time, busy_cb=busy_cb)
+        out = self.backend.step(n_substeps, step_dt, cur_frame, self.sim_time, busy_cb=busy_cb)
 
         # Wall time of tick (BEFORE compute_metrics per §2.8!)
         frame_ms = (time.perf_counter() - t_tick_start) * 1000.0
@@ -650,6 +709,24 @@ class ServerCore:
         #    followed by SNAPSHOT via 1-slot mailbox.
         reliable.extend(pending_replies)
 
+        # 6. Deduplicate impact events per (a, b) per tick and enforce impact_min (§2.4),
+        #    then the force economy pays for the measured physics of this tick (docs/GAME.md)
+        events = self._dedup_events(cmd_events + list(out.events))
+        econ = self.economy.on_tick(
+            out,
+            events,
+            frame=cur_frame,
+            sim_time=self.sim_time,
+            dt=n_substeps * step_dt,
+            gravity=scene_after.gravity,
+            time_scale=time_scale,
+            parts=scene_after.parts,
+            input_seq=self.last_input_seq,
+            sandbox=self.sandbox,
+        )
+        events.extend(econ.events)
+        cmd_scene_dirty = cmd_scene_dirty or econ.scene_dirty
+
         if cmd_scene_dirty or out.scene_changed:
             reliable.append(pack_json(MSG_SCENE, self.scene_payload(scene_after)))
 
@@ -687,9 +764,6 @@ class ServerCore:
                 reliable.append(pack_vertex_attr(self._pending_vattr))
                 self._pending_vattr = None
                 self._last_vattr_send_mono = server_now
-
-        # 6. Deduplicate impact events per (a, b) per tick and enforce impact_min (§2.4)
-        events = self._dedup_events(cmd_events + list(out.events))
 
         # 7. Assemble SnapshotMsg (arrays already immutable copies safe to cross threads)
         sflags = 0
@@ -936,7 +1010,8 @@ class ServerCore:
                         extra,
                         flags,
                     )
-                valid: set[int] = set(TIER1_TOOL_IDS & self.caps.tool_ids)
+                # Union with the current list: a tool bought or restored by the economy stays
+                valid: set[int] = set(TIER1_TOOL_IDS & self.caps.tool_ids) | set(self.unlocked_tools)
                 for item in tools_raw:
                     if isinstance(item, int) and not isinstance(item, bool) and item in self.caps.tool_ids:
                         valid.add(item)
@@ -944,6 +1019,15 @@ class ServerCore:
                 self._unlocks_restored = True
                 flags["scene"] = True
             return self._pack_reply(seq, ok=True, frame=reply_frame), extra, flags
+
+        if cmd in ECONOMY_COMMANDS:  # buy, restore_economy (docs/PROTOCOL.md §6)
+            res = self.economy.handle_command(cmd, payload, self.unlocked_tools)
+            if res.unlocked is not None:
+                self.unlocked_tools = [t for t in res.unlocked if t in self.caps.tool_ids]
+            flags["scene"] = res.scene_dirty
+            flags["events"] = list(res.events)
+            reply = self._pack_reply(seq, ok=res.ok, frame=reply_frame, error=res.error, result=res.result)
+            return reply, extra, flags
 
         if cmd == "test_pause":
             self.paused = bool(payload.get("on", True))
@@ -977,6 +1061,7 @@ class ServerCore:
             self.sandbox = False
             self.debug = False
             self.unlocked_tools = sorted(TIER1_TOOL_IDS & self.caps.tool_ids)
+            self.economy.reset()
             self._substep_acc = 0.0
             self.sim_time = 0.0
             self._prev_buttons = 0

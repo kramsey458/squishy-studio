@@ -10,8 +10,9 @@
  * - drives the existing loading screen while the Python runtime downloads
  *   (before the in-browser server can send STATUS frames itself),
  * - shows the runtime error on that screen if the runtime cannot start,
- * - adds two-finger orbit and pinch zoom for touch screens,
- * - exposes window.__squishyPreview for the headless proof run.
+ * - pauses/resumes the worker cleanly when the page goes to the background,
+ * - frames the camera cleanly for phone/tablet viewports and orientation changes,
+ * - exposes window.__squishyPreview for headless proof runs.
  */
 
 import { setSocketFactory } from "./connection.js";
@@ -66,6 +67,12 @@ const preview = {
     return hub.lastPerf;
   },
   perfHistory: [],
+  setVisibility(hidden) {
+    hub.setVisibility(Boolean(hidden));
+  },
+  setWorkerSlowdown(rate) {
+    hub.setWorkerSlowdown(rate);
+  },
 };
 window.__squishyPreview = preview;
 
@@ -96,125 +103,66 @@ hub.open = (url) => {
 };
 
 // ---------------------------------------------------------------------------
-// Portrait screens (phones): the default camera is framed for a wide window.
-// Move it back along its own line of sight so all of Boop and the floor show.
-// main.js defines window.__squishy before DOMContentLoaded fires.
+// Background / resume lifecycle: pause worker ticks while hidden so returning
+// to the tab never causes a catch-up burst or drains phone battery.
 // ---------------------------------------------------------------------------
 
-document.addEventListener("DOMContentLoaded", () => {
-  if (new URLSearchParams(window.location.search).has("cam")) return;
-  const aspect = window.innerWidth / Math.max(1, window.innerHeight);
-  if (aspect >= 1 || !window.__squishy?.setCamera) return;
-  const k = Math.min(1.7, Math.max(1, 0.85 / aspect));
-  const { pos, target } = CAMERA_PRESETS.default;
-  window.__squishy.setCamera(
-    pos.map((p, i) => target[i] + (p - target[i]) * k),
-    target
-  );
+document.addEventListener("visibilitychange", () => {
+  hub.setVisibility(document.hidden);
+});
+window.addEventListener("pagehide", () => {
+  hub.setVisibility(true);
+});
+window.addEventListener("pageshow", () => {
+  hub.setVisibility(Boolean(document.hidden));
 });
 
 // ---------------------------------------------------------------------------
-// Touch: one finger acts (input.js already handles it as the left button),
-// two fingers orbit the camera and pinch to zoom.
-//
-// input.js orbits on a middle-button drag and zooms on wheel events. When a
-// second finger lands, this code releases the one-finger action (as a real
-// pointerup) and replays the two-finger centre as a middle-button drag.
+// Responsive camera framing for phones and tablets (portrait, landscape, and
+// rotation). Only adjusts when ?cam= is absent and only at load or when the
+// viewport aspect/size changes — never moves the camera during play.
 // ---------------------------------------------------------------------------
 
-const canvas = document.getElementById("viewport");
-const touches = new Map();
-let gesture = null; // { lastX, lastY, lastDist }
+let lastFramedOrientation = null;
 
-function centreAndDist() {
-  const pts = Array.from(touches.values());
-  const cx = (pts[0].x + pts[1].x) / 2;
-  const cy = (pts[0].y + pts[1].y) / 2;
-  const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-  return { cx, cy, dist };
-}
+function frameCameraForViewport(force = false) {
+  if (new URLSearchParams(window.location.search).has("cam")) return;
+  if (!window.__squishy?.setCamera) return;
+  const w = Math.max(1, window.innerWidth);
+  const h = Math.max(1, window.innerHeight);
+  const aspect = w / h;
+  const orientKey = `${w < h ? "P" : "L"}:${h <= 460 ? "S" : "T"}`;
+  if (!force && orientKey === lastFramedOrientation) return;
+  lastFramedOrientation = orientKey;
 
-function synth(type, x, y, button, buttons) {
-  canvas.dispatchEvent(
-    new PointerEvent(type, {
-      bubbles: true,
-      cancelable: true,
-      pointerId: 9999,
-      pointerType: "mouse",
-      clientX: x,
-      clientY: y,
-      button,
-      buttons,
-    })
+  const { pos, target } = CAMERA_PRESETS.default;
+  let k = 1.0;
+  let targetY = target[1];
+  if (aspect < 1) {
+    // Portrait phone / tablet: pull back along view axis so full Boop and room fit cleanly
+    k = Math.min(1.65, Math.max(1.05, 0.82 / aspect));
+  } else if (h <= 460) {
+    // Short landscape phone (e.g. 844x390): pull back slightly so top & bottom bars never touch Boop
+    k = 1.24;
+    targetY = 0.21;
+  } else if (w <= 900) {
+    k = 1.08;
+  }
+
+  const adjTarget = [target[0], targetY, target[2]];
+  window.__squishy.setCamera(
+    pos.map((p, i) => adjTarget[i] + (p - target[i]) * k),
+    adjTarget
   );
 }
 
-if (canvas && typeof PointerEvent === "function") {
-  canvas.addEventListener(
-    "pointerdown",
-    (ev) => {
-      if (ev.pointerType !== "touch") return;
-      touches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-      if (touches.size === 2 && !gesture) {
-        // End the one-finger action of the first finger, then start an orbit.
-        const firstId = Array.from(touches.keys())[0];
-        const first = touches.get(firstId);
-        canvas.dispatchEvent(
-          new PointerEvent("pointerup", {
-            bubbles: true,
-            pointerId: firstId,
-            pointerType: "touch",
-            clientX: first.x,
-            clientY: first.y,
-            button: 0,
-            buttons: 0,
-          })
-        );
-        const { cx, cy, dist } = centreAndDist();
-        gesture = { lastX: cx, lastY: cy, lastDist: dist };
-        synth("pointerdown", cx, cy, 1, 4);
-      }
-      if (touches.size >= 2) {
-        ev.stopImmediatePropagation();
-        ev.preventDefault();
-      }
-    },
-    { capture: true }
-  );
+document.addEventListener("DOMContentLoaded", () => {
+  frameCameraForViewport(true);
+});
 
-  canvas.addEventListener(
-    "pointermove",
-    (ev) => {
-      if (ev.pointerType !== "touch" || !touches.has(ev.pointerId)) return;
-      touches.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-      if (!gesture || touches.size < 2) return;
-      ev.stopImmediatePropagation();
-      const { cx, cy, dist } = centreAndDist();
-      synth("pointermove", cx, cy, -1, 4);
-      const dDist = dist - gesture.lastDist;
-      if (Math.abs(dDist) > 2) {
-        canvas.dispatchEvent(
-          new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -dDist * 3, clientX: cx, clientY: cy })
-        );
-        gesture.lastDist = dist;
-      }
-      gesture.lastX = cx;
-      gesture.lastY = cy;
-    },
-    { capture: true }
-  );
-
-  const endTouch = (ev) => {
-    if (ev.pointerType !== "touch" || !touches.has(ev.pointerId)) return;
-    touches.delete(ev.pointerId);
-    if (gesture) {
-      ev.stopImmediatePropagation();
-      if (touches.size < 2) {
-        synth("pointerup", gesture.lastX, gesture.lastY, 1, 0);
-      }
-      if (touches.size === 0) gesture = null;
-    }
-  };
-  canvas.addEventListener("pointerup", endTouch, { capture: true });
-  canvas.addEventListener("pointercancel", endTouch, { capture: true });
-}
+window.addEventListener("resize", () => {
+  frameCameraForViewport(false);
+});
+window.addEventListener("orientationchange", () => {
+  setTimeout(() => frameCameraForViewport(true), 80);
+});

@@ -21,6 +21,7 @@ import { BoopMind } from "./mind.js";
 import { BTN, EVENT_TYPE } from "./protocol.js";
 import { StudioScene } from "./scene.js";
 import { ClientState } from "./state.js";
+import { HitVibrationController } from "./touch_haptics.js";
 import { VocalTractAnatomy } from "./vocal_tract.js";
 
 // Capture console errors & uncaught exceptions for window.__squishy
@@ -56,15 +57,30 @@ const debugParam = params.get("debug");
 const wsParam = params.get("ws");
 const feelParam = params.get("feel");
 const sensesParam = params.get("senses");
+const phongParam = params.get("phong");
 
 const defaultWsUrl = `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.host}/ws`;
 const wsUrl = wsParam || defaultWsUrl;
 
 const canvas = document.getElementById("viewport");
+const aimCanvas = document.getElementById("aim-overlay");
+const aimCtx = aimCanvas ? aimCanvas.getContext("2d") : null;
 const state = new ClientState();
 const studioScene = new StudioScene(canvas);
 const boopMind = new BoopMind();
 const vocalAnatomy = new VocalTractAnatomy();
+const hitVibration = new HitVibrationController();
+
+function resizeAimOverlay() {
+  if (!aimCanvas || !aimCtx) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const w = Math.max(1, window.innerWidth);
+  const h = Math.max(1, window.innerHeight);
+  aimCanvas.width = Math.round(w * dpr);
+  aimCanvas.height = Math.round(h * dpr);
+  aimCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+resizeAimOverlay();
 
 function loadSensesSettings() {
   const defaults = createDefaultSensesSettings();
@@ -90,6 +106,11 @@ if (sensesParam === "0" || sensesParam === "false") {
 } else if (sensesParam === "1" || sensesParam === "true") {
   Object.assign(sensesSettings, createDefaultSensesSettings());
 }
+if (phongParam === "0" || phongParam === "false") {
+  sensesSettings.phongSkin = false;
+} else if (phongParam === "1" || phongParam === "true") {
+  sensesSettings.phongSkin = true;
+}
 let effectiveSenses = resolveEffectiveSenses(sensesSettings);
 let lastMindOut = null;
 let lastVocalMeasure = null;
@@ -110,6 +131,33 @@ const audio = new AudioManager({
     hud?.applyAudioState(info);
   },
 });
+
+let iosAudioPrimed = false;
+function unlockOrResumeAudio() {
+  hitVibration.noteUserGesture();
+  audio.unlockFromGesture();
+  const ctx = audio.ctx;
+  if (!ctx) return;
+  if (ctx.state !== "running" && ctx.state !== "closed") {
+    ctx.resume().catch(() => {});
+  }
+  if (!iosAudioPrimed) {
+    iosAudioPrimed = true;
+    try {
+      const buf = ctx.createBuffer(1, 1, ctx.sampleRate || 44100);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+for (const evName of ["touchstart", "pointerdown", "touchend"]) {
+  window.addEventListener(evName, unlockOrResumeAudio, { capture: true, passive: true });
+}
 
 hud = new HudController({
   onSelectTool(tool) {
@@ -180,6 +228,7 @@ studioScene.onFeelChange = (info) => {
   hud.applyFeelState(info);
   audio.feelIntensity = info.intensity;
   inputCtrl?.pseudoHaptics.setIntensity(info.reducedMotion ? 0 : info.intensity);
+  hitVibration.setFeel(info);
 };
 studioScene._emitFeelState();
 
@@ -196,6 +245,7 @@ function saveSensesSettings() {
 function applyAllSenses() {
   effectiveSenses = resolveEffectiveSenses(sensesSettings);
   inputCtrl?.setPseudoHapticsEnabled(effectiveSenses.pseudoHaptics);
+  hitVibration.setEnabled(effectiveSenses.pseudoHaptics);
   audio.setModalEnabled(effectiveSenses.modalAudio);
   audio.setVocalEnabled(effectiveSenses.vocalTract);
   audio.setMindAudioEnabled(effectiveSenses.mind);
@@ -228,6 +278,7 @@ connection = new ConnectionManager({
   },
   onHello(hello) {
     studioScene.configureFromHello(hello);
+    if (hello?.room) audio.setRoomBounds(hello.room.min, hello.room.max);
     hud.applyHello(hello);
     if (debugParam === "1" || debugParam === "true") {
       hud.setDebugVisible(true);
@@ -253,9 +304,22 @@ connection = new ConnectionManager({
 
 state.onEvent = (ev, snap) => {
   studioScene.handleProtocolEvent(ev, snap, state);
-  audio.handleEvent(ev);
+  audio.handleEvent(ev, {
+    timeSec: snap?.sim_time,
+    pos: snap?.pos || state.currSnap?.pos || null,
+    nVerts: state.nVerts,
+    comVel: studioScene._comVel,
+  });
   if (ev.type === EVENT_TYPE.TEAR && effectiveSenses.pseudoHaptics) {
     inputCtrl?.onTearEvent(ev);
+    hitVibration.onHit({ magnitude: ev.magnitude, isTear: true });
+  } else if (ev.type === EVENT_TYPE.IMPACT || ev.type === EVENT_TYPE.PROP_IMPACT) {
+    hitVibration.onHit({
+      magnitude: ev.magnitude,
+      param: ev.param,
+      impactMin: state.hello?.impact_min ?? 0.02,
+      isProp: ev.type === EVENT_TYPE.PROP_IMPACT,
+    });
   }
   if (ev.type === EVENT_TYPE.IMPACT && effectiveSenses.vocalTract) {
     vocalAnatomy.onImpact(ev);
@@ -280,7 +344,7 @@ inputCtrl = new InputController({
   state,
   connection,
   onUserGesture() {
-    audio.unlockFromGesture();
+    unlockOrResumeAudio();
   },
   onShortcut(action, arg) {
     if (action === "toggle_debug") {
@@ -310,8 +374,32 @@ inputCtrl = new InputController({
   },
 });
 
-window.addEventListener("resize", () => studioScene.resize());
+window.addEventListener("resize", () => {
+  studioScene.resize();
+  resizeAimOverlay();
+});
+window.addEventListener("orientationchange", () => {
+  setTimeout(() => {
+    studioScene.resize();
+    resizeAimOverlay();
+  }, 80);
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    hitVibration.reset();
+  } else {
+    // Prevent spurious watchdog "Server not responding" or giant dt on foreground resume
+    if (state.lastSnapshotRecvMs > 0) {
+      state.lastSnapshotRecvMs = performance.now();
+    }
+    state.lastRafMs = 0;
+    if (audio.unlocked && audio.ctx && audio.ctx.state !== "running" && audio.ctx.state !== "closed") {
+      audio.ctx.resume().catch(() => {});
+    }
+  }
+});
 applyAllSenses();
+hitVibration.setFeel(studioScene.feelSettings);
 inputCtrl.pseudoHaptics.setIntensity(
   studioScene.feelSettings.reducedMotion ? 0 : studioScene.feelSettings.intensity
 );
@@ -566,8 +654,11 @@ function animate(nowMs) {
   if (frame) {
     inputCtrl.observeFrame(frame, nowMs);
 
-    // Rebuild C6 vocal anatomy before studioScene.updateFromFrame clears state.topoDirty
+    // Rebuild C6 vocal anatomy & Paper 15 barycentric modal surface before studioScene.updateFromFrame clears state.topoDirty
     if (state.topoDirty && state.nTris > 0) {
+      if (state.nVerts === 1528) {
+        audio.setSurfaceTriangles(state.tri, state.nTris);
+      }
       vocalAnatomy.buildFromTopology({
         tri: state.tri,
         restPos: state.restPos,
@@ -628,6 +719,19 @@ function animate(nowMs) {
     hud.updateFromSnapshotWorld(frame.gravity, frame.timeScale);
     hud.updateImpactVignette(studioScene.vignette.opacity, studioScene.vignette.isTear);
     audio.updateBodies(frame.bodies, frame.dtSec, studioScene.derivedComSpeed);
+    if (effectiveSenses.modalAudio) {
+      const g = frame.gravity;
+      const gMag = g ? Math.hypot(g[0], g[1], g[2]) : 9.81;
+      audio.updateContinuousContact({
+        timeSec: studioScene._lastSimTime,
+        dtSec: frame.dtSec,
+        pos: frame.pos,
+        nVerts: state.nVerts,
+        body: frame.bodies?.[0] || null,
+        comVel: studioScene._comVel,
+        gravityMag: gMag,
+      });
+    }
 
     // Stream C6 physical lung-volume & neck-pinch vocal tract when enabled
     if (effectiveSenses.vocalTract && vocalAnatomy.ready) {
@@ -644,6 +748,9 @@ function animate(nowMs) {
     }
   }
   studioScene.render();
+  if (aimCtx && aimCanvas) {
+    inputCtrl.drawPropAimOverlay(aimCtx, window.innerWidth, window.innerHeight);
+  }
   if (hud.debugOn && ++debugTick % 6 === 0) {
     hud.updateDebugHud(state, studioScene);
   }

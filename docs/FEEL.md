@@ -139,3 +139,29 @@ All six Boop Senses (`pseudoHaptics`, `modalAudio`, `vocalTract`, `mind`, `strai
 | Strain wrinkles (`PrincipalStrainField`) per-frame cost | **0.145 ms** Node / **0.2–0.6 ms** browser Metal | `client/src/strain_wrinkles.js` |
 | Impact skin waves (`SkinWaves`) per-frame cost | **0.13 ms** CPU (1..4 waves); **GLSL shader** auto-engaged above 4 waves | `client/src/skin_waves.js` |
 | Mind-at-work filmstrip (idle -> pet -> slap -> sulk -> forgive) | 5-panel close-up verified visually, 0 errors | `tests/e2e/out/filmstrip_mind_story.png` |
+
+---
+
+## 6. Standing Still-Camera Rule & Paper Program Feel Targets (Board Issue 14, Papers 15 & 17)
+
+### 6.1 Owner's Standing Rule: The Player's View Stays Still by Default (Board Issue 14)
+- **Rule:** No motion of the player's camera by default — zero directional camera kick, zero rotational shake, zero FOV zoom punch, zero roll tilt, and zero throw lead-follow unless the player explicitly opts into **Camera Shake & Punch** (`#set-camera-shake`, default **OFF**; `createDefaultFeelSettings().cameraShake === false`, storage key `squishy_studio_feel_v2`, pinned by `tests/e2e/test_feel_layer.mjs`).
+- Any new whole-screen motion or screen-wide effect (shake, zoom, tilt, strong flash, slow motion, phone vibration pattern) MUST ship **OFF by default** until the owner tries it.
+- **Where impact feel lives instead:** Every ounce of tactile impact comes from **Boop and the world** — honest volumetric squash/bulge, high-resolution Phong skin silhouette & normals, sharp skin-wave ripples, strain shading & micro-wrinkles, continuous + modal body sound, pooled directional particles/decals, and localized bounce lighting.
+
+### 6.2 Paper 15 — Complete Voice of Matter (Continuous Contact & Barycentric Modal Gains)
+- **Barycentric mode-shape blending (`client/src/modal_gains.js`):** Modal gains interpolate continuously over Boop's surface triangles (`w0*Phi[v0] + w1*Phi[v1] + w2*Phi[v2]`), eliminating discrete vertex-switch timbre jumps.
+- **Click-free position slewing:** Contact modal gains slew at audio rate (`tau = 12 ms`), keeping max sample-to-sample jump `< 0.05` (measured `0.00449` vs `0.00276` steady state) even across abrupt contact teleports.
+- **Continuous sliding & rolling (`client/src/contact_sound.js`):** Fractal `1/f^beta` surface profile through a speed-scaled reson bandpass + rolling low-pass filter feeds the exact same modal resonator bank:
+  - Sliding RMS rises monotonically with both contact speed (`0.1 -> 2.0 m/s`) and normal force (`10 -> 120 N`); spectral centroid rises monotonically over `0.1, 0.3, 1.0 m/s`.
+  - Resting contact (`v < 0.02 m/s`) is strictly silent (`peak == 0`).
+  - Silence within `100 ms` after contact ends on all 4 presets (measured `-144.8` to `-184.5 dBFS`).
+  - Two-rate dynamics-force low-pass suppresses 60 Hz per-tick re-strikes so energy in `60 Hz +- 2 Hz` stays `< -40 dB` (measured `-46.43 dB` Gummy, `-41.12 dB` Dough).
+  - Hard-hit micro-collision bursts within `15 ms` on Rubber & frost; dynamic mode budget (`setActiveModes`).
+  - All senses active simultaneously through the soft limiter stay `< 0 dBFS` (measured `-2.13 dBFS`, `0 NaN`); AudioWorklet cost stays `< 10%` of one 48 kHz quantum (measured `34.7 us` = `1.30%` of `2666.7 us`).
+
+### 6.3 Paper 17 — High-Resolution Phong Embedded Skin (`client/src/phong_skin.js`)
+- **Geometry:** Loop-subdivided fine skin (`48,832` triangles, `24,418` vertices) embedded in Boop's `12,660` rest tetrahedra (`client/assets/boop_phong_skin.bin`, `2.44 MB`).
+- **Accuracy:** Reproduces every affine/linear map to float32 round-off (`8.46e-8 m` full 3,004; `2.81e-8 m` surface-only reconstruction), beats linear tet interpolation by **5.11x** on bend, **4.29x** on twist, and **5.85x** on pinch Kelvinlet (`L2`), with C0-continuous cofactor normals across every shared tet face (`2.54e-16` jump) and `0.33–0.39 ms` CPU update cost in Node.
+- **Tears & multi-body policy:** Falls back seamlessly to the live coarse skin on `TOPO_DIFF` / torn pieces or multi-body scenes, and re-engages automatically on `heal` / `reset`.
+- **Settings switch:** `#set-sense-phong` ("High-Res Phong Skin") in the Settings panel; ships ON by default only if the helper-computer real-GPU run holds 60 FPS with 0 console errors.

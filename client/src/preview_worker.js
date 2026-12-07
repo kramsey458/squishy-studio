@@ -8,8 +8,11 @@
  * LocalHub / LocalSocket (local_socket.js). The message format is described
  * there.
  *
- * Pacing follows GameServer "wall" mode: one tick every 1/tick_hz seconds;
- * a tick that overruns starts the next one at once and never catches up.
+ * Adaptive real-time pacing: starts at nominal 60 Hz / 5 substeps. When a
+ * slow device (phone or throttled CPU) cannot hold 60 Hz, steps down tick rate
+ * and substep count while passing actual elapsed wall_dt so Boop moves at
+ * real-time (1.0x) speed rather than slow motion. Backgrounding pauses ticks
+ * cleanly so returning never causes a catch-up burst.
  */
 
 export const PYODIDE_VERSION = "314.0.8";
@@ -203,70 +206,169 @@ function openSocket(gen) {
 }
 
 // ---------------------------------------------------------------------------
-// Tick loop (wall pacing)
+// Tick loop (adaptive real-time pacing + clean background pause/resume)
 // ---------------------------------------------------------------------------
+
+// Quality tiers chosen dynamically from measured worker tick cost so slow
+// phones keep real-time speed AND leave CPU headroom for rendering & touch.
+const ADAPT_TIERS = [
+  { hz: 60, maxSubsteps: 5 }, // Tier 0: fast desktop/mobile GPU+CPU
+  { hz: 45, maxSubsteps: 3 }, // Tier 1: moderate load
+  { hz: 30, maxSubsteps: 2 }, // Tier 2: slow CPU / heavy throttle
+];
 
 let tickTimer = null;
 let nextDeadline = 0;
-const perf = { ticks: 0, costSum: 0, costs: [], pySum: 0, windowStart: 0 };
+let lastTickStartMs = 0;
+let pageHidden = false;
+let adaptTier = 0;
+let ewmaCostMs = 5.0;
+let overBudgetStreak = 0;
+let underBudgetStreak = 0;
+// Optional test-only slowdown factor (1 = real speed; >1 burns extra CPU inside worker
+// because Chromium CDP Emulation.setCPUThrottlingRate does not throttle dedicated workers).
+let testSlowdownRate = 1;
+
+const perf = {
+  ticks: 0,
+  costSum: 0,
+  costs: [],
+  pySum: 0,
+  substepsSum: 0,
+  windowStart: 0,
+  simTimeStart: 0,
+};
+
+function currentTier() {
+  return ADAPT_TIERS[adaptTier] || ADAPT_TIERS[0];
+}
+
+function updateAdaptTier(costMs) {
+  ewmaCostMs = ewmaCostMs * 0.8 + costMs * 0.2;
+  const tier = currentTier();
+  const targetPeriod = 1000 / tier.hz;
+  // Step down promptly if tick cost leaves little headroom (< 25%) for main thread
+  if (ewmaCostMs > targetPeriod * 0.72 || costMs > targetPeriod * 1.15) {
+    overBudgetStreak += 1;
+    underBudgetStreak = 0;
+    if (overBudgetStreak >= 5 && adaptTier < ADAPT_TIERS.length - 1) {
+      adaptTier += 1;
+      overBudgetStreak = 0;
+    }
+  } else if (adaptTier > 0) {
+    overBudgetStreak = 0;
+    // Recover only when comfortably below the faster tier's budget
+    const faster = ADAPT_TIERS[adaptTier - 1];
+    const fasterPeriod = 1000 / faster.hz;
+    const estFasterCost = ewmaCostMs * (faster.maxSubsteps / Math.max(1, tier.maxSubsteps));
+    if (estFasterCost < fasterPeriod * 0.55) {
+      underBudgetStreak += 1;
+      if (underBudgetStreak >= 45) {
+        adaptTier -= 1;
+        underBudgetStreak = 0;
+      }
+    } else {
+      underBudgetStreak = 0;
+    }
+  } else {
+    overBudgetStreak = 0;
+  }
+}
+
+function resetPerfWindow(now) {
+  perf.costs.length = 0;
+  perf.costSum = 0;
+  perf.pySum = 0;
+  perf.substepsSum = 0;
+  perf.windowStart = now;
+  perf.simTimeStart = session ? Number(session.sim_time) : 0;
+}
 
 function startTicking() {
-  if (tickTimer !== null) return;
-  nextDeadline = performance.now();
-  perf.windowStart = nextDeadline;
+  if (tickTimer !== null || pageHidden) return;
+  const now = performance.now();
+  nextDeadline = now;
+  lastTickStartMs = 0;
+  resetPerfWindow(now);
   tickTimer = setTimeout(tickOnce, 0);
 }
 
 function stopTicking() {
   if (tickTimer !== null) clearTimeout(tickTimer);
   tickTimer = null;
+  lastTickStartMs = 0;
 }
 
 function reportPerf(now) {
   const n = perf.costs.length;
   if (n === 0) return;
   const sorted = perf.costs.slice().sort((a, b) => a - b);
-  const seconds = (now - perf.windowStart) / 1000;
+  const seconds = Math.max(0.001, (now - perf.windowStart) / 1000);
+  const simNow = session ? Number(session.sim_time) : perf.simTimeStart;
+  const simDelta = Math.max(0, simNow - perf.simTimeStart);
+  const tier = currentTier();
   self.postMessage({
     t: "perf",
     tick_hz: tickHz,
+    effective_tick_hz: tier.hz,
+    adapt_tier: adaptTier,
     ticks_per_s: n / seconds,
+    realtime_ratio: simDelta / seconds,
+    sim_time: simNow,
+    substeps_mean: perf.substepsSum / n,
     tick_ms_mean: perf.costSum / n,
     tick_ms_p50: sorted[Math.floor(n * 0.5)],
     tick_ms_p95: sorted[Math.min(n - 1, Math.floor(n * 0.95))],
     py_tick_ms_mean: perf.pySum / n,
     total_ticks: perf.ticks,
   });
-  perf.costs.length = 0;
-  perf.costSum = 0;
-  perf.pySum = 0;
-  perf.windowStart = now;
+  resetPerfWindow(now);
 }
 
 function tickOnce() {
   tickTimer = null;
-  if (!liveGen || !session || !session.can_tick()) return;
+  if (pageHidden || !liveGen || !session || !session.can_tick()) return;
   const t0 = performance.now();
+  const tier = currentTier();
+  const nominalDt = 1 / tier.hz;
+  const wallDt =
+    lastTickStartMs > 0
+      ? Math.min(0.1, Math.max(0.004, (t0 - lastTickStartMs) / 1000))
+      : nominalDt;
+  lastTickStartMs = t0;
+
   let packed;
   try {
-    packed = session.tick_packed();
+    packed = session.tick_packed(wallDt, tier.maxSubsteps);
   } catch (err) {
     console.error("[preview worker] tick failed:", err);
     return;
   }
   postPacked(liveGen, packed);
+  if (testSlowdownRate > 1) {
+    const pyMs = Math.max(0.5, session.last_tick_ms || performance.now() - t0);
+    const burnEnd = performance.now() + pyMs * (testSlowdownRate - 1);
+    while (performance.now() < burnEnd) {
+      // Simulate slow phone CPU inside worker for headless proof tests
+    }
+  }
   const t1 = performance.now();
   const cost = t1 - t0;
+  updateAdaptTier(cost);
+
   perf.ticks += 1;
   perf.costSum += cost;
   perf.costs.push(cost);
   perf.pySum += session.last_tick_ms;
+  perf.substepsSum += session.last_substeps || 0;
   if (t1 - perf.windowStart >= 1000) reportPerf(t1);
 
-  const period = 1000 / tickHz;
-  nextDeadline += period;
+  const nextPeriod = 1000 / currentTier().hz;
+  nextDeadline += nextPeriod;
   if (t1 >= nextDeadline) nextDeadline = t1;
-  tickTimer = setTimeout(tickOnce, Math.max(0, nextDeadline - performance.now()));
+  // Always yield at least 1 ms when overrunning so incoming touch INPUT messages are processed promptly.
+  const delay = Math.max(t1 >= nextDeadline ? 1 : 0, nextDeadline - performance.now());
+  tickTimer = setTimeout(tickOnce, delay);
 }
 
 // ---------------------------------------------------------------------------
@@ -309,6 +411,15 @@ self.addEventListener("message", (ev) => {
   } else if (msg.t === "close") {
     if (msg.gen === pendingGen) pendingGen = 0;
     if (msg.gen === liveGen) closeLive("closed");
+  } else if (msg.t === "visibility") {
+    pageHidden = Boolean(msg.hidden);
+    if (pageHidden) {
+      stopTicking();
+    } else if (liveGen && session && session.can_tick()) {
+      startTicking();
+    }
+  } else if (msg.t === "slowdown") {
+    testSlowdownRate = Math.max(1, Math.min(30, Number(msg.rate) || 1));
   }
 });
 

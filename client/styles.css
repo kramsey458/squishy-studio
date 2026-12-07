@@ -22,8 +22,19 @@ body {
   display: block;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   cursor: crosshair;
   touch-action: none;
+}
+
+.aim-overlay {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  pointer-events: none;
+  z-index: 8;
 }
 
 .hidden {
@@ -393,6 +404,21 @@ body {
   font-size: 11.5px;
 }
 
+.tool-hint-pill {
+  pointer-events: none;
+  font-size: 12px;
+  font-weight: 700;
+  color: #ffffff;
+  background: rgba(15, 23, 42, 0.78);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  padding: 5px 14px;
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.18);
+  text-align: center;
+  max-width: calc(100vw - 24px);
+}
+
 .controls-hint {
   display: flex;
   gap: 12px;
@@ -414,7 +440,11 @@ body {
   right: 14px;
   width: 288px;
   max-height: calc(100vh - 170px);
+  max-height: calc(100dvh - 170px);
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
   background: rgba(255, 255, 255, 0.94);
   backdrop-filter: blur(12px);
   border: 1px solid rgba(24, 34, 52, 0.14);
@@ -636,6 +666,10 @@ body {
 /* Help Overlay */
 .help-card {
   width: min(640px, 92vw);
+  max-height: 86vh;
+  max-height: 86dvh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   background: rgba(255, 255, 255, 0.97);
   border: 1px solid rgba(24, 34, 52, 0.14);
   border-radius: 16px;
@@ -781,5 +815,148 @@ kbd {
   }
   .controls-hint {
     font-size: 12.5px;
+  }
+}
+
+/* Mobile & tablet responsive layout (390x844, 844x390, 768x1024) */
+@media (max-width: 900px), (max-height: 500px), (pointer: coarse) {
+  #hud-root {
+    padding: calc(6px + env(safe-area-inset-top, 0px))
+      calc(8px + env(safe-area-inset-right, 0px))
+      calc(6px + env(safe-area-inset-bottom, 0px))
+      calc(8px + env(safe-area-inset-left, 0px));
+  }
+
+  .hud-top {
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .brand-card,
+  .action-card,
+  .tool-bar {
+    padding: 4px 6px;
+    gap: 4px;
+    border-radius: 10px;
+  }
+
+  /* 44px minimum touch target on every visible button */
+  .preset-btn,
+  .action-btn,
+  .tool-btn,
+  .tool-bar .tool-btn,
+  .audio-hint-pill,
+  .panel-close,
+  .primary-btn {
+    min-height: 44px;
+    min-width: 44px;
+    padding: 6px 12px;
+    justify-content: center;
+    font-size: 13px;
+  }
+
+  .panel-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 24px;
+    padding: 0;
+  }
+
+  /* Keep the top bar one crisp row: presets, volume slider, clear pins, debug & help live in Settings */
+  .preset-card,
+  #audio-volume,
+  #btn-clear-pins,
+  #btn-debug,
+  #btn-help {
+    display: none;
+  }
+
+  .action-card {
+    flex-shrink: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .tool-bar {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    touch-action: pan-x;
+  }
+  .tool-bar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tier-group {
+    flex-shrink: 0;
+    gap: 5px;
+    padding: 2px 5px;
+  }
+
+  .key-hint {
+    display: none;
+  }
+
+  .setting-toggle-row {
+    min-height: 44px;
+  }
+
+  .setting-checkbox {
+    width: 22px;
+    height: 22px;
+  }
+
+  .settings-panel {
+    top: calc(64px + env(safe-area-inset-top, 0px));
+    right: calc(8px + env(safe-area-inset-right, 0px));
+    width: min(320px, calc(100vw - 16px));
+    max-height: calc(100vh - 150px);
+    max-height: calc(100dvh - 150px);
+  }
+
+  .world-state-bar {
+    top: calc(64px + env(safe-area-inset-top, 0px));
+  }
+
+  .help-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Narrow portrait phones (e.g. 390x844): keep brand + Sound/Reset/Settings on one clean row */
+@media (max-width: 560px) {
+  .brand-title,
+  #btn-sandbox {
+    display: none;
+  }
+
+  .settings-panel {
+    left: calc(8px + env(safe-area-inset-left, 0px));
+    right: calc(8px + env(safe-area-inset-right, 0px));
+    width: auto;
+  }
+}
+
+/* Short landscape phones (e.g. 844x390): maximize vertical play space for Boop */
+@media (max-height: 460px) {
+  #btn-sandbox,
+  .controls-hint {
+    display: none;
+  }
+
+  .hud-bottom {
+    gap: 3px;
+  }
+
+  .settings-panel {
+    top: calc(58px + env(safe-area-inset-top, 0px));
+    max-height: calc(100vh - 124px);
+    max-height: calc(100dvh - 124px);
   }
 }

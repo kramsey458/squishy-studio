@@ -216,6 +216,7 @@ export class PseudoHapticsController {
       ghostOffsetY: 0,
       isSnapping: false,
       isLoading: false,
+      flickBypass: 0,
     };
   }
 
@@ -355,6 +356,7 @@ export class PseudoHapticsController {
       out.ghostOffsetY = 0;
       out.isSnapping = false;
       out.isLoading = false;
+      out.flickBypass = 0;
       this.currentGain = 1.0;
       return out;
     }
@@ -439,6 +441,7 @@ export class PseudoHapticsController {
     let isLoading = false;
     let jitterX = 0;
     let jitterY = 0;
+    let flickBypass = 0;
 
     if (grabActive && !isSnapping) {
       const proj = rawDx * ux + rawDy * uy;
@@ -451,9 +454,22 @@ export class PseudoHapticsController {
         ? loadGain * detentFactor * materialFactor
         : (0.65 + 0.35 * loadGain) * materialFactor;
 
-      // Stick-slip micro-texture perpendicular to pull axis
+      // Resistance is for slow, careful pulls; speed is power.
+      // At high pointer speed, smoothly release C/D resistance so fast yanks & flicks
+      // reach the server at full speed with near-zero virtual cursor lag.
+      const speedPx = dt > 1e-5 ? Math.hypot(rawDx, rawDy) / dt : 0;
+      const speedWorld = Number.isFinite(input.pointerSpeedWorld) ? Math.max(0, input.pointerSpeedWorld) : 0;
+      const uPx = clamp((speedPx - 450) / (1400 - 450), 0, 1);
+      const uW = clamp((speedWorld - 0.8) / (2.5 - 0.8), 0, 1);
+      const u = Math.max(uPx, uW);
+      flickBypass = u * u * (3.0 - 2.0 * u);
+      if (flickBypass > 0) {
+        rawGain = rawGain + (1.0 - rawGain) * flickBypass;
+      }
+
+      // Stick-slip micro-texture perpendicular to pull axis (fades out on fast flicks)
       const env = computeStickSlipEnvelope(tearProg, this.cfg);
-      if (env > 0 && dt > 0) {
+      if (env > 0 && dt > 0 && flickBypass < 0.999) {
         const prevSin = Math.sin(this.stickSlipPhase);
         this.stickSlipPhase += 2.0 * Math.PI * this.cfg.stickSlipFreqHz * dt;
         // Keep phase bounded to avoid precision loss over long sessions
@@ -462,7 +478,7 @@ export class PseudoHapticsController {
         }
         const currSin = Math.sin(this.stickSlipPhase);
         const motionWeight = clamp(0.35 + Math.hypot(rawDx, rawDy) / 6.0, 0.35, 1.0);
-        const amp = this.cfg.stickSlipMaxPx * env * motionWeight * intensity;
+        const amp = this.cfg.stickSlipMaxPx * env * motionWeight * intensity * (1.0 - flickBypass);
         // Delta of oscillator so cursor jitters cleanly around path without drifting
         const dOsc = (currSin - prevSin) * amp;
         jitterX = -uy * dOsc;
@@ -495,6 +511,11 @@ export class PseudoHapticsController {
     if (grabActive || isSnapping) {
       this.ghostOffsetX += outDx - rawDx;
       this.ghostOffsetY += outDy - rawDy;
+      if (flickBypass > 0 && dt > 0) {
+        const catchup = Math.exp(-dt * 30.0 * flickBypass);
+        this.ghostOffsetX *= catchup;
+        this.ghostOffsetY *= catchup;
+      }
       const gMag = Math.hypot(this.ghostOffsetX, this.ghostOffsetY);
       if (gMag > this.cfg.ghostMaxLagPx) {
         const s = this.cfg.ghostMaxLagPx / gMag;
@@ -531,6 +552,7 @@ export class PseudoHapticsController {
     out.ghostOffsetY = this.ghostOffsetY;
     out.isSnapping = isSnapping;
     out.isLoading = isLoading;
+    out.flickBypass = flickBypass;
     return out;
   }
 }

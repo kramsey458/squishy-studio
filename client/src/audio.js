@@ -9,6 +9,7 @@
  * - Includes deterministic offline render self-test and 16-bit PCM WAV encoder.
  */
 
+import { ContactSoundTracker } from "./contact_sound.js";
 import { ModalSynth } from "./modal_synth.js";
 import { EVENT_TYPE } from "./protocol.js";
 import { VocalTractSynth } from "./vocal_tract.js";
@@ -1334,6 +1335,10 @@ export class AudioManager {
 
     this.modalSynth = new ModalSynth();
     this.vocalSynth = new VocalTractSynth();
+    this.contactTracker = new ContactSoundTracker();
+    this._contactUpdatesSent = 0;
+    this._lastContactActive = false;
+    this._audioSimTime = 0;
 
     // Preload modal binary via relative module URL (safe for root & sub-path static preview)
     if (typeof fetch === "function" && typeof window !== "undefined") {
@@ -1459,7 +1464,43 @@ export class AudioManager {
   setModalEnabled(on) {
     this.modalEnabled = Boolean(on);
     this.modalSynth.setGain(this.modalEnabled ? 0.88 : 0.0);
-    if (!this.modalEnabled) this.modalSynth.reset();
+    if (!this.modalEnabled) {
+      this.contactTracker.reset();
+      this._lastContactActive = false;
+      this.modalSynth.setContact({ active: false, speed: 0, normalForce: 0 });
+      this.modalSynth.reset();
+    }
+  }
+
+  /**
+   * Supply surface triangles (`TOPOLOGY.tri`) for Paper 15 barycentric modal gains.
+   * @param {Uint32Array | Int32Array | number[]} tris
+   * @param {number} [nTris]
+   */
+  setSurfaceTriangles(tris, nTris) {
+    this.modalSynth.setSurfaceTriangles(tris, nTris);
+  }
+
+  /**
+   * Configure room bounds for client-side continuous contact estimation.
+   * @param {number[]} roomMin
+   * @param {number[]} roomMax
+   */
+  setRoomBounds(roomMin, roomMax) {
+    if (Array.isArray(roomMin) && roomMin.length >= 3) {
+      this.contactTracker.roomMin = roomMin.slice(0, 3);
+    }
+    if (Array.isArray(roomMax) && roomMax.length >= 3) {
+      this.contactTracker.roomMax = roomMax.slice(0, 3);
+    }
+  }
+
+  /**
+   * Update Paper 15 modal audio options (`baryGains`, `continuousContact`, `activeModes`).
+   * @param {{ baryGains?: boolean, continuousContact?: boolean, activeModes?: number }} opts
+   */
+  setModalOptions(opts = {}) {
+    this.modalSynth.setOptions(opts);
   }
 
   /** @param {boolean} on */
@@ -1477,33 +1518,119 @@ export class AudioManager {
   /**
    * Forward one protocol event record from a SNAPSHOT.
    * @param {any} ev
+   * @param {{ timeSec?: number, pos?: Float32Array | null, nVerts?: number, comVel?: Float32Array | number[] | null }} [ctx]
    */
-  handleEvent(ev) {
+  handleEvent(ev, ctx = {}) {
     if (!ev) return;
     this._eventsProcessed++;
     if (!this.synth || !this.unlocked) return;
     const presetId = this._bodyPresets.get(ev.body) ?? this._bodyPresets.get(0) ?? 1;
     const sizeScale = this._bodySizeScales.get(ev.body) ?? 1.0;
-    this.synth.triggerEvent(ev, presetId, undefined, sizeScale);
 
-    // Excite C4 real-FEM modal resonator bank on soft-body impacts (rate-limited, routed through limiter)
+    // Paper 15 two-rate split: classify per-tick IMPACT events so resting/sliding contacts
+    // drive continuous audio-force instead of re-striking as a 60 Hz buzz.
     if (ev.type === EVENT_TYPE.IMPACT && this.modalEnabled && this.modalSynth.ready) {
-      const nowMs = this.ctx ? this.ctx.currentTime * 1000 : performance.now();
-      const minGapMs = (EVENT_RATE_LIMITS[EVENT_TYPE.IMPACT] || 0.032) * 1000;
-      if (nowMs - this._lastModalStrikeMs >= minGapMs) {
-        this._lastModalStrikeMs = nowMs;
-        const px = ev.pos && Number.isFinite(ev.pos[0]) ? clamp(ev.pos[0] / 1.2, -0.85, 0.85) : 0;
-        this.modalSynth.strike({
-          pos: ev.pos,
-          vec: ev.vec,
-          impulse: ev.magnitude,
-          speed: ev.param,
-          presetId,
-          pieceVolumeRatio: sizeScale * sizeScale * sizeScale,
-          pan: px,
-        });
-        this._modalStrikesSent++;
+      const tSec = Number.isFinite(ctx.timeSec)
+        ? ctx.timeSec
+        : this.ctx
+          ? this.ctx.currentTime
+          : this._audioSimTime;
+      const cls = this.contactTracker.ingestImpactEvent(ev, tSec, {
+        pos: ctx.pos || null,
+        nVerts: ctx.nVerts || 0,
+        comVel: ctx.comVel || null,
+      });
+
+      if (cls.shouldStrike) {
+        this.synth.triggerEvent(ev, presetId, undefined, sizeScale);
+        const nowMs = this.ctx ? this.ctx.currentTime * 1000 : performance.now();
+        const minGapMs = (EVENT_RATE_LIMITS[EVENT_TYPE.IMPACT] || 0.032) * 1000;
+        if (nowMs - this._lastModalStrikeMs >= minGapMs) {
+          this._lastModalStrikeMs = nowMs;
+          const px = ev.pos && Number.isFinite(ev.pos[0]) ? clamp(ev.pos[0] / 1.2, -0.85, 0.85) : 0;
+          this.modalSynth.strike({
+            pos: ev.pos,
+            vec: ev.vec,
+            impulse: cls.strikeImpulse > 0 ? cls.strikeImpulse : ev.magnitude,
+            speed: ev.param,
+            presetId,
+            pieceVolumeRatio: sizeScale * sizeScale * sizeScale,
+            pan: px,
+          });
+          this._modalStrikesSent++;
+        }
       }
+
+      if (cls.contact.active) {
+        this.modalSynth.setContact({
+          active: true,
+          pos: cls.contact.pos,
+          vec: cls.contact.vec,
+          speed: cls.contact.speed,
+          normalForce: cls.contact.normalForce,
+          rollRatio: cls.contact.rollRatio,
+          pan: cls.contact.pan,
+          presetId,
+        });
+        this._lastContactActive = true;
+        this._contactUpdatesSent++;
+      }
+      return;
+    }
+
+    this.synth.triggerEvent(ev, presetId, undefined, sizeScale);
+  }
+
+  /**
+   * Per-frame continuous contact update from live protocol v1 surface positions & body state
+   * (drives floor/wall sliding squeaks and rolling rumbles, and fades cleanly to silence when contact ends).
+   * @param {{
+   *   timeSec?: number,
+   *   dtSec?: number,
+   *   pos?: Float32Array | null,
+   *   nVerts?: number,
+   *   body?: any,
+   *   comVel?: Float32Array | number[] | null,
+   *   gravityMag?: number,
+   * }} frameInfo
+   */
+  updateContinuousContact(frameInfo) {
+    if (!this.unlocked || !this.modalEnabled || !this.modalSynth.ready) {
+      if (this._lastContactActive) {
+        this.modalSynth.setContact({ active: false, speed: 0, normalForce: 0 });
+        this._lastContactActive = false;
+      }
+      return;
+    }
+    const dt = Math.max(1e-4, Number.isFinite(frameInfo?.dtSec) ? frameInfo.dtSec : 1 / 60);
+    this._audioSimTime = Number.isFinite(frameInfo?.timeSec) ? frameInfo.timeSec : this._audioSimTime + dt;
+    const c = this.contactTracker.observeFrame({
+      timeSec: this._audioSimTime,
+      dtSec: dt,
+      pos: frameInfo?.pos || null,
+      nVerts: frameInfo?.nVerts || 0,
+      body: frameInfo?.body || null,
+      comVel: frameInfo?.comVel || null,
+      gravityMag: frameInfo?.gravityMag ?? 9.81,
+    });
+    if (c.active) {
+      const presetId = frameInfo?.body?.preset ?? this._bodyPresets.get(0) ?? 1;
+      this.modalSynth.setContact({
+        active: true,
+        pos: c.pos,
+        vec: c.vec,
+        speed: c.speed,
+        normalForce: c.normalForce,
+        rollRatio: c.rollRatio,
+        pan: c.pan,
+        presetId,
+      });
+      this._lastContactActive = true;
+      this._contactUpdatesSent++;
+    } else if (this._lastContactActive) {
+      this.modalSynth.setContact({ active: false, speed: 0, normalForce: 0 });
+      this._lastContactActive = false;
+      this._contactUpdatesSent++;
     }
   }
 
@@ -1585,6 +1712,11 @@ export class AudioManager {
       modalReady: this.modalSynth.ready,
       modalWorkletLoaded: this.modalSynth.workletLoaded,
       modalStrikesSent: this._modalStrikesSent,
+      modalBaryGains: this.modalSynth.baryGains,
+      modalContinuousContact: this.modalSynth.continuousContact,
+      contactUpdatesSent: this._contactUpdatesSent,
+      contactActive: this._lastContactActive,
+      contactTrackerStats: { ...this.contactTracker.stats },
       vocalEnabled: this.vocalEnabled,
       vocalWorkletLoaded: this.vocalSynth.workletLoaded,
       vocalUpdatesSent: this._vocalUpdatesSent,

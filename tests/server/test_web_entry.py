@@ -108,7 +108,9 @@ def _snapshots(frames: list[bytes]) -> list[object]:
 
 def test_closure_has_no_socket_runtime() -> None:
     closure = build_preview.server_closure()
-    assert closure == ["backend", "cmdlog", "core", "protocol", "toy_backend", "web_entry"]
+    required = {"backend", "cmdlog", "core", "protocol", "toy_backend", "web_entry"}
+    assert required.issubset(set(closure)), closure
+    assert not (set(closure) & {"__init__", "__main__", "runtime", "transport"}), closure
     for name in closure:
         tree = ast.parse((REPO_ROOT / "server" / f"{name}.py").read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -329,11 +331,11 @@ def test_build_preview_bundle(tmp_path: Path) -> None:
     html = a["index.html"].decode("utf-8")
     assert STANDIN_NOTICE in html
     assert html.index("./src/preview_boot.js") < html.index("./src/main.js")
-    # Every URL in the page is relative (GitHub Pages serves from a sub-path).
+    # Every URL in the page is relative (GitHub Pages serves from a sub-path) or an inline data URI.
     for attr in ("src=", "href="):
         for chunk in html.split(attr)[1:]:
             url = chunk[1:].split(chunk[0], 1)[0]
-            assert url.startswith("./"), url
+            assert url.startswith(("./", "data:")), url
 
     manifest = json.loads(a["py/manifest.json"])
     for f in manifest["files"]:

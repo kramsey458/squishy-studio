@@ -1,5 +1,6 @@
 /**
- * Web Audio AudioWorkletProcessor for Boop's Dual-Band Modal Synthesiser (C4).
+ * Web Audio AudioWorkletProcessor for Boop's Dual-Band Modal Synthesiser
+ * (C4 + Paper 15 FoleyAutomatic continuous contact & barycentric gains).
  *
  * Imports the exact same zero-allocation `ModalSynthDSP` core used in offline
  * Node tests. Never hardcodes quantum length (uses `outL.length` per MDN spec)
@@ -40,8 +41,27 @@ export class BoopModalWorkletProcessor extends BaseProcessor {
             });
           }
           break;
+        case "set_surface_tris":
+          if (msg.tris) {
+            const view = msg.tris instanceof Uint32Array ? msg.tris : new Uint32Array(msg.tris);
+            this.dsp.setSurfaceTriangles(view, msg.nTris);
+          }
+          break;
         case "strike":
           this.dsp.strike(msg);
+          break;
+        case "set_contact":
+          this.dsp.setContact(msg);
+          break;
+        case "set_options":
+          if (msg.baryGains !== undefined) this.dsp.baryGainsEnabled = Boolean(msg.baryGains);
+          if (msg.continuousContact !== undefined) {
+            this.dsp.continuousContactEnabled = Boolean(msg.continuousContact);
+            if (!this.dsp.continuousContactEnabled) {
+              this.dsp.setContact({ active: false, speed: 0, normalForce: 0 });
+            }
+          }
+          if (msg.activeModes !== undefined) this.dsp.setActiveModes(msg.activeModes);
           break;
         case "set_material":
           this.dsp.setMaterial(msg.presetId);

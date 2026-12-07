@@ -78,7 +78,28 @@ export const EVENT_TYPE = Object.freeze({
   PROP_REMOVE: 9,
   SLIVER: 10,
   PROP_IMPACT: 11,
+  // Addition for the force economy (additive, version 1; docs/PROTOCOL.md §6)
+  REWARD: 12,
 });
+
+/**
+ * Reason bits of a `reward` event (EVENT_TYPE.REWARD): `ev.a` bits 0..15.
+ * Bits 16..23 hold the combo count, bits 24..31 the freshness (255 = full pay).
+ */
+export const REWARD_FLAG = Object.freeze({
+  HIT: 1 << 0,
+  PUSH: 1 << 1,
+  STRETCH: 1 << 2,
+  TEAR: 1 << 3,
+  NEW_WAY: 1 << 4,
+  RECORD: 1 << 5,
+  COMBO: 1 << 6,
+  AIR: 1 << 7,
+  TIRED: 1 << 8,
+  IDLE: 1 << 9,
+});
+export const REWARD_COMBO_SHIFT = 16;
+export const REWARD_FRESH_SHIFT = 24;
 
 export const CLOSE_CODE = Object.freeze({
   REPLACED: 4001,

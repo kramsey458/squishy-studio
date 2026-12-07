@@ -91,6 +91,22 @@ EV_PROP_REMOVE = 9
 EV_SLIVER = 10
 EV_PROP_IMPACT = 11
 
+# Additions for the force economy (additive, version 1; docs/PROTOCOL.md §6)
+EV_REWARD = 12
+# Reason bits of a reward event: EventRecord.a, bits 0..15
+REWARD_HIT = 1 << 0
+REWARD_PUSH = 1 << 1
+REWARD_STRETCH = 1 << 2
+REWARD_TEAR = 1 << 3
+REWARD_NEW_WAY = 1 << 4
+REWARD_RECORD = 1 << 5
+REWARD_COMBO = 1 << 6
+REWARD_AIR = 1 << 7
+REWARD_TIRED = 1 << 8
+REWARD_IDLE = 1 << 9
+REWARD_COMBO_SHIFT = 16  # bits 16..23: hits in the combo (0..255)
+REWARD_FRESH_SHIFT = 24  # bits 24..31: freshness, 255 = full pay
+
 # Party code prefixes (§2.4)
 PARTY_NONE = 0
 PARTY_PLANE_TAG = 0x10000000

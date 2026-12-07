@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Squishy Studio</title>
     <link
       rel="icon"
@@ -13,6 +13,7 @@
   </head>
   <body>
     <canvas id="viewport"></canvas>
+    <canvas id="aim-overlay" class="aim-overlay" aria-hidden="true"></canvas>
 
     <!-- Subtle screen-edge slow-motion cue (pointer-events: none) -->
     <div id="slowmo-vignette" class="slowmo-vignette hidden"></div>
@@ -148,6 +149,10 @@
               <label class="setting-label" for="set-sense-waves">Impact Skin Waves</label>
               <input id="set-sense-waves" class="setting-checkbox" type="checkbox" checked />
             </div>
+            <div class="setting-toggle-row">
+              <label class="setting-label" for="set-sense-phong">High-Res Phong Skin</label>
+              <input id="set-sense-phong" class="setting-checkbox" type="checkbox" />
+            </div>
           </div>
         </div>
 
@@ -175,6 +180,7 @@
 
       <!-- Bottom dock: Tiered Tool Palette -->
       <footer class="hud-bottom">
+        <div id="tool-hint-pill" class="tool-hint-pill hidden" role="status" aria-live="polite"></div>
         <div id="tool-bar" class="tool-bar"></div>
         <div class="controls-hint">
           <span><strong>LMB</strong> Act</span>

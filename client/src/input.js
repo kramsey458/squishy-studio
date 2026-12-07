@@ -10,8 +10,21 @@
  * - Window blur / lostpointercapture = immediately send buttons = 0
  */
 
-import { BODY_FLAG, BTN, MARKER_KIND, MOD } from "./protocol.js";
+import { BODY_FLAG, BTN, MARKER_KIND, MOD, PROP_FLAG } from "./protocol.js";
 import { PseudoHapticsController } from "./pseudo_haptics.js";
+import {
+  PROP_RADII,
+  PROP_THROW_SPEEDS,
+  computeBallisticArc,
+  computeCameraSideSpawnPoint,
+  computeTapThrowVelocity,
+  computeTouchFlickVelocity,
+  computeTouchPickRadiusPx,
+  pickNearestTouchVertex,
+} from "./touch_haptics.js";
+
+const BODY_PICK_TOOLS = new Set([0, 1, 2, 3, 4, 5, 12, 13, 16]);
+const PROP_THROW_TOOLS = new Set([3, 4, 5]);
 
 export class InputController {
   /**
@@ -39,9 +52,31 @@ export class InputController {
     this.lastClientX = window.innerWidth * 0.5;
     this.lastClientY = window.innerHeight * 0.5;
     this.activePointerId = null;
+    this._activePointerType = "mouse";
+
+    // Native multi-touch state: second finger NEVER breaks an active grab/prop hold;
+    // two fingers on empty space orbit & pinch-zoom the camera.
+    /** @type {Map<number, { x: number, y: number, startX: number, startY: number, downMs: number }>} */
+    this._activeTouches = new Map();
+    /** @type {{ lastX: number, lastY: number, lastDist: number } | null} */
+    this._pinchGesture = null;
+    this._touchPickedBody = false;
+    this._pendingPickVertex = 0xffffffff;
+    this._pendingPickEpoch = 0;
+    /** @type {Array<{ tMs: number, x: number, y: number }>} */
+    this._touchTrail = [];
+    this.hasUserGesture = false;
+
+    // Held-prop aim-arc tracking (for Ball / Crate / Bowling predicted arc)
+    /** @type {Array<{ tMs: number, pos: [number, number, number] }>} */
+    this._heldPropTrail = [];
+    /** @type {[number, number, number] | null} */
+    this._heldPropStartPos = null;
+    this._heldPropMaxDrag = 0;
+    this._heldPropIdSeen = -1;
 
     // Local camera drag state
-    this.camDragMode = null; // null | "orbit" | "pan"
+    this.camDragMode = null; // null | "orbit" | "pan" | "pinch"
     this.camLastX = 0;
     this.camLastY = 0;
 
@@ -96,6 +131,34 @@ export class InputController {
    */
   observeFrame(frame, nowMs) {
     this._rafCounter++;
+    if (frame && (this.buttons & BTN.ACT) && PROP_THROW_TOOLS.has(this.activeTool)) {
+      const heldProp = (frame.props || []).find((p) => (p.flags & PROP_FLAG.HELD) !== 0);
+      if (heldProp) {
+        if (heldProp.prop !== this._heldPropIdSeen) {
+          this._heldPropIdSeen = heldProp.prop;
+          this._heldPropStartPos = [heldProp.pos[0], heldProp.pos[1], heldProp.pos[2]];
+          this._heldPropMaxDrag = 0;
+          this._heldPropTrail.length = 0;
+        }
+        const hp = [heldProp.pos[0], heldProp.pos[1], heldProp.pos[2]];
+        if (this._heldPropStartPos) {
+          const d = Math.hypot(
+            hp[0] - this._heldPropStartPos[0],
+            hp[1] - this._heldPropStartPos[1],
+            hp[2] - this._heldPropStartPos[2]
+          );
+          if (d > this._heldPropMaxDrag) this._heldPropMaxDrag = d;
+        }
+        this._heldPropTrail.push({ tMs: nowMs, pos: hp });
+        while (this._heldPropTrail.length > 8) this._heldPropTrail.shift();
+      }
+    } else if (this._heldPropIdSeen !== -1) {
+      this._heldPropIdSeen = -1;
+      this._heldPropStartPos = null;
+      this._heldPropMaxDrag = 0;
+      this._heldPropTrail.length = 0;
+    }
+
     if (this._pendingGrabProbe && frame) {
       const hasGrabMarker = Boolean(
         frame.markers && frame.markers.some((m) => m.kind === MARKER_KIND.GRAB)
@@ -174,6 +237,218 @@ export class InputController {
     this._updateLocalCursor();
   }
 
+  /** Cleanly release any active grab/drag/touch (called on blur, hide, cancel). */
+  releaseAll() {
+    this._activeTouches.clear();
+    this._pinchGesture = null;
+    this.camDragMode = null;
+    this.activePointerId = null;
+    this._touchPickedBody = false;
+    this._pendingPickVertex = 0xffffffff;
+    this._touchTrail.length = 0;
+    this._heldPropTrail.length = 0;
+    this._heldPropIdSeen = -1;
+    this._heldPropStartPos = null;
+    this._heldPropMaxDrag = 0;
+    this.pseudoHaptics.onBlur();
+    this._virtualClientX = this.lastClientX;
+    this._virtualClientY = this.lastClientY;
+    if (this.buttons !== 0) {
+      this.buttons = 0;
+      this.depthOffset = 0;
+      this._sendNow();
+      this._updateLocalCursor();
+    }
+  }
+
+  _isHoldingBodyOrProp() {
+    if (!(this.buttons & BTN.ACT)) return false;
+    if (this._touchPickedBody) return true;
+    const markers = this.state.interpMarkers;
+    if (markers && markers.some((m) => m.kind === MARKER_KIND.GRAB)) return true;
+    const snap = this.state.currSnap;
+    if (snap?.bodies && snap.bodies.some((b) => (b.flags & BODY_FLAG.GRABBED) !== 0)) return true;
+    if (snap?.props && snap.props.some((p) => (p.flags & PROP_FLAG.HELD) !== 0)) return true;
+    return false;
+  }
+
+  _computeForgivingTouchPick(clientX, clientY) {
+    if (!BODY_PICK_TOOLS.has(this.activeTool)) return null;
+    const pos = this.scene.surfaceBuffers?.weldedPos || this.state.interpPos || this.state.currSnap?.pos;
+    const nVerts = this.state.nVerts;
+    if (!pos || !nVerts) return null;
+    const rect = this.canvas.getBoundingClientRect();
+    const radiusPx = computeTouchPickRadiusPx(rect.width, rect.height);
+    return pickNearestTouchVertex({
+      clientX,
+      clientY,
+      radiusPx,
+      nVerts,
+      pos,
+      piece: this.state.piece,
+      camera: this.scene.camera,
+      rect,
+      projectFn: (x, y, z) => this.scene.projectToScreen(x, y, z),
+    });
+  }
+
+  _getTwoTouchCentreAndDist() {
+    const pts = Array.from(this._activeTouches.values());
+    const cx = (pts[0].x + pts[1].x) * 0.5;
+    const cy = (pts[0].y + pts[1].y) * 0.5;
+    const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    return { cx, cy, dist };
+  }
+
+  _recordTouchTrail(tMs, x, y) {
+    this._touchTrail.push({ tMs, x, y });
+    while (this._touchTrail.length > 8 || (this._touchTrail.length > 2 && tMs - this._touchTrail[0].tMs > 120)) {
+      this._touchTrail.shift();
+    }
+  }
+
+  /**
+   * Draw the predicted ballistic arc and target reticle onto a 2D overlay canvas
+   * while a prop tool (Ball / Crate / Bowling) is held.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} width
+   * @param {number} height
+   */
+  drawPropAimOverlay(ctx, width, height) {
+    ctx.clearRect(0, 0, width, height);
+    if (!PROP_THROW_TOOLS.has(this.activeTool) || this.camDragMode) return;
+    const isActing = (this.buttons & BTN.ACT) !== 0;
+    // Show subtle hover reticle on mouse before click; full bright arc while pressing/holding
+    const showHover = !isActing && this.pointerInside && this._activePointerType !== "touch";
+    if (!isActing && !showHover) return;
+    const snap = this.state.currSnap;
+    if (!snap) return;
+
+    const roomMin = this.scene.roomMin || [-1.2, 0.0, -0.8];
+    const roomMax = this.scene.roomMax || [1.2, 1.5, 0.8];
+    const grav = snap.gravity || [0, -9.81, 0];
+    const propR = PROP_RADII[this.activeTool] ?? 0.065;
+    const launchSpeed = PROP_THROW_SPEEDS[this.activeTool] ?? 5.8;
+    const speedCap = this.state.hello?.speed_cap || 8.5;
+
+    const heldProp = isActing
+      ? (this.state.interpProps || []).find((p) => (p.flags & PROP_FLAG.HELD) !== 0)
+      : null;
+    const ray = this.scene.getRayFromClientPoint(this.lastClientX, this.lastClientY);
+
+    // Estimate live drag fling velocity from recent held-prop positions
+    let flingVel = null;
+    if (isActing && this._heldPropTrail.length >= 2 && this._heldPropMaxDrag >= 0.06) {
+      const latest = this._heldPropTrail[this._heldPropTrail.length - 1];
+      let oldest = this._heldPropTrail[0];
+      for (let i = this._heldPropTrail.length - 2; i >= 0; i--) {
+        if (latest.tMs - this._heldPropTrail[i].tMs <= 80 || i === this._heldPropTrail.length - 2) {
+          oldest = this._heldPropTrail[i];
+        } else {
+          break;
+        }
+      }
+      const dtSec = Math.max(0.016, (latest.tMs - oldest.tMs) * 0.001);
+      let vx = (latest.pos[0] - oldest.pos[0]) / dtSec;
+      let vy = (latest.pos[1] - oldest.pos[1]) / dtSec;
+      let vz = (latest.pos[2] - oldest.pos[2]) / dtSec;
+      const sp = Math.hypot(vx, vy, vz);
+      if (sp > speedCap) {
+        const s = speedCap / sp;
+        vx *= s;
+        vy *= s;
+        vz *= s;
+      }
+      if (sp >= 0.5) {
+        flingVel = [vx, vy, vz];
+      }
+    }
+
+    let startPos;
+    let vel;
+    let targetWorld = null;
+    let lockedOnBoop = false;
+    let maxTime = 0.42;
+
+    if (flingVel && heldProp) {
+      startPos = [heldProp.pos[0], heldProp.pos[1], heldProp.pos[2]];
+      vel = flingVel;
+    } else {
+      // Tap/click throw mode: predict arc straight at the aimed point on Boop or plane
+      const pick = this._computeForgivingTouchPick(this.lastClientX, this.lastClientY);
+      const surfPos = this.scene.surfaceBuffers?.weldedPos || this.state.interpPos;
+      if (pick && surfPos && pick.vertex * 3 + 2 < surfPos.length && (this._activePointerType === "touch" || pick.distPx <= 22)) {
+        const o = pick.vertex * 3;
+        targetWorld = [surfPos[o], surfPos[o + 1], surfPos[o + 2]];
+        lockedOnBoop = true;
+      } else {
+        const planePt = [this.scene.camTarget.x, this.scene.camTarget.y, this.scene.camTarget.z];
+        targetWorld = this.scene.intersectViewPlane(ray, planePt, this.depthOffset) || [0, 0.25, 0];
+      }
+      startPos = heldProp
+        ? [heldProp.pos[0], heldProp.pos[1], heldProp.pos[2]]
+        : computeCameraSideSpawnPoint(ray.origin, ray.dir, targetWorld, propR, roomMin, roomMax);
+      vel = computeTapThrowVelocity(startPos, targetWorld, grav, launchSpeed, speedCap);
+      const dist = Math.hypot(
+        targetWorld[0] - startPos[0],
+        targetWorld[1] - startPos[1],
+        targetWorld[2] - startPos[2]
+      );
+      maxTime = Math.max(0.06, Math.min(0.42, dist / Math.max(1.5, launchSpeed)));
+    }
+
+    const arc = computeBallisticArc(startPos, vel, grav, roomMin, roomMax, {
+      steps: 16,
+      maxTime,
+      propRadius: propR,
+    });
+    if (arc.points.length < 2) return;
+
+    const accent = flingVel ? "#2563eb" : lockedOnBoop ? "#ea580c" : "#475569";
+    ctx.save();
+    ctx.globalAlpha = isActing ? 1.0 : 0.62;
+
+    // Draw crisp dashed trajectory path
+    ctx.beginPath();
+    for (let i = 0; i < arc.points.length; i++) {
+      const p = arc.points[i];
+      const sp = this.scene.projectToScreen(p[0], p[1], p[2]);
+      if (i === 0) ctx.moveTo(sp.x, sp.y);
+      else ctx.lineTo(sp.x, sp.y);
+    }
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+    ctx.lineWidth = isActing ? 4 : 3;
+    ctx.lineCap = "round";
+    ctx.setLineDash([7, 7]);
+    ctx.stroke();
+
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = isActing ? 2.2 : 1.7;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Draw target crosshair ring at the aimed point (snaps on Boop when locked on)
+    const endPt = targetWorld || arc.points[arc.points.length - 1];
+    const endSp = this.scene.projectToScreen(endPt[0], endPt[1], endPt[2]);
+    const ringR = lockedOnBoop ? 13 : 10;
+    ctx.beginPath();
+    ctx.arc(endSp.x, endSp.y, ringR, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(endSp.x, endSp.y, ringR, 0, Math.PI * 2);
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(endSp.x, endSp.y, 3, 0, Math.PI * 2);
+    ctx.fillStyle = accent;
+    ctx.fill();
+    ctx.restore();
+  }
+
   _readModifiers(ev) {
     let m = 0;
     if (ev.shiftKey) m |= MOD.SHIFT;
@@ -187,12 +462,104 @@ export class InputController {
 
     c.addEventListener("contextmenu", (ev) => ev.preventDefault());
 
+    // Early touchstart audio unlock for iOS Safari / WebKit
+    c.addEventListener(
+      "touchstart",
+      () => {
+        this.hasUserGesture = true;
+        if (this.onUserGesture) this.onUserGesture();
+      },
+      { passive: true }
+    );
+
     c.addEventListener("pointerdown", (ev) => {
+      this.hasUserGesture = true;
       if (this.onUserGesture) this.onUserGesture();
       this.pointerInside = true;
+      this.modifiers = this._readModifiers(ev);
+
+      // ---- Touch input (native multi-touch + fat-finger forgiving pick) ----
+      if (ev.pointerType === "touch") {
+        ev.preventDefault();
+        const nowMs = performance.now();
+        this._activeTouches.set(ev.pointerId, {
+          x: ev.clientX,
+          y: ev.clientY,
+          startX: ev.clientX,
+          startY: ev.clientY,
+          downMs: nowMs,
+        });
+
+        if (this._activeTouches.size === 1) {
+          this.depthOffset = 0;
+          this.activePointerId = ev.pointerId;
+          this._activePointerType = "touch";
+          this.lastClientX = ev.clientX;
+          this.lastClientY = ev.clientY;
+          this._virtualClientX = ev.clientX;
+          this._virtualClientY = ev.clientY;
+          this._lastMoveMs = nowMs;
+          this._grabStartPoint = null;
+          this._grabStartTarget = null;
+          this._grabStiffnessRatio = 1.0;
+          this._touchTrail = [{ tMs: nowMs, x: ev.clientX, y: ev.clientY }];
+
+          const pick = this._computeForgivingTouchPick(ev.clientX, ev.clientY);
+          if (pick) {
+            this._pendingPickVertex = pick.vertex;
+            this._pendingPickEpoch = this.state.topoEpoch;
+            this._touchPickedBody = true;
+          } else {
+            this._pendingPickVertex = 0xffffffff;
+            this._pendingPickEpoch = this.state.topoEpoch;
+            this._touchPickedBody = false;
+          }
+
+          this.buttons |= BTN.ACT;
+          if (this.activeTool === 0) {
+            this._pendingGrabProbe = {
+              pressMs: nowMs,
+              pressFrame: this.state.drawnFrame,
+              pressRaf: this._rafCounter,
+            };
+          }
+          try {
+            c.setPointerCapture(ev.pointerId);
+          } catch {
+            // ignore
+          }
+          this._sendNow();
+          this._pendingPickVertex = 0xffffffff;
+          this._updateLocalCursor();
+          return;
+        }
+
+        if (this._activeTouches.size === 2) {
+          // Rule: a second finger NEVER breaks an active grab or held prop.
+          if (this._isHoldingBodyOrProp()) {
+            return;
+          }
+          // Otherwise, two fingers on empty space orbit + pinch-zoom the camera.
+          if (this.buttons & BTN.ACT) {
+            this.buttons &= ~BTN.ACT;
+            this.activePointerId = null;
+            this._touchPickedBody = false;
+            this._pendingPickVertex = 0xffffffff;
+            this.pseudoHaptics.onGrabEnd();
+            this._sendNow();
+          }
+          const { cx, cy, dist } = this._getTwoTouchCentreAndDist();
+          this._pinchGesture = { lastX: cx, lastY: cy, lastDist: dist };
+          this.camDragMode = "pinch";
+          this._updateLocalCursor();
+        }
+        return;
+      }
+
+      // ---- Mouse / pen input ----
       this.lastClientX = ev.clientX;
       this.lastClientY = ev.clientY;
-      this.modifiers = this._readModifiers(ev);
+      this._activePointerType = ev.pointerType || "mouse";
 
       // Camera controls: middle button OR Alt + left button (never sent to server)
       if (ev.button === 1 || (ev.button === 0 && ev.altKey)) {
@@ -212,6 +579,8 @@ export class InputController {
         this.depthOffset = 0;
         this.buttons |= BTN.ACT;
         this.activePointerId = ev.pointerId;
+        this._touchPickedBody = false;
+        this._pendingPickVertex = 0xffffffff;
         this._virtualClientX = ev.clientX;
         this._virtualClientY = ev.clientY;
         this._lastMoveMs = performance.now();
@@ -246,102 +615,175 @@ export class InputController {
 
     c.addEventListener("pointermove", (ev) => {
       this.pointerInside = true;
-      const rawDx = ev.clientX - this.lastClientX;
-      const rawDy = ev.clientY - this.lastClientY;
-      this.lastClientX = ev.clientX;
-      this.lastClientY = ev.clientY;
       this.modifiers = this._readModifiers(ev);
 
+      // Process every coalesced hardware sample (120/240 Hz mice & touchscreens) so
+      // high-speed flicks never lose velocity between animation frames.
+      const coalesced = typeof ev.getCoalescedEvents === "function" ? ev.getCoalescedEvents() : null;
+      const samples = coalesced && coalesced.length > 0 ? coalesced : [ev];
+
+      // ---- Touch move ----
+      if (ev.pointerType === "touch") {
+        const tracked = this._activeTouches.get(ev.pointerId);
+        if (!tracked) return;
+        const newest = samples[samples.length - 1];
+        tracked.x = newest.clientX;
+        tracked.y = newest.clientY;
+
+        if (this._pinchGesture) {
+          if (this._activeTouches.size >= 2) {
+            const { cx, cy, dist } = this._getTwoTouchCentreAndDist();
+            this.scene.orbitBy(cx - this._pinchGesture.lastX, cy - this._pinchGesture.lastY);
+            const dDist = dist - this._pinchGesture.lastDist;
+            if (Math.abs(dDist) > 1.5) {
+              this.scene.zoomBy(-dDist * 3.2);
+              this._pinchGesture.lastDist = dist;
+            }
+            this._pinchGesture.lastX = cx;
+            this._pinchGesture.lastY = cy;
+          }
+          return;
+        }
+
+        // Ignore movement of any secondary finger while primary finger owns the grab
+        if (this.activePointerId !== null && ev.pointerId !== this.activePointerId) {
+          return;
+        }
+      }
+
       if (this.camDragMode) {
-        const dx = ev.clientX - this.camLastX;
-        const dy = ev.clientY - this.camLastY;
-        this.camLastX = ev.clientX;
-        this.camLastY = ev.clientY;
+        const newest = samples[samples.length - 1];
+        this.lastClientX = newest.clientX;
+        this.lastClientY = newest.clientY;
+        const dx = newest.clientX - this.camLastX;
+        const dy = newest.clientY - this.camLastY;
+        this.camLastX = newest.clientX;
+        this.camLastY = newest.clientY;
         if (this.camDragMode === "pan") {
           this.scene.panBy(dx, dy);
         } else {
           this.scene.orbitBy(dx, dy);
         }
-        this._virtualClientX = ev.clientX;
-        this._virtualClientY = ev.clientY;
+        this._virtualClientX = newest.clientX;
+        this._virtualClientY = newest.clientY;
         this._updateLocalCursor();
         return;
       }
 
-      const nowMs = performance.now();
-      const dt = Math.min(0.1, Math.max(1e-3, (nowMs - this._lastMoveMs) * 0.001));
-      this._lastMoveMs = nowMs;
+      const eventNowMs =
+        Number.isFinite(ev.timeStamp) && ev.timeStamp > 0 ? ev.timeStamp : performance.now();
+      const totalSpanMs = Math.max(0.5, eventNowMs - this._lastMoveMs);
+      const perSampleMs = totalSpanMs / samples.length;
 
-      if (this.pseudoHaptics.enabled) {
-        const grabMarker = (this.state.interpMarkers || []).find((m) => m.kind === MARKER_KIND.GRAB);
-        const body0 = this.state.currSnap?.bodies?.[0];
-        let ext = 0;
-        let pullDirX = 0;
-        let pullDirY = 0;
-        let frost = 0;
-        let glue = 0;
-        const grabActive = Boolean(grabMarker && (this.buttons & BTN.ACT) && this.activeTool === 0);
-        if (grabActive) {
-          ext = Math.hypot(
-            grabMarker.target[0] - grabMarker.point[0],
-            grabMarker.target[1] - grabMarker.point[1],
-            grabMarker.target[2] - grabMarker.point[2]
-          );
-          const sp = this.scene.projectToScreen(grabMarker.point[0], grabMarker.point[1], grabMarker.point[2]);
-          const st = this.scene.projectToScreen(grabMarker.target[0], grabMarker.target[1], grabMarker.target[2]);
-          pullDirX = st.x - sp.x;
-          pullDirY = st.y - sp.y;
-          const fg = this._sampleLocalFrostGlue(grabMarker.point);
-          frost = fg.frost;
-          glue = fg.glue;
+      for (let sIdx = 0; sIdx < samples.length; sIdx++) {
+        const sample = samples[sIdx];
+        const sx = sample.clientX;
+        const sy = sample.clientY;
+        const rawDx = sx - this.lastClientX;
+        const rawDy = sy - this.lastClientY;
+        this.lastClientX = sx;
+        this.lastClientY = sy;
 
-          // Estimate live body resistance ratio from grab spring extension vs held-point travel
-          if (!this._grabStartPoint) {
-            this._grabStartPoint = [grabMarker.point[0], grabMarker.point[1], grabMarker.point[2]];
-            this._grabStartTarget = [grabMarker.target[0], grabMarker.target[1], grabMarker.target[2]];
-          } else {
-            const pointTravel = Math.hypot(
-              grabMarker.point[0] - this._grabStartPoint[0],
-              grabMarker.point[1] - this._grabStartPoint[1],
-              grabMarker.point[2] - this._grabStartPoint[2]
+        const sampleMs =
+          Number.isFinite(sample.timeStamp) && sample.timeStamp > 0
+            ? sample.timeStamp
+            : this._lastMoveMs + perSampleMs;
+        const dt = Math.min(0.1, Math.max(5e-4, (sampleMs - this._lastMoveMs) * 0.001));
+        this._lastMoveMs = Math.max(this._lastMoveMs, sampleMs);
+
+        if (ev.pointerType === "touch") {
+          this._recordTouchTrail(sampleMs, sx, sy);
+        }
+
+        if (this.pseudoHaptics.enabled) {
+          const grabMarker = (this.state.interpMarkers || []).find((m) => m.kind === MARKER_KIND.GRAB);
+          const body0 = this.state.currSnap?.bodies?.[0];
+          let ext = 0;
+          let pullDirX = 0;
+          let pullDirY = 0;
+          let frost = 0;
+          let glue = 0;
+          const grabActive = Boolean(grabMarker && (this.buttons & BTN.ACT) && this.activeTool === 0);
+          let pointerSpeedWorld = 0;
+          if (grabActive) {
+            ext = Math.hypot(
+              grabMarker.target[0] - grabMarker.point[0],
+              grabMarker.target[1] - grabMarker.point[1],
+              grabMarker.target[2] - grabMarker.point[2]
             );
-            if (ext > 0.02 && pointTravel > 0.015) {
-              // Higher spring extension per unit body travel => stiffer body response at grab point
-              const rawK = ext / (pointTravel + 0.04);
-              this._grabStiffnessRatio = Math.max(0.82, Math.min(1.28, 0.85 + rawK * 0.45));
+            const sp = this.scene.projectToScreen(grabMarker.point[0], grabMarker.point[1], grabMarker.point[2]);
+            const st = this.scene.projectToScreen(grabMarker.target[0], grabMarker.target[1], grabMarker.target[2]);
+            pullDirX = st.x - sp.x;
+            pullDirY = st.y - sp.y;
+            const fg = this._sampleLocalFrostGlue(grabMarker.point);
+            frost = fg.frost;
+            glue = fg.glue;
+
+            // Estimate real world pointer speed on the drag plane so fast mouse & touch yanks bypass lag
+            const pRay = this.scene.getRayFromClientPoint(sx, sy);
+            const prevRay = this.scene.getRayFromClientPoint(sx - rawDx, sy - rawDy);
+            const wCurr = this.scene.intersectViewPlane(pRay, grabMarker.point, this.depthOffset);
+            const wPrev = this.scene.intersectViewPlane(prevRay, grabMarker.point, this.depthOffset);
+            if (wCurr && wPrev) {
+              pointerSpeedWorld =
+                Math.hypot(wCurr[0] - wPrev[0], wCurr[1] - wPrev[1], wCurr[2] - wPrev[2]) / dt;
             }
+
+            // Estimate live body resistance ratio from grab spring extension vs held-point travel
+            if (!this._grabStartPoint) {
+              this._grabStartPoint = [grabMarker.point[0], grabMarker.point[1], grabMarker.point[2]];
+              this._grabStartTarget = [grabMarker.target[0], grabMarker.target[1], grabMarker.target[2]];
+            } else {
+              const pointTravel = Math.hypot(
+                grabMarker.point[0] - this._grabStartPoint[0],
+                grabMarker.point[1] - this._grabStartPoint[1],
+                grabMarker.point[2] - this._grabStartPoint[2]
+              );
+              if (ext > 0.02 && pointTravel > 0.015) {
+                // Higher spring extension per unit body travel => stiffer body response at grab point
+                const rawK = ext / (pointTravel + 0.04);
+                this._grabStiffnessRatio = Math.max(0.82, Math.min(1.28, 0.85 + rawK * 0.45));
+              }
+            }
+          } else {
+            this._grabStartPoint = null;
+            this._grabStartTarget = null;
+            this._grabStiffnessRatio = 1.0;
+          }
+          const ph = this.pseudoHaptics.step({
+            dx: rawDx,
+            dy: rawDy,
+            dt,
+            grabActive,
+            extension: ext,
+            pullDirX,
+            pullDirY,
+            tearProgress: body0?.tear_progress || 0,
+            frost,
+            glue,
+            preset: body0?.preset ?? 1,
+            stiffnessRatio: this._grabStiffnessRatio,
+            pointerSpeedWorld,
+          });
+          this._lastHapticOut = ph;
+          if (grabActive || ph.isSnapping) {
+            this._virtualClientX += ph.dx;
+            this._virtualClientY += ph.dy;
+            // Fast yank/flick (mouse OR touch): shrink virtual cursor lag to ~0 so server gets full speed
+            if (ph.flickBypass > 0) {
+              const snapAlpha = ph.flickBypass >= 0.95 ? 1.0 : ph.flickBypass * 0.85;
+              this._virtualClientX += (sx - this._virtualClientX) * snapAlpha;
+              this._virtualClientY += (sy - this._virtualClientY) * snapAlpha;
+            }
+          } else {
+            this._virtualClientX = sx;
+            this._virtualClientY = sy;
           }
         } else {
-          this._grabStartPoint = null;
-          this._grabStartTarget = null;
-          this._grabStiffnessRatio = 1.0;
+          this._virtualClientX = sx;
+          this._virtualClientY = sy;
+          this._lastHapticOut = null;
         }
-        const ph = this.pseudoHaptics.step({
-          dx: rawDx,
-          dy: rawDy,
-          dt,
-          grabActive,
-          extension: ext,
-          pullDirX,
-          pullDirY,
-          tearProgress: body0?.tear_progress || 0,
-          frost,
-          glue,
-          preset: body0?.preset ?? 1,
-          stiffnessRatio: this._grabStiffnessRatio,
-        });
-        this._lastHapticOut = ph;
-        if (grabActive || ph.isSnapping) {
-          this._virtualClientX += ph.dx;
-          this._virtualClientY += ph.dy;
-        } else {
-          this._virtualClientX = ev.clientX;
-          this._virtualClientY = ev.clientY;
-        }
-      } else {
-        this._virtualClientX = ev.clientX;
-        this._virtualClientY = ev.clientY;
-        this._lastHapticOut = null;
       }
 
       this._updateLocalCursor();
@@ -349,6 +791,79 @@ export class InputController {
     });
 
     const handlePointerUp = (ev) => {
+      // ---- Touch up / cancel ----
+      if (ev.pointerType === "touch") {
+        if (!this._activeTouches.has(ev.pointerId)) return;
+        this._activeTouches.delete(ev.pointerId);
+
+        if (this._pinchGesture) {
+          if (this._activeTouches.size < 2) {
+            this._pinchGesture = null;
+            this.camDragMode = null;
+          }
+          return;
+        }
+
+        // Secondary finger lifting MUST NOT break primary finger's active grab
+        if (this.activePointerId !== null && ev.pointerId !== this.activePointerId) {
+          return;
+        }
+
+        const isCancel = ev.type === "pointercancel";
+        const nowMs = performance.now();
+        this.lastClientX = ev.clientX;
+        this.lastClientY = ev.clientY;
+        this.modifiers = this._readModifiers(ev);
+
+        if (this.buttons & BTN.ACT) {
+          if (!isCancel && this.activeTool === 0) {
+            this._recordTouchTrail(nowMs, ev.clientX, ev.clientY);
+            const flick = computeTouchFlickVelocity(this._touchTrail, 75);
+            if (flick.speed > 450) {
+              // Lead release target slightly along the real flick velocity so quick thumb flicks soar
+              const leadSec = 0.022;
+              const maxLeadPx = 96;
+              let lx = flick.vx * leadSec;
+              let ly = flick.vy * leadSec;
+              const lm = Math.hypot(lx, ly);
+              if (lm > maxLeadPx) {
+                lx *= maxLeadPx / lm;
+                ly *= maxLeadPx / lm;
+              }
+              this.lastClientX = ev.clientX + lx;
+              this.lastClientY = ev.clientY + ly;
+            }
+          }
+          this._virtualClientX = this.lastClientX;
+          this._virtualClientY = this.lastClientY;
+          this.buttons &= ~BTN.ACT;
+          this.activePointerId = null;
+          this._touchPickedBody = false;
+          this._touchTrail.length = 0;
+          this.pseudoHaptics.onGrabEnd();
+          this._grabStartPoint = null;
+          this._grabStartTarget = null;
+          this._grabStiffnessRatio = 1.0;
+          if (this._activeTouches.size === 0) {
+            this.pointerInside = false;
+            this.scene.setPointerRay(null, null);
+          }
+          this._sendNow();
+          this._updateLocalCursor();
+        } else {
+          this.activePointerId = null;
+          this._touchPickedBody = false;
+          this._touchTrail.length = 0;
+          if (this._activeTouches.size === 0) {
+            this.pointerInside = false;
+            this.scene.setPointerRay(null, null);
+            this._updateLocalCursor();
+          }
+        }
+        return;
+      }
+
+      // ---- Mouse / pen up ----
       this.lastClientX = ev.clientX;
       this.lastClientY = ev.clientY;
       this.modifiers = this._readModifiers(ev);
@@ -384,7 +899,9 @@ export class InputController {
     };
 
     c.addEventListener("pointerup", handlePointerUp);
+    c.addEventListener("pointercancel", handlePointerUp);
     window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handlePointerUp);
 
     c.addEventListener("pointerleave", () => {
       if (this.buttons === 0 && !this.camDragMode) {
@@ -394,19 +911,17 @@ export class InputController {
       }
     });
 
-    c.addEventListener("lostpointercapture", () => {
-      if (this.camDragMode) {
-        this.camDragMode = null;
+    c.addEventListener("lostpointercapture", (ev) => {
+      // Only release if the lost capture belongs to the active grabbing pointer or camera drag
+      if (
+        ev.pointerId !== undefined &&
+        this.activePointerId !== null &&
+        ev.pointerId !== this.activePointerId &&
+        !this.camDragMode
+      ) {
+        return;
       }
-      this.pseudoHaptics.onBlur();
-      this._virtualClientX = this.lastClientX;
-      this._virtualClientY = this.lastClientY;
-      if (this.buttons !== 0) {
-        this.buttons = 0;
-        this.depthOffset = 0;
-        this._sendNow();
-        this._updateLocalCursor();
-      }
+      this.releaseAll();
     });
 
     c.addEventListener(
@@ -427,17 +942,16 @@ export class InputController {
       { passive: false }
     );
 
-    // §3.1: On window blur send buttons = 0
+    // §3.1: On window blur, pagehide, or backgrounding, immediately release buttons
     window.addEventListener("blur", () => {
-      this.camDragMode = null;
-      this.pseudoHaptics.onBlur();
-      this._virtualClientX = this.lastClientX;
-      this._virtualClientY = this.lastClientY;
-      if (this.buttons !== 0) {
-        this.buttons = 0;
-        this.depthOffset = 0;
-        this._sendNow();
-        this._updateLocalCursor();
+      this.releaseAll();
+    });
+    window.addEventListener("pagehide", () => {
+      this.releaseAll();
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        this.releaseAll();
       }
     });
 
@@ -539,8 +1053,8 @@ export class InputController {
       modifiers: this.modifiers,
       tool: this.activeTool,
       view_frame: this.state.drawnFrame,
-      pick_vertex: 0xffffffff,
-      pick_epoch: this.state.topoEpoch,
+      pick_vertex: this._pendingPickVertex,
+      pick_epoch: this._pendingPickVertex !== 0xffffffff ? this._pendingPickEpoch : this.state.topoEpoch,
     });
   }
 

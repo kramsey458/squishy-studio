@@ -14,7 +14,7 @@
  *   {t: "perf", ...}                         tick timing, about once a second
  *   {t: "fatal", detail}                     the runtime could not start
  * Page messages (page -> worker):
- *   {t: "connect", gen} | {t: "send", gen, buf} | {t: "close", gen, code}
+ *   {t: "connect", gen} | {t: "send", gen, buf} | {t: "close", gen, code} | {t: "visibility", hidden}
  *
  * Binary frames cross as transferable ArrayBuffers in both directions.
  */
@@ -166,6 +166,16 @@ export class LocalHub extends EventTarget {
     this._sockets.set(gen, sock);
     this._post({ t: "connect", gen });
     return sock;
+  }
+
+  /** Inform the worker when the page goes to the background or returns. */
+  setVisibility(hidden) {
+    this._post({ t: "visibility", hidden: Boolean(hidden) });
+  }
+
+  /** Test hook: simulate slower CPU inside the worker (1 = normal speed). */
+  setWorkerSlowdown(rate) {
+    this._post({ t: "slowdown", rate: Number(rate) || 1 });
   }
 
   _post(msg, transfer) {

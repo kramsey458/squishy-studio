@@ -68,6 +68,7 @@ export function createDefaultSensesSettings() {
     mind: true,
     strainWrinkles: true,
     skinWaves: true,
+    phongSkin: false,
   };
 }
 
@@ -86,6 +87,7 @@ export function resolveEffectiveSenses(settings) {
     mind: on && Boolean(s.mind),
     strainWrinkles: on && Boolean(s.strainWrinkles),
     skinWaves: on && Boolean(s.skinWaves),
+    phongSkin: on && Boolean(s.phongSkin),
   };
 }
 

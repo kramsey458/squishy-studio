@@ -4,7 +4,7 @@
 .preview-standin {
   position: fixed;
   left: 50%;
-  bottom: 4px;
+  bottom: calc(4px + env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
   z-index: 40;
   pointer-events: none;
@@ -14,13 +14,13 @@
   background: rgba(24, 34, 52, 0.72);
   color: #f8fafc;
   font-size: 11px;
-  line-height: 1.4;
+  line-height: 1.35;
   text-align: center;
 }
 
 /* Keep the bottom dock clear of the label. */
 .hud-bottom {
-  padding-bottom: 18px;
+  padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
 }
 
 .progress-fill.preview-failed {
@@ -32,43 +32,44 @@
   display: none;
 }
 
-@media (pointer: coarse) {
+@media (pointer: coarse), (max-width: 900px) {
   .controls-hint > span {
     display: none;
   }
   .controls-hint > .preview-touch-hint {
     display: inline;
   }
+  .hud-bottom {
+    padding-bottom: calc(40px + env(safe-area-inset-bottom, 0px));
+  }
+  .preview-standin {
+    font-size: 10.5px;
+    max-width: calc(100vw - 12px);
+  }
 }
 
-/* Narrow screens (phones): let the top bar wrap and scroll instead of overflow. */
-@media (max-width: 760px) {
-  #hud-root {
-    padding: 6px 8px;
-  }
-  .hud-top {
-    flex-wrap: wrap;
-    justify-content: center;
-  }
-  .action-card,
-  .preset-card {
-    max-width: 100%;
-    overflow-x: auto;
-  }
-  .tool-bar {
-    flex-wrap: nowrap;
-    justify-content: flex-start;
-    max-width: 100%;
-    overflow-x: auto;
-  }
-  .tier-group {
-    flex-shrink: 0;
-  }
+/* Narrow phones (e.g. 390x844): stand-in label wraps cleanly to 2 compact lines with breathing room */
+@media (max-width: 560px) {
   .hud-bottom {
-    padding-bottom: 34px;
+    padding-bottom: calc(52px + env(safe-area-inset-bottom, 0px));
   }
   .preview-standin {
     font-size: 10px;
     border-radius: 8px;
+    padding: 2px 8px;
+  }
+}
+
+/* Short landscape phones (e.g. 844x390): single compact line at bottom so Boop has room */
+@media (max-height: 460px) {
+  .hud-bottom {
+    padding-bottom: calc(22px + env(safe-area-inset-bottom, 0px));
+  }
+  .preview-standin {
+    font-size: 10px;
+    padding: 1px 10px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 }

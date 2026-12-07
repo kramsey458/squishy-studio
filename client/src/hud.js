@@ -132,6 +132,7 @@ export class HudController {
       mind: document.getElementById("set-sense-mind"),
       strainWrinkles: document.getElementById("set-sense-wrinkles"),
       skinWaves: document.getElementById("set-sense-waves"),
+      phongSkin: document.getElementById("set-sense-phong"),
     };
 
     this.worldStateBar = document.getElementById("world-state-bar");
@@ -140,6 +141,14 @@ export class HudController {
     this.slowMoVignette = document.getElementById("slowmo-vignette");
 
     this.toastEl = document.getElementById("notice-toast");
+    this.toolHintPill = document.getElementById("tool-hint-pill");
+    this._isCoarsePointer =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(pointer: coarse)").matches;
+    if (this.audioUnlockHint && this._isCoarsePointer) {
+      this.audioUnlockHint.textContent = "Tap for sound";
+    }
 
     // Overlays
     this.loadingOverlay = document.getElementById("loading-overlay");
@@ -501,6 +510,20 @@ export class HudController {
   setActiveTool(toolId) {
     this.activeToolId = toolId;
     this._renderTools();
+    this._updateToolHint();
+  }
+
+  _updateToolHint() {
+    if (!this.toolHintPill) return;
+    // Prop tools: 3=ball, 4=crate, 5=bowling_ball
+    if (this.activeToolId === 3 || this.activeToolId === 4 || this.activeToolId === 5) {
+      this.toolHintPill.textContent = this._isCoarsePointer
+        ? "Tap Boop to throw, or drag to fling"
+        : "Click Boop to throw, or drag to fling";
+      this.toolHintPill.classList.remove("hidden");
+    } else {
+      this.toolHintPill.classList.add("hidden");
+    }
   }
 
   /**
@@ -520,6 +543,7 @@ export class HudController {
       this.activeToolId = tool.id;
       this.cb.onSelectTool(tool);
       this._renderTools();
+      this._updateToolHint();
     } else {
       this._runCommandTool(tool);
     }
@@ -653,6 +677,7 @@ export class HudController {
             this.activeToolId = tool.id;
             this.cb.onSelectTool(tool);
             this._renderTools();
+            this._updateToolHint();
           } else {
             this._runCommandTool(tool);
           }

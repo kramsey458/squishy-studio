@@ -112,6 +112,7 @@ class WebSession:
         self.connected = False
         self._ready_sent = False
         self.last_tick_ms = 0.0
+        self.last_substeps = 0
         self.ticks = 0
 
     # ------------------------------------------------------------------
@@ -227,13 +228,21 @@ class WebSession:
         """True when a tick would run: a client got the ready burst and the core is not paused."""
         return self.connected and self._ready_sent and self.phase == "ready" and not self.core.paused
 
-    def tick(self) -> list[bytes]:
+    @property
+    def sim_time(self) -> float:
+        return float(self.core.sim_time)
+
+    def tick(
+        self,
+        wall_dt: float | None = None,
+        max_substeps: int | None = None,
+    ) -> list[bytes]:
         """Advance one tick when a client is ready. Returns its frames in wire order."""
         if not self.can_tick():
             return []
         t0 = time.perf_counter()
         try:
-            bundle = self.core.step_tick_bundle()
+            bundle = self.core.step_tick_bundle(wall_dt=wall_dt, max_substeps=max_substeps)
         except Exception as exc:  # crash containment
             self.phase = "error"
             self.progress = 0.0
@@ -241,6 +250,7 @@ class WebSession:
             return [self._status_frame()]
         frames = list(bundle.reliable_frames)
         if bundle.snapshot is not None:
+            self.last_substeps = int(bundle.snapshot.substeps)
             frames.append(self.core.encode_snapshot(bundle.snapshot))
         self.last_tick_ms = (time.perf_counter() - t0) * 1000.0
         self.ticks += 1
@@ -259,15 +269,21 @@ class WebSession:
         frames, code = self.receive(data)
         return pack_frames(frames), (0 if code is None else int(code))
 
-    def tick_packed(self) -> bytes:
-        return pack_frames(self.tick())
+    def tick_packed(
+        self,
+        wall_dt: float | None = None,
+        max_substeps: int | None = None,
+    ) -> bytes:
+        return pack_frames(self.tick(wall_dt=wall_dt, max_substeps=max_substeps))
 
     def stats(self) -> dict[str, Any]:
         return {
             "phase": self.phase,
             "ticks": self.ticks,
             "frame": self.core.frame,
+            "sim_time": round(self.core.sim_time, 4),
             "last_tick_ms": round(self.last_tick_ms, 3),
+            "last_substeps": self.last_substeps,
             "tick_hz": self.caps.tick_hz,
             "substeps_per_frame": self.caps.substeps_per_frame,
         }
