@@ -9,14 +9,15 @@ Three parts (all by default):
     measures the band of pull that clears (the longest run of clears; target 0.20 or more);
   - the ``hard`` launch (with its own kit changes) gives a real knock-out or limb pop and pays.
 
-  - at the right pull (the middle of the band) a sweep of the aim (-30 to 85 deg in steps of 5)
+  - at the right pull (the middle of the band) a sweep of the aim over the launcher's
+    own range (the sling 0 to 85 deg, the cannon -30 to 45, in steps of 5)
     measures the aim band: the stage clears at about half of the angles or fewer (AIM_SHARE_MAX).
 
 ``full`` (after the player): a full pull always fails (the owner's "too hard and he just dies").
   On each stage, with the gear that the scripted player owned at its clear there, and with each
   launcher that the stage lets the player pick at two tiers (the tier that the scripted player
   had, and the best tier that all the money it had earned before the stage buys on that ladder):
-  a full pull clears at no angle from -30 to 85 deg (steps of 5). At the best of the two tiers a
+  a full pull clears at no angle of the launcher's range (steps of 5). At the best of the two tiers a
   full pull at the stage's angle also gives a knock-out or a limb pop with a named part and cause,
   and it still pays.
 
@@ -35,9 +36,10 @@ Three parts (all by default):
     pulls PULL_UP more; a knock-out or a pop pulls PULL_DOWN less unless a buy on the card
     answered it;
   - the card: it taps each buy that the wallet holds (2 at most, the answer first).
-  It checks: the six stages clear in RUNS_MIN runs or more (the time model below is printed: the
-  script reads nothing and learns the angle at once, so its minutes are a record; the target is
-  7 to 10 minutes at a measured human run time, HUMAN_RUN_S, once the owner's play gives it); the next
+  It checks: the time rule, the real check (the orchestrator, 2026-12-07): the player's runs take
+  TIME_MIN to TIME_MAX minutes at a person's run time, HUMAN_RUN_S once the owner's play measures
+  it, until then the design value DESIGN_RUN_S of 27 s (so 16 to 22 runs). The script's own clock
+  is printed as a record only: it reads nothing and learns the angle at once. Both pay rules: the next
   buy is never more than 3 runs away (the design's stuck-player check, 04-big-dawg-round2.md
   section 2: on each stage that needs a buy the player does not own on arrival, the buy is at
   most 3 failed runs at 75 percent of the goal away from the wallet of arrival); and a failed try
@@ -70,14 +72,20 @@ from range_rig import TICK_S, StageRig  # noqa: E402
 
 from server import range_levels as rl  # noqa: E402
 from server import range_progress as rp  # noqa: E402
+from server import range_world as RW  # noqa: E402
 
 BAND_TARGET = 0.20
 PULL_LO = 0.30
-AIM_ANGLES = tuple(range(-30, 90, 5))  # the aim range of the launchers, in steps of 5 deg
+def aim_angles(launcher: str) -> tuple[int, ...]:
+    """The launcher's own aim range in steps of 5 deg (the sling 0 to 85, the cannon -30 to 45)."""
+    lo, hi = RW.LAUNCH_ANGLE_DEG[launcher]
+    return tuple(range(int(lo), int(hi) + 1, 5))
+
+
 AIM_SHARE_MAX = 0.5  # at the right pull a stage clears at about half of the angles or fewer
-RUNS_MIN = 23  # the scripted new player's runs over the six stages (the orchestrator, 2026-12-07)
-HUMAN_RUN_S = None  # s a run of a person, once measured (the owner's play); the design's trace says 27
-DESIGN_RUN_S = 27.0
+TIME_MIN, TIME_MAX = 7.0, 10.0  # minutes of the six stages at a person's run time (the time rule)
+HUMAN_RUN_S = None  # s a run of a person, once measured (the owner's play)
+DESIGN_RUN_S = 27.0  # a design value (the design's trace) until a person is measured
 
 # The scripted new player's time model (seconds): the stage's opening shot (the still frame of the
 # whole rig and the cross-fade), the aim of each launch (a new player drags, looks at the ghost and
@@ -180,12 +188,13 @@ def prove_stages(step: float, out: dict[str, Any]) -> bool:
         # aim: at the right pull (the middle of the band), the angles that clear
         right = round(round(0.5 * (lo + hi) / step) * step, 4) if width > 0.0 else float(tests["clear"][1])
         aims = []
-        for g in AIM_ANGLES:
+        angles = aim_angles(launcher)
+        for g in angles:
             rig.stage(i, kit)
             run = rig.launch(launcher, right, float(g), hold)
             if run.get("result") == "clear":
                 aims.append(g)
-        aim_share = len(aims) / len(AIM_ANGLES)
+        aim_share = len(aims) / len(angles)
         aim_ok = aim_share <= AIM_SHARE_MAX + 1e-9
         rep["aim"] = {"pull": right, "clear_deg": aims, "share": round(aim_share, 3), "ok": aim_ok}
         # hard
@@ -208,7 +217,7 @@ def prove_stages(step: float, out: dict[str, Any]) -> bool:
             flush=True,
         )
         print("    sweep: " + " ".join(f"{p:.2f}:{r.split()[0]}" for p, r in sweep), flush=True)
-        print(f"    aim at pull {right:.2f}: clears at {len(aims)} of {len(AIM_ANGLES)} angles ({aim_share:.0%}) "
+        print(f"    aim at pull {right:.2f}: clears at {len(aims)} of {len(angles)} angles ({aim_share:.0%}) "
               f"{'ok' if aim_ok else 'OVER HALF'}: {aims}", flush=True)
     return ok_all
 
@@ -439,21 +448,23 @@ def play(out: dict[str, Any], quiet: bool = False, persona: str = "steady") -> b
         "seconds_per_run": round(clock / max(1, len(rows)), 1),
     }
     out["player" if persona == "steady" else f"player_{persona}"] = played
-    runs_ok = len(rows) >= RUNS_MIN
     human = HUMAN_RUN_S if HUMAN_RUN_S is not None else DESIGN_RUN_S
     played["minutes_at_human_run"] = round(len(rows) * human / 60.0, 2)
     played["human_run_s"] = HUMAN_RUN_S
+    time_ok = TIME_MIN - 1e-9 <= played["minutes_at_human_run"] <= TIME_MAX + 1e-9
+    played["time_ok"] = time_ok
     print(f"time ({persona}): {played['seconds_per_run']} s a run; " + ", ".join(f"{k} {v:g} s" for k, v in played["time_s"].items()), flush=True)
     if persona != "steady":
         print(f"player ({persona}): {played['cleared']} stages in {played['minutes']:.2f} min, {len(rows)} runs, "
               f"runs by stage {stage_runs}", flush=True)
         return played["cleared"] == rl.level_count()
-    ok = played["cleared"] == rl.level_count() and not stuck_bad and all(x["ok"] for x in table)
+    ok = played["cleared"] == rl.level_count() and not stuck_bad and not far_buys and all(x["ok"] for x in table)
     print(
-        f"player: {played['cleared']} stages in {len(rows)} runs ({'ok' if runs_ok else 'UNDER'} {RUNS_MIN} or more); "
-        f"script time {played['minutes']:.2f} min; at {human:g} s a run "
-        f"({'measured' if HUMAN_RUN_S is not None else 'the design trace; not measured yet'}) {played['minutes_at_human_run']:.2f} min | runs by stage {stage_runs} | "
-        f"stuck-player check: {'ok' if not stuck_bad else 'FAIL'} | old-stage rule: "
+        f"player: {played['cleared']} stages in {len(rows)} runs; at {human:g} s a run "
+        f"({'measured' if HUMAN_RUN_S is not None else 'a design value; no person measured yet'}) "
+        f"{played['minutes_at_human_run']:.2f} min ({'ok' if time_ok else 'OUT OF'} {TIME_MIN:g} to {TIME_MAX:g}); "
+        f"script time {played['minutes']:.2f} min (a record) | runs by stage {stage_runs} | "
+        f"buy gaps: {'ok' if not far_buys else 'OVER 3'} | stuck-player check: {'ok' if not stuck_bad else 'FAIL'} | old-stage rule: "
         f"{'ok' if all(x['ok'] for x in table) else 'FAIL'}",
         flush=True,
     )
@@ -464,7 +475,7 @@ def play(out: dict[str, Any], quiet: bool = False, persona: str = "steady") -> b
         print("    gap between buys: " + f)
     if eco.walls >= rl.level_count() and len(rows) - last_buy_run > 3:
         print(f"    (after the last buy: {len(rows) - last_buy_run} runs; the track ended)")
-    return ok and runs_ok
+    return ok and time_ok
 
 
 # ---------------------------------------------------------------------------
@@ -513,7 +524,7 @@ def prove_full(out: dict[str, Any]) -> bool:
                 named = run.get("result") in ("ko", "pop") and bool(run.get("part")) and bool(run.get("why"))
                 pays = _pays(run) > 0.0
                 clears = []
-                for g in AIM_ANGLES:
+                for g in aim_angles(launcher):
                     rig.stage(i, kit)
                     r2 = rig.launch(launcher, 1.0, float(g), hold)
                     if r2.get("result") == "clear":

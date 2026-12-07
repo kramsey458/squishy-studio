@@ -54,8 +54,10 @@ PART_GEAR: dict[str, str] = {
 # docs/worklog/opus-range.md "Limits from the key hits"): each stage's clear launches stay under the
 # limit with that stage's gear, and the too hard launches of each stage go over it.
 # - head 40: the hardest clear (stage 4, Cannon 2 full, Helmet 1) reaches 62 (limit 64 with the helmet).
-# - torso 70: Sling 3 at full pull on stage 1 reaches 78 (a knock-out); the stage 6 clears reach 153
-#   in the barrel with Chest 2 (limit 168).
+# - torso 70: the sling's pouch pushes it (2026-12-07). A full pull reaches 87.5 (Sling 1), 127
+#   (Sling 2; the Puffy Vest x1.43: 100) and 179 (Sling 3; the Stunt Armor x2.4: 168): a knock-out
+#   through his chest at launch; 0.85 of Sling 1 reaches 66. The stage 6 clears reach 153 in the
+#   barrel with Chest 2 (limit 168).
 # - pelvis 56: the cannon's plate pushes it. A full charge is always too hard (docs/RANGE.md section
 #   5, 2026-12-07): Cannon 1 full reaches 58 at every angle (a knock-out in the barrel on stage 3;
 #   0.9 of the charge reaches 55), Cannon 2 full with the Puffy Vest (x1.43: 80) reaches 84 to 86
@@ -91,11 +93,13 @@ LEVELS: tuple[dict[str, Any], ...] = (
         "size": [12.0, 5.5],
         "launch": [0.0, 0.0],
         "pieces": [
-            seg("barrier", (8.0, 0.0), (8.0, 6.0), key="door", need_n=1200.0, mat="cardboard"),
+            # A doorway 2.3 m high under a concrete lintel: aim counts (2026-12-07)
+            seg("barrier", (8.0, 0.0), (8.0, 2.3), key="door", need_n=1200.0, mat="cardboard"),
+            seg("plank", (8.0, 2.46), (8.0, 6.0), key="lintel", mat="concrete", w=0.3),
             seg("foam", (12.6, 0.0), (12.6, 6.0), key="foam", soft=0.7, mat="foam"),
         ],
         "pay": {"rate": 10.0, "first": 50.0, "repeat": 5.0},
-        "tests": {"kit": {}, "band": ["sling", 20.0, ""], "weak": ["sling", 0.6, 20.0, ""], "clear": ["sling", 0.85, 20.0, ""], "hard": ["sling", 1.0, 20.0, "", {"sling": 2}]},
+        "tests": {"kit": {}, "band": ["sling", 20.0, ""], "weak": ["sling", 0.5, 20.0, ""], "clear": ["sling", 0.7, 20.0, ""], "hard": ["sling", 1.0, 20.0, "", {}]},
     },
     {
         "key": "s2",
@@ -109,7 +113,7 @@ LEVELS: tuple[dict[str, Any], ...] = (
             seg("plank", (18.025, 0.0), (18.025, 8.5), key="end", mat="concrete", w=0.4, side=-1),
         ],
         "pay": {"rate": 16.0, "first": 80.0, "repeat": 8.0},
-        "tests": {"kit": {"helmet": 1}, "band": ["sling", 50.0, ""], "weak": ["sling", 0.65, 50.0, ""], "clear": ["sling", 0.85, 50.0, ""], "hard": ["sling", 1.0, 82.0, "", {"helmet": 0, "sling": 2}]},
+        "tests": {"kit": {"helmet": 1}, "band": ["sling", 60.0, ""], "weak": ["sling", 0.5, 60.0, ""], "clear": ["sling", 0.7, 60.0, ""], "hard": ["sling", 1.0, 60.0, "", {}]},
     },
     {
         "key": "s3",

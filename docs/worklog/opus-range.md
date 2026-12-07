@@ -1069,3 +1069,85 @@ more) in place of the time.
   pad." Again, 0.8 of the charge: "Cleared!" 22 s, sound peak 5 starts in a
   second (budget 6), console errors 0. Stage 1 waits on 15.3.
 - Unit tests: Node 25, pytest 20 (the new tiers test).
+
+## 16. The launcher decision: two identities, a framed door (2026-12-07)
+
+The orchestrator chose neither 15.3 (a) nor (b): the two launchers get
+separate identities, and stage 1 gets a frame (the design session's answer:
+`.local/research/range-design/05-launcher-question.md`; that session changed
+no files here). Main `6beb14c` merged in first.
+
+### 16.1 What changed
+
+- **Sling, the high lobber:** 18, 22, 26 m/s over fixed strokes of 0.45,
+  0.60, 0.65 m, a spring push (the cannon's law, a(s) = (v^2 / L)(1 - s / L)),
+  the pouch on the torso only, aimed from 0 to 85 deg.
+- **Spring Cannon, the flat breacher:** unchanged (18, 26, 34 m/s, 0.30 m,
+  the torso and the hips), aimed from -30 to 45 deg.
+- Each launcher has its own pushed parts and aim range (`PUSHED_PARTS`,
+  `LAUNCH_ANGLE_DEG`). The hello sends `sling_stroke_m`, `pushed_parts` and
+  `angle_deg_by_launcher`; the page clamps the drag to the launcher's range
+  and takes the tier marks from `kit.tiers`.
+- **Stage 1:** the door 2.3 m high (1200 N) under a concrete lintel from
+  2.46 to 6.0 m (0.3 m thick); the foam as before. Tests: weak 0.5, clear
+  0.7, too hard 1.0, all at 20 deg with no kit. **Stage 2:** its layout as
+  before; tests at 60 deg (0.5, 0.7, 1.0).
+- The run card: "Too hard: the sling snapped his chest and knocked him out.
+  Pull less, or wear a chest pad." (a test). The pouch already sat at his
+  torso on screen.
+- Proof 1 sweeps each launcher's own aim range (the sling 18 angles, the
+  cannon 16).
+- **Tuned inside the design:** Kneepads 2 $180 to $145. With stage 1 clear
+  from 0.60 the player reached stage 5 $5 short of it (a gap of 5 runs) and
+  then needed 4 runs to Cannon 3. At $145 it comes before the Crash Helmet
+  and no gap is over 3 runs.
+
+### 16.2 Measured
+
+- The sling's launch load on the chest at a full pull: 87.5 (Sling 1), 127
+  (Sling 2) and 179 J/kg (Sling 3). It grows with the square of the speed;
+  the stroke changes it little. Limits: 70 bare, 100 with the Puffy Vest,
+  168 with the Stunt Armor.
+- Stage 1 (no kit): a full pull knocks Boop out through his chest at every
+  angle from 0 to 85 deg (1.24 to 1.27 of the limit); the knock-out starts at
+  0.90 of the pull (1.01). The design session's numbers held.
+
+| Stage | Band (pull) | Aim at the right pull | Full pull, sling (best) | Full pull, cannon (best) |
+|---|---|---|---|---|
+| 1 | sling 20 deg: 0.60 to 0.85 | 7 of 18 (39%) | knock-out, chest, launch | - |
+| 2 | sling 60 deg: 0.60 to 0.80 | 7 of 18 (39%) | knock-out, chest, launch | - |
+| 3 | cannon 14 deg: 0.70 to 0.90 | 6 of 16 (38%) | knock-out, chest, launch | knock-out, hips, launch |
+| 4 | cannon 12 deg: 0.65 to 0.95 | 8 of 16 (50%) | knock-out, chest, launch | knock-out, hips, launch |
+| 5 | cannon -6 deg: 0.70 to 0.95 | 2 of 16 (12%) | knock-out, chest, launch | knock-out, hips, launch |
+| 6 | cannon 5 deg: 0.75 to 0.95 | 6 of 16 (38%) | knock-out, chest, launch | left leg pops, launch |
+
+- Proof 1: the stages, the 16 full-pull rows (each tier that the player has
+  or can buy clears at no angle; each best tier fails by a named cause and
+  pays), the materials, both pay rules (no buy over 3 runs away, no gain
+  from an old stage) and the stuck check pass.
+- **It fails on one rule: 20 runs, not 23.** By stage: 2, 3, 3, 3, 5, 4.
+  Stage 1 now clears from 0.60 (2 runs; it was 4 at 0.75 to 1.00) and stage
+  2 at the third try. Inside this design the windows of stages 1 and 2
+  cannot sit higher: the chest knock-out starts at 0.90, so a floor of 0.70
+  leaves a band of 0.15. A door of 1500 N moves stage 1's floor to 0.65 at
+  20 deg but not at the player's 25 deg (still 2 runs). With Kneepads 2 at
+  $180 the count is 21 but two buys are 4 and 5 runs away. At the design's
+  27 s a run, 20 runs take 9.0 minutes: inside the 7 to 10 minutes of the
+  time rule. RUNS_MIN stays 23 until the orchestrator decides.
+- Proof 2: PASS at 1280x720 and 1920x1080.
+- The recording: `tests/e2e/range_record.py --clip calibrate --stages 1`.
+  A full pull: "Too hard: the sling snapped his chest and knocked him out."
+  Then 0.7 at 20 deg: "Cleared!" 20 s, sound peak 3 starts in a second,
+  console errors 0. Stage 4's clip (15.5) still holds.
+- Unit tests: Node 25, pytest 21 (the aim range of each launcher, the
+  sling's chest knock-out on stage 1).
+
+### 16.3 The ruling: the time rule is the real check
+
+The orchestrator accepted Kneepads 2 at $145 and dropped the 23-run minimum.
+Proof 1's player passes when its runs take 7 to 10 minutes at a person's
+run time of 27 s (16 to 22 runs), with both pay rules (no buy over 3 runs
+away, no gain from an old stage) and the stuck check. 27 s is a design value
+until a person is measured (`HUMAN_RUN_S`; the owner's play gives it). The
+buy-gap rule is now part of the verdict too (it was printed only). The next
+Range work (slice 2) waits for the owner's play.

@@ -458,15 +458,17 @@ export function causeLine(run, kit = null) {
     return "Cleared! Boop broke through and stayed whole.";
   }
   if (run.result === "ko" || run.result === "pop") {
-    // Too hard: say it plainly, say what took it, and say what to do (pull less, or the gear)
+    // Too hard: say it plainly, say what took it, and say what to do (pull less, or the gear).
+    // The sling's pouch holds his chest: its over-pull snaps the chest.
+    const sling = why.endsWith("_launch") && !why.startsWith("tear") && run.launcher === "sling";
     const took = why.startsWith("tear") ? "stretched too far" : why.endsWith("_launch") ? "took the launcher's push" : "took the hit";
-    const end = run.result === "ko" ? "and knocked him out" : "and popped off";
+    const end = run.result === "ko" ? "and knocked him out" : sling ? "and it popped off" : "and popped off";
     const key = PART_GEAR[run.part];
     const row = key && Array.isArray(kit) ? kit.find((k) => k?.key === key) : null;
     const level = Number(row?.level) || 0;
     const more = !row || !(Number(row.level) >= Number(row.top));
     const fix = key && more ? `Pull less, or wear ${GEAR_WORDS[key][level > 0 ? 1 : 0]}.` : "Pull less.";
-    return `Too hard: his ${part} ${took} ${end}. ${fix}`;
+    return sling ? `Too hard: the sling snapped his ${part} ${end}. ${fix}` : `Too hard: his ${part} ${took} ${end}. ${fix}`;
   }
   const goals = run.goals || [];
   const next = goals.find((g) => !g.met) || goals[goals.length - 1];

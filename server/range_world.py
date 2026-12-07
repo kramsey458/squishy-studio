@@ -198,23 +198,25 @@ OBJECT_KINDS = {"fan": FAN, "bouncer": BOUNCER}
 
 # Launchers (docs/RANGE.md section 5). The power of a launcher is its exit speed at a full pull
 # (server/range_progress.py KIT). A launch is a real contact: a plate square to the launch line (the
-# sling's pouch, the cannon's piston) pushes the vertices of Boop's trunk (PUSHED_PARTS). It moves
-# over its stroke L to the launch speed v (the cannon like a released spring, a(s) = (v^2 / L)(1 - s / L);
-# the sling's band with a constant pull, a = v^2 / (2 L)), keeps v until Boop's centre is as fast, and
-# stops. The rest of the body follows by its own elasticity (the head and the limbs lag:
-# a squash and a stretch), so the push loads the trunk: its crush comes from the solver.
-# Sling: v = pull x its top speed over the stroke pull x the band's length (0.5, 0.75, 1.0 m by
-# tier), a long soft stroke. Cannon: v = charge x its top speed over a short fixed stroke, so the
-# crush grows with the square of the charge: a full charge with no chest pad knocks Boop out.
-# The cannon fires Boop head first along the barrel.
+# sling's pouch, the cannon's piston) pushes the vertices of its own parts of Boop (PUSHED_PARTS). It
+# moves over its fixed stroke L like a released spring, a(s) = (v^2 / L)(1 - s / L), to the launch
+# speed v = pull x its top speed, keeps v until Boop's centre is as fast, and stops. The rest of the
+# body follows by its own elasticity (a squash and a stretch), so the push loads the pushed parts:
+# their crush comes from the solver and grows with the square of the pull.
+# Two identities (2026-12-07, the launcher decision): the Sling's pouch holds his chest (the torso
+# only) over a band stroke of 0.45, 0.60 or 0.65 m, upright, aimed from 0 to 85 deg: the high lob,
+# and an over-pull knocks him out through his chest. The Spring Cannon's piston pushes his trunk over
+# 0.30 m, head first along the barrel, aimed from -30 to 45 deg: the flat breacher, and an overcharge
+# crushes his hips or his legs.
 LAUNCHERS = ("sling", "cannon")
-PUSHED_PARTS = ("torso", "pelvis")
-SLING_BAND_M = ((14.0, 0.50), (20.0, 0.75), (26.0, 1.00))  # (top speed, band length) of each tier
+PUSHED_PARTS: dict[str, tuple[str, ...]] = {"sling": ("torso",), "cannon": ("torso", "pelvis")}
+SLING_STROKE_M = ((18.0, 0.45), (22.0, 0.60), (26.0, 0.65))  # (top speed, stroke) of each sling tier
 CANNON_STROKE_M = 0.30
 FOLLOW_SHARE = 0.97  # the plate keeps its speed until Boop's centre moves at this share of it
 FOLLOW_MAX_S = 0.15  # and at most this long in all
-LAUNCH_ANGLE_MIN_DEG = -30.0
-LAUNCH_ANGLE_MAX_DEG = 85.0
+LAUNCH_ANGLE_DEG: dict[str, tuple[float, float]] = {"sling": (0.0, 85.0), "cannon": (-30.0, 45.0)}
+LAUNCH_ANGLE_MIN_DEG = min(a for a, _ in LAUNCH_ANGLE_DEG.values())  # the envelope of both
+LAUNCH_ANGLE_MAX_DEG = max(b for _, b in LAUNCH_ANGLE_DEG.values())
 PULL_MIN = 0.08  # a shorter pull is no launch
 CANNON_REACH_M = 0.30  # from the launcher's x = 0 (at the trunk's height) to Boop's centre along the barrel
 VOID_RUN_M = 2.0  # a run that went less far is no run (no pay, no card)
@@ -470,7 +472,7 @@ class RangeWorld:
         part_of_name = np.array([rl.PARTS.index(n) if n in rl.PARTS else 1 for n in asset.part_names], dtype=np.int64)
         self._vpart = part_of_name[votes.argmax(axis=1)]
         self.surf_part = self._vpart[self._surf_ids].astype(np.int64)
-        self._pushed = np.nonzero(np.isin(self._vpart, [rl.PARTS.index(p) for p in PUSHED_PARTS]))[0]
+        self._pushed = {k: np.nonzero(np.isin(self._vpart, [rl.PARTS.index(p) for p in parts]))[0] for k, parts in PUSHED_PARTS.items()}
         self._vmass64 = m64
         self._part_mass = np.maximum(1e-6, np.bincount(self._vpart, weights=m64, minlength=len(rl.PARTS)))
         self._wc32 = np.ascontiguousarray(asset.Wm_norm_T[:n_p], dtype=np.float32)
@@ -562,16 +564,15 @@ class RangeWorld:
         return [k for k in LAUNCHERS if self.power_mps(k) > 0.0]
 
     def pull_length_m(self) -> float:
-        """The sling's band length (its stroke at a full pull): longer with a better band."""
+        """The sling's stroke (fixed for its tier): longer with a better band."""
         v = self.power_mps("sling")
-        xs = [a for a, _ in SLING_BAND_M]
-        ys = [b for _, b in SLING_BAND_M]
+        xs = [a for a, _ in SLING_STROKE_M]
+        ys = [b for _, b in SLING_STROKE_M]
         return float(np.interp(v, xs, ys))
 
     def stroke_m(self, launcher: str, pull: float) -> float:
-        if launcher == "cannon":
-            return CANNON_STROKE_M
-        return max(0.05, pull * self.pull_length_m())
+        """The launcher's stroke: fixed for its tier (the pull sets the speed, so the push grows with pull^2)."""
+        return CANNON_STROKE_M if launcher == "cannon" else self.pull_length_m()
 
     def gear(self, part: str) -> float:
         return max(1.0, float(self.kit.get(rl.PART_GEAR[part], 1.0)))
@@ -1272,16 +1273,15 @@ class RangeWorld:
         d = pst["d"]
         L = pst["L"]
         if pst["s"] < L:
-            # The cannon's spring: a(s) = a0 (1 - s / L), a0 = v^2 / L. The sling's band: a constant
-            # pull, a = v^2 / (2 L) (a soft pouch: half the peak for the same exit speed).
-            a = pst["a0"] * (max(0.0, 1.0 - pst["s"] / L) if pst["spring"] else 1.0)
+            # A released spring (the cannon's coil, the sling's band): a(s) = a0 (1 - s / L), a0 = v^2 / L
+            a = pst["a0"] * max(0.0, 1.0 - pst["s"] / L)
             pst["v"] = min(pst["v_end"], pst["v"] + a * dt)
             if pst["v"] >= pst["v_end"] - 1e-9 or pst["s"] + pst["v"] * dt >= L:
                 pst["v"] = pst["v_end"]
         pst["s"] += pst["v"] * dt
         pst["t"] = pst.get("t", 0.0) + dt
         plane = pst["s0"] + pst["s"]
-        idx = self._pushed
+        idx = self._pushed[pst["launcher"]]
         proj = pos[idx, 0].astype(np.float64) * d[0] + pos[idx, 1].astype(np.float64) * d[1]
         behind = proj < plane
         n = int(np.count_nonzero(behind))
@@ -1671,9 +1671,11 @@ class RangeWorld:
             "levels": levels,
             "launchers": list(LAUNCHERS),
             "cannon": {"reach_m": CANNON_REACH_M, "stroke_m": CANNON_STROKE_M},
-            "sling_band_m": [list(x) for x in SLING_BAND_M],
+            "sling_stroke_m": [list(x) for x in SLING_STROKE_M],
+            "pushed_parts": {k: list(v) for k, v in PUSHED_PARTS.items()},
             "pull_min": PULL_MIN,
             "angle_deg": [LAUNCH_ANGLE_MIN_DEG, LAUNCH_ANGLE_MAX_DEG],
+            "angle_deg_by_launcher": {k: list(v) for k, v in LAUNCH_ANGLE_DEG.items()},
             "launcher_pick_from": rp.LAUNCHER_PICK_FROM,
             "material_from": rp.MATERIAL_FROM,
             "parts": {
@@ -1839,7 +1841,7 @@ class RangeWorld:
         """range_launch: dir = [x, y] (toward +x, up or down), pull = 0..1 of the full stretch, launcher.
 
         Boop starts from the exact rest pose at the launcher (a fresh body). The launcher's plate then
-        pushes his trunk over its stroke (``_piston_step``): the launch is a real contact.
+        pushes its own parts (PUSHED_PARTS) over its stroke (``_piston_step``): the launch is a real contact.
         """
         d = args.get("dir")
         pull = args.get("pull")
@@ -1864,7 +1866,8 @@ class RangeWorld:
         ang = math.degrees(math.atan2(float(d[1]), float(d[0])))
         if not math.isfinite(ang):
             return False, "range", {}, False
-        ang = max(LAUNCH_ANGLE_MIN_DEG, min(LAUNCH_ANGLE_MAX_DEG, ang))
+        lo, hi = LAUNCH_ANGLE_DEG[launcher]
+        ang = max(lo, min(hi, ang))
         self.launcher = launcher
         speed = self.power_mps(launcher) * pull  # a linear band or charge: the exit speed grows with the pull
         a = math.radians(ang)
@@ -1890,12 +1893,13 @@ class RangeWorld:
         com = self._w_com @ pos
         L = self.stroke_m(launcher, pull)
         d2 = np.array([u[0], u[1]])
-        proj = pos[self._pushed, 0] * d2[0] + pos[self._pushed, 1] * d2[1]
+        pushed = self._pushed[launcher]
+        proj = pos[pushed, 0] * d2[0] + pos[pushed, 1] * d2[1]
         self._piston = {
             "d": d2,
             "L": float(L),
-            "a0": float(speed * speed / max(1e-6, L) * (1.0 if launcher == "cannon" else 0.5)),
-            "spring": launcher == "cannon",
+            "a0": float(speed * speed / max(1e-6, L)),
+            "launcher": launcher,
             "s0": float(proj.min()),
             "s": 0.0,
             "v": 0.0,
