@@ -33,7 +33,9 @@ from . import range_levels as rl
 # Prices (the grin check, 2026-12-07): Hard Hat $15 (was 30), Foam Pads $55 (was 45) and Spring Guards
 # $180 (was 190) put each buy 3 runs or fewer from the last one for the scripted new player
 # (tests/server/range_proof.py; it had two gaps of 4 runs). The pay is as it was: the no-farm rule
-# holds as before.
+# holds as before. Spring Guards $145 (was 180, the launcher decision, 2026-12-07): with stage 1
+# clear from 0.60 the player reached stage 5 $5 short of it, a gap of 5 runs, and then 4 runs to
+# Cannon 3 on stage 6. At $145 it comes before the Crash Helmet and each gap is 3 runs or fewer.
 # Kit: key -> name, unit, the backend boost that it sets, its kind ("launcher" or "gear"), the parts
 # that it covers (gear), tiers ((value, price $ or None), ...) from level 0, and the names of the tiers.
 # A price of None is not for sale: the Spring Cannon's first tier comes free with the clear of
@@ -41,15 +43,15 @@ from . import range_levels as rl
 KIT: dict[str, dict[str, Any]] = {
     "sling": {
         "name": "Sling", "unit": "m/s", "boost": "range_sling_mps", "kind": "launcher",
-        "tiers": ((14.0, 0.0), (20.0, 60.0), (26.0, 210.0)),
+        "tiers": ((18.0, 0.0), (22.0, 60.0), (26.0, 210.0)),
         "tier_names": ("Sling", "Thick Band", "Giant Band"),
-        "text": "A long soft stroke: gentle on Boop at launch.",
+        "text": "A band and a pouch at his chest: high lobs. Pull too far and it hurts his chest.",
     },
     "cannon": {
         "name": "Spring Cannon", "unit": "m/s", "boost": "range_cannon_mps", "kind": "launcher",
         "tiers": ((0.0, 0.0), (18.0, None), (26.0, 115.0), (34.0, 290.0)),
         "tier_names": ("", "Spring Cannon", "Heavy Coil", "Super Coil"),
-        "text": "A short hard stroke: fast, and hard on the chest.",
+        "text": "A short hard stroke, head first and flat: fast, and hard on the hips.",
     },
     "helmet": {
         "name": "Helmet", "unit": "x", "boost": "range_gear_head", "kind": "gear", "parts": ("head",),
@@ -59,7 +61,7 @@ KIT: dict[str, dict[str, Any]] = {
     },
     "kneepads": {
         "name": "Kneepads", "unit": "x", "boost": "range_gear_legs", "kind": "gear", "parts": ("leg_l", "leg_r"),
-        "tiers": ((1.0, 0.0), (1.45, 55.0), (2.1, 180.0)),
+        "tiers": ((1.0, 0.0), (1.45, 55.0), (2.1, 145.0)),
         "tier_names": ("", "Foam Pads", "Spring Guards"),
         "text": "The legs take a harder landing and a harder stretch.",
     },

@@ -346,11 +346,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const tier = (v) => Math.max(0, Math.min(2, Math.round(Number(v) || 0)));
     return { helmet: tier(t.helmet), kneepads: tier(t.kneepads), chestpad: tier(t.chestpad) };
   }
-  /** Each launcher's tier from its speed at a full pull (RANGE.md section 5: 14/20/26 and 18/26/34 m/s). */
+  /** Each launcher's tier marks (0 to 2) from the server's tiers (the cannon's first tier is its level 1). */
   function launcherLevels() {
-    const p = s.kit?.power_mps || {};
-    const tier = (v, a, b) => (Number(v) >= b - 0.5 ? 2 : Number(v) >= a - 0.5 ? 1 : 0);
-    return { sling: tier(p.sling, 20, 26), cannon: tier(p.cannon, 26, 34) };
+    const t = s.kit?.tiers || {};
+    const marks = (v) => Math.max(0, Math.min(2, Math.round(Number(v) || 0)));
+    return { sling: marks(t.sling), cannon: marks((Number(t.cannon) || 0) - 1) };
   }
   function partHasGear(i) {
     const lv = gearLevels();
@@ -851,7 +851,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const mPerPx = f.launcher.w / Math.max(1, canvas.clientWidth || window.innerWidth);
     const dx = (ev.clientX - s.aim.x0) * mPerPx;
     const dy = -(ev.clientY - s.aim.y0) * mPerPx;
-    const rng = s.hello?.angle_deg || [-30, 85];
+    // Each launcher's own aim range (the sling lobs from 0 to 85 deg, the cannon fires from -30 to 45)
+    const rng = s.hello?.angle_deg_by_launcher?.[s.launcher] || s.hello?.angle_deg || [-30, 85];
     const a = aimFromDrag(dx, dy, AIM.dragFullFrac * f.launcher.w, rng, Number(s.hello?.pull_min) || 0.08);
     s.aim.pull = a.pull;
     s.aim.angleDeg = a.angleDeg;

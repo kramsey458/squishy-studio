@@ -9,14 +9,15 @@ Three parts (all by default):
     measures the band of pull that clears (the longest run of clears; target 0.20 or more);
   - the ``hard`` launch (with its own kit changes) gives a real knock-out or limb pop and pays.
 
-  - at the right pull (the middle of the band) a sweep of the aim (-30 to 85 deg in steps of 5)
+  - at the right pull (the middle of the band) a sweep of the aim over the launcher's
+    own range (the sling 0 to 85 deg, the cannon -30 to 45, in steps of 5)
     measures the aim band: the stage clears at about half of the angles or fewer (AIM_SHARE_MAX).
 
 ``full`` (after the player): a full pull always fails (the owner's "too hard and he just dies").
   On each stage, with the gear that the scripted player owned at its clear there, and with each
   launcher that the stage lets the player pick at two tiers (the tier that the scripted player
   had, and the best tier that all the money it had earned before the stage buys on that ladder):
-  a full pull clears at no angle from -30 to 85 deg (steps of 5). At the best of the two tiers a
+  a full pull clears at no angle of the launcher's range (steps of 5). At the best of the two tiers a
   full pull at the stage's angle also gives a knock-out or a limb pop with a named part and cause,
   and it still pays.
 
@@ -70,10 +71,16 @@ from range_rig import TICK_S, StageRig  # noqa: E402
 
 from server import range_levels as rl  # noqa: E402
 from server import range_progress as rp  # noqa: E402
+from server import range_world as RW  # noqa: E402
 
 BAND_TARGET = 0.20
 PULL_LO = 0.30
-AIM_ANGLES = tuple(range(-30, 90, 5))  # the aim range of the launchers, in steps of 5 deg
+def aim_angles(launcher: str) -> tuple[int, ...]:
+    """The launcher's own aim range in steps of 5 deg (the sling 0 to 85, the cannon -30 to 45)."""
+    lo, hi = RW.LAUNCH_ANGLE_DEG[launcher]
+    return tuple(range(int(lo), int(hi) + 1, 5))
+
+
 AIM_SHARE_MAX = 0.5  # at the right pull a stage clears at about half of the angles or fewer
 RUNS_MIN = 23  # the scripted new player's runs over the six stages (the orchestrator, 2026-12-07)
 HUMAN_RUN_S = None  # s a run of a person, once measured (the owner's play); the design's trace says 27
@@ -180,12 +187,13 @@ def prove_stages(step: float, out: dict[str, Any]) -> bool:
         # aim: at the right pull (the middle of the band), the angles that clear
         right = round(round(0.5 * (lo + hi) / step) * step, 4) if width > 0.0 else float(tests["clear"][1])
         aims = []
-        for g in AIM_ANGLES:
+        angles = aim_angles(launcher)
+        for g in angles:
             rig.stage(i, kit)
             run = rig.launch(launcher, right, float(g), hold)
             if run.get("result") == "clear":
                 aims.append(g)
-        aim_share = len(aims) / len(AIM_ANGLES)
+        aim_share = len(aims) / len(angles)
         aim_ok = aim_share <= AIM_SHARE_MAX + 1e-9
         rep["aim"] = {"pull": right, "clear_deg": aims, "share": round(aim_share, 3), "ok": aim_ok}
         # hard
@@ -208,7 +216,7 @@ def prove_stages(step: float, out: dict[str, Any]) -> bool:
             flush=True,
         )
         print("    sweep: " + " ".join(f"{p:.2f}:{r.split()[0]}" for p, r in sweep), flush=True)
-        print(f"    aim at pull {right:.2f}: clears at {len(aims)} of {len(AIM_ANGLES)} angles ({aim_share:.0%}) "
+        print(f"    aim at pull {right:.2f}: clears at {len(aims)} of {len(angles)} angles ({aim_share:.0%}) "
               f"{'ok' if aim_ok else 'OVER HALF'}: {aims}", flush=True)
     return ok_all
 
@@ -513,7 +521,7 @@ def prove_full(out: dict[str, Any]) -> bool:
                 named = run.get("result") in ("ko", "pop") and bool(run.get("part")) and bool(run.get("why"))
                 pays = _pays(run) > 0.0
                 clears = []
-                for g in AIM_ANGLES:
+                for g in aim_angles(launcher):
                     rig.stage(i, kit)
                     r2 = rig.launch(launcher, 1.0, float(g), hold)
                     if r2.get("result") == "clear":

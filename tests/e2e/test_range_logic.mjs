@@ -247,6 +247,10 @@ test("the card's one line names the cause in plain words", () => {
   assert.equal(causeLine(hips, pad(0)), "Too hard: his hips took the launcher's push and knocked him out. Pull less, or wear a chest pad.");
   assert.equal(causeLine(hips, pad(1)), "Too hard: his hips took the launcher's push and knocked him out. Pull less, or wear a better chest pad.");
   assert.equal(causeLine(hips, pad(2)), "Too hard: his hips took the launcher's push and knocked him out. Pull less.");
+  // The sling's pouch holds his chest: its over-pull snaps the chest
+  const chest = { result: "ko", part: "torso", why: "crush_launch", launcher: "sling" };
+  assert.equal(causeLine(chest, pad(0)), "Too hard: the sling snapped his chest and knocked him out. Pull less, or wear a chest pad.");
+  assert.equal(causeLine({ ...chest, launcher: "cannon" }, pad(0)), "Too hard: his chest took the launcher's push and knocked him out. Pull less, or wear a chest pad.");
   const soft = causeLine({ result: "weak", why: "soft", piece: "door", goals: [{ key: "door", force_n: 600, need_n: 1200, hits: 1, met: false }] });
   assert.equal(soft, "Too soft: the door took 50% of what it needs.");
   assert.match(causeLine({ result: "weak", why: "short", piece: "bell", goals: [{ key: "bell", hits: 0 }] }), /did not reach the bell/);
@@ -257,7 +261,7 @@ test("the card: two buys at most, the pay, and Next only after a clear or on an 
     next: [
       { key: "helmet", name: "Helmet", tier: "Hard Hat", kind: "gear", now: "none", next: "x1.6", price: 30 },
       { key: "kneepads", name: "Kneepads", tier: "Foam Pads", kind: "gear", now: "none", next: "x1.6", price: 45 },
-      { key: "sling", name: "Sling", tier: "Thick Band", kind: "launcher", now: "14 m/s", next: "20 m/s", price: 60 },
+      { key: "sling", name: "Sling", tier: "Thick Band", kind: "launcher", now: "18 m/s", next: "22 m/s", price: 60 },
     ],
   };
   const clear = cardModel({ run: { result: "clear" }, eco, last: { total_cents: 5000 }, moneyCents: 5000, levelIdx: 0, levelsOpen: 1, levelCount: 6 });
