@@ -88,7 +88,59 @@ FAN_CENTRE_K = 22.0  # 1/s^2: a jet pulls a body to its axis (a ball in a hair d
 FAN_LAT_DAMP = 3.0  # 1/s: lateral damping inside the jet
 
 GRID_CELL = 1.0  # m, the x buckets of the broad phase
+FAST_STEP_M = 0.02  # m per substep: a point that moves more gets a swept test against the pieces
 BODY_REACH = 0.45  # m: no vertex of a body is farther than this from its centre in normal play
+
+
+def swept_hits(
+    a0: np.ndarray, b0: np.ndarray, a1: np.ndarray, b1: np.ndarray, hl: float, r: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Points that went through a capsule in one step (a fast point can jump over a thin piece).
+
+    The capsule is the segment [-hl, hl] on the a axis, grown by r (a peg has hl = 0).
+    Each point moves from (a0, b0) to (a1, b1) in the frame of the piece. Only a point
+    that starts outside the capsule can hit. Returns (hit mask, a and b of the entry
+    point, the local normal at the entry point).
+    """
+    n = len(a0)
+    da = a1 - a0
+    db = b1 - b0
+    t_hit = np.full(n, np.inf)
+    na = np.zeros(n)
+    nb = np.zeros(n)
+    # The two faces: the path crosses b = +r or b = -r from the outside, at |a| <= hl.
+    if hl > 0.0:
+        for sgn in (1.0, -1.0):
+            s0 = sgn * b0
+            s1 = sgn * b1
+            cond = (s0 >= r) & (s1 < r)
+            if not np.any(cond):
+                continue
+            t = np.where(cond, (s0 - r) / np.where(cond, s0 - s1, 1.0), np.inf)
+            ax = a0 + np.where(np.isfinite(t), t, 0.0) * da
+            ok = cond & (np.abs(ax) <= hl) & (t < t_hit)
+            t_hit = np.where(ok, t, t_hit)
+            na = np.where(ok, 0.0, na)
+            nb = np.where(ok, sgn, nb)
+    # The end caps: circles of radius r at a = -hl and a = +hl.
+    big = da * da + db * db
+    for c in ((-hl, hl) if hl > 0.0 else (0.0,)):
+        px = a0 - c
+        q_b = 2.0 * (px * da + b0 * db)
+        q_c = px * px + b0 * b0 - r * r
+        disc = q_b * q_b - 4.0 * big * q_c
+        cond = (q_c >= 0.0) & (disc >= 0.0) & (big > 1e-12)
+        if not np.any(cond):
+            continue
+        t = np.where(cond, (-q_b - np.sqrt(np.maximum(disc, 0.0))) / np.where(cond, 2.0 * big, 1.0), np.inf)
+        ok = cond & (t >= 0.0) & (t <= 1.0) & (t < t_hit)
+        tt = np.where(ok, t, 0.0)
+        t_hit = np.where(ok, t, t_hit)
+        na = np.where(ok, (px + tt * da) / r, na)
+        nb = np.where(ok, (b0 + tt * db) / r, nb)
+    hit = np.isfinite(t_hit)
+    tt = np.where(hit, t_hit, 0.0)
+    return hit, a0 + tt * da, b0 + tt * db, na, nb
 
 
 def _finite(*vals: Any) -> bool:
@@ -201,6 +253,7 @@ class RoomBuild:
         self._marks: dict[int, tuple[np.ndarray, float]] = {}
         self._mark_clock = 0.0
         self._air_cache: dict[tuple[int, float], list[tuple[Any, ...]]] = {}
+        self._prop_prev: dict[int, np.ndarray] = {}
         self.time = 0.0
 
     # ------------------------------------------------------------------
@@ -347,7 +400,8 @@ class RoomBuild:
                 for item in raw[:MAX_PIECES]:
                     if not isinstance(item, dict):
                         continue
-                    pc = self._piece_from_args(tb, item, pid=None, clamp=True)
+                    # No clamp: a piece outside a smaller room waits, off, until the room grows again.
+                    pc = self._piece_from_args(tb, item, pid=None, clamp=False)
                     if pc is not None:
                         self.pieces[pc.pid] = pc
                         placed += 1
@@ -562,14 +616,18 @@ class RoomBuild:
         self._hold_catches(tb, body, asset, grabbed, dt)
         if not self._active:
             return 0, False
-        reach = 0.95 if (grabbed or tb._pins) else 0.62
+        pos = body.pos
+        vel = body.vel
+        # A fast vertex moves more than a piece is thick in one substep: it gets a swept test.
+        step2 = vel[:, 0] * vel[:, 0] + vel[:, 1] * vel[:, 1]
+        fast = np.nonzero(step2 > np.float32((FAST_STEP_M / dt) ** 2))[0]
+        max_step = float(np.sqrt(step2.max())) * dt if len(fast) else 0.0
+        reach = (0.95 if (grabbed or tb._pins) else 0.62) + max_step
         cx = float(com[0])
         cy = float(com[1])
         near = self._query(cx - reach, cy - reach, cx + reach, cy + reach)
         if not near:
             return 0, False
-        pos = body.pos
-        vel = body.vel
         sweep = min(0.08, v_lim * dt)
         # The box of the body this substep. A piece that does not touch it gets no vertex scan.
         bx0 = float(pos[:, 0].min())
@@ -578,8 +636,8 @@ class RoomBuild:
         by1 = float(pos[:, 1].max())
         bcx = 0.5 * (bx0 + bx1)
         bcy = 0.5 * (by0 + by1)
-        bhx = 0.5 * (bx1 - bx0)
-        bhy = 0.5 * (by1 - by0)
+        bhx = 0.5 * (bx1 - bx0) + max_step
+        bhy = 0.5 * (by1 - by0) + max_step
         restit = params["restitution"]
         fric = params["friction"]
         tan_keep_plain = max(0.35, 1.0 - fric * 0.30)
@@ -600,7 +658,8 @@ class RoomBuild:
             a = (pos[:, 0] - ox) * np.float32(pc.ux) + (pos[:, 1] - oy) * np.float32(pc.uy)
             b = (pos[:, 0] - ox) * np.float32(pc.nx) + (pos[:, 1] - oy) * np.float32(pc.ny)
             cand = (np.abs(b) < rr) & (np.abs(a) < pc.hl + rr)
-            if not np.any(cand):
+            s_idx, s_nla, s_nlb = self._swept_body(pc, pos, vel, fast, a, b, cand, dt)
+            if not np.any(cand) and s_idx is None:
                 continue
             idx = np.nonzero(cand)[0]
             ai = a[idx]
@@ -616,7 +675,7 @@ class RoomBuild:
             dist_cap = np.sqrt(da * da + bi * bi)
             pen = np.where(face, np.float32(pc.r) - side * bi, np.float32(pc.r) - dist_cap)
             hit = pen > 0.0
-            if not np.any(hit):
+            if not np.any(hit) and s_idx is None:
                 continue
             safe = np.maximum(dist_cap, np.float32(1e-6))
             nla = np.where(face, np.float32(0.0), da / safe)
@@ -629,6 +688,11 @@ class RoomBuild:
             nwy = nla * np.float32(pc.uy) + nlb * np.float32(pc.ny)
             pos[idx, 0] += nwx * pen
             pos[idx, 1] += nwy * pen
+            if s_idx is not None:
+                # The swept vertices are already at their entry points: add them to the contact patch.
+                idx = np.concatenate([idx, s_idx])
+                nwx = np.concatenate([nwx, s_nla * np.float32(pc.ux) + s_nlb * np.float32(pc.nx)]).astype(np.float32)
+                nwy = np.concatenate([nwy, s_nla * np.float32(pc.uy) + s_nlb * np.float32(pc.ny)]).astype(np.float32)
             contacts += len(idx)
 
             # Standing on a piece: a face that looks up holds the feet.
@@ -707,6 +771,37 @@ class RoomBuild:
         if support and sup_n:
             body.support_y = max(float(tb._room_min[1]), sup_y_sum / sup_n)
         return contacts, support
+
+    @staticmethod
+    def _swept_body(
+        pc: Piece,
+        pos: np.ndarray,
+        vel: np.ndarray,
+        fast: np.ndarray,
+        a: np.ndarray,
+        b: np.ndarray,
+        cand: np.ndarray,
+        dt: float,
+    ) -> tuple[np.ndarray | None, np.ndarray, np.ndarray]:
+        """Fast vertices that jumped over the piece in this substep: move them back to the entry point."""
+        if len(fast) == 0:
+            return None, np.empty(0), np.empty(0)
+        f = fast[~cand[fast]]  # a vertex that ended inside the piece gets the normal contact
+        if len(f) == 0:
+            return None, np.empty(0), np.empty(0)
+        a1 = a[f].astype(np.float64)
+        b1 = b[f].astype(np.float64)
+        va = vel[f, 0] * pc.ux + vel[f, 1] * pc.uy
+        vb = vel[f, 0] * pc.nx + vel[f, 1] * pc.ny
+        hit, ea, eb, nla, nlb = swept_hits(a1 - va * dt, b1 - vb * dt, a1, b1, pc.hl, pc.r)
+        if not np.any(hit):
+            return None, np.empty(0), np.empty(0)
+        ids = f[hit]
+        ea = ea[hit] + nla[hit] * 1e-4
+        eb = eb[hit] + nlb[hit] * 1e-4
+        pos[ids, 0] = (pc.x + ea * pc.ux + eb * pc.nx).astype(np.float32)
+        pos[ids, 1] = (pc.y + ea * pc.uy + eb * pc.ny).astype(np.float32)
+        return ids, nla[hit].astype(np.float32), nlb[hit].astype(np.float32)
 
     @staticmethod
     def _box_touches(pc: Piece, bcx: float, bcy: float, bhx: float, bhy: float, rr: float) -> bool:
@@ -899,6 +994,8 @@ class RoomBuild:
     def air_prop(self, ps: Any, dt: float, force_scale: float) -> None:
         if not self._active:
             return
+        # Called before the prop moves in this substep: keep its position for the swept test.
+        self._prop_prev[ps.prop_id] = ps.pos.copy()
         px = float(ps.pos[0])
         py = float(ps.pos[1])
         for pc in self._query(px - 0.2, py - 0.2, px + 0.2, py + 0.2):
@@ -922,6 +1019,42 @@ class RoomBuild:
             ps.vel[1] += np.float32((a_n * pc.ny + a_l * pc.uy) * dt)
             ps.asleep = False
 
+    @staticmethod
+    def _sweep_prop(ps: Any, prev: np.ndarray, near: list[Piece], rb: float) -> int:
+        """A fast prop that jumped over a piece goes back to where its path first touched it.
+
+        Returns the id of that piece (its contact below always answers), or -1.
+        """
+        best_t = math.inf
+        best = None
+        x1 = float(ps.pos[0])
+        y1 = float(ps.pos[1])
+        x0 = float(prev[0])
+        y0 = float(prev[1])
+        for pc in near:
+            a0 = np.array([(x0 - pc.x) * pc.ux + (y0 - pc.y) * pc.uy])
+            b0 = np.array([(x0 - pc.x) * pc.nx + (y0 - pc.y) * pc.ny])
+            a1 = np.array([(x1 - pc.x) * pc.ux + (y1 - pc.y) * pc.uy])
+            b1 = np.array([(x1 - pc.x) * pc.nx + (y1 - pc.y) * pc.ny])
+            hit, ea, eb, _na, _nb = swept_hits(a0, b0, a1, b1, pc.hl, pc.r + rb)
+            if not hit[0]:
+                continue
+            da = float(a1[0] - a0[0])
+            db = float(b1[0] - b0[0])
+            span = math.hypot(da, db)
+            t = math.hypot(float(ea[0] - a0[0]), float(eb[0] - b0[0])) / max(1e-9, span)
+            if t < best_t:
+                best_t = t
+                best = (pc, float(ea[0]), float(eb[0]))
+        if best is None:
+            return -1
+        pc, ea, eb = best
+        # A hair inside the grown shape, so that the contact below answers it.
+        k = 1.0 - 1e-3
+        ps.pos[0] = np.float32(pc.x + (ea * pc.ux + eb * pc.nx) * k)
+        ps.pos[1] = np.float32(pc.y + (ea * pc.uy + eb * pc.ny) * k)
+        return pc.pid
+
     def collide_prop(self, tb: ToyBackend, ps: Any, dt: float, impact_acc: dict[tuple[int, int], list[Any]]) -> None:
         if not self._active:
             return
@@ -937,9 +1070,20 @@ class RoomBuild:
         px = float(ps.pos[0])
         py = float(ps.pos[1])
         rb = ps.bounding_radius()
-        near = self._query(px - rb - 0.1, py - rb - 0.1, px + rb + 0.1, py + rb + 0.1)
+        prev = self._prop_prev.pop(ps.prop_id, None)
+        qx0, qx1 = px, px
+        qy0, qy1 = py, py
+        if prev is not None:
+            qx0, qx1 = min(px, float(prev[0])), max(px, float(prev[0]))
+            qy0, qy1 = min(py, float(prev[1])), max(py, float(prev[1]))
+        near = self._query(qx0 - rb - 0.1, qy0 - rb - 0.1, qx1 + rb + 0.1, qy1 + rb + 0.1)
         if not near:
             return
+        forced = -1
+        if prev is not None and math.hypot(px - float(prev[0]), py - float(prev[1])) > FAST_STEP_M:
+            forced = self._sweep_prop(ps, prev, near, rb)
+            px = float(ps.pos[0])
+            py = float(ps.pos[1])
         R = None
         for pc in near:
             dx = px - pc.x
@@ -978,7 +1122,9 @@ class RoomBuild:
                     )
             pen = pc.r + r_eff - dist
             if pen <= 0.0:
-                continue
+                if pc.pid != forced:
+                    continue
+                pen = 0.0  # the swept test put the prop on this piece
             ps.pos[0] += np.float32(nwx * pen)
             ps.pos[1] += np.float32(nwy * pen)
             px = float(ps.pos[0])
