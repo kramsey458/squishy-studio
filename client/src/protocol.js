@@ -81,6 +81,8 @@ export const EVENT_TYPE = Object.freeze({
   PROP_IMPACT: 11,
   // Addition for the force economy (additive, version 1; docs/PROTOCOL.md §6)
   REWARD: 12,
+  // Addition for the Range (additive, version 1; docs/PROTOCOL.md §9)
+  RANGE: 13,
 });
 
 /**

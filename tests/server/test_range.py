@@ -1,0 +1,276 @@
+"""The Range (docs/GAME.md "The Range", docs/PROTOCOL.md section 9) on the CPU stand-in."""
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+for _p in (str(REPO_ROOT), str(Path(__file__).resolve().parent)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from economy_sim import Player, make_core  # noqa: E402
+from server import range_world as RW  # noqa: E402
+from server.toy_backend import ToyBackend, _tet_signed_volumes  # noqa: E402
+
+DT = 1.0 / 300.0
+
+
+def _nob(*_a: Any, **_k: Any) -> None:
+    return None
+
+
+class _Rig:
+    def __init__(self, *, gravity: str = "normal", range_on: bool = True, seed: int = 1) -> None:
+        self.tb = ToyBackend(repo_root=REPO_ROOT, seed=seed)
+        self.tb.initialize(_nob)
+        self.frame = 0
+        self.t = 0.0
+        self.events: list[Any] = []
+        if gravity != "normal":
+            self.cmd("set_gravity", {"mode": gravity})
+        if range_on:
+            self.cmd("range", {"on": True})
+        self.m = np.asarray(self.tb._asset.vert_mass, dtype=np.float64)
+
+    def cmd(self, name: str, args: dict[str, Any]) -> Any:
+        return self.tb.apply_command(name, args, frame=self.frame, busy_cb=_nob)
+
+    def step(self, n: int = 1) -> None:
+        for _ in range(n):
+            out = self.tb.step(5, DT, self.frame, self.t, busy_cb=_nob)
+            self.events.extend(out.events)
+            self.frame += 1
+            self.t += 5 * DT
+
+    @property
+    def rw(self) -> RW.RangeWorld:
+        return self.tb._range
+
+    @property
+    def body(self) -> Any:
+        return self.tb._bodies[0]
+
+    def momentum(self) -> np.ndarray:
+        return self.m @ self.body.vel.astype(np.float64)
+
+    def launch(self, speed: float, angle_deg: float) -> None:
+        a = math.radians(angle_deg)
+        assert self.cmd("test_place", {"pos": [0.6, 0.0, 0.0], "rest": True}).ok
+        assert self.cmd("test_launch", {"vel": [speed * math.cos(a), speed * math.sin(a), 0.0]}).ok
+
+
+def test_hello_reports_limits_and_the_range() -> None:
+    core = make_core()
+    hello = core.hello_payload()
+    lim = hello["limits"]
+    assert lim["body_speed_max_mps"] >= 40.0
+    assert lim["prop_speed_max_mps"] > 0.0 and lim["prop_mass_max_kg"] > 0.0
+    rng = hello["range"]
+    assert rng["signs_m"][:6] == [10, 25, 50, 100, 250, 500]
+    assert set(rng["measures"]) == set(RW.MEASURES)
+    assert "fan" in rng["objects"] and "bouncer" in rng["objects"]
+    assert core.scene_payload()["range"]["on"] is False
+
+
+def test_a_run_starts_when_boop_leaves_the_room_and_ends_with_a_tally() -> None:
+    core = make_core()
+    p = Player(core)
+    assert p.command({"cmd": "range", "on": True}).get("ok")
+    assert core.scene_payload()["range"]["phase"] == "room"
+    assert p.command({"cmd": "test_place", "pos": [0.6, 0.0, 0.0], "rest": True}).get("ok")
+    assert p.command({"cmd": "test_launch", "vel": [9.0, 5.0, 0.0]}).get("ok")
+    p.wait(0.5)
+    sc = core.scene_payload()["range"]
+    assert sc["phase"] == "flight" and "run" in sc
+    p.wait(30.0)
+    sc = core.scene_payload()["range"]
+    assert sc["phase"] == "tally"
+    last = sc["last_run"]
+    assert set(last["measures"]) == set(RW.MEASURES)
+    assert last["measures"]["distance_m"] > 3.0
+    assert last["measures"]["air_time_s"] > 0.3
+    assert sc["best"]["distance_m"] == last["measures"]["distance_m"]
+    # Again: Boop back in the room, the objects and the best stay
+    assert p.command({"cmd": "range_place", "kind": "fan", "x": 20.0}).get("ok")
+    assert p.command({"cmd": "range_again"}).get("ok")
+    sc = core.scene_payload()["range"]
+    assert sc["phase"] == "room" and len(sc["objects"]) == 1 and sc["best"]["distance_m"] > 3.0
+    com_x = float(core.backend._bodies[0].pos[:, 0].mean())
+    assert com_x < core.backend._range.open_x
+
+
+def test_range_events_start_bounce_end() -> None:
+    r = _Rig()
+    r.launch(12.0, 30.0)
+    while r.t < 40.0 and r.rw.phase != "tally":
+        r.step()
+    kinds = [e.a for e in r.events if e.type == RW.EV_RANGE]
+    assert kinds[0] == RW.RANGE_EV_START and kinds[-1] == RW.RANGE_EV_END
+    assert kinds.count(RW.RANGE_EV_BOUNCE) == r.rw.last_run["measures"]["bounces"]
+    end = [e for e in r.events if e.type == RW.EV_RANGE and e.a == RW.RANGE_EV_END][0]
+    assert end.b == r.rw.last_run["id"]
+    assert abs(end.magnitude - r.rw.last_run["measures"]["distance_m"]) < 1e-3
+
+
+def test_end_run_by_tap_and_leave() -> None:
+    r = _Rig()
+    r.launch(15.0, 40.0)
+    r.step(30)
+    assert r.rw.phase == "flight"
+    assert r.cmd("range_end", {}).ok
+    assert r.rw.phase == "tally" and r.rw.last_run["end"] == "tap"
+    out = r.cmd("range", {"on": False})
+    assert out.ok and out.discontinuity
+    assert r.rw.phase == "off"
+    assert float(r.body.pos[:, 0].max()) <= float(r.tb._room_max[0])
+
+
+def test_the_room_keeps_its_right_wall_when_the_range_is_off() -> None:
+    r = _Rig(range_on=False)
+    r.launch(15.0, 10.0)
+    r.step(120)
+    assert float(r.body.pos[:, 0].max()) <= float(r.tb._room_max[0]) + 1e-4
+
+
+def test_objects_are_checked() -> None:
+    r = _Rig()
+    assert not r.cmd("range_place", {"kind": "rocket", "x": 10.0}).ok
+    assert not r.cmd("range_place", {"kind": "fan", "x": 0.0}).ok  # inside the room
+    assert not r.cmd("range_place", {"kind": "fan", "x": float("nan")}).ok
+    ok = r.cmd("range_place", {"kind": "bouncer", "x": 12.0})
+    assert ok.ok and ok.result["object"]["kind"] == "bouncer"
+    oid = ok.result["object"]["id"]
+    assert r.cmd("range_remove", {"id": oid}).ok
+    assert not r.cmd("range_remove", {"id": oid}).ok
+    for i in range(RW.MAX_OBJECTS):
+        assert r.cmd("range_place", {"kind": "fan", "x": 5.0 + i}).ok
+    assert not r.cmd("range_place", {"kind": "fan", "x": 50.0}).ok
+    assert r.cmd("range_clear", {}).ok and not r.rw.objects
+    out = r.cmd("range_restore", {"objects": [{"kind": "fan", "x": 9.0}], "best": {"distance_m": 42.0, "bogus": 3}})
+    assert out.ok and len(r.rw.objects) == 1 and r.rw.best["distance_m"] == 42.0 and "bogus" not in r.rw.best
+
+
+def test_air_never_adds_energy_per_face() -> None:
+    r = _Rig()
+    rw = r.rw
+    rw.bind_asset(r.tb._asset)
+    rng = np.random.default_rng(3)
+    spos = r.body.pos[rw._surf_ids]
+    n = len(r.body.pos)
+    for _ in range(5):
+        vel = (rng.normal(size=(n, 3)) * 3.0 + rng.normal(size=3) * 20.0).astype(np.float32)
+        f_k, rep = rw.air_forces(spos, vel)
+        # the power that the cluster forces give to the body: sum_k F_k . V_k
+        assert float(np.sum(f_k * rw.cluster_vel(vel))) <= 1e-6
+        assert rep.drag_n > 0.0
+        assert np.allclose(f_k.sum(axis=0), rep.force, atol=1e-4)
+
+
+def test_a_tuck_has_less_drag_than_a_flat_face_and_shadows_count() -> None:
+    r = _Rig()
+    rw = r.rw
+    rw.bind_asset(r.tb._asset)
+    spos = r.body.pos[rw._surf_ids]
+    vel = np.zeros_like(r.body.pos)
+    vel[:, 2] = 20.0  # air on Boop's face
+    _f, face = rw.air_forces(spos, vel)
+    vel[:] = 0.0
+    vel[:, 1] = -20.0  # air from below (head first upward, feet first downward)
+    _f, feet = rw.air_forces(spos, vel)
+    assert face.area_m2 > feet.area_m2 > 0.0
+    # Each windward face that the depth buffer keeps is at most the outline of the body
+    bb = spos.max(axis=0) - spos.min(axis=0)
+    assert face.area_m2 <= float(bb[0] * bb[1]) * 1.05
+
+
+def test_free_flight_internal_forces_sum_to_zero() -> None:
+    r = _Rig(gravity="zero")
+    assert r.cmd("test_place", {"pos": [3.0, 5.0, 0.0], "rest": True}).ok
+    r.body.vel[:] = np.array([15.0, 0.0, 0.0], dtype=np.float32)
+    r.step(1)
+    assert r.rw.phase == "flight"
+    assert r.cmd("range_hold", {"on": True}).ok
+    for _ in range(40):
+        p0 = r.momentum()
+        r.step(1)
+        dp = r.momentum() - p0
+        f_air = r.rw.air.force if r.rw._air_active else np.zeros(3)
+        assert np.linalg.norm(dp - f_air * (5 * DT)) < 2e-3
+
+
+def test_the_pose_comes_from_the_body_and_its_work_is_bounded() -> None:
+    r = _Rig(gravity="zero")
+    assert r.cmd("test_place", {"pos": [3.0, 5.0, 0.0], "rest": True}).ok
+    r.step(1)
+    rw = r.rw
+    rw._start_run(np.array([3.0, 5.0, 0.0]), np.zeros(3), 0.0)
+
+    def side_span() -> float:  # the width across Boop's own side axis
+        return float(np.ptp(r.body.pos @ r.body.core_rot[:, 0]))
+
+    span0 = side_span()
+    assert r.cmd("range_hold", {"on": True}).ok
+    r.step(40)
+    assert side_span() > span0 * 1.2  # spread: the arms and legs go out
+    assert rw.muscle_work_j <= RW.POSE_POWER_MAX_W * r.t + 1e-6
+    vols = _tet_signed_volumes(r.body.pos, r.tb._asset.tets)
+    assert int(np.count_nonzero(vols <= 0.0)) == 0
+    assert r.cmd("range_hold", {"on": False}).ok
+    r.step(120)
+    assert side_span() < span0  # tuck: the arms and legs come in
+    vols = _tet_signed_volumes(r.body.pos, r.tb._asset.tets)
+    assert int(np.count_nonzero(vols <= 0.0)) == 0
+
+
+def test_far_from_the_origin_boop_rests_like_at_home() -> None:
+    r = _Rig()
+    x = r.rw.open_x + 1500.0
+    assert r.cmd("test_place", {"pos": [x, 0.0, 0.0], "rest": True}).ok
+    r.step(90)
+    v = float(np.sqrt(np.einsum("ij,ij->i", r.body.vel, r.body.vel).max()))
+    vol = float(_tet_signed_volumes(r.body.pos, r.tb._asset.tets).sum()) / float(r.tb._asset.rest_volume)
+    assert v < 0.05
+    assert vol > 0.98
+
+
+def test_a_fan_lifts_a_spread_boop_more_than_a_tucked_one() -> None:
+    top = {}
+    for pose in ("tuck", "spread"):
+        r = _Rig()
+        assert r.cmd("range_place", {"kind": "fan", "x": r.rw.open_x + 10.0}).ok
+        assert r.cmd("test_place", {"pos": [r.rw.open_x + 10.0, 1.0, 0.0], "rest": True}).ok
+        r.step(1)
+        assert r.rw.phase == "flight"
+        assert r.cmd("range_hold", {"on": pose == "spread"}).ok
+        top[pose] = 0.0
+        for _ in range(120):
+            r.step(1)
+            top[pose] = max(top[pose], float(r.rw._com[1]))
+    assert top["spread"] > top["tuck"] + 1.0
+
+
+@pytest.mark.parametrize("speed", [40.0])
+def test_a_landing_at_speed_keeps_boop_whole(speed: float) -> None:
+    """G4: no NaN at any tick; after the run ends and Boop gets up, the volume is back and no tet is inverted."""
+    r = _Rig()
+    assert r.cmd("test_place", {"pos": [4.0, 2.5, 0.0], "rest": True}).ok
+    r.step(1)
+    a = math.radians(45.0)
+    r.body.vel[:] = np.array([speed * math.cos(a), -speed * math.sin(a), 0.0], dtype=np.float32)
+    rest_vol = float(r.tb._asset.rest_volume)
+    whole = False
+    while r.t < 40.0:
+        r.step(1)
+        assert np.isfinite(r.body.pos).all() and np.isfinite(r.body.vel).all()
+        if r.rw.phase == "tally":
+            vols = _tet_signed_volumes(r.body.pos, r.tb._asset.tets)
+            if float(vols.sum()) / rest_vol >= 0.97 and int(np.count_nonzero(vols <= 0.0)) == 0:
+                whole = True
+                break
+    assert whole

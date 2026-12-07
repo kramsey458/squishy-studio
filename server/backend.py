@@ -109,6 +109,10 @@ class BackendCapabilities:
     impact_min: float = 0.02
     # Charged throw constants for HELLO.charged_throw (docs/PROTOCOL.md section 8), or None
     charged_throw: dict[str, Any] | None = None
+    # Flight limits that pass the gates (HELLO.limits, docs/PROTOCOL.md section 9.6)
+    body_speed_max: float = 15.0  # m/s, whole-body speed
+    prop_speed_max: float = 15.0  # m/s
+    prop_mass_max: float = 7.5  # kg
 
     @property
     def tool_ids(self) -> frozenset[int]:
@@ -118,13 +122,16 @@ class BackendCapabilities:
     def preset_ids(self) -> frozenset[int]:
         return frozenset(int(p["id"]) for p in self.presets)
 
-    def limits_dict(self) -> dict[str, int]:
+    def limits_dict(self) -> dict[str, int | float]:
         return {
             "max_verts": self.max_verts,
             "max_tris": self.max_tris,
             "max_props": self.max_props,
             "max_pins": self.max_pins,
             "max_bodies": self.max_bodies,
+            "body_speed_max_mps": float(self.body_speed_max),
+            "prop_speed_max_mps": float(self.prop_speed_max),
+            "prop_mass_max_kg": float(self.prop_mass_max),
         }
 
 

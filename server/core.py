@@ -34,6 +34,7 @@ from .backend import (
 )
 from .cmdlog import CommandLogWriter, StructuredLogger, entry_to_wire_bytes, load_cmdlog
 from .economy import ECONOMY_COMMANDS, Economy
+from .range_world import RANGE_COMMANDS
 from .protocol import (
     BTN_ACT,
     BTN_CANCEL,
@@ -113,6 +114,7 @@ _NORMAL_COMMANDS = frozenset({
     "resync",
     "client_stats",
 })
+_NORMAL_COMMANDS = _NORMAL_COMMANDS | RANGE_COMMANDS  # the Range (docs/PROTOCOL.md section 9)
 
 _TEST_COMMANDS = frozenset({
     "test_seed",
@@ -341,6 +343,7 @@ class ServerCore:
             "impact_min": self.caps.impact_min,
             "test_commands": bool(self.config.test_commands),
             **({"charged_throw": self.caps.charged_throw} if self.caps.charged_throw else {}),
+            **({"range": self.backend.range_hello()} if hasattr(self.backend, "range_hello") else {}),
         }
 
     def _settings_dict(self, scene: BackendSceneState) -> dict[str, Any]:
@@ -367,6 +370,8 @@ class ServerCore:
         }
         if sc.mood:
             payload["mood"] = list(sc.mood)
+        if hasattr(self.backend, "range_scene"):
+            payload["range"] = self.backend.range_scene()
         return payload
 
     def build_ready_burst(self) -> list[bytes]:

@@ -93,6 +93,8 @@ EV_PROP_IMPACT = 11
 
 # Additions for the force economy (additive, version 1; docs/PROTOCOL.md §6)
 EV_REWARD = 12
+# Addition for the Range (additive, version 1; docs/PROTOCOL.md §9)
+EV_RANGE = 13
 # Reason bits of a reward event: EventRecord.a, bits 0..15
 REWARD_HIT = 1 << 0
 REWARD_PUSH = 1 << 1
