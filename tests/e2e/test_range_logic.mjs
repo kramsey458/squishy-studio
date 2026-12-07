@@ -256,6 +256,10 @@ test("the card: two buys at most, the pay, and Next only after a clear or on an 
   assert.equal(weak.primary, "again");
   assert.deepEqual(weak.buys.map((b) => b.ok), [false, false]);
   const last = cardModel({ run: { result: "clear" }, eco, last: {}, moneyCents: 0, levelIdx: 5, levelsOpen: 6, levelCount: 6 });
+  // A tear: no kit answers it, the material does (once the swatches show)
+  const tear = { result: "pop", part: "arm_l", why: "tear" };
+  assert.ok(cardModel({ run: tear, eco, last: {}, moneyCents: 0, levelIdx: 5, levelsOpen: 6, levelCount: 6, materialsOpen: true }).line.endsWith("A firmer material holds together."));
+  assert.ok(!cardModel({ run: tear, eco, last: {}, moneyCents: 0, levelIdx: 1, levelsOpen: 6, levelCount: 6 }).line.includes("material"));
   assert.equal(last.next, false);
   assert.match(last.line, /All six stages cleared/);
 });

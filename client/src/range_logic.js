@@ -416,10 +416,14 @@ export function dollars(cents) {
  *   pay lines of the run); moneyCents: the wallet; levelIdx and levelsOpen from SCENE.range.
  * Returns {tone, line, payCents, buys: [{key, label, price, ok}], next: bool, primary}.
  */
-export function cardModel({ run, eco, last, moneyCents, levelIdx, levelsOpen, levelCount }) {
+export function cardModel({ run, eco, last, moneyCents, levelIdx, levelsOpen, levelCount, materialsOpen = false }) {
   const tone = run?.result || "weak";
   const lastStage = levelCount > 0 && levelIdx === levelCount - 1;
-  const line = tone === "clear" && lastStage ? "All six stages cleared! Boop broke through and stayed whole." : causeLine(run);
+  let line = tone === "clear" && lastStage ? "All six stages cleared! Boop broke through and stayed whole." : causeLine(run);
+  // No kit answers a tear (Jelly tears its arms on the Big Wall): the material does
+  if (materialsOpen && (tone === "pop" || tone === "ko") && String(run?.why || "").startsWith("tear")) {
+    line += " A firmer material holds together.";
+  }
   const payCents = Number(last?.total_cents ?? 0) || 0;
   const offers = Array.isArray(eco?.next) ? eco.next.slice(0, 2) : [];
   const buys = offers.map((o) => ({

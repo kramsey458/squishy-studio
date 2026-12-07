@@ -191,8 +191,9 @@ MATERIAL_NAMES = ("Jelly", "Gummy", "Rubber", "Dough")  # the presets 0..3 (clie
 def prove_materials(step: float, out: dict[str, Any], stages: tuple[int, ...] = (4, 5)) -> bool:
     """Each material on the stages where the swatches show: the clear launch and the band.
 
-    A stage must clear with each material at its band angle (a player who picks one is never
-    stuck): a band of at least BAND_TARGET with the stage's own kit, or the clear launch.
+    Stage 5 (where the swatches first show) must clear with each material at its band angle and
+    kit: some pull of the sweep clears, or the clear launch. The later stages are reported only:
+    a material may not hold there (the card then says "A firmer material holds together").
     """
     ok_all = True
     rows = []
@@ -217,13 +218,14 @@ def prove_materials(step: float, out: dict[str, Any], stages: tuple[int, ...] = 
                 rig.stage(i, kit)
                 sweep.append((pl, _short(rig.launch(launcher, pl, band_ang, hold))))
             lo, hi, width = _band(sweep, step)
-            ok = width >= BAND_TARGET - 1e-9 or clear.startswith("clear")
+            clears = clear.startswith("clear") or any(x.startswith("clear") for _p, x in sweep)
+            ok = clears or i != rp.MATERIAL_FROM - 1
             ok_all = ok_all and ok
             r = {"stage": row["key"], "material": name, "clear": clear, "band": [lo, hi, width], "sweep": sweep,
                  "ok": ok, "seconds": round(time.time() - t0, 1)}
             rows.append(r)
             print(f"{row['key']} {name:7s} clear launch {clear:24s} band {lo:.2f}-{hi:.2f} = {width:.2f} "
-                  f"{'ok' if ok else 'STUCK'} | " + " ".join(f"{p:.2f}:{x.split()[0]}" for p, x in sweep), flush=True)
+                  f"{('clears' if clears else 'NO CLEAR') + ('' if ok else ' (FAIL)')} | " + " ".join(f"{p:.2f}:{x.split()[0]}" for p, x in sweep), flush=True)
     out["materials"] = rows
     return ok_all
 

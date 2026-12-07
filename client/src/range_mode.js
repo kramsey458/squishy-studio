@@ -701,6 +701,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       levelIdx: s.level,
       levelsOpen: s.levelsOpen,
       levelCount: levelCount(),
+      materialsOpen: s.level + 1 >= Number(s.hello?.material_from || 5),
     });
   }
 
