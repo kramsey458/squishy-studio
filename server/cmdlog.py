@@ -59,6 +59,7 @@ class CommandLogWriter:
         settings: dict[str, Any],
         build: str,
         backend: str,
+        room: dict[str, list[float]] | None = None,
     ) -> None:
         self.path: Path | None = None
         self._fp: Any = None
@@ -68,16 +69,18 @@ class CommandLogWriter:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         self.path = sessions_dir / f"{stamp}-{os.getpid()}.cmdlog"
         self._fp = self.path.open("w", encoding="utf-8")
-        self._write(
-            {
-                "type": "header",
-                "version": 1,
-                "seed": int(seed),
-                "settings": dict(settings),
-                "build": str(build),
-                "backend": str(backend),
-            }
-        )
+        header: dict[str, Any] = {
+            "type": "header",
+            "version": 1,
+            "seed": int(seed),
+            "settings": dict(settings),
+            "build": str(build),
+            "backend": str(backend),
+        }
+        if room is not None:
+            # The room is fixed for the session; replay needs the same room (additive field).
+            header["room"] = {"min": [float(v) for v in room["min"]], "max": [float(v) for v in room["max"]]}
+        self._write(header)
 
     def _write(self, obj: dict[str, Any]) -> None:
         if self._fp is None:

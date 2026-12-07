@@ -30,7 +30,7 @@ The draft was reviewed once by an independent reviewer before the lock
 | Idle | While no client is connected the simulation pauses (the GPU is shared), and the pause is logged. |
 | Byte order | Little-endian everywhere. |
 | Alignment | Every numeric array starts at an offset that is a multiple of 4 from the start of the message, so the client can view it in place as a typed array. The two f64 fields sit on multiples of 8. Padding bytes are zero. |
-| Units | Metres, seconds, kilograms, newtons. Right-handed, **Y up**. The room is centred on x = z = 0 with its floor at y = 0: x ∈ [−1.2, 1.2], y ∈ [0, 1.5], z ∈ [−0.8, 0.8]. The buddy faces +Z at rest. Its left is +X. The default camera looks toward −Z. |
+| Units | Metres, seconds, kilograms, newtons. Right-handed, **Y up**. The room is centred on x = z = 0 with its floor at y = 0. Its box is `HELLO.room` and does not change during the session. The default room is x ∈ [−1.2, 1.2], y ∈ [0, 1.5], z ∈ [−0.8, 0.8]. The buddy faces +Z at rest. Its left is +X. The default camera looks toward −Z. |
 | Quaternions | Order x, y, z, w. Unit length. They turn local coordinates into world coordinates. |
 
 ### 1.2 Message header (4 bytes, every message, both directions)
@@ -177,6 +177,13 @@ than one tick's substeps: game time slows instead.
   `SNAPSHOT.flags` bit 0 is authoritative per message. Encoding:
   `q = clamp(round((p − min) / (max − min) × 65535), 0, 65535)` per axis with
   `quant.min` and `quant.max`. Decoding is the inverse.
+- `room` is the room box of the session. It does not change during the
+  session. The default room is the box in the example. A session can start with
+  another width and height: width (x) 1.3 m to 2.4 m and height (y) 1.5 m to
+  2.6 m in steps of 0.1 m, depth (z) 1.6 m, centred on x = z = 0, floor at
+  y = 0. The web preview picks the room from the free space of the screen; the
+  WebSocket server uses the default room unless it starts with `--room W,H`.
+  For another room, `quant` is the room box with 0.2 m added on each side.
 - `tearing` is `"none"`, `"A"`, `"B-fine"` or `"B"`.
 - `presets` and `tools` list only what survived its gates. Ids are fixed (see
   §2.9) and never reused. A removed preset or toy is absent from the list.
@@ -445,9 +452,11 @@ an unlocked pointer tool, else its presses are ignored.
 4 dazed, 5 get_up, 6 limp (pose weights zero, a ragdoll), 7 held, 8 airborne,
 9 frozen, 10 happy.
 
-**Room planes:** 0 floor y = 0, 1 ceiling y = 1.5, 2 wall x = −1.2, 3 wall
-x = +1.2, 4 back wall z = −0.8, 5 front wall z = +0.8 (the camera side; the
-client does not draw it).
+**Room planes:** the planes are at the `HELLO.room` values. 0 floor
+y = `room.min[1]`, 1 ceiling y = `room.max[1]`, 2 wall x = `room.min[0]`,
+3 wall x = `room.max[0]`, 4 back wall z = `room.min[2]`, 5 front wall
+z = `room.max[2]` (the camera side; the client does not draw it). In the
+default room: y = 0, y = 1.5, x = −1.2, x = +1.2, z = −0.8, z = +0.8.
 
 **Prop kinds:** 0 ball, 1 crate, 2 bowling_ball, 3 bat, 4 test (shape from
 `test_spawn`). Prop ids are u16, given in rising order and never reused while
@@ -573,7 +582,9 @@ through the same interface.
 ## 4. Command log
 
 The server records every session to `runs/sessions/<stamp>.cmdlog`, one JSON
-object per line. The first line holds the seed, the settings and the build.
+object per line. The first line holds the seed, the settings, the build and
+the room box (`room`, the same values as `HELLO.room`). A replay needs a
+backend with the same room.
 Each later line holds the tick at which a message was applied and the message
 itself (`INPUT` decoded to JSON). Connection open and close (`seq` restarts),
 rollbacks with cause, and `test_*` commands are logged too. A replay applies
@@ -587,6 +598,7 @@ path.
   root. It activates the environment and runs the server as the foreground
   command of its `wsl.exe` process. Flags: `--port N`, `--pace wall|free|step`
   (default `wall`), `--test-commands`, `--allow-no-origin`, `--seed N`,
+  `--room W,H` (room width and height in m; default: the default room),
   `--client-dir PATH` (default `client/`, which holds `index.html`).
 - **Early HTTP.** HTTP and the WebSocket are up within 5 s of process start,
   before kernel compilation. Until the solver is ready, `/healthz` and `STATUS`

@@ -52,8 +52,6 @@ from .protocol import (
     BODY_FLAG_GRABBED,
     BODY_FLAG_POSE_ACTIVE,
     BODY_FLAG_SUPPORT,
-    DEFAULT_QUANT_MAX,
-    DEFAULT_QUANT_MIN,
     DEFAULT_ROOM_MAX,
     DEFAULT_ROOM_MIN,
     EV_IMPACT,
@@ -87,8 +85,10 @@ from .protocol import (
     PropRecord,
     TopologyMsg,
     VertexAttrMsg,
+    check_room,
     plane_party,
     prop_party,
+    quant_for_room,
     soft_party,
 )
 
@@ -814,7 +814,18 @@ class ToyBackend(PhysicsBackend):
         build: str = "dev-toy",
         loading_ms: int = 0,
         reflexes: bool = True,
+        room_min: tuple[float, float, float] | list[float] | None = None,
+        room_max: tuple[float, float, float] | list[float] | None = None,
     ) -> None:
+        # The room is fixed for the session (default: the protocol default room).
+        if room_min is None and room_max is None:
+            room_lo, room_hi = DEFAULT_ROOM_MIN, DEFAULT_ROOM_MAX
+        else:
+            room_lo, room_hi = check_room(
+                room_min if room_min is not None else DEFAULT_ROOM_MIN,
+                room_max if room_max is not None else DEFAULT_ROOM_MAX,
+            )
+        quant_lo, quant_hi = quant_for_room(room_lo, room_hi)
         self._repo_root = (
             Path(repo_root).resolve()
             if repo_root is not None
@@ -830,10 +841,10 @@ class ToyBackend(PhysicsBackend):
             tick_hz=60,
             dt=1.0 / 300.0,
             substeps_per_frame=5,
-            room_min=DEFAULT_ROOM_MIN,
-            room_max=DEFAULT_ROOM_MAX,
-            quant_min=DEFAULT_QUANT_MIN,
-            quant_max=DEFAULT_QUANT_MAX,
+            room_min=room_lo,
+            room_max=room_hi,
+            quant_min=quant_lo,
+            quant_max=quant_hi,
             tearing="none",
             presets=ALL_PRESETS,
             default_preset=1,

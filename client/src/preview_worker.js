@@ -40,6 +40,24 @@ let fatal = null;
 let liveGen = 0;
 let pendingGen = 0;
 
+/**
+ * The room that the page picked from the free space of the screen
+ * (client/src/camera_fit.js pickRoom): {width, height} in m, or null for the
+ * default room. The first message counts: the room is fixed for the session.
+ * A connect without a room message before it means the default room.
+ */
+let roomPick;
+let roomKnown = null;
+const roomReady = new Promise((resolve) => {
+  roomKnown = resolve;
+});
+function setRoom(room) {
+  if (roomPick !== undefined) return;
+  const ok = room && Number.isFinite(room.width) && Number.isFinite(room.height);
+  roomPick = ok ? { width: Number(room.width), height: Number(room.height) } : null;
+  roomKnown();
+}
+
 // ---------------------------------------------------------------------------
 // Loading progress: count body bytes of every fetch while the runtime loads
 // ---------------------------------------------------------------------------
@@ -170,11 +188,13 @@ sys.modules["server"] = _pkg
 del _pkg
 `);
   const webEntry = pyodide.pyimport("server.web_entry");
+  await roomReady;
   session = webEntry.WebSession.callKwargs(FS_ROOT, {
     seed: 1,
     position_encoding: "f32",
     build: manifest.build || "web-preview",
     load_offset: LOAD_SHARE,
+    ...(roomPick ? { room_width: roomPick.width, room_height: roomPick.height } : {}),
   });
   webEntry.destroy();
   tickHz = session.caps.tick_hz;
@@ -385,7 +405,10 @@ function closeLive(reason) {
 self.addEventListener("message", (ev) => {
   const msg = ev.data;
   if (!msg || typeof msg !== "object") return;
-  if (msg.t === "connect") {
+  if (msg.t === "room") {
+    setRoom(msg);
+  } else if (msg.t === "connect") {
+    setRoom(null); // no effect if the page sent its room first
     if (fatal) return; // stays CONNECTING; the page shows the error
     if (liveGen) {
       // A newer socket replaces the old one (the page closed it first).

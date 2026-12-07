@@ -18,7 +18,8 @@
  * Test hook: window.__squishyView (tests/e2e/README.md).
  */
 
-import { FIT_SETTINGS, computeCameraFit } from "./camera_fit.js";
+import { FIT_SETTINGS, computeCameraFit, pickRoom } from "./camera_fit.js";
+import { TOOL_LABELS, TOOL_SHORTCUTS } from "./hud.js";
 
 /** Seconds off-screen with no input before the "Find Boop" button shows. */
 export const FIND_BOOP_DELAY_MS = 3000;
@@ -72,12 +73,89 @@ function longestHint() {
   return PILL_RESERVE_TEXT;
 }
 
+/** Tools in one tier of the tool bar (server/protocol.py ALL_TOOLS: 5, 5, 5, 4). */
+const TOOLS_PER_TIER = 5;
+
+/**
+ * Before HELLO the tool bar is empty (HELLO gives the tools). For the room pick
+ * the page fills it for one layout with stand-in buttons in the markup of
+ * client/src/hud.js (labels and keys from there; tier 1 open, the rest locked).
+ * Returns the function that removes them, or null if the bar has its tools.
+ */
+function reserveToolBar() {
+  const bar = document.getElementById("tool-bar");
+  if (!bar || bar.querySelector(".tool-btn")) return null;
+  const names = Object.keys(TOOL_LABELS);
+  const added = [];
+  for (let i = 0; i < names.length; i += TOOLS_PER_TIER) {
+    const tier = i / TOOLS_PER_TIER + 1;
+    const group = document.createElement("div");
+    group.className = "tier-group";
+    group.dataset.tier = String(tier);
+    const tag = document.createElement("span");
+    tag.className = "tier-tag";
+    tag.textContent = `T${tier}`;
+    group.appendChild(tag);
+    for (const name of names.slice(i, i + TOOLS_PER_TIER)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tool-btn";
+      if (tier > 1) {
+        btn.classList.add("locked");
+        const lock = document.createElement("span");
+        lock.className = "lock-glyph";
+        lock.textContent = "🔒";
+        btn.appendChild(lock);
+      }
+      const txt = document.createElement("span");
+      txt.textContent = TOOL_LABELS[name] || name;
+      btn.appendChild(txt);
+      if (tier === 1 && TOOL_SHORTCUTS[name]) {
+        const kh = document.createElement("span");
+        kh.className = "key-hint";
+        kh.textContent = TOOL_SHORTCUTS[name];
+        btn.appendChild(kh);
+      }
+      group.appendChild(btn);
+    }
+    bar.appendChild(group);
+    added.push(group);
+  }
+  return () => {
+    for (const el of added) el.remove();
+  };
+}
+
+/**
+ * Pick the room for this session from the free space of the screen
+ * (client/src/camera_fit.js pickRoom). The web preview calls this once, before
+ * the in-browser server starts; the room is then fixed for the session.
+ * @returns {null | object}  the pick (width, height, min, max, boopFrac, safe, viewport)
+ */
+export function pickRoomForScreen() {
+  const safe = measureSafeArea({ reserveTools: true });
+  const pick = pickRoom({ width: safe.width, height: safe.height, safe });
+  if (!pick) return null;
+  return {
+    width: pick.width,
+    height: pick.height,
+    min: pick.min,
+    max: pick.max,
+    rule: pick.rule,
+    boopFrac: pick.boopFrac,
+    best: pick.best,
+    safe,
+    viewport: [safe.width, safe.height],
+  };
+}
+
 /**
  * Measure the safe area (CSS px). The tool hint pill and the money card count
  * even while hidden: both appear during play, and the camera must not move then.
+ * With `reserveTools`, an empty tool bar (before HELLO) counts with stand-in buttons.
  * @returns {{left:number, top:number, right:number, bottom:number, width:number, height:number}}
  */
-export function measureSafeArea() {
+export function measureSafeArea({ reserveTools = false } = {}) {
   const width = Math.max(1, window.innerWidth);
   const height = Math.max(1, window.innerHeight);
   let left = 0;
@@ -110,6 +188,7 @@ export function measureSafeArea() {
     const topBar = root.querySelector(".hud-top");
     if (isShown(topBar)) top = Math.max(top, topBar.getBoundingClientRect().bottom);
 
+    const unreserveTools = reserveTools ? reserveToolBar() : null;
     const dock = root.querySelector(".hud-bottom");
     if (isShown(dock)) {
       // Show the hidden parts for one synchronous layout (no paint happens in between).
@@ -160,6 +239,7 @@ export function measureSafeArea() {
         }
       }
     }
+    if (unreserveTools) unreserveTools();
   }
 
   const label = document.getElementById("preview-standin");
@@ -546,6 +626,8 @@ export class ViewFraming {
       playStarted: this.playStarted,
       userMoved: this.userMoved,
       safe: this.safe ? { ...this.safe } : null,
+      // The room of this session (HELLO.room; the web preview picked it from the screen at start).
+      room: { min: this.scene.roomMin.slice(), max: this.scene.roomMax.slice() },
       fit: f
         ? {
             pos: f.pos.slice(),

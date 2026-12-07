@@ -323,7 +323,7 @@ async function findBoopCheck(page) {
   return res;
 }
 
-(async () => {
+async function main() {
   fs.mkdirSync(OUT, { recursive: true });
   const { server, url } = await serve(DIST_DIR);
   const metal = ["--use-angle=metal", "--enable-gpu", "--ignore-gpu-blocklist", "--enable-gpu-rasterization"];
@@ -364,4 +364,12 @@ async function findBoopCheck(page) {
   fs.writeFileSync(path.join(OUT, "boop_framing.json"), JSON.stringify(rep, null, 2));
   console.log(JSON.stringify(rep.summary, null, 2));
   if (rep.error) { console.error(rep.error); process.exit(1); }
-})().catch((e) => { console.error(e); process.exit(1); });
+}
+
+// tests/tools_mac/jobs/room_follows_screen.cjs uses these helpers (the room follows the screen).
+module.exports = {
+  DIST_DIR, OUT, serve, sleep, round, openPage, setSize, layout, startMatrixProbe, stopMatrixProbe,
+  boopAt, settleBoop, hardThrow, sampleAfterThrow, throwsAt,
+};
+
+if (require.main === module) main().catch((e) => { console.error(e); process.exit(1); });

@@ -507,6 +507,7 @@ export class StudioVfx {
       for (const cy of rows) {
         const m = new THREE.Mesh(geo, chevMat);
         m.position.set(cx, cy, -0.785);
+        m.userData.baseX = cx;
         m.userData.baseY = cy;
         g.add(m);
         meshes.push(m);
@@ -850,8 +851,16 @@ export class StudioVfx {
       const { meshes, mat } = this.gravityFlipGroup.userData;
       const shift = (this.worldTime * 0.24) % 0.4;
       mat.opacity = 0.32 + 0.14 * Math.sin(this.worldTime * 3.2);
+      // The room can be narrower than the default 2.4 m (the room follows the screen):
+      // keep the columns on the back wall, between the side walls.
+      const halfW = roomMin && roomMax ? (roomMax[0] - roomMin[0]) * 0.5 : 1.2;
+      const midX = roomMin && roomMax ? (roomMax[0] + roomMin[0]) * 0.5 : 0.0;
+      const sx = Math.min(1, halfW / 1.2);
+      const backZ = roomMin ? roomMin[2] + 0.015 : -0.785;
       for (let i = 0; i < meshes.length; i++) {
         const m = meshes[i];
+        m.position.x = midX + m.userData.baseX * sx;
+        m.position.z = backZ;
         let y = m.userData.baseY + shift;
         if (y > 1.38) y -= 1.2;
         m.position.y = y;

@@ -1,7 +1,7 @@
 /**
  * Three.js WebGL2 scene for Squishy Studio:
- * - Toy lab room (2.4 x 1.6 x 1.5 m, crisp grid floor, studio lighting, soft shadows,
- *   camera-side wall z = +0.8 not drawn, glossy sticky-plane sheen overlays).
+ * - Toy lab room (HELLO.room; default 2.4 x 1.6 x 1.5 m, crisp grid floor, studio lighting,
+ *   soft shadows, camera-side wall z = roomMax not drawn, glossy sticky-plane sheen overlays).
  * - Boop dual-material soft body (skin + procedural rest_pos foam/gummy interior core,
  *   pre-allocated once to HELLO.limits, client-computed smooth normals honoring weld
  *   groups and sharp skin/interior rims, VERTEX_ATTR shading for frost/soften/glue/damage).
@@ -1304,6 +1304,7 @@ export class StudioScene {
     key.shadow.normalBias = 0.012;
     key.shadow.radius = 3.0;
     this.scene.add(key);
+    this.keyLight = key;
 
     const rim = new THREE.DirectionalLight(0xd9e8ff, 0.65);
     rim.position.set(-1.1, 1.2, -0.6);
@@ -1312,11 +1313,83 @@ export class StudioScene {
     const fill = new THREE.PointLight(0xfff4e8, 0.35, 4.0);
     fill.position.set(0.0, 1.38, 0.3);
     this.scene.add(fill);
+    this.fillLight = fill;
 
     // Non-shadow dynamic impact bounce light (zero extra draw calls; flashes at contact point on slams)
     this.impactLight = new THREE.PointLight(0xfff0dd, 0.0, 2.2, 1.8);
     this.impactLight.position.set(0.0, 0.15, 0.0);
     this.scene.add(this.impactLight);
+  }
+
+  /**
+   * Fit the key light's shadow box and the fill light to the room. The default
+   * room keeps the tuned numbers of _setupLights(); another room (the web
+   * preview picks one from the screen) gets a shadow box around its 8 corners.
+   */
+  _fitLightsToRoom() {
+    const key = this.keyLight;
+    const fill = this.fillLight;
+    if (!key || !fill) return;
+    const rMin = this.roomMin;
+    const rMax = this.roomMax;
+    const isDefault =
+      rMin[0] === -1.2 && rMin[1] === 0 && rMin[2] === -0.8 && rMax[0] === 1.2 && rMax[1] === 1.5 && rMax[2] === 0.8;
+    const cam = key.shadow.camera;
+    if (isDefault) {
+      key.position.set(0.95, 1.75, 1.25);
+      key.target.position.set(0, 0, 0);
+      cam.near = 0.2;
+      cam.far = 4.5;
+      cam.left = -1.45;
+      cam.right = 1.45;
+      cam.top = 1.35;
+      cam.bottom = -1.0;
+      fill.position.set(0.0, 1.38, 0.3);
+      fill.distance = 4.0;
+    } else {
+      const cx = (rMin[0] + rMax[0]) * 0.5;
+      const cz = (rMin[2] + rMax[2]) * 0.5;
+      const k = Math.max(1, (rMax[1] - rMin[1]) / 1.5);
+      const eye = [cx + 0.95 * k, rMin[1] + 1.75 * k, cz + 1.25 * k];
+      const tgt = [cx, rMin[1], cz];
+      key.position.set(eye[0], eye[1], eye[2]);
+      key.target.position.set(tgt[0], tgt[1], tgt[2]);
+      // Light view basis as Matrix4.lookAt builds it (z = eye - target, x = up x z, y = z x x).
+      const zv = new THREE.Vector3(eye[0] - tgt[0], eye[1] - tgt[1], eye[2] - tgt[2]).normalize();
+      const xv = new THREE.Vector3(0, 1, 0).cross(zv).normalize();
+      const yv = new THREE.Vector3().crossVectors(zv, xv);
+      let x0 = Infinity;
+      let x1 = -Infinity;
+      let y0 = Infinity;
+      let y1 = -Infinity;
+      let d0 = Infinity;
+      let d1 = -Infinity;
+      const q = new THREE.Vector3();
+      for (let i = 0; i < 8; i++) {
+        q.set(i & 1 ? rMax[0] : rMin[0], i & 2 ? rMax[1] : rMin[1], i & 4 ? rMax[2] : rMin[2]);
+        q.sub(key.position);
+        const xs = q.dot(xv);
+        const ys = q.dot(yv);
+        const ds = -q.dot(zv);
+        x0 = Math.min(x0, xs);
+        x1 = Math.max(x1, xs);
+        y0 = Math.min(y0, ys);
+        y1 = Math.max(y1, ys);
+        d0 = Math.min(d0, ds);
+        d1 = Math.max(d1, ds);
+      }
+      const m = 0.05;
+      cam.left = x0 - m;
+      cam.right = x1 + m;
+      cam.bottom = y0 - m;
+      cam.top = y1 + m;
+      cam.near = Math.max(0.05, d0 - m);
+      cam.far = d1 + m;
+      fill.position.set(cx, rMax[1] - 0.12, cz + 0.3);
+      fill.distance = 4.0 * k;
+    }
+    cam.updateProjectionMatrix();
+    key.target.updateMatrixWorld();
   }
 
   _injectRoomShockShader(mat, cacheKey) {
@@ -1418,8 +1491,11 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     // Recessed studio ceiling softboxes (subtly rattle/flicker on extreme slams)
     const panelMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     this.ceilingPanelMat = panelMat;
-    for (const sx of [-0.48, 0.48]) {
-      const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.42), panelMat);
+    // A narrow room (the room follows the screen) gets narrower panels nearer the middle.
+    const panelW = Math.min(0.62, w * 0.5 - 0.16);
+    const panelX = Math.min(0.48, w * 0.25);
+    for (const sx of [-panelX, panelX]) {
+      const panel = new THREE.Mesh(new THREE.PlaneGeometry(panelW, 0.42), panelMat);
       panel.rotation.x = Math.PI / 2;
       panel.position.set(cx + sx, this.roomMax[1] - 0.002, cz);
       this.roomGroup.add(panel);
@@ -1487,6 +1563,7 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       this.roomGroup.add(m);
       this.stickyMeshes.set(s.id, m);
     }
+    this._fitLightsToRoom();
   }
 
   /**

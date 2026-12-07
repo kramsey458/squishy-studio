@@ -5,6 +5,7 @@ Usage:
     python tests/server/measure_economy.py --json             # the summary as JSON
     python tests/server/measure_economy.py --player repeat    # one trick, again and again
     python tests/server/measure_economy.py --player idle      # no input at all
+    python tests/server/measure_economy.py --room 1.3,1.5     # in another room (width,height in m)
 
 The "varied" player does what a curious new player does in the web preview:
 flings Boop at the walls and the ceiling, pokes, taps the ball and the crate
@@ -21,10 +22,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from economy_sim import Player, make_core  # noqa: E402
+from economy_sim import REPO_ROOT, Player, make_core  # noqa: E402
 
 from server.protocol import (  # noqa: E402
     REWARD_AIR,
+    room_box,
     REWARD_COMBO,
     REWARD_COMBO_SHIFT,
     REWARD_FRESH_SHIFT,
@@ -100,8 +102,20 @@ def flag_text(a: int) -> str:
     return " ".join(tags)
 
 
-def run(seconds: float = 60.0, verbose: bool = True, player: str = "varied") -> dict:
-    core = make_core()
+def run(
+    seconds: float = 60.0,
+    verbose: bool = True,
+    player: str = "varied",
+    room: tuple[float, float] | None = None,
+) -> dict:
+    backend = None
+    if room is not None:
+        from server.toy_backend import ToyBackend
+
+        room_min, room_max = room_box(room[0], room[1])
+        backend = ToyBackend(repo_root=REPO_ROOT, seed=7, room_min=room_min, room_max=room_max)
+    core = make_core(backend, seed=7)
+    room_hello = {"min": list(core.caps.room_min), "max": list(core.caps.room_max)}
     p = Player(core)
     p.wait(1.0)
     bought: list[tuple[float, str, int]] = []
@@ -139,6 +153,7 @@ def run(seconds: float = 60.0, verbose: bool = True, player: str = "varied") -> 
             marks[f"{m}s"] = round(p.earned_between(0.0, float(m)), 2)
     summary = {
         "player": player,
+        "room": room_hello,
         "seconds": seconds,
         "earned_dollars": round(core.economy.ledger.earned_cents / 100, 2),
         "balance_dollars": round(core.economy.ledger.balance_cents / 100, 2),
@@ -158,8 +173,13 @@ def main() -> int:
     ap.add_argument("--seconds", type=float, default=60.0)
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--player", choices=sorted(SCRIPTS), default="varied")
+    ap.add_argument("--room", default=None, metavar="WIDTH,HEIGHT", help="room size in m (default: the default room)")
     args = ap.parse_args()
-    summary = run(args.seconds, verbose=not args.json, player=args.player)
+    room = None
+    if args.room:
+        w, h = (float(v) for v in args.room.split(","))
+        room = (w, h)
+    summary = run(args.seconds, verbose=not args.json, player=args.player, room=room)
     print(json.dumps(summary, indent=None if args.json else 2))
     return 0
 

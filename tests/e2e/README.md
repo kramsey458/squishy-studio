@@ -79,9 +79,19 @@ HUD does not cover). It is fitted again on resize and orientation change only
 fit: `tests/e2e/test_camera_fit.mjs`. Gates B, C, D and F in the browser:
 `tests/tools_mac/jobs/boop_framing.cjs`.
 
+The room follows the screen. The web preview picks the room once, before the
+in-browser server starts: `pickRoom()` in `client/src/camera_fit.js` (width
+1.3 m to 2.4 m, height 1.5 m to 2.6 m, steps of 0.1 m, depth 1.6 m; a
+landscape screen keeps the default room 2.4 x 1.5 m). The worker gives it to
+`server/web_entry.py`, and HELLO sends it. A rotation or a resize refits the
+camera to the same room. `window.__squishyPreview.room` holds the pick (room
+size, rule, model Boop size, and the safe area measured before HELLO with
+stand-in tool buttons). The rule in the browser at the six sizes, throws,
+rotation and screenshots: `tests/tools_mac/jobs/room_follows_screen.cjs`.
+
 | Method | Type | Description |
 |---|---|---|
-| `getState()` | `object` | `mode` (`fit` or `manual`), `playStarted`, `userMoved`, `safe`, `fit` (pose, field of view, lens shift, corner projections, `boopFrac`, `boopFracBound`, `binding`), `boopBox`, `arrowVisible`, `findVisible`, `stats` (refits and their reasons, HUD changes during play, arrow and "Find Boop" counts). |
+| `getState()` | `object` | `mode` (`fit` or `manual`), `playStarted`, `userMoved`, `safe`, `room` (`min`, `max` of the session room), `fit` (pose, field of view, lens shift, corner projections, `boopFrac`, `boopFracBound`, `binding`), `boopBox`, `arrowVisible`, `findVisible`, `stats` (refits and their reasons, HUD changes during play, arrow and "Find Boop" counts). |
 | `measureSafeArea()` | `object` | Safe area in CSS px (`left`, `top`, `right`, `bottom`, `width`, `height`). The tool hint pill and the money card count even while hidden. |
 | `getCameraMatrices()` | `object` | Camera `world` and `projection` matrices (16 numbers each). |
 | `projectRoomCorners()` | `Array<{x, y}>` | The 8 room corners projected with the live camera (CSS px). |

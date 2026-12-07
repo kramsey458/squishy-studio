@@ -163,6 +163,59 @@ DEFAULT_QUANT: dict[str, list[float]] = {
     "min": list(DEFAULT_QUANT_MIN),
     "max": list(DEFAULT_QUANT_MAX),
 }
+
+# A session can start with another room shape (the web preview picks one that
+# fits the screen). The room stays fixed for the session and HELLO.room sends it.
+# Limits: width (x) and height (y) in steps of 0.1 m; depth (z) 1.6 m as the
+# default room. The room is centred on x = z = 0 and the floor is at y = 0.
+ROOM_WIDTH_RANGE: tuple[float, float] = (1.3, 2.4)
+ROOM_HEIGHT_RANGE: tuple[float, float] = (1.5, 2.6)
+ROOM_DEPTH: float = 1.6
+QUANT_ROOM_MARGIN = 0.2
+
+
+def room_box(width: float, height: float) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """Return ``(room_min, room_max)`` of a room of this width and height (checked against the limits)."""
+    w = round(float(width), 4)
+    h = round(float(height), 4)
+    lo_w, hi_w = ROOM_WIDTH_RANGE
+    lo_h, hi_h = ROOM_HEIGHT_RANGE
+    if not (math.isfinite(w) and lo_w - 1e-6 <= w <= hi_w + 1e-6):
+        raise ValueError(f"room width {width} is outside {lo_w}..{hi_w} m")
+    if not (math.isfinite(h) and lo_h - 1e-6 <= h <= hi_h + 1e-6):
+        raise ValueError(f"room height {height} is outside {lo_h}..{hi_h} m")
+    half_d = round(ROOM_DEPTH / 2.0, 4)
+    return (round(-w / 2.0, 4), 0.0, -half_d), (round(w / 2.0, 4), h, half_d)
+
+
+def check_room(
+    room_min: tuple[float, ...] | list[float], room_max: tuple[float, ...] | list[float]
+) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """Check a room box against the limits; return it as two float 3-tuples."""
+    lo = tuple(float(v) for v in room_min)
+    hi = tuple(float(v) for v in room_max)
+    if len(lo) != 3 or len(hi) != 3:
+        raise ValueError("room min and max need 3 values each")
+    if abs(lo[0] + hi[0]) > 1e-6 or abs(lo[2] + hi[2]) > 1e-6:
+        raise ValueError("the room must be centred on x = z = 0")
+    if abs(lo[1]) > 1e-9:
+        raise ValueError("the room floor must be at y = 0")
+    if abs((hi[2] - lo[2]) - ROOM_DEPTH) > 1e-6:
+        raise ValueError(f"the room depth must be {ROOM_DEPTH} m")
+    rmin, rmax = room_box(hi[0] - lo[0], hi[1] - lo[1])
+    return rmin, rmax
+
+
+def quant_for_room(
+    room_min: tuple[float, float, float], room_max: tuple[float, float, float]
+) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """Position quantization box: the room with a 0.2 m margin (the default room gives the default box)."""
+    if tuple(room_min) == DEFAULT_ROOM_MIN and tuple(room_max) == DEFAULT_ROOM_MAX:
+        return DEFAULT_QUANT_MIN, DEFAULT_QUANT_MAX
+    m = QUANT_ROOM_MARGIN
+    qmin = tuple(round(float(v) - m, 4) for v in room_min)
+    qmax = tuple(round(float(v) + m, 4) for v in room_max)
+    return qmin, qmax  # type: ignore[return-value]
 DEFAULT_RECORDS: dict[str, int] = {
     "body": 16,
     "prop": 32,

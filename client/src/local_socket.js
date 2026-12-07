@@ -168,6 +168,14 @@ export class LocalHub extends EventTarget {
     return sock;
   }
 
+  /**
+   * The room for the session, {width, height} in m (client/src/camera_fit.js
+   * pickRoom). Send it before the first open(); the worker keeps the first one.
+   */
+  setRoom(room) {
+    this._post({ t: "room", width: Number(room?.width), height: Number(room?.height) });
+  }
+
   /** Inform the worker when the page goes to the background or returns. */
   setVisibility(hidden) {
     this._post({ t: "visibility", hidden: Boolean(hidden) });

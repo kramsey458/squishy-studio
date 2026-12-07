@@ -275,6 +275,7 @@ class ServerCore:
             settings=self._settings_dict(scene),
             build=self.caps.build,
             backend=self.caps.backend_name,
+            room={"min": list(self.caps.room_min), "max": list(self.caps.room_max)},
         )
         self._initialized = True
         self._logger.log(
@@ -1275,6 +1276,13 @@ def replay_cmdlog(
     )
     core = ServerCore(backend, cfg)
     core.initialize()
+    room = header.get("room")
+    if room is not None:
+        want = ([float(v) for v in room["min"]], [float(v) for v in room["max"]])
+        have = ([float(v) for v in core.caps.room_min], [float(v) for v in core.caps.room_max])
+        if want != have:
+            core.shutdown()
+            raise ValueError(f"cmdlog room {want} differs from the backend room {have}")
 
     # Group INPUT and COMMAND entries by target tick (ignore test_step itself — replay drives ticks)
     by_tick: dict[int, list[dict[str, Any]]] = collections.defaultdict(list)

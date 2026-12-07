@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from .core import ServerConfig
+from .protocol import room_box
 from .runtime import GameServer
 from .toy_backend import ToyBackend
 
@@ -107,18 +108,40 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="auto",
         help="HTTP/WS transport adapter (default: auto)",
     )
+    ap.add_argument(
+        "--room",
+        default=None,
+        metavar="WIDTH,HEIGHT",
+        help="Room width and height in m for this session, e.g. 1.3,2.4 "
+        "(width 1.3-2.4, height 1.5-2.6, depth 1.6; default: the protocol default room 2.4,1.5)",
+    )
     return ap.parse_args(argv)
+
+
+def _room_arg(text: str | None) -> tuple[Any, Any]:
+    if text is None:
+        return None, None
+    parts = [v.strip() for v in str(text).split(",")]
+    if len(parts) != 2:
+        raise SystemExit("--room needs WIDTH,HEIGHT in m, e.g. 1.3,2.4")
+    try:
+        return room_box(float(parts[0]), float(parts[1]))
+    except ValueError as exc:
+        raise SystemExit(f"--room: {exc}") from exc
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     root = _repo_root()
 
+    room_min, room_max = _room_arg(args.room)
     if args.backend == "toy":
         backend = ToyBackend(
             repo_root=root,
             seed=args.seed,
             loading_ms=args.loading_ms,
+            room_min=room_min,
+            room_max=room_max,
         )
     else:
         raise ValueError(f"Unsupported backend: {args.backend}")

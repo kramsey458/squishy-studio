@@ -285,3 +285,89 @@ export function computeCameraFit(o) {
   fit.boopFracBound = Math.min(boundH, boundW);
   return fit;
 }
+
+/**
+ * The room rule (the room follows the screen). The page picks the room once,
+ * before the session starts, from the free space of the screen; the room is
+ * then fixed for the session (a rotation or a resize only refits the camera).
+ * Limits: width 1.3 to 2.4 m, height 1.5 to 2.6 m, steps of 0.1 m, depth 1.6 m
+ * (server/protocol.py room_box checks the same limits).
+ */
+export const ROOM_RULE = Object.freeze({
+  widthRange: Object.freeze([1.3, 2.4]),
+  heightRange: Object.freeze([1.5, 2.6]),
+  depth: 1.6,
+  step: 0.1,
+  /** The room of a landscape screen: the protocol default room. */
+  defaultWidth: 2.4,
+  defaultHeight: 1.5,
+  /** Rooms with Boop within this fraction of the largest Boop count as equal; the larger room wins. */
+  tieFrac: 0.01,
+});
+
+/** Room box {min, max} of a room of this width and height (centred on x = z = 0, floor at y = 0). */
+export function roomBox(width, height, depth = ROOM_RULE.depth) {
+  const r4 = (v) => Math.round(v * 1e4) / 1e4 + 0; // + 0 turns -0 into 0
+  return {
+    min: [r4(-width / 2), 0, r4(-depth / 2)],
+    max: [r4(width / 2), r4(height), r4(depth / 2)],
+  };
+}
+
+function stepsOf([lo, hi], step) {
+  const out = [];
+  const n = Math.round((hi - lo) / step);
+  for (let i = 0; i <= n; i++) out.push(Math.round((lo + i * step) * 1e4) / 1e4);
+  return out;
+}
+
+/**
+ * Pick the room for a screen.
+ *
+ * Landscape (width >= height): the room of today (2.4 x 1.5 m).
+ * Portrait: of all rooms on the 0.1 m grid inside the limits, take the ones
+ * whose fitted still view shows Boop within 1 % of the largest; of those, the
+ * room with the largest front area (width x height), then the larger width.
+ *
+ * @param {object} o  viewport `width`, `height` (CSS px) and `safe` area, as for computeCameraFit
+ *                    (fovDeg, pitchDeg, marginPx and boopHeight pass through).
+ * @returns {null | {width:number, height:number, min:number[], max:number[], rule:string,
+ *   boopFrac:number, fit:object, best:{width:number, height:number, boopFrac:number}}}
+ */
+export function pickRoom(o) {
+  const fitFor = (w, h) => {
+    const box = roomBox(w, h);
+    return computeCameraFit({ ...o, roomMin: box.min, roomMax: box.max });
+  };
+  const result = (w, h, rule, fit, best) => {
+    const box = roomBox(w, h);
+    return { width: w, height: h, min: box.min, max: box.max, rule, boopFrac: fit.boopFrac, fit, best };
+  };
+  const landscape = o.width >= o.height;
+  if (landscape) {
+    const fit = fitFor(ROOM_RULE.defaultWidth, ROOM_RULE.defaultHeight);
+    if (!fit) return null;
+    const best = { width: ROOM_RULE.defaultWidth, height: ROOM_RULE.defaultHeight, boopFrac: fit.boopFrac };
+    return result(ROOM_RULE.defaultWidth, ROOM_RULE.defaultHeight, "landscape", fit, best);
+  }
+  const rows = [];
+  let best = null;
+  for (const w of stepsOf(ROOM_RULE.widthRange, ROOM_RULE.step)) {
+    for (const h of stepsOf(ROOM_RULE.heightRange, ROOM_RULE.step)) {
+      const fit = fitFor(w, h);
+      if (!fit) continue;
+      rows.push({ w, h, fit });
+      if (!best || fit.boopFrac > best.fit.boopFrac) best = { w, h, fit };
+    }
+  }
+  if (!best) return null;
+  const floor = best.fit.boopFrac * (1 - ROOM_RULE.tieFrac);
+  let pick = null;
+  for (const r of rows) {
+    if (r.fit.boopFrac < floor) continue;
+    if (!pick || r.w * r.h > pick.w * pick.h + 1e-9 || (Math.abs(r.w * r.h - pick.w * pick.h) <= 1e-9 && r.w > pick.w)) {
+      pick = r;
+    }
+  }
+  return result(pick.w, pick.h, "portrait", pick.fit, { width: best.w, height: best.h, boopFrac: best.fit.boopFrac });
+}

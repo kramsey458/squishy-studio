@@ -16,6 +16,7 @@
 
 import { setSocketFactory } from "./connection.js";
 import { LocalHub } from "./local_socket.js";
+import { pickRoomForScreen } from "./view_framing.js";
 
 const bootStartMs = performance.now();
 
@@ -58,6 +59,8 @@ const preview = {
   bootStartMs,
   socketOpenMs: null,
   readyMs: null,
+  /** The room picked for this session from the free space of the screen (null = default room). */
+  room: null,
   get fatal() {
     return hub.fatal;
   },
@@ -79,8 +82,27 @@ hub.addEventListener("perf", (ev) => {
   if (preview.perfHistory.length > 120) preview.perfHistory.shift();
 });
 
+// The room follows the screen: main.js opens the socket after it has built the
+// HUD, so the page measures the free space then and picks the room once. The
+// worker starts the in-browser server with it; the room stays for the session
+// (a rotation or a resize only refits the camera, client/src/view_framing.js).
+let roomSent = false;
+function sendRoomOnce() {
+  if (roomSent) return;
+  roomSent = true;
+  let pick = null;
+  try {
+    pick = pickRoomForScreen();
+  } catch (err) {
+    console.warn("room pick failed; the default room is used", err);
+  }
+  preview.room = pick;
+  hub.setRoom(pick ? { width: pick.width, height: pick.height } : null);
+}
+
 const openSocket = hub.open.bind(hub);
 hub.open = (url) => {
+  sendRoomOnce();
   const sock = openSocket(url);
   sock.addEventListener("open", () => {
     socketOpened = true;

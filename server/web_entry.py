@@ -32,12 +32,14 @@ from .core import ServerConfig, ServerCore
 from .protocol import (
     CLOSE_LIMIT_OR_MALFORMED,
     CLOSE_VERSION,
+    DEFAULT_ROOM_MAX,
     MAX_CLIENT_MSG_BYTES,
     MSG_HELLO,
     MSG_STATUS,
     ProtocolError,
     VersionMismatchError,
     pack_json,
+    room_box,
     unpack_header,
 )
 from .toy_backend import ToyBackend
@@ -92,8 +94,20 @@ class WebSession:
         build: str = "web-preview",
         load_offset: float = 0.0,
         test_commands: bool = False,
+        room_width: float | None = None,
+        room_height: float | None = None,
     ) -> None:
-        backend = ToyBackend(repo_root=Path(repo_root), seed=seed, build=build)
+        # The page picks the room from the free space of the screen before the
+        # worker starts (client/src/camera_fit.js pickRoom). None = default room.
+        room_min = room_max = None
+        if room_width is not None or room_height is not None:
+            room_min, room_max = room_box(
+                DEFAULT_ROOM_MAX[0] * 2.0 if room_width is None else float(room_width),
+                DEFAULT_ROOM_MAX[1] if room_height is None else float(room_height),
+            )
+        backend = ToyBackend(
+            repo_root=Path(repo_root), seed=seed, build=build, room_min=room_min, room_max=room_max
+        )
         config = ServerConfig(
             pace="wall",
             test_commands=test_commands,
