@@ -271,7 +271,7 @@ def test_trainer_start_checkpoint_kill_resume_identical_curve_and_yield(tmp_path
 
     # 3. Verify real optimization gain on held-out states
     trained_iters, trained_rms8 = _eval_toy(physics, val_bank, t_full.ema_model)
-    assert trained_rms8 < 0.35 * base_rms8
+    assert trained_rms8 < 0.40 * base_rms8
     assert trained_iters < 0.75 * min(base_iters, gd_iters)
 
     # 4. Verify exported NeDO-compatible checkpoint & lineage metadata

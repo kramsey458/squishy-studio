@@ -64,10 +64,11 @@ class PlanALoss:
     ) -> tuple[torch.Tensor, dict[str, float]]:
         s = self.spec
         if energy_ref is not None:
-            denom = (energy_init - energy_ref).clamp_min(1.0e-4).detach()
-            l_energy = ((energy_next - energy_ref) / denom).mean()
+            e_ref = energy_ref.detach()
+            denom = (energy_init.detach() - e_ref).clamp_min(s.energy_scale_floor)
+            l_energy = (F.relu(energy_next - e_ref) / denom).mean()
         else:
-            denom = (grad_before.detach().pow(2).sum(dim=(-2, -1)).sqrt() * 1.0e-3).clamp_min(1.0e-4)
+            denom = (grad_before.detach().pow(2).sum(dim=(-2, -1)).sqrt() * 1.0e-3).clamp_min(s.energy_scale_floor)
             l_energy = ((energy_next - energy_init.detach()) / denom).mean()
 
         if x_ref is not None:
