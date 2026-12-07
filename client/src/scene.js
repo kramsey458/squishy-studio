@@ -967,6 +967,7 @@ export class StudioScene {
     this.propGroup = new THREE.Group();
     this.propMeshes = new Map();
     this._seenProps = new Set();
+    this._throwPreviewMeshes = new Map();
     this.scene.add(this.propGroup);
 
     // Animated snapshot markers (pin, grab, anchor, fan, vortex, ray hit)
@@ -2806,6 +2807,43 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     this.cameraFeel.reset();
     this._syncSphericalFromPos();
     this._applyCamera();
+  }
+
+  getCameraBasis() {
+    _vA.set(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
+    _vF.set(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+    return {
+      right: [_vA.x, _vA.y, _vA.z],
+      up: [_vF.x, _vF.y, _vF.z],
+    };
+  }
+
+  /**
+   * Show or hide a live 3D prop preview in hand during slingshot aiming (ball=0, crate=1, bowling=2).
+   * @param {number} kind
+   * @param {number[] | null} pos
+   * @param {boolean} visible
+   */
+  setThrowPreview(kind, pos, visible) {
+    for (const [k, m] of this._throwPreviewMeshes) {
+      if (!visible || k !== kind) m.visible = false;
+    }
+    if (!visible || !pos) return;
+    let mesh = this._throwPreviewMeshes.get(kind);
+    if (!mesh) {
+      const specs = {
+        0: { kind: 0, shape: "sphere", size: [0.065, 0.065, 0.065] },
+        1: { kind: 1, shape: "box", size: [0.085, 0.085, 0.085] },
+        2: { kind: 2, shape: "sphere", size: [0.095, 0.095, 0.095] },
+      };
+      const spec = specs[kind] || specs[0];
+      mesh = createStyledPropMesh(spec);
+      mesh.renderOrder = 5;
+      this.propGroup.add(mesh);
+      this._throwPreviewMeshes.set(kind, mesh);
+    }
+    mesh.position.set(pos[0], pos[1], pos[2]);
+    mesh.visible = true;
   }
 
   getRayFromClientPoint(clientX, clientY) {

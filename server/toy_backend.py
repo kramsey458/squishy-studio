@@ -45,7 +45,7 @@ from .economy import (
     ForceSample,
     classify_party,
 )
-from .prop_throw import HOLD_RADIUS_M, PropThrow, hello_info
+from .prop_throw import CHARGED_SPEED_CAP, HOLD_RADIUS_M, PropThrow, hello_info, launch_speed
 from .protocol import (
     ALL_PRESETS,
     ALL_TOOLS,
@@ -2353,6 +2353,73 @@ class ToyBackend(PhysicsBackend):
                 self._remove_prop(pid)
             self._scene_dirty = True
             return CommandOutcome(ok=True, scene_changed=True)
+
+        if cmd == "throw_prop":
+            kind = int(args.get("kind", 0))
+            if kind not in (0, 1, 2):
+                return CommandOutcome(ok=False, error="range")
+            pos_raw = args.get("pos")
+            vel_raw = args.get("vel")
+            if not isinstance(pos_raw, (list, tuple)) or len(pos_raw) != 3:
+                return CommandOutcome(ok=False, error="range")
+            if not isinstance(vel_raw, (list, tuple)) or len(vel_raw) != 3:
+                return CommandOutcome(ok=False, error="range")
+            pos_arr = np.asarray(pos_raw, dtype=np.float32)
+            vel_arr = np.asarray(vel_raw, dtype=np.float32)
+            if not (np.isfinite(pos_arr).all() and np.isfinite(vel_arr).all()):
+                return CommandOutcome(ok=False, error="range")
+            defaults = _PROP_DEFAULTS.get(kind, _PROP_DEFAULTS[0])
+            r_in = float(defaults["size"][0]) if defaults["shape"] == "sphere" else max(
+                float(s) for s in defaults["size"]
+            )
+            lo = self._room_min + np.float32(r_in + 0.005)
+            hi = self._room_max - np.float32(r_in + 0.005)
+            pos_clamped = np.minimum(np.maximum(pos_arr, lo), hi).astype(np.float32)
+            max_sp = float(launch_speed(kind, 1.0))
+            sp = float(np.linalg.norm(vel_arr))
+            if sp > max_sp and sp > 1e-6:
+                vel_arr = (vel_arr * (max_sp / sp)).astype(np.float32)
+                sp = max_sp
+            pid = self._spawn_prop(kind=kind, pos=pos_clamped, vel=vel_arr, held=False, kinematic=False)
+            if pid is None:
+                return CommandOutcome(ok=False, error="range")
+            ps = self._props[pid]
+            if sp > self._caps.speed_cap:
+                self._throw.fast_caps[int(pid)] = min(CHARGED_SPEED_CAP, sp + 0.5)
+            if sp > 0.5:
+                v_dir = vel_arr / sp
+                spin_axis = np.cross(np.array([0.0, 1.0, 0.0], dtype=np.float32), v_dir)
+                sn = float(np.linalg.norm(spin_axis))
+                if sn > 1e-3:
+                    ps.omega = (spin_axis / sn) * np.float32(min(18.0, sp * 1.1))
+            v0_sp = float(launch_speed(kind, 0.0))
+            charge_est = max(0.0, min(1.0, (sp - v0_sp) / max(1e-3, max_sp - v0_sp)))
+            self._throw.last_throw = {
+                "prop": int(pid),
+                "kind": int(kind),
+                "charge": float(charge_est),
+                "hold_s": 0.0,
+                "speed": float(sp),
+                "start": pos_clamped.copy(),
+                "vel": vel_arr.copy(),
+            }
+            self._last_external_action_time = self._last_sim_time
+            tool_for_kind = {0: 3, 1: 4, 2: 5}[kind]
+            v_norm = (vel_arr / max(1e-5, sp)).astype(np.float32)
+            self._pending_events.append(
+                EventRecord(
+                    EV_TOOL,
+                    0xFF,
+                    tool_for_kind,
+                    0,
+                    (float(pos_clamped[0]), float(pos_clamped[1]), float(pos_clamped[2])),
+                    (float(v_norm[0]), float(v_norm[1]), float(v_norm[2])),
+                    min(1.0, sp / max(1.0, max_sp)),
+                    float(sp),
+                )
+            )
+            self._scene_dirty = True
+            return CommandOutcome(ok=True, result={"prop": int(pid), "speed": float(sp)}, scene_changed=True)
 
         if cmd == "clear_pins":
             self._pins.clear()

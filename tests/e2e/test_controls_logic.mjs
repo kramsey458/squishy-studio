@@ -9,6 +9,8 @@ import {
   GUIDE_STEPS,
   GUIDE_STORAGE_KEY,
   MAX_HINT_LENGTH,
+  SLINGSHOT_SPEEDS,
+  computeSlingshotLaunch,
   createTwoFingerSession,
   decidePointerDownMode,
   decidePointerUpOutcome,
@@ -21,6 +23,7 @@ import {
   isQuickTap,
   isToolMergedOutOfPalette,
   stepTwoFingerSession,
+  traceBallisticHitOnBoop,
   chargeRingStyle,
 } from "../../client/src/controls_logic.js";
 import { InputController } from "../../client/src/input.js";
@@ -363,28 +366,91 @@ test("InputController touch: Hand tap pokes cleanly, simultaneous pinch zooms wi
     canvas.dispatchEvent(mk("pointerup", { pointerId: 5, pointerType: "touch", clientX: 42, clientY: 162 }));
     assert.equal(fitCalls, 1, "double-tap on empty space must fit view");
 
-    // 4. Prop tool (Bowling Ball = 5) still hold on touch -> steady BTN.ACT, zero BTN.CANCEL, zero auto-fling!
+    // 4. Prop tool (Bowling Ball = 5) slingshot throw on touch -> shows live preview, sends throw_prop on release!
     for (const propName of ["ball", "crate", "bowling_ball"]) {
       const h = getToolHint(propName, { coarse: true });
-      assert.ok(/hold to charge/i.test(h), `${propName} hint must mention hold to charge: ${h}`);
+      assert.ok(/pull back/i.test(h), `${propName} hint must explain pull back: ${h}`);
       assert.ok(h.length <= 60, `${propName} hint must be <=60 chars: ${h}`);
     }
-    sent.length = 0;
+    const sentCmds = [];
+    ctrl.connection.sendCommand = (cmd) => sentCmds.push(cmd);
+    scene.getCameraBasis = () => ({ right: [1, 0, 0], up: [0, 1, 0] });
+    scene.roomMin = [-1.2, 0.0, -0.8];
+    scene.roomMax = [1.2, 1.5, 0.8];
+    scene.setThrowPreview = () => {};
+
     ctrl.setTool(5);
     let touchDefaultPrevented = false;
     canvas.dispatchEvent(mk("touchstart", { touches: [{ clientX: 195, clientY: 422 }], cancelable: true, preventDefault() { touchDefaultPrevented = true; } }));
     assert.equal(touchDefaultPrevented, true, "touchstart on canvas must prevent long-press callout");
+
+    // Pull back on Boop -> front slingshot throws at high speed
     canvas.dispatchEvent(mk("pointerdown", { pointerId: 6, pointerType: "touch", clientX: 195, clientY: 422, preventDefault() {} }));
-    assert.equal(ctrl.buttons, 1, "prop hold must keep BTN.ACT steady");
-    assert.ok(sent.every((s) => (s.buttons & 2) === 0), "still prop hold must never send BTN.CANCEL");
-    assert.equal(sent[sent.length - 1].tool, 5, "prop hold must send wire tool 5");
-    canvas.dispatchEvent(mk("pointerup", { pointerId: 6, pointerType: "touch", clientX: 195, clientY: 422 }));
-    assert.equal(ctrl.buttons, 0, "prop release must clear BTN.ACT cleanly");
-    assert.equal(sent[sent.length - 1].buttons, 0, "final prop release packet must have buttons=0");
+    canvas.dispatchEvent(mk("pointermove", { pointerId: 6, pointerType: "touch", clientX: 195, clientY: 575, getCoalescedEvents: () => [] }));
+    const slFull = ctrl.getSlingshotState();
+    assert.equal(slFull.active, true);
+    assert.equal(slFull.mode, "front_slingshot");
+    assert.ok(slFull.speed >= 31.5 && slFull.speed <= 32.1, `expected ~32 m/s full pull, got ${slFull.speed}`);
+    canvas.dispatchEvent(mk("pointerup", { pointerId: 6, pointerType: "touch", clientX: 195, clientY: 575 }));
+    assert.equal(ctrl.getSlingshotState().active, false);
+    assert.equal(sentCmds.length, 1);
+    assert.equal(sentCmds[0].cmd, "throw_prop");
+    assert.equal(sentCmds[0].kind, 2);
+
+    // Pull out then drag back to start -> cancels with 0 throw!
+    sentCmds.length = 0;
+    canvas.dispatchEvent(mk("pointerdown", { pointerId: 7, pointerType: "touch", clientX: 80, clientY: 360, preventDefault() {} }));
+    canvas.dispatchEvent(mk("pointermove", { pointerId: 7, pointerType: "touch", clientX: 20, clientY: 360, getCoalescedEvents: () => [] }));
+    assert.equal(ctrl.getSlingshotState().mode, "side_slingshot");
+    canvas.dispatchEvent(mk("pointermove", { pointerId: 7, pointerType: "touch", clientX: 82, clientY: 361, getCoalescedEvents: () => [] }));
+    assert.equal(ctrl.getSlingshotState().cancelled, true, "dragging back to start must cancel");
+    canvas.dispatchEvent(mk("pointerup", { pointerId: 7, pointerType: "touch", clientX: 82, clientY: 361 }));
+    assert.equal(sentCmds.length, 0, "cancelled slingshot must not throw");
   } finally {
     globalThis.window = origWindow;
     globalThis.document = origDoc;
   }
+});
+
+test("computeSlingshotLaunch & traceBallisticHitOnBoop: tap, side/above/front speeds and hit detection", () => {
+  const base = {
+    toolId: 5,
+    pressX: 100,
+    pressY: 300,
+    startWorld: [-0.6, 0.35, 0.0],
+    camSideStart: [0.0, 0.35, 0.55],
+    aimWorld: [0.0, 0.30, 0.0],
+    camRight: [1, 0, 0],
+    camUp: [0, 1, 0],
+    gravity: [0, -9.81, 0],
+    roomMin: [-1.2, 0.0, -0.8],
+    roomMax: [1.2, 1.5, 0.8],
+    propRadius: 0.095,
+  };
+  // Side pull left -> launches RIGHT (+X) with increasing speed
+  const low = computeSlingshotLaunch({ ...base, pressedOnBoop: false, curX: 70, curY: 300, maxPullPx: 30 });
+  const mid = computeSlingshotLaunch({ ...base, pressedOnBoop: false, curX: 15, curY: 300, maxPullPx: 85 });
+  const full = computeSlingshotLaunch({ ...base, pressedOnBoop: false, curX: -60, curY: 300, maxPullPx: 160 });
+  assert.ok(low.vel[0] > 0 && mid.vel[0] > low.vel[0] && full.vel[0] > mid.vel[0]);
+  assert.ok(Math.abs(full.speed - SLINGSHOT_SPEEDS[5][1]) < 0.05);
+
+  // Pull up -> launches DOWN (-Y)
+  const above = computeSlingshotLaunch({ ...base, pressedOnBoop: false, startWorld: [0, 1.1, 0], curX: 100, curY: 200, maxPullPx: 100 });
+  assert.ok(above.vel[1] < -10, `pulling up must throw down, got vy=${above.vel[1]}`);
+
+  // Ballistic trace detects Boop vertex along path
+  const surfPos = new Float32Array([0.0, 0.32, 0.0]);
+  const tr = traceBallisticHitOnBoop({
+    startPos: [-0.6, 0.35, 0.0],
+    vel: [18.0, 0.8, 0.0],
+    gravity: [0, -9.81, 0],
+    roomMin: base.roomMin,
+    roomMax: base.roomMax,
+    propRadius: 0.095,
+    surfPos,
+    nVerts: 1,
+  });
+  assert.equal(tr.hitBoop, true, "ballistic trace must detect hit on Boop");
 });
 
 test("chargeRingStyle: the ring follows the server's charge and never invents one", () => {

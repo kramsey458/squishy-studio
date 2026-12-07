@@ -674,6 +674,17 @@ window.__squishy = {
         ),
       }));
   },
+  getSlingshotState() {
+    return input.getSlingshotState();
+  },
+  getPropsState() {
+    return (state.currSnap?.props || []).map((p) => ({
+      prop: p.prop,
+      kind: p.kind,
+      pos: [p.pos[0], p.pos[1], p.pos[2]],
+      flags: p.flags,
+    }));
+  },
   getVattrMax() {
     const vattr = state.vattr;
     if (!vattr || !state.nVerts) return { frost: 0, soften: 0, glue: 0, damage: 0 };
