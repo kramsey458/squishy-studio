@@ -1,6 +1,6 @@
 # The MVP: one loop that is fun
 
-Status: draft 1 of 2026-12-07, under review. This page is the plan of record
+Status: draft 2 of 2026-12-07, under review. This page is the plan of record
 until the MVP is live. `docs/ROADMAP.md` is the long view; where the two
 disagree, this page wins.
 
@@ -13,11 +13,18 @@ individual parts".
 
 ## The essence
 
-Playing with Boop's soft body is the fun. Everything else serves that, or
-waits.
+Two things, and they are one game (the owner, 2026-12-07: "the range is part
+of the essence too"):
 
-One loop: touch or launch Boop, the body answers (you see it, hear it, feel
-it), the answer pays, the pay opens a new way to play, again.
+1. **Boop's soft body.** To touch it, stretch it, throw it and watch it answer
+   is the fun.
+2. **The Range.** To launch that body, fly it, break a wall with it and go
+   farther each run is the game. It gives the fun a direction and a reason to
+   come back.
+
+One loop holds both: touch or launch Boop, the body answers (you see it, hear
+it, feel it), the answer pays, the pay opens a new way to play or a longer
+flight, again. Everything else serves this, or waits.
 
 ## What the MVP is
 
@@ -92,7 +99,9 @@ Three lanes. A new lane needs the owner's word.
 1. Join the ramp and the limb switch with the compact row and the new money
    display. Put it live.
 2. Join the sound. Put it live.
-3. Join the Range, slice 1. Put it live. This is the MVP candidate.
+3. Join the Range, slice 1. Put it live. This is the MVP candidate. The Range
+   is half of the essence: if a step before it stalls, the Range does not
+   wait for it.
 4. The owner plays. His notes decide what comes next.
 
 ## After the MVP (candidates, in this order unless the owner's notes say otherwise)
