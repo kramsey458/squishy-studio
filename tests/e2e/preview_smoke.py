@@ -3,8 +3,10 @@
 
 Serves the built folder from a sub-path with a plain static file server (as
 GitHub Pages does), opens it in headless Chromium (SwiftShader software
-rendering), waits for "ready", grabs and throws Boop with the mouse, then
-drags Boop with one finger on a touch screen. Records the time to ready, the
+rendering), waits for "ready", grabs and throws Boop with the mouse, pulls
+the bowling ball slingshot far past the sane speed with the mouse (the absurd
+aim must show no number and no money), then drags Boop with one finger on a
+touch screen (--no-touch skips that part). Records the time to ready, the
 tick cost in the worker, the frames per second and the console errors of the
 page and of its workers.
 
@@ -13,7 +15,7 @@ Needs internet access: the page loads Pyodide from cdn.jsdelivr.net.
 
 Usage:
     python scripts/build_preview.py
-    python tests/e2e/preview_smoke.py [--dist dist/preview] [--prefix /squishy-studio/]
+    python tests/e2e/preview_smoke.py [--dist dist/preview] [--prefix /squishy-studio/] [--no-touch]
 Exit code 0 when every check passes.
 """
 from __future__ import annotations
@@ -88,6 +90,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--prefix", default="/squishy-studio/")
     ap.add_argument("--ready-timeout-s", type=float, default=240.0)
     ap.add_argument("--headed", action="store_true")
+    ap.add_argument("--no-touch", action="store_true", help="desktop only: skip the phone-sized touch page")
     args = ap.parse_args(argv)
 
     if bench_is_fresh():
@@ -240,53 +243,82 @@ def main(argv: list[str] | None = None) -> int:
                 report["worker_py_tick_ms_mean"] = round(sum(w["py_tick_ms_mean"] for w in last) / len(last), 2)
                 report["worker_ticks_per_s"] = round(sum(w["ticks_per_s"] for w in last) / len(last), 1)
                 report["worker_tick_hz"] = last[-1]["tick_hz"]
+            # The bowling ball slingshot, pulled 500 px with the mouse: far past the sane
+            # speed (docs/MVP.md, no felt caps). The aim shows the danger, with no number.
+            page.wait_for_timeout(2500)
+            page.evaluate("() => window.__squishy.selectTool(5)")
+            sb = page.evaluate("() => window.__squishy.getBodyScreenBounds(0)")
+            st = sb["parts"].get("torso") or {"x": sb["cx"], "y": sb["cy"]}
+            page.mouse.move(st["x"], st["y"])
+            page.mouse.down()
+            for i in range(1, 26):
+                page.mouse.move(st["x"] - 20 * i, st["y"] + 2 * i)
+                page.wait_for_timeout(16)
+            page.wait_for_timeout(300)
+            page.screenshot(path=str(OUT_DIR / "preview_sling_pull.png"))
+            report["sling_pull_text"] = page.evaluate(
+                r"""() => Array.from(document.querySelectorAll('body *'))
+                    .filter((el) => el.offsetParent !== null && el.children.length === 0)
+                    .map((el) => el.textContent.trim())
+                    .filter((t) => /\d+(\.\d+)?\s*m\/s/.test(t))"""
+            )
+            page.mouse.up()
+            page.wait_for_timeout(1200)
+            page.screenshot(path=str(OUT_DIR / "preview_sling_hit.png"))
+            page.wait_for_timeout(4000)
+            page.screenshot(path=str(OUT_DIR / "preview_sling_after.png"))
+            report["money_text_on_page"] = page.evaluate(
+                r"() => (document.body.innerText.match(/[$\u00a2\u20ac]\s*\d|\d\s*\u00a2|\bcoins?\b|\bmoney\b/gi) || [])"
+            )
+            page.evaluate("() => window.__squishy.selectTool(0)")
             client_errors = page.evaluate("() => window.__squishy.consoleErrors")
             report["client_console_errors"] = client_errors
             page.close()
 
-            # Touch: a phone-sized page, one finger drags Boop.
-            touch_ctx = browser.new_context(
-                viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True, device_scale_factor=2
-            )
-            tpage = touch_ctx.new_page()
-            tpage.on("console", on_console("touch-page"))
-            tpage.on("pageerror", lambda e: console.append({"source": "touch-page", "type": "pageerror", "text": str(e)[:500]}))
-            tpage.on("worker", lambda w: w.on("console", on_console("touch-worker")))
-            tpage.goto(url, wait_until="load")
-            tpage.wait_for_function(
-                "() => window.__squishy && window.__squishy.connectionState === 'ready'",
-                timeout=int(args.ready_timeout_s * 1000),
-                polling=100,
-            )
-            tpage.wait_for_timeout(2000)
-            tb = tpage.evaluate("() => window.__squishy.getBodyScreenBounds(0)")
-            tt = tb["parts"].get("torso") or {"x": tb["cx"], "y": tb["cy"]}
-            cdp = touch_ctx.new_cdp_session(tpage)
+            if not args.no_touch:
+                # Touch: a phone-sized page, one finger drags Boop.
+                touch_ctx = browser.new_context(
+                    viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True, device_scale_factor=2
+                )
+                tpage = touch_ctx.new_page()
+                tpage.on("console", on_console("touch-page"))
+                tpage.on("pageerror", lambda e: console.append({"source": "touch-page", "type": "pageerror", "text": str(e)[:500]}))
+                tpage.on("worker", lambda w: w.on("console", on_console("touch-worker")))
+                tpage.goto(url, wait_until="load")
+                tpage.wait_for_function(
+                    "() => window.__squishy && window.__squishy.connectionState === 'ready'",
+                    timeout=int(args.ready_timeout_s * 1000),
+                    polling=100,
+                )
+                tpage.wait_for_timeout(2000)
+                tb = tpage.evaluate("() => window.__squishy.getBodyScreenBounds(0)")
+                tt = tb["parts"].get("torso") or {"x": tb["cx"], "y": tb["cy"]}
+                cdp = touch_ctx.new_cdp_session(tpage)
 
-            def touch(kind: str, x: float, y: float) -> None:
-                pts = [] if kind == "touchEnd" else [{"x": x, "y": y, "id": 1}]
-                cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": pts})
+                def touch(kind: str, x: float, y: float) -> None:
+                    pts = [] if kind == "touchEnd" else [{"x": x, "y": y, "id": 1}]
+                    cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": pts})
 
-            touch("touchStart", tt["x"], tt["y"])
-            tpage.wait_for_timeout(120)
-            t_markers = 0
-            t_min_cy = tb["cy"]
-            for i in range(1, 16):
-                touch("touchMove", tt["x"] + 4 * i, tt["y"] - 10 * i)
-                tpage.wait_for_timeout(30)
-                t_markers = max(t_markers, tpage.evaluate("() => window.__squishy.getMetrics().markersCount"))
-                b = tpage.evaluate("() => window.__squishy.getBodyScreenBounds(0)")
-                if b:
-                    t_min_cy = min(t_min_cy, b["cy"])
-            tpage.screenshot(path=str(OUT_DIR / "preview_touch_drag.png"))
-            touch("touchEnd", 0, 0)
-            tpage.wait_for_timeout(1500)
-            tpage.screenshot(path=str(OUT_DIR / "preview_touch_after.png"))
-            report["touch_grab_markers_seen"] = t_markers
-            report["touch_boop_lift_px"] = round(tb["cy"] - t_min_cy, 1)
-            report["touch_label_visible"] = tpage.is_visible("#preview-standin")
-            report["touch_client_console_errors"] = tpage.evaluate("() => window.__squishy.consoleErrors")
-            touch_ctx.close()
+                touch("touchStart", tt["x"], tt["y"])
+                tpage.wait_for_timeout(120)
+                t_markers = 0
+                t_min_cy = tb["cy"]
+                for i in range(1, 16):
+                    touch("touchMove", tt["x"] + 4 * i, tt["y"] - 10 * i)
+                    tpage.wait_for_timeout(30)
+                    t_markers = max(t_markers, tpage.evaluate("() => window.__squishy.getMetrics().markersCount"))
+                    b = tpage.evaluate("() => window.__squishy.getBodyScreenBounds(0)")
+                    if b:
+                        t_min_cy = min(t_min_cy, b["cy"])
+                tpage.screenshot(path=str(OUT_DIR / "preview_touch_drag.png"))
+                touch("touchEnd", 0, 0)
+                tpage.wait_for_timeout(1500)
+                tpage.screenshot(path=str(OUT_DIR / "preview_touch_after.png"))
+                report["touch_grab_markers_seen"] = t_markers
+                report["touch_boop_lift_px"] = round(tb["cy"] - t_min_cy, 1)
+                report["touch_label_visible"] = tpage.is_visible("#preview-standin")
+                report["touch_client_console_errors"] = tpage.evaluate("() => window.__squishy.consoleErrors")
+                touch_ctx.close()
             browser.close()
     finally:
         httpd.shutdown()
@@ -306,9 +338,12 @@ def main(argv: list[str] | None = None) -> int:
         and not report.get("client_console_errors")
         and not report.get("touch_client_console_errors"),
         "no_failed_requests": not failed_requests,
-        "touch_grab_marker_seen": report.get("touch_grab_markers_seen", 0) > 0,
-        "boop_lifted_by_touch": report.get("touch_boop_lift_px", 0) > 20,
+        "no_speed_number_on_the_aim": report.get("sling_pull_text") == [],
+        "no_money_on_the_page": report.get("money_text_on_page") == [],
     }
+    if not args.no_touch:
+        checks["touch_grab_marker_seen"] = report.get("touch_grab_markers_seen", 0) > 0
+        checks["boop_lifted_by_touch"] = report.get("touch_boop_lift_px", 0) > 20
     report["checks"] = checks
     (OUT_DIR / "preview_smoke.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({k: v for k, v in report.items() if k not in ("console_warnings",)}, indent=2))

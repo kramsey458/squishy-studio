@@ -140,3 +140,18 @@ general defy the limits the absurdity is the fun". Each limit has one home:
     five bowling balls in one second) rendered through the real AudioManager:
     worst second 6 starts (the limit is 6), mean 2.4 a second, at most 4
     voices at once (the limit is 6), no clipped sample, true peak -4.5 dBTP.
+
+### Checks (desktop is the target)
+
+- `pytest tests/server` (the soak deselected): 146 passed, 1 skipped.
+- `node --test tests/e2e/*.mjs`: 157 of 158. The one fail is the known one:
+  the Python reference codec test starts a `python` that is not on the path
+  of this PC.
+- `tests/server/measure_absurd.py --boop`: 140 of 140.
+- `tests/e2e/preview_smoke.py --no-touch` (new switch: no phone page) at
+  1280x720: 0 console errors, no failed request, no speed number on a 500 px
+  bowling ball pull, no money text on the page. The screenshot shows the
+  violet absurd aim and no number over the play space. Its check of the
+  worker's tick rate (over 30 a second) fails on this PC with software
+  rendering for main too: main 29.8 and 19.4, room-free 28.5 and 29.6, run
+  back to back.
