@@ -86,6 +86,23 @@ threads; a larger study is running):
 - New players did not know what to do, and aiming was hard. Each tool
   explains itself in one line.
 
+What the second pass adds (12 more videos and their top comments):
+
+- The loop and the mood are confirmed by count. The reaction of a cute
+  character to what the player does is what people quote from every game of
+  this kind.
+- The strongest numbers of the study are against the later mobile game: ads,
+  a forced connection and items taken away. This is the largest lesson.
+- A sandbox with no goal was called a lack, and the first game was thin for a
+  long session. Boop gets optional challenges that the measured physics can
+  judge. No goal is forced.
+- Misuse of a tool is play. Tools must combine and must work in ways that
+  nobody planned. The pay for a new way is the right rule.
+- The games that lasted ten years had a steady flow of new things and powers
+  that change what things do. The registry of tools and laws is that flow.
+- People ask for this game again, and they played it in a browser with no
+  install. A page that opens at once, on a phone too, is the right channel.
+
 ## Four layers, in the order they depend on each other
 
 | Layer | Means | Main items |
