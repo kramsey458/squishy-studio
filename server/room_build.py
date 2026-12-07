@@ -88,6 +88,7 @@ FAN_CENTRE_K = 22.0  # 1/s^2: a jet pulls a body to its axis (a ball in a hair d
 FAN_LAT_DAMP = 3.0  # 1/s: lateral damping inside the jet
 
 GRID_CELL = 1.0  # m, the x buckets of the broad phase
+BODY_REACH = 0.45  # m: no vertex of a body is farther than this from its centre in normal play
 
 
 def _finite(*vals: Any) -> bool:
@@ -199,6 +200,7 @@ class RoomBuild:
         self._pad_cool: dict[tuple[int, int], float] = {}
         self._marks: dict[int, tuple[np.ndarray, float]] = {}
         self._mark_clock = 0.0
+        self._air_cache: dict[tuple[int, float], list[tuple[Any, ...]]] = {}
         self.time = 0.0
 
     # ------------------------------------------------------------------
@@ -236,6 +238,7 @@ class RoomBuild:
         hi = tb._room_max
         self._active = []
         self._grid = {}
+        self._air_cache.clear()
         for k in sorted(self.pieces):
             pc = self.pieces[k]
             pc.on = bool(lo[0] <= pc.x <= hi[0] and lo[1] <= pc.y <= hi[1])
@@ -453,6 +456,7 @@ class RoomBuild:
     def tick(self, tb: ToyBackend, dt_tick: float, sim_time: float) -> None:
         """Once per tick: the clock, and the fade of the spike marks on the skin."""
         self.time = float(sim_time)
+        self._air_cache.clear()
         if not self._marks:
             return
         self._mark_clock += dt_tick
@@ -480,9 +484,27 @@ class RoomBuild:
             self._marks.pop(bid, None)
 
     def air_body(self, tb: ToyBackend, body: Any, asset: Any, dt: float, force_scale: float) -> None:
-        """Fans push Boop: a jet along the face, with a pull to its axis."""
+        """Fans push Boop: a jet along the face, with a pull to its axis.
+
+        The jet field of each vertex depends on the vertex position. The field changes little in
+        one tick, so the first substep of a tick finds it and the next substeps use it again.
+        Only the damping of the side motion uses the velocity of each substep.
+        """
         if not self._active:
             return
+        key = (body.body_id, force_scale)
+        jets = self._air_cache.get(key)
+        if jets is None:
+            jets = self._air_jets(body, force_scale)
+            self._air_cache[key] = jets
+        for idx, ax, ay, damp, ux, uy in jets:
+            v_lat = body.vel[idx, 0] * ux + body.vel[idx, 1] * uy
+            body.vel[idx, 0] += (ax - damp * v_lat * ux) * np.float32(dt)
+            body.vel[idx, 1] += (ay - damp * v_lat * uy) * np.float32(dt)
+
+    def _air_jets(self, body: Any, force_scale: float) -> list[tuple[Any, ...]]:
+        """The jet field of each fan on the vertices of one body, for one tick."""
+        out: list[tuple[Any, ...]] = []
         com = body.cluster_centers[1]
         cx = float(com[0])
         cy = float(com[1])
@@ -491,9 +513,17 @@ class RoomBuild:
                 continue
             mx = pc.x + pc.nx * pc.r
             my = pc.y + pc.ny * pc.r
-            pos = body.pos
-            d = (pos[:, 0] - np.float32(mx)) * np.float32(pc.nx) + (pos[:, 1] - np.float32(my)) * np.float32(pc.ny)
-            lat = (pos[:, 0] - np.float32(mx)) * np.float32(pc.ux) + (pos[:, 1] - np.float32(my)) * np.float32(pc.uy)
+            # Cheap cull: the body centre must be in the jet, with the body radius as margin.
+            dc = (cx - mx) * pc.nx + (cy - my) * pc.ny
+            lc = (cx - mx) * pc.ux + (cy - my) * pc.uy
+            if dc < -BODY_REACH or dc > FAN_RANGE + BODY_REACH:
+                continue
+            if abs(lc) > (0.16 + max(0.0, dc) * 0.12) * 2.2 + BODY_REACH:
+                continue
+            rel = body.pos[:, :2] - np.array([mx, my], dtype=np.float32)
+            dl = rel @ np.array([[pc.nx, pc.ux], [pc.ny, pc.uy]], dtype=np.float32)
+            d = dl[:, 0]
+            lat = dl[:, 1]
             width = np.float32(0.16) + d * np.float32(0.12)
             inside = (d > -0.02) & (d < FAN_RANGE) & (np.abs(lat) < width * np.float32(2.2))
             if not np.any(inside):
@@ -503,15 +533,16 @@ class RoomBuild:
             li = lat[idx]
             wi = width[idx]
             fall = np.power(np.float32(1.0) - di / np.float32(FAN_RANGE), np.float32(0.7))
-            gauss = np.exp(-(li / wi) ** 2)
+            gauss = np.exp(-((li / wi) ** 2))
             a_n = np.float32(FAN_ACCEL * force_scale) * fall * gauss
-            # The jet pulls toward its axis and damps the side motion (a ball in a hair dryer).
-            v_lat = body.vel[idx, 0] * np.float32(pc.ux) + body.vel[idx, 1] * np.float32(pc.uy)
-            a_l = (-np.float32(FAN_CENTRE_K) * li - np.float32(FAN_LAT_DAMP) * v_lat) * fall * np.float32(force_scale)
+            # The jet pulls toward its axis (a ball in a hair dryer) and flutters a little.
             flutter = np.float32(1.8 * math.sin(self.time * 11.0 + pc.pid * 1.7)) * fall * gauss
-            a_l = a_l + flutter
-            body.vel[idx, 0] += (a_n * np.float32(pc.nx) + a_l * np.float32(pc.ux)) * np.float32(dt)
-            body.vel[idx, 1] += (a_n * np.float32(pc.ny) + a_l * np.float32(pc.uy)) * np.float32(dt)
+            a_l = -np.float32(FAN_CENTRE_K * force_scale) * li * fall + flutter
+            ax = (a_n * np.float32(pc.nx) + a_l * np.float32(pc.ux)).astype(np.float32)
+            ay = (a_n * np.float32(pc.ny) + a_l * np.float32(pc.uy)).astype(np.float32)
+            damp = (np.float32(FAN_LAT_DAMP * force_scale) * fall).astype(np.float32)
+            out.append((idx, ax, ay, damp, np.float32(pc.ux), np.float32(pc.uy)))
+        return out
 
     def collide_body(
         self,
@@ -540,6 +571,15 @@ class RoomBuild:
         pos = body.pos
         vel = body.vel
         sweep = min(0.08, v_lim * dt)
+        # The box of the body this substep. A piece that does not touch it gets no vertex scan.
+        bx0 = float(pos[:, 0].min())
+        bx1 = float(pos[:, 0].max())
+        by0 = float(pos[:, 1].min())
+        by1 = float(pos[:, 1].max())
+        bcx = 0.5 * (bx0 + bx1)
+        bcy = 0.5 * (by0 + by1)
+        bhx = 0.5 * (bx1 - bx0)
+        bhy = 0.5 * (by1 - by0)
         restit = params["restitution"]
         fric = params["friction"]
         tan_keep_plain = max(0.35, 1.0 - fric * 0.30)
@@ -552,10 +592,9 @@ class RoomBuild:
         sup_y_sum = 0.0
         sup_n = 0
         for pc in near:
-            sx0, sy0, sx1, sy1 = pc.solid_box()
-            if sx1 < cx - reach or sx0 > cx + reach or sy1 < cy - reach or sy0 > cy + reach:
-                continue
             rr = pc.r + sweep
+            if not self._box_touches(pc, bcx, bcy, bhx, bhy, rr):
+                continue
             ox = np.float32(pc.x)
             oy = np.float32(pc.y)
             a = (pos[:, 0] - ox) * np.float32(pc.ux) + (pos[:, 1] - oy) * np.float32(pc.uy)
@@ -668,6 +707,21 @@ class RoomBuild:
         if support and sup_n:
             body.support_y = max(float(tb._room_min[1]), sup_y_sum / sup_n)
         return contacts, support
+
+    @staticmethod
+    def _box_touches(pc: Piece, bcx: float, bcy: float, bhx: float, bhy: float, rr: float) -> bool:
+        """Separating axis test of a body box against the rectangle of a piece (grown by rr)."""
+        ex = abs(pc.ux) * pc.hl + rr
+        ey = abs(pc.uy) * pc.hl + rr
+        dx = bcx - pc.x
+        dy = bcy - pc.y
+        if abs(dx) > ex + bhx or abs(dy) > ey + bhy:
+            return False
+        # The face axis of the piece.
+        if abs(dx * pc.nx + dy * pc.ny) > rr + bhx * abs(pc.nx) + bhy * abs(pc.ny):
+            return False
+        # The length axis of the piece.
+        return abs(dx * pc.ux + dy * pc.uy) <= pc.hl + rr + bhx * abs(pc.ux) + bhy * abs(pc.uy)
 
     def _peg_carry(self, tb: ToyBackend, body: Any, asset: Any, pc: Piece, idx: np.ndarray, dt: float) -> None:
         """A thin peg carries the whole body along its contact normal.
