@@ -116,7 +116,10 @@ export class WebGpuNedoSolver {
     this.perm = new Uint32Array(sliceArray(meshBin, meshMeta.arrays.perm));
     this.invPerm = new Uint32Array(sliceArray(meshBin, meshMeta.arrays.inv_perm));
     this.restMorton = new Float32Array(sliceArray(meshBin, meshMeta.arrays.rest));
-    this.vertexMass = new Float32Array(sliceArray(meshBin, meshMeta.arrays.vertex_mass));
+    this.restVertexMass = new Float32Array(sliceArray(meshBin, meshMeta.arrays.vertex_mass));
+    this.massScale = Math.max(0.1, Number(opts.massScale) || 1.0);
+    this.vertexMass = new Float32Array(this.nVerts);
+    for (let i = 0; i < this.nVerts; i++) this.vertexMass[i] = this.restVertexMass[i] * this.massScale;
     this.facesMorton = new Uint32Array(sliceArray(meshBin, meshMeta.arrays.faces));
     this.surfVertsMorton = new Uint32Array(sliceArray(meshBin, meshMeta.arrays.surf_verts));
     this._isSurfVert = new Float32Array(this.nVerts);
@@ -152,6 +155,7 @@ export class WebGpuNedoSolver {
       datGamma: opts.datGamma ?? 0.85,
       predictorDatRounds: opts.predictorDatRounds ?? 8,
       comoving: opts.comoving !== false,
+      frameSpeedCap: opts.frameSpeedCap,
       enableRigidRef: Boolean(opts.enableRigidRef),
       enableXpbdUninvert: Boolean(opts.enableXpbdUninvert),
       frameVelocityMode: opts.frameVelocityMode || "midrange",
@@ -526,6 +530,11 @@ export class WebGpuNedoSolver {
     this._writeParams();
   }
 
+  setMassScale(scale = 1.0) {
+    this.massScale = Math.max(0.1, Number(scale) || 1.0);
+    for (let i = 0; i < this.nVerts; i++) this.vertexMass[i] = this.restVertexMass[i] * this.massScale;
+  }
+
   setMaterial(presetNameOrIdOrObj) {
     let p;
     if (typeof presetNameOrIdOrObj === "number") {
@@ -635,11 +644,13 @@ export class WebGpuNedoSolver {
     const x4 = packVec3ToVec4(pos3, this.nVerts, pinW);
     const ref4 = packVec3ToVec4(pos3, this.nVerts, this._isSurfVert);
     const v4 = packVec3ToVec4(vel3, this.nVerts, null);
+    const in4 = packVec3ToVec4(pos3, this.nVerts, this.vertexMass);
     const zeros = new Float32Array(this.nVerts * 4);
     q.writeBuffer(this.x0Buf, 0, x4);
     q.writeBuffer(this.xCandBuf, 0, x4);
     q.writeBuffer(this.xRefBuf, 0, ref4);
     q.writeBuffer(this.velBuf, 0, v4);
+    q.writeBuffer(this.inertialBuf, 0, in4);
     q.writeBuffer(this.lastGradBuf, 0, zeros);
     q.writeBuffer(this.lastUpdBuf, 0, zeros);
     q.writeBuffer(this.contactGradBuf, 0, new Uint32Array(this.nVerts * 3));
@@ -1205,8 +1216,14 @@ export class WebGpuNedoSolver {
         newVel[1] = 0.0;
       }
       if (c.roomHx > 0) {
-        if (newVel[0] < 0 && (minX + c.roomHx) <= (-vLoX) * horizon + margin) newVel[0] = 0.0;
-        if (newVel[0] > 0 && (c.roomHx - maxX) <= vHiX * horizon + margin) newVel[0] = 0.0;
+        if (newVel[0] < 0 && (minX + c.roomHx) <= (-vLoX) * horizon + margin) {
+          const gap = minX + c.roomHx;
+          newVel[0] = (substeps === 1 && gap > margin + 0.002) ? Math.max(newVel[0], -(gap - margin) / c.dt) : 0.0;
+        }
+        if (newVel[0] > 0 && (c.roomHx - maxX) <= vHiX * horizon + margin) {
+          const gap = c.roomHx - maxX;
+          newVel[0] = (substeps === 1 && gap > margin + 0.002) ? Math.min(newVel[0], (gap - margin) / c.dt) : 0.0;
+        }
       }
       if (c.roomHz > 0) {
         if (newVel[2] < 0 && (minZ + c.roomHz) <= (-vLoZ) * horizon + margin) newVel[2] = 0.0;

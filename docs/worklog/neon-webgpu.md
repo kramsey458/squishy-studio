@@ -224,3 +224,134 @@ Cleanroom note: All code written from first principles and vendored `third_party
 | **R7** | Banner, Notice/NeDO links, fallback, no shake/auto-cam | Exact banner, HTTP 200 links, fallback -> `./index.html`, `cameraShakeOff = true`, `cam_delta = 0` | **PASS** |
 | **Item 4** | Too-slow guard (`?gpuLoad=18`) -> `./index.html` | Tripped at `0.20x` (`5.9 ticks/s`) on `T5`, links to `./index.html`, dismisses cleanly | **PASS** |
 
+
+---
+
+## Step 10: High-Speed Moving-Frame Flight (20–64 m/s) & 4-Pose Wall-Dive Force / Per-Part Strain Tables (2026-12-07)
+
+Measured on real Apple Metal-3 GPU (Mac lab) via `tests/e2e/webgpu_range_bench.cjs` + exact float64 & Warp CPU substep audit (`tests/e2e/webgpu_range_audit.py`, **136 runs / 27,625 substep states**: `inv_max = 0`, `I_self_f64 = 0`, `wall_depth_mm = 0.000`, `non_finite = 0`, `gpuErrors = []` across every single run).
+
+### 1. What Clamps Do to High-Speed Wall-Dive Force (Calibration & Clamp Audit)
+
+- **Co-moving frame extreme-velocity plane guard (`solver.js`):** Zeros inward `frame.velocity` on impact substeps (or smoothly glides to 5 mm before wall on single-substep chunks). Galilean invariant — does **not** directly cut force, but hands full `20–64 m/s` into `v_solver`.
+
+- **Default `dt = 1/300 s`, `predictorDatRounds = 8` clamp (`8 × 8.5 mm = 68 mm/substep = 20.4 m/s`):** **Cuts peak wall force severely above 20 m/s** and stretches contact time! Calibration on 50 m/s Gummy (`cal_50_*`): `r=8` gives `36.8 kN` (`-59%`), `r=32` gives `54.1 kN` (`-40%`, coarse `dt=3.33 ms` smears the shock rise), while impact substep splitting (`v * dt_sub <= 34 mm`) converges within `1.9%` (`split=5`: `88.9 kN` / `3ms avg 70.9 kN`, `split=8`: `90.6 kN` / `3ms avg 72.1 kN`).
+
+- **Internal Tet-DAT (`TET_MIN_EPS = 20 µm`):** At `20–64 m/s`, dynamic pressure `0.5 * rho * v^2 = 200–2,048 kPa >> E (25–200 kPa)` (supersonic relative to material P-wave speeds `7.3 / 13.1 / 20.7 m/s`). Peak force therefore obeys the hydrodynamic stopping law `F_peak ~ m * v^2 / L_pose` (nearly material-independent), while material stiffness strongly governs rebound speed (`-5.5 m/s` Jelly vs `-13.3 m/s` Gummy/Rubber at 50 m/s) and contact duration (`28 ms` Jelly vs `13 ms` Rubber).
+
+
+#### Clamp Comparison (Tuck, Gummy 1.0×, 5.76 kg): Default `dt=1/300, r=8` (CLAMPED) vs Converged Impact-Split (CLEAN)
+
+| Speed | Default `r=8` Peak (kN) | Status | Clean Split (`nSplit`) Peak (kN) | Clean 3.33 ms Avg (kN) | Clamped / Clean | Default `t` / Reb | Clean `t` / Reb | `inv` / `I_f64` |
+|---:|---:|---|---:|---:|---:|---|---|---|
+| 20 m/s | 12.48 | **CLAMPED** | 16.36 (`s=2`) | 15.79 | 0.76× | 33.3 ms / -4.84 m/s | 28.3 ms / -7.15 m/s | `0` / `0` |
+| 30 m/s | 26.38 | **CLAMPED** | 37.52 (`s=3`) | 33.75 | 0.70× | 33.3 ms / -5.41 m/s | 18.9 ms / -10.25 m/s | `0` / `0` |
+| 40 m/s | 35.65 | **CLAMPED** | 68.81 (`s=4`) | 55.45 | 0.52× | 36.7 ms / -4.35 m/s | 18.3 ms / -9.51 m/s | `0` / `0` |
+| 50 m/s | 41.41 | **CLAMPED** | 109.34 (`s=5`) | 78.19 | 0.38× | 40.0 ms / -3.73 m/s | 15.3 ms / -13.29 m/s | `0` / `0` |
+| 64 m/s | 76.31 | **CLAMPED** | 193.63 (`s=7`) | 109.25 | 0.39× | 30.0 ms / -5.51 m/s | 15.2 ms / -11.09 m/s | `0` / `0` |
+
+### 2. Complete 30-Row Tuck Wall-Dive Table (Unclamped Impact-Split, Exact Audited)
+
+Part masses at `1.0×` (`5.763 kg`): `head 2.179`, `torso 1.422`, `pelvis 0.612`, `arm_l 0.382`, `arm_r 0.382`, `leg_l 0.392`, `leg_r 0.392` kg (`1.6×` scales all by `1.6`, total `9.220 kg`).
+
+| Material | Mass | Speed | Peak Force (kN) | 3.33 ms Peak (kN) | Depth (mm) | Contact (ms) | Rebound (m/s) | `inv` | `I_f64` / `I_w` | Clean? | Top Contact Part (kN) | Top Decel Part (kN) | Top Strain Part (`p95`) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|---:|---|
+| Jelly | 1.0× | 20 | **16.66** | 16.35 | 0.00 | 36.7 | -4.94 | 0 | 0 / 0 | CLEAN | `head` (5.4) | `head` (7.8) | `arm_l` (1.00) |
+| Jelly | 1.0× | 30 | **37.43** | 33.52 | 0.00 | 28.9 | -5.75 | 0 | 0 / 1 | CLEAN | `head` (12.6) | `head` (18.0) | `arm_l` (1.00) |
+| Jelly | 1.0× | 40 | **67.50** | 54.80 | 0.00 | 30.0 | -5.38 | 0 | 0 / 0 | CLEAN | `head` (23.2) | `head` (32.3) | `arm_r` (1.00) |
+| Jelly | 1.0× | 50 | **107.47** | 77.49 | 0.00 | 28.0 | -5.52 | 0 | 0 / 0 | CLEAN | `head` (37.6) | `head` (52.2) | `arm_l` (1.00) |
+| Jelly | 1.0× | 64 | **191.55** | 107.26 | 0.00 | 25.7 | -6.36 | 0 | 0 / 0 | CLEAN | `head` (59.0) | `head` (85.8) | `pelvis` (2.12) |
+| Gummy | 1.0× | 20 | **16.36** | 15.79 | 0.00 | 28.3 | -7.15 | 0 | 0 / 1 | CLEAN | `head` (5.0) | `head` (7.2) | `leg_l` (1.68) |
+| Gummy | 1.0× | 30 | **37.52** | 33.75 | 0.00 | 18.9 | -10.25 | 0 | 0 / 0 | CLEAN | `head` (12.3) | `head` (17.5) | `arm_r` (1.15) |
+| Gummy | 1.0× | 40 | **68.81** | 55.45 | 0.00 | 18.3 | -9.51 | 0 | 0 / 0 | CLEAN | `head` (22.2) | `head` (30.7) | `arm_l` (1.00) |
+| Gummy | 1.0× | 50 | **109.34** | 78.19 | 0.00 | 15.3 | -13.29 | 0 | 0 / 0 | CLEAN | `head` (37.9) | `head` (54.0) | `pelvis` (1.28) |
+| Gummy | 1.0× | 64 | **193.63** | 109.25 | 0.00 | 15.2 | -11.09 | 0 | 0 / 1 | CLEAN | `head` (70.1) | `head` (95.4) | `pelvis` (1.19) |
+| Rubber | 1.0× | 20 | **17.56** | 16.59 | 0.00 | 23.3 | -6.65 | 0 | 0 / 0 | CLEAN | `head` (5.6) | `head` (8.2) | `leg_r` (1.01) |
+| Rubber | 1.0× | 30 | **37.16** | 33.68 | 0.00 | 18.9 | -10.50 | 0 | 0 / 0 | CLEAN | `head` (11.8) | `head` (16.1) | `arm_l` (1.48) |
+| Rubber | 1.0× | 40 | **67.86** | 55.78 | 0.00 | 15.8 | -12.41 | 0 | 0 / 0 | CLEAN | `head` (22.1) | `head` (29.9) | `arm_l` (1.11) |
+| Rubber | 1.0× | 50 | **107.75** | 78.92 | 0.00 | 13.3 | -13.34 | 0 | 0 / 0 | CLEAN | `head` (36.1) | `head` (48.8) | `leg_r` (1.00) |
+| Rubber | 1.0× | 64 | **183.07** | 109.99 | 0.00 | 11.9 | -14.07 | 0 | 0 / 1 | CLEAN | `head` (58.9) | `head` (84.2) | `leg_l` (1.00) |
+| Jelly | 1.6× | 20 | **26.61** | 26.23 | 0.00 | 45.0 | -4.09 | 0 | 0 / 0 | CLEAN | `head` (8.8) | `head` (12.6) | `arm_l` (1.00) |
+| Jelly | 1.6× | 30 | **60.12** | 53.84 | 0.00 | 35.6 | -4.79 | 0 | 0 / 0 | CLEAN | `head` (20.8) | `head` (29.8) | `arm_r` (1.00) |
+| Jelly | 1.6× | 40 | **109.40** | 87.34 | 0.00 | 32.5 | -5.32 | 0 | 0 / 0 | CLEAN | `head` (38.1) | `head` (53.8) | `pelvis` (1.59) |
+| Jelly | 1.6× | 50 | **163.89** | 120.73 | 0.00 | 30.7 | -5.39 | 0 | 0 / 1 | CLEAN | `head` (49.3) | `head` (74.3) | `arm_r` (2.02) |
+| Jelly | 1.6× | 64 | **309.71** | 171.09 | 0.00 | 29.5 | -5.25 | 0 | 0 / 0 | CLEAN | `head` (98.2) | `head` (142.4) | `torso` (2.97) |
+| Gummy | 1.6× | 20 | **26.37** | 25.73 | 0.00 | 30.0 | -6.31 | 0 | 0 / 0 | CLEAN | `head` (8.4) | `head` (12.0) | `arm_r` (1.36) |
+| Gummy | 1.6× | 30 | **60.40** | 54.39 | 0.00 | 21.1 | -9.86 | 0 | 0 / 1 | CLEAN | `head` (20.6) | `head` (29.1) | `arm_l` (1.18) |
+| Gummy | 1.6× | 40 | **109.60** | 88.18 | 0.00 | 20.8 | -8.60 | 0 | 0 / 0 | CLEAN | `head` (38.4) | `head` (55.6) | `arm_l` (1.00) |
+| Gummy | 1.6× | 50 | **179.31** | 125.09 | 0.00 | 18.7 | -9.49 | 0 | 0 / 2 | CLEAN | `head` (63.8) | `head` (88.0) | `torso` (1.15) |
+| Gummy | 1.6× | 64 | **298.69** | 172.93 | 0.00 | 17.1 | -10.84 | 0 | 0 / 0 | CLEAN | `head` (107.7) | `head` (149.2) | `pelvis` (1.96) |
+| Rubber | 1.6× | 20 | **26.25** | 24.78 | 0.00 | 28.3 | -7.18 | 0 | 0 / 0 | CLEAN | `head` (8.1) | `head` (11.8) | `leg_l` (1.43) |
+| Rubber | 1.6× | 30 | **60.54** | 53.88 | 0.00 | 21.1 | -9.45 | 0 | 0 / 0 | CLEAN | `head` (18.9) | `head` (26.4) | `arm_l` (1.50) |
+| Rubber | 1.6× | 40 | **108.20** | 88.87 | 0.00 | 14.2 | -19.11 | 0 | 0 / 2 | CLEAN | `head` (36.5) | `head` (51.6) | `arm_r` (1.52) |
+| Rubber | 1.6× | 50 | **173.23** | 125.26 | 0.00 | 13.3 | -13.55 | 0 | 0 / 0 | CLEAN | `head` (58.9) | `head` (81.9) | `arm_r` (1.00) |
+| Rubber | 1.6× | 64 | **285.49** | 175.19 | 0.00 | 11.4 | -25.19 | 0 | 0 / 4 | CLEAN | `head` (102.5) | `head` (140.6) | `leg_l` (2.09) |
+
+### 3. Pose Comparison & Per-Body-Part Peak Force / Strain (`tuck`, `spread`, `head_first`, `feet_first`)
+
+All 120 rows (4 poses × 5 speeds × 3 materials × 2 masses) passed with `inv_max = 0`, `I_self_f64 = 0`, `depth = 0.000 mm`. Representative per-part breakdown at **Gummy 1.0×, 20 m/s and 50 m/s** (showing `F_contact` = direct wall contact share, `F_decel` = part momentum-stopping force, `peak_G`, `first_touch`, and `strain_p95`):
+
+
+#### Gummy 1.0× @ 20 m/s — Per-Part Breakdown Across All 4 Poses
+
+| Pose | Wall Peak (kN) | Contact (ms) | Rebound (m/s) | `head` (F_c / F_d / str) | `torso` (F_c / F_d / str) | `pelvis` (F_c / F_d / str) | `arm_l` (F_c / F_d / str) | `arm_r` (F_c / F_d / str) | `leg_l` (F_c / F_d / str) | `leg_r` (F_c / F_d / str) | First-Hit / Top-Contact |
+|---|---:|---:|---:|---|---|---|---|---|---|---|---|
+| `tuck` | 16.36 | 28.3 | -7.15 | 5.0 / 7.2 / 1.00 | 2.5 / 6.0 / 1.00 | 1.9 / 2.7 / 1.00 | 1.8 / 1.2 / 1.32 | 1.8 / 1.2 / 1.32 | 2.1 / 1.6 / 1.68 | 2.2 / 1.6 / 1.46 | arm_l+arm_r+leg_l+leg_r / `head` |
+| `spread` | 23.56 | 18.3 | -6.55 | 8.8 / 7.0 / 1.00 | 5.5 / 5.8 / 0.99 | 2.6 / 2.8 / 0.99 | 1.7 / 2.1 / 0.99 | 1.7 / 2.1 / 0.99 | 1.6 / 1.9 / 0.99 | 1.6 / 1.9 / 0.99 | head / `head` |
+| `head_first` | 8.55 | 56.7 | -6.55 | 7.5 / 7.4 / 1.00 | 1.3 / 4.8 / 0.99 | 0.0 / 2.9 / 0.99 | 0.7 / 1.7 / 0.99 | 0.7 / 1.7 / 0.99 | 0.0 / 1.6 / 0.99 | 0.0 / 1.6 / 0.99 | head / `head` |
+| `feet_first` | 9.13 | 55.0 | -6.33 | 1.0 / 7.9 / 0.99 | 2.9 / 5.1 / 1.00 | 2.3 / 3.2 / 1.00 | 0.8 / 1.9 / 1.06 | 0.7 / 1.9 / 0.99 | 1.9 / 1.7 / 1.00 | 1.9 / 1.7 / 1.00 | leg_l+leg_r / `torso` |
+
+#### Gummy 1.0× @ 50 m/s — Per-Part Breakdown Across All 4 Poses
+
+| Pose | Wall Peak (kN) | Contact (ms) | Rebound (m/s) | `head` (F_c / F_d / str) | `torso` (F_c / F_d / str) | `pelvis` (F_c / F_d / str) | `arm_l` (F_c / F_d / str) | `arm_r` (F_c / F_d / str) | `leg_l` (F_c / F_d / str) | `leg_r` (F_c / F_d / str) | First-Hit / Top-Contact |
+|---|---:|---:|---:|---|---|---|---|---|---|---|---|
+| `tuck` | 109.34 | 15.3 | -13.29 | 37.9 / 54.0 / 1.00 | 21.1 / 47.3 / 1.25 | 13.8 / 19.6 / 1.28 | 10.8 / 9.2 / 1.00 | 10.8 / 9.1 / 1.19 | 10.9 / 11.1 / 1.00 | 10.9 / 11.1 / 1.00 | arm_l+arm_r+leg_l+leg_r / `head` |
+| `spread` | 170.54 | 12.7 | -12.08 | 61.3 / 47.9 / 1.00 | 38.3 / 44.7 / 1.00 | 18.1 / 21.3 / 1.00 | 13.6 / 14.9 / 1.00 | 13.5 / 15.0 / 1.00 | 12.8 / 13.4 / 1.00 | 12.9 / 13.4 / 1.00 | head / `head` |
+| `head_first` | 59.28 | 42.0 | -8.14 | 53.4 / 53.1 / 1.00 | 16.7 / 33.8 / 1.00 | 1.6 / 26.7 / 1.03 | 6.2 / 14.0 / 1.00 | 5.9 / 13.6 / 1.21 | 0.1 / 13.5 / 1.00 | 0.5 / 11.6 / 1.00 | head / `head` |
+| `feet_first` | 66.04 | 36.0 | -8.27 | 7.7 / 56.9 / 0.99 | 18.9 / 34.7 / 1.00 | 13.2 / 28.7 / 1.00 | 7.9 / 15.2 / 1.48 | 8.1 / 15.1 / 1.37 | 13.1 / 13.0 / 1.00 | 13.1 / 13.0 / 1.00 | leg_l+leg_r / `torso` |
+
+- **Which part takes the most in each pose (across all 120 rows, gear sizing):**
+
+  - **`head_first`** (lowest wall peak `59.3 kN` at 50 m/s, longest crush `42 ms`): **`head`** hits first and absorbs **87–90% of direct wall contact** (`7.5 kN` at 20 m/s, `53.4 kN` at 50 m/s) while legs take `0.0–0.5 kN` wall contact. **Helmet is critical.**
+
+  - **`feet_first`** (`66.0 kN` at 50 m/s, `36 ms`): **`leg_l` + `leg_r`** hit first (`3.8 kN` combined at 20 m/s, `26.3 kN` at 50 m/s), followed by **`pelvis`** (highest peak G-load `4,784 G` at 50 m/s) and **`torso`** (`18.9 kN`), cutting direct **`head`** wall contact by **6.9×** (`7.8 kN` vs `53.4 kN`), while arms whip forward to highest tensile strain (`1.37–1.48`). **Kneepads/boots protect first contact; pelvis/head still take high internal decel (`56.9 kN` on 2.18 kg head).**
+
+  - **`tuck`** (wall-breaker `109.3 kN` at 50 m/s, `15.3 ms`): curled limbs hit first (`10.0 ms`) and share load across `head` (`37.9 kN`, 35%), `torso` (`21.1 kN`), `pelvis` (`13.8 kN`), and all four limbs (`10.8–10.9 kN` each); highest wall force per unit head risk.
+
+  - **`spread`** (belly flop, highest wall peak `170.5 kN` at 50 m/s, `12.7 ms`, shortest stopping depth `155 mm`): all 7 parts slam simultaneously (`8.7–9.3 ms`), giving highest direct **`head`** slap (`61.3 kN`) and highest arm G-loads (`4,000 G`).
+
+
+### 4. Moving-Frame Flight (20, 40, 50, 64 m/s, 2.0 s Free Flight vs 0 m/s Rest)
+
+| Speed | Distance (2.0 s) | Shape Diff @ 0.5 s (RMS / Max) | Shape Diff @ 1.0 s (RMS / Max) | Shape Diff @ 2.0 s (RMS / Max) | `inv_max` | `I_self_f64` | Refreshes | Verdict (`< 6 mm`) |
+|---:|---:|---|---|---|---|---:|---:|---|
+| 20 m/s | 40.00 m (exp 40 m) | 0.000 / 0.000 mm | 0.001 / 0.001 mm | **0.001 / 0.002 mm** | 0 | 0 | 256 | **PASS** |
+| 40 m/s | 80.00 m (exp 80 m) | 0.001 / 0.001 mm | 0.001 / 0.002 mm | **0.002 / 0.004 mm** | 0 | 0 | 256 | **PASS** |
+| 50 m/s | 100.00 m (exp 100 m) | 0.001 / 0.001 mm | 0.001 / 0.002 mm | **0.002 / 0.004 mm** | 0 | 0 | 256 | **PASS** |
+| 64 m/s | 128.00 m (exp 128 m) | 0.001 / 0.002 mm | 0.001 / 0.004 mm | **0.003 / 0.008 mm** | 0 | 0 | 256 | **PASS** |
+
+### 5. Post-Substep XPBD Off vs On Delta & Slow-GPU 50 m/s Wall-Hit Frame Time
+
+#### A. What the Body Loses With Post-Substep XPBD Off (vs Step 8 XPBD On)
+
+| Case | Traj RMS Diff | Bounce COM Y (OFF vs ON) | Vol Ratio Min (OFF vs ON) | Vol Mean (OFF vs ON) | Max Stretch (OFF vs ON) | `J_min` (OFF vs ON) |
+|---|---:|---|---|---|---|---|
+| `drop_060` | 6.14 mm | 49.6→186.5 vs 49.5→189.2 mm | 0.9458 vs 0.9457 | 0.9959 vs 0.9958 | 2.615× vs 2.637× | 0.00432 vs 0.02129 |
+| `wall_10ms` | 82.66 mm | 57→120.3 vs 56.3→113.1 mm | 0.7426 vs 0.7416 | 0.9923 vs 0.9920 | 2.586× vs 2.443× | 0.00092 vs 0.01490 |
+| `wall_10ms_jelly` | 445.53 mm | 57.5→119.5 vs 62.4→125.5 mm | 0.3157 vs 0.3166 | 0.9688 vs 0.9680 | 2.566× vs 2.095× | 0.00023 vs 0.00105 |
+
+- **Finding:** Bulk volume preservation is unchanged (`<= 0.001` diff in `vol_min`/`vol_mean`) and `inv_max = 0` holds in both. Turning XPBD off eliminates its artificial `J >= 0.03` boundary stiffening, allowing slightly tighter single-tet compression (`J_min = 0.0009` vs `0.015` on 10 m/s Gummy) and `+6%` (Gummy) to `+22%` (Jelly) larger rebound flop/stretch on violent wall hits; on normal 0.6 m drops the feel difference is negligible (`6.1 mm` RMS, `-2.7 mm` bounce, `-0.8%` stretch).
+
+
+#### B. Slow-GPU (`?gpuLoad=2`, T5 · 30 Hz = 33.3 ms Budget) Frame Time During a 50 m/s Wall Hit (Apple Metal-3)
+
+| Mode | GPU Mult | Flight Frames p50 (GPU) | Impact Frame Peak (GPU) | Impact Frame Peak (Wall) | Budget Ratio (Impact GPU / 33.3 ms) |
+|---|---:|---:|---:|---:|---:|
+| `slow2x_T5_50ms_unsplit_r8` | 2.0× | 25.8 ms | **108.4 ms** | **128.6 ms** | 3.25× |
+| `slow2x_T5_50ms_unsplit_r24` | 2.0× | 26.3 ms | **118.6 ms** | **149.4 ms** | 3.56× |
+| `slow2x_T5_50ms_adaptiveSplit_r16` | 2.0× | 27.3 ms | **206.9 ms** | **271.2 ms** | 6.21× |
+| `fast1x_T5_50ms_adaptiveSplit_r16` | 1.0× | 19.6 ms | **151.7 ms** | **209.7 ms** | 4.55× |
+
+- **Finding:** Flight frames at 50 m/s stay inside the 33.3 ms T5 budget (`25.8–27.3 ms` GPU at 2× slow GPU), while the 1–2 frames of peak 50 m/s wall pancake impact spike to `108.4 ms` GPU (`128.6 ms` wall) unsplit and `206.9 ms` GPU (`271.2 ms` wall) with 5× adaptive impact splitting (`151.7 ms` GPU on 1× Metal-3).
+
+
