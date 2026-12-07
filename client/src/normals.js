@@ -34,17 +34,45 @@ export class SurfaceBuffers {
     // Vertices with (flags === 3) sit on the sharp tear rim between skin and interior.
     this.vertMatMask = new Uint8Array(maxVerts);
     this.weldedVAttr = new Float32Array(maxVerts * 4);
+
+    // Pre-allocated surface strain & wobble buffers (2 floats/vert: [signedStrain, wobbleEnergy])
+    // Computed honestly from simulated triangle area vs rest area — zero vertex displacement.
+    this.restSkinTriArea2 = new Float32Array(maxTris);
+    this.hasRestAreas = false;
+    this.vertStrain = new Float32Array(maxVerts * 2);
+    this._prevStrain = new Float32Array(maxVerts);
+    this._strainWeight = new Float32Array(maxVerts);
+
+    // Pre-allocated per-body bounding stats (up to 4 bodies)
+    this.bodyBounds = [];
+    for (let i = 0; i < 4; i++) {
+      this.bodyBounds.push({
+        count: 0,
+        minX: 0,
+        maxX: 0,
+        minY: 0,
+        maxY: 0,
+        minZ: 0,
+        maxZ: 0,
+        comX: 0,
+        comY: 0,
+        comZ: 0,
+        radiusXZ: 0.14,
+      });
+    }
   }
 
   /**
    * Rebuild material index buffers when TOPOLOGY or TOPO_DIFF changes.
-   * Also updates vertMatMask to mark sharp skin/interior rim vertices.
+   * Also updates vertMatMask to mark sharp skin/interior rim vertices and
+   * caches rest skin triangle areas for zero-cost strain shading.
    * @param {Uint32Array} tri
    * @param {Uint8Array} triMaterial
    * @param {number} nTris
    * @param {number} [nVerts]
+   * @param {Float32Array | null} [restPos]
    */
-  rebuildIndices(tri, triMaterial, nTris, nVerts = this.maxVerts) {
+  rebuildIndices(tri, triMaterial, nTris, nVerts = this.maxVerts, restPos = null) {
     const skinIdx = this.skinIndices;
     const intIdx = this.interiorIndices;
     const matMask = this.vertMatMask;
@@ -78,6 +106,41 @@ export class SurfaceBuffers {
     }
     this.skinIndexCount = si;
     this.interiorIndexCount = ii;
+
+    if (restPos) {
+      this.computeRestSkinAreas(restPos);
+    } else {
+      this.hasRestAreas = false;
+    }
+  }
+
+  /**
+   * Precompute 2 * rest area for every skin triangle from rest_pos (once per topology).
+   * @param {Float32Array} restPos
+   */
+  computeRestSkinAreas(restPos) {
+    const idx = this.skinIndices;
+    const count = this.skinIndexCount;
+    const out = this.restSkinTriArea2;
+    let t = 0;
+    for (let k = 0; k < count; k += 3, t++) {
+      const ao = idx[k] * 3;
+      const bo = idx[k + 1] * 3;
+      const co = idx[k + 2] * 3;
+      const abx = restPos[bo] - restPos[ao];
+      const aby = restPos[bo + 1] - restPos[ao + 1];
+      const abz = restPos[bo + 2] - restPos[ao + 2];
+      const acx = restPos[co] - restPos[ao];
+      const acy = restPos[co + 1] - restPos[ao + 1];
+      const acz = restPos[co + 2] - restPos[ao + 2];
+      const nx = aby * acz - abz * acy;
+      const ny = abz * acx - abx * acz;
+      const nz = abx * acy - aby * acx;
+      out[t] = Math.max(1e-9, Math.hypot(nx, ny, nz));
+    }
+    this.hasRestAreas = true;
+    this._prevStrain.fill(0);
+    this.vertStrain.fill(0);
   }
 
   /**
@@ -135,12 +198,15 @@ export class SurfaceBuffers {
   }
 
   /**
-   * Compute welded positions and per-material smooth normals in place.
+   * Compute welded positions, per-material smooth normals, and honest per-vertex
+   * surface area strain + wobble rate in place (zero allocations).
    * @param {Float32Array} srcPos
    * @param {Uint32Array} weld
    * @param {number} nVerts
+   * @param {number} [dtSec=0.01667]
+   * @param {boolean} [discontinuity=false]
    */
-  updatePositionsAndNormals(srcPos, weld, nVerts) {
+  updatePositionsAndNormals(srcPos, weld, nVerts, dtSec = 1 / 60, discontinuity = false) {
     const wp = this.weldedPos;
     const wc = this.weldCount;
 
@@ -182,14 +248,20 @@ export class SurfaceBuffers {
       }
     }
 
-    // 2. Accumulate area-weighted face normals per material onto weld reps.
+    // 2. Accumulate area-weighted face normals (and honest skin area strain) onto weld reps.
     accumulateMaterialNormals(
       wp,
       weld,
       this.skinIndices,
       this.skinIndexCount,
       this.skinNormals,
-      nVerts
+      nVerts,
+      this.hasRestAreas ? this.restSkinTriArea2 : null,
+      this.vertStrain,
+      this._prevStrain,
+      this._strainWeight,
+      dtSec,
+      discontinuity
     );
     if (this.interiorIndexCount > 0) {
       accumulateMaterialNormals(
@@ -198,9 +270,74 @@ export class SurfaceBuffers {
         this.interiorIndices,
         this.interiorIndexCount,
         this.interiorNormals,
-        nVerts
+        nVerts,
+        null,
+        null,
+        null,
+        null,
+        dtSec,
+        discontinuity
       );
     }
+  }
+
+  /**
+   * Compute per-body bounding box, COM, and XZ footprint radius in one allocation-free scan
+   * over active (non-parked) welded positions.
+   * @param {Uint8Array} bodyArr
+   * @param {Uint16Array} pieceArr
+   * @param {number} nVerts
+   */
+  computeBodyBounds(bodyArr, pieceArr, nVerts) {
+    const bounds = this.bodyBounds;
+    for (let b = 0; b < bounds.length; b++) {
+      const bb = bounds[b];
+      bb.count = 0;
+      bb.minX = Infinity;
+      bb.maxX = -Infinity;
+      bb.minY = Infinity;
+      bb.maxY = -Infinity;
+      bb.minZ = Infinity;
+      bb.maxZ = -Infinity;
+      bb.comX = 0;
+      bb.comY = 0;
+      bb.comZ = 0;
+      bb.radiusXZ = 0.14;
+    }
+    const wp = this.weldedPos;
+    for (let i = 0; i < nVerts; i++) {
+      if (pieceArr[i] === 0xffff) continue;
+      const bid = bodyArr[i];
+      if (bid >= bounds.length) continue;
+      const bb = bounds[bid];
+      const o = i * 3;
+      const x = wp[o];
+      const y = wp[o + 1];
+      const z = wp[o + 2];
+      if (x < bb.minX) bb.minX = x;
+      if (x > bb.maxX) bb.maxX = x;
+      if (y < bb.minY) bb.minY = y;
+      if (y > bb.maxY) bb.maxY = y;
+      if (z < bb.minZ) bb.minZ = z;
+      if (z > bb.maxZ) bb.maxZ = z;
+      bb.comX += x;
+      bb.comY += y;
+      bb.comZ += z;
+      bb.count++;
+    }
+    for (let b = 0; b < bounds.length; b++) {
+      const bb = bounds[b];
+      if (bb.count > 0) {
+        const inv = 1.0 / bb.count;
+        bb.comX *= inv;
+        bb.comY *= inv;
+        bb.comZ *= inv;
+        const rx = 0.5 * (bb.maxX - bb.minX);
+        const rz = 0.5 * (bb.maxZ - bb.minZ);
+        bb.radiusXZ = Math.max(0.06, 0.5 * (rx + rz));
+      }
+    }
+    return bounds;
   }
 }
 
@@ -211,10 +348,38 @@ export class SurfaceBuffers {
  * @param {number} indexCount
  * @param {Float32Array} outNorm
  * @param {number} nVerts
+ * @param {Float32Array | null} [restArea2]
+ * @param {Float32Array | null} [outStrain]
+ * @param {Float32Array | null} [prevStrain]
+ * @param {Float32Array | null} [strainWeight]
+ * @param {number} [dtSec]
+ * @param {boolean} [discontinuity]
  */
-function accumulateMaterialNormals(pos, weld, indices, indexCount, outNorm, nVerts) {
+function accumulateMaterialNormals(
+  pos,
+  weld,
+  indices,
+  indexCount,
+  outNorm,
+  nVerts,
+  restArea2 = null,
+  outStrain = null,
+  prevStrain = null,
+  strainWeight = null,
+  dtSec = 1 / 60,
+  discontinuity = false
+) {
   outNorm.fill(0, 0, nVerts * 3);
-  for (let k = 0; k < indexCount; k += 3) {
+  const doStrain = Boolean(restArea2 && outStrain && prevStrain && strainWeight);
+  if (doStrain) {
+    strainWeight.fill(0, 0, nVerts);
+    for (let i = 0; i < nVerts; i++) {
+      outStrain[i * 2] = 0;
+    }
+  }
+
+  let triIdx = 0;
+  for (let k = 0; k < indexCount; k += 3, triIdx++) {
     const a = indices[k];
     const b = indices[k + 1];
     const c = indices[k + 2];
@@ -234,9 +399,13 @@ function accumulateMaterialNormals(pos, weld, indices, indexCount, outNorm, nVer
     const ny = abz * acx - abx * acz;
     const nz = abx * acy - aby * acx;
 
-    const ra = (weld[a] < nVerts ? weld[a] : a) * 3;
-    const rb = (weld[b] < nVerts ? weld[b] : b) * 3;
-    const rc = (weld[c] < nVerts ? weld[c] : c) * 3;
+    const ria = weld[a] < nVerts ? weld[a] : a;
+    const rib = weld[b] < nVerts ? weld[b] : b;
+    const ric = weld[c] < nVerts ? weld[c] : c;
+
+    const ra = ria * 3;
+    const rb = rib * 3;
+    const rc = ric * 3;
 
     outNorm[ra] += nx;
     outNorm[ra + 1] += ny;
@@ -249,7 +418,29 @@ function accumulateMaterialNormals(pos, weld, indices, indexCount, outNorm, nVer
     outNorm[rc] += nx;
     outNorm[rc + 1] += ny;
     outNorm[rc + 2] += nz;
+
+    if (doStrain) {
+      const restA2 = restArea2[triIdx];
+      if (restA2 > 1e-9) {
+        const curA2 = Math.hypot(nx, ny, nz);
+        const ratio = curA2 / restA2;
+        // Signed log area strain: negative = compressed/squashed, positive = stretched
+        let s = ratio > 0.25 ? Math.log(ratio) : -1.386;
+        if (s < -1.0) s = -1.0;
+        else if (s > 1.0) s = 1.0;
+        const w = restA2;
+        outStrain[ria * 2] += s * w;
+        strainWeight[ria] += w;
+        outStrain[rib * 2] += s * w;
+        strainWeight[rib] += w;
+        outStrain[ric * 2] += s * w;
+        strainWeight[ric] += w;
+      }
+    }
   }
+
+  const safeDt = Math.max(0.004, Math.min(0.05, dtSec || 1 / 60));
+  const wobbleDecay = Math.exp(-safeDt / 0.14);
 
   // Normalize weld representatives and scatter to welded members.
   for (let i = 0; i < nVerts; i++) {
@@ -269,6 +460,20 @@ function accumulateMaterialNormals(pos, weld, indices, indexCount, outNorm, nVer
       outNorm[o + 1] = 1;
       outNorm[o + 2] = 0;
     }
+
+    if (doStrain) {
+      const w = strainWeight[i];
+      const s = w > 1e-10 ? outStrain[i * 2] / w : 0;
+      outStrain[i * 2] = s;
+      if (discontinuity) {
+        outStrain[i * 2 + 1] = 0;
+      } else {
+        const rate = Math.abs(s - prevStrain[i]) / safeDt;
+        const instantWobble = Math.min(1.0, rate * 0.22);
+        outStrain[i * 2 + 1] = Math.max(outStrain[i * 2 + 1] * wobbleDecay, instantWobble);
+      }
+      prevStrain[i] = s;
+    }
   }
   for (let i = 0; i < nVerts; i++) {
     const r = weld[i] < nVerts ? weld[i] : i;
@@ -278,6 +483,10 @@ function accumulateMaterialNormals(pos, weld, indices, indexCount, outNorm, nVer
       outNorm[io] = outNorm[ro];
       outNorm[io + 1] = outNorm[ro + 1];
       outNorm[io + 2] = outNorm[ro + 2];
+      if (doStrain) {
+        outStrain[i * 2] = outStrain[r * 2];
+        outStrain[i * 2 + 1] = outStrain[r * 2 + 1];
+      }
     }
   }
 }

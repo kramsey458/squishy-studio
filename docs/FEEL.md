@@ -1,0 +1,110 @@
+# Squishy Studio — Feel Targets & Engineering Specification
+
+This document translates the owner's goal (*"make the physics tangible and visceral ... the physics must feel impactful and really WOW the user with Boop"*) into concrete moments, script-measurable numbers, ranked requests for the physics/server milestone, and open decisions for the orchestrator.
+
+**Honesty rule:** Boop's on-screen shape is always the simulated surface (`SNAPSHOT.pos`, welded across intact seams). The client never displaces rendered vertices to fake squash or stretch. Visceral weight comes from honest physics deformation amplified by light, shading, contact grounding, directional camera physics, micro-timing, pooled contact matter, reactive audio, and Boop's face.
+
+---
+
+## 1. What "Tangible and Visceral" Means: Nine Key Moments
+
+1. **The drop and the slam:** Falling Boop accelerates toward the floor, braces its face in the final fraction of a second, tightens its contact shadow as height drops to zero, compresses into a wide belly-out pancake at impact with a deep low-end thump + wet slap, directional camera kick into the floor, a subtle dust/droplet skirt, floor ring/splat mark, and a 1–2 frame impact hold on heavy slams.
+2. **The squash under a weight:** Under a heavy prop (crate, bowling ball, or T2 weight plate), Boop bulges laterally with near-constant volume, its contact shadow widens to match the footprint, compressed creases deepen in colour/sheen, its face grimaces/strains, and when the weight lifts it rebounds smoothly back to upright.
+3. **The grab and the stretch:** Grabbing a limb or cheek feels immediate and meaty — the cursor has zero lag, the picked neighbourhood pulls out smoothly without teleporting or oscillating, stretched skin lightens subtly under tension, `tear_progress` ramps a live rubbery stick-slip creak and worried squinting face as the limit approaches.
+4. **The snap back:** Releasing a hard stretch (or cancelling) whips the limb back into the torso with unmistakable elastic recoil — a short whoosh, traveling surface sheen along the ripple, and a brief body jiggle.
+5. **The throw and the wall hit:** Flinging Boop transfers pointer intent cleanly into a fast arc with a speed wake trail, air whoosh, gentle camera lead-follow, and pre-impact face bracing; hitting a wall delivers a crisp lateral pancake squash against the plane, wall-normal camera recoil, directional splat/dust burst, panel-resonant smack, and a dazed tumble.
+6. **The wobble that follows:** After every slam or wall hit, Boop does not freeze dead like wet clay (unless in Dough). Traveling ripples visibly cross the head, belly, and limbs, highlighted by a strain-rate sheen while the contact shadow pulses subtly until Boop settles and gets up.
+7. **The tear:** As tension crosses the limit, stress whitening (`VERTEX_ATTR.damage`) peaks right before the seam splits; the split fires a wet granular rip + pop, an area-scaled burst of skin/interior droplets along the tear normal, a crisp interior foam/gummy face with sharp rim normals, a directional camera jolt, and a shock wince on Boop's face.
+8. **The heal:** Reassembly sweeps cleanly up Boop's silhouette with converging teal sparkles, an upward harmonic chime, and a brief joyful relief expression (`^ ^`) covering the topology rebuild.
+9. **A prop hit:** Throwing a ball, crate, or bowling ball into Boop (or swinging the bat) reads as real mass exchange — a crisp material-specific knock + soft-body thump, sparks/dust oriented along the hit normal, visible local indentation and deflection on Boop, and a reactive flinch.
+
+---
+
+## 2. Measurable Feel Targets
+
+Every target below can be computed automatically from simulation data (`SNAPSHOT` positions/events, `METRICS`, `boop.npz` rest pose) or client test probes (`performance.now()`, `OfflineAudioContext`, `window.__squishy`).
+
+Reference character: Boop standing height $H_0 = 0.400\text{ m}$, mass $m = 5.76\text{ kg}$, room $x \in [-1.2, 1.2]$, $y \in [0, 1.5]$, $z \in [-0.8, 0.8]$.
+
+### 2.1 Simulation / Physics Feel Targets
+
+| Moment | Metric | Target | How to Measure & Data Source |
+|---|---|---|---|
+| **Drop & slam** (1.0 m drop, T1) | Peak vertical squash $(H_0 - H_{\min}) / H_0$ | Jelly: **35–55%**; Gummy: **22–38%**; Rubber: **14–26%**; Dough: **12–24%** | Compute $\min_t (\max_v y_v(t) - \min_v y_v(t))$ from `SNAPSHOT.pos` over `[t_impact, t_impact + 0.25 s]`. |
+| **Drop & slam** | Peak lateral bulge $W_{\max} / W_0$ (volume honesty) | **1.15–1.45×** (Jelly/Gummy), with `volume_ratio` in **[0.95, 1.05]** at rest | Bounding XZ span from `SNAPSHOT.pos` and `METRICS.volume_ratio`. |
+| **Drop & slam** | First rebound height (COM rise above rest COM) | Jelly: **8–22%** of drop; Gummy: **6–18%**; Rubber: **18–35%**; Dough: **< 5%** | Track COM $y(t)$ from `SNAPSHOT.pos` over `[t_impact, t_impact + 0.6 s]`. |
+| **Squash under weight** (10× mass, T2) | Peak compression share & recovery time | Compression **23–60%** by preset (M0 T2: Jelly 59%, Gummy 43%, Rubber 30%, Dough 23%); recovers to $\ge 90\%$ height within **0.50 s** of lift | Vertical span of `SNAPSHOT.pos` during hold and post-lift window; `METRICS.depth_mm < 5.0`. |
+| **Grab & stretch** | Peak limb stretch ratio under hard pull (before tear) | **1.45–2.20×** rest limb length (stays below 3.5× DAT safety bound) | Distance from pinned/core centroid to grabbed vertex in `SNAPSHOT.pos` vs `TOPOLOGY.rest_pos`. |
+| **Snap back** | Recoil peak tip speed & overshoot | Peak return speed $\ge \mathbf{2.5\text{ m/s}}$; at least **1** visible overshoot past rest length on Jelly/Gummy/Rubber | Vertex velocity $(p(t) - p(t-\Delta t))/\Delta t$ from consecutive `SNAPSHOT.pos` after release tick. |
+| **Throw & wall hit** (T3, 8.5 m/s) | Wall compression, contact fidelity & bounce | Lateral compression along impact normal **25–50%**; **1–3** wall/floor bounces; `depth_mm < 5.0`, `i_self == 0` | Span along impact normal from `SNAPSHOT.pos`; `METRICS.depth_mm`, `METRICS.i_self`; count `impact` events with `b` in walls `{2,3,4,5}`. |
+| **Wobble that follows** | Visible oscillation cycles & decay time to 10% | Jelly: **4–8 cycles**, decay **0.9–1.8 s**; Gummy: **2–5 cycles**, decay **0.5–1.1 s**; Rubber: **2–4 crisp cycles**, decay **0.4–0.9 s**; Dough: **0–1 cycle**, decay **< 0.35 s** | Zero-crossings of $(H(t) - H_{\text{rest}})$ with peak-to-peak $> 4\text{ mm}$ (1% of $H_0$) and envelope time to $10\%$ of peak amplitude in `SNAPSHOT.pos`. |
+| **Tear** | Pre-tear warning + clean energy jump | `tear_progress` ramps monotonically through `[0.5, 1.0]` for $\ge 120\text{ ms}$ before split; KE ratio across tear **< 3.0**; `tear` event carries `magnitude` (area) $> 0$ and unit `vec` | Inspect `BodyRecord.tear_progress`, `EVENT_TYPE.TEAR`, and `METRICS.ke` on `t_tear - 1` vs `t_tear + 1`. |
+| **Heal** | Clean snap & state restore | `EVENT_TYPE.HEAL` + `SNAP_FLAG.DISCONTINUITY` on rebuild tick; `n_pieces == 1`; rest volume within **2%** | Inspect `SNAPSHOT` flags, `BodyRecord.n_pieces`, and `METRICS.volume_ratio`. |
+| **Prop hit** | Impulse transfer & deflection | `impact` + `prop_impact` emitted on contact tick; Boop COM velocity change $\Delta v \ge 0.4\text{ m/s}$ for bowling ball at 4 m/s; `depth_prop_mm < 5.0` | Inspect `EVENT_TYPE.IMPACT` / `PROP_IMPACT`, COM delta from `SNAPSHOT.pos`, `METRICS.depth_prop_mm`. |
+
+### 2.2 Client Response & Perception Targets
+
+| Signal | Target | How to Measure & Data Source |
+|---|---|---|
+| **Impact-to-audio latency** | **$\le 20\text{ ms}$** from `SNAPSHOT` receipt to Web Audio transient peak (attack 1.5–4 ms) | Compare `snap.recvMs` vs `AudioContext` scheduling time + attack ramp in `SoundSynth._playImpact` (verified in unit test & offline render onset). |
+| **Impact-to-camera response** | **First rendered frame** ($\le 16.7\text{ ms}$ on 60 Hz GPU) shows non-zero directional displacement along `-normal` | Sample `CameraFeelRig` displacement at `t = 16.7 ms` after `onEvent(impact)` (unit test + `window.__squishy.getFeelState()`). |
+| **Audio loudness vs impulse** | Strictly monotonic: RMS rises by **$\ge 6\text{ dB}$** from light tap ($0.2\text{ N}\cdot\text{s}$) to hard slam ($10\text{ N}\cdot\text{s}$); global peak **$< 0\text{ dBFS}$** (target $\le -0.5\text{ dBFS}$), **0 NaN** | `OfflineAudioContext` sweep across `[0.15, 0.8, 3.0, 10.0] N·s` in `runOfflineAudioRenderTest()` measuring per-window RMS and peak. |
+| **Particle & decal scaling** | Monotonic burst count from **4–6** (light tap) up to **28–42** (max slam); pool size strictly bounded across 1,000 impacts (zero growth, zero heap churn) | Unit test firing 1,000 `impact` events into `ParticlePool`, `ShockwavePool`, and `ImpactDecalPool`. |
+| **Hit-stop latency safety** | **0 ms** whenever pointer is acting or any body has `BODY_FLAG.GRABBED`; **22–42 ms** max on heavy ungrabbed impacts ($\text{strength} \ge 0.62$); cooldown $\ge 350\text{ ms}$ | Unit test asserting `HitStopController` returns `0` under drag/grab and stays $\le 42\text{ ms}$ on heavy slams; E2E latency probe stays $\le 60\text{ ms}$ p50 / $\le 90\text{ ms}$ p95. |
+| **Contact shadow grounding** | Opacity rises monotonically as floor clearance $h \to 0$ (e.g. $h = 0.8\text{ m} \Rightarrow \le 0.14$, $h = 0\text{ m} \Rightarrow \ge 0.52$); shadow footprint tracks body XZ radius | Unit test on `computeContactShadowParams()` and visual check on `filmstrip_feel_reel.png`. |
+| **Face anticipation & recovery** | Pre-impact brace triggers when $0 < \text{TTI} < 0.24\text{ s}$ and closing speed $> 2.0\text{ m/s}$; crisp flinch within 1–2 frames of hit; dazed recovery after heavy hit ($\text{strength} \ge 0.65$) | Unit test on `BuddyFaceController` + visual inspection of before/at/after tiles in `filmstrip_feel_reel.png`. |
+| **Reduced-motion compliance** | `prefers-reduced-motion: reduce` sets camera kick, FOV pull, hit-stop, and vignette flash to **0** while keeping shadow, strain shading, and audio intact | Unit test + `window.__squishy.setFeelSettings({ reducedMotion: true })`. |
+| **Real-GPU performance budget (defaults ON)** | Client frame time p95 **$\le 16.7\text{ ms}$**; input latency p50 **$\le 60\text{ ms}$**, p95 **$\le 90\text{ ms}$**; **0** console errors | Playwright gate run (`harness.py --headed`) on RTX 4080 SUPER once real server is up. |
+
+---
+
+## 3. Requests to the Physics Side (Ranked for Next Milestone)
+
+Constraints respected: `dt = 1/300 s` (5 substeps/frame), `K = 10` passes on Jelly & Gummy (Rubber & Dough need higher `K` and are at risk on the 10 ms frame budget), impact frames are the most expensive (DAT refresh bursts), wire protocol v1 is locked.
+
+### Rank 1 — Accurate, Rich `impact` and `prop_impact` Event Emission
+- **What:** Emit `EVENT_TYPE.IMPACT` (type 1) and `EVENT_TYPE.PROP_IMPACT` (type 11) with true substep-summed impulse in $\text{N}\cdot\text{s}$ (`magnitude`), impulse-weighted world contact position (`pos`), unit outward surface normal pointing into the soft body (`vec`), accurate normal+tangential closing speed in $\text{m/s}$ (`param`), and exact party codes (`a`, `b` distinguishing floor `0x10000000`, ceiling `0x10000001`, walls `0x10000002..5`, props `0x20000000 | id`, and soft pieces `0x30000000 | ...`). Keep `HELLO.impact_min = 0.02 N·s`.
+- **Why:** The entire client feel layer — directional camera kick, sub-bass thump vs wet slap audio mix, normal-oriented dust/droplets, wall/floor splat decals, hit-stop threshold, and face flinch/daze — is driven 100% by these event fields. Noisy or unit-uncalibrated impulses make light taps feel like bombs or heavy slams feel flat.
+- **How to verify:** Headless test dropping Boop from 0.2 m, 1.0 m, and launching at 8.5 m/s into wall `x = +1.2`: assert `impact` fires on the contact tick, `vec` agrees with plane normal within 5°, `magnitude` scales monotonically with impact momentum ($\approx m\Delta v$), and `param` matches pre-impact speed within 20%.
+
+### Rank 2 — Wobblier, Juicier Material Tuning for Jelly & Gummy (and Honest Fate of Rubber/Dough)
+- **What:** Keep damping at `0 /s` on Jelly and Gummy (M0 showed `0 /s` already passes and gives cleaner wobble). Test nudging Poisson ratio from `0.40` toward `0.43–0.44` (higher bulk-to-shear ratio = fuller, juicier lateral bulge on squash) and confirm Jelly's Young's modulus (`20–25 kPa`) yields $\ge 4$ visible wobble cycles after a 1 m drop instead of settling in `0.42 s` (M0 T1 lying drop). If Rubber (`200 kPa`) or Dough (`400 kPa`) cannot pass the frame budget even after M0 attempt 2, consider softening Rubber to `140–160 kPa` (still clearly snappier than Gummy's `80 kPa` while needing fewer iterations) or honestly dropping whichever preset misses its gate.
+- **Why:** In M0 T1, the lying drop wobble ended in `0.42 s` due to implicit-Euler numerical damping at `dt = 1/300 s`. Since Jelly and Gummy are the two guaranteed-passing presets, making Jelly unmistakably wobbly and Gummy distinctly chewy is the single highest-leverage physics feel win.
+- **How to verify:** Run T1 drop script measuring peak squash %, lateral bulge ratio, first bounce height, and wobble cycle count/decay time against §2.1 targets, plus M0 convergence & `sim_p99` gates.
+
+### Rank 3 — Strong, Responsive Grab Spring & Clean Throw Release Assist
+- **What:** Tune the grab spring stiffness to the highest value that passes the §7 spring gate, with a well-shaped Gaussian rest-space neighbourhood radius (~6–8 cm) so pulling a limb stretches the whole limb organically instead of tenting 3 vertices. On release, compute the 3-tick release velocity (`§3.1`) cleanly up to `speed_cap = 8.5 m/s` and avoid damping it on the release tick; optionally ensure cursor depth-plane drags don't lose velocity if the user releases 1 tick after stopping mouse movement (peak of last 3 ticks vs finite difference).
+- **Why:** Grab-and-throw is the #1 loop in a physics toy sandbox. If the grab spring is mushy or throws drop speed on release, Boop never hits walls fast enough to trigger the best slams.
+- **How to verify:** Scripted grab-pull-release test: assert limb stretches $\ge 1.5\times$ before release, release COM speed reaches $\ge 75\%$ of target velocity up to `8.5 m/s`, and `I_self == 0` throughout.
+
+### Rank 4 — Targeted Adaptive `K_burst` Within the Impact Frame Budget
+- **What:** Use `K_base = 10` for idle/flight and engage `K_burst` (e.g. `14–16`, pending M0 `burst` grid) strictly on high-energy impact frames (`max_speed > 3.5 m/s` in contact, heavy prop contact, or active tear commit) — paired with M0 attempt 2 (`frame_velocity = "midrange"`) so impact frames stay under `sim_p99 <= 12 ms`.
+- **Why:** Impact frames are both the most visually scrutinized frames (peak squash right against the wall/floor) and the ones where low `K` causes visible penetration or damped rebound.
+- **How to verify:** M0/M1 `burst` sweep on T2 and T3 confirming `depth < 5 mm`, `I_self == 0`, one-frame error $\le 3\text{ mm}$, and `sim_p99 <= 12 ms`.
+
+### Rank 5 — Alive Pose Rig & Expressive State Transitions (`EVENT_TYPE.STATE`)
+- **What:** Drive `BodyRecord.state` (`0..10`), `BODY_FLAG.POSE_ACTIVE`, `BODY_FLAG.GRABBED`, `BODY_FLAG.SUPPORT`, and `EVENT_TYPE.STATE` transitions cleanly from live physics:
+  - Drop pose weights to `0` (`limp`/`flinch`/`dazed`) on impacts above `2.5 N·s`, fast throws (`core_speed > 3.0 m/s` -> `airborne`), or tears, so Boop ragdolls honestly through the tumble.
+  - Transition `flinch (3)` -> `dazed (4)` for ~0.8–1.2 s after heavy slams (`> 5 N·s`), then ramp pose weights smoothly up during `get_up (5)` once settled (`core_speed < 0.25 m/s` and touching support), ending with a brief `happy (10)` chirp after `heal` or gentle patting.
+- **Why:** The client face and voice chirps already support all 11 states; timely ragdoll-to-recovery transitions make Boop feel alive rather than a rigid mannequin or permanently dead blob.
+- **How to verify:** Headless T1/T3 state-trace test asserting `airborne -> flinch -> dazed -> get_up -> idle` sequence on a 8.5 m/s wall slam and upright recovery within `2.0 s` (T1).
+
+### Rank 6 — Smooth `tear_progress` & Localized `VERTEX_ATTR.damage` Telegraphing
+- **What:** Stream smooth, rising `BodyRecord.tear_progress` (0 to 1+) and update `VERTEX_ATTR` `damage` (up to 10 Hz) on vertices around high-stretch tets well before the split threshold (starting around 40% of tear stretch), and emit accurate `tear` (`magnitude` = new area in $\text{m}^2$, `vec` = split normal) and `sliver` (`vec` = mean velocity, `magnitude` = volume) events.
+- **Why:** Stress whitening + escalating creak audio + squinting worried face build tactile tension right before a tear pops.
+- **How to verify:** Pin-and-pull test asserting `tear_progress` crosses `0.3`, `0.6`, `0.9` on separate ticks before `EVENT_TYPE.TEAR` and `vattr[:, 3]` rises locally around the pulled seam.
+
+### Rank 7 — Silky `set_time_scale` Slow Motion & Expressive Prop Mass/Restitution
+- **What:** Keep `set_time_scale` smooth down to `0.15–0.25×` (substep accumulator per §1.4) so wobbles and wall squashes can be savoured in slow-mo; tune MuJoCo prop masses and restitution within the explicit coupling bound ($\sqrt{k_{\text{total}}/m_{\text{prop}}}\,\Delta t < 0.5$) so the bouncy ball rebounds briskly while the bowling ball feels unmistakably heavy.
+- **Why:** Contrasting light/bouncy props against heavy crushing props doubles the tactile variety of the room.
+- **How to verify:** T5 prop suite checking `depth_prop_mm < 5 mm`, zero energy gain at rest, and distinct Boop COM impulse per prop kind.
+
+---
+
+## 4. Requests to the Orchestrator
+
+1. **No protocol v1 change required right now.** Everything in Part B works cleanly inside the locked v1 protocol by combining `impact`/`prop_impact`/`tear`/`sliver`/`heal` events with client-derived vertex strain, COM velocity, surface proximity, and local replay buffering.
+2. **Optional future v1-compatible extension (low priority, defer unless needed):** If multi-body or multi-piece scenes later benefit from exact server-side COM velocity or per-piece mass (for more accurate piece-size audio pitch and motion trails on detached limbs), those can be added cleanly as a trailing `SNAPSHOT` extension section (§1.5 rule 2) without changing the protocol version byte. Not blocking.
+3. **Decision needed after M0 GPU timing finishes:** Confirm whether Rubber and Dough stay in `HELLO.presets` (potentially with Rubber softened slightly if needed) or are trimmed to the presets that pass `sim_p99 <= 10 ms`. The client adapts automatically to `HELLO.presets`.
+4. **Decision on client-side micro hit-stop & instant slow-mo replay:** Part B implements a latency-safe 22–42 ms client-side impact hold (strictly disabled while dragging/acting and under `prefers-reduced-motion`) plus an opt-in local 0.25× replay of the last heavy impact (`L` key / Settings button, cancelled immediately on any pointer action). Confirm during real-GPU playtesting whether the default hit-stop duration feels punchy or should be tuned lighter/stronger.
+5. **Real-GPU E2E gate verification owed:** Once `runs/BENCH_ACTIVE` clears and the real server is ready, run `harness.py --headed` on the RTX 4080 SUPER with the feel layer defaults ON to verify real-GPU frame time p95 $\le 16.7\text{ ms}$, input latency p50 $\le 60\text{ ms}$ / p95 $\le 90\text{ ms}$, and visual filmstrip quality on live physics.

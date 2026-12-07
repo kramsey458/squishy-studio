@@ -113,6 +113,15 @@ export class HudController {
     this.setAudioVolumeSlider = document.getElementById("set-audio-volume");
     this.setAudioValEl = document.getElementById("set-audio-val");
 
+    this.feelIntensitySlider = document.getElementById("set-feel-intensity");
+    this.feelValEl = document.getElementById("set-feel-val");
+    this.cameraShakeCheck = document.getElementById("set-camera-shake");
+    this.reducedMotionCheck = document.getElementById("set-reduced-motion");
+    this.replayHitBtn = document.getElementById("btn-replay-hit");
+    this.impactVignette = document.getElementById("impact-vignette");
+    this._lastVignetteOpacity = -1;
+    this._lastVignetteTear = false;
+
     this.worldStateBar = document.getElementById("world-state-bar");
     this.badgeGravity = document.getElementById("badge-gravity");
     this.badgeSlowMo = document.getElementById("badge-slowmo");
@@ -231,6 +240,20 @@ export class HudController {
       this.cb.onAudioUnlock?.();
     });
 
+    this.feelIntensitySlider?.addEventListener("input", (ev) => {
+      const val = Number(ev.target.value) / 100;
+      this.cb.onFeelIntensity?.(val);
+    });
+    this.cameraShakeCheck?.addEventListener("change", (ev) => {
+      this.cb.onCameraShake?.(Boolean(ev.target.checked));
+    });
+    this.reducedMotionCheck?.addEventListener("change", (ev) => {
+      this.cb.onReducedMotion?.(Boolean(ev.target.checked));
+    });
+    this.replayHitBtn?.addEventListener("click", () => {
+      this.cb.onReplayHit?.();
+    });
+
     this.connModalBtn?.addEventListener("click", () => {
       if (this.modalAction === "take_control") {
         this.cb.onTakeControl();
@@ -264,6 +287,47 @@ export class HudController {
     if (this.audioUnlockHint) {
       this.audioUnlockHint.classList.toggle("hidden", info.unlocked);
     }
+  }
+
+  /**
+   * Synchronize Impact Feel controls in the Settings drawer.
+   * @param {{ intensity: number, cameraShake: boolean, reducedMotion: boolean, hasReplayClip?: boolean, replayPlaying?: boolean }} info
+   */
+  applyFeelState(info) {
+    if (!info) return;
+    const pct = Math.round(Math.max(0, Math.min(1.5, info.intensity)) * 100);
+    if (this.feelIntensitySlider && Number(this.feelIntensitySlider.value) !== pct) {
+      this.feelIntensitySlider.value = String(pct);
+    }
+    if (this.feelValEl) {
+      this.feelValEl.textContent = pct === 0 ? "Off" : `${pct}%`;
+    }
+    if (this.cameraShakeCheck) {
+      this.cameraShakeCheck.checked = Boolean(info.cameraShake);
+    }
+    if (this.reducedMotionCheck) {
+      this.reducedMotionCheck.checked = Boolean(info.reducedMotion);
+    }
+    if (this.replayHitBtn) {
+      this.replayHitBtn.disabled = !info.hasReplayClip;
+      this.replayHitBtn.classList.toggle("active", Boolean(info.replayPlaying));
+      this.replayHitBtn.textContent = info.replayPlaying ? "Replaying 0.25\u00d7..." : "Replay Last Hit (L)";
+    }
+  }
+
+  /**
+   * Update peripheral impact vignette pulse without DOM thrash.
+   * @param {number} opacity
+   * @param {boolean} isTear
+   */
+  updateImpactVignette(opacity, isTear) {
+    if (!this.impactVignette) return;
+    const op = opacity > 0.004 ? Number(opacity.toFixed(3)) : 0;
+    if (op === this._lastVignetteOpacity && isTear === this._lastVignetteTear) return;
+    this._lastVignetteOpacity = op;
+    this._lastVignetteTear = isTear;
+    this.impactVignette.style.opacity = String(op);
+    this.impactVignette.classList.toggle("tear", Boolean(isTear));
   }
 
   /** @param {boolean} visible */
@@ -761,12 +825,13 @@ export class HudController {
     const t = state.getTimingSummary();
     const st = state.stats;
     const vfx = scene.vfx?.getStats();
+    const rs = scene.getRenderStats ? scene.getRenderStats() : null;
     const lines = [
       `Frame: ${state.drawnFrame}  Epoch: ${state.topoEpoch}`,
       `Mesh: ${state.nVerts} verts, ${state.nTris} tris (${(scene.surfaceBuffers?.interiorIndexCount || 0) / 3} interior)`,
-      `Client: ${t.fps.toFixed(1)} FPS | p50 ${t.frameMsP50.toFixed(1)} ms | p95 ${t.frameMsP95.toFixed(1)} ms`,
+      `Client: ${t.fps.toFixed(1)} FPS | p50 ${t.frameMsP50.toFixed(1)} ms | p95 ${t.frameMsP95.toFixed(1)} ms | draws=${rs?.drawCalls ?? "-"}`,
       `Latency: p50 ${t.latencyMsP50.toFixed(1)} ms | p95 ${t.latencyMsP95.toFixed(1)} ms (n=${t.latencySamples})`,
-      `VFX: particles=${vfx?.activeParticles ?? 0} | shockwaves=${vfx?.activeShockwaves ?? 0} | grav=${this.gravityMode} | scale=${this.timeScale.toFixed(2)}x`,
+      `VFX: particles=${vfx?.activeParticles ?? 0} (pk ${vfx?.peakActiveParticles ?? 0}) | decals=${vfx?.activeDecals ?? 0} | rings=${vfx?.activeShockwaves ?? 0} | scale=${this.timeScale.toFixed(2)}x`,
     ];
     if (st) {
       lines.push(

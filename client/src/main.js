@@ -47,6 +47,7 @@ const camParam = params.get("cam") || "default";
 const uiParam = params.get("ui");
 const debugParam = params.get("debug");
 const wsParam = params.get("ws");
+const feelParam = params.get("feel");
 
 const defaultWsUrl = `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.host}/ws`;
 const wsUrl = wsParam || defaultWsUrl;
@@ -55,6 +56,11 @@ const canvas = document.getElementById("viewport");
 const state = new ClientState();
 const studioScene = new StudioScene(canvas);
 studioScene.setCameraPreset(camParam);
+if (feelParam === "0" || feelParam === "false") {
+  studioScene.setFeelSettings({ intensity: 0.0 }, false);
+} else if (feelParam === "1" || feelParam === "true") {
+  studioScene.setFeelSettings({ intensity: 1.0, cameraShake: true }, false);
+}
 
 let connection;
 let inputCtrl;
@@ -93,6 +99,18 @@ hud = new HudController({
   onAudioUnlock() {
     audio.unlockFromGesture();
   },
+  onFeelIntensity(val) {
+    studioScene.setFeelSettings({ intensity: val });
+  },
+  onCameraShake(on) {
+    studioScene.setFeelSettings({ cameraShake: on });
+  },
+  onReducedMotion(on) {
+    studioScene.setFeelSettings({ reducedMotion: on });
+  },
+  onReplayHit() {
+    studioScene.triggerImpactReplay(state);
+  },
   onTakeControl() {
     audio.unlockFromGesture();
     connection.takeControl();
@@ -112,6 +130,12 @@ hud.applyAudioState({
   muted: audio.muted,
   volume: audio.volume,
 });
+
+studioScene.onFeelChange = (info) => {
+  hud.applyFeelState(info);
+  audio.feelIntensity = info.intensity;
+};
+studioScene._emitFeelState();
 
 if (uiParam === "0" || uiParam === "false") {
   hud.setUiVisible(false);
@@ -180,6 +204,8 @@ inputCtrl = new InputController({
       connection.sendCommand({ cmd: "reset" }).catch(() => {});
     } else if (action === "toggle_mute") {
       audio.toggleMute();
+    } else if (action === "replay_hit") {
+      studioScene.triggerImpactReplay(state);
     } else if (action === "preset") {
       const exists = (state.hello?.presets || []).some((p) => p.id === arg);
       if (exists) {
@@ -261,6 +287,18 @@ window.__squishy = {
   },
   getVfxStats() {
     return studioScene.vfx.getStats();
+  },
+  getFeelState() {
+    return studioScene.getFeelState();
+  },
+  setFeelSettings(partial) {
+    studioScene.setFeelSettings(partial, false);
+  },
+  triggerImpactReplay() {
+    return studioScene.triggerImpactReplay(state);
+  },
+  getRenderStats() {
+    return studioScene.getRenderStats();
   },
   getHudState() {
     return {
@@ -352,7 +390,8 @@ function animate(nowMs) {
   if (frame) {
     studioScene.updateFromFrame(state, frame);
     hud.updateFromSnapshotWorld(frame.gravity, frame.timeScale);
-    audio.updateBodies(frame.bodies, frame.dtSec);
+    hud.updateImpactVignette(studioScene.vignette.opacity, studioScene.vignette.isTear);
+    audio.updateBodies(frame.bodies, frame.dtSec, studioScene.derivedComSpeed);
   }
   studioScene.render();
   if (hud.debugOn && ++debugTick % 6 === 0) {

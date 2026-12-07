@@ -4,8 +4,10 @@
  * rings, blade slash trails, and heal/busy transitions directly.
  */
 
-export const MAX_PARTICLES = 192;
-export const MAX_SHOCKWAVES = 8;
+import { computeImpactParticleCount } from "./feel_logic.js";
+
+export const MAX_PARTICLES = 256;
+export const MAX_SHOCKWAVES = 14;
 export const MAX_BLADE_POINTS = 28;
 
 export const PARTICLE_KIND = Object.freeze({
@@ -14,6 +16,9 @@ export const PARTICLE_KIND = Object.freeze({
   HEAL: 2,
   PROP: 3,
   TOOL: 4,
+  IMPACT_DUST: 5,
+  IMPACT_DROP: 6,
+  SPEED_STREAK: 7,
 });
 
 /** Deterministic Mulberry32 PRNG for reproducible particle bursts. */
@@ -76,6 +81,7 @@ export class ParticlePool {
     this.rng = makeRng(seed);
     this.cursor = 0;
     this.activeCount = 0;
+    this.peakActiveCount = 0;
     this.totalSpawned = 0;
 
     this.active = new Uint8Array(capacity);
@@ -98,10 +104,6 @@ export class ParticlePool {
     this.activeCount = 0;
   }
 
-  /**
-   * Allocate the next free slot, stealing the oldest ring slot if full (zero allocation).
-   * @returns {number}
-   */
   _allocSlot() {
     const cap = this.capacity;
     for (let k = 0; k < cap; k++) {
@@ -110,6 +112,9 @@ export class ParticlePool {
         this.cursor = (idx + 1) % cap;
         this.active[idx] = 1;
         this.activeCount++;
+        if (this.activeCount > this.peakActiveCount) {
+          this.peakActiveCount = this.activeCount;
+        }
         this.totalSpawned++;
         return idx;
       }
@@ -404,6 +409,144 @@ export class ParticlePool {
       hexToRgbInto(i % 2 === 0 ? hexA : hexB, this.color, o3);
     }
     return count;
+  }
+
+  /**
+   * Spawn a normal-oriented radial dust skirt + preset-tinted jelly/gummy droplet burst
+   * on an `impact` or `prop_impact` event, strictly scaled by strength & feel intensity.
+   *
+   * @param {number[]} pos Contact world position
+   * @param {number[]} normal Unit contact normal pointing away from the surface
+   * @param {number} strength Normalized impact strength [0, 1]
+   * @param {number} speed Relative contact speed m/s
+   * @param {number} [skinHex=0xff7f5c]
+   * @param {number} [presetId=1]
+   * @param {number} [intensity=1.0]
+   * @param {boolean} [isProp=false]
+   * @returns {number} count spawned
+   */
+  spawnImpactBurst(
+    pos,
+    normal,
+    strength,
+    speed = 2.0,
+    skinHex = 0xff7f5c,
+    presetId = 1,
+    intensity = 1.0,
+    isProp = false
+  ) {
+    const count = computeImpactParticleCount(strength, intensity, isProp);
+    if (count <= 0 || !pos) return 0;
+
+    let nx = normal ? Number(normal[0]) || 0 : 0;
+    let ny = normal ? Number(normal[1]) || 0 : 1;
+    let nz = normal ? Number(normal[2]) || 0 : 0;
+    const nl = Math.hypot(nx, ny, nz);
+    if (nl > 1e-5) {
+      nx /= nl;
+      ny /= nl;
+      nz /= nl;
+    } else {
+      nx = 0;
+      ny = 1;
+      nz = 0;
+    }
+
+    buildTangentBasis(nx, ny, nz, this._basis);
+    const tx = this._basis[0];
+    const ty = this._basis[1];
+    const tz = this._basis[2];
+    const bx = this._basis[3];
+    const by = this._basis[4];
+    const bz = this._basis[5];
+
+    // Jelly throws more droplets; Dough throws dusty crumbs; props throw crisp sparks/dust
+    const dropletFrac = isProp ? 0.25 : presetId === 0 ? 0.62 : presetId === 1 ? 0.45 : presetId === 2 ? 0.28 : 0.35;
+    const dustHex = presetId === 3 ? 0xe7d6b5 : 0xe2e8f0;
+    const sparkHex = isProp ? 0xfbbf24 : 0xffffff;
+    const spdScale = Math.min(1.6, Math.max(0.5, 0.55 + strength * 0.75 + Math.min(8.5, speed) * 0.04));
+
+    for (let i = 0; i < count; i++) {
+      const idx = this._allocSlot();
+      const o3 = idx * 3;
+      const ang = (i / count) * Math.PI * 2 + (this.rng() - 0.5) * 0.45;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const isDroplet = this.rng() < dropletFrac;
+
+      const radOff = (0.012 + this.rng() * 0.032) * (0.65 + strength * 0.7);
+      const lift = 0.008 + this.rng() * 0.012;
+      this.pos[o3] = pos[0] + (tx * ca + bx * sa) * radOff + nx * lift;
+      this.pos[o3 + 1] = pos[1] + (ty * ca + by * sa) * radOff + ny * lift;
+      this.pos[o3 + 2] = pos[2] + (tz * ca + bz * sa) * radOff + nz * lift;
+
+      if (isDroplet) {
+        // Bouncy preset-tinted droplet arcing outward and off the surface
+        const tangSpd = (0.48 + this.rng() * 1.15) * spdScale;
+        const normSpd = (0.42 + this.rng() * 0.95) * spdScale;
+        this.vel[o3] = (tx * ca + bx * sa) * tangSpd + nx * normSpd;
+        this.vel[o3 + 1] = (ty * ca + by * sa) * tangSpd + ny * normSpd;
+        this.vel[o3 + 2] = (tz * ca + bz * sa) * tangSpd + nz * normSpd;
+
+        this.kind[idx] = PARTICLE_KIND.IMPACT_DROP;
+        this.life[idx] = 0.28 + this.rng() * 0.34;
+        this.baseSize[idx] = (0.0055 + this.rng() * 0.0065) * (0.72 + strength * 0.55);
+        this.gravScale[idx] = 0.85;
+        this.drag[idx] = 1.45;
+        hexToRgbInto(isProp && i % 2 === 0 ? sparkHex : skinHex, this.color, o3);
+      } else {
+        // Low-angle radial contact dust puff hugging the floor/wall
+        const tangSpd = (0.58 + this.rng() * 1.05) * spdScale;
+        const normSpd = (0.12 + this.rng() * 0.32) * spdScale;
+        this.vel[o3] = (tx * ca + bx * sa) * tangSpd + nx * normSpd;
+        this.vel[o3 + 1] = (ty * ca + by * sa) * tangSpd + ny * normSpd;
+        this.vel[o3 + 2] = (tz * ca + bz * sa) * tangSpd + nz * normSpd;
+
+        this.kind[idx] = PARTICLE_KIND.IMPACT_DUST;
+        this.life[idx] = 0.24 + this.rng() * 0.26;
+        this.baseSize[idx] = (0.007 + this.rng() * 0.009) * (0.75 + strength * 0.6);
+        this.gravScale[idx] = 0.14;
+        this.drag[idx] = 3.8;
+        hexToRgbInto(i % 4 === 0 ? sparkHex : dustHex, this.color, o3);
+      }
+      this.age[idx] = 0;
+      this.curSize[idx] = this.baseSize[idx];
+    }
+    return count;
+  }
+
+  /**
+   * Spawn 1-2 crisp air-streak particles behind a fast-thrown body.
+   * @param {number[]} pos
+   * @param {number[]} vel
+   * @param {number} [skinHex=0xff7f5c]
+   */
+  spawnSpeedStreak(pos, vel, skinHex = 0xff7f5c) {
+    if (!pos || !vel) return 0;
+    const speed = Math.hypot(vel[0], vel[1], vel[2]);
+    if (speed < 3.2) return 0;
+    const idx = this._allocSlot();
+    const o3 = idx * 3;
+    const jx = (this.rng() - 0.5) * 0.14;
+    const jy = (this.rng() - 0.5) * 0.14;
+    const jz = (this.rng() - 0.5) * 0.10;
+    this.pos[o3] = pos[0] + jx;
+    this.pos[o3 + 1] = Math.max(0.03, pos[1] + jy);
+    this.pos[o3 + 2] = pos[2] + jz;
+
+    this.vel[o3] = -vel[0] * 0.12;
+    this.vel[o3 + 1] = -vel[1] * 0.12;
+    this.vel[o3 + 2] = -vel[2] * 0.12;
+
+    this.kind[idx] = PARTICLE_KIND.SPEED_STREAK;
+    this.age[idx] = 0;
+    this.life[idx] = 0.16 + this.rng() * 0.10;
+    this.baseSize[idx] = 0.0055 + Math.min(0.004, (speed - 3.2) * 0.0008);
+    this.curSize[idx] = this.baseSize[idx];
+    this.gravScale[idx] = 0.0;
+    this.drag[idx] = 4.5;
+    hexToRgbInto(this.rng() < 0.5 ? 0xffffff : skinHex, this.color, o3);
+    return 1;
   }
 
   /**

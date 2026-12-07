@@ -545,6 +545,22 @@ export class BoopFaceRig {
     this.controller.handleEvent(ev);
   }
 
+  /** @param {number} intensity */
+  setFeelIntensity(intensity) {
+    this.controller.feelIntensity = intensity;
+  }
+
+  /**
+   * Feed client-derived impact anticipation signal.
+   * @param {number} level
+   * @param {number} [nx=0]
+   * @param {number} [ny=1]
+   * @param {number} [nz=0]
+   */
+  setAnticipation(level, nx = 0, ny = 1, nz = 0) {
+    this.controller.setAnticipation(level, nx, ny, nz);
+  }
+
   /**
    * Update anchor transforms and animated expression visuals for one frame.
    * Zero heap allocations.

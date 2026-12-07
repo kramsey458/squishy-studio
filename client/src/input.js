@@ -233,6 +233,8 @@ export class InputController {
         if (this.onShortcut) this.onShortcut("toggle_mute");
       } else if (ev.key === "s" || ev.key === "S") {
         if (this.onShortcut) this.onShortcut("toggle_settings");
+      } else if (ev.key === "l" || ev.key === "L") {
+        if (this.onShortcut) this.onShortcut("replay_hit");
       } else if (ev.key === "1" || ev.key === "2" || ev.key === "3" || ev.key === "4") {
         if (this.onShortcut) this.onShortcut("preset", Number(ev.key) - 1);
       } else if (ev.key === "Escape") {

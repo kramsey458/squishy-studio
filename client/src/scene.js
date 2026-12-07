@@ -16,6 +16,19 @@
 import * as THREE from "../vendor/three/three.module.min.js";
 import { BoopFaceRig } from "./face_rig.js";
 import {
+  CameraFeelRig,
+  FEEL_STORAGE_KEY,
+  HitStopController,
+  ImpactReplayBuffer,
+  MAX_REPLAY_FRAMES,
+  RoomShockState,
+  VignettePulseState,
+  clamp,
+  classifyImpactStrength,
+  computeImpactAnticipation,
+  createDefaultFeelSettings,
+} from "./feel_logic.js";
+import {
   MarkerPoolRig,
   ToolCursorRig,
   createStickyPlaneTexture,
@@ -23,7 +36,7 @@ import {
   updatePropVisuals,
 } from "./gizmos.js";
 import { SurfaceBuffers, isBodyPartAllParked } from "./normals.js";
-import { EVENT_TYPE } from "./protocol.js";
+import { BODY_FLAG, EVENT_TYPE } from "./protocol.js";
 import { StudioVfx } from "./vfx.js";
 
 export const CAMERA_PRESETS = Object.freeze({
@@ -80,6 +93,7 @@ const _vA = new THREE.Vector3();
 const _vR = new THREE.Vector3();
 const _vU = new THREE.Vector3();
 const _vF = new THREE.Vector3();
+const _vLook = new THREE.Vector3();
 
 /**
  * Generate a crisp procedural studio grid texture for the 2.4 m x 1.6 m floor.
@@ -198,23 +212,33 @@ function createSkinMaterial(uniforms) {
     clearcoat: style.clearcoat,
     clearcoatRoughness: style.clearcoatRoughness,
   });
-  mat.customProgramCacheKey = () => "squishy_skin_vattr_v1";
+  mat.customProgramCacheKey = () => "squishy_skin_vattr_strain_v3";
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
+    shader.uniforms.uPresetId = uniforms.uPresetId;
+    shader.uniforms.uFeelIntensity = uniforms.uFeelIntensity;
+    shader.uniforms.uImpactPos = uniforms.uImpactPos;
+    shader.uniforms.uImpactAge = uniforms.uImpactAge;
+    shader.uniforms.uImpactStrength = uniforms.uImpactStrength;
     shader.vertexShader = shader.vertexShader
       .replace(
         "#include <common>",
         `#include <common>
 attribute vec3 aRestPos;
 attribute vec4 aVAttr;
+attribute vec2 aStrain;
 varying vec3 vRestPos;
-varying vec4 vVAttr;`
+varying vec4 vVAttr;
+varying vec2 vStrain;
+varying vec3 vSquishyWorldPos;`
       )
       .replace(
         "#include <begin_vertex>",
         `#include <begin_vertex>
 vRestPos = aRestPos;
-vVAttr = aVAttr;`
+vVAttr = aVAttr;
+vStrain = aStrain;
+vSquishyWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -222,7 +246,14 @@ vVAttr = aVAttr;`
         `#include <common>
 varying vec3 vRestPos;
 varying vec4 vVAttr;
+varying vec2 vStrain;
+varying vec3 vSquishyWorldPos;
 uniform float uTime;
+uniform float uPresetId;
+uniform float uFeelIntensity;
+uniform vec3 uImpactPos;
+uniform float uImpactAge;
+uniform float uImpactStrength;
 float squishyGyroid(vec3 p) {
   return sin(p.x) * cos(p.y) + sin(p.y) * cos(p.z) + sin(p.z) * cos(p.x);
 }`
@@ -235,6 +266,21 @@ float squishyGyroid(vec3 p) {
   float soften = clamp(vVAttr.y, 0.0, 1.0);
   float glue = clamp(vVAttr.z, 0.0, 1.0);
   float damage = clamp(vVAttr.w, 0.0, 1.0);
+  float fScale = clamp(uFeelIntensity, 0.0, 1.5);
+
+  // Honest strain-driven subsurface shading (compression deepens core, stretch thins/brightens)
+  if (fScale > 0.01) {
+    float comp = clamp(-vStrain.x, 0.0, 1.0);
+    float stretch = clamp(vStrain.x, 0.0, 1.0);
+    if (comp > 0.01) {
+      vec3 deepTint = diffuseColor.rgb * vec3(0.84, 0.74, 0.70);
+      diffuseColor.rgb = mix(diffuseColor.rgb, deepTint, clamp(comp * 0.44 * fScale, 0.0, 0.55));
+    }
+    if (stretch > 0.01) {
+      vec3 thinTint = diffuseColor.rgb * 1.18 + vec3(0.08, 0.07, 0.05);
+      diffuseColor.rgb = mix(diffuseColor.rgb, thinTint, clamp(stretch * 0.36 * fScale, 0.0, 0.45));
+    }
+  }
 
   if (frost > 0.005) {
     float iceGrain = 0.5 + 0.5 * squishyGyroid(vRestPos * 140.0);
@@ -267,6 +313,13 @@ float squishyGyroid(vec3 p) {
   float soften = clamp(vVAttr.y, 0.0, 1.0);
   float glue = clamp(vVAttr.z, 0.0, 1.0);
   float damage = clamp(vVAttr.w, 0.0, 1.0);
+  float fScale = clamp(uFeelIntensity, 0.0, 1.5);
+  if (fScale > 0.01) {
+    float wetPreset = uPresetId < 0.5 ? 1.0 : (uPresetId < 1.5 ? 0.72 : (uPresetId < 2.5 ? 0.45 : 0.15));
+    float comp = clamp(-vStrain.x, 0.0, 1.0);
+    float wobble = clamp(vStrain.y, 0.0, 1.0);
+    roughnessFactor = clamp(roughnessFactor - (comp * 0.10 + wobble * 0.14) * wetPreset * fScale, 0.06, 0.96);
+  }
   roughnessFactor = mix(roughnessFactor, 0.16, frost * 0.7);
   roughnessFactor = mix(roughnessFactor, 0.06, soften * 0.9);
   roughnessFactor = mix(roughnessFactor, 0.08, glue * 0.85);
@@ -280,6 +333,26 @@ float squishyGyroid(vec3 p) {
   float frost = clamp(vVAttr.x, 0.0, 1.0);
   float soften = clamp(vVAttr.y, 0.0, 1.0);
   float damage = clamp(vVAttr.w, 0.0, 1.0);
+  float fScale = clamp(uFeelIntensity, 0.0, 1.5);
+  if (fScale > 0.01) {
+    float wetPreset = uPresetId < 0.5 ? 1.0 : (uPresetId < 1.5 ? 0.68 : (uPresetId < 2.5 ? 0.40 : 0.12));
+    float wobble = clamp(vStrain.y, 0.0, 1.0);
+    float stretch = clamp(vStrain.x, 0.0, 1.0);
+    float comp = clamp(-vStrain.x, 0.0, 1.0);
+    float ndotv = abs(dot(normalize(vNormal), normalize(vViewPosition)));
+    float rim = pow(clamp(1.0 - ndotv, 0.0, 1.0), 2.5);
+    // Traveling rim sheen follows surface wobble ripples and stretched edges
+    float sheenAmt = (wobble * 0.34 + stretch * 0.20 + comp * 0.10) * wetPreset * fScale * rim;
+    totalEmissiveRadiance += vec3(0.95, 0.98, 1.0) * sheenAmt;
+
+    // Localized subsurface contact pressure bloom radiating from exact impact point (~180 ms)
+    if (uImpactStrength > 0.05 && uImpactAge < 0.22) {
+      float tFade = pow(clamp(1.0 - uImpactAge / 0.22, 0.0, 1.0), 1.6);
+      float dHit = length(vSquishyWorldPos - uImpactPos);
+      float zone = exp(-dHit * dHit * 48.0);
+      totalEmissiveRadiance += (diffuseColor.rgb * 0.45 + vec3(0.36, 0.32, 0.28)) * zone * tFade * uImpactStrength * 0.32 * fScale;
+    }
+  }
   if (frost > 0.05) {
     vec3 cellId = floor(vRestPos * 220.0);
     float h = fract(sin(dot(cellId, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
@@ -412,10 +485,41 @@ export class StudioScene {
       20.0
     );
 
-    // Local orbit camera state
+    // Local orbit camera state (base pose; feel offsets are layered cleanly on top)
+    this.baseFov = 40;
     this.camTarget = new THREE.Vector3(...CAMERA_PRESETS.default.target);
     this.camPos = new THREE.Vector3(...CAMERA_PRESETS.default.pos);
     this.camSpherical = new THREE.Spherical();
+
+    // Impact Feel Layer (camera springs, hit-stop, room shock resonance, peripheral vignette, local slow-mo replay)
+    this.feelSettings = this._loadFeelSettings();
+    this.cameraFeel = new CameraFeelRig();
+    this.hitStop = new HitStopController();
+    this.roomShock = new RoomShockState();
+    this.vignette = new VignettePulseState();
+    /** @type {ImpactReplayBuffer | null} */
+    this.replayBuffer = null;
+    this.impactMin = 0.02;
+    this.isPointerActing = false;
+    this._lastAnyBodyGrabbed = false;
+    this._bodyImpactPulses = new Float32Array(4);
+    this._prevComPos = new Float32Array(3);
+    this._comPos = new Float32Array(3);
+    this._comVel = new Float32Array(3);
+    this._headPos = new Float32Array([0, 0.33, 0]);
+    this._hasComPos = false;
+    this.derivedComSpeed = 0;
+    this._anticipationOut = { level: 0, tti: Infinity, nx: 0, ny: 1, nz: 0 };
+    this._propRadii = new Map();
+    this._lastDrawCalls = 0;
+    this._peakDrawCalls = 0;
+    this._lastHasReplayClip = false;
+    this.ceilingPanelMat = null;
+    this.impactLight = null;
+    /** @type {((info: any) => void) | null} */
+    this.onFeelChange = null;
+    this._bindReducedMotionMedia();
+
     this._syncSphericalFromPos();
     this._applyCamera();
 
@@ -423,18 +527,24 @@ export class StudioScene {
     this.roomMin = [-1.2, 0.0, -0.8];
     this.roomMax = [1.2, 1.5, 0.8];
 
+    // Shared shader uniforms (zero per-frame allocation) — created before _buildRoom()
+    this.shaderUniforms = {
+      uTime: { value: 0 },
+      uPresetId: { value: 1 },
+      uFeelIntensity: { value: this.feelSettings.intensity },
+      uImpactPos: { value: new THREE.Vector3(0, 0, 0) },
+      uImpactAge: { value: 10.0 },
+      uImpactDur: { value: 0.48 },
+      uImpactStrength: { value: 0.0 },
+      uImpactColor: { value: new THREE.Color(0xff7f5c) },
+    };
+
     this.roomGroup = new THREE.Group();
     this.stickyMeshes = new Map();
     this.scene.add(this.roomGroup);
 
     this._setupLights();
     this._buildRoom();
-
-    // Shared shader uniforms (zero per-frame allocation)
-    this.shaderUniforms = {
-      uTime: { value: 0 },
-      uPresetId: { value: 1 },
-    };
 
     // Soft-body buffers & meshes (allocated once on HELLO)
     /** @type {SurfaceBuffers | null} */
@@ -495,9 +605,196 @@ export class StudioScene {
       modifiers: 0,
     };
 
-    // Pooled VFX (tear bursts, sliver puffs, shockwaves, heal sweep, blade trail, gravity cues)
+    // Pooled VFX (tear bursts, sliver puffs, shockwaves, heal sweep, blade trail, gravity cues, impact decals, shadows, motion trail)
     this.vfx = new StudioVfx();
     this.scene.add(this.vfx.group);
+
+    // Pre-allocated context passed into StudioVfx.update() each frame (zero allocation)
+    this._feelVfxCtx = {
+      bodyBounds: null,
+      bodyImpactPulses: this._bodyImpactPulses,
+      props: null,
+      propRadii: this._propRadii,
+      comPos: this._comPos,
+      comVel: this._comVel,
+      headPos: this._headPos,
+      dazedStrength: 0,
+      skinHex: PRESET_STYLES[1].skin,
+      intensity: this.feelSettings.intensity,
+      reducedMotion: this.feelSettings.reducedMotion,
+      discontinuity: false,
+    };
+  }
+
+  _loadFeelSettings() {
+    let prefersReduced = false;
+    try {
+      if (typeof window !== "undefined" && window.matchMedia) {
+        prefersReduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      }
+    } catch {
+      prefersReduced = false;
+    }
+    const defaults = createDefaultFeelSettings(prefersReduced);
+    try {
+      if (typeof localStorage !== "undefined") {
+        const raw = localStorage.getItem(FEEL_STORAGE_KEY);
+        if (raw) {
+          const p = JSON.parse(raw);
+          if (Number.isFinite(Number(p.intensity))) {
+            defaults.intensity = clamp(Number(p.intensity), 0, 1.5);
+          }
+          if (typeof p.cameraShake === "boolean") {
+            defaults.cameraShake = p.cameraShake;
+          }
+          // OS reduced-motion always wins when active unless explicitly toggled later
+          if (typeof p.reducedMotion === "boolean" && !prefersReduced) {
+            defaults.reducedMotion = p.reducedMotion;
+          }
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return defaults;
+  }
+
+  _saveFeelSettings() {
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(
+          FEEL_STORAGE_KEY,
+          JSON.stringify({
+            intensity: Number(this.feelSettings.intensity.toFixed(2)),
+            cameraShake: this.feelSettings.cameraShake,
+            reducedMotion: this.feelSettings.reducedMotion,
+          })
+        );
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  _bindReducedMotionMedia() {
+    try {
+      if (typeof window === "undefined" || !window.matchMedia) return;
+      const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+      const onChange = (ev) => {
+        this.setFeelSettings({ reducedMotion: Boolean(ev.matches) }, false);
+      };
+      if (mq.addEventListener) mq.addEventListener("change", onChange);
+      else if (mq.addListener) mq.addListener(onChange);
+    } catch {
+      // ignore
+    }
+  }
+
+  /**
+   * Update impact feel settings (intensity 0..1.5, cameraShake, reducedMotion).
+   * @param {{ intensity?: number, cameraShake?: boolean, reducedMotion?: boolean }} partial
+   * @param {boolean} [persist=true]
+   */
+  setFeelSettings(partial, persist = true) {
+    if (!partial) return;
+    if (partial.intensity !== undefined) {
+      this.feelSettings.intensity = clamp(Number(partial.intensity) || 0, 0, 1.5);
+    }
+    if (partial.cameraShake !== undefined) {
+      this.feelSettings.cameraShake = Boolean(partial.cameraShake);
+    }
+    if (partial.reducedMotion !== undefined) {
+      this.feelSettings.reducedMotion = Boolean(partial.reducedMotion);
+    }
+    if (this.shaderUniforms?.uFeelIntensity) {
+      this.shaderUniforms.uFeelIntensity.value = this.feelSettings.intensity;
+    }
+    if (this.feelSettings.intensity <= 0.01) {
+      this.cameraFeel.reset();
+      this.hitStop.reset();
+      this.roomShock.reset();
+      this.vignette.reset();
+      this.vfx.decals.clear();
+      this.vfx.stars.clear();
+      this.vfx.motionTrail.clear();
+      if (this.impactLight) this.impactLight.intensity = 0;
+      if (this.ceilingPanelMat) this.ceilingPanelMat.color.setHex(0xffffff);
+      this._applyCamera();
+    } else if (this.feelSettings.reducedMotion || !this.feelSettings.cameraShake) {
+      this.cameraFeel.reset();
+      this.hitStop.reset();
+      this.vignette.reset();
+      if (this.impactLight) this.impactLight.intensity = 0;
+      if (this.ceilingPanelMat) this.ceilingPanelMat.color.setHex(0xffffff);
+      this._applyCamera();
+    }
+    if (persist) this._saveFeelSettings();
+    this._emitFeelState();
+  }
+
+  _emitFeelState() {
+    if (this.onFeelChange) {
+      this.onFeelChange({
+        ...this.feelSettings,
+        hasReplayClip: Boolean(this.replayBuffer?.hasClip),
+        replayPlaying: Boolean(this.replayBuffer?.playing),
+      });
+    }
+  }
+
+  /**
+   * Trigger local 0.25x slow-motion replay of the last heavy impact.
+   * @param {import("./state.js").ClientState} state
+   */
+  triggerImpactReplay(state) {
+    if (!this.replayBuffer || !state) return false;
+    const ok = this.replayBuffer.startPlayback(state.topoEpoch, state.nVerts);
+    if (ok) this._emitFeelState();
+    return ok;
+  }
+
+  getFeelState() {
+    return {
+      settings: { ...this.feelSettings },
+      cameraOffset: [
+        Number(this.cameraFeel.offset[0].toFixed(5)),
+        Number(this.cameraFeel.offset[1].toFixed(5)),
+        Number(this.cameraFeel.offset[2].toFixed(5)),
+      ],
+      cameraTargetOffset: [
+        Number(this.cameraFeel.targetOffset[0].toFixed(5)),
+        Number(this.cameraFeel.targetOffset[1].toFixed(5)),
+        Number(this.cameraFeel.targetOffset[2].toFixed(5)),
+      ],
+      cameraFovDelta: Number(this.cameraFeel.fovDelta.toFixed(4)),
+      cameraRollDelta: Number(this.cameraFeel.rollDelta.toFixed(5)),
+      lastKickMagnitude: Number(this.cameraFeel.lastKickMagnitude.toFixed(4)),
+      hitStopRemainingMs: Number(this.hitStop.remainingMs.toFixed(2)),
+      hitStopTriggers: this.hitStop.totalTriggers,
+      roomShockStrength: Number(this.roomShock.strength.toFixed(4)),
+      impactLightIntensity: Number(this.roomShock.lightIntensity.toFixed(4)),
+      vignetteOpacity: Number(this.vignette.opacity.toFixed(4)),
+      vignetteIsTear: this.vignette.isTear,
+      anticipationLevel: Number(this._anticipationOut.level.toFixed(4)),
+      derivedComSpeed: Number(this.derivedComSpeed.toFixed(3)),
+      hasReplayClip: Boolean(this.replayBuffer?.hasClip),
+      replayPlaying: Boolean(this.replayBuffer?.playing),
+    };
+  }
+
+  getRenderStats() {
+    const vfx = this.vfx.getStats();
+    return {
+      drawCalls: this._lastDrawCalls,
+      peakDrawCalls: this._peakDrawCalls,
+      triangles: this.renderer.info.render.triangles,
+      activeParticles: vfx.activeParticles,
+      peakActiveParticles: vfx.peakActiveParticles,
+      activeDecals: vfx.activeDecals,
+      activeShockwaves: vfx.activeShockwaves,
+      contactShadowsActive: vfx.contactShadowsActive,
+      motionTrailPoints: vfx.motionTrailPoints,
+    };
   }
 
   _readRendererInfo() {
@@ -540,6 +837,61 @@ export class StudioScene {
     const fill = new THREE.PointLight(0xfff4e8, 0.35, 4.0);
     fill.position.set(0.0, 1.38, 0.3);
     this.scene.add(fill);
+
+    // Non-shadow dynamic impact bounce light (zero extra draw calls; flashes at contact point on slams)
+    this.impactLight = new THREE.PointLight(0xfff0dd, 0.0, 2.2, 1.8);
+    this.impactLight.position.set(0.0, 0.15, 0.0);
+    this.scene.add(this.impactLight);
+  }
+
+  _injectRoomShockShader(mat, cacheKey) {
+    const u = this.shaderUniforms;
+    mat.customProgramCacheKey = () => cacheKey;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uImpactPos = u.uImpactPos;
+      shader.uniforms.uImpactAge = u.uImpactAge;
+      shader.uniforms.uImpactDur = u.uImpactDur;
+      shader.uniforms.uImpactStrength = u.uImpactStrength;
+      shader.uniforms.uImpactColor = u.uImpactColor;
+      shader.uniforms.uFeelIntensity = u.uFeelIntensity;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          "#include <common>",
+          `#include <common>
+varying vec3 vRoomWorldPos;`
+        )
+        .replace(
+          "#include <begin_vertex>",
+          `#include <begin_vertex>
+vRoomWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          "#include <common>",
+          `#include <common>
+varying vec3 vRoomWorldPos;
+uniform vec3 uImpactPos;
+uniform float uImpactAge;
+uniform float uImpactDur;
+uniform float uImpactStrength;
+uniform vec3 uImpactColor;
+uniform float uFeelIntensity;`
+        )
+        .replace(
+          "#include <emissivemap_fragment>",
+          `#include <emissivemap_fragment>
+if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) {
+  float t = uImpactAge / max(0.05, uImpactDur);
+  float dist = length(vRoomWorldPos - uImpactPos);
+  float waveR = 0.05 + uImpactAge * 2.95;
+  float band = exp(-pow((dist - waveR) / (0.065 + t * 0.055), 2.0));
+  float fade = pow(clamp(1.0 - t, 0.0, 1.0), 1.55);
+  float coreGlow = exp(-dist * dist * 16.0) * pow(clamp(1.0 - t * 2.1, 0.0, 1.0), 1.4);
+  vec3 tint = mix(vec3(0.95, 0.98, 1.0), uImpactColor, 0.58);
+  totalEmissiveRadiance += tint * (band * 0.28 + coreGlow * 0.22) * fade * uImpactStrength * clamp(uFeelIntensity, 0.0, 1.3);
+}`
+        );
+    };
   }
 
   _buildRoom() {
@@ -563,11 +915,13 @@ export class StudioScene {
       roughness: 0.72,
       metalness: 0.02,
     });
+    this._injectRoomShockShader(floorMat, "squishy_room_floor_shock_v1");
     const wallMat = new THREE.MeshStandardMaterial({
       map: wallTex,
       roughness: 0.85,
       metalness: 0.0,
     });
+    this._injectRoomShockShader(wallMat, "squishy_room_wall_shock_v1");
     const ceilingMat = new THREE.MeshStandardMaterial({
       color: 0xf4f7fb,
       roughness: 0.9,
@@ -586,8 +940,9 @@ export class StudioScene {
     ceiling.position.set(cx, this.roomMax[1], cz);
     this.roomGroup.add(ceiling);
 
-    // Recessed studio ceiling softboxes
+    // Recessed studio ceiling softboxes (subtly rattle/flicker on extreme slams)
     const panelMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    this.ceilingPanelMat = panelMat;
     for (const sx of [-0.48, 0.48]) {
       const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.42), panelMat);
       panel.rotation.x = Math.PI / 2;
@@ -670,6 +1025,10 @@ export class StudioScene {
       this._buildRoom();
     }
 
+    if (typeof hello.impact_min === "number" && hello.impact_min > 0) {
+      this.impactMin = hello.impact_min;
+    }
+
     const limits = hello.limits || {};
     const maxVerts = Math.max(1024, limits.max_verts || 20000);
     const maxTris = Math.max(1024, limits.max_tris || 40000);
@@ -699,6 +1058,8 @@ export class StudioScene {
       const sharedRestAttr = new THREE.BufferAttribute(this.restPosBuf, 3);
       const sharedVAttr = new THREE.BufferAttribute(this.surfaceBuffers.weldedVAttr, 4);
       sharedVAttr.setUsage(THREE.DynamicDrawUsage);
+      const skinStrainAttr = new THREE.BufferAttribute(this.surfaceBuffers.vertStrain, 2);
+      skinStrainAttr.setUsage(THREE.DynamicDrawUsage);
 
       this.skinGeo = new THREE.BufferGeometry();
       this.skinGeo.setAttribute("position", sharedPosAttr);
@@ -708,9 +1069,15 @@ export class StudioScene {
       this.skinGeo.setAttribute("color", new THREE.BufferAttribute(this.skinColors, 3));
       this.skinGeo.setAttribute("aRestPos", sharedRestAttr);
       this.skinGeo.setAttribute("aVAttr", sharedVAttr);
+      this.skinGeo.setAttribute("aStrain", skinStrainAttr);
       this.skinGeo.setIndex(new THREE.BufferAttribute(this.surfaceBuffers.skinIndices, 1));
       this.skinGeo.setDrawRange(0, 0);
       this.skinGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.5, 0), 3.0);
+
+      // Pre-allocated local slow-mo impact replay buffer (capped at 6144 verts -> ~3.5 MB max)
+      const replayVertCap = Math.min(maxVerts, 6144);
+      const replayAncCap = Math.max(20, maxBodies * ((hello.anchors || []).length || 10));
+      this.replayBuffer = new ImpactReplayBuffer(MAX_REPLAY_FRAMES, replayVertCap, replayAncCap);
 
       this.interiorGeo = new THREE.BufferGeometry();
       this.interiorGeo.setAttribute("position", sharedPosAttr);
@@ -768,6 +1135,14 @@ export class StudioScene {
     const liveIds = new Set();
     for (const p of sceneMsg.props || []) {
       liveIds.add(p.id);
+      const sz = Array.isArray(p.size) ? p.size : [0.06, 0.06, 0.06];
+      const rad =
+        p.shape === "sphere"
+          ? Math.max(0.03, sz[0] || 0.06)
+          : p.shape === "capsule"
+            ? Math.max(0.04, (sz[0] || 0.03) + (sz[1] || 0.1) * 0.45)
+            : Math.max(0.04, Math.hypot(sz[0] || 0.06, sz[2] || sz[0] || 0.06) * 0.78);
+      this._propRadii.set(p.id, rad);
       if (!this.propMeshes.has(p.id)) {
         const mesh = createStyledPropMesh(p);
         mesh.visible = false;
@@ -782,6 +1157,7 @@ export class StudioScene {
         mesh.material.dispose();
         if (mesh.userData?.auraMat) mesh.userData.auraMat.dispose();
         this.propMeshes.delete(id);
+        this._propRadii.delete(id);
       }
     }
   }
@@ -807,7 +1183,7 @@ export class StudioScene {
   }
 
   /**
-   * Route any protocol event to reactive face + pooled VFX.
+   * Route any protocol event to reactive face, impact feel layer, and pooled VFX.
    * @param {any} ev
    */
   handleProtocolEvent(ev) {
@@ -815,15 +1191,51 @@ export class StudioScene {
     this.handleFaceEvent(ev);
     const style = PRESET_STYLES[this.currentPreset] || PRESET_STYLES[1];
     let propColorHex;
-    if (ev.type === EVENT_TYPE.PROP_SPAWN || ev.type === EVENT_TYPE.PROP_REMOVE) {
-      const pm = this.propMeshes.get(ev.a);
+    if (ev.type === EVENT_TYPE.PROP_SPAWN || ev.type === EVENT_TYPE.PROP_REMOVE || ev.type === EVENT_TYPE.PROP_IMPACT) {
+      const pid = ev.type === EVENT_TYPE.PROP_IMPACT ? (ev.a & 0x0fffffff) : ev.a;
+      const pm = this.propMeshes.get(pid);
       if (pm) propColorHex = pm.userData.colorHex;
     }
+
+    // Impact feel layer (directional camera spring, hit-stop, contact shadow pulse, vignette, replay capture)
+    if (ev.type === EVENT_TYPE.IMPACT || ev.type === EVENT_TYPE.PROP_IMPACT) {
+      const isProp = ev.type === EVENT_TYPE.PROP_IMPACT;
+      const strength = classifyImpactStrength(ev.magnitude, ev.param, this.impactMin);
+      this.cameraFeel.onImpact(ev.vec, strength, this.feelSettings, isProp);
+      if (!isProp) {
+        this.hitStop.trigger(strength, this.isPointerActing, this._lastAnyBodyGrabbed, this.feelSettings);
+        this.vignette.trigger(strength, false, this.feelSettings);
+        this.roomShock.trigger(ev.pos || this._bodyCenter, strength, style.skin, this.feelSettings);
+        const bid = ev.body < this._bodyImpactPulses.length ? ev.body : 0;
+        if (strength > this._bodyImpactPulses[bid]) {
+          this._bodyImpactPulses[bid] = strength;
+        }
+        if (this.replayBuffer && strength >= 0.55) {
+          this.replayBuffer.markHeavyImpact(strength);
+        }
+      } else if (strength >= 0.35) {
+        this.roomShock.trigger(ev.pos || this._bodyCenter, strength * 0.72, propColorHex ?? 0xfbbf24, this.feelSettings);
+        if (strength >= 0.6) {
+          this.vignette.trigger(strength * 0.72, false, this.feelSettings);
+        }
+      }
+    } else if (ev.type === EVENT_TYPE.TEAR) {
+      this.cameraFeel.onTear(ev.vec, ev.magnitude, this.feelSettings);
+      this.hitStop.trigger(0.75, this.isPointerActing, this._lastAnyBodyGrabbed, this.feelSettings);
+      this.roomShock.trigger(ev.pos || this._bodyCenter, 0.75, style.interior, this.feelSettings);
+      this.vignette.trigger(0.85, true, this.feelSettings);
+      if (this.replayBuffer) this.replayBuffer.markHeavyImpact(0.8);
+    }
+
     this.vfx.handleEvent(ev, {
       skinHex: style.skin,
       interiorHex: style.interior,
       bodyCenter: this._bodyCenter,
       propColorHex,
+      presetId: this.currentPreset,
+      feelIntensity: this.feelSettings.intensity,
+      reducedMotion: this.feelSettings.reducedMotion,
+      impactMin: this.impactMin,
     });
   }
 
@@ -837,9 +1249,9 @@ export class StudioScene {
     const dt = frame.dtSec ?? 1 / 60;
     this.shaderUniforms.uTime.value += dt;
 
-    // 1. Rebuild index buffers, restPos attribute, and parked-head tracking on topology change
+    // 1. Rebuild index buffers, restPos attribute, rest skin areas, and parked-head tracking on topology change
     if (state.topoDirty) {
-      this.surfaceBuffers.rebuildIndices(state.tri, state.triMaterial, state.nTris, state.nVerts);
+      this.surfaceBuffers.rebuildIndices(state.tri, state.triMaterial, state.nTris, state.nVerts, state.restPos);
       this.skinGeo.index.needsUpdate = true;
       this.skinGeo.setDrawRange(0, this.surfaceBuffers.skinIndexCount);
       this.interiorGeo.index.needsUpdate = true;
@@ -855,12 +1267,31 @@ export class StudioScene {
       state.vattrDirty = true;
     }
 
-    // 2. Update preset style from primary buddy record if changed
+    // 2. Update preset style & grabbed tracking from primary buddy records
+    let anyGrabbed = false;
+    let body0Grabbed = false;
+    let body0Support = false;
     if (frame.bodies && frame.bodies.length > 0) {
       const p0 = frame.bodies[0].preset;
       if (p0 !== this.currentPreset) {
         this._applyPresetStyle(p0);
       }
+      for (let i = 0; i < frame.bodies.length; i++) {
+        const b = frame.bodies[i];
+        const g = (b.flags & BODY_FLAG.GRABBED) !== 0;
+        if (g) anyGrabbed = true;
+        if (b.body === 0) {
+          body0Grabbed = g;
+          body0Support = (b.flags & BODY_FLAG.SUPPORT) !== 0;
+        }
+      }
+    }
+    this._lastAnyBodyGrabbed = anyGrabbed;
+
+    // Cancel any active slow-mo impact replay immediately on pointer interaction
+    if (this.replayBuffer?.playing && (this.isPointerActing || anyGrabbed)) {
+      this.replayBuffer.stopPlayback();
+      this._emitFeelState();
     }
 
     // 3. Update vertex colors & welded aVAttr (frost, soften, glue, damage)
@@ -871,25 +1302,160 @@ export class StudioScene {
       state.vattrDirty = false;
     }
 
-    // 4. Weld positions and recompute per-material smooth normals
-    this.surfaceBuffers.updatePositionsAndNormals(frame.pos, state.weld, state.nVerts);
-    this.skinGeo.attributes.position.needsUpdate = true;
-    this.skinGeo.attributes.normal.needsUpdate = true;
-    if (this.surfaceBuffers.interiorIndexCount > 0) {
-      this.interiorGeo.attributes.normal.needsUpdate = true;
+    // 4. Weld positions, smooth normals, and honest strain (or hold during latency-safe hit-stop / slow-mo replay)
+    let drawPos = frame.pos;
+    let drawAnchors = frame.anchors;
+    let drawNAnchors = frame.nAnchors;
+    let replayActive = false;
+
+    if (this.replayBuffer?.playing) {
+      const rp = this.replayBuffer.samplePlayback(dt, state.topoEpoch, state.nVerts);
+      if (rp) {
+        drawPos = rp.pos;
+        drawAnchors = rp.anchors;
+        drawNAnchors = rp.nAnchors;
+        replayActive = true;
+      } else {
+        this._emitFeelState();
+      }
+    } else if (this.replayBuffer) {
+      this.replayBuffer.record(frame.pos, state.nVerts, frame.anchors, frame.nAnchors, state.topoEpoch);
+      if (this.replayBuffer.hasClip !== this._lastHasReplayClip) {
+        this._lastHasReplayClip = this.replayBuffer.hasClip;
+        this._emitFeelState();
+      }
     }
 
-    // Estimate primary buddy center from head anchor (zero allocation)
-    if (frame.nAnchors >= 1) {
-      this._bodyCenter[0] = frame.anchors[0];
-      this._bodyCenter[1] = Math.max(0.14, frame.anchors[1] - 0.11);
-      this._bodyCenter[2] = frame.anchors[2];
+    const holdMesh = !replayActive && this.hitStop.step(dt * 1000, this.isPointerActing, anyGrabbed, Boolean(frame.discontinuity));
+    if (!holdMesh) {
+      this.surfaceBuffers.updatePositionsAndNormals(
+        drawPos,
+        state.weld,
+        state.nVerts,
+        dt,
+        Boolean(frame.discontinuity)
+      );
+      this.skinGeo.attributes.position.needsUpdate = true;
+      this.skinGeo.attributes.normal.needsUpdate = true;
+      if (this.skinGeo.attributes.aStrain) {
+        this.skinGeo.attributes.aStrain.needsUpdate = true;
+      }
+      if (this.surfaceBuffers.interiorIndexCount > 0) {
+        this.interiorGeo.attributes.normal.needsUpdate = true;
+      }
+    }
+
+    // Compute per-body bounding stats & derived COM velocity (zero allocation)
+    const bodyBounds = this.surfaceBuffers.computeBodyBounds(state.body, state.piece, state.nVerts);
+    const b0 = bodyBounds[0];
+    if (b0 && b0.count > 0) {
+      this._comPos[0] = b0.comX;
+      this._comPos[1] = b0.comY;
+      this._comPos[2] = b0.comZ;
+      if (frame.discontinuity || !this._hasComPos) {
+        this._prevComPos[0] = b0.comX;
+        this._prevComPos[1] = b0.comY;
+        this._prevComPos[2] = b0.comZ;
+        this._comVel[0] = 0;
+        this._comVel[1] = 0;
+        this._comVel[2] = 0;
+        this._hasComPos = true;
+        this.derivedComSpeed = 0;
+      } else if (!holdMesh && dt > 1e-4) {
+        const vx = (b0.comX - this._prevComPos[0]) / dt;
+        const vy = (b0.comY - this._prevComPos[1]) / dt;
+        const vz = (b0.comZ - this._prevComPos[2]) / dt;
+        // Clamp against teleports while keeping crisp throw response
+        const rawSpd = Math.hypot(vx, vy, vz);
+        if (rawSpd < 22.0) {
+          const velAlpha = 1.0 - Math.exp(-dt / 0.032);
+          this._comVel[0] += (vx - this._comVel[0]) * velAlpha;
+          this._comVel[1] += (vy - this._comVel[1]) * velAlpha;
+          this._comVel[2] += (vz - this._comVel[2]) * velAlpha;
+        }
+        this._prevComPos[0] = b0.comX;
+        this._prevComPos[1] = b0.comY;
+        this._prevComPos[2] = b0.comZ;
+        this.derivedComSpeed = Math.hypot(this._comVel[0], this._comVel[1], this._comVel[2]);
+      }
+    }
+
+    // Decay brief landing contact-shadow occlusion pulses
+    const pulseDecay = Math.exp(-dt / 0.22);
+    for (let i = 0; i < this._bodyImpactPulses.length; i++) {
+      this._bodyImpactPulses[i] *= pulseDecay;
+      if (this._bodyImpactPulses[i] < 0.01) this._bodyImpactPulses[i] = 0;
+    }
+
+    // Predict imminent room-plane impact for Boop's pre-impact anticipation face
+    computeImpactAnticipation(
+      this._comPos,
+      this._comVel,
+      this.roomMin,
+      this.roomMax,
+      body0Grabbed || this.isPointerActing,
+      body0Support,
+      b0 ? Math.max(0.11, b0.radiusXZ * 0.85) : 0.14,
+      this._anticipationOut
+    );
+
+    // Estimate primary buddy center & head position from head anchor (zero allocation)
+    if (drawNAnchors >= 1) {
+      this._headPos[0] = drawAnchors[0];
+      this._headPos[1] = drawAnchors[1];
+      this._headPos[2] = drawAnchors[2];
+      this._bodyCenter[0] = drawAnchors[0];
+      this._bodyCenter[1] = Math.max(0.14, drawAnchors[1] - 0.11);
+      this._bodyCenter[2] = drawAnchors[2];
     }
 
     // 5. Update anchor-driven face rig(s) (hides if head anchors' piece is parked)
-    this._updateFaces(state, frame);
+    this._updateFaces(state, frame, drawAnchors, drawNAnchors);
 
-    // 6. Update props (distinct styled materials, pop-in, held highlight)
+    // 6. Step directional camera spring, throw lead-follow, room shock resonance, and vignette pulse
+    if (frame.discontinuity) {
+      this.vignette.reset();
+      this.roomShock.reset();
+    } else {
+      this.vignette.step(dt, this.feelSettings);
+      this.roomShock.step(dt, this.feelSettings);
+    }
+    // Sync room shock shader uniforms, dynamic bounce PointLight, and ceiling softbox rattle
+    const rs = this.roomShock;
+    this.shaderUniforms.uImpactPos.value.set(rs.pos[0], rs.pos[1], rs.pos[2]);
+    this.shaderUniforms.uImpactAge.value = rs.age;
+    this.shaderUniforms.uImpactDur.value = rs.duration;
+    this.shaderUniforms.uImpactStrength.value = rs.strength;
+    this.shaderUniforms.uImpactColor.value.setRGB(rs.color[0], rs.color[1], rs.color[2]);
+    if (this.impactLight) {
+      this.impactLight.position.set(rs.pos[0], Math.max(0.08, rs.pos[1] + 0.10), rs.pos[2] + 0.08);
+      this.impactLight.color.setRGB(
+        0.55 + 0.45 * rs.color[0],
+        0.55 + 0.45 * rs.color[1],
+        0.55 + 0.45 * rs.color[2]
+      );
+      this.impactLight.intensity = rs.lightIntensity;
+    }
+    if (this.ceilingPanelMat) {
+      if (rs.ceilingFlicker > 0.01) {
+        const dip = 1.0 - rs.ceilingFlicker * 0.24 * (0.5 + 0.5 * Math.sin(this.shaderUniforms.uTime.value * 75.0));
+        this.ceilingPanelMat.color.setRGB(dip, dip * 0.98, dip * 0.95);
+      } else if (this.ceilingPanelMat.color.r < 0.999) {
+        this.ceilingPanelMat.color.setRGB(1, 1, 1);
+      }
+    }
+
+    this.cameraFeel.step(
+      dt,
+      this._comPos,
+      this._comVel,
+      anyGrabbed,
+      this.isPointerActing,
+      this.feelSettings
+    );
+    this._applyCamera();
+
+    // 7. Update props (distinct styled materials, pop-in, held highlight)
     const seenProps = this._seenProps;
     seenProps.clear();
     const timeSec = this.shaderUniforms.uTime.value;
@@ -907,10 +1473,10 @@ export class StudioScene {
       if (!seenProps.has(id)) mesh.visible = false;
     }
 
-    // 7. Update animated snapshot markers (pin, grab, anchor, fan, vortex, ray hit)
+    // 8. Update animated snapshot markers (pin, grab, anchor, fan, vortex, ray hit)
     this.markerRig.update(frame.markers, dt, this.activeToolId);
 
-    // 8. Animate local cursor gizmo continuously
+    // 9. Animate local cursor gizmo continuously
     const cs = this._cursorState;
     this.cursorRig.update(
       cs.visible,
@@ -922,7 +1488,19 @@ export class StudioScene {
       dt
     );
 
-    // 9. Update pooled VFX (particles, shockwaves, heal/busy, blade trail, gravity cues)
+    // 10. Update pooled VFX (particles, shockwaves, heal/busy, blade trail, decals, contact shadows, speed trail, starbursts, dizzy stars)
+    const style = PRESET_STYLES[this.currentPreset] || PRESET_STYLES[1];
+    const rig0 = this.faceRigByBodyId.get(0) || this.faceRigs[0];
+    const dazedStr = rig0 && rig0.group.visible ? Math.max(rig0.controller.out.spiralMix, rig0.controller.dazedPulse) : 0;
+    const fCtx = this._feelVfxCtx;
+    fCtx.bodyBounds = bodyBounds;
+    fCtx.props = frame.props;
+    fCtx.dazedStrength = dazedStr;
+    fCtx.skinHex = style.skin;
+    fCtx.intensity = this.feelSettings.intensity;
+    fCtx.reducedMotion = this.feelSettings.reducedMotion;
+    fCtx.discontinuity = Boolean(frame.discontinuity);
+
     this.vfx.update(
       dt,
       frame.gravity,
@@ -930,7 +1508,8 @@ export class StudioScene {
       this.roomMax,
       this._bodyCenter,
       this.camera,
-      this.skinMaterial
+      this.skinMaterial,
+      fCtx
     );
   }
 
@@ -1043,7 +1622,9 @@ export class StudioScene {
     };
   }
 
-  _updateFaces(state, frame) {
+  _updateFaces(state, frame, anchorsOverride = null, nAnchorsOverride = null) {
+    const anchors = anchorsOverride || frame.anchors;
+    const nAnchors = nAnchorsOverride ?? frame.nAnchors;
     const bodiesMeta = state.scene?.bodies || [{ id: 0, kind: "buddy", anchor_first: 0 }];
     const anchorCount = (state.hello?.anchors || []).length || 10;
     const bodySnapMap = this._bodySnapMap;
@@ -1058,6 +1639,7 @@ export class StudioScene {
     const discontinuity = Boolean(frame.discontinuity);
     const rayOrigin = this._hasPointerRay ? this._pointerRayOrigin : null;
     const rayDir = this._hasPointerRay ? this._pointerRayDir : null;
+    const ant = this._anticipationOut;
 
     this.faceRigByBodyId.clear();
     let rigIdx = 0;
@@ -1069,12 +1651,12 @@ export class StudioScene {
 
       const base = bm.anchor_first || 0;
       const headParked = Boolean(this.headParkedByBodyId.get(bm.id));
-      if (headParked || base + anchorCount > frame.nAnchors || anchorCount < 10) {
+      if (headParked || base + anchorCount > nAnchors || anchorCount < 10) {
         rig.group.visible = false;
         continue;
       }
       // Also guard against NaN anchors
-      const a0x = frame.anchors[base * 3];
+      const a0x = anchors[base * 3];
       if (!Number.isFinite(a0x)) {
         rig.group.visible = false;
         continue;
@@ -1085,8 +1667,14 @@ export class StudioScene {
       const presetId = bSnap ? bSnap.preset : this.currentPreset;
       const style = PRESET_STYLES[presetId] || PRESET_STYLES[1];
       rig.setSkinColor(style.skin);
+      rig.setFeelIntensity(this.feelSettings.intensity);
+      if (bm.id === 0) {
+        rig.setAnticipation(ant.level, ant.nx, ant.ny, ant.nz);
+      } else {
+        rig.setAnticipation(0, 0, 1, 0);
+      }
 
-      rig.update(dt, frame.anchors, base, bSnap, discontinuity, rayOrigin, rayDir);
+      rig.update(dt, anchors, base, bSnap, discontinuity, rayOrigin, rayDir);
     }
     for (let i = rigIdx; i < this.faceRigs.length; i++) {
       this.faceRigs[i].group.visible = false;
@@ -1103,6 +1691,7 @@ export class StudioScene {
    */
   updateLocalCursor(visible, worldPos, acting, toolId, modifiers = 0) {
     this.activeToolId = toolId;
+    this.isPointerActing = Boolean(acting);
     const cs = this._cursorState;
     const wasActing = cs.acting;
     cs.visible = Boolean(visible && worldPos);
@@ -1146,8 +1735,32 @@ export class StudioScene {
 
   _applyCamera() {
     this.camPos.setFromSpherical(this.camSpherical).add(this.camTarget);
-    this.camera.position.copy(this.camPos);
-    this.camera.lookAt(this.camTarget);
+    const off = this.cameraFeel ? this.cameraFeel.offset : null;
+    const toff = this.cameraFeel ? this.cameraFeel.targetOffset : null;
+    if (off && toff) {
+      this.camera.position.set(
+        this.camPos.x + off[0],
+        this.camPos.y + off[1],
+        this.camPos.z + off[2]
+      );
+      _vLook.set(
+        this.camTarget.x + toff[0] + off[0] * 0.35,
+        this.camTarget.y + toff[1] + off[1] * 0.35,
+        this.camTarget.z + toff[2] + off[2] * 0.35
+      );
+      this.camera.lookAt(_vLook);
+      if (Math.abs(this.cameraFeel.rollDelta) > 1e-4) {
+        this.camera.rotateZ(this.cameraFeel.rollDelta);
+      }
+      const nextFov = this.baseFov + this.cameraFeel.fovDelta;
+      if (Math.abs(nextFov - this.camera.fov) > 0.005) {
+        this.camera.fov = nextFov;
+        this.camera.updateProjectionMatrix();
+      }
+    } else {
+      this.camera.position.copy(this.camPos);
+      this.camera.lookAt(this.camTarget);
+    }
     this.camera.updateMatrixWorld();
   }
 
@@ -1194,6 +1807,7 @@ export class StudioScene {
   setCamera(pos, target) {
     this.camPos.set(pos[0], pos[1], pos[2]);
     this.camTarget.set(target[0], target[1], target[2]);
+    this.cameraFeel.reset();
     this._syncSphericalFromPos();
     this._applyCamera();
   }
@@ -1255,5 +1869,10 @@ export class StudioScene {
 
   render() {
     this.renderer.render(this.scene, this.camera);
+    const calls = this.renderer.info.render.calls;
+    this._lastDrawCalls = calls;
+    if (calls > this._peakDrawCalls) {
+      this._peakDrawCalls = calls;
+    }
   }
 }

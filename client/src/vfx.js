@@ -8,6 +8,17 @@
  */
 
 import * as THREE from "../vendor/three/three.module.min.js";
+import {
+  DECAL_KIND,
+  ImpactDecalPool,
+  ImpactStarPool,
+  MAX_IMPACT_DECALS,
+  MAX_IMPACT_STARS,
+  MAX_MOTION_TRAIL_POINTS,
+  MotionTrailBuffer,
+  classifyImpactStrength,
+  computeContactShadowParams,
+} from "./feel_logic.js";
 import { EVENT_TYPE } from "./protocol.js";
 import {
   BladeTrailBuffer,
@@ -15,20 +26,169 @@ import {
   MAX_BLADE_POINTS,
   MAX_PARTICLES,
   MAX_SHOCKWAVES,
+  PARTICLE_KIND,
   ParticlePool,
   ShockwavePool,
 } from "./vfx_logic.js";
+
+const MAX_CONTACT_SHADOWS = 16;
+const MAX_DIZZY_STARS = 6;
 
 const _mat4 = new THREE.Matrix4();
 const _pos = new THREE.Vector3();
 const _scale = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
+const _spinQuat = new THREE.Quaternion();
 const _up = new THREE.Vector3(0, 1, 0);
 const _zAxis = new THREE.Vector3(0, 0, 1);
 const _dir = new THREE.Vector3();
 const _side = new THREE.Vector3();
 const _camDir = new THREE.Vector3();
 const _col = new THREE.Color();
+const _shadowOut = { visible: false, y: 0.002, radius: 0.14, opacity: 0, flipped: false };
+
+/**
+ * Procedural soft radial contact-shadow texture (dark grounded core, feathered penumbra).
+ */
+function createContactShadowTexture() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext("2d");
+  const grad = ctx.createRadialGradient(64, 64, 6, 64, 64, 62);
+  grad.addColorStop(0.0, "rgba(15, 23, 42, 0.92)");
+  grad.addColorStop(0.45, "rgba(15, 23, 42, 0.56)");
+  grad.addColorStop(0.78, "rgba(15, 23, 42, 0.16)");
+  grad.addColorStop(1.0, "rgba(15, 23, 42, 0.0)");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Procedural radial impact splat / contact ring texture (soft ring + organic droplets).
+ */
+function createImpactDecalTexture() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, 128, 128);
+
+  // Soft central contact impression
+  const core = ctx.createRadialGradient(64, 64, 4, 64, 64, 42);
+  core.addColorStop(0.0, "rgba(255, 255, 255, 0.52)");
+  core.addColorStop(0.58, "rgba(255, 255, 255, 0.24)");
+  core.addColorStop(0.84, "rgba(255, 255, 255, 0.55)");
+  core.addColorStop(1.0, "rgba(255, 255, 255, 0.0)");
+  ctx.fillStyle = core;
+  ctx.beginPath();
+  ctx.arc(64, 64, 44, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Organic outer micro-splat dots around contact rim
+  for (let i = 0; i < 12; i++) {
+    const ang = (i / 12) * Math.PI * 2 + (i % 3) * 0.17;
+    const dist = 42 + (i % 4) * 3.8;
+    const r = 3.2 + (i % 3) * 1.9;
+    ctx.fillStyle = "rgba(255, 255, 255, 0.62)";
+    ctx.beginPath();
+    ctx.arc(64 + Math.cos(ang) * dist, 64 + Math.sin(ang) * dist, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Procedural crisp radial comic/impact starburst flash texture (80 ms hit-confirm pop).
+ */
+function createImpactStarTexture() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, 128, 128);
+
+  // Hot white radial core
+  const core = ctx.createRadialGradient(64, 64, 2, 64, 64, 34);
+  core.addColorStop(0.0, "rgba(255, 255, 255, 1.0)");
+  core.addColorStop(0.45, "rgba(255, 252, 240, 0.72)");
+  core.addColorStop(1.0, "rgba(255, 255, 255, 0.0)");
+  ctx.fillStyle = core;
+  ctx.beginPath();
+  ctx.arc(64, 64, 34, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Sharp tapered radial speed spikes
+  const spikes = 10;
+  ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
+  for (let i = 0; i < spikes; i++) {
+    const ang = (i / spikes) * Math.PI * 2;
+    const len = i % 2 === 0 ? 60 : 45;
+    const halfW = i % 2 === 0 ? 5.2 : 3.4;
+    ctx.save();
+    ctx.translate(64, 64);
+    ctx.rotate(ang);
+    ctx.beginPath();
+    ctx.moveTo(8, -halfW);
+    ctx.lineTo(len, 0);
+    ctx.lineTo(8, halfW);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Create a lightweight MeshBasicMaterial with per-instance opacity (`aAlpha` attribute)
+ * so all pooled decals or shadows render in 1 single draw call.
+ */
+function createInstancedAlphaMaterial(mapTex, cacheKey, colorHex = 0xffffff) {
+  const mat = new THREE.MeshBasicMaterial({
+    color: colorHex,
+    map: mapTex,
+    transparent: true,
+    opacity: 1.0,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  mat.customProgramCacheKey = () => cacheKey;
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+attribute float aAlpha;
+varying float vAlpha;`
+      )
+      .replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+vAlpha = aAlpha;`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+varying float vAlpha;`
+      )
+      .replace(
+        "#include <map_fragment>",
+        `#include <map_fragment>
+diffuseColor.a *= vAlpha;`
+      );
+  };
+  return mat;
+}
 
 export class StudioVfx {
   constructor() {
@@ -171,6 +331,146 @@ export class StudioVfx {
     this.zeroGMotes = this._createZeroGMotes();
     this.zeroGMotes.visible = false;
     this.group.add(this.zeroGMotes);
+
+    // 6. Pooled short-lived impact splat/dent decals (1 InstancedMesh draw call)
+    this.decals = new ImpactDecalPool(MAX_IMPACT_DECALS);
+    this._decalAlphas = new Float32Array(MAX_IMPACT_DECALS);
+    const decalGeo = new THREE.PlaneGeometry(2.0, 2.0);
+    const decalAlphaAttr = new THREE.InstancedBufferAttribute(this._decalAlphas, 1);
+    decalAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+    decalGeo.setAttribute("aAlpha", decalAlphaAttr);
+    const decalMat = createInstancedAlphaMaterial(
+      createImpactDecalTexture(),
+      "squishy_impact_decal_v1",
+      0xffffff
+    );
+    this.decalMesh = new THREE.InstancedMesh(decalGeo, decalMat, MAX_IMPACT_DECALS);
+    this.decalMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.decalMesh.frustumCulled = false;
+    this.decalMesh.renderOrder = 6;
+    this.decalMesh.count = 0;
+    for (let i = 0; i < MAX_IMPACT_DECALS; i++) {
+      _mat4.makeScale(0, 0, 0);
+      this.decalMesh.setMatrixAt(i, _mat4);
+      this.decalMesh.setColorAt(i, _col.setHex(0xffffff));
+    }
+    this.decalMesh.instanceMatrix.needsUpdate = true;
+    if (this.decalMesh.instanceColor) {
+      this.decalMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+      this.decalMesh.instanceColor.needsUpdate = true;
+    }
+    this.group.add(this.decalMesh);
+
+    // 7. Pooled dynamic grounding contact shadows for bodies + props (1 InstancedMesh draw call)
+    this._shadowAlphas = new Float32Array(MAX_CONTACT_SHADOWS);
+    const shadowGeo = new THREE.PlaneGeometry(2.0, 2.0);
+    const shadowAlphaAttr = new THREE.InstancedBufferAttribute(this._shadowAlphas, 1);
+    shadowAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+    shadowGeo.setAttribute("aAlpha", shadowAlphaAttr);
+    const shadowMat = createInstancedAlphaMaterial(
+      createContactShadowTexture(),
+      "squishy_contact_shadow_v1",
+      0xffffff
+    );
+    this.contactShadowMesh = new THREE.InstancedMesh(shadowGeo, shadowMat, MAX_CONTACT_SHADOWS);
+    this.contactShadowMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.contactShadowMesh.frustumCulled = false;
+    this.contactShadowMesh.renderOrder = 4;
+    this.contactShadowMesh.count = 0;
+    for (let i = 0; i < MAX_CONTACT_SHADOWS; i++) {
+      _mat4.makeScale(0, 0, 0);
+      this.contactShadowMesh.setMatrixAt(i, _mat4);
+    }
+    this.contactShadowMesh.instanceMatrix.needsUpdate = true;
+    this.group.add(this.contactShadowMesh);
+    this._contactShadowsActive = 0;
+
+    // 8. Pooled fast-throw motion wake ribbon (0 draw range at rest, 1 draw call when flying fast)
+    this.motionTrail = new MotionTrailBuffer(MAX_MOTION_TRAIL_POINTS);
+    const maxTrailVerts = MAX_MOTION_TRAIL_POINTS * 2;
+    this._trailPos = new Float32Array(maxTrailVerts * 3);
+    this._trailCol = new Float32Array(maxTrailVerts * 3);
+    const trailIndices = [];
+    for (let i = 0; i < MAX_MOTION_TRAIL_POINTS - 1; i++) {
+      const v0 = i * 2;
+      trailIndices.push(v0, v0 + 1, v0 + 2, v0 + 1, v0 + 3, v0 + 2);
+    }
+    this.motionTrailGeo = new THREE.BufferGeometry();
+    const tpAttr = new THREE.BufferAttribute(this._trailPos, 3);
+    tpAttr.setUsage(THREE.DynamicDrawUsage);
+    const tcAttr = new THREE.BufferAttribute(this._trailCol, 3);
+    tcAttr.setUsage(THREE.DynamicDrawUsage);
+    this.motionTrailGeo.setAttribute("position", tpAttr);
+    this.motionTrailGeo.setAttribute("color", tcAttr);
+    this.motionTrailGeo.setIndex(trailIndices);
+    this.motionTrailGeo.setDrawRange(0, 0);
+    this.motionTrailGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.5, 0), 3.0);
+    this.motionTrailMat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.62,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.motionTrailMesh = new THREE.Mesh(this.motionTrailGeo, this.motionTrailMat);
+    this.motionTrailMesh.frustumCulled = false;
+    this.motionTrailMesh.renderOrder = 11;
+    this.group.add(this.motionTrailMesh);
+    this._streakAccum = 0;
+
+    // 9. Crisp 80 ms impact starburst flash pool (1 InstancedMesh draw call, 0 at rest)
+    this.stars = new ImpactStarPool(MAX_IMPACT_STARS);
+    this._starAlphas = new Float32Array(MAX_IMPACT_STARS);
+    const starGeo = new THREE.PlaneGeometry(2.0, 2.0);
+    const starAlphaAttr = new THREE.InstancedBufferAttribute(this._starAlphas, 1);
+    starAlphaAttr.setUsage(THREE.DynamicDrawUsage);
+    starGeo.setAttribute("aAlpha", starAlphaAttr);
+    const starMat = createInstancedAlphaMaterial(
+      createImpactStarTexture(),
+      "squishy_impact_star_v1",
+      0xffffff
+    );
+    starMat.blending = THREE.AdditiveBlending;
+    this.starMesh = new THREE.InstancedMesh(starGeo, starMat, MAX_IMPACT_STARS);
+    this.starMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.starMesh.frustumCulled = false;
+    this.starMesh.renderOrder = 17;
+    this.starMesh.count = 0;
+    for (let i = 0; i < MAX_IMPACT_STARS; i++) {
+      _mat4.makeScale(0, 0, 0);
+      this.starMesh.setMatrixAt(i, _mat4);
+      this.starMesh.setColorAt(i, _col.setHex(0xffffff));
+    }
+    this.starMesh.instanceMatrix.needsUpdate = true;
+    if (this.starMesh.instanceColor) {
+      this.starMesh.instanceColor.setUsage(THREE.DynamicDrawUsage);
+      this.starMesh.instanceColor.needsUpdate = true;
+    }
+    this.group.add(this.starMesh);
+
+    // 10. Orbiting dizzy recovery stars above Boop's head (1 InstancedMesh, hidden unless dazed)
+    const dStarShape = new THREE.Shape();
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+      const r = i % 2 === 0 ? 0.017 : 0.0075;
+      if (i === 0) dStarShape.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+      else dStarShape.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    dStarShape.closePath();
+    const dStarGeo = new THREE.ExtrudeGeometry(dStarShape, { depth: 0.004, bevelEnabled: false });
+    dStarGeo.center();
+    const dStarMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+    this.dizzyStarMesh = new THREE.InstancedMesh(dStarGeo, dStarMat, MAX_DIZZY_STARS);
+    this.dizzyStarMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.dizzyStarMesh.frustumCulled = false;
+    this.dizzyStarMesh.renderOrder = 18;
+    this.dizzyStarMesh.count = 0;
+    for (let i = 0; i < MAX_DIZZY_STARS; i++) {
+      _mat4.makeScale(0, 0, 0);
+      this.dizzyStarMesh.setMatrixAt(i, _mat4);
+    }
+    this.dizzyStarMesh.instanceMatrix.needsUpdate = true;
+    this.group.add(this.dizzyStarMesh);
   }
 
   _createGravityFlipCues() {
@@ -238,14 +538,63 @@ export class StudioVfx {
   }
 
   /**
-   * Handle protocol events that drive VFX (tear, sliver, heal, tool, prop_spawn, prop_remove).
+   * Handle protocol events that drive VFX (impact, prop_impact, tear, sliver, heal, tool, prop_spawn, prop_remove).
    * @param {any} ev
-   * @param {{ skinHex: number, interiorHex: number, bodyCenter: number[], propColorHex?: number }} ctx
+   * @param {{ skinHex: number, interiorHex: number, bodyCenter: number[], propColorHex?: number, presetId?: number, feelIntensity?: number, reducedMotion?: boolean, impactMin?: number }} ctx
    */
   handleEvent(ev, ctx) {
     if (!ev) return;
     const pos = ev.pos || ctx.bodyCenter || [0, 0.25, 0];
     const vec = ev.vec || [0, 1, 0];
+    const intensity = ctx.feelIntensity ?? 1.0;
+    const presetId = ctx.presetId ?? 1;
+
+    if (ev.type === EVENT_TYPE.IMPACT || ev.type === EVENT_TYPE.PROP_IMPACT) {
+      if (intensity <= 0.01) return;
+      const isProp = ev.type === EVENT_TYPE.PROP_IMPACT;
+      const strength = classifyImpactStrength(ev.magnitude, ev.param, ctx.impactMin ?? 0.02);
+      if (strength <= 0.02) return;
+
+      // 1. Normal-oriented radial dust skirt + preset-tinted droplet burst
+      this.particles.spawnImpactBurst(
+        pos,
+        vec,
+        strength,
+        ev.param || 1.5,
+        isProp ? (ctx.propColorHex ?? 0xf59e0b) : ctx.skinHex,
+        presetId,
+        intensity,
+        isProp
+      );
+
+      // 2. Contact shockwave ring(s) oriented flush with surface normal (double-wave on heavy slams!)
+      if (strength >= 0.14) {
+        const ringRad = (0.09 + strength * 0.28) * Math.min(1.3, intensity);
+        const ringDur = 0.20 + strength * 0.18;
+        const ringCol = isProp ? 0xfbbf24 : strength > 0.60 ? 0xffffff : ctx.skinHex;
+        const liftPos = [pos[0] + vec[0] * 0.004, pos[1] + vec[1] * 0.004, pos[2] + vec[2] * 0.004];
+        this.shockwaves.spawn(liftPos, vec, ringRad, ringDur, ringCol, !isProp && strength >= 0.68);
+        if (!isProp && strength >= 0.60) {
+          // Secondary outer tinted elastic floor/wall ripple
+          this.shockwaves.spawn(liftPos, vec, ringRad * 1.42, ringDur * 1.45, ctx.skinHex, false);
+        }
+      }
+
+      // 3. Crisp 80 ms contact starburst flash on medium/heavy impacts
+      if (!ctx.reducedMotion && strength >= 0.28) {
+        const starCol = isProp ? 0xfde68a : strength >= 0.68 ? 0xfffbeb : ctx.skinHex;
+        this.stars.spawn(pos, vec, strength, starCol, intensity);
+      }
+
+      // 4. Short-lived splat/scuff decal when impacting a room surface (party tag 1)
+      const otherTag = ((ev.b ?? 0) >>> 28) & 0xf;
+      if (otherTag === 1 && strength >= 0.15) {
+        const decalCol = isProp ? 0x475569 : presetId === 3 ? 0xc29754 : ctx.skinHex;
+        const decalKind = isProp ? DECAL_KIND.SCUFF : presetId === 3 ? DECAL_KIND.DENT : DECAL_KIND.SPLAT;
+        this.decals.spawn(pos, vec, strength, decalCol, decalKind, intensity);
+      }
+      return;
+    }
 
     if (ev.type === EVENT_TYPE.TEAR) {
       this.particles.spawnTearBurst(pos, vec, ev.magnitude, ctx.skinHex, ctx.interiorHex);
@@ -311,8 +660,9 @@ export class StudioVfx {
    * @param {number[]} bodyCenter
    * @param {THREE.Camera} camera
    * @param {THREE.MeshPhysicalMaterial} skinMaterial
+   * @param {any} [feelCtx] Optional feel context ({ bodyBounds, bodyImpactPulses, props, propRadii, comVel, skinHex, intensity, reducedMotion, discontinuity })
    */
-  update(dt, gravity, roomMin, roomMax, bodyCenter, camera, skinMaterial) {
+  update(dt, gravity, roomMin, roomMax, bodyCenter, camera, skinMaterial, feelCtx = null) {
     const safeDt = Math.min(0.05, Math.max(0.001, dt));
     this.worldTime += safeDt;
 
@@ -326,8 +676,32 @@ export class StudioVfx {
         const o3 = i * 3;
         const s = p.curSize[i];
         _pos.set(p.pos[o3], p.pos[o3 + 1], p.pos[o3 + 2]);
-        _scale.set(s, s, s);
-        _quat.identity();
+        const kind = p.kind[i];
+        if (
+          kind === PARTICLE_KIND.IMPACT_DROP ||
+          kind === PARTICLE_KIND.SPEED_STREAK ||
+          kind === PARTICLE_KIND.TEAR
+        ) {
+          const vx = p.vel[o3];
+          const vy = p.vel[o3 + 1];
+          const vz = p.vel[o3 + 2];
+          const vLen = Math.hypot(vx, vy, vz);
+          if (vLen > 0.25) {
+            _dir.set(vx / vLen, vy / vLen, vz / vLen);
+            _quat.setFromUnitVectors(_zAxis, _dir);
+            const stretch = kind === PARTICLE_KIND.SPEED_STREAK
+              ? Math.min(4.2, 1.4 + vLen * 0.65)
+              : Math.min(2.6, 1.0 + vLen * 0.35);
+            const slim = 1.0 / Math.sqrt(stretch);
+            _scale.set(s * slim, s * slim, s * stretch);
+          } else {
+            _quat.identity();
+            _scale.set(s, s, s);
+          }
+        } else {
+          _quat.identity();
+          _scale.set(s, s, s);
+        }
         _mat4.compose(_pos, _quat, _scale);
         this.particleMesh.setMatrixAt(written, _mat4);
         _col.setRGB(p.color[o3], p.color[o3 + 1], p.color[o3 + 2]);
@@ -491,12 +865,267 @@ export class StudioVfx {
       }
       this.zeroGMotes.instanceMatrix.needsUpdate = true;
     }
+
+    // 6. Pooled short-lived impact splat/dent decals (1 InstancedMesh draw call)
+    this.decals.step(safeDt);
+    let dWritten = 0;
+    if (this.decals.activeCount > 0) {
+      const dec = this.decals;
+      for (let i = 0; i < dec.capacity; i++) {
+        if (!dec.active[i]) continue;
+        const o3 = i * 3;
+        _pos.set(dec.pos[o3], dec.pos[o3 + 1], dec.pos[o3 + 2]);
+        _dir.set(dec.normal[o3], dec.normal[o3 + 1], dec.normal[o3 + 2]).normalize();
+        _quat.setFromUnitVectors(_zAxis, _dir);
+        _spinQuat.setFromAxisAngle(_zAxis, dec.spin[i]);
+        _quat.multiply(_spinQuat);
+        const r = dec.radius[i];
+        _scale.set(r, r, 1);
+        _mat4.compose(_pos, _quat, _scale);
+        this.decalMesh.setMatrixAt(dWritten, _mat4);
+        _col.setRGB(dec.color[o3], dec.color[o3 + 1], dec.color[o3 + 2]);
+        this.decalMesh.setColorAt(dWritten, _col);
+        this._decalAlphas[dWritten] = dec.curAlpha[i];
+        dWritten++;
+      }
+      this.decalMesh.count = dWritten;
+      this.decalMesh.instanceMatrix.needsUpdate = true;
+      if (this.decalMesh.instanceColor) this.decalMesh.instanceColor.needsUpdate = true;
+      this.decalMesh.geometry.attributes.aAlpha.needsUpdate = true;
+    } else {
+      this.decalMesh.count = 0;
+    }
+
+    // 7. Pooled grounding contact shadows for bodies + props (1 InstancedMesh draw call)
+    let sWritten = 0;
+    if (feelCtx && (feelCtx.intensity ?? 1.0) > 0.01) {
+      const minYRoom = roomMin ? roomMin[1] : 0.0;
+      const maxYRoom = roomMax ? roomMax[1] : 1.5;
+      const fInt = feelCtx.intensity ?? 1.0;
+
+      // Soft bodies
+      const bBounds = feelCtx.bodyBounds;
+      const bPulses = feelCtx.bodyImpactPulses;
+      if (bBounds) {
+        for (let b = 0; b < bBounds.length && sWritten < MAX_CONTACT_SHADOWS; b++) {
+          const bb = bBounds[b];
+          if (!bb || bb.count === 0) continue;
+          const pulse = bPulses ? bPulses[b] || 0 : 0;
+          const sh = computeContactShadowParams(
+            bb.minY,
+            bb.maxY,
+            bb.radiusXZ,
+            minYRoom,
+            maxYRoom,
+            gy,
+            gMag,
+            pulse,
+            fInt,
+            _shadowOut
+          );
+          if (!sh.visible) continue;
+          _pos.set(bb.comX, sh.y, bb.comZ);
+          _dir.set(0, sh.flipped ? -1 : 1, 0);
+          _quat.setFromUnitVectors(_zAxis, _dir);
+          _scale.set(sh.radius, sh.radius, 1);
+          _mat4.compose(_pos, _quat, _scale);
+          this.contactShadowMesh.setMatrixAt(sWritten, _mat4);
+          this._shadowAlphas[sWritten] = sh.opacity;
+          sWritten++;
+        }
+      }
+
+      // Props
+      const props = feelCtx.props;
+      const propRadii = feelCtx.propRadii;
+      if (props) {
+        for (let i = 0; i < props.length && sWritten < MAX_CONTACT_SHADOWS; i++) {
+          const pr = props[i];
+          const pRad = propRadii ? propRadii.get(pr.prop) ?? 0.08 : 0.08;
+          const sh = computeContactShadowParams(
+            pr.pos[1] - pRad,
+            pr.pos[1] + pRad,
+            pRad * 0.95,
+            minYRoom,
+            maxYRoom,
+            gy,
+            gMag,
+            0,
+            fInt * 0.82,
+            _shadowOut
+          );
+          if (!sh.visible) continue;
+          _pos.set(pr.pos[0], sh.y, pr.pos[2]);
+          _dir.set(0, sh.flipped ? -1 : 1, 0);
+          _quat.setFromUnitVectors(_zAxis, _dir);
+          _scale.set(sh.radius, sh.radius, 1);
+          _mat4.compose(_pos, _quat, _scale);
+          this.contactShadowMesh.setMatrixAt(sWritten, _mat4);
+          this._shadowAlphas[sWritten] = sh.opacity;
+          sWritten++;
+        }
+      }
+    }
+    this._contactShadowsActive = sWritten;
+    this.contactShadowMesh.count = sWritten;
+    if (sWritten > 0) {
+      this.contactShadowMesh.instanceMatrix.needsUpdate = true;
+      this.contactShadowMesh.geometry.attributes.aAlpha.needsUpdate = true;
+    }
+
+    // 8. Fast-throw motion wake ribbon & speed streaks
+    const fInt = feelCtx ? (feelCtx.intensity ?? 1.0) : 1.0;
+    const reduced = Boolean(feelCtx && feelCtx.reducedMotion);
+    if (feelCtx && (feelCtx.discontinuity || fInt <= 0.01 || reduced)) {
+      this.motionTrail.clear();
+    } else if (feelCtx && feelCtx.comPos && feelCtx.comVel) {
+      const vx = feelCtx.comVel[0];
+      const vy = feelCtx.comVel[1];
+      const vz = feelCtx.comVel[2];
+      const spd = Math.hypot(vx, vy, vz);
+      if (spd > 2.0) {
+        this.motionTrail.pushPoint(feelCtx.comPos[0], feelCtx.comPos[1], feelCtx.comPos[2], spd);
+        this._streakAccum += safeDt * spd;
+        if (spd > 3.2 && this._streakAccum > 0.09) {
+          this._streakAccum = 0;
+          this.particles.spawnSpeedStreak(feelCtx.comPos, feelCtx.comVel, feelCtx.skinHex ?? 0xff7f5c);
+          if (spd > 5.5) {
+            this.particles.spawnSpeedStreak(feelCtx.comPos, feelCtx.comVel, feelCtx.skinHex ?? 0xff7f5c);
+          }
+        }
+      }
+    }
+
+    const tCount = this.motionTrail.step(safeDt);
+    if (tCount >= 2 && fInt > 0.01 && !reduced) {
+      const pts = this.motionTrail.pts;
+      const ages = this.motionTrail.ages;
+      const speeds = this.motionTrail.speeds;
+      const maxAge = this.motionTrail.maxAge;
+      _camDir.set(0, 0, -1).applyQuaternion(camera.quaternion);
+      _col.setHex(feelCtx?.skinHex ?? 0xff7f5c);
+
+      for (let i = 0; i < tCount; i++) {
+        const o = i * 3;
+        const px = pts[o];
+        const py = pts[o + 1];
+        const pz = pts[o + 2];
+        const nextIdx = Math.min(tCount - 1, i + 1) * 3;
+        const prevIdx = Math.max(0, i - 1) * 3;
+        _dir.set(
+          pts[nextIdx] - pts[prevIdx],
+          pts[nextIdx + 1] - pts[prevIdx + 1],
+          pts[nextIdx + 2] - pts[prevIdx + 2]
+        );
+        if (_dir.lengthSq() < 1e-8) _dir.set(1, 0, 0);
+        else _dir.normalize();
+        _side.crossVectors(_dir, _camDir);
+        if (_side.lengthSq() < 1e-8) _side.set(0, 1, 0);
+        else _side.normalize();
+
+        const lifeFrac = Math.max(0, 1 - ages[i] / maxAge);
+        const spdFrac = Math.min(1, Math.max(0, (speeds[i] - 2.0) / 5.5));
+        const taper = Math.sin((i / Math.max(1, tCount - 1)) * Math.PI);
+        const halfW = (0.022 + 0.072 * spdFrac) * lifeFrac * (0.28 + 0.72 * taper) * Math.min(1.25, fInt);
+
+        const v0 = i * 6;
+        this._trailPos[v0] = px + _side.x * halfW;
+        this._trailPos[v0 + 1] = py + _side.y * halfW;
+        this._trailPos[v0 + 2] = pz + _side.z * halfW;
+        this._trailPos[v0 + 3] = px - _side.x * halfW;
+        this._trailPos[v0 + 4] = py - _side.y * halfW;
+        this._trailPos[v0 + 5] = pz - _side.z * halfW;
+
+        const whiten = 0.55 + 0.45 * lifeFrac;
+        const cr = _col.r * (1 - whiten) + whiten;
+        const cg = _col.g * (1 - whiten) + whiten;
+        const cb = _col.b * (1 - whiten) + whiten;
+        this._trailCol[v0] = cr;
+        this._trailCol[v0 + 1] = cg;
+        this._trailCol[v0 + 2] = cb;
+        this._trailCol[v0 + 3] = cr * 0.85;
+        this._trailCol[v0 + 4] = cg * 0.85;
+        this._trailCol[v0 + 5] = cb * 0.85;
+      }
+      this.motionTrailGeo.attributes.position.needsUpdate = true;
+      this.motionTrailGeo.attributes.color.needsUpdate = true;
+      this.motionTrailGeo.setDrawRange(0, (tCount - 1) * 6);
+    } else {
+      this.motionTrailGeo.setDrawRange(0, 0);
+    }
+
+    // 9. Crisp impact starburst flash pool (1 InstancedMesh, 0 at rest)
+    this.stars.step(safeDt);
+    let stWritten = 0;
+    if (this.stars.activeCount > 0 && fInt > 0.01 && !reduced) {
+      const st = this.stars;
+      for (let i = 0; i < st.capacity; i++) {
+        if (!st.active[i]) continue;
+        const o3 = i * 3;
+        _pos.set(st.pos[o3], st.pos[o3 + 1], st.pos[o3 + 2]);
+        // Billboard subtly toward camera while keeping surface-normal pop
+        _quat.copy(camera.quaternion);
+        _spinQuat.setFromAxisAngle(_zAxis, st.spin[i]);
+        _quat.multiply(_spinQuat);
+        const r = st.curRadius[i];
+        _scale.set(r, r, 1);
+        _mat4.compose(_pos, _quat, _scale);
+        this.starMesh.setMatrixAt(stWritten, _mat4);
+        _col.setRGB(st.color[o3], st.color[o3 + 1], st.color[o3 + 2]);
+        this.starMesh.setColorAt(stWritten, _col);
+        this._starAlphas[stWritten] = st.curAlpha[i];
+        stWritten++;
+      }
+      this.starMesh.count = stWritten;
+      this.starMesh.instanceMatrix.needsUpdate = true;
+      if (this.starMesh.instanceColor) this.starMesh.instanceColor.needsUpdate = true;
+      this.starMesh.geometry.attributes.aAlpha.needsUpdate = true;
+    } else {
+      this.starMesh.count = 0;
+    }
+
+    // 10. Orbiting dizzy stars above Boop's head during dazed recovery
+    let dzWritten = 0;
+    const dazeAmt = feelCtx ? (feelCtx.dazedStrength ?? 0) : 0;
+    const headPos = feelCtx ? feelCtx.headPos : null;
+    if (dazeAmt > 0.22 && headPos && fInt > 0.01 && !reduced) {
+      const orbitR = 0.088;
+      const starCount = 3;
+      const sc = Math.min(1.15, (dazeAmt - 0.15) * 1.35) * Math.min(1.2, fInt);
+      for (let k = 0; k < starCount && dzWritten < MAX_DIZZY_STARS; k++) {
+        const ang = this.worldTime * 4.8 + (k / starCount) * Math.PI * 2;
+        const bob = Math.sin(this.worldTime * 7.5 + k * 2.1) * 0.012;
+        _pos.set(
+          headPos[0] + Math.cos(ang) * orbitR,
+          headPos[1] + 0.115 + bob,
+          headPos[2] + Math.sin(ang) * orbitR
+        );
+        _quat.copy(camera.quaternion);
+        _spinQuat.setFromAxisAngle(_zAxis, ang * 1.4);
+        _quat.multiply(_spinQuat);
+        _scale.setScalar(sc);
+        _mat4.compose(_pos, _quat, _scale);
+        this.dizzyStarMesh.setMatrixAt(dzWritten, _mat4);
+        dzWritten++;
+      }
+      this.dizzyStarMesh.count = dzWritten;
+      this.dizzyStarMesh.instanceMatrix.needsUpdate = true;
+    } else {
+      this.dizzyStarMesh.count = 0;
+    }
   }
 
   getStats() {
     return {
       activeParticles: this.particles.activeCount,
+      peakActiveParticles: this.particles.peakActiveCount,
       totalSpawnedParticles: this.particles.totalSpawned,
+      activeDecals: this.decals.activeCount,
+      totalSpawnedDecals: this.decals.totalSpawned,
+      activeStars: this.stars.activeCount,
+      dizzyStarsActive: this.dizzyStarMesh.count,
+      contactShadowsActive: this._contactShadowsActive,
+      motionTrailPoints: this.motionTrail.count,
       healActive: this.healState.healActive,
       busyActive: this.healState.busyActive,
       bladeTrailPoints: this.bladeTrail.count,

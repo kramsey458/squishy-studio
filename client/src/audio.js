@@ -86,6 +86,50 @@ function clamp(x, lo, hi) {
 }
 
 /**
+ * Pure monotonic loudness curve for impact events: rises smoothly with impulse (N*s)
+ * and relative speed (m/s). Exported for unit tests and offline audio validation.
+ * @param {number} impulse N*s
+ * @param {number} speed m/s
+ */
+export function computeImpactLoudness(impulse, speed) {
+  const imp = Math.max(0.02, Number.isFinite(impulse) ? impulse : 0.25);
+  const spd = Math.max(0.05, Number.isFinite(speed) ? speed : 1.0);
+  const impNorm = Math.log1p(imp * 1.35) / Math.log1p(18.0);
+  const spdNorm = clamp(spd / 8.5, 0, 1.1);
+  return clamp(0.11 + impNorm * 0.62 + spdNorm * 0.16, 0.10, 0.88);
+}
+
+/**
+ * Dedicated sub-bass body thump gain driven by impulse (N*s).
+ * @param {number} impulse N*s
+ */
+export function computeImpactSubGain(impulse) {
+  const imp = Math.max(0.02, Number.isFinite(impulse) ? impulse : 0.25);
+  const impNorm = Math.log1p(imp * 1.4) / Math.log1p(16.0);
+  return clamp(0.05 + impNorm * 0.56, 0.05, 0.62);
+}
+
+/**
+ * Wet slap / transient crack gain driven by relative contact speed (m/s) and material wetness.
+ * @param {number} speed m/s
+ * @param {number} wetness [0, 1]
+ */
+export function computeImpactSlapGain(speed, wetness = 0.35) {
+  const spd = Math.max(0.05, Number.isFinite(speed) ? speed : 1.0);
+  const spdNorm = clamp(spd / 8.0, 0, 1.15);
+  return clamp((0.06 + spdNorm * 0.44) * (0.75 + clamp(wetness, 0, 1) * 0.55), 0.05, 0.64);
+}
+
+/**
+ * Pitch multiplier from body piece size (smaller pieces / props pitch higher than full-body Boop).
+ * @param {number} [sizeScale=1.0] 1.0 = full Boop, < 1 = smaller piece
+ */
+export function computeSizePitchScale(sizeScale = 1.0) {
+  const s = clamp(Number.isFinite(sizeScale) ? sizeScale : 1.0, 0.35, 1.5);
+  return clamp(1.0 / Math.pow(s, 0.45), 0.78, 1.65);
+}
+
+/**
  * Classify a protocol party code (§2.4) into floor | wall | prop | soft | none.
  * @param {number} partyCode
  */
@@ -193,6 +237,80 @@ export class SoundSynth {
     this._stretchReady = false;
     this._stretchNodes = null;
     this._initStretchVoice();
+
+    // Continuous fast-throw air whoosh voice (silent below 2.0 m/s)
+    this._whooshReady = false;
+    this._whooshNodes = null;
+    this._initWhooshVoice();
+  }
+
+  _initWhooshVoice() {
+    const ctx = this.ctx;
+    try {
+      const noiseSrc = ctx.createBufferSource();
+      noiseSrc.buffer = this.noiseBuffer;
+      noiseSrc.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.value = 260;
+      filter.Q.value = 1.8;
+
+      const gain = ctx.createGain();
+      gain.gain.value = 0.0;
+
+      noiseSrc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.mixBus);
+
+      noiseSrc.start(0, 0.31);
+      this._whooshNodes = { noiseSrc, filter, gain };
+      this._whooshReady = true;
+    } catch {
+      this._whooshReady = false;
+    }
+  }
+
+  /**
+   * Drive continuous fast-throw air whoosh from body speed (m/s). Silent below 2.0 m/s.
+   * @param {number} speed m/s
+   * @param {number} [feelIntensity=1.0]
+   * @param {number} [atTime]
+   */
+  updateWhoosh(speed, feelIntensity = 1.0, atTime) {
+    if (!this._whooshReady || !this._whooshNodes) return;
+    const t = atTime ?? this.ctx.currentTime;
+    const spd = Math.max(0, Number.isFinite(speed) ? speed : 0);
+    const fInt = clamp(Number.isFinite(feelIntensity) ? feelIntensity : 1.0, 0, 1.5);
+    const n = this._whooshNodes;
+    if (spd < 2.0 || fInt <= 0.01) {
+      n.gain.gain.setTargetAtTime(0.0, t, 0.035);
+      return;
+    }
+    const u = clamp((spd - 2.0) / 6.5, 0, 1.0);
+    const freq = 220 + u * 720;
+    const amp = Math.pow(u, 1.25) * 0.22 * Math.min(1.2, fInt);
+    n.filter.frequency.setTargetAtTime(freq, t, 0.025);
+    n.filter.Q.setTargetAtTime(1.6 + u * 1.4, t, 0.03);
+    n.gain.gain.setTargetAtTime(amp, t, 0.025);
+  }
+
+  /**
+   * Schedule a deterministic whoosh point for OfflineAudioContext testing.
+   * @param {number} speed
+   * @param {number} atTime
+   */
+  scheduleWhooshPoint(speed, atTime) {
+    if (!this._whooshReady || !this._whooshNodes) return;
+    const spd = Math.max(0, Number.isFinite(speed) ? speed : 0);
+    const n = this._whooshNodes;
+    if (spd < 2.0) {
+      n.gain.gain.linearRampToValueAtTime(0.0, atTime);
+      return;
+    }
+    const u = clamp((spd - 2.0) / 6.5, 0, 1.0);
+    n.filter.frequency.linearRampToValueAtTime(220 + u * 720, atTime);
+    n.gain.gain.linearRampToValueAtTime(Math.pow(u, 1.25) * 0.24, atTime);
   }
 
   _initStretchVoice() {
@@ -408,16 +526,17 @@ export class SoundSynth {
    * @param {any} ev Protocol EventRecord
    * @param {number} [presetId=1] Active material preset of the body
    * @param {number} [atTime] Optional explicit AudioContext time (used by OfflineAudioContext)
+   * @param {number} [sizeScale=1.0] Relative size of impacting piece (1.0 = full Boop, <1 = smaller piece)
    * @returns {boolean} true if a voice was triggered
    */
-  triggerEvent(ev, presetId = 1, atTime) {
+  triggerEvent(ev, presetId = 1, atTime, sizeScale = 1.0) {
     if (!ev) return false;
     const t = Math.max(this.ctx.currentTime, atTime ?? this.ctx.currentTime);
     if (!this._checkRateLimit(ev.type, t)) return false;
 
     switch (ev.type) {
       case EVENT_TYPE.IMPACT:
-        return this._playImpact(ev, presetId, t);
+        return this._playImpact(ev, presetId, t, sizeScale);
       case EVENT_TYPE.PROP_IMPACT:
         return this._playPropImpact(ev, t);
       case EVENT_TYPE.TEAR:
@@ -443,90 +562,111 @@ export class SoundSynth {
     }
   }
 
-  _playImpact(ev, presetId, t) {
+  _playImpact(ev, presetId, t, sizeScale = 1.0) {
     const ctx = this.ctx;
     const prof = PRESET_ACOUSTICS[presetId] || PRESET_ACOUSTICS[1];
     const party = classifyParty(ev.b ?? 0);
 
     const impulse = Math.max(0.02, Number(ev.magnitude) || 0.25);
     const speed = Math.max(0.05, Number(ev.param) || 1.0);
-    const loud = clamp(0.18 + Math.pow(impulse, 0.52) * 0.34 + speed * 0.04, 0.16, 0.85);
-    const bright = clamp(0.75 + speed * 0.22 + impulse * 0.15, 0.7, 2.4);
+    const loud = computeImpactLoudness(impulse, speed);
+    const subGainAmt = computeImpactSubGain(impulse);
+    const slapGainAmt = computeImpactSlapGain(speed, prof.wetness);
+    const sizePitch = computeSizePitchScale(sizeScale);
+    const bright = clamp(0.72 + speed * 0.20 + Math.log1p(impulse) * 0.14, 0.7, 2.5);
 
     // Party surface modifier: floor = deeper solid thump, wall = resonant mid-panel, prop = crisp knock
     let partyPitch = 1.0;
     let partyCutoff = 1.0;
     let partyKnock = 0.0;
     if (party === "floor") {
-      partyPitch = 0.88;
-      partyCutoff = 0.9;
+      partyPitch = 0.86;
+      partyCutoff = 0.92;
     } else if (party === "wall") {
       partyPitch = 1.18;
-      partyCutoff = 1.25;
-      partyKnock = 0.18;
+      partyCutoff = 1.28;
+      partyKnock = 0.22;
     } else if (party === "prop") {
       partyPitch = 1.26;
       partyCutoff = 1.55;
-      partyKnock = 0.42;
+      partyKnock = 0.44;
     } else if (party === "soft") {
       partyPitch = 0.82;
-      partyCutoff = 0.72;
+      partyCutoff = 0.74;
     }
 
-    const dur = prof.decaySec + 0.06;
+    const dur = prof.decaySec + 0.05 + clamp(Math.log1p(impulse) * 0.03, 0, 0.09);
+
+    // 1. Sub-bass body thump (scales with impulse -> physical weight on heavy slams)
+    const subDur = clamp(0.08 + Math.log1p(impulse) * 0.045, 0.08, 0.21);
+    const subOsc = ctx.createOscillator();
+    subOsc.type = "sine";
+    const subStart = clamp(96 * partyPitch * sizePitch, 54, 155);
+    const subEnd = clamp(38 * partyPitch * sizePitch, 28, 72);
+    subOsc.frequency.setValueAtTime(subStart, t);
+    subOsc.frequency.exponentialRampToValueAtTime(subEnd, t + subDur * 0.78);
+    const subGain = ctx.createGain();
+    subGain.gain.setValueAtTime(0.0001, t);
+    subGain.gain.linearRampToValueAtTime(subGainAmt * 0.72, t + 0.0025);
+    subGain.gain.exponentialRampToValueAtTime(0.0001, t + subDur);
+    subOsc.connect(subGain);
+    subGain.connect(this.mixBus);
+
+    // 2. Material resonant body tone (pitch follows material & piece size)
     const voiceGain = ctx.createGain();
     voiceGain.gain.setValueAtTime(0.0001, t);
-    voiceGain.gain.linearRampToValueAtTime(loud * 0.62, t + 0.004);
+    voiceGain.gain.linearRampToValueAtTime(loud * 0.56, t + 0.002);
     voiceGain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     voiceGain.connect(this.mixBus);
 
-    // Primary body thud oscillator
     const osc = ctx.createOscillator();
     osc.type = prof.oscType;
-    const f0 = clamp(prof.baseFreq * partyPitch * (0.9 + bright * 0.18), 40, 900);
-    const f1 = clamp(prof.endFreq * partyPitch, 28, 450);
+    const f0 = clamp(prof.baseFreq * partyPitch * sizePitch * (0.9 + bright * 0.16), 44, 1100);
+    const f1 = clamp(prof.endFreq * partyPitch * sizePitch, 32, 560);
     osc.frequency.setValueAtTime(f0, t);
-    osc.frequency.exponentialRampToValueAtTime(f1, t + prof.decaySec * 0.65);
+    osc.frequency.exponentialRampToValueAtTime(f1, t + prof.decaySec * 0.62);
     if (prof.pitchBounce > 0.02) {
-      // Jelly wobble or rubber boing rebound pitch
       osc.frequency.exponentialRampToValueAtTime(f1 * (1 + prof.pitchBounce), t + prof.decaySec * 0.95);
     }
 
     const bodyFilter = ctx.createBiquadFilter();
     bodyFilter.type = "lowpass";
-    bodyFilter.frequency.setValueAtTime(clamp(prof.filterHz * partyCutoff * bright, 220, 6500), t);
+    bodyFilter.frequency.setValueAtTime(clamp(prof.filterHz * partyCutoff * bright, 220, 6800), t);
     bodyFilter.frequency.exponentialRampToValueAtTime(clamp(prof.filterHz * 0.45, 160, 2200), t + dur);
     bodyFilter.Q.value = prof.filterQ;
 
     osc.connect(bodyFilter);
     bodyFilter.connect(voiceGain);
 
-    // Noise slap / wet squelch layer
+    // 3. Wet slap / transient contact crack (scales with relative contact speed)
+    const slapDur = clamp(0.045 + prof.wetness * 0.065, 0.045, 0.12);
     const noise = ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
     const nFilter = ctx.createBiquadFilter();
-    nFilter.type = prof.wetness > 0.5 ? "bandpass" : "lowpass";
-    nFilter.frequency.setValueAtTime(clamp(prof.filterHz * 1.15 * partyCutoff * bright, 250, 5500), t);
-    if (prof.wetness > 0.5) {
-      nFilter.frequency.exponentialRampToValueAtTime(280, t + Math.min(0.14, dur));
-      nFilter.Q.value = 4.2;
+    nFilter.type = prof.wetness > 0.3 ? "bandpass" : "lowpass";
+    nFilter.frequency.setValueAtTime(clamp(prof.filterHz * 1.25 * partyCutoff * bright, 280, 6200), t);
+    if (prof.wetness > 0.3) {
+      nFilter.frequency.exponentialRampToValueAtTime(clamp(260 * sizePitch, 180, 520), t + slapDur);
+      nFilter.Q.value = 2.6 + prof.wetness * 3.0;
     }
     const nGain = ctx.createGain();
-    nGain.gain.setValueAtTime(loud * prof.noiseMix * 0.45, t);
-    nGain.gain.exponentialRampToValueAtTime(0.0001, t + Math.min(0.13, dur));
+    nGain.gain.setValueAtTime(0.0001, t);
+    nGain.gain.linearRampToValueAtTime(slapGainAmt * (0.45 + prof.noiseMix * 0.55), t + 0.0018);
+    nGain.gain.exponentialRampToValueAtTime(0.0001, t + slapDur);
     noise.connect(nFilter);
     nFilter.connect(nGain);
     nGain.connect(this.mixBus);
 
-    // Optional crisp surface knock overtone for wall/prop hits
+    // 4. Optional crisp surface knock overtone for wall/prop hits
     let knockOsc = null;
     if (partyKnock > 0.05) {
       knockOsc = ctx.createOscillator();
       knockOsc.type = "triangle";
-      knockOsc.frequency.setValueAtTime(party === "prop" ? 640 * bright : 410 * bright, t);
+      knockOsc.frequency.setValueAtTime(clamp((party === "prop" ? 640 : 410) * bright * sizePitch, 220, 2400), t);
       knockOsc.frequency.exponentialRampToValueAtTime(190, t + 0.055);
       const kGain = ctx.createGain();
-      kGain.gain.setValueAtTime(loud * partyKnock * 0.34, t);
+      kGain.gain.setValueAtTime(0.0001, t);
+      kGain.gain.linearRampToValueAtTime(loud * partyKnock * 0.34, t + 0.0015);
       kGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.06);
       knockOsc.connect(kGain);
       kGain.connect(this.mixBus);
@@ -534,20 +674,59 @@ export class SoundSynth {
       knockOsc.stop(t + 0.07);
     }
 
+    // 5. Elastic jelly/gummy wobble modulation + heavy-slam room bass resonance tail
+    let wobbleLfo = null;
+    if (prof.wetness >= 0.35 && impulse >= 0.4) {
+      wobbleLfo = ctx.createOscillator();
+      wobbleLfo.type = "sine";
+      wobbleLfo.frequency.value = presetId === 0 ? 11.5 : 14.5;
+      const wobDepth = ctx.createGain();
+      wobDepth.gain.setValueAtTime(f1 * (presetId === 0 ? 0.16 : 0.09), t);
+      wobDepth.gain.exponentialRampToValueAtTime(0.5, t + dur);
+      wobbleLfo.connect(wobDepth);
+      wobDepth.connect(osc.frequency);
+      wobbleLfo.start(t);
+      wobbleLfo.stop(t + dur + 0.01);
+    }
+    let roomOsc = null;
+    if (impulse >= 2.2 && (party === "floor" || party === "wall")) {
+      const rDur = 0.22;
+      roomOsc = ctx.createOscillator();
+      roomOsc.type = "sine";
+      roomOsc.frequency.setValueAtTime(party === "floor" ? 58 : 74, t);
+      roomOsc.frequency.exponentialRampToValueAtTime(34, t + rDur);
+      const rGain = ctx.createGain();
+      const rAmp = clamp((Math.log1p(impulse) / Math.log1p(18)) * 0.28, 0.06, 0.28);
+      rGain.gain.setValueAtTime(0.0001, t);
+      rGain.gain.linearRampToValueAtTime(rAmp, t + 0.008);
+      rGain.gain.exponentialRampToValueAtTime(0.0001, t + rDur);
+      roomOsc.connect(rGain);
+      rGain.connect(this.mixBus);
+      roomOsc.start(t);
+      roomOsc.stop(t + rDur + 0.01);
+    }
+
+    subOsc.start(t);
     osc.start(t);
     noise.start(t, (t * 0.37) % 1.2);
+    subOsc.stop(t + subDur + 0.01);
     osc.stop(t + dur + 0.01);
-    noise.stop(t + Math.min(0.15, dur) + 0.01);
+    noise.stop(t + slapDur + 0.015);
 
-    this._registerVoice(t, dur + 0.02, 5, (stopAt) => {
+    this._registerVoice(t, Math.max(dur, subDur) + 0.02, 5, (stopAt) => {
+      subGain.gain.cancelScheduledValues(stopAt);
+      subGain.gain.setTargetAtTime(0.0001, stopAt, 0.005);
       voiceGain.gain.cancelScheduledValues(stopAt);
       voiceGain.gain.setTargetAtTime(0.0001, stopAt, 0.005);
       nGain.gain.cancelScheduledValues(stopAt);
       nGain.gain.setTargetAtTime(0.0001, stopAt, 0.005);
       try {
+        subOsc.stop(stopAt + 0.02);
         osc.stop(stopAt + 0.02);
         noise.stop(stopAt + 0.02);
         if (knockOsc) knockOsc.stop(stopAt + 0.02);
+        if (wobbleLfo) wobbleLfo.stop(stopAt + 0.02);
+        if (roomOsc) roomOsc.stop(stopAt + 0.02);
       } catch {
         // ignore
       }
@@ -985,6 +1164,15 @@ export class SoundSynth {
       this._stretchNodes = null;
       this._stretchReady = false;
     }
+    if (this._whooshNodes) {
+      try {
+        this._whooshNodes.noiseSrc.stop();
+      } catch {
+        // ignore
+      }
+      this._whooshNodes = null;
+      this._whooshReady = false;
+    }
   }
 }
 
@@ -1009,7 +1197,9 @@ export class AudioManager {
 
     this._lastTearProgress = 0;
     this._bodyPresets = new Map();
+    this._bodySizeScales = new Map();
     this._eventsProcessed = 0;
+    this.feelIntensity = 1.0;
   }
 
   _loadPrefs() {
@@ -1115,28 +1305,36 @@ export class AudioManager {
     this._eventsProcessed++;
     if (!this.synth || !this.unlocked) return;
     const presetId = this._bodyPresets.get(ev.body) ?? this._bodyPresets.get(0) ?? 1;
-    this.synth.triggerEvent(ev, presetId);
+    const sizeScale = this._bodySizeScales.get(ev.body) ?? 1.0;
+    this.synth.triggerEvent(ev, presetId, undefined, sizeScale);
   }
 
   /**
-   * Update preset cache and continuous stretch creak voice from current snapshot bodies.
+   * Update preset cache, continuous stretch creak voice, and fast-throw air whoosh.
    * @param {any[]} bodies
    * @param {number} dt Seconds since last update
+   * @param {number} [derivedSpeed=0] Optional client-derived COM speed (m/s)
    */
-  updateBodies(bodies, dt) {
+  updateBodies(bodies, dt, derivedSpeed = 0) {
     if (!bodies || bodies.length === 0) return;
     let maxTear = 0;
+    let maxSpeed = Math.max(0, Number.isFinite(derivedSpeed) ? derivedSpeed : 0);
     for (let i = 0; i < bodies.length; i++) {
       const b = bodies[i];
       this._bodyPresets.set(b.body, b.preset);
+      const nPieces = Math.max(1, Number(b.n_pieces) || 1);
+      this._bodySizeScales.set(b.body, nPieces > 1 ? Math.max(0.55, 1.0 / Math.sqrt(nPieces)) : 1.0);
       const tp = Number(b.tear_progress) || 0;
       if (tp > maxTear) maxTear = tp;
+      const cs = Math.max(0, Number(b.core_speed) || 0);
+      if (cs > maxSpeed) maxSpeed = cs;
     }
     const safeDt = Math.max(1e-3, Number.isFinite(dt) ? dt : 0.016);
     const rate = (maxTear - this._lastTearProgress) / safeDt;
     this._lastTearProgress = maxTear;
     if (this.synth && this.unlocked) {
       this.synth.updateStretch(maxTear, rate);
+      this.synth.updateWhoosh(maxSpeed, this.feelIntensity);
     }
   }
 
@@ -1230,7 +1428,7 @@ export async function runOfflineAudioRenderTest(opts = {}) {
   }
 
   const sampleRate = opts.sampleRate || 44100;
-  const durationSec = 9.0;
+  const durationSec = 11.5;
   const totalFrames = Math.ceil(sampleRate * durationSec);
   const ctx = new OfflineCtx(2, totalFrames, sampleRate);
   const synth = new SoundSynth(ctx, { volume: 0.9, muted: false, maxVoices: MAX_SIMULTANEOUS_VOICES });
@@ -1363,6 +1561,35 @@ export async function runOfflineAudioRenderTest(opts = {}) {
       preset: 1,
       ev: { type: EVENT_TYPE.PROP_REMOVE, body: 0xff, a: 1, b: 0, magnitude: 0, param: 0 },
     },
+    // Impulse loudness ladder (same preset & floor party; loudness must rise strictly with impulse)
+    {
+      name: "impact_ladder_tap",
+      startSec: 8.75,
+      endSec: 9.02,
+      preset: 1,
+      ev: { type: EVENT_TYPE.IMPACT, body: 0, a: 0x30000000, b: 0x10000000, magnitude: 0.15, param: 0.8 },
+    },
+    {
+      name: "impact_ladder_medium",
+      startSec: 9.10,
+      endSec: 9.38,
+      preset: 1,
+      ev: { type: EVENT_TYPE.IMPACT, body: 0, a: 0x30000000, b: 0x10000000, magnitude: 0.8, param: 2.2 },
+    },
+    {
+      name: "impact_ladder_drop",
+      startSec: 9.46,
+      endSec: 9.76,
+      preset: 1,
+      ev: { type: EVENT_TYPE.IMPACT, body: 0, a: 0x30000000, b: 0x10000000, magnitude: 3.0, param: 4.4 },
+    },
+    {
+      name: "impact_ladder_slam",
+      startSec: 9.84,
+      endSec: 10.16,
+      preset: 1,
+      ev: { type: EVENT_TYPE.IMPACT, body: 0, a: 0x30000000, b: 0x10000000, magnitude: 10.0, param: 7.6 },
+    },
   ];
 
   // Schedule every discrete event
@@ -1404,6 +1631,14 @@ export async function runOfflineAudioRenderTest(opts = {}) {
     );
   }
   synth.bypassRateLimit = false;
+
+  // Schedule fast-throw air whoosh ramp: 0 -> 7.8 -> 0 m/s across 10.35..11.15s
+  const whooshStart = 10.35;
+  const whooshPeak = 10.75;
+  const whooshEnd = 11.15;
+  synth.scheduleWhooshPoint(0.0, whooshStart - 0.02);
+  synth.scheduleWhooshPoint(7.8, whooshPeak);
+  synth.scheduleWhooshPoint(0.0, whooshEnd);
 
   const rendered = await ctx.startRendering();
   const ch0 = rendered.getChannelData(0);
@@ -1456,6 +1691,22 @@ export async function runOfflineAudioRenderTest(opts = {}) {
   const windows = scripted.map((it) => measureWindow(it.name, it.startSec, it.endSec));
   windows.push(measureWindow("stretch_creak_ramp", stretchStart, stretchEnd));
   windows.push(measureWindow("limiter_burst_stress", burstStart, burstStart + 0.45));
+  windows.push(measureWindow("throw_whoosh_ramp", whooshStart, whooshEnd));
+
+  const byName = Object.fromEntries(windows.map((w) => [w.name, w]));
+  const ladderNames = [
+    "impact_ladder_tap",
+    "impact_ladder_medium",
+    "impact_ladder_drop",
+    "impact_ladder_slam",
+  ];
+  const ladderRms = ladderNames.map((n) => byName[n]?.rms ?? 0);
+  const loudnessRisesWithImpulse =
+    ladderRms[0] > 0 &&
+    ladderRms[1] > ladderRms[0] &&
+    ladderRms[2] > ladderRms[1] &&
+    ladderRms[3] > ladderRms[2] &&
+    ladderRms[3] / Math.max(1e-6, ladderRms[0]) >= 2.0;
 
   const initialSilence = measureWindow("initial_silence", 0.0, 0.14);
   const allWindowsNonSilent = windows.every((w) => w.nonSilent);
@@ -1469,7 +1720,8 @@ export async function runOfflineAudioRenderTest(opts = {}) {
     noClipping &&
     noNan &&
     initialSilence.peak < 0.001 &&
-    voiceCapHonored;
+    voiceCapHonored &&
+    loudnessRisesWithImpulse;
 
   const result = {
     passed,
@@ -1486,6 +1738,8 @@ export async function runOfflineAudioRenderTest(opts = {}) {
     voicesStarted: synth.voicesStarted,
     voicesStolen: synth.voicesStolen,
     voiceCapHonored,
+    loudnessRisesWithImpulse,
+    impulseLadderRms: Object.fromEntries(ladderNames.map((n, i) => [n, ladderRms[i]])),
     eventsFiredCount: windows.filter((w) => w.nonSilent).length,
     eventsTotalCount: windows.length,
     allWindowsNonSilent,

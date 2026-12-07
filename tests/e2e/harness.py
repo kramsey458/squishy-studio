@@ -160,6 +160,9 @@ def run_harness(args: argparse.Namespace) -> int:
     vattr_world_frames: list[tuple[str, Path]] = []
     toy_frames: list[tuple[str, Path]] = []
     ui_prog_frames: list[tuple[str, Path]] = []
+    feel_reel_on_frames: list[tuple[str, Path]] = []
+    feel_reel_off_frames: list[tuple[str, Path]] = []
+    feel_render_stats: dict[str, Any] = {}
     audio_offline_report: dict[str, Any] = {}
 
     try:
@@ -391,6 +394,9 @@ def run_harness(args: argparse.Namespace) -> int:
             checks["audio_offline_no_clipping"] = bool(audio_offline_report.get("noClipping"))
             checks["audio_offline_no_nan"] = bool(audio_offline_report.get("noNan"))
             checks["audio_offline_all_events_fired"] = bool(audio_offline_report.get("allWindowsNonSilent"))
+            checks["audio_offline_loudness_rises_with_impulse"] = bool(
+                audio_offline_report.get("loudnessRisesWithImpulse")
+            )
             checks["audio_offline_passed"] = bool(audio_offline_report.get("passed"))
 
             # 11. M3 Reactive face expressions, cursor gaze, deformation, and second buddy (when mock scenarios available)
@@ -795,6 +801,119 @@ def run_harness(args: argparse.Namespace) -> int:
                 page.evaluate("() => window.__squishy.sendCommand({cmd: 'reset'})")
                 time.sleep(0.1)
 
+            # 13. Impact Feel Layer Reel (Feel ON vs Feel OFF filmstrips + draw call / particle telemetry)
+            probe_feel = page.evaluate(
+                "() => window.__squishy.sendCommand({cmd: 'test_feel_reel', moment: 'light_tap'})"
+            )
+            if probe_feel.get("ok"):
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_feel_reel', action: 'stop'})")
+                page.evaluate("() => window.__squishy.sendCommand({cmd: 'reset'})")
+                time.sleep(0.08)
+
+                def wait_raf(n: int = 1) -> None:
+                    page.evaluate(
+                        "(count) => new Promise(resolve => { let k = 0; const f = () => { if (++k >= count) resolve(); else requestAnimationFrame(f); }; requestAnimationFrame(f); })",
+                        n,
+                    )
+
+                def capture_feel_reel(feel_on: bool, bucket: list[tuple[str, Path]], prefix: str) -> dict[str, Any]:
+                    page.evaluate("() => window.__squishy.setUiVisible(false)")
+                    page.evaluate("() => window.__squishy.setDebugVisible(false)")
+                    page.evaluate(
+                        "(on) => window.__squishy.setFeelSettings({ intensity: on ? 1.0 : 0.0, cameraShake: on, reducedMotion: false })",
+                        feel_on,
+                    )
+                    page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_pause', on: true})")
+
+                    moments_spec = [
+                        ("light_tap", "Light tap (0.24 N*s)", [0.0, 0.34, 1.06], [0.0, 0.21, 0.0]),
+                        ("drop_slam", "1 m drop slam (4.6 N*s)", [0.0, 0.42, 1.24], [0.0, 0.24, 0.0]),
+                        ("hard_slam", "Hard slam (11.8 N*s)", [0.0, 0.44, 1.30], [0.0, 0.24, 0.0]),
+                        ("wall_hit", "Throw -> wall hit (9.4 N*s)", [0.18, 0.44, 1.36], [0.58, 0.34, 0.0]),
+                        ("prop_hit", "Bowling ball hit (3.4 N*s)", [0.08, 0.38, 1.18], [0.02, 0.22, 0.0]),
+                    ]
+                    stats_summary: dict[str, Any] = {
+                        "max_draw_calls": 0,
+                        "max_active_particles": 0,
+                        "max_camera_kick": 0.0,
+                        "max_decals": 0,
+                        "heaviest_moment": "",
+                        "heaviest_render_stats": {},
+                    }
+
+                    for m_id, m_lbl, cam_pos, cam_tgt in moments_spec:
+                        page.evaluate("([p, t]) => window.__squishy.setCamera(p, t)", [cam_pos, cam_tgt])
+                        page.evaluate(
+                            "(m) => window.__squishy.sendCommand({cmd: 'test_feel_reel', moment: m})",
+                            m_id,
+                        )
+                        # Tick 0 (discontinuity start)
+                        page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_step', frames: 1})")
+                        wait_raf(1)
+                        # Approach ticks 1..6 (2 ticks per rAF)
+                        for _ in range(3):
+                            page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_step', frames: 2})")
+                            wait_raf(1)
+                        # Final approach ticks 7..10 (1 tick per rAF for accurate COM velocity, motion trail & anticipation)
+                        for _ in range(4):
+                            page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_step', frames: 1})")
+                            wait_raf(1)
+                        snap_frame(f"{prefix}_{m_id}_before", bucket, f"{m_lbl} - before")
+
+                        # Tick 11 -> Tick 12 (exact impact instant!)
+                        page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_step', frames: 1})")
+                        wait_raf(1)
+                        page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_step', frames: 1})")
+                        wait_raf(1)
+                        rs = page.evaluate("() => window.__squishy.getRenderStats()")
+                        fs = page.evaluate("() => window.__squishy.getFeelState()")
+                        snap_frame(f"{prefix}_{m_id}_at", bucket, f"{m_lbl} - at impact")
+
+                        if rs["drawCalls"] >= stats_summary["max_draw_calls"]:
+                            stats_summary["max_draw_calls"] = rs["drawCalls"]
+                        if rs["activeParticles"] >= stats_summary["max_active_particles"]:
+                            stats_summary["max_active_particles"] = rs["activeParticles"]
+                            stats_summary["heaviest_moment"] = m_id
+                            stats_summary["heaviest_render_stats"] = rs
+                        cam_off = fs["cameraOffset"]
+                        kick_mag = (cam_off[0] ** 2 + cam_off[1] ** 2 + cam_off[2] ** 2) ** 0.5
+                        if kick_mag > stats_summary["max_camera_kick"]:
+                            stats_summary["max_camera_kick"] = round(kick_mag, 5)
+                        if rs["activeDecals"] > stats_summary["max_decals"]:
+                            stats_summary["max_decals"] = rs["activeDecals"]
+
+                        # Post-impact rebound & recovery ticks 13..22
+                        for _ in range(5):
+                            page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_step', frames: 2})")
+                            wait_raf(1)
+                        snap_frame(f"{prefix}_{m_id}_after", bucket, f"{m_lbl} - after")
+
+                    page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_pause', on: false})")
+                    page.evaluate("() => window.__squishy.sendCommand({cmd: 'test_feel_reel', action: 'stop'})")
+                    page.evaluate("() => window.__squishy.sendCommand({cmd: 'reset'})")
+                    return stats_summary
+
+                on_stats = capture_feel_reel(True, feel_reel_on_frames, "feel_on")
+                off_stats = capture_feel_reel(False, feel_reel_off_frames, "feel_off")
+
+                # Restore default feel settings & UI
+                page.evaluate(
+                    "() => { window.__squishy.setFeelSettings({ intensity: 1.0, cameraShake: true, reducedMotion: false }); window.__squishy.setUiVisible(true); window.__squishy.setCameraPreset('default'); }"
+                )
+                time.sleep(0.1)
+
+                feel_render_stats = {"feel_on": on_stats, "feel_off": off_stats}
+                checks["feel_reel_on_responded"] = (
+                    on_stats["max_active_particles"] >= 15
+                    and on_stats["max_camera_kick"] > 0.002
+                    and on_stats["max_decals"] >= 1
+                )
+                checks["feel_reel_off_silent"] = (
+                    off_stats["max_active_particles"] == 0
+                    and off_stats["max_camera_kick"] == 0.0
+                    and off_stats["max_decals"] == 0
+                )
+
             hook_errors = page.evaluate("() => window.__squishy.consoleErrors")
             browser.close()
 
@@ -814,6 +933,10 @@ def run_harness(args: argparse.Namespace) -> int:
             make_contact_sheet(toy_frames, OUT_DIR / "filmstrip_toys.png", cols=4, tile_w=420, tile_h=240)
         if ui_prog_frames:
             make_contact_sheet(ui_prog_frames, OUT_DIR / "filmstrip_ui_and_progression.png", cols=3, tile_w=480, tile_h=270)
+        if feel_reel_on_frames:
+            make_contact_sheet(feel_reel_on_frames, OUT_DIR / "filmstrip_feel_reel.png", cols=3, tile_w=480, tile_h=270)
+        if feel_reel_off_frames:
+            make_contact_sheet(feel_reel_off_frames, OUT_DIR / "filmstrip_feel_reel_off.png", cols=3, tile_w=480, tile_h=270)
 
         all_console_errors = console_errors + page_errors + [e["message"] for e in hook_errors]
         checks["zero_console_errors"] = len(all_console_errors) == 0
@@ -845,6 +968,7 @@ def run_harness(args: argparse.Namespace) -> int:
             },
             "console_errors": all_console_errors,
             "audio_offline": audio_offline_report,
+            "feel_render_stats": feel_render_stats,
             "filmstrips": [
                 "tests/e2e/out/filmstrip_angles.png",
                 "tests/e2e/out/filmstrip_session.png",
@@ -855,6 +979,8 @@ def run_harness(args: argparse.Namespace) -> int:
                 *(["tests/e2e/out/filmstrip_vattr_and_world.png"] if vattr_world_frames else []),
                 *(["tests/e2e/out/filmstrip_toys.png"] if toy_frames else []),
                 *(["tests/e2e/out/filmstrip_ui_and_progression.png"] if ui_prog_frames else []),
+                *(["tests/e2e/out/filmstrip_feel_reel.png"] if feel_reel_on_frames else []),
+                *(["tests/e2e/out/filmstrip_feel_reel_off.png"] if feel_reel_off_frames else []),
             ],
         }
         (OUT_DIR / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

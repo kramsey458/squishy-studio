@@ -12,6 +12,9 @@
     <!-- Subtle screen-edge slow-motion cue (pointer-events: none) -->
     <div id="slowmo-vignette" class="slowmo-vignette hidden"></div>
 
+    <!-- Restrained peripheral hit-feedback pulse (pointer-events: none, clear center) -->
+    <div id="impact-vignette" class="impact-vignette" style="opacity: 0"></div>
+
     <div id="hud-root">
       <!-- Top bar -->
       <header class="hud-top">
@@ -92,6 +95,26 @@
 
         <div class="setting-group">
           <div class="setting-label-row">
+            <label class="setting-label" for="set-feel-intensity">Impact Feel</label>
+            <span id="set-feel-val" class="setting-value">100%</span>
+          </div>
+          <input id="set-feel-intensity" class="setting-slider" type="range" min="0" max="150" step="5" value="100" />
+          <div class="slider-ticks"><span>0% Off</span><span>100%</span><span>150% Max</span></div>
+          <div class="setting-toggle-row" style="margin-top: 4px">
+            <label class="setting-label" for="set-camera-shake">Camera Shake &amp; Punch</label>
+            <input id="set-camera-shake" class="setting-checkbox" type="checkbox" checked />
+          </div>
+          <div class="setting-toggle-row">
+            <label class="setting-label" for="set-reduced-motion">Reduced Motion</label>
+            <input id="set-reduced-motion" class="setting-checkbox" type="checkbox" />
+          </div>
+          <div style="margin-top: 6px">
+            <button id="btn-replay-hit" class="action-btn compact" type="button" style="width: 100%" disabled title="Replay the last heavy slam at 0.25x speed (L)">Replay Last Hit (L)</button>
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <div class="setting-label-row">
             <span class="setting-label">Scene Actions</span>
           </div>
           <div class="setting-btn-grid">
@@ -147,6 +170,7 @@
             <div class="help-row"><kbd>R</kbd><span>Reset scene</span></div>
             <div class="help-row"><kbd>M</kbd><span>Toggle audio mute</span></div>
             <div class="help-row"><kbd>S</kbd><span>Settings panel</span></div>
+            <div class="help-row"><kbd>L</kbd><span>Replay last heavy hit (0.25&times;)</span></div>
             <div class="help-row"><kbd>F3</kbd> / <kbd>`</kbd><span>Debug telemetry</span></div>
             <div class="help-row"><kbd>?</kbd> / <kbd>F1</kbd><span>Toggle this help</span></div>
           </div>

@@ -331,6 +331,10 @@ class MockSim:
         self.busy_until = 0.0
         self.busy_pending: tuple[int, str] | None = None
 
+        # Feel reel scenario state (Part B showcase & filmstrip verification)
+        self.feel_reel: dict[str, Any] | None = None
+        self.feel_scale_override: tuple[float, float, float] | None = None
+
         # Pending tick outputs
         self.pending_events: list[EventRecord] = []
         self.scene_dirty = False
@@ -375,6 +379,8 @@ class MockSim:
         self.blade_active = False
         self.blade_hits = 0
         self.sticky_surfaces.clear()
+        self.feel_reel = None
+        self.feel_scale_override = None
         self.discontinuity_next = True
         self.scene_dirty = True
         self.topo_full_dirty = True
@@ -1611,8 +1617,10 @@ class MockSim:
                 return ok()
             if cmd == "test_step":
                 frames = max(0, int(payload.get("frames", 1)))
+                snaps: list[SnapshotMsg] = []
                 for _ in range(frames):
-                    self.step_tick()
+                    snaps.append(self.step_tick())
+                self._last_stepped_snaps = snaps
                 return ok({"frame": self.frame})
             if cmd == "test_place":
                 p = payload.get("pos", [0.0, 0.0, 0.0])
@@ -1809,11 +1817,254 @@ class MockSim:
                     )
                 )
                 return ok({"emitted": ev_type})
+            if cmd == "test_feel_reel":
+                action = str(payload.get("action", "moment"))
+                if action == "stop":
+                    self.feel_reel = None
+                    self.feel_scale_override = None
+                    return ok({"stopped": True})
+                if action == "start":
+                    # Continuous playback of all 5 iconic feel moments
+                    res = self._start_feel_reel_moment("light_tap", sequence=True)
+                    return ok(res)
+                moment = str(payload.get("moment", "drop_slam"))
+                if moment not in ("light_tap", "drop_slam", "hard_slam", "wall_hit", "prop_hit"):
+                    return err("range")
+                res = self._start_feel_reel_moment(moment, sequence=False)
+                return ok(res)
             if cmd == "test_shutdown":
                 return ok({"shutdown": True})
             return err("unknown")
 
         return err("unknown")
+
+    def _start_feel_reel_moment(self, moment: str, *, sequence: bool = False) -> dict[str, Any]:
+        """Stage a deterministic impact feel-reel moment with realistic approach, impact, and wobble.
+
+        Each moment runs on a 40-tick (0.67 s) timeline at 60 Hz:
+          ticks  0..11 : approach (high velocity / falling / flying toward surface -> anticipation & speed trail)
+          tick  12     : exact impact instant (genuine Protocol v1 impact event + peak volume-preserving squash)
+          ticks 13..39 : elastic rebound, damped wobble oscillations, and flinch -> dazed recovery
+        """
+        self.reset_world(keep_settings=True)
+        self.feel_scale_override = None
+        prop_id: int | None = None
+        if moment == "light_tap":
+            self.body_offset = np.array([0.0, 0.16, 0.0], dtype=np.float32)
+            self.body_vel = np.array([0.0, -0.85, 0.0], dtype=np.float32)
+            self.body_state = 0
+        elif moment == "drop_slam":
+            self.body_offset = np.array([0.0, 0.56, 0.0], dtype=np.float32)
+            self.body_vel = np.array([0.0, -4.4, 0.0], dtype=np.float32)
+            self.body_state = 8  # airborne
+        elif moment == "hard_slam":
+            self.body_offset = np.array([0.0, 0.72, 0.0], dtype=np.float32)
+            self.body_vel = np.array([0.0, -7.6, 0.0], dtype=np.float32)
+            self.body_state = 8  # airborne
+        elif moment == "wall_hit":
+            self.body_offset = np.array([-0.15, 0.34, 0.0], dtype=np.float32)
+            self.body_vel = np.array([7.8, 0.25, 0.0], dtype=np.float32)
+            self.body_state = 8  # airborne
+        elif moment == "prop_hit":
+            self.body_offset = np.array([-0.06, 0.0, 0.0], dtype=np.float32)
+            self.body_vel = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+            self.body_state = 2  # lean alert
+            prop_id = self.spawn_prop(
+                kind=2,  # bowling_ball
+                pos=[0.62, 0.22, 0.02],
+                vel=[-5.0, 0.0, 0.0],
+                held=False,
+            )
+
+        self.feel_reel = {
+            "moment": moment,
+            "tick": 0,
+            "impact_tick": 12,
+            "duration": 44,
+            "sequence": sequence,
+            "prop_id": prop_id,
+        }
+        self.discontinuity_next = True
+        return {"moment": moment, "impact_tick": 12, "duration": 44, "prop_id": prop_id}
+
+    def _step_feel_reel(self) -> bool:
+        """Advance the active feel-reel moment by one 60 Hz tick. Returns True if reel owns physics."""
+        fr = self.feel_reel
+        if not fr:
+            return False
+        moment = str(fr["moment"])
+        t = int(fr["tick"])
+        imp_t = int(fr["impact_tick"])
+        fr["tick"] = t + 1
+
+        # Advance to next moment if running full sequence
+        if t >= int(fr["duration"]):
+            order = ["light_tap", "drop_slam", "hard_slam", "wall_hit", "prop_hit"]
+            if fr["sequence"]:
+                idx = order.index(moment)
+                if idx + 1 < len(order):
+                    self._start_feel_reel_moment(order[idx + 1], sequence=True)
+                    return True
+            self.feel_reel = None
+            self.feel_scale_override = None
+            return False
+
+        self.feel_scale_override = None
+
+        if moment in ("light_tap", "drop_slam", "hard_slam"):
+            cfg = {
+                "light_tap": {"h0": 0.16, "spd": 0.95, "imp": 0.24, "sy_min": 0.87, "reb": 0.035, "wob": 0.07, "daze": False},
+                "drop_slam": {"h0": 0.56, "spd": 4.40, "imp": 4.60, "sy_min": 0.62, "reb": 0.11, "wob": 0.18, "daze": False},
+                "hard_slam": {"h0": 0.72, "spd": 7.60, "imp": 11.80, "sy_min": 0.48, "reb": 0.15, "wob": 0.24, "daze": True},
+            }[moment]
+            if t < imp_t:
+                u = t / float(imp_t)
+                # Accelerating fall toward y = 0
+                y = cfg["h0"] * (1.0 - u * u)
+                vy = -cfg["spd"] * (0.4 + 0.6 * u)
+                self.body_offset = np.array([0.0, max(0.015, y), 0.0], dtype=np.float32)
+                self.body_vel = np.array([0.0, vy, 0.0], dtype=np.float32)
+                # Slight vertical elongation during fast plummet
+                stretch = 1.0 + (0.09 if moment == "hard_slam" else 0.05 if moment == "drop_slam" else 0.01) * u
+                sxz = 1.0 / math.sqrt(stretch)
+                self.feel_scale_override = (sxz, stretch, sxz)
+                self.body_state = 8 if moment != "light_tap" else 0
+            elif t == imp_t:
+                self.body_offset = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+                self.body_vel = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+                sy = cfg["sy_min"]
+                sxz = 1.0 / math.sqrt(sy)
+                self.feel_scale_override = (sxz, sy, sxz)
+                self.body_state = 3  # flinch
+                self.pending_events.append(
+                    EventRecord(
+                        1,
+                        0,
+                        0x30000000,
+                        0x10000000,
+                        (0.0, 0.0, 0.0),
+                        (0.0, 1.0, 0.0),
+                        float(cfg["imp"]),
+                        float(cfg["spd"]),
+                    )
+                )
+            else:
+                k = t - imp_t
+                tau = k / 60.0
+                # Peak squash lingers 2 ticks, then rebounds & oscillates with honest volume conservation
+                squash_hold = math.exp(-k * 0.42)
+                wob = cfg["wob"] * math.exp(-tau * 3.8) * math.sin(tau * 26.0)
+                sy = max(0.45, 1.0 - (1.0 - cfg["sy_min"]) * squash_hold + wob)
+                sxz = 1.0 / math.sqrt(sy)
+                self.feel_scale_override = (sxz, sy, sxz)
+                # Small parabolic rebound hop after squash release
+                hop = cfg["reb"] * math.sin(min(math.pi, max(0.0, (k - 2) / 14.0) * math.pi)) if 2 <= k <= 16 else 0.0
+                self.body_offset = np.array([0.0, hop, 0.0], dtype=np.float32)
+                self.body_vel = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+                if k < 8:
+                    self.body_state = 3  # flinch
+                elif cfg["daze"] and k < 26:
+                    self.body_state = 4  # dazed
+                elif k < 30:
+                    self.body_state = 5 if moment != "light_tap" else 0
+                else:
+                    self.body_state = 0
+
+        elif moment == "wall_hit":
+            # Fast rightward throw -> lateral pancake slam against right wall x = +1.2 -> rebound tumble
+            wall_x = float(ROOM_MAX[0])
+            contact_cx = wall_x - 0.14
+            if t < imp_t:
+                u = t / float(imp_t)
+                x = -0.32 + (contact_cx - (-0.32)) * u
+                y = 0.28 + 0.10 * math.sin(u * math.pi)
+                self.body_offset = np.array([x, y, 0.0], dtype=np.float32)
+                self.body_vel = np.array([7.8, 0.0, 0.0], dtype=np.float32)
+                sx = 1.12
+                syz = 1.0 / math.sqrt(sx)
+                self.feel_scale_override = (sx, syz, syz)
+                self.body_state = 8  # airborne
+            elif t == imp_t:
+                sx = 0.56
+                syz = 1.0 / math.sqrt(sx)
+                self.body_offset = np.array([wall_x - 0.095, 0.30, 0.0], dtype=np.float32)
+                self.body_vel = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+                self.feel_scale_override = (sx, syz, syz)
+                self.body_state = 3  # flinch
+                self.pending_events.append(
+                    EventRecord(
+                        1,
+                        0,
+                        0x30000000,
+                        0x10000003,  # plane 3 = right wall x = +1.2
+                        (wall_x, 0.48, 0.0),
+                        (-1.0, 0.0, 0.0),
+                        9.4,
+                        7.8,
+                    )
+                )
+            else:
+                k = t - imp_t
+                tau = k / 60.0
+                squash_hold = math.exp(-k * 0.45)
+                wob = 0.20 * math.exp(-tau * 4.0) * math.sin(tau * 24.0)
+                sx = max(0.52, 1.0 - 0.44 * squash_hold + wob)
+                syz = 1.0 / math.sqrt(sx)
+                self.feel_scale_override = (sx, syz, syz)
+                rebound_u = min(1.0, k / 18.0)
+                x = (wall_x - 0.11) - 0.54 * (1.0 - (1.0 - rebound_u) ** 2)
+                y = max(0.0, 0.30 * (1.0 - rebound_u * rebound_u))
+                self.body_offset = np.array([x, y, 0.0], dtype=np.float32)
+                self.body_vel = np.array([-2.4 * (1.0 - rebound_u), 0.0, 0.0], dtype=np.float32)
+                self.body_state = 3 if k < 6 else 4 if k < 26 else 5
+
+        elif moment == "prop_hit":
+            # Bowling ball flies left into standing Boop -> direct impact + prop_impact + deflection
+            pid = fr.get("prop_id")
+            ps = self.props_state.get(pid) if pid is not None else None
+            if t < imp_t:
+                u = t / float(imp_t)
+                self.body_offset = np.array([-0.06, 0.0, 0.0], dtype=np.float32)
+                self.body_vel = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+                self.body_state = 2  # lean/alert
+                if ps is not None:
+                    px = 0.62 - 0.45 * u
+                    ps["pos"] = np.array([px, 0.22, 0.02], dtype=np.float32)
+                    ps["vel"] = np.array([-5.0, 0.0, 0.0], dtype=np.float32)
+            elif t == imp_t:
+                self.body_offset = np.array([-0.09, 0.0, 0.0], dtype=np.float32)
+                self.body_vel = np.array([-2.6, 0.4, 0.0], dtype=np.float32)
+                sx = 0.72
+                syz = 1.0 / math.sqrt(sx)
+                self.feel_scale_override = (sx, syz, syz)
+                self.body_state = 3  # flinch
+                if ps is not None:
+                    ps["pos"] = np.array([0.14, 0.22, 0.02], dtype=np.float32)
+                    ps["vel"] = np.array([1.2, 0.3, 0.0], dtype=np.float32)
+                pcode = 0x20000000 | (pid or 1)
+                self.pending_events.append(
+                    EventRecord(1, 0, 0x30000000, pcode, (0.04, 0.22, 0.02), (-1.0, 0.0, 0.0), 3.4, 5.0)
+                )
+                self.pending_events.append(
+                    EventRecord(11, 0xFF, pcode, 0x30000000, (0.04, 0.22, 0.02), (1.0, 0.0, 0.0), 3.4, 5.0)
+                )
+            else:
+                k = t - imp_t
+                tau = k / 60.0
+                squash_hold = math.exp(-k * 0.45)
+                wob = 0.14 * math.exp(-tau * 4.5) * math.sin(tau * 22.0)
+                sx = max(0.68, 1.0 - 0.28 * squash_hold + wob)
+                syz = 1.0 / math.sqrt(sx)
+                self.feel_scale_override = (sx, syz, syz)
+                u = min(1.0, k / 18.0)
+                self.body_offset = np.array([-0.09 - 0.26 * (1.0 - (1.0 - u) ** 2), 0.04 * math.sin(u * math.pi), 0.0], dtype=np.float32)
+                self.body_vel = np.array([-1.2 * (1.0 - u), 0.0, 0.0], dtype=np.float32)
+                self.body_state = 3 if k < 8 else 4 if k < 22 else 0
+                if ps is not None:
+                    ps["pos"] = np.array([0.14 + 0.28 * u, max(ps["radius"], 0.22 - 0.14 * u * u), 0.02], dtype=np.float32)
+                    ps["vel"] = np.array([1.2 * (1.0 - u), 0.0, 0.0], dtype=np.float32)
+
+        return True
 
     def step_tick(self) -> SnapshotMsg:
         t_start = time.perf_counter()
@@ -1827,8 +2078,10 @@ class MockSim:
         wobble_decay = {0: 0.96, 1: 0.92, 2: 0.89, 3: 0.80}.get(preset, 0.92)
         grav = np.asarray(self._gravity_vec(), dtype=np.float32)
 
+        reel_active = self._step_feel_reel()
+
         # Body translation (clamped cleanly inside room; springy bounce on walls/floor)
-        if self.grab_vert is None and not self.pins:
+        if not reel_active and self.grab_vert is None and not self.pins:
             self.body_vel += grav * dt_tick * 0.45
             self.body_vel *= 0.965
             self.body_offset += self.body_vel * dt_tick
@@ -1891,13 +2144,20 @@ class MockSim:
 
         tv = self.asset["tet_verts"].copy()
         sc0 = self.face_scenarios.get(0, {})
-        if sc0.get("deform") and sc0["deform"] != "normal":
+        if self.feel_scale_override is not None:
+            fsx, fsy, fsz = self.feel_scale_override
+            tv[:, 0] *= fsx
+            tv[:, 1] *= fsy
+            tv[:, 2] *= fsz
+        elif sc0.get("deform") and sc0["deform"] != "normal":
             tv = self._apply_deform_mode(tv, sc0["deform"])
         else:
             tv[:, 1] *= sy
             tv[:, 0] *= sxz
             tv[:, 2] *= sxz
         tv += self.body_offset[None, :]
+        if reel_active:
+            tv = np.clip(tv, ROOM_MIN[None, :], ROOM_MAX[None, :])
 
         # Local Gaussian grab deformation
         self.tear_progress = 0.0
@@ -1985,7 +2245,7 @@ class MockSim:
         # Update props
         prop_records: list[PropRecord] = []
         for pid, ps in self.props_state.items():
-            if not ps["held"]:
+            if not ps["held"] and not (reel_active and self.feel_reel and self.feel_reel.get("prop_id") == pid):
                 ps["vel"] += grav * dt_tick
                 ps["pos"] += ps["vel"] * dt_tick
                 r = ps["radius"]
@@ -2330,6 +2590,11 @@ class MockServerApp:
                         {"tick": self.sim.frame, "type": "COMMAND", "seq": cmd.seq, "payload": cmd.payload}
                     )
                     reply = self.sim.apply_command(cmd.seq, cmd.payload)
+                    stepped = getattr(self.sim, "_last_stepped_snaps", None)
+                    if stepped:
+                        self.sim._last_stepped_snaps = None
+                        for st_snap in stepped:
+                            await self._send_tick_messages(ws, st_snap)
                     await ws.send_bytes(pack_json(MSG_REPLY, reply))
                     if reply.get("ok") and cmd.payload.get("cmd") == "test_shutdown":
                         self.shutdown_event.set()
@@ -2354,6 +2619,25 @@ class MockServerApp:
         await ws.send_bytes(pack_json(MSG_SCENE, self.sim.scene_payload()))
         await ws.send_bytes(pack_topology(self.sim.topology_msg(flags=TOPO_FLAG_RESYNC)))
         await ws.send_bytes(pack_vertex_attr(self.sim.vertex_attr_msg()))
+
+    async def _send_tick_messages(self, ws: web.WebSocketResponse, snap: SnapshotMsg) -> None:
+        # §1.4 rule 1 ordering: SCENE -> TOPOLOGY/TOPO_DIFF -> VERTEX_ATTR -> SNAPSHOT
+        if self.sim.scene_dirty:
+            self.sim.scene_dirty = False
+            await ws.send_bytes(pack_json(MSG_SCENE, self.sim.scene_payload()))
+        if self.sim.topo_full_dirty:
+            self.sim.topo_full_dirty = False
+            self.sim.topo_diff_pending = None
+            await ws.send_bytes(pack_topology(self.sim.topology_msg()))
+        elif self.sim.topo_diff_pending is not None:
+            diff = self.sim.topo_diff_pending
+            self.sim.topo_diff_pending = None
+            await ws.send_bytes(pack_topo_diff(diff))
+        if self.sim.vattr_dirty:
+            self.sim.vattr_dirty = False
+            await ws.send_bytes(pack_vertex_attr(self.sim.vertex_attr_msg()))
+
+        await ws.send_bytes(pack_snapshot(snap, quant=DEFAULT_QUANT))
 
     async def sim_loop(self) -> None:
         # Simulated loading phase
@@ -2417,23 +2701,7 @@ class MockServerApp:
             if ws is not None and not ws.closed and not self.sim.paused:
                 snap = self.sim.step_tick()
                 try:
-                    # §1.4 rule 1 ordering: SCENE -> TOPOLOGY/TOPO_DIFF -> VERTEX_ATTR -> SNAPSHOT
-                    if self.sim.scene_dirty:
-                        self.sim.scene_dirty = False
-                        await ws.send_bytes(pack_json(MSG_SCENE, self.sim.scene_payload()))
-                    if self.sim.topo_full_dirty:
-                        self.sim.topo_full_dirty = False
-                        self.sim.topo_diff_pending = None
-                        await ws.send_bytes(pack_topology(self.sim.topology_msg()))
-                    elif self.sim.topo_diff_pending is not None:
-                        diff = self.sim.topo_diff_pending
-                        self.sim.topo_diff_pending = None
-                        await ws.send_bytes(pack_topo_diff(diff))
-                    if self.sim.vattr_dirty:
-                        self.sim.vattr_dirty = False
-                        await ws.send_bytes(pack_vertex_attr(self.sim.vertex_attr_msg()))
-
-                    await ws.send_bytes(pack_snapshot(snap, quant=DEFAULT_QUANT))
+                    await self._send_tick_messages(ws, snap)
 
                     if self.sim.settings.get("debug") and (t0 - last_stats_t) >= 0.25:
                         last_stats_t = t0

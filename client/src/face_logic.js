@@ -6,6 +6,7 @@
  * Zero per-frame heap allocations in update() and computeAnchorFrame().
  */
 
+import { classifyImpactStrength } from "./feel_logic.js";
 import { BODY_FLAG, EVENT_TYPE } from "./protocol.js";
 
 export const BUDDY_STATE = Object.freeze({
@@ -679,6 +680,13 @@ export class BuddyFaceController {
     this.impactPulse = 0;   // 0..1 brief flinch/squint from impact
     this.tearPulse = 0;     // 0..1 shock wince from tear
     this.healPulse = 0;     // 0..1 joyful relief pulse from heal
+    this.dazedPulse = 0;    // 0..1 post-heavy-impact dizzy recovery tail (client-derived)
+    this._dazedDelay = 0;   // seconds until dazed recovery blooms after initial flinch
+
+    // Client-derived pre-impact anticipation (falling/flying fast toward a surface)
+    this.anticipationLevel = 0;
+    this.anticipationDir = new Float32Array(3);
+    this.feelIntensity = 1.0;
 
     // Animation phases (continuous, zero allocation)
     this.spiralAngle = 0;
@@ -705,19 +713,44 @@ export class BuddyFaceController {
   }
 
   /**
+   * Set client-derived impact anticipation signal (0..1) and incoming surface normal.
+   * @param {number} level
+   * @param {number} [nx=0]
+   * @param {number} [ny=1]
+   * @param {number} [nz=0]
+   */
+  setAnticipation(level, nx = 0, ny = 1, nz = 0) {
+    this.anticipationLevel = clamp(Number.isFinite(level) ? level : 0, 0, 1);
+    this.anticipationDir[0] = nx;
+    this.anticipationDir[1] = ny;
+    this.anticipationDir[2] = nz;
+  }
+
+  /**
    * Feed a protocol event record belonging to this body (or global).
    * @param {any} ev
    */
   handleEvent(ev) {
     if (!ev) return;
     if (ev.type === EVENT_TYPE.IMPACT) {
-      // Scale flinch by impulse magnitude (N*s) and relative speed (param)
+      // Scale flinch by real impulse (N*s) and relative speed (param)
       const mag = Math.max(0, Number(ev.magnitude) || 0);
       const speed = Math.max(0, Number(ev.param) || 0);
-      const strength = clamp(mag * 0.45 + speed * 0.14, 0.2, 1.0);
-      if (strength > this.impactPulse) {
-        this.impactPulse = strength;
+      const feelScale = clamp(this.feelIntensity ?? 1.0, 0, 1.5);
+      const strength = classifyImpactStrength(mag, speed);
+      const pulse = clamp(Math.max(strength * Math.min(1.2, Math.max(0.5, feelScale)), mag * 0.42 + speed * 0.12), 0.2, 1.0);
+      if (pulse > this.impactPulse) {
+        this.impactPulse = pulse;
       }
+      // Heavy slams queue a brief dizzy recovery tail right after the initial flinch wince
+      if (feelScale > 0.05 && strength >= 0.62) {
+        const dazeAmp = clamp(((strength - 0.55) / 0.45) * Math.min(1.15, feelScale), 0.35, 1.0);
+        if (dazeAmp > this.dazedPulse) {
+          this.dazedPulse = dazeAmp;
+          this._dazedDelay = 0.16;
+        }
+      }
+      this.anticipationLevel = 0;
     } else if (ev.type === EVENT_TYPE.TEAR) {
       const area = Math.max(0, Number(ev.magnitude) || 0);
       const prog = Math.max(0, Number(ev.param) || 1.0);
@@ -727,6 +760,9 @@ export class BuddyFaceController {
       this.healPulse = 1.0;
       this.tearPulse = 0;
       this.impactPulse = 0;
+      this.dazedPulse = 0;
+      this._dazedDelay = 0;
+      this.anticipationLevel = 0;
     }
   }
 
@@ -763,16 +799,27 @@ export class BuddyFaceController {
       this.impactPulse = 0;
       this.tearPulse = 0;
       this.healPulse = 0;
+      this.dazedPulse = 0;
+      this._dazedDelay = 0;
+      this.anticipationLevel = 0;
       this._blinkActive = false;
       this.blinkPhase = 0;
     } else {
       // Exponential decay of transient event pulses
-      this.impactPulse *= Math.exp(-safeDt / 0.28);
+      this.impactPulse *= Math.exp(-safeDt / 0.21);
       if (this.impactPulse < 0.01) this.impactPulse = 0;
       this.tearPulse *= Math.exp(-safeDt / 0.48);
       if (this.tearPulse < 0.01) this.tearPulse = 0;
       this.healPulse *= Math.exp(-safeDt / 0.55);
       if (this.healPulse < 0.01) this.healPulse = 0;
+      if (this.dazedPulse > 0) {
+        if (this._dazedDelay > 0) {
+          this._dazedDelay = Math.max(0, this._dazedDelay - safeDt);
+        } else {
+          this.dazedPulse *= Math.exp(-safeDt / 0.65);
+          if (this.dazedPulse < 0.015) this.dazedPulse = 0;
+        }
+      }
     }
 
     // 1. Copy base preset into target
@@ -833,8 +880,26 @@ export class BuddyFaceController {
       tgt.mouthCurve = clamp(tgt.mouthCurve - 0.35, -1, 1);
     }
 
-    // 2d. Transient event impulses (impact, tear, heal)
+    // 2d. Transient event impulses (impact, tear, heal) + anticipation & dazed recovery
     const wince = Math.max(this.impactPulse, this.tearPulse);
+    const feelOn = (this.feelIntensity ?? 1.0) > 0.01;
+    const brace = feelOn && !isFrozen && wince < 0.25 ? this.anticipationLevel * Math.min(1.1, this.feelIntensity) : 0;
+    if (brace > 0.06) {
+      // Pre-impact brace: wide braced eyes, tiny pupils, shot-up worried brows, braced gasp/grit
+      const b = clamp(brace, 0, 1);
+      tgt.eyeOpen = clamp(Math.max(tgt.eyeOpen, 1.18 + 0.18 * b), 0, 1.38);
+      tgt.eyeScaleX = clamp(Math.max(tgt.eyeScaleX, 1.06 + 0.12 * b), 0.7, 1.3);
+      tgt.eyeScaleY = clamp(Math.max(tgt.eyeScaleY, 1.12 + 0.16 * b), 0.7, 1.32);
+      tgt.pupilScale = clamp(Math.min(tgt.pupilScale, 0.76 - 0.18 * b), 0.5, 1.3);
+      tgt.upperLid = clamp(tgt.upperLid * (1 - 0.8 * b), 0, 0.95);
+      tgt.browHeight = clamp(Math.max(tgt.browHeight, 0.65 + 0.32 * b), -1, 1);
+      tgt.browFurrow = clamp(tgt.browFurrow - 0.45 * b, -1, 1);
+      tgt.mouthCurve = clamp(Math.min(tgt.mouthCurve, -0.35 * b), -1, 1);
+      tgt.mouthOpen = clamp(Math.max(tgt.mouthOpen, 0.58 + 0.42 * b), 0, 1.15);
+      tgt.mouthGrit = clamp(Math.max(tgt.mouthGrit, 0.55 * b), 0, 1);
+      tgt.shiverAmp = clamp(Math.max(tgt.shiverAmp, 0.28 * b), 0, 1);
+      tgt.happyArc *= 1 - b;
+    }
     if (wince > 0.05 && !isFrozen) {
       tgt.squintX = clamp(Math.max(tgt.squintX, wince > 0.45 ? wince : 0), 0, 1);
       tgt.upperLid = clamp(tgt.upperLid + wince * 0.65, 0, 0.98);
@@ -846,6 +911,17 @@ export class BuddyFaceController {
       tgt.happyArc *= 1 - wince;
       tgt.spiralMix *= 1 - wince * 0.5;
     }
+    // Client-derived dazed recovery tail after a heavy slam (blooms once initial flinch wanes)
+    if (feelOn && this.dazedPulse > 0.08 && this._dazedDelay <= 0 && wince < 0.46 && !isFrozen && rawState !== BUDDY_STATE.HAPPY) {
+      const dz = clamp(this.dazedPulse * (1 - wince * 1.15), 0, 1);
+      tgt.spiralMix = clamp(Math.max(tgt.spiralMix, dz > 0.32 ? dz : 0), 0, 1);
+      tgt.browAsym = clamp(tgt.browAsym + 0.72 * dz, -1, 1);
+      tgt.mouthWave = clamp(Math.max(tgt.mouthWave, 0.85 * dz), 0, 1);
+      tgt.mouthSkew = clamp(tgt.mouthSkew - 0.32 * dz, -1, 1);
+      tgt.mouthOpen = clamp(Math.max(tgt.mouthOpen, 0.32 * dz), 0, 1.15);
+      tgt.cheekBlush = clamp(Math.max(tgt.cheekBlush, 0.24 * dz), 0, 1);
+      tgt.gazeWeight *= 1 - 0.85 * dz;
+    }
     if (this.healPulse > 0.05 && !isFrozen) {
       const h = this.healPulse;
       tgt.happyArc = clamp(Math.max(tgt.happyArc, h * 0.95), 0, 1);
@@ -856,7 +932,7 @@ export class BuddyFaceController {
 
     // 3. Blend current -> target smoothly (or snap immediately on discontinuity / first frame)
     const snapNow = discontinuity || !this.initialized;
-    const blendTau = wince > 0.4 ? 0.035 : 0.09; // fast reaction to impacts, smooth ~90ms transitions otherwise
+    const blendTau = wince > 0.4 ? 0.022 : brace > 0.35 ? 0.045 : 0.09; // ultra-fast reaction on hit & brace
     const alpha = snapNow ? 1.0 : 1.0 - Math.exp(-safeDt / blendTau);
     const cur = this.current;
     for (let i = 0; i < EXPR_KEYS.length; i++) {
@@ -940,12 +1016,16 @@ export class BuddyFaceController {
       }
 
       const gw = cur.gazeWeight;
-      // Limp drops gaze slightly downward
+      // Limp drops gaze slightly downward; pre-impact anticipation snaps gaze toward incoming surface
       const limpDroopY = rawState === BUDDY_STATE.LIMP ? -0.35 : 0.0;
-      const txL = this._targetGazeL[0] * gw;
-      const tyL = clamp(this._targetGazeL[1] * gw + limpDroopY, -1, 1);
-      const txR = this._targetGazeR[0] * gw;
-      const tyR = clamp(this._targetGazeR[1] * gw + limpDroopY, -1, 1);
+      const braceLook = (this.feelIntensity ?? 1.0) > 0.01 ? clamp(this.anticipationLevel, 0, 1) : 0;
+      // Incoming surface lies in direction -anticipationDir
+      const antGx = clamp(-this.anticipationDir[0] * 0.85, -1, 1);
+      const antGy = clamp(-this.anticipationDir[1] * 0.85, -1, 1);
+      const txL = this._targetGazeL[0] * gw * (1 - braceLook) + antGx * braceLook;
+      const tyL = clamp((this._targetGazeL[1] * gw + limpDroopY) * (1 - braceLook) + antGy * braceLook, -1, 1);
+      const txR = this._targetGazeR[0] * gw * (1 - braceLook) + antGx * braceLook;
+      const tyR = clamp((this._targetGazeR[1] * gw + limpDroopY) * (1 - braceLook) + antGy * braceLook, -1, 1);
 
       const gAlpha = snapNow ? 1.0 : 1.0 - Math.exp(-safeDt / 0.06);
       this.gazeL[0] += (txL - this.gazeL[0]) * gAlpha;

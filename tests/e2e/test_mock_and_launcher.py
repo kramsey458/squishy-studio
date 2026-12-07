@@ -395,3 +395,43 @@ def test_mock_sim_m2_m4_scenarios_and_all_toys() -> None:
     sim.busy_until = 0.0
 
 
+def test_mock_feel_reel_moments() -> None:
+    from mock_server import MockSim
+
+    sim = MockSim(seed=7, test_commands=True)
+    # Invalid moment rejected with range error
+    assert sim.apply_command(1, {"cmd": "test_feel_reel", "moment": "nope"})["error"] == "range"
+
+    impulses: dict[str, float] = {}
+    seq = 10
+    for moment in ("light_tap", "drop_slam", "hard_slam", "wall_hit", "prop_hit"):
+        seq += 1
+        r = sim.apply_command(seq, {"cmd": "test_feel_reel", "moment": moment})
+        assert r["ok"] is True
+        imp_tick = int(r["result"]["impact_tick"])
+        events_at_impact = []
+        for t in range(imp_tick + 12):
+            snap = sim.step_tick()
+            # Every vertex stays inside the room (no penetration)
+            assert float(snap.pos[:, 1].min()) >= -1e-4
+            assert float(snap.pos[:, 0].max()) <= 1.2005
+            assert float(snap.pos[:, 0].min()) >= -1.2005
+            if t == imp_tick:
+                events_at_impact = list(snap.events)
+        impact_evs = [e for e in events_at_impact if e.type == 1]
+        assert len(impact_evs) == 1, f"{moment} must emit an impact event at tick {imp_tick}"
+        ev = impact_evs[0]
+        # Unit normal check
+        n_len = (ev.vec[0] ** 2 + ev.vec[1] ** 2 + ev.vec[2] ** 2) ** 0.5
+        assert abs(n_len - 1.0) < 1e-3
+        assert ev.magnitude > 0.1
+        assert ev.param > 0.5
+        impulses[moment] = ev.magnitude
+        if moment == "prop_hit":
+            assert any(e.type == 11 for e in events_at_impact), "prop_hit must also emit prop_impact"
+
+    # Realistic impulse ordering: light_tap < prop_hit < drop_slam < wall_hit < hard_slam
+    assert impulses["light_tap"] < impulses["prop_hit"] < impulses["drop_slam"] < impulses["wall_hit"] < impulses["hard_slam"]
+
+
+
