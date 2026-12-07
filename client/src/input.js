@@ -97,6 +97,8 @@ export class InputController {
     this._heldPropIdSeen = -1;
     this._slingshot = null;
     this._lastSlingshotThrow = null;
+    this._strike = null;
+    this._strikeFlash = null;
 
     // Local camera drag state
     this.camDragMode = null; // null | "orbit" | "pan" | "pinch"
@@ -258,6 +260,9 @@ export class InputController {
   setTool(toolId) {
     if (this._slingshot && toolId !== this._slingshot.toolId) {
       this._cancelSlingshot();
+    }
+    if (this._strike && toolId !== 1) {
+      this._endStrike(true);
     }
     this.activeTool = toolId;
     if (!(this.buttons & BTN.ACT)) {
@@ -463,9 +468,107 @@ export class InputController {
     };
   }
 
+  _beginStrike(clientX, clientY, isTouch, pick) {
+    const nowMs = performance.now();
+    this._wireTool = 1;
+    const boopCenter = this._getPrimaryBoopCenter();
+    const ray = this.scene.getRayFromClientPoint(clientX, clientY);
+    const w0 = this.scene.intersectViewPlane(ray, boopCenter, 0) || boopCenter;
+    this._strike = {
+      startX: clientX,
+      startY: clientY,
+      curX: clientX,
+      curY: clientY,
+      downMs: nowMs,
+      maxMovePx: 0,
+      trail: [{ tMs: nowMs, x: clientX, y: clientY, w: w0 }],
+      vel2d: [0, 0],
+      vel3d: [0, 0, 0],
+      speedWorld: 0,
+      startedOnBoop: Boolean(pick),
+      tapPickVertex: pick ? pick.vertex : 0xffffffff,
+      tapPickEpoch: this.state.topoEpoch,
+      actStarted: !pick,
+      isTouch,
+    };
+    if (this.scene.setStrikePreview) {
+      this.scene.setStrikePreview(w0, [0, 0, 0], true);
+    }
+    if (!pick) {
+      this.buttons |= BTN.ACT;
+      this._sendNow();
+    } else {
+      // Send hover input at start point so server's pointer_hist anchors at press position
+      this.buttons &= ~BTN.ACT;
+      this._sendNow();
+    }
+  }
+
+  _updateStrike(clientX, clientY, sampleMs) {
+    const st = this._strike;
+    if (!st) return;
+    st.curX = clientX;
+    st.curY = clientY;
+    const moveD = Math.hypot(clientX - st.startX, clientY - st.startY);
+    if (moveD > st.maxMovePx) st.maxMovePx = moveD;
+    const boopCenter = this._getPrimaryBoopCenter();
+    const ray = this.scene.getRayFromClientPoint(clientX, clientY);
+    const wNow = this.scene.intersectViewPlane(ray, boopCenter, 0) || boopCenter;
+    st.trail.push({ tMs: sampleMs, x: clientX, y: clientY, w: wNow });
+    while (st.trail.length > 10 || (st.trail.length > 2 && sampleMs - st.trail[0].tMs > 110)) {
+      st.trail.shift();
+    }
+    const oldest = st.trail[0];
+    const dt = Math.max(0.012, (sampleMs - oldest.tMs) * 0.001);
+    st.vel2d = [(clientX - oldest.x) / dt, (clientY - oldest.y) / dt];
+    st.vel3d = [
+      (wNow[0] - oldest.w[0]) / dt,
+      (wNow[1] - oldest.w[1]) / dt,
+      (wNow[2] - oldest.w[2]) / dt,
+    ];
+    st.speedWorld = Math.hypot(st.vel3d[0], st.vel3d[1], st.vel3d[2]);
+    if (this.scene.setStrikePreview) {
+      this.scene.setStrikePreview(wNow, st.vel3d, true);
+    }
+    if (!st.actStarted && st.maxMovePx >= 6) {
+      st.actStarted = true;
+      this._wireTool = 1;
+      this.buttons |= BTN.ACT;
+    }
+    this._sendNow();
+  }
+
+  _endStrike(isCancel) {
+    const st = this._strike;
+    if (!st) return false;
+    this._strike = null;
+    if (this.scene.setStrikePreview) {
+      this.scene.setStrikePreview(null, null, false);
+    }
+    const wasTap = !isCancel && st.maxMovePx < 12 && st.startedOnBoop;
+    if (!isCancel && st.speedWorld > 0.25) {
+      this._strikeFlash = {
+        x: st.curX,
+        y: st.curY,
+        vx: st.vel2d[0],
+        vy: st.vel2d[1],
+        forceN: Math.round(Math.min(680, 35 + st.speedWorld * 62)),
+        tMs: performance.now(),
+      };
+    }
+    this.buttons &= ~BTN.ACT;
+    this._sendNow();
+    if (wasTap) {
+      this._sendToolPulseAt(1, st.startX, st.startY, st.tapPickVertex, st.tapPickEpoch);
+    }
+    this._wireTool = this.activeTool;
+    return true;
+  }
+
   /** Cleanly release any active grab/drag/touch (called on blur, hide, cancel). */
   releaseAll() {
     this._cancelSlingshot();
+    this._endStrike(true);
     this._activeTouches.clear();
     this._pinchGesture = null;
     this._gesture = null;
@@ -908,6 +1011,121 @@ export class InputController {
     ctx.restore();
   }
 
+  _drawStrikeOverlay(ctx, width) {
+    const st = this._strike;
+    const nowMs = performance.now();
+    if (st && st.trail.length >= 1) {
+      ctx.save();
+      const spd = st.speedWorld;
+      const power = Math.max(0, Math.min(1, spd / 7.0));
+      const hue = Math.round(38 - 34 * power);
+      const color = `hsl(${hue}, 94%, 50%)`;
+
+      // Motion ribbon trail
+      if (st.trail.length >= 2) {
+        ctx.beginPath();
+        for (let i = 0; i < st.trail.length; i++) {
+          const p = st.trail[i];
+          if (i === 0) ctx.moveTo(p.x, p.y);
+          else ctx.lineTo(p.x, p.y);
+        }
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.88)";
+        ctx.lineWidth = 8;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.stroke();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 4.5;
+        ctx.stroke();
+      }
+
+      // Directional strike arrow ahead of the fist
+      const v2 = Math.hypot(st.vel2d[0], st.vel2d[1]);
+      if (v2 > 40) {
+        const ux = st.vel2d[0] / v2;
+        const uy = st.vel2d[1] / v2;
+        const arrowLen = Math.min(84, Math.max(26, v2 * 0.065));
+        const tx = st.curX + ux * arrowLen;
+        const ty = st.curY + uy * arrowLen;
+        ctx.beginPath();
+        ctx.moveTo(st.curX, st.curY);
+        ctx.lineTo(tx, ty);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.94)";
+        ctx.lineWidth = 6.5;
+        ctx.lineCap = "round";
+        ctx.stroke();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 3.8;
+        ctx.stroke();
+        const ang = Math.atan2(uy, ux);
+        ctx.beginPath();
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(tx - 12 * Math.cos(ang - 0.5), ty - 12 * Math.sin(ang - 0.5));
+        ctx.lineTo(tx - 12 * Math.cos(ang + 0.5), ty - 12 * Math.sin(ang + 0.5));
+        ctx.closePath();
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+
+      // Impact ring around fist
+      ctx.beginPath();
+      ctx.arc(st.curX, st.curY, 16 + power * 6, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Force readout pill well above finger
+      const forceN = spd > 0.2 ? Math.round(Math.min(680, 35 + spd * 62)) : 0;
+      const label = forceN > 0 ? `Slap · ${forceN} N` : "Swipe across Boop";
+      ctx.font = "700 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
+      const pillW = ctx.measureText(label).width + 18;
+      const pillH = 24;
+      const pillX = Math.max(12, Math.min(width - pillW - 12, st.curX - pillW * 0.5));
+      const pillY = Math.max(60, st.curY - 52);
+      ctx.beginPath();
+      ctx.roundRect(pillX, pillY, pillW, pillH, 12);
+      ctx.fillStyle = "rgba(15, 23, 42, 0.86)";
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.fillStyle = "#ffffff";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, pillX + pillW * 0.5, pillY + pillH * 0.5 + 0.5);
+      ctx.restore();
+      return;
+    }
+
+    if (this._strikeFlash) {
+      const age = nowMs - this._strikeFlash.tMs;
+      if (age > 340) {
+        this._strikeFlash = null;
+      } else {
+        const alpha = 1 - age / 340;
+        const sf = this._strikeFlash;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.font = "800 14px system-ui, -apple-system, 'Segoe UI', sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "bottom";
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.95)";
+        const lbl = `${sf.forceN} N`;
+        ctx.strokeText(lbl, sf.x, sf.y - 24 - age * 0.04);
+        ctx.fillStyle = "#ea580c";
+        ctx.fillText(lbl, sf.x, sf.y - 24 - age * 0.04);
+        ctx.restore();
+      }
+    }
+  }
+
   /**
    * Draw active nail marker halos and predicted ballistic arc/reticle for prop tools
    * (Ball / Crate / Bowling) onto the 2D overlay canvas.
@@ -920,6 +1138,7 @@ export class InputController {
     this._drawNailOverlayMarkers(ctx);
     this._drawNailDragPreview(ctx);
     this._drawChargeRing(ctx);
+    this._drawStrikeOverlay(ctx, width);
     if (this._slingshot) {
       this._drawSlingshotOverlay(ctx, width);
       return;
@@ -1153,6 +1372,14 @@ export class InputController {
             return;
           }
 
+          if (this.activeTool === 1) {
+            this._touchPickedBody = false;
+            this._gesture = null;
+            this._beginStrike(ev.clientX, ev.clientY, true, pick);
+            this._updateLocalCursor();
+            return;
+          }
+
           // Instant Nail remove (no stuck grab possible); drag_nail sends tool=2 live so drag lifts & pins on release!
           if (downMode === "remove_nail" && nearNail) {
             this._touchPickedBody = false;
@@ -1230,6 +1457,9 @@ export class InputController {
           // Cancel any tentative touch grab cleanly (zero throw, zero grab stuck!)
           if (this._slingshot) {
             this._cancelSlingshot();
+          }
+          if (this._strike) {
+            this._endStrike(true);
           }
           if (this.buttons & BTN.ACT) {
             this.buttons = BTN.CANCEL;
@@ -1312,6 +1542,15 @@ export class InputController {
         if (PROP_THROW_TOOLS.has(this.activeTool)) {
           this._gesture = null;
           this._beginSlingshot(ev.clientX, ev.clientY, false);
+          this._updateLocalCursor();
+          return;
+        }
+
+        if (this.activeTool === 1) {
+          this._gesture = null;
+          const strikePick = this._computeForgivingTouchPick(ev.clientX, ev.clientY);
+          const directStrikePick = strikePick && strikePick.distPx <= 22 ? strikePick : null;
+          this._beginStrike(ev.clientX, ev.clientY, false, directStrikePick);
           this._updateLocalCursor();
           return;
         }
@@ -1435,6 +1674,18 @@ export class InputController {
         this._virtualClientX = newest.clientX;
         this._virtualClientY = newest.clientY;
         this._updateSlingshot(newest.clientX, newest.clientY);
+        this._updateLocalCursor();
+        return;
+      }
+
+      if (this._strike) {
+        const newest = samples[samples.length - 1];
+        const tMs = Number.isFinite(newest.timeStamp) && newest.timeStamp > 0 ? newest.timeStamp : performance.now();
+        this.lastClientX = newest.clientX;
+        this.lastClientY = newest.clientY;
+        this._virtualClientX = newest.clientX;
+        this._virtualClientY = newest.clientY;
+        this._updateStrike(newest.clientX, newest.clientY, tMs);
         this._updateLocalCursor();
         return;
       }
@@ -1651,6 +1902,16 @@ export class InputController {
           this._updateLocalCursor();
           return;
         }
+        if (this._strike) {
+          this._endStrike(isCancel);
+          this.activePointerId = null;
+          if (this._activeTouches.size === 0) {
+            this.pointerInside = false;
+            this.scene.setPointerRay(null, null);
+          }
+          this._updateLocalCursor();
+          return;
+        }
         const nowMs = performance.now();
         this.lastClientX = ev.clientX;
         this.lastClientY = ev.clientY;
@@ -1822,6 +2083,15 @@ export class InputController {
 
       if (this._slingshot && (ev.button === 0 || ev.type === "pointercancel")) {
         this._finishSlingshot(ev.clientX, ev.clientY, ev.type === "pointercancel");
+        if (this.activePointerId === ev.pointerId) {
+          this.activePointerId = null;
+        }
+        this._updateLocalCursor();
+        return;
+      }
+
+      if (this._strike && (ev.button === 0 || ev.type === "pointercancel")) {
+        this._endStrike(ev.type === "pointercancel");
         if (this.activePointerId === ev.pointerId) {
           this.activePointerId = null;
         }

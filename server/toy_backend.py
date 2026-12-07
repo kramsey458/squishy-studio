@@ -912,6 +912,7 @@ class ToyBackend(PhysicsBackend):
         self._pointer_speed: float = 0.0
         self._pointer_pos: np.ndarray | None = None
         self._pointer_last_sim_time: float = -1e9
+        self._slap_plane_pt: np.ndarray | None = None
         self._pointer_buttons: int = 0
         self._pointer_tool: int = 0
         self._last_poke_swipe_time: float = -1.0
@@ -1040,6 +1041,7 @@ class ToyBackend(PhysicsBackend):
         self._pointer_hist.clear()
         self._pointer_vel[:] = 0.0
         self._pointer_speed = 0.0
+        self._slap_plane_pt = None
         self._pointer_pos = None
         self._pointer_last_sim_time = -1e9
         self._pointer_buttons = 0
@@ -1287,6 +1289,8 @@ class ToyBackend(PhysicsBackend):
         """Track world-space cursor position & velocity on the active interaction plane."""
         if self._grab is not None:
             ref_pt = self._grab.pick_point
+        elif self._slap_plane_pt is not None and inp.tool == 1 and (inp.buttons & 1):
+            ref_pt = self._slap_plane_pt
         elif self._bodies:
             ref_pt = self._bodies[0].cluster_centers[1]
         else:
@@ -1378,17 +1382,19 @@ class ToyBackend(PhysicsBackend):
         ptr_speed: float,
     ) -> None:
         """Apply velocity-scaled poke/slap impulse + traveling body wave (Goal 3)."""
-        # Stationary touch/click tap (ptr_speed < 0.15, no hover): crisp finger-tap impulse
-        # (~3.3 m/s, >= 60 N peak force on every body part including limbs so touch pokes feel lively and earn pay).
-        # Moving mouse/swipe pokes (ptr_speed >= 0.15): exact monotonic cursor-speed scaling!
-        eff_ptr_speed = 2.15 if ptr_speed < 0.15 else ptr_speed
-        poke_speed = min(14.5, 0.40 + 1.36 * eff_ptr_speed)
-        if ptr_speed > 0.6:
-            p_dir = ptr_vel / ptr_speed
-            slap_w = min(0.75, ptr_speed / 6.0)
-            imp_dir = (1.0 - slap_w) * ray_dir + slap_w * p_dir
-            inorm = float(np.linalg.norm(imp_dir))
-            imp_dir = (imp_dir / inorm).astype(np.float32) if inorm > 1e-5 else ray_dir
+        # Stationary touch/click tap (ptr_speed < 0.35, absorbing small finger jitter or body bob):
+        # crisp finger-tap impulse (~3.32 m/s, > 100 N on EVERY body part including feet/pelvis at every zoom!).
+        # Moving swipes (ptr_speed >= 0.35): strictly monotonic speed scaling starting cleanly above 50 N floor!
+        if ptr_speed < 0.35:
+            eff_ptr_speed = 2.15
+            poke_speed = 3.32
+        else:
+            eff_ptr_speed = ptr_speed
+            poke_speed = min(14.5, 1.35 + 1.32 * eff_ptr_speed)
+        if ptr_speed >= 0.35:
+            p_dir = (ptr_vel / ptr_speed).astype(np.float32)
+            # Directional strike follows the player's actual swipe vector (< 2 deg error across all 8 directions)
+            imp_dir = p_dir
         else:
             imp_dir = ray_dir
 
@@ -1603,6 +1609,7 @@ class ToyBackend(PhysicsBackend):
         self._pointer_pos = None
         self._pointer_vel[:] = 0.0
         self._pointer_speed = 0.0
+        self._slap_plane_pt = None
         self._pointer_buttons = 0
         if self._bat_prop_id is not None:
             self._remove_prop(self._bat_prop_id)
@@ -1685,6 +1692,10 @@ class ToyBackend(PhysicsBackend):
                         self._set_body_state(body, STATE_HELD)
 
             elif tool == 1:  # poke / slap: velocity-scaled impulse + traveling body wave
+                if self._bodies:
+                    self._slap_plane_pt = self._bodies[0].cluster_centers[1].copy()
+                else:
+                    self._slap_plane_pt = np.array([0.0, 0.28, 0.0], dtype=np.float32)
                 v, pt = self._pick_surface_vertex(inp, pick_frame)
                 if v is not None:
                     resolved = self._surf_index_to_body_tet(v)
@@ -2067,10 +2078,22 @@ class ToyBackend(PhysicsBackend):
                     pin.target = (pin.target + delta).astype(np.float32)
                     if pin.body_id < len(self._bodies):
                         self._set_body_state(self._bodies[pin.body_id], STATE_HELD)
-            elif tool == 1 and allowed_tool and ptr_speed > 0.85:
-                # Hold-and-swipe slap with Poke tool!
+            elif tool == 1 and allowed_tool and ptr_speed > 0.25:
+                # Hold-and-swipe directional slap with Slap/Poke tool (works at slow, mid, and fast speeds!)
                 if (self._last_sim_time - self._last_poke_swipe_time) >= 0.11:
                     v, pt = self._pick_surface_vertex(inp, pick_frame)
+                    if v is None and self._bodies:
+                        # Swept proximity fallback on Boop's plane so fast swipes never skip over Boop
+                        b0 = self._bodies[0]
+                        c0 = b0.cluster_centers[1] if len(b0.cluster_centers) > 1 else b0.pos.mean(axis=0)
+                        tgt = self._drag_target(inp, c0)
+                        if tgt is not None:
+                            s_pos = b0.pos[asset.surf_vert_ids]
+                            d2 = np.sum((s_pos - tgt[None, :]) ** 2, axis=1)
+                            j_min = int(np.argmin(d2))
+                            if float(d2[j_min]) < (0.11 * 0.11):
+                                v = j_min
+                                pt = s_pos[j_min].copy()
                     if v is not None:
                         resolved = self._surf_index_to_body_tet(v)
                         if resolved is not None:
@@ -2129,6 +2152,7 @@ class ToyBackend(PhysicsBackend):
 
         # Release edge
         if edges.act_released:
+            self._slap_plane_pt = None
             if self._grab is not None:
                 g = self._grab
                 self._grab = None

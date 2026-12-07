@@ -29,21 +29,20 @@ export const CONTROL_META = Object.freeze({
     icon: "hand",
     kind: "pointer",
     gesture: "tap_drag",
-    hintCoarse: "Tap Boop to poke, drag to grab & throw",
-    hintFine: "Click to poke, drag Boop to grab & throw",
-    lockedSummary: "Poke, grab and throw Boop",
+    hintCoarse: "Drag Boop to grab & throw; tap to nudge",
+    hintFine: "Drag Boop to grab & throw; click to nudge",
+    lockedSummary: "Grab and throw Boop",
   }),
   poke: Object.freeze({
     id: 1,
     name: "poke",
-    label: "Poke",
+    label: "Slap",
     icon: "poke",
     kind: "pointer",
-    mergedInto: "grab",
     gesture: "tap_swipe",
-    hintCoarse: "Tap or swipe Boop to poke & slap",
-    hintFine: "Click or drag fast across Boop to poke & slap",
-    lockedSummary: "Poke or slap Boop",
+    hintCoarse: "Swipe across Boop to slap; faster = harder",
+    hintFine: "Drag across Boop to slap; faster = harder",
+    lockedSummary: "Swipe across Boop to slap in any direction",
   }),
   pin: Object.freeze({
     id: 2,
@@ -395,7 +394,7 @@ export function decidePointerDownMode(opts) {
     return "empty_or_swipe_slap";
   }
   if (activeTool === 2) {
-    if (nearNail) return "remove_nail";
+    if (nearNail) return "pending_nail_remove";
     if (pickedBody) return "drag_nail";
     return "passthrough";
   }

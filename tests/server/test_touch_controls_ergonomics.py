@@ -320,3 +320,93 @@ def test_gate_h1_drag_nail_hang_and_four_limbs_hold_10s() -> None:
         assert disp >= 0.25, f"limb {part} spread {disp:.3f} m < 0.25 m"
     vmax = float(np.linalg.norm(b.vel, axis=1).max())
     assert vmax < 0.005, f"expected calm static hold (< 0.005 m/s), got vmax={vmax:.5f}"
+
+
+def test_gate_h3_slap_8_directions_under_15_deg_and_3_speeds() -> None:
+    """Point 3 / Gate H3: Slap (tool 1) strikes along the swipe direction (< 15 deg angle error
+    in 20/20 swipes across all 8 compass directions) and force strictly rises across 3 swipe speeds."""
+    import math
+    from server.protocol import EV_IMPACT
+
+    core = _make_core(seed=404)
+    tb = core.backend
+    assert isinstance(tb, ToyBackend)
+    asset = tb._require_asset()
+
+    def run_swipe(dir_xy: tuple[float, float], speed_mps: float, seed_off: int) -> tuple[float, float]:
+        tb.apply_command("reset", {}, frame=core.frame, busy_cb=lambda *a, **k: None)
+        for _ in range(15):
+            core.step_tick()
+        b = tb._bodies[0]
+        center = b.pos[asset.surf_vert_ids[asset.surf_part == 1]].mean(axis=0).copy()
+        dx, dy = dir_xy
+        dn = math.hypot(dx, dy)
+        ux, uy = dx / dn, dy / dn
+        cam = np.array([0.0, float(center[1]), 1.8], dtype=np.float32)
+        dt = 1.0 / 60.0
+        # Sweep from 0.34 m outside Boop to 0.34 m past center at exact speed_mps
+        span = 0.68
+        n_steps = max(6, int(round((span / speed_mps) / dt)))
+        seq = 1000 + seed_off * 100
+        imp_angle_deg = None
+        max_imp = 0.0
+        for s in range(n_steps + 1):
+            frac = s / n_steps
+            off = -0.34 + span * frac
+            pt = center + np.array([ux * off, uy * off, 0.0], dtype=np.float32)
+            rd = pt - cam
+            rd /= np.linalg.norm(rd)
+            core.handle(
+                _inp(
+                    seq + s,
+                    ray_origin=(float(cam[0]), float(cam[1]), float(cam[2])),
+                    ray_dir=(float(rd[0]), float(rd[1]), float(rd[2])),
+                    buttons=BTN_ACT,
+                    tool=1,
+                    view_frame=core.frame,
+                    client_ms=(seq + s) * 16,
+                )
+            )
+            snap = _step_snap(core)
+            assert snap is not None
+            for ev in snap.events:
+                if ev.type == EV_IMPACT and ev.b == 0 and ev.magnitude > max_imp:
+                    max_imp = float(ev.magnitude)
+                    nvec = np.asarray(ev.vec, dtype=np.float32)
+                    nn = float(np.linalg.norm(nvec))
+                    if nn > 1e-5:
+                        cos_a = max(-1.0, min(1.0, float(np.dot(nvec / nn, np.array([ux, uy, 0.0], dtype=np.float32)))))
+                        imp_angle_deg = math.degrees(math.acos(cos_a))
+        # Release cleanly
+        core.handle(
+            _inp(
+                seq + n_steps + 1,
+                ray_origin=(float(cam[0]), float(cam[1]), float(cam[2])),
+                ray_dir=(0.0, 0.0, -1.0),
+                buttons=0,
+                tool=1,
+                view_frame=core.frame,
+                client_ms=(seq + n_steps + 1) * 16,
+            )
+        )
+        core.step_tick()
+        assert imp_angle_deg is not None, f"no impact registered for dir={dir_xy} speed={speed_mps}"
+        return imp_angle_deg, max_imp
+
+    # 20 swipes across all 8 directions (E, NE, N, NW, W, SW, S, SE)
+    dirs_8 = [
+        (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (-1.0, 1.0),
+        (-1.0, 0.0), (-1.0, -1.0), (0.0, -1.0), (1.0, -1.0),
+    ]
+    angles: list[float] = []
+    for trial in range(20):
+        ang, imp = run_swipe(dirs_8[trial % 8], 3.2, trial)
+        angles.append(ang)
+        assert ang < 15.0, f"trial {trial} dir={dirs_8[trial % 8]} angle={ang:.2f} deg >= 15 deg"
+        assert imp > 0.1
+
+    # 3 swipe speeds: slow < mid < fast strictly monotonic
+    _, imp_slow = run_swipe((1.0, 0.0), 1.2, 50)
+    _, imp_mid = run_swipe((1.0, 0.0), 3.4, 51)
+    _, imp_fast = run_swipe((1.0, 0.0), 6.5, 52)
+    assert imp_slow < imp_mid < imp_fast, f"expected strictly rising slap impulse, got {imp_slow:.3f}, {imp_mid:.3f}, {imp_fast:.3f}"

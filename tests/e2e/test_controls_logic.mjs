@@ -61,10 +61,12 @@ test("Every tool has a plain label, icon, and <=60 char hint with no 'click' on 
   }
 });
 
-test("Poke is merged out of visible palette unless explicitly active via key W", () => {
-  assert.equal(isToolMergedOutOfPalette("poke", 0), true);
-  assert.equal(isToolMergedOutOfPalette("poke", 2), true);
+test("Slap (tool 1) is visible in palette with plain label and distinct hint from Hand", () => {
+  assert.equal(isToolMergedOutOfPalette("poke", 0), false);
+  assert.equal(isToolMergedOutOfPalette("poke", 2), false);
   assert.equal(isToolMergedOutOfPalette("poke", 1), false);
+  assert.equal(getToolLabel("poke"), "Slap");
+  assert.notEqual(getToolHint("poke", { coarse: true }), getToolHint("grab", { coarse: true }));
   assert.equal(isToolMergedOutOfPalette("grab", 0), false);
   assert.equal(isToolMergedOutOfPalette("pin", 0), false);
 });
@@ -111,7 +113,15 @@ test("Hand and Nail gesture classifiers separate tap, drag, place, yank, and nai
   );
   assert.equal(
     decidePointerDownMode({ activeTool: 2, pickedBody: true, nearNail: true, hasActiveNail: true }),
+    "pending_nail_remove"
+  );
+  assert.equal(
+    decidePointerUpOutcome({ downMode: "pending_nail_remove", durationMs: 60, maxMovePx: 3 }),
     "remove_nail"
+  );
+  assert.equal(
+    decidePointerUpOutcome({ downMode: "pending_nail_remove", durationMs: 220, maxMovePx: 45 }),
+    "release_grab"
   );
 
   assert.equal(isQuickTap({ durationMs: 180, maxMovePx: 9.9 }), true);

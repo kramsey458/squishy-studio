@@ -2846,6 +2846,57 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     mesh.visible = true;
   }
 
+  /**
+   * Visible 3D boxing-glove / strike fist shown at the pointer while using Slap (tool 1).
+   * Orbits/orients along swipe velocity so the strike direction and body are unmistakable.
+   * @param {number[] | null} pos
+   * @param {number[] | null} vel
+   * @param {boolean} visible
+   */
+  setStrikePreview(pos, vel, visible) {
+    if (!visible || !pos) {
+      if (this._strikeMesh) this._strikeMesh.visible = false;
+      return;
+    }
+    if (!this._strikeMesh) {
+      const grp = new THREE.Group();
+      const gloveMat = new THREE.MeshStandardMaterial({
+        color: 0xf97316,
+        roughness: 0.34,
+        metalness: 0.08,
+      });
+      const cuffMat = new THREE.MeshStandardMaterial({
+        color: 0xf8fafc,
+        roughness: 0.48,
+        metalness: 0.05,
+      });
+      const fist = new THREE.Mesh(new THREE.SphereGeometry(0.055, 20, 14), gloveMat);
+      fist.scale.set(1.18, 0.95, 0.95);
+      fist.position.set(0.02, 0, 0);
+      grp.add(fist);
+      const thumb = new THREE.Mesh(new THREE.SphereGeometry(0.026, 12, 10), gloveMat);
+      thumb.position.set(0.015, 0.042, 0.028);
+      grp.add(thumb);
+      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.04, 0.045, 16), cuffMat);
+      cuff.rotation.z = Math.PI * 0.5;
+      cuff.position.set(-0.042, 0, 0);
+      grp.add(cuff);
+      grp.renderOrder = 6;
+      this.propGroup.add(grp);
+      this._strikeMesh = grp;
+    }
+    this._strikeMesh.position.set(pos[0], pos[1], pos[2]);
+    const vx = vel?.[0] || 0;
+    const vy = vel?.[1] || 0;
+    const spd = Math.hypot(vx, vy);
+    if (spd > 0.15) {
+      this._strikeMesh.rotation.set(0, 0, Math.atan2(vy, vx));
+    }
+    const sc = 1.0 + Math.min(0.28, spd * 0.035);
+    this._strikeMesh.scale.setScalar(sc);
+    this._strikeMesh.visible = true;
+  }
+
   getRayFromClientPoint(clientX, clientY) {
     const rect = this.canvas.getBoundingClientRect();
     const ndcX = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
