@@ -237,6 +237,8 @@ def _wire_input(seq: int, frame: int, origin: tuple[float, ...], direction: tupl
 def _normalised(s: Any) -> bytes:
     s.server_time = 0.0
     s.frame_ms = 0.0
+    # The slow-tick flag (bit 1) comes from the wall clock, like the two times above: a busy host sets it.
+    s.flags = int(s.flags) & ~0x02
     return pack_snapshot(s)
 
 
