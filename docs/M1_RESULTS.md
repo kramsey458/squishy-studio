@@ -412,17 +412,60 @@ stop"). That is a decision for the design of the Range, not a result.
 - `m1guard1` and `m1range1`: T1, T2 and T3 at 8.5 m/s pass every gate but
   the frame time with the set `guard` and with the set `range`, for both
   presets (6 of 6 rows valid each).
-- `m1guardspeed1`, the speed ladder of T3 with `guard`: the depth gate,
-  "finite", "no inverted tet" and "no energy gain" pass at every speed up
-  to 40 m/s. The gates of convergence (the one-frame error against the
-  reference, `K_ref`) fail from 10 m/s for Jelly and from 14 m/s for
-  Gummy. So by the gates the cap with `guard` is 8.5 m/s for Jelly and
-  12 m/s for Gummy in this run: 10 iterations are too few for a harder
-  hit. The ladder with `range` is owed.
+- `m1guardspeed1` and `m1rangespeed1`, the speed ladder of T3 with
+  `guard` and with `range` (18 rows each). The gates that fail at each
+  launch speed:
 
-Owed: runs 2 and 3 of `m1guard`, `m1range` and `m1guardspeed`, the three
-runs of `m1rangespeed`, runs 2 and 3 of `m1guardtimes` and
-`m1rangetimes` (timed), the prop ladder with the guards, a ball with a finite mass (M2 by the spec), and the numbers in
+  | Speed, m/s | Jelly, `guard` | Jelly, `range` | Gummy, `guard` | Gummy, `range` |
+  |---|---|---|---|---|
+  | 8.5 | none | none | none | none |
+  | 10 | one-frame | `K_ref`, one-frame | none | none |
+  | 12 | `K_ref`, one-frame | `K_ref`, one-frame | none | one-frame |
+  | 14 | `K_ref`, one-frame | `K_ref`, one-frame | `K_ref`, one-frame | one-frame |
+  | 16 | `K_ref`, one-frame | `K_ref`, one-frame, step scale | one-frame | `K_ref`, one-frame |
+  | 19 | `K_ref`, one-frame, step scale | the same | `K_ref`, one-frame | `K_ref`, one-frame |
+  | 25 | the same | the same | `I_self` (1), `K_ref`, one-frame | `I_self` (2), `K_ref`, one-frame, step scale |
+  | 30 | the same | `I_self` (2), `K_ref`, one-frame | `K_ref`, one-frame | `I_self` (5), `K_ref`, one-frame, step scale |
+  | 40 | the same | `K_ref`, one-frame | `I_self` (1), `K_ref`, one-frame, step scale | `I_self` (22), `K_ref`, one-frame |
+
+  The depth gate, "finite", "no inverted tet" and "no energy gain" pass in
+  every row of both ladders, up to 40 m/s.
+
+**By the gates the cap is 8.5 m/s for Jelly and 10 to 12 m/s for Gummy, with
+either guard set** (one run of three). `range` does not raise it. For
+Gummy it lowers it from 12 to 10 m/s in this run: at 12 m/s the worst
+frame differs from the reference by 8.9 mm with `range` and by 2.6 mm
+with `guard` (limit 3 mm).
+
+What the two gates of convergence say above the cap:
+
+- `K_ref` fails when the reference does not settle: at 3840 iterations
+  one more doubling still moves a frame by more than 0.3 mm. This is so
+  for Jelly from 12 m/s (`guard`) or 10 m/s (`range`), and for Gummy at
+  14 m/s and from 19 m/s (`guard`) or from 16 m/s (`range`). There the
+  hit has no settled answer at `dt` 1/300 s, so more iterations at the
+  impact (`K_BURST`) are not the cure.
+- The one-frame error is large in the frames of the impact only. The
+  mean over all states stays below 3.1 mm at every speed. The worst frame
+  of a row that fails is 3.4 to 140 mm (limit 3 mm).
+- Gummy with `range` at 12 and 14 m/s has a settled reference and fails
+  the one-frame error only (8.4 to 8.9 mm). There, more iterations at the
+  impact can help. Not tried.
+- A substep moves the body by 47 mm at 14 m/s and by 113 mm at 34 m/s.
+  The truncation radius is 8.5 mm. The candidate cure for the speeds
+  with no settled reference is a shorter substep in the frames of an
+  impact. Not tried: it is a new mechanism, and the frame time of such
+  frames goes up in proportion.
+
+So a hit at the speeds of the Range (14 to 34 m/s in docs/RANGE.md) is
+**valid and not proved to be converged**: no failure of the body, the
+speed held to the wall with `range`, plausible loads, no exact loads.
+`I_self` is not zero in 6 of the 12 ladder rows from 25 m/s. The wall
+hits of section 6 (64 rows with `range`) have none.
+
+Owed: runs 2 and 3 of `m1guard`, `m1range`, `m1guardspeed` and
+`m1rangespeed`, runs 2 and 3 of `m1guardtimes` and `m1rangetimes`
+(timed), a ball with a finite mass (M2 by the spec), and the numbers in
 `SPEED_CAP`, `RUNAWAY_SPEED` and `LIMITS`.
 
 ## 5. Item E: the M1 gate
@@ -597,27 +640,73 @@ What the tables say:
 ## 7. Item G: the launch range (reported apart from the gate)
 
 **State: the wall hit and the part loads are in section 6. The landing,
-the flight and the prop with the guards are owed (they run after the wall
-hits). The readings below are the first runs without a guard (Jelly, one
-run each, untimed, `runs/m1/range_smoke_*.json`).**
+the flight and the prop below are one run each with the set `guard`,
+untimed (`runs/m1/range_landing_guard_*.json`,
+`range_flight_guard_*.json`, `range_prop_guard_*.json`).**
 
-Free flight for 2 s (no gravity, squash 0.8, spin 6 rad/s), against the
-run at 0 m/s in the world frame:
+### 7.1 Landing (feet first, a speed along the floor and a speed into it)
 
-| Mean speed | Moving frame: shape difference | Moving frame: checks | World frame |
-|---|---|---|---|
-| 0 m/s | 0.44 mm | pass | the reference |
-| 20 m/s | 5.7 mm | pass | **fails**: inverted tets from frame 9, shape difference 0.74 m |
-| 50 m/s | 5.7 mm | pass | **fails**: inverted tets from frame 0, shape difference 0.53 m |
+The checks: finite, depth at most 5 mm, no inverted tet, `I_self` = 0,
+no energy gain above 1 %.
 
-The moving frame carries a flight of 50 m/s. The world frame does not
-carry 20 m/s. The frame time of the flight is not measured yet.
+| Along, into (m/s) | Jelly | Jelly: slide, speed at the end | Gummy | Gummy: slide, speed at the end |
+|---|---|---|---|---|
+| 10, 3 | pass | 14.8 m, 0.4 m/s | pass | 6.6 m, 0.0 m/s |
+| 10, 6 | **fails**: `I_self` 4 at frame 4 | 14.5 m, 0.1 m/s | pass | 7.9 m, 0.0 m/s |
+| 10, 10 | pass | 5.8 m, 0.1 m/s | pass | 7.9 m, 0.0 m/s |
+| 30, 3 | **fails**: energy +1.07 % at frame 13 | 73.3 m, 16.4 m/s | pass | 22.5 m, 0.0 m/s |
+| 30, 6 | pass | 74.0 m, 17.8 m/s | pass | 22.9 m, 0.0 m/s |
+| 30, 10 | pass | 74.1 m, 17.1 m/s | pass | 23.4 m, 0.0 m/s |
 
-Landing: one trial run, feet first, 10 m/s along the floor and 3 m/s into
-it: **fails** (depth 10 mm against 5, 1 inverted tet at the touch,
-`I_self` up to 5). The first thing that breaks is the depth at the feet
-(cause 1 of section 4). The pairs with 30 m/s along the floor are not run.
-No pair passes yet, so `body_speed_max_mps` for the landing has no value.
+- With `guard` the depth is 0.0 mm and no tet is inverted in all 12 rows.
+  Without a guard the one trial run (10 and 3 m/s) failed on the depth
+  (10 mm), an inverted tet and `I_self`.
+- Gummy passes 6 of 6. Jelly passes 4 of 6.
+- Jelly at 30 m/s along the floor still slides at 16 to 18 m/s when the
+  run ends (after 74 m). Known limit 3 of section 4.2: a vertex that the
+  clamp holds at the plane feels too little friction.
+- Gummy stops after 23 m. Most of that is not friction: see 7.2.
 
-Next: the ladder `--along 10 30 --into 3 6 10` and the flight with the
-guards, both presets (queue 8).
+### 7.2 Free flight (2 s, no gravity, squash 0.8, spin 6 rad/s)
+
+Each row is compared with the run at 0 m/s in the world frame.
+
+| Mean speed | Frame | Jelly: checks | Jelly: shape difference | Gummy: checks | Gummy: shape difference |
+|---|---|---|---|---|---|
+| 0 m/s | moving | pass | 4.1 mm | pass | 0.4 mm |
+| 20 m/s | moving | pass | 9.6 mm | pass | 1.1 mm |
+| 50 m/s | moving | pass | 5.8 mm | pass | 3.9 mm |
+| 20 m/s | world | **fails**: `I_self` at frame 30 | 595 mm | pass | 258 mm |
+| 50 m/s | world | **fails**: `I_self` at frame 0 | 250 mm | pass | 268 mm |
+
+- The moving frame carries a flight of 50 m/s for both presets, with the
+  guards on. The world frame does not carry 20 m/s.
+- **Gummy loses its speed in flight.** The damping of Gummy (1 /s, the
+  ruling of M0) acts on the whole velocity, so also on the motion of the
+  body as one piece: the mean velocity falls by 17.3 m/s of 20 m/s in the
+  2 s (the factor e^-2). In a fall the speed cannot pass 9.8 m/s. A
+  launch at 34 m/s arrives at a wall 5 m away with 29 m/s. Jelly has no
+  damping and keeps its speed (error 0.06 m/s).
+- This is a property of the chosen setting, not a failure of a gate. For
+  the Range it is a design fact: Gummy flies as in thick air. The
+  candidate change is a damping that acts on the motion relative to the
+  body only. It changes the setting of Gummy, so the gates of Gummy must
+  run again with it. Not tried.
+
+### 7.3 A kinematic ball into the front of Boop (radius 109 mm)
+
+| Ball speed | Jelly | Gummy |
+|---|---|---|
+| 2 m/s | pass | pass |
+| 4 m/s | pass (depth 0.8 mm) | pass (depth 1.0 mm) |
+| 6 m/s | **fails**: depth 5.8 mm at frame 3, then energy gain (the body reaches 117 m/s) | pass (depth 3.9 mm) |
+| 8.5 m/s | **fails**: depth 7.6 mm, `I_self` 5 | **fails**: depth 7.8 mm |
+| 12 m/s | **fails**: depth 23.7 mm, `I_self` 13 | **fails**: depth 23.6 mm |
+
+- The highest ball speed that passes in this run: 4 m/s for Jelly,
+  6 m/s for Gummy. `KINEMATIC_SPEED_CAP` is 6.0 now. By this run it must
+  be 4 m/s while Jelly is a valid preset. One run. The guards do not
+  cover a kinematic box or ball: its contact is a penalty only.
+- Jelly at 6 m/s is the one row of the range runs with a runaway (an
+  energy of 39,000 J against a limit of 419 J). The state restore of
+  section 12 item 3 catches such a case in the game.

@@ -1025,3 +1025,35 @@ What to do when it ends:
      to be converged: the loads of such a hit are plausible, not exact.
   3. `I_self` is not zero in two ladder rows of T3 (Jelly 30 m/s with
      `range`, Gummy 25 and 40 m/s with `guard`).
+
+### 2026-12-07, 17:45 UTC: the ladder with `range` is complete; landing, flight and prop with `guard`
+
+- **`m1rangespeed1`, Gummy:** 8.5 and 10 m/s pass. 12 and 14 m/s fail the
+  one-frame error only (8.9 and 8.4 mm, the reference settles). From
+  16 m/s `K_ref` fails too. `I_self` is 2, 5 and 22 at 25, 30 and 40 m/s.
+  Correction of the note of 16:45: "no settled reference from 10 to
+  14 m/s" is true for Jelly. For Gummy with `range` the reference settles
+  at 12 and 14 m/s, and 10 iterations are too few there.
+- The table of both ladders is in section 4.3 of the results.
+- **Landing with `guard`** (feet first, 10 or 30 m/s along the floor, 3, 6
+  or 10 m/s into it): the depth is 0.0 mm and no tet is inverted in all
+  12 rows. Gummy passes 6 of 6. Jelly passes 4 of 6 (`I_self` 4 at 10 and
+  6 m/s, energy +1.07 % at 30 and 3 m/s). Jelly still slides at 16 to
+  18 m/s after 74 m.
+- **Flight with `guard`:** the moving frame carries 50 m/s for both
+  presets (shape difference at most 9.6 mm for Jelly, 3.9 mm for Gummy).
+- **Finding: Gummy loses its speed in flight.** Its damping of 1 /s (the
+  ruling of M0) acts on the whole velocity: 20 m/s falls to 2.7 m/s in
+  2 s, a fall cannot pass 9.8 m/s, and a launch loses 1 m/s for each metre
+  of flight. For the Range this is a design fact. Candidate change: a
+  damping on the motion relative to the body only. It needs the mean
+  velocity in the predictor of the energy (a live buffer), and the gates
+  of Gummy must run again. Not started: the queue must end on one state
+  of the code.
+- **Prop with `guard`** (a kinematic ball into the front): Jelly passes
+  2 and 4 m/s and fails from 6 m/s (depth 5.8 mm, then a runaway to
+  117 m/s). Gummy passes to 6 m/s and fails from 8.5 m/s (depth 7.8 mm).
+  `KINEMATIC_SPEED_CAP` is 6.0. By this run it must be 4.0. I change it
+  when the queue has ended, with the other limits.
+- Rule for myself: no change of `physics/`, `server/` or `scripts/` while
+  queue 9b runs. Its timed rows must come from one state of the code.
