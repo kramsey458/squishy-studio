@@ -17,7 +17,7 @@
  */
 
 import * as THREE from "../vendor/three/three.module.min.js";
-import { DEBRIS, GHOST, debrisChunks, ghostKind, partCentroids, warmth } from "./range_logic.js";
+import { CANNON, DEBRIS, GHOST, cannonLift, debrisChunks, ghostKind, partCentroids, warmth } from "./range_logic.js";
 
 const DEPTH = 1.0; // m: the depth of the rig's pieces across the lane
 const GROUND_BACK = 120;
@@ -231,6 +231,7 @@ export class RangeView {
     }
     if (!on) {
       this.clearFx();
+      this._liftHeld = 0;
       this._offX = 0;
       this._offY = 0;
       this.studio.setBodyRenderOffset?.(0, 0);
@@ -620,7 +621,14 @@ export class RangeView {
     // the aim about Boop's centre (HELLO.range.stand_x_m), and the plate draws back with the pull.
     const cannon = new THREE.Group();
     const pivot = new THREE.Group();
-    pivot.position.set(STAND_X_M, 0.2, 0);
+    pivot.position.set(STAND_X_M, CANNON.pivotY, 0);
+    // The post under the pivot, behind the trough: aimed up, the cannon rises on it (cannonLift)
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.09, 1, 0.09), steel);
+    post.position.set(STAND_X_M, 0.5, -0.36);
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.04, 0.3), steel);
+    foot.position.set(STAND_X_M, 0.02, -0.36);
+    cannon.add(post, foot);
+    this.cannonPost = post;
     const half = (geo) => {
       // A shape built round the y axis, turned to lie along x
       const m = new THREE.Mesh(geo, steel);
@@ -751,6 +759,10 @@ export class RangeView {
     const pull = aim ? aim.pull : 0;
     if (aim) this._setStub(this.aim, angle, pull);
     this.cannonPivot.rotation.z = (angle * Math.PI) / 180;
+    this._lift = cannonLift(angle);
+    this.cannonPivot.position.y = CANNON.pivotY + this._lift;
+    this.cannonPost.scale.y = CANNON.pivotY + this._lift;
+    this.cannonPost.position.y = 0.5 * (CANNON.pivotY + this._lift);
     this._setCharge(pull);
     // The band and the pouch follow in _updateSling (each frame, with Boop's torso)
     this._aimNow = { angleDeg: angle, pull: Math.max(0, Math.min(1, pull)) };
@@ -762,15 +774,28 @@ export class RangeView {
    * trough). A render-only shift of his body: the server's body stays put until the launch, and
    * the shift ends at the launch, so he snaps forward with the band.
    */
-  _updateSling(has) {
+  _updateSling(has, dt = 0) {
     const a = (this._aimNow.angleDeg * Math.PI) / 180;
     const pull = this._aimNow.pull;
     const dx = Math.cos(a);
     const dy = Math.sin(a);
     const hold = this.holdBoop && has;
-    const draw = hold ? (this.launcherName === "cannon" ? 0.3 : 0.26) * pull : 0;
+    const cannon = this.launcherName === "cannon";
+    const draw = hold ? (cannon ? 0.3 : 0.26) * pull : 0;
+    // The cannon's lift carries Boop in it; at the launch it fades out over CANNON.liftOutS
+    let lift = 0;
+    if (hold && cannon) {
+      lift = this._lift || 0;
+      this._liftHeld = lift;
+      this._liftT = 0;
+    } else if (this._liftHeld > 0) {
+      this._liftT += dt;
+      const k = 1 - this._liftT / CANNON.liftOutS;
+      if (k <= 0) this._liftHeld = 0;
+      lift = Math.max(0, k) * this._liftHeld;
+    }
     const ox = -dx * draw;
-    const oy = -dy * draw;
+    const oy = -dy * draw + lift;
     if (ox !== this._offX || oy !== this._offY) {
       this._offX = ox;
       this._offY = oy;
@@ -1118,7 +1143,7 @@ export class RangeView {
       }
       if (!on) this.koT = -1;
     }
-    this._updateSling(Boolean(has));
+    this._updateSling(Boolean(has), dt);
   }
 
   _measureRadius(pos, surf) {

@@ -208,7 +208,8 @@ export class FollowCamera {
  * The Range's sound rule (the owner: crisp, not spammy): Boop's contact sounds of one run are one
  * landing thump and at most two fading bounces. A contact in the first ``armS`` after the launch
  * is the launcher's (its own sound covers it). No contact sound at the launcher, while he rolls
- * and settles, or once the run card is up. The air whoosh plays at ``airScale`` (-14 dB).
+ * and settles, or once the run card is up. The air whoosh plays at ``airScale`` (-14 dB) and the
+ * stretch creak at ``stretchScale`` (-12 dB), in flight only (rangeLoopLevels).
  */
 export const RANGE_SOUND = Object.freeze({
   firstMinSpeed: 1.5, // m/s: the landing
@@ -218,7 +219,51 @@ export const RANGE_SOUND = Object.freeze({
   bounceDb: [0, -5, -9],
   armS: 0.2,
   airScale: 0.2,
+  stretchScale: 0.25, // the stretch creak in flight (-12 dB)
 });
+
+/**
+ * Where each launcher rests on a stage it has not fired on yet (degrees). After a launch it rests
+ * at the last aim of that stage and that launcher, so a stage never takes over another's angle.
+ */
+export const REST_DEG = Object.freeze({ sling: 30, cannon: 10 });
+
+/** The rest angle of a launcher on a stage: its last aim there, else REST_DEG. */
+export function restAngleFor(rests, level, launcher) {
+  const v = Number(rests?.[`${level}|${launcher}`]);
+  return Number.isFinite(v) ? v : REST_DEG[launcher] ?? REST_DEG.sling;
+}
+
+/**
+ * The Spring Cannon's barrel round its pivot at Boop's centre (client/src/range_view.js): the
+ * breech 0.66 m behind, the rim 0.18 m in front, 0.31 m round with its rings. Aimed up, the
+ * breech goes down. ``cannonLift`` lifts the cannon on its post (and Boop in it, a render-only
+ * shift that ends LIFT_OUT_S into the flight) so that no part of it goes under the floor.
+ */
+export const CANNON = Object.freeze({ pivotY: 0.2, backM: 0.66, frontM: 0.18, radiusM: 0.31, marginM: 0.03, liftOutS: 0.12 });
+
+/** The lowest point of the barrel under its pivot (m, negative: below the pivot) at an aim. */
+export function cannonLowest(angleDeg) {
+  const a = (Number(angleDeg) * Math.PI) / 180;
+  const s = Math.sin(a);
+  return Math.min(-CANNON.backM * s, CANNON.frontM * s) - CANNON.radiusM * Math.abs(Math.cos(a));
+}
+
+/** How far the cannon's pivot goes up at an aim so that the barrel stays over the floor (m). */
+export function cannonLift(angleDeg) {
+  return Math.max(0, CANNON.marginM - (CANNON.pivotY + cannonLowest(angleDeg)));
+}
+
+/**
+ * The levels of the two steady sounds on the Range (AudioManager.airScale, .stretchScale): the
+ * air and the stretch creak play only in flight, lower than in the room; in the launcher, at the
+ * aim and once the run card is up (the tally), both are silent.
+ */
+export function rangeLoopLevels(on, phase) {
+  if (!on) return { air: 1, stretch: 1 };
+  if (phase !== "flight") return { air: 0, stretch: 0 };
+  return { air: RANGE_SOUND.airScale, stretch: RANGE_SOUND.stretchScale };
+}
 
 /** The gate of Boop's contact sounds on the Range (AudioManager.contactGate). */
 export class RangeContactGate {
@@ -385,7 +430,12 @@ export function causeLine(run) {
   if (!run) return "";
   const part = PART_WORDS[run.part] || run.part || "";
   const why = String(run.why || "");
-  if (run.result === "clear") return "Cleared! Boop broke through and stayed whole.";
+  if (run.result === "clear") {
+    const goals = run.goals || [];
+    const barrier = goals.some((g) => g.kind === "barrier");
+    if (!barrier && goals.some((g) => g.kind === "target")) return "Cleared! Boop rang the bell and stayed whole.";
+    return "Cleared! Boop broke through and stayed whole.";
+  }
   if (run.result === "ko") {
     if (why.endsWith("_launch")) return `Knocked out in the launcher: the ${part} took too hard a push.`;
     return `Knocked out: the ${part} took too hard a hit.`;
