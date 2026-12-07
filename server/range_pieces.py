@@ -1,80 +1,84 @@
-"""The pieces of a Range stage and their contacts with Boop (docs/RANGE.md section 4).
+"""The rig of a Range stage on the shared piece engine (docs/RANGE.md section 4).
 
 A stage is data in the piece schema of the room builder: ``kind``, ``pos`` [x, y],
-``angle`` (radians), ``length`` and ``params``. A piece is a capsule in the x-y plane:
-the segment of ``length`` through ``pos`` at ``angle``, with the radius ``params["r"]``,
-across the whole lane in z. The kinds:
+``angle`` (radians), ``length`` and ``params``, plus a ``key`` that names the piece. The
+pieces load into a ``PieceSpace`` of the stage's own (``server/room_build.py``): its
+contacts, its swept test for fast vertices and its pads are the room's. This module adds
+what the Range needs on top of them:
 
-- ``plank``: a rigid board (a divider, a beam, a ledge, a backstop). params: ``r``, ``mat``.
-- ``pad``: a sprung board. It gives back ``PAD_RESTITUTION`` of the closing speed and adds
-  no energy.
-- ``barrier``: rigid until the normal impulse of the whole body into it, summed over the
-  last ``BREAK_WINDOW_S``, reaches ``need_n`` x ``BREAK_TAU_S``. It breaks in that substep,
-  and Boop keeps the speed that the contact left him. params: ``r``, ``need_n``, ``mat``.
-- ``target``: rigid. It rings (its goal is met) when the same impulse reaches its need.
-- ``foam``: a soft shell of depth ``params["soft"]`` over a rigid core: a spring and a
-  damper on the depth of each vertex (a penalty contact). Past the shell it bottoms out.
+- three kinds, registered with ``register_kind``: ``barrier`` (rigid until the normal
+  impulse of the whole body into it, summed over the last ``BREAK_WINDOW_S``, reaches
+  ``need_n`` x ``BREAK_TAU_S``: it breaks in that substep, ``set_enabled`` switches it off and
+  Boop keeps the speed that the contact left him), ``target`` (rigid: it rings when the same
+  impulse reaches its need) and ``foam`` (a rigid core of the kind's radius under a soft
+  shell of depth ``params["soft"]``: a spring and a damper on the depth of each vertex);
+- the goal state of each barrier and target in a run (met, best force, hits).
 
-The shared piece engine of the room builder (``PieceSpace``) will take over the
-collision. ``RangeWorld`` uses only this interface: ``PieceSet.build``, ``reset``,
-``collide``, ``near``, ``goals`` and ``to_json``.
+The room kinds keep their own numbers: a plank is 5 cm thick and a pad kicks Boop back up
+to the space's ``pad_speed_max``. A piece's ``params`` may carry ``mat`` (the look),
+``w`` and ``side`` (a drawn block behind the face, for the client; physics ignores them).
+
+Units: metres, newtons, seconds. Rig coordinates: ``x`` from the launcher, ``y`` from the
+floor. ``RangeWorld`` uses only this interface: ``RangeRig.build``, ``reset``, ``tick``,
+``air_body``, ``collide``, ``end_tick``, ``near_body``, ``goals`` and ``to_json``.
 """
 from __future__ import annotations
 
 import math
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
-KINDS = ("plank", "pad", "barrier", "target", "foam")
+from . import room_build as rbm
+from .protocol import plane_party
+from .room_build import PIECE_PLANE_BASE, PieceSpace, register_kind
+
 GOAL_KINDS = frozenset({"barrier", "target"})
 
-# Defaults of the params of each kind (design values)
-DEFAULT_R = {"plank": 0.10, "pad": 0.08, "barrier": 0.12, "target": 0.25, "foam": 0.8}
-RESTITUTION = {"plank": 0.25, "pad": 0.85, "barrier": 0.15, "target": 0.30, "foam": 0.0}
-SLIP_KEEP = {"foam": 0.80}  # foam: tangential speed kept per substep inside it
-FRICTION = {"plank": 0.6, "pad": 0.05, "barrier": 0.5, "target": 0.4}  # Coulomb mu of the rigid kinds (dv)
-REST_FRICTION_MPS = 0.01  # a body at rest on a piece slows by this much per substep (stiction)
-REST_FROM_MPS = 0.30  # a slower closing speed does not bounce
+# The Range's kinds in the shared engine (design values). r: the half thickness of the rigid
+# shape; lo, hi, d: the length range; restitution and grip: as the room's kinds (grip = the
+# tangential speed kept per substep on the face).
+RANGE_KINDS: dict[str, dict[str, float]] = {
+    "barrier": {"r": 0.12, "lo": 0.2, "hi": 12.0, "d": 2.0, "restitution": 0.15, "grip": 0.92},
+    "target": {"r": 0.30, "lo": 0.0, "hi": 2.0, "d": 0.6, "restitution": 0.30, "grip": 0.90},
+    "foam": {"r": 0.20, "lo": 0.2, "hi": 12.0, "d": 4.0, "restitution": 0.0, "grip": 0.85},
+}
+SPACE_LENGTH_MAX_M = 16.0  # a stage piece can be this long (a ceiling, a tall wall)
+SPACE_MARGIN_M = (3.0, 1.0, 3.0, 3.0)  # the space's bounds round the rig: left, bottom, right, top
+PAD_SPEED_MAX = 9.0  # the Range's pads kick Boop back up to this speed (m/s, dv)
 
 # A barrier or a target counts the normal impulse of the whole body into it over the last
 # BREAK_WINDOW_S; its force is that impulse over BREAK_TAU_S (Boop's own squash lasts 2 to 3 ticks).
 BREAK_WINDOW_S = 0.10
 BREAK_TAU_S = 1.0 / 30.0
 
-# Foam: acceleration of a vertex K x depth - C x closing speed (never a pull), critically damped.
+# Foam's shell: acceleration of a vertex K x depth - C x closing speed (never a pull).
 FOAM_K = 900.0  # 1/s^2 per m of depth
 FOAM_C = 60.0  # 1/s
 FOAM_SOFT_M = 0.6
+FOAM_SLIP_KEEP = 0.80  # tangential speed kept per nominal substep inside the shell
+
+
+def ensure_kinds() -> None:
+    """Register the Range's kinds in the shared engine (again, if a test or a host changed them)."""
+    for name, spec in RANGE_KINDS.items():
+        if rbm.KINDS.get(name) != spec:
+            register_kind(name, **spec)
 
 
 @dataclass(slots=True)
-class Piece:
+class Goal:
+    """A barrier or a target of the rig, and its state in a run."""
+
     pid: int
+    key: str
     kind: str
-    x: float  # world centre of the segment
-    y: float
-    angle: float
-    length: float
-    params: dict[str, Any]
-    key: str = ""
-    goal: bool = False
-    need_n: float = 0.0
-    r: float = 0.1
-    ux: float = 1.0
-    uy: float = 0.0
-    nx: float = 0.0
-    ny: float = 1.0
-    hl: float = 0.0
-    x0: float = 0.0
-    y0: float = 0.0
-    x1: float = 0.0
-    y1: float = 0.0
-    # The state of a run
-    broken: bool = False
+    need_n: float
+    x1: float = 0.0  # world x of the far side of the piece (a launch that ends past it went over)
     met: bool = False
+    broken: bool = False
     best_n: float = 0.0  # the hardest hit of the run (N)
     hits: int = 0
     touch: bool = False  # touched in this tick
@@ -82,22 +86,10 @@ class Piece:
     t_met: float = -1.0
     ring: deque = field(default_factory=deque)  # (time, impulse) of each substep with a contact
     j_win: float = 0.0
-    imp_tick: float = 0.0  # normal impulse into the piece in this tick (N s)
-
-    def derive(self) -> None:
-        c = math.cos(self.angle)
-        s = math.sin(self.angle)
-        self.ux, self.uy = c, s
-        self.nx, self.ny = -s, c
-        self.hl = 0.5 * self.length
-        ex = abs(c) * self.hl + self.r
-        ey = abs(s) * self.hl + self.r
-        self.x0, self.x1 = self.x - ex, self.x + ex
-        self.y0, self.y1 = self.y - ey, self.y + ey
 
     def reset(self) -> None:
-        self.broken = False
         self.met = False
+        self.broken = False
         self.best_n = 0.0
         self.hits = 0
         self.touch = False
@@ -105,124 +97,213 @@ class Piece:
         self.t_met = -1.0
         self.ring.clear()
         self.j_win = 0.0
-        self.imp_tick = 0.0
-
-    def to_json(self, x_origin: float, y_origin: float) -> dict[str, Any]:
-        """The piece in rig coordinates (x from the launcher, y from the floor)."""
-        return {
-            "id": self.pid,
-            "key": self.key,
-            "kind": self.kind,
-            "pos": [round(self.x - x_origin, 4), round(self.y - y_origin, 4)],
-            "angle": round(self.angle, 5),
-            "length": round(self.length, 4),
-            "params": {k: (round(v, 4) if isinstance(v, float) else v) for k, v in self.params.items()},
-            "goal": self.goal,
-        }
 
 
-@dataclass(slots=True)
-class Impact:
-    """One contact of a substep, for the sound and the force read-out of the backend."""
-
-    pid: int
-    impulse: float  # N s
-    point: np.ndarray
-    normal: np.ndarray
-    v_close: float
-
-
-def piece_from_row(pid: int, row: dict[str, Any], x_origin: float, y_origin: float) -> Piece:
-    kind = str(row["kind"])
-    if kind not in KINDS:
-        raise ValueError(f"unknown piece kind {kind!r}")
-    params = dict(row.get("params", {}))
-    pos = row["pos"]
-    pc = Piece(
-        pid=pid,
-        kind=kind,
-        x=x_origin + float(pos[0]),
-        y=y_origin + float(pos[1]),
-        angle=float(row.get("angle", 0.0)),
-        length=max(0.0, float(row.get("length", 0.0))),
-        params=params,
-        key=str(row.get("key", f"p{pid}")),
-        goal=kind in GOAL_KINDS and bool(row.get("goal", True)),
-        need_n=float(params.get("need_n", 0.0)),
-        r=float(params.get("r", DEFAULT_R[kind])),
-    )
-    pc.derive()
-    return pc
-
-
-class PieceSet:
-    """The pieces of one stage (world coordinates) and their contacts with Boop's vertices."""
+class RangeRig:
+    """The pieces of one stage in a ``PieceSpace`` of their own, and the goals among them."""
 
     def __init__(self) -> None:
-        self.pieces: list[Piece] = []
+        self.space: PieceSpace | None = None
         self.x_origin = 0.0
         self.y_origin = 0.0
+        self.keys: dict[int, str] = {}
+        self._goals: dict[int, Goal] = {}
+        self._foam: list[int] = []
+        self._t_now = 0.0
+        self._count = False
+        self._met_now: list[Goal] = []
+        self.on_met: Callable[[Goal], None] | None = None
 
-    def build(self, rows: list[dict[str, Any]], x_origin: float, y_origin: float) -> None:
+    # ------------------------------------------------------------------
+    # The rig
+    # ------------------------------------------------------------------
+
+    def build(self, rows: list[dict[str, Any]], x_origin: float, y_origin: float, size: list[float]) -> None:
+        """Load a stage's rows (rig coordinates) into a fresh space (world coordinates)."""
+        ensure_kinds()
         self.x_origin = float(x_origin)
         self.y_origin = float(y_origin)
-        self.pieces = [piece_from_row(i + 1, row, self.x_origin, self.y_origin) for i, row in enumerate(rows)]
+        ml, mb, mr, mt = SPACE_MARGIN_M
+        w = min(float(size[0]) + ml + mr, rbm.SPACE_WIDTH_MAX_M)
+        h = min(float(size[1]) + mb + mt, rbm.SPACE_HEIGHT_MAX_M)
+        lo = (self.x_origin - ml, self.y_origin - mb)
+        self.space = PieceSpace(lo, (lo[0] + w, lo[1] + h), pad_speed_max=PAD_SPEED_MAX, length_max=SPACE_LENGTH_MAX_M)
+        self.space.body_hooks = {"barrier": self._goal_hook, "target": self._goal_hook}
+        self.keys = {}
+        self._goals = {}
+        self._foam = []
+        for i, row in enumerate(rows):
+            pos = row["pos"]
+            item = {**row, "pos": [self.x_origin + float(pos[0]), self.y_origin + float(pos[1])]}
+            pc = self.space.make_piece(item, pid=i + 1)
+            if pc is None:
+                raise ValueError(f"bad stage piece {row!r}")
+            self.space.put(pc)
+            key = str(row.get("key", f"p{pc.pid}"))
+            self.keys[pc.pid] = key
+            if pc.kind in GOAL_KINDS:
+                need = float((pc.params or {}).get("need_n", 0.0))
+                self._goals[pc.pid] = Goal(pc.pid, key, pc.kind, need, x1=pc.x1)
+            elif pc.kind == "foam":
+                self._foam.append(pc.pid)
 
     def reset(self) -> None:
-        for pc in self.pieces:
-            pc.reset()
+        """A fresh run: every barrier stands again, every goal forgets."""
+        for g in self._goals.values():
+            g.reset()
+        if self.space is not None:
+            for pid in self._goals:
+                self.space.set_enabled(pid, True)
+            self.space.reset_state()
 
-    def goals(self) -> list[Piece]:
-        return [pc for pc in self.pieces if pc.goal]
+    def goals(self) -> list[Goal]:
+        return [self._goals[k] for k in sorted(self._goals)]
 
     def to_json(self) -> list[dict[str, Any]]:
-        return [pc.to_json(self.x_origin, self.y_origin) for pc in self.pieces]
+        """The pieces in rig coordinates, with the radius of the kind (the client draws the capsule)."""
+        if self.space is None:
+            return []
+        out = []
+        for pid in sorted(self.space.pieces):
+            pc = self.space.pieces[pid]
+            item: dict[str, Any] = {
+                "id": pid,
+                "key": self.keys.get(pid, ""),
+                "kind": pc.kind,
+                "pos": [round(pc.x - self.x_origin, 4), round(pc.y - self.y_origin, 4)],
+                "angle": round(pc.angle, 5),
+                "length": round(pc.length, 4),
+                "r": round(pc.r, 4),
+                "goal": pid in self._goals,
+            }
+            if pc.params:
+                item["params"] = dict(pc.params)
+            out.append(item)
+        return out
 
-    def near(self, lo: np.ndarray, hi: np.ndarray, reach: float) -> bool:
-        """True when a standing piece is within ``reach`` of the box lo..hi (x and y)."""
-        for pc in self.pieces:
-            if pc.broken:
-                continue
-            if (
-                float(hi[0]) > pc.x0 - reach and float(lo[0]) < pc.x1 + reach
-                and float(hi[1]) > pc.y0 - reach and float(lo[1]) < pc.y1 + reach
-            ):
-                return True
-        return False
+    # ------------------------------------------------------------------
+    # Each tick and substep
+    # ------------------------------------------------------------------
 
-    def begin_tick(self) -> None:
-        for pc in self.pieces:
-            pc.touch = False
-            pc.imp_tick = 0.0
+    def tick(self, tb: Any, dt_tick: float, sim_time: float) -> None:
+        if self.space is None:
+            return
+        self.space.tick(tb, dt_tick, sim_time)
+        for g in self._goals.values():
+            g.touch = False
+
+    def air_body(self, tb: Any, body: Any, asset: Any, dt: float, force_scale: float) -> None:
+        """Before the substep moves the body: the space keeps the start positions (its swept test)."""
+        if self.space is not None:
+            self.space.air_body(tb, body, asset, dt, force_scale)
+
+    def near_body(self, pos: np.ndarray, vel: np.ndarray, t: float) -> bool:
+        """True when Boop can touch a piece (or a foam shell) in the next ``t`` seconds."""
+        if self.space is None:
+            return False
+        soft = 0.0
+        for pid in self._foam:
+            pc = self.space.pieces.get(pid)
+            if pc is not None:
+                soft = max(soft, float((pc.params or {}).get("soft", FOAM_SOFT_M)))
+        return bool(self.space.near_body(pos, vel, t, margin=0.05 + soft))
 
     def collide(
         self,
-        pos: np.ndarray,
-        vel: np.ndarray,
-        mass: np.ndarray,
+        tb: Any,
+        body: Any,
+        asset: Any,
         dt: float,
+        impact_acc: Any,
+        params: dict[str, float],
+        grabbed: bool,
+        up_vec: np.ndarray,
+        com: np.ndarray,
+        v_lim: float,
         t_now: float,
-        count: bool = True,
-    ) -> tuple[int, bool, list[Impact], list[Piece]]:
-        """One substep of contacts. Returns (vertex contacts, support, impacts, goals met now).
+        count: bool,
+    ) -> tuple[int, bool, list[Goal]]:
+        """One substep of contacts with the rig. Returns (vertex contacts, support, goals met now).
 
         ``count``: the barriers and targets count the impulse (a run is on). With False they are
         rigid and never break.
         """
-        pairs = 0
-        support = False
-        impacts: list[Impact] = []
-        met_now: list[Piece] = []
-        if not self.pieces:
-            return 0, False, impacts, met_now
+        if self.space is None:
+            return 0, False, []
+        ensure_kinds()
+        self._t_now = float(t_now)
+        self._count = bool(count)
+        self._met_now = []
+        pairs = self._foam_shell(tb, body, asset, dt, impact_acc)
+        cp, sup = self.space.collide_body(tb, body, asset, dt, impact_acc, params, grabbed, up_vec, com, v_lim)
+        return pairs + cp, sup, self._met_now
+
+    def end_tick(self, t_now: float) -> list[Goal]:
+        """Close the hits that ended this tick. Returns the goals whose hit ended (soft or met)."""
+        ended: list[Goal] = []
+        for g in self.goals():
+            if g.touch and not g.was_touch:
+                g.hits += 1
+            if g.was_touch and not g.touch:
+                ended.append(g)
+            g.was_touch = g.touch
+            while g.ring and g.ring[0][0] <= t_now - BREAK_WINDOW_S:
+                g.j_win -= g.ring.popleft()[1]
+            if not g.ring:
+                g.j_win = 0.0
+        return ended
+
+    # ------------------------------------------------------------------
+    # The Range's kinds
+    # ------------------------------------------------------------------
+
+    def _goal_hook(self, tb: Any, body: Any, asset: Any, pc: Any, imp: float, v_close: float, dt: float) -> None:
+        """A body hook of the shared engine: the impulse into a barrier or a target in this substep."""
+        g = self._goals.get(pc.pid)
+        if g is None or body.body_id != 0:
+            return
+        g.touch = True
+        if not self._count or g.met or imp <= 1e-9:
+            return
+        t = self._t_now
+        g.ring.append((t, imp))
+        g.j_win += imp
+        while g.ring and g.ring[0][0] <= t - BREAK_WINDOW_S:
+            g.j_win -= g.ring.popleft()[1]
+        force = g.j_win / BREAK_TAU_S
+        g.best_n = max(g.best_n, force)
+        if force < g.need_n:
+            return
+        g.met = True
+        g.t_met = t
+        if g.kind == "barrier":
+            g.broken = True
+            if self.space is not None:
+                self.space.set_enabled(g.pid, False)
+        self._met_now.append(g)
+
+    def _foam_shell(self, tb: Any, body: Any, asset: Any, dt: float, impact_acc: Any) -> int:
+        """The soft shell of each foam piece (the shared engine holds its rigid core)."""
+        if not self._foam or self.space is None:
+            return 0
+        pos = body.pos
+        vel = body.vel
+        mass = asset.vert_mass
         px = pos[:, 0]
-        py = pos[:, 1]
         xlo = float(px.min())
         xhi = float(px.max())
-        for pc in self.pieces:
-            if pc.broken or pc.x1 < xlo or pc.x0 > xhi:
+        pairs = 0
+        for pid in self._foam:
+            pc = self.space.pieces.get(pid)
+            if pc is None or not pc.on:
                 continue
-            cand = np.nonzero((px > pc.x0) & (px < pc.x1) & (py > pc.y0) & (py < pc.y1))[0]
+            soft = float((pc.params or {}).get("soft", FOAM_SOFT_M))
+            reach = pc.r + soft
+            ex = abs(pc.ux) * pc.hl + reach
+            if xhi < pc.x - ex or xlo > pc.x + ex:
+                continue
+            ey = abs(pc.uy) * pc.hl + reach
+            cand = np.nonzero((np.abs(px - pc.x) < ex) & (np.abs(pos[:, 1] - pc.y) < ey))[0]
             if len(cand) == 0:
                 continue
             p = pos[cand, :2].astype(np.float64)
@@ -232,117 +313,77 @@ class PieceSet:
             dx = rx - t * pc.ux
             dy = ry - t * pc.uy
             dist = np.sqrt(dx * dx + dy * dy)
-            inside = dist < pc.r
+            inside = (dist < reach) & (dist > 1e-6)
             if not np.any(inside):
                 continue
             idx = cand[inside]
-            dx = dx[inside]
-            dy = dy[inside]
             dist = dist[inside]
-            t = t[inside]
-            # The normal: away from the segment (on the segment itself: the side of the piece's normal)
-            tiny = dist < 1e-6
-            side = np.where(rx[inside] * pc.nx + ry[inside] * pc.ny >= 0.0, 1.0, -1.0)
-            nxv = np.where(tiny, side * pc.nx, dx / np.maximum(dist, 1e-6))
-            nyv = np.where(tiny, side * pc.ny, dy / np.maximum(dist, 1e-6))
-            qx = pc.x + t * pc.ux
-            qy = pc.y + t * pc.uy
-            pairs += len(idx)
-            if np.any(nyv > 0.5):
-                support = True
-            m = mass[idx].astype(np.float64)
+            nxv = dx[inside] / dist
+            nyv = dy[inside] / dist
             v2 = vel[idx, :2].astype(np.float64)
-            vn = v2[:, 0] * nxv + v2[:, 1] * nyv  # < 0: moving into the piece
-            if pc.kind == "foam":
-                soft = float(pc.params.get("soft", FOAM_SOFT_M))
-                core = max(0.0, pc.r - soft)
-                depth = pc.r - dist
-                in_core = dist < core
-                a_n = np.maximum(0.0, FOAM_K * depth - FOAM_C * vn)
-                dvn = a_n * dt
-                if np.any(in_core):
-                    # Bottomed out: the core is rigid
-                    dvn = np.where(in_core, np.maximum(dvn, -vn), dvn)
-                    rad = np.where(in_core, core, dist)
-                    pos[idx, 0] = (qx + nxv * rad).astype(pos.dtype)
-                    pos[idx, 1] = (qy + nyv * rad).astype(pos.dtype)
-                vel[idx, 0] += (dvn * nxv).astype(vel.dtype)
-                vel[idx, 1] += (dvn * nyv).astype(vel.dtype)
-                keep = np.float32(1.0 - (1.0 - SLIP_KEEP["foam"]) * min(1.0, dt * 300.0))
-                vt_x = vel[idx, 0] - (vel[idx, 0] * nxv + vel[idx, 1] * nyv) * nxv
-                vt_y = vel[idx, 1] - (vel[idx, 0] * nxv + vel[idx, 1] * nyv) * nyv
-                vel[idx, 0] -= ((1.0 - keep) * vt_x).astype(vel.dtype)
-                vel[idx, 1] -= ((1.0 - keep) * vt_y).astype(vel.dtype)
-                vel[idx, 2] *= keep
-                imp = m * dvn
-            else:
-                pos[idx, 0] = (qx + nxv * pc.r).astype(pos.dtype)
-                pos[idx, 1] = (qy + nyv * pc.r).astype(pos.dtype)
-                closing = vn < 0.0
-                v_in = np.where(closing, -vn, 0.0)
-                e = float(pc.params.get("restitution", RESTITUTION[pc.kind]))
-                v_out = np.where(v_in > REST_FROM_MPS, v_in * e, 0.0)
-                dvn = np.where(closing, v_in + v_out, 0.0)
-                vel[idx, 0] += (dvn * nxv).astype(vel.dtype)
-                vel[idx, 1] += (dvn * nyv).astype(vel.dtype)
-                # Coulomb friction: the tangential speed drops by at most mu x the normal speed change
-                mu = float(pc.params.get("mu", FRICTION[pc.kind]))
-                vx = vel[idx, 0].astype(np.float64)
-                vy = vel[idx, 1].astype(np.float64)
-                vz = vel[idx, 2].astype(np.float64)
-                vn2 = vx * nxv + vy * nyv
-                tx = vx - vn2 * nxv
-                ty = vy - vn2 * nyv
-                vt = np.sqrt(tx * tx + ty * ty + vz * vz)
-                cut = np.minimum(vt, mu * dvn + REST_FRICTION_MPS * (dt * 300.0))
-                k = np.where(vt > 1e-9, 1.0 - cut / np.maximum(vt, 1e-9), 1.0)
-                vel[idx, 0] = (vn2 * nxv + tx * k).astype(vel.dtype)
-                vel[idx, 1] = (vn2 * nyv + ty * k).astype(vel.dtype)
-                vel[idx, 2] = (vz * k).astype(vel.dtype)
-                imp = m * dvn
+            vn = v2[:, 0] * nxv + v2[:, 1] * nyv  # < 0: moving in
+            depth = reach - dist
+            dvn = np.maximum(0.0, FOAM_K * depth - FOAM_C * vn) * dt
+            vel[idx, 0] += (dvn * nxv).astype(vel.dtype)
+            vel[idx, 1] += (dvn * nyv).astype(vel.dtype)
+            keep = 1.0 - (1.0 - FOAM_SLIP_KEEP) * min(1.0, dt * 300.0)
+            vn2 = vel[idx, 0].astype(np.float64) * nxv + vel[idx, 1].astype(np.float64) * nyv
+            vel[idx, 0] = (vn2 * nxv + (vel[idx, 0] - vn2 * nxv) * keep).astype(vel.dtype)
+            vel[idx, 1] = (vn2 * nyv + (vel[idx, 1] - vn2 * nyv) * keep).astype(vel.dtype)
+            vel[idx, 2] *= np.float32(keep)
+            pairs += len(idx)
+            imp = mass[idx].astype(np.float64) * dvn
             total = float(imp.sum())
-            pc.touch = True
-            if total <= 1e-9:
+            if total <= 1e-6:
                 continue
-            pc.imp_tick += total
             w = imp / total
             point = np.array([float((pos[idx, 0] * w).sum()), float((pos[idx, 1] * w).sum()), float((pos[idx, 2] * w).sum())])
             normal = np.array([float((nxv * w).sum()), float((nyv * w).sum()), 0.0])
             nn = float(np.linalg.norm(normal))
             normal = normal / nn if nn > 1e-9 else np.array([pc.nx, pc.ny, 0.0])
             v_close = float((np.maximum(0.0, -vn) * w).sum())
-            impacts.append(Impact(pc.pid, total, point, normal, v_close))
-            if pc.goal and count and not pc.met:
-                pc.ring.append((t_now, total))
-                pc.j_win += total
-                while pc.ring and pc.ring[0][0] <= t_now - BREAK_WINDOW_S:
-                    pc.j_win -= pc.ring.popleft()[1]
-                force = pc.j_win / BREAK_TAU_S
-                pc.best_n = max(pc.best_n, force)
-                if force >= pc.need_n:
-                    pc.met = True
-                    pc.t_met = t_now
-                    if pc.kind == "barrier":
-                        pc.broken = True
-                    met_now.append(pc)
-        return pairs, support, impacts, met_now
+            tb._add_impact(
+                impact_acc,
+                (0x30000000) | ((body.body_id & 0xFFFF) << 16) | (body.piece_id & 0xFFFF),
+                plane_party(PIECE_PLANE_BASE + pid),
+                body.body_id,
+                total,
+                point.astype(np.float32),
+                normal.astype(np.float32),
+                v_close,
+                False,
+                peak_force=total / dt,
+            )
+        return pairs
 
-    def end_tick(self, t_now: float) -> list[Piece]:
-        """Close the hits that ended this tick. Returns the goals whose hit ended (soft or met)."""
-        ended: list[Piece] = []
-        for pc in self.pieces:
-            if not pc.goal:
-                continue
-            if pc.touch and not pc.was_touch:
-                pc.hits += 1
-            if pc.was_touch and not pc.touch:
-                ended.append(pc)
-            pc.was_touch = pc.touch
-            while pc.ring and pc.ring[0][0] <= t_now - BREAK_WINDOW_S:
-                pc.j_win -= pc.ring.popleft()[1]
-            if not pc.ring:
-                pc.j_win = 0.0
-        return ended
+
+def rows_json(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A stage's pieces as ``RangeRig.to_json`` gives them, without a space (HELLO lists every stage).
+
+    It registers no kind: the room builder's kinds stay as they are until a stage is built.
+    """
+    out = []
+    for i, row in enumerate(rows):
+        kind = str(row["kind"])
+        spec = RANGE_KINDS.get(kind) or rbm.KINDS[kind]
+        hi = spec["hi"]
+        if spec["hi"] > spec["lo"] > 0.0:
+            hi = max(hi, SPACE_LENGTH_MAX_M)
+        item: dict[str, Any] = {
+            "id": i + 1,
+            "key": str(row.get("key", f"p{i + 1}")),
+            "kind": kind,
+            "pos": [round(float(row["pos"][0]), 4), round(float(row["pos"][1]), 4)],
+            "angle": round(math.remainder(float(row.get("angle", 0.0)), 2.0 * math.pi), 5),
+            "length": round(min(hi, max(spec["lo"], float(row.get("length", spec["d"])))), 4),
+            "r": round(spec["r"], 4),
+            "goal": kind in GOAL_KINDS,
+        }
+        params = rbm.clean_params(row.get("params"))
+        if params:
+            item["params"] = params
+        out.append(item)
+    return out
 
 
 def seg(kind: str, a: tuple[float, float], b: tuple[float, float], key: str = "", **params: Any) -> dict[str, Any]:
@@ -351,11 +392,12 @@ def seg(kind: str, a: tuple[float, float], b: tuple[float, float], key: str = ""
     bx, by = float(b[0]), float(b[1])
     row: dict[str, Any] = {
         "kind": kind,
-        "pos": [0.5 * (ax + bx), 0.5 * (ay + by)],
-        "angle": math.atan2(by - ay, bx - ax) if (bx != ax or by != ay) else 0.0,
-        "length": math.hypot(bx - ax, by - ay),
-        "params": params,
+        "pos": [round(0.5 * (ax + bx), 4), round(0.5 * (ay + by), 4)],
+        "angle": round(math.atan2(by - ay, bx - ax), 6) if (bx != ax or by != ay) else 0.0,
+        "length": round(math.hypot(bx - ax, by - ay), 4),
     }
+    if params:
+        row["params"] = params
     if key:
         row["key"] = key
     return row

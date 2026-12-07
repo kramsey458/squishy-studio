@@ -15,7 +15,10 @@ A stage has:
 - ``size``: [width, height] of the rig, for the still overview (dv).
 - ``launch``: [x, y] where Boop stands at the launcher (y: the top of a ledge).
 - ``pieces``: the rig in the piece schema of the room builder (kind, pos, angle,
-  length, params; ``server/range_pieces.py``). Barriers and targets are goals.
+  length, params; ``server/range_pieces.py``). Barriers and targets are goals. The
+  thickness of a piece is its kind's (a plank is 5 cm): each face sits where the design
+  puts it. ``w`` and ``side`` only draw a block behind a face (side 1: along the piece's
+  normal, -1: against it).
 - ``pay``: the Test Pay rate, the first-clear prize, the repeat prize ($, dv).
 - ``tests``: the launches that prove the window (``tests/server/test_range_stages.py``).
   ``kit`` is the kit of the test, ``clear`` the launch that clears
@@ -73,8 +76,8 @@ LEVELS: tuple[dict[str, Any], ...] = (
         "size": [12.0, 5.5],
         "launch": [0.0, 0.0],
         "pieces": [
-            seg("barrier", (8.0, 0.0), (8.0, 6.0), key="door", r=0.12, need_n=1200.0, mat="cardboard"),
-            seg("foam", (12.6, 0.0), (12.6, 6.0), key="foam", r=0.9, soft=0.7, mat="foam"),
+            seg("barrier", (8.0, 0.0), (8.0, 6.0), key="door", need_n=1200.0, mat="cardboard"),
+            seg("foam", (12.6, 0.0), (12.6, 6.0), key="foam", soft=0.7, mat="foam"),
         ],
         "pay": {"rate": 10.0, "first": 50.0, "repeat": 5.0},
         "tests": {"kit": {}, "weak": ["sling", 0.30, 20.0, ""], "clear": ["sling", 0.75, 20.0, ""], "hard": ["sling", 1.0, 10.0, ""]},
@@ -86,9 +89,9 @@ LEVELS: tuple[dict[str, Any], ...] = (
         "size": [18.0, 8.5],
         "launch": [0.0, 0.0],
         "pieces": [
-            seg("plank", (8.0, 0.0), (8.0, 4.5), key="divider", r=0.15, mat="concrete"),
-            seg("barrier", (10.0, 3.5), (15.0, 3.5), key="glass", r=0.10, need_n=1800.0, mat="glass"),
-            seg("plank", (18.2, 0.0), (18.2, 8.5), key="end", r=0.2, mat="concrete"),
+            seg("plank", (8.0, 0.0), (8.0, 4.5), key="divider", mat="concrete", w=0.25),
+            seg("barrier", (10.0, 3.5), (15.0, 3.5), key="glass", need_n=1800.0, mat="glass"),
+            seg("plank", (18.025, 0.0), (18.025, 8.5), key="end", mat="concrete", w=0.4, side=-1),
         ],
         "pay": {"rate": 16.0, "first": 80.0, "repeat": 8.0},
         "tests": {"kit": {"helmet": 1}, "weak": ["sling", 0.6, 60.0, ""], "clear": ["sling", 1.0, 65.0, ""], "hard": ["sling", 1.0, 65.0, ""]},
@@ -100,9 +103,9 @@ LEVELS: tuple[dict[str, Any], ...] = (
         "size": [18.0, 5.5],
         "launch": [0.0, 0.0],
         "pieces": [
-            seg("plank", (9.0, 2.95), (9.0, 6.5), key="beam", r=0.15, mat="steel"),
-            seg("target", (15.5, 1.3), (15.5, 1.9), key="bell", r=0.35, need_n=500.0, mat="brass"),
-            seg("plank", (17.7, 0.0), (17.7, 5.5), key="backstop", r=0.2, mat="concrete"),
+            seg("plank", (9.0, 2.825), (9.0, 5.5), key="beam", mat="steel", w=0.3),
+            seg("target", (15.5, 1.3), (15.5, 1.9), key="bell", need_n=500.0, mat="brass"),
+            seg("plank", (17.725, 0.0), (17.725, 5.5), key="backstop", mat="concrete", w=0.4, side=-1),
         ],
         "pay": {"rate": 26.0, "first": 130.0, "repeat": 14.0},
         "tests": {"kit": {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 1}, "weak": ["sling", 0.4, 15.0, ""], "clear": ["sling", 0.8, 15.0, ""], "hard": ["cannon", 1.0, 8.0, ""]},
@@ -114,8 +117,8 @@ LEVELS: tuple[dict[str, Any], ...] = (
         "size": [20.0, 6.0],
         "launch": [0.0, 0.0],
         "pieces": [
-            seg("barrier", (12.0, 0.0), (12.0, 6.5), key="bricks", r=0.2, need_n=3000.0, mat="brick"),
-            seg("plank", (19.2, 0.0), (19.2, 6.5), key="backstop", r=0.2, mat="concrete"),
+            seg("barrier", (12.0, 0.0), (12.0, 6.5), key="bricks", need_n=3000.0, mat="brick"),
+            seg("plank", (19.225, 0.0), (19.225, 6.5), key="backstop", mat="concrete", w=0.4, side=-1),
         ],
         "pay": {"rate": 42.0, "first": 210.0, "repeat": 22.0},
         "tests": {"kit": {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 2, "chestpad": 1}, "weak": ["sling", 0.5, 15.0, ""], "clear": ["cannon", 0.9, 12.0, ""], "hard": ["cannon", 1.0, 8.0, ""]},
@@ -127,14 +130,14 @@ LEVELS: tuple[dict[str, Any], ...] = (
         "size": [26.0, 6.5],
         "launch": [0.0, 3.0],
         "pieces": [
-            seg("plank", (-1.6, 2.85), (0.6, 2.85), key="ledge", r=0.15, mat="concrete"),
-            seg("plank", (-0.5, 0.0), (-0.5, 2.7), key="ledge_post", r=0.3, mat="concrete"),
-            seg("plank", (4.0, 4.35), (18.0, 4.35), key="ceiling", r=0.15, mat="concrete"),
-            seg("pad", (10.5, 0.08), (13.5, 0.08), key="pad", r=0.08, mat="rubber"),
-            seg("plank", (22.0, 2.35), (26.0, 2.35), key="shelf", r=0.15, mat="wood"),
-            seg("plank", (22.0, 0.0), (22.0, 2.2), key="shelf_post", r=0.15, mat="wood"),
-            seg("barrier", (24.0, 2.5), (24.0, 6.5), key="shutter", r=0.12, need_n=2400.0, mat="wood"),
-            seg("plank", (26.2, 0.0), (26.2, 6.5), key="end", r=0.2, mat="concrete"),
+            seg("plank", (-1.6, 2.975), (0.6, 2.975), key="ledge", mat="concrete", w=0.3, side=-1),
+            seg("plank", (-0.5, 0.0), (-0.5, 2.95), key="ledge_post", mat="concrete", w=0.5),
+            seg("plank", (4.0, 4.35), (18.0, 4.35), key="ceiling", mat="concrete", w=0.3, side=1),
+            seg("pad", (10.5, 0.035), (13.5, 0.035), key="pad", mat="rubber"),
+            seg("plank", (22.0, 2.35), (26.0, 2.35), key="shelf", mat="wood", w=0.15, side=-1),
+            seg("plank", (22.1, 0.0), (22.1, 2.325), key="shelf_post", mat="wood", w=0.15),
+            seg("barrier", (24.0, 2.5), (24.0, 6.5), key="shutter", need_n=2400.0, mat="wood"),
+            seg("plank", (26.225, 0.0), (26.225, 6.5), key="end", mat="concrete", w=0.4, side=-1),
         ],
         "pay": {"rate": 66.0, "first": 330.0, "repeat": 35.0},
         "tests": {"kit": {"helmet": 2, "kneepads": 1, "sling": 1, "cannon": 2, "chestpad": 1}, "weak": ["cannon", 0.5, -5.0, ""], "clear": ["cannon", 0.9, -5.0, ""], "hard": ["cannon", 1.0, -10.0, ""]},
@@ -146,14 +149,14 @@ LEVELS: tuple[dict[str, Any], ...] = (
         "size": [36.0, 9.0],
         "launch": [0.0, 4.0],
         "pieces": [
-            seg("plank", (-1.6, 3.85), (0.6, 3.85), key="tower", r=0.15, mat="concrete"),
-            seg("plank", (-0.5, 0.0), (-0.5, 3.7), key="tower_post", r=0.3, mat="concrete"),
-            seg("plank", (10.0, 0.0), (10.0, 2.4), key="sill", r=0.2, mat="concrete"),
-            seg("barrier", (10.0, 2.6), (10.0, 9.0), key="glass", r=0.10, need_n=1600.0, mat="glass"),
-            seg("pad", (15.5, 0.08), (18.5, 0.08), key="pad", r=0.08, mat="rubber"),
-            seg("barrier", (24.0, 0.0), (24.0, 9.0), key="timber", r=0.15, need_n=2800.0, mat="wood"),
-            seg("barrier", (31.0, 0.0), (31.0, 9.0), key="bricks", r=0.2, need_n=3800.0, mat="brick"),
-            seg("foam", (35.6, 0.0), (35.6, 6.0), key="foam", r=1.4, soft=1.0, mat="foam"),
+            seg("plank", (-1.6, 3.975), (0.6, 3.975), key="tower", mat="concrete", w=0.3, side=-1),
+            seg("plank", (-0.5, 0.0), (-0.5, 3.95), key="tower_post", mat="concrete", w=0.6),
+            seg("plank", (10.0, 0.0), (10.0, 2.35), key="sill", mat="concrete", w=0.3),
+            seg("barrier", (10.0, 2.6), (10.0, 9.0), key="glass", need_n=1600.0, mat="glass"),
+            seg("pad", (15.5, 0.035), (18.5, 0.035), key="pad", mat="rubber"),
+            seg("barrier", (24.0, 0.0), (24.0, 9.0), key="timber", need_n=2800.0, mat="wood"),
+            seg("barrier", (31.0, 0.0), (31.0, 9.0), key="bricks", need_n=3800.0, mat="brick"),
+            seg("foam", (35.6, 0.0), (35.6, 6.0), key="foam", soft=1.2, mat="foam"),
         ],
         "pay": {"rate": 100.0, "first": 500.0, "repeat": 55.0},
         "tests": {"kit": {"helmet": 2, "kneepads": 2, "sling": 2, "cannon": 3, "chestpad": 2}, "weak": ["cannon", 0.5, 5.0, ""], "clear": ["cannon", 1.0, 5.0, ""], "hard": ["cannon", 1.0, 5.0, ""]},

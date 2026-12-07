@@ -4281,6 +4281,7 @@ class ToyBackend(PhysicsBackend):
 
         # 1b. Fans placed with the room builder (server/room_build.py)
         self._build.space.air_body(self, body, asset, dt, force_scale)
+        self._range.air_body(self, body, asset, dt, force_scale)  # the Range rig's pieces keep the start too
 
         # 2. Grab Gaussian spring force — scales strongly with cursor speed (Goal 3)
         grabbed = self._grab is not None and self._grab.body_id == body.body_id
@@ -5060,7 +5061,9 @@ class ToyBackend(PhysicsBackend):
         # objects, then the pieces (the room's and the Range rig's).
         body.support_y = float(self._room_min[1])
         if self._range.on:
-            cp_r, sup_r = self._range.object_contacts(self, body, asset, pos, vel, dt, impact_acc)
+            cp_r, sup_r = self._range.object_contacts(
+                self, body, asset, pos, vel, dt, impact_acc, params, grabbed, up_vec, centers[n_p], v_lim
+            )
             contact_pairs += cp_r
             touching_support = touching_support or sup_r
         cp_b, sup_b = self._build.space.collide_body(

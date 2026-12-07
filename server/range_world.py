@@ -87,7 +87,7 @@ import numpy as np
 from .backend import CommandOutcome
 from . import range_levels as rl
 from . import range_progress as rp
-from .range_pieces import PieceSet
+from .range_pieces import RangeRig, rows_json
 from .protocol import EV_RANGE, EventRecord
 
 # ---------------------------------------------------------------------------
@@ -356,7 +356,7 @@ class RangeWorld:
         self.kit_levels: dict[str, int] = {}  # the test kit (range_kit)
         self.level_idx = 0
         self.launcher = "sling"
-        self.pieces = PieceSet()  # the rig (server/range_pieces.py)
+        self.pieces = RangeRig()  # the rig on the shared piece engine (server/range_pieces.py)
         self.best_goal: dict[str, float] = {}  # "stage/piece" -> the hardest hit (the bar's mark, N)
         self.limp = False  # knocked out: no flight pose
         self._t_sub = 0.0  # time of the substeps (the barriers' window)
@@ -508,7 +508,11 @@ class RangeWorld:
     def _build_level(self) -> None:
         """The rig of the stage, fresh (a broken barrier stands again)."""
         ox, oy = self.rig_origin()
-        self.pieces.build(self.level_row().get("pieces", []), ox, oy)
+        row = self.level_row()
+        if self.on:
+            self.pieces.build(row.get("pieces", []), ox, oy, row.get("size", [20.0, 6.0]))
+        else:
+            self.pieces = RangeRig()  # no rig while the Range is off: the room keeps its own kinds only
         self.objects = {k: o for k, o in self.objects.items() if o.oid > 0}
 
     def goal_next(self) -> Any:
@@ -807,7 +811,7 @@ class RangeWorld:
         """Pose levels, the tick's air force and the steering couple (Range on only)."""
         self.events = []
         self.set_room(tb._room_min, tb._room_max)
-        self.pieces.begin_tick()
+        self.pieces.tick(tb, dt_tick, sim_time)
         if self._void_reset:
             self._void_reset = False
             if self.on:
@@ -1019,6 +1023,11 @@ class RangeWorld:
         """Velocity kept per substep by the old uniform air damping; 1 when the real air is on."""
         return 1.0 if self.on else math.exp(-0.14 * dt)
 
+    def air_body(self, tb: Any, body: Any, asset: Any, dt: float, force_scale: float) -> None:
+        """Hook of the solver before the substep moves the body: the rig's space keeps the start positions."""
+        if self.on and body.body_id == 0:
+            self.pieces.air_body(tb, body, asset, dt, force_scale)
+
     def apply_air(self, body: Any, vel: np.ndarray, dt: float) -> None:
         if not self.on or body.body_id != 0:
             return
@@ -1119,6 +1128,11 @@ class RangeWorld:
         vel: np.ndarray,
         dt: float,
         impact_acc: Any,
+        params: dict[str, float],
+        grabbed: bool,
+        up_vec: np.ndarray,
+        com: np.ndarray,
+        v_lim: float,
     ) -> tuple[int, bool]:
         """The launcher's plate, the rig's pieces and the bouncer pads. Returns (contact pairs, support)."""
         if not self.on:
@@ -1131,15 +1145,11 @@ class RangeWorld:
             if self._piston is not None:
                 pairs += self._piston_step(pos, vel, dt)
             counting = self.phase == "flight" and self.run is not None
-            cp, sup, impacts, met_now = self.pieces.collide(pos, vel, asset.vert_mass, dt, self._t_sub, count=counting)
+            cp, sup, met_now = self.pieces.collide(
+                tb, body, asset, dt, impact_acc, params, grabbed, up_vec, com, v_lim, self._t_sub, counting
+            )
             pairs += cp
             support = support or sup
-            for im in impacts:
-                tb._add_impact(
-                    impact_acc, soft_p, plane_party(256 + im.pid), body.body_id, im.impulse,
-                    im.point.astype(np.float32), im.normal.astype(np.float32), im.v_close, False,
-                    peak_force=im.impulse / dt,
-                )
             for pc in met_now:
                 self._goal_met_now(pc)
         b = BOUNCER
@@ -1274,7 +1284,7 @@ class RangeWorld:
         reach = vmax * dt * 5.0 * 2.0 + 0.05  # two ticks of travel
         lo = body.pos.min(axis=0)
         hi = body.pos.max(axis=0)
-        near = self._piston is not None or self.pieces.near(lo, hi, reach)
+        near = self._piston is not None or self.pieces.near_body(body.pos, body.vel, dt * 10.0)
         if not near and vmax >= SPLIT_FROM_MPS:
             near = float(lo[1]) - float(self.room_min[1]) < reach or float(lo[0]) - float(self.room_min[0]) < reach
             if not near:
@@ -1559,12 +1569,8 @@ class RangeWorld:
     # ------------------------------------------------------------------
 
     def hello(self) -> dict[str, Any]:
-        from .range_pieces import PieceSet as _PS
-
         levels = []
         for row in rl.LEVELS:
-            ps = _PS()
-            ps.build(row.get("pieces", []), 0.0, 0.0)
             levels.append(
                 {
                     "key": row["key"],
@@ -1572,7 +1578,7 @@ class RangeWorld:
                     "goal_text": row.get("goal_text", ""),
                     "size": list(row.get("size", [20.0, 6.0])),
                     "launch": list(row.get("launch", [0.0, 0.0])),
-                    "pieces": ps.to_json(),
+                    "pieces": rows_json(row.get("pieces", [])),
                     "pay": dict(row["pay"]),
                 }
             )
@@ -1628,8 +1634,8 @@ class RangeWorld:
             "launcher": self.launcher,
             "launchers": self.launchers(),
             "kit": self.kit_json(),
-            "broken": [pc.key for pc in self.pieces.pieces if pc.broken],
-            "met": [pc.key for pc in self.pieces.pieces if pc.met],
+            "broken": [g.key for g in self.pieces.goals() if g.broken],
+            "met": [g.key for g in self.pieces.goals() if g.met],
             "best_goal": {k: round(v, 1) for k, v in self.best_goal.items()},
         }
         if self.run is not None:
