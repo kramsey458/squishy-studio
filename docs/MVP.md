@@ -1,6 +1,6 @@
 # The MVP: one loop that is fun
 
-Status: draft 3 of 2026-12-07, under review. This page is the plan of record
+Status: draft 4 of 2026-12-07, under review. This page is the plan of record
 until the MVP is live. `docs/ROADMAP.md` is the long view; where the two
 disagree, this page wins.
 
@@ -27,6 +27,20 @@ fun to watch or to handle does not belong in the MVP.
 One loop holds it all: touch or launch Boop, the body answers (you see it,
 hear it, feel it), the answer pays, the pay opens a new way to play or a
 longer flight, again. Everything else serves this, or waits.
+
+## Two features
+
+The owner, 2026-12-07: "I do want 2 features though, the range and a 'play'
+room like we have now".
+
+| Feature | What it is | Its job |
+|---|---|---|
+| **The play room** | the room as it is now: Boop, the Hand, the tools, the props, the materials | free play with the body, with no pressure. The place to try a new toy and to see what the body does |
+| **The Range** | the right wall opens: launch, fly, land, break a wall, go farther | the game: runs, pay, upgrades, walls. It gives the play a direction |
+
+They are one world with one Boop, one wallet and one door between them (the
+right wall). What the player buys or unlocks works in both. The MVP has
+these two features and no third one.
 
 ## What the MVP is
 
