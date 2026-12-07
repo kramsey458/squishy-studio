@@ -13,6 +13,7 @@
 import { BODY_FLAG, BTN, MARKER_KIND, MOD, PROP_FLAG } from "./protocol.js";
 import {
   computeSlingshotLaunch,
+  slingshotPxScale,
   createTwoFingerSession,
   decidePointerDownMode,
   decidePointerUpOutcome,
@@ -385,6 +386,7 @@ export class InputController {
       roomMax,
       propRadius: sl.propRadius,
       chargedThrow: this.state.hello?.charged_throw || null,
+      pxScale: this._slingshotPxScale(),
     });
     sl.launch = launch;
 
@@ -615,6 +617,12 @@ export class InputController {
     if (!(this.buttons & BTN.ACT)) return false;
     if (this._touchPickedBody) return true;
     return this._isServerConfirmedHold();
+  }
+
+  /** The scale of the slingshot pulls for this canvas (1 on a desktop screen). */
+  _slingshotPxScale() {
+    const rect = this.canvas?.getBoundingClientRect?.();
+    return rect ? slingshotPxScale(rect.width, rect.height) : 1;
   }
 
   _computeForgivingTouchPick(clientX, clientY) {

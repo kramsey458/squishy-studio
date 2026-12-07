@@ -768,11 +768,27 @@ export function chargeRingStyle(charge, speedMps) {
 export const AIM_SPEED_NUMBERS = false;
 
 export const SLINGSHOT_PULL_MIN_PX = 16;
-// The full pull of before. A pull past it has no felt ceiling (docs/MVP.md, the
-// play room has no caps): the speed grows by e for each SLINGSHOT_OVER_PX more,
-// up to the one safety limit of the server.
-export const SLINGSHOT_PULL_MAX_PX = 148;
-export const SLINGSHOT_OVER_PX = 85;
+// The pulls are set for a mouse on a desktop screen (CSS px, a short side of
+// SLINGSHOT_REF_SHORT_PX or more): the sane speed at a 200 px pull. A pull past
+// it has no felt ceiling (docs/MVP.md, the play room has no caps): the speed
+// grows by e for each SLINGSHOT_OVER_PX more, so the safety limit (400 m/s)
+// comes at about 520 px, a long drag on a 1280 x 720 screen. A smaller screen
+// scales both pulls by its short side (slingshotPxScale), so touch still works.
+export const SLINGSHOT_PULL_MAX_PX = 200;
+export const SLINGSHOT_OVER_PX = 128;
+export const SLINGSHOT_REF_SHORT_PX = 720;
+
+/**
+ * The scale of the slingshot pulls for a view of this size (CSS px): 1 on a
+ * desktop screen, less on a smaller one (not below 0.4).
+ * @param {number} viewW
+ * @param {number} viewH
+ */
+export function slingshotPxScale(viewW, viewH) {
+  const s = Math.min(Number(viewW), Number(viewH));
+  if (!Number.isFinite(s) || s <= 0) return 1;
+  return Math.max(0.4, Math.min(1, s / SLINGSHOT_REF_SHORT_PX));
+}
 export const SLINGSHOT_CANCEL_PX = 14;
 export const SLINGSHOT_SPEEDS = Object.freeze({
   3: Object.freeze([6.2, 30.0]), // ball
@@ -942,8 +958,12 @@ export function computeSlingshotLaunch({
   roomMax,
   propRadius = 0.08,
   chargedThrow = null,
+  pxScale = 1,
 }) {
   const [v0, vFull] = getSlingshotSpeedRange(toolId, chargedThrow);
+  const k = Number.isFinite(pxScale) && pxScale > 0 ? pxScale : 1;
+  const pullMaxPx = SLINGSHOT_PULL_MAX_PX * k;
+  const overPerE = SLINGSHOT_OVER_PX * k;
   const { sane, safety } = getThrowLimits(chargedThrow);
   const dx = pressX - curX;
   const dy = pressY - curY;
@@ -993,12 +1013,12 @@ export function computeSlingshotLaunch({
 
   const charge = Math.max(
     0,
-    Math.min(1, (pullPx - SLINGSHOT_PULL_MIN_PX) / Math.max(1, SLINGSHOT_PULL_MAX_PX - SLINGSHOT_PULL_MIN_PX))
+    Math.min(1, (pullPx - SLINGSHOT_PULL_MIN_PX) / Math.max(1, pullMaxPx - SLINGSHOT_PULL_MIN_PX))
   );
-  // No felt ceiling: past the full pull of before, the speed keeps growing, fast.
-  const overPx = Math.max(0, pullPx - SLINGSHOT_PULL_MAX_PX);
+  // No felt ceiling: past the full pull, the speed keeps growing, fast.
+  const overPx = Math.max(0, pullPx - pullMaxPx);
   const speed =
-    overPx > 0 ? Math.min(safety, vFull * Math.exp(overPx / SLINGSHOT_OVER_PX)) : v0 + (vFull - v0) * charge;
+    overPx > 0 ? Math.min(safety, vFull * Math.exp(overPx / overPerE)) : v0 + (vFull - v0) * charge;
   const danger = throwDanger(speed, sane, safety);
 
   if (pressedOnBoop) {
