@@ -459,11 +459,21 @@ stop"). That is a decision for the design of the Range, not a result.
    that the clamp holds at the plane feels less friction than its true
    load gives.
 
-### 4.3 The gates of section 11 with the guards (run 1 of 3)
+### 4.3 The gates of section 11 with the guards
 
-- `m1guard1` and `m1range1`: T1, T2 and T3 at 8.5 m/s pass every gate but
-  the frame time with the set `guard` and with the set `range`, for both
-  presets (6 of 6 rows valid each).
+- `m1guard1` to `m1guard3` (the set `guard`, T1, T2 and T3 at 8.5 m/s,
+  both presets, every gate but the frame time): **18 of 18 rows valid, no
+  inverted tet, `I_self` = 0.**
+- `m1range1` to `m1range3` (the set `range`): **17 of 18 rows valid.**
+  Jelly T3 fails the one-frame error in run 3 (worst frame 3.5 mm against
+  3 mm, the reference settles at 60 iterations). The worst run decides:
+  `range` does not pass the gates for Jelly at 8.5 m/s.
+- `m1guardb1` (`guard` with the grid build 32 with scatter, the candidate
+  default): 6 of 6 rows valid. Runs 2 and 3 are owed.
+- Run 2 of the ladder with `guard` (`m1guardspeed2`): Jelly passes 8.5 and
+  10 m/s (10 m/s failed in run 1), Gummy passes to 12 m/s as in run 1.
+  The other rows fail the same gates as in run 1. The table below is
+  run 1.
 - `m1guardspeed1` and `m1rangespeed1`, the speed ladder of T3 with
   `guard` and with `range` (18 rows each). The gates that fail at each
   launch speed:
@@ -484,7 +494,7 @@ stop"). That is a decision for the design of the Range, not a result.
   every row of both ladders, up to 40 m/s.
 
 **By the gates the cap is 8.5 m/s for Jelly and 10 to 12 m/s for Gummy, with
-either guard set** (one run of three). `range` does not raise it. For
+either guard set** (two runs of three with `guard`, one with `range`). `range` does not raise it. For
 Gummy it lowers it from 12 to 10 m/s in this run: at 12 m/s the worst
 frame differs from the reference by 8.9 mm with `range` and by 2.6 mm
 with `guard` (limit 3 mm).
@@ -515,10 +525,12 @@ speed held to the wall with `range`, plausible loads, no exact loads.
 `I_self` is not zero in 6 of the 12 ladder rows from 25 m/s. The wall
 hits of section 6 (64 rows with `range`) have none.
 
-Owed: runs 2 and 3 of `m1guard`, `m1range`, `m1guardspeed` and
-`m1rangespeed`, runs 2 and 3 of `m1guardtimes` and `m1rangetimes`
-(timed), a ball with a finite mass (M2 by the spec), and the numbers in
-`SPEED_CAP`, `RUNAWAY_SPEED` and `LIMITS`.
+Owed: runs 2 and 3 of `m1guardb`, run 3 of `m1guardspeed`, runs 2 and 3
+of `m1rangespeed`, a ball with a finite mass (M2 by the spec), and the
+numbers in `SPEED_CAP`, `RUNAWAY_SPEED` and `LIMITS`. These runs stopped
+on 2026-12-07 at 18:31 UTC: the owner tested the WebGPU page and the GPU
+was freed for it. The rows that ran beside that test are in the folder
+`not_valid_gpu_shared` of their sweep and are not counted.
 
 ## 5. Item E: the M1 gate
 

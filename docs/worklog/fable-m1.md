@@ -1095,3 +1095,65 @@ What to do when it ends:
   `m1bgame` three times. No code changes while queue 9b runs.
 - `range` cannot be the default of the play room (Jelly fails the frame
   time). It stays the set for a faithful hard hit in the Range.
+
+### 2026-12-07, 18:31 UTC: the GPU is freed for the owner
+
+- Order of the orchestrator, urgent: the owner tests the WebGPU page in
+  the browser, it lagged and crashed under the GPU load. This counts as a
+  game. Hold all GPU work, mark the rows since 10:20 local (18:20 UTC) as
+  not valid, do CPU work until "GPU free".
+- Done at 18:31 UTC: the queue `m1-queue-9b` and the job `m1-gates-b` are
+  stopped (their scripts first, then the sweep processes).
+  `runs/PHYSICS_ACTIVE` and `runs/BENCH_ACTIVE` are removed,
+  `.local/fable/GPU_HOLD` is set. GPU utilisation 0 %. One process on the
+  GPU is not mine and I left it: `python -m training.night`.
+- No timed row of mine ran since 18:20 UTC (the last one ended at
+  18:06 UTC). 16 untimed gate rows ran since 18:20 UTC (14 of
+  `m1rangespeed2`, 1 of `m1guardb2`, 1 of `m1bgame1`). They are in the
+  folder `not_valid_gpu_shared` of their sweep. The sweeps run them again.
+- Results that are valid and new (all before 18:20 UTC):
+  - `m1guard1` to `m1guard3`: 18 of 18 rows valid, no inverted tet.
+  - `m1range1` to `m1range3`: 17 of 18. Jelly T3 fails the one-frame
+    error in run 3 (3.5 mm against 3 mm).
+  - `m1guardb1`: 6 of 6. `m1bgame1`: 11 of 11 so far (Gummy with no
+    damping passes T1 to T3, Rubber passes T1 and T2, T3 is owed).
+  - `m1guardspeed2`: Jelly passes 8.5 and 10 m/s, Gummy to 12 m/s.
+- **Cause and cure.** My untimed sweeps yield to a game by its folder and
+  to `runs/BENCH_ACTIVE`. A WebGPU page in a browser is in no game folder,
+  so no tool saw it. New: the file `runs/OWNER_ACTIVE` counts as a game
+  (`physics/benchenv.py`, `owner_active`, `game_processes`,
+  docs/AGENTS.md). While it is present, every sweep and range tool starts
+  no new row, and no timing beside it counts. I set it at 18:45 UTC. The
+  one who sends "GPU free" removes it, or I remove it then.
+- A second finding from the polluted rows of 17:38 to 17:58 UTC: the
+  clean check of a timed row let 8 to 24 % of other GPU load pass (the
+  limit is 35 %). That was most probably the same page. I keep the limit
+  (the M0 readings of an idle desktop are 7 to 8 %), and I check the load
+  record of each timed row by hand before I count it.
+
+State note (what to do on "GPU free"):
+
+1. Remove `runs/OWNER_ACTIVE` and `.local/fable/GPU_HOLD`.
+2. Start `.local/fable/m1_queue_10.sh` under the job name `m1-queue-10`
+   (`scripts/run_detached.ps1`). It holds what the two stopped jobs owed:
+   `m1guardb2`, `m1guardb3`, `m1bgame1` to `m1bgame3`, `m1rangespeed2`,
+   `m1guardspeed3`, `m1rangespeed3`, the cap ladders, the spring report.
+3. If `m1guardb` is 18 of 18: set `GUARDS = "guard"` with the grid build
+   32 with scatter as the default of the game (a new guard set in
+   `physics/grids.py`), run the host suite and the GPU suite, then the
+   timed gate of item A again with it.
+4. `KINEMATIC_SPEED_CAP` 6.0 to 4.0 (section 7.3). `SPEED_CAP` stays 8.5
+   for both presets unless three runs of a ladder pass more for the
+   lowest preset (Jelly: no). `LIMITS`: `body_speed_max_mps` 8.5,
+   `prop_speed_max_mps` 4.0.
+5. The E2E gate run (`tests/server/e2e_nedo.py --headed`, quiet GPU).
+6. Open design facts for the orchestrator: the speeds of the Range are
+   above the cap of the gates (4.3), Gummy loses speed in flight (7.2),
+   Rubber may come back at 12 ms (section 2).
+- Host suite with the GPU hidden, after the flag change
+  (`tests/physics tests/server -m "not gpu"`): 330 passed, 5 skipped,
+  **1 failed**: `tests/server/test_soak.py::test_free_mode_memory_soak`
+  (48 ticks against 50). It is the pace test of the stand-in backend
+  under `tracemalloc`. It failed before in the same way on a loaded host
+  (45 and 46 ticks) and passed in a later run. It reads no file that I
+  changed. Not my file: reported, not changed.
