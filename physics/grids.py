@@ -467,7 +467,9 @@ def m1bgametimes() -> list:
 
 
 # The guards of the game's truncation (physics/game_dat.py): the hard room, and the tets as DAT pairs.
-GUARDS = {"none": {}, "room": {"hard_room": True}, "guard": {"hard_room": True, "tet_dat": True}}
+GUARDS = {"none": {}, "room": {"hard_room": True}, "guard": {"hard_room": True, "tet_dat": True},
+          # "range": both guards, and a predictor that goes on while a cut vertex makes progress (for fast hits).
+          "range": {"hard_room": True, "tet_dat": True, "predictor_rounds": 48, "predictor_progress": True}}
 # Launch speeds of T3 with the guards, m/s: the ladder of ``m1speed`` and three speeds above it.
 M1_GUARD_SPEEDS = (*M1_SPEEDS, 25.0, 30.0, 40.0)
 
@@ -510,12 +512,31 @@ def m1guardspeedtimes() -> list:
     return _timing(m1guardspeed())
 
 
+def m1range() -> list:
+    """The guard set "range" (both guards and the predictor rule for fast hits): every gate of section 11 but
+    the frame time, T1 to T3 at the chosen settings. To run three times."""
+    return _m1guard("gates", ("range",))
+
+
+def m1rangetimes() -> list:
+    """The frame time of "range" (limit 12 ms), with both grid builds, on a quiet GPU. To run three times."""
+    return _m1guard("timing", ("range",), builds=("release", "scatter32"))
+
+
+def m1rangespeed() -> list:
+    """The speed ladder of T3 with "range": every gate but the frame time. To run three times."""
+    return _m1guard("gates", ("range",), tests=["T3"], speeds=M1_GUARD_SPEEDS)
+
+
 GRIDS = {
     "m1gate": m1gate,
     "m1guard": m1guard,
     "m1guardtimes": m1guardtimes,
     "m1guardspeed": m1guardspeed,
     "m1guardspeedtimes": m1guardspeedtimes,
+    "m1range": m1range,
+    "m1rangetimes": m1rangetimes,
+    "m1rangespeed": m1rangespeed,
     "m1b": m1b,
     "m1btimes": m1btimes,
     "m1bgame": m1bgame,

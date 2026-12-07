@@ -391,7 +391,8 @@ def flight_case(args, mesh, speed: float, moving: bool, reference) -> tuple:
 def command_flight(args, done, save) -> None:
     mesh = bench.load_mesh(args.mesh)
     reference = None
-    for speed in FLIGHT_SPEEDS:
+    speeds = (0.0, *(speed for speed in args.speeds if speed > 0.0)) if args.speeds else FLIGHT_SPEEDS
+    for speed in speeds:
         for moving in (False, True):
             key = f"{speed:g}/{'moving' if moving else 'world'}/{'g' if args.gravity else '0g'}/{'t' if args.timed else 'p'}"
             if key in done and not (reference is None and not args.timed):

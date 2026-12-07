@@ -41,6 +41,9 @@ OUT_DIR = REPO_ROOT / "runs" / "e2e_nedo"
 sys.path.insert(0, str(REPO_ROOT / "tests" / "e2e"))
 
 LATENCY_P50_MAX, LATENCY_P95_MAX, FRAME_P95_MAX = 60.0, 90.0, 16.7
+# The clock of the page has steps of 0.1 ms, and a frame time is a difference of two large time stamps. A frame
+# of 16.7 ms then reads 16.700000000004. The comparison allows this rounding of the float, nothing more.
+CLOCK_ROUNDING = 1.0e-6
 TOOL_GRAB, TOOL_PIN = 0, 2
 STATE_HELD = 7              # server/protocol.py
 
@@ -64,8 +67,11 @@ def start_server(port: int, cold: bool, timeout: float) -> tuple:
     distro = os.environ.get("SQUISHY_WSL_DISTRO", "Ubuntu")
     prefix = ""
     if cold:                                              # empty caches of the two kernel compilers, for this start only
-        prefix = ("COLD=${SQUISHY_CACHE:-$HOME/squishy-studio-cache}/cold_start; rm -rf $COLD; "
-                  "export WARP_CACHE_PATH=$COLD/warp; export TRITON_CACHE_DIR=$COLD/triton; ")
+        # wsl.exe gives the command to a Linux shell inside double quotes, so that shell would expand a plain "$"
+        # before bash runs. Each "$" is escaped: bash itself expands them.
+        prefix = ("COLD=\\${SQUISHY_CACHE:-\\$HOME/squishy-studio-cache}/cold_start; "
+                  "case \\$COLD in */cold_start) rm -rf \\$COLD;; *) exit 3;; esac; "
+                  "export WARP_CACHE_PATH=\\$COLD/warp; export TRITON_CACHE_DIR=\\$COLD/triton; ")
     command = (f"{prefix}source scripts/env.sh >/dev/null 2>&1; "
                f"exec python -m server --backend nedo --port {port} --test-commands")
     process = subprocess.Popen(["wsl.exe", "-d", distro, "--cd", wsl_path(REPO_ROOT), "--", "bash", "-c", command],
@@ -258,7 +264,7 @@ def run(args) -> int:
                          server_stats=final.get("serverStats"), renderer=renderer)
             checks["latency_p50"] = final["latencySamples"] > 0 and final["latencyMsP50"] <= LATENCY_P50_MAX
             checks["latency_p95"] = final["latencySamples"] > 0 and final["latencyMsP95"] <= LATENCY_P95_MAX
-            checks["frame_p95"] = final["frameMsSamples"] > 0 and final["frameMsP95"] <= FRAME_P95_MAX
+            checks["frame_p95"] = final["frameMsSamples"] > 0 and final["frameMsP95"] <= FRAME_P95_MAX + CLOCK_ROUNDING
             hook_errors = page.evaluate("() => window.__squishy.consoleErrors")
             checks["no_console_error"] = not console_errors and not page_errors and not hook_errors
             notes.update(console_errors=console_errors[:10], page_errors=page_errors[:10], hook_errors=hook_errors[:10])

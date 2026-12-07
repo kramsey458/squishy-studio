@@ -91,6 +91,10 @@ class SimSettings:
     # The solver of the game only: the 7 splits of each tet are DAT pairs, so no tet turns inside out in a step
     # (physics/game_dat.py). False: the truncation guards the surface only (the release).
     tet_dat: bool = False
+    # The predictor of a substep: the cap of its rounds, and "go on while a cut vertex makes progress" (the
+    # WebGPU port's rule). Both need the truncation of the game (``GameSim``).
+    predictor_rounds: int = 8
+    predictor_progress: bool = False
     # buffer reserves (None: the solver's defaults)
     grid_row_reserve: tuple | None = None
     graph_pair_reserve: tuple | None = None
@@ -109,7 +113,7 @@ class SimSettings:
     @property
     def v_max(self) -> float:
         """Upper bound of vertex speed with DAT (fact 4)."""
-        factor = (8 if self.predictor_gravity else 1) + self.iterations
+        factor = (self.predictor_rounds if self.predictor_gravity else 1) + self.iterations
         return factor * self.refresh_speed
 
     def physics_config(self) -> PhysicsConfig:
@@ -161,7 +165,7 @@ class SimSettings:
 
 
 # Settings that came after results were on disk, with their defaults (``SimSettings.keyed``).
-LATE_SETTINGS = ("tet_dat",)
+LATE_SETTINGS = ("tet_dat", "predictor_rounds", "predictor_progress")
 _DEFAULTS = {name: getattr(SimSettings(), name) for name in LATE_SETTINGS}
 
 

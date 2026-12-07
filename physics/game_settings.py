@@ -13,9 +13,11 @@ starts. ``solver_settings`` loads the solver modules when it is called.
 """
 from __future__ import annotations
 
+import os
+
 __all__ = [
     "VALID_PRESETS", "K_BURST", "GRID_ROW_RESERVE", "GRAPH_PAIR_RESERVE", "SPEED_CAP", "RUNAWAY_SPEED",
-    "GRAB", "PIN", "LIMITS", "KINEMATIC_SPEED_CAP", "solver_settings", "preset_values",
+    "GRAB", "PIN", "LIMITS", "KINEMATIC_SPEED_CAP", "GUARDS", "GUARDS_ENV", "solver_settings", "preset_values",
 ]
 
 # The presets that are valid at the frame budget (the ruling at the top of docs/M0_BENCHMARKS.md).
@@ -42,6 +44,12 @@ KINEMATIC_SPEED_CAP = 6.0
 GRAB = {"stiffness": 3000.0, "cap": 300.0, "radius": 0.10}
 PIN = {"stiffness": 3000.0, "cap": 300.0, "radius": 0.068}
 
+# The guards of the truncation in the game (``physics/grids.py``, ``GUARDS``: "none", "room" or "guard";
+# docs/M1_RESULTS.md, section 4.1). "none" until the timed gate runs with the guards are in. For a trial, the
+# environment variable SQUISHY_GUARDS chooses another one when the server or a tool starts.
+GUARDS = "none"
+GUARDS_ENV = "SQUISHY_GUARDS"
+
 # What the backend reports in HELLO.limits. Measured values only: None is "not measured".
 LIMITS = {
     "prop_speed_max_mps": None,
@@ -67,4 +75,5 @@ def solver_settings(preset: str = "gummy", **changes):
     from . import grids
 
     reserves = {"grid_row_reserve": GRID_ROW_RESERVE, "graph_pair_reserve": GRAPH_PAIR_RESERVE}
-    return grids.chosen_settings(preset, **{**reserves, **changes})
+    guards = grids.GUARDS[os.environ.get(GUARDS_ENV, "").strip().lower() or GUARDS]
+    return grids.chosen_settings(preset, **{**reserves, **guards, **changes})

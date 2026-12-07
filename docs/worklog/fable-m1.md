@@ -731,3 +731,172 @@ room cuts the vertices at the wall to zero and leaves the others, so the
 fractions of one tet are not alike. This price is the price of zero
 inverted tets in a hit. I stop the attempts on it here (2 of 4 used) and
 take the readings of the gate (`m1guardtimes`) to decide on the default.
+
+### 2026-12-07, 11:30 to 11:45 UTC: queue 8, the first commit, the E2E on the real solver
+
+- **Queue 8** (`m1-queue-8`) replaces queue 7. Order: the wall hits with
+  the part loads (both presets), the price of the guards on a quiet GPU
+  for T1 to T3, `m1guardtimes1` (timed), `m1guard1`, `m1guardspeed1`, the
+  landing, the flight and the prop with the guards, the owed timed sweeps
+  (`m1times` 1 to 3, `m1guardtimes` 2 and 3, `m1btimes` 2 and 3,
+  `m1bgametimes` 1 to 3), then runs 2 and 3 of the guard grids and the cap
+  ladders. The clothes proof reads `runs/BENCH_ACTIVE` now, so the timed
+  steps are in the queue again.
+- **Jelly wall hits: every row passes, 4 to 34 m/s, five leads**
+  (`docs/M1_RESULTS.md`, section 6). Without a guard the head-first hit
+  fails at 8.5 m/s (5,389 inverted tets, depth 28 mm) and at 20 m/s
+  (6,317, depth 160 mm, energy gain 1.67).
+- **The host suite** (`tests/physics tests/server -m "not gpu"`): 253
+  pass, 1 fails: `tests/server/test_soak.py::test_free_mode_memory_soak`
+  (45 ticks in 2 s against 50). It fails alone too and with none of my
+  files in its path: the stand-in makes 22 ticks a second under the memory
+  trace since the newer stand-in work on `main`. Not mine to change. It
+  goes to the orchestrator.
+- **Commit `c250ef8` on `main`** (40 files by explicit path, after
+  `scripts/prepush_scan.py --all`: clean, 406 files). No push.
+- **E2E against `NedoBackend`** (`tests/server/e2e_nedo.py`, headless, the
+  GPU shared with the wall hits, so not a gate run): every function check
+  passes (grab, throw with hit events, pin under flipped gravity, preset
+  change, Rubber refused). Latency median 32.6 ms and 95th percentile
+  49.8 ms (limits 60 and 90). Frame time 95th percentile 16.7 ms (limit
+  16.7). The check failed on 16.700000000004: the clock of the page has
+  steps of 0.1 ms and the frame time is a difference of two large stamps.
+  The comparison now allows 1e-6 ms for this float rounding. This is not
+  a weaker gate. Warm start of the server: 4.7 s to "ready", and
+  `/healthz` gives the phase and the progress from the first second.
+- **A trial switch for the guards in the game:** the environment variable
+  `SQUISHY_GUARDS` (`none`, `room`, `guard`) in
+  `physics/game_settings.py`. The default stays `none` until the timed
+  gate runs with the guards are in. Test:
+  `test_guards_of_the_game_settings`.
+- **The cold start.** `e2e_nedo.py --cold --start-only`: 10.8 s and 30.8 s
+  to "ready" with empty kernel caches (14 Warp modules, the Triton
+  kernels), on a shared machine. A fault of the script showed up: wsl.exe
+  gives the command to a Linux shell inside double quotes, so that shell
+  expanded `$COLD` to nothing before bash ran. The first run then used
+  `/warp` and `/triton` as cache folders (empty, so the reading is still a
+  cold one) and `rm -rf` got no argument. I escaped each `$`, added a
+  check that the folder ends in `/cold_start` before the removal, and
+  removed the two stray folders (made by this run, checked by their time).
+
+### 2026-12-07, 11:55 UTC: the fast hits are valid but not faithful yet. The sixth guard of the port
+
+Queue 8 finished the wall hits. Gummy: 30 of 32 guarded rows pass. Two
+rows have one self intersection for a moment (20 m/s in the direction of
+T3, 34 m/s front first). The range tool allows none.
+
+A flight in a frame at rest (`m1_range.py flight`, world frame, both
+guards, Jelly, spin 6 rad/s, 2 s; `runs/m1/range_flight_trial.json`):
+
+| Speed, m/s | Largest error of the mean velocity, m/s | Checks |
+|---|---|---|
+| 8.5 | 0.58 | pass |
+| 11 | 0.73 | pass |
+| 14 | 0.41 | pass |
+| 16 | 9.4 | pass |
+| 18 | 30.7 | fail: self intersection at frame 51 |
+| 20 | 25.0 | fail: self intersection at frame 36 |
+| 26 | 28.1 | fail: self intersection at frame 2 |
+| 34 | 34.7 | fail: self intersection at frame 2 |
+
+The same flight in the moving frame keeps its speed to 0.06 m/s at every
+speed. With the room guard only the frame at rest gives the same 0.40 m/s
+at 14 m/s and inverted tets at 20 m/s. So this limit is not the tet guard.
+It is the travel budget of a substep: a vertex moves at most the DAT
+radius (8.5 mm) or a part of its tet in one projection, and a substep has
+about 18 projections. The real limit of the speed in the solver frame is
+near 14 m/s, not the 45.9 m/s of the formula.
+
+What it means for the wall hit: in a hit the frame stands toward the
+wall, so the body moves at the launch speed in the solver frame. **Above
+about 14 m/s the truncation brakes the body, not only the wall.** The
+rows of 20 to 34 m/s pass every check, but their loads and their crush
+are not those of a true hit at that speed. This is why the crush of Jelly
+does not go up above 14 m/s.
+
+The port has an answer that I did not take yet: its predictor goes on
+while it makes progress. Here the predictor stops when no vertex is at
+the DAT radius, also when the tets cut vertices that could go on in a
+next round, and it has a cap of 8 rounds.
+
+**Attempt 1 on the faithful hit speed, hypothesis before the change:**
+with a predictor that goes on while a cut vertex makes progress (at least
+5% of the DAT radius in a round), and a cap of 48 rounds, the flight of
+Jelly in a frame at rest with both guards keeps its speed at 20, 26 and
+34 m/s (the largest error of the mean velocity at most 5% of the speed
+over 2 s, and no failed check). The price is frame time only in the
+substeps that need the rounds. The defaults stay (8 rounds, no progress
+rule), so no old result changes.
+
+### 2026-12-07, 12:10 UTC: attempt 1 on the faithful hit speed passes (jobs `m1-dev-j`, `m1-dev-k`). Its price
+
+The predictor rule of the port is in (`SimSettings.predictor_rounds`,
+`predictor_progress`, `GameDAT.again`, a patch of the vendored predictor
+loop, `PATCHES.md`, "Predictor rounds"). The guard set is `range` in
+`physics/grids.py`: both guards, 48 rounds, the progress rule.
+
+Flight of Jelly in a frame at rest, both guards, the new rule
+(`runs/m1/range_flight_trial_p48.json`): the largest error of the mean
+velocity is 0.047 m/s at 14 m/s, 0.060 at 20, 0.084 at 26 and 0.099 at
+34 m/s. No check fails. **PASS** (the limit was 5% of the speed. Before:
+9.4 m/s lost at 16 m/s, a failed check from 18 m/s up).
+
+Head-first wall hits of Jelly with the rule pass every check from 8.5 to
+34 m/s (`runs/m1/range_wall_p48_jelly.json`). The crush of the head is
+17, 25, 23, 21 and 20 J/kg at 8.5, 14, 20, 26 and 34 m/s. So the crush of
+Jelly really stops near 25 J/kg. It is the material, not the truncation.
+
+The price (Jelly T3, quiet GPU, side by side; mean / median / p99 / mean
+of the 10 slowest, ms; `runs/m1/guard_cost8q_jelly_T3*.json`):
+
+| Variant | 8.5 m/s | 20 m/s | 34 m/s |
+|---|---|---|---|
+| no guard | 6.04 / 5.79 / 11.75 / 9.77 | leaves the room | leaves the room |
+| room | 6.17 / 5.89 / 10.87 / 9.42 | 6.73 / 6.32 / 18.59 / 12.97 | 7.97 / 5.56 / 52.83 / 34.75 |
+| room and tets | 6.29 / 5.83 / 13.42 / 11.10 | 6.77 / 6.11 / 18.76 / 14.04 | 6.27 / 5.59 / 21.05 / 12.57 |
+| range | 7.09 / 6.43 / 21.55 / 15.65 | 10.71 / 8.05 / 50.21 / 30.10 | 11.10 / 8.38 / 46.59 / 37.00 |
+
+The rule costs +0.6 ms on the median frame of T3 at 8.5 m/s (flight, where
+it does nothing) and +4.5 ms on the slowest frames. That is too much for
+the play room.
+
+**Attempt 1 on the price of the predictor rule, hypothesis before the
+change:** two changes bring the price of `range` over "room and tets" in
+Jelly T3 at 8.5 m/s to at most +0.15 ms on the median (from +0.60) and at
+most +2.0 ms on the mean of the 10 slowest frames (from +4.55), and the
+flight at 34 m/s in a frame at rest still keeps its speed to 5%. (a) The
+reset of the flag moves into the first kernel of the projection (it was
+one more node of the graph in each projection). (b) Progress is a move of
+25% of the DAT radius in a round (2.1 mm), not 5%.
+
+### 2026-12-07, 12:15 UTC: attempt 1 on the price of the predictor rule, result (job `m1-dev-l`)
+
+Jelly T3 at 8.5 m/s, quiet GPU, 5 rounds (`runs/m1/guard_cost9q_jelly_T3.json`;
+mean / median / p99 / mean of the 10 slowest, ms):
+
+| Variant | Absolute | Price over "no guard" |
+|---|---|---|
+| no guard | 5.60 / 5.45 / 8.79 / 7.94 | |
+| room | 5.72 / 5.55 / 9.53 / 8.50 | +0.12 / +0.10 / +0.75 / +0.56 |
+| room and tets | 5.95 / 5.63 / 11.46 / 10.07 | +0.35 / +0.18 / +2.68 / +2.13 |
+| range | 6.34 / 5.90 / 15.77 / 11.94 | +0.73 / +0.45 / +6.99 / +4.00 |
+| room and tets, grid build 32 with scatter | 5.85 / 5.45 / 10.38 / 9.49 | +0.25 / -0.00 / +1.59 / +1.55 |
+
+`range` over "room and tets": +0.27 ms on the median (the limit of the
+hypothesis was +0.15: **FAIL**) and +1.87 ms on the slowest frames (limit
++2.0: pass). The flight in a frame at rest keeps its speed: the largest
+error is 0.09, 0.12, 0.10 and 0.22 m/s at 14, 20, 26 and 34 m/s. The
+changes stay (the price was +0.60 and +4.55 ms). I stop here: the rule is
+for the fast hits of the Range, and the plain guards stay as the cheaper
+set.
+
+T3 at 34 m/s (`guard_cost9q_jelly_T3_v34.json`): `range` has 8.87 ms mean,
+41 ms p99 and 30 ms on the 10 slowest frames. "Room and tets" has 6.19,
+21.5 and 12.4 ms, but it brakes the body by truncation. So a faithful hit
+at 34 m/s costs two or three frames of 30 to 40 ms at the impact.
+
+New grids: `m1range`, `m1rangetimes`, `m1rangespeed`. Queue 9 (job
+`m1-queue-9b`) replaces queue 8: the wall hits with the predictor rule
+come first (`runs/m1/range_wall_p48_<preset>.json`), then the price for
+T1 to T3 on a quiet GPU, then the timed and the gate sweeps of both sets.
+The rows of job J with 5% progress are in `range_wall_p48_share5_jelly.json`.

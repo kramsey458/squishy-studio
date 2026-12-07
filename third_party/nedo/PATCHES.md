@@ -26,8 +26,8 @@ part of the upstream repository and are not vendored.
 |---|---|---|
 | `nedo/nn/fused.py` | `fused_finish` takes the floor of the log step scale as a run-time argument `MIN_LS` in place of the constant `MIN_LOG_SCALE`. `FusedOptimizer` keeps the network as `self.source` and passes `source.min_log_scale` (default -20.0). | See "Step-scale floor" below. |
 | `nedo/nn/network.py` | `LearnedOptimizer` has the class attribute `min_log_scale = MIN_LOG_SCALE`, and `forward` clamps with it. | The same floor for the reference (not fused) path. |
-| `nedo/solver/graph.py` | (1) `_maybe_finish` compares the iteration count with `status[_LIMIT]` and no longer takes `total_iters`. (2) `load_controls` calls `energy.load_controls(control)` when the energy has that method. (3) `prepare` takes the inertial position from `energy.predict(positions, velocity)` and the predictor target from `energy.predictor_target(inertial)` when the energy has those methods. | See "Live values" below (M1). |
-| `nedo/solver/solver.py` | `Solver.prepare` (the host path) uses the same two hooks as `prepare` of the graph. | The host path and the graph must prepare a step the same way. |
+| `nedo/solver/graph.py` | (1) `_maybe_finish` compares the iteration count with `status[_LIMIT]` and no longer takes `total_iters`. (2) `load_controls` calls `energy.load_controls(control)` when the energy has that method. (3) `prepare` takes the inertial position from `energy.predict(positions, velocity)` and the predictor target from `energy.predictor_target(inertial)` when the energy has those methods. (4) The predictor loop takes the cap of its rounds from `dat.predictor_rounds` and goes on while `dat.again[0]` is set, when the DAT has those attributes (`_predictor_advance` has one more argument). Without them: 8 rounds and the rule of upstream. | See "Live values" below (M1). (4): see "Predictor rounds" below. |
+| `nedo/solver/solver.py` | `Solver.prepare` (the host path) uses the same two hooks as `prepare` of the graph, and the same cap and "again" flag of the predictor loop. | The host path and the graph must prepare a step the same way. |
 | `nedo/collision/hash_kernels.py` | `grid_keys_histogram`, `_nearby_ranges` and `query_contacts` take the logarithm of the table side as the last argument `L` (default 6: the 64^3 table of upstream) in place of the constants 63, 64 and 4096. New kernel `grid_scatter`. | See "Grid build" below (M1, attempt 4 on the frame time). |
 | `nedo/collision/hash.py` | `_build_grid` takes `log_side` and `scatter` (defaults: upstream). A `GridQuery` reads them from the attributes `grid_log_side` and `grid_scatter` of its detector, when the detector has them. | The same. |
 
@@ -137,3 +137,18 @@ To check: `python scripts/verify_vendor.py`. It compares every file here with
 `requirements/nedo-vendor.sha256`, the sha256 list of the pinned commit. That
 list was written from a clone of upstream, not from this folder. A file
 changed on purpose goes in the table above and in `PATCHED` in that script.
+
+## Predictor rounds
+
+The predictor of a substep projects the body toward its inertial target in
+rounds. Upstream stops after 8 rounds, or sooner when no vertex is at the DAT
+radius. A vertex that a dividing plane cut (a contact pair, or a tet of the
+game's truncation) could go on from its new place in a next round, but
+upstream does not ask for one. In a frame at rest a body then loses speed
+above about 14 m/s (docs/M1_RESULTS.md, section 4.2).
+
+The game's truncation (`physics/game_dat.py`, `GameDAT`) has two attributes
+that the loop reads: `predictor_rounds` (the cap) and `again` (an int32
+tensor of one element that the projection sets when a cut vertex moved by 25%
+of the DAT radius or more). A DAT without them, such as the `DAT` of
+upstream, gives the loop of upstream: the same rounds, the same numbers.

@@ -78,11 +78,13 @@ class GameSim(Sim):
         super().__init__(scene, settings, device=device)
         self.game = GameEnergy(self.model, self.solver.config, self.solver.energy)
         self.solver.energy = self.game
-        if (self.settings.hard_room or self.settings.tet_dat) and self.solver.dat is not None:
+        own_predictor = self.settings.predictor_rounds != 8 or self.settings.predictor_progress
+        if (self.settings.hard_room or self.settings.tet_dat or own_predictor) and self.solver.dat is not None:
             # The truncation of the game: the room and the tets in the DAT pass (physics/game_dat.py).
             self.solver.dat = GameDAT(self.model, self.game.step, query_radius=self.settings.query_radius,
                                       gamma=self.settings.dat_gamma, room=self.settings.hard_room,
-                                      tets=self.settings.tet_dat)
+                                      tets=self.settings.tet_dat, predictor_rounds=self.settings.predictor_rounds,
+                                      progress=self.settings.predictor_progress)
         # The analytic room is the same in every frame of reference, so the frame needs no cap on its speed
         # (the cap of physics/frame.py comes from the collider query of the release).
         self.frame.speed_cap = None

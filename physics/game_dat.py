@@ -64,6 +64,7 @@ wp.set_module_options({"enable_backward": False})
 ROOM_MARGIN = 1.0e-5        # metres: a clamped vertex stays this far inside a plane
 TET_MIN_EPS = 2.0e-5        # metres: the least distance that a split of a tet keeps
 _INRADIUS_BOUND = 0.28867513                            # sqrt(3) / 6
+PROGRESS_SHARE = 0.25       # of the DAT radius: a cut vertex that moved this far in a round makes progress
 
 _S_ROOM_MIN = wp.constant(S_ROOM_MIN)
 _S_ROOM_MAX = wp.constant(S_ROOM_MAX)
@@ -74,8 +75,9 @@ _SMALL_SQ = wp.constant(1.0e-18)
 def _init_room_projection(proposed: wp.array[wp.vec3], origin: wp.array[wp.vec3],
                           displacement: wp.array[wp.vec3], vert_bounds: wp.array2d[wp.vec3],
                           fractions: wp.array[float], refresh: wp.array[wp.int32],
-                          step: wp.array[float], margin: float):
-    """``_init_projection`` of the release with the target inside the room of this substep."""
+                          step: wp.array[float], margin: float, again: wp.array[wp.int32]):
+    """``_init_projection`` of the release with the target inside the room of this substep. It also clears
+    the flag ``again`` of the predictor rule."""
     i = wp.tid()
     p = origin[i]
     target = proposed[i]
@@ -102,6 +104,7 @@ def _init_room_projection(proposed: wp.array[wp.vec3], origin: wp.array[wp.vec3]
     vert_bounds[i, 1] = bhi
     fractions[i] = 1.0
     if i == 0:
+        again[0] = 0
         refresh[0] = 0
         if refresh.shape[0] > 1:
             refresh[1] = 0
@@ -256,6 +259,44 @@ def _count_projection(refresh: wp.array[wp.int32], fractions: wp.array[float], s
         wp.atomic_add(stats, 2, 1)
 
 
+@wp.kernel(module="unique", module_options={"fuse_fp": False, "enable_backward": False})
+def _apply_truncation_progress(
+    reference: wp.array[wp.vec3], current: wp.array[wp.vec3],
+    displacement: wp.array[wp.vec3], fractions: wp.array[float], radius: float,
+    positions: wp.array[wp.vec3],
+    refresh_radius: float, moved_start: int, refresh: wp.array[wp.int32],
+    min_step: float, again: wp.array[wp.int32],
+):
+    """``_apply_truncation`` of the release (keep the two in step), and one more output: ``again`` is set when
+    a vertex that a plane cut (its fraction is under 1) still moved by ``min_step`` or more. Such a vertex
+    can go on in a next projection from its new place."""
+    i = wp.tid()
+    point = current[i]
+    direction = displacement[i] * fractions[i]
+    offset = point - reference[i]
+    a = wp.dot(direction, direction)
+    b = 2.0 * wp.dot(offset, direction)
+    c = wp.dot(offset, offset) - radius * radius
+    budget = float(1.0)
+    if wp.length(offset + direction) > radius and a > 0.0:
+        disc = wp.sqrt(wp.max(b * b - 4.0 * a * c, 0.0))
+        root = float(0.0)
+        if b >= 0.0:
+            root = -2.0 * c / wp.max(b + disc, 1.0e-30)
+        else:
+            root = (-b + disc) / wp.max(2.0 * a, 1.0e-30)
+        budget = wp.clamp(root, 0.0, 1.0)
+    pos = point + direction * budget
+    positions[i] = pos
+    if budget < 1.0 or wp.length(pos - reference[i]) >= refresh_radius:
+        wp.atomic_max(refresh, 0, 1)
+    if moved_start >= 0 and i >= moved_start:
+        if pos[0] != point[0] or pos[1] != point[1] or pos[2] != point[2]:
+            wp.atomic_max(refresh, 1, 1)
+    if fractions[i] < 1.0 and wp.length_sq(pos - point) >= min_step * min_step:
+        wp.atomic_max(again, 0, 1)
+
+
 @wp.kernel(module="unique", module_options={"enable_backward": False})
 def _tet_truncate(origin: wp.array[wp.vec3], displacement: wp.array[wp.vec3], tets: wp.array2d[wp.int32],
                   gamma: float, min_eps: float, fractions: wp.array[float]):
@@ -292,10 +333,16 @@ class GameDAT(DAT):
     ``step``: the buffer ``GameEnergy.step`` (the room of this substep, in
     the solver frame). ``room`` and ``tets`` turn the two guards on."""
 
-    def __init__(self, model, step: torch.Tensor, *, query_radius=0.02, gamma=0.85, room=True, tets=True):
+    def __init__(self, model, step: torch.Tensor, *, query_radius=0.02, gamma=0.85, room=True, tets=True,
+                 predictor_rounds: int = 8, progress: bool = False):
         super().__init__(model, query_radius=query_radius, gamma=gamma)
         self.room = bool(room)
         self.tets = bool(tets)
+        # The predictor of the solver reads these two (PATCHES.md): the cap of its rounds, and a flag that
+        # asks for one more round while a cut vertex makes progress (``None``: the rule of the release).
+        self.predictor_rounds = int(predictor_rounds)
+        self.again = torch.zeros(1, dtype=torch.int32, device=model.rest.device) if progress else None
+        self._again_arg = self.again if progress else torch.zeros(1, dtype=torch.int32, device=model.rest.device)
         self._step = step
         self._tets_i32 = model.tets.to(torch.int32).contiguous()
         self._tets_wp = from_torch(self._tets_i32)
@@ -324,7 +371,8 @@ class GameDAT(DAT):
             if self.room:
                 launch(_init_room_projection, len(current), [
                     (proposed, wp.vec3), origin_arg, self._disp_wp,
-                    self._vert_bounds_wp, self._fractions_wp, refresh, self._step, ROOM_MARGIN])
+                    self._vert_bounds_wp, self._fractions_wp, refresh, self._step, ROOM_MARGIN,
+                    self._again_arg])
             else:
                 launch(_init_projection, len(current), [
                     (proposed, wp.vec3), origin_arg, self._disp_wp,
@@ -352,10 +400,18 @@ class GameDAT(DAT):
             if self.tets:
                 launch(_tet_truncate, len(self._tets_i32), inputs=[
                     origin_arg, self._disp_wp, self._tets_wp, self.gamma, TET_MIN_EPS, self._fractions_wp])
-            launch(_apply_truncation, len(current), [
-                (snapshot.reference, wp.vec3), origin_arg, self._disp_wp, self._fractions_wp,
-                self.radius, (positions, wp.vec3), self.radius * (1 - 1e-6),
-                track_moved_from, refresh])
+            if self.again is None:
+                launch(_apply_truncation, len(current), [
+                    (snapshot.reference, wp.vec3), origin_arg, self._disp_wp, self._fractions_wp,
+                    self.radius, (positions, wp.vec3), self.radius * (1 - 1e-6),
+                    track_moved_from, refresh])
+            else:
+                if not self.room:                         # the room kernel clears the flag
+                    self.again.zero_()
+                launch(_apply_truncation_progress, len(current), [
+                    (snapshot.reference, wp.vec3), origin_arg, self._disp_wp, self._fractions_wp,
+                    self.radius, (positions, wp.vec3), self.radius * (1 - 1e-6),
+                    track_moved_from, refresh, PROGRESS_SHARE * self.radius, self.again])
             if self.profile:
                 launch(_count_projection, len(current), inputs=[refresh, self._fractions_wp, self.stats])
         return Projection(positions, refresh)

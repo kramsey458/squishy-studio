@@ -125,12 +125,16 @@ class Solver:
                 state.candidate = target.detach()
             else:
                 state.candidate = state.positions.detach()
-                for _ in range(8):
+                # Squishy Studio (PATCHES.md): the cap of the rounds and the "again" flag of the DAT, as in
+                # the graph. Without them: 8 rounds, as upstream.
+                again = getattr(self.dat, "again", None)
+                for _ in range(int(getattr(self.dat, "predictor_rounds", 8))):
                     projection = self.dat.project(state.collision_snapshot, target, state.candidate)
                     state.candidate = projection.positions.detach()
-                    if not projection.needs_refresh[0]:
+                    if projection.needs_refresh[0]:
+                        state.collision_snapshot = self.detect(state.candidate)
+                    elif again is None or not again[0]:
                         break
-                    state.collision_snapshot = self.detect(state.candidate)
         else:
             state.candidate = self._truncate(state, state.inertial).detach()
         state.iteration = 0

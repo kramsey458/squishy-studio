@@ -110,9 +110,10 @@ def _remap_surface_ids(ids: wp.array[wp.int32], surface_ids: wp.array[wp.int32],
 
 @wp.kernel(enable_backward=False)
 def _predictor_advance(refresh: wp.array[int], remaining: wp.array[int],
-                       status: wp.array[int], cond: wp.array[int]):
+                       status: wp.array[int], cond: wp.array[int], again: wp.array[int]):
+    # Squishy Studio (PATCHES.md): ``again`` asks for one more round with no new detection.
     remaining[0] -= 1
-    cond[0] = wp.int32(refresh[0] != 0 and remaining[0] > 0 and status[_REFRESH] == 0)
+    cond[0] = wp.int32((refresh[0] != 0 or again[0] != 0) and remaining[0] > 0 and status[_REFRESH] == 0)
 
 
 class IterationGraph:
@@ -203,6 +204,11 @@ class IterationGraph:
             self.pred_target = torch.empty_like(state.positions)
             self.pred_remaining_wp = wp.from_torch(self.pred_remaining)
             self.pred_cond_wp = wp.from_torch(self.pred_cond)
+            # Squishy Studio (PATCHES.md): a DAT may give the cap of the rounds (``predictor_rounds``) and a
+            # flag that asks for one more round (``again``, int32[1]). Without them: 8 rounds, as upstream.
+            self.pred_rounds = int(getattr(solver.dat, "predictor_rounds", 8))
+            again = getattr(solver.dat, "again", None)
+            self.pred_again = torch.zeros_like(self.condition) if again is None else again
         else:
             self.pred_target = None
 
@@ -426,7 +432,7 @@ class IterationGraph:
                 target[:, 1] -= solver.model.config.gravity * (dt * dt)
             self.pred_target.copy_(solver.constrain(target, control))
             state.candidate.copy_(state.positions)
-            self.pred_remaining.fill_(8)
+            self.pred_remaining.fill_(self.pred_rounds)
             self.pred_cond.fill_(1)
             wp.capture_while(self.pred_cond_wp, self._predictor_step)
         else:
@@ -452,6 +458,7 @@ class IterationGraph:
                 self.pred_remaining_wp,
                 self.status_wp,
                 self.pred_cond_wp,
+                wp.from_torch(self.pred_again),
             ],
         )
 
