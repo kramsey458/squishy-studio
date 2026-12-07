@@ -45,6 +45,7 @@ from .economy import (
     ForceSample,
     classify_party,
 )
+from .limits import SAFETY_SPEED_MS, SAFETY_STRETCH_M, boost_past_sane
 from .prop_throw import CHARGED_SPEED_CAP, HOLD_RADIUS_M, PropThrow, hello_info, launch_speed
 from .protocol import (
     ALL_PRESETS,
@@ -98,6 +99,14 @@ TOY_UNSUPPORTED_TOOLS = frozenset({15, 17})
 TOY_TOOLS: tuple[dict[str, Any], ...] = tuple(
     t for t in ALL_TOOLS if int(t["id"]) not in TOY_UNSUPPORTED_TOOLS
 )
+
+# No felt caps in the play room (docs/MVP.md, server/limits.py). A hand speed is
+# as before up to its "sane" speed, then it grows fast with no ceiling.
+HAND_SANE_MS = 12.0  # the hand's fling of a prop or of Boop (the old cap was 15 m/s)
+HAND_GAIN_MS = 4.0
+SLAP_SANE_MS = 14.5  # the old cap of the Slap
+SLAP_GAIN_MS = 6.0
+BAT_OMEGA_SAFETY = 160.0  # rad/s, the bat's swing (the old cap was 18 rad/s)
 
 # Material preset dynamics parameters — designed from physical wobble frequency,
 # exact 10%-envelope ring time (2.0 / 1.0 / 0.6 / 0.2 s), Poisson bulge coupling,
@@ -1350,10 +1359,10 @@ class ToyBackend(PhysicsBackend):
                 vel_last = (p1 - p_prev) / float(dt_last)
                 if float(np.linalg.norm(vel_last)) > float(np.linalg.norm(vel)) * 1.15:
                     vel = 0.35 * vel + 0.65 * vel_last
+        # No felt cap (docs/MVP.md): a fast swipe goes far past the old 15 m/s (server/limits.py)
         sp = float(np.linalg.norm(vel))
-        cap = self._caps.speed_cap
-        if sp > cap:
-            vel = vel * (cap / sp)
+        if sp > 1e-6:
+            vel = vel * (boost_past_sane(sp, HAND_SANE_MS, HAND_GAIN_MS) / sp)
         return vel.astype(np.float32)
 
     def _update_pointer_vel(self, inp: ValidatedInput) -> tuple[np.ndarray, float]:
@@ -1438,9 +1447,9 @@ class ToyBackend(PhysicsBackend):
             gain = 1.0 + 0.35 * min(1.0, (sp - 1.0) / 4.0)
             vel = vel * gain
             sp *= gain
-        cap = self._caps.speed_cap
-        if sp > cap and sp > 1e-6:
-            vel = vel * (cap / sp)
+        # No felt cap (docs/MVP.md): a fast flick throws Boop far past the old 15 m/s
+        if sp > 1e-6:
+            vel = vel * (boost_past_sane(sp, HAND_SANE_MS, HAND_GAIN_MS) / sp)
         return vel.astype(np.float32)
 
     def _apply_poke_impulse(
@@ -1461,7 +1470,8 @@ class ToyBackend(PhysicsBackend):
             poke_speed = 3.32
         else:
             eff_ptr_speed = ptr_speed
-            poke_speed = min(14.5, 1.35 + 1.32 * eff_ptr_speed)
+            # No felt cap (docs/MVP.md): past 14.5 m/s a faster swipe slaps much harder
+            poke_speed = boost_past_sane(1.35 + 1.32 * eff_ptr_speed, SLAP_SANE_MS, SLAP_GAIN_MS)
         if ptr_speed >= 0.35:
             p_dir = (ptr_vel / ptr_speed).astype(np.float32)
             # Directional strike follows the player's actual swipe vector (< 2 deg error across all 8 directions)
@@ -1572,8 +1582,8 @@ class ToyBackend(PhysicsBackend):
         p_pos = np.asarray(pos if pos is not None else [0.3, 0.4, 0.05], dtype=np.float32).copy()
         p_vel = np.asarray(vel if vel is not None else [0.0, 0.0, 0.0], dtype=np.float32).copy()
         sp = float(np.linalg.norm(p_vel))
-        if sp > self._caps.speed_cap:
-            p_vel *= self._caps.speed_cap / sp
+        if sp > SAFETY_SPEED_MS:
+            p_vel *= SAFETY_SPEED_MS / sp
 
         if orient is not None and len(orient) == 4:
             q = np.asarray(orient, dtype=np.float32)
@@ -2158,7 +2168,7 @@ class ToyBackend(PhysicsBackend):
                     dt_tick = max(1.0 / self._caps.tick_hz, self._last_tick_dt)
                     delta = tgt - pin.target
                     dlen = float(np.linalg.norm(delta))
-                    max_step = 7.5 * dt_tick
+                    max_step = SAFETY_SPEED_MS * dt_tick  # no felt cap on the nail drag (docs/MVP.md)
                     if dlen > max_step:
                         delta = delta * (max_step / dlen)
                     if dlen > 0.008:
@@ -2201,7 +2211,7 @@ class ToyBackend(PhysicsBackend):
                         raw_delta = tgt - ps.pos
                         follow_alpha = 0.68
                         delta = raw_delta * np.float32(follow_alpha)
-                        max_step = self._caps.speed_cap * 1.45 * dt_tick
+                        max_step = SAFETY_SPEED_MS * dt_tick  # no felt cap on the bat (docs/MVP.md)
                         dlen = float(np.linalg.norm(delta))
                         if dlen > max_step:
                             delta = delta * (max_step / dlen)
@@ -2223,9 +2233,9 @@ class ToyBackend(PhysicsBackend):
                                 math.sin(target_ang - self._bat_angle),
                                 math.cos(target_ang - self._bat_angle),
                             )
-                            swing_gain = min(18.0, 6.0 + sv_xy * 2.2)
+                            swing_gain = min(BAT_OMEGA_SAFETY, 6.0 + sv_xy * 2.2)
                             self._bat_omega_z = float(
-                                max(-18.0, min(18.0, diff_a * swing_gain))
+                                max(-BAT_OMEGA_SAFETY, min(BAT_OMEGA_SAFETY, diff_a * swing_gain))
                             )
                         else:
                             # Gently relax back toward ready stance when held still
@@ -2242,7 +2252,7 @@ class ToyBackend(PhysicsBackend):
                         ps.omega = np.array([0.0, 0.0, self._bat_omega_z], dtype=np.float32)
                     else:
                         delta = tgt - ps.pos
-                        max_step = self._caps.speed_cap * 0.9 * dt_tick
+                        max_step = SAFETY_SPEED_MS * dt_tick  # no felt cap on a held prop (docs/MVP.md)
                         dlen = float(np.linalg.norm(delta))
                         if dlen > max_step:
                             delta = delta * (max_step / dlen)
@@ -2378,6 +2388,8 @@ class ToyBackend(PhysicsBackend):
                         ps.omega = (spin * 4.5).astype(np.float32)
                 else:
                     ps.vel = drag_vel
+                    if drag_sp > self._caps.speed_cap:
+                        self._throw.fast_caps[int(ps.prop_id)] = min(SAFETY_SPEED_MS, drag_sp + 0.5)
                 ps.asleep = False
                 self._held_prop_id = None
                 self._held_prop_spawn_fresh = False
@@ -2538,17 +2550,18 @@ class ToyBackend(PhysicsBackend):
             lo = self._room_min + np.float32(r_in + 0.005)
             hi = self._room_max - np.float32(r_in + 0.005)
             pos_clamped = np.minimum(np.maximum(pos_arr, lo), hi).astype(np.float32)
+            # No felt cap (docs/MVP.md): a long pull goes far past the old full-charge speed
             max_sp = float(launch_speed(kind, 1.0))
             sp = float(np.linalg.norm(vel_arr))
-            if sp > max_sp and sp > 1e-6:
-                vel_arr = (vel_arr * (max_sp / sp)).astype(np.float32)
-                sp = max_sp
+            if sp > SAFETY_SPEED_MS and sp > 1e-6:
+                vel_arr = (vel_arr * (SAFETY_SPEED_MS / sp)).astype(np.float32)
+                sp = SAFETY_SPEED_MS
             pid = self._spawn_prop(kind=kind, pos=pos_clamped, vel=vel_arr, held=False, kinematic=False)
             if pid is None:
                 return CommandOutcome(ok=False, error="range")
             ps = self._props[pid]
             if sp > self._caps.speed_cap:
-                self._throw.fast_caps[int(pid)] = min(CHARGED_SPEED_CAP, sp + 0.5)
+                self._throw.fast_caps[int(pid)] = min(SAFETY_SPEED_MS, sp + 0.5)
             if sp > 0.5:
                 v_dir = vel_arr / sp
                 spin_axis = np.cross(np.array([0.0, 1.0, 0.0], dtype=np.float32), v_dir)
@@ -2648,8 +2661,8 @@ class ToyBackend(PhysicsBackend):
             p_world = np.asarray(pos_arg, dtype=np.float32)
             v_world = np.asarray(vel_arg, dtype=np.float32)
             sp = float(np.linalg.norm(v_world))
-            if sp > self._caps.speed_cap:
-                v_world = v_world * (self._caps.speed_cap / sp)
+            if sp > SAFETY_SPEED_MS:
+                v_world = v_world * (SAFETY_SPEED_MS / sp)
             if rest_flag:
                 b.pos = (asset.tet_verts @ R.T + p_world[None, :]).astype(np.float32)
             else:
@@ -2689,8 +2702,8 @@ class ToyBackend(PhysicsBackend):
                 return CommandOutcome(ok=False, error="range")
             v = np.asarray(vel_arg, dtype=np.float32)
             sp = float(np.linalg.norm(v))
-            if sp > self._caps.speed_cap:
-                v = v * (self._caps.speed_cap / sp)
+            if sp > SAFETY_SPEED_MS:
+                v = v * (SAFETY_SPEED_MS / sp)
             self._bodies[bid].vel[:] = v[None, :]
             self._bodies[bid].dazed_timer = max(self._bodies[bid].dazed_timer, 0.4)
             self._last_external_action_time = self._last_sim_time
@@ -3650,9 +3663,9 @@ class ToyBackend(PhysicsBackend):
                 self._perform_rollback(cause=2, current_frame=frame)
                 break
             max_abs_v = float(np.max(np.abs(b.vel)))
-            if max_abs_v * 1.7321 > self._caps.speed_cap * 2.5:
+            if max_abs_v * 1.7321 > SAFETY_SPEED_MS * 1.5:
                 max_v = float(np.sqrt(np.einsum("ij,ij->i", b.vel, b.vel).max()))
-                if max_v > self._caps.speed_cap * 2.5:
+                if max_v > SAFETY_SPEED_MS * 1.5:
                     self._perform_rollback(cause=3, current_frame=frame)
                     break
         else:
@@ -3998,7 +4011,7 @@ class ToyBackend(PhysicsBackend):
                 ps.vel *= 0.9985 ** dt_ratio
                 ps.omega *= 0.995 ** dt_ratio
             sp = float(np.linalg.norm(ps.vel))
-            cap = self._throw.cap_for(ps, sp, self._caps.speed_cap)  # a charged prop has its own cap
+            cap = self._throw.cap_for(ps, sp, self._caps.speed_cap)  # a launched prop: a cap that only goes down
             if sp > cap:
                 ps.vel *= cap / sp
             ps.pos += ps.vel * dt
@@ -4089,8 +4102,8 @@ class ToyBackend(PhysicsBackend):
                             -vn,
                             True,
                         )
-        if self._throw.fast_caps:
-            self._throw.keep_in_room(props_list, self._room_min, self._room_max)
+        # Any prop may be fast now (no felt cap): every free prop stays in the room box
+        self._throw.keep_in_room(props_list, self._room_min, self._room_max)
 
     def _step_soft_body(
         self,
@@ -4200,7 +4213,7 @@ class ToyBackend(PhysicsBackend):
             cur_pt = pos[g.tet_vert]
             pull = g.target - cur_pt
             # Gentle & precise when moving slow; furious yank/shake power when moving fast!
-            c_spd = min(14.0, g.cursor_speed)
+            c_spd = min(SAFETY_SPEED_MS, g.cursor_speed)  # no felt cap (docs/MVP.md; was 14 m/s)
             speed_boost = 1.0 + 0.55 * c_spd
             k_grab = 380.0 * speed_boost * force_scale
             c_grab = 24.0 * (1.0 + 0.25 * c_spd)
@@ -4788,8 +4801,9 @@ class ToyBackend(PhysicsBackend):
             np.subtract(pos, centers[n_p][None, :], out=err)
             vel += err @ skew_T_s
 
-        # Fast-path safety velocity cap (zero-alloc min/max check skips einsum 99% of substeps!)
-        v_lim = self._caps.speed_cap * 1.40
+        # The one safety limit on a vertex speed (server/limits.py; was 1.4 x 15 = 21 m/s, a felt cap).
+        # The zero-alloc min/max check skips the einsum on almost every substep.
+        v_lim = SAFETY_SPEED_MS
         v_lim_axis = v_lim * 0.577
         if float(vel.max()) > v_lim_axis or float(vel.min()) < -v_lim_axis:
             speed2 = np.einsum("ij,ij->i", vel, vel)

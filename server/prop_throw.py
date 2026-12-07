@@ -14,9 +14,10 @@ the release, and measures the hold itself):
 The hold time is counted in server ticks (game time over the time scale, so
 real seconds also in slow motion). A command-log replay gives the same throw.
 
-A charged prop may fly faster than the normal speed cap. Its own cap starts
-at its launch speed and only goes down while it flies. At such a speed a prop
-moves more than its radius in one substep, so its path in each substep is
+A launched prop (charged, slingshot or flung) may fly at any speed up to the
+safety limit (server/limits.py). Its own cap starts at its launch speed and
+only goes down while it flies. Any prop faster than ``SWEEP_FROM_MS`` moves
+about its radius or more in one substep, so its path in each substep is
 tested against Boop's vertices before the discrete contact test: the exact
 time of first touch for a sphere and for a box. The prop is put back to that
 point plus a small skin, and the discrete test then makes the contact. The
@@ -35,6 +36,7 @@ from typing import Any
 
 import numpy as np
 
+from .limits import SAFETY_SPEED_MS, SANE_SPEED_MS
 from .protocol import MARKER_CHARGE, MarkerRecord
 
 # Prop kind -> (tool id, launch speed at charge 0, launch speed at charge 1), m/s.
@@ -55,9 +57,12 @@ CHARGED_THROW: dict[str, Any] = {
     # The pointer must stay this near the press point, on the drag plane through
     # the prop (the plane that faces the camera). Also the tap and fling split.
     "hold_radius_m": 0.06,
-    # The highest speed a charged prop may have, m/s. The normal cap
-    # (HELLO.speed_cap) holds for every other prop and every fling.
-    "speed_cap": 32.0,
+    # The highest speed of a thrown prop, m/s: the one safety limit of the play
+    # room (server/limits.py). There is no felt cap: a long slingshot pull goes
+    # past "at_full" with no ceiling that a player can reach (docs/MVP.md).
+    "speed_cap": SAFETY_SPEED_MS,
+    # Past this speed a throw is absurd: the aim arrow shows the danger.
+    "sane_speed": SANE_SPEED_MS,
     # Launch speed is linear in the charge: at_zero + (at_full - at_zero) * charge.
     "props": [
         {"kind": k, "tool": t, "at_zero": v0, "at_full": v1}
@@ -74,6 +79,9 @@ RAMP_S: float = float(CHARGED_THROW["ramp_s"])
 HOLD_RADIUS_M: float = float(CHARGED_THROW["hold_radius_m"])
 CHARGED_SPEED_CAP: float = float(CHARGED_THROW["speed_cap"])
 SKIN: float = float(CHARGED_THROW["skin"])
+# A prop faster than this gets the swept contact in each substep (m/s): the
+# smallest prop (radius 0.06 m) moves 0.03 m, half its radius, in a 1/300 s substep.
+SWEEP_FROM_MS: float = 9.0
 # A vertex this near the aimed point anchors the aim to Boop's body.
 _ANCHOR_DIST = 0.04
 
@@ -434,18 +442,24 @@ class PropThrow:
 
     # -- fast props in flight ----------------------------------------------
 
-    def cap_for(self, ps: Any, sp: float, normal_cap: float) -> float:
-        """Speed cap of this prop in this substep; records its start for the sweep."""
+    def cap_for(self, ps: Any, sp: float, launch_floor: float) -> float:
+        """Speed cap of this prop in this substep; records its start for the sweep.
+
+        A prop launched faster than ``launch_floor`` keeps a cap that only goes
+        down until it is slower than ``launch_floor``. Every other prop has the
+        safety limit as its cap (no felt cap, docs/MVP.md).
+        """
         pid = int(ps.prop_id)
+        if sp > SWEEP_FROM_MS:
+            self.sweep_start[pid] = ps.pos.copy()
         cap = self.fast_caps.get(pid)
         if cap is None:
-            return normal_cap
-        if sp <= normal_cap:
+            return SAFETY_SPEED_MS
+        if sp <= launch_floor:
             del self.fast_caps[pid]
-            return normal_cap
-        # The cap only goes down: a charged prop never gains speed over its launch.
+            return SAFETY_SPEED_MS
+        # The cap only goes down: a launched prop never gains speed over its launch.
         self.fast_caps[pid] = min(cap, sp + 0.5)
-        self.sweep_start[pid] = ps.pos.copy()
         return cap
 
     def keep_in_room(self, props: list[Any], room_min: np.ndarray, room_max: np.ndarray) -> None:

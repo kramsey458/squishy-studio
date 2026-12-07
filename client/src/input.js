@@ -23,6 +23,10 @@ import {
   stepTwoFingerSession,
   traceBallisticHitOnBoop,
   chargeRingStyle,
+  boostPastSane,
+  getThrowLimits,
+  throwDangerStyle,
+  trembleOffset,
 } from "./controls_logic.js";
 import { PseudoHapticsController } from "./pseudo_haptics.js";
 import {
@@ -893,13 +897,19 @@ export class InputController {
     const anchorSp = launch.mode === "side_slingshot" ? startSp : pressSp;
 
     ctx.save();
-    // Color ramps cool blue -> amber -> red with charge (0..1)
+    // Color ramps cool blue -> amber -> red with charge (0..1). Past the sane
+    // speed (no felt cap) it goes on to violet, the lines get thicker and the
+    // aim itself trembles: the danger shows with no text, and the camera stays still.
     const hue = Math.round(215 - 210 * launch.charge);
+    const reduceMotion = Boolean(globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+    const danger = launch.cancelled ? throwDangerStyle(0) : throwDangerStyle(launch.danger || 0, reduceMotion);
+    const nowMs = performance.now();
+    const jig = (i) => trembleOffset(i, nowMs, danger.tremblePx);
     const accent = launch.cancelled
       ? "#64748b"
       : launch.mode === "tap"
       ? "#2563eb"
-      : `hsl(${hue}, 90%, ${launch.charge >= 0.99 ? 46 : 50}%)`;
+      : danger.color || `hsl(${hue}, 90%, ${launch.charge >= 0.99 ? 46 : 50}%)`;
 
     // 1. Slingshot pull-back elastic band (from start anchor to finger/handle)
     const pullDist = Math.hypot(anchorSp.x - curSp.x, anchorSp.y - curSp.y);
@@ -931,16 +941,17 @@ export class InputController {
       for (let i = 0; i < trace.points.length; i++) {
         const p = trace.points[i];
         const sp = this.scene.projectToScreen(p[0], p[1], p[2]);
+        const [jx, jy] = i === 0 ? [0, 0] : jig(i);
         if (i === 0) ctx.moveTo(sp.x, sp.y);
-        else ctx.lineTo(sp.x, sp.y);
+        else ctx.lineTo(sp.x + jx, sp.y + jy);
       }
       ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
-      ctx.lineWidth = 4.6;
+      ctx.lineWidth = 4.6 * danger.widthScale;
       ctx.lineCap = "round";
       ctx.setLineDash([7, 7]);
       ctx.stroke();
       ctx.strokeStyle = accent;
-      ctx.lineWidth = 2.6;
+      ctx.lineWidth = 2.6 * danger.widthScale;
       ctx.stroke();
       ctx.setLineDash([]);
 
@@ -953,21 +964,22 @@ export class InputController {
           const ux = dx / dn;
           const uy = dy / dn;
           const arrowLen = Math.min(130, Math.max(32, dn * 0.92));
-          const tipX = startSp.x + ux * arrowLen;
-          const tipY = startSp.y + uy * arrowLen;
+          const [tjx, tjy] = jig(99);
+          const tipX = startSp.x + ux * arrowLen + tjx;
+          const tipY = startSp.y + uy * arrowLen + tjy;
           ctx.beginPath();
           ctx.moveTo(startSp.x, startSp.y);
           ctx.lineTo(tipX, tipY);
           ctx.strokeStyle = "rgba(255, 255, 255, 0.94)";
-          ctx.lineWidth = 6.5;
+          ctx.lineWidth = 6.5 * danger.widthScale;
           ctx.lineCap = "round";
           ctx.stroke();
           ctx.strokeStyle = accent;
-          ctx.lineWidth = 3.8;
+          ctx.lineWidth = 3.8 * danger.widthScale;
           ctx.stroke();
 
           // Arrowhead
-          const headLen = 13;
+          const headLen = 13 * Math.sqrt(danger.widthScale);
           const ang = Math.atan2(uy, ux);
           ctx.beginPath();
           ctx.moveTo(tipX, tipY);
@@ -982,18 +994,20 @@ export class InputController {
         }
       } else if (launch.mode === "front_slingshot" && launch.aimWorld) {
         // Front-into-screen power ring around aimed point on Boop
-        const aimSp = this.scene.projectToScreen(launch.aimWorld[0], launch.aimWorld[1], launch.aimWorld[2]);
+        const aimSp0 = this.scene.projectToScreen(launch.aimWorld[0], launch.aimWorld[1], launch.aimWorld[2]);
+        const [rjx, rjy] = jig(77);
+        const aimSp = { x: aimSp0.x + rjx, y: aimSp0.y + rjy };
         const r = 24;
         ctx.beginPath();
         ctx.arc(aimSp.x, aimSp.y, r, 0, Math.PI * 2);
         ctx.strokeStyle = "rgba(15, 23, 42, 0.30)";
-        ctx.lineWidth = 7;
+        ctx.lineWidth = 7 * danger.widthScale;
         ctx.stroke();
         if (launch.charge > 0.005) {
           ctx.beginPath();
           ctx.arc(aimSp.x, aimSp.y, r, -Math.PI / 2, -Math.PI / 2 + launch.charge * Math.PI * 2);
           ctx.strokeStyle = accent;
-          ctx.lineWidth = 5;
+          ctx.lineWidth = 5 * danger.widthScale;
           ctx.lineCap = "round";
           ctx.stroke();
         }
@@ -1037,8 +1051,6 @@ export class InputController {
       ? "Let go to cancel"
       : launch.mode === "tap"
       ? `${speedInt} m/s · Pull to aim`
-      : launch.charge >= 0.99
-      ? `${speedInt} m/s · MAX`
       : `${speedInt} m/s`;
     ctx.font = "700 13px system-ui, -apple-system, 'Segoe UI', sans-serif";
     const textW = ctx.measureText(label).width;
@@ -1519,7 +1531,7 @@ export class InputController {
     const grav = snap.gravity || [0, -9.81, 0];
     const propR = PROP_RADII[this.activeTool] ?? 0.065;
     const launchSpeed = PROP_THROW_SPEEDS[this.activeTool] ?? 5.8;
-    const speedCap = this.state.hello?.speed_cap || 8.5;
+    const { safety: throwSafety } = getThrowLimits(this.state.hello?.charged_throw || null);
 
     const heldProp = isActing
       ? (this.state.interpProps || []).find((p) => (p.flags & PROP_FLAG.HELD) !== 0)
@@ -1543,8 +1555,10 @@ export class InputController {
       let vy = (latest.pos[1] - oldest.pos[1]) / dtSec;
       let vz = (latest.pos[2] - oldest.pos[2]) / dtSec;
       const sp = Math.hypot(vx, vy, vz);
-      if (sp > speedCap) {
-        const s = speedCap / sp;
+      // The server boosts a fast fling past the sane hand speed (no felt cap).
+      const boosted = boostPastSane(sp, undefined, undefined, throwSafety);
+      if (sp > 1e-6 && boosted !== sp) {
+        const s = boosted / sp;
         vx *= s;
         vy *= s;
         vz *= s;
@@ -1578,7 +1592,7 @@ export class InputController {
       startPos = heldProp
         ? [heldProp.pos[0], heldProp.pos[1], heldProp.pos[2]]
         : computeCameraSideSpawnPoint(ray.origin, ray.dir, targetWorld, propR, roomMin, roomMax);
-      vel = computeTapThrowVelocity(startPos, targetWorld, grav, launchSpeed, speedCap);
+      vel = computeTapThrowVelocity(startPos, targetWorld, grav, launchSpeed, throwSafety);
       const dist = Math.hypot(
         targetWorld[0] - startPos[0],
         targetWorld[1] - startPos[1],

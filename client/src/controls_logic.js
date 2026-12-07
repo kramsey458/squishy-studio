@@ -761,13 +761,99 @@ export function chargeRingStyle(charge, speedMps) {
 }
 
 export const SLINGSHOT_PULL_MIN_PX = 16;
+// The full pull of before. A pull past it has no felt ceiling (docs/MVP.md, the
+// play room has no caps): the speed grows by e for each SLINGSHOT_OVER_PX more,
+// up to the one safety limit of the server.
 export const SLINGSHOT_PULL_MAX_PX = 148;
+export const SLINGSHOT_OVER_PX = 85;
 export const SLINGSHOT_CANCEL_PX = 14;
 export const SLINGSHOT_SPEEDS = Object.freeze({
   3: Object.freeze([6.2, 30.0]), // ball
   4: Object.freeze([5.4, 26.0]), // crate
   5: Object.freeze([5.8, 32.0]), // bowling_ball
 });
+// Fallbacks of HELLO.charged_throw.sane_speed and .speed_cap (server/limits.py).
+export const SANE_SPEED_MS = 32.0;
+export const SAFETY_SPEED_MS = 400.0;
+// The hand's fling has no felt cap either (server/toy_backend.py HAND_SANE_MS,
+// HAND_GAIN_MS): these mirror it for the preview arc only.
+export const HAND_SANE_MS = 12.0;
+export const HAND_GAIN_MS = 4.0;
+
+/**
+ * The sane speed and the safety limit of a throw (m/s), from HELLO.charged_throw.
+ * @param {object | null | undefined} chargedThrow
+ * @returns {{sane: number, safety: number}}
+ */
+export function getThrowLimits(chargedThrow = null) {
+  const sane = Number(chargedThrow?.sane_speed);
+  const safety = Number(chargedThrow?.speed_cap);
+  const s = Number.isFinite(sane) && sane > 0 ? sane : SANE_SPEED_MS;
+  const cap = Number.isFinite(safety) && safety > s ? safety : SAFETY_SPEED_MS;
+  return { sane: s, safety: cap };
+}
+
+/**
+ * How far past the sane speed a throw is: 0 at or below `sane`, 1 at the safety limit (log scale).
+ * @param {number} speed
+ * @param {number} sane
+ * @param {number} safety
+ */
+export function throwDanger(speed, sane = SANE_SPEED_MS, safety = SAFETY_SPEED_MS) {
+  const s = Number(speed);
+  if (!Number.isFinite(s) || s <= sane || safety <= sane) return 0;
+  return Math.max(0, Math.min(1, Math.log(s / sane) / Math.log(safety / sane)));
+}
+
+/**
+ * A hand speed with no felt ceiling, as the server makes it (server/limits.py boost_past_sane).
+ * @param {number} speed
+ * @param {number} sane
+ * @param {number} gain
+ * @param {number} safety
+ */
+export function boostPastSane(speed, sane = HAND_SANE_MS, gain = HAND_GAIN_MS, safety = SAFETY_SPEED_MS) {
+  const s = Number(speed);
+  if (!Number.isFinite(s) || s <= 0) return 0;
+  if (s <= sane) return s;
+  const x = s - sane;
+  return Math.min(safety, sane + x * (1 + x / Math.max(1e-6, gain)));
+}
+
+/**
+ * How the aim shows a throw past the sane speed, with no text: the colour goes
+ * from red to violet, the lines get thicker, and the arrow itself trembles.
+ * The camera never moves. Under reduced motion the arrow does not tremble.
+ * @param {number} danger 0 to 1 (throwDanger)
+ * @param {boolean} reducedMotion
+ * @returns {{color: string | null, widthScale: number, tremblePx: number}}
+ */
+export function throwDangerStyle(danger, reducedMotion = false) {
+  const d = Number.isFinite(danger) ? Math.max(0, Math.min(1, danger)) : 0;
+  if (d <= 0) return { color: null, widthScale: 1, tremblePx: 0 };
+  const hue = Math.round(360 - 72 * d) % 360;
+  return {
+    color: `hsl(${hue}, 95%, ${Math.round(50 + 6 * d)}%)`,
+    widthScale: 1 + 1.6 * d,
+    tremblePx: reducedMotion ? 0 : 0.8 + 3.2 * d,
+  };
+}
+
+/**
+ * The tremble of point `i` of the aim at time `tMs`: a small offset (px) that never repeats in step.
+ * @param {number} i
+ * @param {number} tMs
+ * @param {number} amp
+ * @returns {[number, number]}
+ */
+export function trembleOffset(i, tMs, amp) {
+  if (!(amp > 0)) return [0, 0];
+  const t = tMs * 0.001;
+  return [
+    amp * Math.sin(t * 53.0 + i * 1.7) * Math.cos(t * 17.0 + i * 0.6),
+    amp * Math.sin(t * 47.0 + i * 2.3 + 1.1) * Math.cos(t * 23.0 + i * 0.9),
+  ];
+}
 
 /**
  * Resolve [v0, vMax] speed bounds (m/s) for a prop tool id, reading HELLO.charged_throw when available.
@@ -851,6 +937,7 @@ export function computeSlingshotLaunch({
   chargedThrow = null,
 }) {
   const [v0, vFull] = getSlingshotSpeedRange(toolId, chargedThrow);
+  const { sane, safety } = getThrowLimits(chargedThrow);
   const dx = pressX - curX;
   const dy = pressY - curY;
   const pullPx = Math.hypot(dx, dy);
@@ -873,6 +960,7 @@ export function computeSlingshotLaunch({
       cancelled: true,
       charge: 0,
       speed: 0,
+      danger: 0,
       pullPx,
       startPos: clampStart(pressedOnBoop ? camSideStart : startWorld),
       vel: [0, 0, 0],
@@ -888,6 +976,7 @@ export function computeSlingshotLaunch({
       cancelled: false,
       charge: 0,
       speed: Math.hypot(vel[0], vel[1], vel[2]),
+      danger: 0,
       pullPx,
       startPos,
       vel,
@@ -899,16 +988,21 @@ export function computeSlingshotLaunch({
     0,
     Math.min(1, (pullPx - SLINGSHOT_PULL_MIN_PX) / Math.max(1, SLINGSHOT_PULL_MAX_PX - SLINGSHOT_PULL_MIN_PX))
   );
-  const speed = v0 + (vFull - v0) * charge;
+  // No felt ceiling: past the full pull of before, the speed keeps growing, fast.
+  const overPx = Math.max(0, pullPx - SLINGSHOT_PULL_MAX_PX);
+  const speed =
+    overPx > 0 ? Math.min(safety, vFull * Math.exp(overPx / SLINGSHOT_OVER_PX)) : v0 + (vFull - v0) * charge;
+  const danger = throwDanger(speed, sane, safety);
 
   if (pressedOnBoop) {
     const startPos = clampStart(camSideStart);
-    const vel = computeGravityCompensatedVel(startPos, aimWorld, speed, gravity, vFull);
+    const vel = computeGravityCompensatedVel(startPos, aimWorld, speed, gravity, safety);
     return {
       mode: "front_slingshot",
       cancelled: false,
       charge,
       speed: Math.hypot(vel[0], vel[1], vel[2]),
+      danger,
       pullPx,
       startPos,
       vel,
@@ -940,6 +1034,7 @@ export function computeSlingshotLaunch({
     cancelled: false,
     charge,
     speed,
+    danger,
     pullPx,
     startPos,
     vel,

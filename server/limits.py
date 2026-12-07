@@ -1,0 +1,52 @@
+"""The play room's limits: no felt caps, one safety limit (docs/MVP.md).
+
+The owner (2026-12-07): "no caps on ball/throwing etc it feels lame i want the
+absurdity to be felt and experienced", and "for the rest of the tools in
+general defy the limits the absurdity is the fun".
+
+So no tool of the play room has a ceiling that a player can reach in normal
+play. A long slingshot pull or a fast swipe goes far past 30 m/s. One internal
+safety limit stays, very high, so that a number never becomes NaN. Its value
+comes from a measurement of the CPU stand-in (tests/server/measure_absurd.py).
+
+Pure module. No I/O.
+"""
+from __future__ import annotations
+
+import math
+
+# The one internal safety limit on any speed in the room (props, Boop's
+# vertices, the hand, the bat), m/s. Measured: see SAFETY_NOTE.
+SAFETY_SPEED_MS: float = 400.0
+SAFETY_NOTE = "set from tests/server/measure_absurd.py (the stand-in's break speed)"
+
+# Past this speed a throw is "absurd": the aim arrow shows the danger. It is
+# the full-pull speed of before (the old cap of the bowling ball).
+SANE_SPEED_MS: float = 32.0
+
+# A rip-out of a nail and the stretch before it: the safety limit of the
+# stretch, m (the room is 2.4 m wide, so this is never reached in play).
+SAFETY_STRETCH_M: float = 6.0
+
+
+def clamp_speed(speed: float, limit: float = SAFETY_SPEED_MS) -> float:
+    """A finite speed no larger than the safety limit (NaN and inf give 0 and the limit)."""
+    s = float(speed)
+    if math.isnan(s) or s <= 0.0:
+        return 0.0
+    return min(s, float(limit))
+
+
+def boost_past_sane(speed: float, sane: float, gain: float) -> float:
+    """A hand speed with no ceiling: unchanged up to ``sane``, then it grows fast.
+
+    Past ``sane`` the excess grows quadratically: ``sane + x * (1 + x / gain)``
+    with ``x = speed - sane``. A fast swipe so goes far past the old caps
+    (with sane 12 and gain 4: 20 m/s gives 36, 30 gives 111, 40 gives 236),
+    and a slow hand is as before. The result never passes the safety limit.
+    """
+    s = clamp_speed(speed, math.inf)
+    if s <= sane:
+        return s
+    x = s - sane
+    return clamp_speed(sane + x * (1.0 + x / max(1e-6, gain)))
