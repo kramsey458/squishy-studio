@@ -63,6 +63,7 @@ export class HudController {
    *   onToggleDebug: (on: boolean) => void,
    *   onAudioToggleMute?: () => void,
    *   onAudioVolume?: (vol: number) => void,
+   *   onAudioMoreSounds?: (on: boolean) => void,
    *   onAudioUnlock?: () => void,
    *   onTakeControl: () => void,
    *   onRetry: () => void,
@@ -123,6 +124,7 @@ export class HudController {
     this.setAudioMuteBtn = document.getElementById("set-audio-mute");
     this.setAudioVolumeSlider = document.getElementById("set-audio-volume");
     this.setAudioValEl = document.getElementById("set-audio-val");
+    this.setAudioMoreCheck = document.getElementById("set-audio-more");
 
     this.feelIntensitySlider = document.getElementById("set-feel-intensity");
     this.feelValEl = document.getElementById("set-feel-val");
@@ -392,6 +394,10 @@ export class HudController {
     this.setAudioMuteBtn?.addEventListener("click", onMute);
     this.audioVolumeSlider?.addEventListener("input", onVol);
     this.setAudioVolumeSlider?.addEventListener("input", onVol);
+    this.setAudioMoreCheck?.addEventListener("change", (ev) => {
+      this.cb.onAudioUnlock?.();
+      this.cb.onAudioMoreSounds?.(Boolean(ev.target.checked));
+    });
     this.audioUnlockHint?.addEventListener("click", () => {
       this.cb.onAudioUnlock?.();
     });
@@ -430,7 +436,7 @@ export class HudController {
 
   /**
    * Update sound mute button, volume sliders, and autoplay unlock hint.
-   * @param {{ unlocked: boolean, muted: boolean, volume: number }} info
+   * @param {{ unlocked: boolean, muted: boolean, volume: number, extraSounds?: boolean }} info
    */
   applyAudioState(info) {
     if (!info) return;
@@ -465,6 +471,9 @@ export class HudController {
     }
     if (this.setAudioValEl) {
       this.setAudioValEl.textContent = info.muted ? "Muted" : `${pct}%`;
+    }
+    if (this.setAudioMoreCheck) {
+      this.setAudioMoreCheck.checked = Boolean(info.extraSounds);
     }
     if (this.audioUnlockHint) {
       this.audioUnlockHint.classList.toggle("hidden", info.unlocked);

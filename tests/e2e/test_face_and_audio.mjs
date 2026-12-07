@@ -353,9 +353,10 @@ test("SoundSynth graph, rate limiting, voice stealing, limiter curve, and WAV en
     assert.ok(PRESET_ACOUSTICS[p]);
   }
 
-  // Mock AudioContext test: trigger every event type across time
+  // Mock AudioContext test: trigger every event type across time ("More sounds" on, spaced
+  // so that the budget of 6 starts a second and the STATE spacing of 0.4 s let all through)
   const ctx = createMockAudioContext(44100);
-  const synth = new SoundSynth(ctx, { maxVoices: 6, volume: 0.8, muted: false });
+  const synth = new SoundSynth(ctx, { maxVoices: 6, volume: 0.8, muted: false, extraSounds: true });
 
   const events = [
     { type: EVENT_TYPE.IMPACT, body: 0, a: 0x30000000, b: 0x10000000, magnitude: 1.2, param: 3.0 },
@@ -379,12 +380,12 @@ test("SoundSynth graph, rate limiting, voice stealing, limiter curve, and WAV en
   for (let i = 0; i < events.length; i++) {
     const ok = synth.triggerEvent(events[i], i % 4, t);
     assert.equal(ok, true, `Expected event index ${i} (type ${events[i].type}) to trigger`);
-    t += 0.2;
+    t += 0.45;
   }
 
   // Rate limiting blocks immediate duplicate impact at same timestamp
-  const first = synth.triggerEvent(events[0], 1, 5.0);
-  const blocked = synth.triggerEvent(events[0], 1, 5.005);
+  const first = synth.triggerEvent(events[0], 1, 8.0);
+  const blocked = synth.triggerEvent(events[0], 1, 8.005);
   assert.equal(first, true);
   assert.equal(blocked, false);
   assert.ok(synth.rateLimitedCount >= 1);
@@ -392,15 +393,15 @@ test("SoundSynth graph, rate limiting, voice stealing, limiter curve, and WAV en
   // Voice stealing enforces hard cap (maxVoices = 6)
   synth.bypassRateLimit = true;
   for (let k = 0; k < 12; k++) {
-    synth.triggerEvent(events[0], k % 4, 6.0 + k * 0.001);
+    synth.triggerEvent(events[0], k % 4, 9.0 + k * 0.001);
   }
   assert.ok(synth.activeVoices.length <= 6);
   assert.ok(synth.voicesStolen >= 6);
 
-  // Stretch creak responds to tear_progress and silences at rest
-  synth.updateStretch(0.85, 1.2, 7.0);
+  // Stretch creak responds to a high, changing tear_progress and silences at rest
+  synth.updateStretch(0.85, 1.2, 10.0);
   assert.ok(synth._stretchNodes.noiseGain.gain.value > 0.05);
-  synth.updateStretch(0.0, 0.0, 7.5);
+  synth.updateStretch(0.0, 0.0, 10.5);
   assert.equal(synth._stretchNodes.noiseGain.gain.value, 0.0);
 
   // WAV encoder produces valid RIFF/WAVE header and exact byte size
@@ -416,7 +417,7 @@ test("SoundSynth graph, rate limiting, voice stealing, limiter curve, and WAV en
   // AudioManager works safely in headless Node (starts locked, respects mute/volume)
   const mgr = new AudioManager();
   assert.equal(mgr.unlocked, false);
-  assert.equal(AUDIO_STORAGE_KEY, "squishy_studio_audio_v1");
+  assert.equal(AUDIO_STORAGE_KEY, "squishy_studio_audio_v2");
   mgr.setVolume(0.4);
   assert.equal(mgr.volume, 0.4);
   mgr.toggleMute();

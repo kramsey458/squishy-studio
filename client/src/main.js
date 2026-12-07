@@ -222,6 +222,9 @@ hud = new HudController({
   onAudioVolume(vol) {
     audio.setVolume(vol);
   },
+  onAudioMoreSounds(on) {
+    audio.setExtraSounds(on);
+  },
   onAudioUnlock() {
     audio.unlockFromGesture();
   },
@@ -258,6 +261,7 @@ hud.applyAudioState({
   unlocked: audio.unlocked,
   muted: audio.muted,
   volume: audio.volume,
+  extraSounds: audio.extraSounds,
 });
 hud.applyTouchOrbitState(touchOrbitEnabled);
 

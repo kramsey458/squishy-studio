@@ -49,6 +49,8 @@ export class ModalSynth {
     this.gain = 0.92;
     this.baryGains = true;
     this.continuousContact = true;
+    /** Linear level of the sliding/rolling texture only (0..2) */
+    this.contactLevel = 1.0;
   }
 
   /**
@@ -167,6 +169,7 @@ export class ModalSynth {
       type: "set_options",
       baryGains: this.baryGains,
       continuousContact: this.continuousContact,
+      contactLevel: this.contactLevel,
     });
   }
 
@@ -246,16 +249,18 @@ export class ModalSynth {
 
   /**
    * Toggle Paper 15 options (barycentric gains, continuous contact, active mode budget).
-   * @param {{ baryGains?: boolean, continuousContact?: boolean, activeModes?: number }} opts
+   * @param {{ baryGains?: boolean, continuousContact?: boolean, activeModes?: number, contactLevel?: number }} opts
    */
   setOptions(opts = {}) {
     if (opts.baryGains !== undefined) this.baryGains = Boolean(opts.baryGains);
     if (opts.continuousContact !== undefined) this.continuousContact = Boolean(opts.continuousContact);
+    if (Number.isFinite(opts.contactLevel)) this.contactLevel = Math.max(0, Math.min(2, opts.contactLevel));
     this.node?.port.postMessage({
       type: "set_options",
       baryGains: this.baryGains,
       continuousContact: this.continuousContact,
       activeModes: opts.activeModes,
+      contactLevel: this.contactLevel,
     });
   }
 
@@ -334,6 +339,7 @@ export class ModalSynth {
     }
     dsp.baryGainsEnabled = this.baryGains;
     dsp.continuousContactEnabled = this.continuousContact;
+    dsp.contactLevel = this.contactLevel;
     dsp.setMaterial(this.presetId);
     dsp.setFrost(this.frost);
     dsp.setStretch(this.stretch);
