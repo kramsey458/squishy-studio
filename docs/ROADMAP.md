@@ -65,6 +65,27 @@ So the game is one loop on top of the matter:
 The game that inspired Boop is studied for why players returned to it. Boop
 builds on the idea and is never a copy of it.
 
+What the first pass of that study says (five videos, the game's pages, player
+threads; a larger study is running):
+
+- The loop of money for each hit and a shop with the next price in sight is
+  the core, in the maker's own words.
+- The buddy's mood is the strongest reason to return in what players write:
+  it is sad, it fears the pointer, it hides, it is happy when treated well.
+  Care sits beside violence, and players return for both. Boop's mind must
+  show in the first minute.
+- The safest way to earn was called boring, and players enjoyed finding
+  exploits. So: less pay for repetition, and a clever trick is a discovery
+  that pays well once.
+- Bought rule changes (low gravity and others) renewed the sandbox. In Boop
+  a player buys a law of physics: each law of the research track is content.
+- The sandbox ended when everything was bought. Depth must come from records,
+  discoveries and new laws.
+- Lost saves, ads, timers, paywalls and a forced connection made players
+  leave. Boop has none of these, and a save is never lost.
+- New players did not know what to do, and aiming was hard. Each tool
+  explains itself in one line.
+
 ## Four layers, in the order they depend on each other
 
 | Layer | Means | Main items |
