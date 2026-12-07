@@ -75,8 +75,18 @@ SCRIPT: list[tuple[float, str, tuple]] = [
 ]
 
 
+# A player who only throws the bowling ball at full charge: hold it still on
+# Boop's torso for 1.1 s, let go, again every 1.6 s. The ball is unlocked at
+# the start. The room is cleared after every 8 throws (the room holds 32 props).
+CHARGED_BOWLING: list[tuple[float, str, tuple]] = [(0.0, "unlock", (5,))]
+for _k in range(36):
+    CHARGED_BOWLING.append((1.0 + 1.6 * _k, "charge", (5, "torso", 1.1)))
+    if _k % 8 == 7:
+        CHARGED_BOWLING.append((1.0 + 1.6 * _k + 1.5, "clear", ()))
+
 SCRIPTS: dict[str, list[tuple[float, str, tuple]]] = {
     "varied": SCRIPT,
+    "charged_bowling": CHARGED_BOWLING,
     "repeat": [(1.0 + 3.0 * k, "fling", ("head", (0.9, 0.35, 0.0))) for k in range(20)],
     "idle": [],
 }
@@ -131,6 +141,13 @@ def run(
         elif action == "toy":
             if args[0] in core.unlocked_tools:
                 p.tap_toy(args[0], args[1])
+        elif action == "unlock":
+            p.command({"cmd": "restore_unlocks", "tools": list(args)})
+        elif action == "charge":
+            if args[0] in core.unlocked_tools:
+                p.charge_toy(args[0], args[1], args[2])
+        elif action == "clear":
+            p.command({"cmd": "clear_props"})
         elif action == "buy":
             nxt = core.economy.scene_payload(core.unlocked_tools, core.sandbox)["next"]
             if nxt is not None:

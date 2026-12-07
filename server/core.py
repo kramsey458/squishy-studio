@@ -340,6 +340,7 @@ class ServerCore:
             "speed_cap": self.caps.speed_cap,
             "impact_min": self.caps.impact_min,
             "test_commands": bool(self.config.test_commands),
+            **({"charged_throw": self.caps.charged_throw} if self.caps.charged_throw else {}),
         }
 
     def _settings_dict(self, scene: BackendSceneState) -> dict[str, Any]:

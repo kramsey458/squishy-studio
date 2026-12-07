@@ -45,6 +45,7 @@ from .economy import (
     ForceSample,
     classify_party,
 )
+from .prop_throw import HOLD_RADIUS_M, PropThrow, hello_info
 from .protocol import (
     ALL_PRESETS,
     ALL_TOOLS,
@@ -857,6 +858,7 @@ class ToyBackend(PhysicsBackend):
             max_bodies=4,
             speed_cap=15.0,
             impact_min=0.02,
+            charged_throw=hello_info(),
         )
 
         self._asset: _BoopAsset | None = None
@@ -910,6 +912,8 @@ class ToyBackend(PhysicsBackend):
         self._pointer_tool: int = 0
         self._last_poke_swipe_time: float = -1.0
         self._fan_boost: float = 0.0
+        # Charged throw of a held prop, and swept contact of fast props (server/prop_throw.py)
+        self._throw = PropThrow(self)
 
         # Pending tick bookkeeping & true force report state (board issue 19)
         self._pending_events: list[EventRecord] = []
@@ -1037,6 +1041,7 @@ class ToyBackend(PhysicsBackend):
         self._last_external_action_time = -1e9
         self._last_poke_swipe_time = -1.0
         self._fan_boost = 0.0
+        self._throw = PropThrow(self)
         self._healthy_ring.clear()
         self._halved_force_substeps = 0
         if bump_epoch and had_multi:
@@ -1811,6 +1816,7 @@ class ToyBackend(PhysicsBackend):
                             self._held_prop_max_drag = 0.0
                             self._held_prop_hist.clear()
                             self._held_prop_hist.append((self._last_sim_time, spawn_pt.copy()))
+                            self._throw.on_press(pid, aim_pt)
 
             elif tool == 6:  # bat (kinematic while held, disappears on release)
                 tgt = self._drag_target(inp, np.array([0.0, 0.30, 0.0], dtype=np.float32))
@@ -2035,7 +2041,7 @@ class ToyBackend(PhysicsBackend):
                         drag_d = float(np.linalg.norm(ps.pos - self._held_prop_start_pos))
                         if drag_d > self._held_prop_max_drag:
                             self._held_prop_max_drag = drag_d
-                        if self._held_prop_max_drag < 0.06:
+                        if self._held_prop_max_drag < HOLD_RADIUS_M:
                             aim_upd = self._prop_aim_point(inp, pick_frame)
                             if aim_upd is not None:
                                 self._held_prop_aim_pt = aim_upd
@@ -2114,18 +2120,18 @@ class ToyBackend(PhysicsBackend):
                 ps.held = False
                 rel_tgt = self._drag_target(inp, self._held_prop_pick)
                 if rel_tgt is not None and not (
-                    self._held_prop_spawn_fresh and self._held_prop_max_drag < 0.06
+                    self._held_prop_spawn_fresh and self._held_prop_max_drag < HOLD_RADIUS_M
                 ):
                     self._push_hist(self._held_prop_hist, self._last_sim_time, rel_tgt)
                 drag_vel = self._compute_release_vel(self._held_prop_hist)
                 drag_sp = float(np.linalg.norm(drag_vel))
                 if (
                     self._held_prop_spawn_fresh
-                    and self._held_prop_max_drag < 0.06
+                    and self._held_prop_max_drag < HOLD_RADIUS_M
                     and drag_sp < 1.2
                 ):
-                    # Click/tap with almost no drag: fire straight at the aimed point on Boop
-                    ps.vel = self._compute_tap_throw_vel(ps.pos, self._held_prop_aim_pt, ps.kind)
+                    # Tap: fire at the aimed point on Boop. Still hold: a charged throw (prop_throw.py)
+                    ps.vel = self._throw.release_vel(ps, self._held_prop_aim_pt)
                     v_sp = float(np.linalg.norm(ps.vel))
                     if v_sp > 0.5:
                         v_dir = ps.vel / v_sp
@@ -3501,6 +3507,9 @@ class ToyBackend(PhysicsBackend):
                 )
             )
 
+        # Charge of a held prop: count the still hold, send the charge marker (prop_throw.py)
+        self._throw.tick(dt_tick, marker_records)
+
         # Consume dirty flags
         topo_msg = self.get_topology() if self._topo_dirty else None
         self._topo_dirty = False
@@ -3592,6 +3601,7 @@ class ToyBackend(PhysicsBackend):
         impact_acc: dict[tuple[int, int], list[Any]],
     ) -> None:
         props_list = list(self._props.values())
+        self._throw.sweep_start.clear()
         for ps in props_list:
             if ps.held or ps.kinematic:
                 continue
@@ -3618,8 +3628,9 @@ class ToyBackend(PhysicsBackend):
                 ps.vel *= 0.9985 ** dt_ratio
                 ps.omega *= 0.995 ** dt_ratio
             sp = float(np.linalg.norm(ps.vel))
-            if sp > self._caps.speed_cap:
-                ps.vel *= self._caps.speed_cap / sp
+            cap = self._throw.cap_for(ps, sp, self._caps.speed_cap)  # a charged prop has its own cap
+            if sp > cap:
+                ps.vel *= cap / sp
             ps.pos += ps.vel * dt
             ps.quat = _integrate_quat(ps.quat, ps.omega, dt)
 
@@ -3708,6 +3719,8 @@ class ToyBackend(PhysicsBackend):
                             -vn,
                             True,
                         )
+        if self._throw.fast_caps:
+            self._throw.keep_in_room(props_list, self._room_min, self._room_max)
 
     def _step_soft_body(
         self,
@@ -4354,6 +4367,8 @@ class ToyBackend(PhysicsBackend):
             # Strict room-box safety clamp so a heavy prop can never push Boop outside a wall
             if prop_hit_any:
                 np.clip(pos, self._room_min[None, :], self._room_max[None, :], out=pos)
+                if self._throw.fast_caps:
+                    PropThrow.clamp_body_speed(vel, v_lim)
 
         body.touching_support = touching_support
         core_vel = asset.Wm_norm_T[1] @ vel
@@ -4370,6 +4385,8 @@ class ToyBackend(PhysicsBackend):
         inv_dt: float,
         impact_acc: dict[tuple[int, int], list[Any]],
     ) -> int:
+        if self._throw.sweep_start:
+            self._throw.sweep(body, ps)  # a fast prop: back to its first touch (prop_throw.py)
         pos = body.pos
         vel = body.vel
         # Fast broad-phase body-AABB reject before touching 3,004 vertices!
