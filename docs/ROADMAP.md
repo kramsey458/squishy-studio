@@ -124,6 +124,16 @@ so each line is a sign and not a count):
   things. A combination pays. The one exploit to prevent is pay with no play.
 - An update reset each player's save in the first game. Each update of Boop
   moves the old save forward, and a test proves it.
+- A warning from about 840 reviews of seven physics toys: the toy nearest to
+  "points for damage" bores its players in hours ("fun to mess around in,
+  but gets boring fast"). Points alone do not hold a player. The economy
+  needs the character, the goals and the variety around it.
+- New content that breaks in the same way does not help. Each new tool or
+  law must change Boop's body in a way that the player sees at once. This is
+  a test for each entry of the registry.
+- Players with hundreds of hours build things and share them. Destruction
+  starts the play. Creation keeps it. Later: setups that a player builds
+  around Boop and shares as data.
 
 ## Four layers, in the order they depend on each other
 
