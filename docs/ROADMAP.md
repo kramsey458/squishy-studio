@@ -33,6 +33,38 @@ of its own flesh, it senses, it remembers, and the player feels and hears its
 body. The engine under it is a registry of physical laws on one potential, so
 a new idea is one more term with one test.
 
+## The game: force pays
+
+The owner described the architecture of the game on 2026-12-06, after the first
+play: "a way to gamify it by awarding money for the amount of physical
+force/newtons applied to Boop, which incentivises users to think creatively
+and outside of the box for ways to inflict maximum physics pain, creating a
+gamified system that rewards and encourages exploration of the soft body
+physics sim". A fist is "an example of one tool we can use, not a core
+requirement".
+
+So the game is one loop on top of the matter:
+
+1. **The reward comes from the physics, never from the tool.** The solver
+   measures what Boop's body received: impulse in newton seconds, peak force
+   in newtons, strain energy in joules, stretch, speed. Money is a function of
+   these measured numbers only. The numbers on the screen are the solver's
+   numbers, in real units.
+2. **A tool is one entry in a registry, like a law.** A new tool, toy or
+   physical law needs no reward code. It earns because it moves real force
+   into the body. This is why a new idea is cheap to add and at once part of
+   the game.
+3. **Creativity pays more than repetition.** The same act again pays less. A
+   new way, a combination, a record or a discovery pays more. The player is
+   paid to explore the simulation.
+4. **Money buys more ways to apply force:** tools, toys, materials, rooms.
+   Each purchase opens new experiments, and the loop starts again.
+5. **Boop is a character, not a target.** Its mind, voice and face answer the
+   play. This is what makes the player come back to this buddy.
+
+The game that inspired Boop is studied for why players returned to it. Boop
+builds on the idea and is never a copy of it.
+
 ## Four layers, in the order they depend on each other
 
 | Layer | Means | Main items |
@@ -49,7 +81,7 @@ Each lane has one owner at a time and its own files (`docs/AGENTS.md`).
 | Lane | What runs in it | Limit |
 |---|---|---|
 | A. Milestones (M0 to M4) | the specification's build, gate by gate, with a push at each passed gate | the GPU, the gates |
-| B. Client and feel | feel layer, senses wiring, the web preview, later the face and the toys | browser tests need a quiet PC or a helper computer |
+| B. Client and feel | feel layer, senses wiring, the web preview, the force economy ("The game: force pays"), later the face and the toys | browser tests need a quiet PC or a helper computer |
 | C. Research to product | paper cards, then a CPU check, then a GPU experiment of 15 to 30 minutes, then a switch (default off), then the gate tools, then default on | nothing is adopted on a CPU number |
 | D. Training | a ladder of runs each night, judged by the gate tools the next day | one GPU: games first, timed benchmarks second, other physics work third, training last |
 | E. Reach | the web preview on a static page; the real solver in a browser as a research item | the preview says which physics it runs |
