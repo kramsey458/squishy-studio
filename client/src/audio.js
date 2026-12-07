@@ -676,19 +676,21 @@ export class SoundSynth {
    * @param {number} tearRate
    * @param {number} [atTime]
    * @param {number} [work=1]
+   * @param {number} [level=1] a mode's level of the creak (the Range: 0 outside the flight)
    */
-  updateStretch(tearProgress, tearRate, atTime, work = 1) {
+  updateStretch(tearProgress, tearRate, atTime, work = 1, level = 1) {
     if (!this._stretchReady || !this._stretchNodes) return;
     const t = atTime ?? this.ctx.currentTime;
     const n = this._stretchNodes;
     const s = SoundSynth.stretchActivity(tearProgress, tearRate, work);
-    if (s.activity < 0.02) {
+    const lv = clamp(Number.isFinite(level) ? level : 1, 0, 1);
+    if (s.activity < 0.02 || lv <= 0.01) {
       n.out.gain.setTargetAtTime(0.0, t, 0.06);
       return;
     }
     n.lfo.frequency.setTargetAtTime(6 + 10 * s.motion, t, 0.05);
     n.bp.frequency.setTargetAtTime(190 + 110 * s.gate, t, 0.05);
-    n.out.gain.setTargetAtTime(STRETCH_LEVEL * Math.sqrt(s.activity), t, 0.05);
+    n.out.gain.setTargetAtTime(STRETCH_LEVEL * Math.sqrt(s.activity) * lv, t, 0.05);
   }
 
   /**
@@ -1686,8 +1688,10 @@ export class AudioManager {
      * @type {null | ((c: any) => (false | number))}
      */
     this.contactGate = null;
-    /** The level of the flight whoosh (1 = as usual; the Range sets it lower). */
+    /** The level of the flight whoosh (1 = as usual; the Range sets it lower, and 0 outside the flight). */
     this.airScale = 1.0;
+    /** The level of the stretch creak (1 = as usual; the Range sets it lower, and 0 outside the flight). */
+    this.stretchScale = 1.0;
 
     // C4 Modal Synth (contact bus) & C6 Vocal Tract Synth ("More sounds" bus)
     this.modalEnabled = true;
@@ -2198,7 +2202,7 @@ export class AudioManager {
     this._lastTearProgress = maxTear;
     const work = grabbed ? 1.0 : 0.3 * clamp((maxSpeed - 0.5) / 2.0, 0, 1);
     if (this.synth && this.unlocked) {
-      this.synth.updateStretch(this._tpSmooth, this._tpRate, undefined, work);
+      this.synth.updateStretch(this._tpSmooth, this._tpRate, undefined, work, this.stretchScale);
       this.synth.updateWhoosh(maxSpeed, this.feelIntensity * this.airScale);
       if (this.modalEnabled && this.modalSynth.ready) {
         const b0 = bodies[0];

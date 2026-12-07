@@ -142,7 +142,8 @@ barrier, a target and foam.
   52 px), so Boop stands about 74 px tall at 720p. The launcher sits at
   20 percent of the width, with the Spring Cannon's breech inside the left
   edge. On a fast shot the edge in front of Boop keeps 0.07 s of his flight
-  free.
+  free. In the tally the camera holds still until Boop rolls 6 cm: it does
+  not chase the small rock of a body that comes to rest.
 - **The frame.** A solid band at the top holds the page's bar, the stage,
   the launcher and material picks, the money and its newest pay line. The
   frames keep the rig and Boop under it, so no control hangs over the play
