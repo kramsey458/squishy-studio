@@ -12,6 +12,7 @@ import { AudioManager, runOfflineAudioRenderTest } from "./audio.js";
 import { ConnectionManager } from "./connection.js";
 import { TOUCH_ORBIT_STORAGE_KEY } from "./controls_logic.js";
 import { mountEconomyHud } from "./economy_hud.js";
+import { mountRoomBuild } from "./room_build.js";
 import {
   SENSES_STORAGE_KEY,
   createDefaultSensesSettings,
@@ -431,6 +432,9 @@ inputCtrl = new InputController({
     }
   },
 });
+
+// The room builder of the play room: the Build tool, the pieces and the side scroll (docs/PROTOCOL.md section 11).
+const roomBuild = mountRoomBuild({ connection, state, scene: studioScene, hud, input: inputCtrl, audio });
 
 window.addEventListener("resize", () => {
   studioScene.resize();
@@ -872,6 +876,7 @@ function animate(nowMs) {
       lastVocalMeasure = null;
     }
   }
+  roomBuild.update(nowMs);
   studioScene.render();
   if (aimCtx && aimCanvas) {
     inputCtrl.drawPropAimOverlay(aimCtx, window.innerWidth, window.innerHeight);

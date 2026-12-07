@@ -144,6 +144,8 @@ def test_room_size_limits_and_bad_values() -> None:
         out = r.try_cmd("set_room", **bad)
         assert not out.ok and out.error == "range", bad
     # The phone room: 8 widths would be 10.4 m, 3 heights 4.5 m.
+    assert set(room["kinds"]) == {"plank", "peg", "spikes", "pad", "fan"}, "SCENE gives the shapes of the room kinds"
+    assert room["kinds"]["plank"] == {"r": 0.025, "lo": 0.12, "hi": 4.0, "d": 0.6}
     small = _backend((1.3, 1.5))._build.room_json(_backend((1.3, 1.5)))
     assert small["max_width"] == pytest.approx(10.4) and small["max_height"] == pytest.approx(4.5)
 

@@ -852,3 +852,79 @@ the prop is at the normal cap or slower, it is a normal prop again.
 | `cmd` | Arguments | Effect |
 |---|---|---|
 | `throw_prop` | `kind` (`0` ball, `1` crate, `2` bowling ball), `pos` (`[x,y,z]` m), `vel` (`[vx,vy,vz]` m/s) | Spawns and launches a prop from `pos` (clamped inside the room box shrunk by prop radius) with velocity `vel` (capped to that kind's `at_full` speed in `HELLO.charged_throw`). Enforces tool unlock (tools 3/4/5) unless sandbox is on. Launches faster than `HELLO.speed_cap` enter the same fast-prop swept-contact path (§8.4). Returns `result: {prop, speed}` and emits `SCENE` and `EV_TOOL`. |
+
+## 11. Additions for the room builder (additive, version 1)
+
+In the play room, the player can make the room larger and put pieces in it
+(planks, pegs, spike boards, bouncy pads, fans). There is no new message type:
+`SCENE` gets two fields and there are six new commands. The protocol version
+stays 1. A client that does not know these additions ignores them (§1.5).
+The play room pays nothing: no command in this section gives money, rank or a
+goal (docs/GAME.md). The right wall stays the door to the Range. The Range does
+not use this section.
+
+### 11.1 `SCENE.room`
+
+```json
+"room": {
+  "min": [-4.8, 0.0, -0.8], "max": [4.8, 3.0, 0.8],
+  "max_width": 19.2, "max_height": 4.5, "max_pieces": 120,
+  "kinds": {"plank": {"r": 0.025, "lo": 0.12, "hi": 4.0, "d": 0.6}, "...": {}}
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `min`, `max` | the live room box (m). The width grows by the same distance to the left and to the right of x = 0. The floor and the depth do not change. |
+| `max_width`, `max_height` | the largest room: 8 times the width and 3 times the height of the start room (`HELLO.room`), not more than 19.2 m and 7.8 m |
+| `max_pieces` | the safety limit of the piece count (120) |
+| `kinds` | the shape of each kind: `r` half thickness (m), `lo` and `hi` the length range (m), `d` the default length (m) |
+
+`HELLO.room` stays the start room. The client keeps its camera fit on the start
+room and moves the view along the live room (the side scroll is a client
+matter: it eases, with a speed limit and an acceleration limit, and it does not
+shake).
+
+### 11.2 `SCENE.pieces`
+
+An array. Each piece:
+
+| Field | Meaning |
+|---|---|
+| `id` | an integer, unique in the room |
+| `kind` | `plank`, `peg`, `spikes`, `pad` or `fan` |
+| `pos` | `[x, y]`: the centre (m) |
+| `angle` | rad: the axis is u = (cos a, sin a), the face normal is n = (-sin a, cos a) |
+| `length` | m (0 for a peg) |
+| `on` | false when the piece is outside the live room (after the room got smaller). Such a piece does nothing until the room is large again. |
+
+The contact shape of a piece is a 2D capsule (a segment of `length` along u,
+radius `r`) or a circle (a peg), through the full depth of the room. Each piece
+acts on Boop and on each prop. A fast point gets a swept test, so a body at
+34 m/s or a prop at 400 m/s does not go through a piece.
+
+| Kind | What it does |
+|---|---|
+| `plank` | a solid board |
+| `peg` | a rod in the back wall with a high grip: Boop can hang on it |
+| `spikes` | a board with spikes on both faces. A hit faster than 0.7 m/s holds the touched flesh for 0.75 s. A hard pull tears Boop free. |
+| `pad` | a bouncy board: it returns 1.3 times the closing speed (at least 3.6 m/s), up to 15 m/s |
+| `fan` | air along n, to 2.6 m from the fan. It pulls a body to the axis of the jet. |
+
+An impact on a piece is an `impact` or `prop_impact` event (§2.4). Boop or the
+prop is party `a`. The piece is party `b`: `0x10000000 | (256 + id)`.
+
+### 11.3 Commands
+
+| `cmd` | Arguments | Effect |
+|---|---|---|
+| `set_room` | `width`, `height` (m) | Sets the live room, from the start room to `max_width` x `max_height`. Boop and the props move inside the new box. Returns `result` = `SCENE.room`. Out of range: `error: "range"`. |
+| `place_piece` | `kind`, `pos` (`[x, y]`), `angle` (rad), `length` (m) | Adds a piece. The server holds the centre inside the live room and the length in its range. Returns `result: {id}` and a `TOOL` event (`a` = 256 + the kind's index in `kinds`, `b` = 1). At `max_pieces`: `error: "range"`, `result: {reason: "max_pieces"}`. |
+| `move_piece` | `id`, and any of `pos`, `angle`, `length` | Moves or changes a piece. It lets go of what its spikes hold. The client sends it a few times a second while the player drags a piece, so Boop feels the piece move. |
+| `remove_piece` | `id` | Removes a piece. A `TOOL` event with `b` = 2. |
+| `clear_pieces` | none | Removes all pieces. `result: {removed}`. |
+| `restore_build` | `room` (`{width, height}`), `pieces` (`[{kind, pos, angle, length}]`) | Sets the room and puts the pieces of a save (the client keeps it in `localStorage`). It does not hold a piece inside the room: a piece outside is off (`on: false`). Returns `result: {placed, room}`. |
+
+Each command sends a new `SCENE`. A bad value gives `error: "range"`. These
+commands are normal commands: they work in all play modes of the room and
+need no unlock.

@@ -459,9 +459,11 @@ export class ViewFraming {
   refit(reason = "") {
     this.safe = measureSafeArea();
     const isNarrowPortrait = this.safe.width < this.safe.height && this.safe.width <= 420;
+    // The fit holds the view window (the room of HELLO). A larger room of the room builder
+    // scrolls under it (client/src/room_build.js).
     const fit = computeCameraFit({
-      roomMin: this.scene.roomMin,
-      roomMax: this.scene.roomMax,
+      roomMin: this.scene.viewMin || this.scene.roomMin,
+      roomMax: this.scene.viewMax || this.scene.roomMax,
       width: this.safe.width,
       height: this.safe.height,
       safe: this.safe,
@@ -632,7 +634,10 @@ export class ViewFraming {
       userMoved: this.userMoved,
       safe: this.safe ? { ...this.safe } : null,
       // The room of this session (HELLO.room; the web preview picked it from the screen at start).
-      room: { min: this.scene.roomMin.slice(), max: this.scene.roomMax.slice() },
+      room: { min: (this.scene.viewMin || this.scene.roomMin).slice(), max: (this.scene.viewMax || this.scene.roomMax).slice() },
+      // The live room of the room builder, and the side scroll of the view over it.
+      liveRoom: { min: this.scene.roomMin.slice(), max: this.scene.roomMax.slice() },
+      scroll: [this.scene.scrollX || 0, this.scene.scrollY || 0],
       fit: f
         ? {
             pos: f.pos.slice(),
@@ -674,8 +679,13 @@ export class ViewFraming {
       /** Project room corners with the live camera (CSS px). */
       projectRoomCorners: () => {
         const out = [];
-        const mn = this.scene.roomMin;
-        const mx = this.scene.roomMax;
+        // The view window at the present scroll (the fitted box).
+        const sx = this.scene.scrollX || 0;
+        const sy = this.scene.scrollY || 0;
+        const vMin = this.scene.viewMin || this.scene.roomMin;
+        const vMax = this.scene.viewMax || this.scene.roomMax;
+        const mn = [vMin[0] + sx, vMin[1] + sy, vMin[2]];
+        const mx = [vMax[0] + sx, vMax[1] + sy, vMax[2]];
         for (let i = 0; i < 8; i++) {
           const p = this.scene.projectToScreen(i & 1 ? mx[0] : mn[0], i & 2 ? mx[1] : mn[1], i & 4 ? mx[2] : mn[2]);
           out.push(p);

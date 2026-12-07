@@ -108,11 +108,13 @@ const _vR = new THREE.Vector3();
 const _vU = new THREE.Vector3();
 const _vF = new THREE.Vector3();
 const _vLook = new THREE.Vector3();
+/** Step (m) of the shadow box while the view scrolls over a larger room (scene.setScroll). */
+const LIGHT_STEP_M = 0.5;
 
 /**
  * Generate a crisp procedural studio grid texture for the 2.4 m x 1.6 m floor.
  */
-function createFloorTexture(roomW, roomD) {
+function createFloorTexture(roomW, roomD, { border = true } = {}) {
   const canvas = document.createElement("canvas");
   canvas.width = 1200;
   canvas.height = 800;
@@ -166,9 +168,11 @@ function createFloorTexture(roomW, roomD) {
   ctx.arc(canvas.width / 2, canvas.height / 2, 0.5 * pxPerM, 0, Math.PI * 2);
   ctx.stroke();
 
-  ctx.strokeStyle = "rgba(85, 110, 140, 0.55)";
-  ctx.lineWidth = 6;
-  ctx.strokeRect(3, 3, canvas.width - 6, canvas.height - 6);
+  if (border) {
+    ctx.strokeStyle = "rgba(85, 110, 140, 0.55)";
+    ctx.lineWidth = 6;
+    ctx.strokeRect(3, 3, canvas.width - 6, canvas.height - 6);
+  }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -849,9 +853,17 @@ export class StudioScene {
     this._syncSphericalFromPos();
     this._applyCamera();
 
-    // Room bounds (default from §1.1, updated on HELLO)
+    // Room bounds (default from §1.1, updated on HELLO). This is the live room: the room
+    // builder (client/src/room_build.js) can make it wider and taller (setLiveRoom).
     this.roomMin = [-1.2, 0.0, -0.8];
     this.roomMax = [1.2, 1.5, 0.8];
+    // The view window: the room of HELLO. The camera fit holds this box. In a larger live room
+    // the view slides over the room by the scroll offset (setScroll), with no other camera change.
+    this.viewMin = this.roomMin.slice();
+    this.viewMax = this.roomMax.slice();
+    this.scrollX = 0;
+    this.scrollY = 0;
+    this._lightAnchor = [0, 0];
 
     // Shared shader uniforms (zero per-frame allocation) — created before _buildRoom()
     this.sensesEffective = {
@@ -1331,8 +1343,27 @@ export class StudioScene {
     const key = this.keyLight;
     const fill = this.fillLight;
     if (!key || !fill) return;
-    const rMin = this.roomMin;
-    const rMax = this.roomMax;
+    // The lit box: the view window at the light anchor of the scroll, inside the live room.
+    // In a room of the start size this is the room itself.
+    const grown =
+      this.roomMax[0] - this.roomMin[0] > this.viewMax[0] - this.viewMin[0] + 1e-6 ||
+      this.roomMax[1] - this.roomMin[1] > this.viewMax[1] - this.viewMin[1] + 1e-6;
+    let rMin = this.roomMin;
+    let rMax = this.roomMax;
+    if (grown) {
+      const [ax, ay] = this._lightAnchor;
+      const m = LIGHT_STEP_M;
+      rMin = [
+        Math.max(this.roomMin[0], this.viewMin[0] + ax - m),
+        this.roomMin[1],
+        this.roomMin[2],
+      ];
+      rMax = [
+        Math.min(this.roomMax[0], this.viewMax[0] + ax + m),
+        Math.min(this.roomMax[1], this.viewMax[1] + ay + m),
+        this.roomMax[2],
+      ];
+    }
     const isDefault =
       rMin[0] === -1.2 && rMin[1] === 0 && rMin[2] === -0.8 && rMax[0] === 1.2 && rMax[1] === 1.5 && rMax[2] === 0.8;
     const cam = key.shadow.camera;
@@ -1386,7 +1417,7 @@ export class StudioScene {
       cam.top = y1 + m;
       cam.near = Math.max(0.05, d0 - m);
       cam.far = d1 + m;
-      fill.position.set(cx, rMax[1] - 0.12, cz + 0.3);
+      fill.position.set(cx, Math.min(rMax[1], this.viewMax[1] + this._lightAnchor[1]) - 0.12, cz + 0.3);
       fill.distance = 4.0 * k;
     }
     cam.updateProjectionMatrix();
@@ -1444,9 +1475,21 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
   }
 
   _buildRoom() {
+    // A rebuild (HELLO, or a new room size from the room builder) frees the old GPU objects.
+    const gone = new Set();
+    for (const child of this.roomGroup.children) {
+      if (child.geometry) gone.add(child.geometry);
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      for (const m of mats) {
+        if (!m) continue;
+        gone.add(m);
+        if (m.map) gone.add(m.map);
+      }
+    }
     while (this.roomGroup.children.length) {
       this.roomGroup.remove(this.roomGroup.children[0]);
     }
+    for (const obj of gone) obj.dispose?.();
     this.stickyMeshes.clear();
 
     const w = this.roomMax[0] - this.roomMin[0];
@@ -1456,7 +1499,17 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     const cy = (this.roomMin[1] + this.roomMax[1]) * 0.5;
     const cz = (this.roomMin[2] + this.roomMax[2]) * 0.5;
 
-    const floorTex = createFloorTexture(w, d);
+    // A hall (the room builder) repeats the floor and the back wall in tiles of the view width.
+    const tileW = Math.max(0.5, this.viewMax[0] - this.viewMin[0]);
+    const tiles = Math.max(1, Math.round(w / tileW));
+    const tiled = w > tileW + 1e-3;
+    const floorTex = createFloorTexture(tiled ? tileW : w, d, { border: !tiled });
+    if (tiled) {
+      floorTex.wrapS = THREE.RepeatWrapping;
+      floorTex.repeat.set(w / tileW, 1);
+      // An even count of tiles: shift by half a tile, so a tile centre (its circles) stays at x = 0.
+      floorTex.offset.set(tiles % 2 === 0 ? 0.5 : 0, 0);
+    }
     const wallTex = createWallTexture();
 
     const floorMat = new THREE.MeshStandardMaterial({
@@ -1493,13 +1546,18 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     const panelMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
     this.ceilingPanelMat = panelMat;
     // A narrow room (the room follows the screen) gets narrower panels nearer the middle.
-    const panelW = Math.min(0.62, w * 0.5 - 0.16);
-    const panelX = Math.min(0.48, w * 0.25);
-    for (const sx of [-panelX, panelX]) {
-      const panel = new THREE.Mesh(new THREE.PlaneGeometry(panelW, 0.42), panelMat);
-      panel.rotation.x = Math.PI / 2;
-      panel.position.set(cx + sx, this.roomMax[1] - 0.002, cz);
-      this.roomGroup.add(panel);
+    const unitW = tiled ? tileW : w;
+    const panelW = Math.min(0.62, unitW * 0.5 - 0.16);
+    const panelX = Math.min(0.48, unitW * 0.25);
+    const panelGeo = new THREE.PlaneGeometry(panelW, 0.42);
+    for (let i = 0; i < (tiled ? tiles : 1); i++) {
+      const tcx = tiled ? this.roomMin[0] + tileW * (i + 0.5) : cx;
+      for (const sx of [-panelX, panelX]) {
+        const panel = new THREE.Mesh(panelGeo, panelMat);
+        panel.rotation.x = Math.PI / 2;
+        panel.position.set(tcx + sx, this.roomMax[1] - 0.002, cz);
+        this.roomGroup.add(panel);
+      }
     }
 
     // Plane 2: left wall x = roomMin[0]
@@ -1517,7 +1575,17 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     this.roomGroup.add(rightWall);
 
     // Plane 4: back wall z = roomMin[2]
-    const backWall = new THREE.Mesh(new THREE.PlaneGeometry(w, h), wallMat);
+    let backMat = wallMat;
+    if (tiled) {
+      const backTex = wallTex.clone();
+      backTex.wrapS = THREE.RepeatWrapping;
+      backTex.repeat.set(w / tileW, 1);
+      backTex.needsUpdate = true;
+      backMat = wallMat.clone();
+      backMat.map = backTex;
+      this._injectRoomShockShader(backMat, "squishy_room_wall_shock_v1");
+    }
+    const backWall = new THREE.Mesh(new THREE.PlaneGeometry(w, h), backMat);
     backWall.position.set(cx, cy, this.roomMin[2]);
     backWall.receiveShadow = true;
     this.roomGroup.add(backWall);
@@ -1741,6 +1809,11 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     if (hello.room && Array.isArray(hello.room.min) && Array.isArray(hello.room.max)) {
       this.roomMin = hello.room.min.slice(0, 3);
       this.roomMax = hello.room.max.slice(0, 3);
+      this.viewMin = this.roomMin.slice();
+      this.viewMax = this.roomMax.slice();
+      this.scrollX = 0;
+      this.scrollY = 0;
+      this._lightAnchor = [0, 0];
       this._buildRoom();
       this.framing?.onRoomChanged();
     }
@@ -2672,15 +2745,18 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     this.camPos.setFromSpherical(this.camSpherical).add(this.camTarget);
     const off = this.cameraFeel ? this.cameraFeel.offset : null;
     const toff = this.cameraFeel ? this.cameraFeel.targetOffset : null;
+    // The side scroll of a larger room: a pure shift of the whole view (no turn, no zoom).
+    const sx = this.scrollX || 0;
+    const sy = this.scrollY || 0;
     if (off && toff) {
       this.camera.position.set(
-        this.camPos.x + off[0],
-        this.camPos.y + off[1],
+        this.camPos.x + off[0] + sx,
+        this.camPos.y + off[1] + sy,
         this.camPos.z + off[2]
       );
       _vLook.set(
-        this.camTarget.x + toff[0] + off[0] * 0.35,
-        this.camTarget.y + toff[1] + off[1] * 0.35,
+        this.camTarget.x + toff[0] + off[0] * 0.35 + sx,
+        this.camTarget.y + toff[1] + off[1] * 0.35 + sy,
         this.camTarget.z + toff[2] + off[2] * 0.35
       );
       this.camera.lookAt(_vLook);
@@ -2700,10 +2776,54 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
         this.camera.updateProjectionMatrix();
       }
     } else {
-      this.camera.position.copy(this.camPos);
-      this.camera.lookAt(this.camTarget);
+      this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
+      _vLook.set(this.camTarget.x + sx, this.camTarget.y + sy, this.camTarget.z);
+      this.camera.lookAt(_vLook);
     }
     this.camera.updateMatrixWorld();
+  }
+
+  /** The point the view looks at, in the world (with the side scroll). */
+  viewTarget() {
+    return [this.camTarget.x + (this.scrollX || 0), this.camTarget.y + (this.scrollY || 0), this.camTarget.z];
+  }
+
+  /**
+   * Shift the view over a larger live room (client/src/side_scroll_logic.js eases it).
+   * @param {number} x
+   * @param {number} y
+   */
+  setScroll(x, y) {
+    const nx = Number.isFinite(x) ? x : 0;
+    const ny = Number.isFinite(y) ? y : 0;
+    if (nx === this.scrollX && ny === this.scrollY) return;
+    this.scrollX = nx;
+    this.scrollY = ny;
+    this._applyCamera();
+    // The shadow box moves in steps (no shimmer of the shadow edges while the view glides).
+    const ax = Math.round(nx / LIGHT_STEP_M) * LIGHT_STEP_M;
+    const ay = Math.round(ny / LIGHT_STEP_M) * LIGHT_STEP_M;
+    if (ax !== this._lightAnchor[0] || ay !== this._lightAnchor[1]) {
+      this._lightAnchor = [ax, ay];
+      this._fitLightsToRoom();
+    }
+  }
+
+  /**
+   * The live room box of the room builder (SCENE.room). The view window and the camera fit
+   * stay as they are: the view scrolls over the larger room.
+   * @param {number[]} min
+   * @param {number[]} max
+   * @returns {boolean} true if the room changed
+   */
+  setLiveRoom(min, max) {
+    if (!Array.isArray(min) || !Array.isArray(max) || min.length < 3 || max.length < 3) return false;
+    const same = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 1e-6);
+    if (same(min.slice(0, 3), this.roomMin) && same(max.slice(0, 3), this.roomMax)) return false;
+    this.roomMin = min.slice(0, 3);
+    this.roomMax = max.slice(0, 3);
+    this._buildRoom();
+    return true;
   }
 
   orbitBy(deltaX, deltaY) {
@@ -2724,13 +2844,13 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     this.camTarget.addScaledVector(right, -deltaX * speed);
     this.camTarget.addScaledVector(up, deltaY * speed);
     this.camTarget.x = Math.max(
-      this.roomMin[0] * 0.7,
-      Math.min(this.roomMax[0] * 0.7, this.camTarget.x)
+      this.viewMin[0] * 0.7,
+      Math.min(this.viewMax[0] * 0.7, this.camTarget.x)
     );
-    this.camTarget.y = Math.max(0.05, Math.min(this.roomMax[1] - 0.15, this.camTarget.y));
+    this.camTarget.y = Math.max(0.05, Math.min(this.viewMax[1] - 0.15, this.camTarget.y));
     this.camTarget.z = Math.max(
-      this.roomMin[2] * 0.7,
-      Math.min(this.roomMax[2] * 0.7, this.camTarget.z)
+      this.viewMin[2] * 0.7,
+      Math.min(this.viewMax[2] * 0.7, this.camTarget.z)
     );
     this._applyCamera();
   }
