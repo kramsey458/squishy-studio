@@ -55,10 +55,10 @@ RAMP: dict[str, float] = {
     # Ranks: rank r needs rank_base * r ** rank_power push points in total.
     "rank_base": 60.0,
     "rank_power": 1.75,
-    "rank_bonus": 0.20,  # each rank: +20 % on all pay, for good
+    "rank_bonus": 0.25,  # each rank: +25 % on all pay, for good
     "star_bonus": 0.003,  # each star of the record book: +0.3 % on all pay, for good
     "star_dollars": 0.15,  # a new star pays this * the pay factor
-    "rank_dollars": 1.0,  # a new rank pays this * the rank * the pay factor
+    "rank_dollars": 0.5,  # a new rank pays this * the rank * the pay factor
     # Goals
     "goal_dollars": 1.0,  # a goal pays this * (1 + goal_growth * goals done) * the pay factor
     "goal_growth": 0.15,
@@ -92,9 +92,9 @@ UPGRADES: dict[str, dict[str, Any]] = {
         "price": 50.0,
         "growth": 1.45,
         "top": None,
-        "step": 0.3,
+        "step": 0.35,
         "boost": "",
-        "hint": "All pay is 30 % more for each level.",
+        "hint": "All pay is 35 % more for each level.",
     },
     "charge": {
         "name": "Quick charge",

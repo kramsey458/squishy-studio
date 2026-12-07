@@ -215,7 +215,7 @@ SHOP: dict[str, dict[str, Any]] = {
     "pin": {"price": 0, "category": "tool", "icon": "pin", "hint": "Tap Boop to pin that spot. Tap the pin again to free it."},
     "ball": {"price": 0, "category": "toy", "icon": "ball", "hint": "Throw a bouncy ball. Drag to aim, let go to throw."},
     "crate": {"price": 0, "category": "toy", "icon": "crate", "hint": "Throw a heavy box."},
-    "bowling_ball": {"price": 40, "category": "toy", "icon": "bowling", "hint": "Throw a heavy bowling ball."},
+    "bowling_ball": {"price": 50, "category": "toy", "icon": "bowling", "hint": "Throw a heavy bowling ball."},
     "bat": {"price": 60, "category": "toy", "icon": "bat", "hint": "Hold to swing a bat. It goes away when you let go."},
     "slow_motion": {"price": 75, "category": "law", "icon": "slow", "hint": "Slow time down. Tap again for full speed."},
     "gravity_flip": {"price": 90, "category": "law", "icon": "flip", "hint": "Turn gravity upside down. Tap again to turn it back."},

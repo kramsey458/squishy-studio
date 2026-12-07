@@ -75,4 +75,40 @@ Base 89553f0. Design: `docs/GAME.md` version 1 (§9 and §10). Code:
   most $0.50 an act, stars $0.15, goals $2, ranks $1, "Bigger pay" from $40
   with +30 % a level.
 - 25 min progressor after retune 3: R2 ratio 1.40 (worse). Minute 2 still
-  paid $150, and minutes 3 to 5 fell to $64. Diagnosis in the next entry.
+  paid $150, and minutes 3 to 5 fell to $64. A breakdown by kind showed
+  why: in minute 2, goals paid $52.90 and firsts and ranks $32, beside $58.60
+  of hits. Pay from hits alone rose 3.6 times by minute 20, but the extras
+  of the first minutes held the ratio down. Goals came in a flood (about 9 in
+  minute 2, then none in minutes 4 and 5).
+- Four variants of the data, run side by side on one seed, all passed R2
+  (3.2 to 5.6). Tuning F (rank +20 %, goals from $1 growing 15 % a goal,
+  smaller firsts, Bigger pay from $50) then failed on seeds 8 and 9 (2.37,
+  2.40). One seed is not enough: the pay of one minute swings by 40 % (a rank
+  prize, a goal prize), so the gate needs a rise of 4 times or more to pass
+  on every seed.
+- Stars: 37 of 40 stars came in the first minute, then 3 in 24 minutes. Bests
+  stop growing once the player hits as hard as the tools allow. The first
+  tiers went up, and lifetime totals (paid hits, ways found, goals done) on
+  the 1-2.5-5 scale give stars at the scale of minutes and sessions. First
+  minute now: 6 to 8 stars.
+- Goals that count things now need more with all goals done (x 1.08 a goal,
+  at most x 3).
+- R4: the narrow phone room paid 23 to 28 % less in the first minute. The
+  scripted drag went 0.9 m from the centre, through the wall of a 1.3 m room.
+  A player cannot drag Boop through a wall, so the scripted drag now stops
+  0.2 m inside the walls. With that and the new tiers, the first minute was
+  $51.84, $55.13 and $61.53 in the three rooms (at most 9.5 % from the mean).
+- The full server suite had 6 failures in the replay tests
+  (`test_cmdlog_replay_bit_equal_*`). Cause: the snapshot's HITCH flag comes
+  from the wall clock (a tick over its budget), and the test does not clear
+  it. Under load (gate runs of this branch and other sessions) a slow tick
+  sets it in one replay and not in the other. Proof: the base commit 89553f0
+  failed 1 of 3 runs at the same time and load, this branch 0 of 3. The
+  economy adds 0.025 ms to a tick (0.074 ms against 0.049 ms). The fix belongs
+  to the owner of those tests: clear `SNAP_FLAG_HITCH` in `_normalised`.
+- Second round, three variants on seeds 7, 8 and 9 (21 min): h1 (rank
+  +25 %, rank prize $0.50 a rank, Bigger pay +35 % a level) passed R2 on each
+  seed (6.18, 4.96, 8.61), with every purchase gap after the first inside
+  20 s to 4 min. Faster variants (Bigger pay price growth 1.4) gave more
+  gaps under 20 s. The first purchase came at 17.8 to 18.4 s; the bowling
+  ball now costs $50 (was $40), so the first step is about 20 s away too.

@@ -59,7 +59,7 @@ another body, or a push with no party), summed over 0.1 s. It pays once:
 | `firsts` | a way found ($0.15), a context such as mid-air or pinned ($0.30), a combination of two things ($0.15) | `discovery_*` |
 | `records` | a new best in the record book pays for each doubling over the old best, at most $0.30 for one act | `RECORDS` |
 | `attention` | 1 while the player gives input. After 20 s with no input, pay halves every 10 s. One input gives full pay back | `attention_*` |
-| `factor` | the pay factor of the ramp: `(1 + 0.3)^L · (1 + 0.2·rank) · (1 + 0.003·stars)`, L the level of "Bigger pay" | `RAMP`, `UPGRADES` |
+| `factor` | the pay factor of the ramp: `(1 + 0.35)^L · (1 + 0.25·rank) · (1 + 0.003·stars)`, L the level of "Bigger pay" | `RAMP`, `UPGRADES` |
 
 A stretch (peak over the tear limit, capped at 1.0) and a tear (per cm²) pay
 by the same pattern, with the echo rule. A flight pays only a record or a
@@ -80,7 +80,7 @@ no entry gets the price of its tier. Every entry changes the physics or the
 play; a look alone is never the only kind. A planned entry (`planned_id`) shows
 on the ladder and cannot be bought until a backend offers it.
 
-| $0 | 40 | 60 | 75 | 90 | 110 | 150 | 170 | 190 | 210 | 240 | 400 | 600 | **1,500** |
+| $0 | 50 | 60 | 75 | 90 | 110 | 150 | 170 | 190 | 210 | 240 | 400 | 600 | **1,500** |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | grab, poke, nail, ball, crate | bowling ball | bat | slow motion (law) | flip gravity (law) | zero gravity (law) | fan | sticky | vortex | soften ray | freeze ray | pulse | second buddy | **laws lab** (top prize, planned: set the laws by hand, `docs/LAWS.md`) |
 
@@ -89,7 +89,7 @@ them. Upgrades (§10.3) sit on the same ladder: the next step is the cheapest
 thing on sale, a tool or an upgrade.
 
 A tap on a locked tool shows one message, in one place (the line under the
-ramp strip): "Bowling ball costs $40. Throw a heavy bowling ball. You need
+ramp strip): "Bowling ball costs $50. Throw a heavy bowling ball. You need
 $7.37 more. Hit Boop to earn it." A second tap on the same tool, when the
 money is there, buys it.
 
@@ -254,7 +254,7 @@ It holds nothing about the player. It goes out with the Save tab text.
 |---|---|---|
 | Seconds | a pop on each hit, its size and pitch rising with force; the bar of the next step moves with each hit | each paid hit |
 | Minutes | a purchase (a tool or an upgrade) every 20 s to 4 min; a goal done; a star in the record book | money, goals, records |
-| Sessions | the rank, with +20 % on all pay for each rank, for good; "Bigger pay" with no top; book tiers with no end | push points, money |
+| Sessions | the rank, with +25 % on all pay for each rank, for good; "Bigger pay" with no top; book tiers with no end | push points, money |
 
 ### 10.2 Always the next two steps on the screen
 
@@ -279,7 +279,7 @@ Upgrades are data in `UPGRADES` (`server/ramp.py`). Price of level L:
 
 | Upgrade | Price | Growth | Top | Effect each level | Boost (backend) | Limit (`HELLO.limits`) |
 |---|---|---|---|---|---|---|
-| Bigger pay | $50 | 1.45 | none | all pay ×1.3 | (economy) | — |
+| Bigger pay | $50 | 1.45 | none | all pay ×1.35 | (economy) | — |
 | Quick charge | $55 | 1.9 | 6 | a held throw is full 0.1 s sooner | `charge_ramp_s` | — |
 | Heavier toys | $80 | 1.75 | 8 | ball, crate, bowling ball +20 % mass | `prop_mass_scale` | `prop_mass_max_kg` |
 | Faster throws | $120 | 1.75 | 8 | thrown toys +12 % speed | `prop_speed_scale` | `prop_speed_max_mps` |
@@ -309,8 +309,8 @@ limit.
 
 Push points are the impulse of paid hits in units of `impulse_ref_ns`, times
 the hit's weight (attention × echo), plus the push points of runs (§10.7). Rank r needs
-`60 · r^1.75` points in total. Each rank adds +20 % on all pay, for good, and
-pays a prize of `$1 · r · factor`. A rank up shows a short cheer line in the
+`60 · r^1.75` points in total. Each rank adds +25 % on all pay, for good, and
+pays a prize of `$0.50 · r · factor`. A rank up shows a short cheer line in the
 strip and a rising tone. The camera does not move. Ranks have no top and no
 titles: a number and a bar need no words to learn.
 
