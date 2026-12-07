@@ -45,7 +45,6 @@ from server.protocol import (  # noqa: E402
     BTN_ACT,
     MARKER_CHARGE,
     PROTOCOL_VERSION,
-    SNAP_FLAG_HITCH,
     CommandMsg,
     InputMsg,
     pack_command,
@@ -238,7 +237,6 @@ def _wire_input(seq: int, frame: int, origin: tuple[float, ...], direction: tupl
 def _normalised(s: Any) -> bytes:
     s.server_time = 0.0
     s.frame_ms = 0.0
-    s.flags &= ~SNAP_FLAG_HITCH  # wall-clock telemetry (a tick over its budget), like frame_ms
     return pack_snapshot(s)
 
 

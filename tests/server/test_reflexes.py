@@ -42,7 +42,6 @@ from server.protocol import (  # noqa: E402
     BTN_ACT,
     EV_IMPACT,
     MSG_SNAPSHOT,
-    SNAP_FLAG_HITCH,
     CommandMsg,
     InputMsg,
     pack_command,
@@ -611,8 +610,9 @@ def test_gate5_determinism_cmdlog_replay_bit_equal(tmp_path: Path) -> None:
         sa.frame_ms = 0.0
         sb.server_time = 0.0
         sb.frame_ms = 0.0
-        sa.flags &= ~SNAP_FLAG_HITCH  # wall-clock telemetry (a tick over its budget)
-        sb.flags &= ~SNAP_FLAG_HITCH
+        # The slow-tick flag (bit 1) comes from the wall clock, like the two times above: a busy host sets it.
+        sa.flags = int(sa.flags) & ~0x02
+        sb.flags = int(sb.flags) & ~0x02
         assert pack_snapshot(sa) == pack_snapshot(sb), f"Bit mismatch in snapshot bytes at tick {idx + 1}"
 
 
