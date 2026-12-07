@@ -36,8 +36,10 @@ SPEED_CAP = {"jelly": 8.5, "gummy": 8.5}
 # Section 12 item 3, "runaway": the speed of a vertex (m/s) above which a state is restored.
 RUNAWAY_SPEED = 1.5 * 45.9          # 1.5 x the formula v_max of the chosen settings
 
-# Kinematic props (the weight of T2) move slower than the body cap (section 7, "Rigid coupling").
-KINEMATIC_SPEED_CAP = 6.0
+# Kinematic props (the weight of T2, a tool at the cursor) move slower than the body cap (section 7, "Rigid
+# coupling"). 4.0: a kinematic ball into the front of Boop passes at 4 m/s for both presets and fails at 6 m/s
+# for Jelly, with a runaway (docs/M1_RESULTS.md, section 7.3; one run, three runs are owed).
+KINEMATIC_SPEED_CAP = 4.0
 
 # Springs: stiffness N/m, force cap N, radius of the neighbourhood in rest space m. The strongest values that
 # pass the spring gate (section 7; scripts/m1_measure.py spring).

@@ -768,9 +768,11 @@ Each row is compared with the run at 0 m/s in the world frame.
 | 12 m/s | **fails**: depth 23.7 mm, `I_self` 13 | **fails**: depth 23.6 mm |
 
 - The highest ball speed that passes in this run: 4 m/s for Jelly,
-  6 m/s for Gummy. `KINEMATIC_SPEED_CAP` is 6.0 now. By this run it must
-  be 4 m/s while Jelly is a valid preset. One run. The guards do not
-  cover a kinematic box or ball: its contact is a penalty only.
+  6 m/s for Gummy. `KINEMATIC_SPEED_CAP` was 6.0. It is 4.0 now, the
+  highest speed that passes for both valid presets. One run: three runs
+  with the default of the game are owed, and then `prop_speed_max_mps`
+  gets its number. The guards do not cover a kinematic box or ball: its
+  contact is a penalty only.
 - Jelly at 6 m/s is the one row of the range runs with a runaway (an
   energy of 39,000 J against a limit of 419 J). The state restore of
   section 12 item 3 catches such a case in the game.

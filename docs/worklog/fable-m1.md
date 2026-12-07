@@ -1157,3 +1157,8 @@ State note (what to do on "GPU free"):
   under `tracemalloc`. It failed before in the same way on a loaded host
   (45 and 46 ticks) and passed in a later run. It reads no file that I
   changed. Not my file: reported, not changed.
+- `KINEMATIC_SPEED_CAP` 6.0 to 4.0 (`physics/game_settings.py`): a
+  kinematic ball at 6 m/s gave Jelly a runaway in the one run with
+  `guard`. 4 m/s passes for both presets. Queue 10 has the ball three
+  times with no guard and with the candidate default (speeds 2 to 6 m/s).
+  `prop_speed_max_mps` gets its number from these.
