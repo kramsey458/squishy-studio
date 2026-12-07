@@ -46,6 +46,7 @@ from .economy import (
     classify_party,
 )
 from .prop_throw import CHARGED_SPEED_CAP, HOLD_RADIUS_M, PropThrow, hello_info, launch_speed
+from .room_build import BUILD_COMMANDS, RoomBuild
 from .protocol import (
     ALL_PRESETS,
     ALL_TOOLS,
@@ -796,6 +797,8 @@ class _SoftBody:
     plastic_engage: float = 0.0
     pose_blend: float = 1.0
     has_vattr_mod: bool = False
+    # Height of the surface under the feet: the room floor, or the top of a placed piece (server/room_build.py)
+    support_y: float = 0.0
 
 
 @dataclass(slots=True)
@@ -925,6 +928,8 @@ class ToyBackend(PhysicsBackend):
         self._rng = np.random.default_rng(self._seed)
         self._room_min = np.asarray(self._caps.room_min, dtype=np.float32)
         self._room_max = np.asarray(self._caps.room_max, dtype=np.float32)
+        # The room builder: the live room size and the placed pieces (server/room_build.py)
+        self._build = RoomBuild(self._room_min, self._room_max)
 
         # World settings
         self._preset = self._caps.default_preset
@@ -1125,6 +1130,7 @@ class ToyBackend(PhysicsBackend):
         self._throw = PropThrow(self)
         self._healthy_ring.clear()
         self._halved_force_substeps = 0
+        self._build.on_world_reset(self, keep=keep_settings)
         if bump_epoch and had_multi:
             self._topo_epoch += 1
         self._topo_dirty = True
@@ -2422,6 +2428,9 @@ class ToyBackend(PhysicsBackend):
     ) -> CommandOutcome:
         asset = self._require_asset()
 
+        if cmd in BUILD_COMMANDS:  # the room builder (server/room_build.py, docs/PROTOCOL.md section 11)
+            return self._build.apply(self, cmd, args)
+
         if cmd == "set_preset":
             pid = int(args["preset"])
             if pid not in self._caps.preset_ids:
@@ -3012,7 +3021,7 @@ class ToyBackend(PhysicsBackend):
         m.last_y_min = y_min
         m.last_y_max = y_max
         body_h = y_max - y_min
-        floor_clearance = y_min if up_vec[1] > 0.5 else (float(self._room_max[1]) - y_max)
+        floor_clearance = (y_min - body.support_y) if up_vec[1] > 0.5 else (float(self._room_max[1]) - y_max)
         on_floor = (grav_mag >= 2.0) and (body.touching_support or floor_clearance < 0.045)
         is_lying = on_floor and (up_dot < 0.72 or (body_h < 0.275 and up_dot < 0.86))
         continuing_scramble = (
@@ -3603,6 +3612,9 @@ class ToyBackend(PhysicsBackend):
                 self._pointer_vel[:] = 0.0
                 self._pointer_speed = 0.0
 
+        # The room builder: its clock and the fade of the spike marks
+        self._build.tick(self, dt_tick, sim_time)
+
         # Update mood & reflex targets once per tick (before substeps)
         for body in self._bodies:
             self._update_body_mood_and_reflexes(body, asset, dt_tick, sim_time, grav_mag, up_vec)
@@ -3976,6 +3988,7 @@ class ToyBackend(PhysicsBackend):
             if ps.held or ps.kinematic:
                 continue
             ps.vel += grav * dt
+            self._build.air_prop(ps, dt, force_scale)  # fans of the room builder
             # Emitter fields on props
             for em in self._emitters.values():
                 d = ps.pos - em.pos
@@ -4044,6 +4057,7 @@ class ToyBackend(PhysicsBackend):
                             rel_v,
                             True,
                         )
+            self._build.collide_prop(self, ps, dt, impact_acc)  # pieces of the room builder
             ps.asleep = float(np.linalg.norm(ps.vel)) < 0.03 and float(np.linalg.norm(ps.omega)) < 0.08
 
         # Simple prop-prop elastic collisions
@@ -4192,6 +4206,9 @@ class ToyBackend(PhysicsBackend):
                             False,
                             peak_force=imp_sub / dt,
                         )
+
+        # 1b. Fans placed with the room builder (server/room_build.py)
+        self._build.air_body(self, body, asset, dt, force_scale)
 
         # 2. Grab Gaussian spring force — scales strongly with cursor speed (Goal 3)
         grabbed = self._grab is not None and self._grab.body_id == body.body_id
@@ -4466,7 +4483,7 @@ class ToyBackend(PhysicsBackend):
             stand_blend = body.pose_blend * max(0.15, 1.0 - 0.65 * pose_suppress)
             if up_dot > (0.50 if body.mood.scramble_level > 0.2 else 0.72):
                 if up_vec[1] > 0.5:
-                    y_def = float(asset.rest_com[1]) - float(centers[n_p, 1])
+                    y_def = float(asset.rest_com[1]) - (float(centers[n_p, 1]) - body.support_y)
                     if y_def > 0.0:
                         vy_com_cached = float(asset.Wm_norm_T[n_p] @ vel[:, 1])
                         # k_stand = 900, c_stand = 60 (exact critical damping -> zero bounce/pogo!)
@@ -4512,7 +4529,7 @@ class ToyBackend(PhysicsBackend):
                 if up_dot < 0.75:
                     pg_center = pg_center.copy()
                     if up_vec[1] > 0.5:
-                        est_min_y = float(pg_center[1]) - float(asset.rest_com[1])
+                        est_min_y = float(pg_center[1]) - float(asset.rest_com[1]) - body.support_y
                         if est_min_y < -0.01:
                             pg_center[1] += min(0.015, -est_min_y * 0.22)
                     elif up_vec[1] < -0.5:
@@ -4541,7 +4558,7 @@ class ToyBackend(PhysicsBackend):
         ):
             spd_g = max(0.0, min(1.0, (0.95 - body.core_speed) / 0.35))
             if up_vec[1] > 0.5:
-                floor_y = float(self._room_min[1])
+                floor_y = max(float(self._room_min[1]), body.support_y)
                 if float(pos[:, 1].min()) <= floor_y + 0.006:
                     pen_fl = floor_y - float(goal[:, 1].min())
                     if pen_fl > 0.0:
@@ -4947,6 +4964,13 @@ class ToyBackend(PhysicsBackend):
         if glue_updated:
             self._vattr_dirty = True
 
+        # 7b. Pieces placed with the room builder (server/room_build.py)
+        cp_b, sup_b = self._build.collide_body(
+            self, body, asset, dt, impact_acc, params, grabbed, up_vec, centers[n_p], v_lim
+        )
+        contact_pairs += cp_b
+        touching_support = touching_support or sup_b
+
         # 8. Two-way soft-body <-> prop collisions
         inv_dt = 1.0 / dt
         if self._props:
@@ -5330,6 +5354,8 @@ class ToyBackend(PhysicsBackend):
             sticky_surfaces=list(self._sticky_surfaces),
             reflexes=self._reflexes_on,
             mood=mood_meta,
+            room=self._build.room_json(self),
+            pieces=self._build.pieces_json(),
         )
 
     def _part_at_world(self, body: _SoftBody, asset: _BoopAsset, point: np.ndarray) -> str:

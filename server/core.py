@@ -34,6 +34,7 @@ from .backend import (
 )
 from .cmdlog import CommandLogWriter, StructuredLogger, entry_to_wire_bytes, load_cmdlog
 from .economy import ECONOMY_COMMANDS, Economy
+from .room_build import BUILD_COMMANDS
 from .protocol import (
     BTN_ACT,
     BTN_CANCEL,
@@ -113,7 +114,7 @@ _NORMAL_COMMANDS = frozenset({
     "set_debug",
     "resync",
     "client_stats",
-})
+}) | BUILD_COMMANDS  # the room builder (docs/PROTOCOL.md section 11)
 
 _TEST_COMMANDS = frozenset({
     "test_seed",
@@ -368,6 +369,10 @@ class ServerCore:
         }
         if sc.mood:
             payload["mood"] = list(sc.mood)
+        if sc.room is not None:  # the room builder (docs/PROTOCOL.md section 11)
+            payload["room"] = dict(sc.room)
+        if sc.pieces is not None:
+            payload["pieces"] = list(sc.pieces)
         return payload
 
     def build_ready_burst(self) -> list[bytes]:
