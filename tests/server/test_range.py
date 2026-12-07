@@ -196,6 +196,23 @@ def test_the_card_offers_the_answer_first_and_skips_the_other_launcher() -> None
     assert offers[-1]["key"] == "sling"  # the Sling does not help the cannon run
 
 
+def test_each_buy_sends_the_numbers_of_its_plain_line() -> None:
+    """The card's line under a buy ("His head gets 60% tougher.") comes from now_v and next_v: the
+    kit's own values now and after the buy (client/src/range_logic.js buyLine)."""
+    for key in rp.KIT:
+        for lv in range(rp.kit_top(key)):
+            levels = {k: 0 for k in rp.KIT}
+            levels[key] = lv
+            rows = [r for r in rp.next_buys(levels, 1e6, 1.0, n=10) if r["key"] == key]
+            if rp.kit_price(key, lv) is None:
+                assert not rows
+                continue
+            (r,) = rows
+            assert r["now_v"] == rp.kit_value(key, lv)
+            assert r["next_v"] == rp.kit_value(key, lv + 1)
+            assert r["parts"] == list(rp.KIT[key].get("parts", ()))
+
+
 def test_progress_survives_a_save() -> None:
     p = rp.RangeProgress(levels={"helmet": 1, "cannon": 2}, cleared={"s1": 2, "s2": 1}, runs=9)
     q = rp.RangeProgress.from_json(p.to_json())

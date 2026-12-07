@@ -1057,7 +1057,8 @@ as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
               "pay_rate": 10, "pay_first": 50, "pay_repeat": 5}, ...],
   "open": 2, "walls_broken": 1, "runs": 4, "last_fail": "weak_sling",
   "next": [{"key": "kneepads", "name": "Kneepads", "tier": "Foam Pads", "kind": "gear", "level": 1,
-            "now": "none", "next": "x1.45", "price": 55.0, "runs": 2, "text": "..."}, ...],
+            "now": "none", "next": "x1.45", "now_v": 1.0, "next_v": 1.45, "parts": ["leg_l", "leg_r"],
+            "price": 55.0, "runs": 2, "text": "..."}, ...],
   "launcher_pick_from": 3, "material_from": 5, "fill": "air", "fills": [...],
   "last": {"run": 4, "lines": [{"kind": "first", "key": "s1", "text": "Cardboard Door: first clear", "cents": 5000}],
            "total_cents": 5000, "walls_before": 0, "money_cents": 5000},
@@ -1076,7 +1077,11 @@ as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
   first when the wallet holds it (`last_fail`: the part that gave out, or
   `weak_<launcher>`), then the cheapest; the launcher that the last run did not
   use comes after the gear. `runs`: the failed runs of the newest stage that
-  each still needs (0 when the money is there).
+  each still needs (0 when the money is there). `now_v` and `next_v`: the
+  value now and after the buy (gear: the factor on the parts' limits; a
+  launcher: its top speed in m/s), for the card's plain line ("His legs get 45%
+  tougher.", "Launches him 22% faster."). `now` and `next` are the same values
+  as short text (kept for old pages).
 - `last.lines`: the pay of the last run (`kind` `first`, `clear` or `test`), in
   cents. `total_cents` is the wallet's gain.
 - Pay: a clear pays the first-clear prize, then the repeat prize. A fail on a
