@@ -902,15 +902,22 @@ The right wall (§2.9 plane 3) is open while the Range is on.
   "best": {"distance_m": 31.2, "max_height_m": 4.1, "top_speed_mps": 15.0,
            "air_time_s": 2.4, "bounces": 6, "peak_force_n": 2210.0},
   "runs": 3,
+  "levels": {"launch_power_level": 1, "glide_level": 1, "bounce_level": 1, "level_max": 10,
+             "launch_speed_max_mps": 12.0, "band_force_n": 1382.4, "pull_length_m": 0.6,
+             "glide_area_m2": 0.18, "glide_lift_to_drag": 5.0, "lane_spring_share": 0.0},
   "last_run": {"id": 3, "end": "rest", "time_s": 6.95, "records": ["distance_m"],
                "measures": {"distance_m": 31.2, "max_height_m": 2.0, "top_speed_mps": 14.1,
                             "air_time_s": 2.4, "bounces": 4, "peak_force_n": 1820.0}}
 }
 ```
 
-- `phase`: `off` (the sandbox), `room` (Boop is in the room; a run starts when
-  Boop's centre passes `open_x`), `flight` (a run is on; `run.id` is present)
-  or `tally` (the run ended; `last_run` holds it).
+- `phase`: `off` (the sandbox), `room` (Boop is in the room; a run starts at a
+  `range_launch`, or when Boop's centre passes `open_x`), `flight` (a run is
+  on; `run.id` is present) or `tally` (the run ended; `last_run` holds it).
+- `levels`: the three upgrade levels (1 to `level_max`) and what they are in
+  real units: the slingshot's exit speed at full pull and its band force
+  (F * L / 2 = m v^2 / 2), the glide membrane's area and lift to drag, and the
+  share of a hit's lost speed that the sprung lane gives back.
 - `hold`: the player holds (spread). It is false outside a flight.
 - A `SCENE` comes when the Range turns on or off, when a run starts or ends, and
   after each command of §9.3 that changes something.
@@ -927,9 +934,12 @@ The right wall (§2.9 plane 3) is open while the Range is on.
 | `range_remove` | `id` | Take an object away. An unknown id: error `range`. |
 | `range_clear` | none | Take all objects away. |
 | `range_restore` | `objects` (list of `{kind, x, z}`), `best` (object of §9.4 names) | Give back what a client saved. Objects come back only when none are placed. Each best takes the larger value. Unknown names are dropped. `result` `{"placed": n}`. |
+| `range_launch` | `dir` ([x, y], any length), `pull` (0 to 1) | The slingshot. Only in `room`. Exit speed = `levels.launch_speed_max_mps` × `pull`, angle clamped to 5..80 degrees up, toward +x. The run starts now. A pull under 0.08: `result` `{"launched": false}`. Else `{"launched": true, "speed_mps", "angle_deg"}`. |
+| `range_levels` | any of `launch_power_level`, `glide_level`, `bounce_level` (numbers, clamped to 1..10) | Set the upgrade levels (the economy's hook). `result` `{"levels": {...}}` as in §9.2. Works at any time. |
 
-`range_hold`, `range_end` and `range_again` need the Range on (else error
-`range`). The object commands and `range_restore` work at any time.
+`range_hold`, `range_end`, `range_again` and `range_launch` need the Range on
+(else error `range`). The object commands, `range_restore` and `range_levels`
+work at any time.
 
 In the Range, `test_place` and `test_launch` (§3.2) take speeds up to
 `limits.body_speed_max_mps` (40 m/s). In the room they keep `speed_cap`.
@@ -952,17 +962,20 @@ economy) as `{id, end, measures, best, records}`.
 
 `end` is `rest` (speed under 0.5 m/s for 0.4 s on the ground), `tap`
 (`range_end`) or `time` (60 s). `records` lists the names that beat the best.
-The Reset button ends a run with no record.
+The Reset button ends a run with no record. A run that ends under 2 m (not by
+`range_end`) is no run: no record, no best, `phase` goes back to `room`, Boop
+goes back to the room on the next tick (with a discontinuity) and event 13 has
+`a` = 4.
 
 ### 9.5 Event type 13 `range`
 
 | Field | Value |
 |---|---|
 | `body` | 0 |
-| `a` | 1 = run start, 2 = run end, 3 = bounce |
+| `a` | 1 = run start, 2 = run end, 3 = bounce, 4 = no run (under 2 m) |
 | `b` | the run id |
 | `pos`, `vec` | Boop's centre and its velocity |
-| `magnitude` | start: the speed (m/s). End: the distance (m). Bounce: the speed (m/s). |
+| `magnitude` | start: the speed (m/s). End and no run: the distance (m). Bounce: the speed (m/s). |
 | `param` | the number of runs done |
 
 Events of type 13 never change the physics.

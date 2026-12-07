@@ -70,6 +70,15 @@ pointer-events:auto;padding:8px;border-radius:999px;background:rgba(255,255,255,
 .rg-build[hidden]{display:none}
 .rg-ptr{position:fixed;z-index:13;pointer-events:none;padding:6px 10px;border-radius:999px;background:rgba(255,255,255,0.94);
 color:#182234;font:700 13px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;box-shadow:0 2px 8px rgba(24,34,52,0.16)}
+.rg-sling{position:fixed;left:0;top:0;width:100vw;height:100vh;z-index:12;pointer-events:none}
+.rg-live.pop .rg-dist{animation:rgpop .55s ease-out;color:#b45309}
+@keyframes rgpop{0%{transform:scale(1)}35%{transform:scale(1.28)}100%{transform:scale(1)}}
+.rg-next{text-align:center;margin:-4px 0 10px;font:700 14px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif;color:#374151}
+.rg-lv{display:flex;align-items:center;gap:8px;margin:6px 0}
+.rg-lv .t{flex:1;font-size:13px}
+.rg-lv .u{display:block;color:#6b7280;font-size:11px}
+.rg-lv button{min-width:34px;min-height:34px;border-radius:10px;border:1px solid #d1d5db;background:#fff;font:800 16px/1 system-ui,sans-serif}
+.rg-lv .n{min-width:22px;text-align:center;font-weight:800;font-variant-numeric:tabular-nums}
 .rg-warn{margin:4px 0 6px;padding:8px;border-radius:8px;background:#fef3c7;color:#78350f;font-size:12px;line-height:1.35}
 `;
 
@@ -146,6 +155,12 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
     againAtMs: -1,
     againMs: [],
     liveMax: { h: 0, v: 0 },
+    levels: { launch_power_level: 1, glide_level: 1, bounce_level: 1, level_max: 10, launch_speed_max_mps: 12 },
+    sling: null, // {id, x, y}: a pull in progress (screen px)
+    voidUntil: 0,
+    bestAtStart: 0,
+    passedBest: false,
+    popUntil: 0,
   };
 
   // ---- DOM ------------------------------------------------------------------
@@ -206,7 +221,8 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
   cardBuildBtn.type = "button";
   cardBuildBtn.id = "btn-range-card-build";
   actions.append(cardBuildBtn, againBtn);
-  card.append(cardTitle, hero, pay, rows, actions);
+  const nextLine = el("div", "rg-next", "");
+  card.append(cardTitle, hero, nextLine, pay, rows, actions);
 
   const buildBar = el("div", "rg-build");
   buildBar.hidden = true;
@@ -225,7 +241,9 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
     buildBar.appendChild(b);
   }
 
-  document.body.append(col, live, pill, ptr, card, buildBar);
+  const slingCanvas = el("canvas", "rg-sling");
+  slingCanvas.hidden = true;
+  document.body.append(slingCanvas, col, live, pill, ptr, card, buildBar);
 
   // Settings group "Experimental views": the smallest edit, added from here.
   const settingsPanel = document.getElementById("settings-panel");
@@ -255,6 +273,51 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
   const lockNote = el("div", "setting-help-note", "Off while Reduced Motion is on.");
   group.append(head, warn, row1, row2, lockNote);
   if (settingsPanel) settingsPanel.appendChild(group);
+
+  // Settings group "Range upgrades (test)": sets the three levels until the economy sets them
+  const lvGroup = el("div", "setting-group");
+  lvGroup.id = "settings-range-upgrades";
+  const lvHead = el("div", "setting-label-row");
+  lvHead.appendChild(el("span", "setting-label", "Range upgrades (test)"));
+  lvGroup.appendChild(lvHead);
+  const lvRows = {};
+  for (const [key, name] of [
+    ["launch_power_level", "Launch band"],
+    ["glide_level", "Glide skin"],
+    ["bounce_level", "Springy lane"],
+  ]) {
+    const row = el("div", "rg-lv");
+    const t = el("span", "t", name);
+    const u = el("span", "u", "");
+    t.appendChild(u);
+    const minus = el("button", "", "−");
+    minus.type = "button";
+    minus.id = `rg-lv-${key}-down`;
+    const n = el("span", "n", "1");
+    const plus = el("button", "", "+");
+    plus.type = "button";
+    plus.id = `rg-lv-${key}-up`;
+    minus.addEventListener("click", () => send({ cmd: "range_levels", [key]: (s.levels[key] || 1) - 1 }));
+    plus.addEventListener("click", () => send({ cmd: "range_levels", [key]: (s.levels[key] || 1) + 1 }));
+    row.append(t, minus, n, plus);
+    lvGroup.appendChild(row);
+    lvRows[key] = { n, u };
+  }
+  if (settingsPanel) settingsPanel.appendChild(lvGroup);
+
+  function renderLevels() {
+    const L = s.levels;
+    const set = (k, unit) => {
+      if (!lvRows[k]) return;
+      lvRows[k].n.textContent = String(L[k] ?? 1);
+      lvRows[k].u.textContent = unit;
+    };
+    const kn = Number.isFinite(L.band_force_n) ? `${(L.band_force_n / 1000).toFixed(1)} kN band · ` : "";
+    set("launch_power_level", `${kn}${Number(L.launch_speed_max_mps || 12).toFixed(0)} m/s at full pull`);
+    set("glide_level", `${Number(L.glide_area_m2 || 0.18).toFixed(2)} m² skin · lift ${Number(L.glide_lift_to_drag || 5).toFixed(1)}× its drag`);
+    set("bounce_level", `gives back ${Math.round(100 * (L.lane_spring_share || 0))} % of a hit's lost speed`);
+  }
+  renderLevels();
 
   // ---- Helpers ----------------------------------------------------------------
   function send(payload) {
@@ -386,6 +449,9 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
       newBest.has("distance_m") ? "New best distance!" : `best ${formatMeasure("distance_m", s.best?.distance_m)}`
     );
     hero.append(n, u, hb);
+    const signs = (view.signs || []).filter((m) => Number.isFinite(m)).sort((a, b) => a - b);
+    const next = Number.isFinite(d) ? signs.find((m) => m > d) : null;
+    nextLine.textContent = next != null ? `${(next - d).toFixed(1)} m to the ${next} m sign` : "Past the last sign!";
     for (const name of Object.keys(MEASURE_LABELS)) {
       if (name === "distance_m") continue;
       const v = run.measures?.[name];
@@ -420,8 +486,8 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
       b.classList.toggle("on", kind === k);
     }
     if (kind != null && was == null) {
-      s.sideSaved = { x: side.track.x, y: side.ped.x };
-      s.buildPan = Math.max(6, side.track.x);
+      s.sideSaved = { x: side.state.x, y: side.state.y };
+      s.buildPan = Math.max(6, side.state.x);
       showTally(false);
     }
     if (kind == null && was != null) {
@@ -449,7 +515,13 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
           : `Tap the ground to place a ${s.build === "fan" ? "fan" : "bouncer"} · drag to look along the range`
       );
     } else if (s.phase === "room") {
-      setPill("Fling Boop out through the open wall →");
+      setPill(
+        performance.now() < s.voidUntil
+          ? "Too short · pull back farther"
+          : s.sling
+            ? `${slingSpeed(s.sling).toFixed(0)} m/s · let go to launch`
+            : "Press Boop, pull back, let go"
+      );
     } else if (s.phase === "flight") {
       setPill(s.hold ? "Gliding · let go to dive" : "Hold to glide · let go to dive");
     } else {
@@ -483,8 +555,13 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
     s.hold = Boolean(r.hold);
     s.objects = Array.isArray(r.objects) ? r.objects : [];
     s.best = r.best || {};
+    if (r.levels) {
+      s.levels = { ...s.levels, ...r.levels };
+      renderLevels();
+    }
     if (Number.isFinite(r.open_x)) s.openX = r.open_x;
     view.setObjects(s.objects);
+    view.setBest(s.best.distance_m || 0);
     if (s.on !== wasOn) {
       view.setOn(s.on);
       if (s.on) {
@@ -529,6 +606,8 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
     }
     if (s.phase === "flight" && prevPhase !== "flight") {
       s.liveMax = { h: 0, v: 0 };
+      s.bestAtStart = s.best.distance_m || 0;
+      s.passedBest = false;
     }
     saveStore();
     refreshUi();
@@ -538,6 +617,11 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
   state.onEvent = (ev, snap) => {
     origEvent?.(ev, snap);
     if (ev.type === EVENT_TYPE.RANGE && ev.a === 1) s.liveMax = { h: 0, v: 0 };
+    if (ev.type === EVENT_TYPE.RANGE && ev.a === 4) {
+      // A run under 2 m: no card, Boop is back in the room
+      s.voidUntil = performance.now() + 1800;
+      refreshUi();
+    }
   };
 
   // ---- Input ------------------------------------------------------------------
@@ -552,11 +636,147 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
     return s.on && s.phase === "flight" && s.build == null;
   }
 
+  // ---- The slingshot (the Range's launcher): press Boop, pull back, let go -------------
+  function slingFull() {
+    return Math.max(90, Math.min(240, 0.3 * Math.min(window.innerWidth, window.innerHeight)));
+  }
+  function boopScreen() {
+    const c = scene.projectToScreen(s.com[0], s.com[1], s.com[2]);
+    const e = scene.projectToScreen(s.com[0] + 0.22, s.com[1], s.com[2]);
+    return { x: c.x, y: c.y, r: Math.max(18, Math.hypot(e.x - c.x, e.y - c.y)) };
+  }
+  /** Pull (0..1) and launch angle (deg) from the finger: the launch goes opposite to the pull. */
+  function slingAim(sl) {
+    const dx = sl.x - sl.cx;
+    const dy = sl.y - sl.cy;
+    const pull = Math.min(1, Math.hypot(dx, dy) / slingFull());
+    const ang = Math.max(5, Math.min(80, (Math.atan2(dy, -dx) * 180) / Math.PI));
+    return { pull, ang };
+  }
+  function slingSpeed(sl) {
+    return Number(s.levels.launch_speed_max_mps || 12) * slingAim(sl).pull;
+  }
+  function slingTouch() {
+    return s.on && s.phase === "room" && s.build == null && s.hasCom;
+  }
+
+  function drawSling() {
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (slingCanvas.width !== Math.round(W * dpr) || slingCanvas.height !== Math.round(H * dpr)) {
+      slingCanvas.width = Math.round(W * dpr);
+      slingCanvas.height = Math.round(H * dpr);
+      slingCanvas.style.width = `${W}px`;
+      slingCanvas.style.height = `${H}px`;
+    }
+    const g = slingCanvas.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, W, H);
+    const sl = s.sling;
+    slingCanvas.hidden = !sl;
+    if (!sl) return;
+    const { pull, ang } = slingAim(sl);
+    const b = boopScreen();
+    const a = (ang * Math.PI) / 180;
+    const v = slingSpeed(sl);
+    // The band: two strands from Boop's sides to the pouch under the finger
+    g.lineCap = "round";
+    g.strokeStyle = "rgba(124,45,18,0.92)";
+    g.lineWidth = 7 - 3 * pull;
+    for (const oy of [-b.r * 0.8, b.r * 0.8]) {
+      g.beginPath();
+      g.moveTo(b.x, b.y + oy);
+      g.lineTo(sl.x, sl.y);
+      g.stroke();
+    }
+    g.fillStyle = "#7c2d12";
+    g.beginPath();
+    g.arc(sl.x, sl.y, 9, 0, 2 * Math.PI);
+    g.fill();
+    // The arc without air (the real flight goes a little less far, or farther with a glide)
+    const vx = v * Math.cos(a);
+    const vy = v * Math.sin(a);
+    const floorY = scene.roomMin[1];
+    g.setLineDash([6, 8]);
+    g.strokeStyle = "rgba(17,24,39,0.55)";
+    g.lineWidth = 3;
+    g.beginPath();
+    let first = true;
+    for (let i = 0; i <= 80; i++) {
+      const t = i * 0.04;
+      const y = s.com[1] + vy * t - 0.5 * 9.81 * t * t;
+      if (y < floorY) break;
+      const q = scene.projectToScreen(s.com[0] + vx * t, y, s.com[2]);
+      if (first) g.moveTo(q.x, q.y);
+      else g.lineTo(q.x, q.y);
+      first = false;
+      if (q.x > W + 40 || q.y < -40) break;
+    }
+    g.stroke();
+    g.setLineDash([]);
+    // The arrow: direction and force
+    const ux = Math.cos(a);
+    const uy = -Math.sin(a);
+    const L = 30 + 90 * pull;
+    const ax = b.x + ux * (b.r + 8);
+    const ay = b.y + uy * (b.r + 8);
+    const bx = ax + ux * L;
+    const by = ay + uy * L;
+    g.strokeStyle = "#1d4ed8";
+    g.lineWidth = 6;
+    g.beginPath();
+    g.moveTo(ax, ay);
+    g.lineTo(bx, by);
+    g.stroke();
+    g.fillStyle = "#1d4ed8";
+    g.beginPath();
+    g.moveTo(bx + ux * 14, by + uy * 14);
+    g.lineTo(bx - uy * 9, by + ux * 9);
+    g.lineTo(bx + uy * 9, by - ux * 9);
+    g.closePath();
+    g.fill();
+    // The speed at the finger
+    const label = `${v.toFixed(0)} m/s`;
+    g.font = '800 22px system-ui, -apple-system, "Segoe UI", sans-serif';
+    g.textAlign = "center";
+    g.textBaseline = "bottom";
+    g.lineWidth = 5;
+    g.strokeStyle = "rgba(255,255,255,0.95)";
+    g.strokeText(label, sl.x, sl.y - 16);
+    g.fillStyle = "#111827";
+    g.fillText(label, sl.x, sl.y - 16);
+  }
+
+  function endSling(ev, launch) {
+    const sl = s.sling;
+    s.sling = null;
+    drawSling();
+    if (!sl) return;
+    const { pull, ang } = slingAim(sl);
+    if (launch && pull >= 0.08) {
+      const a = (ang * Math.PI) / 180;
+      send({ cmd: "range_launch", dir: [Math.cos(a), Math.sin(a)], pull });
+    }
+    refreshUi();
+  }
+
   let buildDrag = null;
   window.addEventListener(
     "pointerdown",
     (ev) => {
       if (ev.target !== canvas) return;
+      if (slingTouch() && !s.sling) {
+        const b = boopScreen();
+        if (Math.hypot(ev.clientX - b.x, ev.clientY - b.y) <= Math.max(56, b.r * 1.7)) {
+          ev.stopPropagation();
+          ev.preventDefault();
+          s.sling = { id: ev.pointerId, cx: b.x, cy: b.y, x: ev.clientX, y: ev.clientY };
+          drawSling();
+          refreshUi();
+          return;
+        }
+      }
       if (flightTouch()) {
         ev.stopPropagation();
         ev.preventDefault();
@@ -573,7 +793,13 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
   window.addEventListener(
     "pointermove",
     (ev) => {
-      if (buildDrag && ev.pointerId === buildDrag.id) {
+      if (s.sling && ev.pointerId === s.sling.id) {
+        ev.stopPropagation();
+        ev.preventDefault();
+        s.sling.x = ev.clientX;
+        s.sling.y = ev.clientY;
+        setPill(`${slingSpeed(s.sling).toFixed(0)} m/s · let go to launch`);
+      } else if (buildDrag && ev.pointerId === buildDrag.id) {
         ev.stopPropagation();
         const dxPx = ev.clientX - buildDrag.x0;
         if (Math.abs(dxPx) > 8) buildDrag.moved = true;
@@ -586,6 +812,11 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
     { capture: true }
   );
   const up = (ev) => {
+    if (s.sling && ev.pointerId === s.sling.id) {
+      ev.stopPropagation();
+      endSling(ev, ev.type === "pointerup");
+      return;
+    }
     if (buildDrag && ev.pointerId === buildDrag.id) {
       ev.stopPropagation();
       const d = buildDrag;
@@ -605,7 +836,7 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
     window.addEventListener(
       name,
       (ev) => {
-        if (ev.target === canvas && (flightTouch() || (s.on && s.build))) ev.stopPropagation();
+        if (ev.target === canvas && (flightTouch() || (s.on && s.build) || s.sling)) ev.stopPropagation();
       },
       { capture: true, passive: true }
     );
@@ -693,11 +924,10 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
   window.addEventListener("resize", () => {
     if (s.on) {
       // A resize is not play: new base, same offsets
-      const keep = { x: side.track.x, y: side.ped.x };
+      const keep = { active: side.active, t: side.t, zoom: side.zoom, zoomV: side.zoomV, u0: side.u0 };
       setOverride(false);
       captureBase();
-      side.track.x = keep.x;
-      side.ped.x = keep.y;
+      Object.assign(side, keep);
       setOverride(true);
     }
     refreshUi();
@@ -767,17 +997,26 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
         s.cam.target = [base.target[0] + s.buildPan, base.target[1], base.target[2]];
         s.cam.up = [0, 1, 0];
       } else if (v === "side") {
+        const floorY = scene.roomMin[1];
         const off = side.update(dt, {
           dx: s.com[0] - base.cx,
-          dy: s.com[1] - base.cy,
-          vx: s.vel[0],
+          h: s.com[1] - floorY,
+          floorV: 0.5 + (floorY - base.cy) / base.viewH,
+          floorOffset: base.cy - floorY,
           run: s.phase === "flight" || s.phase === "tally",
         });
-        s.cam.pos = [base.pos[0] + off.x, base.pos[1] + off.y, base.pos[2]];
-        s.cam.target = [base.target[0] + off.x, base.target[1] + off.y, base.target[2]];
+        // Dolly about the room view's centre on the plane of Boop (z = 0), then slide
+        const z = off.zoom;
+        const C = [base.cx, base.cy, 0];
+        const pos = [0, 1, 2].map((i) => C[i] + (base.pos[i] - C[i]) * z);
+        pos[0] += off.x;
+        pos[1] += off.y;
+        s.cam.pos = pos;
+        s.cam.target = [0, 1, 2].map((i) => pos[i] + (base.target[i] - base.pos[i]));
         s.cam.up = [0, 1, 0];
       }
-      view.update(s.cam.pos[0], s.com);
+      view.update(s.cam.pos[0], s.com, v === "side" && !s.build ? side.state.zoom : 1);
+      if (s.sling) drawSling();
       // Live numbers
       const floorY = scene.roomMin[1];
       const dist = Math.max(0, s.com[0] - s.openX);
@@ -787,7 +1026,16 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
         s.liveMax.h = Math.max(s.liveMax.h, h);
         s.liveMax.v = Math.max(s.liveMax.v, speed);
         liveDist.textContent = `${dist.toFixed(1)} m`;
-        liveSub.textContent = `${speed.toFixed(1)} m/s · ${h.toFixed(1)} m up`;
+        if (!s.passedBest && s.bestAtStart >= 2 && dist > s.bestAtStart) {
+          // Past the best line: a small pop of the number (no camera motion)
+          s.passedBest = true;
+          s.popUntil = performance.now() + 1500;
+          live.classList.remove("pop");
+          void live.offsetWidth;
+          live.classList.add("pop");
+        }
+        liveSub.textContent =
+          performance.now() < s.popUntil ? "New best!" : `${speed.toFixed(1)} m/s · ${h.toFixed(1)} m up`;
       } else if (s.phase === "tally" && s.lastRun) {
         liveDist.textContent = `${formatMeasure("distance_m", s.lastRun.measures?.distance_m)}`;
         liveSub.textContent = "Run over";
@@ -893,6 +1141,9 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
         side: side.state,
         againMs: s.againMs.slice(),
         pill: pill.hidden ? "" : pill.textContent,
+        levels: { ...s.levels },
+        sling: Boolean(s.sling),
+        passedBest: s.passedBest,
       };
     },
     startSampling() {
@@ -914,6 +1165,10 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
     cycleView() {
       viewBtn.click();
       return currentView();
+    },
+    /** The economy sets the upgrade levels: {launch_power_level, glide_level, bounce_level} (1 to 10). */
+    setLevels(levels) {
+      return send({ cmd: "range_levels", ...levels });
     },
     update,
   };

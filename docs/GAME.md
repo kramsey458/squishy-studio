@@ -168,8 +168,14 @@ Code: `server/range_world.py`, `client/src/range_mode.js`,
 ### 9.1 The loop
 
 1. One button ("The Range") opens the right wall of the room onto a long lane.
-2. In the room: fling Boop out through the open wall with any toy (the hand
-   is enough). The run starts when Boop's centre passes the wall.
+2. In the room: press Boop, pull back, let go (a slingshot). While the finger
+   pulls, the band, an arrow, the arc and the speed in m/s show. The run
+   starts at the launch. The camera keeps Boop at 35 % from the left and the
+   world scrolls; it moves back as Boop climbs, so Boop and the ground are
+   always in view. Signs stand at 10, 25, 50, 100, 150, 250, 400, 600 and
+   1000 m, and an orange flag at the player's best. Passing it gives a small
+   pop of the distance number. (Any toy still works: a hand fling out of the
+   wall also starts a run.)
 3. In the air: hold one finger anywhere (or Space) and Boop spreads its arms
    and legs and glides on the skin between them (like a flying squirrel): it
    climbs while it is fast and then sails down slowly. Let go and Boop tucks
@@ -179,9 +185,25 @@ Code: `server/range_world.py`, `client/src/range_mode.js`,
 4. Bounces and slides on the real stand-in contact. Placed objects change the
    flight: a fan lifts a spread Boop (not a tucked one), a bouncer throws it
    back up.
-5. At rest (or "End run"): a tally of distance, highest point, top speed, air
-   time, bounces and hardest hit, each with its best. "Again" puts Boop back
-   in the room in one tap. "Build" places a fan or a bouncer on the lane.
+5. At rest (or "End run"): the card shows the distance big, the best, and how
+   far it is to the next sign, then the other measures. "Again" puts Boop
+   back in the room in one tap. "Build" places a fan or a bouncer on the lane.
+   A run under 2 m is no run: no card, Boop goes back at once.
+
+### 9.1a Upgrade levels (hooks for the economy)
+
+Three numbers, 1 to 10, set with `range_levels` (PROTOCOL §9.3) or
+`window.__squishyRange.setLevels`. Each is one real quantity:
+
+| Level | Real quantity | Level 1 | Level 10 |
+|---|---|---|---|
+| `launch_power_level` | the band's exit speed at full pull (and its force F = m v² / L, L = 0.6 m) | 12 m/s (1.4 kN) | 40 m/s (15.4 kN), the speed limit of the stand-in |
+| `glide_level` | the glide membrane's area and its lift to drag | 0.18 m², 5 | 0.42 m², 9.5 |
+| `bounce_level` | a sprung lane: the share of a hit's lost speed that it gives back (friction drops by the same share) | 0 % | 54 % |
+
+The launch speed grows by the same factor at each level (×1.14), so the
+distance (about the square of the speed) grows by about 30 % per level.
+Settings has a test group "Range upgrades (test)" until the economy sets them.
 
 The measures are one record of name and value pairs. The client gives it to
 other modules through `window.__squishyRange.onRunEnd(cb)`, and the wire has it

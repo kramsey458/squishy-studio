@@ -1,17 +1,17 @@
 /**
  * The Range cameras (client/src/range_camera.js), with no WebGL.
  *
- * G5 (side scroll) by construction, on 20 flights of a ballistic body with
+ * Side scroll, on 20 slingshot flights (12 to 40 m/s, 10 to 80 degrees) with
  * drag and bounces, frame times with jitter:
- * - roll, pitch and FOV: the camera only moves along x and y (checked here),
- *   its orientation is the room view's (client/src/range_mode.js).
- * - |a| <= 6 m/s2 and |jerk| <= 30 m/s3 for the vector of the two axes.
- * - the x speed never changes sign during a run (forward only).
- * The share of frames with Boop in the middle 60 % of the width is printed:
- * the browser job tests/tools_mac/jobs/range_run.cjs measures it on real runs.
+ * - Boop is on the screen in every frame (the rule of 2026-12-07).
+ * - After the ease-in (0.35 s) Boop sits at 35 % of the width from the left.
+ * - The camera only translates and moves back along its view direction, so
+ *   roll, pitch and FOV cannot change (checked in range_mode.js: the target
+ *   keeps the room view's direction).
+ * - In the room (no run) the camera does not move.
  *
- * G6 (experimental views): the up vector is the world up (level horizon) and
- * the view direction turns at most 90 deg/s, also when Boop tumbles.
+ * Experimental views: the up vector is the world up (level horizon) and the
+ * view direction turns at most 90 deg/s, also when Boop tumbles.
  */
 
 import assert from "node:assert/strict";
@@ -36,12 +36,12 @@ function rng(seed) {
   };
 }
 
-/** A flight: ballistic with quadratic drag and bounces (restitution 0.45, friction). */
+/** A slingshot flight from the room: ballistic with quadratic drag and bounces. */
 function flight(seed) {
   const r = rng(seed);
-  const speed = 4 + r() * 26;
-  const ang = ((10 + r() * 50) * Math.PI) / 180;
-  let x = 0.6;
+  const speed = 12 + r() * 28;
+  const ang = ((10 + r() * 70) * Math.PI) / 180;
+  let x = 0;
   let y = 0.25;
   let vx = speed * Math.cos(ang);
   let vy = speed * Math.sin(ang);
@@ -49,9 +49,8 @@ function flight(seed) {
   const pts = [];
   let t = 0;
   // 0.4 s in the room before the launch (Boop at rest)
-  for (let i = 0; i < 24; i++) pts.push({ t: (t += 1 / 60), x: 0.6, y: 0.25, vx: 0, run: false });
-  let run = false;
-  for (let i = 0; i < 60 * 14; i++) {
+  for (let i = 0; i < 24; i++) pts.push({ t: (t += 1 / 60), x: 0, y: 0.25, run: false });
+  for (let i = 0; i < 60 * 20; i++) {
     const dt = 1 / 300;
     for (let k5 = 0; k5 < 5; k5++) {
       const v = Math.hypot(vx, vy);
@@ -67,70 +66,64 @@ function flight(seed) {
       }
     }
     t += 1 / 60;
-    if (x > 1.2) run = true;
-    pts.push({ t, x, y, vx, run });
-    if (run && Math.hypot(vx, vy) < 0.05 && y <= 0.2001) break;
+    pts.push({ t, x, y, run: true });
+    if (Math.hypot(vx, vy) < 0.05 && y <= 0.2001) break;
   }
   return pts;
 }
 
-test("G5: the side scroll keeps its limits on 20 flights (by construction)", () => {
-  const VIEW_W = 3.0;
-  const VIEW_H = 1.9;
-  let worst = { a: 0, j: 0 };
-  let framed = 0;
+// The room view of a phone and of a desktop: width and height at z = 0, its centre, the floor at y = 0
+const VIEWS = [
+  { W: 2.7, H: 5.6, cx: 0, cy: 1.4 },
+  { W: 4.6, H: 2.6, cx: 0, cy: 0.75 },
+];
+
+test("side scroll: Boop on the screen in every frame, at 35 % after the ease-in", () => {
   let frames = 0;
-  for (let seed = 1; seed <= 20; seed++) {
-    const r = rng(seed * 7);
-    const cam = new SideScrollCamera();
-    cam.reset(VIEW_W, VIEW_H);
-    const pts = flight(seed);
-    let prevA = null;
-    let prevT = null;
-    let minV = 0;
-    let started = false;
-    for (const p of pts) {
-      // frame time with jitter (40 to 75 Hz)
-      const dt = 1 / (40 + r() * 35);
-      cam.update(dt, { dx: p.x - 0.0, dy: p.y - 0.6, vx: p.vx, run: p.run });
-      const st = cam.state;
-      const a = Math.hypot(st.ax, st.ay);
-      worst.a = Math.max(worst.a, a);
-      if (prevA) {
-        const j = Math.hypot(st.ax - prevA[0], st.ay - prevA[1]) / dt;
-        worst.j = Math.max(worst.j, j);
-      }
-      prevA = [st.ax, st.ay];
-      prevT = p.t;
-      if (p.run) started = true;
-      if (started) {
-        minV = Math.min(minV, st.vx);
+  let worstAim = 0;
+  let maxZoom = 1;
+  let maxZoomRate = 0;
+  for (const V of VIEWS) {
+    const floorV = 0.5 + (0 - V.cy) / V.H;
+    for (let seed = 1; seed <= 20; seed++) {
+      const r = rng(seed * 7);
+      const cam = new SideScrollCamera();
+      cam.reset(V.W, V.H);
+      let prevZ = 1;
+      for (const p of flight(seed)) {
+        const dt = 1 / (40 + r() * 35); // 40 to 75 Hz
+        const out = cam.update(dt, { dx: p.x - V.cx, h: p.y, floorV, floorOffset: V.cy, run: p.run });
+        const z = out.zoom;
+        const u = 0.5 + (p.x - (V.cx + out.x)) / (V.W * z);
+        const v = 0.5 + (p.y - (V.cy + out.y)) / (V.H * z);
+        assert.ok(u >= 0 && u <= 1 && v >= 0 && v <= 1, `seed ${seed}: Boop off the screen (u ${u}, v ${v})`);
+        // the floor stays where it is in the room view
+        const vFloor = 0.5 + (0 - (V.cy + out.y)) / (V.H * z);
+        assert.ok(Math.abs(vFloor - floorV) < 1e-9);
+        if (p.run && cam.state.t > SIDE.easeS) worstAim = Math.max(worstAim, Math.abs(u - SIDE.aimFrac));
+        maxZoom = Math.max(maxZoom, z);
+        maxZoomRate = Math.max(maxZoomRate, Math.abs(z - prevZ) / dt / z);
+        prevZ = z;
         frames++;
-        const u = (p.x - st.x - 0.0) / VIEW_W + 0.5;
-        if (u >= 0.2 && u <= 0.8) framed++;
       }
     }
-    assert.ok(prevT > 0);
-    assert.ok(minV >= 0, `seed ${seed}: the track went backward (${minV})`);
   }
-  assert.ok(worst.a <= SIDE.aMax + 1e-9, `acceleration ${worst.a}`);
-  assert.ok(worst.j <= SIDE.jMax + 1e-6, `jerk ${worst.j}`);
-  const share = framed / Math.max(1, frames);
+  assert.ok(worstAim < 1e-9, `Boop away from its place: ${worstAim}`);
   console.log(
-    `side scroll: max |a| ${worst.a.toFixed(3)} m/s2, max |j| ${worst.j.toFixed(2)} m/s3, ` +
-      `Boop in the middle 60 %: ${(share * 100).toFixed(1)} % of ${frames} frames (synthetic flights)`
+    `side scroll: ${frames} frames, Boop always on screen, at ${SIDE.aimFrac * 100} % after ${SIDE.easeS} s; ` +
+      `zoom up to ${maxZoom.toFixed(1)}, fastest zoom change ${(maxZoomRate * 100).toFixed(0)} % per s`
   );
 });
 
-test("G5: the side scroll does not move while Boop stays in the room", () => {
+test("side scroll: the camera does not move while Boop stays in the room", () => {
   const cam = new SideScrollCamera();
   cam.reset(3, 2);
   for (let i = 0; i < 600; i++) {
-    // Boop thrown around inside the room (x -1.1 .. 1.1), no run
     const x = Math.sin(i * 0.11) * 1.1;
-    const out = cam.update(1 / 60, { dx: x, dy: 0.2 + Math.abs(Math.sin(i * 0.07)) * 0.5, vx: Math.cos(i * 0.11) * 7, run: false });
+    const out = cam.update(1 / 60, { dx: x, h: Math.abs(Math.sin(i * 0.07)) * 0.5, floorV: 0.1, floorOffset: 0.8, run: false });
     assert.equal(out.x, 0);
-    assert.ok(Math.abs(out.y) < 1e-9);
+    assert.equal(out.y, 0);
+    assert.equal(out.zoom, 1);
   }
 });
 

@@ -140,7 +140,7 @@ async function main() {
   page.on("console", (m) => {
     if (m.type() === "error") rep.console_errors.push(m.text().slice(0, 300));
   });
-  page.on("pageerror", (e) => rep.console_errors.push("pageerror: " + String(e).slice(0, 300)));
+  page.on("pageerror", (e) => rep.console_errors.push("pageerror: " + String((e && e.stack) || e).slice(0, 700)));
   const cdp = PHONE ? await ctx.newCDPSession(page) : null;
 
   await page.goto(url, { waitUntil: "domcontentloaded", timeout: 60000 });
@@ -201,7 +201,7 @@ async function main() {
     return rs();
   }
 
-  /** A fling with the hand: press on Boop, pull back left, flick up and to the right. */
+  /** A fling with the hand (the sandbox): press on Boop, pull back left, flick up and to the right. */
   async function fling(k) {
     const b = await page.evaluate(() => window.__squishy.getBodyScreenBounds(0));
     if (!b) return false;
@@ -211,7 +211,6 @@ async function main() {
     const lift = PHONE ? H * 0.1 : H * 0.2;
     await down(x0, y0);
     await sleep(page, 40);
-    // pull back and up a little (slow), then the flick (fast)
     for (let i = 1; i <= 6; i++) {
       await move(x0 - (span * 0.25 * i) / 6, y0 - (lift * 0.3 * i) / 6);
       await sleep(page, 30);
@@ -224,6 +223,34 @@ async function main() {
       await sleep(page, 16);
     }
     await up(sx + span * 1.25, sy - lift);
+    return true;
+  }
+
+  /** The Range's slingshot: press Boop, pull back down and left (angle 30 to 50 deg), let go. */
+  let slingShot = false;
+  async function sling(k, pullFrac = 1.0) {
+    const b = await page.evaluate(() => {
+      const st = window.__squishyRange.getState();
+      return st.on && st.phase === "room" ? window.__squishy.getBodyScreenBounds(0) : null;
+    });
+    if (!b) return false;
+    const full = Math.max(90, Math.min(240, 0.3 * Math.min(W, H)));
+    const len = full * Math.min(1.15, pullFrac * 1.1);
+    const ang = ((30 + ((k * 7) % 21)) * Math.PI) / 180;
+    const tx = b.cx - len * Math.cos(ang);
+    const ty = b.cy + len * Math.sin(ang);
+    await down(b.cx, b.cy);
+    await sleep(page, 60);
+    for (let i = 1; i <= 10; i++) {
+      await move(b.cx + ((tx - b.cx) * i) / 10, b.cy + ((ty - b.cy) * i) / 10);
+      await sleep(page, 30);
+    }
+    if (!slingShot) {
+      slingShot = true;
+      await shot("1b_sling_pull");
+    }
+    await sleep(page, 120);
+    await up(tx, ty);
     return true;
   }
 
@@ -297,7 +324,7 @@ async function main() {
     for (let a = 0; a < 4 && !started; a++) {
       loop.attempts++;
       if (k === 0 && a === 0) mark("first_launch");
-      await fling(k + a);
+      await sling(k + a);
       s = await waitPhase(["flight"], 2500);
       started = s.phase === "flight";
       if (!started) {
@@ -419,7 +446,7 @@ async function main() {
       await page.evaluate(() => window.__squishyRange.startSampling());
       let started = false;
       for (let a = 0; a < 3 && !started; a++) {
-        await fling(a);
+        await sling(a);
         started = (await waitPhase(["flight"], 2500)).phase === "flight";
       }
       await sleep(page, 400);
@@ -508,10 +535,10 @@ function analyseSide(loops) {
       worst.pitch_change_deg = Math.max(worst.pitch_change_deg, Math.abs(((s.pitch - pitch0) * 180) / Math.PI));
       worst.fov_change_deg = Math.max(worst.fov_change_deg, Math.abs(s.fov - fov0));
       if (s.side) {
-        worst.a_state = Math.max(worst.a_state, Math.hypot(s.side.ax, s.side.ay));
+        worst.a_state = Math.max(worst.a_state, Math.hypot(s.side.ax || 0, s.side.ay || 0));
         if (i > 0 && smp[i - 1].side) {
           const dt = s.t - smp[i - 1].t;
-          if (dt > 1e-4) worst.j_state = Math.max(worst.j_state, Math.hypot(s.side.ax - smp[i - 1].side.ax, s.side.ay - smp[i - 1].side.ay) / Math.min(dt, 0.05));
+          if (dt > 1e-4) worst.j_state = Math.max(worst.j_state, Math.hypot((s.side.ax || 0) - (smp[i - 1].side.ax || 0), (s.side.ay || 0) - (smp[i - 1].side.ay || 0)) / Math.min(dt, 0.05));
         }
         const sg = Math.abs(s.side.vx) < 1e-6 ? 0 : Math.sign(s.side.vx);
         if (sg !== 0) {

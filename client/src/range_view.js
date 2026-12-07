@@ -36,6 +36,7 @@ const COL = Object.freeze({
   hillFar: 0xc6d6cf,
   signBoard: 0xffffff,
   signPost: 0x6b7280,
+  best: 0xd97706,
   fan: 0x2563eb,
   bouncer: 0xea580c,
 });
@@ -219,6 +220,8 @@ export class RangeView {
 
     // Signposts
     this.signGroup = new THREE.Group();
+    this.signItems = [];
+    this._signK = null;
     const postMat = new THREE.MeshStandardMaterial({ color: COL.signPost, roughness: 0.7 });
     for (const d of this.signs) {
       const x = this.openX + d;
@@ -232,8 +235,29 @@ export class RangeView {
       board.position.set(x, floorY + 1.75, this.laneMin - 0.55);
       board.name = `sign-${d}`;
       this.signGroup.add(post, board);
+      this.signItems.push({ post, board });
     }
     this.group.add(this.signGroup);
+
+    // The player's best: a stripe across the lane and a flag
+    this.bestGroup = new THREE.Group();
+    this.bestGroup.visible = false;
+    const bestMat = new THREE.MeshBasicMaterial({ color: COL.best });
+    const stripe = new THREE.Mesh(new THREE.PlaneGeometry(0.12, this.laneMax - this.laneMin), bestMat);
+    stripe.rotation.x = -Math.PI / 2;
+    stripe.position.set(0, floorY + 0.004, laneMid);
+    const pole = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.0, 0.06), bestMat);
+    pole.position.set(0, floorY + 0.5, this.laneMin - 0.25);
+    this.bestText = textTexture("Best", { w: 256, h: 128, font: 60, bg: "#d97706", fg: "#ffffff", border: null });
+    const flag = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.1, 0.55),
+      new THREE.MeshBasicMaterial({ map: this.bestText.tex, toneMapped: false })
+    );
+    flag.position.set(0, floorY + 1.15, this.laneMin - 0.22);
+    this.bestItems = { stripe, pole, flag };
+    this.bestGroup.add(stripe, pole, flag);
+    this.group.add(this.bestGroup);
+    this.bestM = 0;
 
     // Lane line at the open wall: distance 0
     const zero = new THREE.Mesh(
@@ -405,9 +429,28 @@ export class RangeView {
    * @param {number} camX  x of the camera
    * @param {number[]} com  Boop's centre of mass
    */
-  update(camX, com) {
+  update(camX, com, zoom = 1) {
     if (!this.group.visible) return;
     const floorY = this.studio.roomMin[1];
+    // Signs and the best flag grow with the zoom, so they stay readable when the camera is far
+    const k = Math.min(14, Math.max(1, zoom * 0.6));
+    if (k !== this._signK) {
+      this._signK = k;
+      for (const { post, board } of this.signItems || []) {
+        post.scale.set(k, k, k);
+        post.position.y = floorY + 0.8 * k;
+        board.scale.set(k, k, 1);
+        board.position.y = floorY + 1.75 * k;
+      }
+      if (this.bestItems) {
+        const { pole, flag, stripe } = this.bestItems;
+        pole.scale.set(k, k, k);
+        pole.position.y = floorY + 0.5 * k;
+        flag.scale.set(k, k, 1);
+        flag.position.y = floorY + 1.15 * k;
+        stripe.scale.set(Math.min(k, 4), 1, 1);
+      }
+    }
     // Ground: start at the open wall or follow the camera, in whole mark periods
     const startMin = this.openX - GROUND_BEHIND;
     let start = camX - GROUND_LEN * 0.35;
@@ -443,6 +486,23 @@ export class RangeView {
       this.blob.material.opacity = Math.max(0.15, 1 - h * 0.12);
       this.blob.visible = com[0] > this.openX - 0.2;
     }
+  }
+
+  /** The player's best distance (m from the open wall); 0 hides the flag. */
+  setBest(d) {
+    if (!this.bestGroup) return;
+    const v = Number.isFinite(d) ? d : 0;
+    this.bestGroup.visible = v >= 2;
+    if (Math.abs(v - this.bestM) < 1e-3) return;
+    this.bestM = v;
+    this.bestGroup.position.x = this.openX + v;
+    const { ctx, canvas, tex } = this.bestText;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#d97706";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(`Best ${v.toFixed(0)} m`, canvas.width / 2, canvas.height / 2 + 2);
+    tex.needsUpdate = true;
   }
 
   /** World x on the ground under a ray, or null (for Build). */
