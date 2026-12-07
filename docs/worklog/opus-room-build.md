@@ -64,7 +64,7 @@ section 11.
   (budget 16.7 ms). With 120 pieces: p95 about 16.4 ms.
 - Browser, web preview, 30 pieces in the full hall, the view following Boop:
   60.1 fps at 1280x720 and 60.3 fps at 1920x1080 on the GPU of this PC (RTX
-  4080 SUPER, ANGLE on D3D11, `--gpu`; other programs used 31 % of the GPU).
+  4080 SUPER, ANGLE on D3D11, `--gpu`). Other programs used 31 % of the GPU.
   With software rendering (SwiftShader) it is 13.7 and 7.7 fps: that is the
   CPU renderer, not a gate number.
 
