@@ -8,6 +8,9 @@ build specification stays binding: its gates are never lowered.
 agent reads it before its first task. A plan that disagrees with it is wrong,
 or this file must change first.
 
+**Until the MVP is live, `docs/MVP.md` is the plan of record** (2026-12-07). This
+file is the long view. Where the two disagree, `docs/MVP.md` wins.
+
 ## The owner's words
 
 - "the physics must feel impactful and really wow the user with Boop"
