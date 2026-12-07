@@ -41,7 +41,6 @@
           <button id="audio-unlock-hint" class="audio-hint-pill" type="button" title="Browser autoplay requires a click to start sound">Click for sound</button>
           <button id="btn-reset" class="action-btn" type="button" title="Reset scene (R)">Reset Boop</button>
           <button id="btn-clear-pins" class="action-btn hidden" type="button" title="Remove all nails and anchors">Clear Nails</button>
-          <button id="btn-sandbox" class="action-btn" type="button" title="Unlock all toys (Free Play)">Unlock All</button>
           <button id="btn-settings" class="action-btn" type="button" title="Open settings panel (S)">Settings</button>
           <button id="btn-debug" class="action-btn" type="button" title="Show frame rate & physics stats (F3)">FPS</button>
           <button id="btn-help" class="action-btn" type="button" title="Controls & shortcuts (?)">Help</button>
@@ -61,12 +60,11 @@
         <button id="btn-cam-fit" class="cam-btn cam-btn-fit" type="button" aria-label="Reset View" title="Reset camera to full room view"></button>
       </div>
 
-      <!-- World state indicators (gravity direction, slow motion, 2 Boops, sandbox) -->
+      <!-- World state indicators (gravity direction, slow motion, 2 Boops) -->
       <div id="world-state-bar" class="world-state-bar hidden" aria-live="polite">
         <span id="badge-gravity" class="world-pill hidden"></span>
         <span id="badge-slowmo" class="world-pill pill-slowmo hidden"></span>
         <span id="badge-second-body" class="world-pill pill-second-body hidden"></span>
-        <span id="badge-sandbox" class="world-pill pill-sandbox hidden"></span>
       </div>
 
       <!-- Collapsible Settings Panel -->
@@ -100,10 +98,6 @@
           <div class="setting-toggle-row">
             <label class="setting-label" for="set-reflexes">Boop Reflexes (Flinch &amp; Dodge)</label>
             <input id="set-reflexes" class="setting-checkbox" type="checkbox" checked />
-          </div>
-          <div class="setting-toggle-row">
-            <label class="setting-label" for="set-sandbox">Free Play (Unlock All)</label>
-            <input id="set-sandbox" class="setting-checkbox" type="checkbox" />
           </div>
           <div class="setting-toggle-row">
             <label class="setting-label" for="set-touch-orbit">2-Finger Drag Turns View (Off = Slide)</label>

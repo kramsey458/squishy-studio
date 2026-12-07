@@ -375,12 +375,12 @@ draws goo). `damage` is progress toward a tear at this vertex.
 ```json
 {
   "settings": {"preset": 1, "toughness": 1.0, "gravity_mode": "normal",
-               "time_scale": 1.0, "sandbox": false, "debug": false},
+               "time_scale": 1.0, "debug": false},
   "bodies": [{"id": 0, "kind": "buddy", "anchor_first": 0}],
   "parts": ["head", "torso", "pelvis", "arm_l", "arm_r", "leg_l", "leg_r"],
   "props": [{"id": 3, "kind": 0, "shape": "sphere", "size": [0.06, 0, 0],
              "round": 0.0, "colour": "#ff7a59"}],
-  "unlocked_tools": [0, 1, 2, 3, 4],
+  "unlocked_tools": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18],
   "sticky_surfaces": [0]
 }
 ```
@@ -391,8 +391,9 @@ draws goo). `damage` is progress toward a tear at this vertex.
   the edge radius, included in the half extents) or `"capsule"` (`size[0]`
   radius, `size[1]` half length of the axis segment along local +Y).
 - `sticky_surfaces` is an array of room plane ids (§2.9).
-- Unlock state belongs to the server. The client may store `unlocked_tools`
-  and give it back after a restart with `restore_unlocks`.
+- The play room locks nothing (`docs/MVP.md`): `unlocked_tools` is every tool
+  of the backend's `HELLO.tools`, from the first tick. A client does not store it.
+  `settings.sandbox` is gone. A client ignores it if an older server sends it.
 
 ### 2.7 `STATUS` (0x07, JSON)
 
@@ -552,8 +553,8 @@ Every command gets one `REPLY`.
 | `clear_pins` | — | Remove all pins and anchors. |
 | `clear_tools` | — | Remove all emitters and sticky planes. |
 | `second_body` | `on` | Add or remove the second buddy (or its replacement). |
-| `set_sandbox` | `on` | Unlock every tool. |
-| `restore_unlocks` | `tools` (ids) | Give back unlocks saved by the client. Accepted once per server run. |
+| `set_sandbox` | `on` | Accepted with no effect: every tool is open (§2.6). |
+| `restore_unlocks` | `tools` (ids) | Accepted with no effect on the server: every tool is open (§2.6). The client sends every `HELLO.tools` id once, for the WebGPU page's in-browser hub, which still starts with a short list. |
 | `set_debug` | `on` | Start or stop `STATS`. |
 | `resync` | — | Ask for a full `TOPOLOGY`, `VERTEX_ATTR` and `SCENE`. |
 | `client_stats` | `frame_ms_p95`, `latency_ms_p50`, `latency_ms_p95` | The client reports its own numbers, once a second. Logged only. |
@@ -622,6 +623,11 @@ path.
   starts a browser, a test run or another heavy job.
 
 ## 6. Additions for the force economy (additive, version 1)
+
+> The play room pays no money (`docs/MVP.md`, 2026-12-07). The room server
+> (`ServerCore`) sends no `reward` events and no `SCENE.economy`, and it refuses
+> `buy` and `restore_economy` as `unknown`. This section stays as the record of
+> the wire for the Range, which carries all pay.
 
 The force economy (`docs/GAME.md`, `server/economy.py`) adds one event type,
 one `SCENE` field, two commands and one `REPLY` error. All are additive: the

@@ -14,7 +14,6 @@ import {
 } from "./protocol.js";
 
 const VERSION_RELOAD_KEY = "squishy_version_reloaded";
-const UNLOCKS_STORAGE_KEY = "squishy_unlocked_tools";
 
 /** @param {string} url */
 const defaultSocketFactory = (url) => new WebSocket(url);
@@ -65,8 +64,7 @@ export class ConnectionManager {
     this.watchdogTimer = null;
     this.statsReportTimer = null;
     this.closedByApp = false;
-    this._restoringUnlocks = false;
-    this._unlocksRestoredOnce = false;
+    this._openedAllTools = false;
 
     /** @type {Map<number, {resolve: Function, reject: Function}>} */
     this.pendingReplies = new Map();
@@ -194,24 +192,14 @@ export class ConnectionManager {
         }
         this.state.applyHello(msg.payload);
         this.onHello(msg.payload);
-        // Restore locally saved unlocks once per session (§2.6)
-        if (!this._unlocksRestoredOnce) {
-          this._unlocksRestoredOnce = true;
-          try {
-            const saved = localStorage.getItem(UNLOCKS_STORAGE_KEY);
-            if (saved) {
-              const tools = JSON.parse(saved);
-              if (Array.isArray(tools) && tools.length > 0) {
-                this._restoringUnlocks = true;
-                this.sendCommand({ cmd: "restore_unlocks", tools })
-                  .catch(() => {})
-                  .finally(() => {
-                    this._restoringUnlocks = false;
-                  });
-              }
-            }
-          } catch {
-            // ignore
+        // The play room locks nothing (docs/MVP.md). The Python server opens every tool
+        // itself. The WebGPU page's in-browser hub still starts with a short list, so ask
+        // it once for every tool of the HELLO. An old saved unlock list is not read.
+        if (!this._openedAllTools && Array.isArray(msg.payload.tools)) {
+          this._openedAllTools = true;
+          const tools = msg.payload.tools.map((t) => t && t.id).filter((id) => Number.isInteger(id));
+          if (tools.length > 0) {
+            this.sendCommand({ cmd: "restore_unlocks", tools }).catch(() => {});
           }
         }
         break;
@@ -233,13 +221,6 @@ export class ConnectionManager {
       }
       case MSG.SCENE: {
         this.state.scene = msg.payload;
-        if (Array.isArray(msg.payload.unlocked_tools) && !this._restoringUnlocks) {
-          try {
-            localStorage.setItem(UNLOCKS_STORAGE_KEY, JSON.stringify(msg.payload.unlocked_tools));
-          } catch {
-            // ignore
-          }
-        }
         this.onScene(msg.payload);
         break;
       }

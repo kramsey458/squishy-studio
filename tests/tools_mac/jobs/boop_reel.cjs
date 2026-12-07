@@ -45,7 +45,7 @@ const H = Number(arg("--height", "720"));
     const ok = await page.evaluate((n) => {
       const b = [...document.querySelectorAll(".tool-btn")].find(
         (e) => (e.dataset.toolName || "").toLowerCase() === n || (e.textContent || "").trim().toLowerCase().startsWith(n));
-      if (!b || b.dataset.locked === "1") return false;
+      if (!b) return false;
       b.click();
       return true;
     }, name);
@@ -114,10 +114,6 @@ const H = Number(arg("--height", "720"));
   }
   await page.waitForTimeout(2500);
 
-  rep.money_text = await page.evaluate(() => {
-    const e = document.querySelector(".econ-money");
-    return e ? e.textContent : null;
-  });
   rep.app_errors = await page.evaluate(() => window.__squishy.consoleErrors || []);
   const video = page.video();
   await ctx.close();

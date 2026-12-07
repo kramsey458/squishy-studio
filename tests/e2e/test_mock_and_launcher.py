@@ -322,17 +322,13 @@ def test_mock_sim_m2_m4_scenarios_and_all_toys() -> None:
     s_heal = sim.step_tick()
     assert any(ev.type == 5 for ev in s_heal.events)
 
-    # 6. Locked-toy REPLY errors, unlock event, and out-of-range check
-    assert sim.apply_command(7, {"cmd": "set_gravity", "mode": "flip"})["error"] == "locked"
-    assert sim.apply_command(8, {"cmd": "set_gravity", "mode": "zero"})["error"] == "locked"
-    assert sim.apply_command(9, {"cmd": "set_time_scale", "value": 0.25})["error"] == "locked"
+    # 6. Every toy is open with no unlock (docs/MVP.md), and the out-of-range check
+    assert sim.apply_command(7, {"cmd": "set_gravity", "mode": "zero"})["ok"] is True
+    assert sim.apply_command(8, {"cmd": "set_time_scale", "value": 0.25})["ok"] is True
+    assert sim.apply_command(9, {"cmd": "set_time_scale", "value": 1.0})["ok"] is True
     assert sim.apply_command(10, {"cmd": "set_toughness", "value": 2.5})["error"] == "range"
     assert sim.apply_command(11, {"cmd": "set_toughness", "value": 0.85})["ok"] is True
-
-    r_unl = sim.apply_command(12, {"cmd": "test_unlock", "tool": 7})
-    assert r_unl["ok"] is True
-    s_unl = sim.step_tick()
-    assert any(ev.type == 7 and ev.a == 7 for ev in s_unl.events)
+    assert sim.apply_command(12, {"cmd": "restore_unlocks", "tools": [7]})["ok"] is True
     assert sim.apply_command(13, {"cmd": "set_gravity", "mode": "flip"})["ok"] is True
 
     # 7. VERTEX_ATTR channels (frost, soften, glue, damage)
@@ -341,8 +337,7 @@ def test_mock_sim_m2_m4_scenarios_and_all_toys() -> None:
         assert r_va["ok"] is True
         assert int(sim.vattr[:, ch_idx].max()) == 240
 
-    # 8. Enable sandbox and exercise every pointer tool (bat, fan, vortex, rays, sticky, shockwave)
-    assert sim.apply_command(30, {"cmd": "set_sandbox", "on": True})["ok"] is True
+    # 8. Exercise every pointer tool (bat, fan, vortex, rays, sticky, shockwave): all open from the start
     seq = 40
     for tid in (6, 10, 11, 12, 13, 14, 16):
         seq += 1
