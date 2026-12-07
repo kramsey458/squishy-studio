@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Proof 3 of docs/RANGE.md section 9: a recording of the Range with its sound (60 to 90 s).
 
-The script starts the server, opens the page in headless Chromium at 1280x720 with a video
+The script starts the server, opens the page in headless Chromium at 1280x720 (--size) with a video
 recording, records the page's own sound mix (the sound engine's last node, through the test hook
 `window.__squishyRange.startAudioRecording`), and plays stages 1, 2, 3 and 6 as a new player
 would: a soft try, the clear, a buy, Next; a knock-out on stage 2 for the contrast; the Cannon on
@@ -15,13 +15,19 @@ The sound check: the sound engine logs each sound that starts (the contact sound
 own). The report gives the starts in each second of the recording and the most in any one second
 (the sound budget: at most 6), by kind.
 
+``--clip pulls``: a light, a middle and a full pull on each launcher (the Sling on stage 2, the
+Spring Cannon on stage 4), each by a slow real mouse drag: the light and the full pull back as a
+sling, the middle one points where he goes. It shows the pouch and the plate following the pointer,
+the bands' stretch and strain, the arc of dots, the release and the ghost of the last pull.
+
 ``--clip calibrate --stages 3,4``: a short clip in place of the tour. On each stage, with the kit of
 its ``tests`` row: a full pull by a mouse drag (too hard: a knock-out or a pop, and the card says
 so), Again, then the calibrated pull of the stage's clear launch (the clear). Each pair must give a
 fail and then a clear.
 
 Usage:
-    python tests/e2e/range_record.py [--port 8792] [--out tests/e2e/out/range_record] [--clip calibrate --stages 3,4]
+    python tests/e2e/range_record.py [--port 8792] [--out tests/e2e/out/range_record] [--clip calibrate --stages 3,4 | --clip pulls]
+        [--size 1920x1080]
 Needs ffmpeg on the PATH. Writes range_record.mp4 and a timeline (timeline.json) in --out.
 """
 from __future__ import annotations
@@ -43,7 +49,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from server import range_levels as rl  # noqa: E402
 
-SIZE = (1280, 720)
+SIZE = [1280, 720]  # the window (--size)
 MAX_STARTS_PER_S = 6  # the sound budget of the sound engine (client/src/audio.js SOUND_BUDGET)
 
 
@@ -94,27 +100,31 @@ class Player:
         self.wait(lambda s: s["phase"] == "room" and s["intro"] == "done", 15)
         time.sleep(look)
 
-    def drag(self, pull: float, angle_deg: float) -> None:
-        """A real mouse drag: down at the launcher, back against the aim, release."""
+    def drag(self, pull: float, angle_deg: float, style: str = "back", steps: int = 24, hold_s: float = 0.35) -> None:
+        """A real mouse drag from Boop: ``back`` against the aim (a sling), ``point`` along it; release.
+
+        The pouch or the plate follows the pointer 1 to 1: a drag of the launcher's stroke on the
+        screen (``screenPoints().fullPx``) is a full pull."""
         import math
 
         pts = self.pg.evaluate("() => window.__squishyRange.screenPoints()")
-        x, y = pts["launcher"]["x"], pts["launcher"]["y"]
-        full = 0.22 * SIZE[0]
-        dx = -pull * full * math.cos(math.radians(angle_deg))
-        dy = pull * full * math.sin(math.radians(angle_deg))
+        x, y = pts["boop"]["x"], pts["boop"]["y"]
+        full = float(pts.get("fullPx") or 0.22 * SIZE[0])
+        sg = -1.0 if style == "back" else 1.0
+        dx = sg * pull * full * math.cos(math.radians(angle_deg))
+        dy = -sg * pull * full * math.sin(math.radians(angle_deg))  # the screen's y runs down
         self.pg.mouse.move(x, y)
         self.pg.mouse.down()
-        for k in range(1, 25):
-            self.pg.mouse.move(x + dx * k / 24, y + dy * k / 24)
+        for k in range(1, steps + 1):
+            self.pg.mouse.move(x + dx * k / steps, y + dy * k / steps)
             time.sleep(0.03)
-        time.sleep(0.35)
+        time.sleep(hold_s)
         self.pg.mouse.up()
 
-    def run(self, what: str, pull: float, angle: float, by_drag: bool = False) -> dict[str, Any]:
+    def run(self, what: str, pull: float, angle: float, by_drag: bool = False, style: str = "back", slow: bool = False) -> dict[str, Any]:
         self.mark(f"launch: {what}")
         if by_drag:
-            self.drag(pull, angle)
+            self.drag(pull, angle, style, steps=40 if slow else 24, hold_s=0.8 if slow else 0.35)
         else:
             self.pg.evaluate("([p, a]) => window.__squishyRange.launch(p, a)", [pull, angle])
         self.wait(lambda s: s["phase"] == "flight", 5)
@@ -136,9 +146,11 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--port", type=int, default=8792)
     ap.add_argument("--out", default=str(E2E_DIR / "out" / "range_record"))
-    ap.add_argument("--clip", default="", choices=("", "calibrate"))
+    ap.add_argument("--clip", default="", choices=("", "calibrate", "pulls"))
     ap.add_argument("--stages", default="3,4", help="1-based stages of the calibrate clip")
+    ap.add_argument("--size", default="1280x720", help="the window, WIDTHxHEIGHT")
     args = ap.parse_args()
+    SIZE[:] = [int(v) for v in args.size.lower().split("x")]
     clip_ok = True
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -202,6 +214,8 @@ def main() -> int:
 
             if args.clip == "calibrate":
                 clip_ok = play_calibrate(P, pg, [int(x) - 1 for x in args.stages.split(",") if x.strip()])
+            elif args.clip == "pulls":
+                clip_ok = play_pulls(P, pg)
             else:
                 play_tour(P, pg)
             time.sleep(1.0)
@@ -264,6 +278,29 @@ def play_calibrate(P: Player, pg: Any, stages: list[int]) -> bool:
         good = hard in ("ko", "pop") and clear == "clear"
         P.mark(f"stage {idx + 1}: full pull {hard}, calibrated pull {clear} {'ok' if good else 'FAIL'}")
         ok = ok and good
+    return ok
+
+
+def play_pulls(P: Player, pg: Any) -> bool:
+    """A light, a middle and a full pull on each launcher, by slow real drags (the module's docstring)."""
+    ok = True
+    for idx, launcher, ang in ((1, "sling", 55.0), (3, "cannon", 14.0)):
+        t = rl.LEVELS[idx]["tests"]
+        P.cmd({"cmd": "range_kit", **ZERO_KIT, **t["kit"], "open": 6})
+        time.sleep(0.3)
+        P.cmd({"cmd": "range_level", "level": idx, "launcher": launcher})
+        P.ready()
+        P.pg.keyboard.press("Digit2" if launcher == "cannon" else "Digit1")
+        time.sleep(0.4)
+        for what, pull, style in (("a light pull, back", 0.35, "back"), ("a middle pull, pointed", 0.65, "point"), ("a full pull, back", 1.0, "back")):
+            s = P.run(f"stage {idx + 1}, {launcher}: {what}", pull, ang, by_drag=True, style=style, slow=True)
+            lr = (s.get("lastRun") or {}).get("launch") or {}
+            sent = float(lr.get("angle_deg", -999))
+            good = abs(sent - ang) <= 1.0 and abs(float(lr.get("pull", -1)) - pull) <= 0.03
+            P.mark(f"sent {sent:.1f} deg, pull {float(lr.get('pull', -1)):.2f}: {'ok' if good else 'FAIL'}")
+            ok = ok and good
+            pg.click("#btn-range-again")
+            P.ready(0.8)
     return ok
 
 

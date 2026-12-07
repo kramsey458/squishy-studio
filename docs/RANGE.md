@@ -54,14 +54,22 @@ uses what a soft body has and a rigid ball has not:
 |---|---|---|---|---|---|
 | 1 | Cardboard Door | 12 x 5.5 m | Sling. A cardboard door (1.2 kN) 2.3 m high at 8 m, under a concrete lintel (0.3 m thick, from 2.46 m up). A foam backstop at 12.6 m | Break the door, stay whole | Calibrate the pull (a full pull knocks him out at launch), and aim through the doorway |
 | 2 | Skylight Drop | 18 x 8.5 m | Sling. A concrete divider 3 m high at 6 m. A glass roof (0.84 kN) 2.5 m high from 8 to 16 m. A concrete end wall | Lob over the divider, dive through the glass, survive the floor | The high lob. Spread to line up, tuck to dive, spread to land. It gives the Spring Cannon for free |
-| 3 | Bullseye Bell | 18 x 5.5 m | Sling or cannon. A low steel beam at 9 m. A bell (0.5 kN) at 15.5 m. A concrete backstop | Pass under the beam, ring the bell, survive the stop | The choice of launcher, and the upper limit |
+| 3 | Bullseye Bell | 18 x 5.5 m | Sling or cannon. A low steel beam at 9 m. A bell (0.42 kN) at 15.5 m. A concrete backstop | Pass under the beam, ring the bell, survive the stop | The choice of launcher, and the upper limit |
 | 4 | Brick Wall | 20 x 6 m | A brick barrier (3.0 kN) at 12 m. A concrete backstop at 19 m | Break the bricks, brake before the backstop | Gear, and the spread as a brake after the break |
-| 5 | Skip and Dunk | 26 x 6.5 m | A ledge 3 m high. A low ceiling. A bounce pad on the floor at 12 m. A wood shutter (2.4 kN) on a shelf at 24 m | Stay low, skip off the pad, break the shutter, land whole | Materials: Rubber skips, Dough stops dead. It shows the material switch |
-| 6 | The Big Wall | 36 x 9 m | A tower 4 m high. Glass (1.6 kN), a bounce pad, timber (2.8 kN), a big brick wall (3.8 kN), a foam mountain | Break all three in one launch, land whole | Everything together |
+| 5 | Skip and Dunk | 26 x 6.5 m | A ledge 3 m high. A low ceiling. A bounce pad on the floor at 12 m. A wood shutter (1.8 kN) on a shelf at 24 m | Stay low, skip off the pad, break the shutter, land whole | Materials: Rubber skips, Dough stops dead. It shows the material switch |
+| 6 | The Big Wall | 36 x 9 m | A tower 4 m high. Glass (0.6 kN), a bounce pad, timber (1.35 kN), a big brick wall (1.85 kN), a foam mountain | Break all three in one launch, land whole | Everything together |
 
 The rigs are data. They are built from the same pieces as the room builder
 (plank, peg, spike board, bounce pad, fan), plus three Range pieces: a
 barrier, a target and foam.
+
+**The stage width is a free value, 60 to 300 m tested** (2026-12-07). The
+Range's piece space is up to 320 m wide (the room builder keeps its 40 m),
+and its broad phase holds only the cells with a piece, so a tick costs the
+same on a wide stage. Stage 1's door moved 280 m down a 300 m stage gives the
+same clear (the hit force within 8 percent: float32 positions far from the
+origin and the chaotic soft contact). The view, the backdrop and the
+overview have no fixed width (section 8).
 
 ## 5. Launchers and gear
 
@@ -149,30 +157,86 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   body: the part warms from 50 to 100 percent of its limit, and the gear
   sparks from 75 percent. The barrier carries its need and the best hit as a
   bar painted on itself.
-- **The ghost of the last pull:** a faint stub of the last launch stays at
-  the launcher, 1.5 m long. Grey means that it was too soft. Red means that
-  it ended in a knock-out or a limb pop. It gives the player a reference to
-  calibrate against, with no number.
+- **The aim (2026-12-07, after the owner's play):** Boop flies along the line
+  of the drag, always forward. A drag back (to the left) shoots against it,
+  as a sling. A drag forward points where he goes. A drag within 15 deg of
+  the vertical shoots up. The pouch or the cannon's plate follows the pointer
+  1 to 1 up to its stroke (a drag of the whole stroke is a full pull), so
+  the power shows on the launcher: the sling's bands stretch and thin, the
+  pouch with Boop travels back, the cannon's coil compresses. From 80
+  percent of a full pull the bands warm toward red and tremble (the bands
+  and the coil only: never Boop, the frame or the camera). An arc of white
+  dots with a dark rim shows the true first 2.5 m of his path (the push,
+  then the ballistic arc; it ends where he meets the floor): within 2.2 deg
+  and 0.06 m of the real path at a pull of 0.6 or more.
+- **The ghost of the last pull:** the arc of the last launch, in small
+  plain dots, faint (fainter still while a live aim shows). Grey means that
+  it was too soft. Red means that it ended in a knock-out or a limb pop.
+  Green means a clear. It gives the player a reference to calibrate
+  against, with no number.
+- **The launch, in four beats** (2026-12-07). (1) *Seat:* at the launcher
+  Boop crouches, hops and lands in the launcher (0.5 s, 0.3 s on Again): he
+  sits in the Sling's pouch, or lies head first in the Spring Cannon's
+  trough. A press seats him (the hop ends within 0.1 s), and a release
+  before the hop has ended seats him at once: no launch from where he
+  stands. (2) *Pull:* the pouch, or the cannon's
+  plate on its spring, draws him back along the aim. His body squashes along
+  the pull and leans into it, and his face braces. (3) *Release:* the server
+  starts the launch from that same seat, so there is no jump. The plate's
+  push is a real contact, and a full pull's knock-out comes 0.03 to 0.07 s
+  after the release (the stars at once). The pouch stays behind him through
+  the stroke, then whips past the fork and settles. The cannon recoils on its
+  post and puffs smoke. (4) *Flight:* his own body from then on. Beats 1 and
+  2 are drawn (a render transform of the body). Beats 3 and 4 are the
+  physics.
 - **No motion that can cause nausea.** A stage opens on one still frame of
   the whole rig for 1.0 s (dv), then a cross-fade of 0.25 s to the still view
   at the launcher. No pan and no zoom. A click or a key skips it. `Tab`
-  shows the still overview again. In flight the camera follows on X and Y
-  only, critically damped, with no shake, no roll and no zoom. The view is
-  6.8 x 3.825 m (the grin check: the draft's 9.6 x 5.4 m gave a Boop of
-  52 px), so Boop stands about 74 px tall at 720p. The launcher sits at
-  20 percent of the width, with the Spring Cannon's breech inside the left
-  edge. On a fast shot the edge in front of Boop keeps 0.07 s of his flight
-  free. In the tally the camera holds still until Boop rolls 6 cm: it does
-  not chase the small rock of a body that comes to rest.
+  shows the still overview again. While Boop sits in the launcher the view is
+  still. A small chevron with a ring at the edge, in the goal's colour, shows
+  the direction of the next goal and how near it is, when the goal is out of
+  the view. The view is 6.8 x 3.825 m (the grin check: the draft's
+  9.6 x 5.4 m gave a Boop of 52 px), so Boop stands about 74 px tall at 720p.
+  The launcher sits at 20 percent of the width, with Boop's standing place
+  and the Spring Cannon's breech inside the left edge.
+- **The side scroll in flight** (2026-12-07). The view follows Boop sideways
+  for the whole flight: he stays at about 30 percent of the width, with a
+  lead of 0.04 s of his speed (0.45 m at most) in front. The scroll goes
+  forward only; a rebound of less than 1.5 m holds the view, and a stop does
+  not turn it back (it stays when it stops up to 0.3 m past its aim, or
+  anywhere while a wall is ahead; a longer overshoot with no wall, a dead
+  stop from a high speed, settles back in one slow move). Before a wall
+  that he will meet within 0.5 s, the view eases to a stop so that he meets
+  it at 55 percent of the width, with room for the rebound. The height
+  follows only when his path would leave the top of the play space, and comes
+  down before he lands; the floor frame is the lowest it goes. The follow is
+  a damped spring with feed-forward. Its acceleration stays under 150 m/s^2
+  on each axis (600 m/s^2 for the edge guard) and follows its command with a
+  lag of 0.015 s (no step). An edge guard
+  brakes or speeds the view, when he closes on an edge, so that his centre
+  stays 0.5 m inside the sides (more in front of him at speed), 0.45 m under
+  the top band and 0.3 m over the bottom; while a wall is ahead, his reach
+  ends at its face. In twelve recorded flights at three window shapes the
+  closest were 0.44, 0.59 and 0.33 m (the tests' floor: 0.15, 0.3 and
+  0.25 m). No shake, no roll, no zoom, also at 12 frames a second. The view's size never
+  changes. A cut (a new stage, Again, the overview) hides under a 0.12 s
+  fade.
+- **The backdrop scrolls in layers** in Boop's craft-studio look: birch posts
+  every 5 m just behind the lane (a pennant every 25 m), with a tick for each
+  metre of height; craft cut-outs 40 m back; paper clouds and one hill strip
+  110 m back; the lane's boards every 1 m. Each layer recycles a fixed pool
+  of pieces round the view, so a stage of any width costs the same. The far
+  plane moves with the view's distance.
 - **The frame.** A solid band at the top holds the page's bar, the stage,
   the launcher and material picks, the money and its newest pay line. The
   frames keep the rig and Boop under it, so no control hangs over the play
   space. The run card (340 px) opens on the side away from Boop and from
-  the goal that he hit last. Posts every 3 m behind the lane carry a tick
-  for each metre of height, and the lane has 1 m boards: a high lob shows
-  its height and a fast flight its speed, with no numbers.
-- **Controls:** drag on the launcher and release to fire. A right click
-  cancels. Hold the left mouse button or Space to spread, release to tuck.
+  the goal that he hit last. The posts' height ticks and the lane's 1 m
+  boards show a high lob's height and a fast flight's speed, with no
+  numbers.
+- **Controls:** press anywhere on the play space, drag, and release to
+  fire (the aim above). A press in the stage intro skips it and aims. A
+  right click cancels. Hold the left mouse button or Space to spread, release to tuck.
   Keys 1 and 2 or a small icon pick the launcher, from stage 3. Four colour
   swatches pick the material, from stage 5. Space, Enter or R is "Again" or
   "Next" on the run card.
@@ -206,7 +270,8 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
    the play space. No shake, roll, zoom or pan. Each buy shows on Boop at
    the next launch. The ghost of the last pull shows on a retry. Each
    barrier break throws 18 to 24 chunks. The Spring Cannon's breech shows.
-   The run card never covers Boop.
+   The run card never covers Boop. Boop sits in the launcher's seat before
+   each launch. The follow's acceleration stays under 600 m/s^2.
 3. **The grin check.** A recording of 60 to 90 s with sound, over stages 1,
    2, 3 and 6. If it does not make the viewer grin in 10 seconds, tune the
    squash, the debris and the sound before the owner gets it.

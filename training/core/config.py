@@ -34,6 +34,8 @@ class LossSpec:
     descent_margin: float = 0.05
     scale_reg_weight: float = 1.0e-3
     scale_soft_cap: float = 0.05
+    # Physical energy denominator floor (J): ~0.5 * M_boop * (0.1 mm)^2 / dt^2 ~= 2.6e-3 J.
+    energy_scale_floor: float = 2.5e-3
 
 
 @dataclass

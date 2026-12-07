@@ -124,6 +124,7 @@ class PlanATrainer:
         history = self.make_history(batch)
         with torch.no_grad():
             e_init, g_init = self.physics_oracle(batch, x)
+            e_ref, _ = self.physics_oracle(batch, batch.x_ref)
             if self.wakeup_fn is not None:
                 history = self.wakeup_fn(batch, g_init, history)
 
@@ -158,7 +159,7 @@ class PlanATrainer:
                     energy_next=e_next,
                     energy_init=e_init,
                     x_ref=batch.x_ref,
-                    energy_ref=batch.e_ref,
+                    energy_ref=e_ref,
                     is_final=(k == k_total - 1),
                 )
                 window_loss = window_loss + step_l

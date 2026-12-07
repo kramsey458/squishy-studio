@@ -14,7 +14,7 @@ const forceFp32 = search.get("f16") === "0" || search.get("f16") === "false" || 
 const rigidParam = search.get("rigid");
 const enableRigidRef = rigidParam !== "0" && rigidParam !== "false";
 const rqParam = Number(search.get("rq"));
-const queryRadius = Number.isFinite(rqParam) && rqParam >= 0.008 && rqParam <= 0.05 ? rqParam : 0.02;
+const queryRadius = Number.isFinite(rqParam) && rqParam >= 0.008 && rqParam <= 0.05 ? rqParam : 0.016;
 const gpuLoadParam = Number(search.get("gpuLoad"));
 const gpuWorkMultiplier = Number.isFinite(gpuLoadParam) && gpuLoadParam >= 1 && gpuLoadParam <= 32 ? gpuLoadParam : 1.0;
 const tierParam = search.get("tier");

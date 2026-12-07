@@ -201,6 +201,7 @@ def evaluate_held_out(
         x = batch.x_init.clone()
         history = make_history(batch)
         e_init, g_k = oracle(batch, x)
+        e_ref, _ = oracle(batch, batch.x_ref)
         if wakeup_fn is not None:
             history = wakeup_fn(batch, g_k, history)
 
@@ -216,7 +217,7 @@ def evaluate_held_out(
                     x_next=x, update=update, grad_before=g_k,
                     log_scale=get_log_scale(history),
                     energy_next=e_next, energy_init=e_init,
-                    x_ref=batch.x_ref, energy_ref=batch.e_ref, is_final=True,
+                    x_ref=batch.x_ref, energy_ref=e_ref, is_final=True,
                 )
         rms_mm = (x - batch.x_ref).pow(2).sum(dim=-1).mean(dim=-1).sqrt().cpu().numpy() * 1.0e3
         all_rms_mm.append(rms_mm)

@@ -5,7 +5,11 @@
  *   toys, the orbit and the zoom of the room do not act.
  * - A stage opens on a still frame of its whole rig for 1.0 s, then a 0.25 s cross-fade to the
  *   still launcher view. A click or a key skips it. Tab (held) shows the whole rig.
- * - Aim: drag back from the launcher (or Boop) and let go to fire. A right click cancels.
+ * - Aim: press anywhere on the play space and drag; let go to fire. Boop flies along the line of
+ *   the drag, always forward: drag back as a sling, or drag toward where he should go. The press
+ *   seats him in the launcher at once (also in the stage intro, which it skips). The pouch or the
+ *   plate follows the pointer 1 to 1, and an arc of dots shows his true first metres. A right
+ *   click cancels.
  * - In the air: hold the left button or Space to spread, let go to tuck.
  * - The run card: one line, the pay with up to two one-click buys, Again (Space or R) or Next
  *   (Space or Enter after a clear).
@@ -25,26 +29,29 @@ import { mountMoneyPill, mountMotes, mountSideLog } from "./range_money.js";
 import { RangeView } from "./range_view.js";
 import { RangeSound } from "./range_sound.js";
 import {
-  AIM,
   FOLLOW,
-  FollowCamera,
   RangeContactGate,
+  ScrollCamera,
+  ScrollTarget,
+  applyMatrix,
+  farFor,
+  goalSign,
   rangeLoopLevels,
   restAngleFor,
   aimFromDrag,
   cameraDistance,
   cardModel,
   dollars,
-  followTarget,
-  restHold,
   introAt,
   sparks,
   stageFrames,
   ghostKind,
+  wallBoxes,
 } from "./range_logic.js";
 
 const FOV = 22; // a long lens: the rig reads as a side view, with little perspective on its depth
-const FAR_M = 400;
+const NEAR_FRAC = 0.3; // the near plane at this part of the camera's distance (nothing is nearer)
+const CUT_FADE_S = 0.12; // Again: a short cross-fade from the flight's last picture to the launcher view
 const EV = Object.freeze({ START: 1, END: 2, BOUNCE: 3, VOID: 4, HIT: 5, GAVE: 6, LOAD: 7, LAUNCHED: 8 });
 const MATERIALS = Object.freeze([
   { id: 0, name: "Jelly" },
@@ -124,6 +131,9 @@ background:rgba(255,255,255,0.97);box-shadow:0 8px 28px rgba(17,24,39,0.2)}
 .rm-log.rg-log{z-index:16}
 .rm-log.rg-log div:nth-child(n+2){display:none}
 .rg-fade{position:fixed;left:0;top:0;width:100vw;height:100vh;z-index:8;pointer-events:none}
+.rg-goal{position:fixed;width:30px;height:30px;z-index:7;pointer-events:none;opacity:0;transition:opacity .25s ease}
+.rg-goal.on{opacity:.82}
+.rg-goal svg{width:100%;height:100%;display:block;overflow:visible}
 `;
 
 function el(tag, cls, text) {
@@ -145,7 +155,8 @@ function btn(text, cls = "rg-btn", id = "") {
  */
 export function mountRange({ connection, state, scene, canvas, audio, roomBuild }) {
   const view = new RangeView(scene);
-  const cam = new FollowCamera();
+  const cam = new ScrollCamera();
+  const camTarget = new ScrollTarget();
   const sound = new RangeSound(audio);
   const contactGate = new RangeContactGate(); // Boop's contact sounds on the Range (RANGE_SOUND)
   const runEndListeners = new Set();
@@ -190,13 +201,15 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     lastMs: 0,
     cardFor: -1,
     lastSpark: new Float64Array(7),
-    lead: [0, 0],
-    restHeld: null,
     overrideOn: false,
     saved: null,
     samples: [],
     sampling: false,
     launchedAt: -1,
+    rawVel: [0, 0, 0],
+    hopPending: null, // "new" (after the stage intro) or "quick" (after Again): Boop hops into the launcher
+    fired: null, // the last launch sent: {pull, angleDeg, launcher}
+    cutFade: null, // {t0}: the Again cross-fade
     builtLevel: -1,
     restH: 0,
     audioRec: null,
@@ -263,11 +276,22 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
 
   const fade = el("canvas", "rg-fade");
   fade.hidden = true;
+  // The quiet sign of the next goal at the edge of the view: a chevron in the goal's colour and a ring
+  // that fills as Boop comes near (no text, no number; range_logic GOAL_SIGN)
+  const goalEl = el("div", "rg-goal");
+  goalEl.innerHTML =
+    '<svg viewBox="-15 -15 30 30"><circle r="13" fill="rgba(255,255,255,0.55)" stroke="rgba(60,52,40,0.25)" stroke-width="2"/>' +
+    '<circle class="rg-goal-ring" r="13" fill="none" stroke-width="2.6" stroke-linecap="round" transform="rotate(-90)"/>' +
+    '<path class="rg-goal-chev" d="M-4,-7 L4,0 L-4,7" fill="none" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const goalRing = goalEl.querySelector(".rg-goal-ring");
+  const goalChev = goalEl.querySelector(".rg-goal-chev");
+  const RING_LEN = 2 * Math.PI * 13;
+  goalRing.setAttribute("stroke-dasharray", `0 ${RING_LEN}`);
   // The solid band at the top: the page's bar and the strip sit on it, and the frames keep the
   // rig and Boop under it (no control over the play space)
   const band = el("div", "rg-band");
   band.hidden = true;
-  document.body.append(fade, band, enterBtn, strip, drawer, card);
+  document.body.append(fade, goalEl, band, enterBtn, strip, drawer, card);
 
   // The money: the pill in the strip, motes from Boop to it, the log under it (client/src/range_money.js)
   const pill = mountMoneyPill(strip);
@@ -380,10 +404,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       camera.up.set(0, 1, 0);
       camera.position.set(f.cx, f.cy, D);
       camera.lookAt(f.cx, f.cy, 0);
-      if (camera.fov !== FOV || camera.far !== FAR_M) {
+      // The far plane takes in the far layers from any frame (an overview of a 300 m stage too)
+      const far = farFor(f.h, FOV);
+      const near = Math.max(0.05, NEAR_FRAC * D);
+      if (camera.fov !== FOV || Math.abs(camera.far - far) > 0.5 || Math.abs(camera.near - near) > 0.01) {
         camera.fov = FOV;
-        camera.far = FAR_M;
-        camera.near = 0.05;
+        camera.far = far;
+        camera.near = near;
         camera.updateProjectionMatrix();
       }
       return true;
@@ -433,6 +460,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const f = frames();
     if (!f) return;
     cam.cut(f.overview);
+    capturePicture();
+  }
+
+  /** The picture of the camera's frame now, kept in the fade canvas (the start of a cross-fade). */
+  function capturePicture() {
+    view.setFrame(cam.cx, cam.w, cam.h, FOV);
+    view._updateWorld();
     scene._applyCamera();
     scene.render();
     const src = scene.renderer.domElement;
@@ -477,24 +511,56 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       cam.cut(f.overview);
       return;
     }
+    if (s.cutFade) {
+      const k = (nowMs - s.cutFade.t0) / 1000 / CUT_FADE_S;
+      if (k >= 1) {
+        s.cutFade = null;
+        fade.hidden = true;
+      } else fade.style.opacity = String(1 - k);
+    }
     if (s.phase === "flight" || s.phase === "tally") {
-      if (cam.w !== f.launcher.w) cam.cut(f.launcher);
-      // Lead Boop by his (smoothed) speed, so the damped follow has no lag at a steady speed
-      const k = 1 - Math.exp(-dt / FOLLOW.leadTauS);
-      s.lead[0] += (s.vel[0] - s.lead[0]) * k;
-      s.lead[1] += (s.vel[1] - s.lead[1]) * k;
-      const g = 2 / FOLLOW.omega;
-      let [tx, ty] = followTarget([s.com[0] + g * s.lead[0], s.com[1] + g * s.lead[1]], f.launcher, f.box);
-      // In the tally Boop comes to rest: a dead zone, so the camera does not chase his rock
-      s.restHeld = s.phase === "tally" ? restHold(s.restHeld, tx, ty) : null;
-      if (s.restHeld) [tx, ty] = s.restHeld;
-      cam.follow(tx, ty, dt);
-      cam.keepInside(s.com[0], s.com[1], f.box.y0 - FOLLOW.floorMarginM + 0.5 * cam.h, s.vel[0]);
+      if (cam.w !== f.launcher.w || cam.h !== f.launcher.h) cam.cut(f.launcher);
+      // The side scroll (docs/RANGE.md section 8): Boop at about a third of the width with a lead,
+      // the height followed only when he would leave the frame; never a shake, roll or zoom
+      // The solid pieces ahead brace the scroll (he meets a wall with room behind him for a rebound)
+      const walls = wallBoxes(levelRow(), s.rigX, rigY(), s.broken);
+      const t = camTarget.update(s.com, s.vel, dt, f.launcher, f.box, walls);
+      const air = s.com[1] > f.box.y0 + FOLLOW.airM;
+      cam.step(t, dt, {
+        x: s.com[0],
+        y: s.com[1],
+        vx: s.rawVel[0],
+        vy: s.rawVel[1],
+        ay: air ? -FOLLOW.g : 0,
+        floorY: f.box.y0 + 0.08,
+        minCy: f.box.y0 - FOLLOW.floorMarginM + 0.5 * f.launcher.h, // the floor frame: the lowest the view goes
+      });
     } else {
-      s.lead = [0, 0];
-      s.restHeld = null;
       cam.cut(f.launcher);
     }
+  }
+
+  /** The sign of the next goal at the edge of the view (in the room and in flight; hidden when it shows). */
+  function updateGoalSign() {
+    const show = s.on && !s.intro && !s.overview && (s.phase === "room" || s.phase === "flight");
+    const goal = show ? view.nextGoal(s.met, s.broken) : null;
+    const sign = goal ? goalSign(cam.frame, goal, s.com[0]) : null;
+    goalEl.classList.toggle("on", Boolean(sign));
+    if (!sign) return;
+    const r = canvas.getBoundingClientRect();
+    const topPx = r.top + (cam.topM / cam.h) * r.height;
+    const playPx = r.bottom - topPx;
+    const size = 30;
+    const y = topPx + (1 - sign.yFrac) * playPx - 0.5 * size;
+    const x = sign.side > 0 ? r.right - size - 10 : r.left + 10;
+    goalEl.style.left = `${Math.round(x)}px`;
+    goalEl.style.top = `${Math.round(y)}px`;
+    goalEl.style.transform = sign.side > 0 ? "" : "scaleX(-1)";
+    const col = `#${view.matHex(goal.mat).toString(16).padStart(6, "0")}`;
+    goalChev.setAttribute("stroke", col);
+    goalRing.setAttribute("stroke", col);
+    goalRing.setAttribute("stroke-dasharray", `${(sign.near * RING_LEN).toFixed(1)} ${RING_LEN.toFixed(1)}`);
+    s.goalSign = { ...sign, x, y, mat: goal.mat };
   }
 
   // ---- Wire --------------------------------------------------------------------
@@ -592,7 +658,15 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       view.setRestAngle(s.restAngle);
     }
     if (s.phase === "room" && prevPhase !== "room") {
-      // Again, a new stage, or the Range on: a fresh rig and the gear of the kit now
+      // Again, a new stage, or the Range on: a fresh rig and the gear of the kit now. The camera cuts
+      // back to the launcher under a short cross-fade (never a scroll back), and Boop hops in
+      const again = !newLevel && (prevPhase === "flight" || prevPhase === "tally");
+      if (again && s.overrideOn && !s.intro) {
+        capturePicture();
+        s.cutFade = { t0: performance.now() };
+      }
+      s.hopPending = again ? "quick" : "new";
+      view.standStill();
       view.resetRun();
       view.setGear(gearLevels());
       if (s.ghost) view.setGhost(s.ghost);
@@ -605,6 +679,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       view.setGhost(null);
       view.clearLoads();
       s.launchedAt = performance.now();
+      s.hopPending = null;
+      const fl = s.fired || { pull: 1, angleDeg: s.restAngle, launcher: s.launcher };
+      view.release(fl.angleDeg, fl.pull, fl.launcher);
+      camTarget.reset(s.com);
     }
     if (s.phase !== "flight" && s.hold) s.hold = false;
     // A barrier breaks once, from the SCENE or the hit event, whichever comes first
@@ -613,7 +691,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       s.lastRunId = r.last_run.id;
       s.lastRun = r.last_run;
       const l = r.last_run.launch || {};
-      s.ghost = { angleDeg: Number(l.angle_deg) || 30, pull: Number(l.pull) || 0, result: r.last_run.result };
+      s.ghost = {
+        angleDeg: Number(l.angle_deg) || 30,
+        pull: Number(l.pull) || 0,
+        speed: Number(l.speed_mps) || 0,
+        launcher: r.last_run.launcher || l.launcher || s.launcher,
+        result: r.last_run.result,
+      };
       if (r.last_run.result === "clear") sound.clear();
       payRun(r.last_run);
       for (const cb of runEndListeners) {
@@ -833,31 +917,37 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     return scene.projectToScreen(x, y, 0);
   }
 
-  /** A press near the launcher or Boop starts the aim. */
-  function nearLauncher(cx, cy) {
-    const f = frames();
-    if (!f) return false;
-    const pxPerM = (canvas.clientWidth || window.innerWidth) / f.launcher.w;
-    const lp = view.launchAt || [s.rigX, rigY()];
-    const a = screenOf(lp[0], lp[1] + 0.3);
-    const b = screenOf(s.com[0], s.com[1]);
-    const r = Math.max(56, AIM.grabRadiusM * pxPerM);
-    return Math.hypot(cx - a.x, cy - a.y) <= r || Math.hypot(cx - b.x, cy - b.y) <= r;
+  /** Boop's centre as drawn (the hop and the seat move his picture, not his body). */
+  function drawnCom() {
+    return view.bodyM ? applyMatrix(view.bodyM, s.com) : s.com.slice();
+  }
+
+  /** The launcher's top speed now (m/s): SCENE.range.kit.power_mps. */
+  function powerNow() {
+    return Number(s.kit?.power_mps?.[s.launcher]) || 18;
+  }
+
+  /** The live aim for the view: the pull, the angle, the drag's side and the launch speed. */
+  function aimForView(a) {
+    return { pull: a.pull, angleDeg: a.angleDeg, back: a.back, ok: a.ok, speed: a.pull * powerNow() };
   }
 
   function aimUpdate(ev) {
     const f = frames();
     if (!f || !s.aim) return;
+    // Metres per CSS px at Boop's plane: the launcher view's width over the canvas
     const mPerPx = f.launcher.w / Math.max(1, canvas.clientWidth || window.innerWidth);
     const dx = (ev.clientX - s.aim.x0) * mPerPx;
     const dy = -(ev.clientY - s.aim.y0) * mPerPx;
     // Each launcher's own aim range (the sling lobs from 0 to 85 deg, the cannon fires from -30 to 45)
     const rng = s.hello?.angle_deg_by_launcher?.[s.launcher] || s.hello?.angle_deg || [-30, 85];
-    const a = aimFromDrag(dx, dy, AIM.dragFullFrac * f.launcher.w, rng, Number(s.hello?.pull_min) || 0.08);
+    // 1 to 1: a drag of the launcher's whole stroke is a full pull (the pouch or the plate follows the pointer)
+    const a = aimFromDrag(dx, dy, view.drawM(s.launcher), rng, Number(s.hello?.pull_min) || 0.08);
     s.aim.pull = a.pull;
     s.aim.angleDeg = a.angleDeg;
     s.aim.ok = a.ok;
-    view.setAim(a.ok ? a : { pull: a.pull, angleDeg: a.angleDeg });
+    s.aim.back = a.back;
+    view.setAim(aimForView(a));
   }
 
   function cancelAim() {
@@ -872,11 +962,15 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   }
 
   function fire(pull, angleDeg) {
+    // He leaves from the seat that the server starts the launch from: a release before the hop has
+    // ended seats him now (no fire from where he stands)
+    view.seatNow();
     const a = (angleDeg * Math.PI) / 180;
     s.restAngle = angleDeg;
     s.restAngles[`${s.level}|${s.launcher}`] = angleDeg;
     view.setRestAngle(angleDeg);
     sound.launch(s.launcher, pull);
+    s.fired = { pull, angleDeg, launcher: s.launcher };
     return send({ cmd: "range_launch", dir: [Math.cos(a), Math.sin(a)], pull, launcher: s.launcher });
   }
 
@@ -891,20 +985,28 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       ev.stopPropagation();
       ev.preventDefault();
       if (!drawer.hidden) drawer.hidden = true;
-      if (s.intro && skipIntro()) return;
       if (ev.button === 2) {
         cancelAim();
         return;
       }
       if (ev.button !== 0) return;
-      if (s.phase === "room" && !s.aim && nearLauncher(ev.clientX, ev.clientY)) {
-        s.aim = { id: ev.pointerId, x0: ev.clientX, y0: ev.clientY, pull: 0, angleDeg: s.restAngle, ok: false };
+      // The stage intro: a press skips it and aims at once (the drag is relative: the cut to the
+      // launcher view under the pointer does not move the aim)
+      if (s.intro) skipIntro();
+      if (s.phase === "room" && !s.aim) {
+        // The grab seats him: a hop not begun or under way ends within 0.1 s
+        if (s.hopPending) {
+          view.startHop(true);
+          s.hopPending = null;
+        }
+        view.hurryHop();
+        s.aim = { id: ev.pointerId, x0: ev.clientX, y0: ev.clientY, pull: 0, angleDeg: s.restAngle, ok: false, back: false };
         try {
           canvas.setPointerCapture?.(ev.pointerId);
         } catch {
           // fine without capture
         }
-        view.setAim({ pull: 0, angleDeg: s.restAngle });
+        view.setAim({ pull: 0, angleDeg: s.restAngle, back: false, ok: false, speed: 0 });
       } else if (s.phase === "flight") {
         setHold(true);
       }
@@ -1050,8 +1152,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const vx = (x - s.com[0]) / dt;
     const vy = (y - s.com[1]) / dt;
     const vz = (z - s.com[2]) / dt;
-    if (Math.hypot(vx, vy, vz) > 150) s.vel = [0, 0, 0];
-    else {
+    if (Math.hypot(vx, vy, vz) > 150) {
+      s.vel = [0, 0, 0];
+      s.rawVel = [0, 0, 0];
+    } else {
+      s.rawVel = [vx, vy, vz];
       const a = 1 - Math.exp(-dt / 0.06);
       s.vel[0] += (vx - s.vel[0]) * a;
       s.vel[1] += (vy - s.vel[1]) * a;
@@ -1068,10 +1173,24 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     updateCamera(nowMs, dt);
     if (!s.aim) view.setAim(null);
     view.holdBoop = s.phase === "room";
+    if (s.phase === "room" && s.hopPending && !s.intro) {
+      view.startHop(s.hopPending === "quick");
+      s.hopPending = null;
+    }
     const pos = state.interpPos && state.nVerts > 0 ? state.interpPos : null;
+    view.setFrame(cam.cx, cam.w, cam.h, FOV);
     view.update(dt, pos, s.com, true, cam.cx);
+    updateGoalSign();
     scene._applyCamera();
     if (s.sampling) sample(nowMs);
+  }
+
+  /** The seat of the current aim and pull (world x, y), as the server will start the launch there. */
+  function seatWant() {
+    const a = view._aimNow || { angleDeg: 0, pull: 0 };
+    const p = view.seatAt(a.angleDeg, a.pull);
+    const [lx, ly] = view._launchWorld();
+    return [lx + p.x, ly + p.y];
   }
 
   function sample(nowMs) {
@@ -1092,6 +1211,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       overview: s.overview,
       boopPx: boopHeightPx(),
       boopScalePx: boopScalePx(),
+      ax: cam.ax, // the follow's own acceleration (m/s^2): proof 2 bounds it
+      ay: cam.ay,
+      com: [s.com[0], s.com[1]], // Boop's centre (proof 2: each drag sends him forward)
     });
   }
 
@@ -1101,8 +1223,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
    */
   function boopScalePx() {
     if (!(s.restH > 0) || !s.hasCom) return 0;
-    const a = scene.projectToScreen(s.com[0], s.com[1] - 0.5, s.com[2]);
-    const b = scene.projectToScreen(s.com[0], s.com[1] + 0.5, s.com[2]);
+    const dc = drawnCom();
+    const a = scene.projectToScreen(dc[0], dc[1] - 0.5, dc[2]);
+    const b = scene.projectToScreen(dc[0], dc[1] + 0.5, dc[2]);
     return s.restH * Math.abs(a.y - b.y);
   }
 
@@ -1116,9 +1239,19 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     let y0 = Infinity;
     let y1 = -Infinity;
     let zs = 0;
+    const M = view.bodyM; // the seat's render transform: his size as drawn
+    let r0 = Infinity;
+    let r1 = -Infinity;
     for (let i = 0; i < n; i++) {
-      const x = pos[3 * i];
-      const y = pos[3 * i + 1];
+      let x = pos[3 * i];
+      let y = pos[3 * i + 1];
+      if (y < r0) r0 = y;
+      if (y > r1) r1 = y;
+      if (M) {
+        const q = applyMatrix(M, [x, y, pos[3 * i + 2]]);
+        x = q[0];
+        y = q[1];
+      }
       if (x < x0) x0 = x;
       if (x > x1) x1 = x;
       if (y < y0) y0 = y;
@@ -1126,7 +1259,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       zs += pos[3 * i + 2];
     }
     const z = zs / n;
-    if (s.phase === "room" && !s.intro) s.restH = Math.max(s.restH || 0, y1 - y0);
+    if (s.phase === "room" && !s.intro) s.restH = Math.max(s.restH || 0, r1 - r0); // his own height, not the drawn squash
     const xm = 0.5 * (x0 + x1);
     const ym = 0.5 * (y0 + y1);
     const a = scene.projectToScreen(xm, y0, z);
@@ -1164,8 +1297,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         hold: s.hold,
         aim: s.aim ? { pull: s.aim.pull, angleDeg: s.aim.angleDeg, ok: s.aim.ok } : null,
         ghost: s.ghost
-          ? { ...s.ghost, kind: ghostKind(s.ghost.result), visible: view.ghost.visible, colour: view.ghost.userData.shaft.material.color.getHex() }
+          ? { ...s.ghost, kind: ghostKind(s.ghost.result), visible: view.ghost.visible, colour: view.ghostColour() }
           : null,
+        aimDots: view.aimDotsWorld(), // the live aim's arc (world x, y), [] when no aim shows
         gear: gearLevels(),
         launcherTier: { ...view.launcherTier },
         gearShown: {
@@ -1183,7 +1317,16 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         breaks: view.breaks || 0,
         band: s.bandH,
         cardRect: card.hidden ? null : (({ left, top, right, bottom }) => ({ left, top, right, bottom }))(card.getBoundingClientRect()),
-        bodyOffset: [view._offX || 0, view._offY || 0],
+        seat: {
+          mode: view.beat.mode,
+          matrix: view.bodyM ? view.bodyM.slice() : null,
+          drawnCom: drawnCom(),
+          launcher: view.launcherName,
+          want: seatWant(), // the seat of the current aim (world x, y): proof 2 checks that he sits there
+        },
+        camAccel: [cam.ax, cam.ay],
+        camVel: [cam.vx, cam.vy],
+        goalSign: goalEl.classList.contains("on") ? { ...(s.goalSign || {}) } : null,
         boopPx: boopHeightPx(),
         boopScalePx: boopScalePx(),
         restH: s.restH || 0,
@@ -1195,10 +1338,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (s.intro) skipIntro();
       return fire(pull, angleDeg);
     },
-    /** Test hook: the launcher's and Boop's place on the screen (CSS px). */
+    /** Test hook: the launcher's and Boop's place on the screen (CSS px), and a full pull's drag in CSS px. */
     screenPoints() {
       const lp = view.launchAt || [s.rigX, rigY()];
-      return { launcher: screenOf(lp[0], lp[1] + 0.3), boop: screenOf(s.com[0], s.com[1]) };
+      const dc = drawnCom();
+      const f = frames();
+      const pxPerM = f ? (canvas.clientWidth || window.innerWidth) / f.launcher.w : 0;
+      return { launcher: screenOf(lp[0], lp[1] + 0.3), boop: screenOf(dc[0], dc[1]), fullPx: view.drawM(s.launcher) * pxPerM };
     },
     startSampling() {
       s.samples = [];

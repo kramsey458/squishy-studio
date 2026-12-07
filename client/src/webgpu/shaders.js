@@ -818,7 +818,7 @@ function genSgm16x96(srcTile, dstTile, wOffExpr, wStride, dstIsStg = false) {
   return out;
 }
 
-export function makeNnEncodeShader(useF16 = false, useSubgroupMatrix = false) {
+export function makeNnEncodeShader(useF16 = false, useSubgroupMatrix = false, bmOverride = null) {
   if (useF16 && useSubgroupMatrix) {
     // Hardware 8x8 FP16 subgroup_matrix path: BM=16, workgroup_size(32), 6.3 KB shared mem!
     return /* wgsl */ `
@@ -946,7 +946,7 @@ fn nn_encode(
   }
   // FP16 uses BM=32 (workgroup_size(32, 8)) with transposed vec4<f16> tiles = 8.4 KB shared mem!
   // FP32 uses BM=16 (workgroup_size(16, 8)) with transposed vec4<f32> tiles = 7.4 KB shared mem!
-  const BM = useF16 ? 32 : 16;
+  const BM = bmOverride || (useF16 ? 32 : 16);
   const f16Header = useF16 ? "enable f16;\n" : "";
   const wType = useF16 ? "vec4<f16>" : "vec4<f32>";
   const tileType = useF16 ? "vec4<f16>" : "vec4<f32>";
@@ -1103,7 +1103,7 @@ fn nn_encode(
 `;
 }
 
-export function makeNnUpdateShader(useF16 = false, useSubgroupMatrix = false) {
+export function makeNnUpdateShader(useF16 = false, useSubgroupMatrix = false, bmOverride = null) {
   if (useF16 && useSubgroupMatrix) {
     // Hardware 8x8 FP16 subgroup_matrix path: BM=16, workgroup_size(32), 13.4 KB shared mem <= 16 KB!
     return /* wgsl */ `
@@ -1286,7 +1286,7 @@ fn nn_update(
   }
   // FP16: BM=32, transposed vec4<f16> tiles = 6144 + 6144 + 1024 = 13,312 B (< 16 KB!), ZERO bank conflicts!
   // FP32: BM=16, transposed vec4<f32> tiles = 6144 + 6144 + 512  = 12,800 B (< 16 KB!), ZERO bank conflicts!
-  const BM = useF16 ? 32 : 16;
+  const BM = bmOverride || (useF16 ? 32 : 16);
   const POOL_START_STRIDE = BM / 2;
   const f16Header = useF16 ? "enable f16;\n" : "";
   const wType = useF16 ? "vec4<f16>" : "vec4<f32>";

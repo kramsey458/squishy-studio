@@ -7,26 +7,30 @@
  *
  * Also drives:
  * - friendly fallback notice (./index.html) when WebGPU or adapter is unavailable
- * - honest too-slow notice (./index.html) when a GPU cannot keep up even at the lightest tier
+ * - dynamic WebGL2 render-scale adaptation + quiet non-blocking slow-motion cue (never kicks the player out)
+ * - real WebGPU device-loss survival: automatic device recreation & state reload, plus one-click Restart if needed
  * - compact, toggleable on-page read-out (starts hidden, toggled by tapping the banner, above Boop)
  * - static responsive camera framing at load/resize/orientationchange only (no automatic camera motion)
  */
 
 import { setSocketFactory } from "./connection.js";
 import { LocalHub } from "./local_socket.js";
-import { CAMERA_PRESETS } from "./scene.js";
+import { CAMERA_PRESETS, StudioScene } from "./scene.js";
 
 const bootStartMs = performance.now();
 
+const viewportCanvas = document.getElementById("viewport");
 const loadingOverlay = document.getElementById("loading-overlay");
 const loadingDetail = document.getElementById("loading-detail");
 const loadingFill = document.getElementById("loading-fill");
 const loadingPct = document.getElementById("loading-pct");
 const fallbackOverlay = document.getElementById("webgpu-fallback");
 const fallbackDetail = document.getElementById("webgpu-fallback-detail");
-const tooSlowOverlay = document.getElementById("webgpu-too-slow");
-const tooSlowDetail = document.getElementById("webgpu-too-slow-detail");
-const tooSlowContinueBtn = document.getElementById("webgpu-too-slow-continue");
+const autoSlowMoPill = document.getElementById("webgpu-auto-slowmo");
+const deviceLostOverlay = document.getElementById("webgpu-device-lost");
+const deviceLostTitle = document.getElementById("webgpu-device-lost-title");
+const deviceLostDetail = document.getElementById("webgpu-device-lost-detail");
+const deviceLostRestartBtn = document.getElementById("webgpu-device-lost-restart");
 const bannerEl = document.getElementById("webgpu-experimental-banner");
 const readoutEl = document.getElementById("webgpu-readout");
 const readoutCloseBtn = document.getElementById("webgpu-readout-close");
@@ -39,13 +43,113 @@ const roRt = document.getElementById("wgpu-ro-rt");
 const roP50 = document.getElementById("wgpu-ro-p50");
 const roP95 = document.getElementById("wgpu-ro-p95");
 const roFps = document.getElementById("wgpu-ro-fps");
+const roScale = document.getElementById("wgpu-ro-scale");
 
-// Rolling 1-second requestAnimationFrame FPS meter for the read-out
+// Prevent permanent WebGL2 freeze if a Windows TDR / GPU reset hits both WebGPU and WebGL2
+if (viewportCanvas) {
+  viewportCanvas.addEventListener("webglcontextlost", (ev) => {
+    ev.preventDefault();
+  });
+}
+
+// Dynamic WebGL2 render-scale hook on StudioScene (no edits to scene.js / main.js needed)
+let activeScene = null;
+let currentRenderScale = 1.0;
+
+function computeBaseDpr(w, h) {
+  const raw = Math.min(window.devicePixelRatio || 1, 2);
+  // On large desktop windows (> 1.5M CSS px, e.g. 2000x994 at 125-150% Windows scaling),
+  // cap base DPR to 1.25 so WebGL2 fillrate never starves the concurrent WebGPU solver.
+  return (w * h > 1500000) ? Math.min(raw, 1.25) : raw;
+}
+
+function applyRendererResolution(scene, scale) {
+  const renderer = scene?.renderer;
+  if (!renderer) return;
+  const w = Math.max(1, window.innerWidth);
+  const h = Math.max(1, window.innerHeight);
+  const effDpr = Math.max(0.5, computeBaseDpr(w, h) * scale);
+  if (Math.abs(renderer.getPixelRatio() - effDpr) > 0.005 || renderer.domElement.width !== Math.round(w * effDpr)) {
+    renderer.setPixelRatio(effDpr);
+    renderer.setSize(w, h, false);
+  }
+}
+
+function applyRenderScale(scale, force = false) {
+  const clamped = Math.max(0.5, Math.min(1.0, Number(scale) || 1.0));
+  if (!force && Math.abs(clamped - currentRenderScale) < 0.01) return;
+  currentRenderScale = clamped;
+  proof.renderScale = Number(clamped.toFixed(2));
+  if (roScale) roScale.textContent = `${Math.round(clamped * 100)}%`;
+  if (activeScene) {
+    applyRendererResolution(activeScene, clamped);
+  }
+}
+
+const origSceneRender = StudioScene.prototype.render;
+StudioScene.prototype.render = function patchedStudioRender(...args) {
+  if (activeScene !== this) {
+    activeScene = this;
+    applyRendererResolution(this, currentRenderScale);
+  }
+  return origSceneRender.apply(this, args);
+};
+
+const origSceneResize = StudioScene.prototype.resize;
+if (typeof origSceneResize === "function") {
+  StudioScene.prototype.resize = function patchedStudioResize(...args) {
+    activeScene = this;
+    const out = origSceneResize.apply(this, args);
+    applyRendererResolution(this, currentRenderScale);
+    return out;
+  };
+}
+window.addEventListener("resize", () => {
+  if (activeScene) applyRendererResolution(activeScene, currentRenderScale);
+});
+
+// Pace Three.js main render loop to <= ~60 Hz on high-refresh displays (120/144/165/240 Hz)
+// because the WebGPU solver emits at most 60 physics snapshots/sec; avoids flooding Chromium's
+// shared GpuMain process with redundant WebGL2 shadow-map frames while keeping 60 Hz panels untouched.
+const origRaf = window.requestAnimationFrame.bind(window);
+let lastAnimateMs = 0;
+let renderedFramesInWindow = 0;
+let renderWindowStartMs = performance.now();
+let liveRafFps = 0;
+let animatePacedSeen = false;
+
+window.requestAnimationFrame = function pacedWebGpuRaf(cb) {
+  if (cb && cb.name === "animate") {
+    animatePacedSeen = true;
+    const step = (nowMs) => {
+      if (lastAnimateMs === 0 || nowMs - lastAnimateMs >= 14.0) {
+        lastAnimateMs = nowMs;
+        renderedFramesInWindow += 1;
+        const elapsed = nowMs - renderWindowStartMs;
+        if (elapsed >= 500) {
+          liveRafFps = (renderedFramesInWindow * 1000) / elapsed;
+          renderedFramesInWindow = 0;
+          renderWindowStartMs = nowMs;
+          proof.rafFps = Number(liveRafFps.toFixed(1));
+          if (proof.readoutVisible && roFps) {
+            roFps.textContent = `${liveRafFps.toFixed(1)} fps`;
+          }
+        }
+        cb(nowMs);
+      } else {
+        origRaf(step);
+      }
+    };
+    return origRaf(step);
+  }
+  return origRaf(cb);
+};
+
+// Fallback rAF meter only while waiting for main.js animate() to begin
 let rafFramesInWindow = 0;
 let rafWindowStartMs = performance.now();
-let liveRafFps = 0;
-
 function trackRafFps(nowMs) {
+  if (animatePacedSeen) return;
   rafFramesInWindow += 1;
   const elapsed = nowMs - rafWindowStartMs;
   if (elapsed >= 500) {
@@ -53,13 +157,10 @@ function trackRafFps(nowMs) {
     rafFramesInWindow = 0;
     rafWindowStartMs = nowMs;
     proof.rafFps = Number(liveRafFps.toFixed(1));
-    if (proof.readoutVisible && roFps) {
-      roFps.textContent = `${liveRafFps.toFixed(1)} fps`;
-    }
   }
-  requestAnimationFrame(trackRafFps);
+  origRaf(trackRafFps);
 }
-requestAnimationFrame(trackRafFps);
+origRaf(trackRafFps);
 
 const proof = {
   bootStartMs,
@@ -69,6 +170,13 @@ const proof = {
   fallbackShown: false,
   tooSlowShown: false,
   tooSlowInfo: null,
+  autoSlowMo: false,
+  slowMoScale: 1.0,
+  renderScale: 1.0,
+  deviceLostShown: false,
+  deviceLostCount: 0,
+  deviceRecoveredCount: 0,
+  lastDeviceLoss: null,
   readoutVisible: false,
   adapterName: null,
   adapterInfo: null,
@@ -79,9 +187,23 @@ const proof = {
   setVisibility: () => {},
   setGpuWorkMultiplier: () => {},
   setAdaptTier: () => {},
+  simulateDeviceLoss: () => {},
+  restartDevice: () => {},
   toggleReadout: (force) => setReadoutVisible(force === undefined ? !proof.readoutVisible : Boolean(force)),
 };
 window.__squishyWebGpu = proof;
+
+function updateQuietSlowMo(active, scale = 1.0) {
+  proof.autoSlowMo = Boolean(active);
+  proof.slowMoScale = Number(scale) || 1.0;
+  if (!autoSlowMoPill) return;
+  if (proof.autoSlowMo) {
+    autoSlowMoPill.textContent = `Slow motion · ${proof.slowMoScale.toFixed(1)}×`;
+    autoSlowMoPill.classList.remove("hidden");
+  } else {
+    autoSlowMoPill.classList.add("hidden");
+  }
+}
 
 function renderReadout(perf) {
   if (!readoutEl) return;
@@ -102,6 +224,9 @@ function renderReadout(perf) {
     }
     if (roP95 && Number.isFinite(perf.tick_ms_p95)) {
       roP95.textContent = `${perf.tick_ms_p95.toFixed(1)} ms`;
+    }
+    if (roScale && Number.isFinite(perf.render_scale)) {
+      roScale.textContent = `${Math.round(perf.render_scale * 100)}%`;
     }
   }
   if (roFps) {
@@ -127,7 +252,7 @@ function setReadoutVisible(visible) {
 if (bannerEl) {
   bannerEl.addEventListener("click", (ev) => {
     if (ev.target && typeof ev.target.closest === "function" && ev.target.closest("a")) {
-      return; // Notice / NeDO licence links remain normal links
+      return;
     }
     setReadoutVisible(!proof.readoutVisible);
   });
@@ -154,13 +279,30 @@ function showFallback(reason) {
   if (fallbackOverlay) fallbackOverlay.classList.remove("hidden");
 }
 
-function showTooSlow(info) {
-  proof.tooSlowShown = true;
-  proof.tooSlowInfo = info;
-  if (tooSlowDetail && info?.detail) {
-    tooSlowDetail.textContent = info.detail;
+function showDeviceLost(info) {
+  proof.deviceLostCount = Math.max(proof.deviceLostCount, Number(info?.count) || (proof.deviceLostCount + 1));
+  proof.lastDeviceLoss = info;
+  const recovering = Boolean(info?.recovering);
+  proof.deviceLostShown = true;
+  if (deviceLostTitle) {
+    deviceLostTitle.textContent = recovering ? "GPU Reset — Reloading" : "GPU Device Reset";
   }
-  if (tooSlowOverlay) tooSlowOverlay.classList.remove("hidden");
+  if (deviceLostDetail && info?.detail) {
+    deviceLostDetail.textContent = info.detail;
+  }
+  if (deviceLostRestartBtn) {
+    deviceLostRestartBtn.disabled = recovering;
+    deviceLostRestartBtn.textContent = recovering ? "Restarting..." : "Restart Solver";
+  }
+  if (deviceLostOverlay) deviceLostOverlay.classList.remove("hidden");
+}
+
+function hideDeviceLost(info) {
+  proof.deviceLostShown = false;
+  proof.deviceRecoveredCount += 1;
+  if (deviceLostOverlay) deviceLostOverlay.classList.add("hidden");
+  if (info?.render_scale) applyRenderScale(info.render_scale);
+  if (info?.adapter_name) proof.adapterName = info.adapter_name;
 }
 
 function makeSilentSocket(url) {
@@ -189,18 +331,29 @@ if (typeof navigator === "undefined" || !navigator.gpu) {
   proof.setAdaptTier = (tier) => {
     worker.postMessage({ t: "set_tier", tier: tier === null || tier === undefined ? null : Number(tier) });
   };
+  proof.simulateDeviceLoss = () => {
+    worker.postMessage({ t: "simulate_device_loss" });
+  };
+  proof.restartDevice = () => {
+    worker.postMessage({ t: "restart_device" });
+  };
 
-  if (tooSlowContinueBtn) {
-    tooSlowContinueBtn.addEventListener("click", () => {
-      proof.tooSlowShown = false;
-      if (tooSlowOverlay) tooSlowOverlay.classList.add("hidden");
-      worker.postMessage({ t: "continue_anyway" });
+  if (deviceLostRestartBtn) {
+    deviceLostRestartBtn.addEventListener("click", () => {
+      worker.postMessage({ t: "restart_device" });
     });
   }
 
   worker.addEventListener("message", (ev) => {
-    if (ev.data?.t === "too_slow") {
-      showTooSlow(ev.data);
+    const d = ev.data;
+    if (!d || typeof d !== "object") return;
+    if (d.t === "adapt") {
+      if (Number.isFinite(d.render_scale)) applyRenderScale(d.render_scale);
+      updateQuietSlowMo(Boolean(d.auto_slow_mo), d.slow_mo_scale ?? 1.0);
+    } else if (d.t === "device_lost") {
+      showDeviceLost(d);
+    } else if (d.t === "device_recovered") {
+      hideDeviceLost(d);
     }
   });
 
@@ -227,6 +380,8 @@ if (typeof navigator === "undefined" || !navigator.gpu) {
     if (typeof d?.use_f16 === "boolean") proof.useF16 = d.use_f16;
     if (typeof d?.adapter_name === "string" && d.adapter_name) proof.adapterName = d.adapter_name;
     if (d?.adapter_info) proof.adapterInfo = d.adapter_info;
+    if (Number.isFinite(d?.render_scale)) applyRenderScale(d.render_scale);
+    updateQuietSlowMo(Boolean(d?.auto_slow_mo), d?.slow_mo_scale ?? 1.0);
     proof.perfHistory.push(d);
     if (proof.perfHistory.length > 180) proof.perfHistory.shift();
     renderReadout(d);

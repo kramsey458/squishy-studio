@@ -64,19 +64,22 @@ export const WEBGPU_TOOLS = Object.freeze([
 ]);
 
 /**
- * Adaptation tier ladder (chosen by Metal-3 GPU measurement + CPU substep audit):
- * every tier maintains exact nominal real time (substeps * dt == 1 / tickHz) and
- * keeps NeDO's trained substep dt = 1/300 s with full K=10 impact resolution via
- * GPU-resident adaptive-K early exit on calm/converged substeps, plus full DAT
- * self-contact + XPBD tet-volume un-inversion + co-moving frame + rigid Kabsch pre-move.
+ * Adaptation tier ladder (direct-dispatch on every tier — zero indirect-K cliff on D3D12/Dawn):
+ *   - T0..T4 maintain exact 1.0x real time (`substeps * dt == 1 / tickHz`) while progressively
+ *     trimming solver iterations (10 -> 6 -> 4 -> 3) and WebGL2 render scale (1.0 -> 0.67).
+ *   - T5..T6 enter smooth automatic slow-motion (0.6x -> 0.4x) with a quiet on-page cue so the
+ *     session stays playable instead of ever kicking the player out.
+ *   - Every tier keeps NeDO's trained substep dt = 1/300 s, full self-contact, tet-DAT,
+ *     room-DAT, co-moving frame, and rigid Kabsch pre-move enabled (never Tier A).
  */
 export const WEBGPU_ADAPT_TIERS = Object.freeze([
-  Object.freeze({ id: 0, name: "T0 · 60Hz 5×10",   tickHz: 60, substeps: 5, dt: 1 / 300, iterations: 10, minIters: 0, adaptScaleTol: 0.0,    adaptGradTol: 0.0 }),
-  Object.freeze({ id: 1, name: "T1 · 60Hz 5×6-10", tickHz: 60, substeps: 5, dt: 1 / 300, iterations: 10, minIters: 6, adaptScaleTol: 0.0018, adaptGradTol: 50.0 }),
-  Object.freeze({ id: 2, name: "T2 · 60Hz 5×4-10", tickHz: 60, substeps: 5, dt: 1 / 300, iterations: 10, minIters: 4, adaptScaleTol: 0.0022, adaptGradTol: 70.0 }),
-  Object.freeze({ id: 3, name: "T3 · 50Hz 6×3-10", tickHz: 50, substeps: 6, dt: 1 / 300, iterations: 10, minIters: 3, adaptScaleTol: 0.0028, adaptGradTol: 90.0 }),
-  Object.freeze({ id: 4, name: "T4 · 30Hz 10×3-10", tickHz: 30, substeps: 10, dt: 1 / 300, iterations: 10, minIters: 3, adaptScaleTol: 0.0032, adaptGradTol: 110.0 }),
-  Object.freeze({ id: 5, name: "T5 · 30Hz 10×2-10", tickHz: 30, substeps: 10, dt: 1 / 300, iterations: 10, minIters: 2, adaptScaleTol: 0.0040, adaptGradTol: 130.0 }),
+  Object.freeze({ id: 0, name: "T0 · 60Hz 5×10",       tickHz: 60, substeps: 5,  dt: 1 / 300, iterations: 10, predictorDatRounds: 5, renderScale: 1.00, autoSlowMo: false, slowMoScale: 1.0, minIters: 0, adaptScaleTol: 0.0, adaptGradTol: 0.0 }),
+  Object.freeze({ id: 1, name: "T1 · 60Hz 5×6",        tickHz: 60, substeps: 5,  dt: 1 / 300, iterations: 6,  predictorDatRounds: 2, renderScale: 1.00, autoSlowMo: false, slowMoScale: 1.0, minIters: 0, adaptScaleTol: 0.0, adaptGradTol: 0.0 }),
+  Object.freeze({ id: 2, name: "T2 · 60Hz 5×4",        tickHz: 60, substeps: 5,  dt: 1 / 300, iterations: 4,  predictorDatRounds: 2, renderScale: 0.85, autoSlowMo: false, slowMoScale: 1.0, minIters: 0, adaptScaleTol: 0.0, adaptGradTol: 0.0 }),
+  Object.freeze({ id: 3, name: "T3 · 30Hz 10×4",       tickHz: 30, substeps: 10, dt: 1 / 300, iterations: 4,  predictorDatRounds: 2, renderScale: 0.75, autoSlowMo: false, slowMoScale: 1.0, minIters: 0, adaptScaleTol: 0.0, adaptGradTol: 0.0 }),
+  Object.freeze({ id: 4, name: "T4 · 30Hz 10×3",       tickHz: 30, substeps: 10, dt: 1 / 300, iterations: 3,  predictorDatRounds: 2, renderScale: 0.67, autoSlowMo: false, slowMoScale: 1.0, minIters: 0, adaptScaleTol: 0.0, adaptGradTol: 0.0 }),
+  Object.freeze({ id: 5, name: "T5 · 30Hz 6×3 (0.6×)", tickHz: 30, substeps: 6,  dt: 1 / 300, iterations: 3,  predictorDatRounds: 2, renderScale: 0.60, autoSlowMo: true,  slowMoScale: 0.6, minIters: 0, adaptScaleTol: 0.0, adaptGradTol: 0.0 }),
+  Object.freeze({ id: 6, name: "T6 · 30Hz 4×3 (0.4×)", tickHz: 30, substeps: 4,  dt: 1 / 300, iterations: 3,  predictorDatRounds: 2, renderScale: 0.55, autoSlowMo: true,  slowMoScale: 0.4, minIters: 0, adaptScaleTol: 0.0, adaptGradTol: 0.0 }),
 ]);
 
 export const TOO_SLOW_RT_THRESHOLD = 0.50;
@@ -117,6 +120,8 @@ export class WebGpuAdaptiveController {
 
     const initPeriod = 1000 / this.currentTier.tickHz;
     this.ewmaCostMs = initPeriod * 0.55;
+    this.warmupTicks = opts.warmupTicks ?? 12;
+    this.ticksObserved = 0;
     this.overBudgetStreak = 0;
     this.severeOverStreak = 0;
     this.underBudgetStreak = 0;
@@ -135,6 +140,18 @@ export class WebGpuAdaptiveController {
   _tierWork(tier) {
     const effK = tier.minIters > 0 ? (tier.minIters * 0.65 + tier.iterations * 0.35) : tier.iterations;
     return tier.substeps * effK;
+  }
+
+  get renderScale() {
+    return this.currentTier.renderScale ?? 1.0;
+  }
+
+  get inAutoSlowMo() {
+    return Boolean(this.currentTier.autoSlowMo);
+  }
+
+  get slowMoScale() {
+    return this.currentTier.slowMoScale ?? 1.0;
   }
 
   setFixedTier(tierIdx) {
@@ -158,6 +175,14 @@ export class WebGpuAdaptiveController {
     this.tooSlowStreak = 0;
   }
 
+  _estimateTierCost(cur, target, curCostMs) {
+    // Model tick wall time as fixed IPC/readback floor (~2.5 ms) + work proportional to substeps * iters
+    const fixedFloor = Math.min(2.5, curCostMs * 0.35);
+    const workPart = Math.max(0.5, curCostMs - fixedFloor);
+    const ratio = this._tierWork(target) / Math.max(1, this._tierWork(cur));
+    return fixedFloor + workPart * ratio;
+  }
+
   /**
    * Observe one completed tick cost (wall ms and optional GPU timestamp ms).
    * Returns `{ changed: boolean, tier: object }`.
@@ -165,7 +190,9 @@ export class WebGpuAdaptiveController {
   observeTick(costMs, gpuMs = null) {
     const cur = this.currentTier;
     const effMs = Math.max(0.1, gpuMs != null ? Math.max(costMs, gpuMs) : costMs);
-    this.ewmaCostMs = this.ewmaCostMs * 0.72 + effMs * 0.28;
+    this.ticksObserved += 1;
+    const alpha = this.ticksObserved <= this.warmupTicks ? 0.45 : 0.25;
+    this.ewmaCostMs = this.ewmaCostMs * (1 - alpha) + effMs * alpha;
 
     if (this.fixedTier !== null) {
       return { changed: false, tier: cur };
@@ -173,26 +200,31 @@ export class WebGpuAdaptiveController {
     if (this.cooldownTicks > 0) this.cooldownTicks -= 1;
 
     const periodMs = 1000 / cur.tickHz;
-    if (effMs > periodMs * 1.08) {
+    // Allow brief GPU P-state boost + first-frame WebGL2 shader JIT warmup before downshifting
+    if (this.ticksObserved <= this.warmupTicks) {
+      return { changed: false, tier: cur };
+    }
+
+    if (effMs > periodMs * 1.22) {
       this.severeOverStreak += 1;
     } else {
       this.severeOverStreak = 0;
     }
 
-    // Target <= 74% of tick period so WebGL2 rendering keeps >= 26% GPU headroom (R3)
-    if (this.ewmaCostMs > periodMs * 0.74 || effMs > periodMs * 0.90) {
+    // Target <= 90% EWMA of tick period so 60 Hz tiers hold steady on normal desktop jitter
+    if (this.ewmaCostMs > periodMs * 0.90 || effMs > periodMs * 1.12) {
       this.overBudgetStreak += 1;
-      this.underBudgetStreak = 0;
-      if ((this.severeOverStreak >= 2 || this.overBudgetStreak >= 4) && this.tierIndex < this.tiers.length - 1) {
+      if (this.overBudgetStreak >= 3) this.underBudgetStreak = 0;
+      else this.underBudgetStreak = Math.max(0, this.underBudgetStreak - 2);
+      if ((this.severeOverStreak >= 3 || this.overBudgetStreak >= 6) && this.tierIndex < this.tiers.length - 1) {
         const oldIdx = this.tierIndex;
-        const oldWork = this._tierWork(cur);
         this.tierIndex += 1;
         const next = this.currentTier;
-        this.ewmaCostMs *= this._tierWork(next) / Math.max(1, oldWork);
+        this.ewmaCostMs = this._estimateTierCost(cur, next, this.ewmaCostMs);
         this.overBudgetStreak = 0;
         this.severeOverStreak = 0;
         this.underBudgetStreak = 0;
-        this.cooldownTicks = Math.round(next.tickHz * 6.0);
+        this.cooldownTicks = Math.round(next.tickHz * 3.0);
         this.transitions.push({ from: oldIdx, to: this.tierIndex, reason: "down", effMs });
         return { changed: true, tier: next };
       }
@@ -201,10 +233,10 @@ export class WebGpuAdaptiveController {
       if (this.tierIndex > 0 && this.cooldownTicks === 0) {
         const faster = this.tiers[this.tierIndex - 1];
         const fasterPeriod = 1000 / faster.tickHz;
-        const estFaster = this.ewmaCostMs * (this._tierWork(faster) / Math.max(1, this._tierWork(cur)));
-        if (estFaster < fasterPeriod * 0.50 && effMs < periodMs * 0.55) {
+        const estFaster = this._estimateTierCost(cur, faster, this.ewmaCostMs);
+        if (estFaster < fasterPeriod * 0.84 && this.ewmaCostMs < periodMs * 0.82) {
           this.underBudgetStreak += 1;
-          if (this.underBudgetStreak >= Math.round(cur.tickHz * 5.0)) {
+          if (this.underBudgetStreak >= Math.round(cur.tickHz * 2.0)) {
             const oldIdx = this.tierIndex;
             this.tierIndex -= 1;
             const next = this.currentTier;
@@ -212,12 +244,12 @@ export class WebGpuAdaptiveController {
             this.underBudgetStreak = 0;
             this.overBudgetStreak = 0;
             this.severeOverStreak = 0;
-            this.cooldownTicks = Math.round(next.tickHz * 4.0);
+            this.cooldownTicks = Math.round(next.tickHz * 2.0);
             this.transitions.push({ from: oldIdx, to: this.tierIndex, reason: "up", effMs });
             return { changed: true, tier: next };
           }
         } else {
-          this.underBudgetStreak = 0;
+          this.underBudgetStreak = Math.max(0, this.underBudgetStreak - 2);
         }
       }
     }
@@ -225,27 +257,16 @@ export class WebGpuAdaptiveController {
   }
 
   /**
-   * Observe one ~1 s performance window to decide whether the device is too slow
-   * even at the lowest tier (Item 4).
-   * Returns `true` on the window that trips the too-slow threshold.
+   * Observe one ~1 s performance window. Never ends/kicks out the session;
+   * tracks whether the solver is running in slow-motion fallback so the UI
+   * can show a small quiet sign while staying playable.
    */
   observePerfWindow({ elapsedSec, realtimeRatio, ticksPerSec, timeScale = 1.0, pageHidden = false }) {
     if (pageHidden) return false;
     this.warmupSec += Math.max(0, elapsedSec);
-    if (this.tooSlowSuppressed || this.tooSlowTriggered) return false;
-    if (this.warmupSec < this.tooSlowWarmupSec || timeScale < 0.99 || this.tierIndex < this.tiers.length - 1) {
-      this.tooSlowStreak = 0;
-      return false;
-    }
-    if (realtimeRatio < this.tooSlowRtThreshold || ticksPerSec < this.tooSlowTicksThreshold) {
-      this.tooSlowStreak += 1;
-      if (this.tooSlowStreak >= this.tooSlowWindows) {
-        this.tooSlowTriggered = true;
-        return true;
-      }
-    } else {
-      this.tooSlowStreak = 0;
-    }
+    // Quiet slow-mo sign is tracked via `inAutoSlowMo` / `slowMoScale`; never kick out the player.
+    this.tooSlowTriggered = false;
+    this.tooSlowStreak = 0;
     return false;
   }
 }
@@ -743,6 +764,7 @@ export class WebGpuProtocolSession {
         minIters: tier.minIters ?? 0,
         adaptScaleTol: tier.adaptScaleTol ?? 0.0,
         adaptGradTol: tier.adaptGradTol ?? 0.0,
+        predictorDatRounds: tier.predictorDatRounds ?? 5,
       });
     } else {
       this.backend.dt = tier.dt;
@@ -1497,6 +1519,9 @@ export class WebGpuSolverBackend {
       cfg.minIters = adaptIterOpts.minIters ?? 0;
       cfg.adaptScaleTol = adaptIterOpts.adaptScaleTol ?? 0.0;
       cfg.adaptGradTol = adaptIterOpts.adaptGradTol ?? 0.0;
+      if (adaptIterOpts.predictorDatRounds != null) {
+        cfg.predictorDatRounds = adaptIterOpts.predictorDatRounds;
+      }
     }
     this.solver.setConfig(cfg);
   }
@@ -1609,7 +1634,7 @@ export class WebGpuPort extends EventTarget {
     this.bundleBaseUrl = (opts.bundleBaseUrl || "./webgpu/").replace(/\/?$/, "/");
     this.substeps = opts.substeps ?? 5;
     this.iterations = opts.iterations ?? 10;
-    this.queryRadius = opts.queryRadius ?? 0.02;
+    this.queryRadius = opts.queryRadius ?? 0.016;
     this.forceFp32 = Boolean(opts.forceFp32);
     this.enableRigidRef = opts.enableRigidRef !== false;
     this.gpuWorkMultiplier = Math.max(1.0, Number(opts.gpuWorkMultiplier) || 1.0);
@@ -1629,8 +1654,15 @@ export class WebGpuPort extends EventTarget {
     this.pageHidden = false;
     this.solver = null;
     this.session = null;
+    this._device = null;
+    this._cachedBundle = null;
     this._running = false;
-    this._pausedTooSlow = false;
+    this._recovering = false;
+    this._deviceLostWaitingUser = false;
+    this._intentionalDestroy = false;
+    this._simulatingLoss = false;
+    this._lastGoodPosMorton = null;
+    this.deviceLossCount = 0;
     this._yield = makeYielder();
     this._bootPromise = this._boot();
   }
@@ -1642,36 +1674,261 @@ export class WebGpuPort extends EventTarget {
     this.dispatchEvent(new MessageEvent("message", { data }));
   }
 
+  async _requestDeviceAndInfo() {
+    if (typeof navigator === "undefined" || !navigator.gpu) {
+      throw new Error("WebGPU (navigator.gpu) is not available in this browser");
+    }
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
+    if (!adapter) {
+      throw new Error("No WebGPU GPU adapter was found on this device");
+    }
+    let rawInfo = null;
+    try {
+      if (adapter.info) rawInfo = adapter.info;
+      else if (typeof adapter.requestAdapterInfo === "function") rawInfo = await adapter.requestAdapterInfo();
+    } catch {
+      rawInfo = null;
+    }
+    this.adapterInfo = {
+      vendor: typeof rawInfo?.vendor === "string" ? rawInfo.vendor : "",
+      architecture: typeof rawInfo?.architecture === "string" ? rawInfo.architecture : "",
+      device: typeof rawInfo?.device === "string" ? rawInfo.device : "",
+      description: typeof rawInfo?.description === "string" ? rawInfo.description : "",
+    };
+    this.adapterName = formatAdapterName(this.adapterInfo);
+
+    const reqFeatures = [];
+    const wantF16 = !this.forceFp32 && adapter.features.has("shader-f16");
+    if (wantF16) reqFeatures.push("shader-f16");
+    if (adapter.features.has("timestamp-query")) reqFeatures.push("timestamp-query");
+    const device = await adapter.requestDevice({ requiredFeatures: reqFeatures });
+    return { adapter, device, wantF16 };
+  }
+
+  _bindDeviceLoss(device) {
+    this._device = device;
+    this._intentionalDestroy = false;
+    this._simulatingLoss = false;
+    device.addEventListener("uncapturederror", (ev) => {
+      const msg = ev?.error?.message || String(ev?.error || "WebGPU uncaptured error");
+      if (/lost|destroyed|device|out of memory/i.test(msg)) {
+        this._handleDeviceLost({ reason: "unknown", message: msg });
+      }
+    });
+    device.lost.then((info) => {
+      if (this._device !== device) return;
+      if (this._intentionalDestroy && !this._simulatingLoss) return;
+      this._simulatingLoss = false;
+      this._handleDeviceLost(info || { reason: "unknown", message: "GPU device was lost" });
+    });
+  }
+
+  _createSolverOnDevice(device, wantF16, bundle, tier) {
+    const useF16 = Boolean(wantF16 && bundle.w16Bin && device.features.has("shader-f16"));
+    // Apple Metal-3 runs fastest at BM=32 (SIMD-group 32); desktop NVIDIA/AMD/Intel GPUs
+    // with high SM counts avoid wave-tail underutilization at BM=16 (188 workgroups, 2x occupancy).
+    const isApple = (this.adapterInfo.vendor || "").toLowerCase().includes("apple");
+    const nnBm = (useF16 && isApple) ? 32 : 16;
+    return new WebGpuNedoSolver(device, bundle.meshMeta, bundle.meshBin, bundle.w32Bin, {
+      useF16,
+      weightsFp16Bin: bundle.w16Bin,
+      nnBm,
+      dt: tier.dt,
+      frameDt: 1.0 / tier.tickHz,
+      enableRoom: true,
+      floorY: ROOM_MIN[1],
+      ceilY: ROOM_MAX[1],
+      roomHx: ROOM_MAX[0],
+      roomHz: ROOM_MAX[2],
+      enableSelfContact: true,
+      enableDat: true,
+      comoving: true,
+      enableRigidRef: this.enableRigidRef,
+      queryRadius: this.queryRadius,
+      predictorDatRounds: tier.predictorDatRounds ?? 5,
+      gpuWorkMultiplier: this.gpuWorkMultiplier,
+      maxSubstepsPerSubmit: this.maxSubstepsPerSubmit,
+      minIters: tier.minIters ?? 0,
+      adaptScaleTol: tier.adaptScaleTol ?? 0.0,
+      adaptGradTol: tier.adaptGradTol ?? 0.0,
+    });
+  }
+
+  _isFiniteInRoom(pos3) {
+    if (!pos3 || pos3.length < 3) return false;
+    for (let i = 0; i < pos3.length; i += 3) {
+      const x = pos3[i], y = pos3[i + 1], z = pos3[i + 2];
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return false;
+      if (Math.abs(x) > ROOM_MAX[0] + 0.1 || y < ROOM_MIN[1] - 0.1 || y > ROOM_MAX[1] + 0.1 || Math.abs(z) > ROOM_MAX[2] + 0.1) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  async _recreateDeviceAndRestore() {
+    if (!this._cachedBundle) {
+      throw new Error("Solver bundle not loaded");
+    }
+    const oldSolver = this.solver;
+    this.solver = null;
+    if (oldSolver) {
+      try { oldSolver.destroy(); } catch {}
+    }
+
+    const { device, wantF16 } = await this._requestDeviceAndInfo();
+    this._bindDeviceLoss(device);
+
+    const tier = this.adapt.currentTier;
+    const solver = this._createSolverOnDevice(device, wantF16, this._cachedBundle, tier);
+    const presetId = this.session ? this.session.presetId : 1;
+    solver.setMaterial(presetId);
+    if (this.session) {
+      solver.setConfig({ gravity: this.session.solverGravityScalar });
+    }
+
+    const backend = new WebGpuSolverBackend(solver, this._cachedBundle.meshMeta, this._cachedBundle.meshBin, tier.substeps);
+    let restoredState = false;
+    const savedPos = this._lastGoodPosMorton;
+    if (savedPos && savedPos.length === solver.nVerts * 3 && this._isFiniteInRoom(savedPos)) {
+      const zeroVel = new Float32Array(solver.nVerts * 3);
+      let pinnedMask = null;
+      if (this.session && this.session.pinnedVerts && this.session.pinnedVerts.size > 0) {
+        pinnedMask = new Uint8Array(solver.nVerts);
+        for (const mv of this.session.pinnedVerts) {
+          if (mv < solver.nVerts) pinnedMask[mv] = 1;
+        }
+      }
+      solver.setStateMorton(savedPos, zeroVel, { pinned: pinnedMask });
+      backend._lastPosMorton = new Float32Array(savedPos);
+      backend._lastDatMeta = await solver.forceDetect();
+      restoredState = true;
+    } else {
+      await backend.reset(this.dropHeight);
+    }
+
+    this.solver = solver;
+    if (this.session) {
+      this.session.backend = backend;
+      this.session.setAdaptationTier(tier);
+      this.session._sceneDirty = true;
+    } else {
+      this.session = new WebGpuProtocolSession(backend, {
+        iterations: tier.iterations,
+        adaptTierId: tier.id,
+        tickHz: tier.tickHz,
+      });
+    }
+
+    this._deviceLostWaitingUser = false;
+    return { restoredState, tier };
+  }
+
+  async _handleDeviceLost(info) {
+    if (this._recovering) return;
+    this._recovering = true;
+    this._running = false;
+    this.deviceLossCount += 1;
+    const reason = info?.reason || "unknown";
+    const message = info?.message || "GPU device was reset or lost";
+
+    this._emit({
+      t: "device_lost",
+      reason,
+      message,
+      recovering: true,
+      can_restart: false,
+      count: this.deviceLossCount,
+      detail: `The GPU device reset (${message}). Reloading Boop on the WebGPU solver...`,
+    });
+
+    // Brief breather so Windows TDR / D3D12 driver reset settles before re-acquiring adapter
+    await new Promise((r) => setTimeout(r, 250));
+
+    try {
+      const { restoredState, tier } = await this._recreateDeviceAndRestore();
+      this._recovering = false;
+      this._deviceLostWaitingUser = false;
+      this._emit({
+        t: "device_recovered",
+        adapter_name: this.adapterName,
+        precision: this.solver.useF16 ? "fp16" : "fp32",
+        adapt_tier: tier.id,
+        adapt_tier_name: tier.name,
+        render_scale: tier.renderScale ?? 1.0,
+        restored_state: restoredState,
+        count: this.deviceLossCount,
+      });
+      if (this.liveGen && this.booted && !this.pageHidden) {
+        this._startLoop();
+      }
+    } catch (err) {
+      this._recovering = false;
+      this._deviceLostWaitingUser = true;
+      const errMsg = err?.message || String(err);
+      this._emit({
+        t: "device_lost",
+        reason,
+        message: errMsg,
+        recovering: false,
+        can_restart: true,
+        count: this.deviceLossCount,
+        detail: `The GPU device was lost (${message}) and could not restart automatically (${errMsg}). Click Restart to reload Boop.`,
+      });
+    }
+  }
+
+  async _restartFromUser() {
+    if (this._recovering) return;
+    this._recovering = true;
+    this._running = false;
+    this._emit({
+      t: "device_lost",
+      reason: "user_restart",
+      message: "Restarting WebGPU solver",
+      recovering: true,
+      can_restart: false,
+      count: this.deviceLossCount,
+      detail: "Restarting the WebGPU solver and reloading Boop...",
+    });
+    try {
+      const { restoredState, tier } = await this._recreateDeviceAndRestore();
+      this._recovering = false;
+      this._deviceLostWaitingUser = false;
+      this._emit({
+        t: "device_recovered",
+        adapter_name: this.adapterName,
+        precision: this.solver.useF16 ? "fp16" : "fp32",
+        adapt_tier: tier.id,
+        adapt_tier_name: tier.name,
+        render_scale: tier.renderScale ?? 1.0,
+        restored_state: restoredState,
+        count: this.deviceLossCount,
+      });
+      if (this.liveGen && this.booted && !this.pageHidden) {
+        this._startLoop();
+      }
+    } catch (err) {
+      this._recovering = false;
+      this._deviceLostWaitingUser = true;
+      const errMsg = err?.message || String(err);
+      this._emit({
+        t: "device_lost",
+        reason: "restart_failed",
+        message: errMsg,
+        recovering: false,
+        can_restart: true,
+        count: this.deviceLossCount,
+        detail: `Could not restart the WebGPU GPU device (${errMsg}). Try again or open the normal preview.`,
+      });
+    }
+  }
+
   async _boot() {
     try {
       this._emit({ t: "progress", fraction: 0.08, detail: "Requesting WebGPU GPU adapter" });
-      if (typeof navigator === "undefined" || !navigator.gpu) {
-        throw new Error("WebGPU (navigator.gpu) is not available in this browser");
-      }
-      const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
-      if (!adapter) {
-        throw new Error("No WebGPU GPU adapter was found on this device");
-      }
-      let rawInfo = null;
-      try {
-        if (adapter.info) rawInfo = adapter.info;
-        else if (typeof adapter.requestAdapterInfo === "function") rawInfo = await adapter.requestAdapterInfo();
-      } catch {
-        rawInfo = null;
-      }
-      this.adapterInfo = {
-        vendor: typeof rawInfo?.vendor === "string" ? rawInfo.vendor : "",
-        architecture: typeof rawInfo?.architecture === "string" ? rawInfo.architecture : "",
-        device: typeof rawInfo?.device === "string" ? rawInfo.device : "",
-        description: typeof rawInfo?.description === "string" ? rawInfo.description : "",
-      };
-      this.adapterName = formatAdapterName(this.adapterInfo);
-
-      const reqFeatures = [];
-      const wantF16 = !this.forceFp32 && adapter.features.has("shader-f16");
-      if (wantF16) reqFeatures.push("shader-f16");
-      if (adapter.features.has("timestamp-query")) reqFeatures.push("timestamp-query");
-      const device = await adapter.requestDevice({ requiredFeatures: reqFeatures });
+      const { device, wantF16 } = await this._requestDeviceAndInfo();
+      this._bindDeviceLoss(device);
 
       this._emit({ t: "progress", fraction: 0.35, detail: "Loading Boop mesh & NeDO weights (2.0 MB)" });
       const base = this.bundleBaseUrl;
@@ -1692,35 +1949,17 @@ export class WebGpuPort extends EventTarget {
           ? fetch(base + "nedo_weights_f16.bin").then((r) => (r.ok ? r.arrayBuffer() : null)).catch(() => null)
           : Promise.resolve(null),
       ]);
+      this._cachedBundle = { meshMeta, meshBin, w32Bin, w16Bin };
 
       this._emit({ t: "progress", fraction: 0.75, detail: "Compiling WGSL neural & DAT contact pipelines" });
       const initTier = this.adapt.currentTier;
       // Self-contact, DAT, and co-moving frame are ALWAYS ON (never ship Tier A!)
-      this.solver = new WebGpuNedoSolver(device, meshMeta, meshBin, w32Bin, {
-        useF16: Boolean(wantF16 && w16Bin && device.features.has("shader-f16")),
-        weightsFp16Bin: w16Bin,
-        dt: initTier.dt,
-        frameDt: 1.0 / initTier.tickHz,
-        enableRoom: true,
-        floorY: ROOM_MIN[1],
-        ceilY: ROOM_MAX[1],
-        roomHx: ROOM_MAX[0],
-        roomHz: ROOM_MAX[2],
-        enableSelfContact: true,
-        enableDat: true,
-        comoving: true,
-        enableRigidRef: this.enableRigidRef,
-        queryRadius: this.queryRadius,
-        gpuWorkMultiplier: this.gpuWorkMultiplier,
-        maxSubstepsPerSubmit: this.maxSubstepsPerSubmit,
-        minIters: initTier.minIters ?? 0,
-        adaptScaleTol: initTier.adaptScaleTol ?? 0.0,
-        adaptGradTol: initTier.adaptGradTol ?? 0.0,
-      });
+      this.solver = this._createSolverOnDevice(device, wantF16, this._cachedBundle, initTier);
       this.solver.setMaterial(1); // Gummy default
 
       const backend = new WebGpuSolverBackend(this.solver, meshMeta, meshBin, initTier.substeps);
       await backend.reset(this.dropHeight);
+      this._lastGoodPosMorton = new Float32Array(backend._lastPosMorton);
       this.session = new WebGpuProtocolSession(backend, {
         iterations: initTier.iterations,
         adaptTierId: initTier.id,
@@ -1735,9 +1974,13 @@ export class WebGpuPort extends EventTarget {
         adapter_info: this.adapterInfo,
         precision: this.solver.useF16 ? "fp16" : "fp32",
         use_f16: this.solver.useF16,
+        nn_bm: this.solver.nnBm,
         tick_hz: initTier.tickHz,
         adapt_tier: initTier.id,
         adapt_tier_name: initTier.name,
+        render_scale: initTier.renderScale ?? 1.0,
+        auto_slow_mo: Boolean(initTier.autoSlowMo),
+        slow_mo_scale: initTier.slowMoScale ?? 1.0,
         substeps: initTier.substeps,
         iterations: initTier.iterations,
         dt: initTier.dt,
@@ -1752,6 +1995,7 @@ export class WebGpuPort extends EventTarget {
         gpu_ms_p95: null,
         total_ticks: 0,
         gpu_work_multiplier: this.solver.config.gpuWorkMultiplier,
+        device_loss_count: this.deviceLossCount,
         too_slow: false,
       });
       if (this.pendingGen) {
@@ -1774,7 +2018,7 @@ export class WebGpuPort extends EventTarget {
   }
 
   async _startLoop() {
-    if (this._running || this._pausedTooSlow) return;
+    if (this._running || this._recovering || this._deviceLostWaitingUser) return;
     this._running = true;
     let perfTicks = 0;
     let perfSumMs = 0;
@@ -1788,28 +2032,43 @@ export class WebGpuPort extends EventTarget {
     const perfGpuCosts = [];
 
     try {
-      while (this._running && this.liveGen && !this.pageHidden && !this._pausedTooSlow) {
+      while (this._running && this.liveGen && !this.pageHidden && !this._recovering && !this._deviceLostWaitingUser) {
         const tier = this.adapt.currentTier;
         const periodMs = 1000 / tier.tickHz;
 
-        // Wait cleanly until nextDeadline; give the compositor a brief 1 ms GPU breather
-        // if the previous tick overran > 115% of its period so WebGL2 never drops a vsync (R3).
+        // Wait cleanly until nextDeadline without triggering Windows setTimeout(1) 15 ms timer coalescing;
+        // only yield with a 1 ms GPU breather when the previous tick truly saturated (> 135% of period).
         const nowPre = performance.now();
         const waitMs = nextDeadline - nowPre;
-        if (waitMs > 1.8) {
-          await new Promise((r) => setTimeout(r, Math.max(1, Math.floor(waitMs - 0.8))));
+        if (waitMs > 5.0) {
+          await new Promise((r) => setTimeout(r, Math.max(1, Math.floor(waitMs - 2.5))));
         } else if (lastTickSaturated) {
           await new Promise((r) => setTimeout(r, 1));
         } else {
           await this._yield();
         }
-        if (!this._running || !this.liveGen || this.pageHidden || this._pausedTooSlow) break;
+        if (!this._running || !this.liveGen || this.pageHidden || this._recovering || this._deviceLostWaitingUser) break;
 
         const t0 = performance.now();
-        const frames = await this.session.tick();
+        let frames;
+        try {
+          frames = await this.session.tick();
+        } catch (err) {
+          if (!this._recovering) {
+            this._running = false;
+            this._handleDeviceLost({ reason: "tick_error", message: err?.message || String(err) });
+          }
+          break;
+        }
+        if (this.session.backend?._lastPosMorton) {
+          if (!this._lastGoodPosMorton || this._lastGoodPosMorton.length !== this.session.backend._lastPosMorton.length) {
+            this._lastGoodPosMorton = new Float32Array(this.session.backend._lastPosMorton.length);
+          }
+          this._lastGoodPosMorton.set(this.session.backend._lastPosMorton);
+        }
         const t1 = performance.now();
         const costMs = t1 - t0;
-        lastTickSaturated = costMs > Math.min(periodMs * 1.15, 22.0);
+        lastTickSaturated = costMs > Math.min(periodMs * 1.35, 38.0);
         const lastFrameMs = this.session._frameMsWindow.length
           ? this.session._frameMsWindow[this.session._frameMsWindow.length - 1]
           : null;
@@ -1821,13 +2080,20 @@ export class WebGpuPort extends EventTarget {
         const adaptRes = this.adapt.observeTick(costMs, lastFrameMs);
         if (adaptRes.changed) {
           this.session.setAdaptationTier(adaptRes.tier);
+          this._emit({
+            t: "adapt",
+            adapt_tier: adaptRes.tier.id,
+            adapt_tier_name: adaptRes.tier.name,
+            render_scale: adaptRes.tier.renderScale ?? 1.0,
+            auto_slow_mo: Boolean(adaptRes.tier.autoSlowMo),
+            slow_mo_scale: adaptRes.tier.slowMoScale ?? 1.0,
+          });
         }
 
-        // Advance wall deadline by the simulated time this tick produced (exact 1.0x real-time pacing)
+        // Advance wall deadline by the tick period (1.0x pacing at T0..T4; smooth slow-mo at T5..T6)
         const nextPeriodMs = 1000 / this.adapt.currentTier.tickHz;
         nextDeadline += periodMs;
         if (t1 - nextDeadline > nextPeriodMs * 6.0) {
-          // Never accumulate runaway debt across stalls or tab switches
           nextDeadline = t1;
         }
 
@@ -1848,7 +2114,7 @@ export class WebGpuPort extends EventTarget {
           const sorted = perfCosts.slice().sort((a, b) => a - b);
           const sortedGpu = perfGpuCosts.slice().sort((a, b) => a - b);
 
-          const trippedTooSlow = this.adapt.observePerfWindow({
+          this.adapt.observePerfWindow({
             elapsedSec: secs,
             realtimeRatio,
             ticksPerSec,
@@ -1862,9 +2128,13 @@ export class WebGpuPort extends EventTarget {
             adapter_info: this.adapterInfo,
             precision: this.solver.useF16 ? "fp16" : "fp32",
             use_f16: this.solver.useF16,
+            nn_bm: this.solver.nnBm,
             tick_hz: curTier.tickHz,
             adapt_tier: curTier.id,
             adapt_tier_name: curTier.name,
+            render_scale: curTier.renderScale ?? 1.0,
+            auto_slow_mo: Boolean(curTier.autoSlowMo),
+            slow_mo_scale: curTier.slowMoScale ?? 1.0,
             substeps: curTier.substeps,
             iterations: curTier.iterations,
             dt: curTier.dt,
@@ -1880,29 +2150,10 @@ export class WebGpuPort extends EventTarget {
             gpu_ms_p95: sortedGpu.length ? sortedGpu[Math.min(sortedGpu.length - 1, Math.floor(sortedGpu.length * 0.95))] : null,
             total_ticks: perfTicks,
             gpu_work_multiplier: this.solver.config.gpuWorkMultiplier,
-            too_slow: this.adapt.tooSlowTriggered,
+            device_loss_count: this.deviceLossCount,
+            too_slow: false, // Never kick out the player; adapt & stay playable
           };
           this._emit(perfMsg);
-
-          if (trippedTooSlow) {
-            this._pausedTooSlow = true;
-            this._emit({
-              t: "too_slow",
-              adapter_name: this.adapterName,
-              precision: this.solver.useF16 ? "fp16" : "fp32",
-              adapt_tier: curTier.id,
-              adapt_tier_name: curTier.name,
-              realtime_ratio: realtimeRatio,
-              ticks_per_s: ticksPerSec,
-              threshold_rt: this.adapt.tooSlowRtThreshold,
-              threshold_ticks: this.adapt.tooSlowTicksThreshold,
-              detail:
-                `Your GPU (${this.adapterName}) ran the experimental WebGPU neural solver at ` +
-                `${realtimeRatio.toFixed(2)}x real time (${ticksPerSec.toFixed(1)} ticks/s) at the lightest tier (${curTier.name}). ` +
-                `You can play Boop at full speed in the normal preview.`,
-            });
-            break;
-          }
 
           perfCosts.length = 0;
           perfGpuCosts.length = 0;
@@ -1938,7 +2189,7 @@ export class WebGpuPort extends EventTarget {
       }
     } else if (msg.t === "visibility") {
       this.pageHidden = Boolean(msg.hidden);
-      if (!this.pageHidden && this.liveGen && this.booted && !this._pausedTooSlow) {
+      if (!this.pageHidden && this.liveGen && this.booted && !this._recovering && !this._deviceLostWaitingUser) {
         this._startLoop();
       }
     } else if (msg.t === "gpu_load") {
@@ -1948,11 +2199,29 @@ export class WebGpuPort extends EventTarget {
     } else if (msg.t === "set_tier") {
       const tier = this.adapt.setFixedTier(msg.tier);
       this.session?.setAdaptationTier(tier);
+      this._emit({
+        t: "adapt",
+        adapt_tier: tier.id,
+        adapt_tier_name: tier.name,
+        render_scale: tier.renderScale ?? 1.0,
+        auto_slow_mo: Boolean(tier.autoSlowMo),
+        slow_mo_scale: tier.slowMoScale ?? 1.0,
+      });
     } else if (msg.t === "continue_anyway") {
-      this._pausedTooSlow = false;
       this.adapt.suppressTooSlow();
-      if (!this.pageHidden && this.liveGen && this.booted) {
+      if (!this.pageHidden && this.liveGen && this.booted && !this._recovering && !this._deviceLostWaitingUser) {
         this._startLoop();
+      }
+    } else if (msg.t === "restart_device") {
+      this._restartFromUser();
+    } else if (msg.t === "simulate_device_loss") {
+      if (this._device && !this._recovering) {
+        this._simulatingLoss = true;
+        try {
+          this._device.destroy();
+        } catch (err) {
+          this._handleDeviceLost({ reason: "simulated", message: err?.message || "Simulated GPU device loss" });
+        }
       }
     } else if (msg.t === "send" && msg.gen === this.liveGen && this.session) {
       const { closeCode } = this.session.enqueueRaw(msg.buf);

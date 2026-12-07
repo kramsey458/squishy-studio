@@ -905,7 +905,7 @@ physics are exactly as before.
 
 ```json
 "range": {
-  "open_x": 1.2, "rig_gap_m": 2.0, "stand_x_m": -0.35, "view_m": [6.8, 3.825],
+  "open_x": 1.2, "rig_gap_m": 2.0, "stand_x_m": -0.8, "view_m": [6.8, 3.825],
   "measures": ["distance_m", "max_height_m", "top_speed_mps", "air_time_s", "bounces", "peak_force_n"],
   "levels": [{"key": "s1", "name": "Cardboard Door", "goal_text": "Break the door. Stay whole.",
               "size": [12.0, 5.5], "launch": [0.0, 0.0],
@@ -914,7 +914,11 @@ physics are exactly as before.
                           "params": {"need_n": 1200.0, "mat": "cardboard"}}, ...],
               "pay": {"rate": 10, "first": 50, "repeat": 5}}, ...],
   "launchers": ["sling", "cannon"],
-  "cannon": {"reach_m": 0.3, "stroke_m": 0.3},
+  "cannon": {"stroke_m": 0.3},
+  "seat": {"sling": {"pouch": [0.0, 0.55], "sit_m": 0.12},
+           "cannon": {"pivot": [-0.05, 0.3], "seat_m": 0.1, "back_m": 0.5, "front_m": 0.28,
+                      "radius_m": 0.24, "margin_m": 0.03},
+           "clear_m": 0.02, "com_h_m": 0.204},
   "sling_stroke_m": [[18.0, 0.45], [22.0, 0.6], [26.0, 0.65]],
   "pushed_parts": {"sling": ["torso"], "cannon": ["torso", "pelvis"]},
   "pull_min": 0.08, "angle_deg": [-30.0, 85.0],
@@ -933,11 +937,13 @@ physics are exactly as before.
 |---|---|
 | `open_x` | x of the open wall (m) |
 | `rig_gap_m` | from the open wall to a rig's x = 0 (m). A rig's y = 0 is the floor. |
-| `stand_x_m` | where Boop stands from the launcher's x = 0 (m) |
+| `stand_x_m` | where Boop stands from the launcher's x = 0 (m) in the room phase, before the page shows his hop into the launcher |
 | `view_m` | the play view, width and height at Boop's plane (m) |
 | `levels` | the six stages in order: the still overview's `size` (m), where Boop stands (`launch`, rig coordinates: y is the top of a ledge), the pieces in the room builder's schema (`pos` is the centre, `angle` in radians, `r` the kind's radius; barriers and targets are goals with `params.need_n`, in N: the impulse need is `need_n` × 1/30 s), and the pay ($) |
 | `launchers` | the launcher keys. The Spring Cannon comes free with the clear of stage 2. |
-| `sling_stroke_m` | each Sling tier's top speed (m/s) and its fixed stroke (m) |
+| `cannon` | the Spring Cannon's stroke (m): a full charge draws its plate back by this much |
+| `seat` | where a launch starts. `seat_pose` (server/range_world.py, and `seatPose` in client/src/range_logic.js) gives Boop's centre from the launcher's x = 0 and his turn: in the Sling's pouch (`pouch` plus `sit_m`, drawn back along the aim by the pull times the stroke, never under `com_h_m` + `clear_m`), or head first in the cannon's trough (`seat_m` from the `pivot` along the barrel, which rises on its post at low angles). The page draws him there before the release; the server starts the launch with the rest body moved (and turned) there, so the release has no jump. |
+| `sling_stroke_m` | each Sling tier's top speed (m/s) and its fixed stroke (m), as pairs |
 | `pushed_parts` | the parts that each launcher's plate pushes (the Sling's pouch holds the chest) |
 | `angle_deg_by_launcher` | each launcher's aim range (deg); `angle_deg` is the range of both |
 | `pull_min`, `angle_deg` | the shortest pull that launches, the aim's range (degrees, + is up) |
@@ -988,7 +994,7 @@ open (sky) and the right wall (§2.9 plane 3) is open while the Range is on.
 |---|---|---|
 | `range` | `on` (bool) | Turn the Range on (`phase` `room`, Boop at the launcher of the stage) or off. Off puts Boop back in the room (discontinuity) and closes the wall. |
 | `range_level` | `level` (int, optional), `launcher` (`sling` or `cannon`, optional) | Pick an open stage (a fresh rig, Boop at its launcher, discontinuity) and/or the launcher. An unopened stage or a launcher the kit has not: error `range`. |
-| `range_launch` | `dir` ([x, y], any length), `pull` (0 to 1), `launcher` (optional) | Only in `room`. Boop starts from one exact rest pose at the launcher; the launcher's plate pushes its `pushed_parts` over its fixed stroke like a released spring (a real contact; the Sling's 0.45 to 0.65 m, the Spring Cannon's 0.30 m). Exit speed = the launcher's speed at a full pull × `pull`. The angle is clamped to the launcher's `angle_deg_by_launcher`. A pull under `pull_min`: `result` `{"launched": false}`. Else `{"launched": true, "speed_mps", "angle_deg", "launcher", "stroke_m"}`. The run starts now. |
+| `range_launch` | `dir` ([x, y], any length), `pull` (0 to 1), `launcher` (optional) | Only in `room`. Boop starts from one exact rest pose, moved into the launcher's seat (§10.1 `seat`: the pouch or the trough, drawn back by the pull; discontinuity); the launcher's plate pushes its `pushed_parts` over its fixed stroke like a released spring (a real contact; the Sling's 0.45 to 0.65 m, the Spring Cannon's 0.30 m). Exit speed = the launcher's speed at a full pull × `pull`. The angle is clamped to the launcher's `angle_deg_by_launcher`. A pull under `pull_min`: `result` `{"launched": false}`. Else `{"launched": true, "speed_mps", "angle_deg", "launcher", "stroke_m"}`. The run starts now. |
 | `range_hold` | `on` (bool) | Spread while true, tuck (a head-first dart along the flight) while false. Only in `flight`, and not after a knock-out. |
 | `range_end` | none | End the run now (`end` `tap`). `result` `{"ended": bool}`. |
 | `range_again` | `next` (bool, optional) | Back to the launcher (`phase` `room`) with a fresh rig and one exact rest pose: the same launch gives the same run. `next`: the next stage when it is open. |
@@ -1072,7 +1078,8 @@ as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
               "pay_rate": 10, "pay_first": 50, "pay_repeat": 5}, ...],
   "open": 2, "walls_broken": 1, "runs": 4, "last_fail": "weak_sling",
   "next": [{"key": "kneepads", "name": "Kneepads", "tier": "Foam Pads", "kind": "gear", "level": 1,
-            "now": "none", "next": "x1.45", "price": 55.0, "runs": 2, "text": "..."}, ...],
+            "now": "none", "next": "x1.45", "now_v": 1.0, "next_v": 1.45, "parts": ["leg_l", "leg_r"],
+            "price": 55.0, "runs": 2, "text": "..."}, ...],
   "launcher_pick_from": 3, "material_from": 5, "fill": "air", "fills": [...],
   "last": {"run": 4, "lines": [{"kind": "first", "key": "s1", "text": "Cardboard Door: first clear", "cents": 5000}],
            "total_cents": 5000, "walls_before": 0, "money_cents": 5000},
@@ -1091,7 +1098,11 @@ as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
   first when the wallet holds it (`last_fail`: the part that gave out, or
   `weak_<launcher>`), then the cheapest; the launcher that the last run did not
   use comes after the gear. `runs`: the failed runs of the newest stage that
-  each still needs (0 when the money is there).
+  each still needs (0 when the money is there). `now_v` and `next_v`: the
+  value now and after the buy (gear: the factor on the parts' limits; a
+  launcher: its top speed in m/s), for the card's plain line ("His legs get 45%
+  tougher.", "Launches him 22% faster."). `now` and `next` are the same values
+  as short text (kept for old pages).
 - `last.lines`: the pay of the last run (`kind` `first`, `clear` or `test`), in
   cents. `total_cents` is the wallet's gain.
 - Pay: a clear pays the first-clear prize, then the repeat prize. A fail on a

@@ -381,64 +381,69 @@ def test_a_broken_aim_leaves_the_throw_as_sent() -> None:
 # The Range does not change
 # ---------------------------------------------------------------------------
 
-# Two Range launches traced with the code of before this work (0dc420d, the base of room-tune): the centre of
-# Boop every 10 ticks, the result and the force on the goal. Skip and Dunk bounces on its pad.
-RANGE_BEFORE: dict[str, dict[str, Any]] = {
-    "stage0": {
-        "result": "weak",
-        "force_n": [717.3],
-        "ticks": 95,
-        "path": [[3.9522, 0.4476], [5.3945, 0.539], [6.8242, 0.3582], [8.1957, 0.0229], [9.0907, 0.2139],
-                 [9.8876, 0.278], [10.6808, 0.0726], [11.0409, 0.1803], [10.9376, 0.2449]],
-    },
-    "skip_and_dunk": {
-        "result": "clear",
-        "force_n": [1874.4],
-        "ticks": 176,
-        "path": [[6.777, 2.7105], [10.1385, 1.9248], [13.4346, 0.8811], [16.6791, 0.8499], [19.8631, 2.0587],
-                 [22.9761, 2.9695], [26.0317, 3.5997], [27.877, 3.9516], [29.1523, 4.0273], [29.1069, 3.8395],
-                 [28.7378, 3.3815], [28.3704, 2.6535], [28.0603, 2.4802], [27.7927, 2.4338], [27.5887, 2.4278],
-                 [27.4588, 2.4565], [27.3553, 2.4503]],
-    },
-}
+# The reference is the code of before, not stored numbers: Range part A moved the launch start, so
+# numbers stored from an older main go stale. The room-tune numbers act only on a tuned piece
+# (Piece.tuned: a size or a power not 1). "off" forces each piece untuned, so the whole Range runs the
+# code of before. "on" forces each stage piece through the room-tune numbers at size 1 and power 1.
+# The launch as shipped and the "on" launch must each be the same as the "off" launch, to the bit, at
+# each tick. Skip and Dunk bounces on its pad. The third launch flies under a fan added to stage 0.
+
+STAGE_FAN = {"kind": "fan", "pos": [2.3, 2.0], "angle": math.pi, "length": 0.24, "key": "fan"}  # it blows down on the flight
 
 
-def _range_trace(stage: int, kit: dict[str, int], launcher: str, pull: float, angle_deg: float) -> dict[str, Any]:
+def _range_launch(case: str) -> dict[str, Any]:
+    """One Range launch. Boop's positions and velocities in bytes at each tick, the result, the force."""
     rig = StageRig()
-    rig.stage(stage, kit)
-    rw = rig.rw
-    tb = rig.p.core.backend
-    asset = tb._require_asset()
-    a = math.radians(angle_deg)
-    rig.p.command({"cmd": "range_kit", **rig.kit, "open": 6})
-    rig.p.command({"cmd": "range_launch", "dir": [math.cos(a), math.sin(a)], "pull": float(pull), "launcher": launcher})
-    path = []
-    k = 0
-    while rw.phase == "flight" and k < 1800:
-        rig.p.tick(1)
-        k += 1
-        if k % 10 == 0:
-            c = asset.Wm_norm_T[-1] @ tb._bodies[0].pos
-            path.append([round(float(c[0]), 4), round(float(c[1]), 4)])
-    run = dict(rw.last_run or {})
-    return {
-        "result": run.get("result"),
-        "force_n": [round(float(g.get("force_n", 0.0)), 2) for g in run.get("goals") or [{}]],
-        "ticks": k,
-        "path": path,
-    }
-
-
-@pytest.mark.parametrize("name", ["stage0", "skip_and_dunk"])
-def test_a_range_launch_is_the_same_as_before(name: str) -> None:
-    if name == "stage0":
-        got = _range_trace(0, {}, "sling", 0.5, 20.0)
-    else:
+    if case == "skip_and_dunk":
         idx = [lv["name"] for lv in rl.LEVELS].index("Skip and Dunk")
         lv = rl.LEVELS[idx]
         launcher, pull, angle, _hold = lv["tests"]["clear"][:4]
-        got = _range_trace(idx, lv["tests"]["kit"], launcher, pull, angle)
-    want = RANGE_BEFORE[name]
-    assert got["result"] == want["result"] and got["ticks"] == want["ticks"]
-    assert got["force_n"] == pytest.approx(want["force_n"], abs=0.05)
-    assert np.allclose(np.asarray(got["path"]), np.asarray(want["path"]), atol=2e-4), got["path"]
+        rig.stage(idx, lv["tests"]["kit"])
+    else:
+        launcher, pull, angle = "sling", 0.5, 20.0
+        rig.stage(0, {})
+    rw = rig.rw
+    tb = rig.p.core.backend
+    a = math.radians(angle)
+    rig.p.command({"cmd": "range_kit", **rig.kit, "open": 6})
+    rig.p.command({"cmd": "range_launch", "dir": [math.cos(a), math.sin(a)], "pull": float(pull), "launcher": launcher})
+    ticks = []
+    while rw.phase == "flight" and len(ticks) < 1800:
+        rig.p.tick(1)
+        b = tb._bodies[0]
+        ticks.append(np.ascontiguousarray(b.pos).tobytes() + np.ascontiguousarray(b.vel).tobytes())
+    run = dict(rw.last_run or {})
+    return {
+        "result": run.get("result"),
+        "force_n": [float(g.get("force_n", 0.0)) for g in run.get("goals") or [{}]],
+        "ticks": ticks,
+    }
+
+
+def _same_to_the_bit(got: dict[str, Any], want: dict[str, Any], label: str) -> None:
+    assert got["result"] == want["result"], label
+    assert got["force_n"] == want["force_n"], label
+    assert len(got["ticks"]) == len(want["ticks"]), label
+    first = next((i for i, (g, w) in enumerate(zip(got["ticks"], want["ticks"])) if g != w), None)
+    assert first is None, f"{label}: Boop differs from tick {first + 1 if first is not None else 0}"
+
+
+@pytest.mark.parametrize("case", ["stage0", "skip_and_dunk", "fan"])
+def test_a_range_launch_is_the_same_with_the_room_numbers_on_and_off(case: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    if case == "fan":
+        bare = _range_launch(case)
+        lv0 = rl.LEVELS[0]
+        monkeypatch.setattr(rl, "LEVELS", ({**lv0, "pieces": [*lv0["pieces"], dict(STAGE_FAN)]}, *rl.LEVELS[1:]))
+    shipped = _range_launch(case)
+    with monkeypatch.context() as m:
+        m.setattr(rbm.Piece, "tuned", property(lambda pc: False))
+        off = _range_launch(case)
+    with monkeypatch.context() as m:
+        m.setattr(rbm.Piece, "tuned", property(lambda pc: True))
+        on = _range_launch(case)
+    assert off["result"] is not None and len(off["ticks"]) > 30, off["result"]
+    _same_to_the_bit(shipped, off, f"{case}: shipped against off")
+    _same_to_the_bit(on, off, f"{case}: on against off")
+    if case == "fan":
+        # The fan acts on the flight, so the case is not empty.
+        assert bare["ticks"] != off["ticks"]

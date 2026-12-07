@@ -83,7 +83,7 @@ TEAR_LIMIT: dict[str, float] = {"arm_l": 3.4, "arm_r": 3.4, "leg_l": 3.0, "leg_r
 
 RIG_GAP_M = 2.0  # from the room's open wall to the rig's x = 0
 VIEW_M = (6.8, 3.825)  # the play view at 16:9: Boop 0.39 m stands about 74 px tall at 720p (the grin check)
-STAND_X_M = -0.35  # Boop stands this far behind the launcher's x = 0
+STAND_X_M = -0.80  # Boop stands this far behind the launcher's x = 0 before he hops into it (the page shows the hop)
 
 LEVELS: tuple[dict[str, Any], ...] = (
     {
@@ -113,7 +113,7 @@ LEVELS: tuple[dict[str, Any], ...] = (
             seg("plank", (18.025, 0.0), (18.025, 8.5), key="end", mat="concrete", w=0.4, side=-1),
         ],
         "pay": {"rate": 16.0, "first": 80.0, "repeat": 8.0},
-        "tests": {"kit": {"helmet": 1}, "band": ["sling", 60.0, ""], "weak": ["sling", 0.5, 60.0, ""], "clear": ["sling", 0.7, 60.0, ""], "hard": ["sling", 1.0, 60.0, "", {}]},
+        "tests": {"kit": {"helmet": 1}, "band": ["sling", 65.0, ""], "weak": ["sling", 0.5, 65.0, ""], "clear": ["sling", 0.7, 65.0, ""], "hard": ["sling", 1.0, 65.0, "", {}]},
     },
     {
         "key": "s3",
@@ -127,7 +127,7 @@ LEVELS: tuple[dict[str, Any], ...] = (
             seg("plank", (17.725, 0.0), (17.725, 5.5), key="backstop", mat="concrete", w=0.4, side=-1),
         ],
         "pay": {"rate": 26.0, "first": 130.0, "repeat": 14.0},
-        "tests": {"kit": {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 1}, "band": ["cannon", 14.0, ""], "weak": ["cannon", 0.55, 14.0, ""], "clear": ["cannon", 0.8, 14.0, ""], "hard": ["cannon", 0.8, 10.0, "", {"cannon": 3}]},
+        "tests": {"kit": {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 1}, "band": ["cannon", 20.0, ""], "weak": ["cannon", 0.55, 20.0, ""], "clear": ["cannon", 0.8, 20.0, ""], "hard": ["cannon", 0.8, 10.0, "", {"cannon": 3}]},
     },
     {
         "key": "s4",
@@ -174,7 +174,9 @@ LEVELS: tuple[dict[str, Any], ...] = (
             seg("barrier", (10.0, 2.6), (10.0, 9.0), key="glass", need_n=600.0, mat="glass"),
             seg("pad", (15.5, 0.035), (18.5, 0.035), key="pad", mat="rubber"),
             seg("barrier", (24.0, 0.0), (24.0, 9.0), key="timber", need_n=1350.0, mat="wood"),
-            seg("barrier", (31.0, 0.0), (31.0, 9.0), key="bricks", need_n=1800.0, mat="brick"),
+            # 1850 N (was 1800): with the launch from the seat a full pull of Sling 1 at 0 deg hit 1800 N
+            # and cleared; it hits 1804 N now, and the cannon's band keeps 0.75 to 0.95 (2026-12-07)
+            seg("barrier", (31.0, 0.0), (31.0, 9.0), key="bricks", need_n=1850.0, mat="brick"),
             seg("foam", (35.6, 0.0), (35.6, 6.0), key="foam", soft=1.2, mat="foam"),
         ],
         "pay": {"rate": 100.0, "first": 500.0, "repeat": 55.0},

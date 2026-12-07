@@ -76,6 +76,7 @@ training.
 | `TRAIN_ACTIVE` | the trainer, refreshed every 60 s or sooner, stale after 5 minutes | A training run holds the GPU. Untimed GPU tests may run beside it if memory allows. A timed benchmark must first ask it to yield. |
 | `PHYSICS_ACTIVE` | the physics tools, while a job that measures no frame time uses the GPU | Nobody yields to it. A waiting timed benchmark reads it to tell this project's own GPU work (which yields to `BENCH_ACTIVE` by itself) from the load of another program. |
 | `TRAIN_YIELD` | anyone who needs the GPU from the trainer (also the orchestrator and the owner) | The trainer saves a checkpoint, frees the GPU within one minute, removes `TRAIN_ACTIVE` and waits until the file is gone. |
+| `OWNER_ACTIVE` | the orchestrator or the owner, while the owner uses the GPU for a thing that is not in a game folder (a WebGPU page in the browser). It does not go stale: the writer removes it | It counts as a game. The physics tools start no new row and no new step while it is present (`physics/benchenv.py`, `game_processes`), and they count no timing that was taken beside it. A row in work ends first: to free the GPU at once, the orchestrator also asks the engineer to stop the jobs |
 
 More rules:
 
@@ -83,6 +84,8 @@ More rules:
   task or in a message ("GO GPU").
 - Every GPU job yields to a game: start no new GPU work while a game process
   loads the GPU, and never count a timing that was taken beside one.
+  A WebGPU page that the owner tests in the browser is a game in this
+  order. No tool finds it by its process: write `runs/OWNER_ACTIVE`.
 - Record `nvidia-smi` before every benchmark.
 
 ## The board: how agents talk to each other

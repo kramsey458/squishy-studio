@@ -58,7 +58,10 @@ survives. Desktop is the target. The protocol: `docs/PROTOCOL.md` sections
 4. **A pad's power scales its kick, its gain and its cap.** The cap never goes
    over the vertex safety limit of the host.
 5. **A stage piece of the Range has no size and no power.** `make_piece` reads
-   them only with `tune=True` (the room). The Range's numbers do not change.
+   them only with `tune=True` (the room). A piece at size 1 and power 1 is
+   untuned (`Piece.tuned` is false): the fan jet, the pad kick and the fan's
+   broad-phase box run the code of before for it, the same to the bit. The
+   Range's numbers do not change.
 6. **The prop size is a slider by the tool, not a hold or a key mode.** The
    throw strength stays as it is: the pull of the slingshot.
 
@@ -209,11 +212,29 @@ screen.
 
 ## The Range does not change
 
-`tests/server/test_room_tune.py::test_a_range_launch_is_the_same_as_before`
-traces two Range launches (stage 1 with the Sling, and the clear launch of
-Skip and Dunk with its pad) with the code of before this work (the base of the
-branch, `0dc420d`): Boop's centre every 10 ticks, the result and the force on
-the goal. The traces are the same (the test allows 0.2 mm).
+The first test stored the numbers of two launches from the base of the branch
+(`0dc420d`). Range part A on main moved the launch start, so those numbers
+went stale: the join with the new main failed them (83 ticks and 1025.3 N on
+stage 1 now, 95 ticks and 717.3 N stored). A trace of each tick (a hash of
+Boop's positions and velocities) on main alone, on the first join and on this
+branch after the merge gives the same bits for three launches: stage 1 with
+the Sling, the clear launch of Skip and Dunk (its pad), and stage 1 with a fan
+added over the flight. The change did not alter a launch.
+
+A check of the code found one difference that a launch could reach: the
+broad-phase box of a fan was larger than before at size 1 too. No stage has a
+fan, and the fan launch above did not change. It is repaired all the same: a
+piece at size 1 and power 1 now runs the code of before (decision 5).
+
+`tests/server/test_room_tune.py::test_a_range_launch_is_the_same_with_the_room_numbers_on_and_off`
+compares against the code of before, not against stored numbers. It runs
+each of the three launches three times in one process: as shipped, with each
+piece forced untuned ("off", the code of before), and with each stage piece
+forced through the room numbers at size 1 and power 1 ("on"). The shipped
+launch and the "on" launch must each be the same as "off" to the bit at each
+tick, with the same result and force. The fan must change the flight against
+the same launch with no fan. A changed pad kick (power times 1.000001) or a
+changed fan flutter makes the test fail.
 
 ## Checks
 
@@ -224,6 +245,13 @@ the goal. The traces are the same (the test allows 0.2 mm).
   checks the constants and the new fields, and it passes. (2) The tick test of
   part 8 (30 pieces of size 1) gave p95 1227 ms while other sessions loaded
   the machine. Alone, it passes.
+- After the merge of main (Range part A), on this branch: `pytest tests/server`
+  (the same deselect) gives 261 passed, 2 skipped, with the tick test of
+  part 8 in it. The tick test alone, three runs at a CPU load of 48 to 79 %:
+  p50 5.21, 5.25, 5.24 ms and p95 7.93, 8.39, 8.42 ms (the gate is 11 ms). Each
+  run passes. Its failure in the first join was the load of other sessions on
+  the machine, not this work. `node --test tests/e2e/*.mjs`: 238 of 239 pass,
+  and the one failure is the known codec fault.
 - `node --test tests/e2e/*.mjs`: 224 of 225 pass. The one failure is the known
   one ("Python reference codec unpacks JS-encoded INPUT and COMMAND").
 - Console errors: 0 at 1280x720 and at 1920x1080 with 30 pieces of sizes 0.5
