@@ -9,7 +9,7 @@
  *   run that was too soft, red for a knock-out or a pop, green for a clear).
  * - A barrier breaks into debris (no physics on the server: the pieces only fall and settle).
  * - Gear on Boop: the helmet on the head, the chest pad on the torso and the pelvis, the kneepads
- *   on the legs, from the centres of Boop's parts each frame. Tier 1 is orange, tier 2 dark steel.
+ *   on the legs, from the centres of Boop's parts each frame. Tier 1 is orange, tier 2 blue.
  * - A part warms from 50 to 100 percent of its limit (a glow on the part), gear sparks from 75
  *   percent, a knock-out shows stars around the head, a pop a puff at the limb.
  *
@@ -37,6 +37,8 @@ const MAT_COL = Object.freeze({
   rubber: 0x2f3542,
 });
 const TIER_COL = [0x000000, 0xf59e0b, 0x2f6fd6]; // tier 2 a clear blue: dark gear hid Boop
+const LAUNCHER_TIER_COL = [0xdc2626, 0xf59e0b, 0x2f6fd6]; // the band: red, then amber, then blue
+const STAND_X_M = -0.35; // Boop stands this far behind the launcher (HELLO.range.stand_x_m)
 const GHOST_COL = Object.freeze({ soft: 0x8b93a1, hurt: 0xdc2626, clear: 0x16a34a });
 
 function makeCanvas(w, h) {
@@ -188,6 +190,7 @@ export class RangeView {
     const r = hello?.range;
     if (!r) return;
     this.hello = r;
+    if (Number.isFinite(Number(r.stand_x_m))) this.cannonPivot.position.x = Number(r.stand_x_m);
     const p = r.parts || {};
     this.parts = {
       names: Array.isArray(p.names) ? p.names : [],
@@ -514,29 +517,80 @@ export class RangeView {
       prong.rotation.x = z > 0 ? -0.35 : 0.35;
       sling.add(prong);
     }
-    const bandMat = new THREE.LineBasicMaterial({ color: 0xdc2626 });
+    const bandMat = new THREE.LineBasicMaterial({ color: LAUNCHER_TIER_COL[0] });
     const bandGeo = new THREE.BufferGeometry();
     bandGeo.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(9), 3));
     this.band = new THREE.Line(bandGeo, bandMat);
     this.band.frustumCulled = false;
     sling.add(this.band);
+    // Tier marks: a ring on the stem for each tier past the first (a buy shows at the next launch)
+    this.slingMarks = [0.12, 0.26].map((y) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.05, 0.1), new THREE.MeshStandardMaterial({ color: LAUNCHER_TIER_COL[1], roughness: 0.5 }));
+      m.position.set(0.05, y, 0);
+      m.visible = false;
+      sling.add(m);
+      return m;
+    });
     this.sling = sling;
-    // Cannon: a barrel that turns with the aim, on a base
+    // Spring Cannon: an open trough behind Boop on the launch line (open to the camera, so Boop and
+    // his gear stay in view), a plate at his back, a coil spring to the breech. The whole turns with
+    // the aim about Boop's centre (HELLO.range.stand_x_m), and the plate draws back with the pull.
     const cannon = new THREE.Group();
-    const base = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.22, 0.7), steel);
-    base.position.set(-0.05, 0.11, 0);
     const pivot = new THREE.Group();
-    pivot.position.set(-0.05, 0.3, 0);
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.24, 1.0, 24, 1, true), steel);
-    barrel.rotation.z = -Math.PI / 2;
-    barrel.position.x = 0.2;
-    barrel.material.side = THREE.DoubleSide;
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.03, 8, 24), new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 }));
-    rim.rotation.y = Math.PI / 2;
-    rim.position.x = 0.7;
-    pivot.add(barrel, rim);
-    cannon.add(base, pivot);
+    pivot.position.set(STAND_X_M, 0.2, 0);
+    const half = (geo) => {
+      // A shape built round the y axis, turned to lie along x
+      const m = new THREE.Mesh(geo, steel);
+      m.rotation.z = -Math.PI / 2;
+      return m;
+    };
+    const trough = half(new THREE.CylinderGeometry(0.27, 0.27, 0.84, 24, 1, true, Math.PI / 2, Math.PI));
+    trough.material = steel.clone();
+    trough.material.side = THREE.DoubleSide;
+    trough.position.x = -0.24;
+    const breech = half(new THREE.CylinderGeometry(0.27, 0.27, 0.06, 24));
+    breech.position.x = -0.66;
+    const plate = half(new THREE.CylinderGeometry(0.19, 0.19, 0.04, 20));
+    plate.material = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.35, metalness: 0.4 });
+    plate.position.x = -0.22;
+    const pts = [];
+    for (let i = 0; i <= 120; i++) {
+      const t = i / 120;
+      const a = t * 6 * 2 * Math.PI;
+      pts.push(new THREE.Vector3(t, 0.14 * Math.cos(a), 0.14 * Math.sin(a)));
+    }
+    const coil = new THREE.Mesh(
+      new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 240, 0.018, 6, false),
+      new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.3, metalness: 0.6 })
+    );
+    // A ring on the back half only (the half in front would cross Boop)
+    const backRing = (r, tube, col) => {
+      const g = new THREE.Group();
+      const m = new THREE.Mesh(new THREE.TorusGeometry(r, tube, 8, 20, Math.PI), new THREE.MeshStandardMaterial({ color: col, roughness: 0.4 }));
+      m.rotation.z = Math.PI / 2;
+      g.add(m);
+      g.rotation.y = -Math.PI / 2;
+      g.userData.mesh = m;
+      return g;
+    };
+    const rim = backRing(0.27, 0.03, 0xf59e0b);
+    rim.position.x = 0.18;
+    pivot.add(trough, breech, plate, coil, rim);
+    this.cannonRim = rim.userData.mesh;
+    this.cannonPlate = plate;
+    this.cannonCoil = coil;
+    this.cannonMarks = [-0.5, -0.36].map((x) => {
+      const g = backRing(0.285, 0.025, LAUNCHER_TIER_COL[1]);
+      g.position.x = x;
+      g.visible = false;
+      pivot.add(g);
+      g.material = g.userData.mesh.material;
+      return g;
+    });
+    this._setCharge(0);
+    cannon.add(pivot);
     this.cannon = cannon;
+    this.launcherTier = { sling: 0, cannon: 0 };
     this.cannonPivot = pivot;
     this.launchers.add(sling, cannon);
     // Aim and ghost stubs
@@ -564,6 +618,24 @@ export class RangeView {
     this.setLauncher("sling");
   }
 
+  /** Each launcher's tier (0, 1, 2): the band's colour and the marks on the stem and the barrel. */
+  setLauncherTiers(tiers) {
+    const t = { sling: 0, cannon: 0, ...(tiers || {}) };
+    this.launcherTier = t;
+    const col = LAUNCHER_TIER_COL[Math.max(0, Math.min(2, t.sling))];
+    this.band.material.color.setHex(col);
+    this.slingMarks.forEach((m, i) => {
+      m.visible = t.sling > i;
+      m.material.color.setHex(col);
+    });
+    const ccol = LAUNCHER_TIER_COL[Math.max(0, Math.min(2, t.cannon))];
+    this.cannonRim.material.color.setHex(t.cannon > 0 ? ccol : 0xf59e0b);
+    this.cannonMarks.forEach((m, i) => {
+      m.visible = t.cannon > i;
+      m.material.color.setHex(ccol);
+    });
+  }
+
   setLauncher(name) {
     this.launcherName = name === "cannon" ? "cannon" : "sling";
     this.sling.visible = this.launcherName === "sling";
@@ -579,13 +651,24 @@ export class RangeView {
     stub.userData.tip.position.x = len;
   }
 
-  /** The live aim (null hides it): the stub, the sling's band stretched back, the cannon's barrel turned. */
+  /** The cannon's plate drawn back by ``pull`` of its 0.30 m stroke; the coil spans plate to breech. */
+  _setCharge(pull) {
+    const px = -0.22 - 0.3 * Math.max(0, Math.min(1, pull));
+    this.cannonPlate.position.x = px;
+    const x0 = -0.63;
+    const x1 = px - 0.02;
+    this.cannonCoil.position.x = x0;
+    this.cannonCoil.scale.x = Math.max(0.02, x1 - x0);
+  }
+
+  /** The live aim (null hides it): the stub, the sling's band stretched back, the cannon turned and charged. */
   setAim(aim) {
     this.aim.visible = Boolean(aim);
     const angle = aim ? aim.angleDeg : this._restAngle ?? 30;
     const pull = aim ? aim.pull : 0;
     if (aim) this._setStub(this.aim, angle, pull);
     this.cannonPivot.rotation.z = (angle * Math.PI) / 180;
+    this._setCharge(pull);
     // The band: from the two prong tips to the pouch, pulled back against the aim
     const a = (angle * Math.PI) / 180;
     const back = 0.15 + 0.55 * pull;

@@ -709,3 +709,61 @@ px: the camera scale does not change, Boop curls up.
 `tests/server/measure_range.py`, `measure_range_repeat.py`,
 `measure_range_walls.py`, `range_new_player.py` (the lane's measures). They are
 in the git history.
+
+### 12.7 Proof 2 (the page, automated): `tests/e2e/range_page_proof.py`
+
+The script plays as a new player with a fresh save ($0) at 1280x720 and at
+1920x1080, with a fresh server for each size: a real mouse drag that is too
+soft, Again, the clear, a buy from the card, Next, through stage 3 (the Cannon
+by key 2); then each tier that is left by the test hook (no money); then a too
+hard launch (a knock-out) and the clear of stage 6.
+
+| Check | How | 1280x720 | 1920x1080 |
+|---|---|---|---|
+| 0 console errors | the whole session | 0 | 0 |
+| 60 frames a second | the page's frame rate and the stand-in's snapshots a second, valid only on a GPU (below) | CPU renderer: not valid | CPU renderer: not valid |
+| Boop 48 px or more in flight | his standing height times the screen's pixels per metre at his place; his centre on the screen in each flight sample | 51.6 to 53.6 px, 85 of 85 in view (his curled box: 35 px or more) | 77.4 to 80.4 px, 67 of 67 in view |
+| No text over the play space | visible text nodes below the top bar and the strip, at the launcher, in the intro and in flight | 0 in 102 checks | 0 in 80 checks |
+| No shake, roll, zoom or pan | field of view, roll, the camera's distance, motion while Boop stands, two turns on one axis in 0.25 s | fov 22 only, roll 0, distance span 0, pan 0, shakes 0 | the same |
+| Each buy shows at the next launch | gear on Boop, tier marks on the launchers (bought: Helmet 1, Kneepads 1, Chest 1; the rest by the hook) | all | all |
+| The ghost on a retry | visible, in the colour of the last result (soft, hurt) | both | both |
+
+The frame rate on a GPU: `tests/e2e/range_fps_mac.cjs` on the M6 (Metal) by
+`scripts/mac_job.py` (jobs `range-fps1` and `range-fps2`). The clear launches
+of stages 1, 3 and 6, at both sizes: median 59.9 fps in flight and at the
+launcher, the worst frame 16.8 ms, the stand-in 59.7 to 60.4 snapshots a second
+in flight, 0 errors. On the PC the CPU renderer takes the CPU from the stand-in
+too (53 snapshots a second at 1920x1080), so the PC's numbers are not valid.
+
+Fixes from the pass: the Spring Cannon hid Boop (a closed barrel round him at
+the launcher). It is now an open trough behind him on the launch line, a plate
+at his back and a coil spring that compresses with the pull, so Boop and his
+gear stay in view. The launchers carry their tier (the Sling's band red, amber,
+blue and rings on its stem; rings on the Cannon), so a launcher buy shows at
+the next launch too. The recording showed a third: the too hard lob of stage 2
+(Sling 3 at 82 deg) climbs about 30 m, and the follow, held to the rig's top,
+lost Boop for seconds. Boop now comes first: the follow's target keeps him
+0.8 m inside the right and top edges, also past the rig (`FOLLOW.keepM`), and
+after each damped step a hard limit keeps his centre 0.4 m inside every edge
+(`FollowCamera.keepInside`): the damped follow alone lagged the 26 m/s lob at
+its start and at its landing. The limit moves with Boop, in his direction, so
+it adds no shake. Proof 2 checks his centre on the screen in every flight
+sample.
+
+The page's test hook `window.__squishyRange` (client only, no wire change):
+`onRunEnd(cb)`, `getState()` (phase, level, intro, frames, aim, ghost with its
+kind and colour, gear, gearShown, launcherTier, card, lastRun, money, boopPx,
+boopScalePx, restH), `launch(pull, angleDeg)`, `screenPoints()`,
+`startSampling()` and `stopSampling()` (the camera each frame),
+`startAudioRecording()` and `stopAudioRecording()` (proof 3).
+
+### 12.8 Proof 3 (the recording with sound): `tests/e2e/range_record.py`
+
+Headless Chromium records the screen (Playwright's video) and the page's own
+sound mix (a test hook taps the sound engine's last node into a MediaRecorder).
+ffmpeg joins them into one MP4 and cuts the page's load. Stages 1, 2, 3 and 6:
+a soft try by mouse drag, the clear and a buy on stage 1; a knock-out with no
+helmet and the clear on stage 2; the bell and a knock-out in the launcher on
+stage 3; a soft try and the clear of the Big Wall on stage 6. The video is the
+CPU renderer's screen cast (about 22 frames a second), not the GPU's 60. The
+grin check needs a person: the recording goes to the orchestrator.

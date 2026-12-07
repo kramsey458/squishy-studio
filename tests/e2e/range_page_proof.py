@@ -1,0 +1,584 @@
+#!/usr/bin/env python3
+"""Proof 2 of docs/RANGE.md section 9: the Range page, readability and comfort, automated.
+
+The script starts the server, opens the page in headless Chromium at each size, and plays the
+Range as a new player would (a fresh save: $0):
+
+  stage 1: a real mouse drag that is too soft, Again (the ghost), the clear launch, a buy
+  stage 2: the clear launch, a buy        stage 3: the Cannon (key 2), the clear launch, buys
+  then each tier that is left is set with the test hook `range_kit` (no money), and Again
+  a too hard launch (a knock-out), Again (the red ghost); a lob far over stage 2's top;
+  the clear of stage 6
+
+Checks (each one PASS or FAIL in the report):
+  errors      0 console errors and 0 page errors in the whole session
+  frames      the page's frame rate in flight, and the stand-in's snapshot rate (60 a second)
+  boop_size   Boop 48 px tall or more in flight, at the camera's scale (his standing height
+              times the screen's pixels per metre at his place), and his centre on the screen
+              in every flight sample; the smallest box of his surface in flight is reported
+              too (he curls up)
+  no_text     no visible text over the play space (below the top bar and the Range strip)
+              while Boop stands at the launcher, in the intro and in flight
+  camera      the field of view never changes (no zoom), no roll, the camera's distance never
+              changes, no pan while Boop stands at the launcher or in the intro's still frame,
+              and no shake in the follow (no two turns of direction on one axis in 0.25 s)
+  buys_show   each buy shows at the next launch: gear on Boop, a launcher's tier marks
+  ghost       the ghost of the last pull shows on a retry, in the colour of the last result
+
+The headless browser renders with SwiftShader on the CPU: its frame rate is not the frame rate
+on a GPU. The report says so. Run on a quiet machine.
+
+Usage:
+    python tests/e2e/range_page_proof.py [--sizes 1280x720,1920x1080] [--port 8791]
+        [--out tests/e2e/out/range_proof2] [--json PATH]
+Exit code 0 when every check passes, 1 otherwise.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+E2E_DIR = Path(__file__).resolve().parent
+REPO_ROOT = E2E_DIR.parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from server import range_levels as rl  # noqa: E402
+
+MIN_BOOP_PX = 48.0
+SHAKE_WINDOW_S = 0.25
+FPS_TARGET = 60.0
+
+# Visible text nodes over the play space: below the top bar and the Range strip.
+TEXT_CHECK_JS = r"""
+() => {
+  const W = innerWidth, H = innerHeight;
+  const tops = [document.querySelector("header.hud-top"), document.querySelector(".rg-strip")]
+    .filter((e) => e && e.getClientRects().length)
+    .map((e) => e.getBoundingClientRect().bottom);
+  const top = tops.length ? Math.max(...tops) : 0;
+  const hidden = (el) => {
+    for (let e = el; e && e !== document.documentElement; e = e.parentElement) {
+      const cs = getComputedStyle(e);
+      if (cs.display === "none" || cs.visibility === "hidden" || Number(cs.opacity) === 0) return true;
+      if (e.hidden) return true;
+    }
+    return false;
+  };
+  const out = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const t = walker.currentNode;
+    const text = t.textContent.trim();
+    if (!text) continue;
+    const el = t.parentElement;
+    if (!el || el.closest("script,style,noscript,title")) continue;
+    if (hidden(el)) continue;
+    const r = document.createRange();
+    r.selectNodeContents(t);
+    for (const b of r.getClientRects()) {
+      if (b.width < 1 || b.height < 1) continue;
+      if (b.bottom > top + 1 && b.top < H && b.right > 0 && b.left < W) {
+        out.push({ text: text.slice(0, 40), id: el.id || "", cls: String(el.className || ""), rect: [b.left, b.top, b.right, b.bottom].map(Math.round) });
+        break;
+      }
+    }
+  }
+  // The phase in the same read: the run card shows only in the tally, where it is allowed
+  return { top, out, phase: window.__squishyRange.getState().phase };
+}
+"""
+
+# The page's frame intervals over ``ms`` milliseconds (requestAnimationFrame).
+FRAMES_JS = r"""
+(ms) => new Promise((done) => {
+  const t = [];
+  const t0 = performance.now();
+  const step = (now) => {
+    t.push(now);
+    if (now - t0 < ms) requestAnimationFrame(step);
+    else done(t);
+  };
+  requestAnimationFrame(step);
+})
+"""
+
+
+class Proof:
+    def __init__(self, page: Any, out: Path, tag: str) -> None:
+        self.pg = page
+        self.out = out
+        self.tag = tag
+        self.notes: list[str] = []
+        self.text_hits: list[dict[str, Any]] = []
+        self.text_checks = 0
+        self.samples: list[dict[str, Any]] = []
+        self.flight_scale_px: list[float] = []
+        self.flight_box_px: list[float] = []
+        self.out_of_view: list[dict[str, Any]] = []
+        self.in_view_checks = 0
+        self.fps_flight: list[float] = []
+        self.fps_room: list[float] = []
+        self.snap_rates: list[float] = []
+        self.buys: list[dict[str, Any]] = []
+        self.ghosts: list[dict[str, Any]] = []
+        self.shots: list[str] = []
+
+    # ---- page helpers ---------------------------------------------------------------
+    def st(self) -> dict[str, Any]:
+        return self.pg.evaluate("() => window.__squishyRange.getState()")
+
+    def cmd(self, c: dict[str, Any]) -> None:
+        self.pg.evaluate("(c) => window.__squishy.sendCommand(c)", c)
+
+    def shot(self, name: str) -> None:
+        p = self.out / f"{self.tag}_{name}.png"
+        self.pg.screenshot(path=str(p))
+        self.shots.append(p.name)
+
+    def wait(self, pred: Any, timeout: float, what: str) -> dict[str, Any]:
+        t0 = time.monotonic()
+        while True:
+            s = self.st()
+            if pred(s):
+                return s
+            if time.monotonic() - t0 > timeout:
+                raise TimeoutError(f"{self.tag}: timed out waiting for {what} (phase {s.get('phase')})")
+            time.sleep(0.05)
+
+    def text_check(self, where: str) -> None:
+        r = self.pg.evaluate(TEXT_CHECK_JS)
+        if r["phase"] == "tally":
+            return  # the run ended between two reads: the card is the tally's own
+        self.text_checks += 1
+        for hit in r["out"]:
+            self.text_hits.append({"where": where, **hit})
+
+    def snap_rate(self, seconds: float) -> float:
+        m0 = self.pg.evaluate("() => window.__squishy.getMetrics().snapshotsReceived")
+        t0 = time.monotonic()
+        time.sleep(seconds)
+        m1 = self.pg.evaluate("() => window.__squishy.getMetrics().snapshotsReceived")
+        return (m1 - m0) / (time.monotonic() - t0)
+
+    def fps(self, ms: float) -> float:
+        t = self.pg.evaluate(FRAMES_JS, ms)
+        if len(t) < 2:
+            return 0.0
+        return (len(t) - 1) / ((t[-1] - t[0]) / 1000.0)
+
+    def at_launcher(self, where: str) -> dict[str, Any]:
+        """Wait until Boop stands at the launcher with the intro done; the text check there."""
+        s = self.wait(lambda s: s["phase"] == "room", 20, "the launcher")
+        if s["intro"] != "done":
+            self.pg.keyboard.press("Shift")  # a key skips the intro
+            s = self.wait(lambda s: s["intro"] == "done", 5, "the intro's end")
+        time.sleep(0.5)
+        self.text_check(where)
+        return self.st()
+
+    def fly(self, where: str, pull: float | None = None, angle: float | None = None, drag: tuple[float, float] | None = None) -> dict[str, Any]:
+        """One launch (the test hook, or a real mouse drag), the follow until the card shows."""
+        self.pg.evaluate("() => window.__squishyRange.startSampling()")
+        if drag is not None:
+            pts = self.pg.evaluate("() => window.__squishyRange.screenPoints()")
+            x, y = pts["launcher"]["x"], pts["launcher"]["y"]
+            self.pg.mouse.move(x, y)
+            self.pg.mouse.down()
+            for k in range(1, 9):
+                self.pg.mouse.move(x + drag[0] * k / 8, y + drag[1] * k / 8)
+                time.sleep(0.02)
+            aim = self.st()["aim"]
+            if not aim:
+                self.notes.append(f"{where}: no aim showed during the drag")
+            self.pg.mouse.up()
+        else:
+            self.pg.evaluate("([p, a]) => window.__squishyRange.launch(p, a)", [pull, angle])
+        self.wait(lambda s: s["phase"] == "flight", 5, "the flight")
+        t0 = time.monotonic()
+        fps_done = False
+        shots = 0
+        while True:
+            s = self.st()
+            if s["phase"] == "flight":
+                self.flight_scale_px.append(s["boopScalePx"])
+                self.flight_box_px.append(s["boopPx"])
+                b = self.pg.evaluate("() => [window.__squishyRange.screenPoints().boop, innerWidth, innerHeight]")
+                self.in_view_checks += 1
+                if not (0 <= b[0]["x"] <= b[1] and 0 <= b[0]["y"] <= b[2]):
+                    self.out_of_view.append({"where": where, "x": round(b[0]["x"]), "y": round(b[0]["y"])})
+                self.text_check(f"{where} flight")
+                if shots < 2 and time.monotonic() - t0 > 0.3 + 0.6 * shots:
+                    self.shot(f"{where}_flight{shots}")
+                    shots += 1
+                if not fps_done:
+                    self.fps_flight.append(self.fps(700))
+                    fps_done = True
+            if s["phase"] == "tally" and s["card"]:
+                break
+            if time.monotonic() - t0 > 30:
+                raise TimeoutError(f"{self.tag}: {where}: the run did not end")
+            time.sleep(0.08)
+        self.samples.extend(self.pg.evaluate("() => window.__squishyRange.stopSampling()"))
+        time.sleep(0.3)
+        self.shot(f"{where}_card")
+        return self.st()
+
+    def again(self, where: str, expect_ghost: str) -> None:
+        self.pg.click("#btn-range-again")
+        s = self.at_launcher(f"{where} retry")
+        g = s.get("ghost") or {}
+        ok = bool(g.get("visible")) and g.get("kind") == expect_ghost
+        self.ghosts.append({"where": where, "expect": expect_ghost, "visible": bool(g.get("visible")), "kind": g.get("kind"), "ok": ok})
+        self.shot(f"{where}_retry_ghost")
+
+    def buy_from_card(self, where: str) -> list[str]:
+        """Tap each buy the card offers that the wallet pays for. Returns the bought keys."""
+        bought = []
+        for i in range(2):
+            sel = f"#btn-range-buy-{i}"
+            if not self.pg.locator(sel).count():
+                continue
+            b = self.pg.locator(sel)
+            if b.is_disabled():
+                continue
+            label = b.inner_text().split("\n")[0]
+            key = b.get_attribute("data-key") or label
+            b.click()
+            time.sleep(0.4)
+            bought.append(key)
+            self.notes.append(f"{where}: bought {label}")
+        return bought
+
+    def check_kit_shows(self, where: str, want_gear: dict[str, int], want_launcher: dict[str, int], how: str) -> None:
+        s = self.st()
+        gear = s["gear"]
+        shown = s["gearShown"]
+        lt = s.get("launcherTier") or {}
+        for k, lv in want_gear.items():
+            ok = gear.get(k) == lv and bool(shown.get(k)) == (lv > 0)
+            self.buys.append({"where": where, "how": how, "item": f"{k} {lv}", "kit": gear.get(k), "shown": shown.get(k), "ok": ok})
+        for k, lv in want_launcher.items():
+            ok = lt.get(k) == lv
+            self.buys.append({"where": where, "how": how, "item": f"{k} {lv}", "kit": lt.get(k), "shown": lt.get(k), "ok": ok})
+
+
+def run_size(pw: Any, base: str, size: tuple[int, int], out: Path) -> dict[str, Any]:
+    w, h = size
+    tag = f"{w}x{h}"
+    errs: list[str] = []
+    browser = pw.chromium.launch(headless=True)
+    ctx = browser.new_context(viewport={"width": w, "height": h})
+    pg = ctx.new_page()
+    pg.on("console", lambda m: errs.append(m.text) if m.type == "error" else None)
+    pg.on("pageerror", lambda e: errs.append(f"page error: {e}"))
+    pg.goto(base, wait_until="domcontentloaded")
+    pg.wait_for_function("() => window.__squishy && window.__squishy.connectionState === 'ready'", timeout=30000)
+    pg.wait_for_function("() => window.__squishyRange && document.getElementById('btn-range')", timeout=10000)
+    time.sleep(0.8)
+    P = Proof(pg, out, tag)
+    renderer = pg.evaluate("() => window.__squishy.renderer")
+
+    # The intro: still overview, cross-fade, still launcher view (sampled from the click)
+    pg.evaluate("() => window.__squishyRange.startSampling()")
+    pg.click("#btn-range")
+    time.sleep(0.4)
+    P.text_check("intro still")
+    P.shot("s1_intro_still")
+    time.sleep(1.4)
+    intro_samples = pg.evaluate("() => window.__squishyRange.stopSampling()")
+    P.samples.extend(intro_samples)
+    s = P.at_launcher("s1 launcher")
+    P.shot("s1_launcher")
+    P.fps_room.append(P.fps(1500))
+    P.snap_rates.append(P.snap_rate(2.0))
+    standing_px = s["boopPx"]
+
+    # Tab: the still overview, then back
+    pg.keyboard.down("Tab")
+    time.sleep(0.3)
+    over = P.st()["overview"]
+    P.shot("s1_tab_overview")
+    pg.keyboard.up("Tab")
+    time.sleep(0.3)
+    if not over:
+        P.notes.append("Tab did not show the overview")
+
+    # Stage 1: a real drag that is too soft (pull about 0.5 of the full drag, up and back)
+    full_px = 0.22 * w  # AIM.dragFullFrac of the canvas width
+    s = P.fly("s1_weak", drag=(-0.45 * full_px * math.cos(math.radians(20)), 0.45 * full_px * math.sin(math.radians(20))))
+    weak_result = (s.get("lastRun") or {}).get("result")
+    P.again("s1_weak", "soft" if weak_result == "weak" else ("hurt" if weak_result in ("ko", "pop") else "clear"))
+    t = rl.LEVELS[0]["tests"]
+    _l, pull, ang, _hold = t["clear"]
+    s = P.fly("s1_clear", pull, ang)
+    P.buy_from_card("s1 card")
+    pg.click("#btn-range-next")
+    P.at_launcher("s2 launcher")
+    P.check_kit_shows("s2 launcher", {"helmet": 1}, {}, "bought")
+    P.shot("s2_launcher")
+
+    # Stage 2
+    t = rl.LEVELS[1]["tests"]
+    _l, pull, ang, _hold = t["clear"]
+    P.fly("s2_clear", pull, ang)
+    b2 = P.buy_from_card("s2 card")
+    pg.click("#btn-range-next")
+    s = P.at_launcher("s3 launcher")
+    P.shot("s3_launcher")
+    gear_now = dict(s["gear"])
+    P.check_kit_shows("s3 launcher", {k: gear_now[k] for k in ("helmet", "kneepads", "chestpad")}, {}, "bought")
+    if not any(gear_now[k] > 0 for k in ("kneepads", "chestpad")) and b2:
+        P.notes.append("s3: a buy on the s2 card did not show")
+
+    # Stage 3: the Cannon by key 2
+    pg.keyboard.press("Digit2")
+    time.sleep(0.4)
+    if P.st()["launcher"] != "cannon":
+        P.notes.append("s3: key 2 did not pick the Cannon")
+    t = rl.LEVELS[2]["tests"]
+    _l, pull, ang, _hold = t["clear"]
+    s3 = P.fly("s3_clear", pull, ang)
+    if (s3.get("lastRun") or {}).get("result") != "clear":
+        P.notes.append(f"s3: the clear launch gave {(s3.get('lastRun') or {}).get('result')}")
+    P.buy_from_card("s3 card")
+    pg.click("#btn-range-next")
+    s = P.at_launcher("s4 launcher")
+    P.shot("s4_launcher")
+    P.check_kit_shows("s4 launcher", {k: s["gear"][k] for k in ("helmet", "kneepads", "chestpad")}, {"sling": s["launcherTier"]["sling"], "cannon": s["launcherTier"]["cannon"]}, "bought")
+
+    # The tiers that are left, in the order of the ten buys: set with the test hook (no money),
+    # each one shown at the next launch. Kit levels: sling 0..2 (Sling 1..3), cannon 0..3 (none,
+    # Cannon 1..3); the page's launcher tiers are 0..2 (cannon: its level - 1).
+    kit = {
+        "sling": s["launcherTier"]["sling"],
+        "cannon": s["launcherTier"]["cannon"] + 1,
+        **{k: s["gear"][k] for k in ("helmet", "kneepads", "chestpad")},
+    }
+    ladder = [("helmet", 1), ("kneepads", 1), ("sling", 1), ("chestpad", 1), ("cannon", 2),
+              ("helmet", 2), ("kneepads", 2), ("sling", 2), ("chestpad", 2), ("cannon", 3)]
+    for key, lv in ladder:
+        if kit[key] >= lv:
+            continue
+        kit[key] = lv
+        P.cmd({"cmd": "range_kit", **kit, "open": 6})
+        time.sleep(0.3)
+        P.cmd({"cmd": "range_again"})
+        P.at_launcher(f"kit {key} {lv}")
+        gear = {k: kit[k] for k in ("helmet", "kneepads", "chestpad")}
+        P.check_kit_shows(f"kit {key} {lv}", gear, {"sling": kit["sling"], "cannon": kit["cannon"] - 1}, "test kit")
+    P.shot("kit_all")
+
+    # A too hard launch on stage 4 (no Chest Pad): a knock-out, then the red ghost on Again
+    t = rl.LEVELS[3]["tests"]
+    hl, hpull, hang, _hh, change = t["hard"]
+    hard_kit = {"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, **t["kit"], **change}
+    P.cmd({"cmd": "range_kit", **hard_kit, "open": 6})
+    time.sleep(0.3)
+    P.cmd({"cmd": "range_level", "level": 3, "launcher": hl})
+    P.at_launcher("s4 hard launcher")
+    s = P.fly("s4_hard", hpull, hang)
+    res = (s.get("lastRun") or {}).get("result")
+    P.again("s4_hard", "hurt" if res in ("ko", "pop") else ("soft" if res == "weak" else "clear"))
+    if res not in ("ko", "pop"):
+        P.notes.append(f"s4 hard launch gave {res}, not a knock-out or a pop")
+
+    # Stage 2 too hard (Sling 3 at 82 deg, no helmet): a lob far over the rig's top
+    t = rl.LEVELS[1]["tests"]
+    hl, hpull, hang, _hh, change = t["hard"]
+    P.cmd({"cmd": "range_kit", **{"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, **t["kit"], **change}, "open": 6})
+    time.sleep(0.3)
+    P.cmd({"cmd": "range_level", "level": 1, "launcher": hl})
+    P.at_launcher("s2 hard launcher")
+    s = P.fly("s2_hard", hpull, hang)
+    P.notes.append(f"s2 hard launch: {(s.get('lastRun') or {}).get('result')}")
+
+    # Stage 6 with its test kit: the long follow over three barriers
+    t = rl.LEVELS[5]["tests"]
+    P.cmd({"cmd": "range_kit", **{"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, **t["kit"]}, "open": 6})
+    time.sleep(0.3)
+    cl, cpull, cang, _ch = t["clear"]
+    P.cmd({"cmd": "range_level", "level": 5, "launcher": cl})
+    P.at_launcher("s6 launcher")
+    P.shot("s6_launcher")
+    s = P.fly("s6_clear", cpull, cang)
+    P.notes.append(f"s6 clear launch: {(s.get('lastRun') or {}).get('result')}")
+
+    ctx.close()
+    browser.close()
+    return judge(P, errs, renderer, standing_px)
+
+
+def judge(P: Proof, errs: list[str], renderer: Any, standing_px: float) -> dict[str, Any]:
+    checks: dict[str, dict[str, Any]] = {}
+    checks["errors"] = {"ok": not errs, "count": len(errs), "first": errs[:5]}
+
+    fps_f = min(P.fps_flight) if P.fps_flight else 0.0
+    fps_r = min(P.fps_room) if P.fps_room else 0.0
+    snap = min(P.snap_rates) if P.snap_rates else 0.0
+    name = str((renderer or {}).get("renderer", ""))
+    cpu = "SwiftShader" in name or "llvmpipe" in name
+    page_ok = fps_f >= FPS_TARGET - 3
+    snap_ok = snap >= FPS_TARGET - 3
+    checks["frames"] = {
+        # On a GPU both rates count. A CPU renderer takes the CPU from the stand-in too, so with
+        # one both numbers are reported as "not valid" and do not fail the proof: the frame rate
+        # on a GPU is tests/e2e/range_fps_mac.cjs (the Mac lab).
+        "ok": (page_ok and snap_ok) or cpu,
+        "stand_in_snapshots_per_s": round(snap, 1),
+        "page_fps_flight_min": round(fps_f, 1),
+        "page_fps_launcher": round(fps_r, 1),
+        "valid": "no: CPU renderer (" + name[:60] + "); see range_fps_mac.cjs" if cpu else "yes",
+    }
+
+    sc = [x for x in P.flight_scale_px if x > 0]
+    bx = [x for x in P.flight_box_px if x > 0]
+    checks["boop_size"] = {
+        "ok": bool(sc) and min(sc) >= MIN_BOOP_PX,
+        "scale_px_min": round(min(sc), 1) if sc else None,
+        "scale_px_max": round(max(sc), 1) if sc else None,
+        "standing_box_px": round(standing_px, 1),
+        "flight_box_px_min": round(min(bx), 1) if bx else None,
+        "samples": len(sc),
+        "in_view_checks": P.in_view_checks,
+        "out_of_view": len(P.out_of_view),
+        "first_out": P.out_of_view[:3],
+    }
+    checks["boop_size"]["ok"] = checks["boop_size"]["ok"] and not P.out_of_view and P.in_view_checks > 0
+
+    checks["no_text"] = {"ok": not P.text_hits and P.text_checks > 0, "checks": P.text_checks, "hits": P.text_hits[:10]}
+
+    checks["camera"] = camera_check(P.samples)
+
+    checks["buys_show"] = {"ok": bool(P.buys) and all(b["ok"] for b in P.buys), "rows": P.buys}
+    checks["ghost"] = {"ok": bool(P.ghosts) and all(g["ok"] for g in P.ghosts), "rows": P.ghosts}
+    ok = all(c["ok"] for c in checks.values())
+    return {"ok": ok, "checks": checks, "notes": P.notes, "shots": P.shots, "renderer": renderer, "camera_samples": P.samples}
+
+
+def camera_check(samples: list[dict[str, Any]]) -> dict[str, Any]:
+    fovs = {round(s["fov"], 6) for s in samples}
+    roll = max((abs(s["roll"]) for s in samples), default=0.0)
+    # The play views (the launcher view and the follow): one distance. The overview (the intro's
+    # still and Tab) is a still frame of its own.
+    follow = [s for s in samples if not s["overview"] and s["intro"] == "done"]
+    zs = [s["z"] for s in follow]
+    z_span = (max(zs) - min(zs)) if zs else 0.0
+    # No pan: the camera stands still while Boop stands at the launcher, and in the intro's still
+    pan = 0.0
+    for a, b in zip(samples, samples[1:]):
+        if a["phase"] == b["phase"] == "room" and a["intro"] == b["intro"] and a["intro"] in ("still", "done") and a["overview"] == b["overview"]:
+            pan = max(pan, abs(b["x"] - a["x"]), abs(b["y"] - a["y"]))
+    # No shake: two turns of direction on one axis within SHAKE_WINDOW_S in the follow
+    shakes = 0
+    worst = None
+    for axis in ("x", "y"):
+        turns: list[float] = []
+        fl = [s for s in samples if s["phase"] in ("flight", "tally") and not s["overview"]]
+        for a, b, c in zip(fl, fl[1:], fl[2:]):
+            d1 = b[axis] - a[axis]
+            d2 = c[axis] - b[axis]
+            if abs(d1) > 1e-4 and abs(d2) > 1e-4 and d1 * d2 < 0:
+                turns.append(b["t"])
+        for t0, t1 in zip(turns, turns[1:]):
+            if t1 - t0 < SHAKE_WINDOW_S:
+                shakes += 1
+                worst = worst or {"axis": axis, "t0": round(t0, 3), "t1": round(t1, 3)}
+    ok = len(fovs) == 1 and roll < 1e-6 and z_span < 1e-6 and pan < 1e-6 and shakes == 0
+    return {
+        "ok": ok,
+        "fov": sorted(fovs),
+        "roll_max": roll,
+        "distance_span_m": z_span,
+        "pan_max_m": pan,
+        "shakes": shakes,
+        "first_shake": worst,
+        "samples": len(samples),
+    }
+
+
+def wait_healthy(base: str, timeout: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with urllib.request.urlopen(base + "healthz", timeout=1) as r:
+                if r.status == 200:
+                    return
+        except Exception:
+            if time.monotonic() > deadline:
+                raise RuntimeError("the server did not start") from None
+            time.sleep(0.2)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--sizes", default="1280x720,1920x1080")
+    ap.add_argument("--port", type=int, default=8791)
+    ap.add_argument("--out", default=str(E2E_DIR / "out" / "range_proof2"))
+    ap.add_argument("--json", default="")
+    args = ap.parse_args()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    sizes = [tuple(int(v) for v in s.split("x")) for s in args.sizes.split(",") if s]
+
+    from playwright.sync_api import sync_playwright
+
+    report: dict[str, Any] = {"sizes": {}}
+    with sync_playwright() as pw:
+        for size in sizes:
+            tag = f"{size[0]}x{size[1]}"
+            # A fresh server for each size: the Range's state lives in the server
+            log = open(out / f"server_{tag}.log", "w", encoding="utf-8")
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "server", "--port", str(args.port), "--no-pid-file", "--no-cmdlog"],
+                cwd=str(REPO_ROOT),
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+            try:
+                base = f"http://127.0.0.1:{args.port}/"
+                wait_healthy(base)
+                report["sizes"][tag] = run_size(pw, base, size, out)
+            except Exception as exc:  # a step that cannot finish is a failure, not a crash
+                report["sizes"][tag] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except Exception:
+                    proc.kill()
+                log.close()
+
+    ok = all(r.get("ok") for r in report["sizes"].values())
+    report["ok"] = ok
+    for tag, r in report["sizes"].items():
+        print(f"== {tag}: {'PASS' if r.get('ok') else 'FAIL'}")
+        if "error" in r:
+            print("   error:", r["error"])
+            continue
+        for name, c in r["checks"].items():
+            extra = {k: v for k, v in c.items() if k not in ("ok", "rows", "hits", "first")}
+            print(f"   {name:10s} {'PASS' if c['ok'] else 'FAIL'} {json.dumps(extra)}")
+            for row in c.get("rows", []) or []:
+                if not row.get("ok"):
+                    print("      not ok:", row)
+            for row in c.get("hits", []) or []:
+                print("      text:", row)
+            for row in c.get("first", []) or []:
+                print("      error:", row)
+        for n in r["notes"]:
+            print("   note:", n)
+    print("PROOF 2:", "ok" if ok else "FAILED")
+    if args.json:
+        Path(args.json).write_text(json.dumps(report, indent=1), encoding="utf-8")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

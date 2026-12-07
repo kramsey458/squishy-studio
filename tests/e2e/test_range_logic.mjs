@@ -74,16 +74,60 @@ test("the camera keeps its size: a follow moves only the centre", () => {
   }
 });
 
-test("the follow target never leaves the rig and never goes left of the launcher view", () => {
+test("the follow target stays on the rig and never goes left of the launcher view", () => {
   const f = stageFrames(S1, 3.2, 0, [9.6, 5.4], 16 / 9);
   const [x0] = followTarget([-50, 0], f.launcher, f.box);
   assert.equal(x0, f.launcher.cx);
-  const [x1] = followTarget([500, 0], f.launcher, f.box);
+  const [x1] = followTarget([f.box.x1 - 1, 0], f.launcher, f.box);
   assert.ok(x1 + f.launcher.w / 2 <= f.box.x1 + 0.5 + 1e-9);
   const [, yLow] = followTarget([8, 0.2], f.launcher, f.box);
   assert.equal(yLow, f.launcher.cy);
   const [, yHigh] = followTarget([8, 5.5], f.launcher, f.box);
   assert.ok(yHigh > yLow);
+});
+
+test("Boop comes first: over the rig's top or past its end he stays inside the view", () => {
+  const f = stageFrames(S1, 3.2, 0, [9.6, 5.4], 16 / 9);
+  for (const com of [
+    [8, 30],
+    [200, 1],
+    [60, 25],
+  ]) {
+    const [cx, cy] = followTarget(com, f.launcher, f.box);
+    assert.ok(com[0] <= cx + f.launcher.w / 2 - FOLLOW.keepM + 1e-9);
+    assert.ok(com[1] <= cy + f.launcher.h / 2 - FOLLOW.keepM + 1e-9);
+  }
+});
+
+test("a fast lob stays on the screen: the hard limit after the damped step", () => {
+  const f = stageFrames(S1, 3.2, 0, [9.6, 5.4], 16 / 9);
+  const cam = new FollowCamera();
+  cam.cut(f.launcher);
+  // 26 m/s at 82 deg, no drag: up about 34 m and down again
+  const vx = 26 * Math.cos((82 * Math.PI) / 180);
+  let vy = 26 * Math.sin((82 * Math.PI) / 180);
+  let x = 3.2;
+  let y = 0.3;
+  for (let i = 0; i < 400 && y >= 0.2; i++) {
+    const dt = 1 / 60;
+    x += vx * dt;
+    y += vy * dt;
+    vy -= 9.81 * dt;
+    const [tx, ty] = followTarget([x + 0.4 * vx, y + 0.4 * vy], f.launcher, f.box);
+    cam.follow(tx, ty, dt);
+    cam.keepInside(x, y, f.launcher.cy);
+    assert.ok(Math.abs(x - cam.cx) <= cam.w / 2 - FOLLOW.insideM + 1e-9);
+    // (the last step goes under the floor's level: the floor frame holds there)
+    if (y > 0.1) assert.ok(Math.abs(y - cam.cy) <= cam.h / 2 - FOLLOW.insideM + 1e-9);
+  }
+});
+
+test("a flat landing does not pull the view under its floor frame", () => {
+  const f = stageFrames(S1, 3.2, 0, [9.6, 5.4], 16 / 9);
+  const cam = new FollowCamera();
+  cam.cut(f.launcher);
+  cam.keepInside(5, 0.03, f.launcher.cy); // Boop squashed flat: his centre 3 cm over the floor
+  assert.equal(cam.cy, f.launcher.cy);
 });
 
 test("the intro: a still frame for 1.0 s, a 0.25 s fade, then done; a skip ends it", () => {

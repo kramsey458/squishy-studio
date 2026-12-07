@@ -473,7 +473,8 @@ lane, puffs and the water fill). That record stays in
 | Wire | `docs/PROTOCOL.md` section 10 |
 | Proof 1 (by script) | `tests/server/range_proof.py` |
 | Fast tests | `tests/server/test_range.py`, `tests/e2e/test_range_logic.mjs` |
-| Proof 2 (the page, automated) | `tests/e2e/range_page_proof.py` |
+| Proof 2 (the page, automated) | `tests/e2e/range_page_proof.py`; the frame rate on a GPU: `tests/e2e/range_fps_mac.cjs` (the Mac lab) |
+| Proof 3 (the recording with sound) | `tests/e2e/range_record.py` |
 
 ### 11.2 Measures
 

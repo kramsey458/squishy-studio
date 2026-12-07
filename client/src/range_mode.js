@@ -31,6 +31,7 @@ import {
   introAt,
   sparks,
   stageFrames,
+  ghostKind,
 } from "./range_logic.js";
 
 const FOV = 22; // a long lens: the rig reads as a side view, with little perspective on its depth
@@ -151,6 +152,8 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
     sampling: false,
     launchedAt: -1,
     builtLevel: -1,
+    restH: 0,
+    audioRec: null,
   };
 
   // ---- DOM ------------------------------------------------------------------
@@ -257,6 +260,12 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
     const g = s.kit?.gear || {};
     const tier = (v) => (Number(v) >= 2.39 ? 2 : Number(v) >= 1.59 ? 1 : 0);
     return { helmet: tier(g[GEAR_OF.helmet]), kneepads: tier(g[GEAR_OF.kneepads]), chestpad: tier(g[GEAR_OF.chestpad]) };
+  }
+  /** Each launcher's tier from its speed at a full pull (RANGE.md section 5: 14/20/26 and 18/26/34 m/s). */
+  function launcherLevels() {
+    const p = s.kit?.power_mps || {};
+    const tier = (v, a, b) => (Number(v) >= b - 0.5 ? 2 : Number(v) >= a - 0.5 ? 1 : 0);
+    return { sling: tier(p.sling, 20, 26), cannon: tier(p.cannon, 26, 34) };
   }
   function partHasGear(i) {
     const lv = gearLevels();
@@ -392,6 +401,7 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
       const g = 2 / FOLLOW.omega;
       const [tx, ty] = followTarget([s.com[0] + g * s.lead[0], s.com[1] + g * s.lead[1]], f.launcher, f.box);
       cam.follow(tx, ty, dt);
+      cam.keepInside(s.com[0], s.com[1], f.box.y0 - FOLLOW.floorMarginM + 0.5 * cam.h);
     } else {
       s.lead = [0, 0];
       cam.cut(f.launcher);
@@ -468,7 +478,10 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
       view.setGear(gearLevels());
       if (s.ghost) view.setGhost(s.ghost);
     }
-    if (s.phase === "room") view.setGear(gearLevels());
+    if (s.phase === "room") {
+      view.setGear(gearLevels());
+      view.setLauncherTiers(launcherLevels());
+    }
     if (s.phase === "flight" && prevPhase !== "flight") {
       view.setGhost(null);
       view.clearLoads();
@@ -917,7 +930,19 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
       intro: introPhase(nowMs),
       overview: s.overview,
       boopPx: boopHeightPx(),
+      boopScalePx: boopScalePx(),
     });
+  }
+
+  /**
+   * Boop's size at the camera's scale in CSS px: his standing height (measured while he stands at
+   * the launcher) times the screen's pixels per metre at his place. RANGE.md section 9 proof 2.
+   */
+  function boopScalePx() {
+    if (!(s.restH > 0) || !s.hasCom) return 0;
+    const a = scene.projectToScreen(s.com[0], s.com[1] - 0.5, s.com[2]);
+    const b = scene.projectToScreen(s.com[0], s.com[1] + 0.5, s.com[2]);
+    return s.restH * Math.abs(a.y - b.y);
   }
 
   /** Boop's size on the screen in CSS px: the larger of the width and the height of his surface. */
@@ -940,6 +965,7 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
       zs += pos[3 * i + 2];
     }
     const z = zs / n;
+    if (s.phase === "room" && !s.intro) s.restH = Math.max(s.restH || 0, y1 - y0);
     const xm = 0.5 * (x0 + x1);
     const ym = 0.5 * (y0 + y1);
     const a = scene.projectToScreen(xm, y0, z);
@@ -976,8 +1002,11 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
         com: s.com.slice(),
         hold: s.hold,
         aim: s.aim ? { pull: s.aim.pull, angleDeg: s.aim.angleDeg, ok: s.aim.ok } : null,
-        ghost: s.ghost ? { ...s.ghost, visible: view.ghost.visible } : null,
+        ghost: s.ghost
+          ? { ...s.ghost, kind: ghostKind(s.ghost.result), visible: view.ghost.visible, colour: view.ghost.userData.shaft.material.color.getHex() }
+          : null,
         gear: gearLevels(),
+        launcherTier: { ...view.launcherTier },
         gearShown: {
           helmet: view.gearGroup.visible && view.helmet.visible,
           chestpad: view.gearGroup.visible && view.vest.visible,
@@ -989,6 +1018,8 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
         lastRun: s.lastRun ? JSON.parse(JSON.stringify(s.lastRun)) : null,
         money: s.money,
         boopPx: boopHeightPx(),
+        boopScalePx: boopScalePx(),
+        restH: s.restH || 0,
         overrideOn: s.overrideOn,
       };
     },
@@ -1005,6 +1036,43 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
     startSampling() {
       s.samples = [];
       s.sampling = true;
+    },
+    /**
+     * Test hook (proof 3, the recording with sound): record the page's whole sound mix from the
+     * sound engine's last node, as WebM/Opus. Returns the start time (Date.now()) or 0.
+     */
+    startAudioRecording() {
+      const last = audio?.synth?.limiter;
+      if (!audio?.ctx || !last || typeof MediaRecorder === "undefined" || s.audioRec) return 0;
+      const dest = audio.ctx.createMediaStreamDestination();
+      last.connect(dest);
+      const rec = new MediaRecorder(dest.stream, { mimeType: "audio/webm;codecs=opus" });
+      const chunks = [];
+      rec.ondataavailable = (e) => {
+        if (e.data && e.data.size) chunks.push(e.data);
+      };
+      rec.start(250);
+      s.audioRec = { rec, chunks, dest, last, t0: Date.now() };
+      return s.audioRec.t0;
+    },
+    /** Stops the recording. Resolves to the WebM file as base64, or null. */
+    async stopAudioRecording() {
+      const r = s.audioRec;
+      if (!r) return null;
+      await new Promise((done) => {
+        r.rec.onstop = done;
+        r.rec.stop();
+      });
+      try {
+        r.last.disconnect(r.dest);
+      } catch {
+        // already apart
+      }
+      s.audioRec = null;
+      const u = new Uint8Array(await new Blob(r.chunks, { type: "audio/webm" }).arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < u.length; i += 0x8000) bin += String.fromCharCode(...u.subarray(i, i + 0x8000));
+      return btoa(bin);
     },
     stopSampling() {
       s.sampling = false;
