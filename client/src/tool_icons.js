@@ -33,6 +33,17 @@ const ICON_PATHS = Object.freeze({
   zoom_in: '<circle cx="9" cy="9" r="5.5"/><path d="M13.2 13.2L17 17M9 6.5v5M6.5 9h5"/>',
   zoom_out: '<circle cx="9" cy="9" r="5.5"/><path d="M13.2 13.2L17 17M6.5 9h5"/>',
   cam_fit: '<path d="M4 8V4h4M16 8V4h-4M4 12v4h4M16 12v4h-4"/><circle cx="10" cy="10" r="1.8" fill="currentColor" stroke="none"/>',
+  // The room builder (client/src/room_build.js)
+  build: '<path d="M11.5 3.5l5 5-2 2-5-5z"/><path d="M10.5 6.5l-7 7a1.4 1.4 0 0 0 2 2l7-7"/>',
+  plank: '<rect x="2.5" y="8" width="15" height="4" rx="1"/><path d="M6 8v4M14 8v4"/>',
+  peg: '<circle cx="10" cy="10" r="3"/><circle cx="10" cy="10" r="0.9" fill="currentColor" stroke="none"/><path d="M10 3v2M10 15v2"/>',
+  spikes: '<path d="M2.5 13h15M3.5 13l1.5-5 1.5 5M8.5 13l1.5-5 1.5 5M13.5 13l1.5-5 1.5 5"/>',
+  pad: '<path d="M3 13.5h14M4.5 13.5c0-3 11-3 11 0"/><path d="M10 9V4m0 0L8 6m2-2l2 2"/>',
+  fan_piece: '<rect x="3" y="12" width="14" height="4" rx="1"/><path d="M6 10V5M10 10V3.5M14 10V5"/>',
+  done: '<path d="M4 10.5l4 4 8-9"/>',
+  clear: '<path d="M4.5 6h11M8 6V4.5h4V6M6 6l.8 10h6.4L14 6"/>',
+  wide: '<path d="M2.5 10h15M2.5 10l3-3M2.5 10l3 3M17.5 10l-3-3M17.5 10l-3 3"/>',
+  tall: '<path d="M10 2.5v15M10 2.5l-3 3M10 2.5l3 3M10 17.5l-3-3M10 17.5l3-3"/>',
 });
 
 /**

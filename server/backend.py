@@ -220,6 +220,9 @@ class BackendSceneState:
     sticky_surfaces: list[int]
     reflexes: bool = True
     mood: list[dict[str, Any]] = field(default_factory=list)
+    # The room builder (docs/PROTOCOL.md section 11): the live room box and the placed pieces
+    room: dict[str, Any] | None = None
+    pieces: list[dict[str, Any]] | None = None
 
 
 @dataclass(slots=True)
