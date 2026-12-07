@@ -781,6 +781,7 @@ class _PinSlot:
     break_dist: float = 0.26
     load: float = 0.0
     overload_time: float = 0.0
+    being_dragged: bool = False
 
 
 @dataclass(slots=True)
@@ -888,6 +889,9 @@ class ToyBackend(PhysicsBackend):
 
         # Active client-held controls
         self._grab: _GrabState | None = None
+        self._dragging_pin_slot: int | None = None
+        self._dragging_pin_pick: np.ndarray = np.zeros(3, dtype=np.float32)
+        self._dragging_pin_moved: bool = False
         self._held_prop_id: int | None = None
         self._held_prop_pick: np.ndarray = np.zeros(3, dtype=np.float32)
         self._held_prop_hist: collections.deque[tuple[float, np.ndarray]] = collections.deque(
@@ -965,6 +969,8 @@ class ToyBackend(PhysicsBackend):
 
     def shutdown(self) -> None:
         self._grab = None
+        self._dragging_pin_slot = None
+        self._dragging_pin_moved = False
         self._held_prop_id = None
         self._held_prop_spawn_fresh = False
         self._held_prop_max_drag = 0.0
@@ -1023,6 +1029,8 @@ class ToyBackend(PhysicsBackend):
         self._emitters.clear()
         self._sticky_surfaces.clear()
         self._grab = None
+        self._dragging_pin_slot = None
+        self._dragging_pin_moved = False
         self._held_prop_id = None
         self._held_prop_spawn_fresh = False
         self._held_prop_max_drag = 0.0
@@ -1584,6 +1592,12 @@ class ToyBackend(PhysicsBackend):
 
     def on_client_disconnect(self) -> None:
         self._grab = None
+        if self._dragging_pin_slot is not None:
+            pin = self._pins.get(self._dragging_pin_slot)
+            if pin is not None:
+                pin.being_dragged = False
+            self._dragging_pin_slot = None
+        self._dragging_pin_moved = False
         self._active_ray = None
         self._active_emitter_key = None
         self._pointer_pos = None
@@ -1623,12 +1637,22 @@ class ToyBackend(PhysicsBackend):
 
         # Cancel always terminates any active action with zero throw and no anchor (§3.1)
         if edges.cancel_pressed:
+            if self._dragging_pin_slot is not None:
+                self._pins.pop(self._dragging_pin_slot, None)
+                self._dragging_pin_slot = None
+                self._dragging_pin_moved = False
             self.on_client_disconnect()
             return
 
         tool = inp.tool
         self._pointer_buttons = int(inp.buttons)
         self._pointer_tool = int(tool)
+        if self._dragging_pin_slot is not None and (tool != 2 or not edges.act_held):
+            dpin = self._pins.get(self._dragging_pin_slot)
+            if dpin is not None:
+                dpin.being_dragged = False
+            self._dragging_pin_slot = None
+            self._dragging_pin_moved = False
         ptr_vel, ptr_speed = self._update_pointer_vel(inp)
 
         # Press edge (only when tool is unlocked & supported)
@@ -1676,6 +1700,9 @@ class ToyBackend(PhysicsBackend):
                 removed_pt: np.ndarray | None = None
                 ray_o = np.asarray(inp.ray_origin, dtype=np.float32)
                 ray_d = np.asarray(inp.ray_dir, dtype=np.float32)
+                has_explicit_pick = inp.pick_vertex != 0xFFFFFFFF
+                ray_thresh = 0.048 if has_explicit_pick else 0.082
+                pt_thresh = 0.052 if has_explicit_pick else 0.095
                 for slot, pin in list(self._pins.items()):
                     if pin.kind != MARKER_PIN:
                         continue
@@ -1687,7 +1714,7 @@ class ToyBackend(PhysicsBackend):
                         else 1e9
                     )
                     d_pt = float(np.linalg.norm(pin.target - pt)) if v is not None else 1e9
-                    if d_pt < 0.095 or d_ray < 0.085:
+                    if d_pt < pt_thresh or d_ray < ray_thresh:
                         removed_pt = pin.target.copy()
                         del self._pins[slot]
                         break
@@ -1711,13 +1738,16 @@ class ToyBackend(PhysicsBackend):
                         slot = self._alloc_pin_slot()
                         if slot is not None:
                             # Hold a firm Gaussian neighborhood around the nail so Boop hangs cleanly
-                            # under its own weight and stretches organically when yanked hard!
+                            # under its own weight and limbs stretch smoothly out to the nail!
                             rest_anchor = asset.tet_verts[tet_v]
                             d2 = np.sum((asset.tet_verts - rest_anchor[None, :]) ** 2, axis=1)
-                            nb_idx = np.nonzero(d2 < (0.068 * 0.068))[0].astype(np.int32)
+                            is_limb = int(asset.surf_part[v]) in (3, 4, 5, 6)
+                            nb_r = 0.095 if is_limb else 0.072
+                            nb_sig = 0.062 if is_limb else 0.045
+                            nb_idx = np.nonzero(d2 < (nb_r * nb_r))[0].astype(np.int32)
                             if len(nb_idx) == 0:
                                 nb_idx = np.array([tet_v], dtype=np.int32)
-                            nb_w = np.exp(-d2[nb_idx] / (0.042 * 0.042)).astype(np.float32)
+                            nb_w = np.exp(-d2[nb_idx] / (nb_sig * nb_sig)).astype(np.float32)
                             # Keep picked vertex at index 0 with weight 1.0
                             if nb_idx[0] != tet_v:
                                 pos_v = np.nonzero(nb_idx == tet_v)[0]
@@ -1744,7 +1774,11 @@ class ToyBackend(PhysicsBackend):
                                 tet_weights=nb_w,
                                 breakable=True,
                                 break_dist=float(break_dist),
+                                being_dragged=True,
                             )
+                            self._dragging_pin_slot = slot
+                            self._dragging_pin_pick = pt.copy()
+                            self._dragging_pin_moved = False
                             # Subtle hammer-in impulse + crisp thud event
                             rd = np.asarray(inp.ray_dir, dtype=np.float32)
                             body.vel[nb_idx] += (nb_w[:, None] * rd[None, :]) * 1.1
@@ -2013,6 +2047,26 @@ class ToyBackend(PhysicsBackend):
                             (1.0 - a_g) * self._grab.cursor_vel + a_g * v_g
                         ).astype(np.float32)
                         self._grab.cursor_speed = float(np.linalg.norm(self._grab.cursor_vel))
+            elif (
+                tool == 2
+                and not edges.act_pressed
+                and self._dragging_pin_slot is not None
+                and self._dragging_pin_slot in self._pins
+            ):
+                pin = self._pins[self._dragging_pin_slot]
+                tgt = self._drag_target(inp, self._dragging_pin_pick)
+                if tgt is not None:
+                    dt_tick = max(1.0 / self._caps.tick_hz, self._last_tick_dt)
+                    delta = tgt - pin.target
+                    dlen = float(np.linalg.norm(delta))
+                    max_step = 7.5 * dt_tick
+                    if dlen > max_step:
+                        delta = delta * (max_step / dlen)
+                    if dlen > 0.008:
+                        self._dragging_pin_moved = True
+                    pin.target = (pin.target + delta).astype(np.float32)
+                    if pin.body_id < len(self._bodies):
+                        self._set_body_state(self._bodies[pin.body_id], STATE_HELD)
             elif tool == 1 and allowed_tool and ptr_speed > 0.85:
                 # Hold-and-swipe slap with Poke tool!
                 if (self._last_sim_time - self._last_poke_swipe_time) >= 0.11:
@@ -2114,6 +2168,32 @@ class ToyBackend(PhysicsBackend):
                             self._set_body_state(body, STATE_AIRBORNE)
                         else:
                             self._set_body_state(body, STATE_IDLE)
+
+            if self._dragging_pin_slot is not None:
+                pin = self._pins.get(self._dragging_pin_slot)
+                if pin is not None:
+                    pin.target = self._snap_nail_target(pin.target)
+                    pin.being_dragged = False
+                    if pin.body_id < len(self._bodies):
+                        b_pin = self._bodies[pin.body_id]
+                        b_pin.vel[pin.tet_verts] *= np.float32(0.2)
+                        self._set_body_state(b_pin, STATE_IDLE)
+                    if self._dragging_pin_moved:
+                        rd = np.asarray(inp.ray_dir, dtype=np.float32)
+                        self._pending_events.append(
+                            EventRecord(
+                                EV_TOOL,
+                                pin.body_id,
+                                2,
+                                0,
+                                (float(pin.target[0]), float(pin.target[1]), float(pin.target[2])),
+                                (float(-rd[0]), float(-rd[1]), float(-rd[2])),
+                                0.85,
+                                0.0,
+                            )
+                        )
+                self._dragging_pin_slot = None
+                self._dragging_pin_moved = False
 
             if self._bat_prop_id is not None:
                 self._remove_prop(self._bat_prop_id)
@@ -3866,15 +3946,6 @@ class ToyBackend(PhysicsBackend):
                 if asset.core_vert_mask[v0]:
                     pinned_core = True
                 breakable_nails.append((slot, pin))
-                # Strong spring holds the nailed flesh at the nail head
-                delta0 = pin.target - pos[v0]
-                w_nb = pin.tet_weights
-                k_pin = 16000.0 * pin.weight * force_scale
-                c_pin = 140.0
-                denom_p = 1.0 + w_nb * (c_pin * dt + k_pin * dt * dt)
-                vel[ids] += (
-                    (w_nb[:, None] * (delta0[None, :] * k_pin - vel[ids] * c_pin)) * dt
-                ) / denom_p[:, None]
             else:
                 pinned_core = True
                 centroid = pos[ids].mean(axis=0)
@@ -4050,6 +4121,7 @@ class ToyBackend(PhysicsBackend):
         # 6. Second-order symplectic elastic force + gentle hardening + designed ring-time damping
         # Evaluate physical nail pull load from true elastic tension ||goal[v0] - nail_target||
         # (holds Boop's hanging weight easily; stretches & rips out with a pop when yanked hard!)
+        surviving_nails: list[tuple[_PinSlot, np.ndarray]] = []
         if breakable_nails:
             vattr_dmg = False
             soft_p_rip = soft_party(body.body_id, body.piece_id)
@@ -4059,8 +4131,36 @@ class ToyBackend(PhysicsBackend):
                 # Elastic pull vector: how far the rest of Boop is trying to pull v0 away from the nail
                 pull_vec = goal[v0] - pin.target
                 pull_dist = float(np.linalg.norm(pull_vec))
-                # Hanging weight alone produces ~0.06-0.14 m pull; a hard yank exceeds break_dist (0.20-0.28 m)
-                pin.load = pull_dist / max(0.08, pin.break_dist)
+                if pin.being_dragged:
+                    pin.load = 0.0
+                    surviving_nails.append((pin, pin.target.copy()))
+                    continue
+                if grabbed:
+                    # Active Hand yank: include global body stretch and external grab spring tension
+                    # so yanking Boop hard away from a nail stretches the nailed flesh and rips cleanly.
+                    global_v0 = centers[n_p] + R[n_p] @ asset.q_global[v0]
+                    g_vec = global_v0 - pin.target
+                    g_dist = float(np.linalg.norm(g_vec))
+                    if g_dist * 0.78 > pull_dist:
+                        pull_vec = g_vec
+                        pull_dist = g_dist * 0.78
+                    if self._grab is not None and self._grab.body_id == body.body_id:
+                        gv0 = int(self._grab.tet_vert)
+                        grab_stretch = self._grab.target - pos[gv0]
+                        away = self._grab.target - pin.target
+                        away_n = float(np.linalg.norm(away))
+                        if away_n > 1e-4:
+                            tug = float(np.dot(grab_stretch, away / away_n))
+                            if tug > 0.12:
+                                pull_dist += (tug - 0.12) * 0.55
+                                pull_vec = away
+                    eff_break = max(0.08, pin.break_dist)
+                else:
+                    # Static multi-nail hanging/posing: strong steel hold so stretching 4 limbs
+                    # holds 10 s+ with 0 unintended rip-outs, while extreme impacts still rip.
+                    eff_break = max(0.75, pin.break_dist)
+                # Hanging weight alone produces ~0.06-0.14 m pull; a hard yank exceeds eff_break
+                pin.load = pull_dist / eff_break
                 if pin.load > 0.45:
                     s_ids = asset.global_to_surf[ids]
                     s_ids = s_ids[s_ids >= 0]
@@ -4104,13 +4204,14 @@ class ToyBackend(PhysicsBackend):
                         False,
                     )
                 else:
-                    # Keep the nailed flesh anchored visually at the nail head, slipping tautly up to ~12 cm
-                    # as load climbs so the 3D nail cord visibly stretches and glows before popping!
-                    slip = min(0.14, max(0.0, (pin.load - 0.15) * 0.16))
+                    # Zero sag/slip while statically holding limbs (not grabbed); dramatic taut cord
+                    # stretch up to 14 cm when yanked hard by Hand right before rip-out!
+                    if grabbed:
+                        slip = min(0.14, max(0.0, (pin.load - 0.15) * 0.16))
+                    else:
+                        slip = 0.0
                     anchor_pt = pin.target + (pull_vec / max(1e-5, pull_dist)) * np.float32(slip)
-                    corr_n = anchor_pt - pos[v0]
-                    w_nb = pin.tet_weights
-                    pos[ids] += (w_nb * np.float32(0.55))[:, None] * corr_n[None, :]
+                    surviving_nails.append((pin, anchor_pt))
             if vattr_dmg:
                 self._vattr_dirty = True
 
@@ -4121,9 +4222,9 @@ class ToyBackend(PhysicsBackend):
         has_vattr_mod = bool(body.vattr[:, 0].any() or body.vattr[:, 1].any())
         dt32 = np.float32(dt)
         err_max = max(float(err.max()), -float(err.min()))
-        # Fast 1-pass deformation-field cohesion ONLY during heavy slams (> 5.5 cm stretch):
-        # keeps skin plump, glossy, and fold-free with ZERO blur at rest and minimal CPU cost!
-        if err_max > 0.055:
+        # Fast 1-pass deformation-field cohesion ONLY during heavy free-body slams (> 5.5 cm stretch):
+        # skipped on statically nailed bodies so pinned limbs never jitter against the nail constraint!
+        if err_max > 0.055 and not surviving_nails:
             nbr = asset.nbr4
             err_avg = err[nbr[:, 0]]
             err_avg += err[nbr[:, 1]]
@@ -4227,7 +4328,26 @@ class ToyBackend(PhysicsBackend):
                 vel[over] *= (np.float32(v_lim) / np.sqrt(speed2[over]))[:, None]
 
         # Symplectic position advance
+        pos_before_pin = pos.copy() if surviving_nails else None
         pos += vel * dt32
+
+        # Post-step XPBD nail constraint projection: derives velocity directly from actual
+        # projected displacement (dx/dt) so multi-nailed limbs hold statically with zero jitter!
+        if surviving_nails and pos_before_pin is not None:
+            for pin, anchor_pt in surviving_nails:
+                ids = pin.tet_verts
+                v0 = int(ids[0])
+                corr_n = anchor_pt - pos[v0]
+                w_nb = pin.tet_weights
+                alpha = np.float32(0.70 if grabbed else (0.88 if pin.being_dragged else 0.96))
+                pos[ids] += (w_nb * alpha)[:, None] * corr_n[None, :]
+            # True XPBD consistent velocity across the body so pinned limbs settle cleanly to 0 m/s!
+            if not grabbed and self._dragging_pin_slot is None:
+                vel[:] = (pos - pos_before_pin) * np.float32(inv_dt * math.exp(-7.5 * dt))
+            else:
+                for pin, _anchor_pt in surviving_nails:
+                    ids = pin.tet_verts
+                    vel[ids] = (pos[ids] - pos_before_pin[ids]) * np.float32(inv_dt)
 
         # 7. Room 6-plane contacts (COM proximity cull avoids scanning all 3004 verts on distant walls!)
         contact_pairs = 0

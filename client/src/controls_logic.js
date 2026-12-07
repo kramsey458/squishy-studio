@@ -51,10 +51,10 @@ export const CONTROL_META = Object.freeze({
     label: "Nail",
     icon: "pin",
     kind: "pointer",
-    gesture: "tap_drag_pin",
-    hintCoarse: "Tap Boop to pin, drag Boop to yank, tap nail to free",
-    hintFine: "Click Boop to pin, drag Boop to yank, click nail to free",
-    lockedSummary: "Pin Boop in place, yank to rip out",
+    gesture: "drag_nail",
+    hintCoarse: "Drag Boop anywhere & let go to nail; tap nail to free",
+    hintFine: "Drag Boop anywhere & release to nail; click nail to free",
+    lockedSummary: "Drag Boop into the air or wall and nail in place",
   }),
   ball: Object.freeze({
     id: 3,
@@ -396,9 +396,7 @@ export function decidePointerDownMode(opts) {
   }
   if (activeTool === 2) {
     if (nearNail) return "remove_nail";
-    if (pickedBody) {
-      return hasActiveNail ? "nail_grab_or_add" : "place_nail";
-    }
+    if (pickedBody) return "drag_nail";
     return "passthrough";
   }
   return "passthrough";

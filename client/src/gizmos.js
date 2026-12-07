@@ -836,6 +836,8 @@ export class MarkerPoolRig {
     this._geoNailStud = new THREE.SphereGeometry(0.008, 10, 8);
     this._geoNailWasher = new THREE.TorusGeometry(0.023, 0.0044, 8, 20);
     this._geoNailShaft = new THREE.CylinderGeometry(0.0052, 0.002, 0.06, 10);
+    this._geoNailWallShaft = new THREE.CylinderGeometry(0.0036, 0.0036, 1.0, 8);
+    this._geoNailWallShadow = new THREE.CircleGeometry(0.036, 20);
     this._geoNailStressRing = new THREE.TorusGeometry(0.030, 0.0036, 8, 24);
     this._geoNailPinch = new THREE.SphereGeometry(0.009, 10, 8);
   }
@@ -907,7 +909,26 @@ export class MarkerPoolRig {
       nailCord.visible = false;
       const nailPinch = new THREE.Mesh(this._geoNailPinch, nailCordMat);
       nailPinch.visible = false;
-      nailGroup.add(nailCord, nailPinch);
+      // Back-wall mounting pin & soft shadow so nails held "in the air" read clearly as pinned to the back wall
+      const nailWallShaftMat = new THREE.MeshStandardMaterial({
+        color: 0xcbd5e1,
+        roughness: 0.35,
+        metalness: 0.45,
+        transparent: true,
+        opacity: 0.72,
+      });
+      const nailWallShaft = new THREE.Mesh(this._geoNailWallShaft, nailWallShaftMat);
+      nailWallShaft.rotation.x = Math.PI / 2;
+      nailWallShaft.visible = false;
+      const nailWallShadowMat = new THREE.MeshBasicMaterial({
+        color: 0x0f172a,
+        transparent: true,
+        opacity: 0.24,
+        depthWrite: false,
+      });
+      const nailWallShadow = new THREE.Mesh(this._geoNailWallShadow, nailWallShadowMat);
+      nailWallShadow.visible = false;
+      nailGroup.add(nailCord, nailPinch, nailWallShaft, nailWallShadow);
       nailGroup.visible = false;
       root.add(nailGroup);
 
@@ -1031,6 +1052,8 @@ export class MarkerPoolRig {
         nailCord,
         nailCordMat,
         nailPinch,
+        nailWallShaft,
+        nailWallShadow,
         tetherGroup,
         sphereA,
         sphereB,
@@ -1059,8 +1082,10 @@ export class MarkerPoolRig {
    * @param {any[]} markers
    * @param {number} dt
    * @param {number} activeToolId
+   * @param {number[] | null} [roomMin]
+   * @param {number[] | null} [roomMax]
    */
-  update(markers, dt, activeToolId) {
+  update(markers, dt, activeToolId, roomMin = null, roomMax = null) {
     this.animTime += Math.min(0.05, Math.max(0.001, dt || 1 / 60));
     this._ensurePool(markers.length);
     const t = this.animTime;
@@ -1095,21 +1120,39 @@ export class MarkerPoolRig {
         const load = Math.min(1.0, stretch / 0.16);
 
         // Orient nail outward from nearest room surface when nailed near a wall/floor, else toward +Z
+        const rMinX = roomMin ? roomMin[0] : -1.2;
+        const rMaxX = roomMax ? roomMax[0] : 1.2;
+        const rMinY = roomMin ? roomMin[1] : 0.0;
+        const rMaxY = roomMax ? roomMax[1] : 1.5;
+        const rMinZ = roomMin ? roomMin[2] : -0.8;
+        const rMaxZ = roomMax ? roomMax[2] : 0.8;
         let nx = 0;
         let ny = 0;
         let nz = 1;
-        if (_vB.y < 0.09) {
+        if (_vB.y < rMinY + 0.09) {
           nx = 0; ny = 1; nz = 0;
-        } else if (_vB.y > 1.41) {
+        } else if (_vB.y > rMaxY - 0.09) {
           nx = 0; ny = -1; nz = 0;
-        } else if (_vB.x < -1.11) {
+        } else if (_vB.x < rMinX + 0.09) {
           nx = 1; ny = 0; nz = 0;
-        } else if (_vB.x > 1.11) {
+        } else if (_vB.x > rMaxX - 0.09) {
           nx = -1; ny = 0; nz = 0;
-        } else if (_vB.z < -0.71) {
+        } else if (_vB.z < rMinZ + 0.09) {
           nx = 0; ny = 0; nz = 1;
-        } else if (_vB.z > 0.71) {
+        } else if (_vB.z > rMaxZ - 0.09) {
           nx = 0; ny = 0; nz = -1;
+        }
+        // When pinned in open air, extend steel shaft + drop shadow onto the back wall so depth reads clearly
+        const distBack = _vB.z - (rMinZ + 0.004);
+        if (nz === 1 && distBack > 0.05) {
+          slot.nailWallShaft.visible = true;
+          slot.nailWallShaft.position.set(_vB.x, _vB.y, rMinZ + 0.004 + distBack * 0.5);
+          slot.nailWallShaft.scale.set(1, distBack, 1);
+          slot.nailWallShadow.visible = true;
+          slot.nailWallShadow.position.set(_vB.x, _vB.y, rMinZ + 0.006);
+        } else {
+          slot.nailWallShaft.visible = false;
+          slot.nailWallShadow.visible = false;
         }
         // Subtle taut tremor on the nail head as pull approaches the rip-out force limit
         let jitterX = 0;

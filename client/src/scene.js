@@ -2403,7 +2403,7 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     }
 
     // 8. Update animated snapshot markers (pin, grab, anchor, fan, vortex, ray hit)
-    this.markerRig.update(frame.markers, dt, this.activeToolId);
+    this.markerRig.update(frame.markers, dt, this.activeToolId, this.roomMin, this.roomMax);
 
     // 9. Animate local cursor gizmo continuously
     const cs = this._cursorState;

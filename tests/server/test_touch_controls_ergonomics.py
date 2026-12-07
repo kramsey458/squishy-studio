@@ -228,3 +228,95 @@ def test_nail_tap_removal_and_ripout_reward() -> None:
     assert ripped, "hard yank must rip nail out"
     assert rip_rewarded, "nail rip-out must fire EV_REWARD"
     assert core.economy.ledger.balance_cents > money_before_rip, "nail rip-out must pay in force economy"
+
+
+def test_gate_h1_drag_nail_hang_and_four_limbs_hold_10s() -> None:
+    """Point 1 / Gate H1: drag-and-nail hangs Boop >= 1.0 m high, spreads all 4 limbs >= 0.25 m
+    in 4 directions, and holds 10 s with 0 rip-outs and minimal rest jitter."""
+    from server.protocol import room_box
+
+    rmin, rmax = room_box(1.4, 2.2)
+    tb = ToyBackend(repo_root=REPO_ROOT, room_min=rmin, room_max=rmax)
+    core = ServerCore(tb, ServerConfig(seed=303, test_commands=True))
+    core.initialize()
+    for _ in range(25):
+        core.step_tick()
+
+    asset = tb._require_asset()
+    b = tb._bodies[0]
+
+    def part_center(p: int) -> np.ndarray:
+        return b.pos[asset.surf_vert_ids[asset.surf_part == p]].mean(axis=0).copy()
+
+    def part_vert(p: int) -> int:
+        vs = np.nonzero(asset.surf_part == p)[0]
+        c = part_center(p)
+        pos = b.pos[asset.surf_vert_ids[vs]]
+        return int(vs[int(np.argmin(np.sum((pos - c) ** 2, axis=1)))])
+
+    rest_rel = {p: part_center(p) - part_center(1) for p in (3, 4, 5, 6)}
+    seq = 1
+
+    def drag_nail(part: int, target_xyz: np.ndarray, steps: int = 18) -> None:
+        nonlocal seq
+        v = part_vert(part)
+        p0 = b.pos[asset.surf_vert_ids[v]].copy()
+        tgt = np.asarray(target_xyz, dtype=np.float32)
+        cam = np.array([0.0, 1.0, 2.8], dtype=np.float32)
+
+        def send(pt: np.ndarray, btns: int, pv: int = 0xFFFFFFFF) -> None:
+            nonlocal seq
+            d = pt - cam
+            d /= np.linalg.norm(d)
+            core.handle(
+                _inp(
+                    seq,
+                    ray_origin=tuple(float(x) for x in cam),
+                    ray_dir=tuple(float(x) for x in d),
+                    buttons=btns,
+                    tool=2,
+                    view_frame=core.frame,
+                    pick_vertex=pv,
+                    pick_epoch=tb._topo_epoch,
+                    client_ms=seq * 16,
+                )
+            )
+            seq += 1
+            core.step_tick()
+
+        send(p0, BTN_ACT, v)
+        for k in range(1, steps + 1):
+            send(p0 + (tgt - p0) * (k / steps), BTN_ACT)
+        send(tgt, 0)
+        for _ in range(5):
+            core.step_tick()
+
+    # Hang Boop's torso at y = 1.12 m (>= 1.0 m)
+    drag_nail(1, np.array([0.0, 1.12, 0.0], dtype=np.float32), steps=22)
+    assert len(tb._pins) == 1
+    assert float(part_center(1)[1]) >= 1.0, f"expected torso >= 1.0 m, got {part_center(1)[1]}"
+
+    # Spread all 4 limbs in 4 distinct directions (>= 0.25 m from rest)
+    tc = part_center(1)
+    offsets = {
+        3: np.array([+0.34, +0.22, 0.0], dtype=np.float32),
+        4: np.array([-0.34, +0.22, 0.0], dtype=np.float32),
+        5: np.array([+0.30, -0.38, 0.0], dtype=np.float32),
+        6: np.array([-0.30, -0.38, 0.0], dtype=np.float32),
+    }
+    for part, off in offsets.items():
+        drag_nail(part, tc + rest_rel[part] + off, steps=18)
+
+    assert len(tb._pins) == 5, f"expected 5 nails held, got {len(tb._pins)}"
+    # Hold for 10 full seconds (600 ticks @ 60 Hz)
+    for _ in range(600):
+        core.step_tick()
+
+    assert len(tb._pins) == 5, f"nail ripped out during 10 s static hold: {len(tb._pins)} left"
+    tc2 = part_center(1)
+    assert float(tc2[1]) >= 1.0, f"torso sagged below 1.0 m: {tc2[1]}"
+    for part in (3, 4, 5, 6):
+        disp = float(np.linalg.norm((part_center(part) - tc2) - rest_rel[part]))
+        assert disp >= 0.25, f"limb {part} spread {disp:.3f} m < 0.25 m"
+    vmax = float(np.linalg.norm(b.vel, axis=1).max())
+    assert vmax < 0.005, f"expected calm static hold (< 0.005 m/s), got vmax={vmax:.5f}"

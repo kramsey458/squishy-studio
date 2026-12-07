@@ -481,6 +481,50 @@ export class InputController {
     }
   }
 
+  _drawNailDragPreview(ctx) {
+    if (this._wireTool !== 2 || (this.buttons & BTN.ACT) === 0 || !this._gesture) return;
+    if (this._gesture.downMode !== "drag_nail") return;
+    const sx = this._gesture.startX;
+    const sy = this._gesture.startY;
+    const cx = this.lastClientX;
+    const cy = this.lastClientY;
+    const d = Math.hypot(cx - sx, cy - sy);
+    ctx.save();
+    if (d > 8) {
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(cx, cy);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+      ctx.lineWidth = 4;
+      ctx.setLineDash([6, 5]);
+      ctx.stroke();
+      ctx.strokeStyle = "#e11d48";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.beginPath();
+    ctx.arc(cx, cy, 15, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, cy, 15, 0, Math.PI * 2);
+    ctx.strokeStyle = "#e11d48";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    const lbl = this._activePointerType === "touch" ? "Let go to nail" : "Release to nail";
+    ctx.font = "700 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.lineWidth = 3.2;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.95)";
+    ctx.strokeText(lbl, cx, cy - 22);
+    ctx.fillStyle = "#9f1239";
+    ctx.fillText(lbl, cx, cy - 22);
+    ctx.restore();
+  }
+
   /**
    * Draw active nail marker halos and predicted ballistic arc/reticle for prop tools
    * (Ball / Crate / Bowling) onto the 2D overlay canvas.
@@ -491,6 +535,7 @@ export class InputController {
   drawPropAimOverlay(ctx, width, height) {
     ctx.clearRect(0, 0, width, height);
     this._drawNailOverlayMarkers(ctx);
+    this._drawNailDragPreview(ctx);
     this._drawChargeRing(ctx);
     if (!PROP_THROW_TOOLS.has(this.activeTool) || this.camDragMode) return;
     const isActing = (this.buttons & BTN.ACT) !== 0;
@@ -713,22 +758,13 @@ export class InputController {
             // ignore
           }
 
-          // Instant Nail remove or place (no stuck grab possible)
+          // Instant Nail remove (no stuck grab possible); drag_nail sends tool=2 live so drag lifts & pins on release!
           if (downMode === "remove_nail" && nearNail) {
             this._touchPickedBody = false;
             this._gesture = null;
             this._wireTool = this.activeTool;
             this.buttons = 0;
             this._sendToolPulseAt(2, nearNail.screenX, nearNail.screenY, 0xffffffff, this.state.topoEpoch);
-            this._updateLocalCursor();
-            return;
-          }
-          if (downMode === "place_nail" && pick) {
-            this._touchPickedBody = false;
-            this._gesture = null;
-            this._wireTool = this.activeTool;
-            this.buttons = 0;
-            this._sendToolPulseAt(2, ev.clientX, ev.clientY, pick.vertex, this.state.topoEpoch);
             this._updateLocalCursor();
             return;
           }
@@ -743,10 +779,9 @@ export class InputController {
             this._touchPickedBody = false;
           }
 
-          // When Nail mode grabs Boop (nail already exists) or Hand grabs Boop, wire tool is 0 (grab)
+          // Hand grabs use wire tool 0; Nail drag_nail uses wire tool 2 directly so server drags & pins on release!
           const useGrabWire =
             downMode === "grab_or_tap_poke" ||
-            downMode === "nail_grab_or_add" ||
             downMode === "pending_nail_remove";
           this._wireTool = useGrabWire ? 0 : this.activeTool;
 
@@ -884,20 +919,15 @@ export class InputController {
           this._updateLocalCursor();
           return;
         }
-        if (downMode === "place_nail" && directMousePick) {
-          this._gesture = null;
-          this._wireTool = this.activeTool;
-          this.buttons = 0;
-          this._sendToolPulseAt(2, ev.clientX, ev.clientY, 0xffffffff, this.state.topoEpoch);
-          this._updateLocalCursor();
-          return;
-        }
 
         const useGrabWire =
           downMode === "grab_or_tap_poke" ||
-          downMode === "nail_grab_or_add" ||
           downMode === "pending_nail_remove";
         this._wireTool = useGrabWire ? 0 : this.activeTool;
+        if (downMode === "drag_nail" && directMousePick) {
+          this._pendingPickVertex = directMousePick.vertex;
+          this._pendingPickEpoch = this.state.topoEpoch;
+        }
         this._touchPickedBody = Boolean(directMousePick);
         this._gesture = {
           downMode,
@@ -1513,6 +1543,14 @@ export class InputController {
       } else if (ev.key === "F1" || ev.key === "?") {
         ev.preventDefault();
         if (this.onShortcut) this.onShortcut("toggle_help");
+      } else if ((ev.key === "n" || ev.key === "N") && this._wireTool === 0 && (this.buttons & BTN.ACT)) {
+        // Desktop shortcut: while Hand holds Boop in the air, press N to nail that held point in place!
+        ev.preventDefault();
+        const pick = this._computeForgivingTouchPick(this.lastClientX, this.lastClientY);
+        this.buttons = 0;
+        this._sendNow();
+        this._sendToolPulseAt(2, this.lastClientX, this.lastClientY, pick ? pick.vertex : 0xffffffff, this.state.topoEpoch);
+        this._updateLocalCursor();
       } else if (ev.key === "r" || ev.key === "R") {
         if (this.onShortcut) this.onShortcut("reset");
       } else if (ev.key === "m" || ev.key === "M") {

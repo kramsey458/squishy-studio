@@ -97,22 +97,14 @@ test("Hand and Nail gesture classifiers separate tap, drag, place, yank, and nai
     "remove_nail"
   );
 
-  // Nail: 0 nails -> place_nail; >=1 nail -> nail_grab_or_add (drag yanks, tap adds 2nd nail); on nail -> remove_nail
+  // Nail: on body -> drag_nail (lifts/drags limb anywhere & pins on release); on nail -> remove_nail
   assert.equal(
     decidePointerDownMode({ activeTool: 2, pickedBody: true, nearNail: false, hasActiveNail: false }),
-    "place_nail"
+    "drag_nail"
   );
   assert.equal(
     decidePointerDownMode({ activeTool: 2, pickedBody: true, nearNail: false, hasActiveNail: true }),
-    "nail_grab_or_add"
-  );
-  assert.equal(
-    decidePointerUpOutcome({ downMode: "nail_grab_or_add", durationMs: 220, maxMovePx: 85 }),
-    "release_grab"
-  );
-  assert.equal(
-    decidePointerUpOutcome({ downMode: "nail_grab_or_add", durationMs: 80, maxMovePx: 2 }),
-    "place_nail"
+    "drag_nail"
   );
   assert.equal(
     decidePointerDownMode({ activeTool: 2, pickedBody: true, nearNail: true, hasActiveNail: true }),
