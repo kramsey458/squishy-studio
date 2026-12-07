@@ -65,6 +65,17 @@ fn contact_potential_load(distance: f32, radius: f32, stiffness: f32) -> f32 {
   return stiffness * (pen / radius) * pen;
 }
 
+// C1-continuous linear extension beyond distance=0 for moving kinematic launch surfaces:
+// prevents quadratic blowup if a 0.30 m cannon piston advances > body_radius while
+// delivering firm, non-saturating launch acceleration.
+fn pusher_contact_load(distance: f32, radius: f32, stiffness: f32) -> f32 {
+  let pen = max(radius - distance, 0.0);
+  if (pen <= radius) {
+    return stiffness * (pen / radius) * pen;
+  }
+  return stiffness * (2.0 * pen - radius);
+}
+
 fn friction_grad(relative: vec3<f32>, normal: vec3<f32>, fload: f32, eps: f32) -> vec3<f32> {
   let tangent = relative - dot(relative, normal) * normal;
   let dist = length(tangent);
@@ -161,9 +172,32 @@ fn closest_point_edge_edge(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, d: vec3<f32
   }
   return vec2<f32>(s, t);
 }
+fn barrier_box_contact(p: vec3<f32>, b: vec4<f32>) -> vec4<f32> {
+  // Returns (nx, ny, gap, 0.0) for XY-extruded kinematic AABB [b.x, b.y] x [b.z, b.w].
+  let cx = clamp(p.x, b.x, b.y);
+  let cy = clamp(p.y, b.z, b.w);
+  let dx = p.x - cx;
+  let dy = p.y - cy;
+  let d2 = dx * dx + dy * dy;
+  if (d2 > 1.0e-16) {
+    let dist = sqrt(d2);
+    return vec4<f32>(dx / dist, dy / dist, dist, 0.0);
+  }
+  let d_lx = p.x - b.x;
+  let d_hx = b.y - p.x;
+  let d_ly = p.y - b.z;
+  let d_hy = b.w - p.y;
+  var best = d_lx;
+  var nx = -1.0;
+  var ny = 0.0;
+  if (d_hx < best) { best = d_hx; nx = 1.0; ny = 0.0; }
+  if (d_ly < best) { best = d_ly; nx = 0.0; ny = -1.0; }
+  if (d_hy < best) { best = d_hy; nx = 0.0; ny = 1.0; }
+  return vec4<f32>(nx, ny, -best, 0.0);
+}
 `;
 
-// Packed Uniform struct (14 vec4 = 224 bytes <= 256-byte dynamic uniform slot)
+// Packed Uniform struct (16 vec4 = 256 bytes == 256-byte dynamic uniform slot)
 const SIM_PARAMS_STRUCT = /* wgsl */ `
 struct SimParams {
   n_verts: u32,
@@ -212,6 +246,8 @@ struct SimParams {
   frame_offset_next: vec4<f32>,
   frame_step: vec4<f32>,
   vel_shift: vec4<f32>,
+  pusher: vec4<f32>,
+  barrier: vec4<f32>,
 }
 `;
 
@@ -278,6 +314,15 @@ fn prepare_substep(@builtin(global_invocation_id) gid: vec3<u32>) {
   var pred_pos = in_pos;
   if (params.predictor_gravity != 0u && !pinned) {
     pred_pos.y = pred_pos.y - params.gravity * params.dt * params.dt;
+  }
+  if (!pinned && (params.pusher.y * params.pusher.y + params.pusher.z * params.pusher.z) > 0.5) {
+    let pn = vec3<f32>(params.pusher.y, params.pusher.z, 0.0);
+    let pred_w = pred_pos + params.frame_offset_next.xyz;
+    let s_pred = dot(pred_w, pn);
+    let s_lim = params.pusher.x + 1.0e-4;
+    if (s_pred < s_lim) {
+      pred_pos = pred_pos + (s_lim - s_pred) * pn;
+    }
   }
   if (params.enable_dat != 0u) {
     let d = select(pred_pos - p0.xyz, vec3<f32>(0.0), overflowed);
@@ -501,6 +546,31 @@ fn vertex_grad_reduce(
           vec3<f32>(0.0, -1.0, 0.0),
           vec3<f32>(0.0, params.plate.z, 0.0)
         );
+      }
+    }
+
+    if (params.pusher.y * params.pusher.y + params.pusher.z * params.pusher.z > 0.5) {
+      let pn = vec3<f32>(params.pusher.y, params.pusher.z, 0.0);
+      let gap_p = dot(xi_w, pn) - params.pusher.x;
+      local_rpen = max(local_rpen, params.body_radius - gap_p);
+      let load_p = pusher_contact_load(gap_p, params.body_radius, params.body_k);
+      if (load_p > 0.0) {
+        let rel_p = (xi_w - x0_w) - pn * params.pusher.w;
+        let fg_p = friction_grad(rel_p, pn, params.friction * load_p, params.friction_eps_dt);
+        g = g - load_p * pn + fg_p;
+      }
+    }
+
+    if (params.barrier.y > params.barrier.x && params.barrier.w > params.barrier.z) {
+      let bc = barrier_box_contact(xi_w, params.barrier);
+      let gap_b = bc.z;
+      local_rpen = max(local_rpen, params.body_radius - gap_b);
+      let load_b = contact_potential_load(gap_b, params.body_radius, params.body_k);
+      if (load_b > 0.0) {
+        let bn = vec3<f32>(bc.x, bc.y, 0.0);
+        let rel_b = xi_w - x0_w;
+        let fg_b = friction_grad(rel_b, bn, params.friction * load_b, params.friction_eps_dt);
+        g = g - load_b * bn + fg_b;
       }
     }
 
@@ -2064,27 +2134,93 @@ fn dat_init(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (i < params.n_verts) {
     let init_f = select(bitcast<u32>(1.0), bitcast<u32>(0.0), overflowed);
     atomicStore(&fractions_u32[i], init_f);
-    if (!overflowed && params.enable_room != 0u) {
-      let xc = x_cand[i].xyz;
-      let xw = xc + params.frame_offset_next.xyz;
-      var dv = dir_or_disp[i].xyz;
-      dv.y = clamp_lo_disp(xw.y, dv.y, params.floor_y + ROOM_MARGIN);
-      if (params.ceil_y > params.floor_y) {
-        dv.y = clamp_hi_disp(xw.y, dv.y, params.ceil_y - ROOM_MARGIN);
+    if (!overflowed) {
+      let has_pusher = (params.pusher.y * params.pusher.y + params.pusher.z * params.pusher.z) > 0.5;
+      let has_barrier = (params.barrier.y > params.barrier.x) && (params.barrier.w > params.barrier.z);
+      if (params.enable_room != 0u || has_pusher || has_barrier) {
+        let xc = x_cand[i].xyz;
+        let xw = xc + params.frame_offset_next.xyz;
+        var dv = dir_or_disp[i].xyz;
+        if (params.enable_room != 0u) {
+          dv.y = clamp_lo_disp(xw.y, dv.y, params.floor_y + ROOM_MARGIN);
+          if (params.ceil_y > params.floor_y) {
+            dv.y = clamp_hi_disp(xw.y, dv.y, params.ceil_y - ROOM_MARGIN);
+          }
+          if (params.room_hx > 0.0) {
+            dv.x = clamp_lo_disp(xw.x, dv.x, -params.room_hx + ROOM_MARGIN);
+            dv.x = clamp_hi_disp(xw.x, dv.x,  params.room_hx - ROOM_MARGIN);
+          }
+          if (params.room_hz > 0.0) {
+            dv.z = clamp_lo_disp(xw.z, dv.z, -params.room_hz + ROOM_MARGIN);
+            dv.z = clamp_hi_disp(xw.z, dv.z,  params.room_hz - ROOM_MARGIN);
+          }
+          if (params.plate.w > 0.0) {
+            dv.y = clamp_hi_disp(xw.y, dv.y, params.plate.y - ROOM_MARGIN);
+          }
+        }
+        if (has_pusher) {
+          let pn = vec3<f32>(params.pusher.y, params.pusher.z, 0.0);
+          let s0 = dot(xw, pn);
+          let ds = dot(dv, pn);
+          let ds_c = clamp_lo_disp(s0, ds, params.pusher.x + ROOM_MARGIN);
+          dv = dv + (ds_c - ds) * pn;
+        }
+        if (has_barrier) {
+          let bx0 = params.barrier.x - ROOM_MARGIN;
+          let bx1 = params.barrier.y + ROOM_MARGIN;
+          let by0 = params.barrier.z - ROOM_MARGIN;
+          let by1 = params.barrier.w + ROOM_MARGIN;
+          let outside = (xw.x <= bx0) || (xw.x >= bx1) || (xw.y <= by0) || (xw.y >= by1);
+          if (outside) {
+            var tmin_x = -1.0e20;
+            var tmax_x =  1.0e20;
+            var hit_x = true;
+            if (abs(dv.x) < 1.0e-12) {
+              if (xw.x <= bx0 || xw.x >= bx1) { hit_x = false; }
+            } else {
+              let inv_dx = 1.0 / dv.x;
+              let a = (bx0 - xw.x) * inv_dx;
+              let b = (bx1 - xw.x) * inv_dx;
+              tmin_x = min(a, b);
+              tmax_x = max(a, b);
+            }
+            var tmin_y = -1.0e20;
+            var tmax_y =  1.0e20;
+            var hit_y = true;
+            if (abs(dv.y) < 1.0e-12) {
+              if (xw.y <= by0 || xw.y >= by1) { hit_y = false; }
+            } else {
+              let inv_dy = 1.0 / dv.y;
+              let a = (by0 - xw.y) * inv_dy;
+              let b = (by1 - xw.y) * inv_dy;
+              tmin_y = min(a, b);
+              tmax_y = max(a, b);
+            }
+            if (hit_x && hit_y) {
+              let t_enter = max(tmin_x, tmin_y);
+              let t_exit = min(tmax_x, tmax_y);
+              if (t_exit >= max(t_enter, 0.0) && t_enter <= 1.0) {
+                if (tmin_x >= tmin_y) {
+                  if (dv.x > 0.0) { dv.x = clamp_hi_disp(xw.x, dv.x, bx0); }
+                  else if (dv.x < 0.0) { dv.x = clamp_lo_disp(xw.x, dv.x, bx1); }
+                } else {
+                  if (dv.y > 0.0) { dv.y = clamp_hi_disp(xw.y, dv.y, by0); }
+                  else if (dv.y < 0.0) { dv.y = clamp_lo_disp(xw.y, dv.y, by1); }
+                }
+              }
+            }
+          } else {
+            let bc = barrier_box_contact(xw, params.barrier);
+            let vn = dv.x * bc.x + dv.y * bc.y;
+            if (vn < 0.0) {
+              dv.x = dv.x - vn * bc.x;
+              dv.y = dv.y - vn * bc.y;
+            }
+          }
+        }
+        dir_or_disp[i] = vec4<f32>(dv, 0.0);
+        x_cand[i] = vec4<f32>(xc, length(dv));
       }
-      if (params.room_hx > 0.0) {
-        dv.x = clamp_lo_disp(xw.x, dv.x, -params.room_hx + ROOM_MARGIN);
-        dv.x = clamp_hi_disp(xw.x, dv.x,  params.room_hx - ROOM_MARGIN);
-      }
-      if (params.room_hz > 0.0) {
-        dv.z = clamp_lo_disp(xw.z, dv.z, -params.room_hz + ROOM_MARGIN);
-        dv.z = clamp_hi_disp(xw.z, dv.z,  params.room_hz - ROOM_MARGIN);
-      }
-      if (params.plate.w > 0.0) {
-        dv.y = clamp_hi_disp(xw.y, dv.y, params.plate.y - ROOM_MARGIN);
-      }
-      dir_or_disp[i] = vec4<f32>(dv, 0.0);
-      x_cand[i] = vec4<f32>(xc, length(dv));
     }
   }
   if (i == 0u) {
@@ -2992,7 +3128,9 @@ fn rigid_plane_check(
   let i = gid.x;
   let l = lid.x;
   var viol = 0u;
-  if (params.enable_room != 0u && rigid_partials[0].w > 0.5 && i < params.n_verts) {
+  let has_pusher = (params.pusher.y * params.pusher.y + params.pusher.z * params.pusher.z) > 0.5;
+  let has_barrier = (params.barrier.y > params.barrier.x) && (params.barrier.w > params.barrier.z);
+  if ((params.enable_room != 0u || has_pusher || has_barrier) && rigid_partials[0].w > 0.5 && i < params.n_verts) {
     let cref = rigid_partials[0].xyz;
     let ctar = rigid_partials[1].xyz;
     let r0 = rigid_partials[2].xyz;
@@ -3003,11 +3141,20 @@ fn rigid_plane_check(
     let xc_new = vec3<f32>(dot(r0, ac), dot(r1, ac), dot(r2, ac)) + ctar;
     let xw = xc_new + params.frame_offset_next.xyz;
     let margin = 1.0e-5;
-    if (xw.y < params.floor_y + margin) { viol = 1u; }
-    if (params.ceil_y > params.floor_y && xw.y > params.ceil_y - margin) { viol = 1u; }
-    if (params.room_hx > 0.0 && abs(xw.x) > params.room_hx - margin) { viol = 1u; }
-    if (params.room_hz > 0.0 && abs(xw.z) > params.room_hz - margin) { viol = 1u; }
-    if (params.plate.w > 0.0 && xw.y > params.plate.y - margin) { viol = 1u; }
+    if (params.enable_room != 0u) {
+      if (xw.y < params.floor_y + margin) { viol = 1u; }
+      if (params.ceil_y > params.floor_y && xw.y > params.ceil_y - margin) { viol = 1u; }
+      if (params.room_hx > 0.0 && abs(xw.x) > params.room_hx - margin) { viol = 1u; }
+      if (params.room_hz > 0.0 && abs(xw.z) > params.room_hz - margin) { viol = 1u; }
+      if (params.plate.w > 0.0 && xw.y > params.plate.y - margin) { viol = 1u; }
+    }
+    if (has_pusher && (xw.x * params.pusher.y + xw.y * params.pusher.z) < params.pusher.x + margin) {
+      viol = 1u;
+    }
+    if (has_barrier && xw.x > params.barrier.x - margin && xw.x < params.barrier.y + margin &&
+        xw.y > params.barrier.z - margin && xw.y < params.barrier.w + margin) {
+      viol = 1u;
+    }
   }
   sm_viol[l] = viol;
   workgroupBarrier();
@@ -3029,7 +3176,7 @@ fn rigid_apply(
   let l = lid.x;
   if (l == 0u) {
     var ok = rigid_partials[0].w > 0.5;
-    if (ok && params.enable_room != 0u) {
+    if (ok && (params.enable_room != 0u || (params.pusher.y * params.pusher.y + params.pusher.z * params.pusher.z) > 0.5 || (params.barrier.y > params.barrier.x && params.barrier.w > params.barrier.z))) {
       for (var w = 0u; w < params.n_stat_wg; w = w + 1u) {
         if (rigid_partials[5u + w].x > 0.5) {
           ok = false;
@@ -3063,5 +3210,163 @@ fn rigid_apply(
     x_cand[i] = vec4<f32>(xc_new, length(d_new));
     dir_or_disp[i] = vec4<f32>(d_new, 0.0);
   }
+}
+`;
+
+export const SHADER_RANGE_MEASURES = /* wgsl */ `
+${COMMON_MATH}
+${SIM_PARAMS_STRUCT}
+
+@group(0) @binding(0) var<uniform> params: SimParams;
+@group(0) @binding(1) var<storage, read> x0: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> tets: array<vec4<u32>>;
+@group(0) @binding(3) var<storage, read> tet_rest: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read> tet_part: array<u32>;
+@group(0) @binding(5) var<storage, read_write> partials: array<vec4<f32>>;
+
+var<workgroup> sm_a: array<vec4<f32>, 64>;
+var<workgroup> sm_b: array<vec4<f32>, 64>;
+
+@compute @workgroup_size(64)
+fn range_part_energy(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(workgroup_id) wid: vec3<u32>
+) {
+  let t = gid.x;
+  let l = lid.x;
+  var e0 = vec4<f32>(0.0);
+  var e1 = vec4<f32>(0.0);
+  if (t < params.n_tets) {
+    let idx = tets[t];
+    let xi = x0[idx.x].xyz;
+    let d0 = x0[idx.y].xyz - xi;
+    let d1 = x0[idx.z].xyz - xi;
+    let d2 = x0[idx.w].xyz - xi;
+
+    let base = t * 3u;
+    let r0 = tet_rest[base];
+    let r1 = tet_rest[base + 1u];
+    let r2 = tet_rest[base + 2u];
+    let vol = r0.w;
+
+    let f0 = d0 * r0.x + d1 * r1.x + d2 * r2.x;
+    let f1 = d0 * r0.y + d1 * r1.y + d2 * r2.y;
+    let f2 = d0 * r0.z + d1 * r1.z + d2 * r2.z;
+    let c0 = cross(f1, f2);
+
+    let mu = params.mu;
+    let lam = params.lam;
+    let stretch = dot(f0, c0) - 1.0 - mu / lam;
+    let ic = dot(f0, f0) + dot(f1, f1) + dot(f2, f2);
+    let psi = max(0.0, 0.5 * mu * (ic - 3.0) + 0.5 * lam * stretch * stretch - 0.5 * mu * mu / lam);
+    let e = vol * psi;
+    let p = tet_part[t];
+    if (p == 0u) { e0.x = e; }
+    else if (p == 1u) { e0.y = e; }
+    else if (p == 2u) { e0.z = e; }
+    else if (p == 3u) { e0.w = e; }
+    else if (p == 4u) { e1.x = e; }
+    else if (p == 5u) { e1.y = e; }
+    else if (p == 6u) { e1.z = e; }
+    e1.w = e;
+  }
+  sm_a[l] = e0;
+  sm_b[l] = e1;
+  workgroupBarrier();
+  for (var s = 32u; s > 0u; s = s >> 1u) {
+    if (l < s) {
+      sm_a[l] = sm_a[l] + sm_a[l + s];
+      sm_b[l] = sm_b[l] + sm_b[l + s];
+    }
+    workgroupBarrier();
+  }
+  if (l == 0u) {
+    let o = 4u + wid.x * 2u;
+    partials[o] = sm_a[0];
+    partials[o + 1u] = sm_b[0];
+  }
+}
+
+@compute @workgroup_size(64)
+fn range_contact_forces(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(local_invocation_id) lid: vec3<u32>,
+  @builtin(workgroup_id) wid: vec3<u32>
+) {
+  let i = gid.x;
+  let l = lid.x;
+  var fa = vec4<f32>(0.0); // (barrier_fx, barrier_fy, barrier_fn, barrier_contacts)
+  var fb = vec4<f32>(0.0); // (pusher_fn, wall_right_fn, floor_fn, pusher_contacts)
+  if (i < params.n_verts) {
+    let xw = x0[i].xyz + params.frame_offset_next.xyz;
+    let has_barrier = (params.barrier.y > params.barrier.x) && (params.barrier.w > params.barrier.z);
+    if (has_barrier) {
+      let bc = barrier_box_contact(xw, params.barrier);
+      let load_b = contact_potential_load(bc.z, params.body_radius, params.body_k);
+      if (load_b > 0.0) {
+        // Force applied BY Boop ONTO barrier = -load_b * bn
+        fa.x = -load_b * bc.x;
+        fa.y = -load_b * bc.y;
+        fa.z = load_b;
+        fa.w = 1.0;
+      }
+    }
+    let has_pusher = (params.pusher.y * params.pusher.y + params.pusher.z * params.pusher.z) > 0.5;
+    if (has_pusher) {
+      let gap_p = xw.x * params.pusher.y + xw.y * params.pusher.z - params.pusher.x;
+      let load_p = pusher_contact_load(gap_p, params.body_radius, params.body_k);
+      if (load_p > 0.0) {
+        fb.x = load_p;
+        fb.w = 1.0;
+      }
+    }
+    if (params.enable_room != 0u) {
+      if (params.room_hx > 0.0) {
+        fb.y = contact_potential_load(params.room_hx - xw.x, params.body_radius, params.body_k);
+      }
+      fb.z = contact_potential_load(xw.y - params.floor_y, params.body_radius, params.body_k);
+    }
+  }
+  sm_a[l] = fa;
+  sm_b[l] = fb;
+  workgroupBarrier();
+  for (var s = 32u; s > 0u; s = s >> 1u) {
+    if (l < s) {
+      sm_a[l] = sm_a[l] + sm_a[l + s];
+      sm_b[l] = sm_b[l] + sm_b[l + s];
+    }
+    workgroupBarrier();
+  }
+  if (l == 0u) {
+    let n_tet_wg = (params.n_tets + 63u) / 64u;
+    let o = 4u + n_tet_wg * 2u + wid.x * 2u;
+    partials[o] = sm_a[0];
+    partials[o + 1u] = sm_b[0];
+  }
+}
+
+@compute @workgroup_size(1)
+fn range_reduce() {
+  let n_tet_wg = (params.n_tets + 63u) / 64u;
+  var e0 = vec4<f32>(0.0);
+  var e1 = vec4<f32>(0.0);
+  for (var w = 0u; w < n_tet_wg; w = w + 1u) {
+    let o = 4u + w * 2u;
+    e0 = e0 + partials[o];
+    e1 = e1 + partials[o + 1u];
+  }
+  var fa = vec4<f32>(0.0);
+  var fb = vec4<f32>(0.0);
+  let f_base = 4u + n_tet_wg * 2u;
+  for (var w = 0u; w < params.n_stat_wg; w = w + 1u) {
+    let o = f_base + w * 2u;
+    fa = fa + partials[o];
+    fb = fb + partials[o + 1u];
+  }
+  partials[0] = e0;
+  partials[1] = e1;
+  partials[2] = fa;
+  partials[3] = fb;
 }
 `;

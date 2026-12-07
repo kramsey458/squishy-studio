@@ -354,4 +354,71 @@ All 120 rows (4 poses × 5 speeds × 3 materials × 2 masses) passed with `inv_m
 
 - **Finding:** Flight frames at 50 m/s stay inside the 33.3 ms T5 budget (`25.8–27.3 ms` GPU at 2× slow GPU), while the 1–2 frames of peak 50 m/s wall pancake impact spike to `108.4 ms` GPU (`128.6 ms` wall) unsplit and `206.9 ms` GPU (`271.2 ms` wall) with 5× adaptive impact splitting (`151.7 ms` GPU on 1× Metal-3).
 
+---
+
+## Step 11: Impact Hitch Elimination & `docs/RANGE.md` §6 Measures + Six-Stage Calibration (Apple Metal-3)
+
+Implemented GPU-budgeted smooth impact slow-motion (`ImpactSlowMotionPacer` in `client/src/webgpu/range_measures.js`), Morton `tet_part` + canonical `limb_bones` bundle export (`client/src/webgpu/export_weights.py`), GPU per-part Stable Neo-Hookean elastic energy + contact-force reduction (`SHADER_RANGE_MEASURES`), moving kinematic launch surface (`SimParams.pusher` with C1-continuous linear contact extension), and kinematic breakable XY box barrier (`SimParams.barrier` with exact 2D slab DAT clipping and Newton's 2nd-law momentum impulse accumulation). No Range screen, no `?range=1` mode, no air model added.
+
+### 1. Impact Hitch Before vs After (Normal 1× Desktop GPU, Apple Metal-3, 60 Hz = 16.67 ms Budget)
+
+| Speed | Mode | GPU p50 | GPU p95 | **GPU Max** | **Wall Max** | Peak Force (kN) | Total Impulse (N·s) | Min→End `timeScale` | Camera Moved |
+|---:|---|---:|---:|---:|---:|---:|---:|---|---|
+| **20 m/s** | Before (60 Hz unpaced, `rq=20 mm`, `r=16`) | 13.38 ms | 76.43 ms | **97.19 ms** | **137.10 ms** | 15.75 | 146.0 | 1.000 → 1.000 | false |
+| **20 m/s** | **After (60 Hz slow-mo, `rq=8 mm`, `r=8`)** | **7.18 ms** | **11.22 ms** | **15.07 ms** | **16.90 ms** | **15.47** | **156.2** | 0.067 → 1.000 | **false** |
+| **40 m/s** | Before (60 Hz unpaced, `rq=20 mm`, `r=16`) | 18.10 ms | 46.08 ms | **217.65 ms** | **271.80 ms** | 66.60 | 282.9 | 1.000 → 1.000 | false |
+| **40 m/s** | **After (60 Hz slow-mo, `rq=8 mm`, `r=8`)** | **3.89 ms** | **13.92 ms** | **16.43 ms** | **21.30 ms** | **66.77** | **284.5** | 0.040 → 0.600 | **false** |
+| **64 m/s** | Before (60 Hz unpaced, `rq=20 mm`, `r=16`) | 13.12 ms | 38.78 ms | **216.21 ms** | **268.90 ms** | 110.64 | 416.8 | 1.000 → 1.000 | false |
+| **64 m/s** | **After (60 Hz slow-mo, `rq=8 mm`, `r=9`)** | **3.45 ms** | **13.30 ms** | **15.81 ms** | **17.40 ms** | **130.30** | **421.5** | 0.025 → 0.800 | **false** |
+| **50 m/s** | Before (T5 30 Hz, `rq=20 mm`, `r=16`) | 22.73 ms | 35.58 ms | **230.40 ms** | **316.20 ms** | 70.04 | 332.9 | 1.000 → 1.000 | false |
+| **50 m/s** | **After (60 Hz slow-mo, `rq=8 mm`, `r=9`)** | **2.95 ms** | **12.86 ms** | **19.05 ms** *(impact max 15.58 ms)* | **21.40 ms** | **98.96** | **339.7** | 0.033 → 0.800 | **false** |
+
+- Peak GPU frame time drops **6.4×** at 20 m/s (`97.19 → 15.07 ms`), **13.2×** at 40 m/s (`217.65 → 16.43 ms`), and **13.7×** at 64 m/s (`216.21 → 15.81 ms`), bringing every frame at 20, 40, and 64 m/s inside the 16.67 ms 60 Hz GPU budget while keeping converged unclamped forces (`15.47` vs `15.75 kN` at 20 m/s, `66.77` vs `66.60 kN` at 40 m/s, `130.30 kN` converged at 64 m/s) and zero camera movement.
+
+### 2. Section 6 Measures & Real Moving-Surface Launches (`docs/RANGE.md` §5–§6)
+
+- **GPU vs CPU tet elastic energy check:** `gpu = 41.019 J`, `cpu = 41.019 J`, `maxPartRelErr = 6.585e-7` across all 7 body parts.
+- **Real moving-surface launches (Sling `1.80 m` vs Spring Cannon `0.30 m`):**
+
+| Launch | Stroke (m) | Target → Exit Speed (m/s) | Peak Force (kN) | `torso` 50 ms (J/kg) | `pelvis` 50 ms (J/kg) | `head` 50 ms (J/kg) | Peak 33 ms Limb Tear |
+|---|---:|---|---:|---:|---:|---:|---:|
+| `sling_14_tuck` | 1.80 | 14 → 14.17 | 1.90 | 9.2 | 8.1 | 4.1 | 1.087 |
+| `sling_20_tuck` | 1.80 | 20 → 20.22 | 3.26 | 13.1 | 15.1 | 7.2 | 1.120 |
+| `sling_26_tuck` | 1.80 | 26 → 27.26 | 177.86 | 26.5 | 17.2 | 19.2 | 1.108 |
+| `cannon_18_tuck` | 0.30 | 18 → 16.62 | 231.22 | 22.1 | 14.4 | 16.2 | 1.274 |
+| `cannon_26_tuck` | 0.30 | 26 → 21.99 | 162.28 | 55.1 | 33.8 | 24.7 | 1.300 |
+| `cannon_30_tuck` | 0.30 | 30 → 26.66 | 141.53 | 65.3 | 43.4 | 25.6 | 1.257 |
+| `cannon_34_tuck` (Gummy) | 0.30 | 34 → 26.91 | 203.43 | 53.8 | 50.9 | 26.0 | 1.176 |
+| `cannon_34_rubber` | 0.30 | 34 → 30.57 | 247.75 | 80.3 | 45.8 | 46.1 | 1.089 |
+| `cannon_42_tuck_34exit` (true >34 m/s exit) | 0.30 | 42 → 40.90 | 236.59 | **285.9** | **107.4** | **100.1** | **2.045** |
+
+- **Kinematic box barrier tests (`preBreakPen = 0.000 mm` on all runs):**
+  - `bar_vert_weak_bounce` (12 m/s vs `95 N·s`): `J = 89.71 N·s < 95` → `broke = false`, rebounds `-1.12 m/s`, whole.
+  - `bar_vert_break_punch` (26 m/s vs `95 N·s`): `J = 95.86 N·s` → clears on exact substep, punches through at `vOut = 9.37 m/s`.
+  - `bar_horiz_glass_break` (-18 m/s dive vs `55 N·s` horizontal glass roof): `J = 57.08 N·s` → clears on exact substep, dives through at `8.29 m/s`.
+  - `st6_chain_34_two_bars` (34 m/s vs `55 N·s` then `110 N·s`): breaks Barrier 1 (`vOut = 24.32 m/s`), flies across gap, breaks Barrier 2 (`J = 112.98 N·s`), exits at `14.01 m/s`.
+
+### 3. Six-Stage Key Hits & Recommended Real-Solver Calibration (`>= 20%` Clear Bands)
+
+- **Key questions answered on the real solver:**
+  1. **Square Helmet 1 hit into Brick Wall (dv `3.0 kN`):** On Gummy (`E = 80 kPa`), a 26 m/s square dart with Helmet 1 (`1.15×` mass) delivers **`19.96 kN` peak / `130.94 N·s` impulse** (easily breaking a `3.0 kN` or calibrated `115 N·s` brick wall, `vOut = 6.24 m/s`) with `head50 = 17.1 J/kg`, `torso50 = 49.6 J/kg`, `tear = 1.431` (far below the dv `85 * 1.6 = 136 J/kg` head limit — in fact bare dv `85 J/kg` is too high to ever KO Boop's head even at 34 m/s where `head50 = 42.2 J/kg`). At the **same 26 m/s**, a **crooked hit** (`crookedArmX`) reaches **`tear = 1.752`** (real limb pop!), and a **too-hard 30 m/s** hit reaches **`torso50 = 120.9 J/kg`** (real KO!).
+  2. **Full `0.30 m` Cannon charge with no chest pad:** At piston end speed `34 m/s`, soft-body wave lag (`c_p ≈ 14.1 m/s`) yields `26.9 m/s` Gummy / `30.6 m/s` Rubber exit with `torso50 = 53.8–80.3 J/kg` (below dv `95 J/kg`). Driving the `0.30 m` barrel hard enough to truly eject Gummy Boop past `34 m/s` (`cannon_42_tuck_34exit`) spikes `torso50` to **`285.9 J/kg`** (3.0× above dv `95 J/kg` → barrel KO). Lowering the bare torso limit to **`55 J/kg`** makes Cannon 2 (`55.1`) borderline and Cannon 3 (`65–286 J/kg`) reliably KO bare in the barrel while Chest Pad 1/2 (`88 / 132 J/kg`) protect Boop cleanly.
+  3. **Stage 5 Material note:** `MATERIAL_PRESETS.dough` (`E = 400 kPa`, `dampingRate = 0`) currently skips vertically (`endVy = +3.70 m/s`) identically to `Rubber` (`+3.68 m/s`, vs `Gummy +2.00 m/s`); Stage 5 needs positive `dampingRate` on Dough so Dough stops dead as designed.
+
+- **Recommended real-solver bare limits (keeping `docs/RANGE.md` gear factors `[1.0, 1.6, 2.4]`):**
+  - **50 ms Crush bare limits (J/kg):** `head: 24`, `torso: 55`, `pelvis: 52`, `legs: 38`, `arms: 36` *(vs dv `85 / 95 / 95 / 65 / 55`)*.
+  - **33 ms Held Tear bare limits:** `arms: 1.65`, `legs: 1.70` *(vs dv `1.70 / 1.75`)*.
+
+| Stage | Rig / Barrier | `RANGE.md` dv | Real-Solver Barrier Need (`J_need` / `F_peak`) | Gear Expected | Safe Fail | Measured Clear Band | Band Width |
+|---|---|---:|---|---|---|---|---:|
+| 1 | Cardboard Door | 1.2 kN | **`78 N·s`** (`~5.5 kN`) | Bare | 10 m/s (`74 N·s`) | **12–16 m/s** (tuck) | **33%** |
+| 2 | Skylight Drop (Glass) | 1.8 kN | **`88 N·s`** (`~7.5 kN`) | Bare | ≤11 m/s dive | **13–18 m/s** (tuck dive → spread land) | **32%** |
+| 3 | Bullseye Bell + Backstop | 0.5 kN | **`28 N·s`** (`~2.5 kN`) | Bare / H1 | <10 m/s | **11–16 m/s** (≥18 m/s KO on backstop) | **37%** |
+| 4 | Brick Wall + Backstop | 3.0 kN | **`115 N·s`** (`~16–20 kN`) | Helmet 1 | ≤18 m/s (`≤112 N·s`) | **22–28 m/s** square (crooked pops at 26, KO at 30) | **24%** |
+| 5 | Skip & Dunk (Wood Shutter) | 2.4 kN | **`92 N·s`** (`~11–14 kN`) | H1 + Rubber | ≤15 m/s | **18–26 m/s** (Rubber skip + break) | **36%** |
+| 6 | The Big Wall (Glass / Timber / Big Brick) | 1.6 / 2.8 / 3.8 kN | **`55 / 110 / 140 N·s`** (`~10 / 18 / 24 kN`) | H2 + Ch2 + K2 | <24 m/s | **25–32 m/s** (bare 34 m/s KO+tear 2.89×) | **25%** |
+
+- **Exact float64 CPU Audit (`tests/e2e/webgpu_range_stage_audit.py`):** **PASS** across all 8 dumped runs / **952 states** (`after_60hz_rq8_{20,40,64}ms`, `sling_26_tuck`, `cannon_34_tuck`, `bar_vert_break_punch`, `bar_horiz_glass_break`, `st6_chain_34_two_bars`): **`inv_max = 0`**, **`I_self_f64 = 0`**, **`wall_pen_mm = 0.0000`**, **`non_finite = 0`**, **`gpuErrors = 0`**.
+
+
 
