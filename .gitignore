@@ -60,3 +60,5 @@ desktop.ini
 .vscode/
 .idea/
 dist/
+# tests/e2e/run_webgpu_verify_mac.py writes exported weights and dumps here
+/out/

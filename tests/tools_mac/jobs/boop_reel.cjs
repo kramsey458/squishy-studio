@@ -78,7 +78,7 @@ const H = Number(arg("--height", "720"));
   await drag([[0, -120, 8], [-200, -120, 6], [420, -200, 3]], 30);
   await page.waitForTimeout(700);
   await page.screenshot({ path: path.join(OUT, "reel_2_wall.png") });
-  await page.waitForTimeout(2200);
+  await page.waitForTimeout(4200); // long enough to see Boop lie limp and get up
 
   // 3. Fast pokes.
   if (await tool("poke")) {
