@@ -779,3 +779,110 @@ grin check needs a person: the recording goes to the orchestrator.
 - `node --test tests/e2e/*.mjs`: 175 of 176 pass. The one failure is the
   environment: "Python reference codec" starts `<checkout>/.venv`, which a git
   worktree does not have.
+
+## 13. Main merged in, the one wallet, and the grin check (2026-12-07)
+
+### 13.1 The merge of main
+
+- `range` takes in main's room-free work (merge commit `ef83c47`). The play
+  room keeps no money: no pill, no shop, no pay and no locks there. It keeps
+  its lifted caps (`server/limits.py`: 400 m/s, the shape clamp at 21 m/s,
+  the spin limit) and the Build tray.
+- The Range owns the one wallet: `server/range_wallet.py` (`RangeWallet`:
+  `settle`, `buy`, `to_json`, `restore` once a session, `payload` as
+  `SCENE.range.wallet`). The page shows it with main's `range_money.js`: the
+  pill, the motes from Boop to the pill, and the log. The browser keeps the
+  save (`squishy_range_v1`) and sends it back with `range_restore`.
+- The Range keeps its own launch speeds, limits and needs: the vertex limit
+  60 m/s, the rollback at 80 m/s, the spin kept at 14 rad/s and no shape
+  clamp on the Range. `test_the_room_limits_never_change_a_range_launch`
+  holds this.
+- A knock-out or a pop in the launcher stops the goal count: no bell and no
+  goal after it (`range_pieces.py` `_goal_hook`, `range_world.py`).
+
+### 13.2 The grin check (`.local/reviews/range-grin-check.md`)
+
+1. **Debris.** The scene message hid a barrier before the hit event came, so
+   no barrier threw debris. The view now keeps `debrisDone` apart from
+   `broken`. A break throws 18 to 24 chunks of its material with Boop's
+   speed (a pool of 96), with a sound of its material and a low thump.
+2. **Sound.** On the Range, Boop's contact sounds are one landing and at most
+   two fading bounces (`RangeContactGate`): none in the launcher, none while
+   he rolls, none in the tally. The air sound is at 0.2 (-14 dB). The Range's
+   own sounds are at 0.42 and take a slot of the budget (6 starts a second).
+3. **Boop's size.** The view is 6.8 x 3.825 m: Boop stands 73.7 px tall at
+   720p (was 52). The launcher sits at 20 percent of the width and at least
+   1.35 m from the left edge (the cannon's breech). On a fast shot the edge
+   in front of Boop keeps 0.07 s of his flight free, at most 40 percent of
+   the width; while that limit holds, the follow takes his speed. A 30 m/s
+   flat shot keeps Boop at 0.64 of the width or less (was 0.94).
+4. **Comedy.** The warmth is a halo behind each part (1.6 r, opacity 0.12 to
+   0.42), so it never covers his face. The KO stars are 0.18 m. The sling's
+   pouch sits at Boop's back at his torso, and the pull draws him back with it
+   (a render-only shift: `scene.setBodyRenderOffset`). The cannon's plate
+   draws him back too. He snaps forward at the release.
+5. **The frame.** A solid band at the top holds the bar, the stage, the picks,
+   the money and the newest pay line (one line, in the bar's free middle).
+   The frames keep the rig and Boop under it (`stageFrames(..., topFrac)`).
+   The card is 340 px and opens on the side away from Boop and the goal he
+   hit last. Posts every 3 m behind the lane with a tick each metre, and a
+   lane of 1 m boards: depth and speed with no numbers.
+
+### 13.3 The buys and the materials
+
+- **Gaps.** Prices: Hard Hat $15 (was 30), Foam Pads $55 (was 45), Spring
+  Guards $180 (was 190). The pay is as it was, so the no-farm rule holds as
+  before. Proof 1's player now buys at runs 3, 5, 8, 11, 12, 14, 17, 19, 22
+  and 23: no gap is over 3 runs. A cheaper Hard Hat alone moved the gap to
+  stage 2 (the Foam Pads at run 4 left nothing to buy until run 8); the dearer
+  Foam Pads keep a buy in stage 2.
+- **Materials** (proof 1, `--part materials`, stage kit, band angle, steps of
+  0.10):
+
+| Stage | Jelly | Gummy | Rubber | Dough |
+|---|---|---|---|---|
+| 5 | clears at 0.90 only | 0.80 to 1.00 | clears at 0.80 only | 0.80 to 1.00 |
+| 6 | no clear (arm tears from 0.60) | 0.80 to 1.00 | 0.80 to 0.90 | clears at 1.00 only |
+
+  Dough on stage 5 is as good as Gummy. On stage 6 Jelly does not hold. No
+  kit answers a tear, so once the swatches show the card adds "A firmer
+  material holds together".
+
+### 13.4 The runs on the merged branch
+
+- **Server suite** on a clean export of `715bf51`, with the timing test out:
+  225 pass, 2 skipped, 1 fails: `test_free_mode_memory_soak` (36 to 39 ticks
+  in 2 s, needs 50). The same test fails on a clean export of `main` (39 to
+  42 ticks), also alone on the CPU: it is not from this branch.
+- **The timing test** `test_thirty_pieces_around_boop_keep_the_tick_inside_the_frame`,
+  alone on a quiet CPU (no game; no simulation of mine): passes. Three
+  measures of its tick: p50 5.02 / 4.94 / 4.94 ms, p95 7.56 / 8.26 / 7.47 ms
+  (the gate is 11 ms at p95). In the full suite, beside the Node tests, it
+  had failed at p95 12.47 ms: that number is not valid.
+- **Node** (`node --test tests/e2e/*.mjs`): 202 of 203 pass. The one failure
+  is the environment (the Python reference codec looks for `.venv` in the
+  checkout).
+- **Proof 1:** each of the six stages passes (weak, clear, band, hard; bands
+  0.25, 0.20, 0.30, 0.35, 0.20, 0.25). The player clears the six stages in
+  23 runs with no gap over 3 runs, the stuck-player check and the old-stage
+  rule hold. Still a measured failure: 4.99 minutes under the script's time
+  model (target 7 to 10).
+- **Proof 2** at 1280x720 and 1920x1080: every check passes, the new ones
+  too (debris, frame). Boop stands 73.7 px at 720p (110.6 px at 1080p), 72
+  to 76 px at the camera's scale in flight, his smallest box in flight 50.6
+  px; 0 out of view, 0 text over the play space, no shake, roll, zoom or
+  pan. The frame rates are SwiftShader's (not valid).
+- **Proof 3** (`tests/e2e/out/range_record/range_record.mp4`): 70.6 s with
+  sound, 0 console errors. Sound starts: 44 in 71 s, at most 4 in any one
+  second (budget 6): Boop's contacts 19, launches 8, breaks 8, clears 4,
+  knock-outs 3, the bell 1, a pop 1. Starts in each second: 0 0 0 0 0 0 1 1
+  0 0 0 0 0 0 0 1 2 1 0 0 0 0 0 0 1 0 0 0 0 0 4 1 0 0 0 1 1 2 2 0 0 0 0 0 1
+  2 3 0 0 0 3 3 0 0 0 0 1 2 1 2 0 0 0 0 3 2 2 1 0 0 0.
+
+### 13.5 With no camera motion
+
+The view is still at the launcher and in the intro (proof 2: pan 0.0 m). It
+moves only to follow Boop in flight (X and Y, critically damped, no zoom).
+With no motion at all, a stage would need a still frame of its whole rig:
+stage 6 is 36 m long, and at 1280 px a still frame of it gives Boop about
+14 px. So the follow stays, and the closer view (74 px) is the size gain.
