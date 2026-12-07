@@ -250,6 +250,9 @@ export function measureSafeArea({ reserveTools = false } = {}) {
     if (!isShown(el)) continue;
     const r = el.getBoundingClientRect();
     const side = el.getAttribute("data-safe-area");
+    // On an upright phone a narrow side rail floats over the top corner of the room. A reserved column
+    // there made the whole room, and Boop, smaller (10.4 % of the screen height against 11.9 %).
+    if (el.hasAttribute("data-safe-area-floats-upright") && width <= 560 && height > 460) continue;
     if (side === "left") left = Math.max(left, r.right);
     else if (side === "right") right = Math.min(right, r.left);
     else if (side === "top") top = Math.max(top, r.bottom);
