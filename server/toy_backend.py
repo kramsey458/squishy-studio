@@ -3019,7 +3019,12 @@ class ToyBackend(PhysicsBackend):
             m.reflex_mode = "stunned"
             return
 
-        if (not self._reflexes_on) or (not self._pose_on) or grabbed or body.state == STATE_FROZEN:
+        drag_nailed = (
+            self._dragging_pin_slot is not None
+            and self._dragging_pin_slot in self._pins
+            and self._pins[self._dragging_pin_slot].body_id == body.body_id
+        )
+        if (not self._reflexes_on) or (not self._pose_on) or grabbed or drag_nailed or body.state == STATE_FROZEN:
             m.brace_level = 0.0
             m.cower_level = 0.0
             m.curl_level = 0.0
@@ -3149,6 +3154,7 @@ class ToyBackend(PhysicsBackend):
                         m.calm_time = 0.0
 
         # 4. Floor scramble (pointer far & calm enough) vs fetal curl (pointer close OR high fear > 0.7)
+        has_nails = any(p.body_id == body.body_id and p.breakable for p in self._pins.values())
         curl_tgt = 0.0
         scramble_tgt = 0.0
         ptr_close = self._pointer_pos is not None and d_ptr < 0.45
@@ -3156,9 +3162,12 @@ class ToyBackend(PhysicsBackend):
             on_floor
             and m.curl_level > 0.25
             and (ptr_close or m.fear > 0.62)
+            and not has_nails
         )
         high_fear_curl = m.fear > 0.70 or (stay_curled and m.fear > 0.62)
-        if is_lying or stay_curled or continuing_scramble:
+        if has_nails:
+            pass
+        elif is_lying or stay_curled or continuing_scramble:
             if ptr_close:
                 curl_tgt = min(1.0, max(0.88, 1.0 - max(0.0, d_ptr - 0.30) / 0.20))
             elif high_fear_curl:
@@ -3284,7 +3293,12 @@ class ToyBackend(PhysicsBackend):
         if m.stun_timer > 0.0:
             # Limp release after hard hit: exact 0.0 J active work, softened body
             return c_goal, 0.78, 1.0
-        if (not self._reflexes_on) or (not self._pose_on) or grabbed or body.state == STATE_FROZEN:
+        drag_nailed = (
+            self._dragging_pin_slot is not None
+            and self._dragging_pin_slot in self._pins
+            and self._pins[self._dragging_pin_slot].body_id == body.body_id
+        )
+        if (not self._reflexes_on) or (not self._pose_on) or grabbed or drag_nailed or body.state == STATE_FROZEN:
             return c_goal, 1.0, 0.0
         if m.post_stun_wait > 0.0:
             # Post-stun pause on the floor before effortful scramble begins: exact 0.0 J active work
@@ -4319,6 +4333,19 @@ class ToyBackend(PhysicsBackend):
 
         body.core_rot = R[1].copy()  # upper torso rotation
 
+        pin_cluster_w: np.ndarray | None = None
+        if breakable_nails:
+            pin_cluster_w = np.zeros(n_p, dtype=np.float32)
+            for _slot, pin in breakable_nails:
+                w_v0 = asset.W_part[int(pin.tet_verts[0])]
+                w_max = float(w_v0.max())
+                if w_max > 1e-4:
+                    np.maximum(
+                        pin_cluster_w,
+                        np.minimum(np.float32(1.0), w_v0 / np.float32(w_max)),
+                        out=pin_cluster_w,
+                    )
+
         # Conservative Neo-Hookean Lamé volume-preserving target + yield-gated
         # multiplicative viscoelastic/viscoplastic memory (F = F_e F_p, governed by recover_tau_s).
         S_clamped = np.clip(S, np.float32(0.55), np.float32(1.70))
@@ -4329,9 +4356,9 @@ class ToyBackend(PhysicsBackend):
         if p_rate > 0.0:
             p_yield = params["plastic_yield"]
             # SVD returns singular values descending: S[:, 2] is minimum principal stretch (compression).
-            # Voluntary fetal curl folds joints gently without inducing impact plastic denting.
+            # Voluntary fetal curl and nailed limb posing do not induce impact plastic denting.
             s_min_c = S[:n_p, 2]
-            if body.mood.curl_level < 0.25 and float(s_min_c.min()) < p_yield - 1e-4:
+            if body.mood.curl_level < 0.25 and not breakable_nails and float(s_min_c.min()) < p_yield - 1e-4:
                 excess = np.maximum(np.float32(0.0), np.float32(p_yield) - s_min_c)
                 V_p = Vt[:n_p].transpose(0, 2, 1)
                 s_min_p = np.float32(params["plastic_s_min"])
@@ -4374,6 +4401,8 @@ class ToyBackend(PhysicsBackend):
             eng_w = np.float32(max(0.0, (body.plastic_engage - 0.50) / 0.50))
             impact_fade = np.clip((J - np.float32(0.55)) / np.float32(0.25), np.float32(0.0), np.float32(1.0)) * spd_fade * eng_w
             pb_c = np.float32(p_blend) * impact_fade
+            if pin_cluster_w is not None:
+                pb_c[:n_p] *= np.float32(1.0) - pin_cluster_w
             F_p_eff = (np.float32(1.0) - pb_c)[:, None, None] * asset.eye_parts + pb_c[:, None, None] * body.plastic_F
             J_p = np.clip(
                 F_p_eff[:, 0, 0] * (F_p_eff[:, 1, 1] * F_p_eff[:, 2, 2] - F_p_eff[:, 1, 2] * F_p_eff[:, 2, 1])
@@ -4394,7 +4423,7 @@ class ToyBackend(PhysicsBackend):
             # off-feet settling (pose_blend < 0.5, J > 0.72) so upright idle & peak impact squash stay
             # 100% bit-equal to baseline (S2), while post-hit floor landings & scrambles resist sagging.
             nu_eff = params["lame_nu"]
-            if p_rate == 0.0 and body.pose_blend < 0.5 and body.core_speed < 2.2:
+            if p_rate == 0.0 and not breakable_nails and body.pose_blend < 0.5 and body.core_speed < 2.2:
                 nu_boost = max(0.0, min(1.0, (2.2 - body.core_speed) / 1.2))
                 vol_drive = np.where(
                     J > np.float32(0.72),
@@ -4427,7 +4456,12 @@ class ToyBackend(PhysicsBackend):
             d_len * np.float32(params["joint_len"])
             + d_ang * np.float32(params["joint_ang"] * (1.0 - 0.85 * curl_flex))
         )
-        c_goal = centers[:n_p] + asset.bone_scatter @ corr
+        dc_bone = asset.bone_scatter @ corr
+        if pin_cluster_w is not None and not grabbed:
+            # A nail wins over inter-part shape recovery for the cluster(s) it holds,
+            # leaving light elastic tension so stretched limbs stay where the player pinned them.
+            dc_bone *= (np.float32(1.0) - np.float32(0.85) * pin_cluster_w)[:, None]
+        c_goal = centers[:n_p] + dc_bone
 
         # Fold cluster-graph traveling wave directly into c_goal (ZERO extra per-vertex matmul!)
         gamma = 2.302585 / max(0.08, params["ring_time"])
@@ -4466,6 +4500,12 @@ class ToyBackend(PhysicsBackend):
         goal_rhs[4 * n_p] = centers[n_p]
         goal_rhs[4 * n_p + 1 :] = M[n_p].T
         goal = asset.W_fused_presets[body.preset] @ goal_rhs
+        if pin_cluster_w is not None and not grabbed:
+            # Attenuate whole-body global rest-pose pull on nailed part clusters so pulled limbs
+            # keep their full local 3D shape at the nail instead of snapping back toward the torso.
+            goal_part = asset.W_part @ c_goal + asset.Wq_part_flat @ goal_rhs[n_p : 4 * n_p]
+            pin_v_w = asset.W_part @ pin_cluster_w
+            goal += (goal_part - goal) * (np.float32(0.88) * pin_v_w)[:, None]
 
         # 5. Smooth, critically-damped upright stance & balance (§9: stands proudly at rest,
         # never collapses under 1G gravity, NEVER pogo-sticks, and turns OFF when dazed/grabbed/airborne!)
