@@ -9,6 +9,7 @@ import {
   RANGE_SOUND,
   RangeContactGate,
   INTRO,
+  LAUNCHER_BACK_M,
   LAUNCHER_FRAC,
   aimFromDrag,
   causeLine,
@@ -38,21 +39,37 @@ const S1 = {
 };
 const S6 = { key: "s6", size: [36, 9], launch: [0, 4], pieces: [] };
 
-test("the launcher view is 9.6 m wide at 16:9 with the launcher at its place and the floor at the bottom", () => {
-  const f = stageFrames(S1, 3.2, 0, [9.6, 5.4], 16 / 9);
-  assert.equal(f.launcher.w, 9.6);
-  assert.ok(Math.abs(f.launcher.h - 5.4) < 1e-9);
+const VIEW = [6.8, 3.825];
+const TOP = 0.14; // the page's top band: 100 px of 720
+
+test("the launcher view is 6.8 m wide at 16:9 with the launcher at its place and the floor at the bottom", () => {
+  const f = stageFrames(S1, 3.2, 0, VIEW, 16 / 9, TOP);
+  assert.equal(f.launcher.w, 6.8);
+  assert.ok(Math.abs(f.launcher.h - 3.825) < 1e-9);
+  // Boop (0.39 m) stands about 74 px tall at 720p
+  const px = (0.39 / f.launcher.h) * 720;
+  assert.ok(px > 70 && px < 85, px);
   const left = f.launcher.cx - f.launcher.w / 2;
-  assert.ok(Math.abs((3.2 - left) / f.launcher.w - LAUNCHER_FRAC) < 1e-9);
+  const back = 3.2 - left;
+  assert.ok(back >= LAUNCHER_FRAC * f.launcher.w - 1e-9 && back >= LAUNCHER_BACK_M - 1e-9);
+  assert.ok(Math.abs(back - Math.max(LAUNCHER_FRAC * f.launcher.w, LAUNCHER_BACK_M)) < 1e-9);
   assert.ok(Math.abs(f.launcher.cy - f.launcher.h / 2 - -FOLLOW.floorMarginM) < 1e-9);
-  // The overview holds the whole rig
+  assert.ok(Math.abs(f.launcher.topM - TOP * f.launcher.h) < 1e-9);
+  // The overview holds the whole rig under the top band
   assert.ok(f.overview.cx - f.overview.w / 2 <= f.box.x0 && f.overview.cx + f.overview.w / 2 >= f.box.x1);
-  assert.ok(f.overview.cy + f.overview.h / 2 >= f.box.y1);
+  assert.ok(f.overview.cy + f.overview.h / 2 - f.overview.topM >= f.box.y1 - 1e-9);
 });
 
-test("a high launch ledge lifts the launcher view so the launcher shows", () => {
-  const f = stageFrames(S6, 3.2, 0, [9.6, 5.4], 16 / 9);
-  assert.ok(f.launcher.cy + f.launcher.h / 2 >= 4 + 1.2 - 1e-9);
+test("the cannon's breech shows: the launcher view keeps LAUNCHER_BACK_M on its left also on a narrow window", () => {
+  const f = stageFrames(S6, 3.2, 0, VIEW, 4 / 3, TOP);
+  assert.ok(3.2 - (f.launcher.cx - f.launcher.w / 2) >= LAUNCHER_BACK_M - 1e-9);
+  // The breech is 0.66 m behind Boop (at -0.35 m) and 0.27 m round: all of it inside the left edge
+  assert.ok(3.2 - 0.35 - 0.66 - 0.27 > f.launcher.cx - f.launcher.w / 2);
+});
+
+test("a high launch ledge lifts the launcher view so the launcher shows under the top band", () => {
+  const f = stageFrames(S6, 3.2, 0, VIEW, 16 / 9, TOP);
+  assert.ok(f.launcher.cy + f.launcher.h / 2 - f.launcher.topM >= 4 + 1.2 - 1e-9);
 });
 
 test("the follow is critically damped: no overshoot, and it settles", () => {
@@ -68,7 +85,7 @@ test("the follow is critically damped: no overshoot, and it settles", () => {
 });
 
 test("the camera keeps its size: a follow moves only the centre", () => {
-  const f = stageFrames(S1, 3.2, 0, [9.6, 5.4], 16 / 9);
+  const f = stageFrames(S1, 3.2, 0, VIEW, 16 / 9, TOP);
   const cam = new FollowCamera();
   cam.cut(f.launcher);
   for (let i = 0; i < 120; i++) {
@@ -80,7 +97,7 @@ test("the camera keeps its size: a follow moves only the centre", () => {
 });
 
 test("the follow target stays on the rig and never goes left of the launcher view", () => {
-  const f = stageFrames(S1, 3.2, 0, [9.6, 5.4], 16 / 9);
+  const f = stageFrames(S1, 3.2, 0, VIEW, 16 / 9, TOP);
   const [x0] = followTarget([-50, 0], f.launcher, f.box);
   assert.equal(x0, f.launcher.cx);
   const [x1] = followTarget([f.box.x1 - 1, 0], f.launcher, f.box);
@@ -92,7 +109,7 @@ test("the follow target stays on the rig and never goes left of the launcher vie
 });
 
 test("Boop comes first: over the rig's top or past its end he stays inside the view", () => {
-  const f = stageFrames(S1, 3.2, 0, [9.6, 5.4], 16 / 9);
+  const f = stageFrames(S1, 3.2, 0, VIEW, 16 / 9, TOP);
   for (const com of [
     [8, 30],
     [200, 1],
@@ -100,12 +117,12 @@ test("Boop comes first: over the rig's top or past its end he stays inside the v
   ]) {
     const [cx, cy] = followTarget(com, f.launcher, f.box);
     assert.ok(com[0] <= cx + f.launcher.w / 2 - FOLLOW.keepM + 1e-9);
-    assert.ok(com[1] <= cy + f.launcher.h / 2 - FOLLOW.keepTopM + 1e-9);
+    assert.ok(com[1] <= cy + f.launcher.h / 2 - f.launcher.topM - FOLLOW.keepTopM + 1e-9);
   }
 });
 
 test("a fast lob stays on the screen: the hard limit after the damped step", () => {
-  const f = stageFrames(S1, 3.2, 0, [9.6, 5.4], 16 / 9);
+  const f = stageFrames(S1, 3.2, 0, VIEW, 16 / 9, TOP);
   const cam = new FollowCamera();
   cam.cut(f.launcher);
   // 26 m/s at 82 deg, no drag: up about 34 m and down again
@@ -124,12 +141,52 @@ test("a fast lob stays on the screen: the hard limit after the damped step", () 
     assert.ok(Math.abs(x - cam.cx) <= cam.w / 2 - FOLLOW.insideM + 1e-9);
     // (the last step goes under the floor's level: the floor frame holds there)
     if (y > 0.1) assert.ok(y - cam.cy >= -(cam.h / 2 - FOLLOW.insideM) - 1e-9);
-    assert.ok(y - cam.cy <= cam.h / 2 - FOLLOW.insideTopM + 1e-9); // under the stage strip
+    assert.ok(y - cam.cy <= cam.h / 2 - cam.topM - FOLLOW.insideTopM + 1e-9); // under the top band
+  }
+});
+
+test("a fast flat cannon shot: Boop stays inside the frame with room in front of him", () => {
+  const S = { key: "s6", size: [60, 9], launch: [0, 0], pieces: [] };
+  const f = stageFrames(S, 3.2, 0, VIEW, 16 / 9, TOP);
+  for (const [v0, deg] of [
+    [30, 8],
+    [20, 30],
+    [12, 45],
+  ]) {
+    const cam = new FollowCamera();
+    cam.cut(f.launcher);
+    const vx = v0 * Math.cos((deg * Math.PI) / 180);
+    let vy = v0 * Math.sin((deg * Math.PI) / 180);
+    let x = 3.2;
+    let y = 0.6;
+    const lead = [0, 0];
+    let most = 0;
+    for (let i = 0; i < 240 && y > 0.2; i++) {
+      const dt = 1 / 60;
+      x += vx * dt;
+      y += vy * dt;
+      vy -= 9.81 * dt;
+      // The page's flow (client/src/range_mode.js): the smoothed lead, the damped follow, the hard limit
+      const k = 1 - Math.exp(-dt / FOLLOW.leadTauS);
+      lead[0] += (vx - lead[0]) * k;
+      lead[1] += (vy - lead[1]) * k;
+      const g = 2 / FOLLOW.omega;
+      const [tx, ty] = followTarget([x + g * lead[0], y + g * lead[1]], f.launcher, f.box);
+      cam.follow(tx, ty, dt);
+      cam.keepInside(x, y, f.launcher.cy, vx);
+      const fx = (x - (cam.cx - cam.w / 2)) / cam.w;
+      most = Math.max(most, fx);
+      assert.ok(fx >= FOLLOW.insideM / cam.w - 1e-9);
+      // In front of him: at least FOLLOW.frontS of his flight (or the cap)
+      const room = cam.cx + cam.w / 2 - x;
+      assert.ok(room >= Math.min(FOLLOW.insideM + FOLLOW.frontS * vx, FOLLOW.frontMaxFrac * cam.w) - 1e-9, `${v0} ${room}`);
+    }
+    assert.ok(most < 0.7, `${v0} m/s: Boop at ${most} of the width`);
   }
 });
 
 test("a flat landing does not pull the view under its floor frame", () => {
-  const f = stageFrames(S1, 3.2, 0, [9.6, 5.4], 16 / 9);
+  const f = stageFrames(S1, 3.2, 0, VIEW, 16 / 9, TOP);
   const cam = new FollowCamera();
   cam.cut(f.launcher);
   cam.keepInside(5, 0.03, f.launcher.cy); // Boop squashed flat: his centre 3 cm over the floor

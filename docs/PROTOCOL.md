@@ -884,7 +884,7 @@ physics are exactly as before.
 
 ```json
 "range": {
-  "open_x": 1.2, "rig_gap_m": 2.0, "stand_x_m": -0.35, "view_m": [9.6, 5.4],
+  "open_x": 1.2, "rig_gap_m": 2.0, "stand_x_m": -0.35, "view_m": [6.8, 3.825],
   "measures": ["distance_m", "max_height_m", "top_speed_mps", "air_time_s", "bounces", "peak_force_n"],
   "levels": [{"key": "s1", "name": "Cardboard Door", "goal_text": "Break the door. Stay whole.",
               "size": [12.0, 5.5], "launch": [0.0, 0.0],
@@ -1044,7 +1044,7 @@ as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
               "pay_rate": 10, "pay_first": 50, "pay_repeat": 5}, ...],
   "open": 2, "walls_broken": 1, "runs": 4, "last_fail": "weak_sling",
   "next": [{"key": "kneepads", "name": "Kneepads", "tier": "Foam Pads", "kind": "gear", "level": 1,
-            "now": "none", "next": "x1.6", "price": 45.0, "runs": 2, "text": "..."}, ...],
+            "now": "none", "next": "x1.6", "price": 55.0, "runs": 2, "text": "..."}, ...],
   "launcher_pick_from": 3, "material_from": 5, "fill": "air", "fills": [...],
   "last": {"run": 4, "lines": [{"kind": "first", "key": "s1", "text": "Cardboard Door: first clear", "cents": 5000}],
            "total_cents": 5000, "walls_before": 0, "money_cents": 5000},

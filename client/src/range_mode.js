@@ -92,7 +92,9 @@ box-shadow:0 2px 8px rgba(24,34,52,0.12);cursor:pointer;white-space:nowrap}
 .rg-btn kbd{font:700 11px/1 system-ui,sans-serif;opacity:0.7;margin-left:6px}
 .rg-enter{position:fixed;left:12px;z-index:14}
 .rg-strip{position:fixed;left:12px;right:12px;z-index:14;display:flex;align-items:center;gap:10px;pointer-events:none}
-.rg-strip[hidden],.rg-card[hidden],.rg-drawer[hidden],.rg-fade[hidden],.rg-group[hidden]{display:none}
+.rg-strip[hidden],.rg-card[hidden],.rg-drawer[hidden],.rg-fade[hidden],.rg-group[hidden],.rg-band[hidden]{display:none}
+.rg-band{position:fixed;left:0;right:0;top:0;z-index:9;pointer-events:none;background:#ece8de;
+border-bottom:1px solid rgba(24,34,52,0.16);box-shadow:0 2px 8px rgba(24,34,52,0.08)}
 .rg-stage{pointer-events:none;display:flex;flex-direction:column;padding:4px 12px;border-radius:12px;background:rgba(255,255,255,0.9);
 box-shadow:0 2px 8px rgba(24,34,52,0.1);color:#182234}
 .rg-stage b{font:800 15px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -101,7 +103,7 @@ box-shadow:0 2px 8px rgba(24,34,52,0.1);color:#182234}
 .rg-group .rg-btn{min-height:32px;padding:4px 12px;box-shadow:none}
 .rg-swatch{width:14px;height:14px;border-radius:50%;display:inline-block;margin-right:6px;vertical-align:-2px;border:1px solid rgba(0,0,0,0.2)}
 .rg-spacer{flex:1}
-.rg-card{position:fixed;right:16px;top:96px;z-index:20;width:min(420px,calc(100vw - 32px));
+.rg-card{position:fixed;right:16px;top:120px;z-index:20;width:min(340px,calc(100vw - 32px));
 box-sizing:border-box;padding:16px 18px;border-radius:16px;background:rgba(255,255,255,0.97);color:#111827;
 box-shadow:0 12px 40px rgba(17,24,39,0.25);font:500 14px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif}
 .rg-line{font:700 17px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif;margin:0 0 10px}
@@ -118,7 +120,9 @@ box-shadow:0 12px 40px rgba(17,24,39,0.25);font:500 14px/1.35 system-ui,-apple-s
 .rg-actions .rg-btn{flex:1;min-height:44px;font-size:16px}
 .rg-drawer{position:fixed;left:12px;z-index:21;display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:14px;
 background:rgba(255,255,255,0.97);box-shadow:0 8px 28px rgba(17,24,39,0.2)}
-.rg-fade{position:fixed;left:0;top:0;width:100vw;height:100vh;z-index:9;pointer-events:none}
+.rm-log.rg-log{z-index:16}
+.rm-log.rg-log div:nth-child(n+2){display:none}
+.rg-fade{position:fixed;left:0;top:0;width:100vw;height:100vh;z-index:8;pointer-events:none}
 `;
 
 function el(tag, cls, text) {
@@ -169,6 +173,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     overview: false,
     frames: null,
     framesKey: "",
+    topFrac: 0,
+    bandH: 0,
+    lastHitAt: null,
     aim: null,
     restAngle: 30,
     ghost: null,
@@ -252,19 +259,29 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
 
   const fade = el("canvas", "rg-fade");
   fade.hidden = true;
-  document.body.append(fade, enterBtn, strip, drawer, card);
+  // The solid band at the top: the page's bar and the strip sit on it, and the frames keep the
+  // rig and Boop under it (no control over the play space)
+  const band = el("div", "rg-band");
+  band.hidden = true;
+  document.body.append(fade, band, enterBtn, strip, drawer, card);
 
   // The money: the pill in the strip, motes from Boop to it, the log under it (client/src/range_money.js)
   const pill = mountMoneyPill(strip);
   pill.el.id = "range-money";
   pill.set(0);
   const motes = mountMotes({ target: () => pill.el, onLand: (big) => landPay(big) });
+  // The log sits in the top band (the bar's free middle, left of the sound and the settings): its
+  // newest line only, so no text hangs over the play space
   const sideLog = mountSideLog(document.body, {
     place: () => {
-      const r = pill.el.getBoundingClientRect();
-      return { right: Math.max(8, window.innerWidth - r.right), top: r.bottom + 6 };
+      const ac = document.querySelector(".hud-top .action-card");
+      const r = ac?.getBoundingClientRect();
+      if (r && r.width > 0) return { right: Math.max(8, window.innerWidth - r.left + 12), top: r.top + 0.5 * r.height - 9 };
+      const p = pill.el.getBoundingClientRect();
+      return { right: Math.max(8, window.innerWidth - p.left + 10), top: p.top + 0.5 * p.height - 9 };
     },
   });
+  sideLog.el.classList.add("rg-log");
   sideLog.show(false);
   let pillPending = false;
   function landPay(big) {
@@ -283,8 +300,15 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const top = document.querySelector(".hud-top");
     const topY = top ? Math.max(0, top.getBoundingClientRect().bottom) : 0;
     enterBtn.style.top = `${Math.round(topY + 10)}px`;
-    strip.style.top = `${Math.round(topY + 8)}px`;
-    drawer.style.top = `${Math.round(topY + 56)}px`;
+    strip.style.top = `${Math.round(topY + 6)}px`;
+    const stripH = strip.hidden ? 0 : strip.getBoundingClientRect().height;
+    const bandH = Math.round(topY + 6 + Math.max(36, stripH) + 6);
+    band.style.height = `${bandH}px`;
+    s.bandH = s.on ? bandH : 0;
+    const h = canvas.clientHeight || window.innerHeight;
+    s.topFrac = s.on ? Math.min(0.4, bandH / Math.max(1, h)) : 0;
+    drawer.style.top = `${bandH + 8}px`;
+    card.style.top = `${bandH + 12}px`;
   }
 
   // ---- Stage data --------------------------------------------------------------
@@ -304,11 +328,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   }
   function frames() {
     const row = levelRow();
-    const key = `${s.level}|${s.rigX}|${aspect().toFixed(4)}`;
+    const key = `${s.level}|${s.rigX}|${aspect().toFixed(4)}|${(s.topFrac || 0).toFixed(4)}`;
     if (!row) return null;
     if (key !== s.framesKey) {
       s.framesKey = key;
-      s.frames = stageFrames(row, s.rigX, rigY(), s.hello?.view_m || [9.6, 5.4], aspect());
+      s.frames = stageFrames(row, s.rigX, rigY(), s.hello?.view_m || [6.8, 3.825], aspect(), s.topFrac || 0);
     }
     return s.frames;
   }
@@ -457,7 +481,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const g = 2 / FOLLOW.omega;
       const [tx, ty] = followTarget([s.com[0] + g * s.lead[0], s.com[1] + g * s.lead[1]], f.launcher, f.box);
       cam.follow(tx, ty, dt);
-      cam.keepInside(s.com[0], s.com[1], f.box.y0 - FOLLOW.floorMarginM + 0.5 * cam.h);
+      cam.keepInside(s.com[0], s.com[1], f.box.y0 - FOLLOW.floorMarginM + 0.5 * cam.h, s.vel[0]);
     } else {
       s.lead = [0, 0];
       cam.cut(f.launcher);
@@ -592,11 +616,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const v = Array.isArray(ev.vec) ? ev.vec : [0, 0, 0];
     if (ev.a === EV.START) {
       view.clearLoads();
+      s.lastHitAt = null;
     } else if (ev.a === EV.HIT) {
       const pid = Math.round(v[0]);
       const met = v[1] > 0.5;
       const it = view.items.get(pid);
       const broke = view.hitGoal(pid, Number(v[2]) || 0, met, s.vel);
+      s.lastHitAt = [s.com[0], s.com[1]];
       if (it?.kind === "target") sound.bell(Number(ev.magnitude) || 0.5);
       else if (broke) sound.breakBarrier(it.mat);
     } else if (ev.a === EV.GAVE) {
@@ -647,9 +673,23 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     }
     if (card.hidden || s.cardFor !== s.lastRunId) {
       s.cardFor = s.lastRunId;
+      placeCard();
       card.hidden = false;
     }
     renderCard();
+  }
+
+  /** The card goes on the side away from Boop and from the goal he hit last (it never covers them). */
+  function placeCard() {
+    const W = window.innerWidth;
+    const cw = Math.min(340, W - 32);
+    const pts = [screenOf(s.com[0], s.com[1])];
+    if (s.lastHitAt) pts.push(screenOf(s.lastHitAt[0], s.lastHitAt[1]));
+    const cost = (x0) => pts.reduce((n, p) => n + (p.x > x0 - 60 && p.x < x0 + cw + 60 ? 1 : 0), 0);
+    const left = cost(16) < cost(W - 16 - cw);
+    card.style.left = left ? "16px" : "auto";
+    card.style.right = left ? "auto" : "16px";
+    card.dataset.side = left ? "left" : "right";
   }
 
   function cardNow() {
@@ -712,9 +752,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
 
   // ---- Strip, drawer -----------------------------------------------------------------
   function refreshUi() {
-    layout();
     enterBtn.hidden = s.on || !s.hello;
     strip.hidden = !s.on;
+    band.hidden = !s.on;
     sideLog.show(s.on);
     const row = levelRow();
     if (row) {
@@ -730,6 +770,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     matGroup.hidden = !(s.level + 1 >= matFrom);
     matBtns.forEach((b, i) => b.classList.toggle("on", s.preset === i));
     stagesBtn.hidden = s.levelsOpen <= 1;
+    layout();
   }
 
   function renderDrawer() {
@@ -1003,6 +1044,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     trackCom(dt);
     updateCamera(nowMs, dt);
     if (!s.aim) view.setAim(null);
+    view.holdBoop = s.phase === "room";
     const pos = state.interpPos && state.nVerts > 0 ? state.interpPos : null;
     view.update(dt, pos, s.com, true, cam.cx);
     scene._applyCamera();
@@ -1116,6 +1158,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         pill: pill.el.textContent,
         debris: view.debrisLive(),
         breaks: view.breaks || 0,
+        band: s.bandH,
+        cardRect: card.hidden ? null : (({ left, top, right, bottom }) => ({ left, top, right, bottom }))(card.getBoundingClientRect()),
+        bodyOffset: [view._offX || 0, view._offY || 0],
         boopPx: boopHeightPx(),
         boopScalePx: boopScalePx(),
         restH: s.restH || 0,

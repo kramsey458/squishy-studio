@@ -27,6 +27,10 @@ from . import range_levels as rl
 # Data. Change these, not the code.
 # ---------------------------------------------------------------------------
 
+# Prices (the grin check, 2026-12-07): Hard Hat $15 (was 30), Foam Pads $55 (was 45) and Spring Guards
+# $180 (was 190) put each buy 3 runs or fewer from the last one for the scripted new player
+# (tests/server/range_proof.py; it had two gaps of 4 runs). The pay is as it was: the no-farm rule
+# holds as before.
 # Kit: key -> name, unit, the backend boost that it sets, its kind ("launcher" or "gear"), the parts
 # that it covers (gear), tiers ((value, price $ or None), ...) from level 0, and the names of the tiers.
 # A price of None is not for sale: the Spring Cannon's first tier comes free with the clear of
@@ -46,13 +50,13 @@ KIT: dict[str, dict[str, Any]] = {
     },
     "helmet": {
         "name": "Helmet", "unit": "x", "boost": "range_gear_head", "kind": "gear", "parts": ("head",),
-        "tiers": ((1.0, 0.0), (1.6, 30.0), (2.4, 150.0)),
+        "tiers": ((1.0, 0.0), (1.6, 15.0), (2.4, 150.0)),
         "tier_names": ("", "Hard Hat", "Crash Helmet"),
         "text": "The head takes a harder hit.",
     },
     "kneepads": {
         "name": "Kneepads", "unit": "x", "boost": "range_gear_legs", "kind": "gear", "parts": ("leg_l", "leg_r"),
-        "tiers": ((1.0, 0.0), (1.6, 45.0), (2.4, 190.0)),
+        "tiers": ((1.0, 0.0), (1.6, 55.0), (2.4, 180.0)),
         "tier_names": ("", "Foam Pads", "Spring Guards"),
         "text": "The legs take a harder landing and a harder stretch.",
     },

@@ -262,11 +262,11 @@ def test_the_wallet_pays_a_run_and_sells_the_kit() -> None:
     w = RangeWallet()
     last = w.settle(_rec("s1", "weak", 0.5))
     assert last["total_cents"] == 500 and w.cents == 500  # $10 x 0.5
-    assert w.buy("helmet") == (False, "funds", {"range": "helmet", "level": 0, "price": 30.0, "money_cents": 500})
+    assert w.buy("helmet") == (False, "funds", {"range": "helmet", "level": 0, "price": 15.0, "money_cents": 500})
     w.settle(_rec("s1", "clear", 1.0))
     assert w.cents == 5500 and w.walls == 1 and w.last["lines"][0]["kind"] == "first"
     ok, err, res = w.buy("helmet")
-    assert ok and err is None and res["level"] == 1 and w.cents == 2500
+    assert ok and err is None and res["level"] == 1 and w.cents == 4000
     assert w.boosts()["range_gear_head"] == pytest.approx(1.6)
     assert not w.buy("nothing")[0]
     assert w.settle(_rec("s1", "weak", 0.5, dist=1.0))["total_cents"] == 0  # under 2 m: no pay
@@ -302,10 +302,10 @@ def test_the_room_pays_nothing_and_the_range_wallet_pays_its_runs() -> None:
     wallet = rig.p.core.scene_payload()["range"]["wallet"]
     assert wallet["money_cents"] == 5000 and wallet["walls_broken"] == 1
     r = rig.p.command({"cmd": "range_buy", "key": "helmet"})
-    assert r.get("ok", True) is not False and r["result"]["money_cents"] == 2000
+    assert r.get("ok", True) is not False and r["result"]["money_cents"] == 3500
     assert rig.rw.kit["range_gear_head"] == pytest.approx(1.6)
     r = rig.p.command({"cmd": "range_restore", "best": {}, "best_goal": {}, "wallet": {"format": "squishy-range-wallet", "version": 1, "cents": 99}})
-    assert r["result"]["wallet"] is True and r["result"]["money_cents"] == 2099
+    assert r["result"]["wallet"] is True and r["result"]["money_cents"] == 3599
 
 
 def test_the_room_limits_never_change_a_range_launch() -> None:

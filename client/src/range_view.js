@@ -146,15 +146,61 @@ export class RangeView {
     ground.receiveShadow = true;
     this.group.add(ground);
     this.ground = ground;
+    // The lane: a mat of 1 m boards in two tones with a seam, so that a slide or a roll shows its speed
+    const laneTex = (() => {
+      const c = makeCanvas(128, 8);
+      const g = c.getContext("2d");
+      g.fillStyle = "#ece7d8";
+      g.fillRect(0, 0, 128, 8);
+      g.fillStyle = "#e0d9c5";
+      g.fillRect(64, 0, 64, 8);
+      g.fillStyle = "#c9c0a8";
+      g.fillRect(0, 0, 2, 8);
+      const t = new THREE.CanvasTexture(c);
+      t.wrapS = THREE.RepeatWrapping;
+      t.repeat.set(200, 1); // 400 m: a repeat is 2 m
+      t.colorSpace = THREE.SRGBColorSpace;
+      return t;
+    })();
     const lane = new THREE.Mesh(
       new THREE.PlaneGeometry(400, DEPTH + 0.4),
-      new THREE.MeshStandardMaterial({ color: 0xe9e4d4, roughness: 0.9 })
+      new THREE.MeshStandardMaterial({ color: 0xffffff, map: laneTex, roughness: 0.9 })
     );
     lane.rotation.x = -Math.PI / 2;
     lane.position.set(150, floorY - 0.001, 0);
     lane.receiveShadow = true;
     this.group.add(lane);
     this.lane = lane;
+    // Bay posts behind the lane every 3 m, with a tick each metre of height and no numbers: a high
+    // lob shows its height, and a fast flight shows its speed as the posts pass
+    {
+      const postGeo = new THREE.BoxGeometry(0.06, 9, 0.06);
+      const tickGeo = new THREE.BoxGeometry(0.24, 0.03, 0.03);
+      const halfGeo = new THREE.BoxGeometry(0.12, 0.02, 0.02);
+      const posts = [];
+      for (let x = -30; x <= 330; x += 3) posts.push(x);
+      const z = -(0.5 * DEPTH + 0.9);
+      const pm = new THREE.InstancedMesh(postGeo, new THREE.MeshStandardMaterial({ color: 0xd2cbbb, roughness: 0.85 }), posts.length);
+      const tm = new THREE.InstancedMesh(tickGeo, new THREE.MeshStandardMaterial({ color: 0x8c8474, roughness: 0.85 }), posts.length * 8);
+      const hm = new THREE.InstancedMesh(halfGeo, new THREE.MeshStandardMaterial({ color: 0xa79f8e, roughness: 0.85 }), posts.length * 8);
+      const M = new THREE.Matrix4();
+      posts.forEach((x, i) => {
+        M.makeTranslation(x, floorY + 4.5, z);
+        pm.setMatrixAt(i, M);
+        for (let k = 0; k < 8; k++) {
+          M.makeTranslation(x, floorY + 1 + k, z + 0.04);
+          tm.setMatrixAt(i * 8 + k, M);
+          M.makeTranslation(x, floorY + 0.5 + k, z + 0.04);
+          hm.setMatrixAt(i * 8 + k, M);
+        }
+      });
+      for (const m of [pm, tm, hm]) {
+        m.instanceMatrix.needsUpdate = true;
+        m.frustumCulled = false;
+        this.group.add(m);
+      }
+      this.posts = pm;
+    }
     this.far = new THREE.Group();
     const far1 = new THREE.Mesh(hillGeometry(900, 26, 1.3), new THREE.MeshBasicMaterial({ color: 0xc4d6cc, fog: false }));
     far1.position.set(60, floorY - 2, -110);
@@ -183,7 +229,13 @@ export class RangeView {
       this.studio.scene.background = this._savedBg;
       this._savedBg = null;
     }
-    if (!on) this.clearFx();
+    if (!on) {
+      this.clearFx();
+      this._offX = 0;
+      this._offY = 0;
+      this.studio.setBodyRenderOffset?.(0, 0);
+      this.gearGroup.position.set(0, 0, 0);
+    }
   }
 
   configure(hello) {
@@ -535,12 +587,25 @@ export class RangeView {
       prong.rotation.x = z > 0 ? -0.35 : 0.35;
       sling.add(prong);
     }
-    const bandMat = new THREE.LineBasicMaterial({ color: LAUNCHER_TIER_COL[0] });
-    const bandGeo = new THREE.BufferGeometry();
-    bandGeo.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(9), 3));
-    this.band = new THREE.Line(bandGeo, bandMat);
-    this.band.frustumCulled = false;
-    sling.add(this.band);
+    // The band: two straps from the prong tips to a leather pouch that holds Boop at his back
+    // (_updateSling places them each frame: the pouch sits at his torso and draws him back with the pull)
+    const bandMat = new THREE.MeshStandardMaterial({ color: LAUNCHER_TIER_COL[0], roughness: 0.6 });
+    this.band = { material: bandMat };
+    this.straps = [-1, 1].map(() => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(1, 0.03, 0.03), bandMat);
+      sling.add(m);
+      return m;
+    });
+    this.pouch = new THREE.Mesh(
+      new THREE.BoxGeometry(0.05, 0.2, 0.22),
+      new THREE.MeshStandardMaterial({ color: 0x5b3a1e, roughness: 0.85 })
+    );
+    sling.add(this.pouch);
+    this._tmpA = new THREE.Vector3();
+    this._tmpB = new THREE.Vector3();
+    this._xAxis = new THREE.Vector3(1, 0, 0);
+    this.holdBoop = false; // Boop stands in the launcher (the page's phase is "room")
+    this._aimNow = { angleDeg: 30, pull: 0 };
     // Tier marks: a ring on the stem for each tier past the first (a buy shows at the next launch)
     this.slingMarks = [0.12, 0.26].map((y) => {
       const m = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.05, 0.1), new THREE.MeshStandardMaterial({ color: LAUNCHER_TIER_COL[1], roughness: 0.5 }));
@@ -687,14 +752,56 @@ export class RangeView {
     if (aim) this._setStub(this.aim, angle, pull);
     this.cannonPivot.rotation.z = (angle * Math.PI) / 180;
     this._setCharge(pull);
-    // The band: from the two prong tips to the pouch, pulled back against the aim
-    const a = (angle * Math.PI) / 180;
-    const back = 0.15 + 0.55 * pull;
-    const px = 0.05 - Math.cos(a) * back;
-    const py = 0.62 - Math.sin(a) * back;
-    const arr = this.band.geometry.attributes.position.array;
-    arr.set([0.05, 0.86, -0.2, px, py, 0, 0.05, 0.86, 0.2]);
-    this.band.geometry.attributes.position.needsUpdate = true;
+    // The band and the pouch follow in _updateSling (each frame, with Boop's torso)
+    this._aimNow = { angleDeg: angle, pull: Math.max(0, Math.min(1, pull)) };
+  }
+
+  /**
+   * The launcher holds Boop: while he stands in it, the sling's pouch sits at his back at torso
+   * height and the pull draws him back with it (and the cannon's plate draws him back in the
+   * trough). A render-only shift of his body: the server's body stays put until the launch, and
+   * the shift ends at the launch, so he snaps forward with the band.
+   */
+  _updateSling(has) {
+    const a = (this._aimNow.angleDeg * Math.PI) / 180;
+    const pull = this._aimNow.pull;
+    const dx = Math.cos(a);
+    const dy = Math.sin(a);
+    const hold = this.holdBoop && has;
+    const draw = hold ? (this.launcherName === "cannon" ? 0.3 : 0.26) * pull : 0;
+    const ox = -dx * draw;
+    const oy = -dy * draw;
+    if (ox !== this._offX || oy !== this._offY) {
+      this._offX = ox;
+      this._offY = oy;
+      this.studio.setBodyRenderOffset?.(ox, oy);
+      this.gearGroup.position.set(ox, oy, 0);
+    }
+    if (!this.sling.visible) return;
+    const L = this.launchers.position;
+    let px;
+    let py;
+    if (hold) {
+      // The torso's centre (part 1), moved with the draw, and the pouch at his back
+      const r = Math.max(0.08, this._radius[1] || 0.12);
+      px = this._cent[3] + ox - dx * r * 1.05 - L.x;
+      py = this._cent[4] + oy - dy * r * 1.05 - L.y;
+    } else {
+      px = 0.05 - dx * 0.12;
+      py = 0.7 - dy * 0.12;
+    }
+    this.pouch.position.set(px, py, 0);
+    this.pouch.rotation.set(0, 0, a);
+    for (let k = 0; k < 2; k++) {
+      const z = k === 0 ? -0.2 : 0.2;
+      const A = this._tmpA.set(0.05, 0.86, z);
+      const B = this._tmpB.set(px, py, z * 0.45);
+      const m = this.straps[k];
+      m.position.copy(A).add(B).multiplyScalar(0.5);
+      const len = A.distanceTo(B);
+      m.scale.set(Math.max(0.01, len), 1, 1);
+      m.quaternion.setFromUnitVectors(this._xAxis, B.sub(A).normalize());
+    }
   }
 
   /** The launcher's rest angle (the last aim), so it does not jump between launches. */
@@ -738,7 +845,7 @@ export class RangeView {
     this.warmSprites = [];
     for (let i = 0; i < 7; i++) {
       const sp = new THREE.Sprite(
-        new THREE.SpriteMaterial({ map: this.glow, color: 0xff7a1a, transparent: true, opacity: 0, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending })
+        new THREE.SpriteMaterial({ map: this.glow, color: 0xff7a1a, transparent: true, opacity: 0, depthWrite: false, depthTest: true, blending: THREE.AdditiveBlending })
       );
       sp.visible = false;
       sp.renderOrder = 6;
@@ -814,7 +921,7 @@ export class RangeView {
     // KO stars: three small sprites around the head
     this.stars = [0, 1, 2].map(() => {
       const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: this._starTexture(), transparent: true, depthWrite: false, depthTest: false }));
-      sp.scale.set(0.09, 0.09, 1);
+      sp.scale.set(0.18, 0.18, 1);
       sp.visible = false;
       sp.renderOrder = 8;
       this.group.add(sp);
@@ -991,11 +1098,12 @@ export class RangeView {
       const w = this.warm[i];
       sp.visible = Boolean(has) && w > 0.01;
       if (!sp.visible) continue;
-      sp.position.set(this._cent[3 * i], this._cent[3 * i + 1], this._cent[3 * i + 2] + 0.12);
-      const r = this._radius[i] * 2.6;
+      // A halo behind the part (the body hides its middle): his face and his squash stay clear
+      sp.position.set(this._cent[3 * i], this._cent[3 * i + 1], this._cent[3 * i + 2] - this._radius[i] * 1.1);
+      const r = this._radius[i] * 1.6;
       sp.scale.set(r, r, 1);
       sp.material.color.setRGB(1, 0.62 - 0.5 * w, 0.12 * (1 - w));
-      sp.material.opacity = 0.25 + 0.6 * w;
+      sp.material.opacity = 0.12 + 0.3 * w;
     }
     if (this.koT >= 0) {
       this.koT += dt;
@@ -1005,11 +1113,12 @@ export class RangeView {
         st.visible = on;
         if (!on) continue;
         const a = this.koT * 5 + (k * Math.PI * 2) / 3;
-        const r = this._radius[0] * 1.5;
-        st.position.set(this._cent[0] + Math.cos(a) * r, this._cent[1] + this._radius[0] * 1.2 + Math.sin(a) * r * 0.3, this._cent[2] + 0.1);
+        const r = this._radius[0] * 2.2;
+        st.position.set(this._cent[0] + Math.cos(a) * r, this._cent[1] + this._radius[0] * 1.5 + Math.sin(a) * r * 0.3, this._cent[2] + 0.15);
       }
       if (!on) this.koT = -1;
     }
+    this._updateSling(Boolean(has));
   }
 
   _measureRadius(pos, surf) {

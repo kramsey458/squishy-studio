@@ -1,6 +1,6 @@
 """Proof 1 of docs/RANGE.md section 9: the window, the fairness and the wallet, by script.
 
-Two parts (both by default):
+Three parts (all by default):
 
 ``stages``: on each stage, with the kit of its ``tests`` row (server/range_levels.py):
   - the ``weak`` launch fails safely (a weak result, no part gives out) and pays;
@@ -8,6 +8,10 @@ Two parts (both by default):
   - a sweep of the pull (0.30 to 1.00 in steps of 0.05) at the ``band`` launcher, angle and hold
     measures the band of pull that clears (the longest run of clears; target 0.20 or more);
   - the ``hard`` launch (with its own kit changes) gives a real knock-out or limb pop and pays.
+
+``materials``: on stages 5 and 6 (the swatches open on stage 5), each material (Jelly, Gummy,
+  Rubber, Dough) with the stage's kit: the clear launch and a band sweep in steps of 0.10. A
+  stage must clear with each material (a band of 0.20 or more, or the clear launch).
 
 ``player``: a scripted new player with no test hook: it buys with its own money from the run card.
   The plain rule:
@@ -27,7 +31,7 @@ Two parts (both by default):
   next are measured and printed too.
 
 Usage:
-  python tests/server/range_proof.py [--part stages|player|all] [--json out.json] [--quick]
+  python tests/server/range_proof.py [--part stages|materials|player|all] [--json out.json] [--quick]
 
 ``--quick``: a band sweep in steps of 0.10 (the fast test in tests/server/test_range.py uses it).
 Exit code 0 when every check holds.
@@ -174,6 +178,53 @@ def prove_stages(step: float, out: dict[str, Any]) -> bool:
             flush=True,
         )
         print("    sweep: " + " ".join(f"{p:.2f}:{r.split()[0]}" for p, r in sweep), flush=True)
+    return ok_all
+
+
+# ---------------------------------------------------------------------------
+# Part 1b: the materials (the swatches open on stage 5)
+# ---------------------------------------------------------------------------
+
+MATERIAL_NAMES = ("Jelly", "Gummy", "Rubber", "Dough")  # the presets 0..3 (client/src/range_mode.js)
+
+
+def prove_materials(step: float, out: dict[str, Any], stages: tuple[int, ...] = (4, 5)) -> bool:
+    """Each material on the stages where the swatches show: the clear launch and the band.
+
+    A stage must clear with each material at its band angle (a player who picks one is never
+    stuck): a band of at least BAND_TARGET with the stage's own kit, or the clear launch.
+    """
+    ok_all = True
+    rows = []
+    for i in stages:
+        row = rl.LEVELS[i]
+        tests = row["tests"]
+        kit = dict(tests["kit"])
+        for preset, name in enumerate(MATERIAL_NAMES):
+            t0 = time.time()
+            rig = StageRig()
+            rig.p.command({"cmd": "set_preset", "preset": preset})
+            rig.p.wait(0.2)
+            rig.stage(i, kit)
+            launcher, pull, ang, hold = tests["clear"][:4]
+            run = rig.launch(launcher, pull, ang, hold)
+            clear = _short(run)
+            launcher, band_ang, hold = tests["band"]
+            sweep: list[tuple[float, str]] = []
+            n = int(round((1.0 - PULL_LO) / step))
+            for k in range(n + 1):
+                pl = round(PULL_LO + k * step, 4)
+                rig.stage(i, kit)
+                sweep.append((pl, _short(rig.launch(launcher, pl, band_ang, hold))))
+            lo, hi, width = _band(sweep, step)
+            ok = width >= BAND_TARGET - 1e-9 or clear.startswith("clear")
+            ok_all = ok_all and ok
+            r = {"stage": row["key"], "material": name, "clear": clear, "band": [lo, hi, width], "sweep": sweep,
+                 "ok": ok, "seconds": round(time.time() - t0, 1)}
+            rows.append(r)
+            print(f"{row['key']} {name:7s} clear launch {clear:24s} band {lo:.2f}-{hi:.2f} = {width:.2f} "
+                  f"{'ok' if ok else 'STUCK'} | " + " ".join(f"{p:.2f}:{x.split()[0]}" for p, x in sweep), flush=True)
+    out["materials"] = rows
     return ok_all
 
 
@@ -359,7 +410,7 @@ def _stuck_check(eco: Any, row: dict[str, Any]) -> dict[str, Any]:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--part", default="all", choices=("stages", "player", "all"))
+    ap.add_argument("--part", default="all", choices=("stages", "materials", "player", "all"))
     ap.add_argument("--json", default="")
     ap.add_argument("--quick", action="store_true")
     args = ap.parse_args()
@@ -367,6 +418,8 @@ def main() -> int:
     ok = True
     if args.part in ("stages", "all"):
         ok = prove_stages(0.10 if args.quick else 0.05, out) and ok
+    if args.part in ("materials", "all"):
+        ok = prove_materials(0.10, out) and ok
     if args.part in ("player", "all"):
         ok = play(out) and ok
     out["ok"] = ok

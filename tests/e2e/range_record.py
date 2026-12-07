@@ -11,6 +11,10 @@ picture and the sound into one MP4 and cuts the page's load.
 The headless browser renders with SwiftShader on the CPU, and the video is the browser's screen
 cast: its frame rate is lower than a GPU's. The sound is the real mix of the page.
 
+The sound check: the sound engine logs each sound that starts (the contact sounds and the Range's
+own). The report gives the starts in each second of the recording and the most in any one second
+(the sound budget: at most 6), by kind.
+
 Usage:
     python tests/e2e/range_record.py [--port 8792] [--out tests/e2e/out/range_record]
 Needs ffmpeg on the PATH. Writes range_record.mp4 and a timeline (timeline.json) in --out.
@@ -35,6 +39,26 @@ sys.path.insert(0, str(REPO_ROOT))
 from server import range_levels as rl  # noqa: E402
 
 SIZE = (1280, 720)
+MAX_STARTS_PER_S = 6  # the sound budget of the sound engine (client/src/audio.js SOUND_BUDGET)
+
+
+def sound_report(log: list[dict[str, Any]], t0: float, length: float) -> dict[str, Any]:
+    """Starts in each second from ``t0`` (the audio clock), the most in any 1 s window, by kind."""
+    ts = sorted(float(e["t"]) - t0 for e in log if 0.0 <= float(e["t"]) - t0 <= length)
+    kinds: dict[str, int] = {}
+    for e in log:
+        if 0.0 <= float(e["t"]) - t0 <= length:
+            kinds[e["kind"]] = kinds.get(e["kind"], 0) + 1
+    bins = [0] * (int(length) + 1)
+    for t in ts:
+        bins[min(len(bins) - 1, int(t))] += 1
+    most = 0
+    j = 0
+    for i, t in enumerate(ts):
+        while ts[j] <= t - 1.0:
+            j += 1
+        most = max(most, i - j + 1)
+    return {"total": len(ts), "per_second": bins, "most_in_any_1s": most, "by_kind": dict(sorted(kinds.items()))}
 
 
 class Player:
@@ -160,6 +184,7 @@ def main() -> int:
             time.sleep(0.5)
             audio_t0_ms = pg.evaluate("() => window.__squishyRange.startAudioRecording()")
             P = Player(pg, time.time())
+            sound_t0 = float(pg.evaluate("() => window.__squishyRange.soundStarts().now") or 0.0)
             start = time.time()
             P.mark("the Range")
             pg.click("#btn-range")
@@ -223,6 +248,7 @@ def main() -> int:
             P.run("stage 6, the Big Wall", cpull, cang)
             time.sleep(1.0)
             end = time.time()
+            starts = pg.evaluate("() => window.__squishyRange.soundStarts()")
             b64 = pg.evaluate("() => window.__squishyRange.stopAudioRecording()")
             ctx.close()  # writes the video
             browser.close()
@@ -253,12 +279,17 @@ def main() -> int:
         cmd += ["-map", "1:a:0", "-c:a", "aac", "-b:a", "160k"]
     cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", "-r", "30", str(mp4)]
     subprocess.run(cmd, check=True)
-    timeline = {"length_s": round(length, 2), "sound": bool(b64), "console_errors": errs, "events": P.timeline}
+    snd = sound_report(starts.get("log") or [], sound_t0, length)
+    timeline = {"length_s": round(length, 2), "sound": bool(b64), "console_errors": errs, "sound_starts": snd, "events": P.timeline}
     (out / "timeline.json").write_text(json.dumps(timeline, indent=1), encoding="utf-8")
     print(f"recording: {mp4} ({length:.1f} s, sound {'yes' if b64 else 'no'}, console errors {len(errs)})")
     for e in P.timeline:
         print(f"  {e['t']:6.2f} s  {e['what']}")
-    return 0 if 60.0 <= length <= 90.0 and b64 and not errs else 1
+    print(f"sound starts: {snd['total']} in {length:.0f} s; most in any 1 s: {snd['most_in_any_1s']} "
+          f"(budget {MAX_STARTS_PER_S}); by kind {snd['by_kind']}")
+    print("  per second: " + " ".join(str(n) for n in snd["per_second"]))
+    sound_ok = snd["most_in_any_1s"] <= MAX_STARTS_PER_S
+    return 0 if 60.0 <= length <= 90.0 and b64 and not errs and sound_ok else 1
 
 
 if __name__ == "__main__":

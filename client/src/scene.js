@@ -3063,6 +3063,13 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     ];
   }
 
+  /** A render-only shift of Boop's body and faces (the Range: the launcher draws him back while aiming). */
+  setBodyRenderOffset(dx = 0, dy = 0) {
+    for (const o of [this.skinMesh, this.interiorMesh, this.phongSkinMesh, this.faceGroup]) {
+      if (o) o.position.set(dx, dy, 0);
+    }
+  }
+
   projectToScreen(x, y, z) {
     const rect = this.canvas.getBoundingClientRect();
     _vA.set(x, y, z).project(this.camera);

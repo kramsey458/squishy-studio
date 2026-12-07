@@ -2,7 +2,9 @@
  * The Range's page logic with no three.js and no DOM (docs/RANGE.md section 8), so node tests
  * can run it (tests/e2e/test_range_logic.mjs).
  *
- * - Frames: the still overview of a whole rig, and the still launcher view (9.6 x 5.4 m, dv).
+ * - Frames: the still overview of a whole rig, and the still launcher view (6.8 m wide at 16:9,
+ *   so that Boop stands about 74 px tall at 720p). A solid band at the top of the screen holds the
+ *   page's controls: the frames keep the rig and Boop under it (``topFrac``).
  * - The flight camera: it follows Boop in x and y with a critically damped spring. It never
  *   shakes, rolls, zooms or pans on its own: the view keeps its size, only its centre moves.
  * - The stage intro: a still frame of the whole rig for 1.0 s, then a 0.25 s cross-fade to the
@@ -15,20 +17,25 @@
 export const INTRO = Object.freeze({ stillS: 1.0, fadeS: 0.25 });
 export const FOLLOW = Object.freeze({
   omega: 5.0, // rad/s: the critically damped follow of the flight camera
-  leadTauS: 0.3, // s: the smoothing of Boop's speed for the lead (the target leads him by 2 v / omega)
+  leadTauS: 0.15, // s: the smoothing of Boop's speed for the lead (the target leads him by 2 v / omega)
   aimFracX: 0.4, // Boop sits at this part of the view width from the left when the camera follows
-  topFrac: 0.68, // the camera rises when Boop goes above this part of the view height
+  topFrac: 0.68, // the camera rises when Boop goes above this part of the height under the top band
   floorMarginM: 0.35, // the floor sits this far above the bottom of the view
   keepM: 0.8, // Boop stays at least this far inside the right edge, also past the rig
-  keepTopM: 1.4, // and this far under the top edge (the stage strip covers the top 96 px)
+  frontS: 0.07, // s: on a fast shot the hard limit keeps this many seconds of his flight in front of him
+  frontMaxFrac: 0.4, // and at most this part of the view width
+  keepTopM: 0.75, // and this far under the top band
   insideM: 0.4, // a hard limit after the damped step: Boop's centre never comes nearer an edge
-  insideTopM: 1.0, // the hard limit at the top: under the stage strip (0.72 m at 720p) with Boop's half height
+  insideTopM: 0.35, // the hard limit under the top band: his half height and a little
 });
 export const AIM = Object.freeze({
   dragFullFrac: 0.22, // a drag of this part of the view width is a full pull
   grabRadiusM: 0.9, // a press within this distance of the launcher grabs it
 });
-export const LAUNCHER_FRAC = 0.14; // the launcher sits at this part of the view width from the left
+export const LAUNCHER_FRAC = 0.2; // the launcher sits at this part of the view width from the left
+// The Spring Cannon behind the launcher's x = 0: Boop stands at -0.35 m, the breech is 0.66 m behind
+// him and its rim 0.27 m round, with a margin: the launcher view keeps this much on its left.
+export const LAUNCHER_BACK_M = 1.35;
 export const WARM = Object.freeze({ from: 0.5, sparkFrom: 0.75 });
 export const GHOST = Object.freeze({ lengthM: 1.5 });
 /**
@@ -70,31 +77,37 @@ export function rigBox(level, rigX, rigY) {
   return { x0: rigX + x0, x1: rigX + x1, y0: rigY, y1: rigY + y1 };
 }
 
-/** A view: centre and size in metres at Boop's plane. ``aspect`` = width / height of the canvas. */
-function view(cx, cy, w, aspect) {
-  return { cx, cy, w, h: w / aspect };
+/** A view: centre and size in metres at Boop's plane, and the height under the top band (topM). */
+function view(cx, cy, w, aspect, topFrac) {
+  const h = w / aspect;
+  return { cx, cy, w, h, topM: topFrac * h };
 }
 
 /**
- * The still frames of a stage.
- * - overview: the whole rig with a small margin.
- * - launcher: viewM[0] wide (9.6 m dv), the launcher at LAUNCHER_FRAC of the width, the floor
- *   FOLLOW.floorMarginM above the bottom; a high ledge lifts the view so the launcher shows.
+ * The still frames of a stage. ``aspect``: width / height of the canvas; ``topFrac``: the part of
+ * the canvas height under the page's top band (the frames keep the rig and Boop under it).
+ * - overview: the whole rig with a small margin, under the band.
+ * - launcher: viewM[0] wide, the launcher at LAUNCHER_FRAC of the width (at least LAUNCHER_BACK_M
+ *   from the left edge: the cannon's breech shows), the floor FOLLOW.floorMarginM above the
+ *   bottom; a high ledge lifts the view so the launcher shows under the band.
  */
-export function stageFrames(level, rigX, rigY, viewM, aspect) {
+export function stageFrames(level, rigX, rigY, viewM, aspect, topFrac = 0) {
   const a = aspect > 0.2 ? aspect : 16 / 9;
+  const tf = clamp(Number(topFrac) || 0, 0, 0.4);
   const box = rigBox(level, rigX, rigY);
   const bw = box.x1 - box.x0 + 1.0;
   const bh = box.y1 - box.y0 + 0.9;
-  const ow = Math.max(bw, bh * a);
-  const overview = view(0.5 * (box.x0 + box.x1), box.y0 - 0.35 + 0.5 * (ow / a), ow, a);
-  const vw = Number(viewM?.[0]) || 9.6;
+  const ow = Math.max(bw, (bh * a) / (1 - tf));
+  const overview = view(0.5 * (box.x0 + box.x1), box.y0 - 0.35 + 0.5 * (ow / a), ow, a, tf);
+  const vw = Number(viewM?.[0]) || 6.8;
   const vh = vw / a;
+  const topM = tf * vh;
   const lx = rigX + Number(level?.launch?.[0] ?? 0);
   const ly = rigY + Number(level?.launch?.[1] ?? 0);
   let cy = rigY - FOLLOW.floorMarginM + 0.5 * vh;
-  if (ly + 1.2 > cy + 0.5 * vh) cy = ly + 1.2 - 0.5 * vh;
-  const launcher = view(lx + (0.5 - LAUNCHER_FRAC) * vw, cy, vw, a);
+  if (ly + 1.2 > cy + 0.5 * vh - topM) cy = ly + 1.2 + topM - 0.5 * vh;
+  const back = Math.max(LAUNCHER_FRAC * vw, LAUNCHER_BACK_M);
+  const launcher = view(lx - back + 0.5 * vw, cy, vw, a, tf);
   return { overview, launcher, box };
 }
 
@@ -119,14 +132,15 @@ export function stepDamped(x, v, target, omega, dt) {
 export function followTarget(com, home, box) {
   const w = home.w;
   const h = home.h;
+  const topM = Number(home.topM) || 0;
   let cx = com[0] + (0.5 - FOLLOW.aimFracX) * w;
   const floorCy = box.y0 - FOLLOW.floorMarginM + 0.5 * h;
-  const top = floorCy - 0.5 * h + FOLLOW.topFrac * h;
+  const top = floorCy - 0.5 * h + FOLLOW.topFrac * (h - topM);
   let cy = com[1] > top ? floorCy + (com[1] - top) : floorCy;
   cx = clamp(cx, home.cx, Math.max(home.cx, box.x1 + 0.5 - 0.5 * w));
-  cy = clamp(cy, floorCy, Math.max(floorCy, box.y1 + 0.6 - 0.5 * h));
+  cy = clamp(cy, floorCy, Math.max(floorCy, box.y1 + 0.6 + topM - 0.5 * h));
   cx = Math.max(cx, com[0] - 0.5 * w + FOLLOW.keepM);
-  cy = Math.max(cy, com[1] - 0.5 * h + FOLLOW.keepTopM);
+  cy = Math.max(cy, com[1] - 0.5 * h + topM + FOLLOW.keepTopM);
   return [cx, cy];
 }
 
@@ -137,8 +151,9 @@ export class FollowCamera {
     this.cy = 0;
     this.vx = 0;
     this.vy = 0;
-    this.w = 9.6;
-    this.h = 5.4;
+    this.w = 6.8;
+    this.h = 3.825;
+    this.topM = 0;
   }
 
   /** A cut to a still frame (a new stage, Again, the overview). */
@@ -147,6 +162,7 @@ export class FollowCamera {
     this.cy = frame.cy;
     this.w = frame.w;
     this.h = frame.h;
+    this.topM = Number(frame.topM) || 0;
     this.vx = 0;
     this.vy = 0;
   }
@@ -159,22 +175,32 @@ export class FollowCamera {
 
   /**
    * After the damped step: move the centre just enough that the point (Boop's centre) is ``m``
-   * inside each edge (``mTop`` at the top, under the stage strip). The damped follow lags a very fast launch or fall; this keeps Boop on the
-   * screen. It moves with Boop, in his direction, so it adds no shake. It never takes the centre
-   * below ``minCy`` (the floor frame: Boop on the floor shows there, also when he lands flat).
+   * inside each edge (``mTop`` under the top band at the top). The damped follow lags a very fast
+   * launch or fall; this keeps Boop on the screen. On a fast shot (``vx``, m/s) the edge in front
+   * of him keeps FOLLOW.frontS of his flight free, so that he never runs at the edge. When the
+   * limit holds, the follow takes his speed, so that it goes on smoothly from there. It moves with
+   * Boop, in his direction, so it adds no shake. It never takes the centre below ``minCy`` (the
+   * floor frame: Boop on the floor shows there, also when he lands flat).
    */
-  keepInside(px, py, minCy = -Infinity, m = FOLLOW.insideM, mTop = FOLLOW.insideTopM) {
-    const hx = 0.5 * this.w - m;
+  keepInside(px, py, minCy = -Infinity, vx = 0, m = FOLLOW.insideM, mTop = this.topM + FOLLOW.insideTopM) {
+    const front = (v) => clamp(m + FOLLOW.frontS * Math.max(0, v), m, Math.max(m, FOLLOW.frontMaxFrac * this.w));
+    const hr = 0.5 * this.w - front(vx);
+    const hl = 0.5 * this.w - front(-vx);
     const hy = 0.5 * this.h - m;
     const ht = 0.5 * this.h - mTop;
-    if (px > this.cx + hx) this.cx = px - hx;
-    else if (px < this.cx - hx) this.cx = px + hx;
+    if (px > this.cx + hr) {
+      this.cx = px - hr;
+      this.vx = Math.max(this.vx, vx);
+    } else if (px < this.cx - hl) {
+      this.cx = px + hl;
+      this.vx = Math.min(this.vx, vx);
+    }
     if (py > this.cy + ht) this.cy = py - ht;
     else if (py < this.cy - hy) this.cy = Math.max(py + hy, Math.min(this.cy, minCy));
   }
 
   get frame() {
-    return { cx: this.cx, cy: this.cy, w: this.w, h: this.h };
+    return { cx: this.cx, cy: this.cy, w: this.w, h: this.h, topM: this.topM };
   }
 }
 

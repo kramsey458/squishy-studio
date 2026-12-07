@@ -24,6 +24,10 @@ Checks (each one PASS or FAIL in the report):
               and no shake in the follow (no two turns of direction on one axis in 0.25 s)
   buys_show   each buy shows at the next launch: gear on Boop, a launcher's tier marks
   ghost       the ghost of the last pull shows on a retry, in the colour of the last result
+  debris      each barrier break throws debris (18 to 24 chunks a break, seen live in flight)
+  frame       the grin check: the controls sit on the solid top band, the launcher and Boop under
+              it, the Spring Cannon's breech inside the left edge, Boop about 70 to 85 px tall
+              standing at 720p (its share of the height), and the run card never over Boop
 
 The headless browser renders with SwiftShader on the CPU: its frame rate is not the frame rate
 on a GPU. The report says so. Run on a quiet machine.
@@ -51,7 +55,9 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from server import range_levels as rl  # noqa: E402
 
-MIN_BOOP_PX = 48.0
+MIN_BOOP_PX = 66.0  # his standing height at the camera's scale in flight (about 74 px at 720p)
+BOOP_STAND_PX_720 = (70.0, 85.0)  # standing at the launcher, at 720p (the grin check)
+BREECH_BACK_M = 0.35 + 0.66 + 0.27  # Boop's stand, the cannon's breech and its rim behind the launcher
 SHAKE_WINDOW_S = 0.25
 FPS_TARGET = 60.0
 
@@ -59,7 +65,7 @@ FPS_TARGET = 60.0
 TEXT_CHECK_JS = r"""
 () => {
   const W = innerWidth, H = innerHeight;
-  const tops = [document.querySelector("header.hud-top"), document.querySelector(".rg-strip")]
+  const tops = [document.querySelector("header.hud-top"), document.querySelector(".rg-strip"), document.querySelector(".rg-band")]
     .filter((e) => e && e.getClientRects().length)
     .map((e) => e.getBoundingClientRect().bottom);
   const top = tops.length ? Math.max(...tops) : 0;
@@ -98,7 +104,7 @@ TEXT_CHECK_JS = r"""
 # Boop's centre on the screen, the canvas size, and the bottom of the top bar and the strip.
 IN_VIEW_JS = r"""
 () => {
-  const tops = [document.querySelector("header.hud-top"), document.querySelector(".rg-strip")]
+  const tops = [document.querySelector("header.hud-top"), document.querySelector(".rg-strip"), document.querySelector(".rg-band")]
     .filter((e) => e && e.getClientRects().length)
     .map((e) => e.getBoundingClientRect().bottom);
   return [window.__squishyRange.screenPoints().boop, innerWidth, innerHeight, tops.length ? Math.max(...tops) : 0];
@@ -139,6 +145,8 @@ class Proof:
         self.buys: list[dict[str, Any]] = []
         self.ghosts: list[dict[str, Any]] = []
         self.shots: list[str] = []
+        self.debris_rows: list[dict[str, Any]] = []
+        self.frame_rows: list[dict[str, Any]] = []
 
     # ---- page helpers ---------------------------------------------------------------
     def st(self) -> dict[str, Any]:
@@ -191,7 +199,31 @@ class Proof:
             s = self.wait(lambda s: s["intro"] == "done", 5, "the intro's end")
         time.sleep(0.5)
         self.text_check(where)
-        return self.st()
+        s = self.st()
+        self.frame_at_launcher(where, s)
+        return s
+
+    def frame_at_launcher(self, where: str, s: dict[str, Any]) -> None:
+        """The grin check's frame: band, launcher and Boop under it, the breech inside, his size."""
+        pts = self.pg.evaluate("() => window.__squishyRange.screenPoints()")
+        W, H = self.pg.evaluate("() => [innerWidth, innerHeight]")
+        band = float(s.get("band") or 0)
+        pxm = W / float(s["frame"]["w"])
+        lx = float(pts["launcher"]["x"])
+        row = {
+            "where": where,
+            "band_px": round(band),
+            "launcher": [round(lx), round(float(pts["launcher"]["y"]))],
+            "breech_x_px": round(lx - BREECH_BACK_M * pxm),
+            "boop_y_px": round(float(pts["boop"]["y"])),
+            "standing_px": round(float(s.get("boopScalePx") or 0), 1),
+        }
+        ok = band > 0 and row["breech_x_px"] >= 0 and row["boop_y_px"] > band and float(pts["launcher"]["y"]) > band
+        if H == 720:
+            lo, hi = BOOP_STAND_PX_720
+            ok = ok and lo <= row["standing_px"] <= hi
+        row["ok"] = ok
+        self.frame_rows.append(row)
 
     def fly(self, where: str, pull: float | None = None, angle: float | None = None, drag: tuple[float, float] | None = None) -> dict[str, Any]:
         """One launch (the test hook, or a real mouse drag), the follow until the card shows."""
@@ -214,8 +246,11 @@ class Proof:
         t0 = time.monotonic()
         fps_done = False
         shots = 0
+        b0 = int(self.st().get("breaks") or 0)
+        debris_most = 0
         while True:
             s = self.st()
+            debris_most = max(debris_most, int(s.get("debris") or 0))
             if s["phase"] == "flight":
                 self.flight_scale_px.append(s["boopScalePx"])
                 self.flight_box_px.append(s["boopPx"])
@@ -238,7 +273,18 @@ class Proof:
         self.samples.extend(self.pg.evaluate("() => window.__squishyRange.stopSampling()"))
         time.sleep(0.3)
         self.shot(f"{where}_card")
-        return self.st()
+        s = self.st()
+        broke = int(s.get("breaks") or 0) - b0
+        if broke > 0:
+            ok = debris_most >= 18
+            self.debris_rows.append({"where": where, "breaks": broke, "debris_live_most": debris_most, "ok": ok})
+        # The card never covers Boop
+        cr = s.get("cardRect")
+        if cr:
+            bp = self.pg.evaluate("() => window.__squishyRange.screenPoints().boop")
+            over = cr["left"] - 10 <= bp["x"] <= cr["right"] + 10 and cr["top"] - 10 <= bp["y"] <= cr["bottom"] + 10
+            self.frame_rows.append({"where": f"{where} card", "card": [round(cr["left"]), round(cr["right"])], "boop": [round(bp["x"]), round(bp["y"])], "ok": not over})
+        return s
 
     def again(self, where: str, expect_ghost: str) -> None:
         self.pg.click("#btn-range-again")
@@ -468,6 +514,8 @@ def judge(P: Proof, errs: list[str], renderer: Any, standing_px: float) -> dict[
 
     checks["buys_show"] = {"ok": bool(P.buys) and all(b["ok"] for b in P.buys), "rows": P.buys}
     checks["ghost"] = {"ok": bool(P.ghosts) and all(g["ok"] for g in P.ghosts), "rows": P.ghosts}
+    checks["debris"] = {"ok": bool(P.debris_rows) and all(r["ok"] for r in P.debris_rows), "rows": P.debris_rows}
+    checks["frame"] = {"ok": bool(P.frame_rows) and all(r["ok"] for r in P.frame_rows), "rows": P.frame_rows}
     ok = all(c["ok"] for c in checks.values())
     return {"ok": ok, "checks": checks, "notes": P.notes, "shots": P.shots, "renderer": renderer, "camera_samples": P.samples}
 

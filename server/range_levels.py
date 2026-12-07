@@ -77,7 +77,7 @@ PART_LIMIT_JKG: dict[str, float] = {
 TEAR_LIMIT: dict[str, float] = {"arm_l": 3.4, "arm_r": 3.4, "leg_l": 3.0, "leg_r": 3.0}
 
 RIG_GAP_M = 2.0  # from the room's open wall to the rig's x = 0
-VIEW_M = (9.6, 5.4)  # the play view (dv): Boop 0.40 m is 53 px tall at 720p
+VIEW_M = (6.8, 3.825)  # the play view at 16:9: Boop 0.39 m stands about 74 px tall at 720p (the grin check)
 STAND_X_M = -0.35  # Boop stands this far behind the launcher's x = 0
 
 LEVELS: tuple[dict[str, Any], ...] = (
