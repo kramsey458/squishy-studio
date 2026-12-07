@@ -5418,6 +5418,8 @@ class ToyBackend(PhysicsBackend):
         return VertexAttrMsg(topo_epoch=self._topo_epoch, attrs=attrs)
 
     def range_hello(self) -> dict[str, Any]:
+        if getattr(self, "_asset", None) is not None:
+            self._range.bind_asset(self._asset)  # the part of each surface vertex (the client's gear)
         return self._range.hello()
 
     def range_scene(self) -> dict[str, Any]:

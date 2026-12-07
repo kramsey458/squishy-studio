@@ -72,7 +72,10 @@ LAUNCHER_PICK_FROM = 3
 MATERIAL_FROM = 5
 
 # Pay rules (docs/RANGE.md section 7)
-SHARE_MIN = 0.25  # a failed run that left the launcher pays at least this share
+# A failed run that left the launcher pays at least this share. RANGE.md section 7 gives 0.25, but its
+# rule "a failed try on the newest stage always pays more than a repeat of an old one" then fails on
+# every stage (stage 2: 0.25 x $16 = $4 < $5, the repeat of stage 1). 0.4 keeps the rule on all six.
+SHARE_MIN = 0.4
 VOID_RUN_M = 2.0  # a run shorter than this pays nothing
 REPEAT_FAIL_SHARE = 0.5  # a failed run on a cleared stage pays this part of its repeat prize
 
@@ -81,9 +84,12 @@ FILLS: dict[str, dict[str, Any]] = {
     "air": {"name": "Air", "mass": 1.0, "opens": 0},
 }
 
-# The kit that answers a run that failed for each reason (the run card offers it first).
+# The kit that answers a run that failed for each reason (the run card offers it first). A weak run's
+# answer is the launcher that it used ("weak_sling", "weak_cannon").
 ANSWER: dict[str, tuple[str, ...]] = {
     "weak": ("sling", "cannon"),
+    "weak_sling": ("sling",),
+    "weak_cannon": ("cannon",),
     "head": ("helmet",),
     "torso": ("chestpad",),
     "pelvis": ("chestpad",),
@@ -153,12 +159,19 @@ def format_value(key: str, v: float) -> str:
 
 
 def next_buys(
-    levels: Mapping[str, int], money: float, pay_per_run: float, n: int = 2, *, answer: tuple[str, ...] = ()
+    levels: Mapping[str, int],
+    money: float,
+    pay_per_run: float,
+    n: int = 2,
+    *,
+    answer: tuple[str, ...] = (),
+    used: str = "",
 ) -> list[dict[str, Any]]:
     """The next ``n`` buys: what the card offers (the first one is its one click).
 
     ``answer``: the kit that answers the last run's failure comes first when the wallet holds its
-    price, then the cheapest.
+    price, then the cheapest. ``used``: the launcher of the last run; the other launcher comes after
+    the gear and this launcher (a Sling buy does not help a cannon stage).
     """
     rows = []
     for key, row in KIT.items():
@@ -182,7 +195,13 @@ def next_buys(
             }
         )
     rank = {k: i for i, k in enumerate(answer)}
-    rows.sort(key=lambda r: (rank.get(r["key"], len(rank)) if r["price"] <= money else len(rank), r["price"], r["key"]))
+
+    def order(r: dict[str, Any]) -> tuple[int, int, float, str]:
+        first = rank.get(r["key"], len(rank)) if r["price"] <= money else len(rank)
+        other = 1 if used and r["kind"] == "launcher" and r["key"] != used else 0
+        return first, other, r["price"], r["key"]
+
+    rows.sort(key=order)
     return rows[:n]
 
 
@@ -264,7 +283,8 @@ class RangeProgress:
     cleared: dict[str, int] = field(default_factory=dict)  # stage key -> clears
     runs: int = 0  # every launch on the Range (the one score: launches for the whole track)
     last_pay: float = 0.0  # the pay of the last run
-    last_fail: str = ""  # why the last run failed ("weak" or the part that gave out); not saved
+    last_fail: str = ""  # why the last run failed ("weak_<launcher>" or the part that gave out); not saved
+    last_launcher: str = ""  # the launcher of the last run; not saved
     fill: str = "air"
 
     @property
@@ -289,6 +309,7 @@ class RangeProgress:
         before = int(self.cleared.get(key, 0))
         pay = run_pay(record, before)
         self.runs += 1
+        self.last_launcher = str(record.get("launcher", ""))
         res = str(record.get("result", ""))
         if res == "clear" and _level_row(key) is not None:
             self.cleared[key] = before + 1
@@ -296,7 +317,8 @@ class RangeProgress:
         elif res in ("ko", "pop"):
             self.last_fail = str(record.get("part", "")) or "weak"
         else:
-            self.last_fail = "weak"
+            launcher = str(record.get("launcher", ""))
+            self.last_fail = f"weak_{launcher}" if f"weak_{launcher}" in ANSWER else "weak"
         self.last_pay = pay.total
         return pay
 
@@ -309,7 +331,9 @@ class RangeProgress:
     def next_buys(self, money: float, n: int = 2) -> list[dict[str, Any]]:
         """The card's next buys for the wallet now (the first one is its one click)."""
         answer = ANSWER.get(self.last_fail, ())
-        return next_buys(kit_levels(self.levels, self.walls), money, self.pay_per_run(), n, answer=answer)
+        return next_buys(
+            kit_levels(self.levels, self.walls), money, self.pay_per_run(), n, answer=answer, used=self.last_launcher
+        )
 
     def can_buy(self, key: str) -> bool:
         return key in KIT and kit_price(key, self.level(key)) is not None

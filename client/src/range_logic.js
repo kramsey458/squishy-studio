@@ -1,0 +1,303 @@
+/**
+ * The Range's page logic with no three.js and no DOM (docs/RANGE.md section 8), so node tests
+ * can run it (tests/e2e/test_range_logic.mjs).
+ *
+ * - Frames: the still overview of a whole rig, and the still launcher view (9.6 x 5.4 m, dv).
+ * - The flight camera: it follows Boop in x and y with a critically damped spring. It never
+ *   shakes, rolls, zooms or pans on its own: the view keeps its size, only its centre moves.
+ * - The stage intro: a still frame of the whole rig for 1.0 s, then a 0.25 s cross-fade to the
+ *   still launcher view. A click or a key skips it.
+ * - The aim: a drag on the launcher sets the pull (0 to 1) and the angle.
+ * - The run card: one line, the pay, up to two buys, and Again or Next.
+ * - The warmth of a part (50 to 100 percent of its limit) and the sparks of gear (75 percent on).
+ */
+
+export const INTRO = Object.freeze({ stillS: 1.0, fadeS: 0.25 });
+export const FOLLOW = Object.freeze({
+  omega: 5.0, // rad/s: the critically damped follow of the flight camera
+  leadTauS: 0.3, // s: the smoothing of Boop's speed for the lead (the target leads him by 2 v / omega)
+  aimFracX: 0.4, // Boop sits at this part of the view width from the left when the camera follows
+  topFrac: 0.68, // the camera rises when Boop goes above this part of the view height
+  floorMarginM: 0.35, // the floor sits this far above the bottom of the view
+});
+export const AIM = Object.freeze({
+  dragFullFrac: 0.22, // a drag of this part of the view width is a full pull
+  grabRadiusM: 0.9, // a press within this distance of the launcher grabs it
+});
+export const LAUNCHER_FRAC = 0.14; // the launcher sits at this part of the view width from the left
+export const WARM = Object.freeze({ from: 0.5, sparkFrom: 0.75 });
+export const GHOST = Object.freeze({ lengthM: 1.5 });
+
+export function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+/**
+ * The rig's box in world coordinates: x from the launcher's left to the rig's width, y from the
+ * floor to its height. ``level``: a HELLO.range.levels row; ``rigX``/``rigY``: the world x and y
+ * of the rig's x = 0, y = 0.
+ */
+export function rigBox(level, rigX, rigY) {
+  const size = Array.isArray(level?.size) ? level.size : [20, 6];
+  let x0 = Math.min(-1.5, Number(level?.launch?.[0] ?? 0) - 1.5);
+  let x1 = Number(size[0]) || 20;
+  let y1 = Number(size[1]) || 6;
+  for (const p of level?.pieces || []) {
+    const half = 0.5 * (Number(p.length) || 0);
+    const a = Number(p.angle) || 0;
+    const dx = Math.abs(Math.cos(a)) * half;
+    const dy = Math.abs(Math.sin(a)) * half;
+    x0 = Math.min(x0, Number(p.pos[0]) - dx - 0.3);
+    x1 = Math.max(x1, Number(p.pos[0]) + dx + 0.3);
+    y1 = Math.max(y1, Number(p.pos[1]) + dy + 0.3);
+  }
+  return { x0: rigX + x0, x1: rigX + x1, y0: rigY, y1: rigY + y1 };
+}
+
+/** A view: centre and size in metres at Boop's plane. ``aspect`` = width / height of the canvas. */
+function view(cx, cy, w, aspect) {
+  return { cx, cy, w, h: w / aspect };
+}
+
+/**
+ * The still frames of a stage.
+ * - overview: the whole rig with a small margin.
+ * - launcher: viewM[0] wide (9.6 m dv), the launcher at LAUNCHER_FRAC of the width, the floor
+ *   FOLLOW.floorMarginM above the bottom; a high ledge lifts the view so the launcher shows.
+ */
+export function stageFrames(level, rigX, rigY, viewM, aspect) {
+  const a = aspect > 0.2 ? aspect : 16 / 9;
+  const box = rigBox(level, rigX, rigY);
+  const bw = box.x1 - box.x0 + 1.0;
+  const bh = box.y1 - box.y0 + 0.9;
+  const ow = Math.max(bw, bh * a);
+  const overview = view(0.5 * (box.x0 + box.x1), box.y0 - 0.35 + 0.5 * (ow / a), ow, a);
+  const vw = Number(viewM?.[0]) || 9.6;
+  const vh = vw / a;
+  const lx = rigX + Number(level?.launch?.[0] ?? 0);
+  const ly = rigY + Number(level?.launch?.[1] ?? 0);
+  let cy = rigY - FOLLOW.floorMarginM + 0.5 * vh;
+  if (ly + 1.2 > cy + 0.5 * vh) cy = ly + 1.2 - 0.5 * vh;
+  const launcher = view(lx + (0.5 - LAUNCHER_FRAC) * vw, cy, vw, a);
+  return { overview, launcher, box };
+}
+
+/** One step of a critically damped spring (exact for a constant target). Returns [x, v]. */
+export function stepDamped(x, v, target, omega, dt) {
+  if (!(dt > 0)) return [x, v];
+  const d = x - target;
+  const e = Math.exp(-omega * dt);
+  const k = v + omega * d;
+  const nx = target + (d + k * dt) * e;
+  const nv = (v - omega * k * dt) * e;
+  return [nx, nv];
+}
+
+/**
+ * Where the flight camera's centre wants to be: Boop at FOLLOW.aimFracX across, the floor at the
+ * bottom until Boop climbs above FOLLOW.topFrac of the height, then the view rises with him. The
+ * centre stays between the launcher view (``home``) and the rig's right end, and between the
+ * floor and the rig's top, so the view never leaves the rig.
+ */
+export function followTarget(com, home, box) {
+  const w = home.w;
+  const h = home.h;
+  let cx = com[0] + (0.5 - FOLLOW.aimFracX) * w;
+  const floorCy = box.y0 - FOLLOW.floorMarginM + 0.5 * h;
+  const top = floorCy - 0.5 * h + FOLLOW.topFrac * h;
+  let cy = com[1] > top ? floorCy + (com[1] - top) : floorCy;
+  cx = clamp(cx, home.cx, Math.max(home.cx, box.x1 + 0.5 - 0.5 * w));
+  cy = clamp(cy, floorCy, Math.max(floorCy, box.y1 + 0.6 - 0.5 * h));
+  return [cx, cy];
+}
+
+/** The flight camera: a still frame that follows a target with a critically damped spring. */
+export class FollowCamera {
+  constructor() {
+    this.cx = 0;
+    this.cy = 0;
+    this.vx = 0;
+    this.vy = 0;
+    this.w = 9.6;
+    this.h = 5.4;
+  }
+
+  /** A cut to a still frame (a new stage, Again, the overview). */
+  cut(frame) {
+    this.cx = frame.cx;
+    this.cy = frame.cy;
+    this.w = frame.w;
+    this.h = frame.h;
+    this.vx = 0;
+    this.vy = 0;
+  }
+
+  /** Follow a target centre; the size never changes. */
+  follow(tx, ty, dt, omega = FOLLOW.omega) {
+    [this.cx, this.vx] = stepDamped(this.cx, this.vx, tx, omega, dt);
+    [this.cy, this.vy] = stepDamped(this.cy, this.vy, ty, omega, dt);
+  }
+
+  get frame() {
+    return { cx: this.cx, cy: this.cy, w: this.w, h: this.h };
+  }
+}
+
+/** The camera's distance for a view of height ``h`` (m) with a vertical field of view (deg). */
+export function cameraDistance(h, fovDeg) {
+  return (0.5 * h) / Math.tan((0.5 * fovDeg * Math.PI) / 180);
+}
+
+/**
+ * The stage intro at ``t`` seconds from its start: {phase: "still" | "fade" | "done", fade: 0..1}.
+ * "still": the overview; "fade": the cross-fade from the overview's picture to the launcher view
+ * (fade is the overview picture's opacity going from 1 to 0); "done": the launcher view.
+ */
+export function introAt(t, skipped = false) {
+  if (skipped || t >= INTRO.stillS + INTRO.fadeS) return { phase: "done", fade: 0 };
+  if (t < INTRO.stillS) return { phase: "still", fade: 1 };
+  return { phase: "fade", fade: 1 - (t - INTRO.stillS) / INTRO.fadeS };
+}
+
+/**
+ * The aim from a drag on the launcher: the launch goes against the drag (pull back to shoot).
+ * ``dx``, ``dy``: the drag in metres at Boop's plane (y up). Returns {pull, angleDeg, ok}.
+ * ``ok``: the pull reaches ``pullMin`` (a shorter one cancels on release).
+ */
+export function aimFromDrag(dx, dy, fullM, angleRange = [-30, 85], pullMin = 0.08) {
+  const len = Math.hypot(dx, dy);
+  const pull = clamp(len / Math.max(1e-6, fullM), 0, 1);
+  let ang = len > 1e-6 ? (Math.atan2(-dy, -dx) * 180) / Math.PI : 30;
+  ang = clamp(ang, angleRange[0], angleRange[1]);
+  return { pull, angleDeg: ang, ok: pull >= pullMin };
+}
+
+/** The warmth of a part at ``share`` of its limit: 0 below WARM.from, 1 at the limit. */
+export function warmth(share) {
+  return clamp((Number(share) - WARM.from) / (1 - WARM.from), 0, 1);
+}
+
+/** Gear sparks from WARM.sparkFrom of the limit on a part that wears gear. */
+export function sparks(share, hasGear) {
+  return Boolean(hasGear) && Number(share) >= WARM.sparkFrom;
+}
+
+/** The ghost of the last pull: "soft" (grey) for a weak run, "hurt" (red) for a knock-out or a pop, "clear". */
+export function ghostKind(result) {
+  if (result === "ko" || result === "pop") return "hurt";
+  if (result === "clear") return "clear";
+  return "soft";
+}
+
+const PART_WORDS = Object.freeze({
+  head: "head",
+  torso: "chest",
+  pelvis: "hips",
+  arm_l: "left arm",
+  arm_r: "right arm",
+  leg_l: "left leg",
+  leg_r: "right leg",
+});
+
+const GOAL_WORDS = Object.freeze({
+  door: "the door",
+  glass: "the glass",
+  bell: "the bell",
+  bricks: "the bricks",
+  shutter: "the shutter",
+  timber: "the timber",
+});
+
+function goalWord(key) {
+  return GOAL_WORDS[key] || "the barrier";
+}
+
+/**
+ * One plain line for the run card: the result, or the cause of the failure.
+ * ``run``: SCENE.range.last_run.
+ */
+export function causeLine(run) {
+  if (!run) return "";
+  const part = PART_WORDS[run.part] || run.part || "";
+  const why = String(run.why || "");
+  if (run.result === "clear") return "Cleared! Boop broke through and stayed whole.";
+  if (run.result === "ko") {
+    if (why.endsWith("_launch")) return `Knocked out in the launcher: the ${part} took too hard a push.`;
+    return `Knocked out: the ${part} took too hard a hit.`;
+  }
+  if (run.result === "pop") {
+    if (why.startsWith("tear")) return `Limb pop: the ${part} stretched too far.`;
+    if (why.endsWith("_launch")) return `Limb pop in the launcher: the ${part} took too hard a push.`;
+    return `Limb pop: the ${part} took too hard a hit.`;
+  }
+  const goals = run.goals || [];
+  const next = goals.find((g) => !g.met) || goals[goals.length - 1];
+  const name = goalWord(run.piece || next?.key);
+  if (why === "over") return `Over: Boop flew past ${name}.`;
+  if (why === "short" || !next || !(next.hits > 0)) return `Short: Boop did not reach ${name}.`;
+  const pct = Math.round(100 * clamp(Number(next.force_n) / Math.max(1, Number(next.need_n)), 0, 0.99));
+  return `Too soft: ${name} took ${pct}% of what it needs.`;
+}
+
+/** Money in whole dollars from cents, as the card shows it. */
+export function dollars(cents) {
+  const v = Math.round(Number(cents) || 0) / 100;
+  return `$${Number.isInteger(v) ? v : v.toFixed(2)}`;
+}
+
+/**
+ * The run card's content.
+ * - run: SCENE.range.last_run; eco: SCENE.economy.range; last: SCENE.economy.range_last (the
+ *   pay lines of the run); moneyCents: the wallet; levelIdx and levelsOpen from SCENE.range.
+ * Returns {tone, line, payCents, buys: [{key, label, price, ok}], next: bool, primary}.
+ */
+export function cardModel({ run, eco, last, moneyCents, levelIdx, levelsOpen, levelCount }) {
+  const tone = run?.result || "weak";
+  const line = causeLine(run);
+  const payCents = Number(last?.total_cents ?? 0) || 0;
+  const offers = Array.isArray(eco?.next) ? eco.next.slice(0, 2) : [];
+  const buys = offers.map((o) => ({
+    key: o.key,
+    label: `${o.name}${o.tier ? `: ${o.tier}` : ""}`,
+    detail: o.kind === "gear" ? `${o.now} to ${o.next}` : `${o.now} to ${o.next}`,
+    price: Number(o.price) || 0,
+    ok: (Number(moneyCents) || 0) >= Math.round((Number(o.price) || 0) * 100),
+  }));
+  const cleared = tone === "clear";
+  const next = levelIdx + 1 < levelCount && (levelIdx + 1 < levelsOpen || cleared);
+  return { tone, line, payCents, buys, next, primary: cleared && next ? "next" : "again" };
+}
+
+/**
+ * The mean position of each part's surface vertices. ``pos``: Float32Array of xyz; ``surfPart``:
+ * the part index of each surface vertex (HELLO.range.parts.surf_part); ``out``: Float64Array(n*3).
+ * Returns the count of vertices of each part.
+ */
+export function partCentroids(pos, surfPart, nParts, out, counts = new Int32Array(nParts)) {
+  out.fill(0);
+  counts.fill(0);
+  const n = Math.min(surfPart.length, Math.floor(pos.length / 3));
+  for (let i = 0; i < n; i++) {
+    const p = surfPart[i];
+    if (p >= nParts) continue;
+    out[3 * p] += pos[3 * i];
+    out[3 * p + 1] += pos[3 * i + 1];
+    out[3 * p + 2] += pos[3 * i + 2];
+    counts[p] += 1;
+  }
+  for (let p = 0; p < nParts; p++) {
+    const c = counts[p] || 1;
+    out[3 * p] /= c;
+    out[3 * p + 1] /= c;
+    out[3 * p + 2] /= c;
+  }
+  return counts;
+}
+
+/** HELLO.range.parts.surf_part ("0012...") as a Uint8Array. */
+export function parseSurfPart(text) {
+  const s = String(text || "");
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i) - 48;
+  return out;
+}

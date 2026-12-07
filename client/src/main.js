@@ -389,7 +389,7 @@ state.onEvent = (ev, snap) => {
 };
 
 mountEconomyHud({ connection, state, scene: studioScene, hud, audio }); // force economy and its ramp (docs/GAME.md)
-const rangeMode = mountRange({ connection, state, scene: studioScene, hud, canvas }); // the Range (docs/GAME.md)
+const rangeMode = mountRange({ connection, state, scene: studioScene, hud, canvas, audio }); // the Range (docs/RANGE.md)
 
 inputCtrl = new InputController({
   canvas,

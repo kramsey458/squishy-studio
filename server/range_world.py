@@ -1572,6 +1572,7 @@ class RangeWorld:
         self._record = {
             "mode": "range",
             "level": row["key"],
+            "launcher": run.launcher,
             "result": result,
             "part": part,
             "share": share,

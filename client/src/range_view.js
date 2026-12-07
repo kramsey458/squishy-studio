@@ -1,46 +1,43 @@
 /**
- * The world of the Range in three.js (docs/GAME.md "The Range").
+ * The Range's rigs in three.js (docs/RANGE.md sections 4, 5 and 8).
  *
- * The cost does not grow with the length of the range:
- * - The ground is one plane that moves with the camera in steps of one mark
- *   period. Its texture has the 1 m marks, so the marks stay on their world x.
- * - The numbers on the ground come from a fixed pool of labels that the view
- *   moves along the range.
- * - The far shapes (hills and clouds) are one group that moves with the camera
- *   at a parallax factor, so they look far and never end.
- * - The signposts (10, 25, 50, ... m) are a fixed short list.
- * - Placed objects are at most HELLO.range.max_objects.
+ * - A stage's rig from HELLO.range.levels: planks, barriers, a bell, foam and a bounce pad, built
+ *   from the same piece rows as the server's collision (server/range_pieces.py). A barrier carries
+ *   its need and its best hit as a painted bar on its face: no numbers.
+ * - The launchers: the Sling (a fork and a band) and the Spring Cannon (a barrel on a base).
+ * - The aim (a live stub) and the ghost of the last pull (a 1.5 m stub at the launcher: grey for a
+ *   run that was too soft, red for a knock-out or a pop, green for a clear).
+ * - A barrier breaks into debris (no physics on the server: the pieces only fall and settle).
+ * - Gear on Boop: the helmet on the head, the chest pad on the torso and the pelvis, the kneepads
+ *   on the legs, from the centres of Boop's parts each frame. Tier 1 is orange, tier 2 dark steel.
+ * - A part warms from 50 to 100 percent of its limit (a glow on the part), gear sparks from 75
+ *   percent, a knock-out shows stars around the head, a pop a puff at the limb.
  *
- * Nothing here moves the camera. The view hides the right wall of the room
- * while the Range is on.
+ * Nothing here moves the camera. No text is drawn in the world.
  */
 
 import * as THREE from "../vendor/three/three.module.min.js";
+import { GHOST, ghostKind, partCentroids, warmth } from "./range_logic.js";
 
-const GROUND_LEN = 240; // m of ground drawn around the camera
-const GROUND_BEHIND = 60; // m of ground left of the open wall (around and behind the room)
-const GROUND_BACK = 420; // m of ground behind the lane (z < 0): it reaches the far hills
-const GROUND_FRONT = 12; // m of ground in front of the lane (z > 0)
-const MARK_PERIOD = 5; // m: the ground plane moves in these steps
-const LABEL_POOL = 14;
-const LABEL_STEP = 5; // m between ground numbers
-const HILL_PARALLAX = 0.92; // the far group moves at this part of the camera speed
+const DEPTH = 1.0; // m: the depth of the rig's pieces across the lane
+const GROUND_BACK = 120;
+const GROUND_FRONT = 6;
+const DEBRIS_MAX = 48;
+const SPARK_MAX = 96;
 
-const COL = Object.freeze({
-  sky: 0xcfe2f3,
-  ground: 0xd9e6c8,
-  lane: 0xf1efe6,
-  mark: 0xb9b3a2,
-  markBold: 0x8f8a7c,
-  hillNear: 0xb7cfa8,
-  hillFar: 0xc6d6cf,
-  signBoard: 0xffffff,
-  signPost: 0x6b7280,
-  best: 0xd97706,
-  fan: 0x2563eb,
-  bouncer: 0xea580c,
+const MAT_COL = Object.freeze({
+  cardboard: 0xc9a46b,
+  glass: 0xa9d8ee,
+  brick: 0xa4503b,
+  wood: 0x9a6a3e,
+  concrete: 0xbab6ad,
+  steel: 0x6b7683,
+  brass: 0xd8a93b,
+  foam: 0xf3b3c9,
+  rubber: 0x2f3542,
 });
-const PULSE_WHITE = new THREE.Color(0xffffff);
+const TIER_COL = [0x000000, 0xf59e0b, 0x334155];
+const GHOST_COL = Object.freeze({ soft: 0x8b93a1, hurt: 0xdc2626, clear: 0x16a34a });
 
 function makeCanvas(w, h) {
   const c = document.createElement("canvas");
@@ -49,483 +46,126 @@ function makeCanvas(w, h) {
   return c;
 }
 
-/** Ground texture: 1 m per 64 px along x; a bold line every 5 m. */
-function groundTexture(laneHalf) {
-  const ppm = 64;
-  const c = makeCanvas(ppm * MARK_PERIOD, 256);
+function glowTexture() {
+  const c = makeCanvas(64, 64);
   const g = c.getContext("2d");
-  g.fillStyle = "#d9e6c8";
-  g.fillRect(0, 0, c.width, c.height);
-  // The lane: a pale strip in the middle of the texture height (the plane maps it)
-  const laneTop = 128 - Math.round(laneHalf * 40);
-  const laneBot = 128 + Math.round(laneHalf * 40);
-  g.fillStyle = "#f1efe6";
-  g.fillRect(0, laneTop, c.width, laneBot - laneTop);
-  for (let m = 0; m < MARK_PERIOD; m++) {
-    const x = m * ppm;
-    g.fillStyle = m === 0 ? "#8f8a7c" : "#c3bca9";
-    g.fillRect(x, laneTop, m === 0 ? 4 : 2, laneBot - laneTop);
-  }
-  g.fillStyle = "#c9c2ae";
-  g.fillRect(0, laneTop, c.width, 2);
-  g.fillRect(0, laneBot - 2, c.width, 2);
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
-}
-
-function textTexture(text, { w = 256, h = 128, font = 64, bg = null, fg = "#1f2937", border = null } = {}) {
-  const c = makeCanvas(w, h);
-  const g = c.getContext("2d");
-  if (bg) {
-    g.fillStyle = bg;
-    g.fillRect(0, 0, w, h);
-  }
-  if (border) {
-    g.strokeStyle = border;
-    g.lineWidth = 8;
-    g.strokeRect(4, 4, w - 8, h - 8);
-  }
-  g.fillStyle = fg;
-  g.font = `700 ${font}px system-ui, -apple-system, "Segoe UI", sans-serif`;
-  g.textAlign = "center";
-  g.textBaseline = "middle";
-  g.fillText(text, w / 2, h / 2 + 2);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return { tex, canvas: c, ctx: g };
+  const grd = g.createRadialGradient(32, 32, 1, 32, 32, 31);
+  grd.addColorStop(0, "rgba(255,255,255,1)");
+  grd.addColorStop(0.45, "rgba(255,255,255,0.55)");
+  grd.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
 }
 
 function hillGeometry(width, height, seed) {
-  // A soft hill outline from a few sines (no randomness at run time)
-  const pts = [];
+  const shape = new THREE.Shape();
+  shape.moveTo(-width / 2, 0);
   const n = 48;
   for (let i = 0; i <= n; i++) {
     const t = i / n;
-    const x = (t - 0.5) * width;
-    const y =
-      height *
-      (0.55 + 0.25 * Math.sin(t * 6.1 + seed) + 0.15 * Math.sin(t * 13.7 + seed * 2.3) + 0.05 * Math.sin(t * 29 + seed));
-    pts.push(new THREE.Vector2(x, Math.max(0.05 * height, y)));
+    const y = height * (0.55 + 0.25 * Math.sin(t * 6.1 + seed) + 0.15 * Math.sin(t * 13.7 + seed * 2.3));
+    shape.lineTo((t - 0.5) * width, Math.max(0.05 * height, y));
   }
-  const shape = new THREE.Shape();
-  shape.moveTo(-width / 2, 0);
-  for (const p of pts) shape.lineTo(p.x, p.y);
   shape.lineTo(width / 2, 0);
   shape.lineTo(-width / 2, 0);
   return new THREE.ShapeGeometry(shape);
 }
 
+function disposeTree(obj) {
+  obj.traverse?.((o) => {
+    o.geometry?.dispose?.();
+    const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+    for (const m of mats) {
+      m.map?.dispose?.();
+      m.dispose?.();
+    }
+  });
+}
+
+/** A bell's profile for a lathe (axis along y before the turn): the mouth at y = 0. */
+function bellGeometry(height, mouthR) {
+  const pts = [];
+  const n = 14;
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    const r = mouthR * (0.42 + 0.58 * Math.pow(1 - t, 1.6)) + 0.04 * Math.sin(t * Math.PI);
+    pts.push(new THREE.Vector2(Math.max(0.02, t < 0.06 ? mouthR * 1.04 : r), t * height));
+  }
+  pts.push(new THREE.Vector2(0.001, height));
+  return new THREE.LatheGeometry(pts, 32);
+}
+
 export class RangeView {
-  /**
-   * @param {import("./scene.js").StudioScene} studio
-   */
+  /** @param {import("./scene.js").StudioScene} studio */
   constructor(studio) {
     this.studio = studio;
     this.group = new THREE.Group();
-    this.group.visible = false;
     this.group.name = "range";
+    this.group.visible = false;
     studio.scene.add(this.group);
-    this.openX = studio.roomMax[0];
-    this.laneMin = studio.roomMin[2];
-    this.laneMax = studio.roomMax[2];
-    this.signs = [10, 25, 50, 100, 250, 500, 1000];
-    this.fanSpec = { radius: 2.0, height: 14.0 };
-    this.bouncerSpec = { half_x: 0.7, half_z: 0.8, top: 0.14 };
-    this.objectMeshes = new Map();
-    this.walls = []; // [{key, name, at_m, need_n}] from HELLO.range.walls
-    this.wallSpec = { thick_m: 0.4, height_m: 120 };
-    this.wallState = []; // [{best_n, broken}] from the economy
-    this.liveHits = []; // [{best_n, broken}] from the wall events of this session (the meter moves at the hit)
-    this.bestPulseT0 = null;
+    this.rigGroup = new THREE.Group();
+    this.group.add(this.rigGroup);
+    this.rigX = 0;
+    this.rigY = 0;
+    this.level = null;
+    this.items = new Map(); // piece id -> {kind, key, mesh, bar, need, best, broken, mat, ...}
+    this.byKey = new Map();
+    this.glow = glowTexture();
     this._savedBg = null;
-    this._build();
+    this.parts = { names: [], core: [], surf: new Uint8Array(0) };
+    this._cent = new Float64Array(7 * 3);
+    this._counts = new Int32Array(7);
+    this._radius = new Float64Array(7).fill(0.08);
+    this._radiusReady = false;
+    this.gearLv = { helmet: 0, kneepads: 0, chestpad: 0 };
+    this.warm = new Float64Array(7);
+    this.koT = -1;
+    this.popPart = -1;
+    this.popT = -1;
+    this._buildWorld();
+    this._buildLaunchers();
+    this._buildGear();
+    this._buildFx();
   }
 
-  configure(hello) {
-    const r = hello?.range;
-    if (!r) return;
-    if (Number.isFinite(r.open_x)) this.openX = r.open_x;
-    if (Array.isArray(r.signs_m)) this.signs = r.signs_m.slice();
-    if (r.objects?.fan) this.fanSpec = { ...this.fanSpec, ...r.objects.fan };
-    if (r.objects?.bouncer) this.bouncerSpec = { ...this.bouncerSpec, ...r.objects.bouncer };
-    if (Array.isArray(r.walls)) this.walls = r.walls.slice();
-    if (r.wall) this.wallSpec = { ...this.wallSpec, ...r.wall };
-    this.laneMin = this.studio.roomMin[2];
-    this.laneMax = this.studio.roomMax[2];
-    this._build();
-  }
+  // ---------------------------------------------------------------------------
+  // The world around the rigs
+  // ---------------------------------------------------------------------------
 
-  _clear() {
-    for (const child of this.group.children.slice()) {
-      this.group.remove(child);
-      child.traverse?.((o) => {
-        o.geometry?.dispose?.();
-        if (o.material) {
-          o.material.map?.dispose?.();
-          o.material.dispose?.();
-        }
-      });
-    }
-    this.objectMeshes.clear();
-  }
-
-  _build() {
-    this._clear();
+  _buildWorld() {
     const floorY = this.studio.roomMin[1];
-    const laneHalf = (this.laneMax - this.laneMin) / 2;
-    const laneMid = (this.laneMax + this.laneMin) / 2;
-
-    // Ground: one plane, GROUND_LEN long, recentred in MARK_PERIOD steps.
-    const depth = GROUND_BACK + GROUND_FRONT;
-    const tex = groundTexture(laneHalf);
-    tex.repeat.set(GROUND_LEN / MARK_PERIOD, 1);
-    // The texture is 256 px high for 'depth' metres: map the lane band (40 px per m) by
-    // scaling the plane UVs so the lane sits on z = laneMin..laneMax.
-    const geo = new THREE.PlaneGeometry(GROUND_LEN, depth, 1, 1);
-    // UV v: 0 at z = laneMid + GROUND_FRONT ... 1 at z = laneMid - GROUND_BACK. Put the lane at v = 0.5 +- laneHalf*40/256.
-    const uv = geo.attributes.uv;
-    for (let i = 0; i < uv.count; i++) {
-      const vy = uv.getY(i); // 1 at +y (far side after rotation) ... 0 near side
-      // world z of this vertex after rotation x = -pi/2: z = laneMid + (0.5 - vy) * depth + offset
-      const z = vy > 0.5 ? laneMid - GROUND_BACK : laneMid + GROUND_FRONT;
-      const v = 0.5 - ((z - laneMid) * 40) / 256;
-      uv.setY(i, v);
-    }
-    uv.needsUpdate = true;
-    const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95, metalness: 0 });
-    const ground = new THREE.Mesh(geo, mat);
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(400, GROUND_BACK + GROUND_FRONT),
+      new THREE.MeshStandardMaterial({ color: 0xd5e2c3, roughness: 0.95 })
+    );
     ground.rotation.x = -Math.PI / 2;
-    // centre z so the plane spans laneMid - GROUND_BACK .. laneMid + GROUND_FRONT
-    ground.position.set(this.openX - GROUND_BEHIND + GROUND_LEN / 2, floorY - 0.002, laneMid + (GROUND_FRONT - GROUND_BACK) / 2);
+    ground.position.set(150, floorY - 0.003, (GROUND_FRONT - GROUND_BACK) / 2);
     ground.receiveShadow = true;
-    ground.name = "range-ground";
     this.group.add(ground);
     this.ground = ground;
-    this.groundTex = tex;
-
-    // The stretch of ground between the room and the range, under the open wall
-    // (the room floor ends at open_x): covered by the plane above.
-
-    // Ground numbers: a fixed pool.
-    this.labels = [];
-    for (let i = 0; i < LABEL_POOL; i++) {
-      const t = textTexture("0 m", { w: 256, h: 96, font: 56, fg: "#6b6455" });
-      const m = new THREE.Mesh(
-        new THREE.PlaneGeometry(0.9, 0.34),
-        new THREE.MeshBasicMaterial({ map: t.tex, transparent: true, depthWrite: false })
-      );
-      m.rotation.x = -Math.PI / 2;
-      m.position.set(0, floorY + 0.004, this.laneMax + 0.3);
-      m.userData = { value: NaN, t };
-      m.renderOrder = 1;
-      this.group.add(m);
-      this.labels.push(m);
-    }
-
-    // Signposts
-    this.signGroup = new THREE.Group();
-    this.signItems = [];
-    this._signK = null;
-    const postMat = new THREE.MeshStandardMaterial({ color: COL.signPost, roughness: 0.7 });
-    for (const d of this.signs) {
-      const x = this.openX + d;
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.6, 0.08), postMat);
-      post.position.set(x, floorY + 0.8, this.laneMin - 0.6);
-      const t = textTexture(`${d} m`, { w: 256, h: 128, font: 64, bg: "#ffffff", fg: "#111827", border: "#1f2937" });
-      const board = new THREE.Mesh(
-        new THREE.PlaneGeometry(1.1, 0.55),
-        new THREE.MeshBasicMaterial({ map: t.tex, toneMapped: false })
-      );
-      board.position.set(x, floorY + 1.75, this.laneMin - 0.55);
-      board.name = `sign-${d}`;
-      this.signGroup.add(post, board);
-      this.signItems.push({ post, board });
-    }
-    this.group.add(this.signGroup);
-
-    // The player's best: a stripe across the lane and a flag
-    this.bestGroup = new THREE.Group();
-    this.bestGroup.visible = false;
-    const bestMat = new THREE.MeshBasicMaterial({ color: COL.best });
-    const stripe = new THREE.Mesh(new THREE.PlaneGeometry(0.12, this.laneMax - this.laneMin), bestMat);
-    stripe.rotation.x = -Math.PI / 2;
-    stripe.position.set(0, floorY + 0.004, laneMid);
-    const pole = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.0, 0.06), bestMat);
-    pole.position.set(0, floorY + 0.5, this.laneMin - 0.25);
-    this.bestText = textTexture("Best", { w: 256, h: 128, font: 60, bg: "#d97706", fg: "#ffffff", border: null });
-    const flag = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.1, 0.55),
-      new THREE.MeshBasicMaterial({ map: this.bestText.tex, toneMapped: false })
+    const lane = new THREE.Mesh(
+      new THREE.PlaneGeometry(400, DEPTH + 0.4),
+      new THREE.MeshStandardMaterial({ color: 0xe9e4d4, roughness: 0.9 })
     );
-    flag.position.set(0, floorY + 1.15, this.laneMin - 0.22);
-    this.bestItems = { stripe, pole, flag };
-    this.bestGroup.add(stripe, pole, flag);
-    this.group.add(this.bestGroup);
-    this.bestM = 0;
-
-    // Lane line at the open wall: distance 0
-    const zero = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.06, this.laneMax - this.laneMin),
-      new THREE.MeshBasicMaterial({ color: 0x1f2937 })
-    );
-    zero.rotation.x = -Math.PI / 2;
-    zero.position.set(this.openX + 0.03, floorY + 0.003, laneMid);
-    this.group.add(zero);
-
-    // Far shapes with parallax: hills and a sun disc. One group, moved per frame.
+    lane.rotation.x = -Math.PI / 2;
+    lane.position.set(150, floorY - 0.001, 0);
+    lane.receiveShadow = true;
+    this.group.add(lane);
+    this.lane = lane;
     this.far = new THREE.Group();
-    const hillMatNear = new THREE.MeshBasicMaterial({ color: COL.hillNear, fog: false });
-    const hillMatFar = new THREE.MeshBasicMaterial({ color: COL.hillFar, fog: false });
-    const far1 = new THREE.Mesh(hillGeometry(1400, 30, 1.3), hillMatFar);
-    far1.position.set(0, floorY - 2, -320);
-    const far2 = new THREE.Mesh(hillGeometry(1100, 16, 4.1), hillMatNear);
-    far2.position.set(0, floorY - 1, -220);
-    const sun = new THREE.Mesh(
-      new THREE.CircleGeometry(14, 32),
-      new THREE.MeshBasicMaterial({ color: 0xfff4d6, fog: false })
-    );
-    sun.position.set(120, floorY + 70, -400);
-    this.far.add(sun, far1, far2);
+    const far1 = new THREE.Mesh(hillGeometry(900, 26, 1.3), new THREE.MeshBasicMaterial({ color: 0xc4d6cc, fog: false }));
+    far1.position.set(60, floorY - 2, -110);
+    const far2 = new THREE.Mesh(hillGeometry(700, 12, 4.1), new THREE.MeshBasicMaterial({ color: 0xb4cda5, fog: false }));
+    far2.position.set(60, floorY - 1, -70);
+    this.far.add(far1, far2);
     this.group.add(this.far);
-
-    // Sky light for the outdoors (the room lights stay)
-    this.hemi = new THREE.HemisphereLight(0xeaf3ff, 0xb9c7a5, 0.55);
+    this.hemi = new THREE.HemisphereLight(0xeef5ff, 0xb9c7a5, 0.6);
     this.group.add(this.hemi);
-
-    // Blob shadow under Boop: shows the height when Boop is out of the room's shadow box
-    const shadowTex = (() => {
-      const c = makeCanvas(64, 64);
-      const g = c.getContext("2d");
-      const grd = g.createRadialGradient(32, 32, 2, 32, 32, 31);
-      grd.addColorStop(0, "rgba(20,24,32,0.55)");
-      grd.addColorStop(1, "rgba(20,24,32,0)");
-      g.fillStyle = grd;
-      g.fillRect(0, 0, 64, 64);
-      const t = new THREE.CanvasTexture(c);
-      return t;
-    })();
-    this.blob = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.6, 0.6),
-      new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false })
-    );
-    this.blob.rotation.x = -Math.PI / 2;
-    this.blob.renderOrder = 2;
-    this.group.add(this.blob);
-
-    // Objects
-    this.objGroup = new THREE.Group();
-    this.group.add(this.objGroup);
-    this._objectsKey = "";
-
-    // Walls across the lane: a slab from the floor to above any flight, a sign with the need
-    // and the best hit, and soft pieces on the ground once it is broken (pieces: no physics)
-    this.wallItems = [];
-    const laneW = this.laneMax - this.laneMin;
-    const colors = [0xf3eee2, 0xc9a26b, 0x9b6a3c, 0xa04a3a, 0x8a8f98];
-    this.walls.forEach((w, i) => {
-      const g = new THREE.Group();
-      const H = Number(this.wallSpec.height_m) || 120;
-      const T = Number(this.wallSpec.thick_m) || 0.4;
-      const x0 = this.openX + Number(w.at_m);
-      const mat = new THREE.MeshLambertMaterial({ color: colors[i % colors.length] });
-      const slab = new THREE.Mesh(new THREE.BoxGeometry(T, H, laneW + 0.6), mat);
-      slab.position.set(x0 + T / 2, floorY + H / 2, laneMid);
-      const edge = new THREE.Mesh(
-        new THREE.BoxGeometry(T + 0.04, 0.08, laneW + 0.64),
-        new THREE.MeshBasicMaterial({ color: 0x1f2937 })
-      );
-      edge.position.set(x0 + T / 2, floorY + 0.04, laneMid);
-      const c = makeCanvas(512, 256);
-      const tex = new THREE.CanvasTexture(c);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      const sign = new THREE.Mesh(
-        new THREE.PlaneGeometry(1.6, 0.8),
-        new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false })
-      );
-      sign.position.set(x0 - 0.02, floorY + 1.9, this.laneMax + 0.32);
-      sign.renderOrder = 3;
-      const pieces = new THREE.Group();
-      for (let k = 0; k < 9; k++) {
-        const s = 0.25 + ((k * 37) % 11) / 22;
-        const pc = new THREE.Mesh(new THREE.BoxGeometry(s, 0.06 + (k % 3) * 0.04, s * 0.8), mat);
-        pc.position.set(x0 + 0.3 + ((k * 53) % 17) * 0.35, floorY + 0.05, this.laneMin + ((k * 29) % 13) / 13 * laneW);
-        pc.rotation.y = (k * 1.7) % Math.PI;
-        pieces.add(pc);
-      }
-      pieces.visible = false;
-      g.add(slab, edge, sign, pieces);
-      this.group.add(g);
-      this.wallItems.push({ slab, edge, sign, pieces, canvas: c, tex, key: "" });
-    });
-    this._drawWalls();
-  }
-
-  /** Each wall's best hit (N) and whether it is broken: [{best_n, broken}] (the economy's view). */
-  setWalls(list) {
-    this.wallState = Array.isArray(list) ? list : [];
-    if (this.wallState.every((st) => !st.broken && !(Number(st.best_n) > 0))) this.liveHits = [];  // a fresh save
-    this._drawWalls();
-  }
-
-  /** A hit on wall n (1 = the first) as it happens: the meter moves now, a break breaks the wall. */
-  hitWall(n, forceN, broke) {
-    const i = n - 1;
-    if (!(i >= 0) || !this.walls[i]) return;
-    const live = this.liveHits[i] || { best_n: 0, broken: false };
-    this.liveHits[i] = { best_n: Math.max(live.best_n, Number(forceN) || 0), broken: live.broken || Boolean(broke) };
-    this._drawWalls();
-  }
-
-  _drawWalls() {
-    (this.wallItems || []).forEach((it, i) => {
-      const w = this.walls[i];
-      const st = this.wallState[i] || {};
-      const live = this.liveHits[i] || {};
-      const broken = Boolean(st.broken) || Boolean(live.broken);
-      const best = Math.max(Number(st.best_n) || 0, Number(live.best_n) || 0);
-      const key = `${broken}|${best.toFixed(0)}`;
-      it.slab.visible = !broken;
-      it.edge.visible = !broken;
-      it.pieces.visible = broken;
-      // A broken wall is its pieces on the ground: no sign, no words
-      it.sign.visible = !broken;
-      if (key === it.key || broken) return;
-      it.key = key;
-      // The meter on the wall's face: a bar of the best hit against the need, small figures
-      const g = it.canvas.getContext("2d");
-      const W = it.canvas.width;
-      const H = it.canvas.height;
-      g.clearRect(0, 0, W, H);
-      g.fillStyle = "rgba(17,24,39,0.82)";
-      g.beginPath();
-      g.roundRect(8, 8, W - 16, H - 16, 28);
-      g.fill();
-      g.fillStyle = "rgba(255,255,255,0.85)";
-      g.textBaseline = "middle";
-      g.font = '700 38px system-ui, -apple-system, "Segoe UI", sans-serif';
-      g.textAlign = "left";
-      g.fillText(w.name, 40, 58);
-      g.textAlign = "right";
-      g.fillText(`${(Number(w.need_n) / 1000).toFixed(1)} kN`, W - 40, 58);
-      const frac = Math.max(0, Math.min(1, best / Math.max(1, Number(w.need_n))));
-      g.fillStyle = "rgba(255,255,255,0.22)";
-      g.fillRect(40, 104, W - 80, 110);
-      g.fillStyle = "#fbbf24";
-      g.fillRect(40, 104, (W - 80) * frac, 110);
-      if (best > 0) {
-        g.fillStyle = "#111827";
-        g.textAlign = frac > 0.3 ? "right" : "left";
-        g.font = '700 32px system-ui, -apple-system, "Segoe UI", sans-serif';
-        const x = frac > 0.3 ? 40 + (W - 80) * frac - 14 : 40 + (W - 80) * frac + 14;
-        if (frac <= 0.3) g.fillStyle = "rgba(255,255,255,0.85)";
-        g.fillText((best / 1000).toFixed(1), x, 159);
-      }
-      it.tex.needsUpdate = true;
-    });
-  }
-
-  /** The run passed the best line: the line pulses (no words). */
-  pulseBest() {
-    this.bestPulseT0 = performance.now();
-  }
-
-  _makeFan(o) {
-    const g = new THREE.Group();
-    const floorY = this.studio.roomMin[1];
-    const r = this.fanSpec.radius;
-    const base = new THREE.Mesh(
-      new THREE.CylinderGeometry(r * 0.45, r * 0.5, 0.12, 40),
-      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.6, metalness: 0.2 })
-    );
-    base.position.y = floorY + 0.06;
-    const grill = new THREE.Mesh(
-      new THREE.RingGeometry(r * 0.1, r * 0.44, 40, 1),
-      new THREE.MeshBasicMaterial({ color: COL.fan })
-    );
-    grill.rotation.x = -Math.PI / 2;
-    grill.position.y = floorY + 0.125;
-    // The updraft: a pale column, brightest low (the wind falls off with height)
-    const colGeo = new THREE.CylinderGeometry(r * 0.75, r * 0.45, this.fanSpec.height, 32, 1, true);
-    const col = new THREE.Mesh(
-      colGeo,
-      new THREE.MeshBasicMaterial({ color: 0x93c5fd, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide })
-    );
-    col.position.y = floorY + this.fanSpec.height / 2;
-    const t = textTexture("FAN", { w: 256, h: 96, font: 60, fg: "#1d4ed8" });
-    const label = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.8, 0.3),
-      new THREE.MeshBasicMaterial({ map: t.tex, transparent: true, depthWrite: false })
-    );
-    label.position.set(0, floorY + 0.4, this.laneMax + 0.05);
-    g.add(base, grill, col, label);
-    g.position.x = o.x;
-    g.name = `range-fan-${o.id}`;
-    return g;
-  }
-
-  _makeBouncer(o) {
-    const g = new THREE.Group();
-    const floorY = this.studio.roomMin[1];
-    const s = this.bouncerSpec;
-    const body = new THREE.Mesh(
-      new THREE.BoxGeometry(s.half_x * 2, s.top, s.half_z * 2),
-      new THREE.MeshStandardMaterial({ color: 0x9a3412, roughness: 0.5 })
-    );
-    body.position.y = floorY + s.top / 2;
-    const pad = new THREE.Mesh(
-      new THREE.BoxGeometry(s.half_x * 2 - 0.06, 0.03, s.half_z * 2 - 0.06),
-      new THREE.MeshStandardMaterial({ color: COL.bouncer, roughness: 0.3 })
-    );
-    pad.position.y = floorY + s.top + 0.015;
-    const t = textTexture("BOUNCE", { w: 256, h: 96, font: 50, fg: "#9a3412" });
-    const label = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.9, 0.3),
-      new THREE.MeshBasicMaterial({ map: t.tex, transparent: true, depthWrite: false })
-    );
-    label.position.set(0, floorY + s.top + 0.25, this.laneMax + 0.05);
-    g.add(body, pad, label);
-    g.position.x = o.x;
-    g.name = `range-bouncer-${o.id}`;
-    return g;
-  }
-
-  /** Sync the placed objects from SCENE.range.objects. */
-  setObjects(list) {
-    const key = JSON.stringify(list || []);
-    if (key === this._objectsKey) return;
-    this._objectsKey = key;
-    const seen = new Set();
-    for (const o of list || []) {
-      seen.add(o.id);
-      let m = this.objectMeshes.get(o.id);
-      if (m && m.userData.kind !== o.kind) {
-        this.objGroup.remove(m);
-        this.objectMeshes.delete(o.id);
-        m = null;
-      }
-      if (!m) {
-        m = o.kind === "fan" ? this._makeFan(o) : this._makeBouncer(o);
-        m.userData.kind = o.kind;
-        this.objGroup.add(m);
-        this.objectMeshes.set(o.id, m);
-      }
-      m.position.x = o.x;
-    }
-    for (const [id, m] of this.objectMeshes) {
-      if (!seen.has(id)) {
-        this.objGroup.remove(m);
-        m.traverse((c) => {
-          c.geometry?.dispose?.();
-          c.material?.map?.dispose?.();
-          c.material?.dispose?.();
-        });
-        this.objectMeshes.delete(id);
-      }
-    }
+    this.sun = new THREE.DirectionalLight(0xffffff, 0.9);
+    this.sun.position.set(-6, 14, 10);
+    this.group.add(this.sun);
+    this.group.add(this.sun.target);
   }
 
   setOn(on) {
@@ -536,133 +176,784 @@ export class RangeView {
     if (sticky && on) sticky.visible = false;
     if (on) {
       if (this._savedBg == null) this._savedBg = this.studio.scene.background;
-      this.studio.scene.background = new THREE.Color(COL.sky);
+      this.studio.scene.background = new THREE.Color(0xcfe3f4);
     } else if (this._savedBg != null) {
       this.studio.scene.background = this._savedBg;
       this._savedBg = null;
     }
+    if (!on) this.clearFx();
+  }
+
+  configure(hello) {
+    const r = hello?.range;
+    if (!r) return;
+    this.hello = r;
+    const p = r.parts || {};
+    this.parts = {
+      names: Array.isArray(p.names) ? p.names : [],
+      core: Array.isArray(p.core) ? p.core : [],
+      gear: p.gear || {},
+      surf: new Uint8Array(String(p.surf_part || "").length),
+    };
+    const s = String(p.surf_part || "");
+    for (let i = 0; i < s.length; i++) this.parts.surf[i] = s.charCodeAt(i) - 48;
+    this._radiusReady = false;
+  }
+
+  // ---------------------------------------------------------------------------
+  // A stage's rig
+  // ---------------------------------------------------------------------------
+
+  /** Build the rig of ``level`` (a HELLO.range.levels row) with its x = 0, y = 0 at world rigX, rigY. */
+  setLevel(level, rigX, rigY) {
+    const key = `${level?.key}|${rigX.toFixed(3)}|${rigY.toFixed(3)}`;
+    if (key === this._levelKey) return;
+    this._levelKey = key;
+    this.level = level;
+    this.rigX = rigX;
+    this.rigY = rigY;
+    for (const ch of this.rigGroup.children.slice()) {
+      this.rigGroup.remove(ch);
+      disposeTree(ch);
+    }
+    this.items.clear();
+    this.byKey.clear();
+    for (const pc of level?.pieces || []) this._addPiece(pc);
+    const lx = rigX + Number(level?.launch?.[0] ?? 0);
+    const ly = rigY + Number(level?.launch?.[1] ?? 0);
+    this.launchAt = [lx, ly];
+    this.launchers.position.set(lx, ly, 0);
+    this.sun.position.set(lx - 6, ly + 14, 10);
+    this.sun.target.position.set(lx + 8, rigY, 0);
+    this.clearFx();
+    this.setGhost(null);
+  }
+
+  _material(mat, opts = {}) {
+    const col = MAT_COL[mat] ?? 0xb0aca4;
+    if (mat === "glass") {
+      return new THREE.MeshStandardMaterial({ color: col, roughness: 0.08, metalness: 0.1, transparent: true, opacity: 0.42, depthWrite: false });
+    }
+    if (mat === "steel" || mat === "brass") return new THREE.MeshStandardMaterial({ color: col, roughness: 0.35, metalness: 0.6, ...opts });
+    return new THREE.MeshStandardMaterial({ color: col, roughness: 0.85, metalness: 0.0, ...opts });
+  }
+
+  _addPiece(pc) {
+    const x = this.rigX + Number(pc.pos[0]);
+    const y = this.rigY + Number(pc.pos[1]);
+    const ang = Number(pc.angle) || 0;
+    const L = Number(pc.length) || 0.5;
+    const r = Number(pc.r) || 0.025;
+    const prm = pc.params || {};
+    const mat = String(prm.mat || (pc.kind === "pad" ? "rubber" : pc.kind === "foam" ? "foam" : "concrete"));
+    const g = new THREE.Group();
+    g.position.set(x, y, 0);
+    g.rotation.z = ang;
+    const item = { id: pc.id, key: pc.key, kind: pc.kind, group: g, mat, need: Number(prm.need_n) || 0, best: 0, broken: false, len: L };
+    if (pc.kind === "plank" || pc.kind === "barrier") {
+      const w = Math.max(2 * r, Number(prm.w) || (pc.kind === "barrier" ? 0.24 : 2 * r));
+      const side = Number(prm.side) || 0;
+      // The block behind the face: along the normal (side 1) or against it (side -1); centred with no side
+      const off = side ? side * (0.5 * w - r) : 0;
+      const box = new THREE.Mesh(new THREE.BoxGeometry(L + (side ? 0 : 0), w, DEPTH), this._material(mat));
+      box.position.y = off;
+      box.castShadow = mat !== "glass";
+      box.receiveShadow = true;
+      g.add(box);
+      item.mesh = box;
+      if (pc.kind === "barrier") {
+        if (mat === "brick" || mat === "wood" || mat === "cardboard") box.material.map = this._patternTexture(mat, L, w);
+        item.bar = this._needBar(L, w, off);
+        g.add(item.bar.mesh);
+      }
+    } else if (pc.kind === "target") {
+      // The bell stands level whatever the piece's angle: it hangs from the top of the segment, its
+      // mouth down, on a frame from the floor. Its swing turns about the top.
+      g.rotation.z = 0;
+      const H = L;
+      const mouthR = Math.max(r * 1.4, 0.24 * L);
+      const holder = new THREE.Group();
+      holder.position.set(0, 0.5 * H, 0);
+      const bell = new THREE.Mesh(bellGeometry(H, mouthR), this._material("brass", { side: THREE.DoubleSide }));
+      bell.position.set(0, -H, 0);
+      bell.castShadow = true;
+      holder.add(bell);
+      g.add(holder);
+      const steel = this._material("steel");
+      const top = 0.5 * H + 0.22;
+      const floorOff = -(y - this.rigY);
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.08, top - floorOff, 0.08), steel);
+      post.position.set(mouthR + 0.35, 0.5 * (top + floorOff), -0.25);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(mouthR + 0.43, 0.07, 0.07), steel);
+      arm.position.set(0.5 * (mouthR + 0.35), top, -0.25);
+      const hook = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.22, 0.04), steel);
+      hook.position.set(0, 0.5 * H + 0.11, -0.1);
+      g.add(post, arm, hook);
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.85, 1.0, 48),
+        new THREE.MeshBasicMaterial({ color: 0xfde68a, transparent: true, opacity: 0, depthWrite: false })
+      );
+      ring.visible = false;
+      ring.position.set(x, y, DEPTH / 2 + 0.05);
+      this.rigGroup.add(ring);
+      item.mesh = bell;
+      item.holder = holder;
+      item.ring = ring;
+      item.ringT = -1;
+      item.bar = this._needBar(0.9, 0.12, 0, true);
+      item.bar.mesh.position.set(0, top + 0.22, DEPTH / 2 + 0.01);
+      g.add(item.bar.mesh);
+    } else if (pc.kind === "foam") {
+      const soft = Number(prm.soft) || 0.35;
+      const t = r + soft + 0.6;
+      const box = new THREE.Mesh(new THREE.BoxGeometry(L, t, DEPTH), this._material("foam"));
+      // The soft face sits r + soft in front of the line (toward the launcher: -normal for a rising line)
+      box.position.y = 0.5 * t - (r + soft);
+      box.castShadow = true;
+      box.receiveShadow = true;
+      g.add(box);
+      const dots = new THREE.Mesh(new THREE.PlaneGeometry(L * 0.92, t * 0.9), new THREE.MeshBasicMaterial({ map: this._foamTexture(), transparent: true, depthWrite: false }));
+      dots.position.set(0, box.position.y, DEPTH / 2 + 0.004);
+      g.add(dots);
+      item.mesh = box;
+    } else if (pc.kind === "pad") {
+      const base = new THREE.Mesh(new THREE.BoxGeometry(L, 2 * r, DEPTH * 0.9), this._material("rubber"));
+      const top = new THREE.Mesh(
+        new THREE.BoxGeometry(L - 0.06, 0.03, DEPTH * 0.86),
+        new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.35 })
+      );
+      top.position.y = r + 0.01;
+      g.add(base, top);
+      item.mesh = top;
+      item.padT = -1;
+    } else {
+      const box = new THREE.Mesh(new THREE.BoxGeometry(L, 2 * r, DEPTH), this._material(mat));
+      g.add(box);
+      item.mesh = box;
+    }
+    this.rigGroup.add(g);
+    this.items.set(pc.id, item);
+    if (pc.key) this.byKey.set(pc.key, item);
+  }
+
+  _patternTexture(mat, L, w) {
+    const c = makeCanvas(256, 64);
+    const g = c.getContext("2d");
+    const base = new THREE.Color(MAT_COL[mat]).getStyle();
+    g.fillStyle = base;
+    g.fillRect(0, 0, 256, 64);
+    if (mat === "brick") {
+      g.strokeStyle = "rgba(240,230,215,0.55)";
+      g.lineWidth = 3;
+      for (let row = 0; row < 4; row++) {
+        g.beginPath();
+        g.moveTo(0, row * 16);
+        g.lineTo(256, row * 16);
+        g.stroke();
+        for (let k = 0; k < 9; k++) {
+          const xx = k * 32 + (row % 2) * 16;
+          g.beginPath();
+          g.moveTo(xx, row * 16);
+          g.lineTo(xx, row * 16 + 16);
+          g.stroke();
+        }
+      }
+    } else if (mat === "wood") {
+      g.strokeStyle = "rgba(60,35,15,0.35)";
+      g.lineWidth = 2;
+      for (let k = 0; k < 9; k++) {
+        g.beginPath();
+        g.moveTo(0, 4 + k * 7);
+        g.bezierCurveTo(80, 2 + k * 7, 170, 8 + k * 7, 256, 4 + k * 7);
+        g.stroke();
+      }
+    } else {
+      g.strokeStyle = "rgba(90,60,20,0.35)";
+      g.lineWidth = 2;
+      for (let k = 0; k < 6; k++) {
+        g.beginPath();
+        g.moveTo(k * 48, 0);
+        g.lineTo(k * 48 + 20, 64);
+        g.stroke();
+      }
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(Math.max(1, L / 1.2), Math.max(1, w / 0.3));
+    return tex;
+  }
+
+  _foamTexture() {
+    if (this._foamTex) return this._foamTex;
+    const c = makeCanvas(128, 128);
+    const g = c.getContext("2d");
+    g.fillStyle = "rgba(255,255,255,0.35)";
+    for (let k = 0; k < 40; k++) {
+      const xx = (k * 53) % 128;
+      const yy = (k * 29 + (k % 3) * 17) % 128;
+      g.beginPath();
+      g.arc(xx, yy, 3 + (k % 4), 0, Math.PI * 2);
+      g.fill();
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(2, 4);
+    this._foamTex = tex;
+    return tex;
   }
 
   /**
-   * Per frame: recentre the ground, the labels and the far shapes on the camera.
-   * @param {number} camX  x of the camera
-   * @param {number[]} com  Boop's centre of mass
+   * The painted bar on a goal's face: the frame is the need, the fill the best hit so far. No
+   * numbers. ``off``: the block's offset along the normal; the bar runs along the piece.
    */
-  update(camX, com, zoom = 1) {
+  _needBar(L, w, off, free = false) {
+    const c = makeCanvas(256, 32);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const bw = Math.max(0.3, L * 0.86);
+    const bh = Math.min(0.16, Math.max(0.08, w * 0.45));
+    const mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(bw, bh),
+      new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false })
+    );
+    if (!free) mesh.position.set(0, off, DEPTH / 2 + 0.004);
+    mesh.renderOrder = 3;
+    const bar = { mesh, canvas: c, tex, frac: -1, met: false };
+    this._paintBar(bar, 0, false);
+    return bar;
+  }
+
+  _paintBar(bar, frac, met) {
+    const f = Math.max(0, Math.min(1, frac));
+    if (Math.abs(f - bar.frac) < 0.004 && met === bar.met) return;
+    bar.frac = f;
+    bar.met = met;
+    const g = bar.canvas.getContext("2d");
+    const W = bar.canvas.width;
+    const H = bar.canvas.height;
+    g.clearRect(0, 0, W, H);
+    g.fillStyle = "rgba(17,24,39,0.78)";
+    g.fillRect(0, 0, W, H);
+    g.fillStyle = met ? "#22c55e" : "#fbbf24";
+    g.fillRect(3, 3, (W - 6) * f, H - 6);
+    g.strokeStyle = "rgba(255,255,255,0.9)";
+    g.lineWidth = 3;
+    g.strokeRect(1.5, 1.5, W - 3, H - 3);
+    bar.tex.needsUpdate = true;
+  }
+
+  /**
+   * The goals' state: ``best`` {key: best impulse (N)} of this stage (the barrier shows its best
+   * against its need), ``broken`` and ``met``: the goal keys of this run.
+   */
+  setGoals(best, broken, met) {
+    for (const it of this.items.values()) {
+      if (!it.bar) continue;
+      const b = Math.max(Number(best?.[it.key]) || 0, it.liveBest || 0);
+      const isMet = (met || []).includes(it.key);
+      this._paintBar(it.bar, it.need > 0 ? b / it.need : 0, isMet);
+      const isBroken = it.kind === "barrier" && (broken || []).includes(it.key);
+      if (isBroken !== it.broken) {
+        it.broken = isBroken;
+        it.group.visible = !isBroken;
+      }
+    }
+  }
+
+  /** A hit on a goal (RANGE event 5): the bar moves now, a met barrier breaks, the bell rings. */
+  hitGoal(pieceId, forceN, met, vel) {
+    const it = this.items.get(pieceId);
+    if (!it) return;
+    it.liveBest = Math.max(it.liveBest || 0, Number(forceN) || 0);
+    if (it.bar) this._paintBar(it.bar, it.need > 0 ? it.liveBest / it.need : 0, Boolean(met));
+    if (it.kind === "target") {
+      it.ringT = 0;
+      it.ringStrength = Math.min(1.5, (Number(forceN) || 0) / Math.max(1, it.need));
+    }
+    if (it.kind === "barrier" && met && !it.broken) {
+      it.broken = true;
+      it.group.visible = false;
+      this._spawnDebris(it, vel);
+    }
+  }
+
+  /** Back to a fresh rig for the next launch (Again): broken barriers stand again, debris goes. */
+  resetRun() {
+    for (const it of this.items.values()) {
+      it.liveBest = 0;
+      it.broken = false;
+      it.group.visible = true;
+      if (it.ring) {
+        it.ring.visible = false;
+        it.ringT = -1;
+      }
+    }
+    this.clearFx();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Launchers, aim and ghost
+  // ---------------------------------------------------------------------------
+
+  _buildLaunchers() {
+    this.launchers = new THREE.Group();
+    this.group.add(this.launchers);
+    const wood = new THREE.MeshStandardMaterial({ color: 0x7c4a22, roughness: 0.8 });
+    const steel = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.4, metalness: 0.5 });
+    // Sling: a fork at x = 0 and a band to the pouch
+    const sling = new THREE.Group();
+    const stem = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.42, 0.07), wood);
+    stem.position.set(0.05, 0.21, 0);
+    sling.add(stem);
+    for (const z of [-0.22, 0.22]) {
+      const prong = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.5, 0.06), wood);
+      prong.position.set(0.05, 0.62, z * 0.8);
+      prong.rotation.x = z > 0 ? -0.35 : 0.35;
+      sling.add(prong);
+    }
+    const bandMat = new THREE.LineBasicMaterial({ color: 0xdc2626 });
+    const bandGeo = new THREE.BufferGeometry();
+    bandGeo.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(9), 3));
+    this.band = new THREE.Line(bandGeo, bandMat);
+    this.band.frustumCulled = false;
+    sling.add(this.band);
+    this.sling = sling;
+    // Cannon: a barrel that turns with the aim, on a base
+    const cannon = new THREE.Group();
+    const base = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.22, 0.7), steel);
+    base.position.set(-0.05, 0.11, 0);
+    const pivot = new THREE.Group();
+    pivot.position.set(-0.05, 0.3, 0);
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.24, 1.0, 24, 1, true), steel);
+    barrel.rotation.z = -Math.PI / 2;
+    barrel.position.x = 0.2;
+    barrel.material.side = THREE.DoubleSide;
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.03, 8, 24), new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 }));
+    rim.rotation.y = Math.PI / 2;
+    rim.position.x = 0.7;
+    pivot.add(barrel, rim);
+    cannon.add(base, pivot);
+    this.cannon = cannon;
+    this.cannonPivot = pivot;
+    this.launchers.add(sling, cannon);
+    // Aim and ghost stubs
+    const stub = (col, opacity) => {
+      const g = new THREE.Group();
+      const shaft = new THREE.Mesh(
+        new THREE.BoxGeometry(1, 0.05, 0.05),
+        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity, depthWrite: false })
+      );
+      shaft.position.x = 0.5;
+      const tip = new THREE.Mesh(
+        new THREE.SphereGeometry(0.07, 12, 8),
+        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity, depthWrite: false })
+      );
+      tip.position.x = 1;
+      g.add(shaft, tip);
+      g.userData = { shaft, tip };
+      g.renderOrder = 4;
+      g.visible = false;
+      return g;
+    };
+    this.aim = stub(0xffffff, 0.95);
+    this.ghost = stub(GHOST_COL.soft, 0.7);
+    this.launchers.add(this.aim, this.ghost);
+    this.setLauncher("sling");
+  }
+
+  setLauncher(name) {
+    this.launcherName = name === "cannon" ? "cannon" : "sling";
+    this.sling.visible = this.launcherName === "sling";
+    this.cannon.visible = this.launcherName === "cannon";
+  }
+
+  _setStub(stub, angleDeg, pull) {
+    const len = Math.max(0.05, GHOST.lengthM * Math.max(0, Math.min(1, pull)));
+    stub.rotation.z = (angleDeg * Math.PI) / 180;
+    stub.position.set(0, 0.3, 0.05);
+    stub.userData.shaft.scale.x = len;
+    stub.userData.shaft.position.x = len / 2;
+    stub.userData.tip.position.x = len;
+  }
+
+  /** The live aim (null hides it): the stub, the sling's band stretched back, the cannon's barrel turned. */
+  setAim(aim) {
+    this.aim.visible = Boolean(aim);
+    const angle = aim ? aim.angleDeg : this._restAngle ?? 30;
+    const pull = aim ? aim.pull : 0;
+    if (aim) this._setStub(this.aim, angle, pull);
+    this.cannonPivot.rotation.z = (angle * Math.PI) / 180;
+    // The band: from the two prong tips to the pouch, pulled back against the aim
+    const a = (angle * Math.PI) / 180;
+    const back = 0.15 + 0.55 * pull;
+    const px = 0.05 - Math.cos(a) * back;
+    const py = 0.62 - Math.sin(a) * back;
+    const arr = this.band.geometry.attributes.position.array;
+    arr.set([0.05, 0.86, -0.2, px, py, 0, 0.05, 0.86, 0.2]);
+    this.band.geometry.attributes.position.needsUpdate = true;
+  }
+
+  /** The launcher's rest angle (the last aim), so it does not jump between launches. */
+  setRestAngle(deg) {
+    this._restAngle = deg;
+    if (!this.aim.visible) this.setAim(null);
+  }
+
+  /** The ghost of the last pull ({angleDeg, pull, result}) or null. */
+  setGhost(g) {
+    this.ghost.visible = Boolean(g);
+    if (!g) return;
+    this._setStub(this.ghost, g.angleDeg, g.pull);
+    const col = GHOST_COL[ghostKind(g.result)];
+    this.ghost.userData.shaft.material.color.setHex(col);
+    this.ghost.userData.tip.material.color.setHex(col);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Gear on Boop, warmth, sparks, stars, pops
+  // ---------------------------------------------------------------------------
+
+  _buildGear() {
+    const shell = (col) => new THREE.MeshStandardMaterial({ color: col, roughness: 0.45, metalness: 0.15 });
+    this.helmet = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), shell(TIER_COL[1]));
+    this.helmetStripe = new THREE.Mesh(
+      new THREE.TorusGeometry(0.98, 0.07, 6, 28),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5 })
+    );
+    this.helmetStripe.rotation.x = Math.PI / 2;
+    this.helmetStripe.position.y = 0.12;
+    this.helmet.add(this.helmetStripe);
+    this.vest = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), shell(TIER_COL[1]));
+    this.vest.material.transparent = true;
+    this.vest.material.opacity = 0.92;
+    this.knees = [0, 1].map(() => new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), shell(TIER_COL[1])));
+    this.gearGroup = new THREE.Group();
+    this.gearGroup.add(this.helmet, this.vest, ...this.knees);
+    this.gearGroup.visible = false;
+    this.group.add(this.gearGroup);
+    this.warmSprites = [];
+    for (let i = 0; i < 7; i++) {
+      const sp = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: this.glow, color: 0xff7a1a, transparent: true, opacity: 0, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending })
+      );
+      sp.visible = false;
+      sp.renderOrder = 6;
+      this.group.add(sp);
+      this.warmSprites.push(sp);
+    }
+  }
+
+  /** The gear levels {helmet, kneepads, chestpad} (0 none, 1, 2): shown on Boop at the next launch. */
+  setGear(levels) {
+    this.gearLv = { helmet: 0, kneepads: 0, chestpad: 0, ...(levels || {}) };
+    const col = (lv) => TIER_COL[Math.max(0, Math.min(2, lv))];
+    this.helmet.visible = this.gearLv.helmet > 0;
+    this.helmet.material.color.setHex(col(this.gearLv.helmet));
+    this.helmetStripe.material.color.setHex(this.gearLv.helmet >= 2 ? 0xf59e0b : 0xffffff);
+    this.vest.visible = this.gearLv.chestpad > 0;
+    this.vest.material.color.setHex(col(this.gearLv.chestpad));
+    for (const k of this.knees) {
+      k.visible = this.gearLv.kneepads > 0;
+      k.material.color.setHex(col(this.gearLv.kneepads));
+    }
+  }
+
+  /** The load of a part (RANGE event 7): its share of the limit. */
+  setLoad(part, share) {
+    if (part >= 0 && part < 7) this.warm[part] = Math.max(this.warm[part], warmth(share));
+  }
+
+  clearLoads() {
+    this.warm.fill(0);
+  }
+
+  knockout() {
+    this.koT = 0;
+  }
+
+  pop(part) {
+    this.popPart = part;
+    this.popT = 0;
+    this._burst(part, 0xffffff, 18, 2.4);
+  }
+
+  sparkAt(part) {
+    this._burst(part, 0xfde047, 10, 3.2);
+  }
+
+  _buildFx() {
+    // Debris: a pool of boxes that fall and settle (client only)
+    this.debris = [];
+    const geo = new THREE.BoxGeometry(1, 1, 1);
+    for (let i = 0; i < DEBRIS_MAX; i++) {
+      const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 }));
+      m.visible = false;
+      m.castShadow = true;
+      this.group.add(m);
+      this.debris.push({ m, v: new THREE.Vector3(), w: new THREE.Vector3(), live: false, rest: 0 });
+    }
+    // Sparks and puffs: one Points pool
+    const pos = new Float32Array(SPARK_MAX * 3);
+    const col = new Float32Array(SPARK_MAX * 3);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+    this.sparkPts = new THREE.Points(
+      g,
+      new THREE.PointsMaterial({ size: 0.06, vertexColors: true, transparent: true, depthWrite: false, map: this.glow, blending: THREE.AdditiveBlending })
+    );
+    this.sparkPts.frustumCulled = false;
+    this.sparkPts.renderOrder = 7;
+    this.group.add(this.sparkPts);
+    this.sparks = Array.from({ length: SPARK_MAX }, () => ({ p: [0, -99, 0], v: [0, 0, 0], t: 0, life: 0, c: [1, 1, 1] }));
+    this._sparkNext = 0;
+    // KO stars: three small sprites around the head
+    this.stars = [0, 1, 2].map(() => {
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: this._starTexture(), transparent: true, depthWrite: false, depthTest: false }));
+      sp.scale.set(0.09, 0.09, 1);
+      sp.visible = false;
+      sp.renderOrder = 8;
+      this.group.add(sp);
+      return sp;
+    });
+  }
+
+  _starTexture() {
+    if (this._starTex) return this._starTex;
+    const c = makeCanvas(64, 64);
+    const g = c.getContext("2d");
+    g.fillStyle = "#fde047";
+    g.strokeStyle = "#a16207";
+    g.lineWidth = 3;
+    g.beginPath();
+    for (let k = 0; k < 10; k++) {
+      const r = k % 2 ? 12 : 28;
+      const a = -Math.PI / 2 + (k * Math.PI) / 5;
+      g.lineTo(32 + r * Math.cos(a), 32 + r * Math.sin(a));
+    }
+    g.closePath();
+    g.fill();
+    g.stroke();
+    this._starTex = new THREE.CanvasTexture(c);
+    return this._starTex;
+  }
+
+  _burst(part, hex, n, speed) {
+    const c = this._cent;
+    const at = part >= 0 && part < 7 ? [c[3 * part], c[3 * part + 1], c[3 * part + 2]] : this._com || [0, 0, 0];
+    const col = new THREE.Color(hex);
+    for (let k = 0; k < n; k++) {
+      const s = this.sparks[this._sparkNext];
+      this._sparkNext = (this._sparkNext + 1) % SPARK_MAX;
+      const a = (k / n) * Math.PI * 2 + Math.random() * 0.4;
+      const sp = speed * (0.5 + 0.5 * Math.random());
+      s.p = at.slice();
+      s.v = [Math.cos(a) * sp, Math.sin(a) * sp + 0.8, (Math.random() - 0.5) * 0.6];
+      s.t = 0;
+      s.life = 0.35 + 0.25 * Math.random();
+      s.c = [col.r, col.g, col.b];
+    }
+  }
+
+  _spawnDebris(it, vel) {
+    const g = it.group;
+    const L = it.len;
+    const col = new THREE.Color(MAT_COL[it.mat] ?? 0xb0aca4);
+    const n = Math.min(DEBRIS_MAX, Math.max(10, Math.round(L * 4)));
+    const vx = vel ? Number(vel[0]) || 0 : 4;
+    const vy = vel ? Number(vel[1]) || 0 : 0;
+    const dir = new THREE.Vector3(Math.cos(g.rotation.z), Math.sin(g.rotation.z), 0);
+    let used = 0;
+    for (const d of this.debris) {
+      if (used >= n) break;
+      if (d.live) continue;
+      used += 1;
+      const t = (used - 0.5) / n - 0.5;
+      const s = 0.12 + 0.12 * Math.random();
+      d.m.scale.set(s * (it.mat === "glass" ? 1.4 : 1), s * (it.mat === "glass" ? 0.12 : 0.8), s * 1.2);
+      d.m.position.set(g.position.x + dir.x * t * L, g.position.y + dir.y * t * L, (Math.random() - 0.5) * DEPTH * 0.8);
+      d.m.material.color.copy(col);
+      d.m.material.transparent = it.mat === "glass";
+      d.m.material.opacity = it.mat === "glass" ? 0.6 : 1;
+      d.m.visible = true;
+      d.v.set(0.45 * vx + (Math.random() - 0.3) * 2.5, 0.35 * vy + Math.random() * 2.5, (Math.random() - 0.5) * 1.5);
+      d.w.set((Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12);
+      d.live = true;
+      d.rest = 0;
+    }
+  }
+
+  clearFx() {
+    for (const d of this.debris || []) {
+      d.live = false;
+      d.m.visible = false;
+    }
+    for (const s of this.sparks || []) s.life = 0;
+    this.warm?.fill?.(0);
+    this.koT = -1;
+    this.popT = -1;
+    for (const st of this.stars || []) st.visible = false;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Per frame
+  // ---------------------------------------------------------------------------
+
+  /**
+   * @param {number} dt  seconds
+   * @param {Float32Array|null} pos  Boop's surface positions (state.interpPos), or null
+   * @param {number[]} com  Boop's centre
+   * @param {boolean} wearGear  show the gear (on the Range, with Boop at the launcher or in a run)
+   */
+  update(dt, pos, com, wearGear, camX = 0) {
     if (!this.group.visible) return;
-    const floorY = this.studio.roomMin[1];
-    // Signs and the best flag grow with the zoom, so they stay readable when the camera is far
-    const k = Math.min(14, Math.max(1, zoom * 0.6));
-    if (k !== this._signK) {
-      this._signK = k;
-      for (const { post, board } of this.signItems || []) {
-        post.scale.set(k, k, k);
-        post.position.y = floorY + 0.8 * k;
-        board.scale.set(k, k, 1);
-        board.position.y = floorY + 1.75 * k;
-      }
-      for (const it of this.wallItems || []) {
-        it.sign.scale.set(k, k, 1);
-        it.sign.position.y = this.studio.roomMin[1] + 1.9 * k;
-      }
-      if (this.bestItems) {
-        const { pole, flag, stripe } = this.bestItems;
-        pole.scale.set(k, k, k);
-        pole.position.y = floorY + 0.5 * k;
-        flag.scale.set(k, k, 1);
-        flag.position.y = floorY + 1.15 * k;
-        stripe.scale.set(Math.min(k, 4), 1, 1);
+    this._com = com;
+    this.far.position.x = camX * 0.9;
+    const floorY = this.rigY;
+    // Debris
+    for (const d of this.debris) {
+      if (!d.live) continue;
+      d.v.y -= 9.81 * dt;
+      d.m.position.addScaledVector(d.v, dt);
+      d.m.rotation.x += d.w.x * dt;
+      d.m.rotation.y += d.w.y * dt;
+      d.m.rotation.z += d.w.z * dt;
+      const bottom = floorY + 0.5 * d.m.scale.y;
+      if (d.m.position.y < bottom) {
+        d.m.position.y = bottom;
+        d.v.y = Math.abs(d.v.y) * 0.25;
+        d.v.x *= 0.6;
+        d.v.z *= 0.6;
+        d.w.multiplyScalar(0.5);
+        if (Math.abs(d.v.y) < 0.3) {
+          d.v.y = 0;
+          d.rest += dt;
+        }
       }
     }
-    // The best line's pulse: wider and lighter for 0.7 s, then back
-    if (this.bestItems && this.bestPulseT0 != null) {
-      const { stripe } = this.bestItems;
-      const base = Math.min(this._signK || 1, 4);
-      const t = (performance.now() - this.bestPulseT0) / 700;
-      if (t >= 1) {
-        this.bestPulseT0 = null;
-        stripe.scale.x = base;
-        stripe.material.color.setHex(COL.best);
+    // The bell's ring: a short swing and a ring that grows and fades
+    for (const it of this.items.values()) {
+      if (it.kind !== "target" || it.ringT < 0) continue;
+      it.ringT += dt;
+      const t = it.ringT;
+      const k = it.ringStrength || 1;
+      it.holder.rotation.z = 0.12 * k * Math.exp(-3 * t) * Math.sin(18 * t);
+      it.ring.visible = t < 0.9;
+      const s = (0.6 + 1.6 * t) * it.len * 0.5;
+      it.ring.scale.set(s, s, 1);
+      it.ring.material.opacity = Math.max(0, 0.7 * (1 - t / 0.9));
+      if (t > 1.5) {
+        it.ringT = -1;
+        it.holder.rotation.z = 0;
+      }
+    }
+    // Sparks
+    const P = this.sparkPts.geometry.attributes.position.array;
+    const C = this.sparkPts.geometry.attributes.color.array;
+    for (let i = 0; i < SPARK_MAX; i++) {
+      const s = this.sparks[i];
+      if (s.life > 0 && s.t < s.life) {
+        s.t += dt;
+        s.v[1] -= 6 * dt;
+        s.p[0] += s.v[0] * dt;
+        s.p[1] += s.v[1] * dt;
+        s.p[2] += s.v[2] * dt;
+        const f = Math.max(0, 1 - s.t / s.life);
+        P.set(s.p, 3 * i);
+        C.set([s.c[0] * f, s.c[1] * f, s.c[2] * f], 3 * i);
       } else {
-        const a = Math.sin(Math.PI * t);
-        stripe.scale.x = base * (1 + 5 * a);
-        stripe.material.color.setHex(COL.best).lerp(PULSE_WHITE, 0.55 * a);
+        P[3 * i + 1] = -999;
+        C[3 * i] = C[3 * i + 1] = C[3 * i + 2] = 0;
       }
     }
-    // Ground: start at the open wall or follow the camera, in whole mark periods
-    const startMin = this.openX - GROUND_BEHIND;
-    let start = camX - GROUND_LEN * 0.35;
-    start = Math.max(startMin, this.openX + Math.floor((start - this.openX) / MARK_PERIOD) * MARK_PERIOD);
-    this.ground.position.x = start + GROUND_LEN / 2;
-    // texture offset: the marks are on world x - openX = k * 1 m; the plane starts at a mark
-    this.groundTex.offset.x = 0;
-
-    // Labels: every LABEL_STEP m from the first visible one
-    const first = Math.max(LABEL_STEP, Math.ceil((camX - 25 - this.openX) / LABEL_STEP) * LABEL_STEP);
-    for (let i = 0; i < this.labels.length; i++) {
-      const d = first + i * LABEL_STEP;
-      const m = this.labels[i];
-      if (m.userData.value !== d) {
-        m.userData.value = d;
-        const { ctx, canvas, tex } = m.userData.t;
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.fillText(`${d} m`, canvas.width / 2, canvas.height / 2 + 2);
-        tex.needsUpdate = true;
-      }
-      m.position.x = this.openX + d;
+    this.sparkPts.geometry.attributes.position.needsUpdate = true;
+    this.sparkPts.geometry.attributes.color.needsUpdate = true;
+    // Parts: centres, gear, warmth, stars
+    const surf = this.parts.surf;
+    const has = pos && surf.length > 0 && pos.length >= surf.length * 3;
+    this.gearGroup.visible = Boolean(has && wearGear);
+    if (has) {
+      partCentroids(pos, surf, 7, this._cent, this._counts);
+      if (!this._radiusReady) this._measureRadius(pos, surf);
+      if (wearGear) this._placeGear();
     }
-
-    // Far shapes: parallax
-    this.far.position.x = camX * HILL_PARALLAX;
-
-    // Blob shadow
-    if (com) {
-      const h = Math.max(0, com[1] - floorY);
-      const s = 1 + h * 0.25;
-      this.blob.position.set(com[0], floorY + 0.006, com[2]);
-      this.blob.scale.set(s, s, s);
-      this.blob.material.opacity = Math.max(0.15, 1 - h * 0.12);
-      this.blob.visible = com[0] > this.openX - 0.2;
+    for (let i = 0; i < 7; i++) {
+      const sp = this.warmSprites[i];
+      const w = this.warm[i];
+      sp.visible = Boolean(has) && w > 0.01;
+      if (!sp.visible) continue;
+      sp.position.set(this._cent[3 * i], this._cent[3 * i + 1], this._cent[3 * i + 2] + 0.12);
+      const r = this._radius[i] * 2.6;
+      sp.scale.set(r, r, 1);
+      sp.material.color.setRGB(1, 0.62 - 0.5 * w, 0.12 * (1 - w));
+      sp.material.opacity = 0.25 + 0.6 * w;
+    }
+    if (this.koT >= 0) {
+      this.koT += dt;
+      const on = this.koT < 2.0 && has;
+      for (let k = 0; k < 3; k++) {
+        const st = this.stars[k];
+        st.visible = on;
+        if (!on) continue;
+        const a = this.koT * 5 + (k * Math.PI * 2) / 3;
+        const r = this._radius[0] * 1.5;
+        st.position.set(this._cent[0] + Math.cos(a) * r, this._cent[1] + this._radius[0] * 1.2 + Math.sin(a) * r * 0.3, this._cent[2] + 0.1);
+      }
+      if (!on) this.koT = -1;
     }
   }
 
-  /** The player's best distance (m from the open wall); 0 hides the flag. */
-  setBest(d) {
-    if (!this.bestGroup) return;
-    const v = Number.isFinite(d) ? d : 0;
-    this.bestGroup.visible = v >= 2;
-    if (Math.abs(v - this.bestM) < 1e-3) return;
-    this.bestM = v;
-    this.bestGroup.position.x = this.openX + v;
-    const { ctx, canvas, tex } = this.bestText;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = "#d97706";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = "#ffffff";
-    ctx.fillText(`Best ${v.toFixed(0)} m`, canvas.width / 2, canvas.height / 2 + 2);
-    tex.needsUpdate = true;
-  }
-
-  /** World x on the ground under a ray, or null (for Build). */
-  groundX(origin, dir) {
-    const floorY = this.studio.roomMin[1];
-    if (Math.abs(dir[1]) < 1e-5) return null;
-    const t = (floorY - origin[1]) / dir[1];
-    if (!(t > 0)) return null;
-    return origin[0] + dir[0] * t;
-  }
-
-  /** The id of the object nearest to world x within `tol` m, or null. */
-  objectAt(x, tol = 1.2) {
-    let best = null;
-    let bd = tol;
-    for (const [id, m] of this.objectMeshes) {
-      const d = Math.abs(m.position.x - x);
-      if (d < bd) {
-        bd = d;
-        best = id;
-      }
+  _measureRadius(pos, surf) {
+    const c = this._cent;
+    const sum = new Float64Array(7);
+    const cnt = new Int32Array(7);
+    for (let i = 0; i < surf.length; i++) {
+      const p = surf[i];
+      if (p >= 7) continue;
+      const dx = pos[3 * i] - c[3 * p];
+      const dy = pos[3 * i + 1] - c[3 * p + 1];
+      const dz = pos[3 * i + 2] - c[3 * p + 2];
+      sum[p] += dx * dx + dy * dy + dz * dz;
+      cnt[p] += 1;
     }
-    return best;
+    for (let p = 0; p < 7; p++) this._radius[p] = cnt[p] ? Math.sqrt(sum[p] / cnt[p]) : 0.06;
+    this._radiusReady = true;
+  }
+
+  _placeGear() {
+    const c = this._cent;
+    const head = new THREE.Vector3(c[0], c[1], c[2]);
+    const torso = new THREE.Vector3(c[3], c[4], c[5]);
+    const pelvis = new THREE.Vector3(c[6], c[7], c[8]);
+    const up = new THREE.Vector3().subVectors(head, torso);
+    if (up.lengthSq() < 1e-8) up.set(0, 1, 0);
+    up.normalize();
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), up);
+    const rh = this._radius[0] * 1.32;
+    this.helmet.position.copy(head).addScaledVector(up, this._radius[0] * 0.1);
+    this.helmet.quaternion.copy(q);
+    this.helmet.scale.setScalar(rh);
+    const mid = new THREE.Vector3().addVectors(torso, pelvis).multiplyScalar(0.5);
+    const len = torso.distanceTo(pelvis);
+    const rt = Math.max(this._radius[1], this._radius[2]) * 1.16;
+    this.vest.position.copy(mid);
+    this.vest.quaternion.copy(q);
+    this.vest.scale.set(rt, Math.max(rt, 0.5 * len + rt * 0.75), rt * 0.95);
+    for (let k = 0; k < 2; k++) {
+      const p = 5 + k;
+      const knee = this.knees[k];
+      knee.position.set(c[3 * p], c[3 * p + 1], c[3 * p + 2]);
+      knee.quaternion.copy(q);
+      const r = this._radius[p] * 0.85;
+      knee.scale.set(r * 1.1, r * 0.9, r * 1.1);
+    }
+  }
+
+  /** The world centre of part ``i`` (for tests). */
+  partCentre(i) {
+    return [this._cent[3 * i], this._cent[3 * i + 1], this._cent[3 * i + 2]];
   }
 }

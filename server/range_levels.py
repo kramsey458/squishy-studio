@@ -20,10 +20,12 @@ A stage has:
   puts it. ``w`` and ``side`` only draw a block behind a face (side 1: along the piece's
   normal, -1: against it).
 - ``pay``: the Test Pay rate, the first-clear prize, the repeat prize ($, dv).
-- ``tests``: the launches that prove the window (``tests/server/test_range_stages.py``).
-  ``kit`` is the kit of the test, ``clear`` the launch that clears
-  ([launcher, pull, angle_deg, hold]), ``hard`` a launch that is too hard
-  (a knock-out or a limb pop). hold: ``""`` (a tuck all the way) or ``"spread"``.
+- ``tests``: the launches that prove the window (``tests/server/test_range_stages.py`` and
+  ``tests/server/range_proof.py``). ``kit`` is the kit of the stage's tests (the kit a new player
+  has there), ``band`` the launcher, angle and hold of the pull sweep, ``weak`` a launch that is
+  too soft, ``clear`` one that clears ([launcher, pull, angle_deg, hold]) and ``hard`` one that is
+  too hard or unarmoured (a knock-out or a limb pop), with the kit changes of that launch.
+  hold: ``""`` (a tuck all the way) or ``"spread"``.
 """
 from __future__ import annotations
 
@@ -54,17 +56,19 @@ PART_GEAR: dict[str, str] = {
 # - head 40: the hardest clear (stage 4, Cannon 2 full, Helmet 1) reaches 62 (limit 64 with the helmet).
 # - torso 70: Sling 3 at full pull on stage 1 reaches 78 (a knock-out); the stage 6 clears reach 153
 #   in the barrel with Chest 2 (limit 168).
-# - pelvis 60: the cannon's plate pushes it. Cannon 1 full reaches 58 (no knock-out), Cannon 2 from
-#   0.75 pull goes over it (the Chest Pad is the answer), Cannon 3 full reaches 133 (Chest 2: 144).
-# - arms 55 and legs 40: no clear goes over them; the legs' limit grows with the kneepads.
+# - pelvis 64: the cannon's plate pushes it. Cannon 1 full reaches 58 to 61 (no knock-out), Cannon 2
+#   from 0.8 pull goes over it (the Chest Pad is the answer), Cannon 3 full reaches 133 (Chest 2: 154).
+# - legs 26: a spread landing on stages 2 and 3 reaches 26 to 29 (a pop; Kneepads 1 hold it), the
+#   stage 4 and 5 clears reach 39 (Kneepads 1: 42), the stage 6 clears 58 (Kneepads 2: 62).
+# - arms 55: no clear goes over it (stage 6 at full pull reaches 49).
 PART_LIMIT_JKG: dict[str, float] = {
     "head": 40.0,
     "torso": 70.0,
-    "pelvis": 60.0,
+    "pelvis": 64.0,
     "arm_l": 55.0,
     "arm_r": 55.0,
-    "leg_l": 40.0,
-    "leg_r": 40.0,
+    "leg_l": 26.0,
+    "leg_r": 26.0,
 }
 # Tear: the bare limit of a limb's stretch ratio (shoulder or hip to its end) held for 2 ticks. A leg's
 # limit grows with the kneepads' factor. Measured scale: launches stretch a limb 1.9 to 3.2 times in the
@@ -88,7 +92,7 @@ LEVELS: tuple[dict[str, Any], ...] = (
             seg("foam", (12.6, 0.0), (12.6, 6.0), key="foam", soft=0.7, mat="foam"),
         ],
         "pay": {"rate": 10.0, "first": 50.0, "repeat": 5.0},
-        "tests": {"kit": {}, "weak": ["sling", 0.30, 20.0, ""], "clear": ["sling", 0.75, 20.0, ""], "hard": ["sling", 1.0, 10.0, ""]},
+        "tests": {"kit": {}, "band": ["sling", 20.0, ""], "weak": ["sling", 0.6, 20.0, ""], "clear": ["sling", 0.85, 20.0, ""], "hard": ["sling", 1.0, 20.0, "", {"sling": 2}]},
     },
     {
         "key": "s2",
@@ -102,7 +106,7 @@ LEVELS: tuple[dict[str, Any], ...] = (
             seg("plank", (18.025, 0.0), (18.025, 8.5), key="end", mat="concrete", w=0.4, side=-1),
         ],
         "pay": {"rate": 16.0, "first": 80.0, "repeat": 8.0},
-        "tests": {"kit": {"helmet": 1}, "weak": ["sling", 0.6, 60.0, ""], "clear": ["sling", 1.0, 65.0, ""], "hard": ["sling", 1.0, 65.0, ""]},
+        "tests": {"kit": {"helmet": 1}, "band": ["sling", 50.0, ""], "weak": ["sling", 0.65, 50.0, ""], "clear": ["sling", 0.85, 50.0, ""], "hard": ["sling", 1.0, 82.0, "", {"helmet": 0, "sling": 2}]},
     },
     {
         "key": "s3",
@@ -116,7 +120,7 @@ LEVELS: tuple[dict[str, Any], ...] = (
             seg("plank", (17.725, 0.0), (17.725, 5.5), key="backstop", mat="concrete", w=0.4, side=-1),
         ],
         "pay": {"rate": 26.0, "first": 130.0, "repeat": 14.0},
-        "tests": {"kit": {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 1}, "weak": ["sling", 0.4, 15.0, ""], "clear": ["sling", 0.8, 15.0, ""], "hard": ["cannon", 1.0, 8.0, ""]},
+        "tests": {"kit": {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 1}, "band": ["cannon", 14.0, ""], "weak": ["cannon", 0.55, 14.0, ""], "clear": ["cannon", 0.8, 14.0, ""], "hard": ["cannon", 0.8, 10.0, "", {"cannon": 3}]},
     },
     {
         "key": "s4",
@@ -129,7 +133,7 @@ LEVELS: tuple[dict[str, Any], ...] = (
             seg("plank", (19.225, 0.0), (19.225, 6.5), key="backstop", mat="concrete", w=0.4, side=-1),
         ],
         "pay": {"rate": 42.0, "first": 210.0, "repeat": 22.0},
-        "tests": {"kit": {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 2, "chestpad": 1}, "weak": ["sling", 0.5, 15.0, ""], "clear": ["cannon", 0.9, 12.0, ""], "hard": ["cannon", 1.0, 8.0, ""]},
+        "tests": {"kit": {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 2, "chestpad": 1}, "band": ["cannon", 12.0, ""], "weak": ["cannon", 0.55, 12.0, ""], "clear": ["cannon", 0.8, 12.0, ""], "hard": ["cannon", 0.9, 12.0, "", {"chestpad": 0}]},
     },
     {
         "key": "s5",
@@ -148,7 +152,7 @@ LEVELS: tuple[dict[str, Any], ...] = (
             seg("plank", (26.225, 0.0), (26.225, 6.5), key="end", mat="concrete", w=0.4, side=-1),
         ],
         "pay": {"rate": 66.0, "first": 330.0, "repeat": 35.0},
-        "tests": {"kit": {"helmet": 2, "kneepads": 1, "sling": 1, "cannon": 2, "chestpad": 1}, "weak": ["cannon", 0.5, -5.0, ""], "clear": ["cannon", 0.9, -5.0, ""], "hard": ["cannon", 1.0, -10.0, ""]},
+        "tests": {"kit": {"helmet": 2, "kneepads": 1, "sling": 1, "cannon": 2, "chestpad": 1}, "band": ["cannon", -8.0, ""], "weak": ["cannon", 0.6, -8.0, ""], "clear": ["cannon", 0.9, -8.0, ""], "hard": ["cannon", 1.0, -8.0, "", {"kneepads": 0}]},
     },
     {
         "key": "s6",
@@ -167,7 +171,7 @@ LEVELS: tuple[dict[str, Any], ...] = (
             seg("foam", (35.6, 0.0), (35.6, 6.0), key="foam", soft=1.2, mat="foam"),
         ],
         "pay": {"rate": 100.0, "first": 500.0, "repeat": 55.0},
-        "tests": {"kit": {"helmet": 2, "kneepads": 2, "sling": 2, "cannon": 3, "chestpad": 2}, "weak": ["cannon", 0.5, 5.0, ""], "clear": ["cannon", 1.0, 5.0, ""], "hard": ["cannon", 1.0, 5.0, ""]},
+        "tests": {"kit": {"helmet": 2, "kneepads": 2, "sling": 1, "cannon": 3, "chestpad": 2}, "band": ["cannon", 5.0, ""], "weak": ["cannon", 0.65, 5.0, ""], "clear": ["cannon", 0.9, 5.0, ""], "hard": ["cannon", 0.95, 5.0, "", {"chestpad": 1}]},
     },
 )
 

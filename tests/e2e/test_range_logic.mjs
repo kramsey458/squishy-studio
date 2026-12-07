@@ -1,0 +1,164 @@
+// The Range's page logic (client/src/range_logic.js) with no WebGL: frames, camera, aim, card.
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  FOLLOW,
+  FollowCamera,
+  INTRO,
+  LAUNCHER_FRAC,
+  aimFromDrag,
+  causeLine,
+  cardModel,
+  followTarget,
+  ghostKind,
+  introAt,
+  partCentroids,
+  parseSurfPart,
+  sparks,
+  stageFrames,
+  stepDamped,
+  warmth,
+} from "../../client/src/range_logic.js";
+
+const S1 = {
+  key: "s1",
+  name: "Cardboard Door",
+  size: [12, 5.5],
+  launch: [0, 0],
+  pieces: [
+    { id: 1, key: "door", kind: "barrier", pos: [8, 3], angle: Math.PI / 2, length: 6, r: 0.12, goal: true },
+    { id: 2, key: "foam", kind: "foam", pos: [12.6, 3], angle: Math.PI / 2, length: 6, r: 0.2, goal: false },
+  ],
+};
+const S6 = { key: "s6", size: [36, 9], launch: [0, 4], pieces: [] };
+
+test("the launcher view is 9.6 m wide at 16:9 with the launcher at its place and the floor at the bottom", () => {
+  const f = stageFrames(S1, 3.2, 0, [9.6, 5.4], 16 / 9);
+  assert.equal(f.launcher.w, 9.6);
+  assert.ok(Math.abs(f.launcher.h - 5.4) < 1e-9);
+  const left = f.launcher.cx - f.launcher.w / 2;
+  assert.ok(Math.abs((3.2 - left) / f.launcher.w - LAUNCHER_FRAC) < 1e-9);
+  assert.ok(Math.abs(f.launcher.cy - f.launcher.h / 2 - -FOLLOW.floorMarginM) < 1e-9);
+  // The overview holds the whole rig
+  assert.ok(f.overview.cx - f.overview.w / 2 <= f.box.x0 && f.overview.cx + f.overview.w / 2 >= f.box.x1);
+  assert.ok(f.overview.cy + f.overview.h / 2 >= f.box.y1);
+});
+
+test("a high launch ledge lifts the launcher view so the launcher shows", () => {
+  const f = stageFrames(S6, 3.2, 0, [9.6, 5.4], 16 / 9);
+  assert.ok(f.launcher.cy + f.launcher.h / 2 >= 4 + 1.2 - 1e-9);
+});
+
+test("the follow is critically damped: no overshoot, and it settles", () => {
+  let x = 0;
+  let v = 0;
+  let peak = 0;
+  for (let i = 0; i < 600; i++) {
+    [x, v] = stepDamped(x, v, 10, FOLLOW.omega, 1 / 60);
+    peak = Math.max(peak, x);
+  }
+  assert.ok(peak <= 10 + 1e-9);
+  assert.ok(Math.abs(x - 10) < 1e-3);
+});
+
+test("the camera keeps its size: a follow moves only the centre", () => {
+  const f = stageFrames(S1, 3.2, 0, [9.6, 5.4], 16 / 9);
+  const cam = new FollowCamera();
+  cam.cut(f.launcher);
+  for (let i = 0; i < 120; i++) {
+    const [tx, ty] = followTarget([3.2 + i * 0.1, 1 + Math.sin(i / 10)], f.launcher, f.box);
+    cam.follow(tx, ty, 1 / 60);
+    assert.equal(cam.w, f.launcher.w);
+    assert.equal(cam.h, f.launcher.h);
+  }
+});
+
+test("the follow target never leaves the rig and never goes left of the launcher view", () => {
+  const f = stageFrames(S1, 3.2, 0, [9.6, 5.4], 16 / 9);
+  const [x0] = followTarget([-50, 0], f.launcher, f.box);
+  assert.equal(x0, f.launcher.cx);
+  const [x1] = followTarget([500, 0], f.launcher, f.box);
+  assert.ok(x1 + f.launcher.w / 2 <= f.box.x1 + 0.5 + 1e-9);
+  const [, yLow] = followTarget([8, 0.2], f.launcher, f.box);
+  assert.equal(yLow, f.launcher.cy);
+  const [, yHigh] = followTarget([8, 5.5], f.launcher, f.box);
+  assert.ok(yHigh > yLow);
+});
+
+test("the intro: a still frame for 1.0 s, a 0.25 s fade, then done; a skip ends it", () => {
+  assert.equal(introAt(0.5).phase, "still");
+  const mid = introAt(INTRO.stillS + INTRO.fadeS / 2);
+  assert.equal(mid.phase, "fade");
+  assert.ok(Math.abs(mid.fade - 0.5) < 1e-9);
+  assert.equal(introAt(INTRO.stillS + INTRO.fadeS + 0.01).phase, "done");
+  assert.equal(introAt(0.2, true).phase, "done");
+});
+
+test("the aim goes against the drag, with the pull from its length", () => {
+  const a = aimFromDrag(-1.0, -1.0, 2.0);
+  assert.ok(Math.abs(a.angleDeg - 45) < 1e-9);
+  assert.ok(Math.abs(a.pull - Math.SQRT2 / 2) < 1e-9);
+  assert.ok(a.ok);
+  assert.equal(aimFromDrag(-9, 0, 2).pull, 1);
+  assert.equal(aimFromDrag(0, 9, 2, [-30, 85]).angleDeg, -30); // a drag up aims down, to the limit
+  assert.equal(aimFromDrag(-0.05, 0, 2).ok, false); // a short pull cancels
+});
+
+test("warmth from 50 percent of the limit, sparks on gear from 75 percent", () => {
+  assert.equal(warmth(0.4), 0);
+  assert.equal(warmth(0.75), 0.5);
+  assert.equal(warmth(1.2), 1);
+  assert.equal(sparks(0.8, true), true);
+  assert.equal(sparks(0.8, false), false);
+  assert.equal(sparks(0.7, true), false);
+});
+
+test("the ghost's colour comes from the last result", () => {
+  assert.equal(ghostKind("weak"), "soft");
+  assert.equal(ghostKind("ko"), "hurt");
+  assert.equal(ghostKind("pop"), "hurt");
+  assert.equal(ghostKind("clear"), "clear");
+});
+
+test("the card's one line names the cause in plain words", () => {
+  assert.match(causeLine({ result: "clear" }), /Cleared/);
+  assert.match(causeLine({ result: "ko", part: "pelvis", why: "crush_launch" }), /launcher: the hips/);
+  assert.match(causeLine({ result: "pop", part: "leg_l", why: "tear" }), /left leg stretched/);
+  const soft = causeLine({ result: "weak", why: "soft", piece: "door", goals: [{ key: "door", force_n: 600, need_n: 1200, hits: 1, met: false }] });
+  assert.equal(soft, "Too soft: the door took 50% of what it needs.");
+  assert.match(causeLine({ result: "weak", why: "short", piece: "bell", goals: [{ key: "bell", hits: 0 }] }), /did not reach the bell/);
+});
+
+test("the card: two buys at most, the pay, and Next only after a clear or on an open stage", () => {
+  const eco = {
+    next: [
+      { key: "helmet", name: "Helmet", tier: "Hard Hat", kind: "gear", now: "none", next: "x1.6", price: 30 },
+      { key: "kneepads", name: "Kneepads", tier: "Foam Pads", kind: "gear", now: "none", next: "x1.6", price: 45 },
+      { key: "sling", name: "Sling", tier: "Thick Band", kind: "launcher", now: "14 m/s", next: "20 m/s", price: 60 },
+    ],
+  };
+  const clear = cardModel({ run: { result: "clear" }, eco, last: { total_cents: 5000 }, moneyCents: 5000, levelIdx: 0, levelsOpen: 1, levelCount: 6 });
+  assert.equal(clear.buys.length, 2);
+  assert.equal(clear.payCents, 5000);
+  assert.equal(clear.next, true);
+  assert.equal(clear.primary, "next");
+  assert.deepEqual(clear.buys.map((b) => b.ok), [true, true]);
+  const weak = cardModel({ run: { result: "weak", why: "short", goals: [] }, eco, last: { total_cents: 400 }, moneyCents: 400, levelIdx: 0, levelsOpen: 1, levelCount: 6 });
+  assert.equal(weak.next, false);
+  assert.equal(weak.primary, "again");
+  assert.deepEqual(weak.buys.map((b) => b.ok), [false, false]);
+  const last = cardModel({ run: { result: "clear" }, eco, last: {}, moneyCents: 0, levelIdx: 5, levelsOpen: 6, levelCount: 6 });
+  assert.equal(last.next, false);
+});
+
+test("part centres from the surface positions", () => {
+  const surf = parseSurfPart("0011");
+  assert.deepEqual([...surf], [0, 0, 1, 1]);
+  const pos = new Float32Array([0, 0, 0, 2, 0, 0, 0, 4, 0, 0, 6, 0]);
+  const out = new Float64Array(7 * 3);
+  const counts = partCentroids(pos, surf, 7, out);
+  assert.equal(counts[0], 2);
+  assert.deepEqual([out[0], out[1], out[2]], [1, 0, 0]);
+  assert.deepEqual([out[3], out[4], out[5]], [0, 5, 0]);
+});
