@@ -16,6 +16,22 @@ import {
 const VERSION_RELOAD_KEY = "squishy_version_reloaded";
 const UNLOCKS_STORAGE_KEY = "squishy_unlocked_tools";
 
+/** @param {string} url */
+const defaultSocketFactory = (url) => new WebSocket(url);
+let socketFactory = defaultSocketFactory;
+
+/**
+ * Replace how ConnectionManager opens its socket. The factory takes the URL
+ * and returns an object with the WebSocket interface (readyState, binaryType,
+ * send, close, addEventListener for open/message/close/error). The web
+ * preview uses this to talk to an in-browser server. Call it before the first
+ * connect(). Pass null to restore `new WebSocket(url)`.
+ * @param {((url: string) => WebSocket) | null} factory
+ */
+export function setSocketFactory(factory) {
+  socketFactory = typeof factory === "function" ? factory : defaultSocketFactory;
+}
+
 export class ConnectionManager {
   /**
    * @param {{
@@ -73,7 +89,7 @@ export class ConnectionManager {
     this.closedByApp = false;
     this._setConnState("connecting", "Connecting to Squishy Studio server...");
 
-    const ws = new WebSocket(this.url);
+    const ws = socketFactory(this.url);
     ws.binaryType = "arraybuffer";
     this.ws = ws;
 

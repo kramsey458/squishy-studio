@@ -1,0 +1,74 @@
+/* Web preview only (dist/preview/index.html). Loaded after styles.css. */
+
+/* Honest label: always visible, never blocks input. */
+.preview-standin {
+  position: fixed;
+  left: 50%;
+  bottom: 4px;
+  transform: translateX(-50%);
+  z-index: 40;
+  pointer-events: none;
+  max-width: calc(100vw - 16px);
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgba(24, 34, 52, 0.72);
+  color: #f8fafc;
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: center;
+}
+
+/* Keep the bottom dock clear of the label. */
+.hud-bottom {
+  padding-bottom: 18px;
+}
+
+.progress-fill.preview-failed {
+  background: #dc2626;
+}
+
+/* Touch screens: show touch help instead of mouse help. */
+.preview-touch-hint {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .controls-hint > span {
+    display: none;
+  }
+  .controls-hint > .preview-touch-hint {
+    display: inline;
+  }
+}
+
+/* Narrow screens (phones): let the top bar wrap and scroll instead of overflow. */
+@media (max-width: 760px) {
+  #hud-root {
+    padding: 6px 8px;
+  }
+  .hud-top {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .action-card,
+  .preset-card {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .tool-bar {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .tier-group {
+    flex-shrink: 0;
+  }
+  .hud-bottom {
+    padding-bottom: 34px;
+  }
+  .preview-standin {
+    font-size: 10px;
+    border-radius: 8px;
+  }
+}
