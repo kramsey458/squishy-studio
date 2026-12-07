@@ -16,7 +16,7 @@ neighbor:
   poll_interval_seconds: 15.0
   clean_poll_interval_seconds: 2.0
   required_clean_polls: 3
-  other_gpu_mem_limit_mib: 4300.0
+  other_gpu_mem_limit_mib: 6000.0
   idle_gpu_util_limit_pct: 35.0
   check_nvidia_smi: true
 
