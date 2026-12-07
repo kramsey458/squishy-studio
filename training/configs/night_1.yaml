@@ -1,0 +1,67 @@
+# Overnight Training Ladder — Night 1 (16 GB RTX 4080 SUPER)
+# Total active stage budgets: 375 minutes (6h 15m), leaving generous margin for
+# an evening gaming session while finishing cleanly by ~07:00 local time.
+#
+# Launch at GO GPU via scripts/run_detached.ps1:
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\run_detached.ps1 `
+#       -Name night_1 -Command "python -m training.night --ladder training/configs/night_1.yaml"
+
+name: "night_1"
+summary_dir: ".local/training/night_1"
+stop_by_local: "07:00"
+
+neighbor:
+  bench_stale_seconds: 300.0
+  train_refresh_seconds: 30.0
+  poll_interval_seconds: 15.0
+  clean_poll_interval_seconds: 2.0
+  required_clean_polls: 3
+  other_gpu_mem_limit_mib: 4300.0
+  idle_gpu_util_limit_pct: 35.0
+  check_nvidia_smi: true
+
+stages:
+  - id: "stage1_plan_a_fast"
+    title: "Stage 1: Plan A-0 Proof of Life (plan_a_fast)"
+    config: "training/configs/plan_a_fast.yaml"
+    mode: "all"
+    time_budget_minutes: 35
+    description: "Generate ~1,200 Boop K_ref states and fine-tune drop-in 113K NeDO for 8,000 steps (K=10, no wake-up)."
+
+  - id: "stage2_full_bank"
+    title: "Stage 2: Multi-Regime Boop K_ref State Bank (8,000 states)"
+    config: "training/configs/plan_a_full.yaml"
+    mode: "generate"
+    full_scenarios: true
+    time_budget_minutes: 120
+    description: "Generate ~8,000 converged K_ref states across T1/T2/T3 + spin/corner/headfirst/upright/deep-squash for all 4 presets."
+
+  - id: "stage3_plan_a_full"
+    title: "Stage 3: Plan A-0 Full Drop-In Fine-Tune (60k steps, K=10)"
+    config: "training/configs/plan_a_full.yaml"
+    mode: "train"
+    time_budget_minutes: 75
+    description: "Main overnight drop-in BoopNeDO-v1 run (60,000 steps on 8,000 states, zero solver patch required)."
+
+  - id: "stage4_ablation_wakeup"
+    title: "Stage 4: Ablation — Plan A-W With Cauchy Step-Scale Wake-Up (40k steps)"
+    config: "training/configs/plan_a_wakeup.yaml"
+    mode: "train"
+    time_budget_minutes: 55
+    description: "Controlled A/B test on the identical 8,000-state bank and held-out split with Appendix A.1 Cauchy wake-up (s_cap=5e-4 m)."
+
+  - id: "stage5_plan_a_k8_polish"
+    title: "Stage 5: Tight-K (K=8) Hard-Example Polish (35k steps)"
+    config: "training/configs/plan_a_k8_polish.yaml"
+    mode: "train"
+    init_checkpoint: ".local/training/runs/plan_a_full_v1/best_inference.pt"
+    time_budget_minutes: 50
+    description: "Warm-started from Stage 3 best_inference.pt; targets stiff Rubber/Dough convergence at K=8 with hard_alpha=0.85."
+
+  - id: "stage6_plan_b_episodes"
+    title: "Stage 6: Plan B & Senses 60 Hz Episode Bank"
+    config: "training/configs/plan_a_full.yaml"
+    mode: "episodes"
+    episodes_per_preset: 16
+    time_budget_minutes: 40
+    description: "Generate 64 seeded 60 Hz Boop episodes (surface pos/vel, 7-part COM/vel, floor contact) for Plan B, TacNet, and SquishDDSP."

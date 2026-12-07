@@ -1,0 +1,93 @@
+# Plan A-0 Tight-K (K=8) Hard-Example Polish (Drop-In 113K NeDO)
+# Warm-started from plan_a_full_v1/best_inference.pt (falls back to base checkpoint if absent).
+# Focuses capacity on stiff Rubber/Dough impacts at K=8 iterations with aggressive hard-example mining.
+
+experiment_name: "boop_nedo_plan_a_k8_polish"
+variant: "a0k8"
+seed: 108
+device: "auto"
+
+paths:
+  base_checkpoint: "third_party/nedo/checkpoints/2026-12-05.pt"
+  dataset_dir: "$SQUISHY_CACHE/datasets/plan_a_full_v1"
+  output_dir: ".local/training/runs/plan_a_k8_polish_v1"
+
+mesh:
+  dt: 0.0033333333333333335
+  gravity: 9.81
+  query_radius: 0.02
+  body_contact_radius: 0.002
+  body_contact_stiffness: 10000.0
+  self_contact_radius: 0.002
+  self_contact_stiffness: 1000.0
+  filter_rings: 1
+  step_scale_floor: 1.0e-6
+
+materials:
+  jelly:  {young_modulus: 25000.0,  poisson_ratio: 0.4, density: 1000.0, sample_weight: 0.10}
+  gummy:  {young_modulus: 80000.0,  poisson_ratio: 0.4, density: 1000.0, sample_weight: 0.15}
+  rubber: {young_modulus: 200000.0, poisson_ratio: 0.4, density: 1000.0, sample_weight: 0.35}
+  dough:  {young_modulus: 400000.0, poisson_ratio: 0.4, density: 1000.0, sample_weight: 0.40}
+
+model:
+  width: 96
+  depth: 1
+  initial_scale: 1.0e-4
+  use_diagonal_precond: false
+  use_cauchy_wakeup: false
+
+data:
+  batch_size: 4
+  unroll_steps: 8
+  tbptt_window: 4
+  states_per_preset: 2000
+  shard_size: 256
+  regime_weights:
+    impact_wall: 0.45
+    impact_floor: 0.25
+    squash_heavy: 0.22
+    rest_flight: 0.08
+  hard_example_alpha: 0.85
+
+loss:
+  energy_weight: 1.0
+  ref_rms_weight: 70.0
+  intermediate_weight: 0.20
+  descent_reg_weight: 0.08
+  descent_margin: 0.05
+  scale_reg_weight: 1.0e-3
+  scale_soft_cap: 0.05
+
+optim:
+  type: "muon_adamw"
+  lr_muon: 1.2e-4
+  lr_adamw: 5.0e-5
+  min_lr_ratio: 0.01
+  weight_decay: 1.0e-4
+  grad_clip_norm: 1.0
+  ema_decay: 0.997
+  total_steps: 35000
+  warmup_steps: 500
+  eval_every: 1750
+  checkpoint_every: 1000
+  checkpoint_every_seconds: 180.0
+  log_every: 100
+
+neighbor:
+  bench_stale_seconds: 300.0
+  train_refresh_seconds: 30.0
+  check_every_steps: 5
+  check_every_seconds: 5.0
+  poll_interval_seconds: 15.0
+  clean_poll_interval_seconds: 2.0
+  required_clean_polls: 3
+  other_gpu_mem_limit_mib: 4300.0
+  idle_gpu_util_limit_pct: 35.0
+  check_nvidia_smi: true
+
+gates:
+  target_k_soft: 6
+  target_k_stiff: 8
+  one_frame_rms_max_mm: 3.0
+  depth_max_mm: 5.0
+  i_self_max: 0
