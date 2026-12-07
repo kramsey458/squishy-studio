@@ -103,6 +103,21 @@ What the second pass adds (12 more videos and their top comments):
 - People ask for this game again, and they played it in a browser with no
   install. A page that opens at once, on a phone too, is the right channel.
 
+What the study of the genre adds (ten later games; a small sample of reviews,
+so each line is a sign and not a count):
+
+- Each toy that held players for years has things made by players. In Boop a
+  shared thing is data only: a setup, a replay of a record hit, a challenge,
+  a drawn face. Boop never runs code from a player. The largest sandbox of
+  the genre lost players to harmful mods.
+- No game of this kind gives optional goals in a free toy: the buddy games
+  have money with no missions, the sandboxes have no loop. Boop has both.
+- No game lets the player keep and grow one character over time. A Boop that
+  remembers the player is new.
+- A purchase that is the same thing with a new look is disliked. Each
+  purchase changes the physics or the play.
+- A challenge never locks the sandbox, and nothing interrupts play.
+
 ## Four layers, in the order they depend on each other
 
 | Layer | Means | Main items |
