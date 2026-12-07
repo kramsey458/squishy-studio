@@ -902,6 +902,10 @@ class ToyBackend(PhysicsBackend):
         self._held_prop_aim_pt: np.ndarray = np.zeros(3, dtype=np.float32)
         self._held_prop_max_drag: float = 0.0
         self._bat_prop_id: int | None = None
+        self._bat_angle: float = -0.35
+        self._bat_omega_z: float = 0.0
+        self._bat_prev_pos: np.ndarray | None = None
+        self._bat_vel_smooth: np.ndarray = np.zeros(3, dtype=np.float32)
         self._active_emitter_key: tuple[int, int] | None = None
         self._active_emitter_moved = False
         self._active_ray: dict[str, Any] | None = None
@@ -976,6 +980,10 @@ class ToyBackend(PhysicsBackend):
         self._held_prop_spawn_fresh = False
         self._held_prop_max_drag = 0.0
         self._bat_prop_id = None
+        self._bat_angle = -0.35
+        self._bat_omega_z = 0.0
+        self._bat_prev_pos = None
+        self._bat_vel_smooth[:] = 0.0
         self._active_ray = None
 
     # ------------------------------------------------------------------
@@ -1036,6 +1044,10 @@ class ToyBackend(PhysicsBackend):
         self._held_prop_spawn_fresh = False
         self._held_prop_max_drag = 0.0
         self._bat_prop_id = None
+        self._bat_angle = -0.35
+        self._bat_omega_z = 0.0
+        self._bat_prev_pos = None
+        self._bat_vel_smooth[:] = 0.0
         self._active_emitter_key = None
         self._active_ray = None
         self._pointer_hist.clear()
@@ -1555,6 +1567,10 @@ class ToyBackend(PhysicsBackend):
             self._held_prop_max_drag = 0.0
         if self._bat_prop_id == pid:
             self._bat_prop_id = None
+        self._bat_angle = -0.35
+        self._bat_omega_z = 0.0
+        self._bat_prev_pos = None
+        self._bat_vel_smooth[:] = 0.0
         self._scene_dirty = True
         self._pending_events.append(
             EventRecord(
@@ -1865,14 +1881,27 @@ class ToyBackend(PhysicsBackend):
                             self._held_prop_hist.append((self._last_sim_time, spawn_pt.copy()))
                             self._throw.on_press(pid, aim_pt)
 
-            elif tool == 6:  # bat (kinematic while held, disappears on release)
-                tgt = self._drag_target(inp, np.array([0.0, 0.30, 0.0], dtype=np.float32))
+            elif tool == 6:  # bat (weighted kinematic bat in hand, visible press to release, swings around grip)
+                ref_b = (
+                    self._bodies[0].cluster_centers[1]
+                    if self._bodies
+                    else np.array([0.0, 0.30, 0.0], dtype=np.float32)
+                )
+                tgt = self._drag_target(inp, ref_b)
                 if tgt is not None:
-                    pid = self._spawn_prop(kind=3, pos=tgt, held=True, kinematic=True)
+                    self._bat_angle = -0.35
+                    self._bat_omega_z = 0.0
+                    self._bat_vel_smooth[:] = 0.0
+                    init_q = np.array(
+                        [0.0, 0.0, math.sin(self._bat_angle * 0.5), math.cos(self._bat_angle * 0.5)],
+                        dtype=np.float32,
+                    )
+                    pid = self._spawn_prop(kind=3, pos=tgt, orient=init_q, held=True, kinematic=True)
                     if pid is not None:
                         self._bat_prop_id = pid
                         self._held_prop_id = pid
                         self._held_prop_pick = tgt.copy()
+                        self._bat_prev_pos = tgt.copy()
                         self._held_prop_hist.clear()
                         self._held_prop_hist.append((self._last_sim_time, tgt.copy()))
 
@@ -2105,16 +2134,61 @@ class ToyBackend(PhysicsBackend):
                 ps = self._props[self._held_prop_id]
                 tgt = self._drag_target(inp, self._held_prop_pick)
                 if tgt is not None:
-                    # Cap kinematic step velocity (bat gets higher swing headroom for big hits)
                     dt_tick = max(1.0 / self._caps.tick_hz, self._last_tick_dt)
-                    delta = tgt - ps.pos
-                    cap_mul = 1.15 if ps.kind == 3 else 0.9
-                    max_step = self._caps.speed_cap * cap_mul * dt_tick
-                    dlen = float(np.linalg.norm(delta))
-                    if dlen > max_step:
-                        delta = delta * (max_step / dlen)
-                    ps.vel = (delta / dt_tick).astype(np.float32)
-                    ps.pos = (ps.pos + delta).astype(np.float32)
+                    if ps.kind == 3:
+                        # Weighted bat tracking: follows finger with heft and swings barrel around grip!
+                        self._bat_prev_pos = ps.pos.copy()
+                        # Smooth weighted follow (critically damped feel, responsive on fast swings)
+                        raw_delta = tgt - ps.pos
+                        follow_alpha = 0.68
+                        delta = raw_delta * np.float32(follow_alpha)
+                        max_step = self._caps.speed_cap * 1.45 * dt_tick
+                        dlen = float(np.linalg.norm(delta))
+                        if dlen > max_step:
+                            delta = delta * (max_step / dlen)
+                        inst_vel = (delta / dt_tick).astype(np.float32)
+                        self._bat_vel_smooth = (
+                            self._bat_vel_smooth * np.float32(0.35) + inst_vel * np.float32(0.65)
+                        ).astype(np.float32)
+                        ps.vel = self._bat_vel_smooth.copy()
+                        ps.pos = (ps.pos + delta).astype(np.float32)
+                        # Swing barrel dynamically around the grip along the swing vector
+                        svx = float(self._bat_vel_smooth[0])
+                        svy = float(self._bat_vel_smooth[1])
+                        sv_xy = math.hypot(svx, svy)
+                        if sv_xy > 0.25:
+                            # Barrel leads/leans into the swing arc around the grip
+                            target_ang = math.atan2(svy, svx) - math.pi * 0.5
+                            # Shortest angular error in [-pi, pi]
+                            diff_a = math.atan2(
+                                math.sin(target_ang - self._bat_angle),
+                                math.cos(target_ang - self._bat_angle),
+                            )
+                            swing_gain = min(18.0, 6.0 + sv_xy * 2.2)
+                            self._bat_omega_z = float(
+                                max(-18.0, min(18.0, diff_a * swing_gain))
+                            )
+                        else:
+                            # Gently relax back toward ready stance when held still
+                            diff_a = math.atan2(
+                                math.sin(-0.35 - self._bat_angle),
+                                math.cos(-0.35 - self._bat_angle),
+                            )
+                            self._bat_omega_z = float(diff_a * 4.5)
+                        self._bat_angle += self._bat_omega_z * dt_tick
+                        ps.quat = np.array(
+                            [0.0, 0.0, math.sin(self._bat_angle * 0.5), math.cos(self._bat_angle * 0.5)],
+                            dtype=np.float32,
+                        )
+                        ps.omega = np.array([0.0, 0.0, self._bat_omega_z], dtype=np.float32)
+                    else:
+                        delta = tgt - ps.pos
+                        max_step = self._caps.speed_cap * 0.9 * dt_tick
+                        dlen = float(np.linalg.norm(delta))
+                        if dlen > max_step:
+                            delta = delta * (max_step / dlen)
+                        ps.vel = (delta / dt_tick).astype(np.float32)
+                        ps.pos = (ps.pos + delta).astype(np.float32)
                     self._push_hist(self._held_prop_hist, self._last_sim_time, ps.pos)
                     if self._held_prop_spawn_fresh:
                         drag_d = float(np.linalg.norm(ps.pos - self._held_prop_start_pos))
@@ -4678,24 +4752,44 @@ class ToyBackend(PhysicsBackend):
             m_v_sum = max(1e-6, float(m_v.sum()))
             v_close_mean = float(np.sum(m_v * c_vn) / m_v_sum)
             if ps.held or ps.kinematic:
-                # Kinematic bat / held prop: full bounce + follow-through knockback on fast swings!
-                dv_v = (1.0 + e) * c_vn
-                vel[c_idx] += c_n * dv_v[:, None]
-                imp_vec = (m_v * dv_v)[:, None] * c_n
                 bat_spd = float(np.linalg.norm(ps.vel))
-                if ps.kind == 3 and bat_spd > 2.0:
-                    # Swing follow-through into neighborhood around contact so bat blasts Boop!
+                if ps.kind == 3 and bat_spd > 0.35:
+                    # Directional weighted bat swing: impulse follows the swing direction (< 12 deg)
+                    # and scales monotonically with measured swing speed!
+                    swing_dir = (ps.vel / bat_spd).astype(np.float32)
+                    hit_dirs = c_n * np.float32(0.12) + swing_dir[None, :] * np.float32(0.88)
+                    hd_norm = np.maximum(1e-6, np.linalg.norm(hit_dirs, axis=1, keepdims=True))
+                    hit_dirs = (hit_dirs / hd_norm).astype(np.float32)
+                    swing_dv = np.float32((0.95 + 0.55 * e) * bat_spd)
+                    vel[c_idx] += hit_dirs * swing_dv
+                    # Follow-through momentum wave into surrounding neighborhood proportional to swing speed
                     hit_center = pos[c_idx].mean(axis=0)
                     d2_bat = np.sum((pos - hit_center[None, :]) ** 2, axis=1)
-                    w_bat = np.exp(-d2_bat / (0.14 * 0.14)).astype(np.float32)
-                    dv_bat = (w_bat[:, None] * ps.vel[None, :]) * min(0.45, 0.18 * (bat_spd / 4.0))
-                    vel += dv_bat
-                imp_mags = np.linalg.norm(imp_vec, axis=1)
-                total_imp = float(imp_mags.sum())
-                if total_imp > 1e-6:
-                    w_pos = (pos[c_idx] * imp_mags[:, None]).sum(axis=0) / total_imp
-                    w_n = imp_vec.sum(axis=0) / total_imp
-                    rel_speed_true = float(np.sum(imp_mags * c_vn) / total_imp)
+                    w_bat = np.exp(-d2_bat / (0.16 * 0.16)).astype(np.float32)
+                    follow_gain = np.float32(min(0.65, 0.14 + 0.055 * bat_spd))
+                    vel += (w_bat[:, None] * swing_dir[None, :]) * np.float32(bat_spd * follow_gain)
+                    imp_contact = (m_v * float(swing_dv))[:, None] * hit_dirs
+                    imp_follow = (asset.vert_mass * w_bat * float(bat_spd * follow_gain))[:, None] * swing_dir[None, :]
+                    imp_sum_vec = imp_contact.sum(axis=0) + imp_follow.sum(axis=0)
+                    total_imp = float(np.linalg.norm(imp_sum_vec))
+                    if total_imp > 1e-6:
+                        w_pos = hit_center
+                        w_n = (imp_sum_vec / total_imp).astype(np.float32)
+                        rel_speed_true = float(bat_spd)
+                        dv_v = np.full(len(c_idx), float(swing_dv), dtype=np.float32)
+                    else:
+                        dv_v = np.zeros(len(c_idx), dtype=np.float32)
+                else:
+                    # Held non-bat prop or slow touch: standard bounce
+                    dv_v = (1.0 + e) * c_vn
+                    vel[c_idx] += c_n * dv_v[:, None]
+                    imp_vec = (m_v * dv_v)[:, None] * c_n
+                    imp_mags = np.linalg.norm(imp_vec, axis=1)
+                    total_imp = float(imp_mags.sum())
+                    if total_imp > 1e-6:
+                        w_pos = (pos[c_idx] * imp_mags[:, None]).sum(axis=0) / total_imp
+                        w_n = imp_vec.sum(axis=0) / total_imp
+                        rel_speed_true = float(np.sum(imp_mags * c_vn) / total_imp)
             else:
                 # True 2-body reduced-mass impulse & closing speed of touching parts (board issue 19)
                 m_contact = max(0.05, m_v_sum)

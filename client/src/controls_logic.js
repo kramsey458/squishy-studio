@@ -95,9 +95,9 @@ export const CONTROL_META = Object.freeze({
     icon: "bat",
     kind: "pointer",
     gesture: "drag",
-    hintCoarse: "Drag across Boop to swing the bat",
-    hintFine: "Click and drag across Boop to swing bat",
-    lockedSummary: "Swing a bat through Boop",
+    hintCoarse: "Drag across Boop to swing bat; faster = harder",
+    hintFine: "Drag across Boop to swing bat; faster = harder",
+    lockedSummary: "Swing a weighted bat through Boop",
   }),
   gravity_flip: Object.freeze({
     id: 7,

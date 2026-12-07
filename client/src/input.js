@@ -99,6 +99,7 @@ export class InputController {
     this._lastSlingshotThrow = null;
     this._strike = null;
     this._strikeFlash = null;
+    this._batTrail = [];
 
     // Local camera drag state
     this.camDragMode = null; // null | "orbit" | "pan" | "pinch"
@@ -1126,6 +1127,93 @@ export class InputController {
     }
   }
 
+  _drawBatSwingOverlay(ctx, width) {
+    if (this._wireTool !== 6 || (this.buttons & BTN.ACT) === 0) {
+      if (this._batTrail.length) this._batTrail.length = 0;
+      return;
+    }
+    const nowMs = performance.now();
+    this._batTrail.push({ tMs: nowMs, x: this.lastClientX, y: this.lastClientY });
+    while (this._batTrail.length > 10 || (this._batTrail.length > 2 && nowMs - this._batTrail[0].tMs > 120)) {
+      this._batTrail.shift();
+    }
+    const trail = this._batTrail;
+    if (trail.length < 2) return;
+    const oldest = trail[0];
+    const newest = trail[trail.length - 1];
+    const dt = Math.max(0.016, (newest.tMs - oldest.tMs) * 0.001);
+    const vx = (newest.x - oldest.x) / dt;
+    const vy = (newest.y - oldest.y) / dt;
+    const spdPx = Math.hypot(vx, vy);
+    const estMps = Math.min(14, spdPx * 0.011);
+    const power = Math.max(0, Math.min(1, estMps / 10));
+    const hue = Math.round(40 - 36 * power);
+    const color = `hsl(${hue}, 92%, 48%)`;
+
+    ctx.save();
+    // Bat swing arc trail
+    ctx.beginPath();
+    for (let i = 0; i < trail.length; i++) {
+      if (i === 0) ctx.moveTo(trail[i].x, trail[i].y);
+      else ctx.lineTo(trail[i].x, trail[i].y);
+    }
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+    ctx.lineWidth = 9;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.stroke();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 4.5;
+    ctx.stroke();
+
+    if (spdPx > 60) {
+      const ux = vx / spdPx;
+      const uy = vy / spdPx;
+      const len = Math.min(72, Math.max(24, spdPx * 0.055));
+      const tx = newest.x + ux * len;
+      const ty = newest.y + uy * len;
+      ctx.beginPath();
+      ctx.moveTo(newest.x, newest.y);
+      ctx.lineTo(tx, ty);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+      ctx.lineWidth = 6;
+      ctx.stroke();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+      const ang = Math.atan2(uy, ux);
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(tx - 12 * Math.cos(ang - 0.5), ty - 12 * Math.sin(ang - 0.5));
+      ctx.lineTo(tx - 12 * Math.cos(ang + 0.5), ty - 12 * Math.sin(ang + 0.5));
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+
+    const label = estMps >= 0.8 ? `Bat · ${Math.round(estMps)} m/s` : "Swing across Boop";
+    ctx.font = "700 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
+    const pillW = ctx.measureText(label).width + 18;
+    const pillH = 24;
+    const pillX = Math.max(12, Math.min(width - pillW - 12, newest.x - pillW * 0.5));
+    const pillY = Math.max(60, newest.y - 54);
+    ctx.beginPath();
+    ctx.roundRect(pillX, pillY, pillW, pillH, 12);
+    ctx.fillStyle = "rgba(15, 23, 42, 0.86)";
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, pillX + pillW * 0.5, pillY + pillH * 0.5 + 0.5);
+    ctx.restore();
+  }
+
   /**
    * Draw active nail marker halos and predicted ballistic arc/reticle for prop tools
    * (Ball / Crate / Bowling) onto the 2D overlay canvas.
@@ -1139,6 +1227,7 @@ export class InputController {
     this._drawNailDragPreview(ctx);
     this._drawChargeRing(ctx);
     this._drawStrikeOverlay(ctx, width);
+    this._drawBatSwingOverlay(ctx, width);
     if (this._slingshot) {
       this._drawSlingshotOverlay(ctx, width);
       return;

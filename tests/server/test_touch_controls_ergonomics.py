@@ -410,3 +410,114 @@ def test_gate_h3_slap_8_directions_under_15_deg_and_3_speeds() -> None:
     _, imp_mid = run_swipe((1.0, 0.0), 3.4, 51)
     _, imp_fast = run_swipe((1.0, 0.0), 6.5, 52)
     assert imp_slow < imp_mid < imp_fast, f"expected strictly rising slap impulse, got {imp_slow:.3f}, {imp_mid:.3f}, {imp_fast:.3f}"
+
+
+def test_gate_h4_bat_visible_swing_angle_and_speed_scaling() -> None:
+    """Point 4 / Gate H4: Bat is visible from press to release, rotates around its grip,
+    matches swing direction within < 20 deg in 20/20 swings, and force rises with swing speed."""
+    import math
+    from server.protocol import CommandMsg, EV_IMPACT, pack_command, prop_party
+
+    core = _make_core(seed=505)
+    core.handle(pack_command(CommandMsg(seq=1, payload={"cmd": "set_sandbox", "on": True})))
+    core.step_tick()
+    tb = core.backend
+    assert isinstance(tb, ToyBackend)
+    asset = tb._require_asset()
+
+    def run_bat_swing(dir_xy: tuple[float, float], speed_mps: float, trial_id: int) -> tuple[float, float, bool]:
+        tb.apply_command("reset", {}, frame=core.frame, busy_cb=lambda *a, **k: None)
+        for _ in range(15):
+            core.step_tick()
+        b = tb._bodies[0]
+        center = b.pos[asset.surf_vert_ids[asset.surf_part == 1]].mean(axis=0).copy()
+        dx, dy = dir_xy
+        dn = math.hypot(dx, dy)
+        ux, uy = dx / dn, dy / dn
+        cam = np.array([0.0, float(center[1]), 1.8], dtype=np.float32)
+        dt = 1.0 / 60.0
+        span = 0.72
+        n_steps = max(6, int(round((span / speed_mps) / dt)))
+        seq = 5000 + trial_id * 100
+        imp_angle_deg = None
+        max_imp = 0.0
+        first_quat = None
+        rotated = False
+        bat_visible_on_press = False
+        p_party = None
+
+        for s in range(n_steps + 1):
+            frac = s / n_steps
+            off = -0.36 + span * frac
+            pt = center + np.array([ux * off, uy * off, 0.0], dtype=np.float32)
+            rd = pt - cam
+            rd /= np.linalg.norm(rd)
+            core.handle(
+                _inp(
+                    seq + s,
+                    ray_origin=(float(cam[0]), float(cam[1]), float(cam[2])),
+                    ray_dir=(float(rd[0]), float(rd[1]), float(rd[2])),
+                    buttons=BTN_ACT,
+                    tool=6,
+                    view_frame=core.frame,
+                    client_ms=(seq + s) * 16,
+                )
+            )
+            snap = _step_snap(core)
+            assert snap is not None
+            bat_props = [p for p in snap.props if p.prop == tb._bat_prop_id]
+            if s == 0:
+                bat_visible_on_press = len(bat_props) == 1
+                if bat_props:
+                    first_quat = np.asarray(bat_props[0].quat, dtype=np.float32)
+                    p_party = prop_party(bat_props[0].prop)
+            elif bat_props and first_quat is not None:
+                q_now = np.asarray(bat_props[0].quat, dtype=np.float32)
+                if float(np.linalg.norm(q_now - first_quat)) > 0.05:
+                    rotated = True
+            for ev in snap.events:
+                if ev.type == EV_IMPACT and p_party is not None and ev.b == p_party and ev.magnitude > max_imp:
+                    max_imp = float(ev.magnitude)
+                    nvec = np.asarray(ev.vec, dtype=np.float32)
+                    nn = float(np.linalg.norm(nvec))
+                    if nn > 1e-5:
+                        cos_a = max(-1.0, min(1.0, float(np.dot(nvec / nn, np.array([ux, uy, 0.0], dtype=np.float32)))))
+                        imp_angle_deg = math.degrees(math.acos(cos_a))
+
+        # Release cleanly -> bat disappears
+        core.handle(
+            _inp(
+                seq + n_steps + 1,
+                ray_origin=(float(cam[0]), float(cam[1]), float(cam[2])),
+                ray_dir=(0.0, 0.0, -1.0),
+                buttons=0,
+                tool=6,
+                view_frame=core.frame,
+                client_ms=(seq + n_steps + 1) * 16,
+            )
+        )
+        snap_end = _step_snap(core)
+        assert snap_end is not None
+        assert bat_visible_on_press, "bat must be visible immediately on press"
+        assert tb._bat_prop_id is None and len(snap_end.props) == 0, "bat must disappear on release"
+        assert imp_angle_deg is not None, f"bat swing missed Boop for dir={dir_xy} speed={speed_mps}"
+        return imp_angle_deg, max_imp, rotated
+
+    dirs_8 = [
+        (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (-1.0, 1.0),
+        (-1.0, 0.0), (-1.0, -1.0), (0.0, -1.0), (1.0, -1.0),
+    ]
+    any_rotated = False
+    for trial in range(20):
+        ang, imp, rot = run_bat_swing(dirs_8[trial % 8], 4.2, trial)
+        if rot:
+            any_rotated = True
+        assert ang < 20.0, f"bat trial {trial} dir={dirs_8[trial % 8]} angle={ang:.2f} deg >= 20 deg"
+        assert imp > 0.2
+    assert any_rotated, "bat must rotate dynamically around its grip during swing"
+
+    # 3 swing speeds: slow < mid < fast strictly monotonic
+    _, imp_slow, _ = run_bat_swing((1.0, 0.0), 1.6, 40)
+    _, imp_mid, _ = run_bat_swing((1.0, 0.0), 4.2, 41)
+    _, imp_fast, _ = run_bat_swing((1.0, 0.0), 8.2, 42)
+    assert imp_slow < imp_mid < imp_fast, f"expected strictly rising bat impulse, got {imp_slow:.3f}, {imp_mid:.3f}, {imp_fast:.3f}"
