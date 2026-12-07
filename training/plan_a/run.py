@@ -438,6 +438,47 @@ def _build_boop_graph(rest: torch.Tensor, tets: torch.Tensor, device: torch.devi
     return graph, pinned
 
 
+def batch_mesh_graph(base_graph, num_verts: int, batch_size: int):
+    """Build a block-diagonal ``MeshGraph`` repeating ``base_graph`` for ``batch_size`` meshes.
+
+    ``nedo.nn.network.LearnedOptimizer.forward`` flattens ``(B, V, C)`` into
+    ``(B * V, C)`` before calling ``graph.neighbor_mean(...)``. Repeating the
+    single-mesh adjacency ``B`` times with disjoint vertex offsets keeps every
+    batch item isolated and avoids modifying ``third_party/nedo/``.
+    """
+    from nedo.nn.network import MeshGraph
+
+    bsz = int(batch_size)
+    if bsz <= 0:
+        raise ValueError(f"batch_size must be positive, got {batch_size}")
+    if bsz == 1:
+        return base_graph
+    n_verts = int(num_verts)
+    n_edges = int(base_graph.neighbors.numel())
+    v_offsets = torch.arange(bsz, device=base_graph.neighbors.device, dtype=base_graph.neighbors.dtype) * n_verts
+    neighbors = (base_graph.neighbors.unsqueeze(0) + v_offsets.unsqueeze(1)).reshape(-1).contiguous()
+    e_offsets = torch.arange(bsz, device=base_graph.row_ptr.device, dtype=base_graph.row_ptr.dtype) * n_edges
+    prefix = (base_graph.row_ptr[:-1].unsqueeze(0) + e_offsets.unsqueeze(1)).reshape(-1)
+    end = base_graph.row_ptr.new_tensor([bsz * n_edges])
+    row_ptr = torch.cat((prefix, end), dim=0).contiguous()
+    return MeshGraph(neighbors=neighbors, row_ptr=row_ptr)
+
+
+def make_batched_step_network(base_graph, num_verts: int, pinned: torch.Tensor):
+    """Return a ``step_network`` callable that caches batched ``MeshGraph`` objects by batch size."""
+    graph_cache: dict[int, object] = {1: base_graph}
+
+    def _step_net(model, gradient: torch.Tensor, history, _batch):
+        bsz = int(gradient.shape[0])
+        batched_graph = graph_cache.get(bsz)
+        if batched_graph is None:
+            batched_graph = batch_mesh_graph(base_graph, num_verts, bsz)
+            graph_cache[bsz] = batched_graph
+        return model(gradient=gradient, history=history, pinned=pinned, graph=batched_graph)
+
+    return _step_net
+
+
 def run_train_mode(
     cfg: PlanAConfig,
     repo_root: Path,
@@ -500,7 +541,7 @@ def run_train_mode(
         floor = float(cfg.mesh.get("step_scale_floor", 1.0e-6))
         wakeup_fn = make_cauchy_wakeup_fn(diag_by_mat, s_min=floor, s_cap=5.0e-4)
 
-    step_net = lambda m, g, h, _b: m(gradient=g, history=h, pinned=pinned, graph=graph)
+    step_net = make_batched_step_network(graph, len(rest), pinned)
     mk_hist = lambda b: History(b.last_grad.clone(), b.last_update.clone(), b.log_scale.clone())
     get_ls = lambda h: h.log_scale
 
