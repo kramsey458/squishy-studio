@@ -10,7 +10,8 @@ Boop is a volumetric soft body solved by the released
 on a local NVIDIA GPU. Physics runs in one Python process under WSL2. A browser
 page draws the scene with three.js and plays synthesised sound.
 
-**Status: under construction.** Build progress is in
+**Status: under construction.** The vision and the plan are in
+[`docs/ROADMAP.md`](docs/ROADMAP.md). Build progress is in
 [`docs/STATE.md`](docs/STATE.md). The final report will be in `docs/REPORT.md`.
 
 ## Layout

@@ -3,6 +3,8 @@
 This file is for every agent that works in this repository. Read it at the
 start of a task. The orchestrator owns it. `docs/STATE.md` holds the state of
 the build and every decision. This file holds the standing rules.
+`docs/ROADMAP.md` holds the vision and the plan: it is the soul of the project.
+Read it before your first task.
 
 ## The goal
 

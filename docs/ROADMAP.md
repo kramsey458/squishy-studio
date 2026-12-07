@@ -4,6 +4,23 @@ The orchestrator owns this file. `docs/STATE.md` says what is true now. This
 file says where the build goes and how it keeps going without the owner. The
 build specification stays binding: its gates are never lowered.
 
+**This file is the soul of the project** (the owner's words, 2026-12-06). Every
+agent reads it before its first task. A plan that disagrees with it is wrong,
+or this file must change first.
+
+## The owner's words
+
+- "the physics must feel impactful and really wow the user with Boop"
+- "pushing the frontier of ragdoll soft body physics sim"
+- "this is not just code, but an emulation of the philosophical art of
+  mastering a physics simulation as derived from the inputs of the natural
+  world"
+- "boop can become the proving grounds for the most fantastical and amusing
+  ideas rooted in physics"
+- "concepts, ideas and physics game engine implementations that have never
+  before been seen in anything"
+- "If no is the answer, that is unacceptable. Reframe and solve."
+
 ## The vision in one paragraph
 
 Boop is a piece of living soft matter that a player can touch, from anywhere.
