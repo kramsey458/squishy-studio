@@ -16,26 +16,49 @@
 
 export const INTRO = Object.freeze({ stillS: 1.0, fadeS: 0.25 });
 export const FOLLOW = Object.freeze({
-  omega: 5.0, // rad/s: the critically damped follow of the flight camera
-  leadTauS: 0.15, // s: the smoothing of Boop's speed for the lead (the target leads him by 2 v / omega)
-  aimFracX: 0.4, // Boop sits at this part of the view width from the left when the camera follows
-  topFrac: 0.68, // the camera rises when Boop goes above this part of the height under the top band
+  aimFracX: 0.3, // Boop sits at this part of the view width from the left as he flies right
+  leadPerMps: 0.04, // m of look-ahead per m/s of his smoothed forward speed
+  leadMaxM: 0.45, // at most this much (he sits at about 0.23 of the width at 30 m/s: room to brake behind him)
+  velTauS: 0.18, // s: the smoothing of his speed for the lead and the follow's feed-forward
+  leadDropTauS: 0.18, // s: the lead falls this fast when he slows
+  ffTauS: 0.03, // s: the smoothing of the target's speed (the follow's feed-forward)
+  braceS: 0.5, // s: a wall in his path this soon: the view eases so he meets it at braceFrac of the width
+  braceFrac: 0.55, // (room behind him for the rebound: no view can turn round in time at 30 m/s)
+  braceR: 0.2, // m: his size round his centre for the wall test
+  airM: 0.32, // m: his centre over the floor by more than this: he is in the air (he falls with g)
+  floorStopS: 0.08,
+  holdStopS: 0.05, // s: while the target holds or goes forward, a stop of the scroll eases out in this time (no turn back)
+  holdBackM: 0.3, // m: and a view that stops up to this far past its target stays; further, it settles back once
+  floorBrakeFrac: 0.25, // the floor stop takes over when it needs this share of accelMax
+  slackM: 1.5, // a rebound to the left under this holds the view still (the scroll goes forward)
+  omegaX: 5.5, // rad/s: the critically damped follow in x
+  omegaY: 3.2, // rad/s: the gentler pedestal in y
+  dampX: 1.2, // the x follow's damping ratio: a little over critical pays for the acceleration's lag (no wobble after a stop)
+  accelSoft: 150, // m/s^2: the follow's own bound on each axis (the launch of a fast shot eases in)
+  accelMax: 600, // m/s^2: the hard bound, used only to keep Boop in the frame (a dead stop at 34 m/s)
+  accelTauS: 0.015, // s: the acceleration follows its command with this lag: no step (bounded jerk); a longer lag
+  // overshoots his speed after a hard catch-up (a steep launch) and lets him sink to the bottom edge
+  keepM: 0.5, // Boop's centre stays this far inside the left and right edges
+  keepFrontS: 0.08, // and in front of him this much more per m/s (at most keepFrontFrac of the width)
+  keepFrontFrac: 0.42,
+  keepTopM: 0.45, // under the top band
+  keepBottomM: 0.3, // over the bottom edge
+  keepAheadS: 0.6, // s: the keep acts on a line that he would cross this soon
+  riseFrac: 0.65, // floor-anchored while his predicted top stays under this part of the playable height
+  predictS: 0.45, // s: the pedestal looks this far ahead on his ballistic path, so it rises before he leaves
+  bandLow: 0.3, // but it keeps Boop between these parts of the playable height while it looks ahead
+  bandHigh: 0.75,
   floorMarginM: 0.35, // the floor sits this far above the bottom of the view
-  keepM: 0.8, // Boop stays at least this far inside the right edge, also past the rig
-  frontS: 0.07, // s: on a fast shot the hard limit keeps this many seconds of his flight in front of him
-  frontMaxFrac: 0.4, // and at most this part of the view width
-  keepTopM: 0.75, // and this far under the top band
-  insideM: 0.4, // a hard limit after the damped step: Boop's centre never comes nearer an edge
-  insideTopM: 0.35, // the hard limit under the top band: his half height and a little
-  restDeadM: 0.06, // in the tally the target holds still until Boop moves this far: no chase of a rock
+  g: 9.81,
 });
 export const AIM = Object.freeze({
   dragFullFrac: 0.22, // a drag of this part of the view width is a full pull
   grabRadiusM: 0.9, // a press within this distance of the launcher grabs it
 });
 export const LAUNCHER_FRAC = 0.2; // the launcher sits at this part of the view width from the left
-// The Spring Cannon behind the launcher's x = 0: Boop stands at -0.35 m, the breech is 0.66 m behind
-// him and its rim 0.27 m round, with a margin: the launcher view keeps this much on its left.
+// Behind the launcher's x = 0: Boop stands at -0.80 m before he hops in (0.15 m round), the sling's
+// pouch draws back 0.65 m at most, the cannon's breech ends 0.55 m back with its rim 0.24 m round
+// and a recoil of 0.08 m: the launcher view keeps this much on its left.
 export const LAUNCHER_BACK_M = 1.35;
 export const WARM = Object.freeze({ from: 0.5, sparkFrom: 0.75 });
 export const GHOST = Object.freeze({ lengthM: 1.5 });
@@ -124,50 +147,258 @@ export function stepDamped(x, v, target, omega, dt) {
 }
 
 /**
- * Where the flight camera's centre wants to be: Boop at FOLLOW.aimFracX across, the floor at the
- * bottom until Boop climbs above FOLLOW.topFrac of the height, then the view rises with him. The
- * centre stays between the launcher view (``home``) and the rig's right end, and between the
- * floor and the rig's top, but Boop comes first: a launch over the rig's top or past its end
- * keeps him FOLLOW.keepM inside the right edge and FOLLOW.keepTopM under the top edge.
+ * Where the side-scrolling flight camera wants its centre (docs/RANGE.md section 8):
+ * - x: Boop at FOLLOW.aimFracX of the width from the left plus a lead that grows with his speed, so
+ *   the view shows where he goes. The scroll goes forward only: a rebound to the left under
+ *   FOLLOW.slackM holds the view; a longer one lets it follow him back. The view never goes left of
+ *   the launcher view or right of the stage's end.
+ * - y: the floor stays at the bottom while his top on the next FOLLOW.predictS of his ballistic path
+ *   stays under FOLLOW.riseFrac of the playable height; above it the view rises just enough (the
+ *   pedestal), so it starts before he would leave the frame. Falling, it looks at where he will be
+ *   FOLLOW.predictS later, so it is down at the floor frame before he lands.
+ * It returns the target and its velocity (the follow's feed-forward, so a steady flight has no lag).
  */
-export function followTarget(com, home, box) {
-  const w = home.w;
-  const h = home.h;
-  const topM = Number(home.topM) || 0;
-  let cx = com[0] + (0.5 - FOLLOW.aimFracX) * w;
-  const floorCy = box.y0 - FOLLOW.floorMarginM + 0.5 * h;
-  const top = floorCy - 0.5 * h + FOLLOW.topFrac * (h - topM);
-  let cy = com[1] > top ? floorCy + (com[1] - top) : floorCy;
-  cx = clamp(cx, home.cx, Math.max(home.cx, box.x1 + 0.5 - 0.5 * w));
-  cy = clamp(cy, floorCy, Math.max(floorCy, box.y1 + 0.6 + topM - 0.5 * h));
-  cx = Math.max(cx, com[0] - 0.5 * w + FOLLOW.keepM);
-  cy = Math.max(cy, com[1] - 0.5 * h + topM + FOLLOW.keepTopM);
-  return [cx, cy];
+export class ScrollTarget {
+  constructor() {
+    this.maxX = 0;
+    this.v = [0, 0];
+    this.ready = false;
+  }
+
+  reset(com) {
+    this.maxX = Number(com?.[0]) || 0;
+    this.v = [0, 0];
+    this.ready = true;
+    this.prevTx = NaN; // the free target (his place and the lead, before the brace and the clamps)
+    this.vxT = 0;
+    this.cap = null; // {x, face}: the brace for a wall ahead
+    this.fresh = true; // the first update after a reset has no speed yet
+  }
+
+  /** The face (x) of the first wall his path meets within FOLLOW.braceS, or null. */
+  wallAhead(com, vx, vy, walls, floorY) {
+    if (!walls || !(vx > 1)) return null;
+    const R = FOLLOW.braceR;
+    const T = FOLLOW.braceS;
+    let face = null;
+    for (const b of walls) {
+      const fx = b.x0 - R;
+      if (fx <= com[0]) continue; // only a face ahead of him
+      const t = (fx - com[0]) / vx;
+      if (t > T) continue;
+      const y = Math.max(floorY, com[1] + vy * t - 0.5 * FOLLOW.g * t * t);
+      if (y < b.y0 - R || y > b.y1 + R) continue;
+      if (face == null || b.x0 < face) face = b.x0;
+    }
+    return face;
+  }
+
+  update(com, vel, dt, home, box, walls = null) {
+    if (!this.ready) this.reset(com);
+    const k = dt > 0 ? 1 - Math.exp(-dt / FOLLOW.velTauS) : 0;
+    const vx = Number(vel?.[0]) || 0;
+    const vyNow = Number(vel?.[1]) || 0;
+    // The lead takes the smoother speed; it grows gently and falls fast (a dead stop does not leave
+    // the view running on ahead of him, to come back after)
+    const kx = vx < this.v[0] && dt > 0 ? 1 - Math.exp(-dt / FOLLOW.leadDropTauS) : k;
+    this.v[0] += (vx - this.v[0]) * kx;
+    this.v[1] += (vyNow - this.v[1]) * k;
+    const w = home.w;
+    const h = home.h;
+    const topM = Number(home.topM) || 0;
+    const x = com[0];
+    // x: forward only, with a slack for small rebounds
+    let vxT = 0;
+    if (x >= this.maxX) {
+      this.maxX = x;
+      vxT = Math.max(0, vx);
+    }
+    const anchor = Math.min(this.maxX, x + FOLLOW.slackM);
+    if (anchor < this.maxX) vxT = Math.min(0, vx);
+    const lead = clamp(FOLLOW.leadPerMps * this.v[0], 0, FOLLOW.leadMaxM);
+    let tx = anchor + (0.5 - FOLLOW.aimFracX) * w + lead;
+    // Forward only: while he goes on (no rebound past the slack), the target does not go back when
+    // the lead falls (a stop, a stutter of his drawn motion); he catches up with it instead
+    if (anchor >= this.maxX && Number.isFinite(this.prevTx)) tx = Math.max(tx, this.prevTx);
+    const txFree = tx;
+    const xMax = Math.max(home.cx, box.x1 + 0.5 - 0.5 * w);
+    // A wall ahead: the view eases to a stop so that he meets it at FOLLOW.braceFrac of the width (a
+    // rebound has room behind him); the brace ends when he gets past the wall (it broke)
+    const face = this.wallAhead(com, Number(vel?.[0]) || 0, vyNow, walls, box.y0 + 0.15);
+    if (face != null) {
+      const cx = face - FOLLOW.braceR + (0.5 - FOLLOW.braceFrac) * w;
+      if (!this.cap || cx < this.cap.x) this.cap = { x: cx, face };
+    }
+    if (this.cap && x > this.cap.face + 0.3) this.cap = null;
+    let braced = false;
+    if (this.cap && tx > this.cap.x) {
+      tx = this.cap.x;
+      braced = true;
+    }
+    let clamped = false;
+    if (tx <= home.cx) {
+      tx = home.cx;
+      vxT = 0;
+      clamped = true;
+    } else if (tx >= xMax) {
+      tx = xMax;
+      vxT = 0;
+      clamped = true;
+    }
+    // y: the floor frame, and the pedestal on his predicted top
+    const floorCy = box.y0 - FOLLOW.floorMarginM + 0.5 * h;
+    const riseY = floorCy - 0.5 * h + FOLLOW.riseFrac * (h - topM);
+    // Rising: the top of his path in the next FOLLOW.predictS; falling: where he will be then (not
+    // under the floor), so the view comes down before he lands and stops at the floor frame
+    const vy = vyNow;
+    const g = FOLLOW.g;
+    const T = FOLLOW.predictS;
+    // In the air he falls with g: the look-ahead's own acceleration is the follow's feed-forward too
+    // (without it the follow trails a fall by about g / omega^2, then dips under the floor frame)
+    const air = com[1] > box.y0 + FOLLOW.airM;
+    let yLook;
+    let vLook;
+    let aLook = 0;
+    if (vy > 0) {
+      const tTop = Math.min(T, vy / g);
+      yLook = com[1] + vy * tTop - 0.5 * g * tTop * tTop;
+      vLook = vy > g * T ? vy - g * T : 0;
+      if (vy > g * T && air) aLook = -g;
+    } else {
+      yLook = Math.max(box.y0, com[1] + vy * T - 0.5 * g * T * T);
+      vLook = yLook > box.y0 ? vy - g * T : 0;
+      if (yLook > box.y0 && air) aLook = -g;
+    }
+    let ty = floorCy;
+    let vyT = 0;
+    let ayT = 0;
+    if (yLook > riseY) {
+      ty = floorCy + (yLook - riseY);
+      vyT = vLook;
+      ayT = aLook;
+      // The look-ahead never takes Boop himself out of the middle band of the play space
+      const play = h - topM;
+      const hiCy = com[1] + 0.5 * h - FOLLOW.bandLow * play;
+      const loCy = com[1] + 0.5 * h - FOLLOW.bandHigh * play;
+      if (ty > hiCy) {
+        ty = hiCy;
+        vyT = vy;
+        ayT = air ? -g : 0;
+      } else if (ty < loCy) {
+        ty = loCy;
+        vyT = vy;
+        ayT = air ? -g : 0;
+      }
+      if (ty <= floorCy) {
+        ty = floorCy;
+        vyT = 0;
+        ayT = 0;
+      }
+    }
+    // The feed-forward in x is the speed of the free target (his place and the lead, smoothed): at a
+    // dead stop it falls with the target, so the follow does not push on past him and come back. A
+    // held or clamped target has none, and the step when a brace ends (the wall broke) is a jump,
+    // not a motion: no spike of the feed-forward
+    let vxD = Number.isFinite(this.prevTx) && dt > 0 ? (txFree - this.prevTx) / dt : vxT;
+    if (braced || clamped) vxD = 0;
+    this.prevTx = txFree;
+    const kf = dt > 0 ? 1 - Math.exp(-dt / FOLLOW.ffTauS) : 1;
+    this.vxT = braced ? 0 : this.vxT + (vxD - this.vxT) * kf;
+    // The first update after a reset has no measured speed (it reads as a rest): its prediction
+    // (a fall from rest in the air) is no feed-forward, or the view dips and comes back
+    if (this.fresh) {
+      this.fresh = false;
+      vyT = 0;
+      ayT = 0;
+    }
+    // While a brace holds, he cannot pass the wall's face: the camera's edge guard takes it as the end
+    // of his reach (else it predicts him flying on through the wall and will not let the view brake)
+    const wallX = this.cap ? this.cap.face - FOLLOW.braceR : NaN;
+    return { x: tx, y: ty, vx: this.vxT, vy: vyT, ay: ayT, wallX };
+  }
 }
 
 /**
- * The tally's dead zone: the held target moves only when the new target leaves a box of
- * ``deadM`` round it, and then only to the box's edge. A resting Boop rocks by millimetres; the
- * camera stays still for that and moves for a real roll.
+ * The solid pieces of a stage as world boxes, for the camera's brace (ScrollTarget.wallAhead): the
+ * walls, planks, foam and barriers not broken yet; not the bell or the bounce pads.
  */
-export function restHold(held, tx, ty, deadM = FOLLOW.restDeadM) {
-  if (!held) return [tx, ty];
-  return [clamp(held[0], tx - deadM, tx + deadM), clamp(held[1], ty - deadM, ty + deadM)];
+export function wallBoxes(level, rigX, rigY, broken = []) {
+  const out = [];
+  for (const p of level?.pieces || []) {
+    if (p.kind === "target" || p.kind === "pad") continue;
+    if (p.kind === "barrier" && (broken || []).includes(p.key)) continue;
+    const half = 0.5 * (Number(p.length) || 0);
+    const a = Number(p.angle) || 0;
+    const t = 0.5 * (Number(p.params?.w) || (p.kind === "barrier" ? 0.24 : 2 * (Number(p.r) || 0.025)));
+    const dx = Math.abs(Math.cos(a)) * half + Math.abs(Math.sin(a)) * t;
+    const dy = Math.abs(Math.sin(a)) * half + Math.abs(Math.cos(a)) * t;
+    const x = rigX + Number(p.pos[0]);
+    const y = rigY + Number(p.pos[1]);
+    out.push({ x0: x - dx, x1: x + dx, y0: y - dy, y1: y + dy, key: p.key || "" });
+  }
+  return out;
 }
 
-/** The flight camera: a still frame that follows a target with a critically damped spring. */
-export class FollowCamera {
+/** The lowest and the highest of r + v t + q t^2 / 2 over t in [0, H]. */
+function reachOver(r, v, q, H) {
+  let lo = Math.min(r, r + v * H + 0.5 * q * H * H);
+  let hi = Math.max(r, r + v * H + 0.5 * q * H * H);
+  if (Math.abs(q) > 1e-9) {
+    const t = -v / q;
+    if (t > 0 && t < H) {
+      const e = r + v * t + 0.5 * q * t * t;
+      lo = Math.min(lo, e);
+      hi = Math.max(hi, e);
+    }
+  }
+  return [lo, hi];
+}
+
+/**
+ * One axis of the keep: ``r`` Boop's place from the camera's centre, ``rv`` his speed from the
+ * camera's, ``ab`` his own acceleration (gravity in the air), [lo, hi] the keep lines. When, with
+ * the camera's command ``a``, he would cross a line within FOLLOW.keepAheadS, the camera takes the
+ * acceleration that stops him relative to it at the line (his own plus or minus rv^2 / 2d), and never
+ * more than the hard bound. The lag of the acceleration (FOLLOW.accelTauS) is paid for with a margin
+ * of rv times the lag.
+ */
+function keepAxis(a, r, rv, ab, lo, hi, rMax = Infinity) {
+  const lag = FOLLOW.accelTauS * 1.5;
+  const A = FOLLOW.accelMax;
+  const [rLo, rHi0] = reachOver(r, rv, ab - a, FOLLOW.keepAheadS);
+  const rHi = Math.min(rHi0, Math.max(r, rMax)); // he does not pass a wall in his way (keep.xMax)
+  if (rHi > hi && rv > 0) {
+    const d = hi - r - rv * lag;
+    const need = d > 1e-3 ? ab + (rv * rv) / (2 * d) : A;
+    if (a < need) return Math.min(A, need);
+  } else if (rLo < lo && rv < 0) {
+    const d = r - lo + rv * lag;
+    const need = d > 1e-3 ? ab - (rv * rv) / (2 * d) : -A;
+    if (a > need) return Math.max(-A, need);
+  }
+  return a;
+}
+
+/**
+ * The flight camera: a still frame of a fixed size whose centre follows a target with a critically
+ * damped spring and a feed-forward of the target's speed. Its acceleration never passes
+ * FOLLOW.accelMax and follows its command with the lag FOLLOW.accelTauS, so it never jumps, shakes,
+ * rolls or zooms (the size never changes). A cut moves it to a still frame at once (a new stage, the
+ * overview, Again: the page hides a cut under a short cross-fade).
+ */
+export class ScrollCamera {
   constructor() {
     this.cx = 0;
     this.cy = 0;
     this.vx = 0;
     this.vy = 0;
+    this.ax = 0;
+    this.ay = 0;
     this.w = 6.8;
     this.h = 3.825;
     this.topM = 0;
   }
 
-  /** A cut to a still frame (a new stage, Again, the overview). */
   cut(frame) {
     this.cx = frame.cx;
     this.cy = frame.cy;
@@ -176,38 +407,99 @@ export class FollowCamera {
     this.topM = Number(frame.topM) || 0;
     this.vx = 0;
     this.vy = 0;
-  }
-
-  /** Follow a target centre; the size never changes. */
-  follow(tx, ty, dt, omega = FOLLOW.omega) {
-    [this.cx, this.vx] = stepDamped(this.cx, this.vx, tx, omega, dt);
-    [this.cy, this.vy] = stepDamped(this.cy, this.vy, ty, omega, dt);
+    this.ax = 0;
+    this.ay = 0;
   }
 
   /**
-   * After the damped step: move the centre just enough that the point (Boop's centre) is ``m``
-   * inside each edge (``mTop`` under the top band at the top). The damped follow lags a very fast
-   * launch or fall; this keeps Boop on the screen. On a fast shot (``vx``, m/s) the edge in front
-   * of him keeps FOLLOW.frontS of his flight free, so that he never runs at the edge. When the
-   * limit holds, the follow takes his speed, so that it goes on smoothly from there. It moves with
-   * Boop, in his direction, so it adds no shake. It never takes the centre below ``minCy`` (the
-   * floor frame: Boop on the floor shows there, also when he lands flat).
+   * Follow ``target`` ({x, y, vx, vy}) for ``dt`` s; the size never changes. ``keep``: Boop's place,
+   * speed and acceleration in y and the lowest his centre goes ({x, y, vx, vy, ay, floorY}, optional;
+   * ay = -g while he is in the air). The follow's command stays under FOLLOW.accelSoft; near an
+   * edge, when he closes on it, the camera brakes or speeds up just enough that he stops short of the
+   * keep line (up to FOLLOW.accelMax): he never leaves the frame, and the camera never jumps.
    */
-  keepInside(px, py, minCy = -Infinity, vx = 0, m = FOLLOW.insideM, mTop = this.topM + FOLLOW.insideTopM) {
-    const front = (v) => clamp(m + FOLLOW.frontS * Math.max(0, v), m, Math.max(m, FOLLOW.frontMaxFrac * this.w));
-    const hr = 0.5 * this.w - front(vx);
-    const hl = 0.5 * this.w - front(-vx);
-    const hy = 0.5 * this.h - m;
-    const ht = 0.5 * this.h - mTop;
-    if (px > this.cx + hr) {
-      this.cx = px - hr;
-      this.vx = Math.max(this.vx, vx);
-    } else if (px < this.cx - hl) {
-      this.cx = px + hl;
-      this.vx = Math.min(this.vx, vx);
+  step(target, dt, keep = null) {
+    if (!(dt > 0)) return;
+    const n = Math.max(1, Math.ceil(dt / (1 / 240)));
+    const h = dt / n;
+    const kA = 1 - Math.exp(-h / FOLLOW.accelTauS);
+    const wx = FOLLOW.omegaX;
+    const wy = FOLLOW.omegaY;
+    const tvx = Number(target.vx) || 0;
+    const tvy = Number(target.vy) || 0;
+    let kx = keep ? Number(keep.x) : NaN;
+    let ky = keep ? Number(keep.y) : NaN;
+    const kvx = keep ? Number(keep.vx) || 0 : 0;
+    let kvy = keep ? Number(keep.vy) || 0 : 0;
+    const kay = keep ? Number(keep.ay) || 0 : 0; // his own acceleration in y (-g in the air)
+    const kFloor = keep ? Number(keep.floorY) : NaN; // the lowest his centre goes (on the floor)
+    const minCy = keep && keep.minCy != null ? Number(keep.minCy) : NaN; // the floor frame's centre
+    // The end of his reach in x: a wall in his way while the brace holds (the target's wallX)
+    const xWall = keep && keep.xMax != null ? Number(keep.xMax) : Number(target.wallX);
+    const xMaxK = Number.isFinite(xWall) ? xWall : Infinity;
+    for (let i = 0; i < n; i++) {
+      let axc = wx * wx * (target.x - this.cx) + 2 * FOLLOW.dampX * wx * (tvx - this.vx);
+      // The scroll goes forward only: while the target holds or goes forward, the view's stop eases
+      // to zero speed and does not overshoot and turn back; stopped up to FOLLOW.holdBackM past the
+      // target, it stays. While a brace holds (a wall ahead), it stays wherever it stopped: he stops
+      // at the wall, or breaks it and goes on. A longer overshoot with no brace (a dead stop from a
+      // high speed) settles back in one slow move. The target going back (a long rebound past the
+      // slack, the lead falling) or the edge guard may also turn it.
+      const braced = Number.isFinite(Number(target.wallX));
+      let noBack = tvx >= 0 && this.vx >= 0 && (braced || this.cx - target.x < FOLLOW.holdBackM);
+      let ayc = wy * wy * (target.y - this.cy) + 2 * wy * (tvy - this.vy) + (Number(target.ay) || 0);
+      // The follow's own bound, on each axis alone: a hard brake in x does not hold back the height's
+      // follow (which would then catch up late and turn); the hard bound below is on the whole
+      axc = clamp(axc, -FOLLOW.accelSoft, FOLLOW.accelSoft);
+      ayc = clamp(ayc, -FOLLOW.accelSoft, FOLLOW.accelSoft);
+      if (Number.isFinite(kx) && Number.isFinite(ky)) {
+        const front = clamp(FOLLOW.keepM + FOLLOW.keepFrontS * Math.abs(kvx), FOLLOW.keepM, FOLLOW.keepFrontFrac * this.w);
+        const hiX = 0.5 * this.w - (kvx > 0 ? front : FOLLOW.keepM);
+        const loX = -0.5 * this.w + (kvx < 0 ? front : FOLLOW.keepM);
+        const hiY = 0.5 * this.h - this.topM - FOLLOW.keepTopM;
+        // He cannot fall through the floor: a bottom line under it needs no keep
+        let loY = -0.5 * this.h + FOLLOW.keepBottomM;
+        if (Number.isFinite(kFloor) && this.cy + loY < kFloor) loY = -Infinity;
+        if (noBack) axc = Math.max(axc, -this.vx / FOLLOW.holdStopS);
+        const ax0 = axc;
+        axc = keepAxis(axc, kx - this.cx, kvx - this.vx, 0, loX, hiX, xMaxK - this.cx);
+        if (axc < ax0) noBack = false; // the edge guard wants him kept in: it may turn the view
+        ayc = keepAxis(ayc, ky - this.cy, kvy - this.vy, kay, loY, hiY);
+        kx = Math.min(kx + kvx * h, Math.max(kx, xMaxK));
+        ky += kvy * h + 0.5 * kay * h * h;
+        kvy += kay * h;
+      }
+      // The floor frame is the lowest the view goes: coming down fast with him, it brakes late and
+      // hard enough to stop there (an early brake would let him fall out of the bottom)
+      if (Number.isFinite(minCy) && this.vy < 0) {
+        const d = this.cy - minCy + this.vy * FOLLOW.accelTauS * 1.5;
+        if (d <= 0.02) {
+          // At the floor frame: a drift down stops in FOLLOW.floorStopS (not with a jolt)
+          ayc = Math.max(ayc, Math.min(FOLLOW.accelMax, -this.vy / FOLLOW.floorStopS));
+        } else {
+          const need = (this.vy * this.vy) / (2 * d);
+          if (need >= FOLLOW.floorBrakeFrac * FOLLOW.accelMax && ayc < need) ayc = Math.min(FOLLOW.accelMax, need);
+        }
+      }
+      const mh = Math.hypot(axc, ayc);
+      if (mh > FOLLOW.accelMax) {
+        axc *= FOLLOW.accelMax / mh;
+        ayc *= FOLLOW.accelMax / mh;
+      }
+      if (noBack && !(Number.isFinite(kx) && Number.isFinite(ky))) axc = Math.max(axc, -this.vx / FOLLOW.holdStopS);
+      this.ax += (axc - this.ax) * kA;
+      this.ay += (ayc - this.ay) * kA;
+      const vx0 = this.vx;
+      this.vx += this.ax * h;
+      if (noBack && vx0 >= 0 && this.vx < 0) {
+        // The lagged acceleration would carry it past zero: it stops there
+        this.vx = 0;
+        this.ax = Math.max(0, this.ax);
+      }
+      this.vy += this.ay * h;
+      this.cx += this.vx * h;
+      this.cy += this.vy * h;
     }
-    if (py > this.cy + ht) this.cy = py - ht;
-    else if (py < this.cy - hy) this.cy = Math.max(py + hy, Math.min(this.cy, minCy));
   }
 
   get frame() {
@@ -246,23 +538,184 @@ export function restAngleFor(rests, level, launcher) {
 }
 
 /**
- * The Spring Cannon's barrel round its pivot at Boop's centre (client/src/range_view.js): the
- * breech 0.66 m behind, the rim 0.18 m in front, 0.31 m round with its rings. Aimed up, the
- * breech goes down. ``cannonLift`` lifts the cannon on its post (and Boop in it, a render-only
- * shift that ends LIFT_OUT_S into the flight) so that no part of it goes under the floor.
+ * Where Boop sits in each launcher before the launch (server/range_world.py SEAT_*, one home: the
+ * page takes HELLO.range.seat and falls back to these numbers). The launch starts from this seat,
+ * so the page draws him where the push begins.
+ * - sling: upright in the pouch between the prongs, his centre ``sit_m`` over the pouch; the pull
+ *   draws the pouch back along the aim line by the band's stroke x pull.
+ * - cannon: head first in the open trough, his centre ``seat_m`` in front of the barrel's pivot; the
+ *   charge draws the plate and Boop back by the stroke x pull; the barrel rises on its post
+ *   (cannonLift) so that it stays over the ledge.
  */
-export const CANNON = Object.freeze({ pivotY: 0.2, backM: 0.66, frontM: 0.18, radiusM: 0.31, marginM: 0.03, liftOutS: 0.12 });
+export const SEAT = Object.freeze({
+  sling: Object.freeze({ pouch: [0.0, 0.55], sit_m: 0.12 }),
+  cannon: Object.freeze({ pivot: [-0.05, 0.3], seat_m: 0.1, back_m: 0.5, front_m: 0.28, radius_m: 0.24, margin_m: 0.03 }),
+  clear_m: 0.02,
+  com_h_m: 0.2043,
+});
+// The page's own timing of the launch beats (render only; the push itself is the server's)
+export const CANNON = Object.freeze({ recoilM: 0.08, recoilOutS: 0.05, recoilBackS: 0.2, smoke: 7 });
 
-/** The lowest point of the barrel under its pivot (m, negative: below the pivot) at an aim. */
-export function cannonLowest(angleDeg) {
-  const a = (Number(angleDeg) * Math.PI) / 180;
-  const s = Math.sin(a);
-  return Math.min(-CANNON.backM * s, CANNON.frontM * s) - CANNON.radiusM * Math.abs(Math.cos(a));
+function seatOf(seat) {
+  return {
+    sling: { ...SEAT.sling, ...(seat?.sling || {}) },
+    cannon: { ...SEAT.cannon, ...(seat?.cannon || {}) },
+    clear_m: Number.isFinite(Number(seat?.clear_m)) ? Number(seat.clear_m) : SEAT.clear_m,
+    com_h_m: Number.isFinite(Number(seat?.com_h_m)) ? Number(seat.com_h_m) : SEAT.com_h_m,
+  };
 }
 
-/** How far the cannon's pivot goes up at an aim so that the barrel stays over the floor (m). */
-export function cannonLift(angleDeg) {
-  return Math.max(0, CANNON.marginM - (CANNON.pivotY + cannonLowest(angleDeg)));
+/** The lowest point of the cannon's barrel under its pivot (m, negative: below the pivot) at an aim. */
+export function cannonLowest(angleDeg, seat = SEAT) {
+  const c = seatOf(seat).cannon;
+  const a = (Number(angleDeg) * Math.PI) / 180;
+  const s = Math.sin(a);
+  return Math.min(-c.back_m * s, c.front_m * s) - c.radius_m * Math.abs(Math.cos(a));
+}
+
+/** How far the cannon's pivot goes up at an aim so that the barrel stays over the ledge (m). */
+export function cannonLift(angleDeg, seat = SEAT) {
+  const c = seatOf(seat).cannon;
+  return Math.max(0, c.margin_m - (c.pivot[1] + cannonLowest(angleDeg, seat)));
+}
+
+/**
+ * Boop's seat (server/range_world.py seat_pose): {x, y} of his centre from the launch point and his
+ * turn ``rot`` (rad). ``drawM``: the launcher's stroke (a full pull draws him back by all of it).
+ */
+export function seatPose(seat, launcher, angleDeg, pull, drawM) {
+  const S = seatOf(seat);
+  const a = (Number(angleDeg) * Math.PI) / 180;
+  const ux = Math.cos(a);
+  const uy = Math.sin(a);
+  const d = Math.max(0, Number(drawM) || 0) * clamp(Number(pull) || 0, 0, 1);
+  if (launcher === "cannon") {
+    const c = S.cannon;
+    const r = c.seat_m - d;
+    const px = c.pivot[0];
+    const py = c.pivot[1] + cannonLift(angleDeg, seat);
+    return { x: px + ux * r, y: py + uy * r, rot: a - Math.PI / 2 };
+  }
+  const c = S.sling;
+  return { x: c.pouch[0] - ux * d, y: Math.max(c.pouch[1] - uy * d + c.sit_m, S.com_h_m + S.clear_m), rot: 0 };
+}
+
+/**
+ * The launch beats on the page (render only; docs/RANGE.md section 5). Boop hops from where he
+ * stands into the launcher, the pull squashes him into the pouch or against the plate, and after
+ * the release the empty pouch whips past the fork and the cannon recoils on its post.
+ */
+export const BEATS = Object.freeze({
+  hopS: 0.5, // a new stage: crouch, hop, land in the seat
+  hopQuickS: 0.3, // Again: a quick hop
+  hopCrouchFrac: 0.2, // the share of the hop spent in the crouch before he leaves the ground
+  hopLandFrac: 0.2, // and in the landing squash
+  hopRiseM: 0.16, // the hop's arc over the higher of its two ends
+  squash: Object.freeze({ sling: [0.84, 1.09], cannon: [0.78, 1.1] }), // [along the pull, across] at a full pull
+  bobM: 0.008, // the seat's idle bob (sling), at bobHz
+  bobHz: 0.8,
+  whipOvershoot: 0.38, // the empty pouch flies past the fork by this share of the draw
+  whipSettleS: 0.35, // and comes to rest in this time
+  handoffM: 0.25, // the seat stays drawn until Boop's body leaves his standing place by this much (the push has begun)
+  handoffMaxS: 0.4,
+});
+
+function smooth01(t) {
+  const x = clamp(t, 0, 1);
+  return x * x * (3 - 2 * x);
+}
+
+/**
+ * The hop into the launcher at ``t`` s of ``dur``: {k (0 at his standing place, 1 in the seat),
+ * lift (m over the straight line), squash (along his up axis)}. The crouch squashes him, the air
+ * stretches him a little, the landing squashes him and lets go.
+ */
+export function hopAt(t, dur = BEATS.hopS) {
+  const T = Math.max(1e-3, dur);
+  const u = clamp(t / T, 0, 1);
+  const c = BEATS.hopCrouchFrac;
+  const l = BEATS.hopLandFrac;
+  if (u < c) return { k: 0, lift: 0, squash: 1 - 0.14 * Math.sin((Math.PI * u) / c / 2), done: false };
+  if (u < 1 - l) {
+    const e = (u - c) / (1 - c - l);
+    const k = smooth01(e);
+    return { k, lift: 4 * e * (1 - e), squash: 1 + 0.08 * Math.sin(Math.PI * e), done: false };
+  }
+  const e = (u - (1 - l)) / l;
+  return { k: 1, lift: 0, squash: u >= 1 ? 1 : 1 - 0.12 * Math.sin(Math.PI * e), done: u >= 1 };
+}
+
+/** The pull's squash: [along the pull, across] at ``pull`` (1 at rest). */
+export function pullSquash(launcher, pull) {
+  const sq = BEATS.squash[launcher === "cannon" ? "cannon" : "sling"];
+  const p = clamp(Number(pull) || 0, 0, 1);
+  const e = p * p * (3 - 2 * p);
+  return [1 + (sq[0] - 1) * e, 1 + (sq[1] - 1) * e];
+}
+
+/**
+ * The empty pouch after the release, along the aim line from its rest point (m): it starts at the
+ * draw (``-drawM``), flies past the fork by BEATS.whipOvershoot of the draw and settles in
+ * BEATS.whipSettleS (an underdamped spring released from rest).
+ */
+export function whipAt(t, drawM) {
+  const d = Math.max(0, Number(drawM) || 0);
+  if (!(t > 0)) return -d;
+  const r = BEATS.whipOvershoot;
+  const lr = Math.log(r);
+  const zeta = -lr / Math.sqrt(Math.PI * Math.PI + lr * lr);
+  const zw = -Math.log(0.05) / BEATS.whipSettleS; // 5 percent left at the settle time
+  const w = zw / zeta;
+  const wd = w * Math.sqrt(1 - zeta * zeta);
+  const e = Math.exp(-zw * t);
+  return -d * e * (Math.cos(wd * t) + (zw / wd) * Math.sin(wd * t));
+}
+
+/** The cannon's recoil on its post after the shot (m back along the barrel). */
+export function recoilAt(t) {
+  if (!(t > 0)) return 0;
+  if (t < CANNON.recoilOutS) return CANNON.recoilM * Math.sin((0.5 * Math.PI * t) / CANNON.recoilOutS);
+  return CANNON.recoilM * (1 - smooth01((t - CANNON.recoilOutS) / CANNON.recoilBackS));
+}
+
+/**
+ * The render transform of Boop's body (a column-major 4 x 4, as THREE.Matrix4.fromArray takes it):
+ * turn by ``rot`` round his centre ``c`` (where the server's body is), move the centre to ``s``,
+ * then squash by ``axial`` along the unit ``u`` and by ``lateral`` across it round the point ``p``
+ * (x, y), and by ``lateral`` in depth round his centre. With rot 0, s = c and axial = lateral = 1 it
+ * is the identity.
+ */
+export function bodyMatrix(c, s, rot, u, axial, lateral, p) {
+  const cr = Math.cos(rot);
+  const sr = Math.sin(rot);
+  const ux = u[0];
+  const uy = u[1];
+  // A = axial u u^T + lateral n n^T (n = u turned by 90 deg), and lateral in z
+  const a00 = axial * ux * ux + lateral * uy * uy;
+  const a01 = (axial - lateral) * ux * uy;
+  const a11 = axial * uy * uy + lateral * ux * ux;
+  // L = A R
+  const l00 = a00 * cr + a01 * sr;
+  const l01 = -a00 * sr + a01 * cr;
+  const l10 = a01 * cr + a11 * sr;
+  const l11 = -a01 * sr + a11 * cr;
+  const l22 = lateral;
+  // t = p + A (s - p) - L c
+  const dx = s[0] - p[0];
+  const dy = s[1] - p[1];
+  const tx = p[0] + a00 * dx + a01 * dy - (l00 * c[0] + l01 * c[1]);
+  const ty = p[1] + a01 * dx + a11 * dy - (l10 * c[0] + l11 * c[1]);
+  const tz = s[2] - l22 * c[2]; // in depth the squash is round his own centre
+  return [l00, l10, 0, 0, l01, l11, 0, 0, 0, 0, l22, 0, tx, ty, tz, 1];
+}
+
+/** Apply a column-major 4 x 4 (bodyMatrix) to the point ``q`` = [x, y, z]. */
+export function applyMatrix(m, q) {
+  return [
+    m[0] * q[0] + m[4] * q[1] + m[8] * q[2] + m[12],
+    m[1] * q[0] + m[5] * q[1] + m[9] * q[2] + m[13],
+    m[2] * q[0] + m[6] * q[1] + m[10] * q[2] + m[14],
+  ];
 }
 
 /**
@@ -367,6 +820,64 @@ export function debrisChunks(mat, lenM, vel, hitT = 0, rnd = Math.random) {
 /** The camera's distance for a view of height ``h`` (m) with a vertical field of view (deg). */
 export function cameraDistance(h, fovDeg) {
   return (0.5 * h) / Math.tan((0.5 * fovDeg * Math.PI) / 180);
+}
+
+/** The camera's far plane for a frame: past the farthest backdrop layer at any frame size. */
+export function farFor(frameH, fovDeg, backM = 260) {
+  return cameraDistance(frameH, fovDeg) + backM;
+}
+
+/**
+ * The parallax layers behind the play plane (docs/RANGE.md section 8): each repeats every
+ * ``period`` metres and is drawn only round the camera, so a stage of any width has its backdrop.
+ * ``layerHalfWidth``: half the width (m) that a layer ``depth`` metres behind the play plane shows in
+ * a frame; ``layerSlots``: the slots k (at x = k period) that cover it, one more on each side.
+ */
+export const LAYERS = Object.freeze({
+  posts: Object.freeze({ z: 2.2, period: 5, pool: 96, pennantEvery: 5 }), // birch posts, a pennant each 25 m
+  mid: Object.freeze({ z: 40, period: 35, pool: 18 }), // craft cut-outs
+  clouds: Object.freeze({ z: 110, period: 60, pool: 14 }), // high paper clouds
+  hills: Object.freeze({ z: 110, period: 200, width: 1200 }), // one strip that repeats every 200 m
+  laneM: 2, // the lane's boards repeat every 2 m (two tones of 1 m)
+});
+
+export function layerHalfWidth(frameW, frameH, fovDeg, depth) {
+  const D = cameraDistance(frameH, fovDeg);
+  return (0.5 * frameW * (D + Math.max(0, depth))) / D;
+}
+
+export function layerSlots(cx, half, period) {
+  const P = Math.max(1e-3, period);
+  return [Math.floor((cx - half) / P) - 1, Math.ceil((cx + half) / P) + 1];
+}
+
+/** A stable value in [0, 1) for a slot (each slot keeps its own look when it comes back into view). */
+export function slotHash(k, salt = 0) {
+  let x = (Math.imul((k | 0) ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(salt | 0, 0xc2b2ae35)) >>> 0;
+  x = Math.imul(x ^ (x >>> 16), 0x7feb352d) >>> 0;
+  x = Math.imul(x ^ (x >>> 15), 0x846ca68b) >>> 0;
+  return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
+}
+
+/**
+ * The quiet sign of the next goal at the edge of the view (no number): null while the goal shows.
+ * ``frame``: {cx, cy, w, h, topM}; ``goal``: {x, y} its world centre; ``fromX``: Boop's x.
+ * Returns {side (1 right, -1 left), yFrac (0 at the bottom of the play space, 1 under the top band),
+ * near (0 far, 1 close: the ring of the sign fills as he comes near)}.
+ */
+export const GOAL_SIGN = Object.freeze({ nearM: 4, farM: 320, edgeFrac: 0.08 });
+export function goalSign(frame, goal, fromX) {
+  if (!frame || !goal || !Number.isFinite(goal.x)) return null;
+  const left = frame.cx - 0.5 * frame.w;
+  const right = frame.cx + 0.5 * frame.w;
+  if (goal.x >= left && goal.x <= right) return null;
+  const yBot = frame.cy - 0.5 * frame.h;
+  const yTop = frame.cy + 0.5 * frame.h - (Number(frame.topM) || 0);
+  const e = GOAL_SIGN.edgeFrac;
+  const yFrac = clamp((goal.y - yBot) / Math.max(1e-6, yTop - yBot), e, 1 - e);
+  const d = Math.max(GOAL_SIGN.nearM, Math.abs(goal.x - fromX));
+  const near = clamp(1 - Math.log(d / GOAL_SIGN.nearM) / Math.log(GOAL_SIGN.farM / GOAL_SIGN.nearM), 0, 1);
+  return { side: goal.x > right ? 1 : -1, yFrac, near };
 }
 
 /**

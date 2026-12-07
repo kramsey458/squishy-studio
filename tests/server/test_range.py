@@ -352,3 +352,88 @@ def test_a_knock_out_in_the_launcher_rings_no_bell() -> None:
     assert run["result"] == "ko" and str(run["why"]).endswith("_launch"), (run["result"], run["why"])
     assert all(not g["met"] and g["hits"] == 0 and g["force_n"] == 0.0 for g in run["goals"]), run["goals"]
     assert rig.rw.wallet.walls == 0
+
+
+@pytest.mark.parametrize(("launcher", "pull", "angle"), [("sling", 0.7, 20.0), ("sling", 1.0, 60.0), ("cannon", 0.8, 14.0), ("cannon", 0.5, -20.0)])
+def test_the_launch_starts_in_the_seat_the_page_shows(launcher: str, pull: float, angle: float) -> None:
+    """The run starts with Boop in the pouch or the trough (seat_pose), drawn back by the pull: the
+    page shows the same seat before the release, so the release has no jump. The same launch twice
+    starts from the same place."""
+    starts = []
+    for _ in range(2):
+        r = _Rig()
+        assert r.cmd("range_kit", {"open": 6, "cannon": 1}).ok
+        assert r.cmd("range_level", {"level": 2}).ok
+        r.step(2)  # the stage builds on the first step
+        a = math.radians(angle)
+        out = r.cmd("range_launch", {"dir": [math.cos(a), math.sin(a)], "pull": pull, "launcher": launcher})
+        assert out.ok and out.result["launched"], out
+        rw = r.rw
+        pos = r.body.pos.astype(np.float64)
+        com = rw._w_com @ pos
+        sx, sy, _rot = RW.seat_pose(launcher, angle, pull, rw.com_h, rw.stroke_m(launcher, 1.0))
+        lp = rw.launch_point()
+        assert com[0] == pytest.approx(float(lp[0]) + sx, abs=2e-3)
+        assert com[1] == pytest.approx(float(lp[1]) + sy, abs=2e-3)
+        starts.append(pos.copy())
+    assert np.allclose(starts[0], starts[1])
+
+
+@pytest.mark.parametrize("idx", [0, 2])
+def test_a_knock_out_at_launch_shows_at_once(idx: int) -> None:
+    """The too-hard launch of stage 1 (sling) and stage 3 (cannon): the give event (the page's stars
+    and its knock-out sound) comes in the launcher's stroke, within 0.1 s of the release."""
+    r = _Rig()
+    t = rl.LEVELS[idx]["tests"]
+    launcher, pull, ang, _hold, change = t["hard"]
+    assert r.cmd("range_kit", {"open": 6, **t["kit"], **change}).ok
+    assert r.cmd("range_level", {"level": idx, "launcher": launcher}).ok
+    r.step(2)
+    a = math.radians(ang)
+    assert r.cmd("range_launch", {"dir": [math.cos(a), math.sin(a)], "pull": pull, "launcher": launcher}).ok
+    t0, n0 = r.t, len(r.events)
+    gave = None
+    while gave is None and r.t - t0 < 0.5:
+        r.step(1)
+        if any(getattr(ev, "a", None) == RW.RANGE_EV_GAVE for ev in r.events[n0:]):
+            gave = r.t - t0
+        n0 = len(r.events)
+    assert gave is not None and gave <= 0.1, gave
+    assert r.rw.run is not None and r.rw.run.ko
+
+
+def _stretched_s1(width: float) -> dict[str, Any]:
+    """Stage 1 at the far end of a stage ``width`` m wide: the same door 8 m from the launcher."""
+    from server.range_pieces import seg
+
+    x0 = width - 20.0
+    base = rl.LEVELS[0]
+    return {
+        **base,
+        "size": [width, base["size"][1]],
+        "launch": [x0, 0.0],
+        "pieces": [
+            seg("barrier", (x0 + 8.0, 0.0), (x0 + 8.0, 2.3), key="door", need_n=1200.0, mat="cardboard"),
+            seg("plank", (x0 + 8.0, 2.46), (x0 + 8.0, 6.0), key="lintel", mat="concrete", w=0.3),
+            seg("foam", (width + 0.6, 0.0), (width + 0.6, 6.0), key="foam", soft=0.7, mat="foam"),
+        ],
+    }
+
+
+def test_a_stage_of_60_to_300_m_runs_like_a_short_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stage width is a free value: stage 1's door moved 40 m and 280 m down the stage gives the
+    same run (the pieces act there: the Range space is not held to the room builder's 40 m). A
+    shifted stage is not bit for bit the same run (float32 positions round differently far from the
+    origin, and the soft contact is chaotic): the hit force stays within the spread of a pull change."""
+    runs = {}
+    for width in (20.0, 60.0, 300.0):
+        row = _stretched_s1(width)
+        monkeypatch.setattr(rl, "level", lambda _i, row=row: row)
+        rig = StageRig()
+        rig.stage(0, {})
+        run = rig.launch("sling", 0.7, 20.0)
+        assert run["result"] == "clear", (width, run["result"])
+        runs[width] = run
+    f0 = runs[20.0]["goals"][0]["force_n"]
+    for width in (60.0, 300.0):
+        assert runs[width]["goals"][0]["force_n"] == pytest.approx(f0, rel=0.15), width
