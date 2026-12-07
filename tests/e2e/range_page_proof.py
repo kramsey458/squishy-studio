@@ -4,7 +4,8 @@
 The script starts the server, opens the page in headless Chromium at each size, and plays the
 Range as a new player would (a fresh save: $0):
 
-  stage 1: a real mouse drag that is too soft, Again (the ghost), the clear launch, a buy
+  stage 1: a real mouse drag that is too soft, Again (the ghost), two real drags that point
+           forward (flat, and up), the clear launch, a buy
   stage 2: the clear launch, a buy        stage 3: the Cannon (key 2), the clear launch, buys
   then each tier that is left is set with the test hook `range_kit` (no money), and Again
   a too hard launch (a knock-out), Again (the red ghost); a lob far over stage 2's top;
@@ -29,6 +30,10 @@ Checks (each one PASS or FAIL in the report):
               starts the launch
   buys_show   each buy shows at the next launch: gear on Boop, a launcher's tier marks
   ghost       the ghost of the last pull shows on a retry, in the colour of the last result
+  drags       each real mouse drag (from Boop: back as a sling, or pointed forward) sends the
+              angle and the pull that the drag means (client/src/range_logic.js aimFromDrag), with
+              Boop seated at the release, the arc of dots shown along that angle, and Boop goes
+              forward (he lands past the launcher)
   debris      each barrier break throws debris (18 to 24 chunks a break, seen live in flight)
   frame       the grin check: the controls sit on the solid top band, the launcher and Boop under
               it, the Spring Cannon's breech inside the left edge, Boop about 70 to 85 px tall
@@ -159,6 +164,7 @@ class Proof:
         self.debris_rows: list[dict[str, Any]] = []
         self.frame_rows: list[dict[str, Any]] = []
         self.seat_rows: list[dict[str, Any]] = []
+        self.drag_rows: list[dict[str, Any]] = []
 
     # ---- page helpers ---------------------------------------------------------------
     def st(self) -> dict[str, Any]:
@@ -255,20 +261,37 @@ class Proof:
         row["ok"] = ok
         self.frame_rows.append(row)
 
-    def fly(self, where: str, pull: float | None = None, angle: float | None = None, drag: tuple[float, float] | None = None) -> dict[str, Any]:
-        """One launch (the test hook, or a real mouse drag), the follow until the card shows."""
+    def fly(self, where: str, pull: float | None = None, angle: float | None = None, drag: str | None = None) -> dict[str, Any]:
+        """One launch (the test hook, or a real mouse drag), the follow until the card shows.
+
+        ``drag``: "back" (against the aim, as a sling) or "point" (along it), from Boop, of
+        ``pull`` times the launcher's stroke on the screen (the pouch follows 1 to 1)."""
         self.pg.evaluate("() => window.__squishyRange.startSampling()")
+        row = None
         if drag is not None:
             pts = self.pg.evaluate("() => window.__squishyRange.screenPoints()")
-            x, y = pts["launcher"]["x"], pts["launcher"]["y"]
+            x, y = pts["boop"]["x"], pts["boop"]["y"]
+            full = float(pts["fullPx"])
+            sg = -1.0 if drag == "back" else 1.0
+            dx = sg * pull * full * math.cos(math.radians(angle))
+            dy = -sg * pull * full * math.sin(math.radians(angle))
             self.pg.mouse.move(x, y)
             self.pg.mouse.down()
             for k in range(1, 9):
-                self.pg.mouse.move(x + drag[0] * k / 8, y + drag[1] * k / 8)
+                self.pg.mouse.move(x + dx * k / 8, y + dy * k / 8)
                 time.sleep(0.02)
-            aim = self.st()["aim"]
+            s_aim = self.st()
+            aim = s_aim["aim"]
             if not aim:
                 self.notes.append(f"{where}: no aim showed during the drag")
+            dots = s_aim.get("aimDots") or []
+            want = (s_aim.get("seat") or {}).get("want") or [0.0, 0.0]
+            dot_dir = None
+            if len(dots) >= 3:
+                q = dots[2]  # 0.6 m along the arc: the first dots run along the aim
+                dot_dir = math.degrees(math.atan2(q[1] - want[1], q[0] - want[0]))
+            row = {"where": where, "style": drag, "want_deg": angle, "want_pull": pull, "seat_mode": (s_aim.get("seat") or {}).get("mode"),
+                   "dots": len(dots), "dot_dir": None if dot_dir is None else round(dot_dir, 1), "launch_x": round(float(want[0]), 2)}
             self.pg.mouse.up()
         else:
             self.pg.evaluate("([p, a]) => window.__squishyRange.launch(p, a)", [pull, angle])
@@ -300,10 +323,25 @@ class Proof:
             if time.monotonic() - t0 > 60:  # a slow CPU renderer under load runs the stand-in slower than real time
                 raise TimeoutError(f"{self.tag}: {where}: the run did not end")
             time.sleep(0.08)
-        self.samples.extend(self.pg.evaluate("() => window.__squishyRange.stopSampling()"))
+        flown = self.pg.evaluate("() => window.__squishyRange.stopSampling()")
+        self.samples.extend(flown)
         time.sleep(0.3)
         self.shot(f"{where}_card")
         s = self.st()
+        if row is not None:
+            lr = (s.get("lastRun") or {}).get("launch") or {}
+            row["sent_deg"] = lr.get("angle_deg")
+            row["sent_pull"] = lr.get("pull")
+            xs = [float(c["com"][0]) for c in flown if c.get("phase") == "flight" and c.get("com")]
+            row["x_max"] = round(max(xs), 2) if xs else None
+            ok = row["sent_deg"] is not None and abs(float(row["sent_deg"]) - angle) <= 1.0
+            ok = ok and row["sent_pull"] is not None and abs(float(row["sent_pull"]) - pull) <= 0.04
+            ok = ok and row["seat_mode"] == "seat" and row["dots"] >= 3
+            # The dots start along the aim (a slow pull sags a little: within 12 deg at 0.6 m)
+            ok = ok and row["dot_dir"] is not None and abs(row["dot_dir"] - angle) <= 12.0
+            ok = ok and row["x_max"] is not None and row["x_max"] > row["launch_x"] + 1.0
+            row["ok"] = ok
+            self.drag_rows.append(row)
         broke = int(s.get("breaks") or 0) - b0
         if broke > 0:
             ok = debris_most >= 18
@@ -406,11 +444,16 @@ def run_size(pw: Any, base: str, size: tuple[int, int], out: Path) -> dict[str, 
     if not over:
         P.notes.append("Tab did not show the overview")
 
-    # Stage 1: a real drag that is too soft (pull about 0.5 of the full drag, up and back)
-    full_px = 0.22 * w  # AIM.dragFullFrac of the canvas width
-    s = P.fly("s1_weak", drag=(-0.45 * full_px * math.cos(math.radians(20)), 0.45 * full_px * math.sin(math.radians(20))))
-    weak_result = (s.get("lastRun") or {}).get("result")
-    P.again("s1_weak", "soft" if weak_result == "weak" else ("hurt" if weak_result in ("ko", "pop") else "clear"))
+    # Stage 1: a real drag that is too soft (pull 0.45, back and down as a sling: a 20 deg lob)
+    kind = lambda r: "soft" if r == "weak" else ("hurt" if r in ("ko", "pop") else "clear")  # noqa: E731
+    s = P.fly("s1_weak", 0.45, 20.0, drag="back")
+    P.again("s1_weak", kind((s.get("lastRun") or {}).get("result")))
+    # Two real drags that point where he should go: flat forward, and forward and up (the owner's
+    # fault of 2026-12-07: a drag toward the target sent him straight up, a weak one came back)
+    s = P.fly("s1_point_flat", 0.5, 0.0, drag="point")
+    P.again("s1_point_flat", kind((s.get("lastRun") or {}).get("result")))
+    s = P.fly("s1_point_up", 0.5, 40.0, drag="point")
+    P.again("s1_point_up", kind((s.get("lastRun") or {}).get("result")))
     t = rl.LEVELS[0]["tests"]
     _l, pull, ang, _hold = t["clear"]
     s = P.fly("s1_clear", pull, ang)
@@ -440,7 +483,7 @@ def run_size(pw: Any, base: str, size: tuple[int, int], out: Path) -> dict[str, 
         P.notes.append("s3: key 2 did not pick the Cannon")
     t = rl.LEVELS[2]["tests"]
     _l, pull, ang, _hold = t["clear"]
-    s3 = P.fly("s3_clear", pull, ang)
+    s3 = P.fly("s3_clear", pull, ang, drag="back")  # the clear by a real drag on the Cannon
     if (s3.get("lastRun") or {}).get("result") != "clear":
         P.notes.append(f"s3: the clear launch gave {(s3.get('lastRun') or {}).get('result')}")
     P.buy_from_card("s3 card")
@@ -557,6 +600,7 @@ def judge(P: Proof, errs: list[str], renderer: Any, standing_px: float) -> dict[
     checks["debris"] = {"ok": bool(P.debris_rows) and all(r["ok"] for r in P.debris_rows), "rows": P.debris_rows}
     checks["frame"] = {"ok": bool(P.frame_rows) and all(r["ok"] for r in P.frame_rows), "rows": P.frame_rows}
     checks["seat"] = {"ok": bool(P.seat_rows) and all(r["ok"] for r in P.seat_rows), "rows": P.seat_rows}
+    checks["drags"] = {"ok": len(P.drag_rows) >= 4 and all(r["ok"] for r in P.drag_rows), "count": len(P.drag_rows), "rows": P.drag_rows}
     ok = all(c["ok"] for c in checks.values())
     return {"ok": ok, "checks": checks, "notes": P.notes, "shots": P.shots, "renderer": renderer, "camera_samples": P.samples}
 

@@ -9,7 +9,10 @@
  *   shakes, rolls, zooms or pans on its own: the view keeps its size, only its centre moves.
  * - The stage intro: a still frame of the whole rig for 1.0 s, then a 0.25 s cross-fade to the
  *   still launcher view. A click or a key skips it.
- * - The aim: a drag on the launcher sets the pull (0 to 1) and the angle.
+ * - The aim: a drag sets the pull (0 to 1) and the angle. Boop flies along the line of the drag,
+ *   always forward: a drag back shoots against it (a sling), a drag forward along it, a drag
+ *   straight up or down shoots up. The pouch or the plate follows the pointer 1 to 1 up to its
+ *   stroke, and a short arc of dots shows the true first metres of the path (``aimArc``).
  * - The run card: one line, the pay, up to two buys, and Again or Next.
  * - The warmth of a part (50 to 100 percent of its limit) and the sparks of gear (75 percent on).
  */
@@ -52,8 +55,16 @@ export const FOLLOW = Object.freeze({
   g: 9.81,
 });
 export const AIM = Object.freeze({
-  dragFullFrac: 0.22, // a drag of this part of the view width is a full pull
-  grabRadiusM: 0.9, // a press within this distance of the launcher grabs it
+  // A drag within this angle of the vertical shoots up (a pull straight down or a point straight up)
+  upWithinDeg: 15,
+  // The aim's arc of dots: the first metres of the path (or to the floor), a dot each dotM, from
+  // startM out of the seat (closer, a dot would lie on Boop)
+  arcM: 2.5,
+  dotM: 0.2,
+  startM: 0.35,
+  // His centre stops over the floor by this much (the arc ends where he meets it)
+  floorM: 0.2,
+  g: 9.81,
 });
 export const LAUNCHER_FRAC = 0.2; // the launcher sits at this part of the view width from the left
 // Behind the launcher's x = 0: Boop stands at -0.80 m before he hops in (0.15 m round), the sling's
@@ -61,7 +72,6 @@ export const LAUNCHER_FRAC = 0.2; // the launcher sits at this part of the view 
 // and a recoil of 0.08 m: the launcher view keeps this much on its left.
 export const LAUNCHER_BACK_M = 1.35;
 export const WARM = Object.freeze({ from: 0.5, sparkFrom: 0.75 });
-export const GHOST = Object.freeze({ lengthM: 1.5 });
 /**
  * A barrier break: 18 to 24 chunks fly on with Boop (client only: they fall and settle, no
  * physics). ``carry``: the part of Boop's speed that a chunk takes; ``nearHit``: the part of the
@@ -892,16 +902,84 @@ export function introAt(t, skipped = false) {
 }
 
 /**
- * The aim from a drag on the launcher: the launch goes against the drag (pull back to shoot).
- * ``dx``, ``dy``: the drag in metres at Boop's plane (y up). Returns {pull, angleDeg, ok}.
- * ``ok``: the pull reaches ``pullMin`` (a shorter one cancels on release).
+ * The aim from a drag: Boop flies along the line of the drag, always forward (to the right).
+ * - A drag back (to the left) shoots against it, as a sling: pull back and down to lob up.
+ * - A drag forward shoots along it: point where he should go.
+ * - A drag within ``AIM.upWithinDeg`` of the vertical (a pull straight down or a point straight
+ *   up) shoots up.
+ * ``dx``, ``dy``: the drag in metres at Boop's plane (y up); ``fullM``: the launcher's stroke (the
+ * pouch or the plate follows the pointer 1 to 1, so a drag of the whole stroke is a full pull).
+ * Returns {pull, angleDeg, ok, back}: ``ok`` when the pull reaches ``pullMin`` (a shorter one
+ * cancels on release); ``back`` when the drag went back (the pouch is under the pointer).
  */
 export function aimFromDrag(dx, dy, fullM, angleRange = [-30, 85], pullMin = 0.08) {
   const len = Math.hypot(dx, dy);
   const pull = clamp(len / Math.max(1e-6, fullM), 0, 1);
-  let ang = len > 1e-6 ? (Math.atan2(-dy, -dx) * 180) / Math.PI : 30;
-  ang = clamp(ang, angleRange[0], angleRange[1]);
-  return { pull, angleDeg: ang, ok: pull >= pullMin };
+  if (!(len > 1e-6)) return { pull, angleDeg: clamp(30, angleRange[0], angleRange[1]), ok: false, back: false };
+  const back = dx < 0;
+  let ang = (Math.atan2(back ? -dy : dy, Math.abs(dx)) * 180) / Math.PI; // -90 .. 90: the drag's line, forward
+  if (ang < -(90 - AIM.upWithinDeg)) ang = -ang; // near the vertical: up
+  ang = clamp(ang, angleRange[0], angleRange[1]) + 0; // + 0: no -0
+  return { pull, angleDeg: ang, ok: pull >= pullMin, back };
+}
+
+/**
+ * The true first metres of a launch (world x, y points from Boop's seat), for the aim's dots.
+ * The launcher's plate (the pouch, the piston) runs its stroke ``strokeM`` along the aim like a
+ * released spring to the speed ``speed`` (server/range_world.py ``_piston_step``); across the aim
+ * line gravity acts freely (a slow push lets him sag), then he flies a ballistic arc. The points
+ * are ``AIM.dotM`` apart along the path from ``AIM.startM`` (off Boop's body), up to ``AIM.arcM``
+ * from the seat or to ``floorY`` (his centre ``AIM.floorM`` over the floor).
+ * Measured on the stand-in (docs/worklog/opus-range.md section 18): within 2.2 deg and 0.06 m of the
+ * real path at a pull of 0.6 or more, within 6.3 deg and 0.17 m at 0.3.
+ */
+export function aimArc(seat, angleDeg, speed, strokeM, floorY = -Infinity, opts = {}) {
+  const arcM = opts.arcM ?? AIM.arcM;
+  const dotM = opts.dotM ?? AIM.dotM;
+  const startM = opts.startM ?? AIM.startM;
+  const g = AIM.g;
+  const a = (angleDeg * Math.PI) / 180;
+  const ux = Math.cos(a);
+  const uy = Math.sin(a);
+  const nx = -uy;
+  const ny = ux;
+  const gn = -g * ny; // gravity across the aim line
+  const v = Math.max(0.05, Number(speed) || 0);
+  const L = Math.max(0.02, Number(strokeM) || 0.3);
+  const w = v / L;
+  const tr = (0.5 * Math.PI) / w; // the push's time
+  const at = (t) => {
+    if (t <= tr) {
+      const s = L * (1 - Math.cos(w * t));
+      const c = 0.5 * gn * t * t;
+      return [seat[0] + ux * s + nx * c, seat[1] + uy * s + ny * c];
+    }
+    const p = at(tr);
+    const vx = v * ux + nx * gn * tr;
+    const vy = v * uy + ny * gn * tr;
+    const q = t - tr;
+    return [p[0] + vx * q, p[1] + vy * q - 0.5 * g * q * q];
+  };
+  const out = [];
+  let prev = [seat[0], seat[1]];
+  let run = 0;
+  let next = Math.max(dotM, startM);
+  const dt = Math.min(0.004, 0.02 / v);
+  for (let t = dt; t < 3; t += dt) {
+    const p = at(t);
+    if (p[1] < floorY) break;
+    run += Math.hypot(p[0] - prev[0], p[1] - prev[1]);
+    prev = p;
+    if (run >= next) {
+      out.push(p);
+      next += dotM;
+    }
+    if (run >= arcM || Math.hypot(p[0] - seat[0], p[1] - seat[1]) >= arcM) break;
+  }
+  // A shot that meets the floor before the first dot (the cannon aimed down) still shows one dot,
+  // where he meets it
+  if (!out.length && run >= 0.5 * startM) out.push(prev);
+  return out;
 }
 
 /** The warmth of a part at ``share`` of its limit: 0 below WARM.from, 1 at the limit. */
@@ -990,6 +1068,27 @@ export function causeLine(run, kit = null) {
   return `Too soft: ${name} took ${pct}% of what it needs.`;
 }
 
+// The parts that each piece of gear covers, in plain words (server/range_progress.py KIT "parts")
+const GEAR_PARTS = Object.freeze({ helmet: ["His head", "gets"], chestpad: ["His chest and hips", "get"], kneepads: ["His legs", "get"] });
+
+/**
+ * A buy's one plain line: what the player gets, from the data (``now_v`` and ``next_v`` of
+ * SCENE.range.wallet.next). Gear: "His head gets 60% tougher." (the part's limit grows by that
+ * much from now). A launcher: "Launches him 22% faster." (its top speed from now).
+ */
+export function buyLine(o) {
+  const now = Number(o?.now_v);
+  const next = Number(o?.next_v);
+  if (o?.kind === "gear") {
+    const [who, verb] = GEAR_PARTS[o.key] || ["He", "gets"];
+    const base = Number.isFinite(now) && now > 0 ? Math.max(1, now) : 1;
+    const pct = Math.round(100 * (next / base - 1));
+    return `${who} ${verb} ${pct}% tougher.`;
+  }
+  if (!(now > 0)) return `A new launcher: ${Math.round(next)} m/s at a full pull.`;
+  return `Launches him ${Math.round(100 * (next / now - 1))}% faster.`;
+}
+
 /** Money in whole dollars from cents, as the card shows it. */
 export function dollars(cents) {
   const v = Math.round(Number(cents) || 0) / 100;
@@ -1015,7 +1114,7 @@ export function cardModel({ run, eco, last, moneyCents, levelIdx, levelsOpen, le
   const buys = offers.map((o) => ({
     key: o.key,
     label: `${o.name}${o.tier ? `: ${o.tier}` : ""}`,
-    detail: o.kind === "gear" ? `${o.now} to ${o.next}` : `${o.now} to ${o.next}`,
+    detail: buyLine(o),
     price: Number(o.price) || 0,
     ok: (Number(moneyCents) || 0) >= Math.round((Number(o.price) || 0) * 100),
   }));
