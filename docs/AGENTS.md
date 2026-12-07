@@ -34,7 +34,7 @@ was measured.
 | `neon-server` | Server engineer | `server/`, `tests/server/`, `scripts/run_server.sh`, `scripts/run_server.ps1` |
 | `neon-client` | Client and feel engineer | `client/`, `tests/e2e/`, `launcher/`, `docs/FEEL.md`, `assets/boop/` |
 | `neon-training` | Head of training | `training/` (code, configs, CPU tests), and the private data, checkpoints and logs under `.local/` |
-| `opus` | Reviewer and researcher | its reports under `.local/reviews/` and `.local/research/` |
+| `opus` | Reviewer and researcher | its reports under `.local/reviews/` and `.local/research/`; the law kit `laws/`, `tests/laws/` and `docs/LAWS.md` (reference code and CPU tests of new physical laws, until the physics engineer wires a law into the solver) |
 
 Each agent writes its own work log in `docs/worklog/`. Do not change a file
 that another agent owns. If you need a change there, open an issue on the
