@@ -477,8 +477,12 @@ def report(traces: list[dict]) -> list[str]:
         means = {r: statistics.mean(v) for r, v in by_room.items()}
         mid = statistics.mean(means.values())
         spread = (max(means.values()) - min(means.values())) / max(0.01, mid) * 100.0
+        worst = max(abs(m - mid) for m in means.values()) / max(0.01, mid) * 100.0
         body = ", ".join(f"{r}: ${m:,.2f} (n={len(by_room[r])})" for r, m in sorted(means.items()))
-        lines.append(f"R4 {pl} {mins:g} min: {body}; spread {spread:.1f} % of the mean (gate <= 5 %... each within 5 %)")
+        lines.append(
+            f"R4 {pl} {mins:g} min: {body}; farthest room {worst:.1f} % from the mean (gate <= 5), "
+            f"highest to lowest {spread:.1f} %"
+        )
     for tr in traces:
         if tr["player"] == "idle":
             lines.append(f"R5 idle {tr['minutes']:g} min: earned ${tr['earned']:.2f} (gate 0.00)")

@@ -68,3 +68,11 @@ Base 89553f0. Design: `docs/GAME.md` version 1 (§9 and §10). Code:
 - After that retune the test "a prop stuck inside Boop" failed (61 cents in
   6 s): the stuck prop stretched Boop, and stretches had no echo rule. Fixed
   (decision 2).
+- 25 min progressor after retune 2: R1 passed (median gap 1.1 s, longest
+  82.6 s), R2 failed (minute 20 paid 1.98 times minute 2, gate 3). Minute 0
+  was $99.50 of firsts, $69.70 of goals, $25.90 of records, $14.60 of stars
+  and only $36.90 of plain hits. Retune 3: firsts $0.25 and $0.50, records at
+  most $0.50 an act, stars $0.15, goals $2, ranks $1, "Bigger pay" from $40
+  with +30 % a level.
+- 25 min progressor after retune 3: R2 ratio 1.40 (worse). Minute 2 still
+  paid $150, and minutes 3 to 5 fell to $64. Diagnosis in the next entry.

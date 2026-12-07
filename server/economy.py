@@ -160,12 +160,12 @@ TUNING: dict[str, float] = {
     # Tears (only a solver with tearing reports them).
     "tear_dollars_per_cm2": 2.0,
     # Discoveries: one payment, the first time only.
-    "discovery_hit_dollars": 0.25,
-    "discovery_context_dollars": 0.5,
+    "discovery_hit_dollars": 0.15,
+    "discovery_context_dollars": 0.3,
     "discovery_feat_dollars": 2.0,
     # Records: dollars per doubling over the old record (records table), and
     # at most this much from records in one act.
-    "record_max_dollars_per_act": 0.5,
+    "record_max_dollars_per_act": 0.3,
     # Records: the impulse of the hits in these windows is a measure.
     "impulse_window_s": 3.0,
     "impulse_long_window_s": 10.0,
