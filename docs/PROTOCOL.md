@@ -320,7 +320,7 @@ local Z, and a body frame may sit at the centre of mass: the server converts.)
 | Offset | Type | Field |
 |---|---|---|
 | 0 | u16 | `slot` |
-| 2 | u16 | `kind`: 0 pin, 1 grab, 2 anchor left by a grab, 3 fan, 4 vortex, 5 ray hit (freeze or soften) |
+| 2 | u16 | `kind`: 0 pin, 1 grab, 2 anchor left by a grab, 3 fan, 4 vortex, 5 ray hit (freeze or soften), 6 charge of a held prop (§8.3) |
 | 4 | f32[3] | point on the body (emitter position; ray hit point) |
 | 16 | f32[3] | spring target (emitter direction; ray start) |
 
@@ -766,3 +766,84 @@ by at least `0.05`, rate-limited to at most once every `0.25 s` of `sim_time`
 | `cmd` | Arguments | Effect |
 |---|---|---|
 | `set_reflexes` | `on` (bool) | Enable or disable server body reflexes live. Emits `SCENE`. Kept across `reset`; reset to `true` on `test_seed`. |
+
+## 8. Additions for the charged throw (additive, version 1)
+
+A prop tool (ball 3, crate 4, bowling ball 5, §2.9) can throw harder. The
+player presses on the aim point and holds the pointer still. The charge rises
+with the hold time. At the release, the prop flies at the aimed point at the
+charged speed. There is no new message and no new command: the server measures
+the hold from the `INPUT` messages that it already gets. The protocol version
+stays 1. A client that does not know these additions ignores them (§1.5).
+
+### 8.1 The gesture
+
+- Press: a fresh prop spawns as before. The server keeps the aimed point on
+  Boop. The aimed point follows the part of Boop that was pressed.
+- Hold: the server counts real seconds from the press. That is game time
+  divided by the time scale, so slow motion does not slow the charge. The count
+  uses ticks only, so command-log replay gives the same charge.
+- A release before `tap_s` (0.15 s) is the tap throw of before, bit for bit.
+- A release at or after `tap_s` is a charged throw.
+  `charge = clamp((hold - tap_s) / ramp_s, 0, 1)`. The charge is 1 at
+  `full_s` (1.05 s).
+- If the pointer moves the held prop more than `hold_radius_m` (0.06 m on the
+  drag plane) from its press point, the press is a carry. The charge stops for
+  that press, and the release is the carry and fling of before. At the default
+  camera distance (about 3.9 m) 0.06 m is about 0.9 degrees of view, or about
+  30 px at 1280 x 720.
+- Launch speed: `at_zero + charge * (at_full - at_zero)` m/s, not more than
+  `speed_cap`.
+- The server aims the prop so that its first touch on Boop is near the aimed
+  point. It knows Boop's surface, so it can change the centre line by up to one
+  prop radius when the straight centre aim touches another part first.
+
+### 8.2 `HELLO.charged_throw`
+
+```json
+"charged_throw": {
+  "tap_s": 0.15, "ramp_s": 0.9, "full_s": 1.05, "hold_radius_m": 0.06,
+  "speed_cap": 32.0, "skin": 0.25, "marker_kind": 6,
+  "props": [{"kind": 0, "tool": 3, "at_zero": 6.2, "at_full": 30.0},
+            {"kind": 1, "tool": 4, "at_zero": 5.4, "at_full": 26.0},
+            {"kind": 2, "tool": 5, "at_zero": 5.8, "at_full": 32.0}]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `tap_s` | a release before this hold time (s) is a tap |
+| `ramp_s` | hold time (s) from charge 0 to charge 1 |
+| `full_s` | `tap_s + ramp_s`: the hold time of full charge |
+| `hold_radius_m` | a press that moves the prop more than this (m, drag plane) is a carry |
+| `speed_cap` | the highest launch speed (m/s) of a charged prop |
+| `props[]` | per prop kind (§2.9): its tool, the speed at charge 0 and at charge 1 (m/s) |
+| `skin` | after a swept contact, the prop stops this fraction of its radius inside the surface |
+| `marker_kind` | the marker kind of the charge (6) |
+
+`HELLO.speed_cap` stays the cap of all other motion. Only a charged prop can
+be faster.
+
+### 8.3 Marker kind 6 `charge`
+
+While a prop tool is held still past `tap_s`, each `SNAPSHOT` has one marker
+record for it:
+
+| Field | Value |
+|---|---|
+| `slot` | the prop id |
+| `kind` | 6 |
+| point | the aimed point on Boop (it follows Boop) |
+| target | x: charge 0 to 1, y: launch speed at this charge (m/s), z: hold time (s) |
+
+The marker ends at the release, or when the press becomes a carry.
+
+### 8.4 Fast props
+
+A charged prop faster than `HELLO.speed_cap` gets swept contact with Boop and
+the room. Each substep, the server finds the first time at which the prop
+touches a surface point of Boop (sphere or box against points) and moves the
+prop back to that time, `skin` of a radius inside the surface. The normal
+contact then gives the reduced-mass impulse. The room box keeps the prop
+inside. The cap of such a prop only goes down. When the prop is at the normal
+cap or slower, it is a normal prop again.

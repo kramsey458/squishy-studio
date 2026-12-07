@@ -107,6 +107,8 @@ class BackendCapabilities:
     max_bodies: int = 4
     speed_cap: float = 8.5
     impact_min: float = 0.02
+    # Charged throw constants for HELLO.charged_throw (docs/PROTOCOL.md section 8), or None
+    charged_throw: dict[str, Any] | None = None
 
     @property
     def tool_ids(self) -> frozenset[int]:

@@ -188,6 +188,14 @@ class Player:
         self.send_input(p, buttons=0, tool=tool)
         self.tick(1)
 
+    def charge_toy(self, tool: int, part: str, seconds: float) -> None:
+        """Press a toy tool on Boop, hold it still for ``seconds`` and let go: a charged throw."""
+        v, p = self.part_vertex(part)
+        self.send_input(p, buttons=BTN_ACT, tool=tool, pick_vertex=v)
+        self.tick(max(1, int(round(seconds * TICK_HZ))))
+        self.send_input(p, buttons=0, tool=tool)
+        self.tick(1)
+
     def place_at(self, tool: int, point: tuple[float, float, float]) -> None:
         """Press and release a pointer tool at a point in the room (fan, vortex)."""
         self.send_input(np.asarray(point, dtype=np.float64), buttons=BTN_ACT, tool=tool)

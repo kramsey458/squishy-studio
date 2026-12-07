@@ -120,6 +120,7 @@ MARKER_ANCHOR = 2
 MARKER_FAN = 3
 MARKER_VORTEX = 4
 MARKER_RAY_HIT = 5
+MARKER_CHARGE = 6  # charged throw of a held prop (§8, additive)
 
 # Buddy states (§2.9)
 STATE_IDLE = 0
