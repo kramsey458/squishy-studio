@@ -420,5 +420,45 @@ Implemented GPU-budgeted smooth impact slow-motion (`ImpactSlowMotionPacer` in `
 
 - **Exact float64 CPU Audit (`tests/e2e/webgpu_range_stage_audit.py`):** **PASS** across all 8 dumped runs / **952 states** (`after_60hz_rq8_{20,40,64}ms`, `sling_26_tuck`, `cannon_34_tuck`, `bar_vert_break_punch`, `bar_horiz_glass_break`, `st6_chain_34_two_bars`): **`inv_max = 0`**, **`I_self_f64 = 0`**, **`wall_pen_mm = 0.0000`**, **`non_finite = 0`**, **`gpuErrors = 0`**.
 
+---
+
+## Step 12 — RTX 4080 SUPER Slow-Tick Root Cause, Non-Kicking Graceful Adaptation & `GPUDevice.lost` Survival
+
+### 1. Live Build Comparison & Exact Reproduction on RTX 4080 SUPER
+
+- **Live `main 88d117c` (`web-preview-bcff61048f32`) vs `webgpu-range`:** Live GitHub Pages served the exact same WebGPU worker, solver, shaders, FP16 weights (`nedo_weights_f16.bin`, HTTP 200), and settings (`useF16 = true`, adapter `"nvidia lovelace"` via `powerPreference: "high-performance"`).
+- **Reproduced on real Windows 11 Chrome (`2000×994`, 165 Hz monitor, RTX 4080 SUPER):** Plain idle and repeated grab-and-toss play hit **`0.33×–0.48×` real time** (`9.9–14.4 ticks/s`, `wall p50 = 69–99 ms`, `gpu p50 = 20.3 ms`) and triggered the `too_slow` kick-out overlay on first try.
+- **Root causes (isolated via D3D12/Dawn ablation):**
+  1. **D3D12/Dawn indirect-dispatch cliff (primary cause of `0.48×`):** `T0 (5×10)` took `wall = 22.1 ms` (`gpu = 18.1 ms`) on RTX 4080 SUPER, causing `WebGpuAdaptiveController` to step down into `T1..T5`, which enabled adaptive-K (`dispatchWorkgroupsIndirect` on every gated pass) and doubled substeps/tick to `10` at `T4/T5` (~2,190 indirect dispatches/tick). Chromium Dawn/D3D12 inserts per-call indirect-argument validation (~18 µs/indirect even when dispatch count is 0), adding `15.8 ms` (isolated) to `40–75 ms` (shared `GpuMain`) of pure CPU/IPC stall per tick — making stepping "down" to `T5` *slower* than `T0` and trapping the 4080 SUPER until `too_slow` kicked the player out.
+  2. **`BM = 32` wave-tail stall on 80-SM desktop GPU:** `nn_update` at `BM = 32` launched only 94 workgroups across 80 SMs (second wave 17% full); switching non-Apple GPUs to `BM = 16` (188 workgroups) cut `nn_update` by **33%** (`0.197 → 0.131 ms`).
+  3. **165 Hz WebGL2 contention + Windows `setTimeout(1)` oversleep:** On a 165 Hz monitor (`2000×994`), Three.js WebGL2 + `PCFSoftShadowMap` rendered at 155–165 FPS (~105 redundant shadow-map frames/s above the 60 Hz physics stream) on Chromium's shared `GpuMain` thread, and `setTimeout(1)` / `setTimeout(2)` hit Windows timer coalescing.
+  4. **Missing `GPUDevice.lost` recovery:** No `device.lost`, `uncapturederror`, or tick-error recovery existed, so a driver TDR permanently froze the page.
+
+### 2. Changes Shipped
+
+- `client/src/webgpu/shaders.js`, `client/src/webgpu/solver.js`: Added `nnBm` (`BM = 16` on non-Apple desktop GPUs, keeping `BM = 32` on Apple Metal-3).
+- `client/src/webgpu/webgpu_hub.js`, `client/src/webgpu/webgpu_worker.js`:
+  - Replaced adaptive-K tiers with direct-dispatch `WEBGPU_ADAPT_TIERS` (`T0 60Hz 5×10`, `T1 60Hz 5×6`, `T2 60Hz 5×4 + 0.85×`, `T3 30Hz 10×4 + 0.75×`, `T4 30Hz 10×3 + 0.67×`, `T5 30Hz 6×3 0.6×`, `T6 30Hz 4×3 0.4×`) with `predictorDatRounds = 2` on `T1..T6`, `queryRadius = 0.016`, cold-boot warmup, jitter-tolerant step-up recovery, and Windows-safe deadline pacing.
+  - Removed the `too_slow` kick-out permanently: slow machines degrade smoothly through iterations → WebGL2 render scale → quiet non-blocking slow-motion pill and stay playable.
+  - Added full `GPUDevice.lost` / `uncapturederror` / tick-error recovery: caches bundle + last finite positions, recreates WebGPU device + solver + material/gravity/pins automatically, and falls back to a plain one-click `Restart Solver` overlay only if auto-recovery fails.
+- `client/src/webgpu_boot.js`, `client/webgpu.html`: Paced Three.js `animate()` rAF to `<= 60 Hz` (`14.0 ms` floor, untouched on 60/120 Hz displays), hooked `StudioScene.prototype.render/resize` for real WebGL2 backbuffer scaling (`renderScale` + `1.25×` DPR cap on `> 1.5M px` windows) + `webglcontextlost` `preventDefault()`, replaced `#webgpu-too-slow` with `#webgpu-auto-slowmo` quiet pill + `#webgpu-device-lost` recovery modal.
+
+### 3. Before vs After Measurements (Idle + Continuous Grab-and-Toss Play)
+
+| Machine & Browser | Window | Before (Live `88d117c`) | After (`webgpu-range`) | Tick p50 / p95 | GPU p50 / p95 | Scale / FPS | Kickouts / Errors |
+|---|---|---|---|---:|---:|---|---|
+| **RTX 4080 SUPER · Chrome** | `2000×994` | `T5 · 0.33–0.48×` (`69–99 ms`), **kicked out** | **`T2 · 60Hz 5×4`, `1.00×`** (min `0.99×`) | **9.7 / 14.1 ms** | **5.90 / 6.75 ms** | `0.85×` / `50.4–55` | **0 / 0** |
+| **RTX 4080 SUPER · Chrome** | `1280×720` | `T5 · 0.59×` (`55 ms`) | **`T2 · 60Hz 5×4`, `1.00×`** (min `0.98×`) | **9.6 / 13.9 ms** | **5.90 / 6.42 ms** | `0.85×` / `55.0` | **0 / 0** |
+| **RTX 4080 SUPER · Edge** | `2000×994` | `T5 · ~0.48×`, **kicked out** | **`T2 · 60Hz 5×4`, `1.00×`** (min `0.99×`) | **10.3 / 17.2 ms** | **5.83 / 6.55 ms** | `0.85×` / `53.6` | **0 / 0** |
+| **RTX 4080 SUPER · Edge** | `1280×720` | `T5 · ~0.59×` | **`T2 · 60Hz 5×4`, `1.00×`** (min `0.99×`) | **11.0 / 19.8 ms** | **6.29 / 7.93 ms** | `0.85×` / `51.7` | **0 / 0** |
+| **Apple Metal-3 (`m6`) · Chromium** | `2000×994` | — | **`T1 · 60Hz 5×6`, `1.00×`** (min `0.99×`) | **10.8 / 12.1 ms** | **9.09 / 10.11 ms** | `1.00×` / `60.0` | **0 / 0** |
+| **Apple Metal-3 (`m6`) · Chromium** | `1280×720` | — | **`T1 · 60Hz 5×6`, `1.00×`** (min `1.00×`) | **11.2 / 11.8 ms** | **9.58 / 10.02 ms** | `1.00×` / `60.0` | **0 / 0** |
+
+- **Adaptation + real `GPUDevice.lost` E2E (`tests/e2e/webgpu_recovery_verify.cjs`, `allPass = true` on both RTX 4080 SUPER and Apple Metal-3):**
+  - Under `?gpuLoad=10`: steps smoothly to `T6 (0.4×)`, scales WebGL2 backbuffer to `704×396` (`0.55×`), displays quiet `#webgpu-auto-slowmo` pill, keeps ticking (`tooSlowShown = false`). Removing load climbs cleanly back up to full real-time (`T4` on 4080 SUPER, `T3` on Metal-3, `autoSlowMo = false`).
+  - Calling real `device.destroy()` (`simulateDeviceLoss()`): `deviceLostCount = 1`, `deviceRecoveredCount = 1`, `deviceLostShown = false`, `+57` frames on RTX 4080 SUPER (`rt = 1.02×`) and `+54` frames on Metal-3 (`rt = 1.02×`), `0` console errors.
+- **Node unit tests (`tests/e2e/test_webgpu_hub_protocol.mjs`, `tests/e2e/test_webgpu_range_measures.mjs`):** `9/9 PASS` (including direct-dispatch tier invariants, non-kicking adaptation, step-up recovery under jitter, and `WebGpuPort` device-loss auto + one-click manual restart fallback).
+
+
 
 
