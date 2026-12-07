@@ -178,3 +178,50 @@ def test_the_play_log_has_one_line_per_active_minute_and_the_reader_prints_it():
     for k in range(1, 2000):
         r2.on_time(k * 0.1, False)
     assert r2.state.log == []
+
+
+# A save as the build before the ramp wrote it (version 1, 2026-12-06).
+TODAY_V1 = {
+    "format": "squishy-economy",
+    "v": 1,
+    "money_cents": 4250,
+    "earned_cents": 9250,
+    "spent_cents": 5000,
+    "owned": [5],
+    "records": {"force_n": 4422.66, "speed_ms": 11.43, "combo": 4.0, "flight_s": 2.4},
+    "discoveries": ["hit:wall:leg", "ctx:air", "feat:force_2k", "with:ball:pinned"],
+    "buddy": {"mood": 0.7, "memory": ["was thrown at the wall"]},
+    "pet_name": "Boop",
+}
+
+
+def test_todays_save_loads_with_no_loss_and_its_old_records_do_not_pay_twice():
+    e = Economy(ALL_TOOLS)
+    free = sorted(e.catalog.free_ids())
+    res = e.restore(dict(TODAY_V1), free)
+    assert res.ok and 5 in res.unlocked
+    blob = e.save()
+    for k, v in TODAY_V1.items():
+        if k != "v":
+            assert blob[k] == v, k
+    assert blob["v"] == 2 and "ramp" in blob
+    # The stars that the old records reach count as given, with no pay
+    assert e.ramp.state.stars.get("force_n") == 3  # 4.4 kN reaches the tiers 0.5, 1 and 2 kN
+    assert e.ramp.state.stars.get("flight_s") == 2
+    assert e.ledger.balance_cents == 4250
+    assert len(e.ramp.state.goals) == 3
+
+
+def test_export_then_import_gives_the_same_state():
+    e = Economy(ALL_TOOLS)
+    free = sorted(e.catalog.free_ids())
+    e.restore(dict(TODAY_V1), free)
+    e.ledger.credit(12345)
+    e.ramp.state.levels["pay"] = 3
+    e.ramp.state.push = 777.0
+    e.on_run({"mode": "range", "measures": {"distance_m": 60}}, sim_time=1.0, act_seq=1)
+    blob = e.save()
+    f = Economy(ALL_TOOLS)
+    assert f.restore(blob, free, replace=True).ok
+    assert f.save() == blob
+    assert f.ramp.pay_factor() == e.ramp.pay_factor()

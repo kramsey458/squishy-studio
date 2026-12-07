@@ -57,10 +57,10 @@ RAMP: dict[str, float] = {
     "rank_power": 1.75,
     "rank_bonus": 0.10,  # each rank: +10 % on all pay, for good
     "star_bonus": 0.005,  # each star of the record book: +0.5 % on all pay, for good
-    "star_dollars": 0.25,  # a new star pays this * the pay factor
-    "rank_dollars": 2.0,  # a new rank pays this * the rank * the pay factor
+    "star_dollars": 0.15,  # a new star pays this * the pay factor
+    "rank_dollars": 1.0,  # a new rank pays this * the rank * the pay factor
     # Goals
-    "goal_dollars": 3.0,  # a goal pays this * (1 + goal_growth * goals done) * the pay factor
+    "goal_dollars": 2.0,  # a goal pays this * (1 + goal_growth * goals done) * the pay factor
     "goal_growth": 0.05,
     "goal_slots": 3,
     # Play log: lines kept in the save (one line is one minute of active play).
@@ -86,12 +86,12 @@ UPGRADES: dict[str, dict[str, Any]] = {
     "pay": {
         "name": "Bigger pay",
         "icon": "coin",
-        "price": 30.0,
+        "price": 40.0,
         "growth": 1.45,
         "top": None,
-        "step": 0.25,
+        "step": 0.3,
         "boost": "",
-        "hint": "All pay is 25 % more for each level.",
+        "hint": "All pay is 30 % more for each level.",
     },
     "charge": {
         "name": "Quick charge",
@@ -229,7 +229,7 @@ BOOK: dict[str, dict[str, Any]] = {
     "pay_60s": {"label": "Best minute of pay", "unit": "$", "tiers": ("geo", 25.0, 2.5)},
 }
 
-# Places for features that are on the way (docs/GAME.md §9). Each shows when the
+# Places for features that are on the way (docs/GAME.md §10.9). Each shows when the
 # backend offers what it needs; until then it is not in play and not on screen.
 PLANNED_BOOK: dict[str, dict[str, Any]] = {
     "stretch_m": {"label": "Longest stretch", "unit": "m", "needs": "measure:stretch_m", "tiers": ("abs", (0.5, 0.8, 1.2, 1.6, 2.0))},

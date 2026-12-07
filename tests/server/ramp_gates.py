@@ -1,4 +1,4 @@
-"""Gates of the progress ramp (docs/GAME.md §10.9): scripted players and the numbers R1 to R5.
+"""Gates of the progress ramp (docs/GAME.md §10.8 and §10.10): scripted players and the numbers R1 to R5.
 
 Usage:
     python tests/server/ramp_gates.py run --player progressor --minutes 120 --out out/gates/prog.json

@@ -128,8 +128,11 @@ async function measureBarHeight(p) {
 }
 
 // What the money interface shows with no tap: the next steps, their bars, and the touch targets.
+// A touch target must be 44 px or more. With a mouse, 24 px or more (WCAG 2.2, 2.5.8).
 async function rampView(p) {
   return p.evaluate(() => {
+    const coarse = matchMedia("(pointer:coarse)").matches;
+    const minPx = coarse ? 44 : 24;
     const vis = (el) => {
       if (!el) return false;
       const s = getComputedStyle(el);
@@ -158,24 +161,23 @@ async function rampView(p) {
     )
       .filter(vis)
       .map((el) => ({ text: (el.textContent || "").trim().slice(0, 40), ...rect(el) }));
-    const small = targets.filter((t) => t.w < 44 || t.h < 44);
+    const small = targets.filter((t) => t.w < minPx || t.h < minPx);
     const boop = window.__squishy.getBodyScreenBounds(0);
     const overlapsBoop = (el) => {
       if (!el || !vis(el) || !boop) return false;
       const r = el.getBoundingClientRect();
-      const bx0 = boop.cx - boop.w / 2;
-      const by0 = boop.cy - boop.h / 2;
-      return r.left < bx0 + boop.w && r.right > bx0 && r.top < by0 + boop.h && r.bottom > by0;
+      return r.left < boop.maxX && r.right > boop.minX && r.top < boop.maxY && r.bottom > boop.minY;
     };
     return {
       strip_visible: vis(document.querySelector(".ramp-strip")),
       rows,
       money_text: document.querySelector(".econ-money")?.textContent || "",
       targets_total: targets.length,
+      target_min_px: minPx,
       targets_under_44: small,
       strip_over_boop: overlapsBoop(document.querySelector(".ramp-strip")),
       panel_over_boop: overlapsBoop(document.querySelector(".econ-panel")),
-      boop: boop ? { cx: Math.round(boop.cx), cy: Math.round(boop.cy), w: Math.round(boop.w), h: Math.round(boop.h) } : null,
+      boop: boop ? { cx: Math.round(boop.cx), cy: Math.round(boop.cy), w: Math.round(boop.maxX - boop.minX), h: Math.round(boop.maxY - boop.minY) } : null,
       doc_width: document.documentElement.scrollWidth,
       view_width: innerWidth,
     };
@@ -225,6 +227,8 @@ async function tap(page, selector, touch) {
   const r = await page.evaluate((sel) => {
     const el = document.querySelector(sel);
     if (!el) return null;
+    // A tool far along the tool bar is off the screen on a phone: scroll it in first, as a player does.
+    el.scrollIntoView({ block: "nearest", inline: "nearest" });
     const b = el.getBoundingClientRect();
     return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
   }, selector);
@@ -288,7 +292,7 @@ async function runViewport(browser, url, vp, rep) {
     await page.evaluate(() => {
       window.__rampLog = [];
       window.__squishyEconomy.onReward((r) =>
-        window.__rampLog.push({ t: performance.now(), c: r.amountCents, tier: r.tier, word: r.word, kind: r.kind }),
+        window.__rampLog.push({ t: performance.now(), c: r.amountCents, size: r.size, kind: r.kind }),
       );
     });
     const cam0 = await camState(page);
@@ -410,7 +414,7 @@ async function runViewport(browser, url, vp, rep) {
     const cam1 = await camState(page);
     out.camera_unchanged = camSame(cam0, cam1);
     out.rewards_seen = await page.evaluate(() => window.__rampLog.length);
-    out.tiers_seen = await page.evaluate(() => Array.from(new Set(window.__rampLog.map((r) => `${r.tier}:${r.word}`))));
+    out.sizes_seen = await page.evaluate(() => Array.from(new Set(window.__rampLog.map((r) => `${r.kind}:${r.size}`))));
   } catch (err) {
     out.run_error = String(err && err.stack ? err.stack : err).slice(0, 600);
   } finally {

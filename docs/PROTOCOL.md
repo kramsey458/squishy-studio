@@ -847,3 +847,124 @@ prop back to that time, `skin` of a radius inside the surface. The normal
 contact then gives the reduced-mass impulse. The room box keeps the prop
 inside. The cap of such a prop only goes down. When the prop is at the normal
 cap or slower, it is a normal prop again.
+
+## 9. Additions for the progress ramp (additive, version 1)
+
+The progress ramp (`docs/GAME.md` §10, `server/ramp.py`) adds three `HELLO`
+limits, three reward bits and a size field, one `SCENE.economy` object, one
+argument of `buy`, a backend hook for boosts and a backend hook for the record
+of a run. All are additive: the protocol version stays 1, and a client that
+does not know them ignores them (§1.5).
+
+### 9.1 `HELLO.limits`
+
+| Key | Unit | Meaning |
+|---|---|---|
+| `prop_speed_max_mps` | m/s | the fastest a thrown prop can go with all upgrades |
+| `body_speed_max_mps` | m/s | the fastest Boop can be thrown with all upgrades |
+| `prop_mass_max_kg` | kg | the heaviest a prop can be with all upgrades |
+
+A backend that does not give a key has no physical upgrade for it on sale. A
+physical upgrade never passes the limit: the backend clamps each boost to it,
+and the shop says the limit in plain words ("Never more than 15 kg."). An
+upgrade that names a limit key ending in `_scale_max` or `_scale_min`
+(for the Range: `gravity_scale_min`, `spring_scale_max`) is also clamped by the
+economy.
+
+### 9.2 Reward event additions
+
+`a` bits 10..12 are three more reasons. A reward with one of them is a prize of
+the ramp, not an act of force: `vec` and `param` are 0.
+
+| Bit | Name | Meaning |
+|---|---|---|
+| 10 | `GOAL` | a goal was done: this reward is its prize |
+| 11 | `STAR` | a new star in the record book (with `RECORD`) |
+| 12 | `RANK` | a new rank |
+
+`a` bits 13..15 are the size of a hit, 0..7 ("Bump" to "Mega hit", the words
+are in `SCENE.economy.ramp.sizes`). The pop grows with it. Reasons now take
+bits 0..12 only.
+
+`b` (money after the reward, u32 cents) holds at most `0xFFFFFFFF`. Above it
+the field holds `0xFFFFFFFF`, and the client adds `magnitude` to the money of
+the last `SCENE`. Money stops at 10^15 cents.
+
+A run of a mode (§9.6) pays one reward with the `AIR` bit, `body` 0, `pos` the
+record's point, `vec` (0, first measure, 0) and `param` the run's
+`peak_force_n` or 0.
+
+### 9.3 `SCENE.economy.ramp`
+
+```json
+"ramp": {
+  "pay_factor": 1.94,
+  "rank": {"rank": 3, "push": 470.2, "at": 410.9, "next_at": 678.8},
+  "upgrades": [{"key": "pay", "name": "Bigger pay", "icon": "coin",
+                "hint": "All pay is 25 % more for each level.",
+                "level": 2, "top": null, "price": 63, "now": "×1.56"}],
+  "goals": [{"slot": "try", "family": "toy", "text": "Hit Boop with the ball 6 times", "have": 2, "need": 6},
+            {"slot": "run", "family": "reach", "text": "Farthest flight: reach 25 m",
+             "have": 12.0, "need": 25.0, "unit": "m"}],
+  "goal_prize_cents": 412, "goals_done": 7,
+  "book": [{"key": "force_n", "label": "Hardest hit", "unit": "N", "group": "room",
+            "best": 1630.2, "stars": 2, "of": 8, "next": 2000.0, "prev": 1000.0}],
+  "stars": 14, "hits": 312, "active_s": 402.5,
+  "boosts": {"prop_mass_scale": 1.2},
+  "sizes": [{"at": 0.0, "word": "Bump"}, {"at": 250.0, "word": "Hit"}],
+  "runs": 0, "modes": {},
+  "next_steps": [{"type": "upgrade", "key": "pay", "name": "Bigger pay", "price": 63, "level": 3},
+                 {"type": "tool", "id": 6, "name": "bat", "price": 60}],
+  "pay_per_min_cents": 2412,
+  "calibration": {"force_ref_n": 1000.0, "impulse_ref_ns": 10.0}
+}
+```
+
+- `next_steps` is the cheapest two things on sale now (a tool not owned or the
+  next level of an upgrade); at one price a tool comes first. The HUD shows
+  both at all times.
+- `upgrades[].price` is null at the top level. `top` is null for no end
+  ("Bigger pay").
+- `book[].of` is null for an entry with no last star. `next` is null when all
+  stars are reached. `group` is `room` or the mode of a run (§9.6).
+- `goals[].have` and `need` are counts, or, for `family` `reach`, values in
+  `unit`.
+- `record_units` (§6.2) gets `impulse_10s`.
+
+### 9.4 Commands
+
+| `cmd` | Arguments | Effect |
+|---|---|---|
+| `buy` | `upgrade` (key) | Buy the next level of an upgrade. On success: `REPLY` `ok` with `result` `{"upgrade", "level", "price", "money_cents"}` and a `SCENE`. Too little money: error `funds`. An unknown key, one not on sale here or one at its top level: error `range`. |
+
+### 9.5 Boosts (backend hook, not on the wire)
+
+A backend that lists names in `BOOSTS` and has `set_boosts(dict)` gets the
+boosts of the bought upgrades before each tick that follows a purchase or a
+restore: `prop_mass_scale`, `prop_speed_scale`, `fling_scale` (1 or more) and
+`charge_ramp_s` (seconds to full charge). The backend clamps each to its
+`limits`. A physical upgrade is on sale only when its boost name is in
+`BOOSTS`. Places wait for the Range (`spring_scale`, `pull_scale`,
+`gravity_scale`, `drag_scale`, `floor_friction_scale`).
+
+### 9.6 The record of a run (backend hook, not on the wire)
+
+A mode that ends in a run (the Range) gives one record at the end of a run.
+The core calls `backend.take_run_record()` after each tick. It returns `None`
+or:
+
+```json
+{"mode": "range", "point": [12.0, 0.1, 0.0],
+ "measures": {"distance_m": 42.0, "max_height_m": 3.1, "top_speed_mps": 9.5,
+              "air_time_s": 2.2, "bounces": 4, "peak_force_n": 1800.0,
+              "spins": [3, "turns"]}}
+```
+
+`mode` and each measure name are 1 to 24 and 1 to 40 of `[a-z0-9_]`. A value
+is a number, `[number, unit]` or `{"value": number, "unit": text}`. Any name
+works with no code for it: the unit comes from the record or from the end of
+the name (`_m`, `_s`, `_mps`, `_n`, `_ns`, `_kg`, `_deg`, `_hz`). Each measure
+gets a book entry (`<mode>.<name>`) with stars on a 1-2.5-5 scale with no end,
+a goal of the `run` slot asks for its next star, and the run pays. One act of
+the player pays one run: a second record with no new act pays nothing. In
+Sandbox a run pays nothing.

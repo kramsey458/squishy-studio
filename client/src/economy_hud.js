@@ -48,7 +48,7 @@ const CSS = `
 .econ-money.econ-up{color:#059669}
 .econ-next{display:none}
 .econ-best{display:none}
-.econ-more{display:inline-flex;align-items:center;gap:5px;border:1px solid rgba(24,34,52,0.16);background:#fff;border-radius:999px;padding:3px 9px;font:inherit;font-weight:700;cursor:pointer;color:#0f172a;white-space:nowrap}
+.econ-more{display:inline-flex;align-items:center;gap:5px;min-height:28px;border:1px solid rgba(24,34,52,0.16);background:#fff;border-radius:999px;padding:3px 9px;font:inherit;font-weight:700;cursor:pointer;color:#0f172a;white-space:nowrap}
 .econ-more.econ-can{background:rgba(16,185,129,0.16);border-color:#10b981;color:#065f46}
 .econ-more[aria-expanded="true"]{background:#0f766e;color:#fff;border-color:#0f766e}
 @media (pointer:coarse),(max-width:900px){.econ-more{min-height:44px;min-width:44px;padding-left:10px;padding-right:10px}.econ-card{padding:2px 4px;gap:4px;max-width:none}}
@@ -74,7 +74,7 @@ const CSS = `
 .ramp-step[data-kind="goal"] .ramp-bar i{background:#7c3aed}
 .ramp-step[data-kind="rank"] .ramp-bar i{background:#d97706}
 .ramp-step[data-kind="sandbox"]{cursor:default;background:rgba(255,251,235,0.95);border-color:#f59e0b}
-.ramp-step button{pointer-events:auto;border:1px solid rgba(24,34,52,0.2);background:#fff;border-radius:8px;padding:3px 10px;font:inherit;font-weight:800;cursor:pointer;color:#0f172a}
+.ramp-step button{pointer-events:auto;min-height:28px;border:1px solid rgba(24,34,52,0.2);background:#fff;border-radius:8px;padding:3px 10px;font:inherit;font-weight:800;cursor:pointer;color:#0f172a}
 .ramp-line{pointer-events:auto;display:flex;align-items:flex-start;gap:6px;padding:5px 8px;border-radius:10px;font-weight:700;line-height:1.25;
   background:rgba(15,23,42,0.9);color:#fff;white-space:normal;overflow-wrap:anywhere}
 .ramp-line[hidden]{display:none}
@@ -85,7 +85,7 @@ const CSS = `
 .ramp-cheer.ramp-in{animation:ramp-in 260ms ease-out}
 @keyframes ramp-in{from{transform:scale(0.92);opacity:0.4}to{transform:scale(1);opacity:1}}
 @media (prefers-reduced-motion: reduce){.ramp-cheer.ramp-in{animation:none}.ramp-bar i{transition:none}}
-@media (pointer:coarse){.ramp-step[data-kind="next"],.ramp-step[data-kind="sandbox"],.ramp-step button{min-height:44px}.ramp-line button{min-width:44px;min-height:44px}}
+@media (pointer:coarse){button.ramp-step,.ramp-step[data-kind="sandbox"],.ramp-step button{min-height:44px}.ramp-line button{min-width:44px;min-height:44px}}
 @media (max-height:460px){.ramp-strip{width:min(280px,36vw);font-size:11px;gap:2px}.ramp-step{padding:2px 7px}.ramp-step .ramp-what small{display:none}}
 
 .econ-panel{position:fixed;left:calc(8px + env(safe-area-inset-left,0px));top:64px;bottom:96px;width:min(360px,calc(42vw));
@@ -896,8 +896,9 @@ export function mountEconomyHud({ connection, state, scene, hud, storage, audio 
     e.className = "econ-pop";
     e.dataset.size = String(t.size);
     e.textContent = t.main;
-    if (t.word) e.appendChild(el("b", "", t.word));
-    if (t.tags.length) e.appendChild(el("small", "", t.tags.join(" · ")));
+    // A space between the parts, so a screen reader and a copy read words, not "+$2.18Bump".
+    if (t.word) e.append(" ", el("b", "", t.word));
+    if (t.tags.length) e.append(" ", el("small", "", t.tags.join(" · ")));
     const still = prefersReducedMotion(scene);
     e.style.transition = "none";
     // Keep the whole pop on screen: clamp by its own size.
@@ -921,7 +922,7 @@ export function mountEconomyHud({ connection, state, scene, hud, storage, audio 
   function cheerFor(r) {
     const c = model.currency;
     if (r.kind === "goal") showCheer(`Goal done! +${formatMoney(r.amountCents, c)}. A new goal is up.`);
-    else if (r.kind === "star") showCheer(`New ★ in your records! +${formatMoney(r.amountCents, c)}`);
+    else if (r.kind === "star") showCheer(`A star in your record book! +${formatMoney(r.amountCents, c)}`);
     else if (r.kind === "rank") {
       const rk = model.rankInfo();
       showCheer(`Rank up${rk ? ` to ${rk.rank + 1}` : ""}! All pay is higher for good. +${formatMoney(r.amountCents, c)}`, "rank");
