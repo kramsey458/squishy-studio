@@ -496,7 +496,7 @@ socket.
 | 56 | u8 | `tool` | Active tool id. |
 | 57 | u8[3] | reserved | |
 | 60 | u32 | `view_frame` | `frame` of the newest `SNAPSHOT` drawn when this input was made. The server picks against its stored surface positions and prop poses of that tick (it keeps at least 8 ticks; older means current). |
-| 64 | u32 | `pick_vertex` | 0xFFFFFFFF: pick with the ray. Otherwise the surface vertex a press attaches to (tests). |
+| 64 | u32 | `pick_vertex` | 0xFFFFFFFF: pick with the ray. Otherwise the surface vertex a press attaches to (a touch press, a mouse press on a moving Boop where he was drawn a moment before, tests). |
 | 68 | u32 | `pick_epoch` | Topology epoch of `pick_vertex`. On mismatch the server picks with the ray. |
 
 Rules:
@@ -813,9 +813,11 @@ stays 1. A client that does not know these additions ignores them (§1.5).
   "tap_s": 0.15, "ramp_s": 0.9, "full_s": 1.05, "hold_radius_m": 0.06,
   "speed_cap": 400.0, "sane_speed": 32.0, "over_s": 0.8,
   "skin": 0.25, "marker_kind": 6,
-  "props": [{"kind": 0, "tool": 3, "at_zero": 6.2, "at_full": 30.0},
-            {"kind": 1, "tool": 4, "at_zero": 5.4, "at_full": 26.0},
-            {"kind": 2, "tool": 5, "at_zero": 5.8, "at_full": 32.0}]
+  "props": [{"kind": 0, "tool": 3, "at_zero": 6.2, "at_full": 30.0, "size_max": 4.0, "radius": 0.065, "mass": 0.85},
+            {"kind": 1, "tool": 4, "at_zero": 5.4, "at_full": 26.0, "size_max": 2.0, "radius": 0.085, "mass": 2.4},
+            {"kind": 2, "tool": 5, "at_zero": 5.8, "at_full": 32.0, "size_max": 3.0, "radius": 0.095, "mass": 7.5}],
+  "prop_size": [0.25, 4.0],
+  "flight": {"drag": 0.9985}
 }
 ```
 
@@ -828,7 +830,9 @@ stays 1. A client that does not know these additions ignores them (§1.5).
 | `speed_cap` | the one safety limit (m/s) of a launch: no player reaches it as a felt cap |
 | `sane_speed` | past this speed (m/s) a throw is absurd: the client draws the aim in the danger style |
 | `over_s` | past `full_s`, the speed grows by e for each `over_s` (s) more |
-| `props[]` | per prop kind (§2.9): its tool, the speed at charge 0 and at charge 1 (m/s) |
+| `props[]` | per prop kind (§2.9): its tool, the speed at charge 0 and at charge 1 (m/s). `size_max`: the largest size of the kind (§8.5). `radius` (m, a box: its largest half side) and `mass` (kg): the prop at size 1. |
+| `prop_size` | the smallest size of a thrown prop and the largest of all kinds (§8.5) |
+| `flight` | `drag`: a free prop's velocity is multiplied by it each substep. The aim line flies its prop with it, with the substep `HELLO.dt`, gravity and the room's fans (§11.4), so the line is the path of the prop. |
 | `skin` | after a swept contact, the prop stops this fraction of its radius inside the surface |
 | `marker_kind` | the marker kind of the charge (6) |
 
@@ -866,7 +870,24 @@ the prop is at the normal cap or slower, it is a normal prop again.
 
 | `cmd` | Arguments | Effect |
 |---|---|---|
-| `throw_prop` | `kind` (`0` ball, `1` crate, `2` bowling ball), `pos` (`[x,y,z]` m), `vel` (`[vx,vy,vz]` m/s) | Spawns and launches a prop from `pos` (clamped inside the room box shrunk by prop radius) with velocity `vel` (capped to the safety limit `HELLO.charged_throw.speed_cap`). Launches faster than `HELLO.speed_cap` enter the same fast-prop swept-contact path (§8.4). Returns `result: {prop, speed}` and emits `SCENE` and `EV_TOOL`. |
+| `throw_prop` | `kind` (`0` ball, `1` crate, `2` bowling ball), `pos` (`[x,y,z]` m), `vel` (`[vx,vy,vz]` m/s), optional `size`, optional `aim` | Spawns and launches a prop from `pos` (clamped inside the room box shrunk by prop radius) with velocity `vel` (capped to the safety limit `HELLO.charged_throw.speed_cap`). Launches faster than `HELLO.speed_cap` enter the same fast-prop swept-contact path (§8.4). Returns `result: {prop, speed, size}` and emits `SCENE` and `EV_TOOL`. |
+
+`size` is the player's size of the prop (1 when it is missing): its radius (a
+box: its half sides) times `size`, its mass times `size`³. The server holds it
+from `prop_size[0]` to the kind's `size_max`, and the radius to 0.45 of the
+smaller of the room's height and depth. `result.size` is the size it used. A
+size that is not a positive number gives `error: "range"`.
+
+`aim` is `{vertex, epoch, target, t}`: the slingshot aimed at surface vertex
+`vertex` (the global surface index, topology `epoch`) of the Boop that the
+client drew, and expects the prop there, at `target` (`[x,y,z]` m), after `t`
+seconds (0 < t ≤ 2). The client draws Boop a frame or more behind the server.
+The server makes the same guess with its own Boop: the vertex now, plus Boop's
+velocity times `t` (and gravity while he is in the air). It moves `vel` by the
+difference over the flight, with the drag of the flight. A still Boop gives no
+change. A broken `aim`, or a difference of more than 0.8 m, leaves `vel` as
+sent. An `aim` that is not an object gives `error: "range"`. A side slingshot
+sends no `aim`.
 
 ## 10. Additions for the Range (additive, version 1)
 
@@ -1117,7 +1138,10 @@ not use this section.
 "room": {
   "min": [-4.8, 0.0, -0.8], "max": [4.8, 3.0, 0.8],
   "max_width": 19.2, "max_height": 4.5, "max_pieces": 120,
-  "kinds": {"plank": {"r": 0.025, "lo": 0.12, "hi": 4.0, "d": 0.6}, "...": {}}
+  "kinds": {"plank": {"r": 0.025, "lo": 0.12, "hi": 4.0, "d": 0.6}, "...": {}},
+  "tune": {"size": [0.5, 6.0], "power": {"fan": [0.05, 150.0], "pad": [0.1, 4.0]},
+           "fan": {"reach": 2.6, "mouth_w": 0.16, "spread": 0.12,
+                   "force_prop": 24.0, "centre_k": 22.0, "lat_damp": 3.0}}
 }
 ```
 
@@ -1127,6 +1151,7 @@ not use this section.
 | `max_width`, `max_height` | the largest room: 8 times the width and 3 times the height of the start room (`HELLO.room`), not more than 19.2 m and 7.8 m |
 | `max_pieces` | the safety limit of the piece count (120) |
 | `kinds` | the shape of each kind: `r` half thickness (m), `lo` and `hi` the length range (m), `d` the default length (m) |
+| `tune` | the safety limits of a piece's `size` and of the `power` of a fan and a pad (§11.4), and the air of a size 1 fan on a prop (`fan`: the client's aim line flies a prop through it) |
 
 `HELLO.room` stays the start room. The client keeps its camera fit on the start
 room and moves the view along the live room (the side scroll is a client
@@ -1145,6 +1170,8 @@ An array. Each piece:
 | `angle` | rad: the axis is u = (cos a, sin a), the face normal is n = (-sin a, cos a) |
 | `length` | m (0 for a peg) |
 | `on` | false when the piece is outside the live room (after the room got smaller). Such a piece does nothing until the room is large again. |
+| `size` | the player's size of the piece (§11.4), 1 for the piece of before |
+| `power` | a fan and a pad only: the player's strength (§11.4), 1 for the piece of before |
 
 The contact shape of a piece is a 2D capsule (a segment of `length` along u,
 radius `r`) or a circle (a peg), through the full depth of the room. Each piece
@@ -1156,8 +1183,8 @@ acts on Boop and on each prop. A fast point gets a swept test, so a body at
 | `plank` | a solid board |
 | `peg` | a rod in the back wall with a high grip: Boop can hang on it |
 | `spikes` | a board with spikes on both faces. A hit faster than 0.7 m/s holds the touched flesh for 0.75 s. A hard pull tears Boop free. |
-| `pad` | a bouncy board: it returns 1.3 times the closing speed (at least 3.6 m/s), up to 15 m/s |
-| `fan` | air along n, to 2.6 m from the fan. It pulls a body to the axis of the jet. |
+| `pad` | a bouncy board: it returns 1.3 times the closing speed (at least 3.6 m/s), up to 15 m/s (each times its `power`) |
+| `fan` | air along n, to 2.6 m from the fan (times its `size`). It pulls a body to the axis of the jet. |
 
 An impact on a piece is an `impact` or `prop_impact` event (§2.4). Boop or the
 prop is party `a`. The piece is party `b`: `0x10000000 | (256 + id)`.
@@ -1167,12 +1194,28 @@ prop is party `a`. The piece is party `b`: `0x10000000 | (256 + id)`.
 | `cmd` | Arguments | Effect |
 |---|---|---|
 | `set_room` | `width`, `height` (m) | Sets the live room, from the start room to `max_width` x `max_height`. Boop and the props move inside the new box. Returns `result` = `SCENE.room`. Out of range: `error: "range"`. |
-| `place_piece` | `kind`, `pos` (`[x, y]`), `angle` (rad), `length` (m) | Adds a piece. The server holds the centre inside the live room and the length in its range. Returns `result: {id}` and a `TOOL` event (`a` = 256 + the kind's index in `kinds`, `b` = 1). At `max_pieces`: `error: "range"`, `result: {reason: "max_pieces"}`. |
-| `move_piece` | `id`, and any of `pos`, `angle`, `length` | Moves or changes a piece. It lets go of what its spikes hold. The client sends it a few times a second while the player drags a piece, so Boop feels the piece move. |
+| `place_piece` | `kind`, `pos` (`[x, y]`), `angle` (rad), `length` (m), optional `size` and `power` | Adds a piece. The server holds the centre inside the live room and the length in its range. Returns `result: {id}` and a `TOOL` event (`a` = 256 + the kind's index in `kinds`, `b` = 1). At `max_pieces`: `error: "range"`, `result: {reason: "max_pieces"}`. |
+| `move_piece` | `id`, and any of `pos`, `angle`, `length`, `size`, `power` | Moves or changes a piece. What it does not name stays. It lets go of what its spikes hold. The client sends it a few times a second while the player drags a piece, so Boop feels the piece move. |
 | `remove_piece` | `id` | Removes a piece. A `TOOL` event with `b` = 2. |
 | `clear_pieces` | none | Removes all pieces. `result: {removed}`. |
-| `restore_build` | `room` (`{width, height}`), `pieces` (`[{kind, pos, angle, length}]`) | Sets the room and puts the pieces of a save (the client keeps it in `localStorage`). It does not hold a piece inside the room: a piece outside is off (`on: false`). Returns `result: {placed, room}`. |
+| `restore_build` | `room` (`{width, height}`), `pieces` (`[{kind, pos, angle, length, size?, power?}]`) | Sets the room and puts the pieces of a save (the client keeps it in `localStorage`). It does not hold a piece inside the room: a piece outside is off (`on: false`). Returns `result: {placed, room}`. |
 
 Each command sends a new `SCENE`. A bad value gives `error: "range"`. These
 commands are normal commands: they work in all play modes of the room and
 need no unlock.
+
+### 11.4 Size and power of a piece
+
+The player sets the size of each piece and the strength of each fan and pad
+(the owner, 2026-12-07). Both are scale factors of the kind's own numbers. 1
+is the piece of before, and a save or a command without them gets 1.
+
+| Field | Effect |
+|---|---|
+| `size` | A plank, a spike board and a pad: the thickness `r` times `size` (their ends set the length). A peg: the radius. A fan: the whole fan, and its air reaches `size` times as far and is `size` times as wide. |
+| `power` | A fan: the push of its air on Boop and on a prop, times `power`. A pad: its kick, its gain and its top speed, times `power` (never over the safety limit of a vertex). Other kinds have no `power`. |
+
+The server holds `size` and `power` inside `SCENE.room.tune` (safety limits of
+the stand-in, not felt caps: docs/MVP.md). A value that is not a positive
+number gives `error: "range"`. A stage piece of the Range has neither: the
+Range does not change.
