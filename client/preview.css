@@ -1,75 +1,63 @@
 /* Web preview only (dist/preview/index.html). Loaded after styles.css. */
 
-/* Honest label: always visible, never blocks input. */
+/* Honest label: always visible and readable, compact so Boop keeps maximum room (Gate N). */
 .preview-standin {
   position: fixed;
   left: 50%;
-  bottom: calc(4px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(2px + env(safe-area-inset-bottom, 0px));
   transform: translateX(-50%);
   z-index: 40;
   pointer-events: none;
-  max-width: calc(100vw - 16px);
-  padding: 2px 10px;
+  max-width: calc(100vw - 12px);
+  padding: 1px 9px;
   border-radius: 999px;
-  background: rgba(24, 34, 52, 0.72);
+  background: rgba(24, 34, 52, 0.78);
   color: #f8fafc;
-  font-size: 11px;
-  line-height: 1.35;
+  font-size: 10px;
+  line-height: 1.25;
   text-align: center;
+  white-space: nowrap;
 }
 
-/* Keep the bottom dock clear of the label. */
+/* Keep the bottom dock clear of the stand-in label. */
 .hud-bottom {
-  padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
 }
 
 .progress-fill.preview-failed {
   background: #dc2626;
 }
 
-/* Touch screens: show touch help instead of mouse help. */
 .preview-touch-hint {
   display: none;
 }
 
-@media (pointer: coarse), (max-width: 900px) {
-  .controls-hint > span {
-    display: none;
-  }
-  .controls-hint > .preview-touch-hint {
-    display: inline;
-  }
-  .hud-bottom {
-    padding-bottom: calc(40px + env(safe-area-inset-bottom, 0px));
-  }
-  .preview-standin {
-    font-size: 10.5px;
-    max-width: calc(100vw - 12px);
-  }
-}
-
-/* Narrow phones (e.g. 390x844): stand-in label wraps cleanly to 2 compact lines with breathing room */
+/* Narrow portrait phones (e.g. 390x844): 2 ultra-compact lines, full notice readable, zero overlap, total bars <= 150 px */
 @media (max-width: 560px) {
-  .hud-bottom {
-    padding-bottom: calc(52px + env(safe-area-inset-bottom, 0px));
-  }
-  .preview-standin {
-    font-size: 10px;
-    border-radius: 8px;
-    padding: 2px 8px;
-  }
-}
-
-/* Short landscape phones (e.g. 844x390): single compact line at bottom so Boop has room */
-@media (max-height: 460px) {
   .hud-bottom {
     padding-bottom: calc(22px + env(safe-area-inset-bottom, 0px));
   }
   .preview-standin {
-    font-size: 10px;
-    padding: 1px 10px;
+    bottom: calc(1px + env(safe-area-inset-bottom, 0px));
+    width: calc(100vw - 12px);
+    max-width: calc(100vw - 12px);
+    font-size: 8.5px;
+    line-height: 1.12;
+    border-radius: 6px;
+    padding: 1px 6px;
+    white-space: normal;
+  }
+}
+
+/* Short landscape phones (e.g. 844x390): single compact line at bottom */
+@media (max-height: 460px) {
+  .hud-bottom {
+    padding-bottom: calc(17px + env(safe-area-inset-bottom, 0px));
+  }
+  .preview-standin {
+    font-size: 9.5px;
+    line-height: 1.2;
+    padding: 1px 8px;
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 }

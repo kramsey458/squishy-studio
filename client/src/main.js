@@ -10,6 +10,7 @@
 
 import { AudioManager, runOfflineAudioRenderTest } from "./audio.js";
 import { ConnectionManager } from "./connection.js";
+import { TOUCH_ORBIT_STORAGE_KEY } from "./controls_logic.js";
 import { mountEconomyHud } from "./economy_hud.js";
 import {
   SENSES_STORAGE_KEY,
@@ -160,6 +161,17 @@ for (const evName of ["touchstart", "pointerdown", "touchend"]) {
   window.addEventListener(evName, unlockOrResumeAudio, { capture: true, passive: true });
 }
 
+let touchOrbitEnabled = false;
+try {
+  if (typeof localStorage !== "undefined") {
+    touchOrbitEnabled = localStorage.getItem(TOUCH_ORBIT_STORAGE_KEY) === "1";
+  }
+} catch {
+  // ignore storage errors
+}
+
+const CAMERA_BTN_ZOOM_STEP = 220;
+
 hud = new HudController({
   onSelectTool(tool) {
     audio.unlockFromGesture();
@@ -180,6 +192,30 @@ hud = new HudController({
     if (connection?.ws && connection.ws.readyState === WebSocket.OPEN) {
       connection.sendCommand({ cmd: "set_debug", on }).catch(() => {});
     }
+  },
+  onTouchOrbit(on) {
+    touchOrbitEnabled = Boolean(on);
+    inputCtrl?.setTouchOrbitEnabled(touchOrbitEnabled);
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(TOUCH_ORBIT_STORAGE_KEY, touchOrbitEnabled ? "1" : "0");
+      }
+    } catch {
+      // ignore storage errors
+    }
+  },
+  onCameraZoomIn() {
+    audio.unlockFromGesture();
+    studioScene.zoomBy(-CAMERA_BTN_ZOOM_STEP);
+  },
+  onCameraZoomOut() {
+    audio.unlockFromGesture();
+    studioScene.zoomBy(CAMERA_BTN_ZOOM_STEP);
+  },
+  onCameraFit() {
+    audio.unlockFromGesture();
+    studioScene.setCameraPreset("default");
+    hud.showToolHintText("View reset to Fit", 1600);
   },
   onAudioToggleMute() {
     audio.toggleMute();
@@ -224,6 +260,7 @@ hud.applyAudioState({
   muted: audio.muted,
   volume: audio.volume,
 });
+hud.applyTouchOrbitState(touchOrbitEnabled);
 
 studioScene.onFeelChange = (info) => {
   hud.applyFeelState(info);
@@ -307,7 +344,10 @@ connection = new ConnectionManager({
   },
 });
 
+let totalProtocolEvents = 0;
+
 state.onEvent = (ev, snap) => {
+  totalProtocolEvents++;
   studioScene.handleProtocolEvent(ev, snap, state);
   audio.handleEvent(ev, {
     timeSec: snap?.sim_time,
@@ -350,8 +390,15 @@ inputCtrl = new InputController({
   scene: studioScene,
   state,
   connection,
+  touchOrbitEnabled,
   onUserGesture() {
     unlockOrResumeAudio();
+  },
+  onGuideAction(action) {
+    hud.recordGuideAction(action);
+  },
+  onCameraReset() {
+    hud.showToolHintText("View reset to Fit", 1600);
   },
   onShortcut(action, arg) {
     if (action === "toggle_debug") {
@@ -444,6 +491,7 @@ window.__squishy = {
       propsCount: state.interpProps.length,
       markersCount: state.interpMarkers.length,
       eventsCount: state.eventLog.length,
+      totalEventsReceived: totalProtocolEvents,
       consoleErrorCount: consoleErrors.length,
     };
   },
@@ -576,6 +624,8 @@ window.__squishy = {
       activeToolId: hud.activeToolId,
       activePresetId: hud.activePresetId,
       toughness: hud.toughness,
+      reflexesOn: hud.reflexesOn,
+      touchOrbitOn: hud.touchOrbitOn,
       sandboxOn: hud.sandboxOn,
       debugOn: hud.debugOn,
       settingsOpen: hud.settingsOpen,
@@ -585,7 +635,60 @@ window.__squishy = {
       secondBodyOn: hud.secondBodyOn,
       unlockedTools: Array.from(hud.unlockedSet).sort((a, b) => a - b),
       toastText: hud.toastEl && !hud.toastEl.classList.contains("hidden") ? hud.toastEl.textContent : "",
+      toolHintText:
+        hud.toolHintPill && !hud.toolHintPill.classList.contains("hidden") ? hud.toolHintPill.textContent : "",
+      stickySurfaces: Array.isArray(state.scene?.sticky_surfaces) ? state.scene.sticky_surfaces.slice() : [],
     };
+  },
+  getGuideState() {
+    return hud.getGuideState();
+  },
+  resetGuideForTest() {
+    hud.guide.reset();
+    hud._renderGuide();
+  },
+  getCameraState() {
+    return {
+      pos: [studioScene.camPos.x, studioScene.camPos.y, studioScene.camPos.z],
+      target: [studioScene.camTarget.x, studioScene.camTarget.y, studioScene.camTarget.z],
+      radius: studioScene.camSpherical.radius,
+      theta: studioScene.camSpherical.theta,
+      phi: studioScene.camSpherical.phi,
+      fov: studioScene.camera.fov,
+    };
+  },
+  projectWorldPoint(x, y, z) {
+    return studioScene.projectToScreen(x, y, z);
+  },
+  getPinMarkers() {
+    const markers = state.interpMarkers || state.currSnap?.markers || [];
+    return markers
+      .filter((m) => m && m.kind === 0)
+      .map((m) => ({
+        slot: m.slot,
+        point: [m.point[0], m.point[1], m.point[2]],
+        target: [m.target[0], m.target[1], m.target[2]],
+        screenTarget: studioScene.projectToScreen(m.target[0], m.target[1], m.target[2]),
+        stretchMm: Math.round(
+          Math.hypot(m.point[0] - m.target[0], m.point[1] - m.target[1], m.point[2] - m.target[2]) * 1000
+        ),
+      }));
+  },
+  getVattrMax() {
+    const vattr = state.vattr;
+    if (!vattr || !state.nVerts) return { frost: 0, soften: 0, glue: 0, damage: 0 };
+    let frost = 0;
+    let soften = 0;
+    let glue = 0;
+    let damage = 0;
+    for (let i = 0; i < state.nVerts; i++) {
+      const o = i * 4;
+      if (vattr[o] > frost) frost = vattr[o];
+      if (vattr[o + 1] > soften) soften = vattr[o + 1];
+      if (vattr[o + 2] > glue) glue = vattr[o + 2];
+      if (vattr[o + 3] > damage) damage = vattr[o + 3];
+    }
+    return { frost, soften, glue, damage };
   },
   getAudioStatus() {
     return audio.getStatus();

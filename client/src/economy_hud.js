@@ -11,6 +11,7 @@
 // flash. The pops are small and local, and they do not rise when the player
 // asks for reduced motion.
 
+import { getLockedToolHint, getToolHint, getToolLabel } from "./controls_logic.js";
 import {
   EconomyModel,
   SavePolicy,
@@ -22,36 +23,45 @@ import {
   popText,
 } from "./economy.js";
 import { EVENT_TYPE } from "./protocol.js";
+import { createIconSvg } from "./tool_icons.js";
 
 const POP_POOL = 10;
 const POP_MS = 1100;
 const CONFIRM_MS = 3000;
 
 const CSS = `
-.econ-card{position:relative;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:4px 10px;
-  max-width:98vw;padding:4px 10px;border-radius:10px;background:rgba(241,245,249,0.86);
-  border:1px solid rgba(24,34,52,0.10);font-size:12px;color:#182234;pointer-events:auto}
+.econ-card{position:relative;display:inline-flex;flex-wrap:nowrap;align-items:center;justify-content:center;gap:4px 8px;
+  flex-shrink:0;max-width:44vw;padding:3px 8px;border-radius:10px;background:rgba(255,255,255,0.9);
+  backdrop-filter:blur(10px);border:1px solid rgba(24,34,52,0.12);box-shadow:0 4px 14px rgba(24,34,52,0.08);
+  font-size:12px;color:#182234;pointer-events:auto;white-space:nowrap}
 .econ-card[hidden]{display:none}
-.econ-money{font-weight:800;font-size:15px;font-variant-numeric:tabular-nums;color:#0f766e;min-width:4.5em;text-align:right}
+.econ-money{font-weight:800;font-size:14px;font-variant-numeric:tabular-nums;color:#0f766e;text-align:right}
 .econ-money.econ-up{color:#059669}
-.econ-next{border:0;background:none;padding:2px 4px;font:inherit;color:#182234;cursor:pointer;border-radius:6px}
+.econ-next{border:0;background:none;padding:2px 4px;font:inherit;font-size:11.5px;color:#182234;cursor:pointer;border-radius:6px;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .econ-next.econ-can{font-weight:700;color:#047857;background:rgba(16,185,129,0.12)}
 .econ-next.econ-confirm{background:rgba(16,185,129,0.25)}
-.econ-best{color:#475569;font-variant-numeric:tabular-nums}
-.econ-more{border:1px solid rgba(24,34,52,0.15);background:#fff;border-radius:999px;padding:2px 9px;font:inherit;cursor:pointer;color:#182234}
-@media (pointer:coarse){.econ-more,.econ-next,.econ-tabs button,.econ-panel .econ-row button{min-height:44px;min-width:44px;padding-left:12px;padding-right:12px}}
-.econ-panel{position:absolute;left:50%;bottom:calc(100% + 6px);transform:translateX(-50%);width:min(420px,calc(100vw - 32px));
-  max-height:min(52vh,420px);overflow:auto;background:#fff;color:#182234;border-radius:12px;padding:10px 12px;
-  border:1px solid rgba(24,34,52,0.12);box-shadow:0 8px 24px rgba(15,23,42,0.18);font-size:12.5px;text-align:left;z-index:40}
+.econ-best{display:none;color:#475569;font-variant-numeric:tabular-nums}
+.econ-more{display:inline-flex;align-items:center;gap:5px;border:1px solid rgba(24,34,52,0.16);background:#fff;border-radius:999px;padding:3px 9px;font:inherit;font-weight:700;cursor:pointer;color:#0f172a;white-space:nowrap}
+.econ-more[aria-expanded="true"]{background:#0f766e;color:#fff;border-color:#0f766e}
+@media (min-width:1500px){.econ-best{display:inline}}
+@media (pointer:coarse),(max-width:900px){.econ-more,.econ-tabs button,.econ-panel .econ-row button{min-height:44px;min-width:44px;padding-left:10px;padding-right:10px}.econ-next{display:none}.econ-card{padding:2px 4px;gap:4px;max-width:none}}
+@media (max-width:560px){.econ-card{padding:2px 4px;gap:4px;font-size:11.5px}.econ-money{font-size:12.5px}}
+.econ-panel{position:fixed;left:50%;bottom:calc(94px + env(safe-area-inset-bottom, 0px));transform:translateX(-50%);width:min(420px,calc(100vw - 16px));
+  max-height:min(54vh,420px);overflow:auto;background:#fff;color:#182234;border-radius:12px;padding:10px 12px;
+  border:1px solid rgba(24,34,52,0.12);box-shadow:0 8px 24px rgba(15,23,42,0.18);font-size:12.5px;text-align:left;z-index:45;white-space:normal;pointer-events:auto}
 .econ-panel[hidden]{display:none}
-.econ-tabs{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px}
-.econ-tabs button{border:1px solid rgba(24,34,52,0.12);background:#f1f5f9;border-radius:999px;padding:2px 9px;font:inherit;cursor:pointer;color:#182234}
+.econ-panel-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px}
+.econ-tabs{display:flex;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;gap:4px;flex:1 1 auto}
+.econ-tabs::-webkit-scrollbar{display:none}
+.econ-tabs button{border:1px solid rgba(24,34,52,0.12);background:#f1f5f9;border-radius:999px;padding:3px 9px;font:inherit;font-size:11.5px;cursor:pointer;color:#182234;white-space:nowrap;flex-shrink:0}
 .econ-tabs button[aria-selected="true"]{background:#0f766e;color:#fff;border-color:#0f766e}
+.econ-close{appearance:none;border:0;background:transparent;color:#475569;font-size:22px;line-height:1;min-width:36px;min-height:36px;border-radius:8px;cursor:pointer;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center}
+.econ-close:hover{background:rgba(24,34,52,0.08);color:#0f172a}
 .econ-list{list-style:none;margin:0;padding:0}
-.econ-list li{display:flex;justify-content:space-between;gap:8px;padding:3px 0;border-bottom:1px solid rgba(24,34,52,0.06)}
+.econ-list li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid rgba(24,34,52,0.06)}
 .econ-list li.econ-done{color:#047857}
 .econ-list li.econ-todo{color:#64748b}
-.econ-list li.econ-is-next{font-weight:700}
+.econ-list li.econ-is-next{font-weight:700;color:#047857}
 .econ-hint{color:#64748b;font-size:11.5px}
 .econ-panel textarea{width:100%;min-height:64px;font:11px Consolas,monospace;margin:4px 0}
 .econ-panel .econ-row{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0}
@@ -114,12 +124,14 @@ export function mountEconomyHud({ connection, state, scene, hud, storage }) {
   moreBtn.setAttribute("aria-expanded", "false");
   const panel = el("div", "econ-panel");
   panel.hidden = true;
-  card.append(money, nextBtn, best, moreBtn, panel);
+  card.append(money, nextBtn, best, moreBtn);
 
   const toolBar = document.getElementById("tool-bar");
-  const dock = toolBar?.parentElement || document.getElementById("hud-root") || document.body;
+  const hudRoot = document.getElementById("hud-root") || document.body;
+  const dock = toolBar?.parentElement || hudRoot;
   if (toolBar) dock.insertBefore(card, toolBar);
   else dock.appendChild(card);
+  hudRoot.appendChild(panel);
 
   const pops = el("div", "econ-pops");
   pops.setAttribute("aria-hidden", "true");
@@ -176,6 +188,15 @@ export function mountEconomyHud({ connection, state, scene, hud, storage }) {
     if (model.balanceCents < priceCents) {
       clearConfirm();
       toast(model.lockedText(id));
+      hud?.showToolHintText?.(
+        getLockedToolHint(it.name, {
+          price: it.price,
+          currency: c,
+          affordable: false,
+          coarse: hud?._isCoarsePointer,
+        }),
+        3400
+      );
       return;
     }
     if (confirmId !== id) {
@@ -185,6 +206,15 @@ export function mountEconomyHud({ connection, state, scene, hud, storage }) {
       btn?.classList.add("econ-confirm");
       if (btn === nextBtn) nextBtn.textContent = ask;
       else toast(ask);
+      hud?.showToolHintText?.(
+        getLockedToolHint(it.name, {
+          price: it.price,
+          currency: c,
+          affordable: true,
+          coarse: hud?._isCoarsePointer,
+        }),
+        CONFIRM_MS
+      );
       confirmTimer = setTimeout(clearConfirm, CONFIRM_MS);
       return;
     }
@@ -222,11 +252,27 @@ export function mountEconomyHud({ connection, state, scene, hud, storage }) {
     card.hidden = false;
     renderMoney();
     const n = model.active ? model.next() : null;
-    if (confirmId === null) nextBtn.textContent = model.nextLine();
+    if (confirmId === null) {
+      if (!model.active) {
+        nextBtn.textContent = "Sandbox: free play";
+      } else if (n) {
+        nextBtn.textContent = n.affordable
+          ? `Buy ${getToolLabel(n.item.name)} (${formatPrice(n.item.price, model.currency)})`
+          : `Next: ${getToolLabel(n.item.name)} ${formatPrice(n.item.price, model.currency)}`;
+      } else {
+        nextBtn.textContent = "All tools owned";
+      }
+    }
     nextBtn.classList.toggle("econ-can", Boolean(n && n.affordable));
     nextBtn.disabled = !n;
     best.textContent = model.active ? model.recordsLine() : "";
-    moreBtn.textContent = model.progressLine();
+    const canBuyNext = Boolean(n && n.affordable);
+    moreBtn.textContent = "";
+    moreBtn.classList.toggle("econ-can", canBuyNext);
+    moreBtn.append(
+      createIconSvg("shop", "btn-icon"),
+      document.createTextNode(canBuyNext ? "Shop!" : "Shop")
+    );
     decorateTools();
     if (!panel.hidden) renderPanel();
   }
@@ -234,13 +280,14 @@ export function mountEconomyHud({ connection, state, scene, hud, storage }) {
   let tab = "shop";
   function renderPanel() {
     panel.textContent = "";
+    const head = el("div", "econ-panel-head");
     const tabs = el("div", "econ-tabs");
     tabs.setAttribute("role", "tablist");
     for (const [key, label] of [
       ["shop", "Shop"],
-      ["ways", "Ways found"],
-      ["challenges", "Challenges"],
-      ["records", "Records"],
+      ["ways", "Ways"],
+      ["challenges", "Goals"],
+      ["records", "Best"],
       ["save", "Save"],
     ]) {
       const b = el("button", "", label);
@@ -253,22 +300,41 @@ export function mountEconomyHud({ connection, state, scene, hud, storage }) {
       });
       tabs.appendChild(b);
     }
-    panel.appendChild(tabs);
+    const closeBtn = el("button", "econ-close", "\u00d7");
+    closeBtn.type = "button";
+    closeBtn.setAttribute("aria-label", "Close shop");
+    closeBtn.addEventListener("click", () => {
+      panel.hidden = true;
+      moreBtn.setAttribute("aria-expanded", "false");
+    });
+    head.append(tabs, closeBtn);
+    panel.appendChild(head);
     const c = model.currency;
     if (tab === "shop") {
       const ul = el("ul", "econ-list");
-      const nextId = model.data?.next;
+      const isCoarse = Boolean(hud?._isCoarsePointer);
       for (const it of model.shop()) {
         if (it.price === 0) continue;
-        const li = el("li", it.owned ? "econ-done" : it.available === false ? "econ-todo" : "");
-        if (it.id === nextId) li.classList.add("econ-is-next");
-        const left = el("span", "", itemName(it.name));
-        const hint = el("div", "econ-hint", it.hint || "");
+        const canAfford = !it.owned && it.available !== false && model.balanceCents >= Math.round(it.price * 100);
+        const li = el(
+          "li",
+          it.owned ? "econ-done" : canAfford ? "econ-is-next" : "econ-todo"
+        );
+        const displayName = getToolLabel(it.name) || itemName(it.name);
+        const left = el("span", "", displayName);
+        const hintText = getToolHint(it.name, { coarse: isCoarse }) || it.hint || "";
+        const hint = el("div", "econ-hint", hintText);
         left.appendChild(hint);
         const right = el(
           "span",
           "",
-          it.owned ? "Owned" : it.available === false ? `${formatPrice(it.price, c)} · later` : formatPrice(it.price, c),
+          it.owned
+            ? "Owned"
+            : it.available === false
+              ? `${formatPrice(it.price, c)} · later`
+              : canAfford
+                ? `Buy ${formatPrice(it.price, c)}`
+                : formatPrice(it.price, c),
         );
         li.append(left, right);
         if (!it.owned && it.available !== false) {
@@ -400,8 +466,10 @@ export function mountEconomyHud({ connection, state, scene, hud, storage }) {
       } else if (tag) {
         tag.remove();
       }
-      const isNext = active && locked && id === nextId;
-      if (btn.classList.contains("econ-next-tool") !== isNext) btn.classList.toggle("econ-next-tool", isNext);
+      const canAfford = active && locked && it && it.available !== false && model.balanceCents >= Math.round(it.price * 100);
+      if (btn.classList.contains("econ-next-tool") !== Boolean(canAfford)) {
+        btn.classList.toggle("econ-next-tool", Boolean(canAfford));
+      }
       if (it?.hint && !locked && !btn.title.includes(it.hint)) btn.title = `${btn.title} · ${it.hint}`;
     });
   }
@@ -431,7 +499,11 @@ export function mountEconomyHud({ connection, state, scene, hud, storage }) {
   moreBtn.addEventListener("click", () => {
     panel.hidden = !panel.hidden;
     moreBtn.setAttribute("aria-expanded", String(!panel.hidden));
-    if (!panel.hidden) renderPanel();
+    if (!panel.hidden) {
+      hud?.hideToast?.();
+      if (hud?.settingsOpen) hud.setSettingsVisible(false);
+      renderPanel();
+    }
   });
 
   // Keyboard shortcut on a locked tool: say the price instead of "locked".
