@@ -95,81 +95,85 @@ TOY_TOOLS: tuple[dict[str, Any], ...] = tuple(
 # exact 10%-envelope ring time (2.0 / 1.0 / 0.6 / 0.2 s), Poisson bulge coupling,
 # viscoelastic plasticity lag, and nail rip-out threshold.
 _PRESET_PARAMS: dict[int, dict[str, float]] = {
-    # 0 Jelly: huge squash (40-52%), juicy sideways bulge, ~2.0 s luscious wobble, ragdoll whip
+    # 0 Jelly: huge squash (40-55%), juicy sideways bulge, ~2.0 s luscious wobble, ragdoll whip
     0: {
-        "omega0": 54.0,
+        "omega0": 56.0,
         "ring_time": 2.0,
-        "global_blend": 0.18,
-        "joint_len": 0.36,
-        "joint_ang": 0.14,
-        "bulge": 0.68,
-        "hardening": 3.0,
+        "damp_mul": 1.55,
+        "global_blend": 0.26,
+        "joint_len": 0.72,
+        "joint_ang": 0.20,
+        "lame_nu": 1.45,
+        "hardening": 0.55,
         "plastic_rate": 0.0,
         "plastic_recover": 8.0,
-        "wave_gain": 0.30,
-        "splat_k": 0.30,
+        "wave_gain": 0.28,
+        "splat_k": 0.18,
         "restitution": 0.56,
         "friction": 0.40,
         "tear_stretch": 2.2,
         "pose_gain": 0.08,
-        "nail_break_dist": 0.24,
+        "nail_break_dist": 0.38,
     },
-    # 1 Gummy (default): meaty squash (36-46%), thick bulge, chewy ~1.0 s jiggle, snappy limbs
+    # 1 Gummy (default): meaty squash (36-48%), thick bulge, chewy ~1.0 s jiggle, snappy limbs
     1: {
-        "omega0": 62.0,
+        "omega0": 70.0,
         "ring_time": 1.0,
-        "global_blend": 0.24,
-        "joint_len": 0.44,
-        "joint_ang": 0.20,
-        "bulge": 0.64,
-        "hardening": 3.5,
+        "damp_mul": 1.65,
+        "global_blend": 0.34,
+        "joint_len": 0.76,
+        "joint_ang": 0.28,
+        "lame_nu": 1.35,
+        "hardening": 0.60,
         "plastic_rate": 0.0,
         "plastic_recover": 9.0,
-        "wave_gain": 0.24,
-        "splat_k": 0.26,
+        "wave_gain": 0.22,
+        "splat_k": 0.16,
         "restitution": 0.48,
         "friction": 0.56,
         "tear_stretch": 2.8,
-        "pose_gain": 0.11,
-        "nail_break_dist": 0.28,
+        "pose_gain": 0.10,
+        "nail_break_dist": 0.42,
     },
     # 2 Rubber: crisp recoil, lively super-ball bounce, sharp ~0.6 s elastic twang
     2: {
-        "omega0": 74.0,
+        "omega0": 86.0,
         "ring_time": 0.60,
-        "global_blend": 0.36,
-        "joint_len": 0.54,
-        "joint_ang": 0.32,
-        "bulge": 0.50,
-        "hardening": 3.8,
+        "damp_mul": 1.80,
+        "global_blend": 0.44,
+        "joint_len": 0.82,
+        "joint_ang": 0.38,
+        "lame_nu": 1.05,
+        "hardening": 0.65,
         "plastic_rate": 0.0,
         "plastic_recover": 12.0,
-        "wave_gain": 0.18,
-        "splat_k": 0.16,
+        "wave_gain": 0.16,
+        "splat_k": 0.10,
         "restitution": 0.80,
         "friction": 0.68,
         "tear_stretch": 2.5,
-        "pose_gain": 0.16,
-        "nail_break_dist": 0.26,
+        "pose_gain": 0.12,
+        "nail_break_dist": 0.40,
     },
     # 3 Dough: heavy clay splat, brief dent plasticity, dead ~0.2 s damping, near-zero bounce
     3: {
-        "omega0": 56.0,
+        "omega0": 68.0,
         "ring_time": 0.20,
-        "global_blend": 0.22,
-        "joint_len": 0.40,
-        "joint_ang": 0.18,
-        "bulge": 0.64,
-        "hardening": 3.2,
-        "plastic_rate": 0.22,
-        "plastic_recover": 5.0,
-        "wave_gain": 0.08,
-        "splat_k": 0.32,
-        "restitution": 0.05,
-        "friction": 0.88,
+        "damp_mul": 2.15,
+        "global_blend": 0.34,
+        "joint_len": 0.74,
+        "joint_ang": 0.28,
+        "lame_nu": 1.25,
+        "hardening": 0.55,
+        "plastic_rate": 0.08,
+        "plastic_recover": 18.0,
+        "wave_gain": 0.04,
+        "splat_k": 0.20,
+        "restitution": 0.04,
+        "friction": 0.90,
         "tear_stretch": 1.8,
         "pose_gain": 0.10,
-        "nail_break_dist": 0.20,
+        "nail_break_dist": 0.34,
     },
 }
 
@@ -347,13 +351,20 @@ class _BoopAsset:
     A_qq_inv: np.ndarray  # (K, 3, 3) float32 inverse rest inertia tensor per cluster
     cluster_mass: np.ndarray  # (P,) float32 cluster lumped masses
     cluster_adj: np.ndarray  # (P, P) float32 row-normalized skeleton graph adjacency
-    bone_links: tuple[tuple[int, int, np.ndarray, float, float, float], ...]
+    bone_p: np.ndarray  # (B,) int32 parent cluster indices
+    bone_c: np.ndarray  # (B,) int32 child cluster indices
+    bone_d_rest: np.ndarray  # (B, 3) float32 rest offset vectors
+    bone_l_rest: np.ndarray  # (B,) float32 rest lengths
+    bone_wp: np.ndarray  # (B, 1) float32 parent mass share
+    bone_wc: np.ndarray  # (B, 1) float32 child mass share
+    bone_scatter: np.ndarray  # (P, B) float32 signed mass-weighted scatter matrix
     global_blend_weight: np.ndarray  # (3004, 1) float32 anatomical ragdoll mask (low on limbs/head)
     eye_parts: np.ndarray  # (P, 3, 3) float32 identity cache
     q_global: np.ndarray  # (3004, 3) float32
     rest_com: np.ndarray  # (3,) float32
     cluster_rest_centers: np.ndarray  # (P, 3) float32
     cluster_rest_radii: np.ndarray  # (P,) float32
+    nbr4: np.ndarray  # (3004, 4) int32 direct tet-edge neighbors for smooth skin cohesion
     core_vert_mask: np.ndarray  # (3004,) bool
     support_vert_mask: np.ndarray  # (3004,) bool
 
@@ -487,6 +498,23 @@ def _load_boop_asset(repo_root: Path) -> _BoopAsset:
         cluster_adj[b, a] = 1.0
     cluster_adj /= np.maximum(1.0, cluster_adj.sum(axis=1, keepdims=True))
 
+    # Build 4 direct tet-edge neighbors per vertex for fast deformation-field cohesion
+    # (prevents self-folding / inverted creases during extreme 10-14 m/s slams with zero rest blur!)
+    nbr4 = np.repeat(np.arange(n_tet, dtype=np.int32)[:, None], 4, axis=1)
+    nbr_count = np.zeros(n_tet, dtype=np.int32)
+    for u_v, v_v in edge_pairs:
+        ui = int(u_v)
+        vi = int(v_v)
+        cu = int(nbr_count[ui])
+        if cu < 4 and vi not in nbr4[ui, :cu]:
+            nbr4[ui, cu] = vi
+            nbr_count[ui] = cu + 1
+        cv = int(nbr_count[vi])
+        if cv < 4 and ui not in nbr4[vi, :cv]:
+            nbr4[vi, cv] = ui
+            nbr_count[vi] = cv + 1
+    nbr4 = np.ascontiguousarray(nbr4, dtype=np.int32)
+
     # K = n_part_clusters + 1 (last cluster is global whole-body cluster)
     n_clusters = n_part_clusters + 1
     W_all = np.concatenate([W_part, np.ones((n_tet, 1), dtype=np.float32)], axis=1)
@@ -496,17 +524,21 @@ def _load_boop_asset(repo_root: Path) -> _BoopAsset:
     rest_centers = Wm_norm_T @ tet_verts  # (K, 3)
     cluster_mass = M_c[:n_part_clusters].astype(np.float32, copy=True)
 
-    # Precompute symmetric mass-weighted bone links: (parent, child, d_rest, len_rest, w_parent, w_child)
-    bone_links_list = []
-    for p_idx, c_idx in bone_pairs:
-        d_rest = (rest_centers[c_idx] - rest_centers[p_idx]).astype(np.float32)
-        l_rest = float(np.linalg.norm(d_rest))
-        mp = float(cluster_mass[p_idx])
-        mc = float(cluster_mass[c_idx])
-        wp = mc / max(1e-6, mp + mc)
-        wc = mp / max(1e-6, mp + mc)
-        bone_links_list.append((p_idx, c_idx, d_rest, l_rest, wp, wc))
-    bone_links = tuple(bone_links_list)
+    # Precompute vectorized symmetric mass-weighted bone links (single 10x9 matmul, zero Python loop!)
+    n_bones = len(bone_pairs)
+    bone_p = np.array([bp[0] for bp in bone_pairs], dtype=np.int32)
+    bone_c = np.array([bp[1] for bp in bone_pairs], dtype=np.int32)
+    bone_d_rest = (rest_centers[bone_c] - rest_centers[bone_p]).astype(np.float32)
+    bone_l_rest = np.linalg.norm(bone_d_rest, axis=1).astype(np.float32)
+    mp_arr = cluster_mass[bone_p]
+    mc_arr = cluster_mass[bone_c]
+    msum = np.maximum(1e-6, mp_arr + mc_arr)
+    bone_wp = (mc_arr / msum)[:, None].astype(np.float32)
+    bone_wc = (mp_arr / msum)[:, None].astype(np.float32)
+    bone_scatter = np.zeros((n_part_clusters, n_bones), dtype=np.float32)
+    for bi in range(n_bones):
+        bone_scatter[bone_p[bi], bi] = -float(bone_wp[bi, 0])
+        bone_scatter[bone_c[bi], bi] = float(bone_wc[bi, 0])
 
     WQ_blocks = []
     Wq_part_blocks = []
@@ -594,13 +626,20 @@ def _load_boop_asset(repo_root: Path) -> _BoopAsset:
         A_qq_inv=A_qq_inv,
         cluster_mass=cluster_mass,
         cluster_adj=cluster_adj,
-        bone_links=bone_links,
+        bone_p=bone_p,
+        bone_c=bone_c,
+        bone_d_rest=bone_d_rest,
+        bone_l_rest=bone_l_rest,
+        bone_wp=bone_wp,
+        bone_wc=bone_wc,
+        bone_scatter=bone_scatter,
         global_blend_weight=global_blend_weight,
         eye_parts=eye_parts,
         q_global=q_global,
         rest_com=rest_com,
         cluster_rest_centers=rest_centers[:n_part_clusters].copy(),
         cluster_rest_radii=cluster_rest_radii,
+        nbr4=nbr4,
         core_vert_mask=core_mask,
         support_vert_mask=support_mask,
     )
@@ -627,6 +666,7 @@ class _SoftBody:
     plastic_F: np.ndarray = field(
         default_factory=lambda: np.broadcast_to(np.eye(3, dtype=np.float32), (10, 3, 3)).copy()
     )
+    pose_blend: float = 1.0
 
 
 @dataclass(slots=True)
@@ -1215,9 +1255,9 @@ class ToyBackend(PhysicsBackend):
         ptr_speed: float,
     ) -> None:
         """Apply velocity-scaled poke/slap impulse + traveling body wave (Goal 3)."""
-        # Slow touch (< 0.5 m/s): gentle 1.8-2.0 m/s nudge.
-        # Fast swipe (5-10 m/s): vicious 7.5-14 m/s slap!
-        poke_speed = min(14.5, 1.35 + 1.25 * ptr_speed)
+        # Slow touch (< 0.5 m/s): gentle 1.1 m/s local dimple nudge (won't topple Boop).
+        # Fast swipe (5-10 m/s): vicious 7.2-14 m/s slap that launches Boop!
+        poke_speed = min(14.5, 0.40 + 1.36 * ptr_speed)
         if ptr_speed > 0.6:
             p_dir = ptr_vel / ptr_speed
             slap_w = min(0.75, ptr_speed / 6.0)
@@ -1228,10 +1268,10 @@ class ToyBackend(PhysicsBackend):
             imp_dir = ray_dir
 
         d2 = np.sum((body.pos - pt[None, :]) ** 2, axis=1)
-        rad = 0.095 + 0.035 * min(1.0, ptr_speed / 6.0)
+        rad = 0.075 + 0.055 * min(1.0, ptr_speed / 6.0)
         w = np.exp(-d2 / (rad * rad)).astype(np.float32)
-        # Local punch + global follow-through so fast slaps launch Boop and whip limbs
-        glob_share = 0.14 + 0.22 * min(1.0, ptr_speed / 6.0)
+        # Gentle touch stays local; fast slap sends follow-through momentum across the whole body!
+        glob_share = 0.02 + 0.36 * min(1.0, max(0.0, ptr_speed - 0.6) / 5.5)
         dv = ((w * (1.0 - glob_share) + glob_share)[:, None] * imp_dir[None, :]) * poke_speed
         body.vel += dv
 
@@ -1535,13 +1575,14 @@ class ToyBackend(PhysicsBackend):
                         body, tet_v = resolved
                         slot = self._alloc_pin_slot()
                         if slot is not None:
-                            # Hold a tight Gaussian neighborhood around the nail so flesh stretches organically
+                            # Hold a firm Gaussian neighborhood around the nail so Boop hangs cleanly
+                            # under its own weight and stretches organically when yanked hard!
                             rest_anchor = asset.tet_verts[tet_v]
                             d2 = np.sum((asset.tet_verts - rest_anchor[None, :]) ** 2, axis=1)
-                            nb_idx = np.nonzero(d2 < (0.055 * 0.055))[0].astype(np.int32)
+                            nb_idx = np.nonzero(d2 < (0.068 * 0.068))[0].astype(np.int32)
                             if len(nb_idx) == 0:
                                 nb_idx = np.array([tet_v], dtype=np.int32)
-                            nb_w = np.exp(-d2[nb_idx] / (0.032 * 0.032)).astype(np.float32)
+                            nb_w = np.exp(-d2[nb_idx] / (0.042 * 0.042)).astype(np.float32)
                             # Keep picked vertex at index 0 with weight 1.0
                             if nb_idx[0] != tet_v:
                                 pos_v = np.nonzero(nb_idx == tet_v)[0]
@@ -2814,10 +2855,10 @@ class ToyBackend(PhysicsBackend):
             vel += (g.weights[:, None] * acc_pull * dt) / denom[:, None]
             g.cursor_speed *= max(0.0, 1.0 - 4.0 * dt)
 
-        # 3. Physical Nail / Pin / Anchor springs with force-limit rip-out (Goal 2)
+        # 3. Physical Nail / Pin / Anchor springs (breakable nails hold firmly under gravity,
+        # stretch taut when Boop is yanked hard, and rip out with a pop above break_dist!)
         pinned_core = False
-        ripped_slots: list[tuple[int, _PinSlot, np.ndarray, float]] = []
-        vattr_damage_updated = False
+        breakable_nails: list[tuple[int, _PinSlot]] = []
         for slot, pin in self._pins.items():
             if pin.body_id != body.body_id:
                 continue
@@ -2827,34 +2868,19 @@ class ToyBackend(PhysicsBackend):
                 if asset.core_vert_mask[v0]:
                     pinned_core = True
                 delta = pin.target - pos[v0]
-                disp = float(np.linalg.norm(delta))
                 k_pin = 1100.0 * pin.weight * force_scale
                 c_pin = 34.0
                 denom_p = 1.0 + c_pin * dt + k_pin * dt * dt
                 vel[v0] += ((delta * k_pin - vel[v0] * c_pin) * dt) / denom_p
             elif pin.breakable:
-                # Physical nail neighborhood hold: flesh stretches organically around the nail!
                 if asset.core_vert_mask[v0]:
                     pinned_core = True
-                # Primary vertex anchor displacement drives load & visual tension
+                breakable_nails.append((slot, pin))
+                # Strong spring holds the nailed flesh at the nail head
                 delta0 = pin.target - pos[v0]
-                disp = float(np.linalg.norm(delta0))
-                pin.load = disp / max(0.05, pin.break_dist)
-                # Stress whitening on flesh around loaded nail
-                if pin.load > 0.45:
-                    s_ids = asset.global_to_surf[ids]
-                    s_ids = s_ids[s_ids >= 0]
-                    if len(s_ids):
-                        dmg_val = int(min(255, max(0, (pin.load - 0.45) / 0.55 * 240.0)))
-                        body.vattr[s_ids, 3] = np.maximum(body.vattr[s_ids, 3], dmg_val)
-                        vattr_damage_updated = True
-                if pin.load >= 1.0:
-                    ripped_slots.append((slot, pin, delta0, disp))
-                    continue
-                # Hold neighborhood with weighted rest-offset preservation
                 w_nb = pin.tet_weights
-                k_pin = 1550.0 * pin.weight * force_scale
-                c_pin = 38.0
+                k_pin = 16000.0 * pin.weight * force_scale
+                c_pin = 140.0
                 denom_p = 1.0 + w_nb * (c_pin * dt + k_pin * dt * dt)
                 vel[ids] += (
                     (w_nb[:, None] * (delta0[None, :] * k_pin - vel[ids] * c_pin)) * dt
@@ -2867,52 +2893,6 @@ class ToyBackend(PhysicsBackend):
                 c_pin = 26.0
                 denom_p = 1.0 + c_pin * dt + k_pin * dt * dt
                 vel[ids] += ((delta[None, :] * k_pin - vel[ids] * c_pin) * dt) / denom_p
-
-        if ripped_slots:
-            soft_p_rip = soft_party(body.body_id, body.piece_id)
-            for slot, pin, delta0, disp in ripped_slots:
-                self._pins.pop(slot, None)
-                ids = pin.tet_verts
-                w_nb = pin.tet_weights
-                # Pull direction points from nail target toward the yanked flesh (-delta0)
-                pull_len = max(1e-5, disp)
-                pull_dir = (-delta0 / pull_len).astype(np.float32)
-                # Violent elastic recoil snap-back wave into Boop!
-                recoil_spd = 5.8
-                vel[ids] += (w_nb[:, None] * pull_dir[None, :]) * recoil_spd
-                # Excite whole-body cluster wave so the rip-out ripples through Boop
-                dv_rip = np.zeros_like(vel)
-                dv_rip[ids] = (w_nb[:, None] * pull_dir[None, :]) * recoil_spd
-                body.wave_vel += (asset.Wm_norm_T[:n_p] @ dv_rip) * 1.4
-                body.flinch_timer = max(body.flinch_timer, 0.45)
-                self._set_body_state(body, STATE_FLINCH)
-                t_pt = pin.target
-                # Existing protocol v1 records: EV_TOOL (b=1: nail ripped out!) + EV_IMPACT (pop!)
-                self._pending_events.append(
-                    EventRecord(
-                        EV_TOOL,
-                        body.body_id,
-                        2,
-                        1,  # b=1: nail ripped out under force limit
-                        (float(t_pt[0]), float(t_pt[1]), float(t_pt[2])),
-                        (float(pull_dir[0]), float(pull_dir[1]), float(pull_dir[2])),
-                        1.0,
-                        float(disp),
-                    )
-                )
-                self._add_impact(
-                    impact_acc,
-                    soft_p_rip,
-                    0,
-                    body.body_id,
-                    3.6,
-                    t_pt,
-                    pull_dir,
-                    recoil_spd,
-                    False,
-                )
-        if vattr_damage_updated:
-            self._vattr_dirty = True
 
         # 4. Second-order 11-cluster viscoelastic shape matching + volume-preserving bulge + joint skeleton
         prev_centers = body.cluster_centers
@@ -2935,43 +2915,40 @@ class ToyBackend(PhysicsBackend):
 
         body.core_rot = R[1].copy()  # upper torso rotation
 
-        # Volume-preserving isochoric stretch S_iso (det == 1) -> compression turns into sideways bulge!
-        S_clamped = np.clip(S, 0.50, 1.72)
-        J = np.clip(S_clamped[:, 0] * S_clamped[:, 1] * S_clamped[:, 2], 0.44, 2.05)
-        inv_cbrt_J = np.power(J, -1.0 / 3.0)
-        S_iso = np.clip(S_clamped * inv_cbrt_J[:, None], 0.64, 1.44)
-        bulge = params["bulge"]
-        S_target = 1.0 + bulge * (S_iso - 1.0)
+        # Conservative Neo-Hookean Lamé volume-preserving target:
+        # Derived directly from scalar energy E(S) = 0.5*mu*||S - I||^2 + 0.5*lam*(J - 1)^2
+        # -> S_target_k = 1 + (lam/mu)*(1 - J)/S_k : ZERO curl, ZERO limit-cycle energy pumping!
+        # Compression (J < 1) immediately drives sideways bulge (S_target > 1) & strong rebound!
+        S_clamped = np.clip(S, np.float32(0.55), np.float32(1.70))
+        J = np.clip(S_clamped[:, 0] * S_clamped[:, 1] * S_clamped[:, 2], np.float32(0.45), np.float32(2.05))
+        vol_drive = np.float32(params["lame_nu"]) * (np.float32(1.0) - J)
+        S_target = np.clip(
+            np.float32(1.0) + vol_drive[:, None] / S_clamped,
+            np.float32(0.72),
+            np.float32(1.36),
+        )
         M = (U * S_target[:, None, :]) @ Vt
 
         # Viscoelastic plasticity memory for Dough (blended, never compounding!)
         p_rate = params["plastic_rate"]
         if p_rate > 0.0:
             V_p = Vt[:n_p].transpose(0, 2, 1)
-            S_pl = np.clip(S_iso[:n_p], 0.78, 1.26)
+            S_pl = np.clip(S_clamped[:n_p], np.float32(0.76), np.float32(1.26))
             S_sym = (V_p * S_pl[:, None, :]) @ Vt[:n_p]
-            body.plastic_F += (S_sym - body.plastic_F) * min(0.35, p_rate * dt * 14.0)
-            body.plastic_F += (asset.eye_parts - body.plastic_F) * min(
-                0.35, params["plastic_recover"] * dt
+            body.plastic_F += (S_sym - body.plastic_F) * np.float32(min(0.25, p_rate * dt * 10.0))
+            body.plastic_F += (asset.eye_parts - body.plastic_F) * np.float32(
+                min(0.45, params["plastic_recover"] * dt)
             )
-            M[:n_p] = 0.65 * M[:n_p] + 0.35 * (R[:n_p] @ body.plastic_F)
+            M[:n_p] = np.float32(0.78) * M[:n_p] + np.float32(0.22) * (R[:n_p] @ body.plastic_F)
 
-        # Symmetric mass-weighted anatomical bone links on the 10 cluster centers (0.005 ms!):
-        # prevents gravity collapse/sag while allowing free ragdoll hinge bending and deep axial squash!
-        c_goal = centers[:n_p].copy()
-        j_len = params["joint_len"]
-        j_ang = params["joint_ang"]
-        for p_idx, c_idx, d_rest, l_rest, wp, wc in asset.bone_links:
-            v_cur = centers[c_idx] - centers[p_idx]
-            l_cur = float(np.linalg.norm(v_cur))
-            if l_cur > 1e-4:
-                d_len = v_cur * (l_rest / l_cur) - v_cur
-            else:
-                d_len = R[p_idx] @ d_rest
-            d_ang = (R[p_idx] @ d_rest) - v_cur
-            corr = d_len * j_len + d_ang * j_ang
-            c_goal[p_idx] -= corr * wp
-            c_goal[c_idx] += corr * wc
+        # Vectorized symmetric mass-weighted anatomical bone links (zero Python loop, zero follower curl!)
+        v_cur = centers[asset.bone_c] - centers[asset.bone_p]  # (9, 3)
+        l_cur = np.maximum(np.float32(1e-4), np.sqrt(np.einsum("ij,ij->i", v_cur, v_cur)))
+        d_len = v_cur * (asset.bone_l_rest / l_cur - np.float32(1.0))[:, None]
+        R_mid = np.float32(0.5) * (R[asset.bone_p] + R[asset.bone_c])
+        d_ang = np.einsum("bij,bj->bi", R_mid, asset.bone_d_rest) - v_cur
+        corr = d_len * np.float32(params["joint_len"]) + d_ang * np.float32(params["joint_ang"])
+        c_goal = centers[:n_p] + asset.bone_scatter @ corr
 
         # Fold cluster-graph traveling wave directly into c_goal (ZERO extra per-vertex matmul!)
         gamma = 2.302585 / max(0.08, params["ring_time"])
@@ -2979,9 +2956,8 @@ class ToyBackend(PhysicsBackend):
         if w_gain > 0.0 and float(np.max(np.abs(body.wave_vel))) > 1e-3:
             neigh_w = asset.cluster_adj @ body.wave_vel
             wave_push = (neigh_w - body.wave_vel) * np.float32(w_gain)
-            # Zero-mean displacement impulse folded straight into c_goal
-            c_goal += wave_push * np.float32(0.018)
-            w_decay = np.float32(math.exp(-1.4 * gamma * dt))
+            c_goal = c_goal + wave_push * np.float32(0.015)
+            w_decay = np.float32(math.exp(-1.6 * gamma * dt))
             body.wave_vel = (np.float32(0.55) * neigh_w + np.float32(0.45) * body.wave_vel) * w_decay
 
         # ONE single fused BLAS SGEMM computes part clusters + global cluster blend simultaneously!
@@ -2992,8 +2968,9 @@ class ToyBackend(PhysicsBackend):
         goal_rhs[4 * n_p + 1 :] = M[n_p].T
         goal = asset.W_fused_presets[body.preset] @ goal_rhs
 
-        # 5. Upright pose rig (§9: only when touching support, |g| >= 2, not grabbed/dazed/frozen)
-        pose_active = (
+        # 5. Smooth, critically-damped upright stance & balance (§9: stands proudly at rest,
+        # never collapses under 1G gravity, NEVER pogo-sticks, and turns OFF when dazed/grabbed/airborne!)
+        pose_want = (
             self._pose_on
             and body.touching_support
             and grav_mag >= 2.0
@@ -3001,94 +2978,218 @@ class ToyBackend(PhysicsBackend):
             and body.state != STATE_FROZEN
             and not grabbed
             and not pinned_core
+            and body.core_speed < 0.85
         )
-        if pose_active:
-            R_up = _rotation_align_up(R[1], up_vec)
-            breath = 1.0 + 0.010 * math.sin(sim_time * 2.4 + body.body_id * 1.1)
-            inv_sq_b = 1.0 / math.sqrt(breath)
-            R_up_b = R_up.copy()
-            R_up_b[:, 0] *= inv_sq_b
-            R_up_b[:, 1] *= breath
-            R_up_b[:, 2] *= inv_sq_b
-            pose_goal = centers[n_p][None, :] + asset.q_global @ R_up_b.T
-            if up_vec[1] > 0.5:
-                min_pg_y = float(pose_goal[:, 1].min())
-                if min_pg_y < 0.0:
-                    pose_goal[:, 1] -= min_pg_y
-            elif up_vec[1] < -0.5:
-                max_pg_y = float(pose_goal[:, 1].max())
-                ceil_y = float(self._room_max[1])
-                if max_pg_y > ceil_y:
-                    pose_goal[:, 1] -= (max_pg_y - ceil_y)
-            pg = np.float32(params["pose_gain"] * force_scale)
-            if body.getup_timer > 0.0:
-                pg = np.float32(pg * 1.6)
-            goal += pg * (pose_goal - goal)
+        if pose_want:
+            body.pose_blend = min(1.0, body.pose_blend + 3.0 * dt)
+        else:
+            body.pose_blend = max(0.0, body.pose_blend - 10.0 * dt)
 
-        # 6. Second-order symplectic elastic force + nonlinear hardening + designed ring-time damping
+        if body.pose_blend > 1e-3:
+            up_dot = float(np.dot(R[1, :, 1], up_vec))
+            # Critically-damped leg-muscle support keeps upright Boop from collapsing under 1G gravity
+            # (turns off during heavy drop/wall impacts via dazed_timer so splats stay huge!)
+            if up_dot > 0.72:
+                if up_vec[1] > 0.5:
+                    y_def = float(asset.rest_com[1]) - float(centers[n_p, 1])
+                    if y_def > 0.0:
+                        vy_com = float(asset.Wm_norm_T[n_p] @ vel[:, 1])
+                        # k_stand = 900, c_stand = 60 (exact critical damping -> zero bounce/pogo!)
+                        a_up = max(0.0, 900.0 * y_def - 60.0 * vy_com) * body.pose_blend * force_scale
+                        vel[:, 1] += np.float32(min(22.0, a_up) * dt)
+                elif up_vec[1] < -0.5:
+                    target_y = float(self._room_max[1]) - float(asset.rest_com[1])
+                    y_def = float(centers[n_p, 1]) - target_y
+                    if y_def > 0.0:
+                        vy_com = float(asset.Wm_norm_T[n_p] @ vel[:, 1])
+                        a_dn = max(0.0, 900.0 * y_def + 60.0 * vy_com) * body.pose_blend * force_scale
+                        vel[:, 1] -= np.float32(min(22.0, a_dn) * dt)
+            # Pure rotational balance around current COM
+            if up_dot < 0.9985 or body.getup_timer > 0.0:
+                R_up = _rotation_align_up(R[1], up_vec)
+                pg_center = centers[n_p]
+                if up_dot < 0.75:
+                    pg_center = pg_center.copy()
+                    if up_vec[1] > 0.5:
+                        est_min_y = float(pg_center[1]) - float(asset.rest_com[1])
+                        if est_min_y < -0.01:
+                            pg_center[1] += min(0.015, -est_min_y * 0.22)
+                    elif up_vec[1] < -0.5:
+                        est_max_y = float(pg_center[1]) + (0.40 - float(asset.rest_com[1]))
+                        ceil_y = float(self._room_max[1])
+                        if est_max_y > ceil_y + 0.01:
+                            pg_center[1] -= min(0.015, (est_max_y - ceil_y) * 0.22)
+                pose_goal = pg_center[None, :] + asset.q_global @ R_up.T
+                tilt_w = max(min(1.0, (1.0 - up_dot) * 14.0), 0.35 if body.getup_timer > 0.0 else 0.0)
+                pg = np.float32(params["pose_gain"] * force_scale * body.pose_blend * tilt_w)
+                goal *= np.float32(1.0 - pg)
+                goal += pose_goal * pg
+
+        # 6. Second-order symplectic elastic force + gentle hardening + designed ring-time damping
+        # Evaluate physical nail pull load from true elastic tension ||goal[v0] - nail_target||
+        # (holds Boop's hanging weight easily; stretches & rips out with a pop when yanked hard!)
+        if breakable_nails:
+            vattr_dmg = False
+            soft_p_rip = soft_party(body.body_id, body.piece_id)
+            for slot, pin in breakable_nails:
+                ids = pin.tet_verts
+                v0 = int(ids[0])
+                # Elastic pull vector: how far the rest of Boop is trying to pull v0 away from the nail
+                pull_vec = goal[v0] - pin.target
+                pull_dist = float(np.linalg.norm(pull_vec))
+                # Hanging weight alone produces ~0.06-0.14 m pull; a hard yank exceeds break_dist (0.20-0.28 m)
+                pin.load = pull_dist / max(0.08, pin.break_dist)
+                if pin.load > 0.45:
+                    s_ids = asset.global_to_surf[ids]
+                    s_ids = s_ids[s_ids >= 0]
+                    if len(s_ids):
+                        dmg_val = int(min(255, max(0, (pin.load - 0.45) / 0.55 * 240.0)))
+                        body.vattr[s_ids, 3] = np.maximum(body.vattr[s_ids, 3], dmg_val)
+                        vattr_dmg = True
+                if pin.load >= 1.0:
+                    self._pins.pop(slot, None)
+                    w_nb = pin.tet_weights
+                    pull_dir = (pull_vec / max(1e-5, pull_dist)).astype(np.float32)
+                    recoil_spd = 6.2
+                    vel[ids] += (w_nb[:, None] * pull_dir[None, :]) * recoil_spd
+                    body.wave_vel += (
+                        asset.Wm_norm_T[:n_p, ids] @ ((w_nb[:, None] * pull_dir[None, :]) * recoil_spd)
+                    ) * np.float32(1.4)
+                    body.flinch_timer = max(body.flinch_timer, 0.45)
+                    self._set_body_state(body, STATE_FLINCH)
+                    t_pt = pin.target
+                    self._pending_events.append(
+                        EventRecord(
+                            EV_TOOL,
+                            body.body_id,
+                            2,
+                            1,  # b=1: nail ripped out under force limit
+                            (float(t_pt[0]), float(t_pt[1]), float(t_pt[2])),
+                            (float(pull_dir[0]), float(pull_dir[1]), float(pull_dir[2])),
+                            1.0,
+                            float(pull_dist),
+                        )
+                    )
+                    self._add_impact(
+                        impact_acc,
+                        soft_p_rip,
+                        0,
+                        body.body_id,
+                        3.6,
+                        t_pt,
+                        pull_dir,
+                        recoil_spd,
+                        False,
+                    )
+                else:
+                    # Keep the nailed flesh anchored visually at the nail head, slipping tautly up to ~12 cm
+                    # as load climbs so the 3D nail cord visibly stretches and glows before popping!
+                    slip = min(0.14, max(0.0, (pin.load - 0.15) * 0.16))
+                    anchor_pt = pin.target + (pull_vec / max(1e-5, pull_dist)) * np.float32(slip)
+                    corr_n = anchor_pt - pos[v0]
+                    w_nb = pin.tet_weights
+                    pos[ids] += (w_nb * np.float32(0.55))[:, None] * corr_n[None, :]
+            if vattr_dmg:
+                self._vattr_dirty = True
+
         # Reuse `goal` buffer in-place as `err = goal - pos` (zero extra 3004x3 allocation!)
         goal -= pos
         err = goal
         omega0 = params["omega0"]
-        if body.vattr[:, 0].any() or body.vattr[:, 1].any():
-            frost_f = body.vattr[:, 0].astype(np.float32) * (1.0 / 255.0)
-            soft_f = body.vattr[:, 1].astype(np.float32) * (1.0 / 255.0)
+        has_vattr_mod = bool(body.vattr[:, 0].any() or body.vattr[:, 1].any())
+        dt32 = np.float32(dt)
+        err_max = max(float(err.max()), -float(err.min()))
+        # Fast 1-pass deformation-field cohesion ONLY during heavy slams (> 5.5 cm stretch):
+        # keeps skin plump, glossy, and fold-free with ZERO blur at rest and minimal CPU cost!
+        if err_max > 0.055:
+            nbr = asset.nbr4
+            err_avg = np.float32(0.25) * (err[nbr[:, 0]] + err[nbr[:, 1]] + err[nbr[:, 2]] + err[nbr[:, 3]])
+            d_smooth = (err - err_avg) * np.float32(0.18)
+            pos += d_smooth
+            err -= d_smooth
+        if has_vattr_mod:
+            frost_f = body.vattr[:, 0].astype(np.float32) * np.float32(1.0 / 255.0)
+            soft_f = body.vattr[:, 1].astype(np.float32) * np.float32(1.0 / 255.0)
             om_v = np.full(len(pos), omega0, dtype=np.float32)
             om_v[asset.surf_vert_ids] = np.clip(
-                omega0 * (1.0 + 1.45 * frost_f - 0.50 * soft_f), 16.0, 125.0
+                omega0 * (np.float32(1.0) + np.float32(1.45) * frost_f - np.float32(0.50) * soft_f),
+                np.float32(18.0),
+                np.float32(130.0),
             )
-            omega2: Any = om_v * om_v
+            k_eff = (om_v * om_v) * np.float32(force_scale)
+            k_dt2_max = float(k_eff.max()) * (dt * dt)
+            if k_dt2_max > 0.16:
+                safe_inv = np.float32(1.0) / (
+                    np.float32(1.0) + np.maximum(np.float32(0.0), k_eff * np.float32(dt * dt) - np.float32(0.14))
+                )
+                vel += err * (k_eff * dt32 * safe_inv)[:, None]
+            else:
+                vel += err * (k_eff * dt32)[:, None]
         else:
-            omega2 = np.float32(omega0 * omega0)
+            k_base = float(omega0 * omega0 * force_scale)
+            # Fast-path linear symplectic step when all displacements are moderate (< 4.5 cm):
+            # skips err2 einsum & h_mul allocation completely!
+            if err_max < 0.045 and (k_base * dt * dt) <= 0.16:
+                vel += err * np.float32(k_base * dt)
+            else:
+                err2 = np.einsum("ij,ij->i", err, err)
+                inv_r2 = np.float32(1.0 / (0.085 * 0.085))
+                h_mul = np.float32(1.0) + np.float32(params["hardening"]) * np.minimum(
+                    np.float32(3.5), err2 * inv_r2
+                )
+                k_eff = np.float32(k_base) * h_mul
+                if float(k_eff.max()) * (dt * dt) > 0.16:
+                    safe_inv = np.float32(1.0) / (
+                        np.float32(1.0)
+                        + np.maximum(np.float32(0.0), k_eff * np.float32(dt * dt) - np.float32(0.14))
+                    )
+                    vel += err * (k_eff * dt32 * safe_inv)[:, None]
+                else:
+                    vel += err * (k_eff * dt32)[:, None]
 
-        err2 = np.einsum("ij,ij->i", err, err)
-        inv_r2 = np.float32(1.0 / (0.070 * 0.070))
-        h_mul = np.float32(1.0) + np.float32(params["hardening"]) * np.minimum(
-            np.float32(16.0), err2 * inv_r2
-        )
-        k_eff = omega2 * h_mul * np.float32(force_scale)
-
-        # Symplectic Euler (zero artificial damping at nominal dt); smooth safeguard for huge dt/strain
-        dt32 = np.float32(dt)
-        k_dt2_max = float(k_eff.max()) * (dt * dt)
-        if k_dt2_max > 0.16:
-            safe_inv = np.float32(1.0) / (
-                np.float32(1.0) + np.maximum(np.float32(0.0), k_eff * np.float32(dt * dt) - np.float32(0.14))
-            )
-            vel += err * (k_eff * dt32 * safe_inv)[:, None]
-        else:
-            vel += err * (k_eff * dt32)[:, None]
-
-        # Designed exponential ring-time damping on ONLY non-rigid velocity (ZERO extra W_part matmul!)
-        # Estimate rigid translation v_g (single 3004 dot) + rigid angular spin omega_g from the 10 cluster centers!
+        # Designed exponential ring-time damping on ONLY non-rigid velocity (100% passive, fast!)
         inv_dt = 1.0 / dt
         v_g = asset.Wm_norm_T[n_p] @ vel  # (3,)
         rc = centers[:n_p] - centers[n_p][None, :]  # (10, 3)
         vc_rel = (centers[:n_p] - prev_centers) * np.float32(inv_dt) - v_g[None, :]
-        L_g = (asset.cluster_mass[:, None] * np.cross(rc, vc_rel)).sum(axis=0)
-        I_g = float(np.sum(asset.cluster_mass * np.sum(rc * rc, axis=1))) + 1e-4
-        # 2/3 factor maps scalar trace(r^2) to isotropic moment of inertia
-        om_g = (L_g / np.float32(0.67 * I_g)).astype(np.float32)
+        # Inline 10-element cross product (avoids np.cross dispatch overhead!)
+        cm = asset.cluster_mass
+        lx = float(np.dot(cm, rc[:, 1] * vc_rel[:, 2] - rc[:, 2] * vc_rel[:, 1]))
+        ly = float(np.dot(cm, rc[:, 2] * vc_rel[:, 0] - rc[:, 0] * vc_rel[:, 2]))
+        lz = float(np.dot(cm, rc[:, 0] * vc_rel[:, 1] - rc[:, 1] * vc_rel[:, 0]))
+        # Parallel-axis scalar inertia bound I_eff >= I_true -> guaranteed passive (zero spin pumping!)
+        I_eff = (
+            float(np.dot(cm, rc[:, 0] * rc[:, 0] + rc[:, 1] * rc[:, 1] + rc[:, 2] * rc[:, 2]))
+            + float(np.dot(cm, asset.cluster_rest_radii * asset.cluster_rest_radii)) * 0.65
+            + 1e-3
+        )
+        inv_I = 1.0 / I_eff
+        ox, oy, oz = lx * inv_I, ly * inv_I, lz * inv_I
+        om2 = ox * ox + oy * oy + oz * oz
+        if om2 > 196.0:  # cap 14 rad/s
+            sc_om = 14.0 / math.sqrt(om2)
+            ox *= sc_om
+            oy *= sc_om
+            oz *= sc_om
 
-        keep_def = np.float32(math.exp(-1.85 * gamma * dt))
+        keep_def = np.float32(math.exp(-params["damp_mul"] * gamma * dt))
         keep_air = np.float32(math.exp(-0.14 * dt))
-        # Exact rigid velocity field v_rig = v_g + (pos - com) @ skew(-om_g)
-        ox, oy, oz = float(om_g[0]), float(om_g[1]), float(om_g[2])
-        if ox * ox + oy * oy + oz * oz > 1e-4:
-            skew_T = np.array(
-                [[0.0, oz, -oy], [-oz, 0.0, ox], [oy, -ox, 0.0]], dtype=np.float32
+        add_rig = np.float32(keep_air - keep_def)
+        vel *= keep_def
+        vel += v_g[None, :] * add_rig
+        if om2 > 0.08:
+            ar = float(add_rig)
+            skew_T_s = np.array(
+                [[0.0, oz * ar, -oy * ar], [-oz * ar, 0.0, ox * ar], [oy * ar, -ox * ar, 0.0]],
+                dtype=np.float32,
             )
-            v_rig = (pos - centers[n_p][None, :]) @ skew_T
-            v_rig += v_g[None, :]
-            vel *= keep_def
-            vel += v_rig * np.float32(keep_air - keep_def)
-        else:
-            vel *= keep_def
-            vel += v_g[None, :] * np.float32(keep_air - keep_def)
+            np.subtract(pos, centers[n_p][None, :], out=err)
+            vel += err @ skew_T_s
 
-        # Fast-path safety velocity cap (skips einsum 99% of substeps!)
+        # Fast-path safety velocity cap (zero-alloc min/max check skips einsum 99% of substeps!)
         v_lim = self._caps.speed_cap * 1.40
-        if float(np.max(np.abs(vel))) * 1.7321 > v_lim:
+        v_lim_axis = v_lim * 0.577
+        if float(vel.max()) > v_lim_axis or float(vel.min()) < -v_lim_axis:
             speed2 = np.einsum("ij,ij->i", vel, vel)
             over = speed2 > (v_lim * v_lim)
             if np.any(over):
@@ -3097,7 +3198,7 @@ class ToyBackend(PhysicsBackend):
         # Symplectic position advance
         pos += vel * dt32
 
-        # 7. Room 6-plane contacts (fast AABB cull skips all non-touching planes!)
+        # 7. Room 6-plane contacts (COM proximity cull avoids scanning all 3004 verts on distant walls!)
         contact_pairs = 0
         touching_support = False
         soft_p = soft_party(body.body_id, body.piece_id)
@@ -3105,114 +3206,104 @@ class ToyBackend(PhysicsBackend):
         fric = params["friction"]
         splat_k = params["splat_k"]
 
-        p_min = pos.min(axis=0)
-        p_max = pos.max(axis=0)
+        cx_b, cy_b, cz_b = float(centers[n_p, 0]), float(centers[n_p, 1]), float(centers[n_p, 2])
         r_min = self._room_min
         r_max = self._room_max
+        # Generous reach so even a violently stretched / shaken limb never bypasses room containment
+        reach = 0.95 if (grabbed or self._pins) else 0.58
         glue_updated = False
-        v_before_contacts = None
 
-        if (
-            p_min[1] < r_min[1]
-            or p_max[1] > r_max[1]
-            or p_min[0] < r_min[0]
-            or p_max[0] > r_max[0]
-            or p_min[2] < r_min[2]
-            or p_max[2] > r_max[2]
-        ):
-            room_planes = (
-                (0, 1, float(r_min[1]), 1.0, p_min[1] < r_min[1]),
-                (1, 1, float(r_max[1]), -1.0, p_max[1] > r_max[1]),
-                (2, 0, float(r_min[0]), 1.0, p_min[0] < r_min[0]),
-                (3, 0, float(r_max[0]), -1.0, p_max[0] > r_max[0]),
-                (4, 2, float(r_min[2]), 1.0, p_min[2] < r_min[2]),
-                (5, 2, float(r_max[2]), -1.0, p_max[2] > r_max[2]),
+        room_planes = (
+            (0, 1, float(r_min[1]), 1.0, cy_b - reach < r_min[1]),
+            (1, 1, float(r_max[1]), -1.0, cy_b + reach > r_max[1]),
+            (2, 0, float(r_min[0]), 1.0, cx_b - reach < r_min[0]),
+            (3, 0, float(r_max[0]), -1.0, cx_b + reach > r_max[0]),
+            (4, 2, float(r_min[2]), 1.0, cz_b - reach < r_min[2]),
+            (5, 2, float(r_max[2]), -1.0, cz_b + reach > r_max[2]),
+        )
+        for plane_id, axis, coord, sign, near_plane in room_planes:
+            if not near_plane:
+                continue
+            hit_idx = (
+                np.nonzero(pos[:, axis] < coord)[0]
+                if sign > 0.0
+                else np.nonzero(pos[:, axis] > coord)[0]
             )
-            for plane_id, axis, coord, sign, active in room_planes:
-                if not active:
-                    continue
-                hit_idx = (
-                    np.nonzero(pos[:, axis] < coord)[0]
-                    if sign > 0.0
-                    else np.nonzero(pos[:, axis] > coord)[0]
-                )
-                if len(hit_idx) == 0:
-                    continue
-                if v_before_contacts is None:
-                    v_before_contacts = vel.copy()
-                contact_pairs += len(hit_idx)
-                if grav_mag > 1e-3 and float(up_vec[axis] * sign) > 0.5:
-                    if np.any(asset.support_vert_mask[hit_idx]):
-                        touching_support = True
-                pos[hit_idx, axis] = coord
+            if len(hit_idx) == 0:
+                continue
+            contact_pairs += len(hit_idx)
+            if grav_mag > 1e-3 and float(up_vec[axis] * sign) > 0.5:
+                if np.any(asset.support_vert_mask[hit_idx]):
+                    touching_support = True
+            pos[hit_idx, axis] = coord
 
-                vn_in = vel[hit_idx, axis] * sign
-                closing = vn_in < 0.0
-                if np.any(closing):
-                    c_idx = hit_idx[closing]
-                    rel_v = -vn_in[closing]
-                    bounce_mask = rel_v > 0.30
-                    new_vn = np.where(bounce_mask, rel_v * restit, 0.0)
-                    vel[c_idx, axis] = sign * new_vn
+            vn_in = vel[hit_idx, axis] * sign
+            closing = vn_in < 0.0
+            if np.any(closing):
+                c_idx = hit_idx[closing]
+                rel_v = -vn_in[closing]
+                bounce_mask = rel_v > 0.30
+                new_vn = np.where(bounce_mask, rel_v * restit, 0.0)
+                dv_n_all = rel_v + new_vn
+                vel[c_idx, axis] = sign * new_vn
 
-                    # Hydrostatic radial splat spread on hard slams (instant pancake spread!)
-                    max_rv = float(rel_v.max())
-                    if max_rv > 1.6 and len(c_idx) >= 3 and splat_k > 0.0:
-                        c_centroid = pos[c_idx].mean(axis=0)
-                        rad_vec = pos[c_idx] - c_centroid[None, :]
-                        rad_vec[:, axis] = 0.0
-                        rad_len = np.linalg.norm(rad_vec, axis=1)
-                        valid_r = rad_len > 0.008
-                        if np.any(valid_r):
-                            r_idx = c_idx[valid_r]
-                            r_dir = rad_vec[valid_r] / rad_len[valid_r, None]
-                            splat_mag = np.minimum(3.6, rel_v[valid_r] * splat_k)
-                            vel[r_idx] += r_dir * splat_mag[:, None]
+                # Excite traveling cluster wave ONLY on real impacts (> 1.4 m/s), using hit subset!
+                max_rv = float(rel_v.max())
+                if max_rv > 1.4 and w_gain > 0.0:
+                    body.wave_vel[:, axis] += (
+                        asset.Wm_norm_T[:n_p, c_idx] @ (dv_n_all * np.float32(sign * 0.55))
+                    )
 
-                    sig_mask = rel_v > 0.08
-                    if np.any(sig_mask):
-                        sc_idx = c_idx[sig_mask]
-                        s_rv = rel_v[sig_mask]
-                        s_b = bounce_mask[sig_mask]
-                        dv_n = s_rv * (1.0 + np.where(s_b, restit, 0.0))
-                        imp_per_v = asset.vert_mass[sc_idx] * dv_n
-                        total_imp = float(imp_per_v.sum())
-                        if total_imp > 1e-6:
-                            w_pos = (pos[sc_idx] * imp_per_v[:, None]).sum(axis=0) / total_imp
-                            normal = np.zeros(3, dtype=np.float32)
-                            normal[axis] = sign
-                            self._add_impact(
-                                impact_acc,
-                                soft_p,
-                                plane_party(plane_id),
-                                body.body_id,
-                                total_imp,
-                                w_pos,
-                                normal,
-                                float(s_rv.max()),
-                                False,
-                            )
+                # Hydrostatic radial splat spread on hard slams (instant pancake spread!)
+                if max_rv > 1.6 and len(c_idx) >= 3 and splat_k > 0.0:
+                    c_centroid = pos[c_idx].mean(axis=0)
+                    rad_vec = pos[c_idx] - c_centroid[None, :]
+                    rad_vec[:, axis] = 0.0
+                    rad_len = np.linalg.norm(rad_vec, axis=1)
+                    valid_r = rad_len > 0.008
+                    if np.any(valid_r):
+                        r_idx = c_idx[valid_r]
+                        r_dir = rad_vec[valid_r] / rad_len[valid_r, None]
+                        splat_mag = np.minimum(3.4, rel_v[valid_r] * splat_k)
+                        vel[r_idx] += r_dir * splat_mag[:, None]
 
-                is_sticky = plane_id in self._sticky_surfaces
-                tan_keep = 0.08 if is_sticky else max(0.32, 1.0 - fric * 0.32)
-                if not is_nom_dt:
-                    tan_keep = tan_keep ** min(dt_ratio, 3.0)
-                for t_ax in (0, 1, 2):
-                    if t_ax != axis:
-                        vel[hit_idx, t_ax] *= tan_keep
-                if is_sticky:
-                    vel[hit_idx, axis] *= 0.1
-                    s_idx = asset.global_to_surf[hit_idx]
-                    s_idx = s_idx[s_idx >= 0]
-                    if len(s_idx):
-                        body.vattr[s_idx, 2] = np.maximum(body.vattr[s_idx, 2], 235)
-                        glue_updated = True
+                sig_mask = rel_v > 0.08
+                if np.any(sig_mask):
+                    sc_idx = c_idx[sig_mask]
+                    s_rv = rel_v[sig_mask]
+                    dv_n = dv_n_all[sig_mask]
+                    imp_per_v = asset.vert_mass[sc_idx] * dv_n
+                    total_imp = float(imp_per_v.sum())
+                    if total_imp > 1e-6:
+                        w_pos = (pos[sc_idx] * imp_per_v[:, None]).sum(axis=0) / total_imp
+                        normal = np.zeros(3, dtype=np.float32)
+                        normal[axis] = sign
+                        self._add_impact(
+                            impact_acc,
+                            soft_p,
+                            plane_party(plane_id),
+                            body.body_id,
+                            total_imp,
+                            w_pos,
+                            normal,
+                            float(s_rv.max()),
+                            False,
+                        )
 
-        # Feed wall/floor contact impulse jump into the traveling wave buffer!
-        if v_before_contacts is not None and w_gain > 0.0:
-            dv_contact_c = asset.Wm_norm_T[:n_p] @ (vel - v_before_contacts)
-            if float(np.max(np.abs(dv_contact_c))) > 0.35:
-                body.wave_vel += dv_contact_c * np.float32(0.55)
+            is_sticky = plane_id in self._sticky_surfaces
+            tan_keep = 0.08 if is_sticky else max(0.35, 1.0 - fric * 0.30)
+            if not is_nom_dt:
+                tan_keep = tan_keep ** min(dt_ratio, 3.0)
+            for t_ax in (0, 1, 2):
+                if t_ax != axis:
+                    vel[hit_idx, t_ax] *= tan_keep
+            if is_sticky:
+                vel[hit_idx, axis] *= 0.1
+                s_idx = asset.global_to_surf[hit_idx]
+                s_idx = s_idx[s_idx >= 0]
+                if len(s_idx):
+                    body.vattr[s_idx, 2] = np.maximum(body.vattr[s_idx, 2], 235)
+                    glue_updated = True
 
         if glue_updated:
             self._vattr_dirty = True

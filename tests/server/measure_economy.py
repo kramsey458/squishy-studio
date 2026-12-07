@@ -1,12 +1,15 @@
 """Measure what a player earns in the first 60 s (CPU stand-in, scripted player).
 
 Usage:
-    python tests/server/measure_economy.py            # the log and a summary
-    python tests/server/measure_economy.py --json     # the summary as JSON
+    python tests/server/measure_economy.py                    # the log and a summary
+    python tests/server/measure_economy.py --json             # the summary as JSON
+    python tests/server/measure_economy.py --player repeat    # one trick, again and again
+    python tests/server/measure_economy.py --player idle      # no input at all
 
-The player does what a new player does in the web preview: flings Boop at the
-walls and the ceiling, pokes, taps the ball and the crate at Boop, and buys the
-next tool when it can. Every action goes through the real wire messages. The
+The "varied" player does what a curious new player does in the web preview:
+flings Boop at the walls and the ceiling, pokes, taps the ball and the crate
+at Boop, and buys the next tool when it can. The "repeat" player flings the
+head at the same wall every 3 s. The "idle" player does nothing. Every action goes through the real wire messages. The
 numbers are those of the CPU stand-in (docs/GAME.md says which are estimates).
 """
 from __future__ import annotations
@@ -70,6 +73,13 @@ SCRIPT: list[tuple[float, str, tuple]] = [
 ]
 
 
+SCRIPTS: dict[str, list[tuple[float, str, tuple]]] = {
+    "varied": SCRIPT,
+    "repeat": [(1.0 + 3.0 * k, "fling", ("head", (0.9, 0.35, 0.0))) for k in range(20)],
+    "idle": [],
+}
+
+
 def flag_text(a: int) -> str:
     tags = []
     if a & REWARD_PUSH:
@@ -90,12 +100,12 @@ def flag_text(a: int) -> str:
     return " ".join(tags)
 
 
-def run(seconds: float = 60.0, verbose: bool = True) -> dict:
+def run(seconds: float = 60.0, verbose: bool = True, player: str = "varied") -> dict:
     core = make_core()
     p = Player(core)
     p.wait(1.0)
     bought: list[tuple[float, str, int]] = []
-    for start, action, args in SCRIPT:
+    for start, action, args in SCRIPTS[player]:
         if start >= seconds:
             break
         if core.sim_time < start:
@@ -128,6 +138,7 @@ def run(seconds: float = 60.0, verbose: bool = True) -> dict:
         if m <= seconds:
             marks[f"{m}s"] = round(p.earned_between(0.0, float(m)), 2)
     summary = {
+        "player": player,
         "seconds": seconds,
         "earned_dollars": round(core.economy.ledger.earned_cents / 100, 2),
         "balance_dollars": round(core.economy.ledger.balance_cents / 100, 2),
@@ -146,8 +157,9 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--seconds", type=float, default=60.0)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--player", choices=sorted(SCRIPTS), default="varied")
     args = ap.parse_args()
-    summary = run(args.seconds, verbose=not args.json)
+    summary = run(args.seconds, verbose=not args.json, player=args.player)
     print(json.dumps(summary, indent=None if args.json else 2))
     return 0
 

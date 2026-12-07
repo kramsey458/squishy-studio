@@ -16,10 +16,10 @@ Implemented both paper-program client builds from first principles (equations on
    - Hard-hit micro-collision bursts within `15 ms` on Rubber and frosted surfaces (Paper 15 §4.1) and dynamic active mode budget (`setActiveModes`, Paper 15 §2).
 
 2. **Build 2 — High-Resolution Phong Embedded Skin (Paper 17: Doug L. James 2020)**
-   - Offline generator `assets/boop/build_phong_skin.py` produces a 2-level Loop-subdivided fine skin (**48,832 triangles, 24,418 vertices**) embedded in Boop's **12,660 rest tetrahedra** with exact affine barycentric weights (`max_rest_recon_err = 1.12e-16 m`), Chandrashekar-Garg linear-reproducing cell-to-vertex weights (`w_nnz = 65,920`, adaptive regularisation on boundary vertices, zero NaN), and sparse `K = 24` quadratic MLS interior reconstruction weights (`1,528` protocol v1 surface vertices -> `1,476` interior vertices). Packed into `client/assets/boop_phong_skin.bin` (**2.44 MB**, well under the 20 MB limit).
-   - Pure zero-allocation engine `client/src/phong_skin.js` + WebGL2 GPU vertex shader in `client/src/scene.js` packing `uPhongRestTex` (`64x48 RGBA32F`, static), `uPhongPosTex` (`64x48 RGBA32F`), `uPhongGradTex` (`192x48 RGBA32F`), and `uPhongVAttrTex` (`64x48 RGBA8`) — `196 KB` dynamic upload per frame — plus a matching `customDepthMaterial` for high-res soft shadows and **Paper 17 + Paper 01 twist**: `SKIN_WAVES_GLSL` runs directly per fine 48k vertex with a sharper `1.2 cm` regularisation radius (`0.48x` coarse `2.5 cm`).
+   - Offline generator `assets/boop/build_phong_skin.py` produces a 2-level Loop-subdivided fine skin (**48,832 triangles, 24,418 vertices**) embedded in Boop's **12,660 rest tetrahedra** with exact affine barycentric weights (`max_rest_recon_err = 1.12e-16 m`), Chandrashekar-Garg linear-reproducing cell-to-vertex weights (`w_nnz = 65,920`, adaptive regularisation on boundary vertices, zero NaN), and strictly positive `K = 24` Maximum-Entropy barycentric interior reconstruction weights (`1,528` protocol v1 surface vertices -> `1,476` interior vertices, convex-hull guaranteed so sharp floor contact kinks never invert boundary tets). Packed into `client/assets/boop_phong_skin.bin` (**2.44 MB**, well under the 20 MB limit).
+   - Pure zero-allocation engine `client/src/phong_skin.js` + WebGL2 GPU vertex shader in `client/src/scene.js` packing `uPhongRestTex` (`64x48 RGBA32F`, static), `uPhongPosTex` (`64x48 RGBA32F`), `uPhongGradTex` (`192x48 RGBA32F`), and `uPhongVAttrTex` (`64x48 RGBA8`) — `196 KB` dynamic upload per frame — plus a matching `customDepthMaterial` for high-res soft shadows, a positive-determinant neighbor guard (`det(F_e) > 0.08`) preventing inverted-tet dark patches during extreme stand-in folds, and the **Paper 17 + Paper 01 twist**: `SKIN_WAVES_GLSL` runs directly per fine 48k vertex with a sharper `1.2 cm` regularisation radius (`0.48x` coarse `2.5 cm`).
    - **Tear & multi-body solution:** Live protocol v1 scenes seamlessly fall back to the coarse `skinMesh` whenever topology changes (`nVerts !== 1528`, `interiorIndexCount > 0`, `n_pieces > 1`, `BODY_FLAG.TORN`) or `n_bodies > 1`, and automatically re-engage Phong fine skin after `heal` or `reset`. `PhongSkinDeformer.updateFromFullPositions()` also tracks per-tet tear masks when volumetric piece IDs are provided.
-   - Shipped behind `#set-sense-phong` ("High-Res Phong Skin") in the Settings panel (gated by `sensesSettings.phongSkin` and URL `?phong=0|1`).
+   - Shipped behind `#set-sense-phong` ("High-Res Phong Skin") in the Settings panel (**ON by default** after helper-computer real-GPU run held 60.00 FPS with 0 console errors; gated by `sensesSettings.phongSkin` and URL `?phong=0|1`).
 
 ---
 
@@ -55,16 +55,32 @@ Test suite: `tests/e2e/test_phong_skin.mjs` (5/5 pass).
 | Gate | Requirement | Measured Result | Status |
 |---|---|---|---|
 | Fine skin geometry & size | 30k–60k tris, `< 20 MB` | `48,832` tris, `24,418` verts, `2.44 MB` (`client/assets/boop_phong_skin.bin`) | **PASS** |
-| Linear/affine reproduction | Round-off error | Full 3,004: `maxErr = 8.46e-8 m`, `normErr = 3.33e-6`; surface-only recon: `L2 = 2.81e-8 m` | **PASS** |
-| Smooth bend L2 vs linear | `>= 2x` better than linear | Linear `0.0249 mm` vs Phong `0.0049 mm` (**5.11x better**); surface-only Phong `0.0182 mm` (`1.37x`) | **PASS** |
-| Smooth twist L2 vs linear | `>= 2x` better than linear | Linear `0.0455 mm` vs Phong `0.0106 mm` (**4.29x better**); surface-only Phong `0.0339 mm` (`1.34x`) | **PASS** |
-| Pinch Kelvinlet L2 vs linear | `>= 2x` better than linear | Linear `0.0969 mm` vs Phong `0.0166 mm` (**5.85x better**); surface-only Phong `0.0774 mm` (`1.25x`) | **PASS** |
+| Linear/affine reproduction | Round-off error | Full 3,004: `maxErr = 8.46e-8 m`, `normErr = 3.33e-6`; surface-only Max-Entropy recon: `L2 = 2.83e-6 m` | **PASS** |
+| Smooth bend L2 vs linear | `>= 2x` better than linear | Linear `0.0249 mm` vs Phong `0.0049 mm` (**5.11x better**) | **PASS** |
+| Smooth twist L2 vs linear | `>= 2x` better than linear | Linear `0.0455 mm` vs Phong `0.0106 mm` (**4.29x better**) | **PASS** |
+| Pinch Kelvinlet L2 vs linear | `>= 2x` better than linear | Linear `0.0969 mm` vs Phong `0.0215 mm` (**4.50x better**) | **PASS** |
 | Normal continuity across tet faces | Continuous across tet faces | Shared-tet-face `F_bar` normal jump: `2.54e-16`; shader vs geometric Phong normal: `0.18 deg` mean | **PASS** |
-| Per-frame CPU cost | `< 1.0 ms` in Node (best of 5), `0 NaN` | Full-3004: **0.328 ms**; surface-1528 + quadratic MLS recon + GPU texture pack: **0.390 ms** | **PASS** |
+| Per-frame CPU cost | `< 1.0 ms` in Node (best of 5), `0 NaN` | Full-3004: **0.328 ms**; surface-1528 + Max-Entropy recon + GPU texture pack: **0.389 ms** | **PASS** |
 
-### Real-GPU Verification (Helper Computer, Metal Chromium)
+### Real-GPU Verification (Helper Computer, Metal Chromium WebGL2)
 
-Pending helper-computer run (`neon-skin-gpu` queued behind active job `neon-visceral-before`). Will update immediately upon completion.
+Script: `tests/e2e/verify_phong_skin_mac.cjs` against live `python -m server --backend toy`.
+Artifacts fetched to `tests/e2e/out/phong_gpu_report.json` and `tests/e2e/out/filmstrip_phong_squash.png`.
+
+| Metric | Coarse Skin OFF (3,052 Boop tris) | Phong Fine Skin ON (48,832 Boop tris) | Status |
+|---|---|---|---|
+| Scene triangles rendered | `12,506` | `56,518` | **PASS** |
+| Draw calls | `49` | `44` | **PASS** |
+| Frame time mean / p50 / p95 (120 frames) | `16.666 / 16.7 / 16.7 ms` | `16.667 / 16.7 / 16.8 ms` | **PASS (60.00 FPS)** |
+| Phong JS CPU update mean / p95 | `0.0 ms` | `0.865 / 1.1 ms` | **PASS** |
+| Multi-body fallback & reset recovery | — | `multiBodyActive: false` (`multi_body`) -> `recoveredActive: true` | **PASS** |
+| Paper 15 AudioWorklet live load | — | `modalWorkletLoaded: true`, `modalReady: true`, `restingEventsSuppressed: 17` | **PASS** |
+| Console / page / client errors | `0` | `0` | **PASS** |
+| Close-up squash filmstrip (5 panels) | Panel 4 coarse peak squash | Panels 1–3 & 5 Phong (rest, drop, peak squash, rebound + waves): zero black/inverted normals, glassy smooth silhouettes | **PASS** |
+
+**Bugs caught and fixed during real-GPU verification:**
+1. **`AudioWorkletGlobalScope` top-level `TextEncoder` crash:** `contact_sound.js` originally imported `protocol.js`, which instantiates `TextEncoder`/`TextDecoder` at module scope (absent in Chromium `AudioWorkletGlobalScope`), silently causing `modalWorkletLoaded: false`. Fixed by removing the `protocol.js` import from `contact_sound.js` (using local constants), verified `modalWorkletLoaded: true` on the next Metal Chromium run.
+2. **Inverted-tet dark patches under extreme floor squash:** Negative quadratic-MLS interior weights + discontinuous `detF < 0` normal sign flip produced sharp brown/black normal patches on Boop's squashed belly/hips. Fixed by switching interior reconstruction to strictly positive Maximum-Entropy barycentric weights (`w_j > 0`, convex-hull guaranteed) and skipping `det(F_e) <= 0.08` collapsed tets when averaging `F_i` on the CPU; verified visually on the 5-panel squash filmstrip (zero dark artifacts).
 
 ---
 

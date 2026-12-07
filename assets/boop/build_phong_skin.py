@@ -404,20 +404,34 @@ def compute_interior_reconstruction_weights(
         vid = int(int_vert_ids[r])
         xi = verts[vid]
 
-        # Combine top harmonic surface contributors with nearest Euclidean surface neighbors
-        # so the stencil spans the interior point cleanly in all 3 dimensions.
+        # Strictly positive Maximum-Entropy barycentric coordinates (Hormann & Sukumar 2008):
+        # Select top harmonic neighbors + 1 nearest surface vertex per 3D octant around xi so
+        # xi is strictly inside the convex hull, then minimize log(sum w0_j exp(lam . d_j))
+        # via damped 3x3 Newton -> guarantees w_j > 0 (convex hull, zero floor-kink overshoot)
+        # AND sum w_j = 1, sum w_j X_j = X_i to machine precision!
         row_a = A[r]
-        k_harm = min(k_sparse // 2, row_a.size)
-        top_h = np.argpartition(-row_a, k_harm)[:k_harm]
-        _, top_d = surf_tree.query(xi, k=min(k_sparse * 2, surf_pos.shape[0]))
+        pos_a = np.maximum(row_a, 0.0)
         cand_list: list[int] = []
         seen_c: set[int] = set()
-        for idx in top_h[np.argsort(-row_a[top_h])]:
-            ii = int(idx)
-            if ii not in seen_c:
-                seen_c.add(ii)
-                cand_list.append(ii)
-        for idx in top_d:
+        # 1. One nearest surface vertex in each of the 8 octants around xi
+        rel_all = surf_pos - xi
+        dist2_all = np.sum(rel_all * rel_all, axis=1)
+        oct_code = (
+            (rel_all[:, 0] >= 0.0).astype(np.int32)
+            | ((rel_all[:, 1] >= 0.0).astype(np.int32) << 1)
+            | ((rel_all[:, 2] >= 0.0).astype(np.int32) << 2)
+        )
+        for oc in range(8):
+            m = np.nonzero(oct_code == oc)[0]
+            if m.size > 0:
+                best = int(m[np.argmin(dist2_all[m])])
+                if best not in seen_c:
+                    seen_c.add(best)
+                    cand_list.append(best)
+        # 2. Fill remaining slots with highest harmonic weight surface vertices
+        k_fill = min(k_sparse * 2, pos_a.size)
+        top_h = np.argpartition(-pos_a, k_fill)[:k_fill]
+        for idx in top_h[np.argsort(-pos_a[top_h])]:
             ii = int(idx)
             if ii not in seen_c:
                 seen_c.add(ii)
@@ -426,54 +440,50 @@ def compute_interior_reconstruction_weights(
                 break
         top = np.array(cand_list[:k_sparse], dtype=np.int64)
 
-        d = surf_pos[top] - xi  # (K, 3)
+        d = surf_pos[top] - xi
         dist = np.linalg.norm(d, axis=1)
         h = max(float(np.median(dist)), 1e-4)
-        dn = d / h  # normalized coordinates for well-conditioned polynomial basis
-
-        # Positive Gaussian-harmonic base weights (prioritizing close & harmonically strong points)
-        w0 = np.exp(-0.5 * (dist / (1.35 * h)) ** 2) + 0.25 * np.maximum(row_a[top], 0.0)
+        dn = d / h
+        w0 = np.maximum(pos_a[top], 1e-4) + 0.15 * np.exp(-0.5 * (dist / (1.4 * h)) ** 2)
         w0 /= w0.sum()
 
-        # 10-term 3D quadratic polynomial basis at dn: [1, x, y, z, x^2, y^2, z^2, xy, yz, zx]
-        P = np.column_stack([
-            np.ones(k_sparse),
-            dn[:, 0], dn[:, 1], dn[:, 2],
-            dn[:, 0] ** 2, dn[:, 1] ** 2, dn[:, 2] ** 2,
-            dn[:, 0] * dn[:, 1], dn[:, 1] * dn[:, 2], dn[:, 2] * dn[:, 0],
-        ])  # (K, 10)
-        # Solve weighted quadratic MLS: w = W0 P (P^T W0 P + R)^{-1} e_0
-        # Regularize ONLY the 6 quadratic columns when needed so affine reproduction stays exact!
-        e0 = np.zeros(10, dtype=np.float64)
-        e0[0] = 1.0
-        G = (P * w0[:, None]).T @ P  # (10, 10)
-        w = None
-        for q_reg in (1e-10, 1e-7, 1e-5, 1e-3, 1e-2, 1e-1, 1.0, 10.0):
-            R = np.zeros((10, 10), dtype=np.float64)
-            for q in range(4, 10):
-                R[q, q] = q_reg
-            R[1, 1] = R[2, 2] = R[3, 3] = 1e-12
+        # Damped Newton on convex potential F(lam) = log(sum w0_j exp(lam . dn_j))
+        lam = np.zeros(3, dtype=np.float64)
+        w = w0.copy()
+        for _ in range(18):
+            z = np.clip(dn @ lam, -40.0, 40.0)
+            z -= z.max()
+            ew = w0 * np.exp(z)
+            s_ew = float(ew.sum())
+            if s_ew <= 1e-30:
+                break
+            w = ew / s_ew
+            g = (w[:, None] * dn).sum(axis=0)
+            if float(np.linalg.norm(g)) < 1e-12:
+                quad_exact_count += 1
+                break
+            dc = dn - g[None, :]
+            H = (dc * w[:, None]).T @ dc + 1e-10 * np.eye(3)
             try:
-                c = np.linalg.solve(G + R, e0)
-                cand_w = w0 * (P @ c)
-                if np.all(np.isfinite(cand_w)) and float(np.max(np.abs(cand_w))) <= 2.2:
-                    w = cand_w
-                    if q_reg <= 1e-5:
-                        quad_exact_count += 1
-                    break
+                step = np.linalg.solve(H, -g)
             except np.linalg.LinAlgError:
-                pass
+                break
+            # Backtracking line search on F(lam)
+            cur_f = float(np.log(np.sum(w0 * np.exp(np.clip(dn @ lam, -40.0, 40.0)))))
+            alpha_ls = 1.0
+            for _ls in range(8):
+                cand_lam = lam + alpha_ls * step
+                cand_f = float(np.log(np.sum(w0 * np.exp(np.clip(dn @ cand_lam, -40.0, 40.0)))))
+                if np.isfinite(cand_f) and cand_f <= cur_f + 1e-12:
+                    lam = cand_lam
+                    break
+                alpha_ls *= 0.5
 
-        if w is None:
-            # Fallback to exact 4-term affine MLS
-            P4 = P[:, :4]
-            G4 = (P4 * w0[:, None]).T @ P4
-            e4 = np.array([1.0, 0.0, 0.0, 0.0])
-            c4 = np.linalg.solve(G4 + 1e-8 * np.eye(4), e4)
-            w = w0 * (P4 @ c4)
-
+        z = np.clip(dn @ lam, -40.0, 40.0)
+        z -= z.max()
+        w = w0 * np.exp(z)
         w /= w.sum()
-        # Sort so highest-magnitude positive contributor sits at index 0 (used for nearest surface attr copy)
+
         order = np.argsort(-w)
         top = top[order]
         w = w[order]

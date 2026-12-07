@@ -7,7 +7,7 @@
 export const TOOL_LABELS = Object.freeze({
   grab: "Grab",
   poke: "Poke",
-  pin: "Pin",
+  pin: "Nail",
   ball: "Ball",
   crate: "Crate",
   bowling_ball: "Bowling",
@@ -520,6 +520,11 @@ export class HudController {
       this.toolHintPill.textContent = this._isCoarsePointer
         ? "Tap Boop to throw, or drag to fling"
         : "Click Boop to throw, or drag to fling";
+      this.toolHintPill.classList.remove("hidden");
+    } else if (this.activeToolId === 2) {
+      this.toolHintPill.textContent = this._isCoarsePointer
+        ? "Tap Boop to nail in place — yank hard to rip it out"
+        : "Click Boop to nail in place — grab & yank hard to rip it out";
       this.toolHintPill.classList.remove("hidden");
     } else {
       this.toolHintPill.classList.add("hidden");

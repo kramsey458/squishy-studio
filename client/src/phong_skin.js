@@ -173,6 +173,7 @@ export class PhongSkinDeformer {
     this.fullPos.set(asset.restVerts);
 
     this.tetF = new Float32Array(this.nTets * 9);
+    this.tetValid = new Uint8Array(this.nTets);
     this.vertF = new Float32Array(this.nVerts * 9);
     this.tetTorn = new Uint8Array(this.nTets);
     this.tornTetCount = 0;
@@ -323,18 +324,26 @@ export class PhongSkinDeformer {
       let f21 = ds20 * m01 + ds21 * m11 + ds22 * m21;
       let f22 = ds20 * m02 + ds21 * m12 + ds22 * m22;
 
-      // Stability guard for severely collapsed/inverted tets (e.g., extreme stand-in backend folds):
-      // Normal physical deformations (including bend, twist, Kelvinlet, linear maps) satisfy
-      // det(F) > 0.08 and ||F||_F < 4.5 and pass through 100% untouched.
+      // Stability guard for severely collapsed/inverted tets (e.g., extreme floor folds):
+      // Normal physical deformations satisfy det(F) > 0.08 and ||F||_F < 4.5 and pass untouched.
+      const detF =
+        f00 * (f11 * f22 - f12 * f21) -
+        f01 * (f10 * f22 - f12 * f20) +
+        f02 * (f10 * f21 - f11 * f20);
       const norm2 =
         f00 * f00 + f01 * f01 + f02 * f02 +
         f10 * f10 + f11 * f11 + f12 * f12 +
         f20 * f20 + f21 * f21 + f22 * f22;
-      if (norm2 > 20.25) {
-        const sc = 4.5 / Math.sqrt(norm2);
-        f00 *= sc; f01 *= sc; f02 *= sc;
-        f10 *= sc; f11 *= sc; f12 *= sc;
-        f20 *= sc; f21 *= sc; f22 *= sc;
+      if (detF > 0.08 && norm2 <= 20.25) {
+        this.tetValid[t] = 1;
+      } else {
+        this.tetValid[t] = 0;
+        if (norm2 > 20.25) {
+          const sc = 4.5 / Math.sqrt(norm2);
+          f00 *= sc; f01 *= sc; f02 *= sc;
+          f10 *= sc; f11 *= sc; f12 *= sc;
+          f20 *= sc; f21 *= sc; f22 *= sc;
+        }
       }
 
       tetF[m]     = f00;
@@ -349,9 +358,12 @@ export class PhongSkinDeformer {
     }
 
     // 2. Weighted cell-to-vertex gradient average F_i = sum_e w_{i,e} F_e (3,004 verts)
+    // If any incident tet is inverted/collapsed (tetValid == 0), smoothly exclude it and
+    // renormalize over healthy positive-det neighbors so normals never invert or turn black.
     const rowPtr = this.asset.wRowPtr;
     const wTet = this.asset.wTetIds;
     const wVal = this.asset.wVals;
+    const tetValid = this.tetValid;
     const posTex = this.posTexData;
     const gradTex = this.gradTexData;
 
@@ -361,10 +373,16 @@ export class PhongSkinDeformer {
       let f00 = 0, f01 = 0, f02 = 0;
       let f10 = 0, f11 = 0, f12 = 0;
       let f20 = 0, f21 = 0, f22 = 0;
+      let allValid = 1;
 
       for (let k = start; k < end; k++) {
+        const tid = wTet[k];
+        if (tetValid[tid] === 0) {
+          allValid = 0;
+          break;
+        }
         const w = wVal[k];
-        const m = wTet[k] * 9;
+        const m = tid * 9;
         f00 += w * tetF[m];
         f01 += w * tetF[m + 1];
         f02 += w * tetF[m + 2];
@@ -374,6 +392,40 @@ export class PhongSkinDeformer {
         f20 += w * tetF[m + 6];
         f21 += w * tetF[m + 7];
         f22 += w * tetF[m + 8];
+      }
+
+      if (allValid === 0) {
+        // Fallback pass: average only healthy positive-det neighbor tets with nonnegative weights
+        f00 = f01 = f02 = f10 = f11 = f12 = f20 = f21 = f22 = 0;
+        let wSum = 0;
+        for (let k = start; k < end; k++) {
+          const tid = wTet[k];
+          if (tetValid[tid] === 0) continue;
+          const w = wVal[k] > 0 ? wVal[k] : 0;
+          if (w === 0) continue;
+          const m = tid * 9;
+          f00 += w * tetF[m];
+          f01 += w * tetF[m + 1];
+          f02 += w * tetF[m + 2];
+          f10 += w * tetF[m + 3];
+          f11 += w * tetF[m + 4];
+          f12 += w * tetF[m + 5];
+          f20 += w * tetF[m + 6];
+          f21 += w * tetF[m + 7];
+          f22 += w * tetF[m + 8];
+          wSum += w;
+        }
+        if (wSum > 1e-5) {
+          const inv = 1.0 / wSum;
+          f00 *= inv; f01 *= inv; f02 *= inv;
+          f10 *= inv; f11 *= inv; f12 *= inv;
+          f20 *= inv; f21 *= inv; f22 *= inv;
+        } else {
+          // Extreme total collapse fallback: identity gradient (safe linear positions + smooth rest normals)
+          f00 = 1; f01 = 0; f02 = 0;
+          f10 = 0; f11 = 1; f12 = 0;
+          f20 = 0; f21 = 0; f22 = 1;
+        }
       }
 
       const vf = v * 9;
@@ -746,14 +798,13 @@ void evalPhongSkin(
     b2 * (F2 * (restP - X2)) +
     b3 * (F3 * (restP - X3));
   // C0-continuous interpolated vertex gradient F_bar -> exact cofactor normal transform
-  // Guard negative determinant on inverted stand-in tets so normals never flip black.
+  // Positive-det guard on CPU ensures F_bar stays orientation-preserving without any sign-flip seam!
   mat3 Fbar = b0 * F0 + b1 * F1 + b2 * F2 + b3 * F3;
   vec3 c0 = cross(Fbar[1], Fbar[2]);
   vec3 c1 = cross(Fbar[2], Fbar[0]);
   vec3 c2 = cross(Fbar[0], Fbar[1]);
-  float detF = dot(Fbar[0], c0);
   mat3 cofF = mat3(c0, c1, c2);
-  vec3 nDef = (detF < 0.0 ? -1.0 : 1.0) * (cofF * restN);
+  vec3 nDef = cofF * restN;
   float nLen = length(nDef);
   outNorm = nLen > 1e-4 ? (nDef / nLen) : restN;
 

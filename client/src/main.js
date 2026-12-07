@@ -10,6 +10,7 @@
 
 import { AudioManager, runOfflineAudioRenderTest } from "./audio.js";
 import { ConnectionManager } from "./connection.js";
+import { mountEconomyHud } from "./economy_hud.js";
 import {
   SENSES_STORAGE_KEY,
   createDefaultSensesSettings,
@@ -337,6 +338,8 @@ state.onEvent = (ev, snap) => {
     hud.showToast("Physics recovered");
   }
 };
+
+mountEconomyHud({ connection, state, scene: studioScene, hud }); // force economy (docs/GAME.md)
 
 inputCtrl = new InputController({
   canvas,

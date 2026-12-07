@@ -227,6 +227,71 @@ async function stepAndWait(page, frames) {
       path.join(OUT_DIR, `filmstrip_bowling8_${TAG}.png`)
     );
 
+    // 3) Physical Nail pinned + stretched taut + rip-out pop (when tag === "after")
+    if (TAG === "after") {
+      await page.evaluate(async () => {
+        const p1 = window.__squishy.sendCommand({ cmd: "reset" });
+        const p2 = window.__squishy.sendCommand({ cmd: "set_preset", preset: 1 });
+        const p3 = window.__squishy.sendCommand({
+          cmd: "test_place",
+          body: 0,
+          pos: [0.0, 0.36, 0.0],
+          vel: [0.0, 0.0, 0.0],
+          rest: true,
+        });
+        const p4 = window.__squishy.sendCommand({ cmd: "test_step", frames: 1 });
+        await Promise.all([p1, p2, p3, p4]);
+      });
+      await page.evaluate(
+        () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+      );
+      const bNail = await page.evaluate(() => window.__squishy.getBodyScreenBounds(0));
+      const nailTiles = [];
+      const nailLabels = [];
+      if (bNail && bNail.parts && bNail.parts.arm_l && bNail.parts.leg_r) {
+        // Select Nail tool (key E / id 2) and click Boop's left hand to nail it in mid-air
+        await page.keyboard.press("e");
+        const hx = bNail.parts.arm_l.x;
+        const hy = bNail.parts.arm_l.y;
+        await page.mouse.move(hx, hy);
+        await page.mouse.down();
+        await stepAndWait(page, 2);
+        await page.mouse.up();
+        await stepAndWait(page, 18); // hang from nail!
+        nailTiles.push((await page.screenshot({ type: "png" })).toString("base64"));
+        nailLabels.push("after nail: hanging from hand");
+
+        // Switch to Grab (key Q / id 0), grab opposite leg and yank hard to stretch taut & rip out!
+        await page.keyboard.press("q");
+        const bHang = await page.evaluate(() => window.__squishy.getBodyScreenBounds(0));
+        const fx = (bHang && bHang.parts && bHang.parts.leg_r ? bHang.parts.leg_r.x : bNail.cx - 40);
+        const fy = (bHang && bHang.parts && bHang.parts.leg_r ? bHang.parts.leg_r.y : bNail.cy + 50);
+        await page.mouse.move(fx, fy);
+        await page.mouse.down();
+        await stepAndWait(page, 2);
+        const pulls = [
+          [fx - 70, fy + 25, 4, "yanking taut (amber)"],
+          [fx - 135, fy + 45, 5, "max tension (crimson!)"],
+          [fx - 200, fy + 65, 5, "nail load peak"],
+          [fx - 260, fy + 80, 6, "RIP-OUT POP + recoil!"],
+          [fx - 260, fy + 80, 8, "snapped free!"],
+        ];
+        for (const [px, py, df, lab] of pulls) {
+          await page.mouse.move(Math.max(12, px), Math.min(388, py));
+          await stepAndWait(page, df);
+          nailTiles.push((await page.screenshot({ type: "png" })).toString("base64"));
+          nailLabels.push(lab);
+        }
+        await page.mouse.up();
+        await stitchStrip(
+          page,
+          nailTiles,
+          nailLabels,
+          path.join(OUT_DIR, `filmstrip_nail_${TAG}.png`)
+        );
+      }
+    }
+
     fs.writeFileSync(
       path.join(OUT_DIR, `filmstrip_${TAG}.json`),
       JSON.stringify({ tag: TAG, errors }, null, 2)

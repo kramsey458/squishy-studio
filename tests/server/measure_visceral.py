@@ -451,7 +451,8 @@ def _measure_poke(preset: int, cursor_speed: float, rm: dict[str, Any]) -> dict[
     max_com_speed = 0.0
     max_deform_pct = 0.0
     max_limb_m = 0.0
-    for f in range(5, 65):
+    # Measure peak poke response over the 0.35 s impact window (before any slow post-poke floor tip-over)
+    for f in range(5, 26):
         sim_t += dt_tick
         tb.step(sub, dt, f, sim_t, busy_cb=lambda _d, _m: None)
         b = tb._bodies[0]
@@ -702,6 +703,57 @@ def _measure_tick_cost(n_ticks: int = 240) -> dict[str, float]:
     }
 
 
+def _measure_pure_ring(preset: int, rm: dict[str, Any]) -> dict[str, float]:
+    """Zero-g symmetric axial squash impulse -> pure material ring time & fundamental frequency."""
+    tb = _make_backend(preset)
+    tb.apply_command("set_sandbox", {"on": True}, frame=0, busy_cb=lambda _d, _m: None)
+    tb.apply_command("set_gravity", {"mode": "zero"}, frame=0, busy_cb=lambda _d, _m: None)
+    tb.apply_command(
+        "test_place",
+        {"body": 0, "pos": [0.0, 0.72, 0.0], "vel": [0.0, 0.0, 0.0], "rest": True},
+        frame=0,
+        busy_cb=lambda _d, _m: None,
+    )
+    asset = tb._require_asset()
+    com_y = float(asset.Wm_norm_T[-1] @ tb._bodies[0].pos[:, 1])
+    tb._bodies[0].vel[:, 1] = -(tb._bodies[0].pos[:, 1] - com_y) * 24.0
+    dt = tb.capabilities().dt
+    sub = tb.capabilities().substeps_per_frame
+    dt_tick = dt * sub
+    hs: list[float] = []
+    ws: list[float] = []
+    rmss: list[float] = []
+    for f in range(1, 200):
+        tb.step(sub, dt, f, f * dt_tick, busy_cb=lambda _d, _m: None)
+        ext, rms = _local_extents(tb._bodies[0].pos, rm)
+        hs.append(float(ext[1]))
+        ws.append(float(ext[0]))
+        rmss.append(rms)
+    hs_a = np.asarray(hs, dtype=np.float64)
+    ws_a = np.asarray(ws, dtype=np.float64)
+    rmss_a = np.asarray(rmss, dtype=np.float64)
+    pk = float(rmss_a.max())
+    pki = int(np.argmax(rmss_a))
+    above = np.nonzero(rmss_a[pki:] >= 0.10 * pk)[0]
+    ring_s = float(above[-1] * dt_tick) if len(above) > 0 else 0.0
+    sig = hs_a[pki:] - float(rm["span"][1])
+    if len(sig) >= 12:
+        spec = np.abs(np.fft.rfft(sig * np.hanning(len(sig)), n=1024))
+        freqs = np.fft.rfftfreq(1024, d=dt_tick)
+        band = (freqs >= 1.5) & (freqs <= 20.0)
+        dom_hz = float(freqs[band][int(np.argmax(spec[band]))]) if np.any(band) else 0.0
+    else:
+        dom_hz = 0.0
+    comp_pct = max(0.0, (float(rm["span"][1]) - float(hs_a.min())) / float(rm["span"][1]) * 100.0)
+    bulge_pct = max(0.0, (float(ws_a.max()) - float(rm["span"][0])) / float(rm["span"][0]) * 100.0)
+    return {
+        "comp_pct": round(float(comp_pct), 1),
+        "bulge_pct": round(float(bulge_pct), 1),
+        "ring_s": round(float(ring_s), 2),
+        "freq_hz": round(float(dom_hz), 2),
+    }
+
+
 def run_all() -> dict[str, Any]:
     rm = _rest_metrics()
     report: dict[str, Any] = {
@@ -711,6 +763,7 @@ def run_all() -> dict[str, Any]:
     }
     for pid, pname in PRESET_NAMES.items():
         report["presets"][pname] = {
+            "pure_ring": _measure_pure_ring(pid, rm),
             "wall_6": _measure_wall_hit(pid, 6.0, rm),
             "wall_10": _measure_wall_hit(pid, 10.0, rm),
             "drop_1_2": _measure_drop(pid, rm),
@@ -727,6 +780,11 @@ def run_all() -> dict[str, Any]:
 def _print_summary(rep: dict[str, Any]) -> None:
     tc = rep["tick_cost"]
     print(f"Tick cost (CPython, 5 substeps): mean={tc['mean_ms']} ms, p50={tc['p50_ms']} ms, p95={tc['p95_ms']} ms")
+    print("\n--- Pure Material Ring (zero-g axial squash impulse) ---")
+    print(f"{'Preset':<8} {'Comp%':>6} {'Bulge%':>7} {'Ring(s)':>8} {'Freq(Hz)':>9}")
+    for pname, d in rep["presets"].items():
+        pr = d["pure_ring"]
+        print(f"{pname:<8} {pr['comp_pct']:>6.1f} {pr['bulge_pct']:>7.1f} {pr['ring_s']:>8.2f} {pr['freq_hz']:>9.2f}")
     print("\n--- Wall Hit 10 m/s (body-local frame) ---")
     print(f"{'Preset':<8} {'Comp%':>6} {'Bulge%':>7} {'Ring(s)':>8} {'Freq(Hz)':>9} {'Limb(mm)':>9} {'Reb':>5} {'MaxV':>6} {'WaveLag':>8}")
     for pname, d in rep["presets"].items():

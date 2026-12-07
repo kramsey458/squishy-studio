@@ -68,7 +68,7 @@ export function createDefaultSensesSettings() {
     mind: true,
     strainWrinkles: true,
     skinWaves: true,
-    phongSkin: false,
+    phongSkin: true,
   };
 }
 

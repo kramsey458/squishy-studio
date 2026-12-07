@@ -854,7 +854,7 @@ export class StudioScene {
     this.sensesEffective = {
       strainWrinkles: true,
       skinWaves: true,
-      phongSkin: false,
+      phongSkin: true,
     };
     this._pendingMindOut = null;
     this._lastSimTime = 0;

@@ -608,3 +608,111 @@ path.
   `runs/BENCH_ACTIVE` exists and its modification time is refreshed at least
   every 60 s. A file older than 5 minutes is stale. While it is fresh, nobody
   starts a browser, a test run or another heavy job.
+
+## 6. Additions for the force economy (additive, version 1)
+
+The force economy (`docs/GAME.md`, `server/economy.py`) adds one event type,
+one `SCENE` field, two commands and one `REPLY` error. All are additive: the
+protocol version stays 1, and a client that does not know them ignores them
+(§1.5). The server owns the money, as it owns the unlocks (§2.6).
+
+### 6.1 Event type 12 `reward`
+
+One act of force earned money. The server sends it in the `SNAPSHOT` of the
+tick that closed the act. A hit closes at most `hit_window_s` (0.1 s) after its
+first contact.
+
+| Field | Value |
+|---|---|
+| `body` | the body that earned it |
+| `a` | bits 0..15: reasons (table below). Bits 16..23: hits in the combo (0..255). Bits 24..31: freshness, 0..255, 255 = full pay (the same act again pays less). Read it unsigned. |
+| `b` | money after this reward, in cents (u32) |
+| `pos` | where: the impulse-weighted contact point of a hit, else the body centre |
+| `vec` | a hit or a push: (impulse N·s, closing speed m/s, energy J). A stretch: (peak stretch over the tear limit, 0, strain energy J or 0). A tear: (new area m², 0, 0). A flight: (0, 0, 0). |
+| `magnitude` | the money of this reward, in dollars (f32; the server's ledger keeps whole cents) |
+| `param` | force in N (0 for a stretch, a tear or a flight) |
+
+Reasons (`a` bits 0..15):
+
+| Bit | Name | Meaning |
+|---|---|---|
+| 0 | `HIT` | a contact with a party (a room plane, a prop, another body) |
+| 1 | `PUSH` | a push with no contact party (poke, a velocity change by a tool) |
+| 2 | `STRETCH` | a stretch that ended |
+| 3 | `TEAR` | new surface from a tear |
+| 4 | `NEW_WAY` | a first: a way found, a combination or a challenge (pays once) |
+| 5 | `RECORD` | a personal record was beaten |
+| 6 | `COMBO` | part of a combo (hits less than 0.6 s apart) |
+| 7 | `AIR` | after a flight. Without `HIT`, `PUSH`, `STRETCH` or `TEAR`: a flight ended (a record or a challenge) |
+| 8 | `TIRED` | freshness under 0.5: this act was done many times lately |
+| 9 | `IDLE` | the player gave no input for long, so the pay is lower |
+| 10..15 | — | reserved, 0 |
+
+Events of type 12 never change the physics. Sound, particles and the face
+ignore them.
+
+### 6.2 `SCENE.economy`
+
+```json
+"economy": {
+  "version": 1, "active": true, "currency": "$",
+  "money_cents": 1240, "earned_cents": 5240,
+  "next": 5,
+  "shop": [{"id": 5, "name": "bowling_ball", "tier": 2, "category": "toy",
+            "price": 40, "hint": "Throw a heavy bowling ball.", "icon": "bowling",
+            "owned": false, "available": true}],
+  "records": {"force_n": 4422.66, "speed_ms": 11.43},
+  "record_units": {"force_n": "N", "speed_ms": "m/s"},
+  "discoveries": {"found": [{"key": "hit:wall:head", "name": "Head vs a wall"}], "total": 106},
+  "challenges": [{"key": "feat:flight_2", "name": "Keep Boop off the ground for 2 s", "done": false}],
+  "restored": true,
+  "save": {"format": "squishy-economy", "v": 1, "...": "§6.4"}
+}
+```
+
+- `active` is false in Sandbox: nothing pays, nothing is recorded.
+- `shop` holds every entry in price order, the free ones too. `category` is
+  `tool`, `toy` or `law` (later also `material`, `room`, `cosmetic`). An entry
+  with `available: false` is planned: it shows on the ladder and cannot be
+  bought yet.
+- `next` is the id of the cheapest entry not owned and available, or null.
+- A `SCENE` comes after each purchase, restore or new discovery. A change of
+  records only comes at most every 2 s of game time.
+
+### 6.3 Commands
+
+| `cmd` | Arguments | Effect |
+|---|---|---|
+| `buy` | `tool` (id) | Buy a shop entry with money. On success: `REPLY` `ok` with `result` `{"tool", "price", "money_cents"}`, an `unlock` event (type 7) and a `SCENE` with the new `unlocked_tools`. An entry already owned: `ok` with `{"owned": true}` and no charge. Too little money: error `funds`, `result` `{"tool", "price", "money_cents"}`. An unknown id or a planned entry: error `range`. |
+| `restore_economy` | `save` (object, §6.4), `replace` (bool, default false) | Give back a saved economy. Without `replace`: the first call of a server run adds the save to what this run has earned (money adds, records take the larger, lists join); a later call is `ok` with `{"applied": false}`. With `replace` (an import): money, records and discoveries are replaced at any time. A bought thing is never taken away: `owned` is always joined. A save that is not an object, of another `format` or with a bad `v`: error `range`. |
+
+`restore_unlocks` (§3.2) now joins its list to the current unlocks, so a
+restore that comes after a purchase keeps the bought tool.
+
+New `REPLY` error: `funds` (not enough money for `buy`).
+
+### 6.4 The save
+
+The save is a small JSON object. The server sends it in `SCENE.economy.save`.
+The client keeps it (`localStorage` key `squishy_economy_v1`, the one before a
+loss in `squishy_economy_v1_backup`) and gives it back with `restore_economy`
+after each `HELLO`.
+
+```json
+{"format": "squishy-economy", "v": 1,
+ "money_cents": 1240, "earned_cents": 5240, "spent_cents": 4000,
+ "owned": [5], "records": {"force_n": 4422.66},
+ "discoveries": ["hit:wall:head", "ctx:air", "feat:force_2k"],
+ "buddy": {}}
+```
+
+- `v` only goes up. A load runs the migrations from `v` to the current
+  version, and a save is never written with a lower `v` than the one loaded.
+- A load never drops a field: a field it does not know is kept and written
+  back. `buddy` is the place for Boop's own state (mood, memory). The client
+  owns it, and the server only keeps it.
+- Discovery keys: `hit:<other>:<part>`, `ctx:<context>`,
+  `with:<other>:<context>` (two things together) and `feat:<challenge>`. A key
+  the client does not know shows as its key.
+- Export as text: `SQUISHY-SAVE-1 ` and then the base64 of the UTF-8 JSON. An
+  import also takes the plain JSON.

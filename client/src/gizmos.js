@@ -516,26 +516,30 @@ export class ToolCursorRig {
 
   _buildPinGizmo() {
     const g = new THREE.Group();
-    const headMat = new THREE.MeshBasicMaterial({ color: 0xe11d48, depthTest: false });
-    const pinMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc, depthTest: false });
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.012, 12, 10), headMat);
-    head.position.set(0.012, 0.018, 0.01);
+    const steelMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0, depthTest: false });
+    const headMat = new THREE.MeshBasicMaterial({ color: 0xef4444, depthTest: false });
+    const nailObj = new THREE.Group();
+    // Flat broad nail cap + steel head + tapered spike angled toward impact point
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.014, 0.004, 14), headMat);
+    cap.position.set(0, 0.026, 0);
+    cap.renderOrder = 22;
+    const head = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.011, 0.004, 14), steelMat);
+    head.position.set(0, 0.022, 0);
     head.renderOrder = 21;
-    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.007, 0.006, 12), headMat);
-    collar.position.set(0.007, 0.011, 0.006);
-    collar.rotation.z = -0.55;
-    collar.renderOrder = 21;
-    const needle = new THREE.Mesh(new THREE.ConeGeometry(0.003, 0.024, 8), pinMat);
-    needle.position.set(0.001, 0.002, 0);
-    needle.rotation.z = Math.PI - 0.55;
-    needle.renderOrder = 20;
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.0036, 0.0014, 0.028, 10), steelMat);
+    shaft.position.set(0, 0.009, 0);
+    shaft.renderOrder = 20;
+    nailObj.add(shaft, head, cap);
+    nailObj.rotation.z = -0.52;
+    nailObj.position.set(0.003, 0.003, 0.008);
+
     const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(0.018, 0.002, 8, 20),
-      new THREE.MeshBasicMaterial({ color: 0xfb7185, transparent: true, opacity: 0.75, depthTest: false })
+      new THREE.TorusGeometry(0.021, 0.0024, 8, 24),
+      new THREE.MeshBasicMaterial({ color: 0xfb7185, transparent: true, opacity: 0.85, depthTest: false })
     );
     ring.renderOrder = 19;
-    g.add(ring, needle, collar, head);
-    g.userData = { head, ring };
+    g.add(ring, nailObj);
+    g.userData = { nailObj, ring };
     this._reg(2, g);
   }
 
@@ -775,6 +779,11 @@ export class ToolCursorRig {
     } else if (toolId === 1) {
       const { dart } = activeGizmo.userData;
       dart.position.z = acting ? -0.008 : 0.016;
+    } else if (toolId === 2) {
+      const { nailObj, ring } = activeGizmo.userData;
+      // Plunge the nail inward when clicking to hammer it in
+      nailObj.position.set(acting ? 0.0 : 0.004, acting ? 0.0 : 0.004, acting ? -0.004 : 0.010);
+      ring.scale.setScalar(acting ? 0.78 : 1.0);
     } else if (toolId === 6) {
       const { cap, mat } = activeGizmo.userData;
       mat.opacity = acting ? 0.62 : 0.34;
@@ -822,6 +831,12 @@ export class MarkerPoolRig {
     this._geoVortexCore = new THREE.SphereGeometry(0.022, 12, 10);
     this._geoVortexRing = new THREE.TorusGeometry(0.068, 0.0042, 8, 26, Math.PI * 1.45);
     this._geoRayHalo = new THREE.SphereGeometry(0.032, 14, 10);
+    // Physical 3D Nail geometries (Goal 2)
+    this._geoNailHead = new THREE.CylinderGeometry(0.022, 0.020, 0.006, 16);
+    this._geoNailWasher = new THREE.TorusGeometry(0.021, 0.0036, 8, 20);
+    this._geoNailShaft = new THREE.CylinderGeometry(0.0048, 0.0018, 0.058, 10);
+    this._geoNailStressRing = new THREE.TorusGeometry(0.028, 0.0032, 8, 24);
+    this._geoNailPinch = new THREE.SphereGeometry(0.009, 10, 8);
   }
 
   _ensurePool(count) {
@@ -829,7 +844,62 @@ export class MarkerPoolRig {
       const root = new THREE.Group();
       root.visible = false;
 
-      // Tether visuals (PIN / GRAB / ANCHOR)
+      // Physical 3D Nail visuals (MARKER_KIND.PIN): steel head, crimson washer, tapered spike,
+      // taut strain band that shifts amber -> crimson and quivers under high pull load!
+      const nailGroup = new THREE.Group();
+      const nailBody = new THREE.Group();
+      const nailSteelMat = new THREE.MeshStandardMaterial({
+        color: 0xdbe4ee,
+        roughness: 0.24,
+        metalness: 0.82,
+      });
+      const nailWasherMat = new THREE.MeshStandardMaterial({
+        color: 0xe11d48,
+        roughness: 0.32,
+        metalness: 0.18,
+        emissive: 0x000000,
+        emissiveIntensity: 0.0,
+      });
+      // Nail axis runs along local +Y (head at +0.026, tip buried at -0.032)
+      const nailHead = new THREE.Mesh(this._geoNailHead, nailSteelMat);
+      nailHead.position.y = 0.026;
+      nailHead.castShadow = true;
+      const nailWasher = new THREE.Mesh(this._geoNailWasher, nailWasherMat);
+      nailWasher.rotation.x = Math.PI / 2;
+      nailWasher.position.y = 0.022;
+      const nailShaft = new THREE.Mesh(this._geoNailShaft, nailSteelMat);
+      nailShaft.position.y = -0.003;
+      nailShaft.castShadow = true;
+      nailBody.add(nailShaft, nailWasher, nailHead);
+      nailGroup.add(nailBody);
+
+      const nailStressMat = new THREE.MeshBasicMaterial({
+        color: 0xef4444,
+        transparent: true,
+        opacity: 0.0,
+        depthWrite: false,
+      });
+      const nailStressRing = new THREE.Mesh(this._geoNailStressRing, nailStressMat);
+      nailStressRing.rotation.x = Math.PI / 2;
+      nailStressRing.position.y = 0.024;
+      nailStressRing.visible = false;
+      nailBody.add(nailStressRing);
+
+      const nailCordMat = new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        roughness: 0.35,
+        emissive: 0xf59e0b,
+        emissiveIntensity: 0.25,
+      });
+      const nailCord = new THREE.Mesh(this._geoRod, nailCordMat);
+      nailCord.visible = false;
+      const nailPinch = new THREE.Mesh(this._geoNailPinch, nailCordMat);
+      nailPinch.visible = false;
+      nailGroup.add(nailCord, nailPinch);
+      nailGroup.visible = false;
+      root.add(nailGroup);
+
+      // Tether visuals (GRAB / ANCHOR)
       const tetherGroup = new THREE.Group();
       const matA = new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.3 });
       const matB = new THREE.MeshStandardMaterial({ color: 0x60a5fa, roughness: 0.3 });
@@ -941,6 +1011,14 @@ export class MarkerPoolRig {
       this.group.add(root);
       this.pool.push({
         root,
+        nailGroup,
+        nailBody,
+        nailWasherMat,
+        nailStressRing,
+        nailStressMat,
+        nailCord,
+        nailCordMat,
+        nailPinch,
         tetherGroup,
         sphereA,
         sphereB,
@@ -983,12 +1061,86 @@ export class MarkerPoolRig {
       }
       const m = markers[i];
       slot.root.visible = true;
+      slot.nailGroup.visible = false;
       slot.tetherGroup.visible = false;
       slot.fanGroup.visible = false;
       slot.vortexGroup.visible = false;
       slot.rayGroup.visible = false;
 
-      if (m.kind === MARKER_KIND.FAN) {
+      if (m.kind === MARKER_KIND.PIN) {
+        // Physical 3D Nail pinned at m.target, holding stretched flesh at m.point!
+        slot.nailGroup.visible = true;
+        _vA.set(m.point[0], m.point[1], m.point[2]); // flesh vertex
+        _vB.set(m.target[0], m.target[1], m.target[2]); // nail anchor
+        _vC.subVectors(_vA, _vB);
+        const stretch = _vC.length();
+        const load = Math.min(1.0, stretch / 0.16);
+
+        // Orient nail outward from nearest room surface when nailed near a wall/floor, else toward +Z
+        let nx = 0;
+        let ny = 0;
+        let nz = 1;
+        if (_vB.y < 0.09) {
+          nx = 0; ny = 1; nz = 0;
+        } else if (_vB.y > 1.41) {
+          nx = 0; ny = -1; nz = 0;
+        } else if (_vB.x < -1.11) {
+          nx = 1; ny = 0; nz = 0;
+        } else if (_vB.x > 1.11) {
+          nx = -1; ny = 0; nz = 0;
+        } else if (_vB.z < -0.71) {
+          nx = 0; ny = 0; nz = 1;
+        } else if (_vB.z > 0.71) {
+          nx = 0; ny = 0; nz = -1;
+        }
+        // Subtle taut tremor on the nail head as pull approaches the rip-out force limit
+        let jitterX = 0;
+        let jitterY = 0;
+        if (load > 0.35) {
+          const jAmp = (load - 0.35) * 0.0085;
+          jitterX = Math.sin(t * 58.0 + m.slot * 2.1) * jAmp;
+          jitterY = Math.cos(t * 64.0 + m.slot * 1.3) * jAmp;
+        }
+        slot.nailBody.position.set(_vB.x + jitterX, _vB.y + jitterY, _vB.z);
+        _vC.set(nx, ny, nz).normalize();
+        _quat.setFromUnitVectors(_up, _vC);
+        slot.nailBody.quaternion.copy(_quat);
+
+        // Shift washer & stress ring glow from calm crimson -> hot warning red under heavy load
+        if (load > 0.35) {
+          const hot = (load - 0.35) / 0.65;
+          slot.nailWasherMat.emissive.setHex(0xff2a2a);
+          slot.nailWasherMat.emissiveIntensity = 0.25 + hot * 1.1;
+          slot.nailStressRing.visible = true;
+          const pulse = 1.0 + hot * (0.35 + 0.25 * Math.sin(t * 24.0));
+          slot.nailStressRing.scale.setScalar(pulse);
+          slot.nailStressMat.opacity = 0.25 + hot * 0.65;
+        } else {
+          slot.nailWasherMat.emissiveIntensity = 0.0;
+          slot.nailStressRing.visible = false;
+        }
+
+        // Taut elastic strain cord between nail anchor and stretched flesh
+        _vC.subVectors(_vA, _vB);
+        if (stretch > 0.009) {
+          slot.nailCord.visible = true;
+          slot.nailPinch.visible = true;
+          slot.nailPinch.position.copy(_vA);
+          slot.nailCord.position.copy(_vB).addScaledVector(_vC, 0.5);
+          // Thins as it pulls taut, color shifts amber -> orange -> crimson!
+          const thick = Math.max(0.55, 1.35 - load * 0.72);
+          slot.nailCord.scale.set(thick, stretch, thick);
+          _quat.setFromUnitVectors(_up, _vC.normalize());
+          slot.nailCord.quaternion.copy(_quat);
+          const cordCol = load < 0.45 ? 0xf59e0b : load < 0.78 ? 0xf97316 : 0xef4444;
+          slot.nailCordMat.color.setHex(cordCol);
+          slot.nailCordMat.emissive.setHex(cordCol);
+          slot.nailCordMat.emissiveIntensity = 0.2 + load * 0.9;
+        } else {
+          slot.nailCord.visible = false;
+          slot.nailPinch.visible = false;
+        }
+      } else if (m.kind === MARKER_KIND.FAN) {
         slot.fanGroup.visible = true;
         slot.fanGroup.position.set(m.point[0], m.point[1], m.point[2]);
         _vC.set(m.target[0], m.target[1], m.target[2]);

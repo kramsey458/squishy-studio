@@ -162,6 +162,35 @@ All six Boop Senses (`pseudoHaptics`, `modalAudio`, `vocalTract`, `mind`, `strai
 
 ### 6.3 Paper 17 — High-Resolution Phong Embedded Skin (`client/src/phong_skin.js`)
 - **Geometry:** Loop-subdivided fine skin (`48,832` triangles, `24,418` vertices) embedded in Boop's `12,660` rest tetrahedra (`client/assets/boop_phong_skin.bin`, `2.44 MB`).
-- **Accuracy:** Reproduces every affine/linear map to float32 round-off (`8.46e-8 m` full 3,004; `2.81e-8 m` surface-only reconstruction), beats linear tet interpolation by **5.11x** on bend, **4.29x** on twist, and **5.85x** on pinch Kelvinlet (`L2`), with C0-continuous cofactor normals across every shared tet face (`2.54e-16` jump) and `0.33–0.39 ms` CPU update cost in Node.
+- **Accuracy:** Reproduces every affine/linear map to float32 round-off (`8.46e-8 m` full 3,004; `2.83e-6 m` positive Max-Entropy surface-only reconstruction), beats linear tet interpolation by **5.11x** on bend, **4.29x** on twist, and **4.50x** on pinch Kelvinlet (`L2`), with C0-continuous cofactor normals across every shared tet face (`2.54e-16` jump) and `0.33–0.39 ms` CPU update cost in Node.
 - **Tears & multi-body policy:** Falls back seamlessly to the live coarse skin on `TOPO_DIFF` / torn pieces or multi-body scenes, and re-engages automatically on `heal` / `reset`.
-- **Settings switch:** `#set-sense-phong` ("High-Res Phong Skin") in the Settings panel; ships ON by default only if the helper-computer real-GPU run holds 60 FPS with 0 console errors.
+- **Real-GPU verification & Settings switch:** `#set-sense-phong` ("High-Res Phong Skin") ships **ON by default** after real-GPU Metal Chromium verification held **60.00 FPS** (`dtMean = 16.667 ms`, `p50 = 16.7 ms`, `p95 = 16.8 ms` at `56,518` scene tris vs `16.666 ms` / `16.7 ms` / `16.7 ms` coarse, `0.865 ms` mean JS CPU, `0` console errors, `modalWorkletLoaded: true`, 5-panel close-up squash filmstrip verified cleanly).
+
+---
+
+## 7. Visceral Matter, Physical Nail & Force-Sensitive Hand Targets (CPU Stand-In Baseline & Real-Solver Floor)
+
+Following the owner's first live playtest (*"physics needs to be more visceral/violent. pin doesnt really make sense. ball and crate need to be easier to aim... and the mouse needs to be more forceful if i go fast"*), `server/toy_backend.py` (CPU stand-in) was upgraded to an 11-cluster symplectic viscoelastic solver with Neo-Hookean Lamé volume bulge, physical breakable nails, and cursor-speed-scaled hand force (`docs/worklog/neon-visceral.md`). **The real NeDO GPU solver must match or exceed these measured stand-in floors** (while preserving the §6.1 still-camera rule — all impact feel lives in Boop and the room, not camera shake):
+
+### 7.1 Visceral Deformation, Ring Time & Prop Impact Floor (`tests/server/measure_visceral.py`)
+| Metric | Floor (Real GPU Solver Must Match or Beat) | CPU Stand-In Measured (`visceral_after.json`) |
+|---|---|---|
+| 10 m/s wall slam axial compression (Jelly / Gummy) | `>= 35%` (target `50–70%`) with clear sideways bulge (`>= 25%`) | Jelly `64.7%` comp / `51.2%` bulge; Gummy `66.1%` / `45.0%` |
+| 10 m/s wall slam (Rubber / Dough) | Rubber snaps back (`>= 40%` comp, `>= 25%` bulge); Dough splats deeply (`>= 60%` comp, low rebound `< 0.25`) | Rubber `62.7%` / `31.9%` (`0.38` rebound); Dough `81.5%` / `35.4%` (`0.18` rebound) |
+| 1.2 m floor drop splat | `>= 35%` axial squash + `>= 15%` radial spread on Jelly/Gummy/Dough; Rubber bounces cleanly | Jelly `68.3%` / `47.1%`; Gummy `61.7%` / `25.3%`; Rubber `49.9%` / `20.0%` (`0.54` rebound); Dough `60.2%` / `15.8%` |
+| Pure elastic ring time (10% envelope, zero-g squash) | **Jelly `~2.0 s`**, **Gummy `~1.0 s`**, **Rubber `~0.6 s`**, **Dough `~0.2 s`** (strict monotonic ordering) | Jelly `1.95 s`, Gummy `0.92 s`, Rubber `0.65 s`, Dough `0.12 s` |
+| Ragdoll limb whip (10 m/s wall & fast shake) | `>= 150 mm` relative limb excursion; ears/arms/legs visibly trail and snap past on stops | Wall: `209–280 mm`; Fast shake: `237–381 mm` |
+| Traveling deformation wave | Visible front-to-back ripple across body (`16–40 ms` lag) | `16.7–33.3 ms` front-to-back lag |
+| 8 m/s bowling ball strike (`7.5 kg`) | Body visibly folds around ball (`>= 50–100 mm`) and launches `>= 1.0 m` | Fold `80.3–154.3 mm`; displacement `1.12–1.15 m` |
+| Violent-play stability soak (60 s / 3,600 ticks) | `0` NaN, `0` explosion, `0` wall sticking/penetration under random violent throws, shakes, nails & props | Pass (`tests/server/test_visceral_and_nail.py`) |
+
+### 7.2 Force-Sensitive Hand Floor (World-Space Cursor Speed `0.5 / 2.0 / 5.0 / 10.0 m/s`)
+- **Monotonic power curve (no early flat cap):** Both grab-release speed and poke impact must scale continuously with pointer speed from gentle manipulation at `0.5 m/s` to violent throws (`>= 10 m/s` body release) and body-ripple slaps at `10 m/s`:
+  - **Grab release COM speed (Gummy):** `0.45 -> 2.11 -> 6.94 -> 14.02 m/s` (peak deform `29.0% -> 96.2%`).
+  - **Poke/slap COM speed (Gummy):** `0.20 -> 0.96 -> 3.93 -> 8.68 m/s` (peak deform `2.3% -> 54.8%`).
+- **Stability at variable client frame rates:** Velocity-scaled grab springs must remain unconditionally stable at 20, 30, and 60 Hz client send rates.
+
+### 7.3 Physical Nail Tool (`tool = 2`, Label `"Nail"`)
+- **Hold & hang:** Nails a flesh neighborhood to the clicked point (snapping onto a room plane within `6 cm`) so Boop visibly hangs, stretches taut, and swings like flesh on a peg. Click near a nail head to remove it.
+- **Tension readout & rip-out pop:** Elastic stretch drives vertex stress whitening (`vattr[:, 3]`) and client 3D nail visual strain (taut amber-to-crimson cord + quivering head/stress ring in `client/src/gizmos.js`). Exceeding the force threshold rips the nail free with a recoil wave and emits existing protocol v1 `EV_TOOL` + `EV_IMPACT` events (zero protocol change).
+

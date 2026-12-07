@@ -78,16 +78,19 @@ class Player:
 
     # -- wire -----------------------------------------------------------
 
+    def _read_frames(self, frames: list[bytes]) -> None:
+        for raw in frames:
+            _, mtype, _ = unpack_header(raw)
+            if mtype == MSG_REPLY:
+                obj = json.loads(raw[4:].decode("utf-8"))
+                self.replies[int(obj["seq"])] = obj
+            elif mtype == MSG_SCENE:
+                self.scenes.append(json.loads(raw[4:].decode("utf-8")))
+
     def tick(self, n: int = 1) -> None:
         for _ in range(n):
             bundle = self.core.step_tick_bundle()
-            for raw in bundle.reliable_frames:
-                _, mtype, _ = unpack_header(raw)
-                if mtype == MSG_REPLY:
-                    obj = json.loads(raw[4:].decode("utf-8"))
-                    self.replies[int(obj["seq"])] = obj
-                elif mtype == MSG_SCENE:
-                    self.scenes.append(json.loads(raw[4:].decode("utf-8")))
+            self._read_frames(bundle.reliable_frames)
             snap = bundle.snapshot
             if snap is not None:
                 self.last_pos = np.asarray(snap.pos, dtype=np.float64).reshape(-1, 3)
@@ -103,8 +106,10 @@ class Player:
     def command(self, payload: dict[str, Any]) -> dict[str, Any]:
         self.seq += 1
         s = self.seq
-        self.core.handle(pack_command(CommandMsg(seq=s, payload=payload)))
-        self.tick(1)
+        # test_seed and a few others reply at once (core.handle returns the frames)
+        self._read_frames(self.core.handle(pack_command(CommandMsg(seq=s, payload=payload))))
+        if s not in self.replies:
+            self.tick(1)
         return self.replies.get(s, {})
 
     def send_input(self, target: np.ndarray, *, buttons: int, tool: int, pick_vertex: int = 0xFFFFFFFF) -> None:
