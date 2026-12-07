@@ -1141,3 +1141,13 @@ no files here). Main `6beb14c` merged in first.
   console errors 0. Stage 4's clip (15.5) still holds.
 - Unit tests: Node 25, pytest 21 (the aim range of each launcher, the
   sling's chest knock-out on stage 1).
+
+### 16.3 The ruling: the time rule is the real check
+
+The orchestrator accepted Kneepads 2 at $145 and dropped the 23-run minimum.
+Proof 1's player passes when its runs take 7 to 10 minutes at a person's
+run time of 27 s (16 to 22 runs), with both pay rules (no buy over 3 runs
+away, no gain from an old stage) and the stuck check. 27 s is a design value
+until a person is measured (`HUMAN_RUN_S`; the owner's play gives it). The
+buy-gap rule is now part of the verdict too (it was printed only). The next
+Range work (slice 2) waits for the owner's play.

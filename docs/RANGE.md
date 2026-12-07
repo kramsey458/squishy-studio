@@ -194,14 +194,12 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
    deg, the cannon -30 to 45 deg, in steps of 5); the measured aim band is
    recorded. The max-gear player at the end of the track may clear old stages
    with ease (the power growth). A scripted new player clears the six stages
-   in 23 runs or more, with each buy at most 3 runs away and no gain from an
-   old stage. **Its time:** 7 to 10 minutes at a measured human run time. The
-   script itself is faster than a person (it reads nothing and learns the
-   angle at once: 13 s a run against the design's 27 s), so its own minutes
-   are recorded, not judged (orchestrator, 2026-12-07). **Open:** with the
-   two launchers of section 5 the script clears in 20 runs (stage 1 in 2), so
-   9.0 minutes at 27 s a run; the rule of 23 runs waits on a decision
-   (docs/worklog/opus-range.md section 16.2).
+   with each buy at most 3 runs away and no gain from an old stage (both pay
+   rules). **The time rule is the real check** (orchestrator, 2026-12-07):
+   its runs take 7 to 10 minutes at a person's run time of 27 s, so 16 to 22
+   runs. 27 s is a design value (the design's trace) until a person is
+   measured; the owner's play gives the real one. The script's own clock is
+   a record only: it reads nothing and learns the angle at once (13 s a run).
 2. **Readability and comfort, automated.** 0 console errors. 60 frames a
    second on the stand-in. Boop 66 px tall or more in flight (his standing
    height at the camera's scale), 70 to 85 px standing at 720p. No text over
