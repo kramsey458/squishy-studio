@@ -1020,6 +1020,8 @@ export class StudioScene {
     // Still view fitted to the room, edge arrow and "Find Boop" (docs/FEEL.md section 6.1)
     this.framing = new ViewFraming(this);
     this.framing.refit("init");
+    /** @type {null | {apply: (camera: THREE.PerspectiveCamera) => boolean}} */
+    this.cameraOverride = null;
   }
 
   _loadFeelSettings() {
@@ -1573,6 +1575,7 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     rightWall.position.set(this.roomMax[0], cy, cz);
     rightWall.receiveShadow = true;
     this.roomGroup.add(rightWall);
+    this.roomRightWall = rightWall; // the Range opens this wall (client/src/range_view.js)
 
     // Plane 4: back wall z = roomMin[2]
     let backMat = wallMat;
@@ -2515,8 +2518,8 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       fCtx
     );
 
-    // 11. Edge arrow and "Find Boop" (no camera motion)
-    this.framing?.update(state);
+    // 11. Edge arrow and "Find Boop" (no camera motion); not while the Range moves the camera
+    if (!this.cameraOverride) this.framing?.update(state);
   }
 
   _recomputeHeadParked(state) {
@@ -2743,6 +2746,11 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
 
   _applyCamera() {
     this.camPos.setFromSpherical(this.camSpherical).add(this.camTarget);
+    // The Range's cameras (client/src/range_mode.js) place the camera themselves.
+    if (this.cameraOverride && this.cameraOverride.apply(this.camera)) {
+      this.camera.updateMatrixWorld();
+      return;
+    }
     const off = this.cameraFeel ? this.cameraFeel.offset : null;
     const toff = this.cameraFeel ? this.cameraFeel.targetOffset : null;
     // The side scroll of a larger room: a pure shift of the whole view (no turn, no zoom).
@@ -3053,6 +3061,13 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       ray.origin[1] + ray.dir[1] * t,
       ray.origin[2] + ray.dir[2] * t,
     ];
+  }
+
+  /** A render-only shift of Boop's body and faces (the Range: the launcher draws him back while aiming). */
+  setBodyRenderOffset(dx = 0, dy = 0) {
+    for (const o of [this.skinMesh, this.interiorMesh, this.phongSkinMesh, this.faceGroup]) {
+      if (o) o.position.set(dx, dy, 0);
+    }
   }
 
   projectToScreen(x, y, z) {

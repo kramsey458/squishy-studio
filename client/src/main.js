@@ -12,6 +12,7 @@ import { AudioManager, runOfflineAudioRenderTest } from "./audio.js";
 import { ConnectionManager } from "./connection.js";
 import { TOUCH_ORBIT_STORAGE_KEY } from "./controls_logic.js";
 import { mountRoomBuild } from "./room_build.js";
+import { mountRange } from "./range_mode.js";
 import {
   SENSES_STORAGE_KEY,
   createDefaultSensesSettings,
@@ -430,6 +431,8 @@ inputCtrl = new InputController({
 
 // The room builder of the play room: the Build tool, the pieces and the side scroll (docs/PROTOCOL.md section 11).
 const roomBuild = mountRoomBuild({ connection, state, scene: studioScene, hud, input: inputCtrl, audio });
+// The Range: hand-made stunt rigs, the one wallet (docs/RANGE.md)
+const rangeMode = mountRange({ connection, state, scene: studioScene, hud, canvas, audio, roomBuild });
 
 window.addEventListener("resize", () => {
   studioScene.resize();
@@ -870,6 +873,7 @@ function animate(nowMs) {
     }
   }
   roomBuild.update(nowMs);
+  rangeMode.update(nowMs);
   studioScene.render();
   if (aimCtx && aimCanvas) {
     inputCtrl.drawPropAimOverlay(aimCtx, window.innerWidth, window.innerHeight);

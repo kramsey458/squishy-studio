@@ -1,0 +1,158 @@
+/**
+ * The Range's few sounds (docs/RANGE.md section 9, proof 3): each one tied to what the player did,
+ * short, low and soft (the owner's rule: crisp, not spammy). They go through the sound engine's
+ * compressor, so the master volume and the mute apply. Boop's own hits keep their contact sounds.
+ *
+ * - launch: the Sling's band (a soft low thwip) or the Spring Cannon (a short thump);
+ * - break: a barrier gives way (a crunch of its material over a short low thump);
+ * - bell: the bell rings (two soft partials that fade in about a second);
+ * - ko: a knock-out (two falling tones); pop: a limb pop (one quick pop);
+ * - clear: the stage is cleared (two rising notes).
+ *
+ * On the Range these sounds are in front: Boop's contact sounds pass a gate (one landing thump,
+ * at most two fading bounces, client/src/range_logic.js RangeContactGate) and the air is low.
+ * Each sound takes a slot of the engine's budget (SoundSynth.claimStart), so the starts of a
+ * second stay countable and the contacts give way to them.
+ */
+
+const LEVEL = 0.42;
+// The crunch of each material: the band of its noise (Hz), its length (s), its Q, and the thump under it
+const BREAK = Object.freeze({
+  glass: { f: 3400, dur: 0.3, q: 0.9, thump: 0.55, ping: [4300, 3700] },
+  cardboard: { f: 650, dur: 0.2, q: 1.3, thump: 0.8 },
+  wood: { f: 1250, dur: 0.18, q: 1.6, thump: 0.9, crack: 2600 },
+  brick: { f: 480, dur: 0.32, q: 0.8, thump: 1.0 },
+});
+
+export class RangeSound {
+  /** @param {any} audio  the page's AudioManager (client/src/audio.js) */
+  constructor(audio) {
+    this.audio = audio;
+    this._last = new Map();
+    this._noise = null;
+  }
+
+  _bus() {
+    const a = this.audio;
+    if (!a || !a.ctx || !a.unlocked || !a.synth) return null;
+    return { ctx: a.ctx, out: a.synth.compressor || a.synth.masterGain || a.ctx.destination };
+  }
+
+  /** At most one sound of a kind in ``gap`` seconds. A sound that starts takes a slot of the budget. */
+  _gate(kind, gap) {
+    const now = performance.now() / 1000;
+    if (now - (this._last.get(kind) ?? -1e9) < gap) return false;
+    this._last.set(kind, now);
+    const a = this.audio;
+    if (a?.ctx && a.synth?.claimStart) a.synth.claimStart(`range_${kind}`, a.ctx.currentTime);
+    return true;
+  }
+
+  _noiseBuffer(ctx) {
+    if (this._noise && this._noise.sampleRate === ctx.sampleRate) return this._noise;
+    const n = Math.floor(ctx.sampleRate * 0.4);
+    const buf = ctx.createBuffer(1, n, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    let seed = 12345;
+    for (let i = 0; i < n; i++) {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      d[i] = (seed / 0x7fffffff) * 2 - 1;
+    }
+    this._noise = buf;
+    return buf;
+  }
+
+  _tone(b, t, f0, f1, dur, level, type = "sine") {
+    const { ctx, out } = b;
+    const o = ctx.createOscillator();
+    o.type = type;
+    o.frequency.setValueAtTime(f0, t);
+    o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(level, t + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g);
+    g.connect(out);
+    o.start(t);
+    o.stop(t + dur + 0.02);
+  }
+
+  _noiseHit(b, t, freq, q, dur, level) {
+    const { ctx, out } = b;
+    const src = ctx.createBufferSource();
+    src.buffer = this._noiseBuffer(ctx);
+    const f = ctx.createBiquadFilter();
+    f.type = "bandpass";
+    f.frequency.setValueAtTime(freq, t);
+    f.Q.value = q;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(level, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(f);
+    f.connect(g);
+    g.connect(out);
+    src.start(t);
+    src.stop(t + dur + 0.02);
+  }
+
+  launch(launcher, pull) {
+    const b = this._bus();
+    if (!b || !this._gate("launch", 0.2)) return;
+    const t = b.ctx.currentTime;
+    const p = Math.max(0.2, Math.min(1, pull));
+    if (launcher === "cannon") {
+      this._tone(b, t, 120, 48, 0.16, LEVEL * (0.7 + 0.5 * p));
+      this._noiseHit(b, t, 900, 0.8, 0.05, LEVEL * 0.35);
+    } else {
+      this._tone(b, t, 180 + 120 * p, 90, 0.12, LEVEL * 0.55, "triangle");
+    }
+  }
+
+  breakBarrier(mat) {
+    const b = this._bus();
+    if (!b || !this._gate("break", 0.12)) return;
+    const t = b.ctx.currentTime;
+    const m = BREAK[mat] || BREAK.brick;
+    // The low thump: the barrier's mass giving way
+    this._tone(b, t, 110, 42, 0.2, LEVEL * m.thump);
+    // The crunch of the material: a bright attack, then a lower body
+    this._noiseHit(b, t, m.f, m.q, m.dur, LEVEL * 1.1);
+    this._noiseHit(b, t + 0.025, m.f * 0.5, m.q * 1.2, m.dur * 0.7, LEVEL * 0.55);
+    if (m.crack) this._noiseHit(b, t, m.crack, 4.0, 0.05, LEVEL * 0.6);
+    if (m.ping) this._tone(b, t + 0.01, m.ping[0], m.ping[1], 0.28, LEVEL * 0.14);
+  }
+
+  bell(strength) {
+    const b = this._bus();
+    if (!b || !this._gate("bell", 0.3)) return;
+    const t = b.ctx.currentTime;
+    const k = Math.max(0.35, Math.min(1, strength));
+    this._tone(b, t, 660, 655, 1.1, LEVEL * 0.45 * k);
+    this._tone(b, t, 1585, 1580, 0.7, LEVEL * 0.18 * k);
+  }
+
+  ko() {
+    const b = this._bus();
+    if (!b || !this._gate("ko", 0.5)) return;
+    const t = b.ctx.currentTime;
+    this._tone(b, t, 520, 300, 0.14, LEVEL * 0.6, "triangle");
+    this._tone(b, t + 0.13, 390, 210, 0.2, LEVEL * 0.5, "triangle");
+  }
+
+  pop() {
+    const b = this._bus();
+    if (!b || !this._gate("pop", 0.3)) return;
+    const t = b.ctx.currentTime;
+    this._tone(b, t, 640, 190, 0.07, LEVEL * 0.7);
+  }
+
+  clear() {
+    const b = this._bus();
+    if (!b || !this._gate("clear", 1.0)) return;
+    const t = b.ctx.currentTime;
+    this._tone(b, t, 523, 523, 0.14, LEVEL * 0.4, "triangle");
+    this._tone(b, t + 0.12, 784, 784, 0.22, LEVEL * 0.4, "triangle");
+  }
+}

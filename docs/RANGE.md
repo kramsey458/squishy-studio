@@ -118,9 +118,10 @@ barrier, a target and foam.
 - Two rules that a script checks: the next buy is never more than 3 runs
   away, and a failed try on the newest stage always pays more than a repeat
   of an old one.
-- The ten buys, in price order (dv): Helmet 1 $30, Kneepads 1 $45, Sling 2
-  $60, Chest pad 1 $80, Cannon 2 $115, Helmet 2 $150, Kneepads 2 $190,
-  Sling 3 $210, Chest pad 2 $240, Cannon 3 $290.
+- The ten buys, in price order: Helmet 1 $15, Kneepads 1 $55, Sling 2
+  $60, Chest pad 1 $80, Cannon 2 $115, Helmet 2 $150, Kneepads 2 $180,
+  Sling 3 $210, Chest pad 2 $240, Cannon 3 $290. (The draft had Helmet 1
+  $30, Kneepads 1 $45 and Kneepads 2 $190: two gaps of 4 runs to a buy.)
 
 ## 8. The screen, the camera and the controls
 
@@ -137,7 +138,18 @@ barrier, a target and foam.
   at the launcher. No pan and no zoom. A click or a key skips it. `Tab`
   shows the still overview again. In flight the camera follows on X and Y
   only, critically damped, with no shake, no roll and no zoom. The view is
-  9.6 x 5.4 m (dv), so Boop is 50 px tall or more at 720p.
+  6.8 x 3.825 m (the grin check: the draft's 9.6 x 5.4 m gave a Boop of
+  52 px), so Boop stands about 74 px tall at 720p. The launcher sits at
+  20 percent of the width, with the Spring Cannon's breech inside the left
+  edge. On a fast shot the edge in front of Boop keeps 0.07 s of his flight
+  free.
+- **The frame.** A solid band at the top holds the page's bar, the stage,
+  the launcher and material picks, the money and its newest pay line. The
+  frames keep the rig and Boop under it, so no control hangs over the play
+  space. The run card (340 px) opens on the side away from Boop and from
+  the goal that he hit last. Posts every 3 m behind the lane carry a tick
+  for each metre of height, and the lane has 1 m boards: a high lob shows
+  its height and a fast flight its speed, with no numbers.
 - **Controls:** drag on the launcher and release to fire. A right click
   cancels. Hold the left mouse button or Space to spread, release to tuck.
   Keys 1 and 2 or a small icon pick the launcher, from stage 3. Four colour
@@ -153,9 +165,12 @@ barrier, a target and foam.
    still pays. A scripted new player clears the six stages in about 7 to 10
    minutes, with each buy at most 3 runs away and no gain from an old stage.
 2. **Readability and comfort, automated.** 0 console errors. 60 frames a
-   second on the stand-in. Boop 48 px tall or more in flight. No text over
+   second on the stand-in. Boop 66 px tall or more in flight (his standing
+   height at the camera's scale), 70 to 85 px standing at 720p. No text over
    the play space. No shake, roll, zoom or pan. Each buy shows on Boop at
-   the next launch. The ghost of the last pull shows on a retry.
+   the next launch. The ghost of the last pull shows on a retry. Each
+   barrier break throws 18 to 24 chunks. The Spring Cannon's breech shows.
+   The run card never covers Boop.
 3. **The grin check.** A recording of 60 to 90 s with sound, over stages 1,
    2, 3 and 6. If it does not make the viewer grin in 10 seconds, tune the
    squash, the debris and the sound before the owner gets it.

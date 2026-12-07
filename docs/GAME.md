@@ -3,9 +3,9 @@
 > **The play room pays no money (the owner's decision, 2026-12-07; `docs/MVP.md`).**
 > The room has no pay, pops, motes, money pill, ranks, goals, stars or shop, and
 > every tool, prop and material is open from the start. `ServerCore` holds no
-> economy. `server/economy.py` stays as a library: the Range builds its wallet
-> and its pay on it. The quiet money parts for the Range (wallet, count-up pill,
-> motes, side log) are in `client/src/range_money.js`. The room's client files
+> economy. `server/economy.py` stays as a library. The Range has the one wallet
+> (`server/range_wallet.py`, section 9 below), and the quiet money parts on the
+> page (count-up pill, motes, side log) are in `client/src/range_money.js`. The room's client files
 > `client/src/economy.js` and `client/src/economy_hud.js` are gone. The rest of
 > this page is the record of version 0.
 
@@ -163,3 +163,53 @@ pay comes from variety. The pace after the first minutes is a taste question
 6. The top prize: the laws lab at $1,500. Its price and what it lets the player set.
 7. A face that the player draws, as a cosmetic entry (never a photo of a real person)?
 8. Challenges: all shown from the start (now), or opened one at a time?
+
+## 9. The Range
+
+The design of record is `docs/RANGE.md`: six hand-made stages in sequence,
+two launchers, three pieces of gear, a pay table and three proofs. It replaces
+the earlier lane for distance (walls at 30, 60 and 100 m, glide skins, a sprung
+lane, puffs and the water fill). That record stays in
+`docs/worklog/opus-range.md` sections 1 to 11 and in the git history.
+
+### 9.1 Where the parts are
+
+| Part | File |
+|---|---|
+| Stages, launchers, gear, limits, the proof launches of each stage | `server/range_levels.py` |
+| Rig physics: pieces, launch, goals, crush, tear, the result | `server/range_world.py`, `server/range_pieces.py` |
+| Pay table, the ten buys, run pay, the card's offers | `server/range_progress.py` |
+| The wallet: money, pay of each run, buys, the save | `server/range_wallet.py` |
+| The page: the money pill, motes and side log | `client/src/range_money.js` |
+| The page: frames, camera, aim, card (pure, with tests) | `client/src/range_logic.js` |
+| The page: the flow and the input | `client/src/range_mode.js` |
+| The page: rigs, launchers, gear on Boop, warmth, ghost | `client/src/range_view.js` |
+| The page: the few sounds | `client/src/range_sound.js` |
+| Wire | `docs/PROTOCOL.md` section 10 |
+| Proof 1 (by script) | `tests/server/range_proof.py` |
+| Fast tests | `tests/server/test_range.py`, `tests/e2e/test_range_logic.mjs`, `tests/e2e/test_range_money.mjs` |
+| Proof 2 (the page, automated) | `tests/e2e/range_page_proof.py`; the frame rate on a GPU: `tests/e2e/range_fps_mac.cjs` (the Mac lab) |
+| Proof 3 (the recording with sound) | `tests/e2e/range_record.py` |
+
+### 9.2 Measures
+
+A part's crush is its elastic energy per kg (the mean of 3 ticks) plus half the
+square of the speed that contacts took from Boop through that part over 3 ticks
+(the contact impulse on the part over Boop's mass). The launcher's plate and a
+pad's kick on the whole body are no hit. A part's tear is the stretch of a limb
+held for 2 ticks. A part that passes its limit (times its gear factor) gives:
+the head, the chest or the hips knock Boop out, an arm or a leg pops. A barrier
+breaks in the substep where its windowed impulse (0.1 s) reaches its need, and
+it gives back the impulse past its need. Numbers and their sources are in the
+worklog section 12.
+
+### 9.3 Pay
+
+The Range carries all pay (the owner, 2026-12-07): the play room pays nothing.
+The Range's wallet (`server/range_wallet.py`) pays each run as it ends, with
+`server/range_progress.py` `run_pay`: a first clear pays the stage's first
+prize, a repeat clear its repeat prize, a failed try its rate times its share
+(at least 0.4). The wallet sells the kit (`range_buy`) and the browser keeps its
+save (`squishy_range_v1`, sent back with `range_restore`). `ServerCore` holds no
+money. The Range keeps its own measured limits: the room's lifted limits
+(`server/limits.py`) never change a Range launch (`docs/PROTOCOL.md` 10.7).

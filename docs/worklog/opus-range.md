@@ -1,0 +1,888 @@
+# Work log: The Range (launch for distance)
+
+Agent: opus (implementation sub-agent of the orchestrator). Dates: 2026-12-06 and 2026-12-07.
+Branch `range` (base cf13623). CPU only on this PC. Browser runs on the M6 helper
+(`scripts/mac_job.py`, jobs `range-*`).
+
+The owner's words: "lets try a steady side scroll that is smooth and moves as
+boop travels in the world/level. i also want to add an experimental first
+person/third person mode where you can fly through the world/objects you
+created from boops pov or from behind boops back pov. speed int he real
+solver? i want this to be fun and realistic".
+
+## 1. What was built
+
+| File | Content |
+|---|---|
+| `server/range_world.py` | new: the Range. Open right wall and ceiling past the room, the floor at any x, the real air on the outline, the flight pose (hold = spread, release = tuck), the righting reflex, the fan and the bouncer, the run (phases, tally, bests), the commands, HELLO and SCENE parts, event 13. |
+| `server/toy_backend.py` | hooks only. With the Range off, the solver is bit-identical to the base (test). |
+| `server/protocol.py`, `client/src/protocol.js` | `EV_RANGE = 13`. |
+| `client/src/range_camera.js` | new, pure: the side scroll camera and the experimental chase camera. |
+| `client/src/range_view.js` | new: the range in three.js (moving ground, marks, signposts, horizon, far hills, the objects). |
+| `client/src/range_mode.js` | new: the mode (buttons, hold, readout, tally card, build bar, Settings group, hook `window.__squishyRange`). |
+| `client/src/scene.js`, `client/src/main.js` | two small hooks: `scene.cameraOverride` and `rangeMode.update(now)`. |
+| `tests/server/test_range.py` | 13 tests (bit-identical room, limits, run record, objects, pose, fan, landing at 40 m/s). |
+| `tests/server/measure_range.py` | the gate measures G2, G3, G4, G7 and the far precision check. Output `out/range_measure.json`. |
+| `tests/e2e/test_range_camera.mjs` | G5 and G6 by construction, with no WebGL. |
+| `tests/tools_mac/jobs/range_run.cjs` | the browser job: G1, G5, G6, G8, the two videos. |
+| `docs/PROTOCOL.md` §9, `docs/GAME.md` §9 | the wire changes and the mode with its upgrade ideas. |
+
+Not changed: `server/economy.py`, `client/src/economy.js`,
+`client/src/economy_hud.js`, `client/src/input.js`, `client/webgpu.html`,
+`client/src/webgpu/`.
+
+## 2. Design
+
+The loop:
+
+1. The player presses "The Range ›". The right wall of the room opens onto a
+   range with no end (objects up to 2 km). Marks every metre, a number every
+   5 m, signposts at 10, 25, 50, 100, 250 and 500 m. The horizon and the far hills stay fixed.
+2. The player throws Boop with any launcher of the room. The run starts when
+   Boop's centre passes the open wall (x = 1.2 m).
+3. In the air, one finger held = spread (more area, more drag, a little lift,
+   the fan lifts Boop). Released = tuck (a ball: less drag, a softer landing).
+   Space does the same on a desktop.
+4. The run ends when Boop rests (under 0.3 m/s for 0.6 s on the floor) or after
+   60 s. The tally card shows distance, height, top speed, air time, bounces and
+   peak force, each with its best. "Again" puts Boop back in the room.
+5. "Build" places a fan or a bouncer on the lane (tap the lane, drag to move,
+   "Remove", "Done"). The objects and the bests stay after a reload
+   (`localStorage`, sent to the server with `range_restore`).
+
+Why the run starts at the open wall: a throw inside the room is the sandbox,
+and the sandbox view never moves by itself. The camera moves only when the run
+has started.
+
+Money is not this session's. The run sends a generic record (event 13 and the
+hook `window.__squishyRange.onRunEnd`). `docs/GAME.md` §11.2 lists upgrade ideas
+for the economy session.
+
+## 3. The flight model
+
+All of it is in `server/range_world.py`. It acts only when the Range is on.
+
+### 3.1 Air force on the real outline
+
+Each windward surface triangle t (outward vector area c_t, velocity v_t
+relative to the air) gets the force of the "sine law" of inclined flat plates:
+
+    F_t = -1/2 * rho * C_max * max(0, c_t . v_t) * |v_t| * c_t / |c_t|
+
+A face square to the flow gets the pressure 1/2 rho v^2 C_max. A face at an
+angle gets that times the cosine of the angle. A lee face gets nothing. A face
+in the shadow of a face nearer the oncoming air gets nothing (a depth buffer
+seen from the flow, cells of 2.5 cm, depth 3 cm).
+
+| Constant | Value | Source |
+|---|---|---|
+| rho | 1.225 kg/m^3 | ISA sea level, 15 C |
+| C_max | 1.17 | flat plate square to the flow (Hoerner, Fluid-Dynamic Drag, 1965) |
+| AIR_MIN_SPEED | 0.6 m/s | under this the force is below 0.02 N |
+| AIR_EVERY_TICKS | 2 | computed at 30 Hz, held for 2 ticks (cost) |
+
+Energy: the velocity of a triangle comes from the 11 shape-matching clusters
+(v_t = A v_k). Its force goes back to the clusters by the same weights
+(F_k = A^T F_t). Each cluster spreads its force over its vertices by mass. Then
+the air power is sum_t F_t . v_t <= 0 at each computation, so in still air the
+air never adds energy. The thin skin is never pushed in alone.
+
+Result (G2): the drag of Boop is that of a body with Cd about 0.79 on its
+outline (tucked) and 0.82 (spread). A sphere at these Reynolds numbers has
+Cd about 0.47, a human body 1.0 to 1.3. Boop is between, which fits a soft
+round body with limbs.
+
+### 3.2 The flight pose
+
+| Constant | Value | Reason |
+|---|---|---|
+| Spread | cluster goal offsets (arms up and out, legs apart) | the outline grows from 0.040 to 0.054 m^2 at 30 m/s |
+| POSE_TAU_S | 0.10 s | muscle time constant |
+| POSE_POWER_MAX_W | 40 W | bounded active power, like the body reflexes of the base |
+| POSE_MAX_OFFSET_M | 0.15 m | largest goal offset |
+| TUCK_FLEX | 0.25 | bones shorten by this part. At 0.30 two tets stay flipped |
+| TUCK_RELAX_MPS | 3 m/s | slower than this and on the floor, the tuck lets go, so that a tumbled body takes its shape back |
+
+The pose comes from the body: the client sends only `range_hold`. The picture
+shows what the solver does.
+
+### 3.3 The righting reflex of a spread Boop
+
+A flying squirrel turns belly down with its spread limbs. Boop does the same:
+a couple from the air, bounded by q * S * c * Cm_max.
+
+| Constant | Value |
+|---|---|
+| STEER_AREA_M2 (S) | 0.12 m^2, the spread planform |
+| STEER_CHORD_M (c) | 0.40 m, head to feet |
+| STEER_CM_MAX | 0.15, the order of an elevator's authority |
+| STEER_OMEGA | 9 rad/s, critically damped, settles in about 0.4 s |
+| GLIDE_PITCH_DEG | 20 degrees nose up |
+| STEER_MIN_SPEED | 3 m/s |
+
+### 3.4 Gravity, floor and limits
+
+Gravity is the room's (9.81 m/s^2 by default). The floor is the room's floor
+plane, which has no end. The right wall plane (3) and the ceiling plane (1) are
+open past the room.
+
+| Limit | Value | Reason |
+|---|---|---|
+| `limits.body_speed_max_mps` (HELLO) | 40 m/s | G4 passes at 40 and fails at 45 (floor hit) |
+| VERTEX_SPEED_LIMIT_MPS | 60 m/s | spin adds to the body speed |
+| ROLLBACK_SPEED_MPS | 80 m/s | a vertex faster than this is a runaway |
+| SPLIT_FROM_MPS, SPLIT_STEP_M, SPLIT_MAX | 21 m/s, 0.03 m, 8 | a fast body near a surface moves at most 3 cm per substep (no tunnelling into the floor) |
+| RANGE_RELATIVE_FROM_M | 64 m | beyond this the cluster sums are relative to one vertex (float32 keeps 0.1 mm at 2 km) |
+| keep_air | 1 | the old uniform air damping of the room is off; the real air replaces it |
+
+### 3.5 The objects
+
+| Object | Values | Source |
+|---|---|---|
+| Fan | a column of rising air, radius 2 m, height 14 m, w0 = 55 m/s at the vent, falling off with radius and height | vertical wind tunnels that people fly in blow 50 to 80 m/s. A spread Boop balances its 56.5 N where the air is about 41 m/s (3.6 m up). A tucked ball needs about 57 m/s and falls through |
+| Bouncer | 1.4 x 1.6 m, membrane 0.14 m high, restitution 0.90 (energy return 0.81), tangential speed kept 0.995 per substep | a good trampoline |
+
+Up to 16 objects, 1 m to 2 km from the open wall.
+
+## 4. The cameras
+
+### 4.1 Side scroll (the default view of the Range)
+
+`client/src/range_camera.js`, class `SideScrollCamera`. The camera keeps the
+room's view direction, height and lens. It moves only along x (track) and y
+(pedestal). It never rolls, pitches or changes the field of view.
+
+Each axis is one `LimitedAxis`: the axis moves its acceleration toward the
+wanted value by at most jMax * dt, and the acceleration stays under aMax. The
+two axes share the limits (axShare 0.86, ayShare 0.5), so the vector
+acceleration stays under 6 m/s^2 and the vector jerk under 30 m/s^3.
+
+The track:
+
+- Forward only (x speed never below 0 during a run).
+- Wanted speed v = clamp(0.9 * vx_boop + 4.0 * err, 0, sqrt(2 * aB * (err + 0.3))),
+  with aB = 0.6 * aMax. The last term is a braking curve: the camera stops at
+  the aim point with no overshoot past 0.3 m.
+- Aim point: Boop at 38 % of the view width from the left, plus a look-ahead of
+  0.25 s of travel (at most 12 % of the width).
+- Dead zone: 8 % of the width on each side of the aim point. No motion while
+  Boop is inside it.
+- The jerk limit gives the ease in and out.
+
+The pedestal (vertical follow) rises only when Boop is above 68 % of the view
+height and comes down when Boop is below 30 %, with a slower rate (1.2 rad/s)
+and a braking cap.
+
+Pedestal or zoom: I chose the pedestal. A zoom moves the camera in depth and
+changes the size of everything on the screen. That is motion toward the eye,
+which is the worst kind for motion sickness, and the ground marks would change
+scale. A slow pedestal moves the picture up and down only, the same kind of
+motion as the track. The horizon and the hills are far away and move with a
+parallax of 0.92, so the sky does not jump.
+
+In the room (before the run starts) the camera stays exactly still. "Again"
+puts Boop back in the room, and the camera goes back to the room view in one
+cut (no motion between). A scroll back over tens of metres would be the
+fastest motion of the mode.
+
+### 4.2 Experimental views: "Behind Boop" and "Boop's eyes"
+
+`ChaseCamera`. Off by default. Settings has a group "Experimental views" with a
+warning text, one switch, and a second switch for the raw eyes view. Reduced
+Motion locks the group off. When it is on, one button cycles the view: Side,
+Behind, Eyes in the Range, and Room, Behind, Eyes in the sandbox.
+
+- The up vector is always the world up, so the horizon is level.
+- The view direction turns at most 90 degrees per second (`turnToward`).
+- The pitch stays within 25 degrees.
+- Behind: 1.6 m behind and 0.55 m above Boop, looking 1 m ahead, following the
+  heading of the velocity (held under 1 m/s).
+- Eyes (stabilised): at the head, looking along the heading with the same
+  limits. Eyes (raw): looks where the head looks, with the same turn limit and
+  a level horizon.
+
+## 5. Decisions
+
+| Decision | Reason |
+|---|---|
+| The Range is a server mode with hooks, not a new solver | one solver for the room and the Range. The room stays bit-identical (test) |
+| The air force through the clusters | exactly dissipative, and the skin is never pushed in alone |
+| The air at 30 Hz | cost (G7). The force changes slowly at these speeds |
+| Relative sums only beyond 64 m | the f64 sums cost 19 % in the room. f32 relative sums cost nothing and keep precision at 2 km |
+| Positions as f32 (the default encoding) with the Range | the u16 position encoding is clamped to the room box. PROTOCOL.md §10.6 |
+| HELLO body speed 40 m/s | the highest speed that passes G4 |
+| Tuck relaxes only on the floor | a tumbled tuck in the air kept tets flipped. On the floor it lets go and the get-up runs |
+| Fan 55 m/s | at 45 m/s a spread Boop sank. 55 m/s is inside the range of real wind tunnels and makes the spread and tuck differ |
+| Camera acts only after the run starts | the sandbox view never moves by itself |
+| Pedestal, not zoom | section 4.1 |
+| Settings group added from JS | `controls-2` owns the Settings layout. One `append` is the smallest edit |
+| No shake, roll, zoom punch or flash anywhere | the owner gets nauseous |
+
+## 6. Gates
+
+Measures: `python tests/server/measure_range.py` (CPU, this PC),
+`node --test tests/e2e/test_range_camera.mjs`, and the browser job
+`tests/tools_mac/jobs/range_run.cjs` on the M6.
+
+### G1: one finger plays the full loop
+
+Not measured on the Mac: at 00:53 the owner moved the priority to the core loop, and the long runs were stopped. Local smoke runs (CPU only, no GPU): 2/2 loops on 1280x720 and 2/2 on 390x844, 0 console errors, "Again" back in the room in 110 ms (by the hook).
+
+### G2: air model, energy, repeat
+
+Drag and lift against the model (pose held, steady speed):
+
+| Pose | Speed | Outline m^2 | Drag model / measured N | Lift model / measured N | Error |
+|---|---|---|---|---|---|
+| tuck | 5 | 0.0358 | 0.431 / 0.428 | 0.048 / 0.048 | 0.8 % |
+| tuck | 15 | 0.0369 | 3.997 / 3.999 | 0.488 / 0.488 | 0.07 % |
+| tuck | 30 | 0.0400 | 17.457 / 17.455 | 3.099 / 3.099 | 0.01 % |
+| spread | 5 | 0.0342 | 0.389 / 0.394 | 0.080 / 0.080 | 1.25 % |
+| spread | 15 | 0.0597 | 6.748 / 6.763 | 1.750 / 1.750 | 0.22 % |
+| spread | 30 | 0.0535 | 24.055 / 24.104 | 5.112 / 5.112 | 0.20 % |
+
+Pass (all within 10 %).
+
+Repeat: 5 seeds, distances 52.95, 52.69, 52.66, 52.99, 53.07 m. Spread 0.77 %.
+Pass (within 2 %).
+
+Energy (KE + PE + the solver's strain energy, 25 m/s at 35 degrees, tolerance
+0.05 J per tick): **FAIL**.
+
+| Variant | Airborne ticks | Largest gain in one tick | Bounces E_after / E_before |
+|---|---|---|---|
+| passive (no pose) | 270 | +4.94 J | 0.66, 0.48, 0.48, 0.52, 0.71, 0.29 (pass) |
+| tuck | 292 | +3.06 J | all under 0.63 (pass) |
+| spread | 336 | +14.8 J | up to 1.07 (fail). The muscles did 196 J of work |
+
+Where the passive gain comes from (the same flight with switches off):
+
+| Switches | Gains over 0.05 J | Largest |
+|---|---|---|
+| all on | 7 ticks | +4.94 J |
+| body reflexes off | 8 | +4.86 J |
+| reflexes and stand pose off | 6 | +2.26 J |
+| reflexes, stand pose and **air** off | 19 | +4.64 J |
+
+The gains come in the ticks just after a take-off from the floor: the strain
+energy falls (about -9 J) and the kinetic and potential energy rise more (about
++14 J). They stay when the air is off. So they come from the base solver's
+elastic model (shape matching is not a conservative potential, and
+`strain_energy` is an estimate), not from the Range. The air itself is
+dissipative by construction (3.1). The gate is measured as written and fails.
+
+### G3: spread against tuck, per material
+
+25 m/s at 35 degrees. "Spread" = held from the start, "apex" = held from the
+top of the arc. Fan at the measured landing point of the tuck.
+
+| Material | Tuck m | Spread m | Gain | Fan: tuck / spread m | Fan gain | Speed kept at landing: tuck / spread | Ratio |
+|---|---|---|---|---|---|---|---|
+| Jelly | 93.9 | 87.6 | -2.2 % | 86.2 / 82.2 | -4.6 % | 0.83 / 0.77 | 1.08 |
+| Gummy | 75.5 | 79.4 | +5.2 % | 74.2 / 79.0 | +6.5 % | 0.79 / 0.71 | 1.11 |
+| Rubber | 74.8 | 82.5 | +11.9 % | 75.1 / 77.6 | +3.4 % | 0.69 / 0.71 | 0.98 |
+| Dough | 54.1 | 56.8 | +4.9 % | 54.2 / 55.6 | +2.5 % | 0.14 / 0.25 | 0.56 |
+
+**FAIL** (needs spread +25 % and a tucked landing keeps 15 % more speed).
+These numbers are from before the glide membrane (section 10). With it, at
+30 m/s, spread from the top of the arc flies +16 % on Jelly. G3 is not
+measured again.
+
+Why, in physics: a spread Boop has a lift to drag ratio of about 0.2 (5.1 N
+lift, 24 N drag at 30 m/s). Lift equal to the weight (56.5 N) needs about
+45 m/s. Boop cannot glide. More area means more drag, so on a ballistic path
+the spread flies about the same or shorter. A real person is the same: a
+skydiver spread belly down falls at about 55 m/s and has almost no glide. Only
+a membrane (a flying squirrel, a wing suit) gives a lift to drag ratio of 1.5 to
+2.5. The tucked landing keeps more speed only on the softest material (Jelly,
+Gummy), because the ball rolls. On Rubber and Dough the spread limbs act like
+skis.
+
+A way to pass without fake physics, for the owner and the economy session: a
+"wing suit" upgrade (a membrane between the arms and legs, real panels with a
+real lift to drag ratio). With it, spread is the long-flight pose, and the gap
+between spread and tuck grows with each upgrade. This is in `docs/GAME.md`
+§11.2. I did not build it: it is a new body part, and `limbs` owns the pieces.
+
+### G4: speed
+
+| Speed | Kind | NaN | Inverted after rest | Volume after rest | Max radius m | Pass |
+|---|---|---|---|---|---|---|
+| 30 | flight | no | 0 | 0.996 | 0.40 | yes |
+| 30 | floor hit | no | 0 | 0.996 | 0.38 | yes |
+| 40 | flight | no | 0 | 0.996 | 0.48 | yes |
+| 40 | floor hit | no | 0 | 0.996 | 0.38 | yes |
+| 45 | flight | no | 0 | 0.996 | 0.48 | yes |
+| 45 | floor hit | no | 25 | 0.996 | 0.44 | **no** |
+| 50 | floor hit | no | 120 | 0.988 | 0.41 | no |
+| 60 | flight | no | 3597 | 0.52 | 0.56 | no |
+
+Highest passing speed: **40 m/s**. Pass. HELLO reports
+`limits.body_speed_max_mps` 40.
+
+### G5: side scroll
+
+By construction (20 synthetic flights, frame times 40 to 75 Hz): max |a| 5.97
+m/s^2, max |jerk| 29.8 m/s^3, the track never goes backward. Roll, pitch and
+FOV cannot change (the camera only translates). The camera does not move while
+Boop stays in the room (600 frames). Pass.
+
+Not measured on the Mac: at 00:53 the owner moved the priority to the core loop, and the long runs were stopped. Local smoke: roll, pitch and FOV constant; camera state |a| 5.16 m/s^2, |jerk| 25.8 m/s^3; no sign change of the x speed; the sandbox camera did not move.
+
+**Framing FAIL, by arithmetic.** A launcher sends Boop to 25 m/s in under 0.1 s.
+A camera that starts at rest and accelerates at 6 m/s^2 needs 4.2 s to reach
+25 m/s. In that time Boop is about v^2 / (2a) = 52 m ahead of it. To keep Boop in
+the middle 60 % of the width, the view must be at least 52 / 0.3 = 170 m wide,
+and then Boop (0.4 m) is a speck. So "a <= 6 m/s^2" and "Boop in the middle 60 %
+in 99 % of frames" cannot both hold for a fast launch with this view. I kept
+the comfort limits (the owner gets nauseous) and an off-screen pointer shows
+where Boop is while the camera catches up. Ways out, for the owner: (a) a
+higher acceleration limit only in the first second of a run, (b) a slow dolly
+back (no FOV change) at the launch, or (c) count the framing only after the
+camera has caught up.
+
+### G6: experimental views
+
+By construction (10 tumbles each, hard bounces, a head that spins): up vector
+always the world up (roll 0), max turn 90.0 deg/s, pitch within 25 degrees.
+Pass.
+
+Not measured on the Mac: at 00:53 the owner moved the priority to the core loop, and the long runs were stopped. Local smoke: off by default, the view button hidden, Reduced Motion locks the group, Behind turns at most 90 deg/s with roll 0.
+
+### G7: cost
+
+CPU stand-in on this PC, `measure_range.py`:
+
+| Measure | Room | Range | Ratio | Pass |
+|---|---|---|---|---|
+| Idle tick | 2.078 ms | 2.025 ms | 0.974 | yes |
+| Launch and flight, median tick | 2.621 ms | 2.824 ms | 1.078 | **no** (needs 1.05) |
+| Flight at 10 m and at 1 km | 2.879 ms | 2.800 ms | 0.973 | yes (1 km costs the same) |
+
+The flight costs 7.8 % more than a throw in the room: the air force (30 Hz) and
+the substep split near the floor. The room's own tick does no air work, so
+the two are not the same work. **FAIL** as written.
+
+60 fps on a phone: not measured (the Mac run was stopped).
+
+### G8: pictures
+
+Not measured on the Mac: at 00:53 the owner moved the priority to the core loop, and the long runs were stopped. Local shots of each element exist from the smoke runs (not committed: `out/` is not tracked). The two videos: not made.
+
+### G9: tests
+
+- `pytest tests/server -q --deselect tests/server/test_soak.py::test_free_mode_memory_soak`:
+  149 passed, 1 skipped. Pass.
+- `node --test tests/e2e/*.mjs`: 152 tests, 151 pass. The one failure is
+  "Python reference codec unpacks JS-encoded INPUT and COMMAND" (known, allowed).
+  Pass.
+- `docs/PROTOCOL.md` §9 documents every wire change: HELLO.limits and
+  HELLO.range, SCENE.range, the commands `range`, `range_hold`, `range_end`,
+  `range_place`, `range_remove`, `range_clear`, `range_again`, `range_restore`, the run record,
+  event 13, the f32 positions. Pass.
+
+Under the load of the host tonight, 5 replay tests failed in a first full run:
+they compared the slow-tick flag of the snapshot, which comes from the wall
+clock. Main has the fix for two files (c2712ee, picked into this branch). The
+same one-line mask is now in `tests/server/test_reflexes.py` too.
+
+## 7. What failed
+
+- G2 energy: +4.94 J in one tick, passive, at take-off after a bounce. Also with the air off: the base solver's elastic model.
+- G3: spread +12 % at best (Rubber), tucked landing better only on Jelly and Gummy, before the glide membrane. With it: +16 % (Jelly, 30 m/s, spread from the top). Not measured again per material.
+- G5 framing: incompatible with a <= 6 m/s^2 for a fast launch (section G5).
+- G7 flight: +7.8 % against a room throw.
+- 45 m/s into the floor leaves 25 tets flipped (so HELLO says 40).
+- Replay tests: they failed at random under CPU load (the slow-tick flag). Fixed with c2712ee from main and the same mask in `test_reflexes.py`.
+
+## 8. Notes for other sessions
+
+For big dawg (`recover`):
+
+- The energy gain at take-off after a bounce (G2 table) is in the base solver,
+  with the air, the reflexes and the stand pose off. `strain_energy` does not
+  follow the energy that the shape matching gives back.
+- The airborne zero-net-force guard of the body reflexes removes the mean goal
+  shift with `cluster_mass`. Then the 0.15 m clamp per cluster runs, and the
+  solver moves the vertices with the weights of overlapping clusters. Both can
+  leave a small net shift in flight. Not measured on its own.
+- A body that slides fast on the floor can flip tets (45 m/s floor hit). The
+  get-up repairs most of them in 3 to 8 s.
+
+For the economy (`ramp`):
+
+- Event 13 is the Range event (a = 1 start, 2 end, 3 bounce). Check that it
+  does not clash with a new event number.
+- The run record: `distance_m`, `max_height_m`, `top_speed_mps`,
+  `air_time_s`, `bounces`, `peak_force_n` (PROTOCOL.md §10.4,
+  `window.__squishyRange.onRunEnd`).
+
+For `controls-2`: the Settings group `#settings-experimental-views` is appended
+to `#settings-panel` from `range_mode.js`. The Range buttons are in their own
+left column.
+
+## 9. Merge notes
+
+- `client/src/scene.js`: `roomRightWall`, `cameraOverride` (checked in
+  `_applyCamera`), framing skipped while the override is on.
+- `client/src/main.js`: one import, one `mountRange(...)`, one
+  `rangeMode.update(nowMs)` in the frame loop.
+- `server/toy_backend.py`: the Range hooks. With the Range off, the room is
+  bit-identical (test).
+- The Range needs the f32 snapshot positions (the default). The u16 encoding
+  is clamped to the room box.
+
+## 10. Core loop pass (2026-12-07, the owner's priority)
+
+The owner: "focus less on specifics and more on getting the core gameplay loop
+right". Changes:
+
+- **Glide.** A spread Boop could not glide (lift to drag 0.2), so "hold" felt
+  like nothing. Boop now has a glide membrane between its arms and legs (like a
+  flying squirrel's skin, or a wing suit). Area 0.18 m^2, C_L 0.9 at the
+  membrane's best angle (Boop trims it to the flight path), lift to drag of the
+  membrane alone 5. Wing loading 310 N/m^2, the loading of a wing-suit pilot.
+  Lift is square to the flight path in the vertical plane, so it does no work
+  in still air; the membrane drag is against the motion. Full lift within 45
+  degrees of belly down, none on the back. `server/range_world.py`
+  `_add_glide`.
+- Measured (Jelly, 35 degrees, CPU stand-in):
+
+  | Launch | Tuck all the way | Spread all the way | Spread from the top of the arc |
+  |---|---|---|---|
+  | 20 m/s | 53.0 m, 6.6 m high, 4.0 s in the air | 55.3 m, 8.2 m, 6.3 s | 55.3 m, 6.6 m, 5.5 s |
+  | 30 m/s | 102.3 m, 13.9 m, 5.5 s | 105.9 m, 24.4 m, 9.4 s | 118.8 m, 17.1 m, 9.5 s |
+
+  Hold makes Boop climb and hang in the air. Release makes it dive and roll on.
+  Glide at the top, dive before the landing: that flies farthest.
+- Hints: "Hold to glide · let go to dive", "Gliding · let go to dive".
+- Run card: the distance first, 56 px, with "New best distance!" or the best
+  under it. An empty slot `[data-range-pay]` under it for the pay (the
+  economy fills it from `onRunEnd`). The other measures smaller below.
+- The run ends sooner: under 0.5 m/s for 0.4 s on the ground (was 0.3 m/s for
+  0.6 s). From the stop to the next launch: 0.4 s to the card, one tap on
+  "Again" (Boop back in the room in about 0.1 s), then the fling.
+
+## 11. Slice 1: the progression (2026-12-07, docs/MVP.md drafts 5 and 6)
+
+The plan of record is `docs/MVP.md`. The Range joins first. The Range is the
+one wallet: a new player starts with $0 and earns only by runs. The play room
+pays nothing. The test that decides is `tests/server/range_new_player.py` (a
+plain player, 10 minutes of game time). All numbers below are from the CPU
+stand-in.
+
+### 11.1 Changes for the MVP
+
+- **Slow end.** The run ends under 1.5 m/s on the ground for 0.25 s (was
+  0.5 m/s for 0.4 s): no long roll to a stop. A roll at that speed adds well
+  under a meter.
+- **Pay.** The ramp's goals and stars still see a Range run, but their prizes
+  do not pay on the Range (`server/economy.py` `_on_range_run`). No feats in
+  slice 1 (`FEATS` is empty; the rows are in a comment).
+- **Closed rows.** The puff and the water fill are built and tested, but
+  closed (they open past wall 3). They come back when Boop's body shows them.
+  Walls past 120 m are later rows.
+- **Run card.** Three items: the distance with the best, the pay with the next
+  buy as one tap, and "Again". A compact card for a short landscape screen.
+- **Launch on the body.** At the release the back of Boop leaves faster than
+  the front (15 % of the launch speed, at most 2.5 m/s; the centre of mass
+  leaves at exactly the launch speed). The body squashes along the launch line
+  and springs out. A better Sling is a longer band: its full stretch grows from
+  0.5 m to 1.0 m, and the finger's full pull on the screen grows with it. The
+  band is thicker and darker with a better Sling.
+- **The one tap.** After a run that hit a standing wall, the card offers the
+  Sling first (`HIT_KIT`). A wider skin or a livelier lane does not make that
+  hit harder, so such a buy would not show on the next run.
+
+### 11.2 Wall needs
+
+The force of a hit is the impulse into the wall in the first 0.1 s of the
+contact over 1/30 s (§11.3 of GAME.md). It is monotonic in m × Δv. The largest
+impulse of one tick varied by ±50 % between like hits, so it is not used.
+
+Sweep 3 (impulse force, glide trim), the plain flight rule, kN:
+
+| Wall | Kit | Force |
+|---|---|---|
+| 1 | Sling 16 | 2.01 |
+| 1 | Sling 20 | 3.00 |
+| 2 | Sling 25 | 3.42 to 3.54 |
+| 2 | Sling 30 | 4.06 |
+| 3 | Sling 30, Skin 0.33 | 3.64 |
+| 3 | Sling 30, Skin 0.40 | 4.54 |
+| 3 | Sling 35 | 5.55 |
+| 3 | Sling 40 | 9.39 |
+
+With the launch squash and the full kit of session E (Skin 0.70, Bounce
+56 %), a hit on wall 3 at 120 m is weaker: Sling 35 gives 2.8 to 3.3 kN, Sling
+40 gives 3.9 kN. A big skin climbs while it is fast and then sails slowly, so
+Boop arrives at 120 m slowly. This is the physics, not a fault.
+
+The rule (`tests/server/measure_range_walls.py`): the need is the midpoint of
+the median hits (3 angles) of the plain player's kit one Sling before the wall
+should fall and of the same kit with the next Sling.
+
+### 11.3 Bounce steps
+
+Bounce levels on the open lane (walls down, Rubber, the plain flight, 35 deg):
+
+| Bounce share | 0 | 8 % | 16 % | 24 % | 32 % | 40 % | 48 % | 56 % |
+|---|---|---|---|---|---|---|---|---|
+| Sling 20, Skin 0.27 (m) | 53.6 | 54.2 | 56.3 | 56.5 | 54.5 | 58.4 | 57.7 | 58.2 |
+| Sling 30, Skin 0.40 (m) | 134.4 | 141.7 | 140.1 | 141.8 | 142.3 | 138.4 | 144.8 | 148.6 |
+
+A step of 8 % is lost in the tumble of a soft landing (±3 m). The ladder is now
+0, 20, 40 and 60 %.
+
+### 11.4 Sessions of the 10-minute player
+
+| Session | Data | Runs | Walls (run) | Best | Max runs to the next buy | Buys that show | Result |
+|---|---|---|---|---|---|---|---|
+| C | wall 3 need 10.4 kN, the old pilot | 48 | 2 | 120 m | 6 | not measured | fail |
+| D | impulse force, glide trim, needs 2.2 / 3.8 / 5.0 / 8.5 kN, 4 walls | 50 | 4 (5, 18, 31, 44) | 466.5 m | 3 | not measured | walls pass; stuck stretches at walls were flat |
+| E | MVP: 3 walls, no feats, puff and water closed, slow end, launch squash, the cheapest buy first | 70 | 2 (7, 19) | 120 m | 29 | 9 of 20 | fail: wall 3 (5.0 kN) does not break with all the kit (3.9 kN); all bought by minute 6; skin and bounce buys at a standing wall do not show |
+| F | the Sling first after a stop at a wall; Sling steps of 2 m/s; bounce steps of 8 %; needs 2.1 / 3.8 / 3.85 kN | 51 | 3 (5, 19, 35) | 219.8 m | 14 | 17 of 22 | fail: all bought by minute 6; skins of 0.58 and 0.70 m² made the flight shorter at Sling 40 |
+| G | prices at about 2.5 runs; skin to 0.48 m²; bounce steps of 20 %; needs 2.2 / 3.6 / 3.7 kN | 57 | 3 (9, 27, 45; minute 6.6) | 232.6 m | 2 | 18 of 21 | pass on gaps; misses: Skin 0.27 (+0.6 m), Skin 0.40 (0 m), Skin 0.48 (−10 m) |
+| H | wall 3 at 100 m (need 4.25 kN), no Sling 28 | 55 | 3 | 232.6 m | 7 | 18 of 20 | fail: gaps after all was bought (skin rows of G) |
+| I | skin 0.22 and 0.33 only; bounce to 80 %; needs 2.2 / 3.75 / 4.45 kN | 54 | 3 (9, 25, 35; minute 4.6) | 263.4 m | 9 | 17 of 18 | fail: all bought by minute 7.5; Bounce 80 % (−1.9 m) |
+
+| J | wall 3 at 100 m; each buy at about 3 runs; needs 2.2 / 3.75 / 4.6 kN; no Bounce 80 % | 59 | 3 (10, 28, 42; minute 5.5) | 231.2 m | 9 | 14 of 17 | fail: last buy at minute 7.7; misses: Sling 34 at wall 3 (+3.6 %), Bounce 40 % (+0.4 m), Bounce 60 % (−1.3 m) |
+| K | wall 3 need 4.55 kN (the midpoint of the session's own hits); Skin 0.27 back, priced for the lane past wall 3 | 59 | 3 (10, 28, 42; minute 5.5) | 231.2 m | 6 | 17 of 18 | the gaps pass until the last buy (minute 8.5); 6 runs with nothing to buy after it; miss: Sling 34 at wall 3 (+3.6 %) |
+
+Session K is the state of the stable point (commit "Range slice 1, stable
+point"). Measured and not met: 3 walls break at minute 5.5, not about 10;
+slice 1 has 18 buys that show, so its buys end at minute 8.5 (the plain
+player at 2.5 s from the stop to the next launch); Sling 34 hits wall 3 only
+3.6 % harder than Sling 32; Bounce steps show at Sling 40 in some sessions
+and not in others (the landing tumble).
+
+Two findings set the data after these sessions:
+
+- At wall 2 (60 m), Sling 26 and Sling 28 hit alike (3.54 and 3.57 kN, three
+  angles): the plain player arrives in a glide. Sling 28 is not a tier, so
+  each Sling buy hits harder.
+- At 120 m the hits of Sling 38 and 40 (3.5 to 3.8 kN) were no harder than at
+  wall 2. At 100 m they are 4.3 and 4.6 kN. Wall 3 is at 100 m, so the needs
+  rise from wall to wall.
+- The plain player's run is about 10.5 s (the flight, 1.5 s to aim, 1 s on the
+  card, 2 s for a buy), about 55 runs in 10 minutes. Slice 1 has 17 buys that
+  show, so each buy costs about 3 runs of the pay where the player buys it.
+
+## 12. The design of record: six stages (2026-12-07, docs/RANGE.md)
+
+`docs/RANGE.md` replaces the lane for distance (sections 1 to 11 above). This
+section records the build of slice 1 to it. All numbers are from the CPU
+stand-in (3004 tetrahedron vertices, 60 Hz with 5 substeps, Boop 5.77 kg).
+Values marked (dv) in RANGE.md stay design values until a row here measures
+them.
+
+### 12.1 What changed in the model
+
+- **Rigs on the shared PieceSpace.** Each stage loads its pieces into a
+  PieceSpace of its own (`server/range_pieces.py`). The Range registers its
+  kinds (barrier, target, foam) when a stage is built. A test fixture restores
+  the kind table after each test, so the room builder's tests see only the
+  room's kinds.
+- **Crush by contact impulse.** A part's crush is its elastic energy per kg
+  (the mean of 3 ticks) plus half the square of the speed that contacts took
+  from Boop through that part over 3 ticks. The elastic term alone missed the
+  hard hits of a soft body: the energy goes into the hit in one tick and comes
+  back out. The launcher's plate and a pad's whole-body kick are no hit.
+- **Barriers take only their need.** A barrier breaks in the substep where its
+  impulse in the 0.1 s window reaches its need. It gives back the impulse of
+  that substep past the need, so a strong hit does not stop Boop dead at a weak
+  barrier.
+- **Pay.** `SHARE_MIN` is 0.4, not 0.25 (dv). With 0.25 a repeat of the last
+  stage paid more than a failed try on the newest stage on all six stages (the
+  old-stage rule). With 0.4: 6.4 > 5, 10.4 > 8, 16.8 > 14, 26.4 > 22, 40 > 35.
+- **The card's offers.** The answer to the last failure comes first: the gear
+  of the part that gave, or the launcher used after a weak try
+  (`weak_sling`, `weak_cannon`). The other launcher comes after the gear.
+
+### 12.2 Limits from the key hits
+
+`tests/server/measure_range_hits.py` flies the key launches of each stage and
+records each part's peak crush. The limits sit between the clears (which must
+stay whole with that stage's gear) and the too hard launches (which must give).
+Bare limits, J/kg (the real solver's cross-check in brackets):
+
+| Part | Stand-in | Basis | Real solver |
+|---|---|---|---|
+| head | 40 | the hardest clear (stage 4, Cannon 2 full, Helmet 1) reaches 62 (limit 64) | 24 |
+| torso | 70 | Sling 3 full on stage 1 reaches 78 (a knock-out); stage 6 clears reach 153 in the barrel (Chest 2: 168) | 55 |
+| pelvis | 64 | Cannon 1 full reaches 58 to 61; Cannon 2 from 0.8 pull goes over (the Chest Pad answers); Cannon 3 full 133 (Chest 2: 154) | 52 |
+| legs | 26 | a spread landing on stages 2 and 3 reaches 26 to 29; stage 4 and 5 clears 39 (Kneepads 1: 42); stage 6 clears 58 (Kneepads 2: 62) | 38 |
+| arms | 55 | no clear goes over it (stage 6 full: 49) | 36 |
+
+Tear (a limb's stretch ratio held 2 ticks): arms 3.4, legs 3.0. The soft
+stand-in stretches a limb 1.9 to 3.2 times in a launch, so the design's 1.65
+and 1.70 (one bone of the real solver) pop every launch here.
+
+The stand-in's needs (N, impulse = need / 30 N·s) against the real solver's:
+stage 1 door 1200 (40 N·s; real 78), stage 2 glass 840 (28; 88), stage 3 bell
+420 (14; 28), stage 4 bricks 3000 (100; 115), stage 5 shutter 1800 (60; 92),
+stage 6 glass 600, timber 1350, bricks 1800 (20, 45, 60; real 55, 110, 140).
+Stage 6 is lower on the stand-in because of the momentum budget: Cannon 3 at
+full pull gives 34 m/s × 5.77 kg = 196 N·s, and the three barriers and the
+flight between them take it all before the third barrier with the real
+solver's needs. The two models agree on the order of the stages, not on the
+numbers: each model needs its own table.
+
+### 12.3 Stage changes and why
+
+- Stage 2: the skylight is lower and wider, so the lob over the divider can
+  reach it at Sling 1 and Sling 2.
+- Stage 3: the bell hangs down to the floor (0.3 to 2.1 m), so a launch under
+  the beam reaches it.
+- Stage 5: the shutter's need is lower (1800 N), and the pad's skip lands at
+  it with Cannon 2.
+- Stage 6: lower needs (12.2). The proof kit is Sling 1 (not Sling 3): stage 6
+  is a cannon stage, and the stuck-player check counted a Sling the stage does
+  not need.
+
+### 12.4 Proof 1 (by script): `tests/server/range_proof.py`
+
+Stages (pull swept from 0.30 to 1.00 in steps of 0.05 at the band angle):
+
+| Stage | Weak | Band that clears | Width | Too hard |
+|---|---|---|---|---|
+| 1 Cardboard Door | short, safe, pays | Sling 20 deg, 0.75 to 1.00 | 0.25 | KO chest (Sling 3 full), pays |
+| 2 Skylight Drop | short, safe, pays | Sling 82 deg, 0.75 to 0.95 | 0.20 | KO head (no helmet), pays |
+| 3 Bullseye Bell | short, safe, pays | Cannon 10 deg, 0.70 to 1.00 | 0.30 | KO hips in the launcher (Cannon 3), pays |
+| 4 Brick Wall | soft, safe, pays | Cannon 12 deg, 0.65 to 1.00 | 0.35 | KO hips (no Chest Pad), pays |
+| 5 Skip and Dunk | short, safe, pays | Cannon −8 deg, 0.80 to 1.00 | 0.20 | leg pop (no Kneepads), pays |
+| 6 The Big Wall | short, safe, pays | Cannon 5 deg, 0.75 to 1.00 | 0.25 | KO hips (Chest 1), pays |
+
+Target width 0.20: all six pass. Stage 2 at full pull flies over the skylight
+(a weak run), so its band ends at 0.95.
+
+Scripted new player (starts at 30 deg and pull 0.5, learns half of the way to
+the band angle each run, pulls 0.1 more after a short or soft run, buys up to
+two card offers it can pay for):
+
+- 6 stages in 23 runs; runs by stage 4, 4, 3, 3, 5, 4. Old-stage rule: met.
+  Stuck-player check (the stage's kit missing on arrival, paid by fails at 75 %
+  share): at most 3 fails (stage 6: Cannon 3, $290 from $105).
+- **Measured failure: time.** 4.99 minutes under the script's time model
+  (1.25 s stage open, 5 s to aim, the flight, 3 s on the card, 1.5 s reset,
+  1.5 s for each buy). The target is 7 to 10 minutes. The run count (23) is
+  above the design trace's 17. The trace's 27 s per run would give 10.4
+  minutes. A person's timing decides this, not the script.
+- **Measured failure: two gaps of 4 runs to a buy.** Runs 1 to 4 (the first
+  buy waits for the first clear: fails on stage 1 pay $4 to $8) and runs 15 to
+  18 (Kneepads 2 at $190 on stage 5 fails of $26). All other gaps are 3 runs
+  or fewer. A `SHARE_MIN` of 0.5 closes the second gap. I kept 0.4 to stay
+  near the design value.
+
+### 12.5 The page
+
+- `client/src/range_logic.js` (pure, `tests/e2e/test_range_logic.mjs`): the
+  stage's still frames (an overview of the whole rig, and a launcher view
+  9.6 m wide with the launcher at 14 % and the floor at the bottom), the
+  intro (1.0 s still, 0.25 s cross-fade), a critically damped follow
+  (omega 5) with a lead of 2v/omega on a smoothed velocity (the follow at
+  omega 3.2 lagged Boop by about 6 m), the aim from a drag, warmth and sparks,
+  the ghost's colour, the card (one line, the pay, at most two buys, Again and
+  Next).
+- `client/src/range_view.js`: pieces by kind with a painted need bar (the
+  frame is the need, the fill the best hit, green when met), the hanging bell,
+  foam, pad, the sling and the cannon, the ghost (a 1.5 m stub), debris, the
+  gear on Boop at the part centres (tier 1 amber, tier 2 blue), warmth glows,
+  spark points, KO stars, the pop burst.
+- `client/src/range_mode.js`: the flow, the input in capture phase (the room's
+  toys do not see a Range click), the camera override (field of view 22 deg:
+  the doors' side faces smeared at wider angles), the room's buttons that do
+  not apply hidden (Reset Boop, Unlock All, Body Feel).
+- `client/src/range_sound.js`: launch, break, bell, KO, pop, clear. Each one is
+  short, goes through the sound engine's compressor and has its own gate.
+
+A headless pass over all six stages at 1280x720 (SwiftShader, CPU): each clear
+launch clears with its card (+$50, 80, 130, 210, 330, 500), each too hard
+launch gives a KO or a pop and pays, the gear of the kit shows, 0 console
+errors. Boop standing is 52.2 px tall. In flight the smallest box was 36 to 52
+px: the camera scale does not change, Boop curls up.
+
+### 12.6 Removed
+
+`client/src/range_camera.js`, `client/src/range_gesture.js` and their tests
+(the free-fling camera and gesture of the lane), and
+`tests/server/measure_range.py`, `measure_range_repeat.py`,
+`measure_range_walls.py`, `range_new_player.py` (the lane's measures). They are
+in the git history.
+
+### 12.7 Proof 2 (the page, automated): `tests/e2e/range_page_proof.py`
+
+The script plays as a new player with a fresh save ($0) at 1280x720 and at
+1920x1080, with a fresh server for each size: a real mouse drag that is too
+soft, Again, the clear, a buy from the card, Next, through stage 3 (the Cannon
+by key 2); then each tier that is left by the test hook (no money); then a too
+hard launch (a knock-out) and the clear of stage 6.
+
+| Check | How | 1280x720 | 1920x1080 |
+|---|---|---|---|
+| 0 console errors | the whole session | 0 | 0 |
+| 60 frames a second | the page's frame rate and the stand-in's snapshots a second, valid only on a GPU (below) | CPU renderer: not valid | CPU renderer: not valid |
+| Boop 48 px or more in flight | his standing height times the screen's pixels per metre at his place; his centre on the screen in each flight sample | 51.6 to 53.6 px, 85 of 85 in view (his curled box: 35 px or more) | 77.4 to 80.4 px, 67 of 67 in view |
+| No text over the play space | visible text nodes below the top bar and the strip, at the launcher, in the intro and in flight | 0 in 102 checks | 0 in 80 checks |
+| No shake, roll, zoom or pan | field of view, roll, the camera's distance, motion while Boop stands, two turns on one axis in 0.25 s | fov 22 only, roll 0, distance span 0, pan 0, shakes 0 | the same |
+| Each buy shows at the next launch | gear on Boop, tier marks on the launchers (bought: Helmet 1, Kneepads 1, Chest 1; the rest by the hook) | all | all |
+| The ghost on a retry | visible, in the colour of the last result (soft, hurt) | both | both |
+
+The frame rate on a GPU: `tests/e2e/range_fps_mac.cjs` on the M6 (Metal) by
+`scripts/mac_job.py` (jobs `range-fps1` and `range-fps2`). The clear launches
+of stages 1, 3 and 6, at both sizes: median 59.9 fps in flight and at the
+launcher, the worst frame 16.8 ms, the stand-in 59.7 to 60.4 snapshots a second
+in flight, 0 errors. On the PC the CPU renderer takes the CPU from the stand-in
+too (53 snapshots a second at 1920x1080), so the PC's numbers are not valid.
+
+Fixes from the pass: the Spring Cannon hid Boop (a closed barrel round him at
+the launcher). It is now an open trough behind him on the launch line, a plate
+at his back and a coil spring that compresses with the pull, so Boop and his
+gear stay in view. The launchers carry their tier (the Sling's band red, amber,
+blue and rings on its stem; rings on the Cannon), so a launcher buy shows at
+the next launch too. The recording showed a third: the too hard lob of stage 2
+(Sling 3 at 82 deg) climbs about 30 m, and the follow, held to the rig's top,
+lost Boop for seconds. Boop now comes first: the follow's target keeps him
+0.8 m inside the right edge and 1.4 m under the top edge, also past the rig
+(`FOLLOW.keepM`, `keepTopM`), and after each damped step a hard limit keeps his
+centre 0.4 m inside the edges and 1.0 m under the top, below the stage strip
+(`FollowCamera.keepInside`, never under the floor frame): the damped follow
+alone lagged the 26 m/s lob at its start and at its landing. The limit moves with Boop, in his direction, so
+it adds no shake. Proof 2 checks his centre on the screen in every flight
+sample.
+
+The page's test hook `window.__squishyRange` (client only, no wire change):
+`onRunEnd(cb)`, `getState()` (phase, level, intro, frames, aim, ghost with its
+kind and colour, gear, gearShown, launcherTier, card, lastRun, money, boopPx,
+boopScalePx, restH), `launch(pull, angleDeg)`, `screenPoints()`,
+`startSampling()` and `stopSampling()` (the camera each frame),
+`startAudioRecording()` and `stopAudioRecording()` (proof 3).
+
+### 12.8 Proof 3 (the recording with sound): `tests/e2e/range_record.py`
+
+Headless Chromium records the screen (Playwright's video) and the page's own
+sound mix (a test hook taps the sound engine's last node into a MediaRecorder).
+ffmpeg joins them into one MP4 and cuts the page's load. Stages 1, 2, 3 and 6:
+a soft try by mouse drag, the clear and a buy on stage 1; a knock-out with no
+helmet and the clear on stage 2; the bell and a knock-out in the launcher on
+stage 3; a soft try and the clear of the Big Wall on stage 6. The video is the
+CPU renderer's screen cast (about 22 frames a second), not the GPU's 60. The
+grin check needs a person: the recording goes to the orchestrator.
+
+### 12.9 Suites
+
+- `pytest tests/server` (without the memory soak): 226 pass, 1 skipped, after
+  three tests in `tests/server/test_ramp.py` got a run record of the design of
+  record (`level`, `result`, `share`). They fed a lane run (measures only) and
+  expected pay; now such a record pays nothing (`run_pay`: no stage), and the
+  ramp's goals are news with no prize.
+- `node --test tests/e2e/*.mjs`: 175 of 176 pass. The one failure is the
+  environment: "Python reference codec" starts `<checkout>/.venv`, which a git
+  worktree does not have.
+
+## 13. Main merged in, the one wallet, and the grin check (2026-12-07)
+
+### 13.1 The merge of main
+
+- `range` takes in main's room-free work (merge commit `ef83c47`). The play
+  room keeps no money: no pill, no shop, no pay and no locks there. It keeps
+  its lifted caps (`server/limits.py`: 400 m/s, the shape clamp at 21 m/s,
+  the spin limit) and the Build tray.
+- The Range owns the one wallet: `server/range_wallet.py` (`RangeWallet`:
+  `settle`, `buy`, `to_json`, `restore` once a session, `payload` as
+  `SCENE.range.wallet`). The page shows it with main's `range_money.js`: the
+  pill, the motes from Boop to the pill, and the log. The browser keeps the
+  save (`squishy_range_v1`) and sends it back with `range_restore`.
+- The Range keeps its own launch speeds, limits and needs: the vertex limit
+  60 m/s, the rollback at 80 m/s, the spin kept at 14 rad/s and no shape
+  clamp on the Range. `test_the_room_limits_never_change_a_range_launch`
+  holds this.
+- A knock-out or a pop in the launcher stops the goal count: no bell and no
+  goal after it (`range_pieces.py` `_goal_hook`, `range_world.py`).
+
+### 13.2 The grin check (`.local/reviews/range-grin-check.md`)
+
+1. **Debris.** The scene message hid a barrier before the hit event came, so
+   no barrier threw debris. The view now keeps `debrisDone` apart from
+   `broken`. A break throws 18 to 24 chunks of its material with Boop's
+   speed (a pool of 96), with a sound of its material and a low thump.
+2. **Sound.** On the Range, Boop's contact sounds are one landing and at most
+   two fading bounces (`RangeContactGate`): none in the launcher, none while
+   he rolls, none in the tally. The air sound is at 0.2 (-14 dB). The Range's
+   own sounds are at 0.42 and take a slot of the budget (6 starts a second).
+3. **Boop's size.** The view is 6.8 x 3.825 m: Boop stands 73.7 px tall at
+   720p (was 52). The launcher sits at 20 percent of the width and at least
+   1.35 m from the left edge (the cannon's breech). On a fast shot the edge
+   in front of Boop keeps 0.07 s of his flight free, at most 40 percent of
+   the width; while that limit holds, the follow takes his speed. A 30 m/s
+   flat shot keeps Boop at 0.64 of the width or less (was 0.94).
+4. **Comedy.** The warmth is a halo behind each part (1.6 r, opacity 0.12 to
+   0.42), so it never covers his face. The KO stars are 0.18 m. The sling's
+   pouch sits at Boop's back at his torso, and the pull draws him back with it
+   (a render-only shift: `scene.setBodyRenderOffset`). The cannon's plate
+   draws him back too. He snaps forward at the release.
+5. **The frame.** A solid band at the top holds the bar, the stage, the picks,
+   the money and the newest pay line (one line, in the bar's free middle).
+   The frames keep the rig and Boop under it (`stageFrames(..., topFrac)`).
+   The card is 340 px and opens on the side away from Boop and the goal he
+   hit last. Posts every 3 m behind the lane with a tick each metre, and a
+   lane of 1 m boards: depth and speed with no numbers.
+
+### 13.3 The buys and the materials
+
+- **Gaps.** Prices: Hard Hat $15 (was 30), Foam Pads $55 (was 45), Spring
+  Guards $180 (was 190). The pay is as it was, so the no-farm rule holds as
+  before. Proof 1's player now buys at runs 3, 5, 8, 11, 12, 14, 17, 19, 22
+  and 23: no gap is over 3 runs. A cheaper Hard Hat alone moved the gap to
+  stage 2 (the Foam Pads at run 4 left nothing to buy until run 8); the dearer
+  Foam Pads keep a buy in stage 2.
+- **Materials** (proof 1, `--part materials`, stage kit, band angle, steps of
+  0.10):
+
+| Stage | Jelly | Gummy | Rubber | Dough |
+|---|---|---|---|---|
+| 5 | clears at 0.90 only | 0.80 to 1.00 | clears at 0.80 only | 0.80 to 1.00 |
+| 6 | no clear (arm tears from 0.60) | 0.80 to 1.00 | 0.80 to 0.90 | clears at 1.00 only |
+
+  Dough on stage 5 is as good as Gummy. On stage 6 Jelly does not hold. No
+  kit answers a tear, so once the swatches show the card adds "A firmer
+  material holds together".
+
+### 13.4 The runs on the merged branch
+
+- **Server suite** on a clean export of `715bf51`, with the timing test out:
+  225 pass, 2 skipped, 1 fails: `test_free_mode_memory_soak` (36 to 39 ticks
+  in 2 s, needs 50). The same test fails on a clean export of `main` (39 to
+  42 ticks), also alone on the CPU: it is not from this branch.
+- **The timing test** `test_thirty_pieces_around_boop_keep_the_tick_inside_the_frame`,
+  alone on a quiet CPU (no game; no simulation of mine): passes. Three
+  measures of its tick: p50 5.02 / 4.94 / 4.94 ms, p95 7.56 / 8.26 / 7.47 ms
+  (the gate is 11 ms at p95). In the full suite, beside the Node tests, it
+  had failed at p95 12.47 ms: that number is not valid.
+- **Node** (`node --test tests/e2e/*.mjs`): 202 of 203 pass. The one failure
+  is the environment (the Python reference codec looks for `.venv` in the
+  checkout).
+- **Proof 1:** each of the six stages passes (weak, clear, band, hard; bands
+  0.25, 0.20, 0.30, 0.35, 0.20, 0.25). The player clears the six stages in
+  23 runs with no gap over 3 runs, the stuck-player check and the old-stage
+  rule hold. Still a measured failure: 4.99 minutes under the script's time
+  model (target 7 to 10).
+- **Proof 2** at 1280x720 and 1920x1080: every check passes, the new ones
+  too (debris, frame). Boop stands 73.7 px at 720p (110.6 px at 1080p), 72
+  to 76 px at the camera's scale in flight, his smallest box in flight 50.6
+  px; 0 out of view, 0 text over the play space, no shake, roll, zoom or
+  pan. The frame rates are SwiftShader's (not valid).
+- **Proof 3** (`tests/e2e/out/range_record/range_record.mp4`): 70.6 s with
+  sound, 0 console errors. Sound starts: 44 in 71 s, at most 4 in any one
+  second (budget 6): Boop's contacts 19, launches 8, breaks 8, clears 4,
+  knock-outs 3, the bell 1, a pop 1. Starts in each second: 0 0 0 0 0 0 1 1
+  0 0 0 0 0 0 0 1 2 1 0 0 0 0 0 0 1 0 0 0 0 0 4 1 0 0 0 1 1 2 2 0 0 0 0 0 1
+  2 3 0 0 0 3 3 0 0 0 0 1 2 1 2 0 0 0 0 3 2 2 1 0 0 0.
+
+### 13.5 With no camera motion
+
+The view is still at the launcher and in the intro (proof 2: pan 0.0 m). It
+moves only to follow Boop in flight (X and Y, critically damped, no zoom).
+With no motion at all, a stage would need a still frame of its whole rig:
+stage 6 is 36 m long, and at 1280 px a still frame of it gives Boop about
+14 px. So the follow stays, and the closer view (74 px) is the size gain.

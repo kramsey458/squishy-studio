@@ -1,0 +1,1237 @@
+/**
+ * The Range in the page (docs/RANGE.md, docs/PROTOCOL.md section 10).
+ *
+ * - One button enters the Range and leaves it. On the Range the whole canvas belongs to it: the
+ *   toys, the orbit and the zoom of the room do not act.
+ * - A stage opens on a still frame of its whole rig for 1.0 s, then a 0.25 s cross-fade to the
+ *   still launcher view. A click or a key skips it. Tab (held) shows the whole rig.
+ * - Aim: drag back from the launcher (or Boop) and let go to fire. A right click cancels.
+ * - In the air: hold the left button or Space to spread, let go to tuck.
+ * - The run card: one line, the pay with up to two one-click buys, Again (Space or R) or Next
+ *   (Space or Enter after a clear).
+ * - The camera follows Boop in x and y with a critically damped spring. It never shakes, rolls,
+ *   zooms or pans on its own (client/src/range_logic.js).
+ * - No text over the play space: the stage name, the launchers and the materials sit in a strip
+ *   at the top edge; the card shows only after the run.
+ * - The wallet: the Range carries all pay (the play room pays nothing). The server's wallet
+ *   (SCENE.range.wallet, server/range_wallet.py) pays each run; the money pill, the motes and the
+ *   side log come from client/src/range_money.js. The browser keeps the save (SAVE_KEY) and sends
+ *   it back with range_restore once per page load.
+ * - Hooks: window.__squishyRange (tests and the proofs).
+ */
+
+import { EVENT_TYPE } from "./protocol.js";
+import { mountMoneyPill, mountMotes, mountSideLog } from "./range_money.js";
+import { RangeView } from "./range_view.js";
+import { RangeSound } from "./range_sound.js";
+import {
+  AIM,
+  FOLLOW,
+  FollowCamera,
+  RANGE_SOUND,
+  RangeContactGate,
+  aimFromDrag,
+  cameraDistance,
+  cardModel,
+  dollars,
+  followTarget,
+  introAt,
+  sparks,
+  stageFrames,
+  ghostKind,
+} from "./range_logic.js";
+
+const FOV = 22; // a long lens: the rig reads as a side view, with little perspective on its depth
+const FAR_M = 400;
+const EV = Object.freeze({ START: 1, END: 2, BOUNCE: 3, VOID: 4, HIT: 5, GAVE: 6, LOAD: 7, LAUNCHED: 8 });
+const MATERIALS = Object.freeze([
+  { id: 0, name: "Jelly" },
+  { id: 1, name: "Gummy" },
+  { id: 2, name: "Rubber" },
+  { id: 3, name: "Dough" },
+]);
+const GEAR_OF = Object.freeze({ helmet: "range_gear_head", kneepads: "range_gear_legs", chestpad: "range_gear_body" });
+const SAVE_KEY = "squishy_range_v1"; // the wallet's save blob and the records (docs/PROTOCOL.md section 10.7)
+
+function storage() {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function readSave() {
+  try {
+    const v = JSON.parse(storage()?.getItem(SAVE_KEY) || "null");
+    return v && typeof v === "object" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSave(v) {
+  try {
+    storage()?.setItem(SAVE_KEY, JSON.stringify(v));
+  } catch {
+    // private window or full storage: the Range plays on with no save
+  }
+}
+
+const CSS = `
+body.rg-on .ramp-strip,body.rg-on #first-play-guide,body.rg-on #tool-hint-pill,body.rg-on .econ-pops,
+body.rg-on #cam-controls,body.rg-on .hud-bottom,body.rg-on .preset-card,body.rg-on #world-state-bar,
+body.rg-on #btn-reset,body.rg-on #btn-clear-pins,body.rg-on #btn-sandbox{display:none !important}
+.rg-btn{pointer-events:auto;min-height:36px;padding:6px 14px;border-radius:999px;border:1px solid rgba(24,34,52,0.16);
+background:rgba(255,255,255,0.95);color:#182234;font:600 14px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;
+box-shadow:0 2px 8px rgba(24,34,52,0.12);cursor:pointer;white-space:nowrap}
+.rg-btn:hover{background:#fff}
+.rg-btn.primary{background:#1d4ed8;color:#fff;border-color:#1d4ed8}
+.rg-btn.on{background:#182234;color:#fff;border-color:#182234}
+.rg-btn:disabled{opacity:0.45;cursor:default}
+.rg-btn kbd{font:700 11px/1 system-ui,sans-serif;opacity:0.7;margin-left:6px}
+.rg-enter{position:fixed;left:12px;z-index:14}
+.rg-strip{position:fixed;left:12px;right:12px;z-index:14;display:flex;align-items:center;gap:10px;pointer-events:none}
+.rg-strip[hidden],.rg-card[hidden],.rg-drawer[hidden],.rg-fade[hidden],.rg-group[hidden],.rg-band[hidden]{display:none}
+.rg-band{position:fixed;left:0;right:0;top:0;z-index:9;pointer-events:none;background:#ece8de;
+border-bottom:1px solid rgba(24,34,52,0.16);box-shadow:0 2px 8px rgba(24,34,52,0.08)}
+.rg-stage{pointer-events:none;display:flex;flex-direction:column;padding:4px 12px;border-radius:12px;background:rgba(255,255,255,0.9);
+box-shadow:0 2px 8px rgba(24,34,52,0.1);color:#182234}
+.rg-stage b{font:800 15px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif}
+.rg-stage span{font:600 12px/1.25 system-ui,sans-serif;color:#4b5563}
+.rg-group{display:flex;gap:6px;pointer-events:auto;padding:3px;border-radius:999px;background:rgba(255,255,255,0.75)}
+.rg-group .rg-btn{min-height:32px;padding:4px 12px;box-shadow:none}
+.rg-swatch{width:14px;height:14px;border-radius:50%;display:inline-block;margin-right:6px;vertical-align:-2px;border:1px solid rgba(0,0,0,0.2)}
+.rg-spacer{flex:1}
+.rg-card{position:fixed;right:16px;top:120px;z-index:20;width:min(340px,calc(100vw - 32px));
+box-sizing:border-box;padding:16px 18px;border-radius:16px;background:rgba(255,255,255,0.97);color:#111827;
+box-shadow:0 12px 40px rgba(17,24,39,0.25);font:500 14px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif}
+.rg-line{font:700 17px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif;margin:0 0 10px}
+.rg-card[data-tone="clear"] .rg-line{color:#15803d}
+.rg-card[data-tone="ko"] .rg-line,.rg-card[data-tone="pop"] .rg-line{color:#b91c1c}
+.rg-pay{display:flex;align-items:baseline;gap:10px;margin:0 0 10px}
+.rg-pay b{font:800 22px/1 system-ui,sans-serif;color:#065f46;font-variant-numeric:tabular-nums}
+.rg-pay span{color:#6b7280;font-size:13px;font-variant-numeric:tabular-nums}
+.rg-buys{display:flex;flex-direction:column;gap:6px;margin:0 0 12px}
+.rg-buy{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;text-align:left;border-radius:12px;padding:8px 12px}
+.rg-buy small{display:block;font-weight:600;font-size:12px;opacity:0.75}
+.rg-buy .price{font:800 15px/1 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.rg-actions{display:flex;gap:8px}
+.rg-actions .rg-btn{flex:1;min-height:44px;font-size:16px}
+.rg-drawer{position:fixed;left:12px;z-index:21;display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:14px;
+background:rgba(255,255,255,0.97);box-shadow:0 8px 28px rgba(17,24,39,0.2)}
+.rm-log.rg-log{z-index:16}
+.rm-log.rg-log div:nth-child(n+2){display:none}
+.rg-fade{position:fixed;left:0;top:0;width:100vw;height:100vh;z-index:8;pointer-events:none}
+`;
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function btn(text, cls = "rg-btn", id = "") {
+  const b = el("button", cls, text);
+  b.type = "button";
+  if (id) b.id = id;
+  return b;
+}
+
+/**
+ * @param {{connection: any, state: any, scene: any, hud: any, canvas: HTMLCanvasElement, audio?: any, roomBuild?: any}} deps
+ */
+export function mountRange({ connection, state, scene, canvas, audio, roomBuild }) {
+  const view = new RangeView(scene);
+  const cam = new FollowCamera();
+  const sound = new RangeSound(audio);
+  const contactGate = new RangeContactGate(); // Boop's contact sounds on the Range (RANGE_SOUND)
+  const runEndListeners = new Set();
+
+  const s = {
+    hello: null,
+    on: false,
+    phase: "off",
+    level: 0,
+    levelsOpen: 1,
+    launcher: "sling",
+    launchers: ["sling"],
+    kit: null,
+    broken: [],
+    met: [],
+    bestGoal: {},
+    lastRun: null,
+    lastRunId: -1,
+    wallet: null, // SCENE.range.wallet
+    money: 0,
+    paidFor: -1, // the run whose pay went to the pill
+    restoreChecked: false,
+    preset: 1,
+    rigX: 0,
+    intro: null, // {t0, skipped, captured}
+    overview: false,
+    frames: null,
+    framesKey: "",
+    topFrac: 0,
+    bandH: 0,
+    lastHitAt: null,
+    aim: null,
+    restAngle: 30,
+    ghost: null,
+    hold: false,
+    keyHold: false,
+    com: [0, 0, 0],
+    vel: [0, 0, 0],
+    hasCom: false,
+    lastMs: 0,
+    cardFor: -1,
+    lastSpark: new Float64Array(7),
+    lead: [0, 0],
+    overrideOn: false,
+    saved: null,
+    samples: [],
+    sampling: false,
+    launchedAt: -1,
+    builtLevel: -1,
+    restH: 0,
+    audioRec: null,
+  };
+
+  // ---- DOM ------------------------------------------------------------------
+  const style = el("style");
+  style.textContent = CSS;
+  document.head.appendChild(style);
+
+  const enterBtn = btn("The Range ›", "rg-btn rg-enter", "btn-range");
+  enterBtn.title = "Launch Boop through hand-made stunt rigs";
+
+  const strip = el("div", "rg-strip");
+  strip.hidden = true;
+  const backBtn = btn("‹ Room", "rg-btn", "btn-range-back");
+  backBtn.style.pointerEvents = "auto";
+  const stagesBtn = btn("Stages", "rg-btn", "btn-range-stages");
+  stagesBtn.style.pointerEvents = "auto";
+  const stageBox = el("div", "rg-stage");
+  const stageName = el("b", "", "");
+  const stageGoal = el("span", "", "");
+  stageBox.append(stageName, stageGoal);
+  const launcherGroup = el("div", "rg-group");
+  launcherGroup.id = "range-launchers";
+  const slingBtn = btn("", "rg-btn", "btn-range-sling");
+  slingBtn.append("Sling", el("kbd", "", "1"));
+  const cannonBtn = btn("", "rg-btn", "btn-range-cannon");
+  cannonBtn.append("Cannon", el("kbd", "", "2"));
+  launcherGroup.append(slingBtn, cannonBtn);
+  const matGroup = el("div", "rg-group");
+  matGroup.id = "range-materials";
+  const matBtns = MATERIALS.map((m) => {
+    const b = btn("", "rg-btn", `btn-range-mat-${m.name.toLowerCase()}`);
+    const sw = el("span", "rg-swatch");
+    sw.style.background = ["#7dd3fc", "#f472b6", "#fb923c", "#e7d3a8"][m.id];
+    b.append(sw, m.name);
+    b.addEventListener("click", () => send({ cmd: "set_preset", preset: m.id }));
+    return b;
+  });
+  matGroup.append(...matBtns);
+  strip.append(backBtn, stagesBtn, stageBox, el("div", "rg-spacer"), launcherGroup, matGroup);
+
+  const drawer = el("div", "rg-drawer");
+  drawer.hidden = true;
+  drawer.id = "range-drawer";
+
+  const card = el("div", "rg-card");
+  card.hidden = true;
+  card.id = "range-card";
+  card.setAttribute("role", "dialog");
+  card.setAttribute("aria-label", "Run result");
+  const cardLine = el("div", "rg-line", "");
+  const cardPay = el("div", "rg-pay");
+  const payAmt = el("b", "", "");
+  const payWallet = el("span", "", "");
+  cardPay.append(payAmt, payWallet);
+  const cardBuys = el("div", "rg-buys");
+  const cardActions = el("div", "rg-actions");
+  const againBtn = btn("", "rg-btn", "btn-range-again");
+  const nextBtn = btn("", "rg-btn", "btn-range-next");
+  cardActions.append(againBtn, nextBtn);
+  card.append(cardLine, cardPay, cardBuys, cardActions);
+
+  const fade = el("canvas", "rg-fade");
+  fade.hidden = true;
+  // The solid band at the top: the page's bar and the strip sit on it, and the frames keep the
+  // rig and Boop under it (no control over the play space)
+  const band = el("div", "rg-band");
+  band.hidden = true;
+  document.body.append(fade, band, enterBtn, strip, drawer, card);
+
+  // The money: the pill in the strip, motes from Boop to it, the log under it (client/src/range_money.js)
+  const pill = mountMoneyPill(strip);
+  pill.el.id = "range-money";
+  pill.set(0);
+  const motes = mountMotes({ target: () => pill.el, onLand: (big) => landPay(big) });
+  // The log sits in the top band (the bar's free middle, left of the sound and the settings): its
+  // newest line only, so no text hangs over the play space
+  const sideLog = mountSideLog(document.body, {
+    place: () => {
+      const ac = document.querySelector(".hud-top .action-card");
+      const r = ac?.getBoundingClientRect();
+      if (r && r.width > 0) return { right: Math.max(8, window.innerWidth - r.left + 12), top: r.top + 0.5 * r.height - 9 };
+      const p = pill.el.getBoundingClientRect();
+      return { right: Math.max(8, window.innerWidth - p.left + 10), top: p.top + 0.5 * p.height - 9 };
+    },
+  });
+  sideLog.el.classList.add("rg-log");
+  sideLog.show(false);
+  let pillPending = false;
+  function landPay(big) {
+    if (pillPending) {
+      pillPending = false;
+      pill.set(s.money);
+    }
+    pill.pulse(big);
+  }
+
+  function send(payload) {
+    return connection.sendCommand(payload).catch(() => {});
+  }
+
+  function layout() {
+    const top = document.querySelector(".hud-top");
+    const topY = top ? Math.max(0, top.getBoundingClientRect().bottom) : 0;
+    enterBtn.style.top = `${Math.round(topY + 10)}px`;
+    strip.style.top = `${Math.round(topY + 6)}px`;
+    const stripH = strip.hidden ? 0 : strip.getBoundingClientRect().height;
+    const bandH = Math.round(topY + 6 + Math.max(36, stripH) + 6);
+    band.style.height = `${bandH}px`;
+    s.bandH = s.on ? bandH : 0;
+    const h = canvas.clientHeight || window.innerHeight;
+    s.topFrac = s.on ? Math.min(0.4, bandH / Math.max(1, h)) : 0;
+    drawer.style.top = `${bandH + 8}px`;
+    card.style.top = `${bandH + 12}px`;
+  }
+
+  // ---- Stage data --------------------------------------------------------------
+  function levelRow(i = s.level) {
+    return s.hello?.levels?.[i] || null;
+  }
+  function levelCount() {
+    return s.hello?.levels?.length || 6;
+  }
+  function rigY() {
+    return scene.roomMin[1];
+  }
+  function aspect() {
+    const w = canvas.clientWidth || window.innerWidth;
+    const h = canvas.clientHeight || window.innerHeight;
+    return w / Math.max(1, h);
+  }
+  function frames() {
+    const row = levelRow();
+    const key = `${s.level}|${s.rigX}|${aspect().toFixed(4)}|${(s.topFrac || 0).toFixed(4)}`;
+    if (!row) return null;
+    if (key !== s.framesKey) {
+      s.framesKey = key;
+      s.frames = stageFrames(row, s.rigX, rigY(), s.hello?.view_m || [6.8, 3.825], aspect(), s.topFrac || 0);
+    }
+    return s.frames;
+  }
+  function gearLevels() {
+    const g = s.kit?.gear || {};
+    const tier = (v) => (Number(v) >= 2.39 ? 2 : Number(v) >= 1.59 ? 1 : 0);
+    return { helmet: tier(g[GEAR_OF.helmet]), kneepads: tier(g[GEAR_OF.kneepads]), chestpad: tier(g[GEAR_OF.chestpad]) };
+  }
+  /** Each launcher's tier from its speed at a full pull (RANGE.md section 5: 14/20/26 and 18/26/34 m/s). */
+  function launcherLevels() {
+    const p = s.kit?.power_mps || {};
+    const tier = (v, a, b) => (Number(v) >= b - 0.5 ? 2 : Number(v) >= a - 0.5 ? 1 : 0);
+    return { sling: tier(p.sling, 20, 26), cannon: tier(p.cannon, 26, 34) };
+  }
+  function partHasGear(i) {
+    const lv = gearLevels();
+    const name = s.hello?.parts?.names?.[i];
+    if (name === "head") return lv.helmet > 0;
+    if (name === "torso" || name === "pelvis") return lv.chestpad > 0;
+    if (name === "leg_l" || name === "leg_r") return lv.kneepads > 0;
+    return false;
+  }
+  function stageBest() {
+    const row = levelRow();
+    const out = {};
+    if (!row) return out;
+    for (const [k, v] of Object.entries(s.bestGoal || {})) {
+      const [lv, key] = k.split("/");
+      if (lv === row.key) out[key] = v;
+    }
+    return out;
+  }
+
+  // ---- Camera ------------------------------------------------------------------
+  const override = {
+    apply(camera) {
+      if (!s.overrideOn) return false;
+      const f = cam.frame;
+      const D = cameraDistance(f.h, FOV);
+      camera.up.set(0, 1, 0);
+      camera.position.set(f.cx, f.cy, D);
+      camera.lookAt(f.cx, f.cy, 0);
+      if (camera.fov !== FOV || camera.far !== FAR_M) {
+        camera.fov = FOV;
+        camera.far = FAR_M;
+        camera.near = 0.05;
+        camera.updateProjectionMatrix();
+      }
+      return true;
+    },
+  };
+
+  function setOverride(on) {
+    if (on === s.overrideOn) return;
+    s.overrideOn = on;
+    if (on) {
+      s.saved = { fov: scene.camera.fov, far: scene.camera.far, near: scene.camera.near };
+      scene.cameraOverride = override;
+      scene.framing?._setArrow?.(null);
+      scene.framing?._setFind?.(false);
+    } else {
+      scene.cameraOverride = null;
+      if (s.saved) {
+        scene.camera.fov = s.saved.fov;
+        scene.camera.far = s.saved.far;
+        scene.camera.near = s.saved.near;
+        scene.camera.updateProjectionMatrix();
+      }
+      scene.camera.up.set(0, 1, 0);
+      scene.framing?.resetToFit?.("range_off");
+    }
+  }
+
+  function startIntro() {
+    s.intro = { t0: performance.now(), skipped: false, captured: false };
+    const f = frames();
+    if (f) cam.cut(f.overview);
+  }
+
+  function skipIntro() {
+    if (!s.intro) return false;
+    s.intro.skipped = true;
+    return true;
+  }
+
+  function introPhase(nowMs) {
+    if (!s.intro) return "done";
+    return introAt((nowMs - s.intro.t0) / 1000, s.intro.skipped).phase;
+  }
+
+  /** The overview's picture for the cross-fade: render it now and keep it in the fade canvas. */
+  function captureOverview() {
+    const f = frames();
+    if (!f) return;
+    cam.cut(f.overview);
+    scene._applyCamera();
+    scene.render();
+    const src = scene.renderer.domElement;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    fade.width = Math.max(1, Math.round(window.innerWidth * dpr));
+    fade.height = Math.max(1, Math.round(window.innerHeight * dpr));
+    const g = fade.getContext("2d");
+    g.clearRect(0, 0, fade.width, fade.height);
+    try {
+      g.drawImage(src, 0, 0, fade.width, fade.height);
+    } catch {
+      // a lost context: no picture, a plain cut
+    }
+    fade.hidden = false;
+    fade.style.opacity = "1";
+  }
+
+  function updateCamera(nowMs, dt) {
+    const f = frames();
+    if (!f) return;
+    const ph = introPhase(nowMs);
+    if (s.intro) {
+      if (ph === "still") {
+        cam.cut(f.overview);
+        return;
+      }
+      if (ph === "fade") {
+        if (!s.intro.captured) {
+          s.intro.captured = true;
+          captureOverview();
+        }
+        const t = introAt((nowMs - s.intro.t0) / 1000, false);
+        fade.style.opacity = String(Math.max(0, t.fade));
+        cam.cut(f.launcher);
+        return;
+      }
+      s.intro = null;
+      fade.hidden = true;
+      cam.cut(f.launcher);
+    }
+    if (s.overview) {
+      cam.cut(f.overview);
+      return;
+    }
+    if (s.phase === "flight" || s.phase === "tally") {
+      if (cam.w !== f.launcher.w) cam.cut(f.launcher);
+      // Lead Boop by his (smoothed) speed, so the damped follow has no lag at a steady speed
+      const k = 1 - Math.exp(-dt / FOLLOW.leadTauS);
+      s.lead[0] += (s.vel[0] - s.lead[0]) * k;
+      s.lead[1] += (s.vel[1] - s.lead[1]) * k;
+      const g = 2 / FOLLOW.omega;
+      const [tx, ty] = followTarget([s.com[0] + g * s.lead[0], s.com[1] + g * s.lead[1]], f.launcher, f.box);
+      cam.follow(tx, ty, dt);
+      cam.keepInside(s.com[0], s.com[1], f.box.y0 - FOLLOW.floorMarginM + 0.5 * cam.h, s.vel[0]);
+    } else {
+      s.lead = [0, 0];
+      cam.cut(f.launcher);
+    }
+  }
+
+  // ---- Wire --------------------------------------------------------------------
+  const origHello = connection.onHello;
+  connection.onHello = (hello) => {
+    origHello?.(hello);
+    if (!hello?.range) return;
+    s.hello = hello.range;
+    view.configure(hello);
+    s.framesKey = "";
+    // The save of this browser, once per page load (a reconnect keeps the server's wallet)
+    if (!s.restoreChecked) {
+      s.restoreChecked = true;
+      const save = readSave();
+      if (save) {
+        send({
+          cmd: "range_restore",
+          best: save.best && typeof save.best === "object" ? save.best : {},
+          best_goal: save.best_goal && typeof save.best_goal === "object" ? save.best_goal : {},
+          ...(save.wallet && typeof save.wallet === "object" ? { wallet: save.wallet } : {}),
+        });
+      }
+    }
+  };
+
+  const origScene = connection.onScene;
+  connection.onScene = (msg) => {
+    origScene?.(msg);
+    if (typeof msg?.settings?.preset === "number") s.preset = msg.settings.preset;
+    const r = msg?.range;
+    if (!r) {
+      if (!card.hidden) renderCard();
+      return;
+    }
+    if (r.wallet) {
+      s.wallet = r.wallet;
+      const before = s.money;
+      s.money = Number(r.wallet.money_cents) || 0;
+      if (s.money < before || !pillPending) pill.set(s.money);
+      writeSave({ wallet: r.wallet.save, best: r.best || {}, best_goal: r.best_goal || {} });
+    }
+    const wasOn = s.on;
+    const prevPhase = s.phase;
+    const prevLevel = s.level;
+    s.on = Boolean(r.on);
+    s.phase = r.phase || "off";
+    s.level = Number.isInteger(r.level) ? r.level : 0;
+    s.levelsOpen = Number(r.levels_open) || 1;
+    s.launcher = r.launcher || "sling";
+    s.launchers = Array.isArray(r.launchers) ? r.launchers : ["sling"];
+    s.kit = r.kit || s.kit;
+    s.broken = r.broken || [];
+    s.met = r.met || [];
+    s.bestGoal = r.best_goal || {};
+    if (Number.isFinite(r.rig_x)) s.rigX = r.rig_x;
+    contactGate.setPhase(s.phase, performance.now() / 1000);
+    const newLevel = s.on && (s.level !== prevLevel || !wasOn || s.builtLevel !== s.level);
+    if (s.on !== wasOn) {
+      document.body.classList.toggle("rg-on", s.on);
+      if (s.on) roomBuild?.exit?.(); // the Build tray belongs to the room
+      if (audio) {
+        audio.contactGate = s.on ? (c) => contactGate.admit(c, performance.now() / 1000) : null;
+        audio.airScale = s.on ? RANGE_SOUND.airScale : 1.0;
+      }
+      view.setOn(s.on);
+      setOverride(s.on);
+      if (!s.on) {
+        s.intro = null;
+        fade.hidden = true;
+        s.aim = null;
+        drawer.hidden = true;
+      }
+    }
+    if (newLevel) {
+      const row = levelRow();
+      if (row) {
+        view.setLevel(row, s.rigX, rigY());
+        s.builtLevel = s.level;
+        s.framesKey = "";
+        s.ghost = null;
+        view.setGhost(null);
+        startIntro();
+      }
+    }
+    view.setLauncher(s.launcher);
+    if (s.phase === "room" && prevPhase !== "room") {
+      // Again, a new stage, or the Range on: a fresh rig and the gear of the kit now
+      view.resetRun();
+      view.setGear(gearLevels());
+      if (s.ghost) view.setGhost(s.ghost);
+    }
+    if (s.phase === "room") {
+      view.setGear(gearLevels());
+      view.setLauncherTiers(launcherLevels());
+    }
+    if (s.phase === "flight" && prevPhase !== "flight") {
+      view.setGhost(null);
+      view.clearLoads();
+      s.launchedAt = performance.now();
+    }
+    if (s.phase !== "flight" && s.hold) s.hold = false;
+    // A barrier breaks once, from the SCENE or the hit event, whichever comes first
+    for (const it of view.setGoals(stageBest(), s.broken, s.met, s.vel)) sound.breakBarrier(it.mat);
+    if (r.last_run && r.last_run.id !== s.lastRunId) {
+      s.lastRunId = r.last_run.id;
+      s.lastRun = r.last_run;
+      const l = r.last_run.launch || {};
+      s.ghost = { angleDeg: Number(l.angle_deg) || 30, pull: Number(l.pull) || 0, result: r.last_run.result };
+      if (r.last_run.result === "clear") sound.clear();
+      payRun(r.last_run);
+      for (const cb of runEndListeners) {
+        try {
+          cb(JSON.parse(JSON.stringify(r.last_run)));
+        } catch (err) {
+          console.warn("range onRunEnd listener failed", err);
+        }
+      }
+    }
+    if (s.on && s.phase === "tally" && s.lastRun) showCard(true);
+    else showCard(false);
+    refreshUi();
+  };
+
+  const origEvent = state.onEvent;
+  state.onEvent = (ev, snap) => {
+    origEvent?.(ev, snap);
+    if (ev.type !== EVENT_TYPE.RANGE || !s.on) return;
+    const v = Array.isArray(ev.vec) ? ev.vec : [0, 0, 0];
+    if (ev.a === EV.START) {
+      view.clearLoads();
+      s.lastHitAt = null;
+    } else if (ev.a === EV.HIT) {
+      const pid = Math.round(v[0]);
+      const met = v[1] > 0.5;
+      const it = view.items.get(pid);
+      const broke = view.hitGoal(pid, Number(v[2]) || 0, met, s.vel);
+      s.lastHitAt = [s.com[0], s.com[1]];
+      if (it?.kind === "target") sound.bell(Number(ev.magnitude) || 0.5);
+      else if (broke) sound.breakBarrier(it.mat);
+    } else if (ev.a === EV.GAVE) {
+      const part = Math.round(v[0]);
+      if (v[1] > 0.5) {
+        view.knockout();
+        sound.ko();
+      } else {
+        view.pop(part);
+        sound.pop();
+      }
+      view.setLoad(part, 1);
+    } else if (ev.a === EV.LOAD) {
+      const part = Math.round(v[0]);
+      const share = Number(ev.magnitude) || 0;
+      view.setLoad(part, share);
+      const now = performance.now() / 1000;
+      if (sparks(share, partHasGear(part)) && now - s.lastSpark[part] > 0.15) {
+        s.lastSpark[part] = now;
+        view.sparkAt(part);
+      }
+    }
+  };
+
+  // ---- The pay -----------------------------------------------------------------
+  /** A run's pay flows from Boop to the pill as motes; the log at the side gets a line. */
+  function payRun(run) {
+    const pay = run?.pay;
+    if (!pay || run.id === s.paidFor) return;
+    s.paidFor = run.id;
+    const cents = Number(pay.total_cents) || 0;
+    if (cents <= 0) return;
+    const first = (pay.lines || []).some((x) => x.kind === "first");
+    const kind = (pay.lines || [])[0]?.kind || "test";
+    sideLog.add({ cents, word: kind === "first" ? "first clear" : kind === "clear" ? "clear" : "test pay", tag: `Stage ${Number(run.level_index) + 1}` });
+    const from = screenOf(s.com[0], s.com[1]);
+    pillPending = true;
+    // The pill counts up as the first mote lands (or now, when there is no mote)
+    pill.set(Math.max(0, s.money - cents));
+    if (!motes.send(from, cents, first)) landPay(first);
+  }
+
+  // ---- The card ----------------------------------------------------------------
+  function showCard(on) {
+    if (!on) {
+      card.hidden = true;
+      return;
+    }
+    if (card.hidden || s.cardFor !== s.lastRunId) {
+      s.cardFor = s.lastRunId;
+      placeCard();
+      card.hidden = false;
+    }
+    renderCard();
+  }
+
+  /** The card goes on the side away from Boop and from the goal he hit last (it never covers them). */
+  function placeCard() {
+    const W = window.innerWidth;
+    const cw = Math.min(340, W - 32);
+    const pts = [screenOf(s.com[0], s.com[1])];
+    if (s.lastHitAt) pts.push(screenOf(s.lastHitAt[0], s.lastHitAt[1]));
+    const cost = (x0) => pts.reduce((n, p) => n + (p.x > x0 - 60 && p.x < x0 + cw + 60 ? 1 : 0), 0);
+    const left = cost(16) < cost(W - 16 - cw);
+    card.style.left = left ? "16px" : "auto";
+    card.style.right = left ? "auto" : "16px";
+    card.dataset.side = left ? "left" : "right";
+  }
+
+  function cardNow() {
+    return cardModel({
+      run: s.lastRun,
+      eco: s.wallet,
+      last: s.wallet?.last || null,
+      moneyCents: s.money,
+      levelIdx: s.level,
+      levelsOpen: s.levelsOpen,
+      levelCount: levelCount(),
+      materialsOpen: s.level + 1 >= Number(s.hello?.material_from || 5),
+    });
+  }
+
+  function renderCard() {
+    if (card.hidden) return;
+    const m = cardNow();
+    card.dataset.tone = m.tone;
+    cardLine.textContent = m.line;
+    payAmt.textContent = `+${dollars(m.payCents)}`;
+    payWallet.textContent = `wallet ${dollars(s.money)}`;
+    const key = JSON.stringify(m.buys) + s.money;
+    if (cardBuys.dataset.key !== key) {
+      cardBuys.dataset.key = key;
+      cardBuys.textContent = "";
+      m.buys.forEach((b, i) => {
+        const bb = btn("", `rg-btn rg-buy${i === 0 && b.ok ? " primary" : ""}`, `btn-range-buy-${i}`);
+        const left = el("span", "", b.label);
+        left.appendChild(el("small", "", b.detail));
+        bb.append(left, el("span", "price", dollars(b.price * 100)));
+        bb.disabled = !b.ok;
+        bb.addEventListener("click", () => send({ cmd: "range_buy", key: b.key }));
+        cardBuys.appendChild(bb);
+      });
+    }
+    againBtn.textContent = "";
+    againBtn.append("Again", el("kbd", "", m.primary === "again" ? "Space" : "R"));
+    againBtn.className = `rg-btn${m.primary === "again" ? " primary" : ""}`;
+    nextBtn.hidden = !m.next;
+    nextBtn.textContent = "";
+    nextBtn.append("Next stage", el("kbd", "", m.primary === "next" ? "Space" : "Enter"));
+    nextBtn.className = `rg-btn${m.primary === "next" ? " primary" : ""}`;
+  }
+
+  function again() {
+    showCard(false);
+    send({ cmd: "range_again" });
+  }
+  function next() {
+    showCard(false);
+    send({ cmd: "range_again", next: true });
+  }
+  function primary() {
+    const m = cardNow();
+    if (m.primary === "next" && m.next) next();
+    else again();
+  }
+  againBtn.addEventListener("click", again);
+  nextBtn.addEventListener("click", next);
+
+  // ---- Strip, drawer -----------------------------------------------------------------
+  function refreshUi() {
+    enterBtn.hidden = s.on || !s.hello;
+    strip.hidden = !s.on;
+    band.hidden = !s.on;
+    sideLog.show(s.on);
+    const row = levelRow();
+    if (row) {
+      stageName.textContent = `Stage ${s.level + 1} of ${levelCount()} · ${row.name}`;
+      stageGoal.textContent = row.goal_text || "";
+    }
+    const pickFrom = Number(s.hello?.launcher_pick_from || 3);
+    const matFrom = Number(s.hello?.material_from || 5);
+    launcherGroup.hidden = !(s.level + 1 >= pickFrom && s.launchers.length > 1);
+    slingBtn.classList.toggle("on", s.launcher === "sling");
+    cannonBtn.classList.toggle("on", s.launcher === "cannon");
+    cannonBtn.disabled = !s.launchers.includes("cannon");
+    matGroup.hidden = !(s.level + 1 >= matFrom);
+    matBtns.forEach((b, i) => b.classList.toggle("on", s.preset === i));
+    stagesBtn.hidden = s.levelsOpen <= 1;
+    layout();
+  }
+
+  function renderDrawer() {
+    drawer.textContent = "";
+    const eco = s.wallet?.levels || [];
+    for (let i = 0; i < Math.min(levelCount(), s.levelsOpen); i++) {
+      const row = levelRow(i);
+      const done = Number(eco[i]?.cleared || 0) > 0;
+      const b = btn(`${i + 1}. ${row?.name || ""}${done ? " ✓" : ""}`, `rg-btn${i === s.level ? " on" : ""}`, `btn-range-stage-${i + 1}`);
+      b.addEventListener("click", () => {
+        drawer.hidden = true;
+        if (i !== s.level) send({ cmd: "range_level", level: i });
+      });
+      drawer.appendChild(b);
+    }
+  }
+
+  enterBtn.addEventListener("click", () => send({ cmd: "range", on: true }));
+  backBtn.addEventListener("click", () => send({ cmd: "range", on: false }));
+  stagesBtn.addEventListener("click", () => {
+    drawer.hidden = !drawer.hidden;
+    if (!drawer.hidden) renderDrawer();
+  });
+  function pickLauncher(name) {
+    if (!s.launchers.includes(name) || launcherGroup.hidden || s.phase !== "room") return;
+    send({ cmd: "range_level", launcher: name });
+  }
+  slingBtn.addEventListener("click", () => pickLauncher("sling"));
+  cannonBtn.addEventListener("click", () => pickLauncher("cannon"));
+
+  // ---- Input -------------------------------------------------------------------
+  function setHold(on) {
+    if (on === s.hold) return;
+    s.hold = on;
+    send({ cmd: "range_hold", on });
+  }
+
+  function screenOf(x, y) {
+    return scene.projectToScreen(x, y, 0);
+  }
+
+  /** A press near the launcher or Boop starts the aim. */
+  function nearLauncher(cx, cy) {
+    const f = frames();
+    if (!f) return false;
+    const pxPerM = (canvas.clientWidth || window.innerWidth) / f.launcher.w;
+    const lp = view.launchAt || [s.rigX, rigY()];
+    const a = screenOf(lp[0], lp[1] + 0.3);
+    const b = screenOf(s.com[0], s.com[1]);
+    const r = Math.max(56, AIM.grabRadiusM * pxPerM);
+    return Math.hypot(cx - a.x, cy - a.y) <= r || Math.hypot(cx - b.x, cy - b.y) <= r;
+  }
+
+  function aimUpdate(ev) {
+    const f = frames();
+    if (!f || !s.aim) return;
+    const mPerPx = f.launcher.w / Math.max(1, canvas.clientWidth || window.innerWidth);
+    const dx = (ev.clientX - s.aim.x0) * mPerPx;
+    const dy = -(ev.clientY - s.aim.y0) * mPerPx;
+    const rng = s.hello?.angle_deg || [-30, 85];
+    const a = aimFromDrag(dx, dy, AIM.dragFullFrac * f.launcher.w, rng, Number(s.hello?.pull_min) || 0.08);
+    s.aim.pull = a.pull;
+    s.aim.angleDeg = a.angleDeg;
+    s.aim.ok = a.ok;
+    view.setAim(a.ok ? a : { pull: a.pull, angleDeg: a.angleDeg });
+  }
+
+  function cancelAim() {
+    if (!s.aim) return;
+    try {
+      canvas.releasePointerCapture?.(s.aim.id);
+    } catch {
+      // not captured
+    }
+    s.aim = null;
+    view.setAim(null);
+  }
+
+  function fire(pull, angleDeg) {
+    const a = (angleDeg * Math.PI) / 180;
+    s.restAngle = angleDeg;
+    view.setRestAngle(angleDeg);
+    sound.launch(s.launcher, pull);
+    return send({ cmd: "range_launch", dir: [Math.cos(a), Math.sin(a)], pull, launcher: s.launcher });
+  }
+
+  function onCanvas(ev) {
+    return ev.target === canvas;
+  }
+
+  window.addEventListener(
+    "pointerdown",
+    (ev) => {
+      if (!s.on || !onCanvas(ev)) return;
+      ev.stopPropagation();
+      ev.preventDefault();
+      if (!drawer.hidden) drawer.hidden = true;
+      if (s.intro && skipIntro()) return;
+      if (ev.button === 2) {
+        cancelAim();
+        return;
+      }
+      if (ev.button !== 0) return;
+      if (s.phase === "room" && !s.aim && nearLauncher(ev.clientX, ev.clientY)) {
+        s.aim = { id: ev.pointerId, x0: ev.clientX, y0: ev.clientY, pull: 0, angleDeg: s.restAngle, ok: false };
+        try {
+          canvas.setPointerCapture?.(ev.pointerId);
+        } catch {
+          // fine without capture
+        }
+        view.setAim({ pull: 0, angleDeg: s.restAngle });
+      } else if (s.phase === "flight") {
+        setHold(true);
+      }
+    },
+    { capture: true }
+  );
+  window.addEventListener(
+    "pointermove",
+    (ev) => {
+      if (!s.on) return;
+      if (s.aim && ev.pointerId === s.aim.id) {
+        ev.stopPropagation();
+        aimUpdate(ev);
+      } else if (onCanvas(ev)) {
+        ev.stopPropagation();
+      }
+    },
+    { capture: true }
+  );
+  const up = (ev) => {
+    if (!s.on) return;
+    if (s.aim && ev.pointerId === s.aim.id) {
+      ev.stopPropagation();
+      const a = s.aim;
+      cancelAim();
+      if (ev.type === "pointerup" && a.ok && s.phase === "room") fire(a.pull, a.angleDeg);
+      return;
+    }
+    if (s.phase === "flight" && s.hold && !s.keyHold) {
+      ev.stopPropagation();
+      setHold(false);
+    }
+  };
+  window.addEventListener("pointerup", up, { capture: true });
+  window.addEventListener("pointercancel", up, { capture: true });
+  window.addEventListener(
+    "wheel",
+    (ev) => {
+      if (s.on && onCanvas(ev)) {
+        ev.stopPropagation();
+        ev.preventDefault();
+      }
+    },
+    { capture: true, passive: false }
+  );
+  window.addEventListener(
+    "contextmenu",
+    (ev) => {
+      if (s.on && onCanvas(ev)) ev.preventDefault();
+    },
+    { capture: true }
+  );
+  for (const name of ["touchstart", "touchmove", "touchend"]) {
+    window.addEventListener(
+      name,
+      (ev) => {
+        if (s.on && onCanvas(ev)) ev.stopPropagation();
+      },
+      { capture: true, passive: true }
+    );
+  }
+
+  function typing(t) {
+    return t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT");
+  }
+
+  window.addEventListener(
+    "keydown",
+    (ev) => {
+      if (!s.on || typing(ev.target)) return;
+      const code = ev.code;
+      const mine = ["Space", "Enter", "KeyR", "Tab", "Digit1", "Digit2", "Escape"].includes(code);
+      if (!mine) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (ev.repeat) return;
+      if (s.intro && code !== "Tab" && skipIntro()) return;
+      if (code === "Tab") {
+        s.overview = true;
+        return;
+      }
+      if (code === "Escape") {
+        if (s.aim) cancelAim();
+        else drawer.hidden = true;
+        return;
+      }
+      if (code === "Digit1") return pickLauncher("sling");
+      if (code === "Digit2") return pickLauncher("cannon");
+      if (s.phase === "tally") {
+        if (code === "KeyR") again();
+        else if (code === "Enter") (cardNow().next ? next : again)();
+        else primary();
+        return;
+      }
+      if (s.phase === "flight" && code === "Space") {
+        s.keyHold = true;
+        setHold(true);
+      }
+    },
+    { capture: true }
+  );
+  window.addEventListener(
+    "keyup",
+    (ev) => {
+      if (!s.on) return;
+      if (ev.code === "Tab") {
+        s.overview = false;
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+      if (ev.code === "Space" && s.keyHold) {
+        s.keyHold = false;
+        ev.stopPropagation();
+        setHold(false);
+      }
+    },
+    { capture: true }
+  );
+  window.addEventListener("blur", () => {
+    s.overview = false;
+    if (s.keyHold) {
+      s.keyHold = false;
+      setHold(false);
+    }
+  });
+  window.addEventListener("resize", () => {
+    s.framesKey = "";
+    refreshUi();
+  });
+
+  // ---- Per frame -------------------------------------------------------------------
+  function trackCom(dt) {
+    const c = scene._comPos;
+    const x = c[0];
+    const y = c[1];
+    const z = c[2];
+    if (!s.hasCom || !(dt > 0)) {
+      s.com = [x, y, z];
+      s.vel = [0, 0, 0];
+      s.hasCom = true;
+      return;
+    }
+    const vx = (x - s.com[0]) / dt;
+    const vy = (y - s.com[1]) / dt;
+    const vz = (z - s.com[2]) / dt;
+    if (Math.hypot(vx, vy, vz) > 150) s.vel = [0, 0, 0];
+    else {
+      const a = 1 - Math.exp(-dt / 0.06);
+      s.vel[0] += (vx - s.vel[0]) * a;
+      s.vel[1] += (vy - s.vel[1]) * a;
+      s.vel[2] += (vz - s.vel[2]) * a;
+    }
+    s.com = [x, y, z];
+  }
+
+  function update(nowMs) {
+    const dt = s.lastMs > 0 ? Math.min(0.1, (nowMs - s.lastMs) / 1000) : 1 / 60;
+    s.lastMs = nowMs;
+    if (!s.on) return;
+    trackCom(dt);
+    updateCamera(nowMs, dt);
+    if (!s.aim) view.setAim(null);
+    view.holdBoop = s.phase === "room";
+    const pos = state.interpPos && state.nVerts > 0 ? state.interpPos : null;
+    view.update(dt, pos, s.com, true, cam.cx);
+    scene._applyCamera();
+    if (s.sampling) sample(nowMs);
+  }
+
+  function sample(nowMs) {
+    const c = scene.camera;
+    c.updateMatrixWorld();
+    const e = c.matrixWorld.elements;
+    const right = [e[0], e[1], e[2]];
+    const upv = [e[4], e[5], e[6]];
+    s.samples.push({
+      t: nowMs / 1000,
+      x: c.position.x,
+      y: c.position.y,
+      z: c.position.z,
+      fov: c.fov,
+      roll: Math.atan2(right[1], upv[1]),
+      phase: s.phase,
+      intro: introPhase(nowMs),
+      overview: s.overview,
+      boopPx: boopHeightPx(),
+      boopScalePx: boopScalePx(),
+    });
+  }
+
+  /**
+   * Boop's size at the camera's scale in CSS px: his standing height (measured while he stands at
+   * the launcher) times the screen's pixels per metre at his place. RANGE.md section 9 proof 2.
+   */
+  function boopScalePx() {
+    if (!(s.restH > 0) || !s.hasCom) return 0;
+    const a = scene.projectToScreen(s.com[0], s.com[1] - 0.5, s.com[2]);
+    const b = scene.projectToScreen(s.com[0], s.com[1] + 0.5, s.com[2]);
+    return s.restH * Math.abs(a.y - b.y);
+  }
+
+  /** Boop's size on the screen in CSS px: the larger of the width and the height of his surface. */
+  function boopHeightPx() {
+    const pos = state.interpPos;
+    const n = Math.min(view.parts.surf.length || state.nVerts, state.nVerts);
+    if (!pos || !(n > 0)) return 0;
+    let x0 = Infinity;
+    let x1 = -Infinity;
+    let y0 = Infinity;
+    let y1 = -Infinity;
+    let zs = 0;
+    for (let i = 0; i < n; i++) {
+      const x = pos[3 * i];
+      const y = pos[3 * i + 1];
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+      zs += pos[3 * i + 2];
+    }
+    const z = zs / n;
+    if (s.phase === "room" && !s.intro) s.restH = Math.max(s.restH || 0, y1 - y0);
+    const xm = 0.5 * (x0 + x1);
+    const ym = 0.5 * (y0 + y1);
+    const a = scene.projectToScreen(xm, y0, z);
+    const b = scene.projectToScreen(xm, y1, z);
+    const c = scene.projectToScreen(x0, ym, z);
+    const d = scene.projectToScreen(x1, ym, z);
+    return Math.max(Math.abs(a.y - b.y), Math.abs(c.x - d.x));
+  }
+
+  layout();
+  refreshUi();
+  requestAnimationFrame(() => refreshUi());
+
+  // ---- Hooks -------------------------------------------------------------------
+  const api = {
+    /** The end-of-run record (SCENE.range.last_run). Returns an unsubscribe. */
+    onRunEnd(cb) {
+      runEndListeners.add(cb);
+      return () => runEndListeners.delete(cb);
+    },
+    getState() {
+      const now = performance.now();
+      return {
+        on: s.on,
+        phase: s.phase,
+        level: s.level,
+        levelsOpen: s.levelsOpen,
+        launcher: s.launcher,
+        launchers: s.launchers.slice(),
+        intro: introPhase(now),
+        overview: s.overview,
+        frame: { ...cam.frame },
+        frames: s.frames ? JSON.parse(JSON.stringify(s.frames)) : null,
+        com: s.com.slice(),
+        hold: s.hold,
+        aim: s.aim ? { pull: s.aim.pull, angleDeg: s.aim.angleDeg, ok: s.aim.ok } : null,
+        ghost: s.ghost
+          ? { ...s.ghost, kind: ghostKind(s.ghost.result), visible: view.ghost.visible, colour: view.ghost.userData.shaft.material.color.getHex() }
+          : null,
+        gear: gearLevels(),
+        launcherTier: { ...view.launcherTier },
+        gearShown: {
+          helmet: view.gearGroup.visible && view.helmet.visible,
+          chestpad: view.gearGroup.visible && view.vest.visible,
+          kneepads: view.gearGroup.visible && view.knees[0].visible,
+        },
+        card: card.hidden
+          ? null
+          : { line: cardLine.textContent, pay: payAmt.textContent, buys: [...cardBuys.children].map((b) => b.textContent), next: !nextBtn.hidden },
+        lastRun: s.lastRun ? JSON.parse(JSON.stringify(s.lastRun)) : null,
+        money: s.money,
+        pill: pill.el.textContent,
+        debris: view.debrisLive(),
+        breaks: view.breaks || 0,
+        band: s.bandH,
+        cardRect: card.hidden ? null : (({ left, top, right, bottom }) => ({ left, top, right, bottom }))(card.getBoundingClientRect()),
+        bodyOffset: [view._offX || 0, view._offY || 0],
+        boopPx: boopHeightPx(),
+        boopScalePx: boopScalePx(),
+        restH: s.restH || 0,
+        overrideOn: s.overrideOn,
+      };
+    },
+    /** Test hook: one launch as a drag would send it. */
+    launch(pull, angleDeg) {
+      if (s.intro) skipIntro();
+      return fire(pull, angleDeg);
+    },
+    /** Test hook: the launcher's and Boop's place on the screen (CSS px). */
+    screenPoints() {
+      const lp = view.launchAt || [s.rigX, rigY()];
+      return { launcher: screenOf(lp[0], lp[1] + 0.3), boop: screenOf(s.com[0], s.com[1]) };
+    },
+    startSampling() {
+      s.samples = [];
+      s.sampling = true;
+    },
+    /**
+     * Test hook (proof 3, the recording with sound): record the page's whole sound mix from the
+     * sound engine's last node, as WebM/Opus. Returns the start time (Date.now()) or 0.
+     */
+    startAudioRecording() {
+      const last = audio?.synth?.limiter;
+      if (!audio?.ctx || !last || typeof MediaRecorder === "undefined" || s.audioRec) return 0;
+      const dest = audio.ctx.createMediaStreamDestination();
+      last.connect(dest);
+      const rec = new MediaRecorder(dest.stream, { mimeType: "audio/webm;codecs=opus" });
+      const chunks = [];
+      rec.ondataavailable = (e) => {
+        if (e.data && e.data.size) chunks.push(e.data);
+      };
+      rec.start(250);
+      s.audioRec = { rec, chunks, dest, last, t0: Date.now() };
+      return s.audioRec.t0;
+    },
+    /** Stops the recording. Resolves to the WebM file as base64, or null. */
+    async stopAudioRecording() {
+      const r = s.audioRec;
+      if (!r) return null;
+      await new Promise((done) => {
+        r.rec.onstop = done;
+        r.rec.stop();
+      });
+      try {
+        r.last.disconnect(r.dest);
+      } catch {
+        // already apart
+      }
+      s.audioRec = null;
+      const u = new Uint8Array(await new Blob(r.chunks, { type: "audio/webm" }).arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < u.length; i += 0x8000) bin += String.fromCharCode(...u.subarray(i, i + 0x8000));
+      return btoa(bin);
+    },
+    /** Test hook: the sound engine's one-shot starts [{t, kind}] (t in the audio clock) and the clock now. */
+    soundStarts() {
+      const log = audio?.synth?.startLog || [];
+      return { now: audio?.ctx ? audio.ctx.currentTime : 0, log: log.map((e) => ({ t: e.t, kind: e.kind })) };
+    },
+    stopSampling() {
+      s.sampling = false;
+      const out = s.samples;
+      s.samples = [];
+      return out;
+    },
+    update,
+  };
+  window.__squishyRange = api;
+  return api;
+}

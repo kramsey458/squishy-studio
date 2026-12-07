@@ -33,6 +33,7 @@ from .backend import (
     ValidatedInput,
 )
 from .cmdlog import CommandLogWriter, StructuredLogger, entry_to_wire_bytes, load_cmdlog
+from .range_world import RANGE_COMMANDS
 from .room_build import BUILD_COMMANDS
 from .protocol import (
     BTN_ACT,
@@ -110,7 +111,7 @@ _NORMAL_COMMANDS = frozenset({
     "set_debug",
     "resync",
     "client_stats",
-}) | BUILD_COMMANDS  # the room builder (docs/PROTOCOL.md section 11)
+}) | BUILD_COMMANDS | RANGE_COMMANDS  # the room builder (section 11) and the Range (section 10) of docs/PROTOCOL.md
 
 _TEST_COMMANDS = frozenset({
     "test_seed",
@@ -332,6 +333,8 @@ class ServerCore:
             "impact_min": self.caps.impact_min,
             "test_commands": bool(self.config.test_commands),
             **({"charged_throw": self.caps.charged_throw} if self.caps.charged_throw else {}),
+            # The Range: stages, launchers, parts and measures (docs/PROTOCOL.md section 10)
+            **({"range": self.backend.range_hello()} if hasattr(self.backend, "range_hello") else {}),
         }
 
     def _settings_dict(self, scene: BackendSceneState) -> dict[str, Any]:
@@ -360,6 +363,8 @@ class ServerCore:
             payload["room"] = dict(sc.room)
         if sc.pieces is not None:
             payload["pieces"] = list(sc.pieces)
+        if hasattr(self.backend, "range_scene"):  # the Range and its wallet (docs/PROTOCOL.md section 10)
+            payload["range"] = self.backend.range_scene()
         return payload
 
     def build_ready_burst(self) -> list[bytes]:

@@ -1,0 +1,1174 @@
+/**
+ * The Range's rigs in three.js (docs/RANGE.md sections 4, 5 and 8).
+ *
+ * - A stage's rig from HELLO.range.levels: planks, barriers, a bell, foam and a bounce pad, built
+ *   from the same piece rows as the server's collision (server/range_pieces.py). A barrier carries
+ *   its need and its best hit as a painted bar on its face: no numbers.
+ * - The launchers: the Sling (a fork and a band) and the Spring Cannon (a barrel on a base).
+ * - The aim (a live stub) and the ghost of the last pull (a 1.5 m stub at the launcher: grey for a
+ *   run that was too soft, red for a knock-out or a pop, green for a clear).
+ * - A barrier breaks into debris (no physics on the server: the pieces only fall and settle).
+ * - Gear on Boop: the helmet on the head, the chest pad on the torso and the pelvis, the kneepads
+ *   on the legs, from the centres of Boop's parts each frame. Tier 1 is orange, tier 2 blue.
+ * - A part warms from 50 to 100 percent of its limit (a glow on the part), gear sparks from 75
+ *   percent, a knock-out shows stars around the head, a pop a puff at the limb.
+ *
+ * Nothing here moves the camera. No text is drawn in the world.
+ */
+
+import * as THREE from "../vendor/three/three.module.min.js";
+import { DEBRIS, GHOST, debrisChunks, ghostKind, partCentroids, warmth } from "./range_logic.js";
+
+const DEPTH = 1.0; // m: the depth of the rig's pieces across the lane
+const GROUND_BACK = 120;
+const GROUND_FRONT = 6;
+const DEBRIS_MAX = DEBRIS.pool;
+const SPARK_MAX = 96;
+
+const MAT_COL = Object.freeze({
+  cardboard: 0xc9a46b,
+  glass: 0xa9d8ee,
+  brick: 0xa4503b,
+  wood: 0x9a6a3e,
+  concrete: 0xbab6ad,
+  steel: 0x6b7683,
+  brass: 0xd8a93b,
+  foam: 0xf3b3c9,
+  rubber: 0x2f3542,
+});
+const TIER_COL = [0x000000, 0xf59e0b, 0x2f6fd6]; // tier 2 a clear blue: dark gear hid Boop
+const LAUNCHER_TIER_COL = [0xdc2626, 0xf59e0b, 0x2f6fd6]; // the band: red, then amber, then blue
+const STAND_X_M = -0.35; // Boop stands this far behind the launcher (HELLO.range.stand_x_m)
+const GHOST_COL = Object.freeze({ soft: 0x8b93a1, hurt: 0xdc2626, clear: 0x16a34a });
+
+function makeCanvas(w, h) {
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  return c;
+}
+
+function glowTexture() {
+  const c = makeCanvas(64, 64);
+  const g = c.getContext("2d");
+  const grd = g.createRadialGradient(32, 32, 1, 32, 32, 31);
+  grd.addColorStop(0, "rgba(255,255,255,1)");
+  grd.addColorStop(0.45, "rgba(255,255,255,0.55)");
+  grd.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+
+function hillGeometry(width, height, seed) {
+  const shape = new THREE.Shape();
+  shape.moveTo(-width / 2, 0);
+  const n = 48;
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    const y = height * (0.55 + 0.25 * Math.sin(t * 6.1 + seed) + 0.15 * Math.sin(t * 13.7 + seed * 2.3));
+    shape.lineTo((t - 0.5) * width, Math.max(0.05 * height, y));
+  }
+  shape.lineTo(width / 2, 0);
+  shape.lineTo(-width / 2, 0);
+  return new THREE.ShapeGeometry(shape);
+}
+
+function disposeTree(obj) {
+  obj.traverse?.((o) => {
+    o.geometry?.dispose?.();
+    const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+    for (const m of mats) {
+      m.map?.dispose?.();
+      m.dispose?.();
+    }
+  });
+}
+
+/** A bell's profile for a lathe (axis along y before the turn): the mouth at y = 0. */
+function bellGeometry(height, mouthR) {
+  const pts = [];
+  const n = 14;
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    const r = mouthR * (0.42 + 0.58 * Math.pow(1 - t, 1.6)) + 0.04 * Math.sin(t * Math.PI);
+    pts.push(new THREE.Vector2(Math.max(0.02, t < 0.06 ? mouthR * 1.04 : r), t * height));
+  }
+  pts.push(new THREE.Vector2(0.001, height));
+  return new THREE.LatheGeometry(pts, 32);
+}
+
+export class RangeView {
+  /** @param {import("./scene.js").StudioScene} studio */
+  constructor(studio) {
+    this.studio = studio;
+    this.group = new THREE.Group();
+    this.group.name = "range";
+    this.group.visible = false;
+    studio.scene.add(this.group);
+    this.rigGroup = new THREE.Group();
+    this.group.add(this.rigGroup);
+    this.rigX = 0;
+    this.rigY = 0;
+    this.level = null;
+    this.items = new Map(); // piece id -> {kind, key, mesh, bar, need, best, broken, mat, ...}
+    this.byKey = new Map();
+    this.glow = glowTexture();
+    this._savedBg = null;
+    this.parts = { names: [], core: [], surf: new Uint8Array(0) };
+    this._cent = new Float64Array(7 * 3);
+    this._counts = new Int32Array(7);
+    this._radius = new Float64Array(7).fill(0.08);
+    this._radiusReady = false;
+    this.gearLv = { helmet: 0, kneepads: 0, chestpad: 0 };
+    this.warm = new Float64Array(7);
+    this.koT = -1;
+    this.popPart = -1;
+    this.popT = -1;
+    this._buildWorld();
+    this._buildLaunchers();
+    this._buildGear();
+    this._buildFx();
+  }
+
+  // ---------------------------------------------------------------------------
+  // The world around the rigs
+  // ---------------------------------------------------------------------------
+
+  _buildWorld() {
+    const floorY = this.studio.roomMin[1];
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(400, GROUND_BACK + GROUND_FRONT),
+      new THREE.MeshStandardMaterial({ color: 0xd5e2c3, roughness: 0.95 })
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.set(150, floorY - 0.003, (GROUND_FRONT - GROUND_BACK) / 2);
+    ground.receiveShadow = true;
+    this.group.add(ground);
+    this.ground = ground;
+    // The lane: a mat of 1 m boards in two tones with a seam, so that a slide or a roll shows its speed
+    const laneTex = (() => {
+      const c = makeCanvas(128, 8);
+      const g = c.getContext("2d");
+      g.fillStyle = "#ece7d8";
+      g.fillRect(0, 0, 128, 8);
+      g.fillStyle = "#e0d9c5";
+      g.fillRect(64, 0, 64, 8);
+      g.fillStyle = "#c9c0a8";
+      g.fillRect(0, 0, 2, 8);
+      const t = new THREE.CanvasTexture(c);
+      t.wrapS = THREE.RepeatWrapping;
+      t.repeat.set(200, 1); // 400 m: a repeat is 2 m
+      t.colorSpace = THREE.SRGBColorSpace;
+      return t;
+    })();
+    const lane = new THREE.Mesh(
+      new THREE.PlaneGeometry(400, DEPTH + 0.4),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, map: laneTex, roughness: 0.9 })
+    );
+    lane.rotation.x = -Math.PI / 2;
+    lane.position.set(150, floorY - 0.001, 0);
+    lane.receiveShadow = true;
+    this.group.add(lane);
+    this.lane = lane;
+    // Bay posts behind the lane every 3 m, with a tick each metre of height and no numbers: a high
+    // lob shows its height, and a fast flight shows its speed as the posts pass
+    {
+      const postGeo = new THREE.BoxGeometry(0.06, 9, 0.06);
+      const tickGeo = new THREE.BoxGeometry(0.24, 0.03, 0.03);
+      const halfGeo = new THREE.BoxGeometry(0.12, 0.02, 0.02);
+      const posts = [];
+      for (let x = -30; x <= 330; x += 3) posts.push(x);
+      const z = -(0.5 * DEPTH + 0.9);
+      const pm = new THREE.InstancedMesh(postGeo, new THREE.MeshStandardMaterial({ color: 0xd2cbbb, roughness: 0.85 }), posts.length);
+      const tm = new THREE.InstancedMesh(tickGeo, new THREE.MeshStandardMaterial({ color: 0x8c8474, roughness: 0.85 }), posts.length * 8);
+      const hm = new THREE.InstancedMesh(halfGeo, new THREE.MeshStandardMaterial({ color: 0xa79f8e, roughness: 0.85 }), posts.length * 8);
+      const M = new THREE.Matrix4();
+      posts.forEach((x, i) => {
+        M.makeTranslation(x, floorY + 4.5, z);
+        pm.setMatrixAt(i, M);
+        for (let k = 0; k < 8; k++) {
+          M.makeTranslation(x, floorY + 1 + k, z + 0.04);
+          tm.setMatrixAt(i * 8 + k, M);
+          M.makeTranslation(x, floorY + 0.5 + k, z + 0.04);
+          hm.setMatrixAt(i * 8 + k, M);
+        }
+      });
+      for (const m of [pm, tm, hm]) {
+        m.instanceMatrix.needsUpdate = true;
+        m.frustumCulled = false;
+        this.group.add(m);
+      }
+      this.posts = pm;
+    }
+    this.far = new THREE.Group();
+    const far1 = new THREE.Mesh(hillGeometry(900, 26, 1.3), new THREE.MeshBasicMaterial({ color: 0xc4d6cc, fog: false }));
+    far1.position.set(60, floorY - 2, -110);
+    const far2 = new THREE.Mesh(hillGeometry(700, 12, 4.1), new THREE.MeshBasicMaterial({ color: 0xb4cda5, fog: false }));
+    far2.position.set(60, floorY - 1, -70);
+    this.far.add(far1, far2);
+    this.group.add(this.far);
+    this.hemi = new THREE.HemisphereLight(0xeef5ff, 0xb9c7a5, 0.6);
+    this.group.add(this.hemi);
+    this.sun = new THREE.DirectionalLight(0xffffff, 0.9);
+    this.sun.position.set(-6, 14, 10);
+    this.group.add(this.sun);
+    this.group.add(this.sun.target);
+  }
+
+  setOn(on) {
+    this.group.visible = on;
+    const wall = this.studio.roomRightWall;
+    if (wall) wall.visible = !on;
+    const sticky = this.studio.stickyMeshes?.get(3);
+    if (sticky && on) sticky.visible = false;
+    if (on) {
+      if (this._savedBg == null) this._savedBg = this.studio.scene.background;
+      this.studio.scene.background = new THREE.Color(0xcfe3f4);
+    } else if (this._savedBg != null) {
+      this.studio.scene.background = this._savedBg;
+      this._savedBg = null;
+    }
+    if (!on) {
+      this.clearFx();
+      this._offX = 0;
+      this._offY = 0;
+      this.studio.setBodyRenderOffset?.(0, 0);
+      this.gearGroup.position.set(0, 0, 0);
+    }
+  }
+
+  configure(hello) {
+    const r = hello?.range;
+    if (!r) return;
+    this.hello = r;
+    if (Number.isFinite(Number(r.stand_x_m))) this.cannonPivot.position.x = Number(r.stand_x_m);
+    const p = r.parts || {};
+    this.parts = {
+      names: Array.isArray(p.names) ? p.names : [],
+      core: Array.isArray(p.core) ? p.core : [],
+      gear: p.gear || {},
+      surf: new Uint8Array(String(p.surf_part || "").length),
+    };
+    const s = String(p.surf_part || "");
+    for (let i = 0; i < s.length; i++) this.parts.surf[i] = s.charCodeAt(i) - 48;
+    this._radiusReady = false;
+  }
+
+  // ---------------------------------------------------------------------------
+  // A stage's rig
+  // ---------------------------------------------------------------------------
+
+  /** Build the rig of ``level`` (a HELLO.range.levels row) with its x = 0, y = 0 at world rigX, rigY. */
+  setLevel(level, rigX, rigY) {
+    const key = `${level?.key}|${rigX.toFixed(3)}|${rigY.toFixed(3)}`;
+    if (key === this._levelKey) return;
+    this._levelKey = key;
+    this.level = level;
+    this.rigX = rigX;
+    this.rigY = rigY;
+    for (const ch of this.rigGroup.children.slice()) {
+      this.rigGroup.remove(ch);
+      disposeTree(ch);
+    }
+    this.items.clear();
+    this.byKey.clear();
+    for (const pc of level?.pieces || []) this._addPiece(pc);
+    const lx = rigX + Number(level?.launch?.[0] ?? 0);
+    const ly = rigY + Number(level?.launch?.[1] ?? 0);
+    this.launchAt = [lx, ly];
+    this.launchers.position.set(lx, ly, 0);
+    this.sun.position.set(lx - 6, ly + 14, 10);
+    this.sun.target.position.set(lx + 8, rigY, 0);
+    this.clearFx();
+    this.setGhost(null);
+  }
+
+  _material(mat, opts = {}) {
+    const col = MAT_COL[mat] ?? 0xb0aca4;
+    if (mat === "glass") {
+      return new THREE.MeshStandardMaterial({ color: col, roughness: 0.08, metalness: 0.1, transparent: true, opacity: 0.42, depthWrite: false });
+    }
+    if (mat === "steel" || mat === "brass") return new THREE.MeshStandardMaterial({ color: col, roughness: 0.35, metalness: 0.6, ...opts });
+    return new THREE.MeshStandardMaterial({ color: col, roughness: 0.85, metalness: 0.0, ...opts });
+  }
+
+  _addPiece(pc) {
+    const x = this.rigX + Number(pc.pos[0]);
+    const y = this.rigY + Number(pc.pos[1]);
+    const ang = Number(pc.angle) || 0;
+    const L = Number(pc.length) || 0.5;
+    const r = Number(pc.r) || 0.025;
+    const prm = pc.params || {};
+    const mat = String(prm.mat || (pc.kind === "pad" ? "rubber" : pc.kind === "foam" ? "foam" : "concrete"));
+    const g = new THREE.Group();
+    g.position.set(x, y, 0);
+    g.rotation.z = ang;
+    const item = { id: pc.id, key: pc.key, kind: pc.kind, group: g, mat, need: Number(prm.need_n) || 0, best: 0, broken: false, len: L };
+    if (pc.kind === "plank" || pc.kind === "barrier") {
+      const w = Math.max(2 * r, Number(prm.w) || (pc.kind === "barrier" ? 0.24 : 2 * r));
+      const side = Number(prm.side) || 0;
+      // The block behind the face: along the normal (side 1) or against it (side -1); centred with no side
+      const off = side ? side * (0.5 * w - r) : 0;
+      const box = new THREE.Mesh(new THREE.BoxGeometry(L + (side ? 0 : 0), w, DEPTH), this._material(mat));
+      box.position.y = off;
+      box.castShadow = mat !== "glass";
+      box.receiveShadow = true;
+      g.add(box);
+      item.mesh = box;
+      if (pc.kind === "barrier") {
+        if (mat === "brick" || mat === "wood" || mat === "cardboard") box.material.map = this._patternTexture(mat, L, w);
+        item.bar = this._needBar(L, w, off);
+        g.add(item.bar.mesh);
+      }
+    } else if (pc.kind === "target") {
+      // The bell stands level whatever the piece's angle: it hangs from the top of the segment, its
+      // mouth down, on a frame from the floor. Its swing turns about the top.
+      g.rotation.z = 0;
+      const H = L;
+      const mouthR = Math.max(r * 1.4, 0.24 * L);
+      const holder = new THREE.Group();
+      holder.position.set(0, 0.5 * H, 0);
+      const bell = new THREE.Mesh(bellGeometry(H, mouthR), this._material("brass", { side: THREE.DoubleSide }));
+      bell.position.set(0, -H, 0);
+      bell.castShadow = true;
+      holder.add(bell);
+      g.add(holder);
+      const steel = this._material("steel");
+      const top = 0.5 * H + 0.22;
+      const floorOff = -(y - this.rigY);
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.08, top - floorOff, 0.08), steel);
+      post.position.set(mouthR + 0.35, 0.5 * (top + floorOff), -0.25);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(mouthR + 0.43, 0.07, 0.07), steel);
+      arm.position.set(0.5 * (mouthR + 0.35), top, -0.25);
+      const hook = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.22, 0.04), steel);
+      hook.position.set(0, 0.5 * H + 0.11, -0.1);
+      g.add(post, arm, hook);
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.85, 1.0, 48),
+        new THREE.MeshBasicMaterial({ color: 0xfde68a, transparent: true, opacity: 0, depthWrite: false })
+      );
+      ring.visible = false;
+      ring.position.set(x, y, DEPTH / 2 + 0.05);
+      this.rigGroup.add(ring);
+      item.mesh = bell;
+      item.holder = holder;
+      item.ring = ring;
+      item.ringT = -1;
+      item.bar = this._needBar(0.9, 0.12, 0, true);
+      item.bar.mesh.position.set(0, top + 0.22, DEPTH / 2 + 0.01);
+      g.add(item.bar.mesh);
+    } else if (pc.kind === "foam") {
+      const soft = Number(prm.soft) || 0.35;
+      const t = r + soft + 0.6;
+      const box = new THREE.Mesh(new THREE.BoxGeometry(L, t, DEPTH), this._material("foam"));
+      // The soft face sits r + soft in front of the line (toward the launcher: -normal for a rising line)
+      box.position.y = 0.5 * t - (r + soft);
+      box.castShadow = true;
+      box.receiveShadow = true;
+      g.add(box);
+      const dots = new THREE.Mesh(new THREE.PlaneGeometry(L * 0.92, t * 0.9), new THREE.MeshBasicMaterial({ map: this._foamTexture(), transparent: true, depthWrite: false }));
+      dots.position.set(0, box.position.y, DEPTH / 2 + 0.004);
+      g.add(dots);
+      item.mesh = box;
+    } else if (pc.kind === "pad") {
+      const base = new THREE.Mesh(new THREE.BoxGeometry(L, 2 * r, DEPTH * 0.9), this._material("rubber"));
+      const top = new THREE.Mesh(
+        new THREE.BoxGeometry(L - 0.06, 0.03, DEPTH * 0.86),
+        new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.35 })
+      );
+      top.position.y = r + 0.01;
+      g.add(base, top);
+      item.mesh = top;
+      item.padT = -1;
+    } else {
+      const box = new THREE.Mesh(new THREE.BoxGeometry(L, 2 * r, DEPTH), this._material(mat));
+      g.add(box);
+      item.mesh = box;
+    }
+    this.rigGroup.add(g);
+    this.items.set(pc.id, item);
+    if (pc.key) this.byKey.set(pc.key, item);
+  }
+
+  _patternTexture(mat, L, w) {
+    const c = makeCanvas(256, 64);
+    const g = c.getContext("2d");
+    const base = new THREE.Color(MAT_COL[mat]).getStyle();
+    g.fillStyle = base;
+    g.fillRect(0, 0, 256, 64);
+    if (mat === "brick") {
+      g.strokeStyle = "rgba(240,230,215,0.55)";
+      g.lineWidth = 3;
+      for (let row = 0; row < 4; row++) {
+        g.beginPath();
+        g.moveTo(0, row * 16);
+        g.lineTo(256, row * 16);
+        g.stroke();
+        for (let k = 0; k < 9; k++) {
+          const xx = k * 32 + (row % 2) * 16;
+          g.beginPath();
+          g.moveTo(xx, row * 16);
+          g.lineTo(xx, row * 16 + 16);
+          g.stroke();
+        }
+      }
+    } else if (mat === "wood") {
+      g.strokeStyle = "rgba(60,35,15,0.35)";
+      g.lineWidth = 2;
+      for (let k = 0; k < 9; k++) {
+        g.beginPath();
+        g.moveTo(0, 4 + k * 7);
+        g.bezierCurveTo(80, 2 + k * 7, 170, 8 + k * 7, 256, 4 + k * 7);
+        g.stroke();
+      }
+    } else {
+      g.strokeStyle = "rgba(90,60,20,0.35)";
+      g.lineWidth = 2;
+      for (let k = 0; k < 6; k++) {
+        g.beginPath();
+        g.moveTo(k * 48, 0);
+        g.lineTo(k * 48 + 20, 64);
+        g.stroke();
+      }
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(Math.max(1, L / 1.2), Math.max(1, w / 0.3));
+    return tex;
+  }
+
+  _foamTexture() {
+    if (this._foamTex) return this._foamTex;
+    const c = makeCanvas(128, 128);
+    const g = c.getContext("2d");
+    g.fillStyle = "rgba(255,255,255,0.35)";
+    for (let k = 0; k < 40; k++) {
+      const xx = (k * 53) % 128;
+      const yy = (k * 29 + (k % 3) * 17) % 128;
+      g.beginPath();
+      g.arc(xx, yy, 3 + (k % 4), 0, Math.PI * 2);
+      g.fill();
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(2, 4);
+    this._foamTex = tex;
+    return tex;
+  }
+
+  /**
+   * The painted bar on a goal's face: the frame is the need, the fill the best hit so far. No
+   * numbers. ``off``: the block's offset along the normal; the bar runs along the piece.
+   */
+  _needBar(L, w, off, free = false) {
+    const c = makeCanvas(256, 32);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const bw = Math.max(0.3, L * 0.86);
+    const bh = Math.min(0.16, Math.max(0.08, w * 0.45));
+    const mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(bw, bh),
+      new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false })
+    );
+    if (!free) mesh.position.set(0, off, DEPTH / 2 + 0.004);
+    mesh.renderOrder = 3;
+    const bar = { mesh, canvas: c, tex, frac: -1, met: false };
+    this._paintBar(bar, 0, false);
+    return bar;
+  }
+
+  _paintBar(bar, frac, met) {
+    const f = Math.max(0, Math.min(1, frac));
+    if (Math.abs(f - bar.frac) < 0.004 && met === bar.met) return;
+    bar.frac = f;
+    bar.met = met;
+    const g = bar.canvas.getContext("2d");
+    const W = bar.canvas.width;
+    const H = bar.canvas.height;
+    g.clearRect(0, 0, W, H);
+    g.fillStyle = "rgba(17,24,39,0.78)";
+    g.fillRect(0, 0, W, H);
+    g.fillStyle = met ? "#22c55e" : "#fbbf24";
+    g.fillRect(3, 3, (W - 6) * f, H - 6);
+    g.strokeStyle = "rgba(255,255,255,0.9)";
+    g.lineWidth = 3;
+    g.strokeRect(1.5, 1.5, W - 3, H - 3);
+    bar.tex.needsUpdate = true;
+  }
+
+  /**
+   * The goals' state: ``best`` {key: best impulse (N)} of this stage (the barrier shows its best
+   * against its need), ``broken`` and ``met``: the goal keys of this run. ``vel``: Boop's velocity
+   * now. A barrier that is broken now and was standing breaks into debris here: the SCENE can come
+   * before the hit event. Returns the barriers that broke now (each breaks once a run).
+   */
+  setGoals(best, broken, met, vel = null) {
+    const fresh = [];
+    for (const it of this.items.values()) {
+      if (!it.bar) continue;
+      const b = Math.max(Number(best?.[it.key]) || 0, it.liveBest || 0);
+      const isMet = (met || []).includes(it.key);
+      this._paintBar(it.bar, it.need > 0 ? b / it.need : 0, isMet);
+      if (it.kind === "barrier" && (broken || []).includes(it.key) && this._break(it, vel)) fresh.push(it);
+    }
+    return fresh;
+  }
+
+  /**
+   * A hit on a goal (RANGE event 5): the bar moves now, a met barrier breaks, the bell rings.
+   * Returns true when a barrier broke now (not when it broke already).
+   */
+  hitGoal(pieceId, forceN, met, vel) {
+    const it = this.items.get(pieceId);
+    if (!it) return false;
+    it.liveBest = Math.max(it.liveBest || 0, Number(forceN) || 0);
+    if (it.bar) this._paintBar(it.bar, it.need > 0 ? it.liveBest / it.need : 0, Boolean(met));
+    if (it.kind === "target") {
+      it.ringT = 0;
+      it.ringStrength = Math.min(1.5, (Number(forceN) || 0) / Math.max(1, it.need));
+    }
+    return it.kind === "barrier" && Boolean(met) && this._break(it, vel);
+  }
+
+  /** Break a barrier once a run: hide it and throw its debris on with Boop. */
+  _break(it, vel) {
+    if (it.debrisDone) return false;
+    it.debrisDone = true;
+    it.broken = true;
+    it.group.visible = false;
+    this.breaks = (this.breaks || 0) + 1;
+    this._spawnDebris(it, vel);
+    return true;
+  }
+
+  /** Debris chunks alive now (for tests). */
+  debrisLive() {
+    let n = 0;
+    for (const d of this.debris) if (d.live) n += 1;
+    return n;
+  }
+
+  /** Back to a fresh rig for the next launch (Again): broken barriers stand again, debris goes. */
+  resetRun() {
+    for (const it of this.items.values()) {
+      it.liveBest = 0;
+      it.broken = false;
+      it.debrisDone = false;
+      it.group.visible = true;
+      if (it.ring) {
+        it.ring.visible = false;
+        it.ringT = -1;
+      }
+    }
+    this.clearFx();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Launchers, aim and ghost
+  // ---------------------------------------------------------------------------
+
+  _buildLaunchers() {
+    this.launchers = new THREE.Group();
+    this.group.add(this.launchers);
+    const wood = new THREE.MeshStandardMaterial({ color: 0x7c4a22, roughness: 0.8 });
+    const steel = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.4, metalness: 0.5 });
+    // Sling: a fork at x = 0 and a band to the pouch
+    const sling = new THREE.Group();
+    const stem = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.42, 0.07), wood);
+    stem.position.set(0.05, 0.21, 0);
+    sling.add(stem);
+    for (const z of [-0.22, 0.22]) {
+      const prong = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.5, 0.06), wood);
+      prong.position.set(0.05, 0.62, z * 0.8);
+      prong.rotation.x = z > 0 ? -0.35 : 0.35;
+      sling.add(prong);
+    }
+    // The band: two straps from the prong tips to a leather pouch that holds Boop at his back
+    // (_updateSling places them each frame: the pouch sits at his torso and draws him back with the pull)
+    const bandMat = new THREE.MeshStandardMaterial({ color: LAUNCHER_TIER_COL[0], roughness: 0.6 });
+    this.band = { material: bandMat };
+    this.straps = [-1, 1].map(() => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(1, 0.03, 0.03), bandMat);
+      sling.add(m);
+      return m;
+    });
+    this.pouch = new THREE.Mesh(
+      new THREE.BoxGeometry(0.05, 0.2, 0.22),
+      new THREE.MeshStandardMaterial({ color: 0x5b3a1e, roughness: 0.85 })
+    );
+    sling.add(this.pouch);
+    this._tmpA = new THREE.Vector3();
+    this._tmpB = new THREE.Vector3();
+    this._xAxis = new THREE.Vector3(1, 0, 0);
+    this.holdBoop = false; // Boop stands in the launcher (the page's phase is "room")
+    this._aimNow = { angleDeg: 30, pull: 0 };
+    // Tier marks: a ring on the stem for each tier past the first (a buy shows at the next launch)
+    this.slingMarks = [0.12, 0.26].map((y) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.05, 0.1), new THREE.MeshStandardMaterial({ color: LAUNCHER_TIER_COL[1], roughness: 0.5 }));
+      m.position.set(0.05, y, 0);
+      m.visible = false;
+      sling.add(m);
+      return m;
+    });
+    this.sling = sling;
+    // Spring Cannon: an open trough behind Boop on the launch line (open to the camera, so Boop and
+    // his gear stay in view), a plate at his back, a coil spring to the breech. The whole turns with
+    // the aim about Boop's centre (HELLO.range.stand_x_m), and the plate draws back with the pull.
+    const cannon = new THREE.Group();
+    const pivot = new THREE.Group();
+    pivot.position.set(STAND_X_M, 0.2, 0);
+    const half = (geo) => {
+      // A shape built round the y axis, turned to lie along x
+      const m = new THREE.Mesh(geo, steel);
+      m.rotation.z = -Math.PI / 2;
+      return m;
+    };
+    const trough = half(new THREE.CylinderGeometry(0.27, 0.27, 0.84, 24, 1, true, Math.PI / 2, Math.PI));
+    trough.material = steel.clone();
+    trough.material.side = THREE.DoubleSide;
+    trough.position.x = -0.24;
+    const breech = half(new THREE.CylinderGeometry(0.27, 0.27, 0.06, 24));
+    breech.position.x = -0.66;
+    const plate = half(new THREE.CylinderGeometry(0.19, 0.19, 0.04, 20));
+    plate.material = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.35, metalness: 0.4 });
+    plate.position.x = -0.22;
+    const pts = [];
+    for (let i = 0; i <= 120; i++) {
+      const t = i / 120;
+      const a = t * 6 * 2 * Math.PI;
+      pts.push(new THREE.Vector3(t, 0.14 * Math.cos(a), 0.14 * Math.sin(a)));
+    }
+    const coil = new THREE.Mesh(
+      new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 240, 0.018, 6, false),
+      new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.3, metalness: 0.6 })
+    );
+    // A ring on the back half only (the half in front would cross Boop)
+    const backRing = (r, tube, col) => {
+      const g = new THREE.Group();
+      const m = new THREE.Mesh(new THREE.TorusGeometry(r, tube, 8, 20, Math.PI), new THREE.MeshStandardMaterial({ color: col, roughness: 0.4 }));
+      m.rotation.z = Math.PI / 2;
+      g.add(m);
+      g.rotation.y = -Math.PI / 2;
+      g.userData.mesh = m;
+      return g;
+    };
+    const rim = backRing(0.27, 0.03, 0xf59e0b);
+    rim.position.x = 0.18;
+    pivot.add(trough, breech, plate, coil, rim);
+    this.cannonRim = rim.userData.mesh;
+    this.cannonPlate = plate;
+    this.cannonCoil = coil;
+    this.cannonMarks = [-0.5, -0.36].map((x) => {
+      const g = backRing(0.285, 0.025, LAUNCHER_TIER_COL[1]);
+      g.position.x = x;
+      g.visible = false;
+      pivot.add(g);
+      g.material = g.userData.mesh.material;
+      return g;
+    });
+    this._setCharge(0);
+    cannon.add(pivot);
+    this.cannon = cannon;
+    this.launcherTier = { sling: 0, cannon: 0 };
+    this.cannonPivot = pivot;
+    this.launchers.add(sling, cannon);
+    // Aim and ghost stubs
+    const stub = (col, opacity) => {
+      const g = new THREE.Group();
+      const shaft = new THREE.Mesh(
+        new THREE.BoxGeometry(1, 0.05, 0.05),
+        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity, depthWrite: false })
+      );
+      shaft.position.x = 0.5;
+      const tip = new THREE.Mesh(
+        new THREE.SphereGeometry(0.07, 12, 8),
+        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity, depthWrite: false })
+      );
+      tip.position.x = 1;
+      g.add(shaft, tip);
+      g.userData = { shaft, tip };
+      g.renderOrder = 4;
+      g.visible = false;
+      return g;
+    };
+    this.aim = stub(0xffffff, 0.95);
+    this.ghost = stub(GHOST_COL.soft, 0.7);
+    this.launchers.add(this.aim, this.ghost);
+    this.setLauncher("sling");
+  }
+
+  /** Each launcher's tier (0, 1, 2): the band's colour and the marks on the stem and the barrel. */
+  setLauncherTiers(tiers) {
+    const t = { sling: 0, cannon: 0, ...(tiers || {}) };
+    this.launcherTier = t;
+    const col = LAUNCHER_TIER_COL[Math.max(0, Math.min(2, t.sling))];
+    this.band.material.color.setHex(col);
+    this.slingMarks.forEach((m, i) => {
+      m.visible = t.sling > i;
+      m.material.color.setHex(col);
+    });
+    const ccol = LAUNCHER_TIER_COL[Math.max(0, Math.min(2, t.cannon))];
+    this.cannonRim.material.color.setHex(t.cannon > 0 ? ccol : 0xf59e0b);
+    this.cannonMarks.forEach((m, i) => {
+      m.visible = t.cannon > i;
+      m.material.color.setHex(ccol);
+    });
+  }
+
+  setLauncher(name) {
+    this.launcherName = name === "cannon" ? "cannon" : "sling";
+    this.sling.visible = this.launcherName === "sling";
+    this.cannon.visible = this.launcherName === "cannon";
+  }
+
+  _setStub(stub, angleDeg, pull) {
+    const len = Math.max(0.05, GHOST.lengthM * Math.max(0, Math.min(1, pull)));
+    stub.rotation.z = (angleDeg * Math.PI) / 180;
+    stub.position.set(0, 0.3, 0.05);
+    stub.userData.shaft.scale.x = len;
+    stub.userData.shaft.position.x = len / 2;
+    stub.userData.tip.position.x = len;
+  }
+
+  /** The cannon's plate drawn back by ``pull`` of its 0.30 m stroke; the coil spans plate to breech. */
+  _setCharge(pull) {
+    const px = -0.22 - 0.3 * Math.max(0, Math.min(1, pull));
+    this.cannonPlate.position.x = px;
+    const x0 = -0.63;
+    const x1 = px - 0.02;
+    this.cannonCoil.position.x = x0;
+    this.cannonCoil.scale.x = Math.max(0.02, x1 - x0);
+  }
+
+  /** The live aim (null hides it): the stub, the sling's band stretched back, the cannon turned and charged. */
+  setAim(aim) {
+    this.aim.visible = Boolean(aim);
+    const angle = aim ? aim.angleDeg : this._restAngle ?? 30;
+    const pull = aim ? aim.pull : 0;
+    if (aim) this._setStub(this.aim, angle, pull);
+    this.cannonPivot.rotation.z = (angle * Math.PI) / 180;
+    this._setCharge(pull);
+    // The band and the pouch follow in _updateSling (each frame, with Boop's torso)
+    this._aimNow = { angleDeg: angle, pull: Math.max(0, Math.min(1, pull)) };
+  }
+
+  /**
+   * The launcher holds Boop: while he stands in it, the sling's pouch sits at his back at torso
+   * height and the pull draws him back with it (and the cannon's plate draws him back in the
+   * trough). A render-only shift of his body: the server's body stays put until the launch, and
+   * the shift ends at the launch, so he snaps forward with the band.
+   */
+  _updateSling(has) {
+    const a = (this._aimNow.angleDeg * Math.PI) / 180;
+    const pull = this._aimNow.pull;
+    const dx = Math.cos(a);
+    const dy = Math.sin(a);
+    const hold = this.holdBoop && has;
+    const draw = hold ? (this.launcherName === "cannon" ? 0.3 : 0.26) * pull : 0;
+    const ox = -dx * draw;
+    const oy = -dy * draw;
+    if (ox !== this._offX || oy !== this._offY) {
+      this._offX = ox;
+      this._offY = oy;
+      this.studio.setBodyRenderOffset?.(ox, oy);
+      this.gearGroup.position.set(ox, oy, 0);
+    }
+    if (!this.sling.visible) return;
+    const L = this.launchers.position;
+    let px;
+    let py;
+    if (hold) {
+      // The torso's centre (part 1), moved with the draw, and the pouch at his back
+      const r = Math.max(0.08, this._radius[1] || 0.12);
+      px = this._cent[3] + ox - dx * r * 1.05 - L.x;
+      py = this._cent[4] + oy - dy * r * 1.05 - L.y;
+    } else {
+      px = 0.05 - dx * 0.12;
+      py = 0.7 - dy * 0.12;
+    }
+    this.pouch.position.set(px, py, 0);
+    this.pouch.rotation.set(0, 0, a);
+    for (let k = 0; k < 2; k++) {
+      const z = k === 0 ? -0.2 : 0.2;
+      const A = this._tmpA.set(0.05, 0.86, z);
+      const B = this._tmpB.set(px, py, z * 0.45);
+      const m = this.straps[k];
+      m.position.copy(A).add(B).multiplyScalar(0.5);
+      const len = A.distanceTo(B);
+      m.scale.set(Math.max(0.01, len), 1, 1);
+      m.quaternion.setFromUnitVectors(this._xAxis, B.sub(A).normalize());
+    }
+  }
+
+  /** The launcher's rest angle (the last aim), so it does not jump between launches. */
+  setRestAngle(deg) {
+    this._restAngle = deg;
+    if (!this.aim.visible) this.setAim(null);
+  }
+
+  /** The ghost of the last pull ({angleDeg, pull, result}) or null. */
+  setGhost(g) {
+    this.ghost.visible = Boolean(g);
+    if (!g) return;
+    this._setStub(this.ghost, g.angleDeg, g.pull);
+    const col = GHOST_COL[ghostKind(g.result)];
+    this.ghost.userData.shaft.material.color.setHex(col);
+    this.ghost.userData.tip.material.color.setHex(col);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Gear on Boop, warmth, sparks, stars, pops
+  // ---------------------------------------------------------------------------
+
+  _buildGear() {
+    const shell = (col) => new THREE.MeshStandardMaterial({ color: col, roughness: 0.45, metalness: 0.15 });
+    this.helmet = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), shell(TIER_COL[1]));
+    this.helmetStripe = new THREE.Mesh(
+      new THREE.TorusGeometry(0.98, 0.07, 6, 28),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.5 })
+    );
+    this.helmetStripe.rotation.x = Math.PI / 2;
+    this.helmetStripe.position.y = 0.12;
+    this.helmet.add(this.helmetStripe);
+    this.vest = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), shell(TIER_COL[1]));
+    this.vest.material.transparent = true;
+    this.vest.material.opacity = 0.92;
+    this.knees = [0, 1].map(() => new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), shell(TIER_COL[1])));
+    this.gearGroup = new THREE.Group();
+    this.gearGroup.add(this.helmet, this.vest, ...this.knees);
+    this.gearGroup.visible = false;
+    this.group.add(this.gearGroup);
+    this.warmSprites = [];
+    for (let i = 0; i < 7; i++) {
+      const sp = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: this.glow, color: 0xff7a1a, transparent: true, opacity: 0, depthWrite: false, depthTest: true, blending: THREE.AdditiveBlending })
+      );
+      sp.visible = false;
+      sp.renderOrder = 6;
+      this.group.add(sp);
+      this.warmSprites.push(sp);
+    }
+  }
+
+  /** The gear levels {helmet, kneepads, chestpad} (0 none, 1, 2): shown on Boop at the next launch. */
+  setGear(levels) {
+    this.gearLv = { helmet: 0, kneepads: 0, chestpad: 0, ...(levels || {}) };
+    const col = (lv) => TIER_COL[Math.max(0, Math.min(2, lv))];
+    this.helmet.visible = this.gearLv.helmet > 0;
+    this.helmet.material.color.setHex(col(this.gearLv.helmet));
+    this.helmetStripe.material.color.setHex(this.gearLv.helmet >= 2 ? 0xf59e0b : 0xffffff);
+    this.vest.visible = this.gearLv.chestpad > 0;
+    this.vest.material.color.setHex(col(this.gearLv.chestpad));
+    for (const k of this.knees) {
+      k.visible = this.gearLv.kneepads > 0;
+      k.material.color.setHex(col(this.gearLv.kneepads));
+    }
+  }
+
+  /** The load of a part (RANGE event 7): its share of the limit. */
+  setLoad(part, share) {
+    if (part >= 0 && part < 7) this.warm[part] = Math.max(this.warm[part], warmth(share));
+  }
+
+  clearLoads() {
+    this.warm.fill(0);
+  }
+
+  knockout() {
+    this.koT = 0;
+  }
+
+  pop(part) {
+    this.popPart = part;
+    this.popT = 0;
+    this._burst(part, 0xffffff, 18, 2.4);
+  }
+
+  sparkAt(part) {
+    this._burst(part, 0xfde047, 10, 3.2);
+  }
+
+  _buildFx() {
+    // Debris: a pool of boxes that fall and settle (client only)
+    this.debris = [];
+    const geo = new THREE.BoxGeometry(1, 1, 1);
+    for (let i = 0; i < DEBRIS_MAX; i++) {
+      const m = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 }));
+      m.visible = false;
+      m.castShadow = true;
+      this.group.add(m);
+      this.debris.push({ m, v: new THREE.Vector3(), w: new THREE.Vector3(), live: false, rest: 0, age: 0 });
+    }
+    // Sparks and puffs: one Points pool
+    const pos = new Float32Array(SPARK_MAX * 3);
+    const col = new Float32Array(SPARK_MAX * 3);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+    this.sparkPts = new THREE.Points(
+      g,
+      new THREE.PointsMaterial({ size: 0.06, vertexColors: true, transparent: true, depthWrite: false, map: this.glow, blending: THREE.AdditiveBlending })
+    );
+    this.sparkPts.frustumCulled = false;
+    this.sparkPts.renderOrder = 7;
+    this.group.add(this.sparkPts);
+    this.sparks = Array.from({ length: SPARK_MAX }, () => ({ p: [0, -99, 0], v: [0, 0, 0], t: 0, life: 0, c: [1, 1, 1] }));
+    this._sparkNext = 0;
+    // KO stars: three small sprites around the head
+    this.stars = [0, 1, 2].map(() => {
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: this._starTexture(), transparent: true, depthWrite: false, depthTest: false }));
+      sp.scale.set(0.18, 0.18, 1);
+      sp.visible = false;
+      sp.renderOrder = 8;
+      this.group.add(sp);
+      return sp;
+    });
+  }
+
+  _starTexture() {
+    if (this._starTex) return this._starTex;
+    const c = makeCanvas(64, 64);
+    const g = c.getContext("2d");
+    g.fillStyle = "#fde047";
+    g.strokeStyle = "#a16207";
+    g.lineWidth = 3;
+    g.beginPath();
+    for (let k = 0; k < 10; k++) {
+      const r = k % 2 ? 12 : 28;
+      const a = -Math.PI / 2 + (k * Math.PI) / 5;
+      g.lineTo(32 + r * Math.cos(a), 32 + r * Math.sin(a));
+    }
+    g.closePath();
+    g.fill();
+    g.stroke();
+    this._starTex = new THREE.CanvasTexture(c);
+    return this._starTex;
+  }
+
+  _burst(part, hex, n, speed) {
+    const c = this._cent;
+    const at = part >= 0 && part < 7 ? [c[3 * part], c[3 * part + 1], c[3 * part + 2]] : this._com || [0, 0, 0];
+    const col = new THREE.Color(hex);
+    for (let k = 0; k < n; k++) {
+      const s = this.sparks[this._sparkNext];
+      this._sparkNext = (this._sparkNext + 1) % SPARK_MAX;
+      const a = (k / n) * Math.PI * 2 + Math.random() * 0.4;
+      const sp = speed * (0.5 + 0.5 * Math.random());
+      s.p = at.slice();
+      s.v = [Math.cos(a) * sp, Math.sin(a) * sp + 0.8, (Math.random() - 0.5) * 0.6];
+      s.t = 0;
+      s.life = 0.35 + 0.25 * Math.random();
+      s.c = [col.r, col.g, col.b];
+    }
+  }
+
+  _spawnDebris(it, vel) {
+    const g = it.group;
+    const L = it.len;
+    const col = new THREE.Color(MAT_COL[it.mat] ?? 0xb0aca4);
+    const dir = new THREE.Vector3(Math.cos(g.rotation.z), Math.sin(g.rotation.z), 0);
+    // Where Boop went through: his centre projected on the barrier's axis
+    const com = this._com || [g.position.x, g.position.y, 0];
+    const hitT = L > 0 ? ((com[0] - g.position.x) * dir.x + (com[1] - g.position.y) * dir.y) / L : 0;
+    const v = vel && Number.isFinite(Number(vel[0])) ? vel : [4, 0, 0];
+    const chunks = debrisChunks(it.mat, L, v, hitT);
+    // The oldest chunks give way when the pool is full (a third wall on stage 6)
+    const free = this.debris.filter((d) => !d.live);
+    const old = this.debris.filter((d) => d.live).sort((a, b) => b.age - a.age);
+    const slots = free.concat(old);
+    chunks.forEach((c, i) => {
+      const d = slots[i];
+      if (!d) return;
+      d.m.scale.set(c.size[0], c.size[1], c.size[2]);
+      d.m.position.set(g.position.x + dir.x * c.t * L, g.position.y + dir.y * c.t * L, (Math.random() - 0.5) * DEPTH * 0.8);
+      d.m.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+      d.m.material.color.copy(col).offsetHSL(0, 0, (Math.random() - 0.5) * 0.12);
+      d.m.material.transparent = it.mat === "glass";
+      d.m.material.opacity = it.mat === "glass" ? 0.7 : 1;
+      d.m.visible = true;
+      d.v.set(c.v[0], c.v[1], c.v[2]);
+      d.w.set(c.w[0], c.w[1], c.w[2]);
+      d.live = true;
+      d.rest = 0;
+      d.age = 0;
+    });
+  }
+
+  clearFx() {
+    for (const d of this.debris || []) {
+      d.live = false;
+      d.m.visible = false;
+    }
+    for (const s of this.sparks || []) s.life = 0;
+    this.warm?.fill?.(0);
+    this.koT = -1;
+    this.popT = -1;
+    for (const st of this.stars || []) st.visible = false;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Per frame
+  // ---------------------------------------------------------------------------
+
+  /**
+   * @param {number} dt  seconds
+   * @param {Float32Array|null} pos  Boop's surface positions (state.interpPos), or null
+   * @param {number[]} com  Boop's centre
+   * @param {boolean} wearGear  show the gear (on the Range, with Boop at the launcher or in a run)
+   */
+  update(dt, pos, com, wearGear, camX = 0) {
+    if (!this.group.visible) return;
+    this._com = com;
+    this.far.position.x = camX * 0.9;
+    const floorY = this.rigY;
+    // Debris
+    for (const d of this.debris) {
+      if (!d.live) continue;
+      d.age += dt;
+      d.v.y -= 9.81 * dt;
+      d.m.position.addScaledVector(d.v, dt);
+      d.m.rotation.x += d.w.x * dt;
+      d.m.rotation.y += d.w.y * dt;
+      d.m.rotation.z += d.w.z * dt;
+      const bottom = floorY + 0.5 * d.m.scale.y;
+      if (d.m.position.y < bottom) {
+        d.m.position.y = bottom;
+        d.v.y = Math.abs(d.v.y) * 0.25;
+        d.v.x *= 0.6;
+        d.v.z *= 0.6;
+        d.w.multiplyScalar(0.5);
+        if (Math.abs(d.v.y) < 0.3) {
+          d.v.y = 0;
+          d.rest += dt;
+        }
+      }
+    }
+    // The bell's ring: a short swing and a ring that grows and fades
+    for (const it of this.items.values()) {
+      if (it.kind !== "target" || it.ringT < 0) continue;
+      it.ringT += dt;
+      const t = it.ringT;
+      const k = it.ringStrength || 1;
+      it.holder.rotation.z = 0.12 * k * Math.exp(-3 * t) * Math.sin(18 * t);
+      it.ring.visible = t < 0.9;
+      const s = (0.6 + 1.6 * t) * it.len * 0.5;
+      it.ring.scale.set(s, s, 1);
+      it.ring.material.opacity = Math.max(0, 0.7 * (1 - t / 0.9));
+      if (t > 1.5) {
+        it.ringT = -1;
+        it.holder.rotation.z = 0;
+      }
+    }
+    // Sparks
+    const P = this.sparkPts.geometry.attributes.position.array;
+    const C = this.sparkPts.geometry.attributes.color.array;
+    for (let i = 0; i < SPARK_MAX; i++) {
+      const s = this.sparks[i];
+      if (s.life > 0 && s.t < s.life) {
+        s.t += dt;
+        s.v[1] -= 6 * dt;
+        s.p[0] += s.v[0] * dt;
+        s.p[1] += s.v[1] * dt;
+        s.p[2] += s.v[2] * dt;
+        const f = Math.max(0, 1 - s.t / s.life);
+        P.set(s.p, 3 * i);
+        C.set([s.c[0] * f, s.c[1] * f, s.c[2] * f], 3 * i);
+      } else {
+        P[3 * i + 1] = -999;
+        C[3 * i] = C[3 * i + 1] = C[3 * i + 2] = 0;
+      }
+    }
+    this.sparkPts.geometry.attributes.position.needsUpdate = true;
+    this.sparkPts.geometry.attributes.color.needsUpdate = true;
+    // Parts: centres, gear, warmth, stars
+    const surf = this.parts.surf;
+    const has = pos && surf.length > 0 && pos.length >= surf.length * 3;
+    this.gearGroup.visible = Boolean(has && wearGear);
+    if (has) {
+      partCentroids(pos, surf, 7, this._cent, this._counts);
+      if (!this._radiusReady) this._measureRadius(pos, surf);
+      if (wearGear) this._placeGear();
+    }
+    for (let i = 0; i < 7; i++) {
+      const sp = this.warmSprites[i];
+      const w = this.warm[i];
+      sp.visible = Boolean(has) && w > 0.01;
+      if (!sp.visible) continue;
+      // A halo behind the part (the body hides its middle): his face and his squash stay clear
+      sp.position.set(this._cent[3 * i], this._cent[3 * i + 1], this._cent[3 * i + 2] - this._radius[i] * 1.1);
+      const r = this._radius[i] * 1.6;
+      sp.scale.set(r, r, 1);
+      sp.material.color.setRGB(1, 0.62 - 0.5 * w, 0.12 * (1 - w));
+      sp.material.opacity = 0.12 + 0.3 * w;
+    }
+    if (this.koT >= 0) {
+      this.koT += dt;
+      const on = this.koT < 2.0 && has;
+      for (let k = 0; k < 3; k++) {
+        const st = this.stars[k];
+        st.visible = on;
+        if (!on) continue;
+        const a = this.koT * 5 + (k * Math.PI * 2) / 3;
+        const r = this._radius[0] * 2.2;
+        st.position.set(this._cent[0] + Math.cos(a) * r, this._cent[1] + this._radius[0] * 1.5 + Math.sin(a) * r * 0.3, this._cent[2] + 0.15);
+      }
+      if (!on) this.koT = -1;
+    }
+    this._updateSling(Boolean(has));
+  }
+
+  _measureRadius(pos, surf) {
+    const c = this._cent;
+    const sum = new Float64Array(7);
+    const cnt = new Int32Array(7);
+    for (let i = 0; i < surf.length; i++) {
+      const p = surf[i];
+      if (p >= 7) continue;
+      const dx = pos[3 * i] - c[3 * p];
+      const dy = pos[3 * i + 1] - c[3 * p + 1];
+      const dz = pos[3 * i + 2] - c[3 * p + 2];
+      sum[p] += dx * dx + dy * dy + dz * dz;
+      cnt[p] += 1;
+    }
+    for (let p = 0; p < 7; p++) this._radius[p] = cnt[p] ? Math.sqrt(sum[p] / cnt[p]) : 0.06;
+    this._radiusReady = true;
+  }
+
+  _placeGear() {
+    const c = this._cent;
+    const head = new THREE.Vector3(c[0], c[1], c[2]);
+    const torso = new THREE.Vector3(c[3], c[4], c[5]);
+    const pelvis = new THREE.Vector3(c[6], c[7], c[8]);
+    const up = new THREE.Vector3().subVectors(head, torso);
+    if (up.lengthSq() < 1e-8) up.set(0, 1, 0);
+    up.normalize();
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), up);
+    const rh = this._radius[0] * 1.32;
+    this.helmet.position.copy(head).addScaledVector(up, this._radius[0] * 0.1);
+    this.helmet.quaternion.copy(q);
+    this.helmet.scale.setScalar(rh);
+    const mid = new THREE.Vector3().addVectors(torso, pelvis).multiplyScalar(0.5);
+    const len = torso.distanceTo(pelvis);
+    const rt = Math.max(this._radius[1], this._radius[2]) * 1.16;
+    this.vest.position.copy(mid);
+    this.vest.quaternion.copy(q);
+    this.vest.scale.set(rt, Math.max(rt, 0.5 * len + rt * 0.75), rt * 0.95);
+    for (let k = 0; k < 2; k++) {
+      const p = 5 + k;
+      const knee = this.knees[k];
+      knee.position.set(c[3 * p], c[3 * p + 1], c[3 * p + 2]);
+      knee.quaternion.copy(q);
+      const r = this._radius[p] * 0.85;
+      knee.scale.set(r * 1.1, r * 0.9, r * 1.1);
+    }
+  }
+
+  /** The world centre of part ``i`` (for tests). */
+  partCentre(i) {
+    return [this._cent[3 * i], this._cent[3 * i + 1], this._cent[3 * i + 2]];
+  }
+}
