@@ -90,4 +90,7 @@ Strict material ordering **Rubber < Jelly < Gummy < Dough** holds across every m
   - `Dough` (`<= 10.0 s`): **25/25 PASS** (`0.20–5.08 s`).
 
 ### S9 — Default-Camera Rest Stills After Full-Charged Bowling Ball (`out/recover_shots/`)
-- Captured via Mac Playwright job (`rec-stills*`, `tests/tools_mac/jobs/recover_stills.cjs`) and visually inspected (updated below once captured).
+- **Blocked on helper Mac slot:** `tests/tools_mac/jobs/recover_stills.cjs` is implemented and committed (default fitted camera, real pointer press + 66-tick full charge + release of bowling ball tool `5`, settle to rest for Rubber `6.0 s`, Jelly `6.0 s`, Gummy `6.5 s`, Dough `10.0 s`, bundled `Promise.all` stepping for `--pace step`), but the sole Playwright-ready Mac host remained occupied by another agent's `limb-shots1` job (`>16 min` running, `0` log lines; per lab rules we did not stop another agent's job).
+- Ready to run immediately once the Mac slot opens:
+  `python scripts/mac_job.py run --mac m6 --name rec-stills2 --push server --push client --push assets --push tests/tools_mac/jobs/recover_stills.cjs -- node tests/tools_mac/jobs/recover_stills.cjs --python python3 --out-dir out/recover_shots`
+  followed by `python scripts/mac_job.py fetch rec-stills2 out/recover_shots out/recover_shots`.
