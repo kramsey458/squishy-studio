@@ -413,7 +413,28 @@ Each place shows only when the backend offers what it needs (`PLANNED_BOOK`,
 
 ### 10.10 Gates and measured numbers
 
-(Filled in from committed tools on 2026-12-06; see `docs/worklog/opus-ramp.md`.)
+Measured on 2026-12-07 with the CPU stand-in, tuning h1 (commit f5b5570),
+scripted progressor (buys the next step at once, works on a goal every second
+act), seeds 8 and 9, 30 min each. Tools: §10.8.
+
+| Gate | Result |
+|---|---|
+| R1 new things | passed: median gap 3.8 s and 3.1 s in the first 10 min (≤ 45), longest 68.1 s and 64.9 s in 30 min (≤ 120) |
+| R1 first two minutes | passed: first reward 0.22 s after the first input (≤ 5), first unlock at 20.0 s and 27.1 s (≤ 60), the next two steps shown in all 361 samples |
+| R2 pay rises | passed: minute 20 pays 7.94 and 5.28 times minute 2 (≥ 3) |
+| R2 next step 20 s to 4 min away | failed by one gap: 44 of 45 gaps inside (one of 19.0 s), and 43 of 43 |
+| R3 2 h | not measured (the run was stopped when the owner asked for focus on the loop) |
+| R4 rooms (1.3 × 1.8, 1.8 × 1.5, 2.4 × 1.5 m) | progressor 10 min passed (2.6 % from the mean); progressor 1 min failed (5.3 %); varied 1 min failed (11.9 %); varied 10 min failed (13.6 %). Cause: a drag throw in the narrow room is shorter, so Boop flies slower. Fix to decide: scale the drag throw with the room width (a change of feel on the phone) |
+| R5 fair and kind | passed: 10 min idle $0.00; Sandbox $0.00; each anti-exploit test passes |
+| R6 save | passed: today's save loads with no loss (test); export then import gives the same state (test) |
+| R7 screen | passed on the build before the last tuning (ramp-hud3): no touch target under 44 px at 390 × 844 and 844 × 390, bars as at the base (140, 85, 120 px), no console error, the camera unchanged |
+| R8 suites | passed: `pytest tests/server` 150 passed, 1 skipped (soak deselected); `node --test tests/e2e/*.mjs` 147 of 148, the one failure is the known codec test. Under heavy CPU load the replay tests can fail on the base commit too (work log) |
+| R9 screenshots | `out/ramp_shots/` (not in git), from ramp-hud3 |
+
+The first 3 minutes (seed 8): a stretch star at 1.6 s, the first goal at
+2.1 s, rank 1 at 19 s, the bowling ball at 20 s, a goal every 10 to 20 s,
+Bigger pay at 57 s, Quick charge at 88 s, the bat at 128 s. Pay per minute:
+$109, $93, $70, $96, $108, then $739 in minute 20 and $1,817 in minute 30.
 
 ### 10.11 Why there is no start-again loop
 

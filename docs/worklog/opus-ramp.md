@@ -53,7 +53,8 @@ Base 89553f0. Design: `docs/GAME.md` version 1 (§9 and §10). Code:
 
 ## Gates
 
-(Filled in as each gate is measured. Each number comes from a committed tool.)
+The table is in `docs/GAME.md` §10.10. The 2 h run (R3) and the last HUD job
+were stopped or not run when the owner asked to focus on the loop (2026-12-07).
 
 ## What failed, and what was changed
 

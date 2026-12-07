@@ -332,7 +332,7 @@ async function runViewport(browser, url, vp, rep) {
     out.after_play = await rampView(page);
 
     // The first unlock: a save with just enough money, then two taps on the next step.
-    await importSave(page, { format: "squishy-economy", v: 1, money_cents: 4500, earned_cents: 4500 });
+    await importSave(page, { format: "squishy-economy", v: 1, money_cents: 5500, earned_cents: 5500 });
     out.before_unlock = await rampView(page);
     await shot("03_can_buy");
     await tap(page, ".ramp-next", touch);
