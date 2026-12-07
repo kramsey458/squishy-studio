@@ -32,7 +32,7 @@ Checks (each one PASS or FAIL in the report):
   ghost       the ghost of the last pull shows on a retry, in the colour of the last result
   drags       each real mouse drag (from Boop: back as a sling, or pointed forward) sends the
               angle and the pull that the drag means (client/src/range_logic.js aimFromDrag), with
-              Boop seated at the release, the arc of dots shown along that angle, and Boop goes
+              Boop seated at the release, the aim's arrow shown along that angle, and Boop goes
               forward (he lands past the launcher)
   debris      each barrier break throws debris (18 to 24 chunks a break, seen live in flight)
   frame       the grin check: the controls sit on the solid top band, the launcher and Boop under
@@ -284,14 +284,15 @@ class Proof:
             aim = s_aim["aim"]
             if not aim:
                 self.notes.append(f"{where}: no aim showed during the drag")
-            dots = s_aim.get("aimDots") or []
+            arrow = s_aim.get("aimArrow") or {}
+            pts = arrow.get("pts") or []
             want = (s_aim.get("seat") or {}).get("want") or [0.0, 0.0]
             dot_dir = None
-            if len(dots) >= 3:
-                q = dots[2]  # 0.6 m along the arc: the first dots run along the aim
+            if len(pts) >= 6:
+                q = pts[5]  # 0.55 m along the arrow from the seat: its shaft runs along the aim
                 dot_dir = math.degrees(math.atan2(q[1] - want[1], q[0] - want[0]))
             row = {"where": where, "style": drag, "want_deg": angle, "want_pull": pull, "seat_mode": (s_aim.get("seat") or {}).get("mode"),
-                   "dots": len(dots), "dot_dir": None if dot_dir is None else round(dot_dir, 1), "launch_x": round(float(want[0]), 2)}
+                   "dots": len(pts), "dot_dir": None if dot_dir is None else round(dot_dir, 1), "launch_x": round(float(want[0]), 2)}
             self.pg.mouse.up()
         else:
             self.pg.evaluate("([p, a]) => window.__squishyRange.launch(p, a)", [pull, angle])
@@ -336,8 +337,8 @@ class Proof:
             row["x_max"] = round(max(xs), 2) if xs else None
             ok = row["sent_deg"] is not None and abs(float(row["sent_deg"]) - angle) <= 1.0
             ok = ok and row["sent_pull"] is not None and abs(float(row["sent_pull"]) - pull) <= 0.04
-            ok = ok and row["seat_mode"] == "seat" and row["dots"] >= 3
-            # The dots start along the aim (a slow pull sags a little: within 12 deg at 0.6 m)
+            ok = ok and row["seat_mode"] == "seat" and row["dots"] >= 6
+            # The arrow starts along the aim (a slow pull sags a little: within 12 deg at 0.55 m)
             ok = ok and row["dot_dir"] is not None and abs(row["dot_dir"] - angle) <= 12.0
             ok = ok and row["x_max"] is not None and row["x_max"] > row["launch_x"] + 1.0
             row["ok"] = ok

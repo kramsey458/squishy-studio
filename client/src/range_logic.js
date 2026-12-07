@@ -66,6 +66,23 @@ export const AIM = Object.freeze({
   floorM: 0.2,
   g: 9.81,
 });
+/**
+ * The live aim's arrow (the owner, 2026-12-07: "make the arrow show the angle, vector, direction"):
+ * one solid arrow from Boop along the true first metres of his path. Its length shows the power:
+ * minM at the least pull that counts, maxM at a full pull. Its shaft starts startM out of the seat
+ * (off Boop's body). Sizes in m; ``stepM``: the spacing of the shaft's points along the path.
+ */
+export const AIM_ARROW = Object.freeze({
+  minM: 0.5,
+  maxM: 2.4,
+  startM: 0.3,
+  stepM: 0.05,
+  maxPts: 64,
+  shaftW: 0.08,
+  headLen: 0.26,
+  headW: 0.26,
+  rimM: 0.022, // the dark rim round the white arrow (it reads on the sky and on the ground)
+});
 export const LAUNCHER_FRAC = 0.2; // the launcher sits at this part of the view width from the left
 // Behind the launcher's x = 0: Boop stands at -0.80 m before he hops in (0.15 m round), the sling's
 // pouch draws back 0.65 m at most, the cannon's breech ends 0.55 m back with its rim 0.24 m round
@@ -611,16 +628,11 @@ export function seatPose(seat, launcher, angleDeg, pull, drawM) {
 }
 
 /**
- * The launch beats on the page (render only; docs/RANGE.md section 5). Boop hops from where he
- * stands into the launcher, the pull squashes him into the pouch or against the plate, and after
- * the release the empty pouch whips past the fork and the cannon recoils on its post.
+ * The launch beats on the page (render only; docs/RANGE.md section 5). Boop sits in the launcher
+ * from the first frame of a stage, the pull squashes him into the pouch or against the plate, and
+ * after the release the empty pouch whips past the fork and the cannon recoils on its post.
  */
 export const BEATS = Object.freeze({
-  hopS: 0.5, // a new stage: crouch, hop, land in the seat
-  hopQuickS: 0.3, // Again: a quick hop
-  hopCrouchFrac: 0.2, // the share of the hop spent in the crouch before he leaves the ground
-  hopLandFrac: 0.2, // and in the landing squash
-  hopRiseM: 0.16, // the hop's arc over the higher of its two ends
   squash: Object.freeze({ sling: [0.84, 1.09], cannon: [0.78, 1.1] }), // [along the pull, across] at a full pull
   bobM: 0.008, // the seat's idle bob (sling), at bobHz
   bobHz: 0.8,
@@ -633,26 +645,6 @@ export const BEATS = Object.freeze({
 function smooth01(t) {
   const x = clamp(t, 0, 1);
   return x * x * (3 - 2 * x);
-}
-
-/**
- * The hop into the launcher at ``t`` s of ``dur``: {k (0 at his standing place, 1 in the seat),
- * lift (m over the straight line), squash (along his up axis)}. The crouch squashes him, the air
- * stretches him a little, the landing squashes him and lets go.
- */
-export function hopAt(t, dur = BEATS.hopS) {
-  const T = Math.max(1e-3, dur);
-  const u = clamp(t / T, 0, 1);
-  const c = BEATS.hopCrouchFrac;
-  const l = BEATS.hopLandFrac;
-  if (u < c) return { k: 0, lift: 0, squash: 1 - 0.14 * Math.sin((Math.PI * u) / c / 2), done: false };
-  if (u < 1 - l) {
-    const e = (u - c) / (1 - c - l);
-    const k = smooth01(e);
-    return { k, lift: 4 * e * (1 - e), squash: 1 + 0.08 * Math.sin(Math.PI * e), done: false };
-  }
-  const e = (u - (1 - l)) / l;
-  return { k: 1, lift: 0, squash: u >= 1 ? 1 : 1 - 0.12 * Math.sin(Math.PI * e), done: u >= 1 };
 }
 
 /** The pull's squash: [along the pull, across] at ``pull`` (1 at rest). */
@@ -980,6 +972,94 @@ export function aimArc(seat, angleDeg, speed, strokeM, floorY = -Infinity, opts 
   // where he meets it
   if (!out.length && run >= 0.5 * startM) out.push(prev);
   return out;
+}
+
+/**
+ * The aim's arrow (AIM_ARROW): {pts (the shaft's centre line, from its start to the head's base),
+ * tip, dir (the unit direction at the tip), lengthM, headLen}. The shape follows aimArc (the true
+ * path from the seat), so its first direction is the true launch direction; its length along the
+ * path grows with ``pull`` (0 to 1). Where the floor ends the path before 0.6 of that length (a
+ * shot aimed down), the arrow runs straight along the aim instead, at its full length.
+ */
+export function aimArrow(seat, angleDeg, pull, speed, strokeM, floorY = -Infinity) {
+  const A = AIM_ARROW;
+  const p = clamp(Number(pull) || 0, 0, 1);
+  const want = A.minM + (A.maxM - A.minM) * p;
+  let pts = aimArc(seat, angleDeg, speed, strokeM, floorY, { arcM: A.startM + want, dotM: A.stepM, startM: A.startM }).slice(0, A.maxPts);
+  const along = (q) => {
+    let L = 0;
+    for (let i = 1; i < q.length; i++) L += Math.hypot(q[i][0] - q[i - 1][0], q[i][1] - q[i - 1][1]);
+    return L;
+  };
+  if (pts.length < 2 || along(pts) < 0.6 * want) {
+    // The floor ends the path at once (aimed down): a straight arrow along the aim, at its full length
+    const a = (angleDeg * Math.PI) / 180;
+    const u = [Math.cos(a), Math.sin(a)];
+    const n = Math.max(2, Math.min(A.maxPts, Math.ceil(want / A.stepM) + 1));
+    pts = Array.from({ length: n }, (_, i) => {
+      const d = A.startM + (want * i) / (n - 1);
+      return [seat[0] + u[0] * d, seat[1] + u[1] * d];
+    });
+  }
+  const lengthM = along(pts);
+  const tip = pts[pts.length - 1];
+  const q = pts[pts.length - 2];
+  const dl = Math.hypot(tip[0] - q[0], tip[1] - q[1]) || 1;
+  const dir = [(tip[0] - q[0]) / dl, (tip[1] - q[1]) / dl];
+  // The shaft ends at the head's base: the points within the head's length of the tip go
+  const headLen = Math.min(A.headLen, 0.5 * lengthM);
+  let run = 0;
+  let k = pts.length - 1;
+  while (k > 0 && run < headLen) {
+    run += Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]);
+    k--;
+  }
+  const shaft = pts.slice(0, Math.max(1, k + 1));
+  shaft.push([tip[0] - dir[0] * headLen, tip[1] - dir[1] * headLen]);
+  return { pts: shaft, tip, dir, lengthM, headLen };
+}
+
+/**
+ * The arrow's flat shape: a ribbon round the shaft's centre line and a triangle head, grown by
+ * ``grow`` m all round (the rim). Returns {xy: [x0, y0, x1, y1, ...], tris: [i, j, k, ...]}.
+ */
+export function arrowShape(arrow, grow = 0) {
+  const A = AIM_ARROW;
+  const P = arrow.pts;
+  const hw = 0.5 * A.shaftW + grow;
+  const xy = [];
+  const tris = [];
+  const n = P.length;
+  for (let i = 0; i < n; i++) {
+    const a = P[Math.max(0, i - 1)];
+    const b = P[Math.min(n - 1, i + 1)];
+    let tx = b[0] - a[0];
+    let ty = b[1] - a[1];
+    const tl = Math.hypot(tx, ty) || 1;
+    tx /= tl;
+    ty /= tl;
+    let px = P[i][0];
+    let py = P[i][1];
+    if (i === 0) {
+      px -= tx * grow; // the rim goes round the shaft's start too
+      py -= ty * grow;
+    }
+    xy.push(px - ty * hw, py + tx * hw, px + ty * hw, py - tx * hw);
+    if (i > 0) {
+      const j = 2 * (i - 1);
+      tris.push(j, j + 1, j + 2, j + 1, j + 3, j + 2);
+    }
+  }
+  const d = arrow.dir;
+  const base = P[n - 1];
+  const hh = 0.5 * A.headW + 1.6 * grow;
+  const back = grow;
+  const bx = base[0] - d[0] * back;
+  const by = base[1] - d[1] * back;
+  const v = xy.length / 2;
+  xy.push(bx - d[1] * hh, by + d[0] * hh, bx + d[1] * hh, by - d[0] * hh, arrow.tip[0] + d[0] * 2 * grow, arrow.tip[1] + d[1] * 2 * grow);
+  tris.push(v, v + 1, v + 2);
+  return { xy, tris };
 }
 
 /** The warmth of a part at ``share`` of its limit: 0 below WARM.from, 1 at the limit. */

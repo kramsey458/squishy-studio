@@ -207,7 +207,6 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     sampling: false,
     launchedAt: -1,
     rawVel: [0, 0, 0],
-    hopPending: null, // "new" (after the stage intro) or "quick" (after Again): Boop hops into the launcher
     fired: null, // the last launch sent: {pull, angleDeg, launcher}
     cutFade: null, // {t0}: the Again cross-fade
     builtLevel: -1,
@@ -615,6 +614,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.broken = r.broken || [];
     s.met = r.met || [];
     s.bestGoal = r.best_goal || {};
+    if (r.surf_part) view.setSurfParts(r.surf_part); // the HELLO came before the server had loaded Boop
     if (Number.isFinite(r.rig_x)) s.rigX = r.rig_x;
     contactGate.setPhase(s.phase, performance.now() / 1000);
     if (audio) {
@@ -659,14 +659,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     }
     if (s.phase === "room" && prevPhase !== "room") {
       // Again, a new stage, or the Range on: a fresh rig and the gear of the kit now. The camera cuts
-      // back to the launcher under a short cross-fade (never a scroll back), and Boop hops in
+      // back to the launcher under a short cross-fade (never a scroll back), with Boop in the seat
       const again = !newLevel && (prevPhase === "flight" || prevPhase === "tally");
       if (again && s.overrideOn && !s.intro) {
         capturePicture();
         s.cutFade = { t0: performance.now() };
       }
-      s.hopPending = again ? "quick" : "new";
-      view.standStill();
+      view.seatNow();
       view.resetRun();
       view.setGear(gearLevels());
       if (s.ghost) view.setGhost(s.ghost);
@@ -679,7 +678,6 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       view.setGhost(null);
       view.clearLoads();
       s.launchedAt = performance.now();
-      s.hopPending = null;
       const fl = s.fired || { pull: 1, angleDeg: s.restAngle, launcher: s.launcher };
       view.release(fl.angleDeg, fl.pull, fl.launcher);
       camTarget.reset(s.com);
@@ -917,7 +915,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     return scene.projectToScreen(x, y, 0);
   }
 
-  /** Boop's centre as drawn (the hop and the seat move his picture, not his body). */
+  /** Boop's centre as drawn (the seat moves his picture, not his body). */
   function drawnCom() {
     return view.bodyM ? applyMatrix(view.bodyM, s.com) : s.com.slice();
   }
@@ -962,8 +960,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   }
 
   function fire(pull, angleDeg) {
-    // He leaves from the seat that the server starts the launch from: a release before the hop has
-    // ended seats him now (no fire from where he stands)
+    // He leaves from the seat that the server starts the launch from
     view.seatNow();
     const a = (angleDeg * Math.PI) / 180;
     s.restAngle = angleDeg;
@@ -994,12 +991,6 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       // launcher view under the pointer does not move the aim)
       if (s.intro) skipIntro();
       if (s.phase === "room" && !s.aim) {
-        // The grab seats him: a hop not begun or under way ends within 0.1 s
-        if (s.hopPending) {
-          view.startHop(true);
-          s.hopPending = null;
-        }
-        view.hurryHop();
         s.aim = { id: ev.pointerId, x0: ev.clientX, y0: ev.clientY, pull: 0, angleDeg: s.restAngle, ok: false, back: false };
         try {
           canvas.setPointerCapture?.(ev.pointerId);
@@ -1173,10 +1164,6 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     updateCamera(nowMs, dt);
     if (!s.aim) view.setAim(null);
     view.holdBoop = s.phase === "room";
-    if (s.phase === "room" && s.hopPending && !s.intro) {
-      view.startHop(s.hopPending === "quick");
-      s.hopPending = null;
-    }
     const pos = state.interpPos && state.nVerts > 0 ? state.interpPos : null;
     view.setFrame(cam.cx, cam.w, cam.h, FOV);
     view.update(dt, pos, s.com, true, cam.cx);
@@ -1299,7 +1286,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         ghost: s.ghost
           ? { ...s.ghost, kind: ghostKind(s.ghost.result), visible: view.ghost.visible, colour: view.ghostColour() }
           : null,
-        aimDots: view.aimDotsWorld(), // the live aim's arc (world x, y), [] when no aim shows
+        aimArrow: view.aimArrowWorld(), // the live aim's arrow (world x, y: {pts, tip, dir, lengthM}), null when no aim shows
         gear: gearLevels(),
         launcherTier: { ...view.launcherTier },
         gearShown: {
@@ -1332,6 +1319,23 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         restH: s.restH || 0,
         overrideOn: s.overrideOn,
       };
+    },
+    /** Test hook (the seat proof): the launcher's drawn pouch, fork tips and plate on the screen (CSS px). */
+    launcherScreen() {
+      const p = view.launcherPoints();
+      const sc = (q) => scene.projectToScreen(q[0], q[1], q[2]);
+      return { pouch: sc(p.pouch), tips: p.tips.map(sc), straps: p.straps.map((e) => e.map(sc)), plate: sc(p.plate) };
+    },
+    /**
+     * Test hook (the seat proof): draw Boop's body, face and gear, or not. It moves them to a render
+     * layer that the camera does not draw (the page's own switches of the skins stay as they are),
+     * so two screenshots give his drawn pixels on any render path and in any material.
+     */
+    drawBoop(on) {
+      const layer = on ? 0 : 31;
+      for (const o of [scene.skinMesh, scene.interiorMesh, scene.phongSkinMesh, scene.faceGroup, view.gearGroup]) {
+        o?.traverse?.((c) => c.layers.set(layer));
+      }
     },
     /** Test hook: one launch as a drag would send it. */
     launch(pull, angleDeg) {

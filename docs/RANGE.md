@@ -165,21 +165,28 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   the power shows on the launcher: the sling's bands stretch and thin, the
   pouch with Boop travels back, the cannon's coil compresses. From 80
   percent of a full pull the bands warm toward red and tremble (the bands
-  and the coil only: never Boop, the frame or the camera). An arc of white
-  dots with a dark rim shows the true first 2.5 m of his path (the push,
-  then the ballistic arc; it ends where he meets the floor): within 2.2 deg
-  and 0.06 m of the real path at a pull of 0.6 or more.
+  and the coil only: never Boop, the frame or the camera).
+- **The aim's arrow (2026-12-07, the owner's second play):** one solid
+  white arrow with a dark rim and a clear head, from Boop along the true
+  launch direction. It follows the true first metres of his path (the push,
+  then the ballistic arc, `aimArrow` in client/src/range_logic.js), so it
+  bends where the path bends, and it ends at the floor. Its length is the
+  power: 0.5 m at the shortest pull, 2.4 m at a full pull. At a pull of 0.6
+  or more its first direction is within 4 deg of the real path.
 - **The ghost of the last pull:** the arc of the last launch, in small
-  plain dots, faint (fainter still while a live aim shows). Grey means that
+  plain dots, faint. It hides while a drag is live. Grey means that
   it was too soft. Red means that it ended in a knock-out or a limb pop.
   Green means a clear. It gives the player a reference to calibrate
   against, with no number.
-- **The launch, in four beats** (2026-12-07). (1) *Seat:* at the launcher
-  Boop crouches, hops and lands in the launcher (0.5 s, 0.3 s on Again): he
-  sits in the Sling's pouch, or lies head first in the Spring Cannon's
-  trough. A press seats him (the hop ends within 0.1 s), and a release
-  before the hop has ended seats him at once: no launch from where he
-  stands. (2) *Pull:* the pouch, or the cannon's
+- **The launch, in four beats** (2026-12-07). (1) *Seat:* from the first
+  frame of a stage (and of each Again) Boop sits in the Sling's pouch, or
+  lies head first in the Spring Cannon's trough, with a small bob. There is
+  no stand beside the launcher and no hop. The seat needs only his body in
+  the snapshot, not the part map: on the web preview the page connects
+  while its worker still loads Boop, so the part map comes with the first
+  `SCENE` (docs/PROTOCOL.md §10.2). Before this, the seat waited for the
+  part map, and the owner saw Boop stand on the floor while he aimed.
+  (2) *Pull:* the pouch, or the cannon's
   plate on its spring, draws him back along the aim. His body squashes along
   the pull and leans into it, and his face braces. (3) *Release:* the server
   starts the launch from that same seat, so there is no jump. The plate's
@@ -272,6 +279,17 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
    barrier break throws 18 to 24 chunks. The Spring Cannon's breech shows.
    The run card never covers Boop. Boop sits in the launcher's seat before
    each launch. The follow's acceleration stays under 600 m/s^2.
+   **The seat proof** (`tests/e2e/range_seat_proof.py`, 2026-12-07) reads
+   the drawn pixels, because proof 2 reads the page's own state and was
+   blind to the owner's fault. It runs in a headed Chrome on the real GPU,
+   on a fresh web preview build by default, and enters as a player: the
+   Room, each of the four materials, then the Range. For the Sling (stage 1)
+   and the Spring Cannon (stage 3) it finds Boop's drawn pixels (a picture
+   with him and one without him) and asserts: at rest he covers the pouch
+   or the plate; at a light, a middle and a full real drag he moves back 1
+   to 1 with the pointer (within 0.15 of a full drag plus 6 px); the bands
+   run from the fork tips and stretch; the plate moves 1 to 1; after the
+   release his drawn body is not behind the full draw.
 3. **The grin check.** A recording of 60 to 90 s with sound, over stages 1,
    2, 3 and 6. If it does not make the viewer grin in 10 seconds, tune the
    squash, the debris and the sound before the owner gets it.

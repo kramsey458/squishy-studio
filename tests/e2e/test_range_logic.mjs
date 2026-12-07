@@ -19,7 +19,6 @@ import {
   cannonLowest,
   farFor,
   goalSign,
-  hopAt,
   layerHalfWidth,
   layerSlots,
   pullSquash,
@@ -38,7 +37,10 @@ import {
   LAUNCHER_BACK_M,
   LAUNCHER_FRAC,
   AIM,
+  AIM_ARROW,
   aimArc,
+  aimArrow,
+  arrowShape,
   aimFromDrag,
   buyLine,
   causeLine,
@@ -422,6 +424,47 @@ test("the aim: Boop flies along the line of the drag, always forward; the pull i
   assert.equal(AIM.upWithinDeg, 15);
 });
 
+test("the aim's arrow: one arrow on the true path, its first direction the launch, its length the power", () => {
+  const data = JSON.parse(fs.readFileSync(new URL("./fixtures/range_aim_paths.json", import.meta.url), "utf8"));
+  for (const f of data.paths) {
+    const floor = f.floor_y + AIM.floorM;
+    const tag = `${f.launcher} ${f.angle_deg} deg pull ${f.pull}`;
+    const ar = aimArrow(f.seat, f.angle_deg, f.pull, f.speed_mps, f.stroke_m, floor);
+    assert.ok(ar.pts.length >= 2, tag);
+    // Its shaft starts off Boop's body, along the path from the seat
+    const s0 = Math.hypot(ar.pts[0][0] - f.seat[0], ar.pts[0][1] - f.seat[1]);
+    assert.ok(s0 >= AIM_ARROW.startM - 0.02 && s0 <= AIM_ARROW.startM + 0.06, `${tag}: starts ${s0.toFixed(3)} m out`);
+    // The tip is the end of the path: its length is the power (shorter only where the floor ends it)
+    const want = AIM_ARROW.minM + (AIM_ARROW.maxM - AIM_ARROW.minM) * f.pull;
+    assert.ok(ar.lengthM <= want + 0.06 && ar.lengthM >= 0.6 * want - 0.06, `${tag}: ${ar.lengthM.toFixed(2)} m, want ${want.toFixed(2)}`);
+    // Its first direction is the aim (the launch direction), as the path's
+    const d0 = (Math.atan2(ar.pts[1][1] - ar.pts[0][1], ar.pts[1][0] - ar.pts[0][0]) * 180) / Math.PI;
+    if (f.pull >= 0.6) assert.ok(Math.abs(d0 - f.angle_deg) <= 4, `${tag}: starts at ${d0.toFixed(1)} deg`);
+    // The head: its base on the shaft's end, the tip ahead along dir
+    const b = ar.pts.at(-1);
+    const hl = Math.hypot(ar.tip[0] - b[0], ar.tip[1] - b[1]);
+    assert.ok(Math.abs(hl - Math.min(AIM_ARROW.headLen, 0.5 * ar.lengthM)) < 1e-6, `${tag}: head ${hl}`);
+    assert.ok(ar.pts.length >= 2 && hl > 0, tag);
+  }
+  // Longer with the pull, at one angle
+  const seat = [0, 0.6];
+  const L = [0.2, 0.5, 1].map((p) => aimArrow(seat, 30, p, 4 + 12 * p, 0.45, 0.2).lengthM);
+  assert.ok(L[0] < L[1] && L[1] < L[2], JSON.stringify(L));
+  // The shape: a ribbon and one head, every index in range, the rim wider than the face
+  const ar = aimArrow(seat, 30, 0.7, 12, 0.45, 0.2);
+  const face = arrowShape(ar, 0);
+  const rim = arrowShape(ar, AIM_ARROW.rimM);
+  const nv = face.xy.length / 2;
+  assert.equal(face.tris.length, 6 * (ar.pts.length - 1) + 3);
+  assert.ok(face.tris.every((i) => i >= 0 && i < nv));
+  const width = (sh, i) => Math.hypot(sh.xy[4 * i] - sh.xy[4 * i + 2], sh.xy[4 * i + 1] - sh.xy[4 * i + 3]);
+  assert.ok(Math.abs(width(face, 1) - AIM_ARROW.shaftW) < 1e-9);
+  assert.ok(width(rim, 1) > width(face, 1));
+  const h0 = [face.xy[2 * nv - 6], face.xy[2 * nv - 5]];
+  const h1 = [face.xy[2 * nv - 4], face.xy[2 * nv - 3]];
+  assert.ok(Math.abs(Math.hypot(h0[0] - h1[0], h0[1] - h1[1]) - AIM_ARROW.headW) < 1e-9); // the head is wider than the shaft
+});
+
 test("the aim's dots stay on the real path: the first metres of 33 real launches", () => {
   // tests/e2e/fixtures/range_aim_paths.json (tests/server/record_range_aim_paths.py): Boop's centre
   // at 60 Hz from the seat, at the angles of the repair, a light, a middle and a full pull
@@ -694,26 +737,6 @@ test("Boop sits in the launcher at every aim and pull: in the sling's pouch over
       assert.ok(Math.abs(cn.rot - (a - Math.PI / 2)) < 1e-12);
     }
   }
-});
-
-test("the hop: from where he stands to the seat with no jump, a crouch, an arc and a landing squash", () => {
-  let prev = hopAt(0);
-  assert.equal(prev.k, 0);
-  assert.ok(Math.abs(prev.squash - 1) < 1e-9);
-  let crouch = 1;
-  let stretch = 1;
-  for (let i = 1; i <= 100; i++) {
-    const h = hopAt((i / 100) * BEATS.hopS);
-    assert.ok(Math.abs(h.k - prev.k) < 0.06, `k jumps at ${i}`);
-    assert.ok(Math.abs(h.lift - prev.lift) < 0.15, `lift jumps at ${i}`);
-    crouch = Math.min(crouch, h.squash);
-    stretch = Math.max(stretch, h.squash);
-    prev = h;
-  }
-  assert.equal(prev.k, 1);
-  assert.equal(prev.lift, 0);
-  assert.ok(prev.done);
-  assert.ok(crouch < 0.9 && stretch > 1.05);
 });
 
 test("the pull squashes him along the pull and the release whips the band past the fork", () => {

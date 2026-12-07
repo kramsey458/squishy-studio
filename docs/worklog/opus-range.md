@@ -1539,3 +1539,89 @@ a server test holds the numbers.
   build, and guarded). The web preview (Pyodide) was not run here: it
   loads its packages from the network. No person has played the new aim
   yet.
+
+## 19. The seat fault on the web preview, and the aim's arrow (2026-12-07)
+
+The owner played web-preview-49373d51f9ee (the Range files of dcab4fe). His
+screenshot: Boop stood on the floor beside the sling while the aim's dots
+showed, and the pouch did not move. His words: "MAKE THE SLINGSHOT ACTUALLY
+TAKE BOOP SLING HIM BACK AND LAUNCH IT AND MAKE THE ARROW SHOW THE
+ANGLE/VECTOR/DIRECTION. LIKE I WANT TO SEE BOOP MOVE IN THE SLING WHILE IM
+ADJUSTING". Section 18.1 did not reproduce this fault and guessed at the
+preview's slower solver. That guess was wrong.
+
+### 19.1 The reproduction and the true cause
+
+- The owner's own build (the published files of that build), served
+  locally, in a headed Chrome on a real NVIDIA GPU (ANGLE, Direct3D 11),
+  entered as a player: the Room, Rubber, the Range, stage
+  1, a real pointer drag. Boop stood at his standing place, 0.8 m left of
+  the sling, at rest and at a light, a middle and a full drag. The pouch
+  and the bands stayed at rest. The dots showed. This is the owner's
+  screenshot.
+- The cause: the web preview runs the server in the page's worker
+  (server/web_entry.py). `connect()` sends the `HELLO` before
+  `initialize()` loads Boop, so `HELLO.range.parts.surf_part` was `""`
+  (measured: length 0 on the preview, 1528 on the Python server). The
+  page's view drew the seat only when the part map was present
+  (`has = pos && surf.length > 0 && ...`). So the seat beat waited for
+  ever: no transform on Boop's body, no pouch, no bands. The aim still
+  showed.
+- Why each proof missed it: the Python server loads Boop before a page
+  connects. Proof 2 reads the page's own state (in a headless browser on
+  the CPU), not the pixels. The `--loading-ms` option of the server does not
+  reproduce it either: the load comes before that delay.
+
+### 19.2 The repair
+
+- The server: `RangeWorld.hello` records when it sent an empty part map.
+  From then on, each `SCENE.range` carries `surf_part` once Boop is loaded
+  (`RangeWorld.scene`, `RangeWorld.surf_part_text`, and
+  `ToyBackend.range_scene` binds the asset). docs/PROTOCOL.md 10.1 and
+  10.2. Test: `test_range_parts_reach_a_client_that_connected_while_loading`.
+  The physics is not changed (the physics session's mech-1a work in
+  range_world.py is not touched).
+- The page: the seat needs only Boop's body in the snapshot. The gear and
+  the warmth use the part map, from the `HELLO` or from the `SCENE`
+  (`setSurfParts`). Boop sits in the pouch or the trough from the first
+  frame of a stage and of each Again: the stand beside the launcher and the
+  hop are gone (`startHop`, `standStill`, `hurryHop`, `hopAt` removed).
+- The bands: each strap is drawn from its fork tip to its end of the pouch,
+  0.04 m thick, and from 80 percent of a full pull it warms to red (15
+  percent at most) and thins to 75 percent.
+- The aim's arrow (`aimArrow`, `arrowShape` in range_logic.js): one solid
+  white arrow with a dark rim and a head, from 0.3 m off Boop along the true
+  path, 0.5 m long at the shortest pull and 2.4 m at a full pull. It bends
+  where the path bends and ends at the floor. When the path is too short (a
+  low shot into the floor), the arrow is straight along the aim at its full
+  length. At a pull of 0.6 or more its first direction is within 4 deg of
+  the true path (test_range_logic.mjs, on the recorded paths). The ghost of
+  the last pull hides while a drag is live.
+
+### 19.3 The seat proof (tests/e2e/range_seat_proof.py)
+
+- It reads the drawn pixels on the real GPU, through the Room entry, for
+  each of the four materials, on a fresh web preview build (RANGE.md 9).
+  Boop's pixels: a picture with him, one with his meshes on a render layer
+  that the camera does not draw, and a change of hue between them (his cast
+  shadow does not count).
+- The negative control: the same preview build with the fault put back
+  (the seat gated on the part map, the `SCENE`'s part map ignored), Rubber:
+  FAIL. Boop was found standing at x 155 px with the pouch at x 384 px, and
+  he did not move with the drag (errors 38, 76 and 127 px).
+- One run lost its drag: the page's aim went to a pull of 1 at 0 deg with no
+  move from the proof. A headed window takes the system mouse, so a mouse
+  move on this computer reached the page. The proof now opens its window
+  off every screen (with Chrome's throttle of hidden windows off), and it
+  checks that the page's aim is the drag that it made.
+- The repaired build (web-preview-1de302c6433e), 1920x1080: PASS for each
+  material. The sling: Boop on the pouch at rest; he moves back with the
+  pointer within 1.2 to 5.0 px (tolerance 25 px) at a light, a middle and a
+  full drag; the bands run from the fork tips (gap 0 to 1 px) and stretch by
+  45, 100 and 158 px. The cannon: within 1.6 to 12.3 px (tolerance 19 px):
+  his centre moves about 12 percent more than the plate (he squashes
+  against it); the plate moves exactly 1 to 1. After the release his drawn
+  body is not behind the full draw. A run on the Python server with Rubber
+  passes too.
+- Not proved: a Mac (Metal) and other GPUs. The preview loads Pyodide from
+  its pinned CDN, as the published page does.
