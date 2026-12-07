@@ -36,6 +36,8 @@ function pct(sorted, p) {
   page.on("console", (m) => { if (m.type() === "error") rep.console_errors.push(m.text().slice(0, 300)); });
   page.on("pageerror", (e) => rep.console_errors.push("pageerror: " + String(e).slice(0, 300)));
   page.on("requestfailed", (r) => rep.failed_requests.push(r.url().slice(0, 200)));
+  rep.bad_responses = [];
+  page.on("response", (r) => { if (r.status() >= 400) rep.bad_responses.push(r.status() + " " + r.url().slice(0, 200)); });
   const t0 = Date.now();
   await page.goto(URL_, { waitUntil: "domcontentloaded", timeout: 60000 });
   rep.renderer = await page.evaluate(() => {
@@ -89,5 +91,5 @@ function pct(sorted, p) {
   fs.writeFileSync(OUT, JSON.stringify(rep, null, 1));
   console.log(JSON.stringify({ renderer: rep.renderer, ready_wall_ms: rep.ready_wall_ms, frames: rep.frames,
     worker_last: rep.worker[rep.worker.length - 1], errors: rep.console_errors.length,
-    failed: rep.failed_requests.length, label: rep.label_visible }));
+    failed: rep.failed_requests.length, bad: rep.bad_responses, label: rep.label_visible }));
 })().catch((e) => { console.error(String(e && e.stack || e)); process.exit(1); });
