@@ -101,12 +101,17 @@ TOY_TOOLS: tuple[dict[str, Any], ...] = tuple(
 
 # Material preset dynamics parameters — designed from physical wobble frequency,
 # exact 10%-envelope ring time (2.0 / 1.0 / 0.6 / 0.2 s), Poisson bulge coupling,
-# viscoelastic plasticity lag, and nail rip-out threshold.
+# material-driven shape recovery time constant (`recover_tau_s`, strictly ordered
+# Rubber < Jelly < Gummy < Dough), yield-gated viscoelastic/viscoplastic memory,
+# and nail rip-out threshold.
 _PRESET_PARAMS: dict[int, dict[str, float]] = {
-    # 0 Jelly: huge squash (40-55%), juicy sideways bulge, ~2.0 s luscious wobble, ragdoll whip
+    # 0 Jelly: elastic, low damping — fast volume recovery (<=1.2 s), luscious wobble & ring (<=2.5 s)
     0: {
         "omega0": 56.0,
         "ring_time": 2.0,
+        "recover_tau_s": 0.55,
+        "stun_cap_s": 0.95,
+        "wait_scale": 0.22,
         "damp_mul": 1.55,
         "global_blend": 0.26,
         "joint_len": 0.72,
@@ -114,7 +119,10 @@ _PRESET_PARAMS: dict[int, dict[str, float]] = {
         "lame_nu": 1.45,
         "hardening": 0.55,
         "plastic_rate": 0.0,
-        "plastic_recover": 8.0,
+        "plastic_yield": 1.0,
+        "plastic_blend": 0.0,
+        "plastic_s_min": 0.90,
+        "plastic_recover": 1.0 / 0.55,
         "wave_gain": 0.28,
         "splat_k": 0.18,
         "restitution": 0.56,
@@ -123,18 +131,24 @@ _PRESET_PARAMS: dict[int, dict[str, float]] = {
         "pose_gain": 0.08,
         "nail_break_dist": 0.38,
     },
-    # 1 Gummy (default): meaty squash (36-48%), thick bulge, chewy ~1.0 s jiggle, snappy limbs
+    # 1 Gummy (default): viscoelastic creep — slow ooze back (vol 2.0-3.0 s, shape <=3.5 s), almost no ring
     1: {
         "omega0": 70.0,
         "ring_time": 1.0,
+        "recover_tau_s": 0.80,
+        "stun_cap_s": 2.50,
+        "wait_scale": 1.00,
         "damp_mul": 1.65,
         "global_blend": 0.34,
         "joint_len": 0.76,
         "joint_ang": 0.28,
         "lame_nu": 1.35,
         "hardening": 0.60,
-        "plastic_rate": 0.0,
-        "plastic_recover": 9.0,
+        "plastic_rate": 4.2,
+        "plastic_yield": 0.44,
+        "plastic_blend": 0.92,
+        "plastic_s_min": 0.76,
+        "plastic_recover": 1.0 / 0.80,
         "wave_gain": 0.22,
         "splat_k": 0.16,
         "restitution": 0.48,
@@ -143,10 +157,13 @@ _PRESET_PARAMS: dict[int, dict[str, float]] = {
         "pose_gain": 0.10,
         "nail_break_dist": 0.42,
     },
-    # 2 Rubber: crisp recoil, lively super-ball bounce, sharp ~0.6 s elastic twang
+    # 2 Rubber: elastic, high resilience — snaps back fast (vol <=0.6 s, shape <=1.0 s), crisp bounce
     2: {
         "omega0": 86.0,
         "ring_time": 0.60,
+        "recover_tau_s": 0.25,
+        "stun_cap_s": 0.24,
+        "wait_scale": 0.06,
         "damp_mul": 1.80,
         "global_blend": 0.44,
         "joint_len": 0.82,
@@ -154,7 +171,10 @@ _PRESET_PARAMS: dict[int, dict[str, float]] = {
         "lame_nu": 1.05,
         "hardening": 0.65,
         "plastic_rate": 0.0,
-        "plastic_recover": 12.0,
+        "plastic_yield": 1.0,
+        "plastic_blend": 0.0,
+        "plastic_s_min": 0.90,
+        "plastic_recover": 1.0 / 0.25,
         "wave_gain": 0.16,
         "splat_k": 0.10,
         "restitution": 0.80,
@@ -163,18 +183,24 @@ _PRESET_PARAMS: dict[int, dict[str, float]] = {
         "pose_gain": 0.12,
         "nail_break_dist": 0.40,
     },
-    # 3 Dough: heavy clay splat, brief dent plasticity, dead ~0.2 s damping, near-zero bounce
+    # 3 Dough: viscoplastic — holds visible dent (0.80-0.95 at 3 s), rises slowly to 0.97 by 8 s
     3: {
         "omega0": 68.0,
         "ring_time": 0.20,
+        "recover_tau_s": 2.65,
+        "stun_cap_s": 3.40,
+        "wait_scale": 1.05,
         "damp_mul": 2.15,
         "global_blend": 0.34,
         "joint_len": 0.74,
         "joint_ang": 0.28,
         "lame_nu": 1.25,
         "hardening": 0.55,
-        "plastic_rate": 0.08,
-        "plastic_recover": 18.0,
+        "plastic_rate": 7.0,
+        "plastic_yield": 0.45,
+        "plastic_blend": 0.94,
+        "plastic_s_min": 0.70,
+        "plastic_recover": 1.0 / 2.65,
         "wave_gain": 0.04,
         "splat_k": 0.20,
         "restitution": 0.04,
@@ -288,8 +314,9 @@ def _integrate_quat(q: np.ndarray, omega: np.ndarray, dt: float) -> np.ndarray:
     return _quat_mul(dq, q)
 
 
-def _rotation_align_up(R_cur: np.ndarray, target_up: np.ndarray) -> np.ndarray:
-    """Build an upright rotation whose +Y aligns with ``target_up`` preserving yaw."""
+def _rotation_align_up(R_cur: np.ndarray, target_up: np.ndarray, face_blend: float = 0.0) -> np.ndarray:
+    """Build an upright rotation whose +Y aligns with ``target_up`` preserving yaw
+    (or gently turning toward the viewer +Z when ``face_blend > 0``)."""
     ux, uy, uz = float(target_up[0]), float(target_up[1]), float(target_up[2])
     un = math.sqrt(ux * ux + uy * uy + uz * uz)
     if un < 1e-6:
@@ -307,6 +334,27 @@ def _rotation_align_up(R_cur: np.ndarray, target_up: np.ndarray) -> np.ndarray:
         fx, fy, fz = ax - d2 * ux, ay - d2 * uy, az - d2 * uz
         fn = math.sqrt(fx * fx + fy * fy + fz * fz)
     fx, fy, fz = fx / max(1e-6, fn), fy / max(1e-6, fn), fz / max(1e-6, fn)
+
+    if face_blend > 1e-4:
+        # Project viewer direction +Z onto horizontal plane and blend smoothly so Boop faces the player
+        vz_dot = uz
+        tx, ty, tz = -vz_dot * ux, -vz_dot * uy, 1.0 - vz_dot * uz
+        tn = math.sqrt(tx * tx + ty * ty + tz * tz)
+        if tn > 1e-4:
+            tx, ty, tz = tx / tn, ty / tn, tz / tn
+            # Avoid 180-degree cancellation by nudging slightly along current right if anti-parallel
+            if fx * tx + fy * ty + fz * tz < -0.92:
+                rx0 = uy * fz - uz * fy
+                ry0 = uz * fx - ux * fz
+                rz0 = ux * fy - uy * fx
+                fx += 0.25 * rx0
+                fy += 0.25 * ry0
+                fz += 0.25 * rz0
+            fx = (1.0 - face_blend) * fx + face_blend * tx
+            fy = (1.0 - face_blend) * fy + face_blend * ty
+            fz = (1.0 - face_blend) * fz + face_blend * tz
+            fn2 = math.sqrt(fx * fx + fy * fy + fz * fz)
+            fx, fy, fz = fx / max(1e-6, fn2), fy / max(1e-6, fn2), fz / max(1e-6, fn2)
 
     # right = up x fwd
     rx = uy * fz - uz * fy
@@ -397,7 +445,7 @@ class _BoopAsset:
     bone_wc: np.ndarray  # (B, 1) float32 child mass share
     bone_scatter: np.ndarray  # (P, B) float32 signed mass-weighted scatter matrix
     global_blend_weight: np.ndarray  # (3004, 1) float32 anatomical ragdoll mask (low on limbs/head)
-    eye_parts: np.ndarray  # (P, 3, 3) float32 identity cache
+    eye_parts: np.ndarray  # (K, 3, 3) float32 identity cache (part clusters + global)
     q_global: np.ndarray  # (3004, 3) float32
     rest_com: np.ndarray  # (3,) float32
     cluster_rest_centers: np.ndarray  # (P, 3) float32
@@ -601,7 +649,7 @@ def _load_boop_asset(repo_root: Path) -> _BoopAsset:
 
     WQ_flat = np.ascontiguousarray(np.hstack(WQ_blocks), dtype=np.float32)  # (N, 3*K)
     Wq_part_flat = np.ascontiguousarray(np.hstack(Wq_part_blocks), dtype=np.float32)  # (N, 3*P)
-    eye_parts = np.broadcast_to(np.eye(3, dtype=np.float32), (n_part_clusters, 3, 3)).copy()
+    eye_parts = np.broadcast_to(np.eye(3, dtype=np.float32), (n_clusters, 3, 3)).copy()
     rest_com = rest_centers[-1].copy()
     q_global = np.ascontiguousarray(tet_verts - rest_com[None, :], dtype=np.float32)
 
@@ -734,8 +782,10 @@ class _SoftBody:
     core_rot: np.ndarray = field(default_factory=lambda: np.eye(3, dtype=np.float32))
     wave_vel: np.ndarray = field(default_factory=lambda: np.zeros((10, 3), dtype=np.float32))
     plastic_F: np.ndarray = field(
-        default_factory=lambda: np.broadcast_to(np.eye(3, dtype=np.float32), (10, 3, 3)).copy()
+        default_factory=lambda: np.broadcast_to(np.eye(3, dtype=np.float32), (11, 3, 3)).copy()
     )
+    plastic_active: bool = False
+    plastic_engage: float = 0.0
     pose_blend: float = 1.0
 
 
@@ -2194,12 +2244,18 @@ class ToyBackend(PhysicsBackend):
                 if not (0 <= bid < len(self._bodies)):
                     return CommandOutcome(ok=False, error="range")
                 self._bodies[bid].preset = pid
+                self._bodies[bid].plastic_F[:] = asset.eye_parts
+                self._bodies[bid].plastic_active = False
+                self._bodies[bid].plastic_engage = 0.0
                 if bid == 0:
                     self._preset = pid
             else:
                 self._preset = pid
                 for b in self._bodies:
                     b.preset = pid
+                    b.plastic_F[:] = asset.eye_parts
+                    b.plastic_active = False
+                    b.plastic_engage = 0.0
             self._scene_dirty = True
             return CommandOutcome(ok=True, scene_changed=True)
 
@@ -2351,6 +2407,8 @@ class ToyBackend(PhysicsBackend):
             b.cluster_centers = (asset.Wm_norm_T[: asset.n_part_clusters] @ b.pos).copy()
             b.wave_vel[:] = 0.0
             b.plastic_F[:] = asset.eye_parts
+            b.plastic_active = False
+            b.plastic_engage = 0.0
             b.core_rot = R.copy()
             b.core_vel = v_world.copy()
             b.core_speed = float(np.linalg.norm(v_world))
@@ -2595,15 +2653,27 @@ class ToyBackend(PhysicsBackend):
         if is_floor and (rel_speed < 2.2 or impulse < 1.5):
             return
         m.calm_time = 0.0
-        m.fear = min(1.0, m.fear + min(0.45, impulse * 0.10 + max(0.0, rel_speed - 1.5) * 0.03))
+        fear_inc = min(0.45, impulse * 0.10 + max(0.0, rel_speed - 1.5) * 0.03)
+        # Prevent chained wall/floor bounces from a single hit from crossing the 0.70 prolonged-curl
+        # threshold; explicit high fear (> 0.70) or pointer threat still engages prolonged curl.
+        if m.fear <= 0.70:
+            m.fear = min(0.66, m.fear + fear_inc * (0.35 if m.stun_timer > 0.0 else 1.0))
+        else:
+            m.fear = min(1.0, m.fear + fear_inc)
         m.trust = max(0.0, m.trust - min(0.35, impulse * 0.075))
         # Hard hit -> instant limp release (zero active work for stun window)
         hard_hit = (impulse >= 6.0 and rel_speed >= 2.2) if is_floor else (impulse >= 2.5 or rel_speed >= 3.2)
         if hard_hit:
-            stun_s = _compute_stun_duration(impulse)
-            m.stun_timer = max(m.stun_timer, stun_s)
+            stun_cap = _PRESET_PARAMS[body.preset]["stun_cap_s"]
+            stun_raw = _compute_stun_duration(impulse)
+            # Material resilience caps peak stun (Rubber snaps back fast, Dough stays down longer)
+            # while keeping moderate hits realistic and Gummy (cap 2.50) identical to baseline.
+            stun_s = min(stun_cap, stun_raw * (stun_cap / 2.50) if stun_cap > 2.50 else stun_raw)
+            # Secondary floor landings during an active stun do not endlessly reset stun timer
+            if not (is_floor and m.stun_timer > 0.0 and rel_speed < 7.0):
+                m.stun_timer = max(m.stun_timer, stun_s)
+                body.dazed_timer = max(body.dazed_timer, stun_s)
             m.post_stun_wait = 0.0
-            body.dazed_timer = max(body.dazed_timer, stun_s)
             m.brace_level = 0.0
             m.cower_level = 0.0
             m.curl_level = 0.0
@@ -2633,8 +2703,9 @@ class ToyBackend(PhysicsBackend):
         if m.stun_timer > 0.0:
             m.stun_timer = max(0.0, m.stun_timer - dt_tick)
             if m.stun_timer <= 0.0 and was_stunned:
-                # Seeded, deterministic post-stun wait (0.30..0.80 s) before scrambling up
-                m.post_stun_wait = float(self._rng.uniform(0.30, 0.80))
+                # Seeded, deterministic post-stun wait (0.30..0.80 s on Gummy, scaled by material resilience)
+                wait_scale = _PRESET_PARAMS[body.preset]["wait_scale"]
+                m.post_stun_wait = float(self._rng.uniform(0.30, 0.80)) * wait_scale
 
         if was_stunned or m.stun_timer > 0.0:
             m.brace_level = 0.0
@@ -2684,12 +2755,12 @@ class ToyBackend(PhysicsBackend):
         body_h = y_max - y_min
         floor_clearance = y_min if up_vec[1] > 0.5 else (float(self._room_max[1]) - y_max)
         on_floor = (grav_mag >= 2.0) and (body.touching_support or floor_clearance < 0.045)
-        is_lying = on_floor and (up_dot < 0.72 or body_h < 0.295)
+        is_lying = on_floor and (up_dot < 0.72 or (body_h < 0.275 and up_dot < 0.86))
         continuing_scramble = (
             on_floor
             and m.scramble_level > 0.15
-            and m.scramble_time < 2.35
-            and (up_dot < 0.94 or body_h < 0.365)
+            and m.scramble_time < 2.15
+            and (up_dot < 0.92 or (body_h < 0.355 and up_dot < 0.96))
         )
 
         # 2. Pointer threat (cower), closeness (curl), and slow gentle touch (trust/lean)
@@ -2998,30 +3069,31 @@ class ToyBackend(PhysicsBackend):
             dM_parts[1] += (R_tilt @ R_up0 - M[1]) * np.float32(0.22)
             pose_suppress = max(pose_suppress, 0.65 * c_lv)
 
-        # C. Floor Fetal Curl & Face Cover: pull head, knees, and arms tight into a protective ball
+        # C. Floor Fetal Curl & Face Cover: fold head, knees, and arms cleanly around the belly
+        # WITHOUT deflating flesh volume (det(M) preserved; zero volume-crushing scale on M!).
         # Strictly zero-net-force internal posture around the true COM so curling stays planted in place!
         if k_lv > 0.005:
             p_max_w = max(p_max_w, 30.0)
             cc = centers[n_p]  # true mass-weighted COM
+            fwd_b = body.core_rot[:, 2]
+            belly_front = cc + fwd_b * np.float32(0.055)
             dc_curl = np.zeros((n_p, 3), dtype=np.float32)
-            dc_curl[0] = (cc - c_goal[0]) * np.float32(0.62 * k_lv)
-            dc_curl[1] = (cc - c_goal[1]) * np.float32(0.36 * k_lv)
-            dc_curl[3] = (cc - c_goal[3]) * np.float32(0.38 * k_lv)
-            dc_curl[8] = (cc - c_goal[8]) * np.float32(0.72 * k_lv)
-            dc_curl[9] = (cc - c_goal[9]) * np.float32(0.72 * k_lv)
+            dc_curl[0] = (belly_front - c_goal[0]) * np.float32(0.40 * k_lv)
+            dc_curl[1] = (cc - c_goal[1]) * np.float32(0.14 * k_lv)
+            dc_curl[3] = (cc - c_goal[3]) * np.float32(0.16 * k_lv)
+            dc_curl[8] = (belly_front - c_goal[8]) * np.float32(0.46 * k_lv)
+            dc_curl[9] = (belly_front - c_goal[9]) * np.float32(0.46 * k_lv)
             face_cover = (
-                c_goal[0] * np.float32(0.55)
-                + cc * np.float32(0.45)
-                + body.core_rot[:, 2] * np.float32(0.03)
+                c_goal[0] * np.float32(0.45)
+                + belly_front * np.float32(0.55)
+                + fwd_b * np.float32(0.03)
             )
-            dc_curl[4] = (face_cover - c_goal[4]) * np.float32(0.60 * k_lv)
-            dc_curl[5] = (face_cover - c_goal[5]) * np.float32(0.82 * k_lv)
-            dc_curl[6] = (face_cover - c_goal[6]) * np.float32(0.60 * k_lv)
-            dc_curl[7] = (face_cover - c_goal[7]) * np.float32(0.82 * k_lv)
+            dc_curl[4] = (face_cover - c_goal[4]) * np.float32(0.48 * k_lv)
+            dc_curl[5] = (face_cover - c_goal[5]) * np.float32(0.68 * k_lv)
+            dc_curl[6] = (face_cover - c_goal[6]) * np.float32(0.48 * k_lv)
+            dc_curl[7] = (face_cover - c_goal[7]) * np.float32(0.68 * k_lv)
             dc_curl -= ((cm @ dc_curl) / cm_sum)[None, :]
             dc += dc_curl
-            dM_parts += -np.float32(0.18 * k_lv) * M[:n_p]
-            dM_global += -np.float32(0.30 * k_lv) * M[n_p]
             pose_suppress = 1.0
 
         # D. Effortful Floor Scramble (4-stage biomechanical righting over ~1.8-2.3 s, zero hop):
@@ -3030,9 +3102,11 @@ class ToyBackend(PhysicsBackend):
         # Stage 3 (1.35-2.10 s): legs tuck under pelvis & stand up (peak COM vy < 1.0 m/s, min_y < 10 mm)
         # Stage 4 (>2.10 s): smooth handoff to standing balance with subtle settling wobble
         if s_lv > 0.005:
-            p_max_w = min(p_max_w, 16.0) if (b_lv <= 0.005 and c_lv <= 0.005 and k_lv <= 0.005) else p_max_w
-            t_s = m.scramble_time
-            R_up = _rotation_align_up(R[1], up_vec)
+            p_max_w = min(p_max_w, 18.0) if (b_lv <= 0.005 and c_lv <= 0.005 and k_lv <= 0.005) else p_max_w
+            # Calm get-up takes an unhurried ~0.9-1.9 s; post-hit get-up (elevated fear) has brisker adrenaline tempo
+            scr_tempo = 1.0 + 0.58 * max(0.0, min(1.0, (m.fear - 0.25) / 0.35))
+            t_s = m.scramble_time * scr_tempo
+            R_up = _rotation_align_up(R[1], up_vec, face_blend=0.35)
             # Compute smooth target tilt schedule theta_goal(t_s) from initial lying angle toward 0
             theta_cur = math.acos(max(-1.0, min(1.0, up_dot_now)))
             theta0 = max(0.35, m.scramble_start_theta)
@@ -3041,20 +3115,29 @@ class ToyBackend(PhysicsBackend):
                 u = max(0.0, min(1.0, (t - t0) / max(1e-4, t1 - t0)))
                 return u * u * (3.0 - 2.0 * u)
 
-            s1 = _sstep(t_s, 0.00, 0.60)   # arms push
-            s2 = _sstep(t_s, 0.60, 1.55)   # torso lifts
-            s3 = _sstep(t_s, 1.50, 2.25)   # legs tuck & stand
-            # Progress alpha: slow start (arms push), steady climb (torso), final stand (legs under)
+            s1 = _sstep(t_s, 0.00, 0.62)   # arms push & head peeks up
+            s2 = _sstep(t_s, 0.56, 1.35)   # torso & head lift
+            s3 = _sstep(t_s, 1.20, 1.85)   # legs tuck & stand
+            # Progress alpha: calm get-up crosses 60% standing height in ~0.90-1.15 s; post-hit is brisker
             alpha_rot = 0.14 * s1 + 0.50 * s2 + 0.36 * s3
             theta_tgt = theta0 * max(0.0, 1.0 - alpha_rot)
             # Build intermediate rotation R_stage rotated by (theta_cur - theta_tgt) toward R_up
+            # Avoid 180-deg gimbal stall when Boop lands upside down by falling back to local right axis.
             rot_ax = np.cross(R[1, :, 1], up_vec)
             ax_n = float(np.linalg.norm(rot_ax))
-            d_theta = max(-0.25, min(0.35, theta_cur - theta_tgt))
+            if ax_n < 0.20 and up_dot_now < -0.5:
+                rot_ax = R[1, :, 0]
+                ax_n = float(np.linalg.norm(rot_ax))
+            d_cap = 0.62 if theta_cur > 1.85 else 0.38
+            d_theta = max(-0.25, min(d_cap, theta_cur - theta_tgt))
             if ax_n > 1e-4:
                 R_stage = _rodrigues_rot(rot_ax / ax_n, d_theta) @ R[1]
             else:
                 R_stage = R_up
+            # Gently blend yaw toward camera (+Z) during active scramble so Boop faces the player
+            # (small per-substep gain avoids building spin momentum on handoff to standing pose)
+            if s2 > 0.15:
+                R_stage = _rotation_align_up(R_stage, R_stage[:, 1], face_blend=0.13 * s2)
 
             # Grounded pivot: stays anchored to floor contact, climbs only as fast as the stage schedule
             pivot = centers[n_p].copy()
@@ -3076,16 +3159,24 @@ class ToyBackend(PhysicsBackend):
                 pivot[1] = max(tgt_py, float(pivot[1]) - climb_cap)
 
             c_stage = pivot[None, :] + (asset.cluster_rest_centers - asset.rest_com[None, :]) @ R_stage.T
+            # Never command limb/torso cluster targets underground during scramble (prevents floor-crushing
+            # the hands & feet below y=0, which otherwise dips total volume to ~0.955 mid-scramble!)
+            if up_vec[1] > 0.5:
+                fl_min_c = float(self._room_min[1]) + asset.cluster_rest_radii * np.float32(0.60)
+                c_stage[:, 1] = np.maximum(c_stage[:, 1], fl_min_c)
+            elif up_vec[1] < -0.5:
+                cl_max_c = float(self._room_max[1]) - asset.cluster_rest_radii * np.float32(0.60)
+                c_stage[:, 1] = np.minimum(c_stage[:, 1], cl_max_c)
             dc_scr = np.zeros((n_p, 3), dtype=np.float32)
 
             # Per-part staged effort weights:
-            # Stage 1: arms push down into floor, upper torso starts peeling up; legs stay planted
+            # Stage 1: arms push down into floor, head & upper torso peel up first; legs stay planted
             # Stage 2: upper torso & head lead the lift while arms brace and pelvis anchors
             # Stage 3: legs actively pull underneath pelvis to stand upright
             w_part = np.array(
                 [
-                    0.10 + 0.16 * s2 + 0.08 * s3,  # 0 head
-                    0.12 + 0.18 * s2 + 0.08 * s3,  # 1 upper torso
+                    0.18 + 0.16 * s2 + 0.08 * s3,  # 0 head
+                    0.14 + 0.18 * s2 + 0.08 * s3,  # 1 upper torso
                     0.08 + 0.14 * s2 + 0.10 * s3,  # 2 belly
                     0.06 + 0.10 * s2 + 0.14 * s3,  # 3 pelvis
                     0.18,                          # 4 arm_l_up
@@ -3103,15 +3194,16 @@ class ToyBackend(PhysicsBackend):
             dc_scr += (diff_scr * clamp_r[:, None]) * (w_part * np.float32(s_lv))[:, None]
 
             # Stage 1-2 biomechanical arm press into the floor with subtle alternating push-off
+            # (gentle depth so hands/feet stay on y=0 without compressing below y=0 and dipping volume)
             arm_push_env = max(0.0, 1.0 - 0.85 * s3) * s_lv
             if arm_push_env > 0.02:
-                wig = math.sin(t_s * 7.2) * 0.012 * arm_push_env
-                dc_scr[5] -= up_vec * np.float32(0.016 * arm_push_env - wig)
-                dc_scr[7] -= up_vec * np.float32(0.016 * arm_push_env + wig)
+                wig = math.sin(t_s * 7.2) * 0.005 * arm_push_env
+                dc_scr[5] -= up_vec * np.float32(0.003 * arm_push_env - wig)
+                dc_scr[7] -= up_vec * np.float32(0.003 * arm_push_env + wig)
                 dc_scr[1] += up_vec * np.float32(0.012 * (0.35 + 0.65 * s2) * arm_push_env)
 
-            # Keep legs pressed toward floor during push-up (never yank feet upward into a hop!)
-            leg_press = 0.008 * (1.0 - 0.85 * s3) * s_lv
+            # Keep legs grounded during push-up (never yank feet upward into a hop, nor crush below y=0!)
+            leg_press = 0.002 * (1.0 - 0.85 * s3) * s_lv
             for leg_c in (8, 9):
                 up_leg = float(np.dot(dc_scr[leg_c], up_vec))
                 if up_leg > 0.0:
@@ -3137,10 +3229,10 @@ class ToyBackend(PhysicsBackend):
             dM_global += (R_stage - M[n_p]) * rot_gain
             # Fully suppress fast step-5 pose_goal snap while scrambling so getting up reads as real effort;
             # begin smooth handoff once torso is mostly upright so standing balance takes over cleanly.
-            if t_s < 1.55 or up_dot_now < 0.78:
+            if t_s < 1.28 or up_dot_now < 0.78:
                 pose_suppress = 1.0
             else:
-                handoff = min(1.0, (t_s - 1.55) / 0.50)
+                handoff = min(1.0, (t_s - 1.28) / 0.42)
                 pose_suppress = max(pose_suppress, 1.0 - handoff)
 
         # E. High-trust gentle touch: equilibrium relaxed lean (~25-35 mm) toward slow hand
@@ -3905,34 +3997,98 @@ class ToyBackend(PhysicsBackend):
 
         body.core_rot = R[1].copy()  # upper torso rotation
 
-        # Conservative Neo-Hookean Lamé volume-preserving target:
-        # Derived directly from scalar energy E(S) = 0.5*mu*||S - I||^2 + 0.5*lam*(J - 1)^2
-        # -> S_target_k = 1 + (lam/mu)*(1 - J)/S_k : ZERO curl, ZERO limit-cycle energy pumping!
-        # Compression (J < 1) immediately drives sideways bulge (S_target > 1) & strong rebound!
+        # Conservative Neo-Hookean Lamé volume-preserving target + yield-gated
+        # multiplicative viscoelastic/viscoplastic memory (F = F_e F_p, governed by recover_tau_s).
         S_clamped = np.clip(S, np.float32(0.55), np.float32(1.70))
         J = np.clip(S_clamped[:, 0] * S_clamped[:, 1] * S_clamped[:, 2], np.float32(0.45), np.float32(2.05))
-        vol_drive = np.float32(params["lame_nu"]) * (np.float32(1.0) - J)
-        S_target = np.clip(
-            np.float32(1.0) + vol_drive[:, None] / S_clamped,
-            np.float32(0.72),
-            np.float32(1.36),
-        )
-        M = (U * S_target[:, None, :]) @ Vt
-
-        # Viscoelastic plasticity memory for Dough (blended, never compounding!)
         p_rate = params["plastic_rate"]
+        p_blend = params["plastic_blend"]
+        creep_mag = 0.0
         if p_rate > 0.0:
-            V_p = Vt[:n_p].transpose(0, 2, 1)
-            S_pl = np.clip(S_clamped[:n_p], np.float32(0.76), np.float32(1.26))
-            S_sym = (V_p * S_pl[:, None, :]) @ Vt[:n_p]
-            body.plastic_F += (S_sym - body.plastic_F) * np.float32(min(0.25, p_rate * dt * 10.0))
-            body.plastic_F += (asset.eye_parts - body.plastic_F) * np.float32(
-                min(0.45, params["plastic_recover"] * dt)
+            p_yield = params["plastic_yield"]
+            # SVD returns singular values descending: S[:, 2] is minimum principal stretch (compression)
+            excess = np.maximum(np.float32(0.0), np.float32(p_yield) - S[:n_p, 2])
+            if float(excess.max()) > 1e-4:
+                V_p = Vt[:n_p].transpose(0, 2, 1)
+                s_min_p = np.float32(params["plastic_s_min"])
+                S_pl = np.clip(S[:n_p], s_min_p, np.float32(1.02))
+                S_sym = (V_p * S_pl[:, None, :]) @ Vt[:n_p]
+                # Bounded viscoelastic lag so peak impact frame keeps 100% of elastic squash/bulge
+                flow_w = np.minimum(
+                    np.float32(0.18),
+                    excess * np.float32((p_rate / max(0.1, p_yield)) * dt * 18.0),
+                )
+                body.plastic_F[:n_p] += (S_sym - body.plastic_F[:n_p]) * flow_w[:, None, None]
+                # Gentle neighbor diffusion spreads localized prop indentation into adjacent clusters
+                adj_F = np.tensordot(asset.cluster_adj, body.plastic_F[:n_p], axes=(1, 0))
+                body.plastic_F[:n_p] = np.float32(0.88) * body.plastic_F[:n_p] + np.float32(0.12) * adj_F
+                # Mass-weighted global plastic memory stays consistent with dented parts
+                w_m = asset.cluster_mass / np.float32(asset.total_mass)
+                body.plastic_F[n_p] = np.tensordot(w_m, body.plastic_F[:n_p], axes=(0, 0))
+                if not body.plastic_active:
+                    body.plastic_engage = 0.0
+                body.plastic_active = True
+            if body.plastic_active:
+                # Smooth post-impact ramp scaled to recover_tau_s (~0.25 s Gummy, ~0.85 s Dough) so peak
+                # contact force & squash (including secondary wall->floor peak) stay within 5% of baseline (S2)!
+                eng_tau = min(0.88, max(0.24, 0.32 * params["recover_tau_s"]))
+                body.plastic_engage = min(1.0, body.plastic_engage + dt / eng_tau)
+                rec_alpha = np.float32(1.0 - math.exp(-dt / max(0.05, params["recover_tau_s"])))
+                body.plastic_F += (asset.eye_parts - body.plastic_F) * rec_alpha
+                creep_mag = float(np.max(np.abs(body.plastic_F - asset.eye_parts)))
+                if creep_mag < 1e-4:
+                    body.plastic_F[:] = asset.eye_parts
+                    body.plastic_active = False
+                    body.plastic_engage = 0.0
+                    creep_mag = 0.0
+
+        if body.plastic_active and p_blend > 0.0 and body.plastic_engage > 0.50:
+            # Gate plastic dent application smoothly out during violent impact crush (J < 0.55)
+            # and high-speed elastic impact wave (core_speed > 2.6 m/s) so peak impact deformation,
+            # min volume, and peak force stay within 5% of baseline (gate S2), then engage cleanly
+            # during rebound/settling to hold and creep back with recover_tau_s.
+            spd_fade = np.float32(max(0.0, min(1.0, (2.6 - body.core_speed) / 1.4)))
+            eng_w = np.float32(max(0.0, (body.plastic_engage - 0.50) / 0.50))
+            impact_fade = np.clip((J - np.float32(0.55)) / np.float32(0.25), np.float32(0.0), np.float32(1.0)) * spd_fade * eng_w
+            pb_c = np.float32(p_blend) * impact_fade
+            F_p_eff = (np.float32(1.0) - pb_c)[:, None, None] * asset.eye_parts + pb_c[:, None, None] * body.plastic_F
+            J_p = np.clip(
+                F_p_eff[:, 0, 0] * (F_p_eff[:, 1, 1] * F_p_eff[:, 2, 2] - F_p_eff[:, 1, 2] * F_p_eff[:, 2, 1])
+                - F_p_eff[:, 0, 1] * (F_p_eff[:, 1, 0] * F_p_eff[:, 2, 2] - F_p_eff[:, 1, 2] * F_p_eff[:, 2, 0])
+                + F_p_eff[:, 0, 2] * (F_p_eff[:, 1, 0] * F_p_eff[:, 2, 1] - F_p_eff[:, 1, 1] * F_p_eff[:, 2, 0]),
+                np.float32(0.55),
+                np.float32(1.05),
             )
-            M[:n_p] = np.float32(0.78) * M[:n_p] + np.float32(0.22) * (R[:n_p] @ body.plastic_F)
+            vol_drive = np.float32(params["lame_nu"]) * (np.float32(1.0) - J / J_p)
+            S_target = np.clip(
+                np.float32(1.0) + vol_drive[:, None] / S_clamped,
+                np.float32(0.72),
+                np.float32(1.36),
+            )
+            M = ((U * S_target[:, None, :]) @ Vt) @ F_p_eff
+        else:
+            # Elastic materials ONLY (p_rate == 0: Rubber/Jelly): stronger bulk volume restoration when
+            # off-feet settling (pose_blend < 0.5, J > 0.72) so upright idle & peak impact squash stay
+            # 100% bit-equal to baseline (S2), while post-hit floor landings & scrambles resist sagging.
+            nu_eff = params["lame_nu"]
+            if p_rate == 0.0 and body.pose_blend < 0.5 and body.core_speed < 2.2:
+                nu_boost = max(0.0, min(1.0, (2.2 - body.core_speed) / 1.2))
+                vol_drive = np.where(
+                    J > np.float32(0.72),
+                    np.float32(nu_eff + 1.15 * nu_boost),
+                    np.float32(nu_eff),
+                ) * (np.float32(1.0) - J)
+            else:
+                vol_drive = np.float32(nu_eff) * (np.float32(1.0) - J)
+            S_target = np.clip(
+                np.float32(1.0) + vol_drive[:, None] / S_clamped,
+                np.float32(0.72),
+                np.float32(1.36),
+            )
+            M = (U * S_target[:, None, :]) @ Vt
 
         # Vectorized symmetric mass-weighted anatomical bone links (zero Python loop, zero follower curl!)
-        # During fetal curl, joints flex inward so target bone chord lengths shorten smoothly.
+        # During fetal curl, joints flex inward moderately without collapsing limb volume.
         curl_flex = (
             body.mood.curl_level
             if (self._reflexes_on and body.mood.stun_timer <= 0.0 and not grabbed)
@@ -3940,7 +4096,7 @@ class ToyBackend(PhysicsBackend):
         )
         v_cur = centers[asset.bone_c] - centers[asset.bone_p]  # (9, 3)
         l_cur = np.maximum(np.float32(1e-4), np.sqrt(np.einsum("ij,ij->i", v_cur, v_cur)))
-        l_target = asset.bone_l_rest * np.float32(1.0 - 0.52 * curl_flex)
+        l_target = asset.bone_l_rest * np.float32(1.0 - 0.24 * curl_flex)
         d_len = v_cur * (l_target / l_cur - np.float32(1.0))[:, None]
         R_mid = np.float32(0.5) * (R[asset.bone_p] + R[asset.bone_c])
         d_ang = np.einsum("bij,bj->bi", R_mid, asset.bone_d_rest) - v_cur
@@ -4001,11 +4157,12 @@ class ToyBackend(PhysicsBackend):
             and pose_suppress < 0.99
         )
         if pose_want:
-            body.pose_blend = min(1.0, body.pose_blend + 3.0 * dt)
+            body.pose_blend = min(1.0, body.pose_blend + 6.0 * dt)
         else:
             body.pose_blend = max(0.0, body.pose_blend - 10.0 * dt)
 
         eff_pose_blend = body.pose_blend * max(0.0, 1.0 - pose_suppress)
+        stand_a_applied = 0.0
         if body.pose_blend > 1e-3 and pose_suppress < 0.99:
             up_dot = float(np.dot(R[1, :, 1], up_vec))
             # Critically-damped leg-muscle support keeps upright Boop from collapsing under 1G gravity
@@ -4017,15 +4174,17 @@ class ToyBackend(PhysicsBackend):
                     if y_def > 0.0:
                         vy_com = float(asset.Wm_norm_T[n_p] @ vel[:, 1])
                         # k_stand = 900, c_stand = 60 (exact critical damping -> zero bounce/pogo!)
-                        a_up = max(0.0, 900.0 * y_def - 60.0 * vy_com) * stand_blend * force_scale
-                        vel[:, 1] += np.float32(min(22.0, a_up) * dt)
+                        a_up = min(22.0, max(0.0, 900.0 * y_def - 60.0 * vy_com) * stand_blend * force_scale)
+                        vel[:, 1] += np.float32(a_up * dt)
+                        stand_a_applied = a_up
                 elif up_vec[1] < -0.5:
                     target_y = float(self._room_max[1]) - float(asset.rest_com[1])
                     y_def = float(centers[n_p, 1]) - target_y
                     if y_def > 0.0:
                         vy_com = float(asset.Wm_norm_T[n_p] @ vel[:, 1])
-                        a_dn = max(0.0, 900.0 * y_def + 60.0 * vy_com) * stand_blend * force_scale
-                        vel[:, 1] -= np.float32(min(22.0, a_dn) * dt)
+                        a_dn = min(22.0, max(0.0, 900.0 * y_def + 60.0 * vy_com) * stand_blend * force_scale)
+                        vel[:, 1] -= np.float32(a_dn * dt)
+                        stand_a_applied = a_dn
             # Pure rotational balance around current COM
             if eff_pose_blend > 1e-3 and (up_dot < 0.9985 or body.getup_timer > 0.0):
                 R_up = _rotation_align_up(R[1], up_vec)
@@ -4046,6 +4205,51 @@ class ToyBackend(PhysicsBackend):
                 pg = np.float32(params["pose_gain"] * force_scale * eff_pose_blend * tilt_w)
                 goal *= np.float32(1.0 - pg)
                 goal += pose_goal * pg
+
+        # 5b. Strictly passive gravity-support floor reaction (when NOT fully upright-standing):
+        # Smoothly hands off to stand_blend as pose_blend -> 1.0 (zero discontinuity cliff at 0.5!),
+        # strictly 0 at upright idle (pose_blend >= 0.98 and up_dot >= 0.90), capped at <= 0.98*g and
+        # vy_com <= 0.02 (ZERO positive work, ZERO bounce, ZERO lift, ZERO effect on impacts S2/S3/S7).
+        up_dot_fl = float(np.dot(R[1, :, 1], up_vec))
+        if (
+            grav_mag >= 2.0
+            and (body.pose_blend < 0.96 or up_dot_fl < 0.88)
+            and body.core_speed < 1.8
+            and (not grabbed)
+            and (not pinned_core)
+            and body.state != STATE_FROZEN
+        ):
+            spd_g = max(0.0, min(1.0, (1.8 - body.core_speed) / 0.85))
+            if up_vec[1] > 0.5:
+                floor_y = float(self._room_min[1])
+                if float(pos[:, 1].min()) <= floor_y + 0.006:
+                    pen_fl = floor_y - float(goal[:, 1].min())
+                    if pen_fl > 0.0:
+                        vy_com = float(asset.Wm_norm_T[n_p] @ vel[:, 1])
+                        if vy_com <= 0.02:
+                            calm_fall = max(0.0, min(1.0, 1.0 - max(0.0, -vy_com - 0.45) / 1.25)) * spd_g
+                            if calm_fall > 0.0:
+                                a_fl = min(
+                                    0.98 * grav_mag,
+                                    max(0.0, (3200.0 * pen_fl - 115.0 * vy_com) * calm_fall * force_scale),
+                                )
+                                if a_fl > stand_a_applied:
+                                    vel[:, 1] += np.float32((a_fl - stand_a_applied) * dt)
+            elif up_vec[1] < -0.5:
+                ceil_y = float(self._room_max[1])
+                if float(pos[:, 1].max()) >= ceil_y - 0.006:
+                    pen_fl = float(goal[:, 1].max()) - ceil_y
+                    if pen_fl > 0.0:
+                        vy_com = float(asset.Wm_norm_T[n_p] @ vel[:, 1])
+                        if vy_com >= -0.02:
+                            calm_fall = max(0.0, min(1.0, 1.0 - max(0.0, vy_com - 0.45) / 1.25)) * spd_g
+                            if calm_fall > 0.0:
+                                a_fl = min(
+                                    0.98 * grav_mag,
+                                    max(0.0, (3200.0 * pen_fl + 115.0 * vy_com) * calm_fall * force_scale),
+                                )
+                                if a_fl > stand_a_applied:
+                                    vel[:, 1] -= np.float32((a_fl - stand_a_applied) * dt)
 
         # 6. Second-order symplectic elastic force + gentle hardening + designed ring-time damping
         # Evaluate physical nail pull load from true elastic tension ||goal[v0] - nail_target||
@@ -4203,7 +4407,13 @@ class ToyBackend(PhysicsBackend):
             oy *= sc_om
             oz *= sc_om
 
-        keep_def = np.float32(math.exp(-params["damp_mul"] * gamma * dt))
+        # Extra passive viscoelastic internal friction only once post-impact creep is fully engaged (Gummy)
+        creep_damp = (
+            1.0 + min(1.4, creep_mag * 6.0)
+            if (creep_mag > 0.015 and body.plastic_engage >= 0.95 and body.core_speed < 0.8)
+            else 1.0
+        )
+        keep_def = np.float32(math.exp(-params["damp_mul"] * creep_damp * gamma * dt))
         keep_air = np.float32(math.exp(-0.14 * dt))
         add_rig = np.float32(keep_air - keep_def)
         vel *= keep_def

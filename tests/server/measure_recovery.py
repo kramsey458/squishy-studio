@@ -251,6 +251,22 @@ def _settle_time(times: list[float], values: list[float], pred: Any, start_idx: 
     return None
 
 
+def _first_sustained_time(
+    times: list[float], values: list[float], pred: Any, start_idx: int = 0, hold_ticks: int = 15
+) -> float | None:
+    """Earliest time t >= times[start_idx] where pred holds continuously for ``hold_ticks`` ticks."""
+    n = len(values)
+    run = 0
+    for i in range(start_idx, n):
+        if pred(values[i]):
+            run += 1
+            if run >= hold_ticks:
+                return round(times[i - hold_ticks + 1], 3)
+        else:
+            run = 0
+    return None
+
+
 def _run_scenario(
     preset: int,
     scenario: str,
@@ -374,6 +390,7 @@ def _run_scenario(
     start_vol = max(imp_idx, min_vol_tick)
     start_rms = max(imp_idx, peak_def_tick)
     vol_back_s = _settle_time(t_from_imp, vols, lambda v: 0.97 <= v <= 1.06, start_idx=start_vol)
+    vol_first_recover_s = _first_sustained_time(t_from_imp, vols, lambda v: v >= 0.97, start_idx=start_vol, hold_ticks=15)
     shape_back_s = _settle_time(t_from_imp, rmss, lambda r: r < 5.0, start_idx=start_rms)
 
     # Head back above 50% of standing height (asset.rest_head_y)
@@ -430,6 +447,7 @@ def _run_scenario(
         "vol_end": round(vols[-1], 4),
         "rms_end_pct": round(rmss[-1], 2),
         "vol_back_s": vol_back_s,
+        "vol_first_recover_s": vol_first_recover_s,
         "shape_back_s": shape_back_s,
         "head_up_s": head_up_s,
         "head_end_ratio": round(head_ys[-1] / asset.rest_head_y, 3),
@@ -550,6 +568,7 @@ def _aggregate_cell(rows: list[dict[str, Any]], mat_name: str, scenario: str) ->
         "s7_pass": s7_pass,
         "s8_pass": s8_pass,
         "vol_back_s": vb,
+        "vol_first_recover_s": [r.get("vol_first_recover_s") for r in rows],
         "shape_back_s": sb,
         "head_up_s": hu,
         "vol_at_3s_range": _rng(v3),
