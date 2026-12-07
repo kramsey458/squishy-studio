@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Squishy Studio (WebGPU neural solver)</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23ff7f5c'/%3E%3Ccircle cx='11.5' cy='13.5' r='2.3' fill='%231e293b'/%3E%3Ccircle cx='20.5' cy='13.5' r='2.3' fill='%231e293b'/%3E%3Cpath d='M11 20q5 4 10 0' fill='none' stroke='%231e293b' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./preview.css" />
+  </head>
+  <body>
+    <canvas id="viewport"></canvas>
+    <canvas id="aim-overlay" class="aim-overlay" aria-hidden="true"></canvas>
+
+    <!-- Subtle screen-edge slow-motion cue (pointer-events: none) -->
+    <div id="slowmo-vignette" class="slowmo-vignette hidden"></div>
+
+    <!-- Restrained peripheral hit-feedback pulse (pointer-events: none, clear center) -->
+    <div id="impact-vignette" class="impact-vignette" style="opacity: 0"></div>
+
+    <div id="hud-root">
+      <!-- Top bar -->
+      <header class="hud-top">
+        <div class="brand-card">
+          <span class="brand-dot"></span>
+          <span class="brand-title">Squishy Studio</span>
+          <span id="conn-badge" class="conn-badge" data-state="connecting">Connecting</span>
+        </div>
+
+        <div class="preset-card">
+          <span class="card-label">Material</span>
+          <div id="preset-bar" class="preset-bar"></div>
+        </div>
+
+        <div class="action-card">
+          <button id="btn-audio-mute" class="action-btn audio-btn" type="button" title="Toggle sound mute (M)">Sound</button>
+          <input id="audio-volume" class="audio-slider" type="range" min="0" max="100" value="75" aria-label="Master volume" title="Master volume" />
+          <button id="audio-unlock-hint" class="audio-hint-pill" type="button" title="Browser autoplay requires a click to start sound">Click for sound</button>
+          <button id="btn-reset" class="action-btn" type="button" title="Reset scene (R)">Reset</button>
+          <button id="btn-clear-pins" class="action-btn" type="button" title="Remove all pins and anchors">Clear Pins</button>
+          <button id="btn-sandbox" class="action-btn" type="button" title="Unlock all toys (Sandbox mode)">Sandbox</button>
+          <button id="btn-settings" class="action-btn" type="button" title="Open settings panel (S)">Settings</button>
+          <button id="btn-debug" class="action-btn" type="button" title="Toggle debug telemetry (F3)">Debug</button>
+          <button id="btn-help" class="action-btn icon-btn" type="button" title="Keyboard shortcuts & controls (?)">?</button>
+        </div>
+      </header>
+
+      <!-- World state indicators (gravity direction & slow motion) -->
+      <div id="world-state-bar" class="world-state-bar hidden" aria-live="polite">
+        <span id="badge-gravity" class="world-pill hidden"></span>
+        <span id="badge-slowmo" class="world-pill pill-slowmo hidden"></span>
+      </div>
+
+      <!-- Collapsible Settings Panel -->
+      <aside id="settings-panel" class="settings-panel hidden" aria-label="Settings">
+        <div class="panel-header">
+          <span class="panel-title">Settings</span>
+          <button id="btn-settings-close" class="panel-close" type="button" title="Close settings (Esc)">&times;</button>
+        </div>
+
+        <div class="setting-group">
+          <div class="setting-label-row">
+            <span class="setting-label">Material Preset</span>
+          </div>
+          <div id="settings-preset-bar" class="settings-preset-bar"></div>
+        </div>
+
+        <div class="setting-group">
+          <div class="setting-label-row">
+            <label class="setting-label" for="set-toughness">Toughness</label>
+            <span id="set-toughness-val" class="setting-value">1.00&times;</span>
+          </div>
+          <input id="set-toughness" class="setting-slider" type="range" min="0.7" max="1.2" step="0.05" value="1.0" />
+          <div class="slider-ticks"><span>0.7&times; Soft Tear</span><span>1.0&times;</span><span>1.2&times; Tough</span></div>
+        </div>
+
+        <div class="setting-group">
+          <div class="setting-toggle-row">
+            <label class="setting-label" for="set-sandbox">Sandbox (Unlock All)</label>
+            <input id="set-sandbox" class="setting-checkbox" type="checkbox" />
+          </div>
+          <div class="setting-toggle-row">
+            <label class="setting-label" for="set-debug">Debug Telemetry HUD</label>
+            <input id="set-debug" class="setting-checkbox" type="checkbox" />
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <div class="setting-label-row">
+            <label class="setting-label" for="set-audio-volume">Audio Volume</label>
+            <span id="set-audio-val" class="setting-value">75%</span>
+          </div>
+          <div class="setting-audio-row">
+            <button id="set-audio-mute" class="action-btn audio-btn compact" type="button">Sound</button>
+            <input id="set-audio-volume" class="setting-slider" type="range" min="0" max="100" value="75" />
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <div class="setting-label-row">
+            <label class="setting-label" for="set-feel-intensity">Impact Feel</label>
+            <span id="set-feel-val" class="setting-value">100%</span>
+          </div>
+          <input id="set-feel-intensity" class="setting-slider" type="range" min="0" max="150" step="5" value="100" />
+          <div class="slider-ticks"><span>0% Off</span><span>100%</span><span>150% Max</span></div>
+          <div class="setting-toggle-row" style="margin-top: 4px">
+            <label class="setting-label" for="set-camera-shake">Camera Shake &amp; Punch</label>
+            <input id="set-camera-shake" class="setting-checkbox" type="checkbox" />
+          </div>
+          <div class="setting-toggle-row">
+            <label class="setting-label" for="set-reduced-motion">Reduced Motion</label>
+            <input id="set-reduced-motion" class="setting-checkbox" type="checkbox" />
+          </div>
+          <div style="margin-top: 6px">
+            <button id="btn-replay-hit" class="action-btn compact" type="button" style="width: 100%" disabled title="Replay the last heavy slam at 0.25x speed (L)">Replay Last Hit (L)</button>
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <div class="setting-toggle-row">
+            <label class="setting-label" for="set-senses-master">Boop Senses (All)</label>
+            <input id="set-senses-master" class="setting-checkbox" type="checkbox" checked />
+          </div>
+          <div id="senses-sub-list" class="setting-sub-list">
+            <div class="setting-toggle-row">
+              <label class="setting-label" for="set-sense-haptics">Tactile Grab (Haptics)</label>
+              <input id="set-sense-haptics" class="setting-checkbox" type="checkbox" checked />
+            </div>
+            <div class="setting-toggle-row">
+              <label class="setting-label" for="set-sense-modal">Modal Body Sound</label>
+              <input id="set-sense-modal" class="setting-checkbox" type="checkbox" checked />
+            </div>
+            <div class="setting-toggle-row">
+              <label class="setting-label" for="set-sense-vocal">Vocal Tract</label>
+              <input id="set-sense-vocal" class="setting-checkbox" type="checkbox" checked />
+            </div>
+            <div class="setting-toggle-row">
+              <label class="setting-label" for="set-sense-mind">Boop Mind &amp; Memory</label>
+              <input id="set-sense-mind" class="setting-checkbox" type="checkbox" checked />
+            </div>
+            <div class="setting-toggle-row">
+              <label class="setting-label" for="set-sense-wrinkles">Strain Wrinkles</label>
+              <input id="set-sense-wrinkles" class="setting-checkbox" type="checkbox" checked />
+            </div>
+            <div class="setting-toggle-row">
+              <label class="setting-label" for="set-sense-waves">Impact Skin Waves</label>
+              <input id="set-sense-waves" class="setting-checkbox" type="checkbox" checked />
+            </div>
+            <div class="setting-toggle-row">
+              <label class="setting-label" for="set-sense-phong">High-Res Phong Skin</label>
+              <input id="set-sense-phong" class="setting-checkbox" type="checkbox" />
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <div class="setting-label-row">
+            <span class="setting-label">Scene Actions</span>
+          </div>
+          <div class="setting-btn-grid">
+            <button id="btn-set-reset" class="action-btn compact" type="button">Reset All</button>
+            <button id="btn-clear-props" class="action-btn compact" type="button">Clear Props</button>
+            <button id="btn-set-clear-pins" class="action-btn compact" type="button">Clear Pins</button>
+            <button id="btn-clear-tools" class="action-btn compact" type="button">Clear Tools</button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Debug HUD -->
+      <aside id="debug-panel" class="debug-panel hidden">
+        <div class="debug-title">Telemetry</div>
+        <pre id="debug-pre">Waiting for telemetry...</pre>
+      </aside>
+
+      <!-- Notice / Unlock / Error toast -->
+      <div id="notice-toast" class="notice-toast hidden"></div>
+
+      <!-- Bottom dock: Tiered Tool Palette -->
+      <footer class="hud-bottom">
+        <div id="tool-hint-pill" class="tool-hint-pill hidden" role="status" aria-live="polite"></div>
+        <div id="tool-bar" class="tool-bar"></div>
+        <div class="controls-hint">
+          <span class="preview-touch-hint">One finger: grab and throw. Two fingers: turn the camera, pinch to zoom.</span>
+          <span><strong>LMB</strong> Act</span>
+          <span><strong>Shift+Release</strong> Anchor</span>
+          <span><strong>RMB</strong> Cancel</span>
+          <span><strong>MMB / Alt+Drag</strong> Orbit</span>
+          <span><strong>Wheel</strong> Depth / Zoom</span>
+          <span><strong>?</strong> Shortcuts</span>
+        </div>
+      </footer>
+    </div>
+
+    <!-- Keyboard Shortcuts Help Overlay -->
+    <div id="help-overlay" class="overlay hidden" role="dialog" aria-label="Controls and shortcuts">
+      <div class="help-card">
+        <div class="panel-header">
+          <span class="help-title">Controls &amp; Shortcuts</span>
+          <button id="btn-help-close" class="panel-close" type="button" title="Close help (Esc)">&times;</button>
+        </div>
+        <div class="help-grid">
+          <div class="help-col">
+            <div class="help-section-title">Mouse &amp; Camera</div>
+            <div class="help-row"><kbd>LMB</kbd><span>Use active tool</span></div>
+            <div class="help-row"><kbd>Shift</kbd> + Release<span>Leave grab anchor</span></div>
+            <div class="help-row"><kbd>RMB</kbd> / <kbd>Esc</kbd><span>Cancel current action</span></div>
+            <div class="help-row"><kbd>MMB</kbd> / <kbd>Alt+LMB</kbd><span>Orbit camera</span></div>
+            <div class="help-row"><kbd>Shift+MMB</kbd><span>Pan camera</span></div>
+            <div class="help-row"><kbd>Wheel</kbd><span>Zoom (or depth while acting)</span></div>
+            <div class="help-section-title" style="margin-top: 10px">Scene &amp; UI</div>
+            <div class="help-row"><kbd>1</kbd>–<kbd>4</kbd><span>Switch material preset</span></div>
+            <div class="help-row"><kbd>R</kbd><span>Reset scene</span></div>
+            <div class="help-row"><kbd>M</kbd><span>Toggle audio mute</span></div>
+            <div class="help-row"><kbd>S</kbd><span>Settings panel</span></div>
+            <div class="help-row"><kbd>L</kbd><span>Replay last heavy hit (0.25&times;)</span></div>
+            <div class="help-row"><kbd>F3</kbd> / <kbd>`</kbd><span>Debug telemetry</span></div>
+            <div class="help-row"><kbd>?</kbd> / <kbd>F1</kbd><span>Toggle this help</span></div>
+          </div>
+          <div class="help-col">
+            <div class="help-section-title">WebGPU Tools</div>
+            <div class="help-row"><kbd>Q</kbd><span>Grab &amp; Throw</span></div>
+            <div class="help-row"><kbd>W</kbd><span>Poke</span></div>
+            <div class="help-row"><kbd>E</kbd><span>Pin</span></div>
+            <div class="help-row"><kbd>I</kbd> / <kbd>O</kbd> / <kbd>U</kbd><span>Flip G / Zero-G / Slow-Mo</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Busy transition banner (§1.6) -->
+    <div id="busy-banner" class="busy-banner hidden">
+      <span class="spinner"></span>
+      <span id="busy-text">Updating solver...</span>
+    </div>
+
+    <!-- Loading screen (§1.6, §2.7) -->
+    <div id="loading-overlay" class="overlay">
+      <div class="overlay-card">
+        <div class="overlay-logo">Squishy Studio</div>
+        <div id="loading-detail" class="overlay-sub">Starting WebGPU neural solver...</div>
+        <div class="progress-track">
+          <div id="loading-fill" class="progress-fill" style="width: 0%"></div>
+        </div>
+        <div id="loading-pct" class="progress-pct">0%</div>
+      </div>
+    </div>
+
+    <!-- Kind fallback when WebGPU or GPU adapter is unavailable -->
+    <div id="webgpu-fallback" class="overlay hidden" role="dialog" aria-label="WebGPU unavailable">
+      <div class="overlay-card">
+        <div class="overlay-logo">WebGPU Needed</div>
+        <div id="webgpu-fallback-detail" class="overlay-sub">
+          Your browser does not have WebGPU enabled yet. You can play Boop right now in the normal preview.
+        </div>
+        <a id="webgpu-fallback-link" class="primary-btn" href="./index.html" style="display: inline-block; text-decoration: none; margin-top: 12px">
+          Open Normal Preview
+        </a>
+      </div>
+    </div>
+
+    <!-- Connection lost / replaced / error / not responding modal (§1.6) -->
+    <div id="conn-modal" class="overlay hidden">
+      <div class="overlay-card">
+        <div id="conn-modal-title" class="overlay-logo">Connection lost</div>
+        <div id="conn-modal-body" class="overlay-sub">Retrying every second...</div>
+        <button id="conn-modal-btn" class="primary-btn" type="button">Retry Now</button>
+      </div>
+    </div>
+
+    <div id="webgpu-experimental-banner" class="preview-standin" role="note">
+      Experimental: the neural solver in your browser (WebGPU). Not the gate-checked build. <a href="./webgpu/NOTICE.txt">Notice</a> · <a href="./webgpu/LICENSE-NeDO.txt">NeDO licence</a>
+    </div>
+
+    <!-- Experimental WebGPU solver: install the WebGPU worker hub before main.js starts -->
+    <script type="module" src="./src/webgpu_boot.js"></script>
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>

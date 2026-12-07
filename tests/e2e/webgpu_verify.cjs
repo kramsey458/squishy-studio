@@ -1,8 +1,9 @@
-// End-to-end WebGPU NeDO verification and benchmark harness (Rungs 2, 3, 4, 5, 6).
-// Runs in headless Chromium on real GPU (Metal on Mac) against PyTorch CPU reference vectors.
+// SPDX-License-Identifier: Apache-2.0
+// Comprehensive WebGPU NeDO verification, substep dump, overflow, wall-throw,
+// 20 s violent grab-and-throw play, and playable webgpu.html E2E suite.
 //
 // Usage:
-//   node tests/e2e/webgpu_verify.cjs --bundle out/bundle --out out/webgpu_verify.json
+//   node tests/e2e/webgpu_verify.cjs --bundle out/bundle --preview out/preview --out out/webgpu_verify.json --dump-dir out/dumps
 "use strict";
 
 const { chromium } = require("playwright");
@@ -16,41 +17,77 @@ function arg(name, dflt) {
 }
 
 const BUNDLE_DIR = path.resolve(arg("--bundle", "out/bundle"));
+const PREVIEW_DIR = path.resolve(arg("--preview", "out/preview"));
 const OUT_FILE = path.resolve(arg("--out", "out/webgpu_verify.json"));
+const DUMP_DIR = path.resolve(arg("--dump-dir", "out/dumps"));
 const REPO_ROOT = process.cwd();
+
+fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
+fs.mkdirSync(DUMP_DIR, { recursive: true });
+for (const f of fs.readdirSync(DUMP_DIR)) {
+  if (f.endsWith(".f32")) fs.unlinkSync(path.join(DUMP_DIR, f));
+}
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
   ".mjs": "application/javascript; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".bin": "application/octet-stream",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".wasm": "application/wasm",
 };
 
 function startStaticServer() {
   return new Promise((resolve) => {
     const srv = http.createServer((req, res) => {
       const urlPath = (req.url || "/").split("?")[0];
+      if (req.method === "POST" && urlPath.startsWith("/dump/")) {
+        const fname = path.basename(urlPath);
+        if (!fname.endsWith(".f32")) {
+          res.writeHead(400);
+          res.end("bad dump name");
+          return;
+        }
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          fs.appendFileSync(path.join(DUMP_DIR, fname), Buffer.concat(chunks));
+          res.writeHead(200);
+          res.end("ok");
+        });
+        return;
+      }
+
       if (urlPath === "/") {
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
         res.end(`<!doctype html><html><body>
           <canvas id="c" width="640" height="480"></canvas>
           <script type="module">
             import * as solverMod from "/client/src/webgpu/solver.js";
-            window.__webgpuSolverMod = solverMod;
+            import * as hubMod from "/client/src/webgpu/webgpu_hub.js";
+            import * as protoMod from "/client/src/protocol.js";
+            window.__webgpuMods = { solverMod, hubMod, protoMod };
           </script>
         </body></html>`);
         return;
       }
+
       let filePath = null;
       if (urlPath.startsWith("/bundle/")) {
         filePath = path.join(BUNDLE_DIR, path.basename(urlPath));
+      } else if (urlPath.startsWith("/preview/")) {
+        const rel = urlPath.slice("/preview/".length) || "index.html";
+        filePath = path.join(PREVIEW_DIR, ...rel.split("/").filter(Boolean));
       } else if (urlPath.startsWith("/client/src/webgpu/")) {
         filePath = path.join(REPO_ROOT, "client", "src", "webgpu", path.basename(urlPath));
       } else if (urlPath.startsWith("/client/src/")) {
         filePath = path.join(REPO_ROOT, "client", "src", path.basename(urlPath));
       }
-      if (!filePath || !fs.existsSync(filePath)) {
+
+      if (!filePath || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
         res.writeHead(404);
         res.end("not found");
         return;
@@ -61,28 +98,32 @@ function startStaticServer() {
     });
     srv.listen(0, "127.0.0.1", () => {
       const addr = srv.address();
-      resolve({ srv, url: `http://127.0.0.1:${addr.port}/` });
+      resolve({ srv, baseUrl: `http://127.0.0.1:${addr.port}` });
     });
   });
 }
 
 (async () => {
-  const { srv, url } = await startStaticServer();
+  const { srv, baseUrl } = await startStaticServer();
   let browser;
   try {
     const args = ["--use-angle=metal", "--enable-gpu", "--ignore-gpu-blocklist", "--enable-unsafe-webgpu"];
     browser = await chromium.launch({ headless: true, args });
-    const ctx = await browser.newContext({ viewport: { width: 640, height: 480 } });
+    const ctx = await browser.newContext({ viewport: { width: 1024, height: 700 } });
     const page = await ctx.newPage();
     page.on("console", (m) => {
       if (m.type() === "error" || m.type() === "warning") console.log("[browser]", m.type(), m.text());
     });
     page.on("pageerror", (e) => console.log("[pageerror]", e.message));
-    await page.goto(url);
-    await page.waitForFunction(() => Boolean(window.__webgpuSolverMod), null, { timeout: 15000 });
+    await page.goto(`${baseUrl}/`);
+    await page.waitForFunction(() => Boolean(window.__webgpuMods), null, { timeout: 15000 });
 
     const report = await page.evaluate(async () => {
-      const { WebGpuNedoSolver } = window.__webgpuSolverMod;
+      const { solverMod, hubMod, protoMod } = window.__webgpuMods;
+      const { WebGpuNedoSolver } = solverMod;
+      const { WebGpuProtocolSession, WebGpuSolverBackend, ROOM_MIN, ROOM_MAX } = hubMod;
+      const { BTN, encodeCommand, encodeInput } = protoMod;
+
       if (!navigator.gpu) throw new Error("navigator.gpu unavailable");
       const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
       if (!adapter) throw new Error("no WebGPU adapter");
@@ -103,14 +144,42 @@ function startStaticServer() {
         fetch("/bundle/ref_vectors.bin").then((r) => r.arrayBuffer()),
       ]);
 
+      const nVerts = meshMeta.n_verts;
       const getRef = (name) => {
         const info = refMeta.arrays[name];
         return new Float32Array(refBin, info.byteOffset, info.byteLength / 4);
       };
 
+      // Buffered binary dumper via raw HTTP POST (zero base64 overhead)
+      function makeDumper(filename, flushCount = 60) {
+        let buf = new Float32Array(flushCount * nVerts * 3);
+        let filled = 0;
+        return {
+          async push(posF32) {
+            buf.set(posF32, filled * nVerts * 3);
+            filled += 1;
+            if (filled >= flushCount) {
+              await fetch(`/dump/${filename}`, {
+                method: "POST",
+                body: new Uint8Array(buf.buffer, 0, filled * nVerts * 3 * 4),
+              });
+              filled = 0;
+            }
+          },
+          async flush() {
+            if (filled > 0) {
+              await fetch(`/dump/${filename}`, {
+                method: "POST",
+                body: new Uint8Array(buf.buffer, 0, filled * nVerts * 3 * 4),
+              });
+              filled = 0;
+            }
+          },
+        };
+      }
+
       const errStats = (a, b) => {
         let maxAbs = 0, sumSq = 0, maxRef = 0;
-        let maxRel = 0;
         const n = a.length;
         for (let i = 0; i < n; i++) {
           const d = Math.abs(a[i] - b[i]);
@@ -119,9 +188,9 @@ function startStaticServer() {
           if (ar > maxRef) maxRef = ar;
           sumSq += d * d;
         }
-        const nVerts = Math.floor(n / 3);
+        const nv = Math.floor(n / 3);
         let sumSq3 = 0, maxV = 0;
-        for (let v = 0; v < nVerts; v++) {
+        for (let v = 0; v < nv; v++) {
           const dx = a[v * 3] - b[v * 3];
           const dy = a[v * 3 + 1] - b[v * 3 + 1];
           const dz = a[v * 3 + 2] - b[v * 3 + 2];
@@ -129,37 +198,54 @@ function startStaticServer() {
           sumSq3 += d2;
           if (Math.sqrt(d2) > maxV) maxV = Math.sqrt(d2);
         }
-        maxRel = maxRef > 0 ? maxAbs / maxRef : maxAbs;
         return {
           maxAbs,
-          maxRel,
+          globalRelErr: maxRef > 0 ? maxAbs / maxRef : maxAbs,
           rmsScalar: Math.sqrt(sumSq / n),
-          rmsVec3Mm: Math.sqrt(sumSq3 / Math.max(nVerts, 1)) * 1000.0,
+          rmsVec3Mm: Math.sqrt(sumSq3 / Math.max(nv, 1)) * 1000.0,
           maxVec3Mm: maxV * 1000.0,
         };
       };
 
       const pct = (xs) => {
+        if (!xs.length) return null;
         const s = [...xs].sort((a, b) => a - b);
         const q = (p) => s[Math.min(s.length - 1, Math.floor(p * (s.length - 1) + 0.5))];
         const r = (v) => Math.round(v * 1000) / 1000;
         return { p50: r(q(0.5)), p95: r(q(0.95)), p99: r(q(0.99)), min: r(s[0]), max: r(s[s.length - 1]) };
       };
 
-      const x0 = getRef("x0");
-      const v0 = getRef("v0");
-      const inertial = getRef("inertial");
-      const cand0 = getRef("cand0");
-      const grad0 = getRef("grad0");
-      const histLg = getRef("hist_lg");
-      const histLu = getRef("hist_lu");
-      const histLs = getRef("hist_ls");
-      const refNetUpd = getRef("net_update");
-      const refNetLs = getRef("net_ls_out");
-      const refSubX = getRef("substep_x_end");
-      const refSubV = getRef("substep_v_end");
-      const refSubLs = getRef("substep_ls_end");
-      const refFrameX = getRef("frame_x_end");
+      // Check ALL 3 coordinates (no early break!) and ALL 6 room planes
+      const inspectState = (pos, room) => {
+        let nonFiniteCoords = 0;
+        let minX = Infinity, maxX = -Infinity;
+        let minY = Infinity, maxY = -Infinity;
+        let minZ = Infinity, maxZ = -Infinity;
+        let sumY = 0;
+        for (let i = 0; i < nVerts; i++) {
+          const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
+          if (!Number.isFinite(x)) nonFiniteCoords += 1;
+          else { if (x < minX) minX = x; if (x > maxX) maxX = x; }
+          if (!Number.isFinite(y)) nonFiniteCoords += 1;
+          else { if (y < minY) minY = y; if (y > maxY) maxY = y; sumY += y; }
+          if (!Number.isFinite(z)) nonFiniteCoords += 1;
+          else { if (z < minZ) minZ = z; if (z > maxZ) maxZ = z; }
+        }
+        const floorPenMm = Math.max(0, room.floorY - minY) * 1000.0;
+        const ceilPenMm = Math.max(0, maxY - room.ceilY) * 1000.0;
+        const wallXPenMm = Math.max(0, -room.roomHx - minX, maxX - room.roomHx) * 1000.0;
+        const wallZPenMm = Math.max(0, -room.roomHz - minZ, maxZ - room.roomHz) * 1000.0;
+        return {
+          nonFiniteCoords,
+          minY,
+          maxY,
+          comY: sumY / nVerts,
+          floorPenMm,
+          wallCeilPenMm: Math.max(ceilPenMm, wallXPenMm, wallZPenMm),
+        };
+      };
+
+      const ROOM = { floorY: ROOM_MIN[1], ceilY: ROOM_MAX[1], roomHx: ROOM_MAX[0], roomHz: ROOM_MAX[2] };
 
       const out = {
         adapter: adapter.info ? {
@@ -170,12 +256,20 @@ function startStaticServer() {
         } : {},
         hasF16: device.features.has("shader-f16"),
         hasTimestamp: device.features.has("timestamp-query"),
-        weightsBytes: { fp32: w32Bin.byteLength, fp16: w16Bin.byteLength },
-        meshBytes: meshBin.byteLength,
+        nVerts,
+        room: ROOM,
         precisionModes: {},
+        dumpedRuns: [],
+        timingRuns: [],
       };
 
-      // ---- Run Rungs 2, 3, 4 for both FP32 and FP16 weights ----
+      // ---- 1. Rungs 2, 3, 4 (contact-free FP32 reference unit tests only) ----
+      const x0 = getRef("x0"), v0 = getRef("v0"), inertial = getRef("inertial"), cand0 = getRef("cand0");
+      const grad0 = getRef("grad0"), histLg = getRef("hist_lg"), histLu = getRef("hist_lu"), histLs = getRef("hist_ls");
+      const refNetUpd = getRef("net_update"), refNetLs = getRef("net_ls_out");
+      const refSubX = getRef("substep_x_end"), refSubV = getRef("substep_v_end"), refSubLs = getRef("substep_ls_end");
+      const refFrameX = getRef("frame_x_end");
+
       const modes = [{ name: "fp32", useF16: false }];
       if (device.features.has("shader-f16")) modes.push({ name: "fp16", useF16: true });
 
@@ -186,32 +280,25 @@ function startStaticServer() {
           enableRoom: false,
           enableSelfContact: false,
           enableDat: false,
+          comoving: false,
           predictorGravity: true,
         });
 
-        // Rung 2: Network forward + bit-determinism check
         const net1 = await solver.runNetworkOnce(grad0, histLg, histLu, histLs);
         const net2 = await solver.runNetworkOnce(grad0, histLg, histLu, histLs);
         let detMaxDiff = 0;
-        for (let i = 0; i < net1.update.length; i++) {
-          detMaxDiff = Math.max(detMaxDiff, Math.abs(net1.update[i] - net2.update[i]));
-        }
+        for (let i = 0; i < net1.update.length; i++) detMaxDiff = Math.max(detMaxDiff, Math.abs(net1.update[i] - net2.update[i]));
         const r2Upd = errStats(net1.update, refNetUpd);
         const r2LsErr = Math.max(
           Math.abs(net1.logScale[0] - refNetLs[0]),
           Math.abs(net1.logScale[1] - refNetLs[1]),
           Math.abs(net1.logScale[2] - refNetLs[2])
         );
-
-        // Rung 3: Energy gradient
         const gGpu = await solver.runEnergyGradOnce(cand0, inertial, x0);
         const r3Grad = errStats(gGpu, grad0);
 
-        // Rung 4a: 1 contact-free substep (K=10)
         solver.setStateMorton(x0, v0);
-        const tSub0 = performance.now();
-        const subTime = await solver.stepSubsteps(1, 10, { sync: true });
-        const subWallMs = performance.now() - tSub0;
+        await solver.stepSubsteps(1, 10, { sync: true });
         const subState = await solver.readStateMorton();
         const r4SubX = errStats(subState.positions, refSubX);
         const r4SubV = errStats(subState.velocity, refSubV);
@@ -221,314 +308,564 @@ function startStaticServer() {
           Math.abs(subState.logScale[2] - refSubLs[2])
         );
 
-        // Rung 4b: 1 full contact-free frame (5 substeps x K=10 = 50 iters)
         solver.setStateMorton(x0, v0);
         await solver.stepSubsteps(5, 10, { sync: true });
         const frPos = await solver.readPositionsMorton();
         const r4FrameX = errStats(frPos, refFrameX);
 
-        // Stage-level GPU timestamp profile of 1 iteration
-        solver.setStateMorton(x0, v0);
-        await solver.stepSubsteps(1, 2, { sync: true }); // warm
-        const stageProfile = await solver.stepSubsteps(1, 1, { profileOneIter: true });
-
-        // Benchmark contact-free frame timing (10 warmup + 40 timed frames)
-        solver.setStateMorton(x0, v0);
-        for (let w = 0; w < 10; w++) await solver.stepSubsteps(5, 10, { sync: true });
-        const wallFrames = [], gpuFrames = [];
-        const wallSub1 = [], gpuSub1 = [];
-        for (let f = 0; f < 25; f++) {
-          solver.setStateMorton(x0, v0);
-          const t0 = performance.now();
-          const res = await solver.stepSubsteps(1, 10, { sync: true });
-          wallSub1.push(performance.now() - t0);
-          if (res.gpuMs != null) gpuSub1.push(res.gpuMs);
-        }
-        for (let f = 0; f < 40; f++) {
-          solver.setStateMorton(x0, v0);
-          const t0 = performance.now();
-          const res = await solver.stepSubsteps(5, 10, { sync: true });
-          wallFrames.push(performance.now() - t0);
-          if (res.gpuMs != null) gpuFrames.push(res.gpuMs);
-        }
-
-        // Also time web-tier K=8 x 5 substeps (40 iters) and K=8 x 3 substeps (24 iters)
-        const gpu40 = [], wall40 = [], gpu24 = [], wall24 = [];
-        for (let f = 0; f < 30; f++) {
-          solver.setStateMorton(x0, v0);
-          const t0 = performance.now();
-          const r = await solver.stepSubsteps(5, 8, { sync: true });
-          wall40.push(performance.now() - t0);
-          if (r.gpuMs != null) gpu40.push(r.gpuMs);
-        }
-        for (let f = 0; f < 30; f++) {
-          solver.setStateMorton(x0, v0);
-          const t0 = performance.now();
-          const r = await solver.stepSubsteps(3, 8, { sync: true });
-          wall24.push(performance.now() - t0);
-          if (r.gpuMs != null) gpu24.push(r.gpuMs);
-        }
-
         out.precisionModes[m.name] = {
           rung2_network: {
-            maxRelErr: r2Upd.maxRel,
+            globalRelErr: r2Upd.globalRelErr,
             maxAbsErr: r2Upd.maxAbs,
             rmsErr: r2Upd.rmsScalar,
             logScaleMaxAbsErr: r2LsErr,
-            determinismMaxDiff: detMaxDiff,
+            networkDeterminismMaxDiff: detMaxDiff,
           },
           rung3_energy_grad: {
-            maxRelErr: r3Grad.maxRel,
+            globalRelErr: r3Grad.globalRelErr,
             maxAbsErr: r3Grad.maxAbs,
-            rmsErr: r3Grad.rmsScalar,
           },
           rung4_substep_K10: {
             posRmsMm: r4SubX.rmsVec3Mm,
             posMaxMm: r4SubX.maxVec3Mm,
             velRms: r4SubV.rmsScalar,
             logScaleMaxAbsErr: r4SubLs,
-            substepWallMs: pct(wallSub1),
-            substepGpuMs: gpuSub1.length ? pct(gpuSub1) : null,
           },
           rung4_frame_5x10: {
             posRmsMm: r4FrameX.rmsVec3Mm,
             posMaxMm: r4FrameX.maxVec3Mm,
-            wallMs: pct(wallFrames),
-            gpuMs: gpuFrames.length ? pct(gpuFrames) : null,
           },
-          webTier_5x8_wallMs: pct(wall40),
-          webTier_5x8_gpuMs: gpu40.length ? pct(gpu40) : null,
-          webTier_3x8_wallMs: pct(wall24),
-          webTier_3x8_gpuMs: gpu24.length ? pct(gpu24) : null,
-          stageProfileOneIterMs: stageProfile,
         };
         solver.destroy();
       }
 
-      // ---- Rung 5 & 6: Contact Detector, DAT, and 1-Second Boop Drop onto Floor ----
+      // ---- Common start states ----
       const restPos = new Float32Array(meshBin, meshMeta.arrays.rest.byteOffset, meshMeta.arrays.rest.byteLength / 4);
-      let restMinY = Infinity, restMaxY = -Infinity;
-      for (let i = 0; i < meshMeta.n_verts; i++) {
-        restMinY = Math.min(restMinY, restPos[i * 3 + 1]);
-        restMaxY = Math.max(restMaxY, restPos[i * 3 + 1]);
+      const vertexMass = new Float32Array(meshBin, meshMeta.arrays.vertex_mass.byteOffset, meshMeta.arrays.vertex_mass.byteLength / 4);
+      let restMinY = Infinity, restMaxY = -Infinity, restMassSum = 0, restComY = 0;
+      for (let i = 0; i < nVerts; i++) {
+        const y = restPos[i * 3 + 1];
+        if (y < restMinY) restMinY = y;
+        if (y > restMaxY) restMaxY = y;
+        restComY += vertexMass[i] * y;
+        restMassSum += vertexMass[i];
       }
       const restHeight = restMaxY - restMinY;
+      restComY /= restMassSum;
 
-      // Drop Boop from 0.60 m above floor (y = 0)
-      const dropStart = new Float32Array(restPos.length);
-      const zeroVel = new Float32Array(restPos.length);
-      for (let i = 0; i < meshMeta.n_verts; i++) {
-        dropStart[i * 3] = restPos[i * 3];
-        dropStart[i * 3 + 1] = restPos[i * 3 + 1] - restMinY + 0.60;
-        dropStart[i * 3 + 2] = restPos[i * 3 + 2];
-      }
+      const makeStart = (height, vx = 0, vy = 0, vz = 0) => {
+        const p = new Float32Array(nVerts * 3);
+        const v = new Float32Array(nVerts * 3);
+        for (let i = 0; i < nVerts; i++) {
+          p[i * 3] = restPos[i * 3];
+          p[i * 3 + 1] = restPos[i * 3 + 1] - restMinY + height;
+          p[i * 3 + 2] = restPos[i * 3 + 2];
+          v[i * 3] = vx; v[i * 3 + 1] = vy; v[i * 3 + 2] = vz;
+        }
+        return { p, v };
+      };
 
-      async function runDropTest(label, opts, nFrames = 60, substeps = 5, K = 10) {
-        const solver = new WebGpuNedoSolver(device, meshMeta, meshBin, w32Bin, {
-          useF16: Boolean(opts.useF16 && device.features.has("shader-f16")),
+      const massWeightedComYAndVy = (pos, vel) => {
+        let cy = 0, vy = 0;
+        for (let i = 0; i < nVerts; i++) {
+          cy += vertexMass[i] * pos[i * 3 + 1];
+          vy += vertexMass[i] * vel[i * 3 + 1];
+        }
+        return { comY: cy / restMassSum, vy: vy / restMassSum };
+      };
+
+      function makeFullSolver(opts = {}) {
+        // Self-contact + DAT ALWAYS ON (no Tier A!)
+        return new WebGpuNedoSolver(device, meshMeta, meshBin, w32Bin, {
+          useF16: opts.useF16 !== undefined ? Boolean(opts.useF16 && device.features.has("shader-f16")) : device.features.has("shader-f16"),
           weightsFp16Bin: w16Bin,
+          gravity: opts.gravity ?? 9.81,
           enableRoom: true,
-          floorY: 0.0,
-          ceilY: 2.0,
-          roomHx: 1.4,
-          roomHz: 1.0,
-          enableSelfContact: Boolean(opts.enableSelfContact),
-          enableDat: Boolean(opts.enableDat),
+          floorY: ROOM.floorY,
+          ceilY: ROOM.ceilY,
+          roomHx: ROOM.roomHx,
+          roomHz: ROOM.roomHz,
+          enableSelfContact: true,
+          enableDat: true,
+          comoving: opts.comoving !== false,
+          enableRigidRef: Boolean(opts.enableRigidRef),
+          frameVelocityMode: opts.frameVelocityMode || "midrange",
           queryRadius: opts.queryRadius ?? 0.02,
-          predictorDatRounds: opts.predictorDatRounds ?? 2,
+          predictorDatRounds: opts.predictorDatRounds ?? 8,
+          maxPairs: opts.maxPairs ?? 262144,
+          autoGrowPairs: opts.autoGrowPairs !== false,
           bodyK: 10000.0,
           selfK: 1000.0,
           friction: 0.6,
         });
-        solver.setStateMorton(dropStart, zeroVel);
+      }
 
-        let initialDetect = null;
-        if (opts.enableSelfContact || opts.enableDat) {
-          const td0 = performance.now();
-          initialDetect = await solver.forceDetect();
-          initialDetect.wallMs = Math.round((performance.now() - td0) * 1000) / 1000;
-        }
+      // ---- 2. Per-substep audited runs (drop FP16 x2, drop FP32, overflow recover, wall 6 & 10 m/s) ----
+      async function runSubstepDump(label, start, solverOpts, nFrames = 60, substeps = 5, K = 10) {
+        const s = makeFullSolver(solverOpts);
+        s.setStateMorton(start.p, start.v);
+        const initMeta = await s.forceDetect();
+        const dumper = makeDumper(`${label}.f32`, 60);
+        const initPos = await s.readPositionsMorton();
+        await dumper.push(initPos);
 
-        const wallMs = [], gpuMs = [];
-        let worstMinY = Infinity;
+        const initComY = massWeightedComYAndVy(initPos, start.v).comY;
+        let totalNonFinite = 0;
+        let maxFloorPenMm = 0, maxWallCeilPenMm = 0;
         let minHeightRatio = Infinity;
-        let bounceMaxComY = -Infinity;
+        let impactMinComY_mm = Infinity;
+        let postImpactPeakComY_mm = -Infinity;
         let touchedFloor = false;
-        let anyNaN = false;
-        const trace = [];
+        let touchSubstep = -1;
+        let substep100 = null;
+        const dt = s.config.dt;
+        const g = s.config.gravity;
 
-        for (let f = 0; f < nFrames; f++) {
-          const t0 = performance.now();
-          const res = await solver.stepSubsteps(substeps, K, { sync: true });
-          const dtWall = performance.now() - t0;
-          wallMs.push(dtWall);
-          if (res.gpuMs != null) gpuMs.push(res.gpuMs);
-
-          const pos = await solver.readPositionsMorton();
-          let minY = Infinity, maxY = -Infinity, sumY = 0;
-          for (let i = 0; i < meshMeta.n_verts; i++) {
-            const y = pos[i * 3 + 1];
-            if (!Number.isFinite(y)) { anyNaN = true; break; }
-            if (y < minY) minY = y;
-            if (y > maxY) maxY = y;
-            sumY += y;
+        const totalSubs = nFrames * substeps;
+        for (let k = 1; k <= totalSubs; k++) {
+          await s.stepSubsteps(1, K, { sync: true });
+          const pos = await s.readPositionsMorton();
+          await dumper.push(pos);
+          const st = inspectState(pos, ROOM);
+          totalNonFinite += st.nonFiniteCoords;
+          if (st.floorPenMm > maxFloorPenMm) maxFloorPenMm = st.floorPenMm;
+          if (st.wallCeilPenMm > maxWallCeilPenMm) maxWallCeilPenMm = st.wallCeilPenMm;
+          const hRatio = (st.maxY - st.minY) / restHeight;
+          if (!touchedFloor && st.minY < 0.005) {
+            touchedFloor = true;
+            touchSubstep = k;
           }
-          const comY = sumY / meshMeta.n_verts;
-          const hRatio = (maxY - minY) / restHeight;
-          if (minY < worstMinY) worstMinY = minY;
-          if (minY < 0.005) touchedFloor = true;
-          if (touchedFloor && hRatio < minHeightRatio) minHeightRatio = hRatio;
-          if (touchedFloor && comY > bounceMaxComY && f > 25) bounceMaxComY = comY;
-          if (f % 10 === 0 || f === 20 || f === 22 || f === 24 || f === 26 || f === nFrames - 1) {
-            trace.push({
-              frame: f,
-              minY_mm: Math.round(minY * 10000) / 10,
-              comY_mm: Math.round(comY * 10000) / 10,
-              heightRatio: Math.round(hRatio * 1000) / 1000,
-            });
+          if (touchedFloor) {
+            if (hRatio < minHeightRatio) minHeightRatio = hRatio;
+            if (k <= touchSubstep + 40 && st.comY * 1000 < impactMinComY_mm) impactMinComY_mm = st.comY * 1000;
+            if (k > touchSubstep + 15 && st.comY * 1000 > postImpactPeakComY_mm) postImpactPeakComY_mm = st.comY * 1000;
+          }
+          if (k === 100) {
+            const full = await s.readStateMorton();
+            const c100 = massWeightedComYAndVy(full.positions, full.velocity);
+            const discreteVy = -100 * g * dt;
+            const discreteComY = initComY - g * dt * dt * (100 * 101) / 2;
+            substep100 = {
+              comY_mm: Math.round(c100.comY * 10000) / 10,
+              freeFallComY_mm: Math.round(discreteComY * 10000) / 10,
+              comErrorMm: Math.round((c100.comY - discreteComY) * 10000) / 10,
+              vy: Math.round(c100.vy * 10000) / 10000,
+              freeFallVy: Math.round(discreteVy * 10000) / 10000,
+              vyErrorPct: Math.round(((c100.vy - discreteVy) / Math.abs(discreteVy)) * 10000) / 100,
+            };
           }
         }
-        const datEnd = (opts.enableSelfContact || opts.enableDat) ? await solver.readDatMeta() : null;
-        solver.destroy();
-        return {
+        await dumper.flush();
+        const endMeta = await s.readDatMeta();
+        s.destroy();
+
+        const summary = {
           label,
+          nFrames,
           substeps,
           K,
+          totalStates: totalSubs + 1,
+          useF16: Boolean(solverOpts.useF16 !== false && device.features.has("shader-f16")),
+          comoving: solverOpts.comoving !== false,
+          nonFiniteCoords: totalNonFinite,
+          maxFloorPenMm: Math.round(maxFloorPenMm * 1000) / 1000,
+          maxWallCeilPenMm: Math.round(maxWallCeilPenMm * 1000) / 1000,
+          minHeightRatio: Number.isFinite(minHeightRatio) ? Math.round(minHeightRatio * 1000) / 1000 : null,
+          impactMinComY_mm: Number.isFinite(impactMinComY_mm) ? Math.round(impactMinComY_mm * 10) / 10 : null,
+          postImpactPeakComY_mm: Number.isFinite(postImpactPeakComY_mm) ? Math.round(postImpactPeakComY_mm * 10) / 10 : null,
+          substep100,
+          totalRefreshes: endMeta.totalRefreshes,
+          refreshesPerFrame: Math.round((endMeta.totalRefreshes / nFrames) * 1000) / 1000,
+          initVt: initMeta.vtCount,
+          initEe: initMeta.eeCount,
+          endVt: endMeta.vtCount,
+          endEe: endMeta.eeCount,
+          endMaxPairs: endMeta.maxPairs,
+          overflowEvents: endMeta.overflowEvents,
+          bufferGrowCount: endMeta.bufferGrowCount,
+          overflowedAtEnd: endMeta.overflowed,
+        };
+        out.dumpedRuns.push(summary);
+        return summary;
+      }
+
+      // Framed 5x10 GPU timing run (exact single-command-buffer per frame timing)
+      async function runFramedTiming(label, start, solverOpts, nFrames = 60, substeps = 5, K = 10) {
+        const s = makeFullSolver(solverOpts);
+        s.setStateMorton(start.p, start.v);
+        await s.forceDetect();
+        const gpuMs = [], wallMs = [], perFrameRefreshes = [];
+        let prevRef = 0;
+        let framesOver16 = 0;
+        let totalNonFinite = 0;
+        for (let f = 0; f < nFrames; f++) {
+          const t0 = performance.now();
+          const res = await s.stepSubsteps(substeps, K, { sync: true });
+          const w = performance.now() - t0;
+          wallMs.push(w);
+          if (res.gpuMs != null) {
+            gpuMs.push(res.gpuMs);
+            if (res.gpuMs > 16.0) framesOver16 += 1;
+          }
+          const meta = await s.readDatMeta();
+          perFrameRefreshes.push(meta.totalRefreshes - prevRef);
+          prevRef = meta.totalRefreshes;
+          const pos = await s.readPositionsMorton();
+          totalNonFinite += inspectState(pos, ROOM).nonFiniteCoords;
+        }
+        const endMeta = await s.readDatMeta();
+        s.destroy();
+        const rec = {
+          label,
           nFrames,
-          anyNaN,
-          touchedFloor,
-          maxFloorPenetrationMm: Math.round(Math.max(0, -worstMinY) * 1000) / 1000,
-          minY_mm: Math.round(worstMinY * 1000) / 1000,
-          minSquashHeightRatio: Math.round(minHeightRatio * 1000) / 1000,
-          postImpactPeakComY_mm: Number.isFinite(bounceMaxComY) ? Math.round(bounceMaxComY * 1000) / 1000 : null,
+          substeps,
+          K,
+          comoving: solverOpts.comoving !== false,
+          frameVelocityMode: solverOpts.frameVelocityMode || "mean",
+          gpuMs: pct(gpuMs),
           wallMs: pct(wallMs),
-          gpuMs: gpuMs.length ? pct(gpuMs) : null,
-          initialDetect,
-          datEnd,
-          trace,
+          framesOver16ms: framesOver16,
+          totalRefreshes: endMeta.totalRefreshes,
+          refreshesPerFrame: Math.round((endMeta.totalRefreshes / nFrames) * 1000) / 1000,
+          overflowEvents: endMeta.overflowEvents,
+          nonFiniteCoords: totalNonFinite,
+        };
+        out.timingRuns.push(rec);
+        return rec;
+      }
+
+      const dropStart = makeStart(0.60, 0, 0, 0);
+      const wall6Start = makeStart(0.25, 6.0, 0, 0);
+      const wall10Start = makeStart(0.25, 10.0, 0, 0);
+
+      // Drops (same 60 frames for FP16 run1, FP16 run2, and FP32!)
+      await runSubstepDump("drop_fp16_sub_run1", dropStart, { useF16: true, comoving: true }, 60, 5, 10);
+      await runSubstepDump("drop_fp16_sub_run2", dropStart, { useF16: true, comoving: true }, 60, 5, 10);
+      await runSubstepDump("drop_fp32_sub", dropStart, { useF16: false, comoving: true }, 60, 5, 10);
+
+      // Framed 5x10 timing comparisons (before vs after co-moving frame, mean vs midrange vs rigid pre-move)
+      await runFramedTiming("drop_fp16_no_comoving_baseline", dropStart, { useF16: true, comoving: false }, 60, 5, 10);
+      await runFramedTiming("drop_fp16_comoving_mean", dropStart, { useF16: true, comoving: true, frameVelocityMode: "mean" }, 60, 5, 10);
+      await runFramedTiming("drop_fp16_comoving_midrange", dropStart, { useF16: true, comoving: true, frameVelocityMode: "midrange" }, 60, 5, 10);
+      await runFramedTiming("drop_fp16_rigid_ref", dropStart, { useF16: true, comoving: true, enableRigidRef: true, frameVelocityMode: "midrange" }, 60, 5, 10);
+
+      // Stretch goal: 38.9 rad/s spin test (Galilean frame vs exact single-body Kabsch rigid pre-move)
+      {
+        const spinStart = (() => {
+          const p = new Float32Array(nVerts * 3);
+          const v = new Float32Array(nVerts * 3);
+          let cx = 0, cy = 0, cz = 0;
+          for (let i = 0; i < nVerts; i++) {
+            p[i * 3] = restPos[i * 3];
+            p[i * 3 + 1] = restPos[i * 3 + 1] - restMinY + 0.55;
+            p[i * 3 + 2] = restPos[i * 3 + 2];
+            cx += p[i * 3]; cy += p[i * 3 + 1]; cz += p[i * 3 + 2];
+          }
+          cx /= nVerts; cy /= nVerts; cz /= nVerts;
+          const omegaY = 38.9;
+          for (let i = 0; i < nVerts; i++) {
+            const rx = p[i * 3] - cx, rz = p[i * 3 + 2] - cz;
+            // omega = (0, omegaY, 0) => v = omega x r = (omegaY * rz, 0, -omegaY * rx)
+            v[i * 3] = omegaY * rz;
+            v[i * 3 + 1] = 0;
+            v[i * 3 + 2] = -omegaY * rx;
+          }
+          return { p, v };
+        })();
+        await runSubstepDump("spin_39rads_galilean_sub", spinStart, { useF16: true, gravity: 0.0, comoving: true, enableRigidRef: false }, 60, 5, 10);
+        await runSubstepDump("spin_39rads_rigid_ref_sub", spinStart, { useF16: true, gravity: 0.0, comoving: true, enableRigidRef: true }, 60, 5, 10);
+        await runFramedTiming("spin_39rads_galilean_timing", spinStart, { useF16: true, gravity: 0.0, comoving: true, enableRigidRef: false }, 60, 5, 10);
+        await runFramedTiming("spin_39rads_rigid_ref_timing", spinStart, { useF16: true, gravity: 0.0, comoving: true, enableRigidRef: true }, 60, 5, 10);
+      }
+
+      // Per-stage 1-iteration GPU breakdown (FP16 with full self-contact + DAT)
+      {
+        const sProf = makeFullSolver({ useF16: true, comoving: true, frameVelocityMode: "midrange" });
+        sProf.setStateMorton(dropStart.p, dropStart.v);
+        await sProf.forceDetect();
+        for (let f = 0; f < 5; f++) await sProf.stepSubsteps(5, 10, { sync: true });
+        const acc = {};
+        const nProf = 5;
+        for (let i = 0; i < nProf; i++) {
+          const b = await sProf.stepSubsteps(1, 10, { profileOneIter: true });
+          for (const [k, v] of Object.entries(b)) acc[k] = (acc[k] || 0) + v / nProf;
+        }
+        for (const k of Object.keys(acc)) acc[k] = Math.round(acc[k] * 10000) / 10000;
+        out.iterProfileMs = acc;
+        sProf.destroy();
+      }
+
+      // ---- 3. Forced tiny-capacity overflow tests (Item 2) ----
+      {
+        // 3a. Freeze guarantee when autoGrowPairs = false (maxPairs = 4096)
+        const sFreeze = makeFullSolver({ useF16: true, maxPairs: 4096, autoGrowPairs: false });
+        sFreeze.setStateMorton(dropStart.p, dropStart.v);
+        const detMeta = await sFreeze.forceDetect();
+        const pBefore = await sFreeze.readPositionsMorton();
+        for (let f = 0; f < 5; f++) await sFreeze.stepSubsteps(5, 10, { sync: true });
+        const pAfter = await sFreeze.readPositionsMorton();
+        let maxMoveMm = 0;
+        for (let i = 0; i < nVerts; i++) {
+          const dx = pAfter[i * 3] - pBefore[i * 3];
+          const dy = pAfter[i * 3 + 1] - pBefore[i * 3 + 1];
+          const dz = pAfter[i * 3 + 2] - pBefore[i * 3 + 2];
+          maxMoveMm = Math.max(maxMoveMm, Math.hypot(dx, dy, dz) * 1000.0);
+        }
+        sFreeze.destroy();
+        out.overflowFreezeTest = {
+          forcedMaxPairs: 4096,
+          overflowDetected: detMeta.overflowed,
+          vtCount: detMeta.vtCount,
+          eeCount: detMeta.eeCount,
+          vtOverflow: detMeta.vtOverflow,
+          eeOverflow: detMeta.eeOverflow,
+          maxMoveWhileFrozenMm: Math.round(maxMoveMm * 1e6) / 1e6,
         };
       }
 
-      out.rung5_6_drops = [];
-      out.rung5_6_drops.push(await runDropTest("tier_a_room_only_fp16_5x10", { useF16: true, enableSelfContact: false, enableDat: false }, 60, 5, 10));
-      out.rung5_6_drops.push(await runDropTest("tier_b_full_contact_dat_rq20_fp16_5x10", { useF16: true, enableSelfContact: true, enableDat: true, queryRadius: 0.02, predictorDatRounds: 2 }, 60, 5, 10));
-      out.rung5_6_drops.push(await runDropTest("tier_b_full_contact_dat_rq12_fp16_5x10", { useF16: true, enableSelfContact: true, enableDat: true, queryRadius: 0.012, predictorDatRounds: 2 }, 60, 5, 10));
-      out.rung5_6_drops.push(await runDropTest("tier_b_full_contact_dat_rq12_fp16_5x8", { useF16: true, enableSelfContact: true, enableDat: true, queryRadius: 0.012, predictorDatRounds: 2 }, 60, 5, 8));
-      out.rung5_6_drops.push(await runDropTest("tier_a_room_only_fp32_5x10", { useF16: false, enableSelfContact: false, enableDat: false }, 40, 5, 10));
+      // 3b. Forced tiny capacity (4096) with automatic grow + full 60-frame drop audit
+      await runSubstepDump("overflow_tiny4k_recover_sub", dropStart, { useF16: true, maxPairs: 4096, autoGrowPairs: true }, 60, 5, 10);
+      // 3c. Forced mid-drop overflow (90,000 fits rest 83,780, overflows at impact ~113k) + audit
+      await runSubstepDump("overflow_midstep90k_sub", dropStart, { useF16: true, maxPairs: 90000, autoGrowPairs: true }, 60, 5, 10);
 
-      // ---- Rung 6b: Live WebGL2 rendering + WebGPU compute drop in the tab + Protocol v1 check ----
+      // ---- 4. Wall throws at 6 m/s and 10 m/s (per-substep dumps + framed timing) ----
+      await runSubstepDump("wall_6ms_sub", wall6Start, { useF16: true, comoving: true, frameVelocityMode: "midrange" }, 60, 5, 10);
+      await runSubstepDump("wall_10ms_sub", wall10Start, { useF16: true, comoving: true, frameVelocityMode: "midrange" }, 60, 5, 10);
+      await runFramedTiming("wall_6ms_timing", wall6Start, { useF16: true, comoving: true, frameVelocityMode: "midrange" }, 60, 5, 10);
+      await runFramedTiming("wall_10ms_timing", wall10Start, { useF16: true, comoving: true, frameVelocityMode: "midrange" }, 60, 5, 10);
+
+      // ---- 5. 20 s of scripted violent grab-and-throw play (1,200 frames = 6,000 substeps!) ----
       {
-        const protoMod = await import("/client/src/protocol.js");
-        const hubMod = await import("/client/src/webgpu/webgpu_hub.js");
-        const locMod = await import("/client/src/local_socket.js");
+        const sPlay = makeFullSolver({ useF16: true, comoving: true, queryRadius: 0.02 });
+        const backend = new WebGpuSolverBackend(sPlay, meshMeta, meshBin, 5);
+        await backend.reset(0.25);
+        const dumper = makeDumper("play_20s_sub.f32", 60);
+        await dumper.push(await sPlay.readPositionsMorton());
 
-        // Verify WebGpuPort -> LocalHub -> LocalSocket -> protocol.decodeServerMessage!
-        const port = new hubMod.WebGpuPort({
-          bundleBaseUrl: "/bundle/",
-          substeps: 5,
-          iterations: 10,
-          enableDat: true,
-          queryRadius: 0.012,
-        });
-        const hub = new locMod.LocalHub(port);
-        const sock = hub.open("local://webgpu");
-        const receivedTypes = [];
-        let firstSnapVerts = 0;
-        let lastPosOrig = null;
-        let facesOrig = null;
-        await new Promise((resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error("WebGpuPort handshake timeout")), 15000);
-          sock.onmessage = (ev) => {
-            const msg = protoMod.decodeServerMessage(ev.data);
-            receivedTypes.push(msg.type);
-            if (msg.type === protoMod.MSG.TOPOLOGY) facesOrig = msg.tri;
-            if (msg.type === protoMod.MSG.SNAPSHOT) {
-              firstSnapVerts = msg.n_verts;
-              lastPosOrig = msg.pos;
-              if (msg.frame >= 5) {
-                clearTimeout(timer);
-                sock.close();
-                resolve();
-              }
-            }
-          };
-        });
-
-        // Render Boop's 3,052 triangles in WebGL2 alongside 60 frames of WebGPU compute
-        const canvas = document.getElementById("c");
-        const gl = canvas.getContext("webgl2");
-        let glRenderedFrames = 0;
-        let combinedWallMs = [];
-        if (gl && facesOrig) {
-          const vs = gl.createShader(gl.VERTEX_SHADER);
-          gl.shaderSource(vs, `#version 300 es
-            in vec3 aPos;
-            out vec3 vPos;
-            void main() {
-              vPos = aPos;
-              vec3 p = aPos - vec3(0.0, 0.35, 0.0);
-              float z = p.z - 1.4;
-              gl_Position = vec4(p.x * 1.6 / (-z), p.y * 2.1 / (-z), (-z - 0.1) / 10.0, 1.0);
-            }`);
-          gl.compileShader(vs);
-          const fs = gl.createShader(gl.FRAGMENT_SHADER);
-          gl.shaderSource(fs, `#version 300 es
-            precision mediump float;
-            in vec3 vPos;
-            out vec4 oCol;
-            void main() {
-              vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
-              float l = max(dot(n, normalize(vec3(0.4, 0.8, 0.5))), 0.15);
-              oCol = vec4(vec3(0.95, 0.45, 0.65) * l, 1.0);
-            }`);
-          gl.compileShader(fs);
-          const prog = gl.createProgram();
-          gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
-          gl.useProgram(prog);
-          const posBuf = gl.createBuffer();
-          const idxBuf = gl.createBuffer();
-          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
-          gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, facesOrig, gl.STATIC_DRAW);
-          const loc = gl.getAttribLocation(prog, "aPos");
-          gl.enable(gl.DEPTH_TEST);
-
-          const tabSolver = new WebGpuNedoSolver(device, meshMeta, meshBin, w32Bin, {
-            useF16: device.features.has("shader-f16"),
-            weightsFp16Bin: w16Bin,
-            enableRoom: true,
-            enableSelfContact: true,
-            enableDat: true,
-            queryRadius: 0.012,
-            predictorDatRounds: 2,
-          });
-          tabSolver.setStateMorton(dropStart, zeroVel);
-          await tabSolver.forceDetect();
-          for (let f = 0; f < 60; f++) {
-            const t0 = performance.now();
-            await tabSolver.stepSubsteps(5, 10, { sync: true });
-            const posOrig = await tabSolver.readPositionsOriginal();
-            gl.viewport(0, 0, canvas.width, canvas.height);
-            gl.clearColor(0.12, 0.14, 0.18, 1.0);
-            gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-            gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
-            gl.bufferData(gl.ARRAY_BUFFER, posOrig, gl.DYNAMIC_DRAW);
-            gl.enableVertexAttribArray(loc);
-            gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0);
-            gl.drawElements(gl.TRIANGLES, facesOrig.length, gl.UNSIGNED_INT, 0);
-            gl.finish();
-            combinedWallMs.push(performance.now() - t0);
-            glRenderedFrames++;
+        // Intercept backend.step to dump every single substep while running real Protocol v1 session!
+        let playNonFinite = 0;
+        let playFloorPenMm = 0, playWallCeilPenMm = 0;
+        const playGpuMs = [];
+        backend.step = async (substeps, iterations) => {
+          let frameGpu = 0;
+          let posMorton = null;
+          for (let sub = 0; sub < substeps; sub++) {
+            const res = await sPlay.stepSubsteps(1, iterations, { sync: true });
+            if (res.gpuMs != null) frameGpu += res.gpuMs;
+            posMorton = await sPlay.readPositionsMorton();
+            await dumper.push(posMorton);
+            const st = inspectState(posMorton, ROOM);
+            playNonFinite += st.nonFiniteCoords;
+            if (st.floorPenMm > playFloorPenMm) playFloorPenMm = st.floorPenMm;
+            if (st.wallCeilPenMm > playWallCeilPenMm) playWallCeilPenMm = st.wallCeilPenMm;
           }
-          tabSolver.destroy();
-        }
-        out.rung6_live_tab = {
-          protocolHandshakeOk: receivedTypes.includes(protoMod.MSG.HELLO)
-            && receivedTypes.includes(protoMod.MSG.TOPOLOGY)
-            && receivedTypes.includes(protoMod.MSG.SNAPSHOT),
-          firstSnapVerts,
-          glRenderedFrames,
-          combinedComputePlusWebGL2Ms: combinedWallMs.length ? pct(combinedWallMs) : null,
+          if (!posMorton) posMorton = await sPlay.readPositionsMorton();
+          playGpuMs.push(frameGpu);
+          return { posMorton, gpuMs: frameGpu, datMeta: await sPlay.readDatMeta() };
         };
+
+        const sess = new WebGpuProtocolSession(backend, { iterations: 10 });
+        let seq = 1;
+        const sendCmd = (payload) => sess.enqueueRaw(encodeCommand(seq++, payload));
+        const sendInp = (opts) => sess.enqueueRaw(encodeInput({
+          seq: seq++,
+          client_ms: sess.frame * 16,
+          ray_origin: opts.ro || [0, 0.45, 2.2],
+          ray_dir: opts.rd || [0, -0.1, -1],
+          cam_forward: [0, 0, -1],
+          depth_offset: opts.depth || 0,
+          buttons: opts.buttons || 0,
+          modifiers: opts.modifiers || 0,
+          tool: opts.tool || 0,
+          view_frame: sess.frame,
+          pick_vertex: opts.pickVert ?? 0xffffffff,
+          pick_epoch: 1,
+        }));
+
+        // Pick surface vertices on head, arm, torso, leg from surfPartCompact
+        const partVert = (pId) => {
+          for (let i = 0; i < backend.surfPartCompact.length; i++) {
+            if (backend.surfPartCompact[i] === pId) return i;
+          }
+          return 0;
+        };
+        const vHead = partVert(0), vTorso = partVert(1), vArm = partVert(3), vLeg = partVert(5);
+
+        const rayToPoint = (tx, ty, tz) => {
+          const ro = [0, 0.55, 2.4];
+          const dx = tx - ro[0], dy = ty - ro[1], dz = tz - ro[2];
+          const len = Math.hypot(dx, dy, dz);
+          return { ro, rd: [dx / len, dy / len, dz / len] };
+        };
+
+        const nPlayFrames = 1200; // 20.0 seconds at 60 Hz = 6,000 substeps!
+        let impactEvents = 0;
+        for (let f = 0; f < nPlayFrames; f++) {
+          // Scripted violent choreography
+          if (f === 10) {
+            // Grab head & whip hard right into +X wall
+            sendInp({ tool: 0, buttons: BTN.ACT, pickVert: vHead, ...rayToPoint(0, 0.4, 0) });
+          } else if (f > 10 && f < 45) {
+            const u = (f - 10) / 35;
+            sendInp({ tool: 0, buttons: BTN.ACT, ...rayToPoint(-0.2 + 1.35 * u, 0.5 + 0.5 * Math.sin(u * Math.PI), 0) });
+          } else if (f === 45) {
+            sendInp({ tool: 0, buttons: 0, ...rayToPoint(1.15, 0.6, 0) }); // violent release!
+          } else if (f === 120) {
+            // Grab arm & whip across room into -X wall
+            sendInp({ tool: 0, buttons: BTN.ACT, pickVert: vArm, ...rayToPoint(0.5, 0.3, 0) });
+          } else if (f > 120 && f < 160) {
+            const u = (f - 120) / 40;
+            sendInp({ tool: 0, buttons: BTN.ACT, ...rayToPoint(0.6 - 1.75 * u, 0.8 - 0.5 * u, -0.3 * Math.sin(u * 3)) });
+          } else if (f === 160) {
+            sendInp({ tool: 0, buttons: 0, ...rayToPoint(-1.15, 0.3, 0) });
+          } else if (f === 210) {
+            sendCmd({ cmd: "set_preset", preset: 0 }); // Jelly!
+            sendInp({ tool: 0, buttons: BTN.ACT, pickVert: vHead, ...rayToPoint(-0.5, 0.3, 0) });
+          } else if (f > 210 && f < 260) {
+            const u = (f - 210) / 50;
+            const yT = u < 0.5 ? (0.3 + 2.2 * u) : (1.4 - 2.65 * (u - 0.5));
+            sendInp({ tool: 0, buttons: BTN.ACT, ...rayToPoint(0.8 * Math.sin(u * 6), Math.max(0.06, Math.min(1.42, yT)), 0) });
+          } else if (f === 260) {
+            sendInp({ tool: 0, buttons: 0, ...rayToPoint(0, 0.08, 0) }); // floor slam!
+          } else if (f === 360) {
+            sendCmd({ cmd: "set_preset", preset: 2 }); // Rubber!
+          } else if (f === 370 || f === 385 || f === 400 || f === 415 || f === 430) {
+            // Rapid poke barrage
+            const ang = (f - 370) * 0.1;
+            sendInp({ tool: 1, buttons: BTN.ACT, pickVert: vTorso, ro: [Math.sin(ang), 0.4, 2.0], rd: [-0.4 * Math.sin(ang), -0.1, -0.9] });
+          } else if (f === 372 || f === 387 || f === 402 || f === 417 || f === 432) {
+            sendInp({ tool: 1, buttons: 0 });
+          } else if (f === 460) {
+            // Violent figure-8 whip across entire room
+            sendInp({ tool: 0, buttons: BTN.ACT, pickVert: vLeg, ...rayToPoint(0, 0.3, 0) });
+          } else if (f > 460 && f < 560) {
+            const t = (f - 460) * 0.14;
+            sendInp({ tool: 0, buttons: BTN.ACT, ...rayToPoint(1.05 * Math.sin(t), 0.72 + 0.58 * Math.sin(2 * t), 0.45 * Math.cos(t)) });
+          } else if (f === 560) {
+            sendInp({ tool: 0, buttons: 0, ...rayToPoint(1.0, 0.9, 0) });
+          } else if (f === 620) {
+            sendCmd({ cmd: "set_gravity", mode: "flip" }); // ceiling slam!
+          } else if (f === 700) {
+            sendCmd({ cmd: "set_gravity", mode: "normal" }); // floor slam from ceiling!
+          } else if (f === 780) {
+            sendCmd({ cmd: "set_preset", preset: 3 }); // Dough!
+            sendInp({ tool: 0, buttons: BTN.ACT, pickVert: vTorso, ...rayToPoint(0, 0.3, 0) });
+          } else if (f > 780 && f < 860) {
+            const u = (f - 780) / 80;
+            sendInp({ tool: 0, buttons: BTN.ACT, ...rayToPoint(-1.05 * Math.cos(u * 9), 0.5 + 0.6 * Math.sin(u * 11), -0.65 * Math.sin(u * 7)) });
+          } else if (f === 860) {
+            sendInp({ tool: 0, buttons: 0, ...rayToPoint(-1.0, 0.4, -0.6) });
+          } else if (f === 940) {
+            sendCmd({ cmd: "set_preset", preset: 1 }); // Gummy
+            // Pin foot, grab head and stretch violently, then clear pins!
+            sendInp({ tool: 2, buttons: BTN.ACT, pickVert: vLeg });
+          } else if (f === 942) {
+            sendInp({ tool: 2, buttons: 0 });
+          } else if (f === 950) {
+            sendInp({ tool: 0, buttons: BTN.ACT, pickVert: vHead, ...rayToPoint(0, 0.4, 0) });
+          } else if (f > 950 && f < 1010) {
+            const u = (f - 950) / 60;
+            sendInp({ tool: 0, buttons: BTN.ACT, ...rayToPoint(0.75 * u, 0.5 + 0.55 * u, 0.2 * u) });
+          } else if (f === 1010) {
+            sendInp({ tool: 0, buttons: 0, ...rayToPoint(0.75, 1.05, 0.2) });
+            sendCmd({ cmd: "clear_pins" });
+          } else if (f === 1060) {
+            sendCmd({ cmd: "reset", height: 0.45 });
+          } else if (f === 1090) {
+            sendInp({ tool: 0, buttons: BTN.ACT, pickVert: vHead, ...rayToPoint(0, 0.4, 0) });
+          } else if (f > 1090 && f < 1140) {
+            const u = (f - 1090) / 50;
+            sendInp({ tool: 0, buttons: BTN.ACT, ...rayToPoint(1.1 * Math.sin(u * 7), 0.75 - 0.65 * Math.abs(Math.cos(u * 5)), 0) });
+          } else if (f === 1140) {
+            sendInp({ tool: 0, buttons: 0, ...rayToPoint(1.0, 0.2, 0) });
+          }
+
+          const frames = await sess.tick();
+          const snap = frames.map((b) => protoMod.decodeServerMessage(b)).find((m) => m.type === protoMod.MSG.SNAPSHOT);
+          if (snap) impactEvents += snap.events.length;
+        }
+        await dumper.flush();
+        const endMeta = await sPlay.readDatMeta();
+        sPlay.destroy();
+
+        out.dumpedRuns.push({
+          label: "play_20s_sub",
+          nFrames: nPlayFrames,
+          substeps: 5,
+          K: 10,
+          totalStates: nPlayFrames * 5 + 1,
+          useF16: true,
+          comoving: true,
+          nonFiniteCoords: playNonFinite,
+          maxFloorPenMm: Math.round(playFloorPenMm * 1000) / 1000,
+          maxWallCeilPenMm: Math.round(playWallCeilPenMm * 1000) / 1000,
+          totalRefreshes: endMeta.totalRefreshes,
+          refreshesPerFrame: Math.round((endMeta.totalRefreshes / nPlayFrames) * 1000) / 1000,
+          overflowEvents: endMeta.overflowEvents,
+          bufferGrowCount: endMeta.bufferGrowCount,
+          impactEventsEmitted: impactEvents,
+          gpuMsSubstepSum: pct(playGpuMs),
+        });
+      }
+
+      // Framed 5x10 timing of 120 frames of violent whip+slam play (single command buffer per frame!)
+      {
+        const sPlayT = makeFullSolver({ useF16: true, comoving: true, queryRadius: 0.02 });
+        const backendT = new WebGpuSolverBackend(sPlayT, meshMeta, meshBin, 5);
+        await backendT.reset(0.25);
+        const sessT = new WebGpuProtocolSession(backendT, { iterations: 10 });
+        const gpuMs = [];
+        let seq = 1;
+        const vHead = Math.max(0, backendT.surfPartCompact.indexOf(0));
+        for (let f = 0; f < 120; f++) {
+          if (f === 5) {
+            sessT.enqueueRaw(encodeInput({
+              seq: seq++, client_ms: f * 16, ray_origin: [0, 0.5, 2.2], ray_dir: [0, -0.05, -1],
+              cam_forward: [0, 0, -1], depth_offset: 0, buttons: BTN.ACT, modifiers: 0, tool: 0,
+              view_frame: sessT.frame, pick_vertex: vHead, pick_epoch: 1,
+            }));
+          } else if (f > 5 && f < 65) {
+            const t = (f - 5) * 0.18;
+            const tx = 1.05 * Math.sin(t), ty = 0.7 + 0.55 * Math.cos(t * 1.4), tz = 0.25 * Math.sin(t * 0.7);
+            const ro = [0, 0.55, 2.4];
+            const dx = tx - ro[0], dy = ty - ro[1], dz = tz - ro[2];
+            const len = Math.hypot(dx, dy, dz);
+            sessT.enqueueRaw(encodeInput({
+              seq: seq++, client_ms: f * 16, ray_origin: ro, ray_dir: [dx / len, dy / len, dz / len],
+              cam_forward: [0, 0, -1], depth_offset: 0, buttons: BTN.ACT, modifiers: 0, tool: 0,
+              view_frame: sessT.frame,
+            }));
+          } else if (f === 65) {
+            sessT.enqueueRaw(encodeInput({
+              seq: seq++, client_ms: f * 16, ray_origin: [0, 0.55, 2.4], ray_dir: [0.4, 0, -0.9],
+              cam_forward: [0, 0, -1], depth_offset: 0, buttons: 0, modifiers: 0, tool: 0,
+              view_frame: sessT.frame,
+            }));
+          }
+          const origStep = backendT.step.bind(backendT);
+          let lastGpu = null;
+          backendT.step = async (sub, K) => {
+            const r = await origStep(sub, K);
+            lastGpu = r.gpuMs;
+            return r;
+          };
+          await sessT.tick();
+          backendT.step = origStep;
+          if (lastGpu != null) gpuMs.push(lastGpu);
+        }
+        const endMeta = await sPlayT.readDatMeta();
+        sPlayT.destroy();
+        out.timingRuns.push({
+          label: "play_violent_120f_timing",
+          nFrames: 120,
+          substeps: 5,
+          K: 10,
+          comoving: true,
+          gpuMs: pct(gpuMs),
+          totalRefreshes: endMeta.totalRefreshes,
+          refreshesPerFrame: Math.round((endMeta.totalRefreshes / 120) * 1000) / 1000,
+          overflowEvents: endMeta.overflowEvents,
+        });
       }
 
       out.gpuErrors = gpuErrors;
@@ -536,30 +873,114 @@ function startStaticServer() {
       return out;
     });
 
-    fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
+    // ---- 6. Playable dist/preview/webgpu.html E2E checks (Item 6) ----
+    report.playablePageE2E = {};
+
+    // 6a. Default webgpu.html (FP16 WebGPU in Web Worker)
+    {
+      const p1 = await ctx.newPage();
+      const pageErrors = [];
+      p1.on("pageerror", (e) => pageErrors.push(e.message));
+      await p1.goto(`${baseUrl}/preview/webgpu.html`);
+      await p1.waitForFunction(() => window.__squishy?.connectionState === "ready", null, { timeout: 25000 });
+      await p1.waitForFunction(() => (window.__squishy?.currentFrame || 0) >= 15, null, { timeout: 15000 });
+      const bannerText = (await p1.locator("#webgpu-experimental-banner").textContent()).trim();
+      const metricsBefore = await p1.evaluate(() => ({
+        hello: window.__squishy.hello,
+        metrics: window.__squishy.getMetrics(),
+        feel: window.__squishy.getFeelState(),
+        webgpu: window.__squishyWebGpu,
+        consoleErrors: window.__squishy.consoleErrors,
+      }));
+      // Test real interactive commands via existing client UI / window.__squishy
+      await p1.evaluate(async () => {
+        await window.__squishy.sendCommand({ cmd: "set_preset", preset: 0 });
+        await window.__squishy.sendCommand({ cmd: "reset" });
+      });
+      // Test real pointer grab + drag + release on canvas
+      await p1.mouse.move(512, 360);
+      await p1.mouse.down();
+      await p1.mouse.move(680, 260, { steps: 6 });
+      await p1.mouse.up();
+      await p1.waitForTimeout(300);
+      const metricsAfter = await p1.evaluate(() => ({
+        currentFrame: window.__squishy.currentFrame,
+        bodies: window.__squishy.getMetrics().bodies,
+        consoleErrors: window.__squishy.consoleErrors,
+      }));
+      report.playablePageE2E.fp16Worker = {
+        bannerText,
+        bannerExact: bannerText.replace(/\s+/g, " ").trim().startsWith("Experimental: the neural solver in your browser (WebGPU). Not the gate-checked build."),
+        backend: metricsBefore.hello?.backend,
+        nVerts: metricsBefore.metrics.nVerts,
+        nTris: metricsBefore.metrics.nTris,
+        cameraShakeOff: metricsBefore.feel?.settings?.cameraShake === false,
+        framesReached: metricsAfter.currentFrame,
+        presetAfterSwitch: metricsAfter.bodies?.[0]?.preset,
+        consoleErrors: metricsAfter.consoleErrors,
+        pageErrors,
+      };
+      await p1.close();
+    }
+
+    // 6b. FP32 fallback test (?f16=0 simulates missing shader-f16)
+    {
+      const p2 = await ctx.newPage();
+      const pageErrors = [];
+      p2.on("pageerror", (e) => pageErrors.push(e.message));
+      await p2.goto(`${baseUrl}/preview/webgpu.html?f16=0`);
+      await p2.waitForFunction(() => window.__squishy?.connectionState === "ready", null, { timeout: 25000 });
+      await p2.waitForFunction(() => (window.__squishy?.currentFrame || 0) >= 8, null, { timeout: 15000 });
+      const info = await p2.evaluate(() => ({
+        backend: window.__squishy.hello?.backend,
+        currentFrame: window.__squishy.currentFrame,
+        consoleErrors: window.__squishy.consoleErrors,
+      }));
+      report.playablePageE2E.fp32Fallback = { ...info, pageErrors };
+      await p2.close();
+    }
+
+    // 6c. Missing WebGPU fallback test (navigator.gpu undefined -> kind message + link to ./index.html)
+    {
+      const p3 = await ctx.newPage();
+      await p3.addInitScript(() => {
+        Object.defineProperty(navigator, "gpu", { value: undefined, configurable: true });
+      });
+      await p3.goto(`${baseUrl}/preview/webgpu.html`);
+      await p3.waitForFunction(() => window.__squishyWebGpu?.fallbackShown === true, null, { timeout: 10000 });
+      const fb = await p3.evaluate(() => {
+        const el = document.getElementById("webgpu-fallback");
+        const detail = document.getElementById("webgpu-fallback-detail")?.textContent?.trim() || "";
+        const link = document.getElementById("webgpu-fallback-link")?.getAttribute("href") || "";
+        return {
+          visible: el ? !el.classList.contains("hidden") : false,
+          detail,
+          linkHref: link,
+        };
+      });
+      report.playablePageE2E.noWebGpuFallback = fb;
+      await p3.close();
+    }
+
     fs.writeFileSync(OUT_FILE, JSON.stringify(report, null, 2));
-    console.log("WEBGPU VERIFY SUMMARY:");
-    console.log("adapter:", JSON.stringify(report.adapter), "hasF16:", report.hasF16, "hasTimestamp:", report.hasTimestamp);
-    console.log("gpuErrors:", report.gpuErrors);
-    for (const [mode, d] of Object.entries(report.precisionModes)) {
-      console.log(`=== MODE ${mode} ===`);
-      console.log("  R2 network:", JSON.stringify(d.rung2_network));
-      console.log("  R3 energy_grad:", JSON.stringify(d.rung3_energy_grad));
-      console.log("  R4 substep K=10:", JSON.stringify(d.rung4_substep_K10));
-      console.log("  R4 frame 5x10:", JSON.stringify(d.rung4_frame_5x10));
-      console.log("  stageProfileOneIterMs:", JSON.stringify(d.stageProfileOneIterMs));
+    console.log("WEBGPU RUNG 7 VERIFY SUMMARY:");
+    console.log("adapter:", JSON.stringify(report.adapter), "hasF16:", report.hasF16, "gpuErrors:", report.gpuErrors);
+    for (const tr of report.timingRuns) {
+      console.log("  TIMING", tr.label, "gpuMs:", JSON.stringify(tr.gpuMs), "refreshes:", tr.totalRefreshes, `(${tr.refreshesPerFrame}/fr)`, "ovf:", tr.overflowEvents);
     }
-    for (const dr of report.rung5_6_drops) {
-      console.log(`=== DROP ${dr.label} ===`);
-      console.log("  anyNaN:", dr.anyNaN, "penMm:", dr.maxFloorPenetrationMm, "minH:", dr.minSquashHeightRatio,
-        "wallMs:", JSON.stringify(dr.wallMs), "gpuMs:", JSON.stringify(dr.gpuMs),
-        "initDet:", JSON.stringify(dr.initialDetect), "datEnd:", JSON.stringify(dr.datEnd));
+    for (const dr of report.dumpedRuns) {
+      console.log("  DUMP", dr.label, "states:", dr.totalStates, "nonFinite:", dr.nonFiniteCoords,
+        "floorPenMm:", dr.maxFloorPenMm, "wallCeilPenMm:", dr.maxWallCeilPenMm,
+        "refreshes:", dr.totalRefreshes, "ovf:", dr.overflowEvents, "sub100:", JSON.stringify(dr.substep100));
     }
-    console.log("=== RUNG 6 LIVE TAB + PROTOCOL V1 ===");
-    console.log(" ", JSON.stringify(report.rung6_live_tab));
+    console.log("  OVERFLOW_FREEZE:", JSON.stringify(report.overflowFreezeTest));
+    console.log("  PLAYABLE_E2E:", JSON.stringify(report.playablePageE2E));
     if (report.gpuErrors.length > 0) process.exitCode = 1;
   } finally {
     if (browser) await browser.close();
     srv.close();
   }
-})().catch((e) => { console.error(e); process.exit(1); });
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

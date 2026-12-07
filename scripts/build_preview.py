@@ -7,7 +7,9 @@ GitHub Pages (https://<user>.github.io/<repo>/): every URL in it is relative.
 Layout of the output:
     index.html            client/index.html + preview label, preview.css and
                           src/preview_boot.js (loaded before src/main.js)
+    webgpu.html           experimental WebGPU NeDO solver page (webgpu_boot.js + worker)
     styles.css, preview.css, src/, vendor/, assets/   the client, copied as is
+    webgpu/               exported NeDO weights (FP32 + FP16) and Boop tet mesh
     py/server/*.py        server/web_entry.py and the server modules it imports
     py/assets/boop/       boop.npz and boop.json (ToyBackend loads them)
     py/manifest.json      the py/ file list with sizes and SHA-256
@@ -25,6 +27,7 @@ from __future__ import annotations
 import argparse
 import ast
 import hashlib
+import importlib.util
 import json
 import re
 import shutil
@@ -35,6 +38,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CLIENT_DIR = REPO_ROOT / "client"
 SERVER_DIR = REPO_ROOT / "server"
 BOOP_DIR = REPO_ROOT / "assets" / "boop"
+NEDO_CHECKPOINT = REPO_ROOT / "third_party" / "nedo" / "checkpoints" / "2026-12-05.pt"
+WEBGPU_EXPORTER = CLIENT_DIR / "src" / "webgpu" / "export_weights.py"
 DEFAULT_OUT = REPO_ROOT / "dist" / "preview"
 
 ENTRY_MODULE = "web_entry"
@@ -42,7 +47,9 @@ ENTRY_MODULE = "web_entry"
 FORBIDDEN_SERVER_MODULES = frozenset({"__init__", "__main__", "runtime", "transport"})
 FORBIDDEN_STDLIB = frozenset({"asyncio", "threading", "socket", "selectors", "signal", "subprocess"})
 BOOP_FILES = ("boop.npz", "boop.json")
-CLIENT_SKIP_NAMES = frozenset({"index.html", "__pycache__", ".DS_Store", "Thumbs.db", "desktop.ini"})
+CLIENT_SKIP_NAMES = frozenset({
+    "index.html", "export_weights.py", "__pycache__", ".DS_Store", "Thumbs.db", "desktop.ini",
+})
 MAX_FILE_BYTES = 20 * 1024 * 1024
 
 MAIN_SCRIPT_TAG = '<script type="module" src="./src/main.js"></script>'
@@ -162,6 +169,20 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def export_webgpu_assets(webgpu_out: Path) -> dict[str, int]:
+    """Export NeDO weights + Boop mesh from the vendored Apache-2.0 checkpoint."""
+    if not WEBGPU_EXPORTER.is_file():
+        raise BuildError(f"missing WebGPU exporter: {WEBGPU_EXPORTER}")
+    if not NEDO_CHECKPOINT.is_file():
+        raise BuildError(f"missing vendored NeDO checkpoint: {NEDO_CHECKPOINT}")
+    spec = importlib.util.spec_from_file_location("_webgpu_export_weights", WEBGPU_EXPORTER)
+    if spec is None or spec.loader is None:
+        raise BuildError("could not load WebGPU exporter module")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.write_bundle(webgpu_out, NEDO_CHECKPOINT, BOOP_DIR / "boop.npz", with_refs=False)
+
+
 def build(out_dir: Path) -> dict[str, object]:
     out_dir = out_dir.resolve()
     if out_dir == REPO_ROOT or REPO_ROOT.is_relative_to(out_dir):
@@ -177,9 +198,30 @@ def build(out_dir: Path) -> dict[str, object]:
         _copy(src, out_dir / src.relative_to(CLIENT_DIR))
     index_src = (CLIENT_DIR / "index.html").read_text(encoding="utf-8")
     (out_dir / "index.html").write_text(make_index_html(index_src, notice), encoding="utf-8", newline="\n")
-    for needed in ("src/preview_boot.js", "src/preview_worker.js", "src/local_socket.js", "preview.css"):
+    for needed in (
+        "src/preview_boot.js",
+        "src/preview_worker.js",
+        "src/local_socket.js",
+        "preview.css",
+        "webgpu.html",
+        "src/webgpu_boot.js",
+        "src/webgpu/webgpu_worker.js",
+        "src/webgpu/webgpu_hub.js",
+        "src/webgpu/solver.js",
+        "src/webgpu/shaders.js",
+        "src/webgpu/frame.js",
+    ):
         if not (out_dir / needed).is_file():
             raise BuildError(f"client file missing: client/{needed}")
+
+    # 1b. Experimental WebGPU solver weights & Boop mesh bundle (from vendored Apache-2.0 checkpoint).
+    webgpu_dir = out_dir / "webgpu"
+    webgpu_sizes = export_webgpu_assets(webgpu_dir)
+    # The bundle holds weights made from the vendored NeDO checkpoint (Apache-2.0): a copy of that
+    # licence and of this project's notice goes with them.
+    _copy(REPO_ROOT / "third_party" / "nedo" / "LICENSE", webgpu_dir / "LICENSE-NeDO.txt")
+    _copy(REPO_ROOT / "NOTICE", webgpu_dir / "NOTICE.txt")
+    webgpu_bytes = sum(webgpu_sizes.values())
 
     # 2. Python side: the web entry's import closure and Boop's mesh.
     py_files: list[tuple[str, Path]] = [
@@ -197,6 +239,10 @@ def build(out_dir: Path) -> dict[str, object]:
     for src in _client_files():
         content_hash.update(src.relative_to(CLIENT_DIR).as_posix().encode() + b"\0")
         content_hash.update(_sha256(src.read_bytes()).encode())
+    for wp in sorted(webgpu_dir.rglob("*")):
+        if wp.is_file():
+            content_hash.update(wp.relative_to(out_dir).as_posix().encode() + b"\0")
+            content_hash.update(_sha256(wp.read_bytes()).encode())
     build_id = f"web-preview-{content_hash.hexdigest()[:12]}"
     manifest = {"build": build_id, "files": manifest_files}
     (out_dir / "py" / "manifest.json").write_text(
@@ -216,7 +262,7 @@ def build(out_dir: Path) -> dict[str, object]:
                 raise BuildError(f"{p.relative_to(out_dir)} is over 20 MB")
             total += size
             count += 1
-    return {"out": out_dir, "files": count, "bytes": total, "build": build_id}
+    return {"out": out_dir, "files": count, "bytes": total, "webgpu_bytes": webgpu_bytes, "build": build_id}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -232,7 +278,10 @@ def main(argv: list[str] | None = None) -> int:
         shown = Path(info["out"]).relative_to(REPO_ROOT).as_posix()  # type: ignore[arg-type]
     except ValueError:
         shown = str(info["out"])
-    print(f"build_preview: {info['files']} files, {info['bytes'] / 1e6:.2f} MB -> {shown} ({info['build']})")
+    print(
+        f"build_preview: {info['files']} files, {info['bytes'] / 1e6:.2f} MB "
+        f"(webgpu assets: {info['webgpu_bytes'] / 1e6:.2f} MB) -> {shown} ({info['build']})"
+    )
     return 0
 
 
