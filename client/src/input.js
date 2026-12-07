@@ -554,7 +554,7 @@ export class InputController {
         y: st.curY,
         vx: st.vel2d[0],
         vy: st.vel2d[1],
-        forceN: Math.round(Math.min(680, 35 + st.speedWorld * 62)),
+        speedMps: st.speedWorld,
         tMs: performance.now(),
       };
     }
@@ -704,26 +704,78 @@ export class InputController {
     const markers = this.state.interpMarkers || this.state.currSnap?.markers;
     if (!markers || !markers.length) return;
     const isNailTool = this.activeTool === 2;
+    const isDraggingNail = isNailTool && (this.buttons & BTN.ACT) !== 0;
+    const rMin = this.scene.roomMin || [-1.2, 0.0, -0.8];
+    const rMax = this.scene.roomMax || [1.2, 1.5, 0.8];
+    const clampPt = (p, pad = 0.03) => [
+      Math.max(rMin[0] + pad, Math.min(rMax[0] - pad, p[0])),
+      Math.max(rMin[1] + pad, Math.min(rMax[1] - pad, p[1])),
+      Math.max(rMin[2] + pad, Math.min(rMax[2] - pad, p[2])),
+    ];
+    const rightFlipX = rMin[0] + (rMax[0] - rMin[0]) * 0.8;
     ctx.save();
     for (let i = 0; i < markers.length; i++) {
       const m = markers[i];
-      if (!m || m.kind !== MARKER_KIND.PIN || !m.target) continue;
-      const sp = this.scene.projectToScreen(m.target[0], m.target[1], m.target[2]);
+      if (!m || !m.target) continue;
+      // Show subtle remove "x" cue on placed Fan (kind 3) / Swirl (kind 4) when that tool is active
+      if (
+        (m.kind === MARKER_KIND.FAN && this.activeTool === 10) ||
+        (m.kind === MARKER_KIND.VORTEX && this.activeTool === 11)
+      ) {
+        const pt = clampPt(m.point || m.target, m.kind === MARKER_KIND.VORTEX ? 0.1 : 0.065);
+        const spE = this.scene.projectToScreen(pt[0], pt[1], pt[2]);
+        if (spE && Number.isFinite(spE.x) && Number.isFinite(spE.y)) {
+          const side = pt[0] > rightFlipX ? -1 : 1;
+          const bx = spE.x + side * 14;
+          const by = spE.y - 14;
+          ctx.beginPath();
+          ctx.arc(bx, by, 7, 0, Math.PI * 2);
+          ctx.fillStyle = "#e11d48";
+          ctx.fill();
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(bx - 2.6, by - 2.6);
+          ctx.lineTo(bx + 2.6, by + 2.6);
+          ctx.moveTo(bx + 2.6, by - 2.6);
+          ctx.lineTo(bx - 2.6, by + 2.6);
+          ctx.stroke();
+        }
+        continue;
+      }
+      if (m.kind !== MARKER_KIND.PIN) continue;
+      const pinPt = clampPt(m.target, 0.03);
+      const sp = this.scene.projectToScreen(pinPt[0], pinPt[1], pinPt[2]);
       if (!sp || !Number.isFinite(sp.x) || !Number.isFinite(sp.y)) continue;
-      const r = isNailTool ? 16 : 13;
+      // Draw recognizable brushed-steel nail head cap + outer ring so hung state reads as a real nail!
+      const headR = 7.5;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, headR, 0, Math.PI * 2);
+      ctx.fillStyle = "#cbd5e1";
+      ctx.fill();
+      ctx.strokeStyle = "#334155";
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(sp.x - 2.2, sp.y - 2.2, 2.3, 0, Math.PI * 2);
+      ctx.fillStyle = "#ffffff";
+      ctx.fill();
+
+      const r = isNailTool ? 15 : 12;
       ctx.beginPath();
       ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2);
       ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
-      ctx.lineWidth = 3.5;
+      ctx.lineWidth = 3.2;
       ctx.setLineDash([5, 4]);
       ctx.stroke();
       ctx.strokeStyle = "#e11d48";
-      ctx.lineWidth = 1.9;
+      ctx.lineWidth = 1.8;
       ctx.stroke();
       ctx.setLineDash([]);
-      if (isNailTool) {
-        // Subtle "x" badge beside the pin ring so players know tapping removes it
-        const bx = sp.x + r * 0.78;
+      if (isNailTool && !isDraggingNail) {
+        // Subtle "x" badge beside placed nails (hidden while still dragging!) so players know tapping removes it
+        const side = pinPt[0] > rightFlipX ? -1 : 1;
+        const bx = sp.x + side * r * 0.78;
         const by = sp.y - r * 0.78;
         ctx.beginPath();
         ctx.arc(bx, by, 6.5, 0, Math.PI * 2);
@@ -1082,9 +1134,9 @@ export class InputController {
       ctx.lineWidth = 2;
       ctx.stroke();
 
-      // Force readout pill well above finger
-      const forceN = spd > 0.2 ? Math.round(Math.min(680, 35 + spd * 62)) : 0;
-      const label = forceN > 0 ? `Slap · ${forceN} N` : "Swipe across Boop";
+      // Speed readout pill well above finger (consistent m/s unit across Slap, Bat, and Slingshot)
+      const spdInt = spd > 0.35 ? Math.max(1, Math.round(spd)) : 0;
+      const label = spdInt > 0 ? `Slap · ${spdInt} m/s` : "Swipe across Boop";
       ctx.font = "700 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
       const pillW = ctx.measureText(label).width + 18;
       const pillH = 24;
@@ -1119,7 +1171,7 @@ export class InputController {
         ctx.textBaseline = "bottom";
         ctx.lineWidth = 3.5;
         ctx.strokeStyle = "rgba(255, 255, 255, 0.95)";
-        const lbl = `${sf.forceN} N`;
+        const lbl = `${Math.max(1, Math.round(sf.speedMps || 3))} m/s`;
         ctx.strokeText(lbl, sf.x, sf.y - 24 - age * 0.04);
         ctx.fillStyle = "#ea580c";
         ctx.fillText(lbl, sf.x, sf.y - 24 - age * 0.04);
@@ -1413,7 +1465,12 @@ export class InputController {
       ctx.strokeStyle = "#65a30d";
       ctx.lineWidth = 2.4;
       ctx.stroke();
-      drawBadge("Glue Wall · Tap surface", "#65a30d", cx, cy);
+      drawBadge(
+        this._activePointerType === "touch" ? "Glue Wall · Tap surface" : "Glue Wall · Click surface",
+        "#65a30d",
+        cx,
+        cy
+      );
     } else if (tool === 16) {
       // Blast: concentric fiery orange shockwave rings
       for (const [r, dash] of [[14, []], [26, [6, 4]], [38, [4, 5]]]) {
@@ -2673,8 +2730,30 @@ export class InputController {
     const ray = this.scene.getRayFromClientPoint(cx, cy);
     this.scene.setPointerRay(ray.origin, ray.dir);
     const planePoint = [this.scene.camTarget.x, this.scene.camTarget.y, this.scene.camTarget.z];
-    const hit = this.scene.intersectViewPlane(ray, planePoint, this.depthOffset);
-    if (hit) {
+    const rawHit = this.scene.intersectViewPlane(ray, planePoint, this.depthOffset);
+    const acting = (this.buttons & BTN.ACT) !== 0;
+    const rMin = this.scene.roomMin || [-1.2, 0.0, -0.8];
+    const rMax = this.scene.roomMax || [1.2, 1.5, 0.8];
+    let hit = rawHit;
+    let visible = Boolean(rawHit);
+    if (rawHit) {
+      const outside =
+        rawHit[0] < rMin[0] || rawHit[0] > rMax[0] ||
+        rawHit[1] < rMin[1] || rawHit[1] > rMax[1] ||
+        rawHit[2] < rMin[2] || rawHit[2] > rMax[2];
+      if (outside && !acting) {
+        // Never draw a 3D tool cursor icon floating outside the room walls
+        visible = false;
+      } else {
+        const pad = 0.04;
+        hit = [
+          Math.max(rMin[0] + pad, Math.min(rMax[0] - pad, rawHit[0])),
+          Math.max(rMin[1] + pad, Math.min(rMax[1] - pad, rawHit[1])),
+          Math.max(rMin[2] + pad, Math.min(rMax[2] - pad, rawHit[2])),
+        ];
+      }
+    }
+    if (hit && visible) {
       const nowMs = performance.now();
       if (this.lastCursorWorldPos && this._lastCursorTimeMs > 0) {
         const dt = Math.max(0.004, Math.min(0.1, (nowMs - this._lastCursorTimeMs) * 0.001));
@@ -2688,9 +2767,9 @@ export class InputController {
       this.lastCursorWorldPos = null;
     }
     this.scene.updateLocalCursor(
-      Boolean(hit),
-      hit,
-      (this.buttons & BTN.ACT) !== 0,
+      visible,
+      visible ? hit : null,
+      acting,
       this.activeTool,
       this.modifiers
     );

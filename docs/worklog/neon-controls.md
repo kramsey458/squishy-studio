@@ -111,3 +111,30 @@ Measured on the baseline `dist/preview` build (`main` at `60eded0`) via Playwrig
 - Live integration with `main`'s `camera_fit.js` / `view_framing.js` dynamic-aspect room and `23.71 m` zoom-out limit (not present in this `60eded0` worktree), including Gate L and the server-driven prop charge ring wiring after merge.
 - Blade (15) and Heal (17) in `controls_phone.cjs` live browser loop (those tools are GPU-only and not advertised in the CPU stand-in `HELLO.tools`; their labels, icons, and hints are verified in `tests/e2e/test_controls_logic.mjs`).
 
+---
+
+## 6. Pass 2 — Core Gameplay Loop (`controls-2` on `89553f0`)
+
+Focused on making the four core physical controls feel crisp, directional, and immediately fun on phone and desktop (CPU stand-in + client, Protocol v1 additive only):
+
+1. **(a) Hold statically in air, nail, pull limbs (`69f04d0`, `0ba9c2c`):**
+   - Dragging Boop with `Nail` lifts and holds Boop at any height (`>= 1.0 m`) and nails on release (desktop also supports `N` while holding with Hand); XPBD hold keeps `vmax < 0.001 m/s` with `0` rip-outs across `10 s` for 4 simultaneous limbs (`test_gate_h1_drag_nail_hang_and_four_limbs_hold_10s`).
+   - Added brushed-steel back-wall mounting shaft + drop shadow (`client/src/gizmos.js`) and deferred tap-to-remove (`pending_nail_remove` in `controls_logic.js`/`input.js`) so drags near a nail stretch/rip instead of accidentally deleting it (`rip_out_ok: true`, `251 mm`, `$5.54`, `1080 N` in `ctl2-verify5`).
+2. **(b) Directional slingshot throw with speed selector (`2afa20b`):**
+   - Unified `Ball`, `Crate`, and `Bowling` into one pull-back slingshot (or tap Boop for quick throw): live 3D prop preview (`scene.js`), elastic band, launch arrow, dotted ballistic arc, hit reticle on Boop, `m/s` pill above finger (`19 m/s` half, `32 m/s · MAX` full), and drag-back-to-start cancel.
+   - Additive Protocol v1 command `"throw_prop"` (`docs/PROTOCOL.md` §8.5, `server/core.py`, `server/toy_backend.py`) wired into `PropThrow.fast_caps` swept contact: `27/27` target hits, `< 5%` speed accuracy, `0/50` tunneling at `32 m/s` (`test_gate_h2_slingshot_throw_prop_accuracy_speed_and_zero_tunneling`).
+3. **(c) Directional Slap (`0ba9c2c`, polish commit):**
+   - Exposed `Slap` (protocol tool 1) in the palette with a 3D strike fist, motion ribbon, direction arrow, and `m/s` pill. Locked swipe depth plane gives `< 15°` direction error across all 8 directions × 20 swipes and strictly rising impulse across 3 speeds (`test_gate_h3_slap_8_directions_under_15_deg_and_3_speeds`).
+   - Fixed the `_apply_poke_impulse` low-speed cliff so Hand tap-pokes hit cleanly on all 7 body parts including legs (`20/20`, `394–2230 N` in `ctl2-verify5`), and raised minimum `glob_share` to `0.24` so slap momentum carries the whole body without snagging a single vertex.
+4. **(d) Weighted swinging Bat (`0557fea`):**
+   - Bat rotates naturally around the grip in hand, stays visible from press through release, shows swing trail + `m/s` pill, and delivers `< 20°` directional impact across 20/20 swings with strictly rising 3-speed force (`test_gate_h4_bat_visible_swing_angle_and_speed_scaling`).
+5. **Polish, phone layout & room bounds (`d6d205e` + final polish commit):**
+   - Previews and distinct SVG icons for `Fan`, `Swirl`, `Freeze`, `Soften`, `Glue Wall`, `Blast`; floating upright-phone zoom rail (Boop `12.16% / 103 px` in `1.3 m` room); `preview_phone.cjs` (`ctl2-phone2`) `0` `smallButtons` and `0` overlaps across `390×844`, `844×390`, and `768×1024`; room-bounds clamping for 3D cursors, snapshot markers, and Zero-G motes.
+
+### Measured Checks & Parked Items
+- **Server / Node / Mac checks:** `test_touch_controls_ergonomics.py` + `test_visceral_and_nail.py` (`8/8` pass); Node e2e (`38/38` pass); `ctl2-verify5` (`0` console errors, Gates A–N except `844×390` `pinch_on_boop` `19/20` vs `20/20` in `ctl2-verify4`, H1–H2 browser pass); `ctl2-phone2` (`0` console errors, `0` smallButtons, 1× realtime `1.011`). Six `cmdlog` replay tests hit transient `SNAP_FLAG_HITCH` (`0x02`) under host CPU load (already fixed on `main` in `c2712ee`).
+- **Economy & tick cost:** `measure_economy.py --player varied` earned `$103.12` (`0` errors, `94` rewards, `38` discoveries, bought `bowling_ball` @ `30.02 s`; baseline `$116.26`). Idle A/B `ServerCore+ToyBackend` tick latency vs `89553f0`: median `2.34 ms` -> `2.36 ms` (`+0.02 ms`, zero hot-loop regression).
+- **Parked (deferred per core-gameplay-loop priority):** minor blind-reader Pass 4 items (`Ways` tab in `economy_hud.js`, `Bowling` scroll padding, landscape rail scroll cue), further label/switch polish, real iOS Safari testing, and post-merge live verification of room-clamped markers.
+- **Merge notes:** Additive `throw_prop` command in `docs/PROTOCOL.md` §8.5; `economy.js`, `economy_hud.js`, `server/economy.py`, and collapse/recovery code in `server/toy_backend.py` were not modified.
+
+

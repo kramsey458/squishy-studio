@@ -99,7 +99,17 @@ body {
   flex-wrap: nowrap;
 }
 
-.brand-card,
+.brand-card {
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
 .preset-card,
 .action-card,
 .tool-bar {
@@ -116,12 +126,11 @@ body {
 }
 
 .brand-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: #2563eb;
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18);
-  flex-shrink: 0;
+  display: none;
+}
+
+.conn-badge[data-state="ready"] {
+  display: none;
 }
 
 .brand-title {
@@ -520,7 +529,7 @@ body {
 /* World state indicators (gravity direction & slow motion) */
 .world-state-bar {
   position: fixed;
-  top: 58px;
+  top: 52px;
   left: 14px;
   display: flex;
   gap: 8px;
@@ -529,16 +538,34 @@ body {
 }
 
 .world-pill {
+  pointer-events: auto;
+  cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
-  padding: 5px 12px;
+  padding: 4px 10px;
   border-radius: 999px;
   color: #ffffff;
-  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.16);
   letter-spacing: 0.01em;
+}
+
+@media (min-width: 561px) {
+  #badge-sandbox {
+    display: none;
+  }
+}
+
+body.free-play-on .econ-card {
+  display: none !important;
+}
+
+.econ-next {
+  max-width: none !important;
+  white-space: nowrap;
 }
 
 .pill-grav-flip {
@@ -583,29 +610,35 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
   width: 100%;
   max-width: 100%;
   pointer-events: none;
 }
 
-.tool-bar-wrap {
-  position: relative;
-  display: flex;
-  align-items: center;
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 100%;
-  pointer-events: auto;
+.dock-row > .econ-card {
+  order: -2;
+  flex: 0 0 auto;
+}
+
+.dock-row > .bar-scroll-left {
+  order: -1;
+}
+
+.dock-row > .tool-bar {
+  order: 0;
+}
+
+.dock-row > .bar-scroll-right {
+  order: 1;
 }
 
 .bar-scroll-cue {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 4;
+  pointer-events: auto;
+  position: static;
+  flex: 0 0 auto;
   width: 22px;
-  height: 32px;
+  height: 34px;
   border-radius: 8px;
   display: inline-flex;
   align-items: center;
@@ -617,13 +650,7 @@ body {
   line-height: 1;
   cursor: pointer;
   user-select: none;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.22);
-}
-.bar-scroll-left {
-  left: 3px;
-}
-.bar-scroll-right {
-  right: 3px;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.18);
 }
 
 .tool-bar {
@@ -633,8 +660,8 @@ body {
   justify-content: flex-start;
   gap: 6px;
   max-width: 100%;
-  padding: 3px 20px 3px 8px;
-  scroll-padding-inline: 22px;
+  padding: 3px 6px;
+  scroll-padding-inline: 10px;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
@@ -1194,14 +1221,9 @@ kbd {
     gap: 4px;
   }
 
-  .tool-bar-wrap {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-
   .tool-bar {
     flex: 1 1 auto;
-    padding: 0 24px 0 8px;
+    padding: 0 4px;
   }
 
   /* 44px minimum touch target on every visible button */
@@ -1216,9 +1238,9 @@ kbd {
   .primary-btn {
     min-height: 44px;
     min-width: 44px;
-    padding: 6px 11px;
+    padding: 6px 8px;
     justify-content: center;
-    font-size: 13px;
+    font-size: 12.5px;
   }
 
   .cam-btn {
@@ -1318,6 +1340,11 @@ kbd {
       calc(6px + env(safe-area-inset-left, 0px));
   }
 
+  .hud-top {
+    justify-content: center;
+  }
+
+  .brand-card,
   .brand-title,
   #conn-badge[data-state="ready"],
   #btn-sandbox {
@@ -1421,15 +1448,8 @@ kbd {
     font-size: 11.5px;
   }
 
-  .dock-row .tool-bar-wrap {
-    width: 100%;
-    flex: 1 1 auto;
-    min-height: 0;
-  }
-
   .dock-row .tool-bar {
     width: 100%;
-    height: 100%;
     flex: 1 1 auto;
     flex-direction: column;
     align-items: stretch;

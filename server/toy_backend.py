@@ -1411,10 +1411,10 @@ class ToyBackend(PhysicsBackend):
             imp_dir = ray_dir
 
         d2 = np.sum((body.pos - pt[None, :]) ** 2, axis=1)
-        rad = 0.075 + 0.055 * min(1.0, eff_ptr_speed / 6.0)
+        rad = 0.11 + 0.055 * min(1.0, eff_ptr_speed / 6.0)
         w = np.exp(-d2 / (rad * rad)).astype(np.float32)
-        # Gentle touch stays local; fast slap sends follow-through momentum across the whole body!
-        glob_share = 0.02 + 0.36 * min(1.0, max(0.0, eff_ptr_speed - 0.6) / 5.5)
+        # Carry whole body cleanly with follow-through momentum so no single foot vertex ever snags behind
+        glob_share = 0.24 + 0.34 * min(1.0, max(0.0, eff_ptr_speed - 0.6) / 5.5)
         dv = ((w * (1.0 - glob_share) + glob_share)[:, None] * imp_dir[None, :]) * poke_speed
         body.vel += dv
 

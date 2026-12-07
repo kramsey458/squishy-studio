@@ -534,6 +534,9 @@ export class StudioVfx {
       const f2 = ((i * 41) % 89) / 89;
       const f3 = ((i * 29) % 83) / 83;
       seeds.push({
+        f1,
+        f2,
+        f3,
         x: -1.02 + f1 * 2.04,
         y: 0.14 + f2 * 1.18,
         z: -0.62 + f3 * 1.12,
@@ -870,13 +873,26 @@ export class StudioVfx {
     this.zeroGMotes.visible = isZeroG;
     if (isZeroG) {
       const seeds = this.zeroGMotes.userData.seeds;
+      // Fit motes strictly inside the active room (e.g., 1.3 m upright phone room)
+      const minX = (roomMin ? roomMin[0] : -1.2) + 0.1;
+      const maxX = (roomMax ? roomMax[0] : 1.2) - 0.1;
+      const minY = (roomMin ? roomMin[1] : 0.0) + 0.12;
+      const maxY = (roomMax ? roomMax[1] : 1.5) - 0.12;
+      const minZ = (roomMin ? roomMin[2] : -0.8) + 0.1;
+      const maxZ = (roomMax ? roomMax[2] : 0.8) - 0.1;
+      const spanX = Math.max(0.1, maxX - minX);
+      const spanY = Math.max(0.1, maxY - minY);
+      const spanZ = Math.max(0.1, maxZ - minZ);
       for (let i = 0; i < seeds.length; i++) {
         const s = seeds[i];
         const t = this.worldTime * s.speed + s.phase;
+        const bx = minX + s.f1 * spanX + Math.sin(t * 0.7) * 0.05;
+        const by = minY + s.f2 * spanY + Math.cos(t * 0.9) * 0.06;
+        const bz = minZ + s.f3 * spanZ + Math.sin(t * 0.5 + 1.0) * 0.04;
         _pos.set(
-          s.x + Math.sin(t * 0.7) * 0.06,
-          s.y + Math.cos(t * 0.9) * 0.08,
-          s.z + Math.sin(t * 0.5 + 1.0) * 0.05
+          Math.max(minX, Math.min(maxX, bx)),
+          Math.max(minY, Math.min(maxY, by)),
+          Math.max(minZ, Math.min(maxZ, bz))
         );
         _quat.setFromAxisAngle(_up, t);
         const sc = 0.75 + 0.35 * Math.sin(t * 1.4);

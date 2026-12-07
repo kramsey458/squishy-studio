@@ -637,7 +637,7 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
         nailShotSaved = true;
       }
 
-      // Drag Boop's lower body WITHOUT tapping palette!
+      // Drag Boop's lower body with Nail tool: stretches Boop's body and places a 2nd limb nail!
       const pullStartX = b0.cx;
       const pullStartY = b0.minY + (b0.maxY - b0.minY) * 0.78;
       const pullEndX = Math.min(365, b0.cx + 125);
@@ -662,7 +662,18 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
         });
         await page.waitForTimeout(25);
         const pins = await page.evaluate(() => window.__squishy.getPinMarkers());
-        if (pins.length > 0) maxStretchMm = Math.max(maxStretchMm, pins[0].stretchMm);
+        if (pins.length >= 2) {
+          const dPinMm = Math.round(
+            Math.hypot(
+              pins[1].target[0] - pins[0].target[0],
+              pins[1].target[1] - pins[0].target[1],
+              pins[1].target[2] - pins[0].target[2]
+            ) * 1000
+          );
+          maxStretchMm = Math.max(maxStretchMm, dPinMm);
+        } else if (pins.length > 0) {
+          maxStretchMm = Math.max(maxStretchMm, pins[0].stretchMm);
+        }
       }
       await cdp.send("Input.dispatchTouchEvent", {
         type: "touchEnd",
@@ -670,7 +681,7 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
       });
       await page.waitForTimeout(120);
       stretchMms.push(maxStretchMm);
-      if (maxStretchMm >= 10) nailStretchPass++;
+      if (maxStretchMm >= 100) nailStretchPass++;
 
       // Ensure a nail is present, then tap its projected marker to prove 20/20 removal!
       await resetScene(page, 120);
@@ -1099,7 +1110,7 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
     await page.waitForTimeout(260);
     await page.click("#btn-cam-fit");
     await page.waitForTimeout(120);
-    await resetScene(page, 160);
+    await resetScene(page, 420);
     const boopRestPhone = await page.evaluate(() => {
       const b = window.__squishy.getBodyScreenBounds(0);
       const room = window.__squishy.hello && window.__squishy.hello.room;
@@ -1143,32 +1154,33 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
     await page.evaluate(() => window.__squishy.selectTool(5));
     await page.waitForTimeout(80);
     const bSl = await page.evaluate(() => window.__squishy.getBodyScreenBounds(0));
-    const slStartX = Math.max(70, Math.round(bSl.minX - 60));
-    const slStartY = Math.round(bSl.cy - 10);
+    // Press in open space above-left of Boop so there is full 160 px pull room on 390x844!
+    const slStartX = Math.max(95, Math.round(bSl.cx - 55));
+    const slStartY = Math.max(240, Math.round(bSl.minY - 70));
     await cdp.send("Input.dispatchTouchEvent", {
       type: "touchStart",
       touchPoints: [{ x: slStartX, y: slStartY, id: 802 }],
     });
     await page.waitForTimeout(40);
-    // Half pull
+    // Half pull (~82 px -> ~19 m/s)
     await cdp.send("Input.dispatchTouchEvent", {
       type: "touchMove",
-      touchPoints: [{ x: Math.max(12, slStartX - 65), y: slStartY + 12, id: 802 }],
+      touchPoints: [{ x: Math.max(18, slStartX - 58), y: slStartY - 58, id: 802 }],
     });
     await page.waitForTimeout(60);
     const slHalfState = await page.evaluate(() => window.__squishy.getSlingshotState());
     await page.screenshot({ path: path.join(OUT_DIR, "gate_i", "slingshot_half_390x844.png") });
-    // Full pull
+    // Full pull (~165 px -> 32 m/s MAX!)
     await cdp.send("Input.dispatchTouchEvent", {
       type: "touchMove",
-      touchPoints: [{ x: 6, y: slStartY + 60, id: 802 }],
+      touchPoints: [{ x: Math.max(10, slStartX - 88), y: Math.max(70, slStartY - 142), id: 802 }],
     });
     await page.waitForTimeout(60);
     const slFullState = await page.evaluate(() => window.__squishy.getSlingshotState());
     await page.screenshot({ path: path.join(OUT_DIR, "gate_i", "slingshot_full_390x844.png") });
     await cdp.send("Input.dispatchTouchEvent", {
       type: "touchEnd",
-      touchPoints: [{ x: 6, y: slStartY + 60, id: 802 }],
+      touchPoints: [{ x: Math.max(10, slStartX - 88), y: Math.max(70, slStartY - 142), id: 802 }],
     });
     await page.waitForTimeout(160);
 

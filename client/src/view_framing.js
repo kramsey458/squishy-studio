@@ -458,6 +458,7 @@ export class ViewFraming {
   /** Compute the fit for the current viewport and HUD; apply it in "fit" mode. */
   refit(reason = "") {
     this.safe = measureSafeArea();
+    const isNarrowPortrait = this.safe.width < this.safe.height && this.safe.width <= 420;
     const fit = computeCameraFit({
       roomMin: this.scene.roomMin,
       roomMax: this.scene.roomMax,
@@ -465,6 +466,7 @@ export class ViewFraming {
       height: this.safe.height,
       safe: this.safe,
       boopHeight: this.boopHeight,
+      marginPx: isNarrowPortrait ? 4 : FIT_SETTINGS.marginPx,
     });
     this.fit = fit;
     this.stats.refits++;

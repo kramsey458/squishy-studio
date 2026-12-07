@@ -267,6 +267,7 @@ export class HudController {
       this.settingsBtn.textContent = "";
       this.settingsBtn.append(createIconSvg("settings", "btn-icon"), document.createTextNode("Settings"));
     }
+    this._renderSandboxBtn();
     if (this.camZoomInBtn) {
       this.camZoomInBtn.textContent = "";
       const lbl = document.createElement("span");
@@ -322,6 +323,18 @@ export class HudController {
     });
     this.sandboxBtn?.addEventListener("click", () => {
       this.cb.onCommand({ cmd: "set_sandbox", on: !this.sandboxOn });
+    });
+    this.badgeGravity?.addEventListener("click", () => {
+      this.cb.onCommand({ cmd: "set_gravity", mode: "normal" });
+    });
+    this.badgeSlowMo?.addEventListener("click", () => {
+      this.cb.onCommand({ cmd: "set_time_scale", value: 1.0 });
+    });
+    this.badgeSecondBody?.addEventListener("click", () => {
+      this.cb.onCommand({ cmd: "second_body", on: false });
+    });
+    this.badgeSandbox?.addEventListener("click", () => {
+      this.cb.onCommand({ cmd: "set_sandbox", on: false });
     });
     this.setSandboxCheck?.addEventListener("change", (ev) => {
       this.cb.onCommand({ cmd: "set_sandbox", on: Boolean(ev.target.checked) });
@@ -479,11 +492,33 @@ export class HudController {
     }
   }
 
-  /** Render the 3-step non-blocking first-play guide. */
+  _renderSandboxBtn() {
+    if (!this.sandboxBtn) return;
+    this.sandboxBtn.classList.toggle("active", this.sandboxOn);
+    this.sandboxBtn.classList.toggle("switch-on", this.sandboxOn);
+    this.sandboxBtn.setAttribute("aria-pressed", this.sandboxOn ? "true" : "false");
+    this.sandboxBtn.textContent = "";
+    const sLbl = document.createElement("span");
+    sLbl.textContent = "Unlock All";
+    const track = document.createElement("span");
+    track.className = this.sandboxOn ? "switch-track is-on" : "switch-track";
+    const knob = document.createElement("span");
+    knob.className = "switch-knob";
+    track.appendChild(knob);
+    this.sandboxBtn.append(sLbl, track);
+    if (this.sandboxOn) {
+      const chip = document.createElement("span");
+      chip.className = "state-chip state-on";
+      chip.textContent = "ON";
+      this.sandboxBtn.append(chip);
+    }
+  }
+
+  /** Render the 3-step non-blocking first-play guide (hidden while another tool is active so hints never clash). */
   _renderGuide() {
     if (!this.guideEl || !this.guideTextEl) return;
     const st = this.guide.getState();
-    if (!st.visible) {
+    if (!st.visible || this.activeToolId !== 0) {
       if (!this._guideFinishTimer) {
         this.guideEl.classList.add("hidden");
         this.guideEl.classList.remove("guide-complete");
@@ -549,7 +584,7 @@ export class HudController {
     if (this.replayHitBtn) {
       this.replayHitBtn.disabled = !info.hasReplayClip;
       this.replayHitBtn.classList.toggle("active", Boolean(info.replayPlaying));
-      this.replayHitBtn.textContent = info.replayPlaying ? "Replaying 0.25\u00d7..." : "Replay Last Hit (L)";
+      this.replayHitBtn.textContent = info.replayPlaying ? "Replaying 0.25\u00d7..." : "Replay Last Hit";
     }
   }
 
@@ -655,18 +690,9 @@ export class HudController {
       }
       if (typeof scene.settings.sandbox === "boolean") {
         this.sandboxOn = scene.settings.sandbox;
-        if (this.sandboxBtn) {
-          this.sandboxBtn.classList.toggle("active", this.sandboxOn);
-          this.sandboxBtn.textContent = "";
-          const sLbl = document.createElement("span");
-          sLbl.textContent = "Free Play";
-          this.sandboxBtn.append(sLbl);
-          if (this.sandboxOn) {
-            const chip = document.createElement("span");
-            chip.className = "state-chip state-on";
-            chip.textContent = "ON";
-            this.sandboxBtn.append(chip);
-          }
+        this._renderSandboxBtn();
+        if (typeof document !== "undefined" && document.body) {
+          document.body.classList.toggle("free-play-on", this.sandboxOn);
         }
         if (this.setSandboxCheck) this.setSandboxCheck.checked = this.sandboxOn;
       }
@@ -719,27 +745,27 @@ export class HudController {
       this.badgeGravity.classList.toggle("pill-grav-flip", this.gravityMode === "flip");
       this.badgeGravity.classList.toggle("pill-grav-zero", this.gravityMode === "zero");
       if (this.gravityMode === "flip") {
-        this.badgeGravity.textContent = "\u2191 Gravity Flipped ON";
+        this.badgeGravity.textContent = "\u2191 Gravity Flipped \u00d7";
       } else if (this.gravityMode === "zero") {
-        this.badgeGravity.textContent = "\u25ce No Gravity ON";
+        this.badgeGravity.textContent = "\u25ce No Gravity \u00d7";
       }
     }
     if (this.badgeSlowMo) {
       this.badgeSlowMo.classList.toggle("hidden", !showSlow);
       if (showSlow) {
-        this.badgeSlowMo.textContent = `Slow-Mo ${this.timeScale.toFixed(2)}\u00d7 ON`;
+        this.badgeSlowMo.textContent = `Slow-Mo ${this.timeScale.toFixed(2)}\u00d7 \u00d7`;
       }
     }
     if (this.badgeSecondBody) {
       this.badgeSecondBody.classList.toggle("hidden", !showSecond);
       if (showSecond) {
-        this.badgeSecondBody.textContent = "2 Boops ON";
+        this.badgeSecondBody.textContent = "2 Boops \u00d7";
       }
     }
     if (this.badgeSandbox) {
       this.badgeSandbox.classList.toggle("hidden", !showSandbox);
       if (showSandbox) {
-        this.badgeSandbox.textContent = "Free Play ON";
+        this.badgeSandbox.textContent = "Unlock All ON \u00d7";
       }
     }
     if (this.worldStateBar) {
@@ -753,7 +779,8 @@ export class HudController {
   /** @param {number} toolId */
   setActiveTool(toolId) {
     this.activeToolId = toolId;
-    this._renderTools();
+    this._renderTools(true);
+    this._renderGuide();
     this._updateToolHint();
   }
 
@@ -850,7 +877,7 @@ export class HudController {
     return false;
   }
 
-  _renderTools() {
+  _renderTools(ensureActiveVisible = false) {
     if (!this.toolBar) return;
     const prevScrollLeft = this.toolBar.scrollLeft;
     this.toolBar.innerHTML = "";
@@ -980,6 +1007,20 @@ export class HudController {
       }
     }
     this.toolBar.scrollLeft = prevScrollLeft;
+    if (ensureActiveVisible) {
+      const activeBtn = this.toolBar.querySelector(`.tool-btn[data-tool-id="${this.activeToolId}"]`);
+      if (activeBtn) {
+        const barLeft = this.toolBar.scrollLeft;
+        const barW = this.toolBar.clientWidth;
+        const btnLeft = activeBtn.offsetLeft;
+        const btnRight = btnLeft + activeBtn.offsetWidth;
+        if (btnLeft < barLeft + 8) {
+          this.toolBar.scrollLeft = Math.max(0, btnLeft - 12);
+        } else if (btnRight > barLeft + barW - 8) {
+          this.toolBar.scrollLeft = Math.max(0, btnRight - barW + 14);
+        }
+      }
+    }
     this._updateToolScrollCues();
   }
 

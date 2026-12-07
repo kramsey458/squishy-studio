@@ -41,9 +41,9 @@
           <button id="audio-unlock-hint" class="audio-hint-pill" type="button" title="Browser autoplay requires a click to start sound">Click for sound</button>
           <button id="btn-reset" class="action-btn" type="button" title="Reset scene (R)">Reset Boop</button>
           <button id="btn-clear-pins" class="action-btn hidden" type="button" title="Remove all nails and anchors">Clear Nails</button>
-          <button id="btn-sandbox" class="action-btn" type="button" title="Unlock all toys (Free Play)">Free Play</button>
+          <button id="btn-sandbox" class="action-btn" type="button" title="Unlock all toys (Free Play)">Unlock All</button>
           <button id="btn-settings" class="action-btn" type="button" title="Open settings panel (S)">Settings</button>
-          <button id="btn-debug" class="action-btn" type="button" title="Show frame rate & physics stats (F3)">Stats</button>
+          <button id="btn-debug" class="action-btn" type="button" title="Show frame rate & physics stats (F3)">FPS</button>
           <button id="btn-help" class="action-btn" type="button" title="Controls & shortcuts (?)">Help</button>
         </div>
       </header>
@@ -138,7 +138,7 @@
             <span>150% Max</span>
           </div>
           <div class="setting-toggle-row" style="margin-top: 4px">
-            <label class="setting-label" for="set-camera-shake">Camera Shake &amp; Punch</label>
+            <label class="setting-label" for="set-camera-shake">Camera Shake</label>
             <input id="set-camera-shake" class="setting-checkbox" type="checkbox" />
           </div>
           <div class="setting-toggle-row">
@@ -146,7 +146,7 @@
             <input id="set-reduced-motion" class="setting-checkbox" type="checkbox" />
           </div>
           <div style="margin-top: 6px">
-            <button id="btn-replay-hit" class="action-btn compact" type="button" style="width: 100%" disabled title="Replay the last heavy slam at 0.25x speed (L)">Replay Last Hit (L)</button>
+            <button id="btn-replay-hit" class="action-btn compact" type="button" style="width: 100%" disabled title="Replay the last heavy hit in slow motion">Replay Last Hit</button>
           </div>
         </div>
 
@@ -222,11 +222,9 @@
       <footer class="hud-bottom">
         <div id="tool-hint-pill" class="tool-hint-pill hidden" role="status" aria-live="polite"></div>
         <div id="dock-row" class="dock-row">
-          <div class="tool-bar-wrap">
-            <span id="tool-scroll-left" class="bar-scroll-cue bar-scroll-left hidden" role="button" aria-label="Scroll tools left">&lsaquo;</span>
-            <div id="tool-bar" class="tool-bar"></div>
-            <span id="tool-scroll-right" class="bar-scroll-cue bar-scroll-right hidden" role="button" aria-label="Scroll tools right">&rsaquo;</span>
-          </div>
+          <span id="tool-scroll-left" class="bar-scroll-cue bar-scroll-left hidden" role="button" aria-label="Scroll tools left">&lsaquo;</span>
+          <div id="tool-bar" class="tool-bar"></div>
+          <span id="tool-scroll-right" class="bar-scroll-cue bar-scroll-right hidden" role="button" aria-label="Scroll tools right">&rsaquo;</span>
         </div>
         <div class="controls-hint">
           <span><strong>LMB</strong> Act</span>

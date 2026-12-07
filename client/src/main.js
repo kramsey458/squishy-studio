@@ -675,7 +675,7 @@ window.__squishy = {
       }));
   },
   getSlingshotState() {
-    return input.getSlingshotState();
+    return inputCtrl.getSlingshotState();
   },
   getPropsState() {
     return (state.currSnap?.props || []).map((p) => ({

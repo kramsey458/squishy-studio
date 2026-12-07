@@ -62,8 +62,8 @@ export const CONTROL_META = Object.freeze({
     icon: "ball",
     kind: "pointer",
     gesture: "tap_slingshot",
-    hintCoarse: "Tap Boop to throw; pull back to aim & power",
-    hintFine: "Click Boop to throw; drag back to aim & power",
+    hintCoarse: "Pull back anywhere to aim & power, or tap Boop",
+    hintFine: "Drag back anywhere to aim & power, or click Boop",
     lockedSummary: "Throw a bouncy ball at Boop",
   }),
   crate: Object.freeze({
@@ -73,8 +73,8 @@ export const CONTROL_META = Object.freeze({
     icon: "crate",
     kind: "pointer",
     gesture: "tap_slingshot",
-    hintCoarse: "Tap Boop to throw; pull back to aim & power",
-    hintFine: "Click Boop to throw; drag back to aim & power",
+    hintCoarse: "Pull back anywhere to aim & power, or tap Boop",
+    hintFine: "Drag back anywhere to aim & power, or click Boop",
     lockedSummary: "Throw a heavy box at Boop",
   }),
   bowling_ball: Object.freeze({
@@ -84,8 +84,8 @@ export const CONTROL_META = Object.freeze({
     icon: "bowling",
     kind: "pointer",
     gesture: "tap_slingshot",
-    hintCoarse: "Tap Boop to throw; pull back to aim & power",
-    hintFine: "Click Boop to throw; drag back to aim & power",
+    hintCoarse: "Pull back anywhere to aim & power, or tap Boop",
+    hintFine: "Drag back anywhere to aim & power, or click Boop",
     lockedSummary: "Throw a heavy bowling ball",
   }),
   bat: Object.freeze({
@@ -145,8 +145,8 @@ export const CONTROL_META = Object.freeze({
     icon: "fan",
     kind: "pointer",
     gesture: "tap_drag",
-    hintCoarse: "Tap or drag to aim fan; tap fan to remove",
-    hintFine: "Click or drag to aim fan; click fan to remove",
+    hintCoarse: "Drag anywhere to aim fan; tap fan to remove",
+    hintFine: "Drag anywhere to aim fan; click fan to remove",
     lockedSummary: "Place a fan that blows Boop",
   }),
   vortex: Object.freeze({
@@ -474,8 +474,8 @@ export const GUIDE_STEPS = Object.freeze([
   Object.freeze({
     id: "poke",
     index: 2,
-    coarseText: "3/3 · Tap Boop to poke",
-    fineText: "3/3 · Click Boop to poke",
+    coarseText: "3/3 · Tap Boop to nudge",
+    fineText: "3/3 · Click Boop to nudge",
   }),
 ]);
 
