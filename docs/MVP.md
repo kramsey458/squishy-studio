@@ -114,13 +114,13 @@ minutes and wants one more run. Stand-in physics, labelled as such.
 | # | Part | State |
 |---|---|---|
 | 1 | The room: Hand (grab, throw), Slap, Nail and stretch, three props with a slingshot throw, four materials, a body that gets up again | live |
-| 2 | The Range, slice 1 (`docs/RANGE.md`): a Stunt Track of six rigs made by hand that ends in the Big Wall, the Sling and the Spring Cannon, a helmet, kneepads and a chest pad in two tiers each, the crush and tear limits of each body part with a knock-out or a limb pop above them, pay on every launch, a run card of three items | in build |
-| 3 | One wallet, on the Range only. The next buy is one tap on the run card. The room pays nothing and shows no money | in build |
-| 4 | A clean screen: no text and no numbers over the play space | in build |
-| 5 | A clean sound: crisp, tied to contact, with a budget against spam | in build |
+| 2 | The Range, slice 1 (`docs/RANGE.md`): a Stunt Track of six rigs made by hand that ends in the Big Wall, the Sling and the Spring Cannon, a helmet, kneepads and a chest pad in two tiers each, the crush and tear limits of each body part with a knock-out or a limb pop above them, pay on every launch, a run card of three items | live (2026-12-07, build `web-preview-bcff61048f32`) |
+| 3 | One wallet, on the Range only. The next buy is one tap on the run card. The room pays nothing and shows no money | live (2026-12-07, build `web-preview-bcff61048f32`) |
+| 4 | A clean screen: no text and no numbers over the play space | live (2026-12-07, build `web-preview-bcff61048f32`) |
+| 5 | A clean sound: crisp, tied to contact, with a budget against spam | live (2026-12-07, build `web-preview-bcff61048f32`) |
 | 6 | A first-play guide of three steps, and a save that survives a reload | live |
-| 7 | The room with no felt caps: every tool and prop goes far past sane force and speed, with one very high safety limit (the owner: "the absurdity is the fun") | in build |
-| 8 | The room builder: a room size set by the player with a smooth side scroll, and placed pieces (walls, pegs, spikes, bouncy pads, fans), all free and saved | in build |
+| 7 | The room with no felt caps: every tool and prop goes far past sane force and speed, with one very high safety limit (the owner: "the absurdity is the fun") | live (2026-12-07, build `web-preview-bcff61048f32`) |
+| 8 | The room builder: a room size set by the player with a smooth side scroll, and placed pieces (walls, pegs, spikes, bouncy pads, fans), all free and saved | live (2026-12-07, build `web-preview-bcff61048f32`) |
 
 The limb switch is in the build as it is (off by default). It gets no more
 work before the MVP. It joins only if it joins with no conflict.
