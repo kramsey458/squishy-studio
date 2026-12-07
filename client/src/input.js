@@ -100,6 +100,7 @@ export class InputController {
     this._strike = null;
     this._strikeFlash = null;
     this._batTrail = [];
+    this._blastFlash = null;
 
     // Local camera drag state
     this.camDragMode = null; // null | "orbit" | "pan" | "pinch"
@@ -1214,6 +1215,221 @@ export class InputController {
     ctx.restore();
   }
 
+  _drawToolPreviewOverlay(ctx, width) {
+    const tool = this.activeTool;
+    const isActing = (this.buttons & BTN.ACT) !== 0;
+    const nowMs = performance.now();
+
+    // Expanding fiery shockwave burst flash after Blast tap/click
+    if (this._blastFlash) {
+      const age = nowMs - this._blastFlash.tMs;
+      if (age > 320) {
+        this._blastFlash = null;
+      } else {
+        const p = age / 320;
+        const bf = this._blastFlash;
+        ctx.save();
+        ctx.globalAlpha = 1 - p;
+        for (const mul of [0.55, 1.0]) {
+          ctx.beginPath();
+          ctx.arc(bf.x, bf.y, (18 + p * 82) * mul, 0, Math.PI * 2);
+          ctx.strokeStyle = mul < 0.8 ? "#fef08a" : "#f97316";
+          ctx.lineWidth = 4 * (1 - p) + 1.5;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+
+    const previewTools = tool === 10 || tool === 11 || tool === 12 || tool === 13 || tool === 14 || tool === 16;
+    if (!previewTools || this.camDragMode) return;
+    const showHover = !isActing && this.pointerInside && this._activePointerType !== "touch";
+    if (!isActing && !showHover) return;
+
+    const sx = isActing && this._gesture ? this._gesture.startX : this.lastClientX;
+    const sy = isActing && this._gesture ? this._gesture.startY : this.lastClientY;
+    const cx = this.lastClientX;
+    const cy = this.lastClientY;
+
+    ctx.save();
+    ctx.globalAlpha = isActing ? 0.98 : 0.72;
+
+    const drawBadge = (text, accent, ax, ay) => {
+      ctx.font = "700 12px system-ui, -apple-system, 'Segoe UI', sans-serif";
+      const pw = ctx.measureText(text).width + 18;
+      const ph = 24;
+      const px = Math.max(12, Math.min(width - pw - 12, ax - pw * 0.5));
+      const py = Math.max(60, ay - 52);
+      ctx.beginPath();
+      ctx.roundRect(px, py, pw, ph, 12);
+      ctx.fillStyle = "rgba(15, 23, 42, 0.86)";
+      ctx.fill();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.fillStyle = "#ffffff";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(text, px + pw * 0.5, py + ph * 0.5 + 0.5);
+    };
+
+    if (tool === 10) {
+      // Fan: blue wind-cone housing + 3 directional wind arrows along drag (or toward Boop)
+      let dx = cx - sx;
+      let dy = cy - sy;
+      let d = Math.hypot(dx, dy);
+      if (d < 12) {
+        const bc = this._getPrimaryBoopCenter();
+        const bsp = this.scene.projectToScreen(bc[0], bc[1], bc[2]);
+        dx = bsp.x - sx;
+        dy = bsp.y - sy;
+        d = Math.hypot(dx, dy) || 1;
+      }
+      const ux = dx / d;
+      const uy = dy / d;
+      const px = -uy;
+      const py = ux;
+      const len = Math.min(96, Math.max(44, d));
+      ctx.beginPath();
+      ctx.arc(sx, sy, 14, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(14, 165, 233, 0.24)";
+      ctx.fill();
+      ctx.strokeStyle = "#0284c7";
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      for (const off of [-10, 0, 10]) {
+        const bx = sx + px * off + ux * 16;
+        const by = sy + py * off + uy * 16;
+        const ex = bx + ux * (len - 12);
+        const ey = by + uy * (len - 12);
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.lineTo(ex, ey);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+        ctx.lineWidth = 4.2;
+        ctx.lineCap = "round";
+        ctx.stroke();
+        ctx.strokeStyle = "#0ea5e9";
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+        const ang = Math.atan2(uy, ux);
+        ctx.beginPath();
+        ctx.moveTo(ex, ey);
+        ctx.lineTo(ex - 8 * Math.cos(ang - 0.55), ey - 8 * Math.sin(ang - 0.55));
+        ctx.lineTo(ex - 8 * Math.cos(ang + 0.55), ey - 8 * Math.sin(ang + 0.55));
+        ctx.closePath();
+        ctx.fillStyle = "#0284c7";
+        ctx.fill();
+      }
+      drawBadge(isActing ? "Fan · Drag to aim" : "Fan · Blows wind", "#0ea5e9", sx, sy);
+    } else if (tool === 11) {
+      // Swirl: violet double spiral funnel + curved spin arrows
+      const phase = nowMs * 0.004;
+      ctx.strokeStyle = "#8b5cf6";
+      ctx.lineWidth = 2.6;
+      for (let arm = 0; arm < 2; arm++) {
+        ctx.beginPath();
+        for (let i = 0; i <= 26; i++) {
+          const t = i / 26;
+          const a = phase + arm * Math.PI + t * Math.PI * 2.4;
+          const r = 6 + t * 26;
+          const x = cx + Math.cos(a) * r;
+          const y = cy + Math.sin(a) * r;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+      drawBadge("Swirl · Spins Boop", "#8b5cf6", cx, cy);
+    } else if (tool === 12) {
+      // Freeze: crisp icy cyan 6-point hexagonal snowflake crystal (totally distinct from Soften!)
+      const r = isActing ? 26 : 20;
+      ctx.beginPath();
+      for (let k = 0; k < 6; k++) {
+        const a = (k * Math.PI) / 3 - Math.PI / 6;
+        const hx = cx + Math.cos(a) * r;
+        const hy = cy + Math.sin(a) * r;
+        if (k === 0) ctx.moveTo(hx, hy);
+        else ctx.lineTo(hx, hy);
+      }
+      ctx.closePath();
+      ctx.fillStyle = "rgba(34, 211, 238, 0.22)";
+      ctx.fill();
+      ctx.strokeStyle = "#06b6d4";
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      for (let k = 0; k < 3; k++) {
+        const a = (k * Math.PI) / 3;
+        ctx.beginPath();
+        ctx.moveTo(cx - Math.cos(a) * (r + 5), cy - Math.sin(a) * (r + 5));
+        ctx.lineTo(cx + Math.cos(a) * (r + 5), cy + Math.sin(a) * (r + 5));
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 3.2;
+        ctx.stroke();
+        ctx.strokeStyle = "#0891b2";
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+      }
+      drawBadge("Freeze · Solid ice", "#06b6d4", cx, cy);
+    } else if (tool === 13) {
+      // Soften: warm pink-coral wavy melty jelly rings + melt drops (totally distinct from Freeze!)
+      const r = isActing ? 24 : 18;
+      ctx.beginPath();
+      for (let i = 0; i <= 32; i++) {
+        const a = (i / 32) * Math.PI * 2;
+        const wob = 1 + 0.16 * Math.sin(a * 5 + nowMs * 0.006);
+        const x = cx + Math.cos(a) * r * wob;
+        const y = cy + Math.sin(a) * r * wob;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+      ctx.fillStyle = "rgba(244, 114, 182, 0.26)";
+      ctx.fill();
+      ctx.strokeStyle = "#ec4899";
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+      for (const [ox, oy, dr] of [[-12, 16, 4.5], [14, 14, 3.8], [0, 22, 5.2]]) {
+        ctx.beginPath();
+        ctx.arc(cx + ox, cy + oy, dr, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(236, 72, 153, 0.72)";
+        ctx.fill();
+      }
+      drawBadge("Soften · Melty jelly", "#ec4899", cx, cy);
+    } else if (tool === 14) {
+      // Glue Wall: lime-green sticky splat preview
+      ctx.beginPath();
+      for (let i = 0; i <= 24; i++) {
+        const a = (i / 24) * Math.PI * 2;
+        const rad = 16 + 5 * Math.sin(a * 6);
+        const x = cx + Math.cos(a) * rad;
+        const y = cy + Math.sin(a) * rad;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+      ctx.fillStyle = "rgba(132, 204, 22, 0.34)";
+      ctx.fill();
+      ctx.strokeStyle = "#65a30d";
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      drawBadge("Glue Wall · Tap surface", "#65a30d", cx, cy);
+    } else if (tool === 16) {
+      // Blast: concentric fiery orange shockwave rings
+      for (const [r, dash] of [[14, []], [26, [6, 4]], [38, [4, 5]]]) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.setLineDash(dash);
+        ctx.strokeStyle = "#f97316";
+        ctx.lineWidth = r < 20 ? 2.8 : 2.0;
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      drawBadge("Blast · Shockwave", "#f97316", cx, cy);
+    }
+    ctx.restore();
+  }
+
   /**
    * Draw active nail marker halos and predicted ballistic arc/reticle for prop tools
    * (Ball / Crate / Bowling) onto the 2D overlay canvas.
@@ -1228,6 +1444,7 @@ export class InputController {
     this._drawChargeRing(ctx);
     this._drawStrikeOverlay(ctx, width);
     this._drawBatSwingOverlay(ctx, width);
+    this._drawToolPreviewOverlay(ctx, width);
     if (this._slingshot) {
       this._drawSlingshotOverlay(ctx, width);
       return;
@@ -1511,6 +1728,9 @@ export class InputController {
           };
 
           this.buttons |= BTN.ACT;
+          if (this._wireTool === 16) {
+            this._blastFlash = { x: ev.clientX, y: ev.clientY, tMs: nowMs };
+          }
           if (this._wireTool === 0 && pick) {
             this._pendingGrabProbe = {
               pressMs: nowMs,
@@ -1677,6 +1897,9 @@ export class InputController {
         };
 
         this.buttons |= BTN.ACT;
+        if (this._wireTool === 16) {
+          this._blastFlash = { x: ev.clientX, y: ev.clientY, tMs: nowMs };
+        }
         if (this._wireTool === 0) {
           this._pendingGrabProbe = {
             pressMs: this._lastMoveMs,

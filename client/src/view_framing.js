@@ -246,8 +246,11 @@ export function measureSafeArea({ reserveTools = false } = {}) {
   if (isShown(label)) bottom = Math.min(bottom, label.getBoundingClientRect().top);
 
   // Floating HUD controls marked with the screen edge that they sit on.
+  // On upright phones (#cam-controls floats in the open upper-right corner), never steal a side column!
+  const isUprightPhone = width < height && width <= 560;
   for (const el of document.querySelectorAll("[data-safe-area]")) {
     if (!isShown(el)) continue;
+    if (isUprightPhone && el.id === "cam-controls") continue;
     const r = el.getBoundingClientRect();
     const side = el.getAttribute("data-safe-area");
     if (side === "left") left = Math.max(left, r.right);

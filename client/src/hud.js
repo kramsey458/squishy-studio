@@ -74,6 +74,8 @@ export class HudController {
     this.uiRoot = document.getElementById("hud-root");
     this.dockRow = document.getElementById("dock-row");
     this.toolBar = document.getElementById("tool-bar");
+    this.toolScrollLeft = document.getElementById("tool-scroll-left");
+    this.toolScrollRight = document.getElementById("tool-scroll-right");
     this.presetBar = document.getElementById("preset-bar");
     this.settingsPresetBar = document.getElementById("settings-preset-bar");
     this.connBadge = document.getElementById("conn-badge");
@@ -208,21 +210,52 @@ export class HudController {
     if (typeof window !== "undefined") {
       window.addEventListener("resize", () => this._syncDockSafeArea());
     }
+    if (this.toolBar) {
+      this.toolBar.addEventListener("scroll", () => this._updateToolScrollCues(), { passive: true });
+    }
+    this.toolScrollLeft?.addEventListener("click", () => {
+      if (this.toolBar) this.toolBar.scrollBy({ left: -160, behavior: "smooth" });
+    });
+    this.toolScrollRight?.addEventListener("click", () => {
+      if (this.toolBar) this.toolBar.scrollBy({ left: 160, behavior: "smooth" });
+    });
     this._renderGuide();
     this._updateToolHint();
+  }
+
+  _updateToolScrollCues() {
+    if (!this.toolBar || !this.toolScrollLeft || !this.toolScrollRight) return;
+    const isLandscapeRail = typeof window !== "undefined" && window.innerHeight <= 460;
+    const maxScroll = Math.max(0, this.toolBar.scrollWidth - this.toolBar.clientWidth);
+    if (isLandscapeRail || maxScroll <= 6) {
+      this.toolScrollLeft.classList.add("hidden");
+      this.toolScrollRight.classList.add("hidden");
+      return;
+    }
+    this.toolScrollLeft.classList.toggle("hidden", this.toolBar.scrollLeft <= 4);
+    this.toolScrollRight.classList.toggle("hidden", this.toolBar.scrollLeft >= maxScroll - 4);
   }
 
   _syncDockSafeArea() {
     if (!this.dockRow || typeof window === "undefined") return;
     const isLandscapeRail = window.innerHeight <= 460;
+    const isUprightPhone = window.innerWidth < window.innerHeight && window.innerWidth <= 560;
     if (isLandscapeRail) {
       this.dockRow.setAttribute("data-safe-area", "left");
     } else {
       this.dockRow.removeAttribute("data-safe-area");
     }
+    if (this.camControls) {
+      if (isUprightPhone) {
+        this.camControls.removeAttribute("data-safe-area");
+      } else {
+        this.camControls.setAttribute("data-safe-area", "right");
+      }
+    }
     if (this.toolBar && isLandscapeRail) {
       this.toolBar.scrollLeft = 0;
     }
+    this._updateToolScrollCues();
   }
 
   _decorateStaticButtons() {
@@ -238,21 +271,21 @@ export class HudController {
       this.camZoomInBtn.textContent = "";
       const lbl = document.createElement("span");
       lbl.className = "cam-btn-lbl";
-      lbl.textContent = "+";
+      lbl.textContent = "Zoom +";
       this.camZoomInBtn.append(createIconSvg("zoom_in", "cam-icon"), lbl);
     }
     if (this.camZoomOutBtn) {
       this.camZoomOutBtn.textContent = "";
       const lbl = document.createElement("span");
       lbl.className = "cam-btn-lbl";
-      lbl.textContent = "\u2212";
+      lbl.textContent = "Zoom \u2212";
       this.camZoomOutBtn.append(createIconSvg("zoom_out", "cam-icon"), lbl);
     }
     if (this.camFitBtn) {
       this.camFitBtn.textContent = "";
       const lbl = document.createElement("span");
       lbl.className = "cam-btn-lbl cam-fit-lbl";
-      lbl.textContent = "Fit";
+      lbl.textContent = "Reset View";
       this.camFitBtn.append(createIconSvg("cam_fit", "cam-icon"), lbl);
     }
   }
@@ -422,12 +455,16 @@ export class HudController {
       }
     }
     for (const sl of [this.audioVolumeSlider, this.setAudioVolumeSlider]) {
-      if (sl && Number(sl.value) !== pct) {
-        sl.value = String(pct);
+      if (sl) {
+        if (Number(sl.value) !== pct) {
+          sl.value = String(pct);
+        }
+        sl.disabled = Boolean(info.muted);
+        sl.classList.toggle("is-muted", Boolean(info.muted));
       }
     }
     if (this.setAudioValEl) {
-      this.setAudioValEl.textContent = `${pct}%`;
+      this.setAudioValEl.textContent = info.muted ? "Muted" : `${pct}%`;
     }
     if (this.audioUnlockHint) {
       this.audioUnlockHint.classList.toggle("hidden", info.unlocked);
@@ -622,7 +659,7 @@ export class HudController {
           this.sandboxBtn.classList.toggle("active", this.sandboxOn);
           this.sandboxBtn.textContent = "";
           const sLbl = document.createElement("span");
-          sLbl.textContent = "Sandbox";
+          sLbl.textContent = "Free Play";
           this.sandboxBtn.append(sLbl);
           if (this.sandboxOn) {
             const chip = document.createElement("span");
@@ -650,7 +687,11 @@ export class HudController {
    * @param {number[] | null} gravity
    * @param {number} timeScale
    */
-  updateFromSnapshotWorld(gravity, timeScale) {
+  updateFromSnapshotWorld(gravity, timeScale, markers = null) {
+    if (this.clearPinsBtn && Array.isArray(markers)) {
+      const hasPin = markers.some((m) => m && (m.kind === 0 || m.kind === 2));
+      this.clearPinsBtn.classList.toggle("hidden", !hasPin);
+    }
     let gMode = this.gravityMode;
     if (gravity && gravity.length >= 3) {
       const mag = Math.hypot(gravity[0], gravity[1], gravity[2]);
@@ -698,7 +739,7 @@ export class HudController {
     if (this.badgeSandbox) {
       this.badgeSandbox.classList.toggle("hidden", !showSandbox);
       if (showSandbox) {
-        this.badgeSandbox.textContent = "Sandbox ON (All Unlocked)";
+        this.badgeSandbox.textContent = "Free Play ON";
       }
     }
     if (this.worldStateBar) {
@@ -811,35 +852,44 @@ export class HudController {
 
   _renderTools() {
     if (!this.toolBar) return;
+    const prevScrollLeft = this.toolBar.scrollLeft;
     this.toolBar.innerHTML = "";
     const now = performance.now();
 
-    // Group HELLO.tools dynamically by tier
-    const byTier = new Map();
+    // Separate pointer tools (1 active in hand, solid blue) from world switches
+    // (independent ON/OFF toggle pills with sliding switch knob) so two things never look ambiguously "on".
+    const pointerTools = [];
+    const switchTools = [];
     for (const tool of this.tools) {
-      const tier = tool.tier ?? 1;
-      if (!byTier.has(tier)) byTier.set(tier, []);
-      byTier.get(tier).push(tool);
+      if (isToolMergedOutOfPalette(tool.name, this.activeToolId)) {
+        continue;
+      }
+      if (tool.kind === "pointer") {
+        pointerTools.push(tool);
+      } else {
+        switchTools.push(tool);
+      }
     }
-    const tiers = Array.from(byTier.keys()).sort((a, b) => a - b);
 
-    for (const tier of tiers) {
-      const list = byTier.get(tier);
-      if (!list || list.length === 0) continue;
+    const groups = [
+      { key: "tools", tagText: "TOOLS", list: pointerTools, isSwitchGroup: false },
+      { key: "switches", tagText: "SWITCHES", list: switchTools, isSwitchGroup: true },
+    ];
+
+    for (const g of groups) {
+      if (!g.list.length) continue;
 
       const group = document.createElement("div");
-      group.className = "tier-group";
-      group.dataset.tier = String(tier);
+      group.className = g.isSwitchGroup ? "tier-group group-switches" : "tier-group group-tools";
+      group.dataset.group = g.key;
 
       const tag = document.createElement("span");
       tag.className = "tier-tag";
-      tag.textContent = `T${tier}`;
+      tag.textContent = g.tagText;
       group.appendChild(tag);
 
-      for (const tool of list) {
-        if (isToolMergedOutOfPalette(tool.name, this.activeToolId)) {
-          continue;
-        }
+      for (const tool of g.list) {
+        const tier = tool.tier ?? 1;
         const unlocked = this.sandboxOn || this.unlockedSet.has(tool.id);
         const isCmd = tool.kind !== "pointer";
         const isCmdOn = isCmd && this._isCommandToolActive(tool);
@@ -860,7 +910,7 @@ export class HudController {
           if (!isCmd && tool.id === this.activeToolId) {
             btn.classList.add("active");
           } else if (isCmdOn) {
-            btn.classList.add("active");
+            btn.classList.add("switch-on");
           }
         }
         if ((this.recentUnlocks.get(tool.id) || 0) > now) {
@@ -872,7 +922,7 @@ export class HudController {
         const hintDesc = getToolHint(tool.name, { coarse: this._isCoarsePointer, isOn: isCmdOn });
         btn.title = unlocked
           ? `${label}${shortcut ? ` (${shortcut})` : ""}: ${hintDesc}`
-          : `${label} — Locked; ${meta?.lockedSummary || "keep playing or enable Sandbox"}`;
+          : `${label} — Locked; ${meta?.lockedSummary || "buy in Shop or turn on Free Play"}`;
 
         if (!unlocked) {
           btn.appendChild(createIconSvg("lock", "lock-icon"));
@@ -884,18 +934,20 @@ export class HudController {
         txt.textContent = label;
         btn.appendChild(txt);
 
+        if (isCmd && unlocked && tool.name !== "heal") {
+          const track = document.createElement("span");
+          track.className = isCmdOn ? "switch-track is-on" : "switch-track";
+          const knob = document.createElement("span");
+          knob.className = "switch-knob";
+          track.appendChild(knob);
+          btn.appendChild(track);
+        }
+
         if (isCmdOn && unlocked) {
           const onChip = document.createElement("span");
           onChip.className = "on-chip";
           onChip.textContent = "ON";
           btn.appendChild(onChip);
-        }
-
-        if (shortcut && unlocked) {
-          const kh = document.createElement("span");
-          kh.className = "key-hint";
-          kh.textContent = shortcut;
-          btn.appendChild(kh);
         }
 
         btn.addEventListener("click", () => {
@@ -927,6 +979,8 @@ export class HudController {
         this.toolBar.appendChild(group);
       }
     }
+    this.toolBar.scrollLeft = prevScrollLeft;
+    this._updateToolScrollCues();
   }
 
   _runCommandTool(tool) {
@@ -1028,7 +1082,7 @@ export class HudController {
       const labels = {
         connecting: "Connecting",
         loading: "Loading",
-        ready: "Live",
+        ready: "Ready",
         busy: "Busy",
         replaced: "Replaced",
         error: "Error",

@@ -837,7 +837,7 @@ function animate(nowMs) {
     }
 
     studioScene.updateFromFrame(state, frame);
-    hud.updateFromSnapshotWorld(frame.gravity, frame.timeScale);
+    hud.updateFromSnapshotWorld(frame.gravity, frame.timeScale, frame.markers);
     hud.updateImpactVignette(studioScene.vignette.opacity, studioScene.vignette.isTear);
     audio.updateBodies(frame.bodies, frame.dtSec, studioScene.derivedComSpeed);
     if (effectiveSenses.modalAudio) {
