@@ -379,9 +379,10 @@ def test_governor_bounds_the_work_of_a_driven_muscle():
 
 
 def test_the_motor_alone_erases_dents_and_misses_their_work(boop, boop_rest, muscle_map):
-    """BoopMotor's own write (target_dm_inv) writes Dm0^-1 F_a^-1 alone. With dents in the buffer
-    it erases them, and its governor measures the work on a rest shape without them. Through
-    RestShape.drive (one writer) the work it certifies is the true change of the solver's energy."""
+    """A write of the motor's own result (Dm0^-1 F_a^-1 alone) into the buffer erases the dents,
+    and a governor that does not know them measures the work on a rest shape without them. Through
+    RestShape.drive (one writer) the work it certifies is the true change of the solver's energy.
+    BoopMotor has no write of its own any more: the test does the naive write by hand."""
     rest = boop_rest
     tets, X = T(boop.tets), T(boop.verts)
     x = squashed(boop, 0.75)                                            # held shape, frozen
@@ -396,7 +397,10 @@ def test_the_motor_alone_erases_dents_and_misses_their_work(boop, boop_rest, mus
     before = float(nh.energy(x, tets, buffer, volume, *GUMMY))
     alone = make_motor(muscle_map, rest, power_budget_w=p_max)
     no_dents = lambda y, d: nh.energy(y, tets, d, rest.volume0, *GUMMY)  # noqa: E731
-    r_alone = alone.step_governed(goal, x, no_dents, frame, target_dm_inv=buffer)
+    r_alone = alone.step_governed(goal, x, no_dents, frame)
+    buffer.copy_(r_alone.dm_inv)                                       # the naive direct write
+    with pytest.raises(TypeError):                                     # the motor takes no buffer
+        alone.step_governed(goal, x, no_dents, frame, target_dm_inv=buffer)
     true_alone = float(nh.energy(x, tets, buffer, volume, *GUMMY)) - before
     # the one writer
     before = float(nh.energy(x, tets, rest.dm_inv, rest.volume, *GUMMY))
@@ -405,12 +409,24 @@ def test_the_motor_alone_erases_dents_and_misses_their_work(boop, boop_rest, mus
     true_one = float(nh.energy(x, tets, rest.dm_inv, rest.volume, *GUMMY)) - before
     # relax both and look at the start shape
     zero = torch.zeros(muscle_map.num_groups, dtype=torch.float64)
-    alone.step_governed(zero, x, no_dents, frame, power_budget_w=math.inf, target_dm_inv=buffer)
+    buffer.copy_(alone.step_governed(zero, x, no_dents, frame, power_budget_w=math.inf).dm_inv)
     rest.drive(one, zero, x, tets, *GUMMY, frame, power_budget_w=math.inf)
     left_alone = float(nh.energy(X, tets, buffer, volume, *GUMMY))
     left_one = float(nh.energy(X, tets, rest.dm_inv, rest.volume, *GUMMY))
     with pytest.raises(ValueError):
         rest.drive(one, goal, x, tets, *GUMMY, frame, target_dm_inv=rest.dm_inv)
+    # the caller's own energy of the whole rest shape gives the same certified step
+    # (the muscles are relaxed again and the dents are the same, so the step must repeat)
+    calls = []
+
+    def solver_energy(y, d, v):
+        calls.append(1)
+        return nh.energy(y.to(d.dtype), tets, d, v, *GUMMY)
+
+    r_own = rest.drive(one, goal, x, tets, *GUMMY, frame, energy_fn=solver_energy)
+    assert calls
+    assert r_own.step_scale == pytest.approx(r_one.step_scale, rel=1e-9)
+    assert r_own.injected_work_j == pytest.approx(r_one.injected_work_j, rel=1e-9)
     print(f"budget {budget:.4f} J. motor alone: step {r_alone.step_scale:.3f}, certified {r_alone.injected_work_j:+.4f} J, "
           f"true change of the solver's energy {true_alone:+.4f} J. One writer: step {r_one.step_scale:.3f}, "
           f"certified {r_one.injected_work_j:+.4f} J, true {true_one:+.4f} J. Dent energy at the start shape "

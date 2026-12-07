@@ -5,11 +5,14 @@ Run gently on single-threaded CPU:
 """
 from __future__ import annotations
 
-from pathlib import Path
+import math
 
 import numpy as np
+import pytest
 import torch
 
+from laws import neo_hookean as nh
+from laws import rest_shape as rs
 from training.plan_b.energy import BoopNonlinearEnergy
 from training.plan_b.motor import BoopMotor
 from training.plan_b.muscle_map import (
@@ -200,19 +203,197 @@ def test_passivity_governor_budget_and_stunned_zero_budget():
     assert float(motor.current_activation.abs().max().item()) == 0.0
 
 
-def test_inplace_dm_inv_write_preserves_buffer_address():
-    _, energy, motor = _make_system(dtype=torch.float32)
-    live_buf = energy.rest_dm_inv.clone()
-    ptr_before = live_buf.data_ptr()
+def test_no_direct_dm_inv_write_and_rest_shape_preserves_buffer_address():
+    """BoopMotor exposes no direct buffer write; RestShape writes in place (float32 buffer, float64 state)."""
+    mmap, energy, _ = _make_system(dtype=torch.float64)
+    live_dm_inv = energy.rest_dm_inv.float().clone()
+    live_volume = energy.tet_volume.float().clone()
+    dm_ptr = live_dm_inv.data_ptr()
+    vol_ptr = live_volume.data_ptr()
 
-    a = torch.linspace(0.0, 1.0, motor.num_groups, dtype=torch.float32)
-    motor.write_dm_inv_inplace(a, live_buf)
-    assert live_buf.data_ptr() == ptr_before
-    assert torch.allclose(live_buf, motor.compute_dm_inv(a), atol=1.0e-7)
+    rest = rs.RestShape(live_dm_inv, live_volume, state_dtype=torch.float64)
+    motor = BoopMotor.from_rest_shape(mmap, rest, max_contraction=0.30, power_budget_w=10.0)
 
-    # Also through step_governed(target_dm_inv=...)
-    res = motor.step_governed(
-        a, energy.rest, energy.elastic_energy, 1.0 / 60.0, power_budget_w=10.0, target_dm_inv=live_buf
+    # No direct buffer-write path remains on BoopMotor.
+    assert not hasattr(motor, "write_dm_inv_inplace")
+    a = torch.linspace(0.0, 1.0, motor.num_groups, dtype=torch.float64)
+    with pytest.raises(TypeError):
+        motor.step_governed(
+            a, energy.rest, energy.elastic_energy, 1.0 / 60.0, target_dm_inv=live_dm_inv
+        )
+
+    # Zero activation through RestShape is bit-exact on float32 buffers too.
+    dm_before = live_dm_inv.clone()
+    vol_before = live_volume.clone()
+    motor.apply_to_rest_shape(torch.zeros(motor.num_groups, dtype=torch.float64))
+    assert live_dm_inv.data_ptr() == dm_ptr and live_volume.data_ptr() == vol_ptr
+    assert torch.equal(live_dm_inv, dm_before) and torch.equal(live_volume, vol_before)
+
+    # Active write through RestShape preserves addresses and matches composed float64 -> float32.
+    motor.apply_to_rest_shape(a)
+    assert live_dm_inv.data_ptr() == dm_ptr and live_volume.data_ptr() == vol_ptr
+    dm_comp, _ = motor.compose_with_rest_shape(a)
+    assert torch.equal(live_dm_inv, dm_comp.float())
+
+    # Governed write through motor.step_rest_shape preserves addresses.
+    motor.reset()
+    res = motor.step_rest_shape(
+        a, energy.rest, energy.elastic_energy, 1.0 / 60.0, power_budget_w=10.0
     )
-    assert live_buf.data_ptr() == ptr_before
-    assert torch.allclose(live_buf, res.dm_inv, atol=1.0e-7)
+    assert live_dm_inv.data_ptr() == dm_ptr and live_volume.data_ptr() == vol_ptr
+    assert torch.equal(live_dm_inv, rest.compose()[0].float())
+    assert res.injected_work_j <= res.work_budget_j + 1.0e-12
+
+    # Governed write through RestShape.drive preserves addresses.
+    motor.reset()
+    res_drive = rest.drive(
+        motor, a, energy.rest, energy.tets, energy.mu, energy.lam, 1.0 / 60.0, power_budget_w=10.0
+    )
+    assert live_dm_inv.data_ptr() == dm_ptr and live_volume.data_ptr() == vol_ptr
+    assert res_drive.injected_work_j <= res_drive.work_budget_j + 1.0e-12
+
+
+def _make_dented_boop(buffer_dtype: torch.dtype = torch.float64):
+    """Squash Boop to 75% height and apply 30 plastic flow writes (matches docs/LAWS.md §7)."""
+    mmap, energy, _ = _make_system(dtype=torch.float64)
+    dm_buf = energy.rest_dm_inv.to(buffer_dtype).clone()
+    vol_buf = energy.tet_volume.to(buffer_dtype).clone()
+    rest = rs.RestShape(dm_buf, vol_buf, state_dtype=torch.float64)
+    motor = BoopMotor.from_rest_shape(mmap, rest, max_contraction=0.30, power_budget_w=1.0)
+
+    x_squashed = energy.rest.clone()
+    x_squashed[:, 1] *= 0.75
+    x_squashed[:, [0, 2]] *= 0.75 ** -0.5
+
+    dough_mu, dough_lam = nh.lame(400.0e3, 0.4)
+    params = rs.PlasticParams(5.0e3, 50.0)
+    for _ in range(30):
+        rest.plastic_flow(x_squashed, energy.tets, dough_mu, dough_lam, params, 1.0 / 300.0)
+    return mmap, energy, rest, motor, x_squashed
+
+
+def test_dented_boop_keeps_dents_through_contraction_and_relaxation():
+    """A dented Boop that contracts and relaxes through RestShape keeps its dents to round-off."""
+    mmap, energy, rest, motor, x_squashed = _make_dented_boop(torch.float64)
+    dm_dented_before = rest.dm_inv.clone()
+    plastic_before = rest.plastic.clone()
+    dent_energy_before = float(
+        energy.elastic_energy(energy.rest, rest.dm_inv, rest.volume).item()
+    )
+    assert dent_energy_before > 10.0  # ~20.3 J of plastic dent stored at rest shape
+
+    goal = torch.zeros(motor.num_groups, dtype=torch.float64)
+    goal[mmap.index_of("trunk_back_l")] = 1.0
+    goal[mmap.index_of("trunk_back_r")] = 1.0
+    zero = torch.zeros(motor.num_groups, dtype=torch.float64)
+
+    # Contract through step_rest_shape (governed) and through RestShape.drive, then relax.
+    motor.step_rest_shape(goal, x_squashed, energy.elastic_energy, 1.0 / 60.0, power_budget_w=1.0)
+    motor.step_rest_shape(zero, x_squashed, energy.elastic_energy, 1.0 / 60.0, power_budget_w=math.inf)
+
+    dent_energy_after_step = float(
+        energy.elastic_energy(energy.rest, rest.dm_inv, rest.volume).item()
+    )
+    rel_dent_err = abs(dent_energy_after_step - dent_energy_before) / dent_energy_before
+    max_s_diff = float((rest.plastic - plastic_before).abs().max().item())
+    assert max_s_diff == 0.0
+    assert rel_dent_err < 1.0e-13
+    assert torch.equal(rest.dm_inv, dm_dented_before)
+
+    # Also verify via RestShape.drive directly.
+    rest.drive(motor, goal, x_squashed, energy.tets, energy.mu, energy.lam, 1.0 / 60.0, power_budget_w=1.0)
+    rest.drive(motor, zero, x_squashed, energy.tets, energy.mu, energy.lam, 1.0 / 60.0, power_budget_w=math.inf)
+    dent_energy_after_drive = float(
+        energy.elastic_energy(energy.rest, rest.dm_inv, rest.volume).item()
+    )
+    assert abs(dent_energy_after_drive - dent_energy_before) / dent_energy_before < 1.0e-13
+    assert torch.equal(rest.dm_inv, dm_dented_before)
+
+
+def test_governor_certified_work_matches_real_energy_change_on_dented_boop():
+    """Certified work equals the real solver-buffer energy change on a dented Boop."""
+    mmap, energy, rest, motor, x_squashed = _make_dented_boop(torch.float64)
+    goal = torch.zeros(motor.num_groups, dtype=torch.float64)
+    goal[mmap.index_of("trunk_back_l")] = 1.0
+    goal[mmap.index_of("trunk_back_r")] = 1.0
+    dt = 1.0 / 60.0
+    budget = 1.0 * dt  # 0.016667 J
+
+    # Path 1: motor.step_rest_shape
+    e_before = float(energy.elastic_energy(x_squashed, rest.dm_inv, rest.volume).item())
+    res = motor.step_rest_shape(goal, x_squashed, energy.elastic_energy, dt, power_budget_w=1.0)
+    e_after = float(energy.elastic_energy(x_squashed, rest.dm_inv, rest.volume).item())
+    true_dw = e_after - e_before
+
+    assert res.governed
+    assert 0.0 < res.step_scale < 1.0
+    assert true_dw <= budget + 1.0e-12
+    assert abs(res.injected_work_j - true_dw) < 1.0e-12
+
+    # Path 2: RestShape.drive on a fresh dented Boop
+    _, energy2, rest2, motor2, x_sq2 = _make_dented_boop(torch.float64)
+    e_before2 = float(energy2.elastic_energy(x_sq2, rest2.dm_inv, rest2.volume).item())
+    res2 = rest2.drive(motor2, goal, x_sq2, energy2.tets, energy2.mu, energy2.lam, dt, power_budget_w=1.0)
+    e_after2 = float(energy2.elastic_energy(x_sq2, rest2.dm_inv, rest2.volume).item())
+    true_dw2 = e_after2 - e_before2
+
+    assert res2.governed
+    assert true_dw2 <= budget + 1.0e-12
+    assert abs(res2.injected_work_j - true_dw2) < 1.0e-12
+    assert abs(res2.injected_work_j - res.injected_work_j) < 1.0e-12
+
+
+def test_stunned_zero_budget_injects_zero_work_on_dented_boop():
+    """Stunned (P_max = 0) injects 0.0 J on a dented Boop while still permitting passive energy release."""
+    mmap, energy, rest, motor, x_squashed = _make_dented_boop(torch.float64)
+    dm_dented_before = rest.dm_inv.clone()
+    dt = 1.0 / 60.0
+
+    goal = torch.zeros(motor.num_groups, dtype=torch.float64)
+    goal[mmap.index_of("trunk_back_l")] = 1.0
+    goal[mmap.index_of("trunk_back_r")] = 1.0
+
+    # 1. At the original upright pose (taller than the squashed dent), contracting strictly raises
+    #    energy, so stunned P_max = 0 blocks the step completely (0.0 J certified, 0.0 J real).
+    e_before = float(energy.elastic_energy(energy.rest, rest.dm_inv, rest.volume).item())
+    res_stun = motor.step_rest_shape(goal, energy.rest, energy.elastic_energy, dt, power_budget_w=0.0)
+    e_after = float(energy.elastic_energy(energy.rest, rest.dm_inv, rest.volume).item())
+    true_dw = e_after - e_before
+
+    assert res_stun.injected_work_j == 0.0
+    assert true_dw == 0.0
+    assert res_stun.step_scale == 0.0
+    assert float(motor.current_activation.abs().max().item()) == 0.0
+    assert torch.equal(rest.dm_inv, dm_dented_before)
+
+    # 2. At the held squashed pose (residual vertical compression), P_max = 0 still injects
+    #    0.0 J positive work (any tiny accepted step strictly reduces elastic energy, dW <= 0).
+    e_sq0 = float(energy.elastic_energy(x_squashed, rest.dm_inv, rest.volume).item())
+    res_sq = motor.step_rest_shape(goal, x_squashed, energy.elastic_energy, dt, power_budget_w=0.0)
+    e_sq1 = float(energy.elastic_energy(x_squashed, rest.dm_inv, rest.volume).item())
+    assert max(0.0, res_sq.injected_work_j) == 0.0
+    assert (e_sq1 - e_sq0) <= 1.0e-15
+    assert abs(res_sq.injected_work_j - (e_sq1 - e_sq0)) < 1.0e-12
+
+    # 3. Over 10 random commands from a contracted dented state: never injects > 0 J.
+    motor.step_rest_shape(
+        torch.full((motor.num_groups,), 0.5, dtype=torch.float64),
+        x_squashed,
+        energy.elastic_energy,
+        dt,
+        power_budget_w=math.inf,
+    )
+    gen = torch.Generator().manual_seed(17)
+    for _ in range(10):
+        a_rand = torch.rand(motor.num_groups, generator=gen, dtype=torch.float64)
+        eb = float(energy.elastic_energy(x_squashed, rest.dm_inv, rest.volume).item())
+        r = motor.step_rest_shape(a_rand, x_squashed, energy.elastic_energy, dt, power_budget_w=0.0)
+        ea = float(energy.elastic_energy(x_squashed, rest.dm_inv, rest.volume).item())
+        assert r.injected_work_j <= 1.0e-15
+        assert (ea - eb) <= 1.0e-15
+
+    # 4. Pure relaxation back to a = 0 when stunned IS allowed (dW <= 0) and restores exact dent.
+    zero = torch.zeros(motor.num_groups, dtype=torch.float64)
+    r_rel = motor.step_rest_shape(zero, x_squashed, energy.elastic_energy, dt, power_budget_w=0.0)
+    assert r_rel.injected_work_j <= 0.0
+    assert torch.equal(rest.dm_inv, dm_dented_before)

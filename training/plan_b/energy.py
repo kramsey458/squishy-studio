@@ -143,9 +143,11 @@ class BoopNonlinearEnergy:
         self,
         x: torch.Tensor,
         dm_inv: torch.Tensor | None = None,
+        tet_volume: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Stable Neo-Hookean elastic potential E_el(x, dm_inv) (scalar tensor)."""
         dm = self.rest_dm_inv if dm_inv is None else dm_inv
+        vol = self.tet_volume if tet_volume is None else tet_volume
         t0, t1, t2, t3 = self.tets[:, 0], self.tets[:, 1], self.tets[:, 2], self.tets[:, 3]
         p0 = x[t0]
         ds = torch.stack((x[t1] - p0, x[t2] - p0, x[t3] - p0), dim=-1)
@@ -157,15 +159,17 @@ class BoopNonlinearEnergy:
         ratio = self.mu / self.lam
         stretch = j_det - 1.0 - ratio
         psi = 0.5 * self.mu * (i2 - 3.0) + 0.5 * self.lam * (stretch * stretch) - 0.5 * self.mu * ratio
-        return (self.tet_volume * psi).sum()
+        return (vol * psi).sum()
 
     def elastic_energy_and_grad(
         self,
         x: torch.Tensor,
         dm_inv: torch.Tensor | None = None,
+        tet_volume: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Exact analytical elastic energy and nodal gradient dE_el/dx (no autograd overhead)."""
         dm = self.rest_dm_inv if dm_inv is None else dm_inv
+        vol = self.tet_volume if tet_volume is None else tet_volume
         t0, t1, t2, t3 = self.tets[:, 0], self.tets[:, 1], self.tets[:, 2], self.tets[:, 3]
         p0 = x[t0]
         ds = torch.stack((x[t1] - p0, x[t2] - p0, x[t3] - p0), dim=-1)
@@ -179,7 +183,7 @@ class BoopNonlinearEnergy:
         ratio = self.mu / self.lam
         stretch = j_det - 1.0 - ratio
         psi = 0.5 * self.mu * (i2 - 3.0) + 0.5 * self.lam * (stretch * stretch) - 0.5 * self.mu * ratio
-        energy = (self.tet_volume * psi).sum()
+        energy = (vol * psi).sum()
 
         pressure = self.lam * stretch
         p_mat = torch.stack(
@@ -190,7 +194,7 @@ class BoopNonlinearEnergy:
             ),
             dim=-1,
         )
-        h_mat = self.tet_volume[:, None, None] * (p_mat @ dm.transpose(1, 2))
+        h_mat = vol[:, None, None] * (p_mat @ dm.transpose(1, 2))
         gj, gk, gl = h_mat[:, :, 0], h_mat[:, :, 1], h_mat[:, :, 2]
         grad = torch.zeros_like(x)
         grad.index_add_(0, t0, -gj - gk - gl)

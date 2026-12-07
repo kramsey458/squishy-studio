@@ -173,12 +173,23 @@ class RestShape:
             return nh.energy(x.to(self.dm_inv0.dtype), tets, dm_inv, volume, mu, lam)
         return energy
 
-    def drive(self, motor, target_activation, positions, tets, mu: float, lam: float, dt: float, **kwargs):
+    def drive(self, motor, target_activation, positions, tets, mu: float, lam: float, dt: float,
+              energy_fn=None, **kwargs):
         """One governed muscle step: ``motor.step_governed`` (``BoopMotor``, built on ``dm_inv0``)
         with the work measured on the whole rest shape, then one write of (1). Returns the
-        motor's ``GovernorResult``. The motor gets no buffer to write."""
-        if kwargs.get("target_dm_inv") is not None:
+        motor's ``GovernorResult``. The motor gets no buffer to write.
+
+        ``energy_fn(x, dm_inv, volume)`` is optional: the caller's own elastic energy of a whole
+        rest shape (for example the solver's energy on scratch buffers). The default is the
+        stable Neo-Hookean energy of ``laws.neo_hookean`` with ``mu`` and ``lam``."""
+        if "target_dm_inv" in kwargs:
             raise ValueError("RestShape is the only writer: do not pass target_dm_inv")
-        result = motor.step_governed(target_activation, positions, self.energy_fn(tets, mu, lam), dt, **kwargs)
+        if energy_fn is None:
+            energy = self.energy_fn(tets, mu, lam)
+        else:
+            def energy(x, dm_inv_muscle):
+                dm_inv, volume = self.compose(muscle=dm_inv_muscle.to(self.dm_inv0.dtype))
+                return energy_fn(x, dm_inv, volume)
+        result = motor.step_governed(target_activation, positions, energy, dt, **kwargs)
         self.set_muscle_part(result.dm_inv)
         return result

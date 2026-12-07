@@ -9,6 +9,8 @@ import math
 
 import torch
 
+from laws import neo_hookean as nh
+from laws import rest_shape as rs
 from training.plan_b.energy import BoopNonlinearEnergy, solve_quasistatic
 from training.plan_b.experiments import place_on_floor, rotate_x
 from training.plan_b.motor import BoopMotor
@@ -18,6 +20,7 @@ from training.plan_b.reflex import (
     build_modal_basis,
     goal_com_over_feet,
     goal_head_height,
+    goal_pointer_cower,
     goal_shoulder_to_threat,
     step_damped_dynamics,
 )
@@ -111,3 +114,43 @@ def test_reflex_stunned_zero_budget_injects_no_work():
         info = ctrl.step(x, goal_fn, 1.0 / 30.0, power_budget_w=0.0, use_floor=True, floor_y=0.0, x_anchor=x)
         assert info.governor.injected_work_j <= 1.0e-14
         assert float(motor.current_activation.abs().max().item()) == 0.0
+
+
+def test_pointer_cower_reflex_works_on_dented_boop_via_rest_shape():
+    """Pointer-fear reflex reduces cower loss on a dented Boop without erasing dents."""
+    mmap = load_muscle_map(DEFAULT_OUT_PATH)
+    energy = BoopNonlinearEnergy(DEFAULT_MESH_PATH, preset="rubber", device="cpu", dtype=torch.float64)
+    rest = rs.RestShape(energy.rest_dm_inv.clone(), energy.tet_volume.clone(), state_dtype=torch.float64)
+    x_sq = energy.rest.clone()
+    x_sq[:, 1] *= 0.80
+    x_sq[:, [0, 2]] *= 0.80 ** -0.5
+    dough_mu, dough_lam = nh.lame(400.0e3, 0.4)
+    for _ in range(5):
+        rest.plastic_flow(x_sq, energy.tets, dough_mu, dough_lam, rs.PlasticParams(5.0e3, 50.0), 1.0 / 300.0)
+    plastic_before = rest.plastic.clone()
+
+    motor = BoopMotor.from_rest_shape(mmap, rest, max_contraction=0.30, power_budget_w=45.0)
+    basis = build_modal_basis(energy, n_modes=36)
+    ctrl = AdjointReflexController(
+        energy, motor, n_modes=36, lookahead_tau=0.06, step_size=0.35, modal_basis=basis, rest_shape=rest
+    )
+
+    x = place_on_floor(energy.rest, floor_y=0.0, clearance=0.002)
+    v = torch.zeros_like(x)
+    dt = 1.0 / 30.0
+    goal_fn = lambda xt, e: goal_pointer_cower(xt, e, pointer_pos=(0.14, 0.33, 0.22), fear_level=1.0)
+    g0 = float(goal_fn(x, energy).item())
+    dm_ptr = rest.dm_inv.data_ptr()
+
+    for _ in range(4):
+        e_b = float(energy.elastic_energy(x, rest.dm_inv, rest.volume).item())
+        info = ctrl.step(x, goal_fn, dt, power_budget_w=45.0, use_floor=True, floor_y=0.0, x_anchor=x)
+        e_a = float(energy.elastic_energy(x, rest.dm_inv, rest.volume).item())
+        assert rest.dm_inv.data_ptr() == dm_ptr
+        assert abs(info.governor.injected_work_j - (e_a - e_b)) < 1.0e-11
+        assert (e_a - e_b) <= info.governor.work_budget_j + 1.0e-12
+        x, v, dyn = step_damped_dynamics(energy, x, v, rest.dm_inv, dt, max_iter=45)
+        assert dyn["min_det"] > 0.5
+
+    assert float(goal_fn(x, energy).item()) < g0
+    assert float((rest.plastic - plastic_before).abs().max().item()) == 0.0

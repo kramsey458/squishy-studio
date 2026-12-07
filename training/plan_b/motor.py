@@ -3,24 +3,38 @@
 Activations ``a`` in ``[min_activation, max_activation]^G`` (default ``[0, 1]^14``,
 where ``a_g = 0`` is fully relaxed and ``a_g = 1`` is ``max_contraction = 0.30``
 shortening along the group's body-plan fibre direction ``d_e``) map directly to
-per-tet inverse rest matrices:
+the muscle active-strain factor and muscle rest-shape part:
 
     lambda_e      = 1 - max_contraction * a_{g(e)}
     F_act_inv_e   = I + (lambda_e^(-1) - 1) * d_e d_e^T
                       + (lambda_e^(1/2) - 1) * (I - d_e d_e^T)
-    Dm_inv_eff_e  = Dm_inv_rest_e @ F_act_inv_e
+    Dm_inv_mus_e  = Dm0_inv_e @ F_act_inv_e
+
+**One buffer, one writer (docs/LAWS.md section 6-7, board issue 17):**
+``BoopMotor`` NEVER writes a solver's ``_dm_inv`` buffer directly. All writes
+compose plastic stretch ``S``, muscle strain ``F_a``, and growth ``g`` in
+``laws.rest_shape.RestShape``:
+
+    Dm = g^(1/3) S F_a Dm0,    Dm^-1 = (Dm0^-1 F_a^-1) S^-1 g^(-1/3)
+
+``RestShape.write()`` (invoked via ``RestShape.drive()``,
+``RestShape.set_muscle_part()``, ``BoopMotor.apply_to_rest_shape()``, or
+``BoopMotor.step_rest_shape()``) is the sole in-place writer of the solver's
+rest-shape buffers, keeping ``data_ptr()`` invariant for captured CUDA graphs
+while preserving plastic dents and certifying exact work on the composed shape.
 
 Exact properties:
-  1. ``det(F_act_inv_e) == 1`` identically (volume preserved, ``TetEnergy._volume``
-     stays exact without modification).
-  2. ``a == 0`` yields ``F_act_inv_e == I`` bit-exactly, so ``Dm_inv_eff == Dm_inv_rest``.
-  3. Because ``Dm_inv_eff`` enters only inside the frame-invariant Stable
-     Neo-Hookean elastic potential ``E_el(x, Dm_inv_eff)``, net muscle force and
-     net muscle torque over the whole body are identically zero to round-off.
-  4. C14 Passivity Governor: changing ``Dm_inv`` at fixed ``x`` injects work
-     ``dW = E_el(x, Dm_new) - E_el(x, Dm_old)``. If ``dW > P_max * dt``, certified
-     bisection on the activation step fraction ``s in [0, 1]`` guarantees
-     ``dW_accepted <= P_max * dt`` ALWAYS (and ``<= 0`` when stunned with ``P_max = 0``).
+  1. ``det(F_act_inv_e) == 1`` identically (volume preserved).
+  2. ``a == 0`` yields ``F_act_inv_e == I`` bit-exactly, so ``Dm_inv_mus == Dm0_inv``
+     and composed ``RestShape.compose()`` is bit-exact at zero activation.
+  3. Because ``Dm_inv`` enters only inside the frame-invariant Stable Neo-Hookean
+     elastic potential ``E_el(x, Dm_inv)``, net muscle force and net muscle torque
+     over the whole body (with or without dents) are identically zero to round-off.
+  4. C14 Passivity Governor: changing activation at fixed ``x`` injects work
+     ``dW = E_el(x, Dm_composed(a_new)) - E_el(x, Dm_composed(a_old))``. If
+     ``dW > P_max * dt``, certified bisection on ``s in [0, 1]`` guarantees
+     ``dW_accepted <= P_max * dt`` ALWAYS (and ``<= 0`` when stunned with
+     ``P_max = 0``), including on a dented body.
 """
 from __future__ import annotations
 
@@ -29,15 +43,18 @@ from typing import Callable
 
 import torch
 
+from laws.rest_shape import RestShape
+
 from .muscle_map import MuscleMap
 
 
 EnergyEvaluator = Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
+ComposedEnergyEvaluator = Callable[[torch.Tensor, torch.Tensor, torch.Tensor], torch.Tensor]
 
 
 @dataclass(frozen=True)
 class GovernorResult:
-    """Audit record returned by ``BoopMotor.step_governed``."""
+    """Audit record returned by ``BoopMotor.step_governed`` and ``step_rest_shape``."""
 
     activation: torch.Tensor
     dm_inv: torch.Tensor
@@ -52,7 +69,12 @@ class GovernorResult:
 
 
 class BoopMotor:
-    """Volumetric active-strain muscle driver with C14 passivity governor."""
+    """Volumetric active-strain muscle driver with C14 passivity governor.
+
+    Owns the muscle activation law (``compute_f_act_inv``, ``compute_dm_inv``)
+    and the C14 passivity governor (``step_governed``). Never writes a solver
+    ``_dm_inv`` buffer directly; all buffer writes go through ``RestShape``.
+    """
 
     def __init__(
         self,
@@ -65,6 +87,7 @@ class BoopMotor:
         power_budget_w: float = 50.0,
         max_slew_rate: float | None = None,
         max_bisect: int = 16,
+        rest_shape: RestShape | None = None,
     ) -> None:
         if not (0.0 < max_contraction < 0.85):
             raise ValueError(f"max_contraction must be in (0, 0.85), got {max_contraction}")
@@ -74,8 +97,16 @@ class BoopMotor:
             raise ValueError(
                 f"Mesh tet count ({len(rest_dm_inv)}) != muscle_map tet count ({muscle_map.num_tets})"
             )
+        if rest_shape is not None:
+            if not isinstance(rest_shape, RestShape):
+                raise TypeError(f"rest_shape must be a laws.rest_shape.RestShape, got {type(rest_shape).__name__}")
+            if rest_shape.dm_inv0.shape != rest_dm_inv.shape:
+                raise ValueError(
+                    f"rest_shape.dm_inv0 shape {tuple(rest_shape.dm_inv0.shape)} != {tuple(rest_dm_inv.shape)}"
+                )
 
         self.muscle_map = muscle_map
+        self.rest_shape = rest_shape
         self.device = rest_dm_inv.device
         self.dtype = rest_dm_inv.dtype
         self.num_groups = muscle_map.num_groups
@@ -107,6 +138,32 @@ class BoopMotor:
         self._eye3 = eye3
 
         self.current_activation = torch.zeros(self.num_groups, device=self.device, dtype=self.dtype)
+
+    @classmethod
+    def from_rest_shape(
+        cls,
+        muscle_map: MuscleMap,
+        rest_shape: RestShape,
+        **kwargs,
+    ) -> "BoopMotor":
+        """Build a ``BoopMotor`` bound to ``rest_shape`` using ``rest_shape.dm_inv0``."""
+        if not isinstance(rest_shape, RestShape):
+            raise TypeError(f"rest_shape must be a laws.rest_shape.RestShape, got {type(rest_shape).__name__}")
+        return cls(muscle_map, rest_shape.dm_inv0, rest_shape=rest_shape, **kwargs)
+
+    def _resolve_rest_shape(self, rest_shape: RestShape | None) -> RestShape:
+        rs = self.rest_shape if rest_shape is None else rest_shape
+        if rs is None:
+            raise ValueError(
+                "A laws.rest_shape.RestShape is required: BoopMotor never writes _dm_inv directly."
+            )
+        if not isinstance(rs, RestShape):
+            raise TypeError(f"Expected laws.rest_shape.RestShape, got {type(rs).__name__}")
+        if rs.dm_inv0.shape != self.rest_dm_inv.shape:
+            raise ValueError(
+                f"rest_shape.dm_inv0 shape {tuple(rs.dm_inv0.shape)} != {tuple(self.rest_dm_inv.shape)}"
+            )
+        return rs
 
     def reset(self, activation: torch.Tensor | None = None) -> None:
         """Reset stored muscle activation (defaults to relaxed zeros)."""
@@ -149,10 +206,13 @@ class BoopMotor:
         )
 
     def compute_dm_inv(self, activation: torch.Tensor) -> torch.Tensor:
-        """Differentiable map ``activation (G,) -> modified Dm_inv (T, 3, 3)``.
+        """Differentiable muscle part ``activation (G,) -> Dm0^-1 F_a^-1 (T, 3, 3)``.
 
         Preserves autograd through ``activation`` so reflex controllers can
         differentiate goals directly with respect to muscle activations.
+        Does not include plastic stretch ``S`` or growth ``g``; compose through
+        ``RestShape`` (``compose_with_rest_shape`` / ``RestShape.compose``)
+        before evaluating energy or writing buffers.
         """
         f_act_inv = self.compute_f_act_inv(activation)
         dm_act = self._active_rest_dm_inv @ f_act_inv
@@ -160,24 +220,32 @@ class BoopMotor:
         dm_out[self.active_tet_idx] = dm_act
         return dm_out
 
-    @torch.no_grad()
-    def write_dm_inv_inplace(
+    def compose_with_rest_shape(
         self,
         activation: torch.Tensor,
-        target_dm_inv: torch.Tensor,
-    ) -> None:
-        """Graph-safe GPU handover: overwrite ``TetEnergy._dm_inv`` in place.
+        rest_shape: RestShape | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Differentiably compose ``(Dm0^-1 F_a^-1) S^-1 g^(-1/3)`` and volume via ``RestShape``.
 
-        Leaves passive tets equal to rest and writes active tets directly into
-        ``target_dm_inv`` without reallocating the buffer or invalidating a
-        captured CUDA graph.
+        Writes nothing to the solver buffers; preserves autograd through ``activation``.
         """
-        if target_dm_inv.shape != self.rest_dm_inv.shape:
-            raise ValueError(
-                f"target_dm_inv shape {tuple(target_dm_inv.shape)} != {tuple(self.rest_dm_inv.shape)}"
-            )
-        dm_eff = self.compute_dm_inv(activation)
-        target_dm_inv.copy_(dm_eff.to(device=target_dm_inv.device, dtype=target_dm_inv.dtype))
+        rs = self._resolve_rest_shape(rest_shape)
+        dm_muscle = self.compute_dm_inv(activation)
+        return rs.compose(muscle=dm_muscle.to(device=rs.dm_inv0.device, dtype=rs.dm_inv0.dtype))
+
+    @torch.no_grad()
+    def apply_to_rest_shape(
+        self,
+        activation: torch.Tensor,
+        rest_shape: RestShape | None = None,
+    ) -> None:
+        """Commit muscle part to ``RestShape`` so ``RestShape.write()`` updates buffers in place.
+
+        Preserves ``rest_shape.dm_inv.data_ptr()`` and ``rest_shape.volume.data_ptr()``
+        as well as plastic stretch ``S`` and growth ``g``.
+        """
+        rs = self._resolve_rest_shape(rest_shape)
+        rs.set_muscle_part(self.compute_dm_inv(activation))
 
     @torch.no_grad()
     def step_governed(
@@ -189,16 +257,23 @@ class BoopMotor:
         *,
         power_budget_w: float | None = None,
         e_before: float | None = None,
-        target_dm_inv: torch.Tensor | None = None,
     ) -> GovernorResult:
         """Apply one C14 passivity-governed activation step at fixed positions ``x``.
 
-        Computes injected elastic work ``dW = E_el(x, Dm(a_prop)) - E_el(x, Dm(a_old))``.
+        Computes injected elastic work ``dW = energy_fn(x, dm_mus_new) - energy_fn(x, dm_mus_old)``.
+        When called via ``RestShape.drive`` or ``step_rest_shape``, ``energy_fn``
+        evaluates the elastic potential on the composed rest shape
+        ``(Dm0^-1 F_a^-1) S^-1 g^(-1/3)``.
+
         If ``dW <= P_max * dt``, accepts ``a_prop`` in one evaluation (fast path).
         Otherwise uses certified bisection on ``s in [0, 1]`` with
         ``a(s) = a_old + s * (a_prop - a_old)`` keeping a certified lower bound
         ``lo`` where ``dW(lo) <= P_max * dt``, guaranteeing the budget is NEVER
         exceeded (including ``P_max == 0`` for a stunned Boop).
+
+        This method NEVER writes a solver buffer directly; commit ``result.dm_inv``
+        through ``RestShape.set_muscle_part`` (or call ``RestShape.drive`` /
+        ``step_rest_shape``).
         """
         a_old = self.current_activation.detach().clone()
         a_prop = self._prepare_activation(target_activation).detach()
@@ -258,8 +333,6 @@ class BoopMotor:
             governed = True
 
         self.current_activation = a_acc.detach().clone()
-        if target_dm_inv is not None:
-            target_dm_inv.copy_(dm_acc.to(device=target_dm_inv.device, dtype=target_dm_inv.dtype))
 
         return GovernorResult(
             activation=a_acc,
@@ -273,3 +346,41 @@ class BoopMotor:
             governed=governed,
             num_energy_evals=evals,
         )
+
+    @torch.no_grad()
+    def step_rest_shape(
+        self,
+        target_activation: torch.Tensor,
+        x: torch.Tensor,
+        energy_fn: ComposedEnergyEvaluator,
+        dt: float,
+        *,
+        rest_shape: RestShape | None = None,
+        power_budget_w: float | None = None,
+        e_before: float | None = None,
+    ) -> GovernorResult:
+        """Governed step composed through ``RestShape`` with a caller-supplied energy evaluator.
+
+        Works with any ``energy_fn(x, dm_inv_composed, volume_composed)`` — for
+        example ``BoopNonlinearEnergy.elastic_energy`` on CPU or a GPU Warp
+        ``TetEnergy.evaluate`` scratch-buffer evaluator — while keeping
+        ``RestShape.write()`` as the sole in-place writer of the solver buffers.
+        """
+        rs = self._resolve_rest_shape(rest_shape)
+
+        def composed_energy(pos: torch.Tensor, dm_muscle: torch.Tensor) -> torch.Tensor:
+            dm_eff, vol_eff = rs.compose(
+                muscle=dm_muscle.to(device=rs.dm_inv0.device, dtype=rs.dm_inv0.dtype)
+            )
+            return energy_fn(pos, dm_eff, vol_eff)
+
+        result = self.step_governed(
+            target_activation,
+            x,
+            composed_energy,
+            dt,
+            power_budget_w=power_budget_w,
+            e_before=e_before,
+        )
+        rs.set_muscle_part(result.dm_inv)
+        return result

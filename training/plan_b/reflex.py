@@ -37,6 +37,8 @@ import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 import torch
 
+from laws.rest_shape import RestShape
+
 from .energy import BoopNonlinearEnergy, solve_quasistatic
 from .motor import BoopMotor, GovernorResult
 
@@ -122,6 +124,68 @@ def goal_upright_brace(
     if threat_dir_xz is not None:
         loss = loss + w_threat * goal_shoulder_to_threat(x, energy, threat_dir_xz=threat_dir_xz)
     return loss
+
+
+def goal_pointer_cower(
+    x: torch.Tensor,
+    energy: BoopNonlinearEnergy,
+    *,
+    pointer_pos: tuple[float, float, float] = (0.14, 0.33, 0.28),
+    fear_level: float = 1.0,
+    target_duck_y: float = 0.275,
+    w_evade: float = 1.8,
+    w_duck: float = 10.0,
+    w_shield: float = 2.0,
+    w_turn: float = 1.2,
+    w_com: float = 14.0,
+) -> torch.Tensor:
+    """Pointer-fear reflex goal: lean head away, duck chin, turn shoulder, raise near hand to shield face.
+
+    Designed for the first minute of play when the player sweeps the mouse pointer
+    or a held prop toward Boop. All reference offsets for arm shielding are detached
+    so autograd activates the arm muscles rather than shrinking the neck/torso.
+    """
+    fear = max(0.0, min(1.0, float(fear_level)))
+    if fear <= 0.0:
+        return goal_com_over_feet(x, energy)
+
+    p_cur = torch.tensor(pointer_pos, device=x.device, dtype=x.dtype)
+    head_com = energy.center_of_mass(x, energy.head_verts)
+    sl = energy.center_of_mass(x, energy.shoulder_l_verts)
+    sr = energy.center_of_mass(x, energy.shoulder_r_verts)
+
+    # 1. Lean head horizontally away from the approaching pointer (projected onto away ray)
+    diff_xz = head_com[[0, 2]] - p_cur[[0, 2]]
+    dist_xz = diff_xz.norm().clamp_min(1.0e-4)
+    away_xz_dir = (diff_xz / dist_xz).detach()
+    evade_loss = -(head_com[[0, 2]] * away_xz_dir).sum()
+
+    # 2. Duck head toward crouch height
+    duck_loss = 0.5 * (head_com[1] - target_duck_y).pow(2)
+
+    # 3. Turn nearer shoulder toward the pointer to present a defensive side profile
+    to_ptr_xz = (-away_xz_dir).tolist()
+    lead_side = "left" if float((p_cur[0] - head_com[0]).item()) >= 0.0 else "right"
+    turn_loss = goal_shoulder_to_threat(
+        x, energy, threat_dir_xz=(to_ptr_xz[0], to_ptr_xz[1]), lead_side=lead_side, guard_arms=False
+    )
+
+    # 4. Raise both arms (strongly weighting the near side) to shield the face
+    hand_l = energy.arm_l_verts[energy.rest[energy.arm_l_verts, 0] > 0.145]
+    hand_r = energy.arm_r_verts[energy.rest[energy.arm_r_verts, 0] < -0.145]
+    hl = energy.center_of_mass(x, hand_l)
+    hr = energy.center_of_mass(x, hand_r)
+    w_l = 1.0 if lead_side == "left" else 0.45
+    w_r = 1.0 if lead_side == "right" else 0.45
+    shield_loss = -(w_l * (hl[1] - sl[1].detach()) + w_r * (hr[1] - sr[1].detach()))
+
+    # 5. Keep whole-body COM balanced over feet so Boop cowers without tipping over
+    com_loss = goal_com_over_feet(x, energy)
+
+    return (
+        fear * (w_evade * evade_loss + w_duck * duck_loss + w_shield * shield_loss + w_turn * turn_loss)
+        + w_com * com_loss
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -229,9 +293,11 @@ class AdjointReflexController:
         step_size: float = 0.30,
         activation_decay: float = 0.02,
         modal_basis: tuple[torch.Tensor, torch.Tensor] | None = None,
+        rest_shape: RestShape | None = None,
     ) -> None:
         self.energy = energy
         self.motor = motor
+        self.rest_shape = motor.rest_shape if rest_shape is None else rest_shape
         self.n_modes = int(n_modes)
         self.lookahead_tau = float(lookahead_tau)
         self.step_size = float(step_size)
@@ -307,8 +373,16 @@ class AdjointReflexController:
 
         # 3. Exact nonlinear muscle sensitivity via ONE PyTorch autograd backward pass!
         a_req = activation.detach().clone().requires_grad_(True)
-        dm_a = self.motor.compute_dm_inv(a_req)
-        _, grad_x_el = self.energy.elastic_energy_and_grad(x.detach(), dm_a)
+        if self.rest_shape is not None:
+            dm_a, vol_a = self.motor.compose_with_rest_shape(a_req, self.rest_shape)
+            _, grad_x_el = self.energy.elastic_energy_and_grad(
+                x.detach(),
+                dm_a.to(device=x.device, dtype=x.dtype),
+                vol_a.to(device=x.device, dtype=x.dtype),
+            )
+        else:
+            dm_a = self.motor.compute_dm_inv(a_req)
+            _, grad_x_el = self.energy.elastic_energy_and_grad(x.detach(), dm_a)
         adj_inner = (lam.detach() * grad_x_el).sum()
         (d_inner_da,) = torch.autograd.grad(adj_inner, a_req)
         grad_a = -d_inner_da.detach()
@@ -355,13 +429,23 @@ class AdjointReflexController:
             self.motor.min_activation, self.motor.max_activation
         )
 
-        gov = self.motor.step_governed(
-            a_prop,
-            x.detach(),
-            self.energy.elastic_energy,
-            dt,
-            power_budget_w=power_budget_w,
-        )
+        if self.rest_shape is not None:
+            gov = self.motor.step_rest_shape(
+                a_prop,
+                x.detach(),
+                self.energy.elastic_energy,
+                dt,
+                rest_shape=self.rest_shape,
+                power_budget_w=power_budget_w,
+            )
+        else:
+            gov = self.motor.step_governed(
+                a_prop,
+                x.detach(),
+                self.energy.elastic_energy,
+                dt,
+                power_budget_w=power_budget_w,
+            )
         return ReflexStepInfo(
             goal_value=g_val,
             grad_activation=grad_a,
