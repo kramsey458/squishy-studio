@@ -4,14 +4,25 @@
  * compressor, so the master volume and the mute apply. Boop's own hits keep their contact sounds.
  *
  * - launch: the Sling's band (a soft low thwip) or the Spring Cannon (a short thump);
- * - break: a barrier gives way (a noise crunch tuned by its material);
+ * - break: a barrier gives way (a crunch of its material over a short low thump);
  * - bell: the bell rings (two soft partials that fade in about a second);
  * - ko: a knock-out (two falling tones); pop: a limb pop (one quick pop);
  * - clear: the stage is cleared (two rising notes).
+ *
+ * On the Range these sounds are in front: Boop's contact sounds pass a gate (one landing thump,
+ * at most two fading bounces, client/src/range_logic.js RangeContactGate) and the air is low.
+ * Each sound takes a slot of the engine's budget (SoundSynth.claimStart), so the starts of a
+ * second stay countable and the contacts give way to them.
  */
 
-const LEVEL = 0.22;
-const BREAK_TONE = Object.freeze({ glass: 3200, cardboard: 700, wood: 1100, brick: 520 });
+const LEVEL = 0.42;
+// The crunch of each material: the band of its noise (Hz), its length (s), its Q, and the thump under it
+const BREAK = Object.freeze({
+  glass: { f: 3400, dur: 0.3, q: 0.9, thump: 0.55, ping: [4300, 3700] },
+  cardboard: { f: 650, dur: 0.2, q: 1.3, thump: 0.8 },
+  wood: { f: 1250, dur: 0.18, q: 1.6, thump: 0.9, crack: 2600 },
+  brick: { f: 480, dur: 0.32, q: 0.8, thump: 1.0 },
+});
 
 export class RangeSound {
   /** @param {any} audio  the page's AudioManager (client/src/audio.js) */
@@ -27,11 +38,13 @@ export class RangeSound {
     return { ctx: a.ctx, out: a.synth.compressor || a.synth.masterGain || a.ctx.destination };
   }
 
-  /** At most one sound of a kind in ``gap`` seconds. */
+  /** At most one sound of a kind in ``gap`` seconds. A sound that starts takes a slot of the budget. */
   _gate(kind, gap) {
     const now = performance.now() / 1000;
     if (now - (this._last.get(kind) ?? -1e9) < gap) return false;
     this._last.set(kind, now);
+    const a = this.audio;
+    if (a?.ctx && a.synth?.claimStart) a.synth.claimStart(`range_${kind}`, a.ctx.currentTime);
     return true;
   }
 
@@ -99,12 +112,16 @@ export class RangeSound {
 
   breakBarrier(mat) {
     const b = this._bus();
-    if (!b || !this._gate("break", 0.15)) return;
+    if (!b || !this._gate("break", 0.12)) return;
     const t = b.ctx.currentTime;
-    const f = BREAK_TONE[mat] ?? 800;
-    this._noiseHit(b, t, f, 1.1, 0.26, LEVEL * 0.9);
-    this._noiseHit(b, t + 0.03, f * 0.55, 1.4, 0.18, LEVEL * 0.45);
-    if (mat === "glass") this._tone(b, t, 4200, 3600, 0.25, LEVEL * 0.12);
+    const m = BREAK[mat] || BREAK.brick;
+    // The low thump: the barrier's mass giving way
+    this._tone(b, t, 110, 42, 0.2, LEVEL * m.thump);
+    // The crunch of the material: a bright attack, then a lower body
+    this._noiseHit(b, t, m.f, m.q, m.dur, LEVEL * 1.1);
+    this._noiseHit(b, t + 0.025, m.f * 0.5, m.q * 1.2, m.dur * 0.7, LEVEL * 0.55);
+    if (m.crack) this._noiseHit(b, t, m.crack, 4.0, 0.05, LEVEL * 0.6);
+    if (m.ping) this._tone(b, t + 0.01, m.ping[0], m.ping[1], 0.28, LEVEL * 0.14);
   }
 
   bell(strength) {

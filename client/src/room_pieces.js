@@ -1,0 +1,417 @@
+/**
+ * The pieces of the room builder in the 3D view (docs/PROTOCOL.md section 11).
+ *
+ * Each piece is drawn with the outline of its contact shape (a 2D capsule or
+ * a circle, server/room_build.py) through the full depth of the room. So what
+ * the player sees is what Boop hits. Looks:
+ *
+ * - plank: warm wood
+ * - spikes: a dark board with steel spikes on both faces
+ * - pad: coral rubber that squashes when something hits it
+ * - peg: a brass rod with a cap at the front
+ * - fan: a dark blower with turning rotors and soft air lines along its jet
+ *
+ * No text and no numbers in the play space (docs/GAME.md). A selected piece
+ * gets a blue outline and round handles.
+ */
+import * as THREE from "../vendor/three/three.module.min.js";
+import { FALLBACK_KINDS, handlePoints } from "./room_build_logic.js";
+
+const PARTY_PLANE_TAG = 0x10000000;
+const PIECE_PLANE_BASE = 256;
+const FAN_RANGE = 2.6; // m: the jet length of server/room_build.py
+const STREAKS_PER_FAN = 10;
+const SPIKE_ALONG_M = 0.07;
+const SPIKE_ACROSS_M = 0.14;
+
+/** The piece id of an impact party code, or -1 (a piece is the room plane 256 + id). */
+export function pieceIdOfParty(code) {
+  if (((code >>> 0) & 0xf0000000) >>> 0 !== PARTY_PLANE_TAG) return -1;
+  const plane = code & 0xffff;
+  return plane >= PIECE_PLANE_BASE ? plane - PIECE_PLANE_BASE : -1;
+}
+
+/** The 2D outline of a capsule of half length hl and radius r (a stadium), in the piece frame. */
+function stadiumShape(hl, r) {
+  const s = new THREE.Shape();
+  s.moveTo(-hl, -r);
+  s.lineTo(hl, -r);
+  s.absarc(hl, 0, r, -Math.PI / 2, Math.PI / 2, false);
+  s.lineTo(-hl, r);
+  s.absarc(-hl, 0, r, Math.PI / 2, (3 * Math.PI) / 2, false);
+  return s;
+}
+
+/** A capsule slab through the depth, centred on the origin (x along the piece, y across, z depth). */
+function slabGeometry(hl, r, depth) {
+  const geo = new THREE.ExtrudeGeometry(stadiumShape(Math.max(1e-4, hl), r), {
+    depth,
+    bevelEnabled: false,
+    curveSegments: 6,
+  });
+  geo.translate(0, 0, -depth * 0.5);
+  return geo;
+}
+
+export class RoomPieces {
+  /**
+   * @param {THREE.Scene} scene3
+   */
+  constructor(scene3) {
+    this.group = new THREE.Group();
+    this.group.name = "room-pieces";
+    scene3.add(this.group);
+    this.zMin = -0.8;
+    this.zMax = 0.8;
+    /** @type {Map<number, any>} id -> entry */
+    this.entries = new Map();
+    this.kinds = FALLBACK_KINDS;
+    this.selectedId = -1;
+    this.hoverId = -1;
+    this.time = 0;
+
+    this.mats = {
+      wood: new THREE.MeshStandardMaterial({ color: 0xc99560, roughness: 0.72, metalness: 0.0 }),
+      board: new THREE.MeshStandardMaterial({ color: 0x3f4a5c, roughness: 0.6, metalness: 0.15 }),
+      steel: new THREE.MeshStandardMaterial({ color: 0xdfe6ef, roughness: 0.28, metalness: 0.75 }),
+      rubber: new THREE.MeshStandardMaterial({ color: 0xff6b5e, roughness: 0.5, metalness: 0.0 }),
+      rubberTop: new THREE.MeshStandardMaterial({ color: 0xffb0a4, roughness: 0.45, metalness: 0.0 }),
+      brass: new THREE.MeshStandardMaterial({ color: 0xc9a046, roughness: 0.32, metalness: 0.8 }),
+      fanBody: new THREE.MeshStandardMaterial({ color: 0x2b3442, roughness: 0.55, metalness: 0.25 }),
+      fanBlade: new THREE.MeshStandardMaterial({ color: 0x9fb3c8, roughness: 0.4, metalness: 0.35 }),
+      air: new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false }),
+      select: new THREE.LineBasicMaterial({ color: 0x2563eb, depthTest: true }),
+      hover: new THREE.LineBasicMaterial({ color: 0x60a5fa, transparent: true, opacity: 0.8 }),
+      handle: new THREE.MeshBasicMaterial({ color: 0x2563eb }),
+      handleRing: new THREE.MeshBasicMaterial({ color: 0xffffff }),
+      ghost: new THREE.MeshBasicMaterial({ color: 0x3b82f6, transparent: true, opacity: 0.38, depthWrite: false }),
+      ghostBad: new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.3, depthWrite: false }),
+    };
+    this.geos = {
+      spike: new THREE.ConeGeometry(0.016, 0.05, 6),
+      handle: new THREE.SphereGeometry(0.034, 14, 10),
+      handleRing: new THREE.SphereGeometry(0.046, 14, 10),
+      blade: new THREE.BoxGeometry(0.11, 0.012, 0.03),
+    };
+    this.geos.spike.translate(0, 0.025, 0);
+
+    this.handles = new THREE.Group();
+    this.handles.visible = false;
+    this.group.add(this.handles);
+    this.aimLine = new THREE.Line(new THREE.BufferGeometry(), this.mats.select);
+    this.aimLine.visible = false;
+    this.group.add(this.aimLine);
+
+    this.ghost = null;
+    this.ghostKey = "";
+  }
+
+  /** The depth of the room (the pieces go through it). */
+  setDepth(zMin, zMax) {
+    if (zMin === this.zMin && zMax === this.zMax) return;
+    this.zMin = zMin;
+    this.zMax = zMax;
+    for (const e of this.entries.values()) this._dropEntry(e);
+    this.entries.clear();
+    this._lastPieces = null;
+  }
+
+  /** The z of the front faces (the pointer works on this plane). */
+  get frontZ() {
+    return this.zMax - 0.012;
+  }
+
+  /**
+   * Show the pieces of SCENE.pieces.
+   * @param {any[]} pieces
+   * @param {Record<string, any>} [kinds] SCENE.room.kinds
+   */
+  sync(pieces, kinds) {
+    if (kinds) this.kinds = kinds;
+    const seen = new Set();
+    for (const p of pieces || []) {
+      if (!p || typeof p.id !== "number") continue;
+      seen.add(p.id);
+      const key = `${p.kind}|${p.pos[0]}|${p.pos[1]}|${p.angle}|${p.length}|${p.on}`;
+      const old = this.entries.get(p.id);
+      if (old && old.key === key) continue;
+      if (old) this._dropEntry(old);
+      const e = this._makeEntry(p);
+      e.key = key;
+      this.entries.set(p.id, e);
+    }
+    for (const [id, e] of this.entries) {
+      if (!seen.has(id)) {
+        this._dropEntry(e);
+        this.entries.delete(id);
+      }
+    }
+    this._refreshMarks();
+  }
+
+  _depth() {
+    return Math.max(0.1, this.zMax - this.zMin - 0.02);
+  }
+
+  /** Build the meshes of one piece. */
+  _makeEntry(p, ghostMat = null) {
+    const spec = this.kinds[p.kind] || FALLBACK_KINDS[p.kind] || FALLBACK_KINDS.plank;
+    const r = spec.r;
+    const hl = Math.max(0, (p.length || 0) * 0.5);
+    const depth = this._depth();
+    const root = new THREE.Group();
+    root.position.set(p.pos[0], p.pos[1], (this.zMin + this.zMax) * 0.5);
+    root.rotation.z = p.angle || 0;
+    const owned = [];
+    const own = (g) => {
+      owned.push(g);
+      return g;
+    };
+    const mesh = (geo, mat, cast = true) => {
+      const m = new THREE.Mesh(geo, ghostMat || mat);
+      m.castShadow = cast && !ghostMat;
+      m.receiveShadow = !ghostMat;
+      return m;
+    };
+    let body = null;
+    const e = { id: p.id, piece: p, root, owned, body, squash: 0, rotors: [], streaks: null, outline: null };
+
+    if (p.kind === "peg") {
+      const g = own(new THREE.CylinderGeometry(r, r, depth, 18));
+      g.rotateX(Math.PI / 2);
+      body = mesh(g, this.mats.brass);
+      root.add(body);
+      if (!ghostMat) {
+        const cap = mesh(own(new THREE.CylinderGeometry(r * 1.7, r * 1.7, 0.02, 20).rotateX(Math.PI / 2)), this.mats.brass);
+        cap.position.z = depth * 0.5;
+        root.add(cap);
+      }
+    } else if (p.kind === "fan") {
+      body = mesh(own(slabGeometry(hl, r, depth)), this.mats.fanBody);
+      root.add(body);
+      if (!ghostMat) {
+        // Rotors across the depth on the blowing face (+y in the piece frame).
+        const n = Math.max(2, Math.round(depth / 0.4));
+        for (let i = 0; i < n; i++) {
+          const z = -depth * 0.5 + (depth * (i + 0.5)) / n;
+          const rotor = new THREE.Group();
+          rotor.position.set(0, r + 0.006, z);
+          for (let k = 0; k < 3; k++) {
+            const blade = new THREE.Mesh(this.geos.blade, this.mats.fanBlade);
+            blade.rotation.y = (k * 2 * Math.PI) / 3;
+            blade.position.set(Math.cos((k * 2 * Math.PI) / 3) * 0.04, 0, -Math.sin((k * 2 * Math.PI) / 3) * 0.04);
+            rotor.add(blade);
+          }
+          root.add(rotor);
+          e.rotors.push(rotor);
+        }
+        // Air lines along the jet: short segments that drift out and fade.
+        const pos = new Float32Array(STREAKS_PER_FAN * 6);
+        const g = own(new THREE.BufferGeometry());
+        g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+        const lines = new THREE.LineSegments(g, this.mats.air);
+        lines.frustumCulled = false;
+        root.add(lines);
+        e.streaks = {
+          pos,
+          geo: g,
+          seeds: Array.from({ length: STREAKS_PER_FAN }, (_, i) => ({
+            t: (i / STREAKS_PER_FAN + 0.37 * i) % 1,
+            lat: ((i * 0.618) % 1) - 0.5,
+            z: -depth * 0.5 + depth * ((i * 0.381 + 0.2) % 1),
+          })),
+          r,
+        };
+      }
+    } else {
+      const mat = p.kind === "pad" ? this.mats.rubber : p.kind === "spikes" ? this.mats.board : this.mats.wood;
+      body = mesh(own(slabGeometry(hl, r, depth)), mat);
+      root.add(body);
+      if (!ghostMat && p.kind === "pad") {
+        // A light top skin on the face that throws (both faces throw, the top reads as "bouncy").
+        const top = mesh(own(new THREE.BoxGeometry(hl * 2, 0.006, depth)), this.mats.rubberTop, false);
+        top.position.y = r - 0.002;
+        body.add(top);
+      }
+      if (!ghostMat && p.kind === "spikes") {
+        const along = Math.max(1, Math.floor((hl * 2) / SPIKE_ALONG_M));
+        const across = Math.max(1, Math.floor(depth / SPIKE_ACROSS_M));
+        const count = along * across * 2;
+        const inst = new THREE.InstancedMesh(this.geos.spike, this.mats.steel, count);
+        inst.castShadow = true;
+        const m4 = new THREE.Matrix4();
+        const q = new THREE.Quaternion();
+        const up = new THREE.Quaternion();
+        const down = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
+        const s = new THREE.Vector3(1, 1, 1);
+        const v = new THREE.Vector3();
+        let k = 0;
+        for (let side = 0; side < 2; side++) {
+          q.copy(side === 0 ? up : down);
+          for (let i = 0; i < along; i++) {
+            const x = -hl + (hl * 2 * (i + 0.5)) / along;
+            for (let j = 0; j < across; j++) {
+              const z = -depth * 0.5 + (depth * (j + 0.5)) / across + (i % 2 ? SPIKE_ACROSS_M * 0.25 : 0);
+              v.set(x, side === 0 ? r - 0.004 : -r + 0.004, Math.min(depth * 0.5 - 0.01, z));
+              m4.compose(v, q, s);
+              inst.setMatrixAt(k++, m4);
+            }
+          }
+        }
+        inst.instanceMatrix.needsUpdate = true;
+        body.add(inst);
+      }
+    }
+    e.body = body;
+    if (p.on === false && !ghostMat) root.visible = false;
+    this.group.add(root);
+    return e;
+  }
+
+  _dropEntry(e) {
+    this.group.remove(e.root);
+    if (e.outline) e.outline.geometry.dispose();
+    for (const g of e.owned) g.dispose();
+    e.root.traverse((o) => {
+      if (o.isInstancedMesh) o.dispose();
+    });
+  }
+
+  /** Blue outline on the selected piece, light blue on the piece under the pointer, and the handles. */
+  setSelected(id) {
+    if (id === this.selectedId) return;
+    this.selectedId = id;
+    this._refreshMarks();
+  }
+
+  setHover(id) {
+    if (id === this.hoverId) return;
+    this.hoverId = id;
+    this._refreshMarks();
+  }
+
+  _refreshMarks() {
+    for (const e of this.entries.values()) {
+      const want = e.id === this.selectedId ? "select" : e.id === this.hoverId ? "hover" : "";
+      if ((e.outlineKind || "") === want) continue;
+      if (e.outline) {
+        e.root.remove(e.outline);
+        e.outline.geometry.dispose();
+        e.outline = null;
+      }
+      e.outlineKind = want;
+      if (want && e.body) {
+        const edges = new THREE.EdgesGeometry(e.body.geometry, 30);
+        e.outline = new THREE.LineSegments(edges, want === "select" ? this.mats.select : this.mats.hover);
+        e.outline.scale.copy(e.body.scale);
+        e.root.add(e.outline);
+      }
+    }
+    // Handles of the selected piece, at the front plane (in front of the faces).
+    while (this.handles.children.length) this.handles.remove(this.handles.children[0]);
+    this.aimLine.visible = false;
+    const sel = this.entries.get(this.selectedId);
+    if (!sel) {
+      this.handles.visible = false;
+      return;
+    }
+    const hp = handlePoints(sel.piece);
+    const z = this.zMax + 0.01;
+    hp.forEach((h) => {
+      if (!h) return;
+      const ring = new THREE.Mesh(this.geos.handleRing, this.mats.handleRing);
+      ring.position.set(h[0], h[1], z - 0.004);
+      const dot = new THREE.Mesh(this.geos.handle, this.mats.handle);
+      dot.position.set(h[0], h[1], z);
+      this.handles.add(ring, dot);
+    });
+    if (sel.piece.kind === "fan" && hp[1]) {
+      const g = this.aimLine.geometry;
+      g.setAttribute(
+        "position",
+        new THREE.BufferAttribute(new Float32Array([sel.piece.pos[0], sel.piece.pos[1], z, hp[1][0], hp[1][1], z]), 3)
+      );
+      g.attributes.position.needsUpdate = true;
+      g.computeBoundingSphere();
+      this.aimLine.visible = true;
+    }
+    this.handles.visible = true;
+  }
+
+  /**
+   * The piece the player is about to place (null: none).
+   * @param {null | {kind:string, pos:number[], angle:number, length:number}} spec
+   * @param {boolean} [ok=true]
+   */
+  setGhost(spec, ok = true) {
+    const key = spec ? `${spec.kind}|${spec.pos[0]}|${spec.pos[1]}|${spec.angle}|${spec.length}|${ok}` : "";
+    if (key === this.ghostKey) return;
+    this.ghostKey = key;
+    if (this.ghost) {
+      this._dropEntry(this.ghost);
+      this.ghost = null;
+    }
+    if (spec) {
+      this.ghost = this._makeEntry({ ...spec, id: -1, on: true }, ok ? this.mats.ghost : this.mats.ghostBad);
+      this.ghost.root.renderOrder = 5;
+    }
+  }
+
+  /** A hit on a piece: a pad squashes (bigger hits squash more). */
+  onImpact(pid, magnitude) {
+    const e = this.entries.get(pid);
+    if (!e || e.piece.kind !== "pad") return;
+    e.squash = Math.min(1, Math.max(e.squash, 0.25 + Math.min(0.75, (magnitude || 0) * 0.4)));
+  }
+
+  /**
+   * Per frame: rotors turn, air lines drift, squashed pads spring back.
+   * @param {number} dt seconds
+   */
+  update(dt) {
+    const d = Math.min(0.1, Math.max(0, dt || 0));
+    this.time += d;
+    for (const e of this.entries.values()) {
+      if (e.squash > 0 && e.body) {
+        e.squash = Math.max(0, e.squash - d * 4.5);
+        // Squash across the face and spread a little along it (no snap: a smooth spring back).
+        const s = e.squash * e.squash;
+        e.body.scale.set(1 + s * 0.08, 1 - s * 0.38, 1);
+        if (e.outline) e.outline.scale.copy(e.body.scale);
+      }
+      if (e.rotors.length) {
+        for (const rot of e.rotors) rot.rotation.y += d * 26;
+      }
+      if (e.streaks && e.root.visible) this._driftStreaks(e, d);
+    }
+  }
+
+  _driftStreaks(e, d) {
+    const st = e.streaks;
+    const pos = st.pos;
+    for (let i = 0; i < st.seeds.length; i++) {
+      const sd = st.seeds[i];
+      sd.t += d * 0.55;
+      if (sd.t > 1) sd.t -= 1;
+      const y0 = st.r + 0.02 + sd.t * FAN_RANGE;
+      const len = 0.16 + 0.12 * (1 - sd.t);
+      const width = 0.16 + sd.t * FAN_RANGE * 0.12;
+      const x = sd.lat * width * 1.4;
+      const o = i * 6;
+      pos[o] = x;
+      pos[o + 1] = y0;
+      pos[o + 2] = sd.z;
+      pos[o + 3] = x;
+      pos[o + 4] = y0 + len;
+      pos[o + 5] = sd.z;
+    }
+    st.geo.attributes.position.needsUpdate = true;
+  }
+
+  dispose() {
+    for (const e of this.entries.values()) this._dropEntry(e);
+    this.entries.clear();
+    if (this.ghost) this._dropEntry(this.ghost);
+    this.group.parent?.remove(this.group);
+  }
+}

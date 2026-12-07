@@ -1,7 +1,7 @@
 """The Range's progression (docs/RANGE.md sections 5 and 7): the kit, the clears, the pay.
 
 Pure module. No I/O, no clock, no randomness. ``server/range_world.py`` reads the
-kit in real units (``boosts``), ``server/economy.py`` holds a ``RangeProgress`` in
+kit in real units (``boosts``), ``server/range_wallet.py`` holds a ``RangeProgress`` in
 the save, pays a run with ``settle`` and sells the kit with ``can_buy``.
 
 1. ``KIT``: what money buys. Each row is a ladder of tiers with a value in real
@@ -79,7 +79,7 @@ SHARE_MIN = 0.4
 VOID_RUN_M = 2.0  # a run shorter than this pays nothing
 REPEAT_FAIL_SHARE = 0.5  # a failed run on a cleared stage pays this part of its repeat prize
 
-# Fills: what is inside Boop. Slice 1 has air only (server/economy.py reads this table).
+# Fills: what is inside Boop. Slice 1 has air only.
 FILLS: dict[str, dict[str, Any]] = {
     "air": {"name": "Air", "mass": 1.0, "opens": 0},
 }
@@ -273,7 +273,7 @@ def run_pay(record: Mapping[str, Any], clears_before: int) -> RunPay:
 
 
 # ---------------------------------------------------------------------------
-# The player's progress (kept in the economy's save)
+# The player's progress (kept in the wallet's save, server/range_wallet.py)
 # ---------------------------------------------------------------------------
 
 
@@ -289,7 +289,7 @@ class RangeProgress:
 
     @property
     def walls(self) -> int:
-        """Stages cleared in order from the first (the next one is open). The economy reads this name."""
+        """Stages cleared in order from the first (the next one is open). The wallet reads this name."""
         n = 0
         for row in rl.LEVELS:
             if self.cleared.get(row["key"], 0) <= 0:
@@ -379,7 +379,7 @@ class RangeProgress:
         return out
 
     def payload(self, money: float) -> dict[str, Any]:
-        """``SCENE.economy.range``: the kit, the stages, the next two buys."""
+        """Part of ``SCENE.range.wallet``: the kit, the stages, the next two buys."""
         lvs = kit_levels(self.levels, self.walls)
         kit = []
         for key, row in KIT.items():

@@ -1,7 +1,7 @@
-"""A scripted player for the force economy tests and measurements.
+"""A scripted player for the stand-in tests and measurements.
 
 It drives ``ServerCore`` with the same INPUT and COMMAND bytes that the browser
-sends: grab and fling, poke, tap a toy at Boop, buy. Test commands are used
+sends: grab and fling, poke, tap a toy at Boop. Test commands are used
 only to read where Boop's parts are (``test_vertex_set``), never to apply force,
 except where a test says so.
 """
@@ -150,18 +150,12 @@ class Player:
     # -- actions --------------------------------------------------------
 
     def grab_fling(self, part: str, delta: tuple[float, float, float], ticks: int = 6) -> None:
-        """Grab ``part``, drag it by ``delta`` metres in ``ticks`` ticks, let go.
-
-        The drag stops 0.2 m inside the walls, as a player's drag does (Boop cannot be
-        dragged through a wall). In a narrow room the same gesture is shorter.
-        """
+        """Grab ``part``, drag it by ``delta`` metres in ``ticks`` ticks, let go."""
         v, p = self.part_vertex(part)
         self.send_input(p, buttons=BTN_ACT, tool=0, pick_vertex=v)
         self.tick(2)
         f = self.fwd
-        lo = np.asarray(self.core.caps.room_min, dtype=np.float64) + 0.2
-        hi = np.asarray(self.core.caps.room_max, dtype=np.float64) - 0.2
-        dl = np.clip(p + np.asarray(delta, dtype=np.float64), lo, hi) - p
+        dl = np.asarray(delta, dtype=np.float64)
         dl = dl - f * float(np.dot(dl, f))  # stay on the drag plane
         for k in range(1, ticks + 1):
             self.send_input(p + dl * (k / ticks), buttons=BTN_ACT, tool=0)
@@ -208,12 +202,3 @@ class Player:
         self.tick(1)
         self.send_input(np.asarray(point, dtype=np.float64), buttons=0, tool=tool)
         self.tick(1)
-
-    # -- money ----------------------------------------------------------
-
-    @property
-    def money_cents(self) -> int:
-        return int(self.core.economy.ledger.balance_cents)
-
-    def earned_between(self, t0: float, t1: float) -> float:
-        return sum(ev.magnitude for t, ev in self.rewards if t0 <= t < t1)

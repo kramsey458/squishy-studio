@@ -100,10 +100,14 @@ def main(argv=None) -> int:
         return 0
     benchenv.note_baseline()                      # before this process makes its CUDA context
     log(f"gpu before: {bench.gpu_line()}")
-    with benchenv.HostLoad() as host, benchenv.BenchFlag(f"sweep {name}", active=False) as flag:
+    # A timed sweep holds runs/BENCH_ACTIVE from its first moment, also while it waits: the trainer
+    # yields to that file. A sweep that measures no frame time may run beside the trainer.
+    with benchenv.HostLoad() as host, benchenv.BenchFlag(f"sweep {name}", active=args.require_clean) as flag,             benchenv.UntimedFlag(f"sweep {name}", active=not args.require_clean):
         time.sleep(5.0)                           # the first readings of the host CPU
         if args.require_clean or args.yield_gpu:
-            report = benchenv.wait_until_clean(host=host, timeout=args.wait_clean, log=log)
+            report = benchenv.wait_until_clean(host=host, timeout=args.wait_clean, log=log,
+                                               share_with_training=not args.require_clean,
+                                               flag=flag if args.require_clean else None)
             if not report["clean"]:
                 log(f"not clean after {report['waited']} s: {'; '.join(report['reasons'])}")
                 return NOT_CLEAN

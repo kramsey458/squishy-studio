@@ -59,8 +59,15 @@ def test_grids():
             assert config["mesh"].startswith(("boop", "cache:"))
             assert settings.poisson_ratio == 0.4 and settings.density == 1000.0
             assert settings.dat and settings.predictor_gravity and settings.cuda_graph and settings.reuse_contacts
-            if config["test"] == "T3" and name != "literal":    # the decided launch speed, for every candidate
+            if name in ("m1speed", "m1speedtimes"):             # the ladder of M1 item D: from the M0 cap up
+                assert config["scene"]["speed"] in grids.M1_SPEEDS and min(grids.M1_SPEEDS) == 8.5
+            elif name in ("m1guardspeed", "m1guardspeedtimes", "m1rangespeed"):  # the ladder with the guards, and above
+                assert config["scene"]["speed"] in grids.M1_GUARD_SPEEDS
+                assert set(grids.M1_SPEEDS) < set(grids.M1_GUARD_SPEEDS)
+            elif config["test"] == "T3" and name != "literal":  # the decided launch speed, for every candidate
                 assert config["scene"]["speed"] == pytest.approx(8.5)
+            if name in ("m1rooms", "m1roomtimes"):
+                assert tuple(config["scene"]["room"]) in grids.M1_ROOMS
             if name == "literal":                               # 0.85 x the setting's own formula v_max
                 assert config["scene"]["speed"] == pytest.approx(0.85 * settings.v_max) and settings.v_max > 10.0
     assert bench.PRESETS == {"jelly": 25e3, "gummy": 80e3, "rubber": 200e3, "dough": 400e3}
@@ -527,6 +534,26 @@ def test_linked_settings_follow_an_axis_and_slow_settings_are_dropped():
     assert bench.physics_key(a) != bench.physics_key(a.with_(query_radius=0.01))
 
 
+def test_a_late_setting_at_its_default_changes_no_key():
+    # A result on disk keeps its key when a setting comes later (SimSettings.keyed).
+    from physics.sim import LATE_SETTINGS, SimSettings
+
+    base = SimSettings()
+    assert "tet_dat" in LATE_SETTINGS and "tet_dat" not in base.keyed() and "tet_dat" in base.to_dict()
+    assert all(name not in base.keyed() for name in LATE_SETTINGS)
+    fast = SimSettings(predictor_rounds=48, predictor_progress=True)
+    assert fast.keyed()["predictor_rounds"] == 48 and fast.keyed()["predictor_progress"] is True
+    assert fast.v_max > base.v_max                                    # more rounds, more travel in a substep
+    late = base.with_(tet_dat=True)
+    assert late.keyed()["tet_dat"] is True
+    assert late.key() != base.key() and bench.physics_key(late) != bench.physics_key(base)
+    config = bench.make_config("T1", settings={"iterations": 10})
+    assert bench.config_key(config) == bench.config_key(bench.make_config("T1", settings={"iterations": 10,
+                                                                                           "tet_dat": False}))
+    assert bench.config_key(config) != bench.config_key(bench.make_config("T1", settings={"iterations": 10,
+                                                                                           "tet_dat": True}))
+
+
 def test_near_and_far_pairs():
     """A crossing of surface neighbours is a fold. A crossing of far triangles got past DAT."""
     # A strip of 5 triangles along x, and one triangle far away.
@@ -540,3 +567,21 @@ def test_near_and_far_pairs():
     assert bench.near_far_pairs(pairs, faces, edges, 10) == {"near": 3, "far": 1}
     assert bench.near_far_pairs(pairs[3:], faces, edges, 10) == {"near": 0, "far": 1}
     assert bench.near_far_pairs(np.empty((0, 2)), faces, edges, 10) == {"near": 0, "far": 0}
+
+
+def test_guards_of_the_game_settings(monkeypatch):
+    """The game runs with no guard until the timed gate runs are in. SQUISHY_GUARDS turns them on for a trial."""
+    from physics import game_settings as G
+
+    monkeypatch.delenv(G.GUARDS_ENV, raising=False)
+    base = G.solver_settings("jelly")
+    assert G.GUARDS == "none" and not base.hard_room and not base.tet_dat
+    monkeypatch.setenv(G.GUARDS_ENV, "guard")
+    guarded = G.solver_settings("jelly")
+    assert guarded.hard_room and guarded.tet_dat
+    assert guarded.keyed() != base.keyed()                          # a guarded run has its own result key
+    only_room = G.solver_settings("jelly", tet_dat=False)             # a change of the caller wins
+    assert only_room.hard_room and not only_room.tet_dat
+    monkeypatch.setenv(G.GUARDS_ENV, "no such guard")
+    with pytest.raises(KeyError):
+        G.solver_settings("jelly")

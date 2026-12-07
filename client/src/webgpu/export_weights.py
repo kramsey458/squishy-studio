@@ -217,6 +217,7 @@ def build_mesh_bundle(
     else:
         perm = np.arange(n_verts, dtype=np.int64)
         inv_perm = perm.copy()
+        tet_order = np.arange(len(tets_orig), dtype=np.int64)
 
     corners = rest[tets]  # (T, 4, 3)
     dm = np.transpose(corners[:, 1:] - corners[:, :1], (0, 2, 1))  # (T, 3, 3)
@@ -284,14 +285,51 @@ def build_mesh_bundle(
     boop_meta = json.loads(json_path.read_text(encoding="utf-8")) if json_path and json_path.is_file() else {}
     part_names = list(boop_meta.get("part_names", ["head", "torso", "pelvis", "arm_l", "arm_r", "leg_l", "leg_r"]))
     if "tet_part" in data:
-        tet_part = np.ascontiguousarray(data["tet_part"], dtype=np.int64)
+        tet_part_orig = np.ascontiguousarray(data["tet_part"], dtype=np.int64)
+        tet_part_morton = np.ascontiguousarray(tet_part_orig[tet_order], dtype=np.uint32)
         votes = np.zeros((n_verts, len(part_names)), dtype=np.float32)
         for col in range(4):
-            np.add.at(votes, (tets_orig[:, col], tet_part), 1.0)
+            np.add.at(votes, (tets_orig[:, col], tet_part_orig), 1.0)
         vert_part_orig = votes.argmax(axis=1).astype(np.uint8)
         surf_part_compact = vert_part_orig[surf_vert_ids_orig].astype(np.uint8)
     else:
+        tet_part_orig = np.zeros(len(tets_orig), dtype=np.int64)
+        tet_part_morton = np.zeros(len(tets_orig), dtype=np.uint32)
         surf_part_compact = np.zeros(len(surf_vert_ids_orig), dtype=np.uint8)
+
+    part_masses = [
+        float(tet_vol[tet_part_morton == pi].sum() * np.float64(density))
+        for pi in range(len(part_names))
+    ]
+
+    # Canonical limb bones (seam centroid -> extremity centroid, Morton vertex indices)
+    limb_bones: dict[str, dict[str, Any]] = {}
+    vsets = boop_meta.get("vertex_sets", {})
+    if "tet_part" in data and vsets:
+        part_vert_sets = {
+            part_names[pi]: set(np.unique(tets_orig[tet_part_orig == pi]).tolist())
+            for pi in range(len(part_names))
+        }
+        bone_specs = (
+            ("arm_l", "torso", "hand_l"),
+            ("arm_r", "torso", "hand_r"),
+            ("leg_l", "pelvis", "foot_l"),
+            ("leg_r", "pelvis", "foot_r"),
+        )
+        for limb, parent, tip_key in bone_specs:
+            if limb in part_vert_sets and parent in part_vert_sets and tip_key in vsets:
+                seam_orig = sorted(part_vert_sets[limb] & part_vert_sets[parent])
+                tip_orig = sorted(int(v) for v in vsets[tip_key])
+                if seam_orig and tip_orig:
+                    p_root = rest_orig[seam_orig].mean(axis=0, dtype=np.float64)
+                    p_tip = rest_orig[tip_orig].mean(axis=0, dtype=np.float64)
+                    limb_bones[limb] = {
+                        "part": limb,
+                        "parent": parent,
+                        "root_verts_morton": [int(inv_perm[v]) for v in seam_orig],
+                        "tip_verts_morton": [int(inv_perm[v]) for v in tip_orig],
+                        "rest_length": float(np.linalg.norm(p_tip - p_root)),
+                    }
 
     anchors_morton = []
     if "anchors" in boop_meta:
@@ -310,6 +348,7 @@ def build_mesh_bundle(
         "inv_perm": inv_perm.astype(np.uint32),
         "rest": rest,
         "tets": tets_np,
+        "tet_part": tet_part_morton,
         "tet_dm_inv": tet_dm_inv,
         "tet_vol": tet_vol,
         "vertex_mass": vertex_mass,
@@ -325,6 +364,8 @@ def build_mesh_bundle(
         "surf_rest_compact": surf_rest_compact,
         "surf_part_compact": surf_part_compact,
         "part_names": part_names,
+        "part_masses": part_masses,
+        "limb_bones": limb_bones,
         "anchors": anchors_morton,
         "mu": float(mu),
         "lam": float(lam),
@@ -548,6 +589,7 @@ def write_bundle(out_dir: Path, checkpoint_path: Path, mesh_path: Path, *, with_
     mesh_arrays = {
         "rest": boop["rest"],
         "tets": boop["tets"],
+        "tet_part": boop["tet_part"],
         "tet_dm_inv": boop["tet_dm_inv"],
         "tet_vol": boop["tet_vol"],
         "vertex_mass": boop["vertex_mass"],
@@ -599,6 +641,8 @@ def write_bundle(out_dir: Path, checkpoint_path: Path, mesh_path: Path, *, with_
         "dt": 1.0 / 300.0,
         "gravity": 9.81,
         "part_names": boop["part_names"],
+        "part_masses": boop["part_masses"],
+        "limb_bones": boop["limb_bones"],
         "anchors": boop["anchors"],
         "arrays": arrays_meta,
     }

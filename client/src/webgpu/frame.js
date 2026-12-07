@@ -54,7 +54,9 @@ export class MovingFrame {
     const datGamma = config.datGamma ?? 0.85;
     const refreshSpeed = (datGamma * queryRadius) / (2.0 * dt);
     const cull = Math.max(COLLIDER_CULL_RADIUS, bodyRadius + queryRadius);
-    const speedCap = (cull - bodyRadius) / dt;
+    const speedCap = config.frameSpeedCap !== undefined
+      ? config.frameSpeedCap
+      : (cull - bodyRadius) / dt;
     return new MovingFrame({
       dt,
       dampingRate: config.dampingRate ?? 0.0,

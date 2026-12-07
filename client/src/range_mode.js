@@ -13,16 +13,23 @@
  *   zooms or pans on its own (client/src/range_logic.js).
  * - No text over the play space: the stage name, the launchers and the materials sit in a strip
  *   at the top edge; the card shows only after the run.
+ * - The wallet: the Range carries all pay (the play room pays nothing). The server's wallet
+ *   (SCENE.range.wallet, server/range_wallet.py) pays each run; the money pill, the motes and the
+ *   side log come from client/src/range_money.js. The browser keeps the save (SAVE_KEY) and sends
+ *   it back with range_restore once per page load.
  * - Hooks: window.__squishyRange (tests and the proofs).
  */
 
 import { EVENT_TYPE } from "./protocol.js";
+import { mountMoneyPill, mountMotes, mountSideLog } from "./range_money.js";
 import { RangeView } from "./range_view.js";
 import { RangeSound } from "./range_sound.js";
 import {
   AIM,
   FOLLOW,
   FollowCamera,
+  RANGE_SOUND,
+  RangeContactGate,
   aimFromDrag,
   cameraDistance,
   cardModel,
@@ -44,6 +51,32 @@ const MATERIALS = Object.freeze([
   { id: 3, name: "Dough" },
 ]);
 const GEAR_OF = Object.freeze({ helmet: "range_gear_head", kneepads: "range_gear_legs", chestpad: "range_gear_body" });
+const SAVE_KEY = "squishy_range_v1"; // the wallet's save blob and the records (docs/PROTOCOL.md section 10.7)
+
+function storage() {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function readSave() {
+  try {
+    const v = JSON.parse(storage()?.getItem(SAVE_KEY) || "null");
+    return v && typeof v === "object" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSave(v) {
+  try {
+    storage()?.setItem(SAVE_KEY, JSON.stringify(v));
+  } catch {
+    // private window or full storage: the Range plays on with no save
+  }
+}
 
 const CSS = `
 body.rg-on .ramp-strip,body.rg-on #first-play-guide,body.rg-on #tool-hint-pill,body.rg-on .econ-pops,
@@ -103,12 +136,13 @@ function btn(text, cls = "rg-btn", id = "") {
 }
 
 /**
- * @param {{connection: any, state: any, scene: any, hud: any, canvas: HTMLCanvasElement, audio?: any}} deps
+ * @param {{connection: any, state: any, scene: any, hud: any, canvas: HTMLCanvasElement, audio?: any, roomBuild?: any}} deps
  */
-export function mountRange({ connection, state, scene, canvas, audio }) {
+export function mountRange({ connection, state, scene, canvas, audio, roomBuild }) {
   const view = new RangeView(scene);
   const cam = new FollowCamera();
   const sound = new RangeSound(audio);
+  const contactGate = new RangeContactGate(); // Boop's contact sounds on the Range (RANGE_SOUND)
   const runEndListeners = new Set();
 
   const s = {
@@ -125,9 +159,10 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
     bestGoal: {},
     lastRun: null,
     lastRunId: -1,
-    eco: null,
-    ecoLast: null,
+    wallet: null, // SCENE.range.wallet
     money: 0,
+    paidFor: -1, // the run whose pay went to the pill
+    restoreChecked: false,
     preset: 1,
     rigX: 0,
     intro: null, // {t0, skipped, captured}
@@ -218,6 +253,27 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
   const fade = el("canvas", "rg-fade");
   fade.hidden = true;
   document.body.append(fade, enterBtn, strip, drawer, card);
+
+  // The money: the pill in the strip, motes from Boop to it, the log under it (client/src/range_money.js)
+  const pill = mountMoneyPill(strip);
+  pill.el.id = "range-money";
+  pill.set(0);
+  const motes = mountMotes({ target: () => pill.el, onLand: (big) => landPay(big) });
+  const sideLog = mountSideLog(document.body, {
+    place: () => {
+      const r = pill.el.getBoundingClientRect();
+      return { right: Math.max(8, window.innerWidth - r.right), top: r.bottom + 6 };
+    },
+  });
+  sideLog.show(false);
+  let pillPending = false;
+  function landPay(big) {
+    if (pillPending) {
+      pillPending = false;
+      pill.set(s.money);
+    }
+    pill.pulse(big);
+  }
 
   function send(payload) {
     return connection.sendCommand(payload).catch(() => {});
@@ -416,23 +472,36 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
     s.hello = hello.range;
     view.configure(hello);
     s.framesKey = "";
+    // The save of this browser, once per page load (a reconnect keeps the server's wallet)
+    if (!s.restoreChecked) {
+      s.restoreChecked = true;
+      const save = readSave();
+      if (save) {
+        send({
+          cmd: "range_restore",
+          best: save.best && typeof save.best === "object" ? save.best : {},
+          best_goal: save.best_goal && typeof save.best_goal === "object" ? save.best_goal : {},
+          ...(save.wallet && typeof save.wallet === "object" ? { wallet: save.wallet } : {}),
+        });
+      }
+    }
   };
 
   const origScene = connection.onScene;
   connection.onScene = (msg) => {
     origScene?.(msg);
     if (typeof msg?.settings?.preset === "number") s.preset = msg.settings.preset;
-    if (msg?.economy) {
-      if (msg.economy.range) {
-        s.eco = msg.economy.range;
-        s.ecoLast = msg.economy.range.last || null;
-      }
-      if (Number.isFinite(msg.economy.money_cents)) s.money = msg.economy.money_cents;
-    }
     const r = msg?.range;
     if (!r) {
       if (!card.hidden) renderCard();
       return;
+    }
+    if (r.wallet) {
+      s.wallet = r.wallet;
+      const before = s.money;
+      s.money = Number(r.wallet.money_cents) || 0;
+      if (s.money < before || !pillPending) pill.set(s.money);
+      writeSave({ wallet: r.wallet.save, best: r.best || {}, best_goal: r.best_goal || {} });
     }
     const wasOn = s.on;
     const prevPhase = s.phase;
@@ -448,9 +517,15 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
     s.met = r.met || [];
     s.bestGoal = r.best_goal || {};
     if (Number.isFinite(r.rig_x)) s.rigX = r.rig_x;
+    contactGate.setPhase(s.phase, performance.now() / 1000);
     const newLevel = s.on && (s.level !== prevLevel || !wasOn || s.builtLevel !== s.level);
     if (s.on !== wasOn) {
       document.body.classList.toggle("rg-on", s.on);
+      if (s.on) roomBuild?.exit?.(); // the Build tray belongs to the room
+      if (audio) {
+        audio.contactGate = s.on ? (c) => contactGate.admit(c, performance.now() / 1000) : null;
+        audio.airScale = s.on ? RANGE_SOUND.airScale : 1.0;
+      }
       view.setOn(s.on);
       setOverride(s.on);
       if (!s.on) {
@@ -488,13 +563,15 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
       s.launchedAt = performance.now();
     }
     if (s.phase !== "flight" && s.hold) s.hold = false;
-    view.setGoals(stageBest(), s.broken, s.met);
+    // A barrier breaks once, from the SCENE or the hit event, whichever comes first
+    for (const it of view.setGoals(stageBest(), s.broken, s.met, s.vel)) sound.breakBarrier(it.mat);
     if (r.last_run && r.last_run.id !== s.lastRunId) {
       s.lastRunId = r.last_run.id;
       s.lastRun = r.last_run;
       const l = r.last_run.launch || {};
       s.ghost = { angleDeg: Number(l.angle_deg) || 30, pull: Number(l.pull) || 0, result: r.last_run.result };
       if (r.last_run.result === "clear") sound.clear();
+      payRun(r.last_run);
       for (const cb of runEndListeners) {
         try {
           cb(JSON.parse(JSON.stringify(r.last_run)));
@@ -519,9 +596,9 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
       const pid = Math.round(v[0]);
       const met = v[1] > 0.5;
       const it = view.items.get(pid);
-      view.hitGoal(pid, Number(v[2]) || 0, met, s.vel);
+      const broke = view.hitGoal(pid, Number(v[2]) || 0, met, s.vel);
       if (it?.kind === "target") sound.bell(Number(ev.magnitude) || 0.5);
-      else if (it?.kind === "barrier" && met) sound.breakBarrier(it.mat);
+      else if (broke) sound.breakBarrier(it.mat);
     } else if (ev.a === EV.GAVE) {
       const part = Math.round(v[0]);
       if (v[1] > 0.5) {
@@ -544,6 +621,24 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
     }
   };
 
+  // ---- The pay -----------------------------------------------------------------
+  /** A run's pay flows from Boop to the pill as motes; the log at the side gets a line. */
+  function payRun(run) {
+    const pay = run?.pay;
+    if (!pay || run.id === s.paidFor) return;
+    s.paidFor = run.id;
+    const cents = Number(pay.total_cents) || 0;
+    if (cents <= 0) return;
+    const first = (pay.lines || []).some((x) => x.kind === "first");
+    const kind = (pay.lines || [])[0]?.kind || "test";
+    sideLog.add({ cents, word: kind === "first" ? "first clear" : kind === "clear" ? "clear" : "test pay", tag: `Stage ${Number(run.level_index) + 1}` });
+    const from = screenOf(s.com[0], s.com[1]);
+    pillPending = true;
+    // The pill counts up as the first mote lands (or now, when there is no mote)
+    pill.set(Math.max(0, s.money - cents));
+    if (!motes.send(from, cents, first)) landPay(first);
+  }
+
   // ---- The card ----------------------------------------------------------------
   function showCard(on) {
     if (!on) {
@@ -560,8 +655,8 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
   function cardNow() {
     return cardModel({
       run: s.lastRun,
-      eco: s.eco,
-      last: s.ecoLast,
+      eco: s.wallet,
+      last: s.wallet?.last || null,
       moneyCents: s.money,
       levelIdx: s.level,
       levelsOpen: s.levelsOpen,
@@ -586,7 +681,7 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
         left.appendChild(el("small", "", b.detail));
         bb.append(left, el("span", "price", dollars(b.price * 100)));
         bb.disabled = !b.ok;
-        bb.addEventListener("click", () => send({ cmd: "buy", range: b.key }));
+        bb.addEventListener("click", () => send({ cmd: "range_buy", key: b.key }));
         cardBuys.appendChild(bb);
       });
     }
@@ -620,6 +715,7 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
     layout();
     enterBtn.hidden = s.on || !s.hello;
     strip.hidden = !s.on;
+    sideLog.show(s.on);
     const row = levelRow();
     if (row) {
       stageName.textContent = `Stage ${s.level + 1} of ${levelCount()} · ${row.name}`;
@@ -638,7 +734,7 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
 
   function renderDrawer() {
     drawer.textContent = "";
-    const eco = s.eco?.levels || [];
+    const eco = s.wallet?.levels || [];
     for (let i = 0; i < Math.min(levelCount(), s.levelsOpen); i++) {
       const row = levelRow(i);
       const done = Number(eco[i]?.cleared || 0) > 0;
@@ -1017,6 +1113,9 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
           : { line: cardLine.textContent, pay: payAmt.textContent, buys: [...cardBuys.children].map((b) => b.textContent), next: !nextBtn.hidden },
         lastRun: s.lastRun ? JSON.parse(JSON.stringify(s.lastRun)) : null,
         money: s.money,
+        pill: pill.el.textContent,
+        debris: view.debrisLive(),
+        breaks: view.breaks || 0,
         boopPx: boopHeightPx(),
         boopScalePx: boopScalePx(),
         restH: s.restH || 0,
@@ -1073,6 +1172,11 @@ export function mountRange({ connection, state, scene, canvas, audio }) {
       let bin = "";
       for (let i = 0; i < u.length; i += 0x8000) bin += String.fromCharCode(...u.subarray(i, i + 0x8000));
       return btoa(bin);
+    },
+    /** Test hook: the sound engine's one-shot starts [{t, kind}] (t in the audio clock) and the clock now. */
+    soundStarts() {
+      const log = audio?.synth?.startLog || [];
+      return { now: audio?.ctx ? audio.ctx.currentTime : 0, log: log.map((e) => ({ t: e.t, kind: e.kind })) };
     },
     stopSampling() {
       s.sampling = false;

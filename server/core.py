@@ -33,7 +33,6 @@ from .backend import (
     ValidatedInput,
 )
 from .cmdlog import CommandLogWriter, StructuredLogger, entry_to_wire_bytes, load_cmdlog
-from .economy import ECONOMY_COMMANDS, Economy
 from .range_world import RANGE_COMMANDS
 from .room_build import BUILD_COMMANDS
 from .protocol import (
@@ -43,7 +42,6 @@ from .protocol import (
     DEFAULT_RECORDS,
     EV_IMPACT,
     EV_PROP_IMPACT,
-    EV_UNLOCK,
     MAX_CLIENT_MSG_BYTES,
     MAX_VERTEX_ATTR_HZ,
     MIN_INPUT_BYTES,
@@ -65,7 +63,6 @@ from .protocol import (
     SNAP_FLAG_ROLLBACK,
     SNAP_FLAG_U16_POS,
     STATS_HZ,
-    TIER1_TOOL_IDS,
     CommandMsg,
     EventRecord,
     InputMsg,
@@ -86,7 +83,8 @@ from .protocol import (
     unpack_input,
 )
 
-# Command-type tools whose execution requires the matching tool id to be unlocked (§2.9)
+# Command-type tools that need the matching tool id in the backend's capabilities (§2.9).
+# The play room locks nothing (docs/MVP.md): a tool is refused only when the backend has no such tool.
 _COMMAND_TOOL_GATE: dict[tuple[str, str | None], int] = {
     ("set_gravity", "flip"): 7,
     ("set_gravity", "zero"): 8,
@@ -108,15 +106,12 @@ _NORMAL_COMMANDS = frozenset({
     "clear_tools",
     "second_body",
     "set_reflexes",  # body reflexes switch (docs/PROTOCOL.md §7)
-    "set_sandbox",
-    "restore_unlocks",
-    "buy",  # force economy (docs/GAME.md)
-    "restore_economy",  # force economy (docs/GAME.md)
+    "set_sandbox",  # accepted with no effect: every tool is open (docs/PROTOCOL.md §2.9)
+    "restore_unlocks",  # accepted with no effect: every tool is open (docs/PROTOCOL.md §2.9)
     "set_debug",
     "resync",
     "client_stats",
-}) | BUILD_COMMANDS  # the room builder (docs/PROTOCOL.md section 11)
-_NORMAL_COMMANDS = _NORMAL_COMMANDS | RANGE_COMMANDS  # the Range (docs/PROTOCOL.md section 10)
+}) | BUILD_COMMANDS | RANGE_COMMANDS  # the room builder (section 11) and the Range (section 10) of docs/PROTOCOL.md
 
 _TEST_COMMANDS = frozenset({
     "test_seed",
@@ -211,30 +206,12 @@ class ServerCore:
         self.shutdown_requested: bool = False
         self.is_busy: bool = False
 
-        # Shell-owned session settings & progression
-        self.sandbox: bool = False
+        # Shell-owned session settings. The play room pays no money and locks nothing
+        # (docs/MVP.md): every tool, prop and material of the backend is open from the start.
         self.debug: bool = False
         self.metrics_every: int = 0
-        self.unlocked_tools: list[int] = sorted(TIER1_TOOL_IDS & self.caps.tool_ids)
-        self._unlocks_restored: bool = False
-        # Force economy: money from measured physics buys more tools (server/economy.py)
-        # The ramp (server/ramp.py) reads the backend's limits; a physical upgrade is on
-        # sale only when the backend can apply it (``set_boosts``) and never passes the limits.
-        offers = set(getattr(backend, "ramp_offers", ()) or ())
-        if self.caps.tearing != "none":
-            offers.add("tearing")
-        self.economy = Economy(
-            self.caps.tools,
-            topology_fn=backend.get_topology,
-            report_fn=getattr(backend, "force_report", None),
-            limits=self.caps.limits_dict(),
-            boosts=tuple(getattr(backend, "BOOSTS", ())) if hasattr(backend, "set_boosts") else (),
-            offers=offers,
-        )
+        self.unlocked_tools: list[int] = sorted(self.caps.tool_ids)
         self._prev_buttons: int = 0
-        # Count of the player's acts: button presses and releases, and commands to the
-        # physics. The economy pays Boop's bounces after an act less (docs/GAME.md §2).
-        self.act_seq: int = 0
 
         # Inbound message queue drained at the start of every tick
         self._queued: collections.deque[_QueuedClientMsg] = collections.deque()
@@ -356,6 +333,7 @@ class ServerCore:
             "impact_min": self.caps.impact_min,
             "test_commands": bool(self.config.test_commands),
             **({"charged_throw": self.caps.charged_throw} if self.caps.charged_throw else {}),
+            # The Range: stages, launchers, parts and measures (docs/PROTOCOL.md section 10)
             **({"range": self.backend.range_hello()} if hasattr(self.backend, "range_hello") else {}),
         }
 
@@ -366,7 +344,6 @@ class ServerCore:
             "gravity_mode": str(scene.gravity_mode),
             "time_scale": float(scene.time_scale),
             "reflexes": bool(scene.reflexes),
-            "sandbox": bool(self.sandbox),
             "debug": bool(self.debug),
         }
 
@@ -379,24 +356,16 @@ class ServerCore:
             "props": list(sc.props),
             "unlocked_tools": list(self.unlocked_tools),
             "sticky_surfaces": list(sc.sticky_surfaces),
-            "economy": self.economy.scene_payload(self.unlocked_tools, self.sandbox),
         }
         if sc.mood:
             payload["mood"] = list(sc.mood)
-        if hasattr(self.backend, "range_scene"):
-            payload["range"] = self.backend.range_scene()
         if sc.room is not None:  # the room builder (docs/PROTOCOL.md section 11)
             payload["room"] = dict(sc.room)
         if sc.pieces is not None:
             payload["pieces"] = list(sc.pieces)
+        if hasattr(self.backend, "range_scene"):  # the Range and its wallet (docs/PROTOCOL.md section 10)
+            payload["range"] = self.backend.range_scene()
         return payload
-
-    def _push_boosts(self) -> None:
-        """Give the ramp's boosts to the backend. It clamps each to its own limits."""
-        self.economy.boosts_dirty = False
-        setter = getattr(self.backend, "set_boosts", None)
-        if setter is not None:
-            setter(self.economy.boosts())
 
     def build_ready_burst(self) -> list[bytes]:
         """Connect-ready sequence (§1.6 step 3): STATUS ready, SCENE, TOPOLOGY, VERTEX_ATTR."""
@@ -675,9 +644,7 @@ class ServerCore:
             self._sim_time_acc = max(0.0, self._sim_time_acc - consumed)
             self.sim_time += consumed
 
-        # 3. Step physics backend (first the ramp's boosts, when a purchase or a restore changed them)
-        if self.economy.boosts_dirty:
-            self._push_boosts()
+        # 3. Step physics backend
         busy_cb = self._make_busy_cb()
         out = self.backend.step(n_substeps, step_dt, cur_frame, self.sim_time, busy_cb=busy_cb)
 
@@ -747,39 +714,11 @@ class ServerCore:
         #    followed by SNAPSHOT via 1-slot mailbox.
         reliable.extend(pending_replies)
 
-        # 6. Deduplicate impact events per (a, b) per tick and enforce impact_min (§2.4),
-        #    then the force economy pays for the measured physics of this tick (docs/GAME.md)
+        # 6. Deduplicate impact events per (a, b) per tick and enforce impact_min (§2.4)
         events = self._dedup_events(cmd_events + list(out.events))
         set_seq = getattr(self.backend, "set_last_input_seq", None)
         if set_seq is not None:
             set_seq(self.last_input_seq)
-        econ = self.economy.on_tick(
-            out,
-            events,
-            frame=cur_frame,
-            sim_time=self.sim_time,
-            dt=n_substeps * step_dt,
-            gravity=scene_after.gravity,
-            time_scale=time_scale,
-            parts=scene_after.parts,
-            input_seq=self.last_input_seq,
-            # The Range pays by its run record only (docs/RANGE.md section 7): no room pay for its hits
-            sandbox=self.sandbox or bool(getattr(self.backend, "range_active", False)),
-            act_seq=self.act_seq,
-            unlocked=self.unlocked_tools,
-        )
-        events.extend(econ.events)
-        cmd_scene_dirty = cmd_scene_dirty or econ.scene_dirty
-        # A mode that ends in a run (the Range) gives one record of measures (PROTOCOL.md §9.6)
-        take_run = getattr(self.backend, "take_run_record", None)
-        if take_run is not None:
-            record = take_run()
-            if record is not None:
-                run = self.economy.on_run(
-                    record, sim_time=self.sim_time, act_seq=self.act_seq, sandbox=self.sandbox, unlocked=self.unlocked_tools
-                )
-                events.extend(run.events)
-                cmd_scene_dirty = cmd_scene_dirty or run.scene_dirty
 
         if cmd_scene_dirty or out.scene_changed:
             reliable.append(pack_json(MSG_SCENE, self.scene_payload(scene_after)))
@@ -904,11 +843,7 @@ class ServerCore:
         return self._latest_pick
 
     def _is_tool_allowed(self, tool_id: int) -> bool:
-        if tool_id not in self.caps.tool_ids:
-            return False
-        if self.sandbox:
-            return True
-        return tool_id in self.unlocked_tools
+        return tool_id in self.caps.tool_ids
 
     def _apply_single_input(self, inp: InputMsg, *, tick_frame: int) -> None:
         self.last_input_seq = max(self.last_input_seq, inp.seq)
@@ -924,8 +859,6 @@ class ServerCore:
             act_released=bool((prev & BTN_ACT) and not (cur & BTN_ACT)),
             cancel_pressed=bool((cur & BTN_CANCEL) and not (prev & BTN_CANCEL)),
         )
-        if edges.act_pressed or edges.act_released or edges.cancel_pressed:
-            self.act_seq += 1
         v_inp = ValidatedInput(
             seq=inp.seq,
             client_ms=inp.client_ms,
@@ -1065,38 +998,10 @@ class ServerCore:
             self._logger.log("client_stats", frame=reply_frame, **self._last_client_stats)
             return self._pack_reply(seq, ok=True, frame=reply_frame), extra, flags
 
-        if cmd == "set_sandbox":
-            self.sandbox = bool(payload.get("on", False))
-            flags["scene"] = True
+        if cmd in ("set_sandbox", "restore_unlocks"):
+            # Older clients and the WebGPU page's hub send these. Every tool is open
+            # already, so they change nothing (docs/PROTOCOL.md §2.9).
             return self._pack_reply(seq, ok=True, frame=reply_frame), extra, flags
-
-        if cmd == "restore_unlocks":
-            if not self._unlocks_restored:
-                tools_raw = payload.get("tools", [])
-                if not isinstance(tools_raw, list):
-                    return (
-                        self._pack_reply(seq, ok=False, frame=reply_frame, error="range"),
-                        extra,
-                        flags,
-                    )
-                # Union with the current list: a tool bought or restored by the economy stays
-                valid: set[int] = set(TIER1_TOOL_IDS & self.caps.tool_ids) | set(self.unlocked_tools)
-                for item in tools_raw:
-                    if isinstance(item, int) and not isinstance(item, bool) and item in self.caps.tool_ids:
-                        valid.add(item)
-                self.unlocked_tools = sorted(valid)
-                self._unlocks_restored = True
-                flags["scene"] = True
-            return self._pack_reply(seq, ok=True, frame=reply_frame), extra, flags
-
-        if cmd in ECONOMY_COMMANDS:  # buy, restore_economy (docs/PROTOCOL.md §6)
-            res = self.economy.handle_command(cmd, payload, self.unlocked_tools)
-            if res.unlocked is not None:
-                self.unlocked_tools = [t for t in res.unlocked if t in self.caps.tool_ids]
-            flags["scene"] = res.scene_dirty
-            flags["events"] = list(res.events)
-            reply = self._pack_reply(seq, ok=res.ok, frame=reply_frame, error=res.error, result=res.result)
-            return reply, extra, flags
 
         if cmd == "test_pause":
             self.paused = bool(payload.get("on", True))
@@ -1127,10 +1032,7 @@ class ServerCore:
                     flags,
                 )
             self.config.seed = seed_val
-            self.sandbox = False
             self.debug = False
-            self.unlocked_tools = sorted(TIER1_TOOL_IDS & self.caps.tool_ids)
-            self.economy.reset()
             self._substep_acc = 0.0
             self.sim_time = 0.0
             self._prev_buttons = 0
@@ -1172,8 +1074,6 @@ class ServerCore:
                 extra,
                 flags,
             )
-        if not cmd.startswith("test_"):
-            self.act_seq += 1  # a command to the physics is an act of the player
 
         flags["scene"] = outcome.scene_changed
         flags["topo"] = outcome.topology_changed

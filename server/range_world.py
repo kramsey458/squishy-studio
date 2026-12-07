@@ -88,6 +88,7 @@ from .backend import CommandOutcome
 from . import range_levels as rl
 from . import range_progress as rp
 from .range_pieces import RangeRig, rows_json
+from .range_wallet import RangeWallet
 from .protocol import EV_RANGE, EventRecord
 
 # ---------------------------------------------------------------------------
@@ -106,6 +107,7 @@ RANGE_RELATIVE_FROM_M = 64.0  # m: beyond this the cluster sums are relative to 
 BODY_SPEED_MAX_MPS = 40.0  # the fastest whole-body speed that passes G4 (45 m/s into the floor leaves 25 tets flipped)
 VERTEX_SPEED_LIMIT_MPS = 60.0  # safety clamp per vertex (spin adds to the body speed)
 ROLLBACK_SPEED_MPS = 80.0  # a vertex faster than this is a runaway (rollback cause 3)
+SPIN_KEEP_RADS = 14.0  # the spin of the whole body that the damping keeps (the room lifted it to 100)
 SPLIT_STEP_M = 0.03  # a fast body near a surface moves at most this far per substep
 SPLIT_FROM_MPS = 21.0  # below this speed (15 m/s x 1.4, the old vertex clamp) nothing changes
 SPLIT_MAX = 8
@@ -243,9 +245,10 @@ RANGE_COMMANDS = frozenset({
     "range_remove",
     "range_clear",
     "range_restore",
+    "range_buy",
 })
 
-# The boosts of the kit that set_boosts gives to the Range (server/range_progress.py)
+# The boosts of the kit in real units (server/range_progress.py boosts, set_kit)
 RANGE_BOOSTS = (*(row["boost"] for row in rp.KIT.values()), *rp.FIXED_BOOSTS, "range_open")
 
 # Room planes that the open range changes: 1 ceiling (open sky, also over the room), 3 right wall (gone).
@@ -358,7 +361,8 @@ class RangeWorld:
         self.last_run: dict[str, Any] | None = None
         self.best: dict[str, float] = {}
         self.runs_done = 0
-        self.kit: dict[str, float] = rp.boosts({}, 0)  # the kit in real units (set_boosts)
+        self.kit: dict[str, float] = rp.boosts({}, 0)  # the kit in real units (set_kit)
+        self.wallet = RangeWallet()  # the one money of the game (server/range_wallet.py)
         self.kit_levels: dict[str, int] = {}  # the test kit (range_kit)
         self.level_idx = 0
         self.launcher = "sling"
@@ -367,7 +371,7 @@ class RangeWorld:
         self.limp = False  # knocked out: no flight pose
         self._t_sub = 0.0  # time of the substeps (the barriers' window)
         self._vcom_prev = np.zeros(3, dtype=np.float64)
-        self._record: dict[str, Any] | None = None  # the run record for the economy (take_run_record)
+        self._record: dict[str, Any] | None = None  # the record of the last run (take_run_record)
         self._void_reset = False
         self._mass_kg = 5.76  # Boop's mass; set from the asset
         self._w_com: np.ndarray | None = None
@@ -583,8 +587,12 @@ class RangeWorld:
                 out[i] = float(rl.TEAR_LIMIT[p]) * (self.gear(p) if p.startswith("leg") else 1.0)
         return out
 
+    def sync_kit(self) -> None:
+        """The wallet's kit (a buy, a restore, a stage cleared). The test hook range_kit sets it in between."""
+        self.set_kit(self.wallet.boosts())
+
     def set_kit(self, boosts: dict[str, float]) -> None:
-        """The economy's kit in real units, clamped to the stand-in's limits."""
+        """A kit in real units, clamped to the stand-in's limits."""
         for k in RANGE_BOOSTS:
             v = boosts.get(k)
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
@@ -1035,16 +1043,23 @@ class RangeWorld:
     # Hooks: per substep
     # ------------------------------------------------------------------
 
-    def vertex_speed_limit(self, speed_cap: float) -> float:
-        """Safety clamp of one vertex: raised in the Range, as before in the room (1.4 x the cap)."""
-        return VERTEX_SPEED_LIMIT_MPS if self.on else speed_cap * 1.40
+    # The Range keeps its own measured limits (docs/worklog/opus-range.md). The room's lifted
+    # limits (server/limits.py, 400 m/s) come in as ``room`` and never change a Range launch.
 
-    def rollback_speed(self, speed_cap: float) -> float:
-        return ROLLBACK_SPEED_MPS if self.on else speed_cap * 2.5
+    def vertex_speed_limit(self, room: float) -> float:
+        """Safety clamp of one vertex: the Range's own, else the room's."""
+        return VERTEX_SPEED_LIMIT_MPS if self.on else room
 
-    def test_speed_cap(self, speed_cap: float) -> float:
-        """Cap of test_launch and test_place (docs/PROTOCOL.md section 3.2 and 9)."""
-        return BODY_SPEED_MAX_MPS if self.on else speed_cap
+    def rollback_speed(self, room: float) -> float:
+        return ROLLBACK_SPEED_MPS if self.on else room
+
+    def test_speed_cap(self, room: float) -> float:
+        """Cap of test_launch and test_place (docs/PROTOCOL.md section 3.2 and 10)."""
+        return BODY_SPEED_MAX_MPS if self.on else room
+
+    def spin_limit(self, room: float) -> float:
+        """The whole-body spin that the damping keeps, rad/s: the Range keeps the 14 rad/s it was measured with."""
+        return SPIN_KEEP_RADS if self.on else room
 
     def keep_air(self, dt: float) -> float:
         """Velocity kept per substep by the old uniform air damping; 1 when the real air is on."""
@@ -1171,7 +1186,9 @@ class RangeWorld:
             self._t_sub += dt
             if self._piston is not None:
                 pairs += self._piston_step(pos, vel, dt)
-            counting = self.phase == "flight" and self.run is not None
+            # A run that ended in a knock-out or a pop hits no goal: the barriers stay whole and rigid,
+            # the bell stays quiet (a failed shot reads at once)
+            counting = self.phase == "flight" and self.run is not None and not self.run.gave
             cp, sup, met_now = self.pieces.collide(
                 tb, body, asset, dt, impact_acc, params, grabbed, up_vec, com, v_lim, self._t_sub, counting
             )
@@ -1408,8 +1425,8 @@ class RangeWorld:
             self._finish_run("time", com, vcom)
 
     def _goal_tick(self, run: RunState, com: np.ndarray, ended: list[Any]) -> None:
-        """Hits on the goals that ended this tick under their need (a soft hit)."""
-        for pc in ended:
+        """Hits on the goals that ended this tick under their need (a soft hit). None after a knock-out or a pop."""
+        for pc in [] if run.gave else ended:
             if pc.met:
                 continue
             run.goal_hits += 1
@@ -1580,6 +1597,11 @@ class RangeWorld:
             "goals": goals,
             "point": [float(com[0]), float(com[1]), float(com[2])],
         }
+        # The wallet pays the run (docs/RANGE.md section 7); a cleared stage opens the next and its kit
+        walls_before = self.wallet.walls
+        self.last_run["pay"] = self.wallet.settle(self._record)
+        if self.wallet.walls != walls_before:
+            self.sync_kit()
         self.runs_done += 1
         self.phase = "tally"
         self.hold = False
@@ -1589,7 +1611,7 @@ class RangeWorld:
         self.run = None
 
     def take_run_record(self) -> dict[str, Any] | None:
-        """The record of the run that just ended, once (the economy pays it, PROTOCOL.md §9.6)."""
+        """The record of the run that just ended, once (the wallet has paid it already)."""
         rec = self._record
         self._record = None
         return rec
@@ -1670,6 +1692,7 @@ class RangeWorld:
             "broken": [g.key for g in self.pieces.goals() if g.broken],
             "met": [g.key for g in self.pieces.goals() if g.met],
             "best_goal": {k: round(v, 1) for k, v in self.best_goal.items()},
+            "wallet": self.wallet.payload(),
         }
         if self.run is not None:
             out["run"] = {"id": self.run.run_id, "launcher": self.run.launcher}
@@ -1918,6 +1941,12 @@ class RangeWorld:
                 self.launcher = "sling"
             self.scene_dirty = True
             return True, None, {"kit": self.kit_json()}, False
+        if cmd == "range_buy":
+            ok, err, res = self.wallet.buy(args.get("key"))
+            if not ok:
+                return False, err or "range", res, False
+            self.sync_kit()
+            return True, None, res, False
         if not self.on and cmd not in ("range_restore", "range_place", "range_remove", "range_clear", "range_level"):
             return False, "range", {}, False
         if cmd == "range_hold":
@@ -1990,6 +2019,11 @@ class RangeWorld:
             goals = args.get("best_goal", {})
             if not isinstance(best, dict) or not isinstance(goals, dict):
                 return False, "range", {}, False
+            applied = False
+            if "wallet" in args:  # the saved wallet (server/range_wallet.py), once per server session
+                applied = self.wallet.restore(args.get("wallet"))
+                if applied:
+                    self.sync_kit()
             for k in MEASURES:
                 v = best.get(k)
                 if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) and v >= 0:
@@ -1999,7 +2033,7 @@ class RangeWorld:
                 if str(k).split("/")[0] in keys and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) and v >= 0:
                     self.best_goal[k] = max(self.best_goal.get(k, 0.0), float(v))
             self.scene_dirty = True
-            return True, None, {"restored": True}, False
+            return True, None, {"restored": True, "wallet": applied, "money_cents": self.wallet.cents}, False
         return False, "unknown", {}, False
 
 

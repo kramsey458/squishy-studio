@@ -24,7 +24,10 @@ def grid_centers_extent(X, PRIMS, CENTERS, MAX_EXT_I32,
 
 @triton.jit
 def grid_keys_histogram(CX, CY, CZ, MAX_EXT_I32, KEYS, COUNTS, CELL,
-                        radius, N: tl.constexpr, PAIR_MARGIN: tl.constexpr, B: tl.constexpr):
+                        radius, N: tl.constexpr, PAIR_MARGIN: tl.constexpr, B: tl.constexpr,
+                        L: tl.constexpr = 6):
+    # Squishy Studio (PATCHES.md): the table has (1 << L)^3 cells. Upstream: L = 6.
+    wrap = (1 << L) - 1
     extent = tl.load(MAX_EXT_I32).to(tl.float32, bitcast=True)
     bound = extent if PAIR_MARGIN else extent * 0.5
     cell = (radius + bound) * 1.001 + 1.0e-6
@@ -33,12 +36,25 @@ def grid_keys_histogram(CX, CY, CZ, MAX_EXT_I32, KEYS, COUNTS, CELL,
         tl.store(CELL, cell)
     row = pid * B + tl.arange(0, B)
     m = row < N
-    kx = tl.floor(tl.load(CX + row, m, 0.0) / cell).to(tl.int32) & 63
-    ky = tl.floor(tl.load(CY + row, m, 0.0) / cell).to(tl.int32) & 63
-    kz = tl.floor(tl.load(CZ + row, m, 0.0) / cell).to(tl.int32) & 63
-    key = kx + 64 * ky + 4096 * kz
+    kx = tl.floor(tl.load(CX + row, m, 0.0) / cell).to(tl.int32) & wrap
+    ky = tl.floor(tl.load(CY + row, m, 0.0) / cell).to(tl.int32) & wrap
+    kz = tl.floor(tl.load(CZ + row, m, 0.0) / cell).to(tl.int32) & wrap
+    key = kx + (ky << L) + (kz << (2 * L))
     tl.store(KEYS + row, key, m)
     tl.atomic_add(COUNTS + key, 1, m, sem="relaxed")
+
+
+@triton.jit
+def grid_scatter(KEYS, ENDS, ORDER, N: tl.constexpr, B: tl.constexpr):
+    # Squishy Studio (PATCHES.md): a counting-sort scatter in place of the stable sort. ENDS holds the end of
+    # each cell range (the inclusive prefix sum of the histogram). Each primitive takes the last free place of
+    # its cell, so after this kernel ENDS holds the START of each cell range. The order inside a cell is not
+    # fixed: use it only where no row limit cuts a row.
+    row = tl.program_id(0) * B + tl.arange(0, B)
+    m = row < N
+    key = tl.load(KEYS + row, m, 0)
+    place = tl.atomic_add(ENDS + key, -1, m, sem="relaxed") - 1
+    tl.store(ORDER + place, row, m)
 
 
 @triton.jit
@@ -162,16 +178,19 @@ def triangle_distance(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz, valid):
 
 
 @triton.jit
-def _nearby_ranges(cx, cy, cz, offsets, min_row=0):
+def _nearby_ranges(cx, cy, cz, offsets, min_row=0, L: tl.constexpr = 6):
     # 27 neighbor cells packed into 18 contiguous x-ranges (with wrap-around).
-    start_x = (cx - 1) & 63
+    # Squishy Studio (PATCHES.md): the table has (1 << L)^3 cells. Upstream: L = 6.
+    side = 1 << L
+    wrap = side - 1
+    start_x = (cx - 1) & wrap
     seg = tl.arange(0, 32)
-    y = (cy + (seg // 2 % 3) - 1) & 63
-    z = (cz + (seg // 6) - 1) & 63
-    base = z * 4096 + y * 64
+    y = (cy + (seg // 2 % 3) - 1) & wrap
+    z = (cz + (seg // 6) - 1) & wrap
+    base = (z << (2 * L)) + (y << L)
     even = (seg & 1) == 0
     start = tl.where(even, start_x, 0)
-    end = tl.where(even, tl.minimum(64, start_x + 3), tl.maximum(0, start_x + 3 - 64))
+    end = tl.where(even, tl.minimum(side, start_x + 3), tl.maximum(0, start_x + 3 - side))
     first = tl.load(offsets + base + start, seg < 18, 0)
     last = tl.load(offsets + base + end, seg < 18, 0)
     if min_row is not None:
@@ -230,7 +249,8 @@ def _bound_gap(lo, hi, other_lo, other_hi):
 @triton.jit
 def query_contacts(X, ORDER, KEYS, OFFSETS, VERTICES, COORDS, FILTERS, FILTER_OFFSETS, TARGETS, COUNTS,
                    CELL, radius, epsilon, N: tl.constexpr, CAP: tl.constexpr,
-                   B: tl.constexpr, VERTEX_TRIANGLE: tl.constexpr, USE_FILTER: tl.constexpr):
+                   B: tl.constexpr, VERTEX_TRIANGLE: tl.constexpr, USE_FILTER: tl.constexpr,
+                   L: tl.constexpr = 6):
     row = tl.program_id(0)
     lane = tl.arange(0, B)
     if VERTEX_TRIANGLE:
@@ -243,13 +263,14 @@ def query_contacts(X, ORDER, KEYS, OFFSETS, VERTICES, COORDS, FILTERS, FILTER_OF
     else:
         source = tl.load(ORDER + row)
         key = tl.load(KEYS + source)
-        cx, cy, cz = key & 63, (key >> 6) & 63, (key >> 12) & 63
+        wrap = (1 << L) - 1
+        cx, cy, cz = key & wrap, (key >> L) & wrap, (key >> (2 * L)) & wrap
         a = tl.load(VERTICES + row)
         b = tl.load(VERTICES + N + row)
         p = _packed_point(COORDS, 0, row, True, N)
         q = _packed_point(COORDS, 1, row, True, N)
     # For undirected EE, clamp range lower bounds to row + 1 to skip half of all candidates up front.
-    first, cumulative, total = _nearby_ranges(cx, cy, cz, OFFSETS, 0 if VERTEX_TRIANGLE else row + 1)
+    first, cumulative, total = _nearby_ranges(cx, cy, cz, OFFSETS, 0 if VERTEX_TRIANGLE else row + 1, L)
     count = tl.full((), 0, tl.int32)
     r_aabb_sq = (radius + 1e-6) * (radius + 1e-6)
     for chunk in range(0, total, B):

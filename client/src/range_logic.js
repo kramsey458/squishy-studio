@@ -31,6 +31,18 @@ export const AIM = Object.freeze({
 export const LAUNCHER_FRAC = 0.14; // the launcher sits at this part of the view width from the left
 export const WARM = Object.freeze({ from: 0.5, sparkFrom: 0.75 });
 export const GHOST = Object.freeze({ lengthM: 1.5 });
+/**
+ * A barrier break: 18 to 24 chunks fly on with Boop (client only: they fall and settle, no
+ * physics). ``carry``: the part of Boop's speed that a chunk takes; ``nearHit``: the part of the
+ * chunks that start near the point where Boop went through.
+ */
+export const DEBRIS = Object.freeze({ min: 18, max: 24, pool: 96, carry: [0.55, 0.95], nearHit: 0.6, minSpeed: 3.0 });
+const DEBRIS_SHAPE = Object.freeze({
+  glass: { size: [0.06, 0.17], dims: [1.5, 0.08, 1.0] }, // shards: wide and thin
+  cardboard: { size: [0.09, 0.22], dims: [1.3, 0.12, 1.1] }, // flaps
+  wood: { size: [0.07, 0.2], dims: [2.6, 0.35, 0.45] }, // splinters: long and thin
+  brick: { size: [0.1, 0.17], dims: [1.5, 0.75, 0.8] }, // blocks
+});
 
 export function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -166,6 +178,110 @@ export class FollowCamera {
   }
 }
 
+/**
+ * The Range's sound rule (the owner: crisp, not spammy): Boop's contact sounds of one run are one
+ * landing thump and at most two fading bounces. A contact in the first ``armS`` after the launch
+ * is the launcher's (its own sound covers it). No contact sound at the launcher, while he rolls
+ * and settles, or once the run card is up. The air whoosh plays at ``airScale`` (-14 dB).
+ */
+export const RANGE_SOUND = Object.freeze({
+  firstMinSpeed: 1.5, // m/s: the landing
+  bounceMinSpeed: 2.5, // m/s: a bounce after it
+  gapS: 0.25,
+  maxPerRun: 3,
+  bounceDb: [0, -5, -9],
+  armS: 0.2,
+  airScale: 0.2,
+});
+
+/** The gate of Boop's contact sounds on the Range (AudioManager.contactGate). */
+export class RangeContactGate {
+  constructor() {
+    this.phase = "off";
+    this.n = 0;
+    this.lastT = -1e9;
+    this.flightT = -1e9;
+  }
+
+  /** The Range's phase (SCENE.range.phase) at time ``t`` (s). A new flight starts a new count. */
+  setPhase(phase, t) {
+    if (phase === this.phase) return;
+    if (phase === "flight") {
+      this.n = 0;
+      this.lastT = -1e9;
+      this.flightT = t;
+    }
+    this.phase = phase;
+  }
+
+  /** The dB change of a contact sound ({speed} m/s) at time ``t``, or false: silence. */
+  admit(c, t) {
+    if (this.phase !== "flight" || t - this.flightT < RANGE_SOUND.armS) return false;
+    if (this.n >= RANGE_SOUND.maxPerRun || t - this.lastT < RANGE_SOUND.gapS) return false;
+    const min = this.n === 0 ? RANGE_SOUND.firstMinSpeed : RANGE_SOUND.bounceMinSpeed;
+    if (!(Number(c?.speed) >= min)) return false;
+    const db = RANGE_SOUND.bounceDb[this.n];
+    this.n += 1;
+    this.lastT = t;
+    return db;
+  }
+}
+
+/** Starts of sounds in each whole second and the most in any 1 s window: [{t, kind}] -> report. */
+export function startsPerSecond(log, t0 = 0, windowS = 1.0) {
+  const ts = (log || []).map((e) => Number(e.t) - t0).filter((t) => t >= 0).sort((a, b) => a - b);
+  const bins = [];
+  for (const t of ts) {
+    const k = Math.floor(t);
+    while (bins.length <= k) bins.push(0);
+    bins[k] += 1;
+  }
+  let most = 0;
+  let j = 0;
+  for (let i = 0; i < ts.length; i++) {
+    while (ts[i] - ts[j] >= windowS) j++;
+    most = Math.max(most, i - j + 1);
+  }
+  return { bins, most, total: ts.length };
+}
+
+/**
+ * The chunks of a barrier break. ``mat``: the barrier's material; ``lenM``: its length; ``vel``:
+ * Boop's velocity [x, y] at the break; ``hitT``: where along the barrier he went through (-0.5 at
+ * one end, 0.5 at the other). Returns [{t, size: [x, y, z], v: [x, y, z], w: [x, y, z]}]: ``t``
+ * along the barrier, the size in metres, the velocity (m/s) and the spin (rad/s).
+ */
+export function debrisChunks(mat, lenM, vel, hitT = 0, rnd = Math.random) {
+  const L = Math.max(0.2, Number(lenM) || 1);
+  const n = clamp(Math.round(16 + 1.2 * L), DEBRIS.min, DEBRIS.max);
+  const shape = DEBRIS_SHAPE[mat] || DEBRIS_SHAPE.brick;
+  const vx = Number(vel?.[0]) || 0;
+  const vy = Number(vel?.[1]) || 0;
+  const speed = Math.hypot(vx, vy);
+  const ux = speed > 0.5 ? vx / speed : 1;
+  const uy = speed > 0.5 ? vy / speed : 0;
+  const base = Math.max(DEBRIS.minSpeed, speed);
+  const h = clamp(Number(hitT) || 0, -0.5, 0.5);
+  const near = Math.round(n * DEBRIS.nearHit);
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const s = shape.size[0] + (shape.size[1] - shape.size[0]) * rnd();
+    const carry = DEBRIS.carry[0] + (DEBRIS.carry[1] - DEBRIS.carry[0]) * rnd();
+    const spread = (rnd() - 0.5) * 1.0; // radians about Boop's direction
+    const c = Math.cos(spread);
+    const sn = Math.sin(spread);
+    const sp = base * carry;
+    const t = i < near ? clamp(h + (rnd() - 0.5) * (0.5 / L), -0.5, 0.5) : (i - near + 0.5) / Math.max(1, n - near) - 0.5;
+    out.push({
+      t,
+      size: [s * shape.dims[0], s * shape.dims[1], s * shape.dims[2]],
+      v: [(ux * c - uy * sn) * sp, (ux * sn + uy * c) * sp + 0.8 + 2.2 * rnd(), (rnd() - 0.5) * 2.4],
+      w: [(rnd() - 0.5) * 18, (rnd() - 0.5) * 18, (rnd() - 0.5) * 18],
+    });
+  }
+  return out;
+}
+
 /** The camera's distance for a view of height ``h`` (m) with a vertical field of view (deg). */
 export function cameraDistance(h, fovDeg) {
   return (0.5 * h) / Math.tan((0.5 * fovDeg * Math.PI) / 180);
@@ -270,7 +386,7 @@ export function dollars(cents) {
 
 /**
  * The run card's content.
- * - run: SCENE.range.last_run; eco: SCENE.economy.range; last: SCENE.economy.range_last (the
+ * - run: SCENE.range.last_run; eco: SCENE.range.wallet; last: SCENE.range.wallet.last (the
  *   pay lines of the run); moneyCents: the wallet; levelIdx and levelsOpen from SCENE.range.
  * Returns {tone, line, payCents, buys: [{key, label, price, ok}], next: bool, primary}.
  */

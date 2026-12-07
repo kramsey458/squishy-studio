@@ -1428,6 +1428,8 @@ class RoomBuild:
             "max_width": self.max_w,
             "max_height": self.max_h,
             "max_pieces": MAX_PIECES,
+            # The shapes of the room kinds (half thickness r, length range lo..hi, default d).
+            "kinds": {k: {n: KINDS[k][n] for n in ("r", "lo", "hi", "d")} for k in KINDS if k in ROOM_KINDS},
         }
 
     def pieces_json(self) -> list[dict[str, Any]]:

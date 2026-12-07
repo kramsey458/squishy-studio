@@ -36,7 +36,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .sim import FRAME_DT, SceneSpec, Sim, SimSettings
+from .sim import FRAME_DT, SceneSpec, Sim, SimSettings, make_sim
 
 __all__ = [
     "REFERENCE_DT", "K_REF_START", "K_REF_TOLERANCE", "ONE_FRAME_LIMIT", "STATISTICS_TOLERANCE",
@@ -94,7 +94,7 @@ def run_rollout(scene: SceneSpec, settings: SimSettings, *, frames=None, frame_d
 
     if timer is not None and on_substep is not None:
         raise ValueError("a timed frame cannot be stepped one substep at a time")
-    sim = Sim(scene, settings) if sim is None else sim
+    sim = make_sim(scene, settings) if sim is None else sim
     count = int(round(scene.duration / frame_dt)) if frames is None else int(frames)
     substeps = settings.substeps(frame_dt)
     positions = [sim.positions.clone()]
@@ -269,7 +269,7 @@ def _advance_one_frame(sim: Sim, state: dict, warm_frames: int, frame_dt: float)
 def one_frame_results(scene: SceneSpec, settings: SimSettings, states, *, warm_frames: int = 1,
                       frame_dt: float = FRAME_DT, sim=None) -> np.ndarray:
     """Advance one frame from each state. Returns (S, N, 3) positions."""
-    sim = Sim(scene, settings) if sim is None else sim
+    sim = make_sim(scene, settings) if sim is None else sim
     return np.stack([_advance_one_frame(sim, state, warm_frames, frame_dt) for state in states])
 
 

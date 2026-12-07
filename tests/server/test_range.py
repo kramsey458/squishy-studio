@@ -21,6 +21,7 @@ from range_rig import StageRig  # noqa: E402
 from server import range_levels as rl  # noqa: E402
 from server import range_progress as rp  # noqa: E402
 from server import range_world as RW  # noqa: E402
+from server.range_wallet import RangeWallet  # noqa: E402
 from server.toy_backend import ToyBackend, _tet_signed_volumes  # noqa: E402
 
 DT = 1.0 / 300.0
@@ -246,3 +247,88 @@ def test_stage_selection_and_the_launcher_pick() -> None:
     assert r.cmd("range_kit", {"cannon": 0}).ok
     assert r.rw.launcher == "sling"
     assert not r.cmd("range_level", {"launcher": "cannon"}).ok
+
+
+# ---------------------------------------------------------------------------
+# The wallet: the Range carries all pay; the room pays nothing
+# ---------------------------------------------------------------------------
+
+
+def _rec(level: str, result: str, share: float = 0.5, dist: float = 6.0, launcher: str = "sling") -> dict[str, Any]:
+    return {"level": level, "result": result, "share": share, "launcher": launcher, "measures": {"distance_m": dist}}
+
+
+def test_the_wallet_pays_a_run_and_sells_the_kit() -> None:
+    w = RangeWallet()
+    last = w.settle(_rec("s1", "weak", 0.5))
+    assert last["total_cents"] == 500 and w.cents == 500  # $10 x 0.5
+    assert w.buy("helmet") == (False, "funds", {"range": "helmet", "level": 0, "price": 30.0, "money_cents": 500})
+    w.settle(_rec("s1", "clear", 1.0))
+    assert w.cents == 5500 and w.walls == 1 and w.last["lines"][0]["kind"] == "first"
+    ok, err, res = w.buy("helmet")
+    assert ok and err is None and res["level"] == 1 and w.cents == 2500
+    assert w.boosts()["range_gear_head"] == pytest.approx(1.6)
+    assert not w.buy("nothing")[0]
+    assert w.settle(_rec("s1", "weak", 0.5, dist=1.0))["total_cents"] == 0  # under 2 m: no pay
+
+
+def test_the_wallet_save_comes_back_once_and_loses_nothing() -> None:
+    a = RangeWallet()
+    a.settle(_rec("s1", "clear", 1.0))
+    a.buy("helmet")
+    blob = a.to_json()
+    b = RangeWallet()
+    b.settle(_rec("s1", "weak", 0.5))  # this session earned $5 before the restore
+    assert b.restore(blob)
+    assert b.cents == a.cents + 500 and b.progress.level("helmet") == 1 and b.walls == 1
+    assert not b.restore(blob)  # once per server session
+    c = RangeWallet()
+    for bad in (None, 3, {}, {"format": "squishy-range-wallet"}, {"format": "x", "version": 1}, {"format": "squishy-range-wallet", "version": 1, "cents": -5}):
+        assert not c.restore(bad) or c.cents == 0
+
+
+def test_the_room_pays_nothing_and_the_range_wallet_pays_its_runs() -> None:
+    from economy_sim import Player, make_core
+
+    p = Player(make_core(seed=7))
+    scene = p.core.scene_payload()
+    assert "economy" not in scene and scene["range"]["wallet"]["money_cents"] == 0
+    assert p.command({"cmd": "buy", "tool": 3}).get("ok") is False  # the room sells nothing
+    rig = StageRig()
+    t = rl.LEVELS[0]["tests"]
+    rig.stage(0, t["kit"])
+    run = rig.launch(*t["clear"])
+    assert run["result"] == "clear" and run["pay"]["total_cents"] == 5000
+    wallet = rig.p.core.scene_payload()["range"]["wallet"]
+    assert wallet["money_cents"] == 5000 and wallet["walls_broken"] == 1
+    r = rig.p.command({"cmd": "range_buy", "key": "helmet"})
+    assert r.get("ok", True) is not False and r["result"]["money_cents"] == 2000
+    assert rig.rw.kit["range_gear_head"] == pytest.approx(1.6)
+    r = rig.p.command({"cmd": "range_restore", "best": {}, "best_goal": {}, "wallet": {"format": "squishy-range-wallet", "version": 1, "cents": 99}})
+    assert r["result"]["wallet"] is True and r["result"]["money_cents"] == 2099
+
+
+def test_the_room_limits_never_change_a_range_launch() -> None:
+    from server.limits import BODY_SPIN_SAFETY_RADS, SAFETY_SPEED_MS
+
+    r = _Rig(range_on=False)
+    assert r.rw.vertex_speed_limit(SAFETY_SPEED_MS) == SAFETY_SPEED_MS
+    assert r.rw.spin_limit(BODY_SPIN_SAFETY_RADS) == BODY_SPIN_SAFETY_RADS
+    r.cmd("range", {"on": True})
+    assert r.rw.vertex_speed_limit(SAFETY_SPEED_MS) == RW.VERTEX_SPEED_LIMIT_MPS == 60.0
+    assert r.rw.rollback_speed(SAFETY_SPEED_MS * 1.5) == RW.ROLLBACK_SPEED_MPS == 80.0
+    assert r.rw.spin_limit(BODY_SPIN_SAFETY_RADS) == RW.SPIN_KEEP_RADS == 14.0
+    assert r.rw.test_speed_cap(SAFETY_SPEED_MS) == RW.BODY_SPEED_MAX_MPS == 40.0
+    assert r.tb.capabilities().limits_dict()["range_launch_max_mps"] == 40.0
+
+
+def test_a_knock_out_in_the_launcher_rings_no_bell() -> None:
+    """Stage 3 too hard: the cannon's push knocks Boop out, and his limp flight counts no goal."""
+    rig = StageRig()
+    t = rl.LEVELS[2]["tests"]
+    launcher, pull, ang, hold, change = t["hard"]
+    rig.stage(2, {**t["kit"], **change})
+    run = rig.launch(launcher, pull, ang, hold)
+    assert run["result"] == "ko" and str(run["why"]).endswith("_launch"), (run["result"], run["why"])
+    assert all(not g["met"] and g["hits"] == 0 and g["force_n"] == 0.0 for g in run["goals"]), run["goals"]
+    assert rig.rw.wallet.walls == 0

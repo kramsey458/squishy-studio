@@ -11,7 +11,8 @@
 import { AudioManager, runOfflineAudioRenderTest } from "./audio.js";
 import { ConnectionManager } from "./connection.js";
 import { TOUCH_ORBIT_STORAGE_KEY } from "./controls_logic.js";
-import { mountEconomyHud } from "./economy_hud.js";
+import { mountRoomBuild } from "./room_build.js";
+import { mountRange } from "./range_mode.js";
 import {
   SENSES_STORAGE_KEY,
   createDefaultSensesSettings,
@@ -21,7 +22,6 @@ import { HudController } from "./hud.js";
 import { InputController } from "./input.js";
 import { BoopMind } from "./mind.js";
 import { BTN, EVENT_TYPE } from "./protocol.js";
-import { mountRange } from "./range_mode.js";
 import { StudioScene } from "./scene.js";
 import { ClientState } from "./state.js";
 import { HitVibrationController } from "./touch_haptics.js";
@@ -381,15 +381,10 @@ state.onEvent = (ev, snap) => {
       audio.playMindVoice(voiceCues[i]);
     }
   }
-  if (ev.type === EVENT_TYPE.UNLOCK) {
-    hud.notifyUnlock(ev.a);
-  } else if (ev.type === EVENT_TYPE.ROLLBACK) {
+  if (ev.type === EVENT_TYPE.ROLLBACK) {
     hud.showToast("Physics recovered");
   }
 };
-
-mountEconomyHud({ connection, state, scene: studioScene, hud, audio }); // force economy and its ramp (docs/GAME.md)
-const rangeMode = mountRange({ connection, state, scene: studioScene, hud, canvas, audio }); // the Range (docs/RANGE.md)
 
 inputCtrl = new InputController({
   canvas,
@@ -433,6 +428,11 @@ inputCtrl = new InputController({
     }
   },
 });
+
+// The room builder of the play room: the Build tool, the pieces and the side scroll (docs/PROTOCOL.md section 11).
+const roomBuild = mountRoomBuild({ connection, state, scene: studioScene, hud, input: inputCtrl, audio });
+// The Range: hand-made stunt rigs, the one wallet (docs/RANGE.md)
+const rangeMode = mountRange({ connection, state, scene: studioScene, hud, canvas, audio, roomBuild });
 
 window.addEventListener("resize", () => {
   studioScene.resize();
@@ -632,14 +632,12 @@ window.__squishy = {
       toughness: hud.toughness,
       reflexesOn: hud.reflexesOn,
       touchOrbitOn: hud.touchOrbitOn,
-      sandboxOn: hud.sandboxOn,
       debugOn: hud.debugOn,
       settingsOpen: hud.settingsOpen,
       helpOpen: hud.helpOpen,
       gravityMode: hud.gravityMode,
       timeScale: hud.timeScale,
       secondBodyOn: hud.secondBodyOn,
-      unlockedTools: Array.from(hud.unlockedSet).sort((a, b) => a - b),
       toastText: hud.toastEl && !hud.toastEl.classList.contains("hidden") ? hud.toastEl.textContent : "",
       toolHintText:
         hud.toolHintPill && !hud.toolHintPill.classList.contains("hidden") ? hud.toolHintPill.textContent : "",
@@ -874,6 +872,7 @@ function animate(nowMs) {
       lastVocalMeasure = null;
     }
   }
+  roomBuild.update(nowMs);
   rangeMode.update(nowMs);
   studioScene.render();
   if (aimCtx && aimCanvas) {

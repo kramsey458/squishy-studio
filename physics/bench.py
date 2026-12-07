@@ -46,7 +46,7 @@ from . import reference as R
 from . import scenes as S
 from .meshes import TetMesh, load_boop, load_tet_mesh, tet_ball
 from .paths import cache_dir, repo_root, runs_dir
-from .sim import FRAME_DT, SceneSpec, Sim, SimSettings
+from .sim import FRAME_DT, SceneSpec, SimSettings, make_sim
 
 __all__ = [
     "PRESETS", "GATES", "GRIDS", "make_config", "config_key", "settings_of", "expand_grid", "grid_configs",
@@ -88,6 +88,7 @@ WARM_AFTER_IDLE = 60            # frames run and not timed between the load read
                                 # it then runs 1.4 x slower for its first 28 frames (measured, mode "full")
 TIMED_FRAMES_MIN = 600          # timed frames per test, so p99 does not rest on one or two frames
 RESERVE_FACTOR = 2.0            # section 12 item 1: reserve twice the measured peak
+ENERGY_GAIN_MAX = 0.01          # T3: kinetic energy plus height energy may pass the start value by 1% (round-off)
 IDLE_BEFORE_READING = 1.1       # seconds: nvidia-smi averages its load figure over about a second
 
 # Decision of the orchestrator (docs/STATE.md, 2026-12-06): T3 launches at
@@ -101,7 +102,7 @@ T3_SPEED = S.SPEED_FRACTION * SPEED_TARGET
 # (The velocity that the solver's frame follows is NOT in this list: the
 # reference of a candidate runs in the candidate's frame, so K_ref is verified
 # with it.)
-NOT_PHYSICS = ("grid_row_reserve", "graph_pair_reserve")
+NOT_PHYSICS = ("grid_row_reserve", "graph_pair_reserve", "grid_side", "grid_sort")
 
 # Sensors and the flag of the process that runs the sweep (set_environment).
 _ENVIRONMENT = {"host": None, "flag": None}
@@ -115,7 +116,7 @@ def set_environment(*, host=None, flag=None) -> None:
 
 def physics_key(settings: SimSettings) -> str:
     """A key of the settings that change the result of a rollout."""
-    body = {k: v for k, v in settings.to_dict().items() if k not in NOT_PHYSICS}
+    body = {k: v for k, v in settings.keyed().items() if k not in NOT_PHYSICS}
     return hashlib.sha1(json.dumps(_canonical(body), sort_keys=True).encode()).hexdigest()[:12]
 
 
@@ -164,10 +165,12 @@ def config_key(config: dict) -> str:
     default left out give the same key.
     """
     settings = settings_of(config)
-    body = {"test": config["test"].upper(), "mesh": config["mesh"], "settings": settings.to_dict(),
+    body = {"test": config["test"].upper(), "mesh": config["mesh"], "settings": settings.keyed(),
             "scene": config.get("scene", {}), "states": config.get("states", DEFAULT_STATES)}
     if config.get("mode", "full") != "full":
         body["mode"] = config["mode"]
+    if "sim_p99_max_ms" in config:
+        body["sim_p99_max_ms"] = config["sim_p99_max_ms"]
     digest = hashlib.sha1(json.dumps(_canonical(body), sort_keys=True).encode()).hexdigest()[:10]
     return (f"{body['test']}-dt{round(1.0 / settings.dt)}-K{settings.iterations}"
             f"-rq{settings.query_radius * 1e3:g}-{digest}")
@@ -187,7 +190,10 @@ def expand_grid(spec: dict) -> list:
            "axes": {setting: [values]}, "scene": {test: {option: value}},
            "states": int, "label": str, "mode": "full" | "timing" | "physics",
            "linked": {setting: {value: {setting: value}}},
-           "v_max_min": float}
+           "v_max_min": float, "sim_p99_max_ms": float}
+
+    ``sim_p99_max_ms`` is the frame-time limit of the configurations when it
+    is not the M0 limit of ``GATES`` (M1: 12 ms).
 
     ``linked`` adds settings that follow the value of an axis (buffer
     reserves follow the query radius). ``v_max_min`` drops a combination whose
@@ -202,6 +208,8 @@ def expand_grid(spec: dict) -> list:
             configs.append(make_config(test, spec.get("mesh", "placeholder:3"), settings,
                                        spec.get("scene", {}).get(test, {}), spec.get("label", ""),
                                        spec.get("states", DEFAULT_STATES), spec.get("mode", "full")))
+            if "sim_p99_max_ms" in spec:
+                configs[-1]["sim_p99_max_ms"] = float(spec["sim_p99_max_ms"])
     return configs
 
 
@@ -552,7 +560,7 @@ def gate_pass(scene: SceneSpec, settings: SimSettings, mesh: TetMesh, *, checks:
     first_event = len(probe.events)
     try:
         probe.frame = 1
-        sim = Sim(scene, settings)
+        sim = make_sim(scene, settings)
         intersections = IntersectionCounter(sim.surface_faces, mesh.num_verts)
         inversions = InvertedTetCounter(mesh.verts, sim.tets)
         track = {"depth": 0.0, "depth_frame": -1, "depth_substep": -1, "depth_frame_end": 0.0,
@@ -563,6 +571,7 @@ def gate_pass(scene: SceneSpec, settings: SimSettings, mesh: TetMesh, *, checks:
         surface_faces = sim.surface_faces.cpu().numpy()
         surface_edges = sim.perm[sim.model.edges].cpu().numpy()
         buffers, extents = {}, {}
+        track["energy_start"] = track["energy_max"] = sim.mechanical_energy()
         last = track["substeps"] - 1
 
         def on_substep(sim, frame, substep):
@@ -592,6 +601,7 @@ def gate_pass(scene: SceneSpec, settings: SimSettings, mesh: TetMesh, *, checks:
                 track["i_self_frame_end"] = max(track["i_self_frame_end"], count)
             track["checks"] += 1
             track["speed"] = max(track["speed"], sim.max_speed())
+            track["energy_max"] = max(track["energy_max"], sim.mechanical_energy())
             _peak(buffers, sim.contact_stats())
 
         def on_frame(sim, frame):
@@ -642,7 +652,7 @@ def timed_pass(scene: SceneSpec, settings: SimSettings, *, min_frames: int = TIM
     first_event = len(probe.events)
     try:
         probe.frame = -1                                     # kernel load and graph capture
-        sim = Sim(scene, settings)
+        sim = make_sim(scene, settings)
         substeps = settings.substeps()
         sim.step(warm_up_frames * substeps)
         per_run = int(round(scene.duration / FRAME_DT))
@@ -741,6 +751,7 @@ def run_config(config: dict, *, cache: Path | None = None, log=None) -> dict:
               "limits": dict(GATES), "status": "ok", "metrics": {}, "gates": {}, "test_checks": {}, "valid": False,
               "tool_version": TOOL_VERSION}
     metrics, gates, checks = result["metrics"], result["gates"], result["test_checks"]
+    result["limits"]["sim_p99_max_ms"] = float(config.get("sim_p99_max_ms", GATES["sim_p99_max_ms"]))
     metrics["v_max"] = settings.v_max
     metrics["refresh_speed"] = settings.refresh_speed
     try:
@@ -861,7 +872,7 @@ def run_config(config: dict, *, cache: Path | None = None, log=None) -> dict:
                 gates["statistics"] = bool(compared["passed"])
         if mode in TIMED:
             gates["sim_p99"] = bool(timing is not None and timing["sim_p99"] is not None
-                                    and timing["sim_p99"] <= GATES["sim_p99_max_ms"])
+                                    and timing["sim_p99"] <= result["limits"]["sim_p99_max_ms"])
         if rollout.finite and mode != "timing":
             checks["no_inverted_tets"] = track["inverted"] == 0
             checks["no_inverted_at_rest"] = track["inverted_at_end"] == 0
@@ -871,6 +882,9 @@ def run_config(config: dict, *, cache: Path | None = None, log=None) -> dict:
                 checks["recovery"] = recovery is not None and recovery <= GATES["recovery_max"]
             if test == "T3":
                 checks["bounces"] = metrics["bounces"] >= GATES["bounces_min"]
+                # The throw starts at rest shape, so its kinetic energy and height hold all its energy.
+                metrics["energy_gain"] = track["energy_max"] / track["energy_start"] - 1.0
+                checks["no_energy_gain"] = metrics["energy_gain"] <= ENERGY_GAIN_MAX
     result["valid"] = all(gates.values())
     result["gpu_after"] = gpu_line()
     result["seconds"] = round(time.monotonic() - started, 2)

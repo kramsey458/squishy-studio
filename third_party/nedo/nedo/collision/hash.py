@@ -8,6 +8,7 @@ from ..state import ContactPairs
 from .hash_kernels import (
     grid_centers_extent,
     grid_keys_histogram,
+    grid_scatter,
     pack,
     pack_primitives,
     query_contacts,
@@ -16,17 +17,32 @@ from .hash_kernels import (
 
 _DEFAULT_ROW_CAPACITY = {"vt": 256, "ee": 512}
 
+# Squishy Studio (PATCHES.md): the grid build of a `GridQuery`. Upstream: a table of 64^3 cells
+# (GRID_LOG_SIDE = 6) and a stable sort (GRID_SCATTER = False). A detector can carry its own values as the
+# attributes `grid_log_side` and `grid_scatter`: a query reads them when it is made. With the scatter the order
+# of the primitives inside a cell is not fixed, so it is used only when no row limit is set.
+GRID_LOG_SIDE = 6
+GRID_SCATTER = False
 
-def _build_grid(positions, primitives, radius, pair_margin):
+
+def _build_grid(positions, primitives, radius, pair_margin, log_side=6, scatter=False):
     count = len(primitives)
-    counts = primitives.new_zeros(64**3)
+    counts = primitives.new_zeros((1 << log_side) ** 3)
     extent = primitives.new_zeros(1)
     keys = primitives.new_empty(count)
     cell = positions.new_empty(1)
     centers = positions.new_empty((3, count))
     grid = (triton.cdiv(count, 256),)
     grid_centers_extent[grid](positions, primitives, centers, extent, count, primitives.shape[1], 256)
-    grid_keys_histogram[grid](*centers.unbind(), extent, keys, counts, cell, radius, count, pair_margin, 256)
+    grid_keys_histogram[grid](*centers.unbind(), extent, keys, counts, cell, radius, count, pair_margin, 256,
+                              log_side)
+    if scatter:
+        # The ends of the cell ranges, and the count as the last entry. The scatter turns each end into the
+        # start of its range, so the result is the same offsets table as below.
+        offsets = torch.cat((counts.cumsum(0, dtype=torch.int32), counts.new_full((1,), count)))
+        order = primitives.new_empty(count)
+        grid_scatter[grid](keys, offsets, order, count, 256)
+        return keys, cell, offsets, order
     offsets = torch.cat((counts.new_zeros(1), counts.cumsum(0, dtype=torch.int32)))
     # Stable sort preserves spatial ordering within each cell and keeps capped queries deterministic.
     order = torch.argsort(keys, stable=True).int()
@@ -128,6 +144,9 @@ class GridQuery:
         self.radius = radius
         self.epsilon = epsilon
         self.capacities = capacities
+        self.log_side = getattr(detector, "grid_log_side", GRID_LOG_SIDE)
+        self.scatter = (getattr(detector, "grid_scatter", GRID_SCATTER)
+                        and config.vt_buffer_size is None and config.ee_buffer_size is None)
 
         vt_cap, ee_cap = capacities
         faces = model.faces.int().contiguous()
@@ -175,7 +194,8 @@ class GridQuery:
         if not n:
             slot.counts.zero_()
             return
-        keys, cell, offsets, order = _build_grid(self.positions, prim, self.radius, pair_margin=not slot.is_vt)
+        keys, cell, offsets, order = _build_grid(self.positions, prim, self.radius, pair_margin=not slot.is_vt,
+                                                 log_side=self.log_side, scatter=self.scatter)
         vertices = prim.new_empty((prim.shape[1], n))
         coordinates = self.positions.new_empty((prim.shape[1] * 3, n))
         has_filter = slot.filter_offsets is not None
@@ -186,7 +206,7 @@ class GridQuery:
             self.positions, order, keys, offsets, vertices, coordinates,
             slot.filters, slot.filter_offsets if has_filter else keys,
             slot.targets, slot.counts, cell, self.radius, self.epsilon,
-            n, slot.capacity, 64, slot.is_vt, has_filter,
+            n, slot.capacity, 64, slot.is_vt, has_filter, self.log_side,
             num_warps=1, enable_fp_fusion=False,
         )
 

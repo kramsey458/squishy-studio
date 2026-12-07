@@ -1,12 +1,10 @@
 """Tests of the force economy (server/economy.py, docs/GAME.md).
 
-Two kinds of test:
-
-- Pure tests feed hand-made force reports to ``Economy.apply_report``. They
-  are fast and exact.
-- Stand-in tests drive the real ``ServerCore`` with the CPU stand-in through
-  the wire messages (``economy_sim.Player``). They check the hook, the
-  commands, the exploits and the fake-tool rule end to end.
+The tests feed hand-made force reports to ``Economy.apply_report``. They are
+fast and exact. The play room pays no money (docs/MVP.md), so ``ServerCore``
+holds no economy and the stand-in tests through the wire went with the room's
+pay. The module stays as a library: the Range session builds its wallet and
+its pay on it and adds its own end-to-end tests when it wires them.
 """
 from __future__ import annotations
 
@@ -15,7 +13,6 @@ import math
 import sys
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -23,10 +20,6 @@ for _p in (str(REPO_ROOT), str(REPO_ROOT / "tests" / "e2e"), str(Path(__file__).
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-import protocol_ref as ref  # noqa: E402
-from economy_sim import Player, make_core  # noqa: E402
-
-from server.ramp import BOOK  # noqa: E402
 
 from server.economy import (  # noqa: E402
     ECONOMY_VERSION,
@@ -48,23 +41,18 @@ from server.economy import (  # noqa: E402
 )
 from server.protocol import (  # noqa: E402
     ALL_TOOLS,
-    BTN_ACT,
     EV_REWARD,
     EV_UNLOCK,
     REWARD_AIR,
     REWARD_COMBO,
     REWARD_COMBO_SHIFT,
-    REWARD_TIER_SHIFT,
     REWARD_FRESH_SHIFT,
     REWARD_HIT,
     REWARD_IDLE,
     REWARD_NEW_WAY,
-    REWARD_PUSH,
-    REWARD_RECORD,
     REWARD_STRETCH,
     REWARD_TEAR,
     REWARD_TIRED,
-    pack_snapshot,
     plane_party,
     prop_party,
 )
@@ -249,26 +237,19 @@ def test_records_pay_by_how_much_they_improve():
     # Records of one act pay at most record_max_dollars_per_act.
     huge = Sim()
     r = huge.strike(hit(force=60000.0, speed=11.0))[0]
-    base = TUNING["base_dollars"] * (60000.0 / TUNING["force_ref_n"]) ** TUNING["force_exponent"]
+    base = TUNING["base_dollars_per_kn"] * 60.0 ** TUNING["force_exponent"]
     cap = TUNING["record_max_dollars_per_act"]
+    feats = TUNING["discovery_feat_dollars"] * 2  # one force feat and one speed feat
     disc = TUNING["discovery_hit_dollars"]
-    # A measure no longer pays a challenge: the record book's stars do (one prize event each act).
-    assert r.amount_cents <= round((base + cap + disc) * 100) + 1
+    assert r.amount_cents <= round((base + cap + feats + disc) * 100) + 1
 
 
-def test_one_act_gives_every_star_it_reaches_once():
+def test_one_act_pays_one_feat_of_a_kind():
     s = Sim()
-    s.tick([hit(force=25000.0)])
-    s.wait(0.25)
-    stars = s.eco.ramp.state.stars
-    # 2, 5, 10, 15 and 20 times force_ref_n: five stars from one hit of 25 kN
-    assert stars.get("force_n") == 5
-    before = s.eco.ledger.balance_cents
-    acts = s.strike(hit(force=25000.0, part="torso"))
-    assert s.eco.ramp.state.stars.get("force_n") == 5  # the same value again gives no star
-    # The money is the act's own pay and no star prize (a goal or a rank may still come)
-    assert not [n for n in s.eco.last_news if n.kind == "star"]
-    assert s.eco.ledger.balance_cents - before >= sum(r.amount_cents for r in acts)
+    r = s.strike(hit(force=25000.0))[0]
+    found = [d for d in r.discoveries if d.startswith("feat:force_")]
+    assert len(found) == 4  # 2, 5, 10 and 20 kN are all found
+    assert all(f"feat:{k}" in s.eco.profile.discoveries for k in ("force_2k", "force_5k", "force_10k", "force_20k"))
 
 
 def test_combo_grows_caps_and_landings_are_not_part_of_it():
@@ -382,7 +363,7 @@ def test_stretch_pays_once_per_stretch_and_rest_pays_nothing():
     r = got[0]
     assert r.reasons & REWARD_STRETCH
     assert r.stretch == pytest.approx(TUNING["stretch_cap"])
-    assert s.eco.ramp.state.stars.get("stretch") == 2  # 90 and 100 % of the tear limit
+    assert "feat:stretch_100" in r.discoveries
 
 
 def test_a_tear_pays_by_area():
@@ -403,8 +384,8 @@ def test_the_force_report_has_no_tool_in_it():
 
 def test_unknown_tuning_keys_are_refused_and_tuning_is_data():
     with pytest.raises(ValueError):
-        Economy(ALL_TOOLS, tuning={"base_dolars": 3.0})
-    rich = Sim(eco=Economy(ALL_TOOLS, tuning={"base_dollars": TUNING["base_dollars"] * 10}))
+        Economy(ALL_TOOLS, tuning={"base_dolars_per_kn": 3.0})
+    rich = Sim(eco=Economy(ALL_TOOLS, tuning={"base_dollars_per_kn": TUNING["base_dollars_per_kn"] * 10}))
     poor = Sim()
     assert rich.strike(hit())[0].amount_cents > poor.strike(hit())[0].amount_cents
 
@@ -434,8 +415,7 @@ def test_reward_event_fields():
     assert ev.magnitude == pytest.approx(r.amount_cents / 100.0)
     assert ev.param == pytest.approx(3000.0)
     assert ev.vec[0] == pytest.approx(3000.0 * DT) and ev.vec[1] == pytest.approx(5.0)
-    assert ev.a & 0x1FFF == r.reasons
-    assert (ev.a >> REWARD_TIER_SHIFT) & 0x7 == r.size == 4  # 3 kN: a "Big hit" (2 to 4 times force_ref_n)
+    assert ev.a & 0xFFFF == r.reasons
     assert (ev.a >> REWARD_COMBO_SHIFT) & 0xFF == r.combo
     assert (ev.a >> REWARD_FRESH_SHIFT) & 0xFF == round(r.fresh * 255)
 
@@ -570,8 +550,6 @@ def test_feats_and_records_tables_are_consistent():
         assert measure == "" or measure in RECORDS, key
     for name, (unit, floor, rate) in RECORDS.items():
         assert unit and floor > 0 and rate >= 0, name
-    # Every measure that the reward function records has a page in the record book.
-    assert set(RECORDS) <= set(BOOK)
 
 
 def test_a_planned_top_prize_is_shown_and_cannot_be_bought():
@@ -598,26 +576,22 @@ def test_a_combination_of_two_things_is_a_new_way():
     assert discovery_name("with:push:zero_g") == "A push in zero gravity"
 
 
-def test_the_record_book_is_shown_from_the_start_and_judged_by_the_physics():
+def test_challenges_are_shown_from_the_start_and_judged_by_the_physics():
     s = Sim()
     pay = s.eco.scene_payload(s.eco.catalog.free_ids(), False)
-    book = {row["key"]: row for row in pay["ramp"]["book"]}
-    assert set(BOOK) == set(book) and not any(row["stars"] for row in book.values())
-    assert all(row["label"] and row["next"] for row in book.values())
+    assert len(pay["challenges"]) == len(FEATS) and not any(c["done"] for c in pay["challenges"])
+    assert all(c["name"] for c in pay["challenges"])
     s.wait(1.0)
     s.wait(2.5, supported=False)  # a flight of 2.5 s, then a landing
     got = s.wait(0.1)
-    assert got and got[0].reasons & REWARD_AIR and "flight_s" in got[0].records
-    assert s.eco.ramp.state.stars.get("flight_s") == 2  # 1.5 s and 2 s
+    assert got and got[0].reasons & REWARD_AIR and "feat:flight_2" in got[0].discoveries
     s.wait(1.0)
-    for _ in range(5):  # five hits of 60 N·s in under 3 s
+    for _ in range(3):  # three hits of 60 N·s in 1 s
         s.strike(hit("ball", prop_party(1), force=3600.0, part="torso"))
-    assert s.eco.ramp.state.stars.get("impulse_3s", 0) >= 2  # 150 and 250 N·s
+    assert s.eco.profile.has("feat:impulse_150")
     pay = s.eco.scene_payload(s.eco.catalog.free_ids(), False)
-    book = {row["key"]: row for row in pay["ramp"]["book"]}
-    assert book["flight_s"]["stars"] == 2 and book["impulse_3s"]["stars"] >= 2
-    # The lifetime totals have stars with no end
-    assert book["total_hits"]["of"] is None and book["total_hits"]["next"] == 100.0
+    done = {c["key"] for c in pay["challenges"] if c["done"]}
+    assert {"feat:flight_2", "feat:impulse_150"} <= done
     assert not any(f["key"].startswith("feat:") for f in pay["discoveries"]["found"])
 
 
@@ -638,10 +612,8 @@ SAVE_V1 = {
 def test_a_version_1_save_loads_with_no_loss():
     ledger, profile = load_save(SAVE_V1)
     again = make_save(ledger, profile)
-    assert again["v"] == ECONOMY_VERSION  # the version goes up, nothing else changes
     for k, v in SAVE_V1.items():
-        if k != "v":
-            assert again[k] == v, k
+        assert again[k] == v, k
 
 
 def test_a_save_of_version_n_loads_in_version_n_plus_1_with_no_loss(monkeypatch):
@@ -664,212 +636,3 @@ def test_a_save_of_version_n_loads_in_version_n_plus_1_with_no_loss(monkeypatch)
             continue
         assert again[k] == v, k
     assert "flight_s" in again["records"]
-
-
-# ---------------------------------------------------------------------------
-# The stand-in, end to end through the wire
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture(scope="module")
-def core_player():
-    core = make_core()
-    p = Player(core)
-    p.wait(1.0)
-    yield core, p
-    core.shutdown()
-
-
-def _reset(core, p: Player) -> None:
-    assert p.command({"cmd": "test_seed", "seed": 7}).get("ok")
-    p.rewards.clear()
-    p.wait(1.0)
-
-
-def test_stand_in_a_fling_earns_money_and_the_wire_carries_it(core_player):
-    core, p = core_player
-    _reset(core, p)
-    rest = list(p.rewards)
-    assert rest == []  # a body at rest earns nothing
-    snaps = []
-    orig = p.tick
-
-    def tick_keep(n: int = 1) -> None:
-        for _ in range(n):
-            bundle = core.step_tick_bundle()
-            if bundle.snapshot is not None:
-                snaps.append(bundle.snapshot)
-                for ev in bundle.snapshot.events:
-                    if ev.type == EV_REWARD:
-                        p.rewards.append((bundle.snapshot.sim_time, ev))
-            p.last_pos = None if bundle.snapshot is None else np.asarray(bundle.snapshot.pos).reshape(-1, 3)
-            for raw in bundle.reliable_frames:
-                pass
-
-    p.grab_fling("head", (0.9, 0.35, 0.0))
-    p.tick = tick_keep  # type: ignore[method-assign]
-    try:
-        p.wait(2.0)
-    finally:
-        p.tick = orig  # type: ignore[method-assign]
-    assert core.economy.ledger.balance_cents > 0
-    assert core.economy.errors == 0
-    with_reward = [s for s in snaps if any(e.type == EV_REWARD for e in s.events)]
-    if with_reward:  # the reward came in the 2 s after the fling: check its bytes
-        snap = with_reward[0]
-        dec = ref.unpack_snapshot(pack_snapshot(snap))
-        mine = [e for e in snap.events if e.type == EV_REWARD]
-        theirs = [e for e in dec.events if e.type == EV_REWARD]
-        assert len(mine) == len(theirs)
-        for a, b in zip(mine, theirs):
-            assert int(b.a) == int(a.a) and int(b.b) == int(a.b)
-            assert b.magnitude == pytest.approx(a.magnitude, rel=1e-6)
-            assert b.param == pytest.approx(a.param, rel=1e-6)
-    scene = core.scene_payload()
-    assert scene["economy"]["next"] == 5
-    assert scene["economy"]["money_cents"] == core.economy.ledger.balance_cents
-
-
-def test_stand_in_a_player_who_does_nothing_earns_nothing(core_player):
-    core, p = core_player
-    _reset(core, p)
-    before = core.economy.ledger.earned_cents
-    p.wait(20.0)
-    assert core.economy.ledger.earned_cents == before
-
-
-def test_stand_in_pressing_boop_on_a_wall_pays_almost_nothing(core_player):
-    core, p = core_player
-    _reset(core, p)
-    v, pos = p.part_vertex("torso")
-    p.send_input(pos, buttons=BTN_ACT, tool=0, pick_vertex=v)
-    p.tick(2)
-    p.send_input(pos + np.array([2.5, 0.0, 0.0]), buttons=BTN_ACT, tool=0)  # past the right wall
-    p.wait(2.0)
-    held_from = core.economy.ledger.earned_cents
-    p.wait(6.0)  # still pressed, no new input
-    assert core.economy.ledger.earned_cents - held_from <= 50  # at most $0.50 in 6 s
-    p.send_input(pos, buttons=0, tool=0)
-    p.tick(1)
-
-
-def test_stand_in_a_prop_stuck_inside_boop_pays_almost_nothing(core_player):
-    core, p = core_player
-    _reset(core, p)
-    _v, pos = p.part_vertex("torso")
-    rep = p.command({"cmd": "test_spawn", "kind": 1, "pos": [float(x) for x in pos], "kinematic": True})
-    assert rep.get("ok"), rep
-    p.wait(2.0)
-    from_t = core.economy.ledger.earned_cents
-    p.wait(6.0)
-    mid = core.economy.ledger.earned_cents
-    p.wait(6.0)
-    # A new contact (a first discovery) may pay once. Then it stops.
-    assert mid - from_t <= 300
-    assert core.economy.ledger.earned_cents - mid <= 25
-
-
-def test_stand_in_a_bought_tool_stays_after_restore_unlocks(core_player):
-    core, p = core_player
-    _reset(core, p)
-    assert p.command({"cmd": "restore_economy", "save": {"money_cents": 10000}, "replace": True}).get("ok")
-    rep = p.command({"cmd": "buy", "tool": 5})
-    assert rep.get("ok"), rep
-    assert 5 in core.unlocked_tools and 5 in p.unlocks
-    p.command({"cmd": "restore_unlocks", "tools": [0, 1]})
-    assert 5 in core.unlocked_tools
-    rep = p.command({"cmd": "buy", "tool": 18})
-    assert not rep.get("ok") and rep.get("error") == "funds"
-
-
-def test_stand_in_an_idle_fan_does_not_print_money():
-    core = make_core()
-    p = Player(core)
-    try:
-        p.wait(1.0)
-        assert p.command({"cmd": "restore_unlocks", "tools": [0, 1, 2, 3, 4, 10]}).get("ok")
-        p.place_at(10, (-0.6, 0.4, 0.0))  # a fan by Boop, then no more input
-        windows = []
-        for _ in range(4):  # 40 s in windows of 10 s
-            before = core.economy.ledger.earned_cents
-            p.wait(10.0)
-            windows.append(core.economy.ledger.earned_cents - before)
-        assert sum(windows) <= 2000  # $20 at most in 40 s of no input
-        assert windows[-1] <= max(10, windows[0] // 4)
-        assert core.economy.errors == 0
-    finally:
-        core.shutdown()
-
-
-class HammerBackend:
-    """The stand-in plus a tool that no reward code knows: test_hammer (id 40).
-
-    It launches Boop up and to the side. The economy pays for the physics,
-    not for the tool, so this tool earns money with no change to economy.py.
-    """
-
-    HAMMER = {"id": 40, "name": "test_hammer", "tier": 2, "kind": "pointer"}
-
-    @staticmethod
-    def make():
-        from server.toy_backend import ToyBackend
-
-        class _Hammer(ToyBackend):
-            def __init__(self, *a, **kw):
-                super().__init__(*a, **kw)
-                self._caps = dataclasses.replace(self._caps, tools=tuple(self._caps.tools) + (HammerBackend.HAMMER,))
-
-            def apply_input(self, inp, edges, pick_frame, *, allowed_tool):
-                if inp.tool == 40:
-                    if edges.act_pressed and allowed_tool:
-                        self.apply_command(
-                            "test_launch", {"body": 0, "vel": [3.0, 5.0, 0.0]}, frame=0, busy_cb=lambda *a, **k: None
-                        )
-                    return
-                super().apply_input(inp, edges, pick_frame, allowed_tool=allowed_tool)
-
-        return _Hammer(repo_root=REPO_ROOT, seed=7)
-
-
-def test_a_fake_tool_earns_money_with_no_reward_code():
-    core = make_core(HammerBackend.make())
-    p = Player(core)
-    try:
-        p.wait(1.0)
-        shop = {it["id"]: it for it in core.scene_payload()["economy"]["shop"]}
-        assert shop[40]["price"] == 60 and not shop[40]["owned"]
-        p.wait(1.0)
-        v, pos = p.part_vertex("torso")
-        # Locked: the tool does nothing and earns nothing.
-        locked_from = core.economy.ledger.earned_cents
-        p.send_input(pos, buttons=BTN_ACT, tool=40, pick_vertex=v)
-        p.tick(1)
-        p.send_input(pos, buttons=0, tool=40)
-        p.wait(2.0)
-        assert core.economy.ledger.earned_cents == locked_from
-        rep = p.command({"cmd": "buy", "tool": 40})
-        assert rep.get("error") == "funds"
-        assert p.command({"cmd": "restore_economy", "save": {"money_cents": 6000}}).get("ok")
-        rep = p.command({"cmd": "buy", "tool": 40})
-        assert rep.get("ok"), rep
-        assert 40 in core.unlocked_tools
-        p.rewards.clear()
-        start = core.economy.ledger.earned_cents
-        p.send_input(pos, buttons=BTN_ACT, tool=40, pick_vertex=v)
-        p.tick(1)
-        p.send_input(pos, buttons=0, tool=40)
-        p.wait(3.0)
-        assert core.economy.ledger.earned_cents > start
-        kinds = {int(ev.a) & (REWARD_HIT | REWARD_PUSH) for _t, ev in p.rewards}
-        assert kinds & {REWARD_HIT, REWARD_PUSH}
-        assert core.economy.errors == 0
-    finally:
-        core.shutdown()
-
-
-def test_measure_script_runs_short():
-    import measure_economy
-
-    summary = measure_economy.run(6.0, verbose=False)
-    assert summary["economy_errors"] == 0
-    assert summary["earned_dollars"] > 0

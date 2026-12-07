@@ -14,7 +14,7 @@ for p in (str(REPO_ROOT), str(E2E_DIR)):
 
 import protocol_ref as ref
 from server.core import ServerConfig, ServerCore
-from server.protocol import BTN_ACT, EV_REWARD, EV_TOOL, MARKER_PIN, MSG_SNAPSHOT
+from server.protocol import BTN_ACT, EV_TOOL, MARKER_PIN, MSG_SNAPSHOT
 from server.toy_backend import ToyBackend
 
 
@@ -24,6 +24,26 @@ def _step_snap(core: ServerCore):
         if len(m) >= 2 and m[1] == MSG_SNAPSHOT:
             return ref.unpack_snapshot(m)
     return None
+
+
+def _push_forces(core: ServerCore) -> list[float]:
+    """Collect the force (N) of each push sample in the backend's force report of each tick.
+
+    The play room pays no money (docs/MVP.md), so no EV_REWARD carries the force any more.
+    The stand-in's own force report measures it.
+    """
+    backend = core.backend
+    forces: list[float] = []
+    step = backend.step
+
+    def step_and_measure(*args, **kwargs):
+        out = step(*args, **kwargs)
+        rep = backend.force_report(out, out.events)
+        forces.extend(float(s.force) for s in rep.samples if s.other == "push")
+        return out
+
+    backend.step = step_and_measure
+    return forces
 
 
 def _make_core(seed: int = 2026) -> ServerCore:
@@ -63,8 +83,8 @@ def _inp(
     )
 
 
-def test_stationary_touch_poke_earns_force_and_money() -> None:
-    """A zero-hover phone tap poke (ptr_speed=0) must deliver >50 N force and earn money."""
+def test_stationary_touch_poke_delivers_force() -> None:
+    """A zero-hover phone tap poke (ptr_speed=0) must deliver >50 N force."""
     core = _make_core(seed=101)
     backend = core.backend
     assert isinstance(backend, ToyBackend)
@@ -73,7 +93,7 @@ def test_stationary_touch_poke_earns_force_and_money() -> None:
     for _ in range(10):
         core.step_tick()
 
-    money_before = core.economy.ledger.balance_cents
+    forces = _push_forces(core)
     torso_v = int(np.nonzero(asset.surf_part == 1)[0][0])
     pos = backend._bodies[0].pos[asset.surf_vert_ids[torso_v]]
 
@@ -98,25 +118,20 @@ def test_stationary_touch_poke_earns_force_and_money() -> None:
         )
     )
 
-    reward_forces: list[float] = []
     for _ in range(15):
         snap = _step_snap(core)
         assert snap is not None
-        for ev in snap.events:
-            if ev.type == EV_REWARD:
-                reward_forces.append(float(ev.param))
 
-    assert reward_forces and max(reward_forces) > 50.0, f"expected >50 N poke reward, got {reward_forces}"
-    assert core.economy.ledger.balance_cents > money_before, "stationary touch poke must earn pay"
+    assert forces and max(forces) > 50.0, f"expected >50 N poke force, got {forces}"
 
-    # Also verify a limb tap (lightest part of Boop) earns >50 N force & pay!
+    # Also verify a limb tap (lightest part of Boop) delivers >50 N force
     core2 = _make_core(seed=102)
     backend2 = core2.backend
     assert isinstance(backend2, ToyBackend)
     asset2 = backend2._require_asset()
     for _ in range(10):
         core2.step_tick()
-    money_before2 = core2.economy.ledger.balance_cents
+    arm_forces = _push_forces(core2)
     arm_v = int(np.nonzero(asset2.surf_part == 3)[0][0])
     apos = backend2._bodies[0].pos[asset2.surf_vert_ids[arm_v]]
     core2.handle(
@@ -139,19 +154,14 @@ def test_stationary_touch_poke_earns_force_and_money() -> None:
             client_ms=120,
         )
     )
-    arm_forces: list[float] = []
     for _ in range(15):
         snap = _step_snap(core2)
         assert snap is not None
-        for ev in snap.events:
-            if ev.type == EV_REWARD:
-                arm_forces.append(float(ev.param))
-    assert arm_forces and max(arm_forces) > 50.0, f"expected >50 N limb poke reward, got {arm_forces}"
-    assert core2.economy.ledger.balance_cents > money_before2, "limb stationary touch poke must earn pay"
+    assert arm_forces and max(arm_forces) > 50.0, f"expected >50 N limb poke force, got {arm_forces}"
 
 
-def test_nail_tap_removal_and_ripout_reward() -> None:
-    """Nail removes cleanly within fat-finger ray offset and hard yank rip-out fires EV_REWARD."""
+def test_nail_tap_removal_and_ripout() -> None:
+    """Nail removes cleanly within fat-finger ray offset and a hard yank rips it out."""
     core = _make_core(seed=202)
     backend = core.backend
     assert isinstance(backend, ToyBackend)
@@ -175,7 +185,8 @@ def test_nail_tap_removal_and_ripout_reward() -> None:
     snap = _step_snap(core)
     assert snap is not None and not any(m.kind == MARKER_PIN for m in snap.markers), "nail must remove on tap within 7 cm"
 
-    # 3. Place nail on arm, then grab opposite leg and yank hard -> rip-out fires EV_REWARD!
+    # 3. Place nail on arm, then grab opposite leg and yank hard -> the nail rips out.
+    # A firm yank: 6 m/s (the nail's hold grows with the room width, server/limits.py).
     arm_v = int(np.nonzero(asset.surf_part == 3)[0][0])
     leg_v = int(np.nonzero(asset.surf_part == 6)[0][0])
     apos = backend._bodies[0].pos[asset.surf_vert_ids[arm_v]].copy()
@@ -186,14 +197,12 @@ def test_nail_tap_removal_and_ripout_reward() -> None:
     seq += 1
     core.handle(_inp(seq, ray_origin=(float(apos[0]), float(apos[1]), 1.32), buttons=0, tool=2, view_frame=core.frame, client_ms=210))
     core.step_tick()
-    money_before_rip = core.economy.ledger.balance_cents
 
     ripped = False
-    rip_rewarded = False
     for step in range(45):
         seq += 1
-        tx = float(lpos[0]) - 0.04 * step
-        ty = float(lpos[1]) + 0.015 * step
+        tx = float(lpos[0]) - 0.10 * step
+        ty = float(lpos[1]) + 0.0375 * step
         ray_o = np.array([0.0, 0.42, 1.32], dtype=np.float32)
         d = np.array([tx, ty, 0.0], dtype=np.float32) - ray_o
         d /= np.linalg.norm(d)
@@ -214,20 +223,10 @@ def test_nail_tap_removal_and_ripout_reward() -> None:
         for ev in snap.events:
             if ev.type == EV_TOOL and ev.a == 2 and ev.b == 1:
                 ripped = True
-            if ev.type == EV_REWARD:
-                rip_rewarded = True
         if ripped:
-            for _ in range(10):
-                snap2 = _step_snap(core)
-                if snap2:
-                    for ev in snap2.events:
-                        if ev.type == EV_REWARD:
-                            rip_rewarded = True
             break
 
     assert ripped, "hard yank must rip nail out"
-    assert rip_rewarded, "nail rip-out must fire EV_REWARD"
-    assert core.economy.ledger.balance_cents > money_before_rip, "nail rip-out must pay in force economy"
 
 
 def test_gate_h1_drag_nail_hang_and_four_limbs_hold_10s() -> None:

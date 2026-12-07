@@ -3,12 +3,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  DEBRIS,
   FOLLOW,
   FollowCamera,
+  RANGE_SOUND,
+  RangeContactGate,
   INTRO,
   LAUNCHER_FRAC,
   aimFromDrag,
   causeLine,
+  debrisChunks,
   cardModel,
   followTarget,
   ghostKind,
@@ -17,6 +21,7 @@ import {
   parseSurfPart,
   sparks,
   stageFrames,
+  startsPerSecond,
   stepDamped,
   warmth,
 } from "../../client/src/range_logic.js";
@@ -207,4 +212,57 @@ test("part centres from the surface positions", () => {
   assert.equal(counts[0], 2);
   assert.deepEqual([out[0], out[1], out[2]], [1, 0, 0]);
   assert.deepEqual([out[3], out[4], out[5]], [0, 5, 0]);
+});
+
+test("a barrier break throws 18 to 24 chunks on with Boop", () => {
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (const [mat, len] of [["cardboard", 6], ["glass", 8], ["wood", 4], ["brick", 6.5]]) {
+    const vel = [11, 3];
+    const chunks = debrisChunks(mat, len, vel, 0.1, rnd);
+    assert.ok(chunks.length >= DEBRIS.min && chunks.length <= DEBRIS.max, `${mat}: ${chunks.length} chunks`);
+    // Every chunk flies on along Boop's way (forward), most of them fast
+    const fwd = chunks.map((c) => (c.v[0] * 11 + c.v[1] * 3) / Math.hypot(11, 3));
+    assert.ok(fwd.every((f) => f > 0), `${mat}: a chunk flies back`);
+    const mean = fwd.reduce((a, b) => a + b, 0) / fwd.length;
+    assert.ok(mean > 0.5 * Math.hypot(11, 3), `${mat}: chunks too slow (${mean.toFixed(2)} m/s)`);
+    assert.ok(chunks.every((c) => c.t >= -0.5 && c.t <= 0.5 && c.size.every((v) => v > 0)));
+    // Most start near where Boop went through
+    const near = chunks.filter((c) => Math.abs(c.t - 0.1) * len < 0.3).length;
+    assert.ok(near >= Math.round(DEBRIS.nearHit * chunks.length), `${mat}: ${near} near the hit`);
+  }
+  // A slow push still throws the chunks clear
+  const slow = debrisChunks("brick", 6, [0.2, 0], 0, rnd);
+  assert.ok(slow.every((c) => c.v[0] >= DEBRIS.minSpeed * DEBRIS.carry[0] * Math.cos(0.5) - 1e-9));
+  // The pool holds four breaks
+  assert.ok(DEBRIS.pool >= 4 * DEBRIS.max);
+});
+
+test("the Range's contact sounds: one landing thump, two fading bounces, then silence", () => {
+  const g = new RangeContactGate();
+  assert.equal(g.admit({ speed: 5 }, 0), false); // at the launcher
+  g.setPhase("flight", 10);
+  assert.equal(g.admit({ speed: 5 }, 10.1), false); // the launcher's own push
+  assert.equal(g.admit({ speed: 1.0 }, 10.5), false); // too soft for a landing
+  assert.equal(g.admit({ speed: 4 }, 10.6), 0); // the landing
+  assert.equal(g.admit({ speed: 4 }, 10.7), false); // too soon
+  assert.equal(g.admit({ speed: 2.0 }, 11.0), false); // a roll, not a bounce
+  assert.equal(g.admit({ speed: 3 }, 11.0), RANGE_SOUND.bounceDb[1]);
+  assert.equal(g.admit({ speed: 3 }, 11.4), RANGE_SOUND.bounceDb[2]);
+  assert.equal(g.admit({ speed: 9 }, 12.0), false); // the run's three are gone
+  g.setPhase("tally", 13);
+  assert.equal(g.admit({ speed: 9 }, 13.5), false); // the card is up
+  g.setPhase("room", 14);
+  g.setPhase("flight", 15);
+  assert.equal(g.admit({ speed: 3 }, 15.5), 0); // a new run
+  assert.ok(RANGE_SOUND.bounceDb[1] < 0 && RANGE_SOUND.bounceDb[2] < RANGE_SOUND.bounceDb[1]);
+  assert.ok(20 * Math.log10(RANGE_SOUND.airScale) <= -12 && 20 * Math.log10(RANGE_SOUND.airScale) >= -15);
+});
+
+test("starts per second: whole seconds and the busiest window", () => {
+  const log = [0.1, 0.2, 0.3, 1.05, 1.1, 1.2, 1.25, 3.0].map((t) => ({ t: t + 100, kind: "x" }));
+  const r = startsPerSecond(log, 100);
+  assert.deepEqual(r.bins, [3, 4, 0, 1]);
+  assert.equal(r.most, 5); // 0.3 .. 1.25
+  assert.equal(r.total, 8);
 });

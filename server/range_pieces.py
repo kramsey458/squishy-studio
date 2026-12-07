@@ -282,8 +282,10 @@ class RangeRig:
         g = self._goals.get(pc.pid)
         if g is None or body.body_id != 0:
             return
+        if not self._count:  # no run on, or the run ended in a knock-out or a pop: a touch is no hit
+            return
         g.touch = True
-        if not self._count or g.met or imp <= 1e-9:
+        if g.met or imp <= 1e-9:
             return
         t = self._t_now
         g.ring.append((t, imp))

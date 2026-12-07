@@ -79,7 +79,10 @@ def test_settings_are_the_released_ones():
     assert s.step_scale_floor is None and not s.comoving
     for name in ("squishy_ball_procedural", "squishy_ball_infer", "squishy_ball_released"):
         stored = golden.load_golden(name)["settings"]              # written before these settings existed
-        assert {"step_scale_floor": None, "comoving": False, "frame_velocity": "mean", **stored} == s.to_dict()
+        added = {"step_scale_floor": None, "comoving": False, "frame_velocity": "mean", "grid_side": 64,
+                 "grid_sort": "stable", "hard_room": False, "tet_dat": False,
+                 "predictor_rounds": 8, "predictor_progress": False}
+        assert {**added, **stored} == s.to_dict()
 
 
 def test_metrics_and_compare_helpers():

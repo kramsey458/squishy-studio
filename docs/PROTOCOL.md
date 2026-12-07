@@ -193,8 +193,6 @@ than one tick's substeps: game time slows instead.
 - `limits.max_verts` and `limits.max_tris` are capacities for the session. The
   client allocates its GPU buffers once and uses a draw range.
 - `impact_min` is the smallest impulse (N·s) that produces an impact event.
-- `limits` also has three speed and mass limits (additions of §9.1):
-  `body_speed_max_mps`, `prop_speed_max_mps` and `prop_mass_max_kg`.
 
 ### 2.2 `TOPOLOGY` (0x02, binary)
 
@@ -377,12 +375,12 @@ draws goo). `damage` is progress toward a tear at this vertex.
 ```json
 {
   "settings": {"preset": 1, "toughness": 1.0, "gravity_mode": "normal",
-               "time_scale": 1.0, "sandbox": false, "debug": false},
+               "time_scale": 1.0, "debug": false},
   "bodies": [{"id": 0, "kind": "buddy", "anchor_first": 0}],
   "parts": ["head", "torso", "pelvis", "arm_l", "arm_r", "leg_l", "leg_r"],
   "props": [{"id": 3, "kind": 0, "shape": "sphere", "size": [0.06, 0, 0],
              "round": 0.0, "colour": "#ff7a59"}],
-  "unlocked_tools": [0, 1, 2, 3, 4],
+  "unlocked_tools": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18],
   "sticky_surfaces": [0]
 }
 ```
@@ -393,8 +391,9 @@ draws goo). `damage` is progress toward a tear at this vertex.
   the edge radius, included in the half extents) or `"capsule"` (`size[0]`
   radius, `size[1]` half length of the axis segment along local +Y).
 - `sticky_surfaces` is an array of room plane ids (§2.9).
-- Unlock state belongs to the server. The client may store `unlocked_tools`
-  and give it back after a restart with `restore_unlocks`.
+- The play room locks nothing (`docs/MVP.md`): `unlocked_tools` is every tool
+  of the backend's `HELLO.tools`, from the first tick. A client does not store it.
+  `settings.sandbox` is gone. A client ignores it if an older server sends it.
 
 ### 2.7 `STATUS` (0x07, JSON)
 
@@ -554,8 +553,8 @@ Every command gets one `REPLY`.
 | `clear_pins` | — | Remove all pins and anchors. |
 | `clear_tools` | — | Remove all emitters and sticky planes. |
 | `second_body` | `on` | Add or remove the second buddy (or its replacement). |
-| `set_sandbox` | `on` | Unlock every tool. |
-| `restore_unlocks` | `tools` (ids) | Give back unlocks saved by the client. Accepted once per server run. |
+| `set_sandbox` | `on` | Accepted with no effect: every tool is open (§2.6). |
+| `restore_unlocks` | `tools` (ids) | Accepted with no effect on the server: every tool is open (§2.6). The client sends every `HELLO.tools` id once, for the WebGPU page's in-browser hub, which still starts with a short list. |
 | `set_debug` | `on` | Start or stop `STATS`. |
 | `resync` | — | Ask for a full `TOPOLOGY`, `VERTEX_ATTR` and `SCENE`. |
 | `client_stats` | `frame_ms_p95`, `latency_ms_p50`, `latency_ms_p95` | The client reports its own numbers, once a second. Logged only. |
@@ -624,6 +623,11 @@ path.
   starts a browser, a test run or another heavy job.
 
 ## 6. Additions for the force economy (additive, version 1)
+
+> The play room pays no money (`docs/MVP.md`, 2026-12-07). The room server
+> (`ServerCore`) sends no `reward` events and no `SCENE.economy`, and it refuses
+> `buy` and `restore_economy` as `unknown`. This section stays as the record of
+> the wire for the Range, which carries all pay.
 
 The force economy (`docs/GAME.md`, `server/economy.py`) adds one event type,
 one `SCENE` field, two commands and one `REPLY` error. All are additive: the
@@ -794,8 +798,10 @@ stays 1. A client that does not know these additions ignores them (§1.5).
   that press, and the release is the carry and fling of before. At the default
   camera distance (about 3.9 m) 0.06 m is about 0.9 degrees of view, or about
   30 px at 1280 x 720.
-- Launch speed: `at_zero + charge * (at_full - at_zero)` m/s, not more than
-  `speed_cap`.
+- Launch speed: `at_zero + charge * (at_full - at_zero)` m/s up to `full_s`.
+- Overcharge: a still hold past `full_s` goes on. The speed grows by e for
+  each `over_s` (0.8 s) more, from `at_full` up to `speed_cap` (the one safety
+  limit, 400 m/s, `server/limits.py`). There is no felt cap in the play room.
 - The server aims the prop so that its first touch on Boop is near the aimed
   point. It knows Boop's surface, so it can change the centre line by up to one
   prop radius when the straight centre aim touches another part first.
@@ -805,7 +811,8 @@ stays 1. A client that does not know these additions ignores them (§1.5).
 ```json
 "charged_throw": {
   "tap_s": 0.15, "ramp_s": 0.9, "full_s": 1.05, "hold_radius_m": 0.06,
-  "speed_cap": 32.0, "skin": 0.25, "marker_kind": 6,
+  "speed_cap": 400.0, "sane_speed": 32.0, "over_s": 0.8,
+  "skin": 0.25, "marker_kind": 6,
   "props": [{"kind": 0, "tool": 3, "at_zero": 6.2, "at_full": 30.0},
             {"kind": 1, "tool": 4, "at_zero": 5.4, "at_full": 26.0},
             {"kind": 2, "tool": 5, "at_zero": 5.8, "at_full": 32.0}]
@@ -818,13 +825,19 @@ stays 1. A client that does not know these additions ignores them (§1.5).
 | `ramp_s` | hold time (s) from charge 0 to charge 1 |
 | `full_s` | `tap_s + ramp_s`: the hold time of full charge |
 | `hold_radius_m` | a press that moves the prop more than this (m, drag plane) is a carry |
-| `speed_cap` | the highest launch speed (m/s) of a charged prop |
+| `speed_cap` | the one safety limit (m/s) of a launch: no player reaches it as a felt cap |
+| `sane_speed` | past this speed (m/s) a throw is absurd: the client draws the aim in the danger style |
+| `over_s` | past `full_s`, the speed grows by e for each `over_s` (s) more |
 | `props[]` | per prop kind (§2.9): its tool, the speed at charge 0 and at charge 1 (m/s) |
 | `skin` | after a swept contact, the prop stops this fraction of its radius inside the surface |
 | `marker_kind` | the marker kind of the charge (6) |
 
-`HELLO.speed_cap` stays the cap of all other motion. Only a charged prop can
-be faster.
+`HELLO.speed_cap` (15 m/s in the stand-in) is now only the speed past which a
+prop gets the swept contact of §8.4. All motion in the room, of props, of the
+hand and of Boop, is limited only by the safety limit `charged_throw.speed_cap`.
+Boop's vertices also keep a shape speed of 21 m/s relative to his centre of
+mass (`server/limits.py`, `BODY_SHAPE_SPEED_MS`). The body as a whole can fly
+at the safety limit.
 
 ### 8.3 Marker kind 6 `charge`
 
@@ -836,7 +849,7 @@ record for it:
 | `slot` | the prop id |
 | `kind` | 6 |
 | point | the aimed point on Boop (it follows Boop) |
-| target | x: charge 0 to 1, y: launch speed at this charge (m/s), z: hold time (s) |
+| target | x: charge 0 to 1, y: launch speed at this hold (m/s, past `at_full` in the overcharge), z: hold time (s) |
 
 The marker ends at the release, or when the press becomes a carry.
 
@@ -846,136 +859,14 @@ A charged prop faster than `HELLO.speed_cap` gets swept contact with Boop and
 the room. Each substep, the server finds the first time at which the prop
 touches a surface point of Boop (sphere or box against points) and moves the
 prop back to that time, `skin` of a radius inside the surface. The normal
-contact then gives the reduced-mass impulse. The room box keeps the prop
-inside. The cap of such a prop only goes down. When the prop is at the normal
-cap or slower, it is a normal prop again.
+contact then gives the reduced-mass impulse. The room box keeps the prop inside. The cap of such a prop only goes down. When
+the prop is at the normal cap or slower, it is a normal prop again.
 
 ### 8.5 Command `throw_prop`
 
 | `cmd` | Arguments | Effect |
 |---|---|---|
-| `throw_prop` | `kind` (`0` ball, `1` crate, `2` bowling ball), `pos` (`[x,y,z]` m), `vel` (`[vx,vy,vz]` m/s) | Spawns and launches a prop from `pos` (clamped inside the room box shrunk by prop radius) with velocity `vel` (capped to that kind's `at_full` speed in `HELLO.charged_throw`). Enforces tool unlock (tools 3/4/5) unless sandbox is on. Launches faster than `HELLO.speed_cap` enter the same fast-prop swept-contact path (§8.4). Returns `result: {prop, speed}` and emits `SCENE` and `EV_TOOL`. |
-
-## 9. Additions for the progress ramp (additive, version 1)
-
-The progress ramp (`docs/GAME.md` §10, `server/ramp.py`) adds three `HELLO`
-limits, three reward bits and a size field, one `SCENE.economy` object, one
-argument of `buy`, a backend hook for boosts and a backend hook for the record
-of a run. All are additive: the protocol version stays 1, and a client that
-does not know them ignores them (§1.5).
-
-### 9.1 `HELLO.limits`
-
-| Key | Unit | Meaning |
-|---|---|---|
-| `prop_speed_max_mps` | m/s | the fastest a thrown prop can go with all upgrades |
-| `body_speed_max_mps` | m/s | the fastest Boop can be thrown with all upgrades |
-| `prop_mass_max_kg` | kg | the heaviest a prop can be with all upgrades |
-
-A backend that does not give a key has no physical upgrade for it on sale. A
-physical upgrade never passes the limit: the backend clamps each boost to it,
-and the shop says the limit in plain words ("Never more than 15 kg."). An
-upgrade that names a limit key ending in `_scale_max` or `_scale_min`
-(for the Range: `gravity_scale_min`, `spring_scale_max`) is also clamped by the
-economy.
-
-### 9.2 Reward event additions
-
-`a` bits 10..12 are three more reasons. A reward with one of them is a prize of
-the ramp, not an act of force: `vec` and `param` are 0.
-
-| Bit | Name | Meaning |
-|---|---|---|
-| 10 | `GOAL` | a goal was done: this reward is its prize |
-| 11 | `STAR` | a new star in the record book (with `RECORD`) |
-| 12 | `RANK` | a new rank |
-
-`a` bits 13..15 are the size of a hit, 0..7 ("Bump" to "Mega hit", the words
-are in `SCENE.economy.ramp.sizes`). The pop grows with it. Reasons now take
-bits 0..12 only.
-
-`b` (money after the reward, u32 cents) holds at most `0xFFFFFFFF`. Above it
-the field holds `0xFFFFFFFF`, and the client adds `magnitude` to the money of
-the last `SCENE`. Money stops at 10^15 cents.
-
-A run of a mode (§9.6) pays one reward with the `AIR` bit, `body` 0, `pos` the
-record's point, `vec` (0, first measure, 0) and `param` the run's
-`peak_force_n` or 0.
-
-### 9.3 `SCENE.economy.ramp`
-
-```json
-"ramp": {
-  "pay_factor": 1.94,
-  "rank": {"rank": 3, "push": 470.2, "at": 410.9, "next_at": 678.8},
-  "upgrades": [{"key": "pay", "name": "Bigger pay", "icon": "coin",
-                "hint": "All pay is 25 % more for each level.",
-                "level": 2, "top": null, "price": 63, "now": "×1.56"}],
-  "goals": [{"slot": "try", "family": "toy", "text": "Hit Boop with the ball 6 times", "have": 2, "need": 6},
-            {"slot": "run", "family": "reach", "text": "Farthest flight: reach 25 m",
-             "have": 12.0, "need": 25.0, "unit": "m"}],
-  "goal_prize_cents": 412, "goals_done": 7,
-  "book": [{"key": "force_n", "label": "Hardest hit", "unit": "N", "group": "room",
-            "best": 1630.2, "stars": 2, "of": 8, "next": 2000.0, "prev": 1000.0}],
-  "stars": 14, "hits": 312, "active_s": 402.5,
-  "boosts": {"prop_mass_scale": 1.2},
-  "sizes": [{"at": 0.0, "word": "Bump"}, {"at": 250.0, "word": "Hit"}],
-  "runs": 0, "modes": {},
-  "next_steps": [{"type": "upgrade", "key": "pay", "name": "Bigger pay", "price": 63, "level": 3},
-                 {"type": "tool", "id": 6, "name": "bat", "price": 60}],
-  "pay_per_min_cents": 2412,
-  "calibration": {"force_ref_n": 1000.0, "impulse_ref_ns": 10.0}
-}
-```
-
-- `next_steps` is the cheapest two things on sale now (a tool not owned or the
-  next level of an upgrade); at one price a tool comes first. The HUD shows
-  both at all times.
-- `upgrades[].price` is null at the top level. `top` is null for no end
-  ("Bigger pay").
-- `book[].of` is null for an entry with no last star. `next` is null when all
-  stars are reached. `group` is `room` or the mode of a run (§9.6).
-- `goals[].have` and `need` are counts, or, for `family` `reach`, values in
-  `unit`.
-- `record_units` (§6.2) gets `impulse_10s`.
-
-### 9.4 Commands
-
-| `cmd` | Arguments | Effect |
-|---|---|---|
-| `buy` | `upgrade` (key) | Buy the next level of an upgrade. On success: `REPLY` `ok` with `result` `{"upgrade", "level", "price", "money_cents"}` and a `SCENE`. Too little money: error `funds`. An unknown key, one not on sale here or one at its top level: error `range`. |
-
-### 9.5 Boosts (backend hook, not on the wire)
-
-A backend that lists names in `BOOSTS` and has `set_boosts(dict)` gets the
-boosts of the bought upgrades before each tick that follows a purchase or a
-restore: `prop_mass_scale`, `prop_speed_scale`, `fling_scale` (1 or more) and
-`charge_ramp_s` (seconds to full charge). The backend clamps each to its
-`limits`. A physical upgrade is on sale only when its boost name is in
-`BOOSTS`. Places wait for the Range (`spring_scale`, `pull_scale`,
-`gravity_scale`, `drag_scale`, `floor_friction_scale`).
-
-### 9.6 The record of a run (backend hook, not on the wire)
-
-A mode that ends in a run (the Range) gives one record at the end of a run.
-The core calls `backend.take_run_record()` after each tick. It returns `None`
-or:
-
-```json
-{"mode": "range", "point": [12.0, 0.1, 0.0],
- "measures": {"distance_m": 42.0, "max_height_m": 3.1, "top_speed_mps": 9.5,
-              "air_time_s": 2.2, "bounces": 4, "peak_force_n": 1800.0,
-              "spins": [3, "turns"]}}
-```
-
-`mode` and each measure name are 1 to 24 and 1 to 40 of `[a-z0-9_]`. A value
-is a number, `[number, unit]` or `{"value": number, "unit": text}`. Any name
-works with no code for it: the unit comes from the record or from the end of
-the name (`_m`, `_s`, `_mps`, `_n`, `_ns`, `_kg`, `_deg`, `_hz`). Each measure
-gets a book entry (`<mode>.<name>`) with stars on a 1-2.5-5 scale with no end,
-a goal of the `run` slot asks for its next star, and the run pays. One act of
-the player pays one run: a second record with no new act pays nothing. In
-Sandbox a run pays nothing.
+| `throw_prop` | `kind` (`0` ball, `1` crate, `2` bowling ball), `pos` (`[x,y,z]` m), `vel` (`[vx,vy,vz]` m/s) | Spawns and launches a prop from `pos` (clamped inside the room box shrunk by prop radius) with velocity `vel` (capped to the safety limit `HELLO.charged_throw.speed_cap`). Launches faster than `HELLO.speed_cap` enter the same fast-prop swept-contact path (§8.4). Returns `result: {prop, speed}` and emits `SCENE` and `EV_TOOL`. |
 
 ## 10. Additions for the Range (additive, version 1)
 
@@ -983,8 +874,9 @@ The Range (`docs/RANGE.md`, the design of record; `server/range_world.py`) is a
 play mode that the player enters on purpose. The right wall of the room opens
 onto a row of hand-made stunt rigs (six stages). In each rig the player launches
 Boop with a launcher to break a barrier or ring a bell, and Boop must stay
-whole. The Range adds `HELLO` fields, a `SCENE` field, commands and one event
-type. All are additive: the protocol version stays 1, and a client that does
+whole. The Range carries all pay and progress of the game: its wallet is the
+one money (the play room pays nothing, §6). The Range adds `HELLO` fields, a
+`SCENE` field, commands and one event type. All are additive: the protocol version stays 1, and a client that does
 not know them ignores them (§1.5). When the Range is off, the room and its
 physics are exactly as before.
 
@@ -1072,10 +964,13 @@ open (sky) and the right wall (§2.9 plane 3) is open while the Range is on.
 | `range_hold` | `on` (bool) | Spread while true, tuck (a head-first dart along the flight) while false. Only in `flight`, and not after a knock-out. |
 | `range_end` | none | End the run now (`end` `tap`). `result` `{"ended": bool}`. |
 | `range_again` | `next` (bool, optional) | Back to the launcher (`phase` `room`) with a fresh rig and one exact rest pose: the same launch gives the same run. `next`: the next stage when it is open. |
-| `range_kit` | any of `sling`, `cannon`, `helmet`, `kneepads`, `chestpad` (levels), `open` (stages open) | A test hook: set the kit with no money. The economy sets the kit through the boosts (§9.5). `result` `{"kit": {...}}` as in §10.2. Works at any time. |
+| `range_kit` | any of `sling`, `cannon`, `helmet`, `kneepads`, `chestpad` (levels), `open` (stages open) | A test hook: set the kit with no money. The wallet sets the kit again after a buy, a restore or a stage cleared (§10.7). `result` `{"kit": {...}}` as in §10.2. Works at any time. |
+| `range_buy` | `key` (a kit key) | Buy the next tier with the wallet's money (§10.7). `result` `{"range": key, "level", "price", "money_cents"}`. Error `range` if the key is not for sale or at its top, `funds` if the wallet is short. |
+| `range_restore` | `best`, `best_goal` (the records, as in §10.2), `wallet` (optional: the save blob of §10.7) | Restore a save. Records keep the larger value. The wallet loads once per server session; a later or broken blob changes nothing. `result` `{"restored": true, "wallet": bool, "money_cents"}`. |
 
 `range_hold`, `range_end`, `range_again`, `range_launch` need the Range on
-(else error `range`); `range_level` and `range_kit` work at any time.
+(else error `range`). `range_level`, `range_kit`, `range_buy` and
+`range_restore` work at any time.
 
 ### 10.4 The run record
 
@@ -1090,7 +985,8 @@ modules.
  "goals": [{"key": "door", "kind": "barrier", "need_n": 1200.0, "force_n": 1200.0, "met": true, "hits": 1}],
  "crush": {"head": 6.1, ...}, "crush_share": {...}, "tear": {"leg_l": 1.21, ...}, "tear_share": {...},
  "launch_crush": 0.31, "launch_crush_jkg": 18.4, "limits": {...}, "tear_limits": {...},
- "measures": {"distance_m": 9.1, ...}, "records": [], "time_s": 2.3}
+ "measures": {"distance_m": 9.1, ...}, "records": [], "time_s": 2.3,
+ "pay": {"run": 4, "lines": [...], "total_cents": 5000, "walls_before": 0, "money_cents": 5000}}
 ```
 
 - `result`: `clear` (every goal met and Boop whole), `weak` (a goal not met),
@@ -1112,8 +1008,7 @@ modules.
   nothing given out is no run: no record, no pay, `phase` back to `room`, and
   event 13 with `a` = 4.
 
-The record that the backend gives the economy (§9.6) is `{mode: "range", level,
-launcher, result, part, share, measures, goals, point}`.
+- `pay`: what the wallet paid for this run, as `SCENE.range.wallet.last` (§10.7).
 
 ### 10.5 Event type 13 `range`
 
@@ -1134,14 +1029,15 @@ Events of type 13 never change the physics.
 `SNAPSHOT` positions in `f32` (§2.1) carry the rigs. The `u16` encoding
 (`quant` is the room box) cannot: use `f32` with the Range.
 
-### 10.7 `SCENE.economy.range` and the Range's buys
+### 10.7 `SCENE.range.wallet` and the Range's buys
 
-The economy pays a Range run with the Range's own pay (`docs/RANGE.md` section
-7), not with the ramp's run pay. The run still goes into the ramp's book, but
-its prizes do not pay on the Range. Room hit pay is off while the Range is on.
+The Range's wallet (`server/range_wallet.py`) holds the money in whole cents and
+the player's progress: the kit levels, the clears and the runs. It pays each run
+as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
 
 ```json
-"range": {
+"wallet": {
+  "currency": "$", "money_cents": 5000, "earned_cents": 5000,
   "kit": [{"key": "helmet", "name": "Helmet", "tier": "Hard Hat", "kind": "gear", "parts": ["head"],
            "level": 1, "top": 2, "value": 1.6, "now": "x1.6", "price": 150.0, "text": "..."}, ...],
   "levels": [{"key": "s1", "name": "Cardboard Door", "cleared": 1, "open": true,
@@ -1151,7 +1047,10 @@ its prizes do not pay on the Range. Room hit pay is off while the Range is on.
             "now": "none", "next": "x1.6", "price": 45.0, "runs": 2, "text": "..."}, ...],
   "launcher_pick_from": 3, "material_from": 5, "fill": "air", "fills": [...],
   "last": {"run": 4, "lines": [{"kind": "first", "key": "s1", "text": "Cardboard Door: first clear", "cents": 5000}],
-           "total_cents": 5000, "walls_before": 0}
+           "total_cents": 5000, "walls_before": 0, "money_cents": 5000},
+  "restored": true,
+  "save": {"format": "squishy-range-wallet", "version": 1, "cents": 5000, "earned_cents": 5000,
+           "spent_cents": 0, "progress": {"kit": {}, "cleared": {"s1": 1}, "runs": 4}}
 }
 ```
 
@@ -1171,10 +1070,91 @@ its prizes do not pay on the Range. Room hit pay is off while the Range is on.
   stage not cleared pays the rate × the share (at least 0.4); on a cleared
   stage half the repeat prize × the share. A knock-out and a pop pay the same
   as a weak run. No run (under 2 m) pays nothing.
+- `save`: the blob that the client keeps in `localStorage` (key
+  `squishy_range_v1`, with the records `best` and `best_goal`) and sends back
+  with `range_restore` on the next connect. The format name is the one of
+  `client/src/range_money.js`. The money of a restore is the saved money plus
+  what this server session earned before it; the kit levels and the clears are
+  the larger of the two.
+
+The Range's limits stay its own: the room's safety limit (`server/limits.py`,
+400 m/s) never changes a Range launch. While the Range is on, a vertex keeps
+the Range's absolute limit (60 m/s), the rollback guard is 80 m/s, the whole
+body's spin keeps 14 rad/s, and `test_launch` / `test_place` cap at
+`HELLO.limits.range_launch_max_mps` (40 m/s).
+
+## 11. Additions for the room builder (additive, version 1)
+
+In the play room, the player can make the room larger and put pieces in it
+(planks, pegs, spike boards, bouncy pads, fans). There is no new message type:
+`SCENE` gets two fields and there are six new commands. The protocol version
+stays 1. A client that does not know these additions ignores them (§1.5).
+The play room pays nothing: no command in this section gives money, rank or a
+goal (docs/GAME.md). The right wall stays the door to the Range. The Range does
+not use this section.
+
+### 11.1 `SCENE.room`
+
+```json
+"room": {
+  "min": [-4.8, 0.0, -0.8], "max": [4.8, 3.0, 0.8],
+  "max_width": 19.2, "max_height": 4.5, "max_pieces": 120,
+  "kinds": {"plank": {"r": 0.025, "lo": 0.12, "hi": 4.0, "d": 0.6}, "...": {}}
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `min`, `max` | the live room box (m). The width grows by the same distance to the left and to the right of x = 0. The floor and the depth do not change. |
+| `max_width`, `max_height` | the largest room: 8 times the width and 3 times the height of the start room (`HELLO.room`), not more than 19.2 m and 7.8 m |
+| `max_pieces` | the safety limit of the piece count (120) |
+| `kinds` | the shape of each kind: `r` half thickness (m), `lo` and `hi` the length range (m), `d` the default length (m) |
+
+`HELLO.room` stays the start room. The client keeps its camera fit on the start
+room and moves the view along the live room (the side scroll is a client
+matter: it eases, with a speed limit and an acceleration limit, and it does not
+shake).
+
+### 11.2 `SCENE.pieces`
+
+An array. Each piece:
+
+| Field | Meaning |
+|---|---|
+| `id` | an integer, unique in the room |
+| `kind` | `plank`, `peg`, `spikes`, `pad` or `fan` |
+| `pos` | `[x, y]`: the centre (m) |
+| `angle` | rad: the axis is u = (cos a, sin a), the face normal is n = (-sin a, cos a) |
+| `length` | m (0 for a peg) |
+| `on` | false when the piece is outside the live room (after the room got smaller). Such a piece does nothing until the room is large again. |
+
+The contact shape of a piece is a 2D capsule (a segment of `length` along u,
+radius `r`) or a circle (a peg), through the full depth of the room. Each piece
+acts on Boop and on each prop. A fast point gets a swept test, so a body at
+34 m/s or a prop at 400 m/s does not go through a piece.
+
+| Kind | What it does |
+|---|---|
+| `plank` | a solid board |
+| `peg` | a rod in the back wall with a high grip: Boop can hang on it |
+| `spikes` | a board with spikes on both faces. A hit faster than 0.7 m/s holds the touched flesh for 0.75 s. A hard pull tears Boop free. |
+| `pad` | a bouncy board: it returns 1.3 times the closing speed (at least 3.6 m/s), up to 15 m/s |
+| `fan` | air along n, to 2.6 m from the fan. It pulls a body to the axis of the jet. |
+
+An impact on a piece is an `impact` or `prop_impact` event (§2.4). Boop or the
+prop is party `a`. The piece is party `b`: `0x10000000 | (256 + id)`.
+
+### 11.3 Commands
 
 | `cmd` | Arguments | Effect |
 |---|---|---|
-| `buy` | `range` (a kit key) | Buy the next tier. Error `range` if it is at the top or not for sale, `funds` if the wallet is short. |
+| `set_room` | `width`, `height` (m) | Sets the live room, from the start room to `max_width` x `max_height`. Boop and the props move inside the new box. Returns `result` = `SCENE.room`. Out of range: `error: "range"`. |
+| `place_piece` | `kind`, `pos` (`[x, y]`), `angle` (rad), `length` (m) | Adds a piece. The server holds the centre inside the live room and the length in its range. Returns `result: {id}` and a `TOOL` event (`a` = 256 + the kind's index in `kinds`, `b` = 1). At `max_pieces`: `error: "range"`, `result: {reason: "max_pieces"}`. |
+| `move_piece` | `id`, and any of `pos`, `angle`, `length` | Moves or changes a piece. It lets go of what its spikes hold. The client sends it a few times a second while the player drags a piece, so Boop feels the piece move. |
+| `remove_piece` | `id` | Removes a piece. A `TOOL` event with `b` = 2. |
+| `clear_pieces` | none | Removes all pieces. `result: {removed}`. |
+| `restore_build` | `room` (`{width, height}`), `pieces` (`[{kind, pos, angle, length}]`) | Sets the room and puts the pieces of a save (the client keeps it in `localStorage`). It does not hold a piece inside the room: a piece outside is off (`on: false`). Returns `result: {placed, room}`. |
 
-The save (§6.4) keeps the Range's state under the key `range`: the kit levels,
-the clears and the runs.
+Each command sends a new `SCENE`. A bad value gives `error: "range"`. These
+commands are normal commands: they work in all play modes of the room and
+need no unlock.

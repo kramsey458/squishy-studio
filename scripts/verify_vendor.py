@@ -30,8 +30,12 @@ MANIFEST = ROOT / "requirements" / "nedo-vendor.sha256"
 LEFT_OUT = {"assets/teaser.jpg"}            # see PATCHES.md
 ADDED = {"PATCHES.md"}                      # ours, not upstream
 PATCHED: dict = {                           # path -> sha256 of our version (see PATCHES.md)
+    "nedo/collision/hash.py": "40b59851a507b4e097a9f7013c52e7f15002db957381e1bad0c17086fe6123d6",
+    "nedo/collision/hash_kernels.py": "9bf3a0e20740a173a04cb3d30fb001ae48affe343149a29214d7757fe1da651b",
     "nedo/nn/fused.py": "199e1392a0e9deb013d97c1a10ebc356575fcbe2cb44ab9d5576464ceef2d976",
     "nedo/nn/network.py": "98855c3137942fb03914f0ff87dba2c83af8836c026109c3471170ab35b97109",
+    "nedo/solver/graph.py": "2a9703d28efbbe95d63ab309268d7e88f28dca840270ed3057425531300082ba",
+    "nedo/solver/solver.py": "626081bdfebbe893a877c914fcc1c747e602367249507428a65cff0ebb066709",
 }
 
 

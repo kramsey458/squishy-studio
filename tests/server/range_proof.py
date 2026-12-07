@@ -1,4 +1,4 @@
-"""Proof 1 of docs/RANGE.md section 9: the window, the fairness and the economy, by script.
+"""Proof 1 of docs/RANGE.md section 9: the window, the fairness and the wallet, by script.
 
 Two parts (both by default):
 
@@ -190,7 +190,7 @@ def play(out: dict[str, Any], quiet: bool = False) -> bool:
     core = make_core(seed=11)
     p = Player(core)
     rw = core.backend._range
-    eco = core.economy
+    eco = rw.wallet  # the Range's wallet (server/range_wallet.py)
     p.command({"cmd": "range", "on": True})
     p.wait(0.3)
     clock = 0.0
@@ -204,7 +204,7 @@ def play(out: dict[str, Any], quiet: bool = False) -> bool:
     answered = False
     last_buy_run = 0
     stuck: list[dict[str, Any]] = []
-    while eco.range.walls < rl.level_count() and len(rows) < RUNS_MAX:
+    while eco.walls < rl.level_count() and len(rows) < RUNS_MAX:
         idx = rw.level_idx
         row = rl.LEVELS[idx]
         if new_stage:
@@ -217,7 +217,7 @@ def play(out: dict[str, Any], quiet: bool = False) -> bool:
             p.command({"cmd": "range_level", "launcher": launcher})
         t_run = (STAGE_OPEN_S if new_stage else 0.0) + AIM_S
         new_stage = False
-        money0 = eco.ledger.balance_cents
+        money0 = eco.cents
         a = math.radians(ang)
         r = p.command({"cmd": "range_launch", "dir": [math.cos(a), math.sin(a)], "pull": float(pull), "launcher": launcher})
         if not r.get("ok", True):
@@ -234,19 +234,19 @@ def play(out: dict[str, Any], quiet: bool = False) -> bool:
         p.tick(2)
         t_run += t + CARD_S + RESET_S
         lr = dict(rw.last_run or {})
-        pay = (eco.ledger.balance_cents - money0) / 100.0
+        pay = (eco.cents - money0) / 100.0
         res = lr.get("result", "void") if rw.phase == "tally" else "void"
         # The card: up to two buys, the answer first; the player taps each one that the wallet holds.
         bought = []
-        offers = eco.range.next_buys(eco.ledger.balance_cents / 100.0, n=2)
+        offers = eco.progress.next_buys(eco.cents / 100.0, n=2)
         first_runs = offers[0]["runs"] if offers else 0
-        answer_keys = rp.ANSWER.get(eco.range.last_fail, ())
+        answer_keys = rp.ANSWER.get(eco.progress.last_fail, ())
         answered = False
         for _ in range(2):
-            offers = eco.range.next_buys(eco.ledger.balance_cents / 100.0, n=2)
-            if not offers or offers[0]["price"] * 100 > eco.ledger.balance_cents:
+            offers = eco.progress.next_buys(eco.cents / 100.0, n=2)
+            if not offers or offers[0]["price"] * 100 > eco.cents:
                 break
-            rb = p.command({"cmd": "buy", "range": offers[0]["key"]})
+            rb = p.command({"cmd": "range_buy", "key": offers[0]["key"]})
             if not rb.get("ok", False):
                 break
             bought.append(f"{offers[0]['name']} {offers[0]['next']} ${offers[0]['price']:g}")
@@ -263,7 +263,7 @@ def play(out: dict[str, Any], quiet: bool = False) -> bool:
         entry = {
             "run": len(rows) + 1, "clock_s": round(clock, 1), "stage": row["key"], "launcher": launcher,
             "pull": round(pull, 3), "angle_deg": ang, "result": _short(lr) if res != "void" else "void",
-            "share": lr.get("share", 0.0), "pay": pay, "money": eco.ledger.balance_cents / 100.0,
+            "share": lr.get("share", 0.0), "pay": pay, "money": eco.cents / 100.0,
             "bought": bought, "next_runs": first_runs, "flight_s": round(t, 2),
         }
         rows.append(entry)
@@ -311,12 +311,12 @@ def play(out: dict[str, Any], quiet: bool = False) -> bool:
         "runs": len(rows),
         "stage_runs": stage_runs,
         "stage_minutes": {k: round(v / 60.0, 2) for k, v in stage_time.items()},
-        "cleared": eco.range.walls,
+        "cleared": eco.walls,
         "far_buys": far_buys,
         "stuck": stuck,
         "old_stage_rule": table,
         "lowest_fail_pay": lowest,
-        "kit": {k: eco.range.level(k) for k in rp.KIT},
+        "kit": {k: eco.progress.level(k) for k in rp.KIT},
     }
     out["player"] = played
     time_ok = 7.0 <= played["minutes"] <= 10.0
@@ -333,7 +333,7 @@ def play(out: dict[str, Any], quiet: bool = False) -> bool:
               f"(${x['price']:g}): {x['fails']} fails at {STUCK_SHARE:.0%} {'ok' if x['ok'] else 'OVER 3'}")
     for f in far_buys:
         print("    gap between buys: " + f)
-    if eco.range.walls >= rl.level_count() and len(rows) - last_buy_run > 3:
+    if eco.walls >= rl.level_count() and len(rows) - last_buy_run > 3:
         print(f"    (after the last buy: {len(rows) - last_buy_run} runs; the track ended)")
     return ok and time_ok
 
@@ -341,11 +341,11 @@ def play(out: dict[str, Any], quiet: bool = False) -> bool:
 def _stuck_check(eco: Any, row: dict[str, Any]) -> dict[str, Any]:
     """On arrival at a stage: the buys of the stage's kit that the player does not own yet, and how
     many failed runs at STUCK_SHARE of the goal pay for them from the wallet of arrival."""
-    wallet = eco.ledger.balance_cents / 100.0
+    wallet = eco.cents / 100.0
     need = []
     price = 0.0
     for key, lv in row["tests"]["kit"].items():
-        have = eco.range.level(key)
+        have = eco.progress.level(key)
         for k in range(have, int(lv)):
             pr = rp.kit_price(key, k)
             if pr is None:

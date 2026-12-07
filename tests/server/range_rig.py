@@ -48,7 +48,7 @@ class StageRig:
         if rw.phase == "tally":
             self.again()
         if getattr(self, "kit", None):
-            self.p.command({"cmd": "range_kit", **self.kit, "open": 6})  # a clear may settle the economy's own kit
+            self.p.command({"cmd": "range_kit", **self.kit, "open": 6})  # a clear may set the wallet's own kit
         a = math.radians(angle_deg)
         r = self.p.command({"cmd": "range_launch", "dir": [math.cos(a), math.sin(a)], "pull": float(pull), "launcher": launcher})
         if not r.get("result", {}).get("launched", True):

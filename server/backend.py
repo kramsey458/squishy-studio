@@ -109,12 +109,8 @@ class BackendCapabilities:
     impact_min: float = 0.02
     # Charged throw constants for HELLO.charged_throw (docs/PROTOCOL.md section 8), or None
     charged_throw: dict[str, Any] | None = None
-    # Limits of the physics for the progress ramp (HELLO.limits, docs/PROTOCOL.md section 9).
-    # A physical upgrade never passes them. None: the backend does not say (the upgrade is off).
-    prop_speed_max_mps: float | None = None  # fastest a thrown toy may fly
-    body_speed_max_mps: float | None = None  # fastest Boop may fly after a throw
-    prop_mass_max_kg: float | None = None  # heaviest a toy may be
-    range_launch_max_mps: float | None = None  # fastest launch of the Range's slingshot (passes gate G4)
+    # The Range's fastest launch (HELLO.limits, docs/PROTOCOL.md section 10). None: no Range.
+    range_launch_max_mps: float | None = None  # passes gate G4 (server/range_world.py)
 
     @property
     def tool_ids(self) -> frozenset[int]:
@@ -132,7 +128,7 @@ class BackendCapabilities:
             "max_pins": self.max_pins,
             "max_bodies": self.max_bodies,
         }
-        for key in ("prop_speed_max_mps", "body_speed_max_mps", "prop_mass_max_kg", "range_launch_max_mps"):
+        for key in ("range_launch_max_mps",):
             val = getattr(self, key)
             if val is not None:
                 out[key] = float(val)

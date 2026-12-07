@@ -76,9 +76,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     ap.add_argument(
         "--backend",
-        choices=("toy",),
+        choices=("toy", "nedo"),
         default="toy",
-        help="Physics backend implementation (default: toy CPU stand-in)",
+        help="Physics backend implementation (default: toy CPU stand-in; nedo: the GPU solver)",
     )
     ap.add_argument(
         "--pid-file",
@@ -143,6 +143,10 @@ def main(argv: list[str] | None = None) -> int:
             room_min=room_min,
             room_max=room_max,
         )
+    elif args.backend == "nedo":
+        from .nedo_backend import NedoBackend  # the GPU libraries load only for this backend
+
+        backend = NedoBackend(repo_root=root, seed=args.seed, room_min=room_min, room_max=room_max)
     else:
         raise ValueError(f"Unsupported backend: {args.backend}")
 

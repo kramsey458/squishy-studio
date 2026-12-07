@@ -74,6 +74,7 @@ training.
 |---|---|---|
 | `BENCH_ACTIVE` | the benchmark tools, refreshed every 60 s or sooner, stale after 5 minutes | A benchmark is running or waits for a quiet GPU. Everyone else: no GPU work, and no CPU job that loads more than one core for more than a few seconds. |
 | `TRAIN_ACTIVE` | the trainer, refreshed every 60 s or sooner, stale after 5 minutes | A training run holds the GPU. Untimed GPU tests may run beside it if memory allows. A timed benchmark must first ask it to yield. |
+| `PHYSICS_ACTIVE` | the physics tools, while a job that measures no frame time uses the GPU | Nobody yields to it. A waiting timed benchmark reads it to tell this project's own GPU work (which yields to `BENCH_ACTIVE` by itself) from the load of another program. |
 | `TRAIN_YIELD` | anyone who needs the GPU from the trainer (also the orchestrator and the owner) | The trainer saves a checkpoint, frees the GPU within one minute, removes `TRAIN_ACTIVE` and waits until the file is gone. |
 
 More rules:

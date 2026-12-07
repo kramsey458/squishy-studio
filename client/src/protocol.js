@@ -100,13 +100,7 @@ export const REWARD_FLAG = Object.freeze({
   AIR: 1 << 7,
   TIRED: 1 << 8,
   IDLE: 1 << 9,
-  // Additions for the progress ramp (docs/PROTOCOL.md §9)
-  GOAL: 1 << 10,
-  STAR: 1 << 11,
-  RANK: 1 << 12,
 });
-/** Bits 13..15 of `ev.a`: the size of the hit, 0..7 (docs/PROTOCOL.md §9). */
-export const REWARD_TIER_SHIFT = 13;
 export const REWARD_COMBO_SHIFT = 16;
 export const REWARD_FRESH_SHIFT = 24;
 

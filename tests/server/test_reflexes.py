@@ -37,7 +37,7 @@ import protocol_ref as ref  # noqa: E402
 
 from server.backend import ButtonEdges, PickFrame, ValidatedInput  # noqa: E402
 from server.core import ServerConfig, ServerCore, replay_cmdlog  # noqa: E402
-from server.economy import ForceReport  # noqa: E402
+from server.economy import Economy, ForceReport  # noqa: E402
 from server.protocol import (  # noqa: E402
     BTN_ACT,
     EV_IMPACT,
@@ -610,7 +610,7 @@ def test_gate5_determinism_cmdlog_replay_bit_equal(tmp_path: Path) -> None:
         sa.frame_ms = 0.0
         sb.server_time = 0.0
         sb.frame_ms = 0.0
-        # The slow-tick flag (bit 1) comes from the wall clock too (as in c2712ee): a busy host sets it.
+        # The slow-tick flag (bit 1) comes from the wall clock, like the two times above: a busy host sets it.
         sa.flags = int(sa.flags) & ~0x02
         sb.flags = int(sb.flags) & ~0x02
         assert pack_snapshot(sa) == pack_snapshot(sb), f"Bit mismatch in snapshot bytes at tick {idx + 1}"
@@ -702,13 +702,35 @@ def test_ceiling_f_high_fear_curls_until_calm_and_trust_weakens_cower() -> None:
     )
 
 
+def _measure_reports(core: ServerCore) -> tuple[list[ForceReport], Economy]:
+    """Keep the stand-in's force report of each tick, and feed it to a library ``Economy``.
+
+    The play room pays no money (docs/MVP.md), so ``ServerCore`` holds no economy. The
+    library economy here only measures whether Boop's own motion would count as pay.
+    """
+    backend = core.backend
+    eco = Economy(core.caps.tools)
+    reports: list[ForceReport] = []
+    step = backend.step
+
+    def step_and_measure(*args, **kwargs):
+        out = step(*args, **kwargs)
+        rep = backend.force_report(out, out.events)
+        reports.append(rep)
+        eco.apply_report(rep)
+        return out
+
+    backend.step = step_and_measure
+    return reports, eco
+
+
 def test_goal2_force_report_all_five_items_and_non_contact_tools() -> None:
     """Verify board issue 19: force_report(), fan/vortex/shockwave pushes, prop impulse, core_vel/mass, peak force."""
     core = make_core()
     p = Player(core)
+    reports, _eco = _measure_reports(core)
     try:
         p.wait(0.5)
-        assert p.command({"cmd": "set_sandbox", "on": True}).get("ok")
         assert hasattr(core.backend, "force_report")
 
         # 1) Check BodySample mass, strain_energy, and core_vel vector
@@ -721,7 +743,7 @@ def test_goal2_force_report_all_five_items_and_non_contact_tools() -> None:
         v, pos = p.part_vertex("torso")
         p.send_input(pos + np.array([-0.15, 0.0, 0.0]), buttons=BTN_ACT, tool=16, pick_vertex=v)
         p.tick(1)
-        rep_sw = core.economy.last_report
+        rep_sw = reports[-1]
         assert isinstance(rep_sw, ForceReport)
         assert rep_sw.estimated == ()
         pushes_sw = [s for s in rep_sw.samples if s.other == "push" and s.other_code == 0]
@@ -734,7 +756,7 @@ def test_goal2_force_report_all_five_items_and_non_contact_tools() -> None:
         saw_fan_push = False
         for _ in range(10):
             p.tick(1)
-            rep = core.economy.last_report
+            rep = reports[-1]
             if rep and any(s.other == "push" and s.impulse > 0.05 for s in rep.samples):
                 saw_fan_push = True
                 break
@@ -746,7 +768,7 @@ def test_goal2_force_report_all_five_items_and_non_contact_tools() -> None:
         saw_vortex_push = False
         for _ in range(10):
             p.tick(1)
-            rep = core.economy.last_report
+            rep = reports[-1]
             if rep and any(s.other == "push" and s.impulse > 0.05 for s in rep.samples):
                 saw_vortex_push = True
                 break
@@ -760,7 +782,7 @@ def test_goal2_force_report_all_five_items_and_non_contact_tools() -> None:
         prop_sample = None
         for _ in range(25):
             p.tick(1)
-            rep = core.economy.last_report
+            rep = reports[-1]
             if rep:
                 for s in rep.samples:
                     if s.other == "crate":
@@ -780,10 +802,11 @@ def test_reflexes_alone_earn_zero_money() -> None:
     # Case 1: 60 s idle with reflexes ON
     core = make_core()
     p = Player(core)
+    _reports, eco = _measure_reports(core)
     try:
         p.wait(60.0)
-        assert core.economy.ledger.earned_cents == 0, (
-            f"Idle with reflexes ON earned {core.economy.ledger.earned_cents} cents!"
+        assert eco.ledger.earned_cents == 0, (
+            f"Idle with reflexes ON earned {eco.ledger.earned_cents} cents!"
         )
     finally:
         core.shutdown()
@@ -791,14 +814,15 @@ def test_reflexes_alone_earn_zero_money() -> None:
     # Case 2: Floor scramble from lying flat with NO player input
     core2 = make_core()
     p2 = Player(core2)
+    _reports2, eco2 = _measure_reports(core2)
     try:
         q_flat = [math.sin(math.pi / 4.0), 0.0, 0.0, math.cos(math.pi / 4.0)]
         assert p2.command(
             {"cmd": "test_place", "body": 0, "pos": [0.0, 0.14, 0.0], "orient": q_flat, "vel": [0.0, 0.0, 0.0]}
         ).get("ok")
         p2.wait(4.0)
-        assert core2.economy.ledger.earned_cents == 0, (
-            f"Floor scramble with no player input earned {core2.economy.ledger.earned_cents} cents!"
+        assert eco2.ledger.earned_cents == 0, (
+            f"Floor scramble with no player input earned {eco2.ledger.earned_cents} cents!"
         )
     finally:
         core2.shutdown()

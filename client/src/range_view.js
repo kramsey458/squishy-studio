@@ -17,12 +17,12 @@
  */
 
 import * as THREE from "../vendor/three/three.module.min.js";
-import { GHOST, ghostKind, partCentroids, warmth } from "./range_logic.js";
+import { DEBRIS, GHOST, debrisChunks, ghostKind, partCentroids, warmth } from "./range_logic.js";
 
 const DEPTH = 1.0; // m: the depth of the rig's pieces across the lane
 const GROUND_BACK = 120;
 const GROUND_FRONT = 6;
-const DEBRIS_MAX = 48;
+const DEBRIS_MAX = DEBRIS.pool;
 const SPARK_MAX = 96;
 
 const MAT_COL = Object.freeze({
@@ -450,37 +450,54 @@ export class RangeView {
 
   /**
    * The goals' state: ``best`` {key: best impulse (N)} of this stage (the barrier shows its best
-   * against its need), ``broken`` and ``met``: the goal keys of this run.
+   * against its need), ``broken`` and ``met``: the goal keys of this run. ``vel``: Boop's velocity
+   * now. A barrier that is broken now and was standing breaks into debris here: the SCENE can come
+   * before the hit event. Returns the barriers that broke now (each breaks once a run).
    */
-  setGoals(best, broken, met) {
+  setGoals(best, broken, met, vel = null) {
+    const fresh = [];
     for (const it of this.items.values()) {
       if (!it.bar) continue;
       const b = Math.max(Number(best?.[it.key]) || 0, it.liveBest || 0);
       const isMet = (met || []).includes(it.key);
       this._paintBar(it.bar, it.need > 0 ? b / it.need : 0, isMet);
-      const isBroken = it.kind === "barrier" && (broken || []).includes(it.key);
-      if (isBroken !== it.broken) {
-        it.broken = isBroken;
-        it.group.visible = !isBroken;
-      }
+      if (it.kind === "barrier" && (broken || []).includes(it.key) && this._break(it, vel)) fresh.push(it);
     }
+    return fresh;
   }
 
-  /** A hit on a goal (RANGE event 5): the bar moves now, a met barrier breaks, the bell rings. */
+  /**
+   * A hit on a goal (RANGE event 5): the bar moves now, a met barrier breaks, the bell rings.
+   * Returns true when a barrier broke now (not when it broke already).
+   */
   hitGoal(pieceId, forceN, met, vel) {
     const it = this.items.get(pieceId);
-    if (!it) return;
+    if (!it) return false;
     it.liveBest = Math.max(it.liveBest || 0, Number(forceN) || 0);
     if (it.bar) this._paintBar(it.bar, it.need > 0 ? it.liveBest / it.need : 0, Boolean(met));
     if (it.kind === "target") {
       it.ringT = 0;
       it.ringStrength = Math.min(1.5, (Number(forceN) || 0) / Math.max(1, it.need));
     }
-    if (it.kind === "barrier" && met && !it.broken) {
-      it.broken = true;
-      it.group.visible = false;
-      this._spawnDebris(it, vel);
-    }
+    return it.kind === "barrier" && Boolean(met) && this._break(it, vel);
+  }
+
+  /** Break a barrier once a run: hide it and throw its debris on with Boop. */
+  _break(it, vel) {
+    if (it.debrisDone) return false;
+    it.debrisDone = true;
+    it.broken = true;
+    it.group.visible = false;
+    this.breaks = (this.breaks || 0) + 1;
+    this._spawnDebris(it, vel);
+    return true;
+  }
+
+  /** Debris chunks alive now (for tests). */
+  debrisLive() {
+    let n = 0;
+    for (const d of this.debris) if (d.live) n += 1;
+    return n;
   }
 
   /** Back to a fresh rig for the next launch (Again): broken barriers stand again, debris goes. */
@@ -488,6 +505,7 @@ export class RangeView {
     for (const it of this.items.values()) {
       it.liveBest = 0;
       it.broken = false;
+      it.debrisDone = false;
       it.group.visible = true;
       if (it.ring) {
         it.ring.visible = false;
@@ -776,7 +794,7 @@ export class RangeView {
       m.visible = false;
       m.castShadow = true;
       this.group.add(m);
-      this.debris.push({ m, v: new THREE.Vector3(), w: new THREE.Vector3(), live: false, rest: 0 });
+      this.debris.push({ m, v: new THREE.Vector3(), w: new THREE.Vector3(), live: false, rest: 0, age: 0 });
     }
     // Sparks and puffs: one Points pool
     const pos = new Float32Array(SPARK_MAX * 3);
@@ -845,28 +863,32 @@ export class RangeView {
     const g = it.group;
     const L = it.len;
     const col = new THREE.Color(MAT_COL[it.mat] ?? 0xb0aca4);
-    const n = Math.min(DEBRIS_MAX, Math.max(10, Math.round(L * 4)));
-    const vx = vel ? Number(vel[0]) || 0 : 4;
-    const vy = vel ? Number(vel[1]) || 0 : 0;
     const dir = new THREE.Vector3(Math.cos(g.rotation.z), Math.sin(g.rotation.z), 0);
-    let used = 0;
-    for (const d of this.debris) {
-      if (used >= n) break;
-      if (d.live) continue;
-      used += 1;
-      const t = (used - 0.5) / n - 0.5;
-      const s = 0.12 + 0.12 * Math.random();
-      d.m.scale.set(s * (it.mat === "glass" ? 1.4 : 1), s * (it.mat === "glass" ? 0.12 : 0.8), s * 1.2);
-      d.m.position.set(g.position.x + dir.x * t * L, g.position.y + dir.y * t * L, (Math.random() - 0.5) * DEPTH * 0.8);
-      d.m.material.color.copy(col);
+    // Where Boop went through: his centre projected on the barrier's axis
+    const com = this._com || [g.position.x, g.position.y, 0];
+    const hitT = L > 0 ? ((com[0] - g.position.x) * dir.x + (com[1] - g.position.y) * dir.y) / L : 0;
+    const v = vel && Number.isFinite(Number(vel[0])) ? vel : [4, 0, 0];
+    const chunks = debrisChunks(it.mat, L, v, hitT);
+    // The oldest chunks give way when the pool is full (a third wall on stage 6)
+    const free = this.debris.filter((d) => !d.live);
+    const old = this.debris.filter((d) => d.live).sort((a, b) => b.age - a.age);
+    const slots = free.concat(old);
+    chunks.forEach((c, i) => {
+      const d = slots[i];
+      if (!d) return;
+      d.m.scale.set(c.size[0], c.size[1], c.size[2]);
+      d.m.position.set(g.position.x + dir.x * c.t * L, g.position.y + dir.y * c.t * L, (Math.random() - 0.5) * DEPTH * 0.8);
+      d.m.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+      d.m.material.color.copy(col).offsetHSL(0, 0, (Math.random() - 0.5) * 0.12);
       d.m.material.transparent = it.mat === "glass";
-      d.m.material.opacity = it.mat === "glass" ? 0.6 : 1;
+      d.m.material.opacity = it.mat === "glass" ? 0.7 : 1;
       d.m.visible = true;
-      d.v.set(0.45 * vx + (Math.random() - 0.3) * 2.5, 0.35 * vy + Math.random() * 2.5, (Math.random() - 0.5) * 1.5);
-      d.w.set((Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12, (Math.random() - 0.5) * 12);
+      d.v.set(c.v[0], c.v[1], c.v[2]);
+      d.w.set(c.w[0], c.w[1], c.w[2]);
       d.live = true;
       d.rest = 0;
-    }
+      d.age = 0;
+    });
   }
 
   clearFx() {
@@ -899,6 +921,7 @@ export class RangeView {
     // Debris
     for (const d of this.debris) {
       if (!d.live) continue;
+      d.age += dt;
       d.v.y -= 9.81 * dt;
       d.m.position.addScaledVector(d.v, dt);
       d.m.rotation.x += d.w.x * dt;
