@@ -894,8 +894,10 @@ physics are exactly as before.
               "pay": {"rate": 10, "first": 50, "repeat": 5}}, ...],
   "launchers": ["sling", "cannon"],
   "cannon": {"reach_m": 0.3, "stroke_m": 0.3},
-  "sling_band_m": [[14.0, 0.5], [20.0, 0.75], [26.0, 1.0]],
+  "sling_stroke_m": [[18.0, 0.45], [22.0, 0.6], [26.0, 0.65]],
+  "pushed_parts": {"sling": ["torso"], "cannon": ["torso", "pelvis"]},
   "pull_min": 0.08, "angle_deg": [-30.0, 85.0],
+  "angle_deg_by_launcher": {"sling": [0.0, 85.0], "cannon": [-30.0, 45.0]},
   "launcher_pick_from": 3, "material_from": 5,
   "parts": {"names": ["head", "torso", "pelvis", "arm_l", "arm_r", "leg_l", "leg_r"],
             "core": ["head", "pelvis", "torso"],
@@ -914,7 +916,9 @@ physics are exactly as before.
 | `view_m` | the play view, width and height at Boop's plane (m) |
 | `levels` | the six stages in order: the still overview's `size` (m), where Boop stands (`launch`, rig coordinates: y is the top of a ledge), the pieces in the room builder's schema (`pos` is the centre, `angle` in radians, `r` the kind's radius; barriers and targets are goals with `params.need_n`, in N: the impulse need is `need_n` × 1/30 s), and the pay ($) |
 | `launchers` | the launcher keys. The Spring Cannon comes free with the clear of stage 2. |
-| `sling_band_m` | each Sling tier's top speed (m/s) and band length (m) |
+| `sling_stroke_m` | each Sling tier's top speed (m/s) and its fixed stroke (m) |
+| `pushed_parts` | the parts that each launcher's plate pushes (the Sling's pouch holds the chest) |
+| `angle_deg_by_launcher` | each launcher's aim range (deg); `angle_deg` is the range of both |
 | `pull_min`, `angle_deg` | the shortest pull that launches, the aim's range (degrees, + is up) |
 | `launcher_pick_from`, `material_from` | the stage (1-based) from which the page shows the launcher pick and the material swatches |
 | `parts` | Boop's parts, the core parts (a knock-out), each part's bare crush limit (J/kg) and each limb's tear limit (stretch ratio), the boost of each part's gear, and the part of each surface vertex (one digit for each vertex of `SNAPSHOT` body 0) |
@@ -932,8 +936,8 @@ open (sky) and the right wall (§2.9 plane 3) is open while the Range is on.
   "objects": [], "best": {"distance_m": 11.4, ...}, "runs": 3,
   "level": 0, "levels_open": 2, "launcher": "sling", "launchers": ["sling", "cannon"],
   "kit": {"levels": {}, "tiers": {"sling": 0, "cannon": 1, "helmet": 1, "kneepads": 0, "chestpad": 0},
-          "launch_speed_max_mps": 14.0, "power_mps": {"sling": 14.0, "cannon": 18.0},
-          "pull_length_m": 0.5, "gear": {"range_gear_head": 1.6, "range_gear_legs": 1.0, "range_gear_body": 1.0},
+          "launch_speed_max_mps": 18.0, "power_mps": {"sling": 18.0, "cannon": 18.0},
+          "pull_length_m": 0.45, "gear": {"range_gear_head": 1.6, "range_gear_legs": 1.0, "range_gear_body": 1.0},
           "limits": {"head": 64.0, ...}, "tear_limits": {"leg_l": 3.0, ...}},
   "broken": ["door"], "met": ["door"], "best_goal": {"s1/door": 1031.6},
   "run": {"id": 4, "launcher": "sling"},
@@ -963,7 +967,7 @@ open (sky) and the right wall (§2.9 plane 3) is open while the Range is on.
 |---|---|---|
 | `range` | `on` (bool) | Turn the Range on (`phase` `room`, Boop at the launcher of the stage) or off. Off puts Boop back in the room (discontinuity) and closes the wall. |
 | `range_level` | `level` (int, optional), `launcher` (`sling` or `cannon`, optional) | Pick an open stage (a fresh rig, Boop at its launcher, discontinuity) and/or the launcher. An unopened stage or a launcher the kit has not: error `range`. |
-| `range_launch` | `dir` ([x, y], any length), `pull` (0 to 1), `launcher` (optional) | Only in `room`. Boop starts from one exact rest pose at the launcher; the launcher's plate pushes his trunk over its stroke (a real contact; the Sling's long stroke, the Spring Cannon's 0.30 m). Exit speed = the launcher's speed at a full pull × `pull`. The angle is clamped to `angle_deg`. A pull under `pull_min`: `result` `{"launched": false}`. Else `{"launched": true, "speed_mps", "angle_deg", "launcher", "stroke_m"}`. The run starts now. |
+| `range_launch` | `dir` ([x, y], any length), `pull` (0 to 1), `launcher` (optional) | Only in `room`. Boop starts from one exact rest pose at the launcher; the launcher's plate pushes its `pushed_parts` over its fixed stroke like a released spring (a real contact; the Sling's 0.45 to 0.65 m, the Spring Cannon's 0.30 m). Exit speed = the launcher's speed at a full pull × `pull`. The angle is clamped to the launcher's `angle_deg_by_launcher`. A pull under `pull_min`: `result` `{"launched": false}`. Else `{"launched": true, "speed_mps", "angle_deg", "launcher", "stroke_m"}`. The run starts now. |
 | `range_hold` | `on` (bool) | Spread while true, tuck (a head-first dart along the flight) while false. Only in `flight`, and not after a knock-out. |
 | `range_end` | none | End the run now (`end` `tap`). `result` `{"ended": bool}`. |
 | `range_again` | `next` (bool, optional) | Back to the launcher (`phase` `room`) with a fresh rig and one exact rest pose: the same launch gives the same run. `next`: the next stage when it is open. |

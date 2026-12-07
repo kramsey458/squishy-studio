@@ -169,7 +169,7 @@ def test_the_ten_buys_in_price_order() -> None:
                 buys.append((price, key, lv))
     assert [(k, lv) for _p, k, lv in sorted(buys)] == [
         ("helmet", 1), ("kneepads", 1), ("sling", 1), ("chestpad", 1), ("cannon", 2),
-        ("helmet", 2), ("kneepads", 2), ("sling", 2), ("chestpad", 2), ("cannon", 3),
+        ("kneepads", 2), ("helmet", 2), ("sling", 2), ("chestpad", 2), ("cannon", 3),
     ]
 
 
@@ -216,11 +216,11 @@ def _key(run: dict[str, Any]) -> tuple[Any, ...]:
 def test_the_same_launch_gives_the_same_run() -> None:
     rig = StageRig()
     rig.stage(0, {})
-    a = rig.launch("sling", 0.6, 20.0)
-    b = rig.launch("sling", 0.6, 20.0)
+    a = rig.launch("sling", 0.5, 20.0)
+    b = rig.launch("sling", 0.5, 20.0)
     assert a["result"] == "weak" and not a["gave"]
     assert _key(a) == _key(b)
-    assert a["launch"]["pull"] == pytest.approx(0.6) and a["launch"]["angle_deg"] == pytest.approx(20.0)
+    assert a["launch"]["pull"] == pytest.approx(0.5) and a["launch"]["angle_deg"] == pytest.approx(20.0)
 
 
 def test_stage_one_weak_clear_and_too_hard() -> None:
@@ -236,6 +236,18 @@ def test_stage_one_weak_clear_and_too_hard() -> None:
     hard = rig.launch(launcher, pull, ang, hold)
     assert hard["result"] in ("ko", "pop") and hard["gave"]
     assert rp.run_pay({**hard, "level": "s1"}, 0).total > 0
+    # The sling's pouch holds his chest: a full pull knocks him out through it, at launch
+    assert hard["part"] == "torso" and hard["why"] == "crush_launch"
+
+
+def test_each_launcher_keeps_its_own_aim_range() -> None:
+    """The sling lobs from 0 to 85 deg, the cannon fires from -30 to 45 deg (the server clamps)."""
+    rig = StageRig()
+    rig.stage(2, {"cannon": 1})
+    low = rig.launch("sling", 0.5, -20.0)
+    assert low["launcher"] == "sling" and low["launch"]["angle_deg"] == pytest.approx(0.0)
+    high = rig.launch("cannon", 0.5, 80.0)
+    assert high["launcher"] == "cannon" and high["launch"]["angle_deg"] == pytest.approx(45.0)
 
 
 def test_stage_selection_and_the_launcher_pick() -> None:
