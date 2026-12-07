@@ -48,6 +48,9 @@ RANGE_KINDS: dict[str, dict[str, float]] = {
 }
 SPACE_LENGTH_MAX_M = 16.0  # a stage piece can be this long (a ceiling, a tall wall)
 SPACE_MARGIN_M = (3.0, 1.0, 3.0, 3.0)  # the space's bounds round the rig: left, bottom, right, top
+# A stage can be this wide (m, with the margins): the stage width is a free value from 60 to 300 m
+# (docs/RANGE.md). The room builder keeps its own 40 m (server/room_build.py).
+RANGE_SPACE_WIDTH_MAX_M = 320.0
 PAD_SPEED_MAX = 9.0  # the Range's pads kick Boop back up to this speed (m/s, dv)
 
 # A barrier or a target counts the normal impulse of the whole body into it over the last
@@ -104,6 +107,8 @@ class RangeSpace(PieceSpace):
     """The stage's piece space. It keeps the sum of the pads' whole-body kicks: a pad throws all of
     Boop at once, so the crush measure takes the kick out (server/range_world.py)."""
 
+    width_max = RANGE_SPACE_WIDTH_MAX_M
+
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.kick_total = np.zeros(3)
@@ -140,7 +145,7 @@ class RangeRig:
         self.x_origin = float(x_origin)
         self.y_origin = float(y_origin)
         ml, mb, mr, mt = SPACE_MARGIN_M
-        w = min(float(size[0]) + ml + mr, rbm.SPACE_WIDTH_MAX_M)
+        w = min(float(size[0]) + ml + mr, RangeSpace.width_max)
         h = min(float(size[1]) + mb + mt, rbm.SPACE_HEIGHT_MAX_M)
         lo = (self.x_origin - ml, self.y_origin - mb)
         self.space = RangeSpace(lo, (lo[0] + w, lo[1] + h), pad_speed_max=PAD_SPEED_MAX, length_max=SPACE_LENGTH_MAX_M)
