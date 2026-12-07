@@ -44,7 +44,7 @@ const H = Number(arg("--height", "720"));
   const tool = async (name) => {
     const ok = await page.evaluate((n) => {
       const b = [...document.querySelectorAll(".tool-btn")].find(
-        (e) => (e.dataset.toolName || e.textContent || "").trim().toLowerCase() === n);
+        (e) => (e.dataset.toolName || "").toLowerCase() === n || (e.textContent || "").trim().toLowerCase().startsWith(n));
       if (!b || b.dataset.locked === "1") return false;
       b.click();
       return true;
