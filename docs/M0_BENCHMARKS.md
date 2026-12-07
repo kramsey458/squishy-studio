@@ -7,6 +7,15 @@ under `runs/` (not tracked) by `scripts/m0_report.py` or `scripts/m0_measure.py`
 
 ## Status: complete. The M0 gate passes, with one decision for the orchestrator
 
+> **Ruling of the orchestrator, 2026-12-06 22:10, after a cross-model review.** This ruling decides where it differs from the text below.
+>
+> 1. The `m0-4` confirmation runs count as a failed attempt. The warm-up of tool `m0-5` is attempt 3 of 4 on `sim_p99`. A session of another model checked the code and the per-frame data and ran three grids of its own (`rev_confirm`, `rev_ctimes`, `rev_ctimes2`). Its verdict: the warm-up is a fix of the measurement. No timed frame is left out, the start effect is in the `m0-4` runs as described (1.47 times at frame 0, 1.02 times at frame 28), and it is absent in every run that starts on a warm GPU.
+> 2. **The M0 gate passes with two presets: Jelly (K 10, no damping) and Gummy (K 10, damping 1 /s).** Each passes every gate in every clean run of both sessions. Worst T3 `sim_p99`: Jelly 9.08 to 9.94 ms, Gummy 7.85 to 8.53 ms.
+> 3. **Rubber (K 15, damping 1 /s) is not valid at 10 ms.** Two clean readings are over the limit (10.01 ms and 10.03 ms), and the mean of 11 clean runs is 9.72 ms. The worst run decides. One attempt is left on `sim_p99`. Rubber returns if a cheaper frame puts it under 10 ms in three runs.
+> 4. **Dough has no valid setting and is removed**, by the rule of the specification. It returns only if a later setting passes the same gates.
+> 5. For M1, from the review. The server must not let the solver rest: at a 60 Hz pace with resting frames the GPU clocks down and a frame costs 37 to 40 percent more, and the first wall hit after a rest of 1.1 s costs 14.5 to 17.2 ms. The speed cap must be a measured one: 8.5 m/s until a higher speed passes T3. The throw at 0.85 times the formula speed fails hard (depth 250 mm, `I_self` 571 to 781), so the formula is not a limit to trust.
+> 6. One small difference: the status table cites 0.39 mm for the floor check, and the file on disk holds the second run, 0.43 mm. Section 4.1 names both.
+
 **Three presets pass every gate of section 11 in each of three runs, at the
 M0 limit of 10 ms: Jelly, Gummy and Rubber. Dough has no valid setting.** No
 fallback is taken. Two of four attempts on the gate `sim_p99` are used.
