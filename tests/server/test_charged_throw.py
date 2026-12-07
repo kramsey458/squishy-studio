@@ -351,16 +351,14 @@ def test_gate_h2_slingshot_throw_prop_accuracy_speed_and_zero_tunneling() -> Non
     core = ServerCore(tb, ServerConfig(pace="step", test_commands=True, seed=77))
     core.initialize()
     try:
-        # 1. Unlock enforcement: bowling_ball (kind=2 -> tool 5) is locked before sandbox/purchase
+        # 1. Nothing is locked in the play room (docs/MVP.md): the bowling ball (kind=2 -> tool 5) throws at once
         seq = 1
         core.handle(pack_command(CommandMsg(seq=seq, payload={"cmd": "throw_prop", "kind": 2, "pos": [-0.6, 0.4, 0.0], "vel": [10.0, 0.0, 0.0]})))
         seq += 1
         msgs = core.step_tick()
-        assert len(tb._props) == 0, "locked bowling_ball must not spawn"
-        assert any(b'"locked"' in m for m in msgs), "locked throw_prop must reply locked"
-
-        # Enable sandbox for full Gate H2 verification across ball/crate/bowling
-        core.handle(pack_command(CommandMsg(seq=seq, payload={"cmd": "set_sandbox", "on": True})))
+        assert len(tb._props) == 1, "the bowling ball must spawn with no unlock"
+        assert not any(b'"locked"' in m for m in msgs), "throw_prop must not reply locked"
+        core.handle(pack_command(CommandMsg(seq=seq, payload={"cmd": "clear_props"})))
         seq += 1
         core.step_tick()
 

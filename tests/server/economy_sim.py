@@ -1,7 +1,7 @@
-"""A scripted player for the force economy tests and measurements.
+"""A scripted player for the stand-in tests and measurements.
 
 It drives ``ServerCore`` with the same INPUT and COMMAND bytes that the browser
-sends: grab and fling, poke, tap a toy at Boop, buy. Test commands are used
+sends: grab and fling, poke, tap a toy at Boop. Test commands are used
 only to read where Boop's parts are (``test_vertex_set``), never to apply force,
 except where a test says so.
 """
@@ -202,12 +202,3 @@ class Player:
         self.tick(1)
         self.send_input(np.asarray(point, dtype=np.float64), buttons=0, tool=tool)
         self.tick(1)
-
-    # -- money ----------------------------------------------------------
-
-    @property
-    def money_cents(self) -> int:
-        return int(self.core.economy.ledger.balance_cents)
-
-    def earned_between(self, t0: float, t1: float) -> float:
-        return sum(ev.magnitude for t, ev in self.rewards if t0 <= t < t1)

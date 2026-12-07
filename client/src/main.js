@@ -11,7 +11,6 @@
 import { AudioManager, runOfflineAudioRenderTest } from "./audio.js";
 import { ConnectionManager } from "./connection.js";
 import { TOUCH_ORBIT_STORAGE_KEY } from "./controls_logic.js";
-import { mountEconomyHud } from "./economy_hud.js";
 import {
   SENSES_STORAGE_KEY,
   createDefaultSensesSettings,
@@ -380,14 +379,10 @@ state.onEvent = (ev, snap) => {
       audio.playMindVoice(voiceCues[i]);
     }
   }
-  if (ev.type === EVENT_TYPE.UNLOCK) {
-    hud.notifyUnlock(ev.a);
-  } else if (ev.type === EVENT_TYPE.ROLLBACK) {
+  if (ev.type === EVENT_TYPE.ROLLBACK) {
     hud.showToast("Physics recovered");
   }
 };
-
-mountEconomyHud({ connection, state, scene: studioScene, hud }); // force economy (docs/GAME.md)
 
 inputCtrl = new InputController({
   canvas,
@@ -630,14 +625,12 @@ window.__squishy = {
       toughness: hud.toughness,
       reflexesOn: hud.reflexesOn,
       touchOrbitOn: hud.touchOrbitOn,
-      sandboxOn: hud.sandboxOn,
       debugOn: hud.debugOn,
       settingsOpen: hud.settingsOpen,
       helpOpen: hud.helpOpen,
       gravityMode: hud.gravityMode,
       timeScale: hud.timeScale,
       secondBodyOn: hud.secondBodyOn,
-      unlockedTools: Array.from(hud.unlockedSet).sort((a, b) => a - b),
       toastText: hud.toastEl && !hud.toastEl.classList.contains("hidden") ? hud.toastEl.textContent : "",
       toolHintText:
         hud.toolHintPill && !hud.toolHintPill.classList.contains("hidden") ? hud.toolHintPill.textContent : "",

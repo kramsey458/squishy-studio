@@ -240,7 +240,7 @@ body {
   color: #182234;
 }
 
-.tool-btn.cmd-tool:hover:not(.locked) {
+.tool-btn.cmd-tool:hover {
   background: #f0fdfa;
   border-color: rgba(15, 118, 110, 0.5);
 }
@@ -251,23 +251,8 @@ body {
   color: #ffffff;
 }
 
-.tool-btn.locked {
-  opacity: 0.86;
-  background: #f1f5f9;
-  color: #475569;
-  border-style: dashed;
-  border-color: rgba(71, 85, 105, 0.45);
-  cursor: pointer;
-}
-
-.tool-btn.locked:hover {
-  background: #e2e8f0;
-  border-color: rgba(37, 99, 235, 0.55);
-}
-
 .tool-icon,
 .btn-icon,
-.lock-icon,
 .cam-icon {
   flex-shrink: 0;
   display: inline-block;
@@ -345,24 +330,6 @@ body {
 .tool-btn.active .key-hint {
   opacity: 0.88;
   background: rgba(255, 255, 255, 0.22);
-}
-
-.tool-btn.just-unlocked {
-  border-color: #10b981;
-  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.42), 0 0 14px rgba(16, 185, 129, 0.35);
-  animation: unlockPulse 0.85s ease-in-out 4;
-}
-
-@keyframes unlockPulse {
-  0%,
-  100% {
-    transform: scale(1);
-    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.48), 0 0 14px rgba(16, 185, 129, 0.4);
-  }
-  50% {
-    transform: scale(1.06);
-    box-shadow: 0 0 0 5px rgba(245, 158, 11, 0.55), 0 0 20px rgba(16, 185, 129, 0.55);
-  }
 }
 
 .audio-btn.muted {
@@ -553,21 +520,6 @@ body {
   letter-spacing: 0.01em;
 }
 
-@media (min-width: 561px) {
-  #badge-sandbox {
-    display: none;
-  }
-}
-
-body.free-play-on .econ-card {
-  display: none !important;
-}
-
-.econ-next {
-  max-width: none !important;
-  white-space: nowrap;
-}
-
 .pill-grav-flip {
   background: linear-gradient(135deg, #7c3aed, #6d28d9);
 }
@@ -584,10 +536,6 @@ body.free-play-on .econ-card {
   background: linear-gradient(135deg, #0f766e, #0d9488);
 }
 
-.pill-sandbox {
-  background: linear-gradient(135deg, #2563eb, #0284c7);
-}
-
 .slider-ticks-pos {
   position: relative;
 }
@@ -597,7 +545,7 @@ body.free-play-on .econ-card {
   transform: translateX(-50%);
 }
 
-/* Single-row bottom dock (Money/Shop + Tool Palette side-by-side to keep bars lean for Boop) */
+/* Single-row bottom dock (the tool palette, kept lean for Boop) */
 .hud-bottom {
   display: flex;
   flex-direction: column;
@@ -614,11 +562,6 @@ body.free-play-on .econ-card {
   width: 100%;
   max-width: 100%;
   pointer-events: none;
-}
-
-.dock-row > .econ-card {
-  order: -2;
-  flex: 0 0 auto;
 }
 
 .dock-row > .bar-scroll-left {
@@ -1346,8 +1289,7 @@ kbd {
 
   .brand-card,
   .brand-title,
-  #conn-badge[data-state="ready"],
-  #btn-sandbox {
+  #conn-badge[data-state="ready"] {
     display: none;
   }
 
@@ -1402,7 +1344,6 @@ kbd {
       calc(6px + env(safe-area-inset-left, 0px));
   }
 
-  #btn-sandbox,
   .controls-hint {
     display: none;
   }
@@ -1426,26 +1367,6 @@ kbd {
     justify-content: flex-start;
     gap: 4px;
     z-index: 16;
-  }
-
-  .dock-row .econ-card {
-    width: 100%;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 2px;
-    padding: 2px 4px;
-  }
-
-  .dock-row .econ-money {
-    text-align: center;
-    font-size: 12px;
-  }
-
-  .dock-row .econ-more {
-    width: 100%;
-    justify-content: center;
-    padding: 4px 6px;
-    font-size: 11.5px;
   }
 
   .dock-row .tool-bar {

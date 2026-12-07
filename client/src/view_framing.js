@@ -2,7 +2,7 @@
  * Still-camera framing in the browser (docs/FEEL.md section 6.1).
  *
  * - Measures the safe area: the part of the screen that the HUD does not cover
- *   (top bar, money card, tool bar, tool hint pill, controls hint line, web
+ *   (top bar, tool bar, tool hint pill, controls hint line, web
  *   preview label, and the device's own safe-area insets). A HUD element that
  *   floats over the scene counts if it has data-safe-area="left", "right",
  *   "top" or "bottom" (the screen edge that it sits on).
@@ -51,18 +51,6 @@ function isShown(el) {
 }
 
 /**
- * Text that the money card (client/src/economy_hud.js) can show during play.
- * Each part is measured with at least this much text, so a line that wraps
- * later never covers Boop (the camera does not move during play).
- */
-const MONEY_CARD_RESERVE = Object.freeze({
-  ".econ-money": "$9,999.99",
-  ".econ-next": "Next: Bowling ball $40. Need $40.00 more.",
-  ".econ-best": "Best: 17.0 kN · 18.0 m/s · combo 12",
-  ".econ-more": "Ways 106/106 · Challenges 23/23",
-});
-
-/**
  * The tool hint pill (#tool-hint-pill, client/src/hud.js) is measured with at
  * least this much text: as long as its longest hint today (60 characters), so
  * it wraps the same way on a narrow phone. Make it longer if a longer hint comes.
@@ -79,7 +67,7 @@ const TOOLS_PER_TIER = 5;
 /**
  * Before HELLO the tool bar is empty (HELLO gives the tools). For the room pick
  * the page fills it for one layout with stand-in buttons in the markup of
- * client/src/hud.js (labels and keys from there; tier 1 open, the rest locked).
+ * client/src/hud.js (labels and keys from there; every tool open, as in the room).
  * Returns the function that removes them, or null if the bar has its tools.
  */
 function reserveToolBar() {
@@ -100,13 +88,6 @@ function reserveToolBar() {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "tool-btn";
-      if (tier > 1) {
-        btn.classList.add("locked");
-        const lock = document.createElement("span");
-        lock.className = "lock-glyph";
-        lock.textContent = "🔒";
-        btn.appendChild(lock);
-      }
       const txt = document.createElement("span");
       txt.textContent = TOOL_LABELS[name] || name;
       btn.appendChild(txt);
@@ -150,8 +131,8 @@ export function pickRoomForScreen() {
 }
 
 /**
- * Measure the safe area (CSS px). The tool hint pill and the money card count
- * even while hidden: both appear during play, and the camera must not move then.
+ * Measure the safe area (CSS px). The tool hint pill counts
+ * even while hidden: it appears during play, and the camera must not move then.
  * With `reserveTools`, an empty tool bar (before HELLO) counts with stand-in buttons.
  * @returns {{left:number, top:number, right:number, bottom:number, width:number, height:number}}
  */
@@ -193,12 +174,9 @@ export function measureSafeArea({ reserveTools = false } = {}) {
     if (isShown(dock)) {
       // Show the hidden parts for one synchronous layout (no paint happens in between).
       const pill = document.getElementById("tool-hint-pill");
-      const card = root.querySelector(".econ-card");
       const pillWasHidden = Boolean(pill && pill.classList.contains("hidden"));
       const pillText = pill ? pill.textContent : "";
       const pillVis = pill ? pill.style.visibility : "";
-      const cardWasHidden = Boolean(card && card.hidden);
-      const cardVis = card ? card.style.visibility : "";
       if (pill && pillWasHidden) {
         pill.style.visibility = "hidden";
         pill.textContent = longestHint();
@@ -206,31 +184,7 @@ export function measureSafeArea({ reserveTools = false } = {}) {
       } else if (pill && pill.textContent.length < longestHint().length) {
         pill.textContent = longestHint();
       }
-      if (card && cardWasHidden) {
-        card.style.visibility = "hidden";
-        card.hidden = false;
-      }
-      const cardTexts = [];
-      // The "Next" button is bold (wider) when the player can buy: measure it so.
-      const nextBtn = card ? card.querySelector(".econ-next") : null;
-      const addedCan = Boolean(nextBtn && !nextBtn.classList.contains("econ-can"));
-      if (addedCan) nextBtn.classList.add("econ-can");
-      if (card) {
-        for (const [sel, text] of Object.entries(MONEY_CARD_RESERVE)) {
-          const el = card.querySelector(sel);
-          if (el && el.textContent.length < text.length) {
-            cardTexts.push([el, el.textContent]);
-            el.textContent = text;
-          }
-        }
-      }
       bottom = Math.min(bottom, dock.getBoundingClientRect().top);
-      for (const [el, text] of cardTexts) el.textContent = text;
-      if (addedCan) nextBtn.classList.remove("econ-can");
-      if (card && cardWasHidden) {
-        card.hidden = true;
-        card.style.visibility = cardVis;
-      }
       if (pill) {
         pill.textContent = pillText;
         if (pillWasHidden) {
