@@ -164,8 +164,13 @@ BOUNCE_MIN_AIR_S = 0.15
 BOUNCE_MIN_SPEED_MPS = 1.0
 MEASURES = ("distance_m", "max_height_m", "top_speed_mps", "air_time_s", "bounces", "peak_force_n")
 
-# The crush of a part: the moving mean of its elastic energy per kilogram over CRUSH_TICKS ticks.
+# The crush of a part: the moving mean of its elastic energy per kilogram over CRUSH_TICKS ticks, plus
+# half the square of the speed that the contacts took from Boop through that part over the same time:
+# the contact impulse on the part's vertices over Boop's whole mass (the launcher's push and a pad's
+# whole-body kick are no hit). A head-first stop from v puts about (1.15 v)^2 / 2 on the head; a flat
+# landing shares it among the parts that touch; a slow stop in foam spreads it over more time.
 CRUSH_TICKS = 3
+CRUSH_WINDOW_S = CRUSH_TICKS / 60.0
 # The tear of a limb: its bone's stretch ratio, held for TEAR_TICKS ticks.
 TEAR_TICKS = 2
 # A part's strain passes these shares of its limit: an event (the part warms from 0.5, the gear
@@ -304,6 +309,7 @@ class RunState:
     gave_how: dict[int, str] = field(default_factory=dict)  # "crush" or "tear"
     gave_when: dict[int, str] = field(default_factory=dict)  # "launch" or "flight"
     launch_crush: float = 0.0  # the peak crush share of the trunk during the launch push
+    launch_crush_jkg: float = 0.0  # the same in J/kg
     launching: bool = True  # the launcher's plate still pushes
     ko: bool = False
     fail_s: float = -1.0  # time since the first part gave out (-1: none)
@@ -375,11 +381,14 @@ class RangeWorld:
         self._vmass64: np.ndarray | None = None
         self._u_sum = np.zeros(len(rl.PARTS))  # elastic energy per kg summed over the substeps of this tick
         self._u_n = 0
-        self._absorb_sum = np.zeros(len(rl.PARTS))  # kinetic energy that contacts took from each part this tick (J)
-        self._v2_before: np.ndarray | None = None
-        self._u_ring: deque[tuple[np.ndarray, int, np.ndarray]] = deque()
+        self._u_ring: deque[tuple[np.ndarray, int]] = deque()
+        # (time, contact impulse on each part) of each substep in the last CRUSH_WINDOW_S (N s)
+        self._dv_ring: deque[tuple[float, np.ndarray]] = deque()
+        self._dv_tick = np.zeros(len(rl.PARTS))  # the most speed taken through each part in this tick (m/s)
+        self._v_before: np.ndarray | None = None
+        self._kick_before = np.zeros(3)
         self.part_elastic = np.zeros(len(rl.PARTS))
-        self.part_took = np.zeros(len(rl.PARTS))
+        self.part_dv = np.zeros(len(rl.PARTS))
         self.part_crush = np.zeros(len(rl.PARTS))  # the crush of each part now (J/kg, moving mean)
         self._limb_bones: list[tuple[int, int, int, float]] = []  # (root cluster, end cluster, part, rest length)
         self._stretch_ring: deque[np.ndarray] = deque()
@@ -642,43 +651,60 @@ class RangeWorld:
         self._u_n += 1
 
     def contacts_begin(self, body: Any, vel: np.ndarray) -> None:
-        """Hook of the solver, once per substep before the contacts: the speed of each vertex."""
+        """Hook of the solver, once per substep before the contacts: the velocity of every vertex."""
         if not self.on or body.body_id != 0 or self.phase != "flight" or self._vpart is None:
-            self._v2_before = None
+            self._v_before = None
             return
-        self._v2_before = np.einsum("ij,ij->i", vel, vel)
+        if self._v_before is None or self._v_before.shape != vel.shape:
+            self._v_before = vel.copy()
+        else:
+            np.copyto(self._v_before, vel)
+        self._kick_before = self.pieces.kick_total()
 
     def contacts_end(self, body: Any, vel: np.ndarray) -> None:
-        """Hook of the solver, once per substep after the contacts (room planes, the rig's pieces): the
-        kinetic energy that the contacts took from each part (a vertex that gains, as on the launcher's
-        plate, counts zero)."""
-        v2b = self._v2_before
-        self._v2_before = None
-        if v2b is None or body.body_id != 0 or self._vpart is None or self._vmass64 is None:
+        """Hook of the solver, once per substep after the contacts (room planes, the rig's pieces, the
+        room's pieces): the contact impulse on each part, less the launcher's push and the pads' kicks."""
+        vb = self._v_before
+        if vb is None or body.body_id != 0 or self._vpart is None or self._vmass64 is None:
             return
-        v2a = np.einsum("ij,ij->i", vel, vel)
-        lost = np.maximum(0.0, (v2b - v2a).astype(np.float64)) * (0.5 * self._vmass64)
-        self._absorb_sum += np.bincount(self._vpart, weights=lost, minlength=len(rl.PARTS))
+        self._v_before = None
+        m = self._vmass64
+        n_p = len(rl.PARTS)
+        dv = (vel - vb).astype(np.float64)
+        j = np.empty((n_p, 3))
+        for k in range(3):
+            j[:, k] = np.bincount(self._vpart, weights=m * dv[:, k], minlength=n_p)
+        kick = self.pieces.kick_total() - self._kick_before
+        if np.any(kick):
+            j -= self._part_mass[:, None] * kick[None, :]
+        t = self._t_sub
+        ring = self._dv_ring
+        ring.append((t, j))
+        while ring and ring[0][0] <= t - CRUSH_WINDOW_S:
+            ring.popleft()
+        tot = np.zeros((n_p, 3))
+        for _, jj in ring:
+            tot += jj
+        took = np.sqrt(np.einsum("ij,ij->i", tot, tot)) / max(1e-6, self._mass_kg)
+        np.maximum(self._dv_tick, took, out=self._dv_tick)
 
     def _strain_tick(self, body: Any) -> None:
         """The crush (moving mean over CRUSH_TICKS ticks) and the held tear of each part now."""
-        self._u_ring.append((self._u_sum.copy(), self._u_n, self._absorb_sum.copy()))
+        self._u_ring.append((self._u_sum.copy(), self._u_n))
         while len(self._u_ring) > CRUSH_TICKS:
             self._u_ring.popleft()
         tot = np.zeros(len(rl.PARTS))
-        took = np.zeros(len(rl.PARTS))
         n = 0
-        for s, k, a in self._u_ring:
+        for s, k in self._u_ring:
             tot += s
             n += k
-            took += a
-        # Elastic energy per kg (moving mean) plus the energy per kg that contacts took in the window
+        # Elastic energy per kg (moving mean) plus half the square of the hardest speed change in the window
         self.part_elastic = tot / max(1, n)
-        self.part_took = took / self._part_mass
-        self.part_crush = self.part_elastic + self.part_took
+        self.part_dv = self._dv_tick.copy()
+        self.part_crush = self.part_elastic + 0.5 * self.part_dv * self.part_dv
         self._u_sum[:] = 0.0
         self._u_n = 0
-        self._absorb_sum[:] = 0.0
+        self._dv_tick[:] = 0.0
         # Tear: the stretch of each limb's chain from the cluster centres (relative to one vertex: exact far away)
         x_ref = body.pos[0]
         c = (self._wc32 @ (body.pos - x_ref[None, :])).astype(np.float64)
@@ -697,8 +723,9 @@ class RangeWorld:
     def _reset_loads(self) -> None:
         self._u_sum[:] = 0.0
         self._u_n = 0
-        self._absorb_sum[:] = 0.0
-        self._v2_before = None
+        self._dv_tick[:] = 0.0
+        self._dv_ring.clear()
+        self._v_before = None
         self._u_ring.clear()
         self._stretch_ring.clear()
         self.part_crush = np.zeros(len(rl.PARTS))
@@ -1249,6 +1276,9 @@ class RangeWorld:
                     dv *= max(0.0, room) / p_add
             vel[bi, 0] += (dv * d[0]).astype(vel.dtype)
             vel[bi, 1] += (dv * d[1]).astype(vel.dtype)
+            if self._v_before is not None:  # the plate's push is no hit (the crush measure)
+                self._v_before[bi, 0] += (dv * d[0]).astype(vel.dtype)
+                self._v_before[bi, 1] += (dv * d[1]).astype(vel.dtype)
         # Follow-through: past its stroke the plate keeps its speed until Boop's centre moves as fast
         # (the head and the limbs catch up through the body), as a pouch that Boop leaves
         if pst["s"] >= L - 1e-9 and self._w_com32 is not None:
@@ -1405,6 +1435,7 @@ class RangeWorld:
         run.tear_share = np.maximum(run.tear_share, t_share)
         if run.launching:
             run.launch_crush = max(run.launch_crush, float(max(c_share[1], c_share[2])))
+            run.launch_crush_jkg = max(run.launch_crush_jkg, float(max(crush[1], crush[2])))
         for i in range(len(rl.PARTS)):
             if i in run.gave:
                 continue
@@ -1531,6 +1562,7 @@ class RangeWorld:
             "tear": {p: round(float(run.tear[i]), 3) for i, p in enumerate(rl.PARTS) if p in rl.TEAR_LIMIT},
             "tear_share": {p: round(float(run.tear_share[i]), 3) for i, p in enumerate(rl.PARTS) if p in rl.TEAR_LIMIT},
             "launch_crush": round(float(run.launch_crush), 3),
+            "launch_crush_jkg": round(float(run.launch_crush_jkg), 2),
             "limits": {p: round(float(lim[i]), 1) for i, p in enumerate(rl.PARTS)},
             "tear_limits": {p: round(float(tlim[i]), 3) for i, p in enumerate(rl.PARTS) if p in rl.TEAR_LIMIT},
             "measures": meas,

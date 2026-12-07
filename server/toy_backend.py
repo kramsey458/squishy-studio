@@ -4904,7 +4904,7 @@ class ToyBackend(PhysicsBackend):
         # Symplectic position advance
         pos_before_pin = pos.copy() if surviving_nails else None
         pos += vel * dt32
-        self._range.contacts_begin(body, vel)  # the energy that the contacts take (server/range_world.py)
+        self._range.contacts_begin(body, vel)  # the contact impulse on each part (server/range_world.py)
 
         # Post-step XPBD nail constraint projection: derives velocity directly from actual
         # projected displacement (dx/dt) so multi-nailed limbs hold statically with zero jitter!
@@ -5072,7 +5072,7 @@ class ToyBackend(PhysicsBackend):
         contact_pairs += cp_b
         touching_support = touching_support or sup_b
         if self._range.on:
-            self._range.contacts_end(body, vel)  # the energy that the contacts took (server/range_world.py)
+            self._range.contacts_end(body, vel)  # the contact impulse on each part (server/range_world.py)
 
         # 8. Two-way soft-body <-> prop collisions
         inv_dt = 1.0 / dt

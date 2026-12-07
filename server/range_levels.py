@@ -46,22 +46,30 @@ PART_GEAR: dict[str, str] = {
     "leg_r": "range_gear_legs",
 }
 
-# Crush: the bare limit of each part's mean elastic energy per kilogram over 3 ticks (J/kg).
-# The pelvis's limit is measured, not the design value (95): the cannon's plate pushes the pelvis, and
-# at 56 J/kg a near-full charge of the first Spring Cannon knocks a bare Boop out in the barrel while no
-# Sling launch does (docs/worklog/opus-range.md, "Launch loads"). The others are design values (dv).
+# Crush: the bare limit of each part (J/kg). The crush of a part is its elastic energy per kilogram
+# plus half the square of the speed that contacts took from Boop through that part, over 3 ticks
+# (server/range_world.py). Set from the stand-in's measured key hits (tests/server/measure_range_hits.py,
+# docs/worklog/opus-range.md "Limits from the key hits"): each stage's clear launches stay under the
+# limit with that stage's gear, and the too hard launches of each stage go over it.
+# - head 40: the hardest clear (stage 4, Cannon 2 full, Helmet 1) reaches 62 (limit 64 with the helmet).
+# - torso 70: Sling 3 at full pull on stage 1 reaches 78 (a knock-out); the stage 6 clears reach 153
+#   in the barrel with Chest 2 (limit 168).
+# - pelvis 60: the cannon's plate pushes it. Cannon 1 full reaches 58 (no knock-out), Cannon 2 from
+#   0.75 pull goes over it (the Chest Pad is the answer), Cannon 3 full reaches 133 (Chest 2: 144).
+# - arms 55 and legs 40: no clear goes over them; the legs' limit grows with the kneepads.
 PART_LIMIT_JKG: dict[str, float] = {
-    "head": 85.0,
-    "torso": 95.0,
-    "pelvis": 56.0,
+    "head": 40.0,
+    "torso": 70.0,
+    "pelvis": 60.0,
     "arm_l": 55.0,
     "arm_r": 55.0,
-    "leg_l": 65.0,
-    "leg_r": 65.0,
+    "leg_l": 40.0,
+    "leg_r": 40.0,
 }
 # Tear: the bare limit of a limb's stretch ratio (shoulder or hip to its end) held for 2 ticks. A leg's
 # limit grows with the kneepads' factor. Measured scale: launches stretch a limb 1.9 to 3.2 times in the
-# soft stand-in, so the limits sit above that (the design's 1.70 and 1.75 were for one bone).
+# soft stand-in, so the limits sit above that (the design's 1.70 and 1.75 were for one bone). Cannon 3
+# at full pull stretches the legs 3.75 times: Kneepads 1 hold it.
 TEAR_LIMIT: dict[str, float] = {"arm_l": 3.4, "arm_r": 3.4, "leg_l": 3.0, "leg_r": 3.0}
 
 RIG_GAP_M = 2.0  # from the room's open wall to the rig's x = 0
@@ -89,8 +97,8 @@ LEVELS: tuple[dict[str, Any], ...] = (
         "size": [18.0, 8.5],
         "launch": [0.0, 0.0],
         "pieces": [
-            seg("plank", (8.0, 0.0), (8.0, 4.5), key="divider", mat="concrete", w=0.25),
-            seg("barrier", (10.0, 3.5), (15.0, 3.5), key="glass", need_n=1800.0, mat="glass"),
+            seg("plank", (6.0, 0.0), (6.0, 3.0), key="divider", mat="concrete", w=0.25),
+            seg("barrier", (8.0, 2.5), (16.0, 2.5), key="glass", need_n=840.0, mat="glass"),
             seg("plank", (18.025, 0.0), (18.025, 8.5), key="end", mat="concrete", w=0.4, side=-1),
         ],
         "pay": {"rate": 16.0, "first": 80.0, "repeat": 8.0},
@@ -104,7 +112,7 @@ LEVELS: tuple[dict[str, Any], ...] = (
         "launch": [0.0, 0.0],
         "pieces": [
             seg("plank", (9.0, 2.825), (9.0, 5.5), key="beam", mat="steel", w=0.3),
-            seg("target", (15.5, 1.3), (15.5, 1.9), key="bell", need_n=500.0, mat="brass"),
+            seg("target", (15.5, 0.3), (15.5, 2.1), key="bell", need_n=420.0, mat="brass"),
             seg("plank", (17.725, 0.0), (17.725, 5.5), key="backstop", mat="concrete", w=0.4, side=-1),
         ],
         "pay": {"rate": 26.0, "first": 130.0, "repeat": 14.0},
@@ -136,7 +144,7 @@ LEVELS: tuple[dict[str, Any], ...] = (
             seg("pad", (10.5, 0.035), (13.5, 0.035), key="pad", mat="rubber"),
             seg("plank", (22.0, 2.35), (26.0, 2.35), key="shelf", mat="wood", w=0.15, side=-1),
             seg("plank", (22.1, 0.0), (22.1, 2.325), key="shelf_post", mat="wood", w=0.15),
-            seg("barrier", (24.0, 2.5), (24.0, 6.5), key="shutter", need_n=2400.0, mat="wood"),
+            seg("barrier", (24.0, 2.5), (24.0, 6.5), key="shutter", need_n=1800.0, mat="wood"),
             seg("plank", (26.225, 0.0), (26.225, 6.5), key="end", mat="concrete", w=0.4, side=-1),
         ],
         "pay": {"rate": 66.0, "first": 330.0, "repeat": 35.0},
@@ -152,10 +160,10 @@ LEVELS: tuple[dict[str, Any], ...] = (
             seg("plank", (-1.6, 3.975), (0.6, 3.975), key="tower", mat="concrete", w=0.3, side=-1),
             seg("plank", (-0.5, 0.0), (-0.5, 3.95), key="tower_post", mat="concrete", w=0.6),
             seg("plank", (10.0, 0.0), (10.0, 2.35), key="sill", mat="concrete", w=0.3),
-            seg("barrier", (10.0, 2.6), (10.0, 9.0), key="glass", need_n=1600.0, mat="glass"),
+            seg("barrier", (10.0, 2.6), (10.0, 9.0), key="glass", need_n=600.0, mat="glass"),
             seg("pad", (15.5, 0.035), (18.5, 0.035), key="pad", mat="rubber"),
-            seg("barrier", (24.0, 0.0), (24.0, 9.0), key="timber", need_n=2800.0, mat="wood"),
-            seg("barrier", (31.0, 0.0), (31.0, 9.0), key="bricks", need_n=3800.0, mat="brick"),
+            seg("barrier", (24.0, 0.0), (24.0, 9.0), key="timber", need_n=1350.0, mat="wood"),
+            seg("barrier", (31.0, 0.0), (31.0, 9.0), key="bricks", need_n=1800.0, mat="brick"),
             seg("foam", (35.6, 0.0), (35.6, 6.0), key="foam", soft=1.2, mat="foam"),
         ],
         "pay": {"rate": 100.0, "first": 500.0, "repeat": 55.0},

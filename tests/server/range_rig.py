@@ -37,6 +37,7 @@ class StageRig:
     def stage(self, index: int, kit: dict[str, int] | None = None) -> None:
         levels = {"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0}
         levels.update(kit or {})
+        self.kit = levels
         self.p.command({"cmd": "range_kit", **levels, "open": 6})
         r = self.p.command({"cmd": "range_level", "level": int(index)})
         assert r.get("ok", True) is not False, r
@@ -46,6 +47,8 @@ class StageRig:
         rw = self.rw
         if rw.phase == "tally":
             self.again()
+        if getattr(self, "kit", None):
+            self.p.command({"cmd": "range_kit", **self.kit, "open": 6})  # a clear may settle the economy's own kit
         a = math.radians(angle_deg)
         r = self.p.command({"cmd": "range_launch", "dir": [math.cos(a), math.sin(a)], "pull": float(pull), "launcher": launcher})
         if not r.get("result", {}).get("launched", True):

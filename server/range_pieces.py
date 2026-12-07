@@ -8,8 +8,9 @@ what the Range needs on top of them:
 
 - three kinds, registered with ``register_kind``: ``barrier`` (rigid until the normal
   impulse of the whole body into it, summed over the last ``BREAK_WINDOW_S``, reaches
-  ``need_n`` x ``BREAK_TAU_S``: it breaks in that substep, ``set_enabled`` switches it off and
-  Boop keeps the speed that the contact left him), ``target`` (rigid: it rings when the same
+  ``need_n`` x ``BREAK_TAU_S``: it breaks in that substep and ``set_enabled`` switches it off.
+  It takes no more than its need: the part of the substep's impulse past the need goes back
+  to the whole body, along the hit), ``target`` (rigid: it rings when the same
   impulse reaches its need) and ``foam`` (a rigid core of the kind's radius under a soft
   shell of depth ``params["soft"]``: a spring and a damper on the depth of each vertex);
 - the goal state of each barrier and target in a run (met, best force, hits).
@@ -99,11 +100,26 @@ class Goal:
         self.j_win = 0.0
 
 
+class RangeSpace(PieceSpace):
+    """The stage's piece space. It keeps the sum of the pads' whole-body kicks: a pad throws all of
+    Boop at once, so the crush measure takes the kick out (server/range_world.py)."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.kick_total = np.zeros(3)
+
+    def _pad_kick(self, tb: Any, body: Any, asset: Any, *args: Any) -> None:
+        before = asset.Wm_norm_T[-1] @ body.vel
+        super()._pad_kick(tb, body, asset, *args)
+        if body.body_id == 0:
+            self.kick_total += (asset.Wm_norm_T[-1] @ body.vel - before).astype(np.float64)
+
+
 class RangeRig:
     """The pieces of one stage in a ``PieceSpace`` of their own, and the goals among them."""
 
     def __init__(self) -> None:
-        self.space: PieceSpace | None = None
+        self.space: RangeSpace | None = None
         self.x_origin = 0.0
         self.y_origin = 0.0
         self.keys: dict[int, str] = {}
@@ -127,7 +143,7 @@ class RangeRig:
         w = min(float(size[0]) + ml + mr, rbm.SPACE_WIDTH_MAX_M)
         h = min(float(size[1]) + mb + mt, rbm.SPACE_HEIGHT_MAX_M)
         lo = (self.x_origin - ml, self.y_origin - mb)
-        self.space = PieceSpace(lo, (lo[0] + w, lo[1] + h), pad_speed_max=PAD_SPEED_MAX, length_max=SPACE_LENGTH_MAX_M)
+        self.space = RangeSpace(lo, (lo[0] + w, lo[1] + h), pad_speed_max=PAD_SPEED_MAX, length_max=SPACE_LENGTH_MAX_M)
         self.space.body_hooks = {"barrier": self._goal_hook, "target": self._goal_hook}
         self.keys = {}
         self._goals = {}
@@ -155,6 +171,10 @@ class RangeRig:
             for pid in self._goals:
                 self.space.set_enabled(pid, True)
             self.space.reset_state()
+
+    def kick_total(self) -> np.ndarray:
+        """The sum of the pads' whole-body kicks on Boop since the stage was built (m/s)."""
+        return np.zeros(3) if self.space is None else self.space.kick_total.copy()
 
     def goals(self) -> list[Goal]:
         return [self._goals[k] for k in sorted(self._goals)]
@@ -278,9 +298,24 @@ class RangeRig:
         g.t_met = t
         if g.kind == "barrier":
             g.broken = True
+            self._give_back(body, asset, pc, min(imp, g.j_win - g.need_n * BREAK_TAU_S))
             if self.space is not None:
                 self.space.set_enabled(g.pid, False)
         self._met_now.append(g)
+
+    @staticmethod
+    def _give_back(body: Any, asset: Any, pc: Any, excess: float) -> None:
+        """A barrier that breaks resists no more than its need: the impulse of its last substep past
+        the need goes back to the whole body, along Boop's path through the piece."""
+        mass = float(asset.vert_mass.sum())
+        if excess <= 1e-9 or mass <= 0.0:
+            return
+        com = asset.Wm_norm_T[-1] @ body.pos
+        side = (float(com[0]) - pc.x) * pc.nx + (float(com[1]) - pc.y) * pc.ny
+        s = -1.0 if side >= 0.0 else 1.0  # into the piece, from Boop's side
+        dv = excess / mass
+        body.vel[:, 0] += np.float32(s * pc.nx * dv)
+        body.vel[:, 1] += np.float32(s * pc.ny * dv)
 
     def _foam_shell(self, tb: Any, body: Any, asset: Any, dt: float, impact_acc: Any) -> int:
         """The soft shell of each foam piece (the shared engine holds its rigid core)."""
