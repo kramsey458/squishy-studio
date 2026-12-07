@@ -506,6 +506,7 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
     let tapStuckCount = 0;
     const tapForces = [];
     const tapPayCents = [];
+    const tapTrials = [];
     for (let i = 0; i < TRIALS; i++) {
       // Mid-way through 20 back-to-back identical pokes, reload once so trials 10..19 measure
       // fresh force-economy pay rather than hitting anti-spam repetition decay (<0.5c -> 0c).
@@ -549,6 +550,7 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
       if (res.stuck) tapStuckCount++;
       tapForces.push(Math.round(res.maxForce));
       tapPayCents.push(res.totalCents);
+      tapTrials.push({ spot: i % pts.length, x: Math.round(tx), y: Math.round(ty), force_n: Math.round(res.maxForce), cents: res.totalCents, rewards: res.nRewards, stuck: res.stuck, box: [Math.round(b.minX), Math.round(b.minY), Math.round(b.maxX), Math.round(b.maxY)] });
       if (!res.stuck && res.maxForce > 0 && res.totalCents > 0) tapPass++;
     }
 
@@ -597,6 +599,7 @@ async function captureControlScreenshots(page, dir, labelPrefix) {
       tap_force_min_n: Math.min(...tapForces),
       tap_force_mean_n: Math.round(tapForces.reduce((a, b) => a + b, 0) / tapForces.length),
       tap_pay_min_cents: Math.min(...tapPayCents),
+      tap_trials: tapTrials,
       drag_grab_pass: dragPass,
       drag_grab_trials: TRIALS,
       drag_disp_min_px: Math.min(...dragDisps),
