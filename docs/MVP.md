@@ -104,7 +104,8 @@ The orchestrator's readings (the owner can change each one):
 
 ## What the MVP is
 
-One web page, phone first, where a new player with no help has fun for 10
+One web page for a desktop browser (the owner, 2026-12-07: "dont worry about
+phone for now its a waste of resources"), where a new player with no help has fun for 10
 minutes and wants one more run. Stand-in physics, labelled as such.
 
 | # | Part | State |
@@ -132,12 +133,12 @@ quiet money display (motes to the pill, a log at the side) moves to the Range.
    on the next run (a harder hit that Boop survives, or a stronger launch).
    On each level a launch that is too weak fails the goal, and a launch that
    is too hard knocks Boop out or costs a limb. Both are tested.
-2. The page loads with 0 console errors at 390x844, 844x390 and 1280x720, and
+2. The page loads with 0 console errors at 1280x720 and 1920x1080, and
    holds 60 frames a second on the stand-in.
 3. The tests pass on a clean export.
 4. Default settings: no text node appears over the play space in play, and the
    sound budget holds.
-5. The owner plays it on his phone and says that it is fun. Only he can give
+5. The owner plays it and says that it is fun. Only he can give
    this one. His notes then make the next list.
 
 ## Not in the MVP
@@ -176,7 +177,7 @@ Four lanes. A new lane needs the owner's word.
 4. A new idea goes on the list "After the MVP". It does not become a session,
    unless the owner asks for it.
 5. Checks at a join: tests on a clean export, 0 console errors, one look at
-   the phone screen, one live check. Nothing more.
+   the desktop screen, one live check. No phone checks for now. Nothing more.
 6. A report to the owner says what he can play, what changed in the feel, and
    what failed. No gate tables.
 7. Each brief answers one question first: does this make Boop's body more fun
@@ -194,7 +195,7 @@ The Range is half of the essence, so it waits for nothing.
    for step 1.
    The room with no felt caps and the room builder (parts 7 and 8, asked by
    the owner) join the same way, each when ready.
-3. One feel pass on the live candidate at 390x844, by script: the time from
+3. One feel pass on the live candidate at 1280x720, by script: the time from
    the stop of a run to the next launch is 3 seconds or less, a buy shows on
    the next run, and no text is over the play space.
 4. The owner plays. His notes decide what comes next.
