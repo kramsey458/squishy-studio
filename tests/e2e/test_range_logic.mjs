@@ -31,6 +31,7 @@ import {
   startsPerSecond,
   stepDamped,
   warmth,
+  restHold,
 } from "../../client/src/range_logic.js";
 
 const S1 = {
@@ -370,4 +371,22 @@ test("the bell's clear says the bell", () => {
   assert.ok(bell.includes("rang the bell"));
   const wall = causeLine({ result: "clear", goals: [{ key: "door", kind: "barrier", met: true }] });
   assert.ok(wall.includes("broke through"));
+});
+
+test("in the tally the camera target holds still for a rock and moves for a roll", () => {
+  let held = restHold(null, 9.28, 1.56);
+  assert.deepEqual(held, [9.28, 1.56]);
+  // A rock of a few millimetres each way: the held target does not move
+  for (const dx of [0.001, -0.0006, -0.0002, 0.0025, 0.007, -0.004]) {
+    held = restHold(held, 9.28 + dx, 1.56 + 0.5 * dx);
+    assert.deepEqual(held, [9.28, 1.56]);
+  }
+  // A real roll of 0.3 m: the target follows to the edge of the dead zone, one way only
+  let last = held[0];
+  for (let i = 1; i <= 30; i += 1) {
+    held = restHold(held, 9.28 + 0.01 * i, 1.56);
+    assert.ok(held[0] >= last);
+    last = held[0];
+  }
+  assert.ok(Math.abs(held[0] - (9.58 - FOLLOW.restDeadM)) < 1e-9);
 });

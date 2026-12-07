@@ -27,6 +27,7 @@ export const FOLLOW = Object.freeze({
   keepTopM: 0.75, // and this far under the top band
   insideM: 0.4, // a hard limit after the damped step: Boop's centre never comes nearer an edge
   insideTopM: 0.35, // the hard limit under the top band: his half height and a little
+  restDeadM: 0.06, // in the tally the target holds still until Boop moves this far: no chase of a rock
 });
 export const AIM = Object.freeze({
   dragFullFrac: 0.22, // a drag of this part of the view width is a full pull
@@ -142,6 +143,16 @@ export function followTarget(com, home, box) {
   cx = Math.max(cx, com[0] - 0.5 * w + FOLLOW.keepM);
   cy = Math.max(cy, com[1] - 0.5 * h + topM + FOLLOW.keepTopM);
   return [cx, cy];
+}
+
+/**
+ * The tally's dead zone: the held target moves only when the new target leaves a box of
+ * ``deadM`` round it, and then only to the box's edge. A resting Boop rocks by millimetres; the
+ * camera stays still for that and moves for a real roll.
+ */
+export function restHold(held, tx, ty, deadM = FOLLOW.restDeadM) {
+  if (!held) return [tx, ty];
+  return [clamp(held[0], tx - deadM, tx + deadM), clamp(held[1], ty - deadM, ty + deadM)];
 }
 
 /** The flight camera: a still frame that follows a target with a critically damped spring. */

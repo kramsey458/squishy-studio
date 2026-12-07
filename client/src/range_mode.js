@@ -36,6 +36,7 @@ import {
   cardModel,
   dollars,
   followTarget,
+  restHold,
   introAt,
   sparks,
   stageFrames,
@@ -191,6 +192,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     cardFor: -1,
     lastSpark: new Float64Array(7),
     lead: [0, 0],
+    restHeld: null,
     overrideOn: false,
     saved: null,
     samples: [],
@@ -482,11 +484,15 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       s.lead[0] += (s.vel[0] - s.lead[0]) * k;
       s.lead[1] += (s.vel[1] - s.lead[1]) * k;
       const g = 2 / FOLLOW.omega;
-      const [tx, ty] = followTarget([s.com[0] + g * s.lead[0], s.com[1] + g * s.lead[1]], f.launcher, f.box);
+      let [tx, ty] = followTarget([s.com[0] + g * s.lead[0], s.com[1] + g * s.lead[1]], f.launcher, f.box);
+      // In the tally Boop comes to rest: a dead zone, so the camera does not chase his rock
+      s.restHeld = s.phase === "tally" ? restHold(s.restHeld, tx, ty) : null;
+      if (s.restHeld) [tx, ty] = s.restHeld;
       cam.follow(tx, ty, dt);
       cam.keepInside(s.com[0], s.com[1], f.box.y0 - FOLLOW.floorMarginM + 0.5 * cam.h, s.vel[0]);
     } else {
       s.lead = [0, 0];
+      s.restHeld = null;
       cam.cut(f.launcher);
     }
   }
