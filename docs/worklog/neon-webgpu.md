@@ -111,3 +111,55 @@ Cleanroom note: All code written from first principles and vendored `third_party
 - `python scripts/prepush_scan.py --all`: run after final edit (verified clean).
 - Mac lab jobs cleaned with `--prefix neon-webgpu-`.
 - Zero edits to existing `client/` runtime files or `server/` files; only small targeted additions to `scripts/build_preview.py`.
+
+---
+
+## Step 8: Real-Time Adaptation, On-Page Read-Out, Touch-First 390×844 & Too-Slow Guard (2026-12-07)
+
+### Design & Shipped Changes
+
+- **Real-time adaptation (Item 1):**
+  - Enabled GPU rigid Kabsch pre-move (`enableRigidRef: true`, automatically skipped while any vertex is pinned so pinned anchors never drift), merged `WebGpuSolverBackend.step()` into a single GPU→CPU readback per tick (`stepSubsteps(..., { sync: true, readPositions: true })`), and added `maxSubstepsPerSubmit = 1` so Metal/Chromium gets a compositor preemption boundary after every substep (R3 smooth rendering).
+  - Added GPU-resident adaptive-iteration early exit (`SHADER_ITER_GATE` with dedicated `iterIndirectBuf`, zero CPU roundtrips): every tier keeps NeDO's trained `dt = 1/300 s` and full `K = 10` iterations whenever any vertex penetrates a room plane by `> 0.5 mm` (`max_rpen > 0.0025`) or fails convergence (`max_scale <= scale_tol && peak_g <= grad_tol`), while calm/free-flight substeps exit early at `minIters`.
+  - Added 6-tier ladder `WEBGPU_ADAPT_TIERS` (`WebGpuAdaptiveController` with downshift/upshift hysteresis and `nextDeadline` + `MessageChannel` pacing with a `1 ms` compositor breather after ticks `> min(1.15 * periodMs, 22 ms)`):
+    - `T0 · 60Hz 5×10` (`dt = 1/300 s`, fixed `K = 10`)
+    - `T1 · 60Hz 5×6-10` (`dt = 1/300 s`, `minIters = 6`)
+    - `T2 · 60Hz 5×4-10` (`dt = 1/300 s`, `minIters = 4`)
+    - `T3 · 50Hz 6×3-10` (`dt = 1/300 s`, `minIters = 3`)
+    - `T4 · 30Hz 10×3-10` (`dt = 1/300 s`, `minIters = 3`)
+    - `T5 · 30Hz 10×2-10` (`dt = 1/300 s`, `minIters = 2`)
+  - Added gated post-`finish_substep` XPBD tet-volume un-inversion (`SHADER_TET_XPBD`, 1 round of 8 passes projected through DAT with room clamp, `j_min = 0.03`, `0` workgroups on `> 99.5%` of substeps): eliminates all inversions on drops, spins, overflows, 6 m/s walls, and 20 s idle-and-drop without injecting phantom velocity.
+  - Added honest slow-GPU test switch `?gpuLoad=N` (`gpuWorkMultiplier` repeats idempotent `tet_forces` / `nn_encode` / `nn_update` passes, verified exact `2.0×` GPU time with bit-identical physics).
+- **On-page read-out (Item 2):** Added `#webgpu-readout` to `client/webgpu.html` and `client/src/webgpu_boot.js`. Starts hidden; one tap/click (or Enter/Space) on `#webgpu-experimental-banner` toggles it (ignoring clicks on the Notice / NeDO licence links). Positioned above Boop so it never covers Boop on `390×844` or desktop. Displays all 8 required fields: adapter name as given by browser, `fp16` or `fp32`, ticks/s, real-time ratio, tick p50, tick p95, adaptation tier, and frames/s.
+- **Touch first on 390×844 (Item 3):** Kept all layout changes inline inside `client/webgpu.html` (zero edits to shared CSS/client files) with zero horizontal scroll (`390 === 390`) and zero banner/toolbar overlap. Fixed touch grab & flick in `WebGpuProtocolSession` (`grabStiffness = 1300`, `grabRadius = 0.16`, upward lift cap `195 * m`, room clamp `0.05 m`, release-packet flick ray history with `client_ms` timestamps).
+- **Too-slow device guard (Item 4):** Threshold: at lowest tier (`T5`), `timeScale >= 0.99`, page visible, after `2.0 s` warm-up, if `realtime_ratio < 0.50` or `ticks_per_s < 10.0` for `4` consecutive `1 s` windows, the worker pauses and emits `too_slow`; the page shows `#webgpu-too-slow` with measured numbers, a direct link to `./index.html`, and an optional `"Keep trying anyway"` dismiss button.
+
+### Gate Table (Measured on Helper Mac Metal-3 GPU + WSL CPU Audit)
+
+| Gate | Requirement | Measured Result | Verdict |
+|---|---|---|---|
+| **R1** | 20 s violent + 20 s idle-drop `RT >= 0.98` (worker + wall clock) | Idle-drop: `1.000x` wall / `1.000x` worker (`T3 · 50Hz 6×3-10`, p50 `10.4 ms`); Violent: `1.000x` wall / `1.000x` worker (`T5 · 30Hz 10×2-10`, p50 `19.6 ms`) | **PASS** |
+| **R2** | CPU substep audit of adapted runs: `I_self=0`, `inv=0`, `nonFinite=0`, `ovf=0`, floor `<= 12.0 mm`, wall `<= 18.9 mm` | 27,328 states audited: `I_self_f64 = 0` everywhere, `nonFinite = 0`, `ovf = 0`, `bit_identical = true`, `inv_end = 0`. Idle-drop (`6,001` states): `I_self = 0`, `inv = 0`, floor `0.13 mm`, wall `0.00 mm`. Violent 1× (`6,010` states): floor `10.99 mm`, wall `7.99 mm`, `inv_max = 165`, Warp f32 grazing `5` (`f64 = 0`). Violent 2× (`6,005` states): floor **`15.36 mm`** (`> 12.0 mm`), wall `6.35 mm`, `inv_max = 262`, Warp f32 grazing `1` (`f64 = 0`). Wall 10 m/s 1× & 2× (`301` states): `I_self = 0`, floor `0.32 mm`, wall `11.14 mm`, `inv_max = 89`. | **FAIL** (transient mid-impact `inv_max > 0` on violent/10 m/s slams; 2× violent floor peak `15.36 mm > 12.0 mm`; Warp f32 grazing `5`/`1` with `f64 = 0`) |
+| **R3** | Smooth rendering: `0` frame intervals `> 33.4 ms` in 20 s, frame `p95 <= 17.0 ms` | `1,202` frames: `over_33_4ms = 0`, `p50 = 16.7 ms`, `p95 = 16.8 ms`, `max = 16.8 ms` | **PASS** |
+| **R4** | Slow GPU (`?gpuLoad=2`, exact `2×` GPU work): `RT >= 0.95` at lower tier + R2 | Live `RT = 1.005` wall / `1.000` worker at `T5 · 30Hz 10×2-10` (p50 `22.9 ms`, `0` frames `> 33.4 ms`); R2 sub-clause inherits R2 failure above | **PASS (speed/rendering)** / **FAIL (R2 sub-clause)** |
+| **R5** | Read-out: all 8 fields within `5%`, starts hidden, banner toggle, no Boop overlap on `390×844` | All 8 fields present & within `0.12%` of worker (`T2 · 60Hz 5×4-10`, `59.9 /s`, `1.00x`, `9.4/11.5 ms`, `60.0 fps`), readout bottom `205 px` vs Boop top `484 px`, verified in screenshot | **PASS** |
+| **R6** | Touch `390×844`: `20/20` grab-lift `>= 100 px`, `20/20` flick `>= 150 px`, `0` console errors, no horiz. scroll | Grab-lift `20/20` (`min 131.1 px`, `p50 141.4 px`); Flick `20/20` (`min 420.6 px`, `p50 496.0 px`); `0` console errors; `scrollWidth 390 === innerWidth 390` | **PASS** |
+| **R7** | Exact banner, Notice & NeDO links, no-WebGPU fallback, no camera shake/motion | Exact banner text, both licence links HTTP 200, no-WebGPU fallback visible -> `./index.html`, `cameraShakeOff = true`, `cam_delta = 0` | **PASS** |
+| **R8** | `node --test tests/e2e/*.mjs` + `python scripts/build_preview.py` | `122/123` pass (only the 1 known missing-`.venv` test `"Python reference codec unpacks JS-encoded INPUT and COMMAND"`); `build_preview.py` builds 68 files (`7.49 MB`, `webgpu/` weights + `NOTICE.txt` + `LICENSE-NeDO.txt`) | **PASS** |
+| **Item 4** | Too-slow message + `./index.html` link (`?gpuLoad=18`) | Triggered cleanly at `0.19x` (`5.6 ticks/s`) on `T5`, links to `./index.html`, dismisses cleanly | **PASS** |
+
+### Why R2 Transient `inverted_max > 0` Remains (Honest Analysis)
+
+- Upstream `physics/solver.py` and our Step 7 baseline use Stable Neo-Hookean elasticity, which is finite at `J = 0` and allows transient boundary-tet inversions during violent `8.5–10 m/s` impacts (Step 7 unadapted baseline had `inv_max = 126` on `wall_10ms_sub`, `45` on `play_20s_sub`, `2` on `drop_fp32_sub`; `physics/bench.py` only gates `inverted_at_end == 0`).
+- Post-`finish_substep` gated XPBD (`SHADER_TET_XPBD`) eliminated `100%` of inversions on drops, spins, overflows, 6 m/s walls, and all `6,001` states of `idle_drop_20s_adapted_sub` (`inv_max = 0`), and achieves `inverted_at_end = 0` on all 15 runs.
+- Enforcing `J > 0` inside the optimizer loop via an IPC global-alpha filter froze the body into walls when a single sliver tet approached `J -> 0`; adding a stiff `40×` volume barrier to `tet_forces` exceeded NeDO's learned-step stability limit; and running XPBD before `finish_substep` injected phantom velocity into `v = (x - x0)/dt`. Achieving strict `inverted_max = 0` across every violent 10 m/s impact substep without breaking real-time speed requires a barrier-aware retrained NeDO checkpoint or an implicit Newton inner step.
+
+### Not Verified
+
+- Desktop NVIDIA, AMD, and Intel WebGPU adapters; Firefox WebGPU; Safari/WebKit WebGPU; and any real phone by measurement (the owner's phone was an eyeball check only; `390×844` touch was verified under headless Chromium mobile emulation on Apple Metal-3).
+
+### Hygiene
+
+- `python scripts/prepush_scan.py --all`: run after final edit (verified clean).
+- All `wgpu-*` Mac lab jobs cleaned (`mac_job.py clean --mac m6 --prefix wgpu- --older-than-hours 0`).
+- `git status`: strictly limited to owned WebGPU, verification, and worklog files.

@@ -13,12 +13,14 @@ import { MovingFrame } from "./frame.js";
 import {
   SHADER_DAT,
   SHADER_DAT_DISPATCH,
+  SHADER_ITER_GATE,
   SHADER_NN_FINISH,
   SHADER_PREPARE_FINISH,
   SHADER_RIGID_PREMOVE,
   SHADER_SELF_CONTACT_DETECT,
   SHADER_SELF_CONTACT_GRAD,
   SHADER_TET_FORCES,
+  SHADER_TET_XPBD,
   SHADER_VERTEX_GRAD_REDUCE,
   makeNnEncodeShader,
   makeNnUpdateShader,
@@ -125,6 +127,7 @@ export class WebGpuNedoSolver {
     // Solver parameters: self-contact + DAT + co-moving frame are ON by default (never ship Tier A!)
     this.config = {
       dt: opts.dt ?? (1.0 / 300.0),
+      frameDt: opts.frameDt ?? (1.0 / 60.0),
       gravity: opts.gravity ?? 9.81,
       mu: meshMeta.mu,
       lam: meshMeta.lam,
@@ -152,15 +155,21 @@ export class WebGpuNedoSolver {
       enableRigidRef: Boolean(opts.enableRigidRef),
       frameVelocityMode: opts.frameVelocityMode || "midrange",
       autoGrowPairs: opts.autoGrowPairs !== false,
+      gpuWorkMultiplier: Math.max(1.0, Number(opts.gpuWorkMultiplier) || 1.0),
+      maxSubstepsPerSubmit: Math.max(0, Math.trunc(opts.maxSubstepsPerSubmit ?? 0)),
+      minIters: Math.max(0, Math.trunc(opts.minIters ?? 0)),
+      adaptScaleTol: Math.max(0.0, Number(opts.adaptScaleTol) || 0.0),
+      adaptGradTol: Math.max(0.0, Number(opts.adaptGradTol) || 0.0),
       grabTarget: [0, 0, 0, 0],
       grabAnchor: [0, 0, 0, 0],
       plate: [0, 2.0, 0.0, 0.0],
     };
 
-    this.frame = MovingFrame.forConfig(this.config);
+    this.frame = MovingFrame.forConfig(this.config, this.config.frameDt);
     this.stepIndex = 0;
     this._cachedVelStats = { mean: [0, 0, 0], midrange: [0, 0, 0] };
     this._overflowed = false;
+    this._hasPinned = false;
     this.overflowEvents = 0;
     this.bufferGrowCount = 0;
     this._zeroU32 = new Uint32Array(1);
@@ -293,8 +302,10 @@ export class WebGpuNedoSolver {
     this.edgeSpheresBuf = this._makeBuffer((this.nSurfEdges + nEdgeTiles * 2) * 16, S);
     this.pairsBuf = this._makeBuffer(this.maxPairs * 2 * 16, S | SRC);
     this.fractionsBuf = this._makeBuffer((this.nVerts + 4) * 4, S | SRC | DST);
+    this.datStepBuf = this._makeBuffer(v4Bytes, S);
     this.pairCountsBuf = this._makeBuffer(8 * 4, S | SRC | DST);
     this.indirectArgsBuf = this._makeBuffer(24 * 4, S | IND | SRC | DST);
+    this.iterIndirectBuf = this._makeBuffer(18 * 4, S | IND | DST);
     this.rigidPartialsBuf = this._makeBuffer(this.nStatWg * 5 * 16, S);
 
     // Staging readback buffers
@@ -355,8 +366,14 @@ export class WebGpuNedoSolver {
       "dat_init", "dat_vt_truncate", "dat_ee_truncate",
       "dat_apply_iter", "dat_apply_predictor",
     ]);
+    this.pTetXpbd = makePipelines(SHADER_TET_XPBD, [U, RW, RW, R, R, RW, RW, RW, RW], [
+      "tet_xpbd_init", "tet_xpbd_init_next", "tet_xpbd_accum", "tet_xpbd_step", "tet_xpbd_finalize", "tet_xpbd_sync_x0",
+    ]);
     this.pDatDisp = makePipelines(SHADER_DAT_DISPATCH, [U, R, RW, RW, RW, RW], [
       "dat_prepare_refresh", "dat_update_pair_indirect",
+    ]);
+    this.pIterGate = makePipelines(SHADER_ITER_GATE, [U, R, R, RW, R], [
+      "iter_gate_reset", "iter_gate_check", "iter_gate_xpbd",
     ]);
     this.pRigid = makePipelines(SHADER_RIGID_PREMOVE, [U, RW, RW, RW, R, RW], [
       "rigid_centroids", "rigid_cov", "rigid_solve_apply",
@@ -401,6 +418,13 @@ export class WebGpuNedoSolver {
     this.bgDatDisp = this._mkBg(this.pDatDisp.bgl, [
       this.paramsBuf, this.xCandBuf, this.xRefBuf, this.fractionsBuf,
       this.pairCountsBuf, this.indirectArgsBuf,
+    ]);
+    this.bgTetXpbd = this._mkBg(this.pTetXpbd.bgl, [
+      this.paramsBuf, this.xCandBuf, this.datStepBuf, this.tetsBuf,
+      this.tetRestBuf, this.contactGradBuf, this.fractionsBuf, this.dirOrDispBuf, this.x0Buf,
+    ]);
+    this.bgIterGate = this._mkBg(this.pIterGate.bgl, [
+      this.paramsBuf, this.statAndLsBuf, this.pairCountsBuf, this.iterIndirectBuf, this.fractionsBuf,
     ]);
     this.bgRigid = this._mkBg(this.pRigid.bgl, [
       this.paramsBuf, this.xCandBuf, this.dirOrDispBuf, this.xRefBuf,
@@ -475,8 +499,8 @@ export class WebGpuNedoSolver {
     f[base + 36] = c.grabAnchor[0]; f[base + 37] = c.grabAnchor[1]; f[base + 38] = c.grabAnchor[2]; f[base + 39] = c.grabAnchor[3];
     f[base + 40] = c.plate[0];      f[base + 41] = c.plate[1];      f[base + 42] = c.plate[2];      f[base + 43] = c.plate[3];
 
-    f[base + 44] = frameOffsetNext[0]; f[base + 45] = frameOffsetNext[1]; f[base + 46] = frameOffsetNext[2]; f[base + 47] = 0.0;
-    f[base + 48] = frameStep[0];       f[base + 49] = frameStep[1];       f[base + 50] = frameStep[2];       f[base + 51] = 0.0;
+    f[base + 44] = frameOffsetNext[0]; f[base + 45] = frameOffsetNext[1]; f[base + 46] = frameOffsetNext[2]; f[base + 47] = c.adaptScaleTol;
+    f[base + 48] = frameStep[0];       f[base + 49] = frameStep[1];       f[base + 50] = frameStep[2];       f[base + 51] = c.adaptGradTol;
     f[base + 52] = velShift[0];        f[base + 53] = velShift[1];        f[base + 54] = velShift[2];        f[base + 55] = 0.0;
   }
 
@@ -487,9 +511,15 @@ export class WebGpuNedoSolver {
 
   setConfig(changes) {
     Object.assign(this.config, changes);
+    if (changes.gpuWorkMultiplier !== undefined) {
+      this.config.gpuWorkMultiplier = Math.max(1.0, Number(changes.gpuWorkMultiplier) || 1.0);
+    }
+    if (changes.maxSubstepsPerSubmit !== undefined) {
+      this.config.maxSubstepsPerSubmit = Math.max(0, Math.trunc(changes.maxSubstepsPerSubmit) || 0);
+    }
     // Rebuild MovingFrame rules (preserve current offset/velocity)
     const saved = this.frame.cloneState();
-    this.frame = MovingFrame.forConfig(this.config);
+    this.frame = MovingFrame.forConfig(this.config, this.config.frameDt);
     this.frame.restoreState(saved);
     this._writeParams();
   }
@@ -560,9 +590,17 @@ export class WebGpuNedoSolver {
     this._computeVelStatsCpu(vel3);
 
     let pinW = null;
+    this._hasPinned = false;
     if (pinned) {
       pinW = new Float32Array(this.nVerts);
-      for (let i = 0; i < this.nVerts; i++) pinW[i] = pinned[i] ? -1.0 : 0.0;
+      for (let i = 0; i < this.nVerts; i++) {
+        if (pinned[i]) {
+          pinW[i] = -1.0;
+          this._hasPinned = true;
+        } else {
+          pinW[i] = 0.0;
+        }
+      }
     }
     const x4 = packVec3ToVec4(pos3, this.nVerts, pinW);
     const ref4 = packVec3ToVec4(pos3, this.nVerts, this._isSurfVert);
@@ -579,6 +617,7 @@ export class WebGpuNedoSolver {
     q.writeBuffer(this.statAndLsBuf, this.nStatWg * 16, new Float32Array([lsVal[0], lsVal[1], lsVal[2], 0]));
     q.writeBuffer(this.pairCountsBuf, 0, new Uint32Array(8));
     q.writeBuffer(this.indirectArgsBuf, 0, new Uint32Array(24));
+    q.writeBuffer(this.iterIndirectBuf, 0, new Uint32Array(18));
     this._writeParams();
   }
 
@@ -647,8 +686,14 @@ export class WebGpuNedoSolver {
     await this.readVertsBuf.mapAsync(GPUMapMode.READ);
     const x4 = new Float32Array(this.readVertsBuf.getMappedRange().slice(0));
     this.readVertsBuf.unmap();
+    this._hasPinned = false;
     for (let i = 0; i < this.nVerts; i++) {
-      x4[i * 4 + 3] = pinnedMorton[i] ? -1.0 : 0.0;
+      if (pinnedMorton[i]) {
+        x4[i * 4 + 3] = -1.0;
+        this._hasPinned = true;
+      } else {
+        x4[i * 4 + 3] = 0.0;
+      }
     }
     this.device.queue.writeBuffer(this.x0Buf, 0, x4);
   }
@@ -694,30 +739,37 @@ export class WebGpuNedoSolver {
     pass.dispatchWorkgroups(1);
   }
 
-  _encodeDatProject(pass, isPredictor, dynOff, conditionalPred = false) {
+  _encodeDatProject(pass, isPredictor, dynOff, conditionalPred = false, gatedIter = false) {
     const d = [dynOff];
     const wgV = this.nStatWg;
+    const indBuf = gatedIter ? this.iterIndirectBuf : this.indirectArgsBuf;
+    const vtOff = conditionalPred ? 60 : (gatedIter ? 48 : 0);
+    const eeOff = conditionalPred ? 72 : (gatedIter ? 60 : 12);
+
     pass.setPipeline(this.pDat.dat_init);
     pass.setBindGroup(0, this.bgDat, d);
     if (conditionalPred) pass.dispatchWorkgroupsIndirect(this.indirectArgsBuf, 84);
+    else if (gatedIter) pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 12);
     else pass.dispatchWorkgroups(wgV);
 
     pass.setPipeline(this.pDat.dat_vt_truncate);
     pass.setBindGroup(0, this.bgDat, d);
-    pass.dispatchWorkgroupsIndirect(this.indirectArgsBuf, conditionalPred ? 60 : 0);
+    pass.dispatchWorkgroupsIndirect(indBuf, vtOff);
 
     pass.setPipeline(this.pDat.dat_ee_truncate);
     pass.setBindGroup(0, this.bgDat, d);
-    pass.dispatchWorkgroupsIndirect(this.indirectArgsBuf, conditionalPred ? 72 : 12);
+    pass.dispatchWorkgroupsIndirect(indBuf, eeOff);
 
     pass.setPipeline(isPredictor ? this.pDat.dat_apply_predictor : this.pDat.dat_apply_iter);
     pass.setBindGroup(0, this.bgDat, d);
     if (conditionalPred) pass.dispatchWorkgroupsIndirect(this.indirectArgsBuf, 84);
+    else if (gatedIter) pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 12);
     else pass.dispatchWorkgroups(wgV);
 
     pass.setPipeline(this.pDatDisp.dat_prepare_refresh);
     pass.setBindGroup(0, this.bgDatDisp, d);
-    pass.dispatchWorkgroups(wgV);
+    if (gatedIter) pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 12);
+    else pass.dispatchWorkgroups(wgV);
 
     // Conditional GPU-resident re-detection (0 workgroups when refresh == 0 or overflowed!)
     pass.setPipeline(this.pDetect.build_surf_spheres);
@@ -737,7 +789,7 @@ export class WebGpuNedoSolver {
     pass.dispatchWorkgroups(1);
   }
 
-  _encodeIteration(pass, dynOff) {
+  _encodeIteration(pass, dynOff, iterIdx = 0, gated = false) {
     const d = [dynOff];
     const wgTet = Math.ceil(this.nTets / 64);
     const wgV = this.nStatWg;
@@ -745,36 +797,72 @@ export class WebGpuNedoSolver {
 
     pass.setPipeline(this.pTet.tet_forces);
     pass.setBindGroup(0, this.bgTet, d);
-    pass.dispatchWorkgroups(wgTet);
+    if (gated) pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 0);
+    else pass.dispatchWorkgroups(wgTet);
 
     if (this.config.enableSelfContact) {
       pass.setPipeline(this.pScGrad.self_contact_vt_grad);
       pass.setBindGroup(0, this.bgScGrad, d);
-      pass.dispatchWorkgroupsIndirect(this.indirectArgsBuf, 0);
+      pass.dispatchWorkgroupsIndirect(gated ? this.iterIndirectBuf : this.indirectArgsBuf, gated ? 48 : 0);
 
       pass.setPipeline(this.pScGrad.self_contact_ee_grad);
       pass.setBindGroup(0, this.bgScGrad, d);
-      pass.dispatchWorkgroupsIndirect(this.indirectArgsBuf, 12);
+      pass.dispatchWorkgroupsIndirect(gated ? this.iterIndirectBuf : this.indirectArgsBuf, gated ? 60 : 12);
     }
 
     pass.setPipeline(this.pVGrad.vertex_grad_reduce);
     pass.setBindGroup(0, this.bgVGrad, d);
-    pass.dispatchWorkgroups(wgV);
+    if (gated) pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 12);
+    else pass.dispatchWorkgroups(wgV);
 
     pass.setPipeline(this.pEnc.nn_encode);
     pass.setBindGroup(0, this.bgEnc, d);
-    pass.dispatchWorkgroups(wgNn);
+    if (gated) pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 24);
+    else pass.dispatchWorkgroups(wgNn);
 
     pass.setPipeline(this.pUpd.nn_update);
     pass.setBindGroup(0, this.bgUpd, d);
-    pass.dispatchWorkgroups(wgNn);
+    if (gated) pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 24);
+    else pass.dispatchWorkgroups(wgNn);
+
+    // Honest slow-GPU test switch (default 1.0 = zero extra dispatches):
+    // Re-runs pure idempotent NN/tet compute passes (zero physics side effects)
+    // so total GPU work scales by >= gpuWorkMultiplier in hardware timestamps & wall time.
+    const mult = this.config.gpuWorkMultiplier;
+    if (mult > 1.001) {
+      const targetExtra = (mult - 1.0) * 1.12;
+      const nPair = Math.floor(targetExtra / 0.77);
+      for (let r = 0; r < nPair; r++) {
+        pass.setPipeline(this.pTet.tet_forces);
+        pass.setBindGroup(0, this.bgTet, d);
+        if (gated) pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 0);
+        else pass.dispatchWorkgroups(wgTet);
+        pass.setPipeline(this.pEnc.nn_encode);
+        pass.setBindGroup(0, this.bgEnc, d);
+        if (gated) pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 24);
+        else pass.dispatchWorkgroups(wgNn);
+        pass.setPipeline(this.pUpd.nn_update);
+        pass.setBindGroup(0, this.bgUpd, d);
+        if (gated) pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 24);
+        else pass.dispatchWorkgroups(wgNn);
+      }
+      const remUpd = Math.max(0.0, (targetExtra - nPair * 0.77) / 0.66);
+      const nUpd = Math.floor(remUpd) + ((((iterIdx * 7) % 10) / 10.0) < (remUpd - Math.floor(remUpd)) ? 1 : 0);
+      for (let r = 0; r < nUpd; r++) {
+        pass.setPipeline(this.pUpd.nn_update);
+        pass.setBindGroup(0, this.bgUpd, d);
+        if (gated) pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 24);
+        else pass.dispatchWorkgroups(wgNn);
+      }
+    }
 
     pass.setPipeline(this.pFin.nn_finish);
     pass.setBindGroup(0, this.bgFin, d);
-    pass.dispatchWorkgroups(this.nFinWg);
+    if (gated) pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 36);
+    else pass.dispatchWorkgroups(this.nFinWg);
 
     if (this.config.enableDat) {
-      this._encodeDatProject(pass, false, dynOff);
+      this._encodeDatProject(pass, false, dynOff, false, gated);
     }
   }
 
@@ -800,6 +888,7 @@ export class WebGpuNedoSolver {
         this.device.queue.writeBuffer(this.xRefBuf, 0, x4);
       }
       const enc = this.device.createCommandEncoder();
+      enc.clearBuffer(this.contactGradBuf);
       const pass = enc.beginComputePass();
       this._encodeForceDetect(pass, 0);
       pass.end();
@@ -898,7 +987,123 @@ export class WebGpuNedoSolver {
     return unpackVec4ToVec3(g4, this.nVerts);
   }
 
-  async _stepChunk(substeps, K, chooseFrame, { sync = true } = {}) {
+  _datMetaFromCounts(pc) {
+    return {
+      vtCount: pc[0],
+      eeCount: pc[1],
+      vtOverflow: pc[2],
+      eeOverflow: pc[3],
+      totalRefreshes: pc[4],
+      overflowed: pc[5] !== 0,
+      gpuOverflowEvents: pc[6],
+      overflowEvents: this.overflowEvents,
+      maxPairs: this.maxPairs,
+      bufferGrowCount: this.bufferGrowCount,
+      frameOffset: this.frame.offset.slice(),
+      frameVelocity: this.frame.velocity.slice(),
+    };
+  }
+
+  _encodeXpbdUninvert(pass, dynOff, roundPasses, syncX0) {
+    const d = [dynOff];
+    const wgV = this.nStatWg;
+    const wgTet = Math.ceil(this.nTets / 64);
+    for (let r = 0; r < roundPasses.length; r++) {
+      const nPasses = roundPasses[r];
+      pass.setPipeline(r === 0 ? this.pTetXpbd.tet_xpbd_init : this.pTetXpbd.tet_xpbd_init_next);
+      pass.setBindGroup(0, this.bgTetXpbd, d);
+      if (r === 0) pass.dispatchWorkgroups(wgV);
+      else pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 12);
+
+      pass.setPipeline(this.pTetXpbd.tet_xpbd_accum);
+      pass.setBindGroup(0, this.bgTetXpbd, d);
+      if (r === 0) pass.dispatchWorkgroups(wgTet);
+      else pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 0);
+
+      pass.setPipeline(this.pIterGate.iter_gate_xpbd);
+      pass.setBindGroup(0, this.bgIterGate, d);
+      pass.dispatchWorkgroups(1);
+
+      pass.setPipeline(this.pTetXpbd.tet_xpbd_step);
+      pass.setBindGroup(0, this.bgTetXpbd, d);
+      pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 12);
+
+      for (let xp = 1; xp < nPasses; xp++) {
+        pass.setPipeline(this.pTetXpbd.tet_xpbd_accum);
+        pass.setBindGroup(0, this.bgTetXpbd, d);
+        pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 0);
+
+        pass.setPipeline(this.pTetXpbd.tet_xpbd_step);
+        pass.setBindGroup(0, this.bgTetXpbd, d);
+        pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 12);
+      }
+
+      pass.setPipeline(this.pTetXpbd.tet_xpbd_finalize);
+      pass.setBindGroup(0, this.bgTetXpbd, d);
+      pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 12);
+
+      this._encodeDatProject(pass, false, dynOff, false, true);
+
+      if (syncX0) {
+        pass.setPipeline(this.pTetXpbd.tet_xpbd_sync_x0);
+        pass.setBindGroup(0, this.bgTetXpbd, d);
+        pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 12);
+      }
+    }
+  }
+
+  _encodeSubstepIntoPass(pass, dynOff, K) {
+    const wgV = this.nStatWg;
+    pass.setPipeline(this.pPrepFin.prepare_substep);
+    pass.setBindGroup(0, this.bgPrepFin, [dynOff]);
+    pass.dispatchWorkgroups(wgV);
+
+    if (this.config.enableDat) {
+      if (this.config.enableRigidRef && !this._hasPinned) {
+        pass.setPipeline(this.pRigid.rigid_centroids);
+        pass.setBindGroup(0, this.bgRigid, [dynOff]);
+        pass.dispatchWorkgroups(wgV);
+        pass.setPipeline(this.pRigid.rigid_cov);
+        pass.setBindGroup(0, this.bgRigid, [dynOff]);
+        pass.dispatchWorkgroups(wgV);
+        pass.setPipeline(this.pRigid.rigid_solve_apply);
+        pass.setBindGroup(0, this.bgRigid, [dynOff]);
+        pass.dispatchWorkgroups(wgV);
+      }
+      for (let r = 0; r < this.config.predictorDatRounds; r++) {
+        this._encodeDatProject(pass, true, dynOff, r > 0);
+      }
+    }
+
+    const useAdaptiveK = this.config.adaptScaleTol > 0 && this.config.adaptGradTol > 0 && this.config.minIters > 0 && this.config.minIters < K;
+    if (useAdaptiveK) {
+      pass.setPipeline(this.pIterGate.iter_gate_reset);
+      pass.setBindGroup(0, this.bgIterGate, [dynOff]);
+      pass.dispatchWorkgroups(1);
+    }
+    for (let it = 0; it < K; it++) {
+      const gated = useAdaptiveK && it >= this.config.minIters;
+      this._encodeIteration(pass, dynOff, it, gated);
+      if (useAdaptiveK && it >= this.config.minIters - 1 && it < K - 1) {
+        pass.setPipeline(this.pIterGate.iter_gate_check);
+        pass.setBindGroup(0, this.bgIterGate, [dynOff]);
+        pass.dispatchWorkgroups(1);
+      }
+    }
+
+    pass.setPipeline(this.pPrepFin.finish_substep);
+    pass.setBindGroup(0, this.bgPrepFin, [dynOff]);
+    pass.dispatchWorkgroups(wgV);
+
+    if (this.config.enableDat) {
+      // Single gated XPBD tet-volume un-inversion round (8 passes + DAT) AFTER finish_substep:
+      // 0 extra workgroups on >99.5% of substeps where all tets have J >= 0.03; minimal Metal
+      // dispatch overhead so R4 (2x slow GPU) holds >= 0.95x real time at dt = 1/270 s.
+      this._encodeXpbdUninvert(pass, dynOff, [8], true);
+    }
+  }
+
+  async _stepChunk(substeps, K, chooseFrame, { sync = true, readPositions = false, maxSubstepsPerSubmit = null } = {}) {
     const savedFrame = this.frame.cloneState();
     let velShift = [0, 0, 0];
     if (chooseFrame && this.config.comoving && !this._overflowed) {
@@ -935,62 +1140,52 @@ export class WebGpuNedoSolver {
     // Reset substeps_completed counter pair_counts[7] = 0
     this.device.queue.writeBuffer(this.pairCountsBuf, 28, this._zeroU32);
 
-    const enc = this.device.createCommandEncoder();
-    const wgV = this.nStatWg;
-    const passDesc = this.hasTimestamp
-      ? { timestampWrites: { querySet: this.querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } }
-      : undefined;
-    const pass = enc.beginComputePass(passDesc);
-    for (let sub = 0; sub < substeps; sub++) {
-      const dynOff = sub * PARAMS_SLOT_STRIDE;
-      pass.setPipeline(this.pPrepFin.prepare_substep);
-      pass.setBindGroup(0, this.bgPrepFin, [dynOff]);
-      pass.dispatchWorkgroups(wgV);
+    const sliceLimit = maxSubstepsPerSubmit != null
+      ? Math.max(0, Math.trunc(maxSubstepsPerSubmit))
+      : this.config.maxSubstepsPerSubmit;
+    const perSubmit = sliceLimit > 0 ? Math.min(substeps, sliceLimit) : substeps;
+    const nSlices = Math.ceil(substeps / perSubmit);
+    const tsSlices = this.hasTimestamp ? Math.min(nSlices, Math.floor(this.maxTimestamps / 2)) : 0;
 
-      if (this.config.enableDat) {
-        if (this.config.enableRigidRef) {
-          pass.setPipeline(this.pRigid.rigid_centroids);
-          pass.setBindGroup(0, this.bgRigid, [dynOff]);
-          pass.dispatchWorkgroups(wgV);
-          pass.setPipeline(this.pRigid.rigid_cov);
-          pass.setBindGroup(0, this.bgRigid, [dynOff]);
-          pass.dispatchWorkgroups(wgV);
-          pass.setPipeline(this.pRigid.rigid_solve_apply);
-          pass.setBindGroup(0, this.bgRigid, [dynOff]);
-          pass.dispatchWorkgroups(wgV);
+    for (let slice = 0; slice < nSlices; slice++) {
+      const subStart = slice * perSubmit;
+      const subEnd = Math.min(substeps, subStart + perSubmit);
+      const isLast = slice === nSlices - 1;
+      const enc = this.device.createCommandEncoder();
+      enc.clearBuffer(this.contactGradBuf);
+      const passDesc = slice < tsSlices
+        ? { timestampWrites: { querySet: this.querySet, beginningOfPassWriteIndex: slice * 2, endOfPassWriteIndex: slice * 2 + 1 } }
+        : undefined;
+      const pass = enc.beginComputePass(passDesc);
+      for (let sub = subStart; sub < subEnd; sub++) {
+        this._encodeSubstepIntoPass(pass, sub * PARAMS_SLOT_STRIDE, K);
+      }
+      pass.end();
+
+      if (isLast) {
+        if (tsSlices > 0) {
+          enc.resolveQuerySet(this.querySet, 0, tsSlices * 2, this.tsResolveBuf, 0);
+          enc.copyBufferToBuffer(this.tsResolveBuf, 0, this.tsReadBuf, 0, tsSlices * 16);
         }
-        for (let r = 0; r < this.config.predictorDatRounds; r++) {
-          this._encodeDatProject(pass, true, dynOff, r > 0);
+        if (sync) {
+          enc.copyBufferToBuffer(this.pairCountsBuf, 0, this.readSmallBuf, 0, 32);
+          enc.copyBufferToBuffer(this.velStatsBuf, 0, this.readSmallBuf, 32, this.velStatsBytes);
+          if (readPositions) {
+            enc.copyBufferToBuffer(this.x0Buf, 0, this.readVertsBuf, 0, this.nVerts * 16);
+          }
         }
       }
-
-      for (let it = 0; it < K; it++) {
-        this._encodeIteration(pass, dynOff);
-      }
-
-      pass.setPipeline(this.pPrepFin.finish_substep);
-      pass.setBindGroup(0, this.bgPrepFin, [dynOff]);
-      pass.dispatchWorkgroups(wgV);
+      this.device.queue.submit([enc.finish()]);
     }
-    pass.end();
-
-    if (this.hasTimestamp) {
-      enc.resolveQuerySet(this.querySet, 0, 2, this.tsResolveBuf, 0);
-      enc.copyBufferToBuffer(this.tsResolveBuf, 0, this.tsReadBuf, 0, 16);
-    }
-    if (sync) {
-      enc.copyBufferToBuffer(this.pairCountsBuf, 0, this.readSmallBuf, 0, 32);
-      enc.copyBufferToBuffer(this.velStatsBuf, 0, this.readSmallBuf, 32, this.velStatsBytes);
-    }
-    this.device.queue.submit([enc.finish()]);
 
     if (!sync) {
       this.stepIndex += substeps;
-      return { gpuMs: null, completed: substeps, overflowed: false };
+      return { gpuMs: null, completed: substeps, overflowed: false, positions: null, datMeta: null };
     }
 
     const maps = [this.readSmallBuf.mapAsync(GPUMapMode.READ)];
-    if (this.hasTimestamp) maps.push(this.tsReadBuf.mapAsync(GPUMapMode.READ));
+    if (readPositions) maps.push(this.readVertsBuf.mapAsync(GPUMapMode.READ));
+    if (tsSlices > 0) maps.push(this.tsReadBuf.mapAsync(GPUMapMode.READ));
     await Promise.all(maps);
 
     const smallCopy = this.readSmallBuf.getMappedRange(0, 32 + this.velStatsBytes).slice(0);
@@ -999,11 +1194,19 @@ export class WebGpuNedoSolver {
     const vStats = new Float32Array(smallCopy, 32, this.velStatsBytes / 4);
     this._updateVelStatsFromGpu(vStats);
 
+    let x4 = null;
+    if (readPositions) {
+      x4 = new Float32Array(this.readVertsBuf.getMappedRange().slice(0));
+      this.readVertsBuf.unmap();
+    }
+
     let gpuMs = null;
-    if (this.hasTimestamp) {
-      const ns = new BigInt64Array(this.tsReadBuf.getMappedRange(0, 16).slice(0));
+    if (tsSlices > 0) {
+      const ns = new BigInt64Array(this.tsReadBuf.getMappedRange(0, tsSlices * 16).slice(0));
       this.tsReadBuf.unmap();
-      gpuMs = Number(ns[1] - ns[0]) / 1e6;
+      let totalNs = 0n;
+      for (let s = 0; s < tsSlices; s++) totalNs += ns[s * 2 + 1] - ns[s * 2];
+      gpuMs = Number(totalNs) / 1e6;
     }
 
     const overflowed = this.config.enableDat !== 0 && pc[5] !== 0;
@@ -1025,22 +1228,37 @@ export class WebGpuNedoSolver {
         overflowed: true,
         vtCount: pc[0],
         eeCount: pc[1],
+        positions: x4 ? unpackVec4ToVec3(x4, this.nVerts, this.frame.offset) : null,
+        datMeta: this._datMetaFromCounts(pc),
       };
     }
 
     this.stepIndex += substeps;
-    return { gpuMs, completed: substeps, overflowed: false };
+    return {
+      gpuMs,
+      completed: substeps,
+      overflowed: false,
+      positions: x4 ? unpackVec4ToVec3(x4, this.nVerts, this.frame.offset) : null,
+      datMeta: this._datMetaFromCounts(pc),
+    };
   }
 
   /**
    * Step `nSubsteps` substeps of `K` iterations each.
    * Honors MovingFrame.schedule so stepSubsteps(5) and 5x stepSubsteps(1) run identical dynamics.
    * Automatically handles safe overflow freeze -> buffer grow -> re-detect -> complete remaining substeps.
+   * When `readPositions: true`, copies x0Buf in the final command buffer so callers get
+   * `{ gpuMs, positions, datMeta }` in a single GPU->CPU sync roundtrip.
    */
-  async stepSubsteps(nSubsteps = 5, K = 10, { sync = true, profileOneIter = false } = {}) {
+  async stepSubsteps(
+    nSubsteps = 5,
+    K = 10,
+    { sync = true, profileOneIter = false, readPositions = false, maxSubstepsPerSubmit = null } = {}
+  ) {
     if (profileOneIter && this.hasTimestamp) {
       this._writeParams();
       const enc = this.device.createCommandEncoder();
+      enc.clearBuffer(this.contactGradBuf);
       const wgV = this.nStatWg;
       const d = [0];
       const stages = [];
@@ -1101,13 +1319,23 @@ export class WebGpuNedoSolver {
       return breakdownMs;
     }
 
-    if (nSubsteps <= 0) return { gpuMs: 0, overflowRecovered: false };
+    if (nSubsteps <= 0) {
+      return {
+        gpuMs: 0,
+        overflowed: false,
+        overflowRecovered: false,
+        positions: readPositions ? await this.readPositionsMorton() : null,
+        datMeta: readPositions ? await this.readDatMeta() : null,
+      };
+    }
 
     let totalGpuMs = 0;
     let hasGpuMs = false;
     let overflowRecovered = false;
     let remaining = nSubsteps;
     let retries = 0;
+    let lastPositions = null;
+    let lastDatMeta = null;
 
     while (remaining > 0) {
       const parts = this.config.comoving
@@ -1115,35 +1343,71 @@ export class WebGpuNedoSolver {
         : [{ choose: false, substeps: Math.min(remaining, MAX_BATCH_SUBSTEPS) }];
       const part = parts[0];
       const batch = Math.min(part.substeps, MAX_BATCH_SUBSTEPS);
-      const res = await this._stepChunk(batch, K, part.choose, { sync });
+      const isFinalBatch = batch === remaining;
+      const res = await this._stepChunk(batch, K, part.choose, {
+        sync,
+        readPositions: readPositions && isFinalBatch,
+        maxSubstepsPerSubmit,
+      });
       if (res.gpuMs != null) {
         totalGpuMs += res.gpuMs;
         hasGpuMs = true;
       }
+      if (res.positions) lastPositions = res.positions;
+      if (res.datMeta) lastDatMeta = res.datMeta;
       remaining -= res.completed;
 
       if (res.overflowed) {
         this.overflowEvents += 1;
         if (!this.config.autoGrowPairs || retries >= 4) {
           // Stay safely frozen (zero penetration hole!)
-          return { gpuMs: hasGpuMs ? totalGpuMs : null, overflowed: true, overflowRecovered };
+          if (readPositions && !lastPositions) lastPositions = await this.readPositionsMorton();
+          return {
+            gpuMs: hasGpuMs ? totalGpuMs : null,
+            overflowed: true,
+            overflowRecovered,
+            positions: lastPositions,
+            datMeta: lastDatMeta,
+          };
         }
         retries += 1;
         const needed = Math.max(res.vtCount || 0, res.eeCount || 0, this.maxPairs + 1);
         const grew = this._growPairBuffer(needed);
         if (!grew) {
-          return { gpuMs: hasGpuMs ? totalGpuMs : null, overflowed: true, overflowRecovered };
+          if (readPositions && !lastPositions) lastPositions = await this.readPositionsMorton();
+          return {
+            gpuMs: hasGpuMs ? totalGpuMs : null,
+            overflowed: true,
+            overflowRecovered,
+            positions: lastPositions,
+            datMeta: lastDatMeta,
+          };
         }
         const meta = await this.forceDetect({ syncRefFromX0: true });
+        lastDatMeta = meta;
         if (meta.overflowed) {
-          return { gpuMs: hasGpuMs ? totalGpuMs : null, overflowed: true, overflowRecovered };
+          if (readPositions && !lastPositions) lastPositions = await this.readPositionsMorton();
+          return {
+            gpuMs: hasGpuMs ? totalGpuMs : null,
+            overflowed: true,
+            overflowRecovered,
+            positions: lastPositions,
+            datMeta: lastDatMeta,
+          };
         }
         overflowRecovered = true;
       }
     }
 
     if (!sync) return null;
-    return { gpuMs: hasGpuMs ? totalGpuMs : null, overflowed: false, overflowRecovered };
+    if (readPositions && !lastPositions) lastPositions = await this.readPositionsMorton();
+    return {
+      gpuMs: hasGpuMs ? totalGpuMs : null,
+      overflowed: false,
+      overflowRecovered,
+      positions: lastPositions,
+      datMeta: lastDatMeta,
+    };
   }
 
   /**
@@ -1236,8 +1500,8 @@ export class WebGpuNedoSolver {
       this.inertialBuf, this.xCandBuf, this.xRefBuf, this.gradBuf, this.lastGradBuf,
       this.lastUpdBuf, this.dirOrDispBuf, this.velStatsBuf, this.tetGradBuf, this.contactGradBuf,
       this.statAndLsBuf, this.h0Buf, this.vBuf, this.poolPartialsBuf,
-      this.faceSpheresBuf, this.edgeSpheresBuf, this.pairsBuf, this.fractionsBuf,
-      this.pairCountsBuf, this.indirectArgsBuf, this.rigidPartialsBuf, this.readVertsBuf, this.readSmallBuf,
+      this.faceSpheresBuf, this.edgeSpheresBuf, this.pairsBuf, this.fractionsBuf, this.datStepBuf,
+      this.pairCountsBuf, this.indirectArgsBuf, this.iterIndirectBuf, this.rigidPartialsBuf, this.readVertsBuf, this.readSmallBuf,
     ];
     if (this.weightsMainBuf !== this.weightsFp32Buf) bufs.push(this.weightsMainBuf);
     if (this.hasTimestamp) {
