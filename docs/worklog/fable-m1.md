@@ -1162,3 +1162,6 @@ State note (what to do on "GPU free"):
   `guard`. 4 m/s passes for both presets. Queue 10 has the ball three
   times with no guard and with the candidate default (speeds 2 to 6 m/s).
   `prop_speed_max_mps` gets its number from these.
+- The candidate default is a named grid now: `m1guardb` in
+  `physics/grids.py` (the same rows as my grid file: the 6 done rows of
+  `m1guardb1` match by their keys). Queue 10 uses the name.

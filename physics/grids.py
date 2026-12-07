@@ -494,6 +494,13 @@ def m1guard() -> list:
     return _m1guard("gates", ("guard",))
 
 
+def m1guardb() -> list:
+    """The candidate default of the game: "guard" with the grid build 32 with
+    scatter (the one set with both guards that passes the frame time). Every
+    gate of section 11 but the frame time, T1 to T3. To run three times."""
+    return _m1guard("gates", ("guard",), builds=("scatter32",))
+
+
 def m1guardtimes() -> list:
     """The price of the guards in frame time (limit 12 ms): no guard, the
     room, the room and the tets, and both with the new grid build, side by
@@ -531,6 +538,7 @@ def m1rangespeed() -> list:
 GRIDS = {
     "m1gate": m1gate,
     "m1guard": m1guard,
+    "m1guardb": m1guardb,
     "m1guardtimes": m1guardtimes,
     "m1guardspeed": m1guardspeed,
     "m1guardspeedtimes": m1guardspeedtimes,

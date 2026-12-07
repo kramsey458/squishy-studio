@@ -399,7 +399,7 @@ slowest frames.
 **The default of the game stays "none" for now.** The candidate is
 `guard` with the grid build 32 with scatter: it is the one set with both
 guards that passes the frame time. Its other gates of section 11 (T1 to
-T3, three runs, the sweep `m1guardb`) run now. If they pass, it becomes
+T3, three runs, the grid `m1guardb`) are owed. If they pass, it becomes
 the default. `range` cannot be the default of the play room: Jelly fails
 the frame time at 8.5 m/s. It stays a set for the Range, where a slow
 frame at a very hard hit can be a wanted effect. For a trial, the
