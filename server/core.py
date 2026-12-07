@@ -33,6 +33,7 @@ from .backend import (
     ValidatedInput,
 )
 from .cmdlog import CommandLogWriter, StructuredLogger, entry_to_wire_bytes, load_cmdlog
+from .room_build import BUILD_COMMANDS
 from .protocol import (
     BTN_ACT,
     BTN_CANCEL,
@@ -109,7 +110,7 @@ _NORMAL_COMMANDS = frozenset({
     "set_debug",
     "resync",
     "client_stats",
-})
+}) | BUILD_COMMANDS  # the room builder (docs/PROTOCOL.md section 11)
 
 _TEST_COMMANDS = frozenset({
     "test_seed",
@@ -355,6 +356,10 @@ class ServerCore:
         }
         if sc.mood:
             payload["mood"] = list(sc.mood)
+        if sc.room is not None:  # the room builder (docs/PROTOCOL.md section 11)
+            payload["room"] = dict(sc.room)
+        if sc.pieces is not None:
+            payload["pieces"] = list(sc.pieces)
         return payload
 
     def build_ready_burst(self) -> list[bytes]:
@@ -750,7 +755,9 @@ class ServerCore:
 
         # 7. Assemble SnapshotMsg (arrays already immutable copies safe to cross threads)
         sflags = 0
-        if self.config.position_encoding == "u16":
+        if self.config.position_encoding == "u16" and self._fits_quant_box(pos_copy):
+            # A room made larger with the room builder can put Boop outside the HELLO box:
+            # that snapshot goes as f32 (SNAPSHOT.flags bit 0 is per message, docs/PROTOCOL.md 11.3).
             sflags |= SNAP_FLAG_U16_POS
         if is_hitch:
             sflags |= SNAP_FLAG_HITCH
@@ -804,6 +811,17 @@ class ServerCore:
             reliable.append(pack_json(MSG_METRICS, payload))
 
         return TickBundle(reliable_frames=reliable, snapshot=snap)
+
+    def _fits_quant_box(self, pos: np.ndarray) -> bool:
+        if pos.size == 0:
+            return True
+        p = np.asarray(pos).reshape(-1, 3)
+        lo = p.min(axis=0)
+        hi = p.max(axis=0)
+        q = self._quant_dict
+        return bool(
+            all(float(lo[k]) >= q["min"][k] for k in range(3)) and all(float(hi[k]) <= q["max"][k] for k in range(3))
+        )
 
     def encode_snapshot(self, snap: SnapshotMsg) -> bytes:
         return pack_snapshot(snap, quant=self._quant_dict)

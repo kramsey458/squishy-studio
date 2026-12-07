@@ -190,6 +190,15 @@ export class HudController {
     this.tools = [];
     this.presets = [];
     this.activeToolId = 0;
+    // Hooks of the room builder (client/src/room_build.js):
+    // toolBarOverride(bar) renders the build tray instead of the tools and returns true;
+    // onToolBarRendered(bar) adds to the normal tool bar; toolHintOverride() gives the hint text.
+    /** @type {null | ((bar: HTMLElement) => boolean)} */
+    this.toolBarOverride = null;
+    /** @type {null | ((bar: HTMLElement) => void)} */
+    this.onToolBarRendered = null;
+    /** @type {null | (() => (string | null))} */
+    this.toolHintOverride = null;
     this.activePresetId = 1;
     this.toughness = 1.0;
     this.reflexesOn = true;
@@ -763,7 +772,8 @@ export class HudController {
       clearTimeout(this._tempHintTimer);
       this._tempHintTimer = null;
     }
-    const hint = getToolHint(this.activeToolId, { coarse: this._isCoarsePointer });
+    const over = this.toolHintOverride ? this.toolHintOverride() : null;
+    const hint = over || getToolHint(this.activeToolId, { coarse: this._isCoarsePointer });
     if (hint) {
       this.toolHintPill.textContent = hint;
       this.toolHintPill.classList.remove("hidden");
@@ -808,6 +818,10 @@ export class HudController {
 
   _renderTools(ensureActiveVisible = false) {
     if (!this.toolBar) return;
+    if (this.toolBarOverride && this.toolBarOverride(this.toolBar)) {
+      this._updateToolScrollCues();
+      return;
+    }
     const prevScrollLeft = this.toolBar.scrollLeft;
     this.toolBar.innerHTML = "";
 
@@ -910,6 +924,7 @@ export class HudController {
         this.toolBar.appendChild(group);
       }
     }
+    this.onToolBarRendered?.(this.toolBar);
     this.toolBar.scrollLeft = prevScrollLeft;
     if (ensureActiveVisible) {
       const activeBtn = this.toolBar.querySelector(`.tool-btn[data-tool-id="${this.activeToolId}"]`);

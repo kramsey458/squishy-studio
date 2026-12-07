@@ -1,0 +1,329 @@
+/**
+ * The room builder of the play room: pure logic (docs/PROTOCOL.md section 11).
+ *
+ * The server owns the shapes of the pieces (SCENE.room.kinds: half thickness r
+ * and the length range of each kind). This module turns mouse gestures into
+ * commands, finds the piece under the pointer, and reads and writes the save.
+ * No DOM, no three.js. Units: metres and radians. A piece lies in the x-y
+ * plane: centre (x, y), axis u = (cos a, sin a), face n = (-sin a, cos a).
+ */
+
+/** The kinds in tray order, with the words of the tray and of the hint line. */
+export const PIECE_UI = Object.freeze([
+  {
+    kind: "plank",
+    label: "Plank",
+    icon: "plank",
+    hint: "Drag to draw a plank. Click to drop a short one.",
+  },
+  {
+    kind: "peg",
+    label: "Peg",
+    icon: "peg",
+    hint: "Click to put a peg in the wall.",
+  },
+  {
+    kind: "spikes",
+    label: "Spikes",
+    icon: "spikes",
+    hint: "Drag to draw a spike board. It grabs Boop for a moment.",
+  },
+  {
+    kind: "pad",
+    label: "Bouncy pad",
+    icon: "pad",
+    hint: "Drag to draw a bouncy pad. Each bounce goes higher.",
+  },
+  {
+    kind: "fan",
+    label: "Fan",
+    icon: "fan_piece",
+    hint: "Click to put a fan. Drag to aim its air.",
+  },
+]);
+
+/** Kinds that the player draws as a segment (length and angle from the drag). */
+export const SEGMENT_KINDS = new Set(["plank", "spikes", "pad"]);
+
+/** The hint while the Build tool is on and the player points at a piece. */
+export const EDIT_HINT = "Drag a piece to move it. Right-click a piece to remove it.";
+
+/** Width steps (times the start room) and height steps of the room size control. */
+export const WIDTH_FACTORS = Object.freeze([1, 2, 4, 8]);
+export const HEIGHT_FACTORS = Object.freeze([1, 2, 3]);
+
+/** Shapes the client uses before SCENE gives the server's (same numbers as server/room_build.py). */
+export const FALLBACK_KINDS = Object.freeze({
+  plank: { r: 0.025, lo: 0.12, hi: 4.0, d: 0.6 },
+  peg: { r: 0.035, lo: 0.0, hi: 0.0, d: 0.0 },
+  spikes: { r: 0.045, lo: 0.12, hi: 3.0, d: 0.5 },
+  pad: { r: 0.035, lo: 0.15, hi: 2.0, d: 0.4 },
+  fan: { r: 0.07, lo: 0.24, hi: 0.24, d: 0.24 },
+});
+
+/** A drag shorter than this (m) is a click: the piece gets its default length. */
+export const CLICK_DRAG_M = 0.06;
+/** A drawn segment within this angle (rad) of level or upright snaps to it. */
+export const SNAP_RAD = (4 * Math.PI) / 180;
+/** With Shift, angles snap to steps of this size (rad). */
+export const SHIFT_STEP_RAD = Math.PI / 12;
+
+export const SAVE_KEY = "squishy.roomBuild.v1";
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function finite(v) {
+  return typeof v === "number" && Number.isFinite(v);
+}
+
+/** Round to 4 decimals (the server stores the same precision). */
+function r4(v) {
+  return Math.round(v * 1e4) / 1e4;
+}
+
+/** An angle in (-pi/2, pi/2]: a segment has no front and back end. */
+export function segmentAngle(a) {
+  let x = a;
+  while (x > Math.PI / 2) x -= Math.PI;
+  while (x <= -Math.PI / 2) x += Math.PI;
+  return x;
+}
+
+/** Snap an angle: always to level and upright within SNAP_RAD, with Shift to 15 degree steps. */
+export function snapAngle(a, shift = false) {
+  if (shift) return Math.round(a / SHIFT_STEP_RAD) * SHIFT_STEP_RAD;
+  for (const t of [0, Math.PI / 2, -Math.PI / 2, Math.PI, -Math.PI]) {
+    if (Math.abs(a - t) < SNAP_RAD) return t;
+  }
+  return a;
+}
+
+/**
+ * The piece that a press at `start` and a release at `end` makes.
+ * Segment kinds: the drag is the piece (from start to end), a click gives the
+ * default length, level. A peg sits at the end point. A fan sits at the start
+ * point and blows along the drag (a click: it blows up).
+ * @param {string} kind
+ * @param {number[]} start [x, y]
+ * @param {number[]} end [x, y]
+ * @param {Record<string, any>} kinds SCENE.room.kinds (or FALLBACK_KINDS)
+ * @param {{shift?: boolean}} [opts]
+ * @returns {{kind:string, pos:number[], angle:number, length:number}}
+ */
+export function pieceFromDrag(kind, start, end, kinds = FALLBACK_KINDS, opts = {}) {
+  const spec = kinds[kind] || FALLBACK_KINDS[kind] || FALLBACK_KINDS.plank;
+  const dx = end[0] - start[0];
+  const dy = end[1] - start[1];
+  const dist = Math.hypot(dx, dy);
+  if (kind === "peg") {
+    return { kind, pos: [r4(end[0]), r4(end[1])], angle: 0, length: 0 };
+  }
+  if (kind === "fan") {
+    const angle = dist < CLICK_DRAG_M ? 0 : snapAngle(Math.atan2(-dx, dy), Boolean(opts.shift));
+    return { kind, pos: [r4(start[0]), r4(start[1])], angle: r4(angle), length: spec.d };
+  }
+  if (dist < CLICK_DRAG_M) {
+    return { kind, pos: [r4(start[0]), r4(start[1])], angle: 0, length: spec.d };
+  }
+  const angle = segmentAngle(snapAngle(Math.atan2(dy, dx), Boolean(opts.shift)));
+  const length = clamp(dist, spec.lo, spec.hi);
+  // The press point stays where the player put it: the piece grows from there.
+  const sx = dist > 1e-9 ? dx / dist : 1;
+  const sy = dist > 1e-9 ? dy / dist : 0;
+  const ux = Math.cos(angle) * Math.sign(Math.cos(angle) * sx + Math.sin(angle) * sy || 1);
+  const uy = Math.sin(angle) * Math.sign(Math.cos(angle) * sx + Math.sin(angle) * sy || 1);
+  const cx = start[0] + ux * length * 0.5;
+  const cy = start[1] + uy * length * 0.5;
+  return { kind, pos: [r4(cx), r4(cy)], angle: r4(angle), length: r4(length) };
+}
+
+/** The two end points of a piece (a peg: its centre twice). */
+export function pieceEnds(p) {
+  const hl = (p.length || 0) * 0.5;
+  const c = Math.cos(p.angle || 0);
+  const s = Math.sin(p.angle || 0);
+  return [
+    [p.pos[0] - c * hl, p.pos[1] - s * hl],
+    [p.pos[0] + c * hl, p.pos[1] + s * hl],
+  ];
+}
+
+/** Distance (m) from point q to the surface of piece p (negative inside). */
+export function distanceToPiece(p, q, kinds = FALLBACK_KINDS) {
+  const spec = kinds[p.kind] || FALLBACK_KINDS[p.kind] || FALLBACK_KINDS.plank;
+  const hl = (p.length || 0) * 0.5;
+  const c = Math.cos(p.angle || 0);
+  const s = Math.sin(p.angle || 0);
+  const rx = q[0] - p.pos[0];
+  const ry = q[1] - p.pos[1];
+  const a = rx * c + ry * s;
+  const b = -rx * s + ry * c;
+  const da = a - clamp(a, -hl, hl);
+  return Math.hypot(da, b) - spec.r;
+}
+
+/**
+ * The piece under a point: the nearest one within `tolM` of its surface.
+ * @returns {null | object} the piece
+ */
+export function pieceAt(pieces, q, tolM, kinds = FALLBACK_KINDS) {
+  let best = null;
+  let bestD = Infinity;
+  for (const p of pieces || []) {
+    if (!p || p.on === false) continue;
+    const d = distanceToPiece(p, q, kinds);
+    if (d <= tolM && d < bestD) {
+      best = p;
+      bestD = d;
+    }
+  }
+  return best;
+}
+
+/**
+ * The handle of a selected piece under a point: 0 or 1 for the ends of a
+ * segment, 1 for the aim handle of a fan, or -1.
+ */
+export function handleAt(p, q, tolM) {
+  if (!p) return -1;
+  const hs = handlePoints(p);
+  let best = -1;
+  let bestD = tolM;
+  hs.forEach((h, i) => {
+    if (!h) return;
+    const d = Math.hypot(q[0] - h[0], q[1] - h[1]);
+    if (d <= bestD) {
+      best = i;
+      bestD = d;
+    }
+  });
+  return best;
+}
+
+/** Where the handles of a selected piece are drawn: [end 0, end 1] or [null, aim point] for a fan. */
+export function handlePoints(p) {
+  if (SEGMENT_KINDS.has(p.kind)) return pieceEnds(p);
+  if (p.kind === "fan") {
+    const a = p.angle || 0;
+    return [null, [p.pos[0] - Math.sin(a) * 0.32, p.pos[1] + Math.cos(a) * 0.32]];
+  }
+  return [];
+}
+
+/**
+ * Drag handle `i` of piece `p` to point q. A segment end moves and the other end
+ * stays. A fan turns to aim its air at q.
+ * @returns {{pos:number[], angle:number, length:number}}
+ */
+export function dragHandle(p, i, q, kinds = FALLBACK_KINDS, opts = {}) {
+  if (p.kind === "fan") {
+    const dx = q[0] - p.pos[0];
+    const dy = q[1] - p.pos[1];
+    const angle = Math.hypot(dx, dy) < 1e-6 ? p.angle : snapAngle(Math.atan2(-dx, dy), Boolean(opts.shift));
+    return { pos: p.pos.slice(), angle: r4(angle), length: p.length };
+  }
+  const ends = pieceEnds(p);
+  const fixed = ends[i === 0 ? 1 : 0];
+  const made = pieceFromDrag(p.kind, fixed, q, kinds, opts);
+  if (Math.hypot(q[0] - fixed[0], q[1] - fixed[1]) < CLICK_DRAG_M) {
+    return { pos: p.pos.slice(), angle: p.angle, length: p.length };
+  }
+  return { pos: made.pos, angle: made.angle, length: made.length };
+}
+
+/** A position held inside the room box (with a small margin, as the server does). */
+export function clampToRoom(q, room) {
+  if (!room || !Array.isArray(room.min) || !Array.isArray(room.max)) return q.slice();
+  return [clamp(q[0], room.min[0] + 0.02, room.max[0] - 0.02), clamp(q[1], room.min[1] + 0.02, room.max[1] - 0.02)];
+}
+
+/**
+ * The width and height steps of the room size control.
+ * @param {number} startW the width of the start room (HELLO.room)
+ * @param {number} startH
+ * @param {number} maxW SCENE.room.max_width
+ * @param {number} maxH SCENE.room.max_height
+ */
+export function sizeSteps(startW, startH, maxW, maxH) {
+  const w = [];
+  for (const f of WIDTH_FACTORS) {
+    const v = Math.round(startW * f * 100) / 100;
+    if (v <= maxW + 1e-6) w.push({ factor: f, value: v });
+  }
+  const h = [];
+  for (const f of HEIGHT_FACTORS) {
+    const v = Math.round(startH * f * 100) / 100;
+    if (v <= maxH + 1e-6) h.push({ factor: f, value: v });
+  }
+  return { widths: w, heights: h };
+}
+
+/** The step nearest to a value (for the highlight of the control). */
+export function nearestStep(steps, value) {
+  let best = steps[0] || null;
+  for (const s of steps) {
+    if (Math.abs(s.value - value) < Math.abs(best.value - value)) best = s;
+  }
+  return best;
+}
+
+/**
+ * What the page keeps in localStorage from SCENE: the room size and the pieces.
+ * @param {{room?: any, pieces?: any[]}} scene
+ */
+export function buildSaveFromScene(scene) {
+  if (!scene || !scene.room || !Array.isArray(scene.room.min) || !Array.isArray(scene.room.max)) return null;
+  const room = {
+    width: r4(scene.room.max[0] - scene.room.min[0]),
+    height: r4(scene.room.max[1] - scene.room.min[1]),
+  };
+  const pieces = [];
+  for (const p of scene.pieces || []) {
+    if (!p || typeof p.kind !== "string" || !Array.isArray(p.pos)) continue;
+    pieces.push({ kind: p.kind, pos: [p.pos[0], p.pos[1]], angle: p.angle || 0, length: p.length || 0 });
+  }
+  return { v: 1, room, pieces };
+}
+
+/**
+ * Read a save. Returns the `restore_build` arguments, or null for a broken or empty save.
+ * @param {string | null} raw
+ */
+export function parseSave(raw) {
+  if (typeof raw !== "string" || !raw) return null;
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!data || typeof data !== "object" || data.v !== 1) return null;
+  const out = { room: null, pieces: [] };
+  if (data.room && finite(data.room.width) && finite(data.room.height)) {
+    out.room = { width: data.room.width, height: data.room.height };
+  }
+  if (Array.isArray(data.pieces)) {
+    for (const p of data.pieces.slice(0, 1000)) {
+      if (!p || typeof p.kind !== "string" || !Array.isArray(p.pos) || p.pos.length !== 2) continue;
+      if (!finite(p.pos[0]) || !finite(p.pos[1])) continue;
+      out.pieces.push({
+        kind: p.kind,
+        pos: [p.pos[0], p.pos[1]],
+        angle: finite(p.angle) ? p.angle : 0,
+        length: finite(p.length) ? p.length : 0,
+      });
+    }
+  }
+  if (!out.room && out.pieces.length === 0) return null;
+  return out;
+}
+
+/** True if a save holds nothing more than the start room (nothing to restore). */
+export function isEmptySave(save, startW, startH) {
+  if (!save) return true;
+  const sameRoom =
+    !save.room || (Math.abs(save.room.width - startW) < 0.005 && Math.abs(save.room.height - startH) < 0.005);
+  return sameRoom && save.pieces.length === 0;
+}

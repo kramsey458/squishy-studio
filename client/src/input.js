@@ -300,7 +300,14 @@ export class InputController {
       }
       if (cnt > 0) return [sx / cnt, sy / cnt, sz / cnt];
     }
-    return [this.scene.camTarget.x, this.scene.camTarget.y, this.scene.camTarget.z];
+    return this._viewTarget();
+  }
+
+  /** The centre of the view (the look target plus the side scroll of a larger room). */
+  _viewTarget() {
+    const sc = this.scene;
+    if (typeof sc.viewTarget === "function") return sc.viewTarget();
+    return [sc.camTarget.x, sc.camTarget.y, sc.camTarget.z];
   }
 
   _beginSlingshot(clientX, clientY, isTouch) {
@@ -1624,7 +1631,7 @@ export class InputController {
         targetWorld = [surfPos[o], surfPos[o + 1], surfPos[o + 2]];
         lockedOnBoop = true;
       } else {
-        const planePt = [this.scene.camTarget.x, this.scene.camTarget.y, this.scene.camTarget.z];
+        const planePt = this._viewTarget();
         targetWorld = this.scene.intersectViewPlane(ray, planePt, this.depthOffset) || [0, 0.25, 0];
       }
       startPos = heldProp
@@ -2781,7 +2788,7 @@ export class InputController {
     const [cx, cy] = this._getActiveClientPoint();
     const ray = this.scene.getRayFromClientPoint(cx, cy);
     this.scene.setPointerRay(ray.origin, ray.dir);
-    const planePoint = [this.scene.camTarget.x, this.scene.camTarget.y, this.scene.camTarget.z];
+    const planePoint = this._viewTarget();
     const rawHit = this.scene.intersectViewPlane(ray, planePoint, this.depthOffset);
     const acting = (this.buttons & BTN.ACT) !== 0;
     const rMin = this.scene.roomMin || [-1.2, 0.0, -0.8];
