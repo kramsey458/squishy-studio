@@ -130,10 +130,10 @@ TUNING: dict[str, float] = {
     # Repetition. freshness = exp(-(w_other*n1 + w_part*n2 + w_exact*n3)).
     # n_l counts earlier acts at that level of likeness and halves every
     # repeat_half_life_s of game time.
-    "repeat_weight_other": 0.08,
-    "repeat_weight_part": 0.20,
-    "repeat_weight_exact": 0.50,
-    "repeat_half_life_s": 90.0,
+    "repeat_weight_other": 0.03,
+    "repeat_weight_part": 0.12,
+    "repeat_weight_exact": 0.40,
+    "repeat_half_life_s": 45.0,
     # Combo: hits less than combo_window_s apart chain. A landing on the plane
     # that holds the body up is not part of a combo.
     "combo_window_s": 0.6,
@@ -160,12 +160,12 @@ TUNING: dict[str, float] = {
     # Tears (only a solver with tearing reports them).
     "tear_dollars_per_cm2": 2.0,
     # Discoveries: one payment, the first time only.
-    "discovery_hit_dollars": 1.0,
-    "discovery_context_dollars": 2.0,
+    "discovery_hit_dollars": 0.5,
+    "discovery_context_dollars": 1.0,
     "discovery_feat_dollars": 2.0,
     # Records: dollars per doubling over the old record (records table), and
     # at most this much from records in one act.
-    "record_max_dollars_per_act": 2.0,
+    "record_max_dollars_per_act": 1.0,
     # Records: the impulse of the hits in these windows is a measure.
     "impulse_window_s": 3.0,
     "impulse_long_window_s": 10.0,
@@ -1221,10 +1221,15 @@ class RewardEngine:
         bucket = f"{min(9, int(ep.peak * 10))}"
         levels = (("stretch",), ("stretch", *ep.contexts), ("stretch", *ep.contexts, bucket))
         fresh = self.freshness(levels, now)
-        amount = float(t["stretch_dollars"]) * units * fresh
+        # Echo: a stretch with no new act of the player (a prop stuck inside Boop) pays like a hit echo
+        n_echo = self._echo.get(b.body, 0)
+        self._echo[b.body] = n_echo + 1
+        free = int(t["echo_free"])
+        echo = 1.0 if n_echo < free else float(t["echo_share"]) ** (n_echo - free + 1)
+        amount = float(t["stretch_dollars"]) * units * fresh * echo
         found: list[str] = []
         beaten: list[str] = []
-        bonus = self._record("stretch", ep.peak, profile, beaten)
+        bonus = self._record("stretch", ep.peak, profile, beaten) * echo
         for lv in levels:
             self._bump(lv, now)
         cents = int(round((amount + bonus) * attention * self.pay_factor * 100.0))
@@ -1252,7 +1257,7 @@ class RewardEngine:
             label="/".join(levels[2]),
             kind="stretch",
             contexts=tuple(ep.contexts),
-            weight=attention,
+            weight=attention * echo,
             size=2,
         )
 

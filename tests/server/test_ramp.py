@@ -152,3 +152,29 @@ def test_the_ramp_state_of_runs_survives_a_save():
     assert RampState.from_json(blob["ramp"]).to_json() == blob["ramp"]
     ledger, profile = load_save(blob)
     assert make_save(ledger, profile)["money_cents"] == blob["money_cents"]
+
+
+def test_the_play_log_has_one_line_per_active_minute_and_the_reader_prints_it():
+    import base64
+    import json
+
+    from read_play_log import parse_save_text, table
+
+    r = Ramp(CALIBRATION)
+    t = 0.0
+    for _ in range(int(150 / 0.1)):
+        t += 0.1
+        r.on_time(t, True)
+    assert [int(line[0]) for line in r.state.log] == [1, 2]
+    e = Economy(ALL_TOOLS)
+    e.ramp.state.log = [[1.0, 12.5, 30.0, 1.0, 1.0], [2.0, 20.0, 41.0, 0.0, 2.0]]
+    blob = e.save()
+    text = "SQUISHY-SAVE-1 " + base64.b64encode(json.dumps(blob).encode()).decode()
+    out = table(parse_save_text(text))
+    assert out[1].split() == ["1", "12.50", "30", "1", "1"]
+    assert "minute 2 $20.00" in out[3]
+    # idle time adds no line
+    r2 = Ramp(CALIBRATION)
+    for k in range(1, 2000):
+        r2.on_time(k * 0.1, False)
+    assert r2.state.log == []

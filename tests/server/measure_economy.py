@@ -6,6 +6,15 @@ Usage:
     python tests/server/measure_economy.py --player repeat    # one trick, again and again
     python tests/server/measure_economy.py --player idle      # no input at all
     python tests/server/measure_economy.py --room 1.3,1.5     # in another room (width,height in m)
+    python tests/server/measure_economy.py --table            # the calibration table (docs/GAME.md §10.8)
+    python tests/server/measure_economy.py --table --backend server.toy_backend:ToyBackend --seconds 600
+
+The calibration table runs each scripted player (varied, charged_bowling,
+repeat, progressor) on the backend and prints, per player: the force and
+impulse of the paid hits (10th, 50th and 90th percentile and the top), the
+pay per minute, and the time to each purchase. Any backend that gives a
+``force_report`` (or none: the economy then builds one) works. Use it to
+set the calibration block (server/economy.py, CALIBRATION) of a new backend.
 
 The "varied" player does what a curious new player does in the web preview:
 flings Boop at the walls and the ceiling, pokes, taps the ball and the crate
@@ -185,17 +194,127 @@ def run(
     return summary
 
 
+def make_backend(spec: str, *, seed: int, room: tuple[float, float] | None):
+    """A backend from "package.module:Class" (default: the CPU stand-in)."""
+    import importlib
+
+    mod_name, _, cls_name = spec.partition(":")
+    cls = getattr(importlib.import_module(mod_name), cls_name or "ToyBackend")
+    kw: dict = {"repo_root": REPO_ROOT, "seed": seed}
+    if room is not None:
+        lo, hi = room_box(room[0], room[1])
+        kw.update(room_min=lo, room_max=hi)
+    return cls(**kw)
+
+
+def pct(values: list[float], q: float) -> float:
+    if not values:
+        return 0.0
+    v = sorted(values)
+    return v[min(len(v) - 1, max(0, int(round(q * (len(v) - 1)))))]
+
+
+def calibration_table(seconds: float, backend_spec: str, room: tuple[float, float] | None, seed: int = 7) -> list[dict]:
+    """One row per scripted player: force and impulse of paid hits, pay per minute, time to each purchase."""
+    from ramp_gates import Progressor
+
+    from server.protocol import REWARD_GOAL, REWARD_HIT, REWARD_RANK, REWARD_STAR
+
+    rows = []
+    for player in ("varied", "charged_bowling", "repeat", "progressor"):
+        core = make_core(make_backend(backend_spec, seed=seed, room=room), seed=seed)
+        p = Progressor(core)
+        p.wait(1.0)
+        bought: list[tuple[float, str]] = []
+        if player == "progressor":
+            while core.sim_time < seconds:
+                p.do(p.choose())
+                n = len(p.buys)
+                p.buy_next()
+                for b in p.buys[n:]:
+                    bought.append((b[0], b[2]))
+                p.wait(0.9)
+        else:
+            script = SCRIPTS[player]
+            lap = 0
+            while core.sim_time < seconds:
+                if not script:
+                    p.wait(seconds - core.sim_time)
+                    break
+                for start, action, args in script:
+                    t0 = lap * 60.0 + start
+                    if t0 >= seconds:
+                        break
+                    if core.sim_time < t0:
+                        p.wait(t0 - core.sim_time)
+                    if action == "fling":
+                        p.grab_fling(args[0], args[1])
+                    elif action == "poke":
+                        p.poke(args[0])
+                    elif action == "toy" and args[0] in core.unlocked_tools:
+                        p.tap_toy(args[0], args[1])
+                    elif action == "unlock":
+                        p.command({"cmd": "restore_unlocks", "tools": list(args)})
+                    elif action == "charge" and args[0] in core.unlocked_tools:
+                        p.charge_toy(args[0], args[1], args[2])
+                    elif action == "clear":
+                        p.command({"cmd": "clear_props"})
+                    elif action == "buy":
+                        nxt = core.economy.scene_payload(core.unlocked_tools, core.sandbox)["next"]
+                        if nxt is not None and p.command({"cmd": "buy", "tool": nxt}).get("ok"):
+                            bought.append((round(core.sim_time, 1), core.economy.catalog.items[nxt].name))
+                lap += 1
+                if core.sim_time < min(seconds, lap * 60.0):
+                    p.wait(min(seconds, lap * 60.0) - core.sim_time)
+        hits = [ev for _t, ev in p.rewards if ev.a & REWARD_HIT and not ev.a & (REWARD_GOAL | REWARD_STAR | REWARD_RANK)]
+        forces = [float(ev.param) for ev in hits]
+        impulses = [float(ev.vec[0]) for ev in hits]
+        minutes = max(1e-9, (core.sim_time - 1.0) / 60.0)
+        rows.append(
+            {
+                "player": player,
+                "seconds": round(core.sim_time, 1),
+                "paid_hits": len(hits),
+                "force_n": {q: round(pct(forces, v), 1) for q, v in (("p10", 0.1), ("p50", 0.5), ("p90", 0.9))} | {"max": round(max(forces, default=0.0), 1)},
+                "impulse_ns": {q: round(pct(impulses, v), 2) for q, v in (("p10", 0.1), ("p50", 0.5), ("p90", 0.9))} | {"max": round(max(impulses, default=0.0), 2)},
+                "pay_per_min": round(core.economy.ledger.earned_cents / 100.0 / minutes, 2),
+                "bought": [(round(t, 1), name) for t, name in bought],
+            }
+        )
+        core.shutdown()
+    return rows
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--seconds", type=float, default=60.0)
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--player", choices=sorted(SCRIPTS), default="varied")
     ap.add_argument("--room", default=None, metavar="WIDTH,HEIGHT", help="room size in m (default: the default room)")
+    ap.add_argument("--table", action="store_true", help="the calibration table of all scripted players")
+    ap.add_argument("--backend", default="server.toy_backend:ToyBackend", help="package.module:Class of the backend")
     args = ap.parse_args()
     room = None
     if args.room:
         w, h = (float(v) for v in args.room.split(","))
         room = (w, h)
+    if args.table:
+        rows = calibration_table(args.seconds, args.backend, room)
+        if args.json:
+            print(json.dumps(rows, indent=1))
+            return 0
+        print(f"backend {args.backend}, {args.seconds:g} s, room {args.room or 'default'}")
+        print(f"{'player':16} {'hits':>5} {'force N p10/p50/p90/max':>28} {'impulse N·s p10/p50/p90/max':>30} {'$/min':>8}")
+        for r in rows:
+            f, j = r["force_n"], r["impulse_ns"]
+            print(
+                f"{r['player']:16} {r['paid_hits']:5d} {f['p10']:6.0f}/{f['p50']:6.0f}/{f['p90']:6.0f}/{f['max']:7.0f} "
+                f"{j['p10']:7.2f}/{j['p50']:6.2f}/{j['p90']:6.2f}/{j['max']:7.2f} {r['pay_per_min']:8.2f}"
+            )
+        for r in rows:
+            if r["bought"]:
+                print(f"{r['player']}: " + ", ".join(f"{name} at {t:g} s" for t, name in r["bought"]))
+        return 0
     summary = run(args.seconds, verbose=not args.json, player=args.player, room=room)
     print(json.dumps(summary, indent=None if args.json else 2))
     return 0

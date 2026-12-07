@@ -53,15 +53,15 @@ RAMP_FORMAT = 1
 # The pace of the ramp (whole-game numbers, not tied to the scale of force).
 RAMP: dict[str, float] = {
     # Ranks: rank r needs rank_base * r ** rank_power push points in total.
-    "rank_base": 40.0,
+    "rank_base": 60.0,
     "rank_power": 1.75,
     "rank_bonus": 0.10,  # each rank: +10 % on all pay, for good
-    "star_bonus": 0.02,  # each star of the record book: +2 % on all pay, for good
-    "star_dollars": 1.0,  # a new star pays this * the pay factor
-    "rank_dollars": 5.0,  # a new rank pays this * the rank * the pay factor
+    "star_bonus": 0.005,  # each star of the record book: +0.5 % on all pay, for good
+    "star_dollars": 0.25,  # a new star pays this * the pay factor
+    "rank_dollars": 2.0,  # a new rank pays this * the rank * the pay factor
     # Goals
-    "goal_dollars": 8.0,  # a goal pays this * (1 + goal_growth * goals done) * the pay factor
-    "goal_growth": 0.15,
+    "goal_dollars": 3.0,  # a goal pays this * (1 + goal_growth * goals done) * the pay factor
+    "goal_growth": 0.05,
     "goal_slots": 3,
     # Play log: lines kept in the save (one line is one minute of active play).
     "log_max_lines": 720,
@@ -87,7 +87,7 @@ UPGRADES: dict[str, dict[str, Any]] = {
         "name": "Bigger pay",
         "icon": "coin",
         "price": 30.0,
-        "growth": 1.55,
+        "growth": 1.45,
         "top": None,
         "step": 0.25,
         "boost": "",
@@ -260,17 +260,17 @@ MODE_NAMES: dict[str, str] = {"range": "The Range", "room": "The room"}
 # run (only when a mode reports measures). Each family: text, base need, need
 # step per goal of the family done, top need, and what counts.
 GOALS: dict[str, dict[str, Any]] = {
-    "toy": {"slot": "try", "text": "Hit Boop with the {thing} {n} times", "need": 3, "step": 1, "top": 10},
-    "plane": {"slot": "try", "text": "Throw Boop at {thing} {n} times", "need": 3, "step": 1, "top": 10},
-    "ctx": {"slot": "try", "text": "Hit Boop {thing} {n} times", "need": 2, "step": 1, "top": 8},
-    "part": {"slot": "try", "text": "Hit Boop on the {thing} {n} times", "need": 3, "step": 1, "top": 10},
-    "from": {"slot": "try", "text": "Hit Boop from {thing} {n} times", "need": 2, "step": 1, "top": 8},
-    "combo": {"slot": "skill", "text": "Make a combo of {n} hits", "need": 3, "step": 1, "top": 10},
-    "air": {"slot": "skill", "text": "Hit Boop in mid-air {n} times", "need": 2, "step": 1, "top": 10},
-    "big": {"slot": "skill", "text": "Make {n} hits of size {thing} or more", "need": 2, "step": 1, "top": 8},
+    "toy": {"slot": "try", "text": "Hit Boop with the {thing} {n} times", "need": 6, "step": 2, "top": 16},
+    "plane": {"slot": "try", "text": "Throw Boop at {thing} {n} times", "need": 5, "step": 2, "top": 14},
+    "ctx": {"slot": "try", "text": "Hit Boop {thing} {n} times", "need": 4, "step": 2, "top": 12},
+    "part": {"slot": "try", "text": "Hit Boop on the {thing} {n} times", "need": 6, "step": 2, "top": 16},
+    "from": {"slot": "try", "text": "Hit Boop from {thing} {n} times", "need": 4, "step": 2, "top": 12},
+    "combo": {"slot": "skill", "text": "Make a combo of {n} hits", "need": 4, "step": 1, "top": 10},
+    "air": {"slot": "skill", "text": "Hit Boop in mid-air {n} times", "need": 4, "step": 2, "top": 14},
+    "big": {"slot": "skill", "text": "Make {n} hits of size {thing} or more", "need": 3, "step": 1, "top": 8},
     "ways": {"slot": "long", "text": "Find {n} new ways to hit Boop", "need": 2, "step": 1, "top": 6},
-    "variety": {"slot": "long", "text": "Hit Boop {n} different ways in one minute", "need": 4, "step": 1, "top": 14},
-    "hits": {"slot": "long", "text": "Make {n} hits that pay", "need": 15, "step": 5, "top": None},
+    "variety": {"slot": "long", "text": "Hit Boop {n} different ways in one minute", "need": 5, "step": 1, "top": 14},
+    "hits": {"slot": "long", "text": "Make {n} hits that pay", "need": 40, "step": 10, "top": None},
     # need is the star to reach (1 = the first); the text comes from the measure
     "reach": {"slot": "run", "text": "{thing}: reach {n}", "need": 1, "step": 0, "top": None},
 }
