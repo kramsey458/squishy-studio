@@ -20,6 +20,7 @@ for _p in (str(REPO_ROOT), str(Path(__file__).resolve().parent)):
 
 from measure_absurd import EDGE_STRETCH_MAX, STUCK_S, Rig, fling_boop, sling, volume_back_max_s  # noqa: E402
 from server.limits import (  # noqa: E402
+    BODY_SHAPE_LOSS_MS,
     BODY_SHAPE_SPEED_MS,
     NAIL_STRETCH_GAIN,
     nail_stretch_gain,
@@ -88,16 +89,17 @@ def test_shape_speed_clamp_keeps_the_bound_and_adds_no_momentum() -> None:
     def rel_max(v: np.ndarray, vm: np.ndarray) -> float:
         return float(np.linalg.norm(v - vm[None, :], axis=1).max())
 
-    # A hit: a 400 m/s ball makes a few vertices fast. The clamp takes that momentum
-    # away, as the old vertex cap did, and never adds any.
+    # A hit: a 400 m/s ball makes a few vertices fast. The clamp takes some momentum
+    # away (BODY_SHAPE_LOSS_MS of the mean velocity at most), and never adds any.
     v = rng.normal(0.0, 3.0, (3004, 3)).astype(np.float32)
     v[:60] += np.array([380.0, -20.0, 5.0], dtype=np.float32)
     p0 = (m[:, None] * v).sum(axis=0)
-    vm0 = mean_v(v)
     assert _clamp_shape_speed(v, m, M, BODY_SHAPE_SPEED_MS)
     p1 = (m[:, None] * v).sum(axis=0)
     assert float(np.linalg.norm(p1)) <= float(np.linalg.norm(p0))
-    assert rel_max(v, vm0) <= BODY_SHAPE_SPEED_MS * 1.001  # against the mean before the clamp
+    assert float(np.linalg.norm(p0 - p1)) / M <= BODY_SHAPE_LOSS_MS * 1.001
+    # The mean moved by the kept loss, so the bound is the shape speed plus that loss.
+    assert rel_max(v, mean_v(v)) <= (BODY_SHAPE_SPEED_MS + BODY_SHAPE_LOSS_MS) * 1.001
     # A wall: Boop flies at 350 m/s and the wall stopped his front. The clamp gives
     # those vertices speed back, and the same momentum comes off the whole body.
     w = np.tile(np.array([[350.0, 0.0, 0.0]], dtype=np.float32), (3004, 1))

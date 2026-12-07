@@ -46,6 +46,7 @@ from .economy import (
     classify_party,
 )
 from .limits import (
+    BODY_SHAPE_LOSS_MS,
     BODY_SHAPE_SPEED_MS,
     BODY_SPIN_SAFETY_RADS,
     nail_stretch_gain,
@@ -441,8 +442,10 @@ def _clamp_shape_speed(vel: np.ndarray, mass: np.ndarray, total_mass: float, v_s
     length for one frame). The clamp never adds momentum along the body's
     motion: when Boop flies into a wall, the momentum that it gives back to the
     vertices that the wall stopped comes off the whole body. When a hit makes
-    some vertices fast, the clamp takes that momentum away, as the old vertex
-    cap did, so a sane hit moves Boop as before (tests/server/test_recovery.py).
+    some vertices fast, the clamp takes up to ``BODY_SHAPE_LOSS_MS`` of the
+    body's mean velocity away, as the old vertex cap did, so a sane hit moves
+    Boop as before (tests/server/test_recovery.py). The rest of a larger loss
+    goes back to the whole body, so an absurd hit throws Boop clear of the prop.
     Returns True when it changed ``vel``.
     """
     lim_axis = v_shape * 0.2887  # 1 / (2 * sqrt(3)): no vertex can be over the limit below this
@@ -461,11 +464,16 @@ def _clamp_shape_speed(vel: np.ndarray, mass: np.ndarray, total_mass: float, v_s
             break
         changed = True
         rel[over] *= (np.float32(v_shape) / np.sqrt(speed2[over]))[:, None]
-        # The change of the mean velocity that the clamp made. Undo it only when it
-        # points along the motion (the clamp would push Boop on into the wall).
+        # The change of the mean velocity that the clamp made. Along the motion (the
+        # clamp would push Boop on into the wall): undo it all. Against it (a hit):
+        # keep a loss of BODY_SHAPE_LOSS_MS at most and give the rest back.
         d_mean = (mass @ rel) * inv_m
         if float(np.dot(d_mean, v_mean)) > 0.0:
             rel -= d_mean[None, :]
+        else:
+            d_len = float(np.linalg.norm(d_mean))
+            if d_len > BODY_SHAPE_LOSS_MS:
+                rel -= (d_mean * np.float32(1.0 - BODY_SHAPE_LOSS_MS / d_len))[None, :]
     if not changed:
         return False
     vel[:] = rel + v_mean[None, :]

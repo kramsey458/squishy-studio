@@ -125,10 +125,15 @@ general defy the limits the absurdity is the fun". Each limit has one home:
     version gave all the momentum that it took from fast vertices back to the
     whole body. The old vertex cap lost that momentum, so a sane 32 m/s bowling
     ball now threw Rubber Boop harder than before: his head came up at 2.18 s
-    (the gate is 1.5 s, `tests/server/test_recovery.py`). Now the clamp gives
-    momentum back only when it would push the body on along its motion (Boop
-    flung into a wall). A hit keeps the loss, as before. A 400 m/s bowling ball
-    still sends Boop off at 30 m/s (35 m/s with the full give-back).
+    (the gate is 1.5 s, `tests/server/test_recovery.py`). With no give-back at
+    all, a crate at 120 m/s crushed Jelly Boop into the wall and stayed inside
+    him for 3 ticks. The rule now: when the clamp would push the body on along
+    its motion (Boop flung into a wall), it gives all the momentum back. In a
+    hit it keeps a loss of at most 0.3 m/s of the mean velocity per substep
+    (`BODY_SHAPE_LOSS_MS`) and gives the rest back. Measured, the loss in one
+    substep is 0.05 to 0.21 m/s in a sane hit (30 to 32 m/s, 4 materials),
+    0.5 at 60 m/s and 1.4 to 6.8 at 120 to 400 m/s. So a sane hit is as
+    before, and an absurd hit throws Boop clear.
 15. **The sound budget holds at 400 m/s.** Session E of
     `tests/e2e/sound_sessions.py` (20 s: each prop at 400 m/s into Boop and
     the wall, Boop flung at 400 m/s into a wall, an overcharged bowling ball,

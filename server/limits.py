@@ -68,6 +68,15 @@ def nail_rip_cord_m(gain: float = NAIL_STRETCH_GAIN) -> float:
 # measured with tests/server/measure_absurd.py).
 BODY_SHAPE_SPEED_MS: float = 21.0
 
+# The most of Boop's mean velocity that the shape clamp may take away in one
+# substep of a hit, m/s. The old vertex cap lost the momentum of the fast
+# vertices. Measured (the clamp's change of the mean velocity in one substep):
+# a sane hit (a prop at 30 to 32 m/s, the 4 materials) 0.05 to 0.21, a crate at
+# 60 m/s 0.5, a prop at 120 to 400 m/s 1.4 to 6.8. So a sane hit keeps the old
+# loss (tests/server/test_recovery.py), and an absurd hit gives the rest back to
+# the whole body: Boop flies clear and is not crushed in a wall by the prop.
+BODY_SHAPE_LOSS_MS: float = 0.3
+
 # The spin of Boop's whole body that the damping keeps, rad/s (was 14 rad/s, a
 # felt cap: a faster spin was damped away like a wobble). The shape speed
 # above holds a spin of a 0.4 m body below about 100 rad/s anyway.
