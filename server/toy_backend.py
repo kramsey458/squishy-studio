@@ -3613,7 +3613,7 @@ class ToyBackend(PhysicsBackend):
                 self._pointer_speed = 0.0
 
         # The room builder: its clock and the fade of the spike marks
-        self._build.tick(self, dt_tick, sim_time)
+        self._build.space.tick(self, dt_tick, sim_time)
 
         # Update mood & reflex targets once per tick (before substeps)
         for body in self._bodies:
@@ -3988,7 +3988,7 @@ class ToyBackend(PhysicsBackend):
             if ps.held or ps.kinematic:
                 continue
             ps.vel += grav * dt
-            self._build.air_prop(ps, dt, force_scale)  # fans of the room builder
+            self._build.space.air_prop(ps, dt, force_scale)  # fans of the room builder
             # Emitter fields on props
             for em in self._emitters.values():
                 d = ps.pos - em.pos
@@ -4057,7 +4057,7 @@ class ToyBackend(PhysicsBackend):
                             rel_v,
                             True,
                         )
-            self._build.collide_prop(self, ps, dt, impact_acc)  # pieces of the room builder
+            self._build.space.collide_prop(self, ps, dt, impact_acc)  # pieces of the room builder
             ps.asleep = float(np.linalg.norm(ps.vel)) < 0.03 and float(np.linalg.norm(ps.omega)) < 0.08
 
         # Simple prop-prop elastic collisions
@@ -4208,7 +4208,7 @@ class ToyBackend(PhysicsBackend):
                         )
 
         # 1b. Fans placed with the room builder (server/room_build.py)
-        self._build.air_body(self, body, asset, dt, force_scale)
+        self._build.space.air_body(self, body, asset, dt, force_scale)
 
         # 2. Grab Gaussian spring force — scales strongly with cursor speed (Goal 3)
         grabbed = self._grab is not None and self._grab.body_id == body.body_id
@@ -4964,8 +4964,10 @@ class ToyBackend(PhysicsBackend):
         if glue_updated:
             self._vattr_dirty = True
 
-        # 7b. Pieces placed with the room builder (server/room_build.py)
-        cp_b, sup_b = self._build.collide_body(
+        # 7b. Pieces placed with the room builder (server/room_build.py). The floor is the
+        # support height, unless a piece under the feet raises it.
+        body.support_y = float(self._room_min[1])
+        cp_b, sup_b = self._build.space.collide_body(
             self, body, asset, dt, impact_acc, params, grabbed, up_vec, centers[n_p], v_lim
         )
         contact_pairs += cp_b

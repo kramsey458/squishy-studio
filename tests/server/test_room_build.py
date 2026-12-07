@@ -9,7 +9,10 @@ planks, pegs, spike boards, bouncy pads and fans. These tests check that:
 - a fast ball or a fast Boop does not go through a thin piece,
 - the room and the pieces survive a reset, a save and a restore,
 - a command log with the builder replays bit-equal,
-- 30 pieces do not make the tick much slower.
+- 30 pieces do not make the tick much slower,
+- the piece space under the room works without the room: bounds up to 40 x 16 m,
+  long stage planks, a pad cap per space, params and new kinds, the swept query,
+  and a Boop at 34 m/s that does not pass through a thin piece.
 """
 from __future__ import annotations
 
@@ -33,7 +36,17 @@ import protocol_ref as ref  # noqa: E402
 
 from server.core import ServerConfig, ServerCore, replay_cmdlog  # noqa: E402
 from server.protocol import MSG_SCENE, MSG_SNAPSHOT, CommandMsg, pack_command, room_box  # noqa: E402
-from server.room_build import KINDS, MAX_PIECES, swept_hits  # noqa: E402
+import server.room_build as rbm  # noqa: E402
+from server.room_build import (  # noqa: E402
+    KIND_IDS,
+    KINDS,
+    MAX_PIECES,
+    SPACE_HEIGHT_MAX_M,
+    SPACE_WIDTH_MAX_M,
+    PieceSpace,
+    register_kind,
+    swept_hits,
+)
 from server.toy_backend import ToyBackend  # noqa: E402
 
 START = (2.4, 1.5)
@@ -271,7 +284,7 @@ def test_spikes_catch_hold_and_release_boop() -> None:
     xs = []
     for i in range(150):
         r.step()
-        held = len(r.tb._build._catches) > 0
+        held = len(r.tb._build.space._catches) > 0
         if held:
             caught_ticks += 1
             first = i if first < 0 else first
@@ -281,7 +294,7 @@ def test_spikes_catch_hold_and_release_boop() -> None:
     hold_s = (last - first + 1) * r.dt * r.sub
     assert 0.5 <= hold_s <= 1.0, f"the spikes held Boop for {hold_s:.2f} s"
     assert max(xs) - min(xs) < 0.15, "Boop stays at the board while held"
-    assert len(r.tb._build._catches) == 0, "the spikes let go"
+    assert len(r.tb._build.space._catches) == 0, "the spikes let go"
     assert float(_com(r.tb)[1]) < 0.4, "then Boop falls to the floor"
     assert int(r.tb._bodies[0].vattr[:, 3].max()) > 0 or caught_ticks > 0
 
@@ -384,7 +397,7 @@ def test_swept_hits_catch_a_jump_over_a_thin_piece() -> None:
     assert hit[0] and ea[0] == pytest.approx(-0.05) and na[0] == pytest.approx(-1.0)
 
 
-@pytest.mark.parametrize("speed", [100.0, 300.0])
+@pytest.mark.parametrize("speed", [100.0, 300.0, 400.0])
 @pytest.mark.parametrize("kind", ["plank", "peg", "pad", "spikes"])
 def test_a_fast_ball_does_not_pass_through_a_piece(kind: str, speed: float, monkeypatch: pytest.MonkeyPatch) -> None:
     r = _Run(_backend())
@@ -613,3 +626,255 @@ def test_thirty_pieces_around_boop_keep_the_tick_inside_the_frame() -> None:
     p50 = float(np.median(ms))
     p95 = float(np.percentile(ms, 95))
     assert p95 < 11.0, f"tick p50 {p50:.2f} ms, p95 {p95:.2f} ms with 30 pieces"
+
+
+# ---------------------------------------------------------------------------
+# The piece space under the room (a Range stage loads its rig into one, docs/RANGE.md section 4)
+# ---------------------------------------------------------------------------
+
+
+def test_a_space_takes_bounds_up_to_forty_by_sixteen_and_a_piece_outside_is_off() -> None:
+    sp = PieceSpace((0.0, 0.0), (SPACE_WIDTH_MAX_M, SPACE_HEIGHT_MAX_M))
+    ids = sp.load(
+        [
+            {"kind": "plank", "pos": [35.0, 12.0], "angle": 0.0, "length": 2.0},
+            {"kind": "peg", "pos": [39.5, 15.5]},
+            {"kind": "pad", "pos": [45.0, 1.0]},
+            {"kind": "nope", "pos": [1.0, 1.0]},
+            "not a piece",
+        ]
+    )
+    assert len(ids) == 3, "a bad item is skipped"
+    on = {sp.pieces[i].kind: sp.pieces[i].on for i in ids}
+    assert on == {"plank": True, "peg": True, "pad": False}, "the space culls by its own bounds"
+    assert [p.pid for p in sp.query(34.0, 11.0, 36.0, 13.0)] == [ids[0]]
+    sp.set_bounds((10.0, 0.0), (50.0, 16.0))
+    assert all(sp.pieces[i].on for i in ids), "a piece goes on when the bounds take it in"
+    with pytest.raises(ValueError):
+        sp.set_bounds((0.0, 0.0), (40.5, 16.0))
+    with pytest.raises(ValueError):
+        PieceSpace((0.0, 0.0), (10.0, 16.5))
+    with pytest.raises(ValueError):
+        PieceSpace((0.0, 0.0), (10.0, 5.0), pad_speed_max=0.0)
+
+
+def test_a_stage_space_takes_long_planks_and_the_room_keeps_its_limit() -> None:
+    stage = PieceSpace((0.0, 0.0), (36.0, 9.0), length_max=36.0)
+    plank = stage.make_piece({"kind": "plank", "pos": [11.0, 4.2], "angle": 0.0, "length": 14.0})
+    assert plank is not None and plank.length == 14.0, "a stage plank can be longer than 4 m"
+    over = stage.make_piece({"kind": "plank", "pos": [11.0, 4.2], "length": 50.0})
+    assert over is not None and over.length == 36.0
+    peg = stage.make_piece({"kind": "peg", "pos": [1.0, 1.0], "length": 9.0})
+    fan = stage.make_piece({"kind": "fan", "pos": [1.0, 1.0], "length": 9.0})
+    assert peg is not None and peg.length == 0.0
+    assert fan is not None and fan.length == pytest.approx(0.24), "a peg and a fan keep their size"
+    r = _Run(_backend())
+    r.cmd("set_room", width=19.2, height=4.5)
+    pid = r.cmd("place_piece", kind="plank", pos=[0.0, 1.0], length=14.0)["id"]
+    assert r.tb._build.pieces[pid].length == KINDS["plank"]["hi"], "the room keeps 4 m"
+
+
+def test_params_and_a_registered_kind_stay_out_of_the_room(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rbm, "KINDS", dict(rbm.KINDS))
+    monkeypatch.setattr(rbm, "KIND_IDS", dict(rbm.KIND_IDS))
+    kid = register_kind("barrier", r=0.05, lo=0.2, hi=6.0, d=1.0)
+    assert kid == len(KIND_IDS), "a new kind gets the next id"
+    assert {k: rbm.KIND_IDS[k] for k in KIND_IDS} == KIND_IDS, "the ids of the room kinds do not change"
+    sp = PieceSpace((0.0, 0.0), (20.0, 6.0))
+    item = {
+        "kind": "barrier",
+        "pos": [8.0, 1.0],
+        "angle": math.pi / 2,
+        "length": 2.0,
+        "params": {"need_n": 1200, "material": "cardboard"},
+    }
+    [pid] = sp.load([item, {**item, "params": {"bad": {"nested": 1}}}, {**item, "params": {"x": math.inf}}])
+    assert sp.pieces[pid].params == {"need_n": 1200.0, "material": "cardboard"}
+    assert sp.pieces_json()[0]["params"] == {"need_n": 1200.0, "material": "cardboard"}
+    assert "params" not in PieceSpace((0.0, 0.0), (2.0, 2.0)).make_piece({"kind": "peg", "pos": [1, 1]}).to_json()
+    r = _Run(_backend())
+    out = r.try_cmd("place_piece", kind="barrier", pos=[0.5, 0.5])
+    assert not out.ok, "the room tray has the five room kinds only"
+    out = r.try_cmd("place_piece", kind="plank", pos=[0.5, 0.5], params={"need_n": 5.0})
+    assert out.ok and "params" not in r.tb._build.pieces_json()[0], "a room piece has no params"
+
+
+def test_a_kind_hook_sees_the_hits_and_can_switch_its_piece_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The way the Range adds a barrier: a hook sums the impulse and switches the piece off."""
+    monkeypatch.setattr(rbm, "KINDS", dict(rbm.KINDS))
+    monkeypatch.setattr(rbm, "KIND_IDS", dict(rbm.KIND_IDS))
+    register_kind("barrier", r=0.03, lo=0.2, hi=6.0, d=1.0)
+    r = _Run(_backend())
+    space = r.tb._build.space
+    pc = space.make_piece({"kind": "barrier", "pos": [0.6, 0.7], "angle": math.pi / 2, "length": 1.4})
+    space.put(pc)
+    got: dict[str, float] = {"prop": 0.0, "body": 0.0}
+
+    def on_prop(tb: Any, ps: Any, piece: Any, imp: float, v_close: float) -> None:
+        got["prop"] += imp
+        if got["prop"] > 1.0:
+            space.set_enabled(piece.pid, False)
+
+    def on_body(tb: Any, body: Any, asset: Any, piece: Any, imp: float, v_close: float, dt: float) -> None:
+        got["body"] += imp
+
+    space.prop_hooks["barrier"] = on_prop
+    space.body_hooks["barrier"] = on_body
+    r.place_boop(0.0, 0.02, (4.0, 0.0, 0.0))
+    r.step(20)
+    assert got["body"] > 0.0, "the body hook saw Boop hit"
+    assert got["prop"] == 0.0 and space.pieces[pc.pid].on
+    assert float(r.tb._bodies[0].pos[:, 0].max()) < 0.6, "the barrier stopped Boop"
+    r.place_boop(-0.9, 0.02)
+    first = r.ball(0.1, 0.5, (8.0, 0.0, 0.0))
+    r.step(10)
+    assert got["prop"] > 1.0 and not space.pieces[pc.pid].on, "the hook switched the barrier off"
+    assert float(r.tb._props[first].pos[0]) < 0.6
+    r.tb._props.pop(first)
+    second = r.ball(0.1, 1.2, (8.0, 0.0, 0.0))
+    r.step(10)
+    assert float(r.tb._props[second].pos[0]) > 0.6, "a piece that is off stops nothing"
+
+
+@pytest.mark.parametrize("cap", [15.0, 38.0])
+def test_the_pad_cap_is_a_space_parameter(cap: float, monkeypatch: pytest.MonkeyPatch) -> None:
+    r = _Run(_backend())
+    r.cmd("set_room", width=2.4, height=4.5)
+    _lift_speed_caps(r.tb, monkeypatch, 60.0)
+    r.tb._build.space.pad_speed_max = cap
+    r.place_boop(-0.9, 0.02)
+    r.cmd("place_piece", kind="pad", pos=[0.4, 0.3], angle=0.0, length=1.0)
+    pid = r.ball(0.4, 1.2, (0.0, -30.0, 0.0))
+    peak = 0.0
+    for _ in range(8):
+        r.step()
+        peak = max(peak, float(r.tb._props[pid].vel[1]))
+    assert cap - 1.0 < peak <= cap + 1e-3, f"the ball left the pad at {peak:.2f} m/s with a cap of {cap}"
+
+
+@pytest.mark.parametrize("cap", [15.0, 38.0])
+def test_the_pad_cap_holds_on_boop_and_stays_under_the_vertex_limit(cap: float, monkeypatch: pytest.MonkeyPatch) -> None:
+    r = _Run(_backend())
+    r.cmd("set_room", width=2.4, height=4.5)
+    _lift_speed_caps(r.tb, monkeypatch, 30.0)
+    v_lim = r.tb._caps.speed_cap * 1.4
+    r.tb._build.space.pad_speed_max = cap
+    r.cmd("place_piece", kind="pad", pos=[0.0, 0.3], angle=0.0, length=1.6)
+    r.place_boop(0.0, 1.4, (0.0, -25.0, 0.0))
+    peak = 0.0
+    asset = r.tb._require_asset()
+    for _ in range(12):
+        r.step()
+        peak = max(peak, float((asset.Wm_norm_T[-1] @ r.tb._bodies[0].vel)[1]))
+    want = min(cap, v_lim)
+    assert peak <= want + 0.5, f"Boop left the pad at {peak:.2f} m/s, over the cap {want:.1f}"
+    assert peak > min(want, 25.0 * 1.3) * 0.6, f"Boop left the pad at only {peak:.2f} m/s (cap {want:.1f})"
+
+
+def test_query_swept_names_each_piece_on_the_path_of_a_moving_box() -> None:
+    sp = PieceSpace((0.0, 0.0), (40.0, 16.0))
+    [pid] = sp.load([{"kind": "plank", "pos": [10.0, 2.0], "angle": math.pi / 2, "length": 2.0}])
+    lo, hi = (0.0, 1.6), (0.5, 2.4)
+    assert [p.pid for p in sp.query_swept(lo, hi, (12.0, 0.0))] == [pid], "the path goes through it"
+    assert sp.query_swept(lo, hi, (5.0, 0.0)) == [], "the path stops short"
+    assert sp.query_swept(lo, hi, (12.0, 4.0)) == [], "the path goes over it"
+    assert sp.query_swept(lo, hi, (-12.0, 0.0)) == [], "the path goes away"
+
+    # Never a miss: a box that touches a piece anywhere on its path names it.
+    rng = np.random.default_rng(7)
+    items = []
+    for i in range(40):
+        kind = ["plank", "peg", "pad", "spikes", "fan"][i % 5]
+        items.append(
+            {
+                "kind": kind,
+                "pos": [float(rng.uniform(1, 39)), float(rng.uniform(1, 15))],
+                "angle": float(rng.uniform(-3, 3)),
+                "length": float(rng.uniform(0.2, 3.0)),
+            }
+        )
+    sp.clear()
+    sp.load(items)
+    pieces = list(sp.pieces.values())
+    ts = np.linspace(0.0, 1.0, 61)
+    gx, gy = np.meshgrid(np.linspace(0.0, 1.0, 6), np.linspace(0.0, 1.0, 6))
+    named_total = 0
+    touched_total = 0
+    for _ in range(300):
+        lo = rng.uniform([0.0, 0.0], [38.0, 14.0])
+        size = rng.uniform(0.05, 1.2, 2)
+        d = rng.normal(0.0, 5.0, 2)
+        named = {p.pid for p in sp.query_swept(lo, lo + size, d)}
+        pts = (lo[None, :] + np.stack([gx.ravel(), gy.ravel()], axis=1) * size[None, :])
+        pts = (pts[None, :, :] + ts[:, None, None] * d[None, None, :]).reshape(-1, 2)
+        for pc in pieces:
+            ax, ay, bx, by = pc.ends()
+            sx, sy = bx - ax, by - ay
+            L2 = max(1e-18, sx * sx + sy * sy)
+            t = np.clip(((pts[:, 0] - ax) * sx + (pts[:, 1] - ay) * sy) / L2, 0.0, 1.0)
+            dist = np.hypot(pts[:, 0] - ax - t * sx, pts[:, 1] - ay - t * sy)
+            if float(dist.min()) < pc.r:
+                touched_total += 1
+                assert pc.pid in named, "the swept query missed a piece that the box touched"
+        named_total += len(named)
+    assert touched_total > 20, "the random paths touched pieces"
+    assert named_total < touched_total * 3, "the query names few pieces that the box misses"
+
+
+def test_near_body_names_the_plank_ahead_of_a_boop_at_34_m_s(monkeypatch: pytest.MonkeyPatch) -> None:
+    r = _Run(_backend())
+    r.cmd("set_room", width=19.2, height=4.5)
+    _lift_speed_caps(r.tb, monkeypatch, 34.0)
+    pid = r.cmd("place_piece", kind="plank", pos=[6.0, 1.0], angle=math.pi / 2, length=2.0)["id"]
+    r.place_boop(0.0, 0.02, (34.0, 0.0, 0.0))
+    b = r.tb._bodies[0]
+    space = r.tb._build.space
+    two_ticks = 2.0 * r.dt * r.sub
+    assert space.near_body(b.pos, b.vel, two_ticks) == [], "6 m away: not near in two ticks"
+    assert [p.pid for p in space.near_body(b.pos, b.vel, 0.2)] == [pid], "near in 0.2 s"
+    assert space.near_body(b.pos, -b.vel, 0.2) == [], "not near when he flies away"
+
+
+@pytest.mark.parametrize("vel", [(34.0, 0.0), (33.0, 8.0)], ids=["level", "rising"])
+@pytest.mark.parametrize("kind", ["plank", "pad", "spikes"])
+def test_a_boop_at_34_m_s_does_not_pass_through_a_thin_piece(
+    kind: str, vel: tuple[float, float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    r = _Run(_backend())
+    r.cmd("set_room", width=19.2, height=4.5)
+    _lift_speed_caps(r.tb, monkeypatch, 34.0)
+    x_p = 4.0
+    r.cmd("place_piece", kind=kind, pos=[x_p, 1.0], angle=math.pi / 2, length=2.0)
+    r.place_boop(0.0, 0.02, (vel[0], vel[1], 0.0))
+    b = r.tb._bodies[0]
+    reached = 0.0
+    for _ in range(40):
+        r.step()
+        reached = max(reached, float(b.pos[:, 0].max()))
+        far = int((b.pos[:, 0] > x_p + 0.06).sum())
+        assert far == 0, f"{far} vertices went through the {kind} at 34 m/s"
+    assert reached > x_p - 0.1, "Boop reached the piece"
+    assert np.isfinite(b.pos).all()
+
+
+def test_a_stage_space_stops_a_boop_at_34_m_s_with_a_long_plank(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Range-like space: its own bounds (wider than the room), a long plank, the Range pad cap."""
+    r = _Run(_backend())
+    r.cmd("set_room", width=19.2, height=4.5)
+    _lift_speed_caps(r.tb, monkeypatch, 34.0)
+    stage = PieceSpace((-9.6, 0.0), (30.4, 16.0), pad_speed_max=38.0, length_max=36.0)
+    wall, far_away = stage.load(
+        [
+            {"kind": "plank", "pos": [5.0, 3.0], "angle": math.pi / 2, "length": 6.0},
+            {"kind": "plank", "pos": [20.0, 1.0], "angle": 0.0, "length": 12.0},
+        ]
+    )
+    assert stage.pieces[wall].length == 6.0
+    assert stage.pieces[far_away].on, "a piece outside the room box but inside the stage is on"
+    r.tb._build.space = stage
+    r.place_boop(0.0, 0.02, (34.0, 0.0, 0.0))
+    b = r.tb._bodies[0]
+    for _ in range(40):
+        r.step()
+        assert int((b.pos[:, 0] > 5.0 + 0.06).sum()) == 0, "Boop went through the stage plank"
+    assert np.isfinite(b.pos).all()
