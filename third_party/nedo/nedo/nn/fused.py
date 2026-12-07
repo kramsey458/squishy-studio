@@ -171,13 +171,13 @@ def fused_update(V, NEIGHBORS, BLOCK_DEGREE, INV_DEGREE, H0, P, BP, W3, B3, W4, 
 
 
 @triton.jit
-def fused_finish(POOL, DIRECTION, LS, S1, BS1, S2, BS2, UPDATE, LS_NEW, N, ROWS: tl.constexpr):
+def fused_finish(POOL, DIRECTION, LS, S1, BS1, S2, BS2, UPDATE, LS_NEW, N, ROWS: tl.constexpr, MIN_LS):
     k = tl.arange(0, 128)
     pooled = tl.load(POOL + k).to(tl.float32) * (1.0 / POOL_SCALE) / N
     y = _silu(tl.sum(pooled[:, None] * tl.load(S1 + k[:, None] * 128 + k[None, :]), 0) + tl.load(BS1 + k))
     col = tl.arange(0, 4)
     z = tl.sum(y[:, None] * tl.load(S2 + k[:, None] * 4 + col[None, :]), 0) + tl.load(BS2 + col)
-    log_scale = tl.maximum(tl.load(LS + col, col < 3, 0.0) + (2.0 * libdevice.tanh(z * 0.5) - 1.0), MIN_LOG_SCALE)
+    log_scale = tl.maximum(tl.load(LS + col, col < 3, 0.0) + (2.0 * libdevice.tanh(z * 0.5) - 1.0), MIN_LS)
     pid = tl.program_id(0)
     if pid == 0:
         tl.store(LS_NEW + col, log_scale, col < 3)
@@ -218,6 +218,8 @@ class FusedOptimizer:
             raise ValueError("fused inference requires width=96 and depth=1")
         block, warps = (32, 2) if vertices < 12000 else (64, 4)
         self.vertices = vertices
+        # Squishy Studio patch (PATCHES.md): the floor of the log step scale is read from the network.
+        self.source = network
         self.block = block
         self.warps = warps
         padded = triton.cdiv(vertices, block) * block
@@ -298,5 +300,5 @@ class FusedOptimizer:
             self.padded, self.block, self.eps, num_warps=self.warps, num_stages=1)
         fused_finish[(triton.cdiv(n, 512),)](
             self.pool, self.direction, history.log_scale, self.s1, self.bs1, self.s2, self.bs2,
-            update, log_scale, n, 512, num_warps=4)
+            update, log_scale, n, 512, float(getattr(self.source, "min_log_scale", -20.0)), num_warps=4)
         return update, History(raw, update, log_scale)

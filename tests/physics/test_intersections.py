@@ -216,3 +216,31 @@ def test_pair_test_is_scale_free(warp_device):
 def test_cpu_device_agrees(warp_device):
     vertices, faces, known = folded_slab(rows=6)
     assert both(vertices, faces, device="cpu") == known
+
+
+FAT = np.array([[0, 0, 0], [20, 0, 0], [0, 20, 0]]) * MM
+SLIVER = np.array([[6, 6, -5], [6.02, 6, -5], [6.01, 6, 5]]) * MM
+SMALL = np.array([[5, 5, -0.1], [5.2, 5, 0.1], [5, 5.2, 0.1]]) * MM
+
+
+@pytest.mark.parametrize("name, other, expected, brute", [
+    ("coplanar, apart", FAT + np.array([40, 0, 0]) * MM, 0, 0),
+    # Two overlapping triangles in one plane: the kernel counts them, the brute force (edge against face) does
+    # not. A count is the safe answer for a gate that must be zero.
+    ("coplanar overlap", FAT + np.array([5, 5, 0]) * MM, 1, 0),
+    ("vertex exactly on a face", np.array([[5, 5, 0], [5, 5, 10], [9, 5, 10]]) * MM, 1, 1),
+    ("vertex 1 um above a face", np.array([[5, 5, 0.001], [5, 5, 10], [9, 5, 10]]) * MM, 0, 0),
+    ("vertex 1 um below a face", np.array([[5, 5, -0.001], [5, 5, 10], [9, 5, 10]]) * MM, 1, 1),
+    ("edge lying in a face", np.array([[4, 4, 0], [8, 4, 0], [6, 4, 10]]) * MM, 1, 1),
+    ("edge 1 um above a face", np.array([[4, 4, 0.001], [8, 4, 0.001], [6, 4, 10]]) * MM, 0, 0),
+    ("1:100 size ratio, small pierces big", SMALL, 1, 1),
+    ("1:100 size ratio, small 0.05 mm above", SMALL + np.array([0, 0, 0.15]) * MM, 0, 0),
+    ("sliver (1:500) pierces a fat triangle", SLIVER, 1, 1),
+    ("sliver beside the fat triangle", SLIVER + np.array([30, 0, 0]) * MM, 0, 0),
+])
+def test_degenerate_pairs(warp_device, name, other, expected, brute):
+    """Review note: pairs at the edge of the test (coplanar, touching, slivers, a large size ratio)."""
+    vertices = np.concatenate((FAT, np.asarray(other, dtype=np.float64)))
+    faces = np.arange(6).reshape(2, 3)
+    assert IntersectionCounter(faces, 6).count(vertices.astype(np.float32)) == expected, name
+    assert count_brute_force(vertices, faces) == brute, name

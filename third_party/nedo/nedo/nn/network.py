@@ -78,6 +78,9 @@ class MeanGraphBlock(nn.Module):
 class LearnedOptimizer(nn.Module):
     """Graph neural optimizer predicting per-vertex updates and adaptive log step scales."""
 
+    # Squishy Studio patch (PATCHES.md): the floor of the log step scale. An instance may raise it.
+    min_log_scale = MIN_LOG_SCALE
+
     def __init__(self, width: int = 96, depth: int = 1, initial_scale: float = 1e-4):
         super().__init__()
         self.width = width
@@ -103,7 +106,7 @@ class LearnedOptimizer(nn.Module):
         hidden = hidden.reshape(batch, vertices, *hidden.shape[1:])
         direction = direction.reshape(batch, vertices, 3)
         controller = self.scale_controller(hidden.mean(dim=1, keepdim=True))
-        log_scale = (history.log_scale + controller.to(history.log_scale.dtype)).clamp_min(MIN_LOG_SCALE)
+        log_scale = (history.log_scale + controller.to(history.log_scale.dtype)).clamp_min(self.min_log_scale)
         update = log_scale.exp() * direction
         return update, History(raw_gradient, update, log_scale)
 

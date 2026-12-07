@@ -74,8 +74,12 @@ def test_settings_are_the_released_ones():
     assert s.dt == pytest.approx(1 / 300) and s.iterations == 15
     assert s.dat and s.cuda_graph and s.predictor_gravity and s.reuse_contacts
     assert s.query_radius == 0.005 and s.dat_gamma == 0.85
+    # The golden scene keeps the upstream floor of the step scale (third_party/nedo/PATCHES.md). The stored
+    # settings are older than that field.
+    assert s.step_scale_floor is None and not s.comoving
     for name in ("squishy_ball_procedural", "squishy_ball_infer", "squishy_ball_released"):
-        assert golden.load_golden(name)["settings"] == s.to_dict()
+        stored = golden.load_golden(name)["settings"]              # written before these settings existed
+        assert {"step_scale_floor": None, "comoving": False, "frame_velocity": "mean", **stored} == s.to_dict()
 
 
 def test_metrics_and_compare_helpers():

@@ -54,7 +54,7 @@ SQUISHY_BALL_SETTINGS = SimSettings(
     reuse_contacts=True, gravity=9.81, damping_rate=0.0, body_contact_radius=0.002,
     body_contact_stiffness=1000.0, self_contact_radius=0.002, self_contact_stiffness=1000.0,
     friction_eps=0.01, young_modulus=100000.0, poisson_ratio=0.4, density=1000.0, friction=0.6,
-    lame_shift=True,
+    lame_shift=True, step_scale_floor=None, comoving=False,
 )
 
 # Allowed difference between a new run and the stored golden metrics.

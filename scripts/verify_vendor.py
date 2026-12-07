@@ -29,7 +29,10 @@ COMMIT = "d8584335350e9171096d852378e55f47f60b82b8"
 MANIFEST = ROOT / "requirements" / "nedo-vendor.sha256"
 LEFT_OUT = {"assets/teaser.jpg"}            # see PATCHES.md
 ADDED = {"PATCHES.md"}                      # ours, not upstream
-PATCHED: dict = {}                          # path -> sha256 of our version (none yet)
+PATCHED: dict = {                           # path -> sha256 of our version (see PATCHES.md)
+    "nedo/nn/fused.py": "199e1392a0e9deb013d97c1a10ebc356575fcbe2cb44ab9d5576464ceef2d976",
+    "nedo/nn/network.py": "98855c3137942fb03914f0ff87dba2c83af8836c026109c3471170ab35b97109",
+}
 
 
 def sha256(data: bytes) -> str:

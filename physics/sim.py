@@ -9,6 +9,8 @@ the ORIGINAL order of the scene's mesh.
 """
 from __future__ import annotations
 
+import copy
+import math
 from dataclasses import asdict, dataclass, field, replace
 from typing import Callable
 
@@ -16,6 +18,7 @@ import numpy as np
 import torch
 
 from . import paths  # noqa: F401  (also puts third_party/nedo on sys.path)
+from .frame import FRAME_VELOCITIES, MovingFrame
 from .meshes import TetMesh
 
 from nedo.collision.topology import morton_mesh_permutation  # noqa: E402
@@ -62,6 +65,18 @@ class SimSettings:
     density: float = 1000.0
     friction: float = 0.6
     lame_shift: bool = True
+    # Floor of the optimizer's step scale, metres. None = upstream (exp(-20) m = 2e-9 m). That is below the
+    # resolution of float32 at 1 m (1.2e-7 m): at the upstream floor an update changes no position, the
+    # optimizer gets no answer to its step and stays at the floor (third_party/nedo/PATCHES.md).
+    step_scale_floor: float | None = 1.0e-6
+    # Solve in a frame that moves with the body (``physics/frame.py`` says what is exact in it and what is
+    # not). A throw across the room then costs no contact re-detection for its rigid motion.
+    comoving: bool = True
+    # The velocity that the co-moving frame follows. "mean": the mass-weighted mean velocity. "midrange": the
+    # middle of the range of the vertex velocities on each axis. "robust": the middle of their 2nd and 98th
+    # percentile. In a wall hit a part of the body has stopped and a part still flies: the largest speed of a
+    # vertex in the frame sets the number of DAT refreshes, and the middle of the range makes it smallest.
+    frame_velocity: str = "mean"
     # buffer reserves (None: the solver's defaults)
     grid_row_reserve: tuple | None = None
     graph_pair_reserve: tuple | None = None
@@ -183,6 +198,8 @@ class Sim:
             raise RuntimeError("the solver needs a CUDA GPU")
         self.scene = scene
         self.settings = settings or SimSettings()
+        if self.settings.frame_velocity not in FRAME_VELOCITIES:
+            raise ValueError(f"frame_velocity {self.settings.frame_velocity!r}: use one of {FRAME_VELOCITIES}")
         self.device = torch.device("cuda", torch.cuda.current_device()) if device is None else torch.device(device)
         dev = self.device
 
@@ -221,7 +238,10 @@ class Sim:
             self.collider_base = torch.empty((0, 3), dtype=torch.float32, device=dev)
             self.collider_faces = torch.empty((0, 3), dtype=torch.long, device=dev)
 
-        self.network = load_network(dev)
+        # A shallow copy for each Sim: the weights are shared, the floor of the step scale is this Sim's own.
+        self.network = copy.copy(load_network(dev))
+        if self.settings.step_scale_floor is not None:
+            self.network.min_log_scale = math.log(self.settings.step_scale_floor)
         self.solver = Solver(self.model, self.network, self.collider_faces, config=self.settings.solver_config())
 
         self.step_index = 0
@@ -230,6 +250,13 @@ class Sim:
             _tensor(scene.velocity, dev)[perm].contiguous(),
         )
         self._body_cache = (None, None)
+        # The co-moving frame: world position = solver position + offset, world velocity = solver velocity +
+        # frame velocity. Both are zero when ``comoving`` is off or the body is slow. ``self.frame`` holds the
+        # host values and the rules (when the frame is chosen, how fast it may move).
+        self.frame = MovingFrame.for_settings(self.settings)
+        self._offset_tensor = torch.zeros(3, dtype=torch.float32, device=dev)
+        self._frame_velocity_tensor = torch.zeros(3, dtype=torch.float32, device=dev)
+        self._mass_share = (self.model.vertex_mass / self.model.vertex_mass.sum())[:, None]
 
     # ----- geometry in the original vertex order ---------------------------
 
@@ -247,11 +274,13 @@ class Sim:
 
     @property
     def positions(self) -> torch.Tensor:
-        return self.state.positions[self.inv_perm]
+        """World positions, original vertex order."""
+        return self.state.positions[self.inv_perm] + self._offset_tensor
 
     @property
     def velocity(self) -> torch.Tensor:
-        return self.state.velocity[self.inv_perm]
+        """World velocity, original vertex order."""
+        return self.state.velocity[self.inv_perm] + self._frame_velocity_tensor
 
     @property
     def surface_faces(self) -> torch.Tensor:
@@ -283,21 +312,118 @@ class Sim:
 
     # ----- stepping --------------------------------------------------------
 
+    # ----- the co-moving frame -------------------------------------------
+    #
+    # DAT lets a vertex move a part of the query radius in one projection, and
+    # each projection that reaches that bound detects the contacts again. A
+    # body that flies across the room at 8.5 m/s pays about 20 detections a
+    # frame for its rigid motion alone. So the solver gets the body in a frame
+    # that moves with the body, and the room moves the other way: with
+    # x = x' + c and v = v' + w, the inertia term, the elastic energy, self
+    # contact, gravity, damping and friction (the solver gets the motion of
+    # the colliders) are the same. With damping (inertial = x + dt * d * v,
+    # d = exp(-rate * dt)) the frame slows down by the same factor:
+    # c' = c + dt * d * w, w' = d * w.
+    #
+    # The collider query is the exception. The solver queries the collider at
+    # the end of a substep from the vertex position at its start, so in the
+    # moving frame the query runs from the start position plus the motion of
+    # the frame. That is exact for large flat faces (the room of M0) and not
+    # in general. ``physics/frame.py`` has the limits, the cap on the speed
+    # of the frame that follows from them, and the rule for WHEN the frame is
+    # chosen: only at the start of a rendered frame, so that ``step(5)`` and
+    # five ``step(1)`` run the same dynamics.
+
+    @property
+    def _frame_offset(self) -> np.ndarray:
+        return self.frame.offset
+
+    @property
+    def _frame_velocity(self) -> np.ndarray:
+        return self.frame.velocity
+
+    def _set_frame_velocity(self, new: np.ndarray):
+        change = new - self.frame.velocity
+        if not change.any():
+            return
+        delta = torch.as_tensor(change, dtype=torch.float32, device=self.device)
+        self.state.velocity -= delta
+        graph = self.solver.iteration_graph
+        if graph is not None and graph.resident is not None and graph.resident[0] is self.state:
+            graph.state.velocity -= delta                               # the copy that the captured graph steps
+        self.frame.velocity = new
+        self._frame_velocity_tensor = torch.as_tensor(new, dtype=torch.float32, device=self.device)
+
+    def mean_velocity(self) -> np.ndarray:
+        # Mass-weighted mean velocity in the world frame (one small read-back).
+        mean = (self._mass_share * self.state.velocity).sum(0).double().cpu().numpy()
+        return mean + self.frame.velocity
+
+    def frame_target(self) -> np.ndarray:
+        # The world velocity that the frame follows (``SimSettings.frame_velocity``; one small read-back).
+        kind = self.settings.frame_velocity
+        if kind == "mean":
+            return self.mean_velocity()
+        velocity = self.state.velocity
+        if kind == "midrange":
+            middle = 0.5 * (velocity.amin(0) + velocity.amax(0))
+        else:                                                           # "robust": without the fastest 2% on each side
+            ends = torch.quantile(velocity, torch.tensor([0.02, 0.98], dtype=velocity.dtype, device=velocity.device),
+                                  dim=0)
+            middle = ends.mean(0)
+        return middle.double().cpu().numpy() + self.frame.velocity
+
+    def _in_frame(self, body: torch.Tensor, shift) -> torch.Tensor:
+        return body if shift is None else body - shift
+
     @torch.no_grad()
     def step(self, count: int = 1, *, energy: bool = False) -> dict:
         """Advance ``count`` substeps of ``dt``. Returns energy terms of the
-        last substep when ``energy`` is True (that costs a host round trip)."""
+        last substep when ``energy`` is True (that costs a host round trip).
+
+        The co-moving frame is chosen at the start of a rendered frame only
+        (``MovingFrame.schedule``), whatever ``count`` is: ``step(5)`` and
+        five ``step(1)`` move the frame at the same moments."""
         if count <= 0:
             return {}
+        if not self.settings.comoving:
+            return self._advance(count, energy)
+        terms = {}
+        parts = self.frame.schedule(self.step_index, count)
+        for index, (choose, substeps) in enumerate(parts):
+            if choose:
+                self._set_frame_velocity(self.frame.choose(self.frame_target()))
+            terms = self._advance(substeps, energy and index == len(parts) - 1)
+        return terms
+
+    def _advance(self, count: int, energy: bool) -> dict:
+        # ``count`` substeps with the frame velocity as it is.
         dt = self.settings.dt
+        moving = self.frame.moving
+        if moving:
+            shifts = torch.as_tensor(self.frame.advance(count), dtype=torch.float32, device=self.device)
+        elif self.frame.offset.any():
+            shifts = [self._offset_tensor] * (count + 1)                # the frame stands still away from the origin
+        else:
+            shifts = [None] * (count + 1)
+        start = self.body_at(self.step_index * dt)
+        previous = self._in_frame(start, shifts[0])
+        previous_source = start
         controls = []
-        previous = self.body_at(self.step_index * dt)
-        for index in range(self.step_index + 1, self.step_index + count + 1):
-            body = self.body_at(index * dt)
+        for row, index in enumerate(range(self.step_index + 1, self.step_index + count + 1), 1):
+            source = self.body_at(index * dt)
+            if source is previous_source and not moving:
+                body = previous                                         # nothing moved: the same tensor
+            else:
+                body = self._in_frame(source, shifts[row])
             controls.append(Control(previous, body))
-            previous = body
+            previous, previous_source = body, source
         terms = self.solver.step_many(self.state, controls, compute_last_energy=energy)
         self.step_index += count
+        if moving:
+            self._offset_tensor = shifts[-1].clone()
+            self._frame_velocity_tensor = torch.as_tensor(self.frame.velocity, dtype=torch.float32,
+                                                          device=self.device)
         return terms
 
     def advance_frame(self, frame_dt: float = FRAME_DT, *, energy: bool = False) -> dict:
@@ -326,17 +452,20 @@ class Sim:
             _tensor(velocity, self.device)[self.perm].contiguous(),
             history=history,
         )
+        self.frame.reset()                                              # the new state is in the world frame
+        self._offset_tensor = torch.zeros(3, dtype=torch.float32, device=self.device)
+        self._frame_velocity_tensor = torch.zeros(3, dtype=torch.float32, device=self.device)
         self.step_index = int(round(time / self.settings.dt))
 
     def is_finite(self) -> bool:
         return bool(torch.isfinite(self.state.positions).all() and torch.isfinite(self.state.velocity).all())
 
     def kinetic_energy(self) -> float:
-        speed_sq = self.state.velocity.square().sum(-1)
+        speed_sq = (self.state.velocity + self._frame_velocity_tensor).square().sum(-1)
         return float(0.5 * (self.model.vertex_mass * speed_sq).sum())
 
     def max_speed(self) -> float:
-        return float(self.state.velocity.norm(dim=-1).max())
+        return float((self.state.velocity + self._frame_velocity_tensor).norm(dim=-1).max())
 
     def step_scale(self) -> float:
         """Largest component of the optimizer's global step scale (metres)."""
@@ -353,6 +482,9 @@ class Sim:
                 counts = detector.buffers[kind][1]
                 stats[f"{kind}_max_row"] = int(counts.max())
                 stats[f"{kind}_total"] = int(counts.sum())
+        query = detector.captured_query
+        if query is not None:
+            stats["vt_row_capacity"], stats["ee_row_capacity"] = (int(c) for c in query.capacities)
         graph = self.solver.iteration_graph
         if graph is not None:
             stats["graph_vt_capacity"] = len(graph.pairs.vertex_ids)
@@ -360,3 +492,24 @@ class Sim:
             stats["graph_vt_count"] = int(graph.last_status[4])
             stats["graph_ee_count"] = int(graph.last_status[5])
         return stats
+
+    def primitive_extent(self) -> dict:
+        """Largest axis-aligned extent (metres) of a surface triangle and of a
+        surface edge in the current state. The broad phase sizes its hash cell
+        from the largest one (fact 10): ``query_radius + extent / 2`` for
+        vertex-triangle pairs and ``query_radius + extent`` for edge pairs."""
+        x = self.state.positions
+        faces = x[self.model.faces]
+        edges = x[self.model.edges]
+        face = float((faces.max(1).values - faces.min(1).values).max()) if len(faces) else 0.0
+        edge = float((edges.max(1).values - edges.min(1).values).max()) if len(edges) else 0.0
+        radius = self.settings.query_radius
+        return {"face_extent": face, "edge_extent": edge,
+                "vt_cell": (radius + 0.5 * face) * 1.001 + 1.0e-6, "ee_cell": (radius + edge) * 1.001 + 1.0e-6}
+
+    def edge_stretch(self) -> float:
+        """Largest ratio of a surface edge length to its rest length."""
+        edges = self.model.edges
+        now = (self.state.positions[edges[:, 0]] - self.state.positions[edges[:, 1]]).norm(dim=-1)
+        rest = (self.model.rest[edges[:, 0]] - self.model.rest[edges[:, 1]]).norm(dim=-1)
+        return float((now / rest.clamp_min(1e-12)).max())
