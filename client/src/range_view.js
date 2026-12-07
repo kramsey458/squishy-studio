@@ -36,7 +36,7 @@ const MAT_COL = Object.freeze({
   foam: 0xf3b3c9,
   rubber: 0x2f3542,
 });
-const TIER_COL = [0x000000, 0xf59e0b, 0x334155];
+const TIER_COL = [0x000000, 0xf59e0b, 0x2f6fd6]; // tier 2 a clear blue: dark gear hid Boop
 const GHOST_COL = Object.freeze({ soft: 0x8b93a1, hurt: 0xdc2626, clear: 0x16a34a });
 
 function makeCanvas(w, h) {

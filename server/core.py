@@ -763,7 +763,7 @@ class ServerCore:
             time_scale=time_scale,
             parts=scene_after.parts,
             input_seq=self.last_input_seq,
-            # The Range pays by its run record only (docs/GAME.md §11.3): no room pay for its hits
+            # The Range pays by its run record only (docs/RANGE.md section 7): no room pay for its hits
             sandbox=self.sandbox or bool(getattr(self.backend, "range_active", False)),
             act_seq=self.act_seq,
             unlocked=self.unlocked_tools,

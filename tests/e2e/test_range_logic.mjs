@@ -150,6 +150,7 @@ test("the card: two buys at most, the pay, and Next only after a clear or on an 
   assert.deepEqual(weak.buys.map((b) => b.ok), [false, false]);
   const last = cardModel({ run: { result: "clear" }, eco, last: {}, moneyCents: 0, levelIdx: 5, levelsOpen: 6, levelCount: 6 });
   assert.equal(last.next, false);
+  assert.match(last.line, /All six stages cleared/);
 });
 
 test("part centres from the surface positions", () => {

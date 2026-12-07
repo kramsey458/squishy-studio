@@ -253,7 +253,8 @@ export function dollars(cents) {
  */
 export function cardModel({ run, eco, last, moneyCents, levelIdx, levelsOpen, levelCount }) {
   const tone = run?.result || "weak";
-  const line = causeLine(run);
+  const lastStage = levelCount > 0 && levelIdx === levelCount - 1;
+  const line = tone === "clear" && lastStage ? "All six stages cleared! Boop broke through and stayed whole." : causeLine(run);
   const payCents = Number(last?.total_cents ?? 0) || 0;
   const offers = Array.isArray(eco?.next) ? eco.next.slice(0, 2) : [];
   const buys = offers.map((o) => ({

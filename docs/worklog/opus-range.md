@@ -567,3 +567,145 @@ Two findings set the data after these sessions:
 - The plain player's run is about 10.5 s (the flight, 1.5 s to aim, 1 s on the
   card, 2 s for a buy), about 55 runs in 10 minutes. Slice 1 has 17 buys that
   show, so each buy costs about 3 runs of the pay where the player buys it.
+
+## 12. The design of record: six stages (2026-12-07, docs/RANGE.md)
+
+`docs/RANGE.md` replaces the lane for distance (sections 1 to 11 above). This
+section records the build of slice 1 to it. All numbers are from the CPU
+stand-in (3004 tetrahedron vertices, 60 Hz with 5 substeps, Boop 5.77 kg).
+Values marked (dv) in RANGE.md stay design values until a row here measures
+them.
+
+### 12.1 What changed in the model
+
+- **Rigs on the shared PieceSpace.** Each stage loads its pieces into a
+  PieceSpace of its own (`server/range_pieces.py`). The Range registers its
+  kinds (barrier, target, foam) when a stage is built. A test fixture restores
+  the kind table after each test, so the room builder's tests see only the
+  room's kinds.
+- **Crush by contact impulse.** A part's crush is its elastic energy per kg
+  (the mean of 3 ticks) plus half the square of the speed that contacts took
+  from Boop through that part over 3 ticks. The elastic term alone missed the
+  hard hits of a soft body: the energy goes into the hit in one tick and comes
+  back out. The launcher's plate and a pad's whole-body kick are no hit.
+- **Barriers take only their need.** A barrier breaks in the substep where its
+  impulse in the 0.1 s window reaches its need. It gives back the impulse of
+  that substep past the need, so a strong hit does not stop Boop dead at a weak
+  barrier.
+- **Pay.** `SHARE_MIN` is 0.4, not 0.25 (dv). With 0.25 a repeat of the last
+  stage paid more than a failed try on the newest stage on all six stages (the
+  old-stage rule). With 0.4: 6.4 > 5, 10.4 > 8, 16.8 > 14, 26.4 > 22, 40 > 35.
+- **The card's offers.** The answer to the last failure comes first: the gear
+  of the part that gave, or the launcher used after a weak try
+  (`weak_sling`, `weak_cannon`). The other launcher comes after the gear.
+
+### 12.2 Limits from the key hits
+
+`tests/server/measure_range_hits.py` flies the key launches of each stage and
+records each part's peak crush. The limits sit between the clears (which must
+stay whole with that stage's gear) and the too hard launches (which must give).
+Bare limits, J/kg (the real solver's cross-check in brackets):
+
+| Part | Stand-in | Basis | Real solver |
+|---|---|---|---|
+| head | 40 | the hardest clear (stage 4, Cannon 2 full, Helmet 1) reaches 62 (limit 64) | 24 |
+| torso | 70 | Sling 3 full on stage 1 reaches 78 (a knock-out); stage 6 clears reach 153 in the barrel (Chest 2: 168) | 55 |
+| pelvis | 64 | Cannon 1 full reaches 58 to 61; Cannon 2 from 0.8 pull goes over (the Chest Pad answers); Cannon 3 full 133 (Chest 2: 154) | 52 |
+| legs | 26 | a spread landing on stages 2 and 3 reaches 26 to 29; stage 4 and 5 clears 39 (Kneepads 1: 42); stage 6 clears 58 (Kneepads 2: 62) | 38 |
+| arms | 55 | no clear goes over it (stage 6 full: 49) | 36 |
+
+Tear (a limb's stretch ratio held 2 ticks): arms 3.4, legs 3.0. The soft
+stand-in stretches a limb 1.9 to 3.2 times in a launch, so the design's 1.65
+and 1.70 (one bone of the real solver) pop every launch here.
+
+The stand-in's needs (N, impulse = need / 30 N·s) against the real solver's:
+stage 1 door 1200 (40 N·s; real 78), stage 2 glass 840 (28; 88), stage 3 bell
+420 (14; 28), stage 4 bricks 3000 (100; 115), stage 5 shutter 1800 (60; 92),
+stage 6 glass 600, timber 1350, bricks 1800 (20, 45, 60; real 55, 110, 140).
+Stage 6 is lower on the stand-in because of the momentum budget: Cannon 3 at
+full pull gives 34 m/s × 5.77 kg = 196 N·s, and the three barriers and the
+flight between them take it all before the third barrier with the real
+solver's needs. The two models agree on the order of the stages, not on the
+numbers: each model needs its own table.
+
+### 12.3 Stage changes and why
+
+- Stage 2: the skylight is lower and wider, so the lob over the divider can
+  reach it at Sling 1 and Sling 2.
+- Stage 3: the bell hangs down to the floor (0.3 to 2.1 m), so a launch under
+  the beam reaches it.
+- Stage 5: the shutter's need is lower (1800 N), and the pad's skip lands at
+  it with Cannon 2.
+- Stage 6: lower needs (12.2). The proof kit is Sling 1 (not Sling 3): stage 6
+  is a cannon stage, and the stuck-player check counted a Sling the stage does
+  not need.
+
+### 12.4 Proof 1 (by script): `tests/server/range_proof.py`
+
+Stages (pull swept from 0.30 to 1.00 in steps of 0.05 at the band angle):
+
+| Stage | Weak | Band that clears | Width | Too hard |
+|---|---|---|---|---|
+| 1 Cardboard Door | short, safe, pays | Sling 20 deg, 0.75 to 1.00 | 0.25 | KO chest (Sling 3 full), pays |
+| 2 Skylight Drop | short, safe, pays | Sling 82 deg, 0.75 to 0.95 | 0.20 | KO head (no helmet), pays |
+| 3 Bullseye Bell | short, safe, pays | Cannon 10 deg, 0.70 to 1.00 | 0.30 | KO hips in the launcher (Cannon 3), pays |
+| 4 Brick Wall | soft, safe, pays | Cannon 12 deg, 0.65 to 1.00 | 0.35 | KO hips (no Chest Pad), pays |
+| 5 Skip and Dunk | short, safe, pays | Cannon −8 deg, 0.80 to 1.00 | 0.20 | leg pop (no Kneepads), pays |
+| 6 The Big Wall | short, safe, pays | Cannon 5 deg, 0.75 to 1.00 | 0.25 | KO hips (Chest 1), pays |
+
+Target width 0.20: all six pass. Stage 2 at full pull flies over the skylight
+(a weak run), so its band ends at 0.95.
+
+Scripted new player (starts at 30 deg and pull 0.5, learns half of the way to
+the band angle each run, pulls 0.1 more after a short or soft run, buys up to
+two card offers it can pay for):
+
+- 6 stages in 23 runs; runs by stage 4, 4, 3, 3, 5, 4. Old-stage rule: met.
+  Stuck-player check (the stage's kit missing on arrival, paid by fails at 75 %
+  share): at most 3 fails (stage 6: Cannon 3, $290 from $105).
+- **Measured failure: time.** 4.99 minutes under the script's time model
+  (1.25 s stage open, 5 s to aim, the flight, 3 s on the card, 1.5 s reset,
+  1.5 s for each buy). The target is 7 to 10 minutes. The run count (23) is
+  above the design trace's 17. The trace's 27 s per run would give 10.4
+  minutes. A person's timing decides this, not the script.
+- **Measured failure: two gaps of 4 runs to a buy.** Runs 1 to 4 (the first
+  buy waits for the first clear: fails on stage 1 pay $4 to $8) and runs 15 to
+  18 (Kneepads 2 at $190 on stage 5 fails of $26). All other gaps are 3 runs
+  or fewer. A `SHARE_MIN` of 0.5 closes the second gap. I kept 0.4 to stay
+  near the design value.
+
+### 12.5 The page
+
+- `client/src/range_logic.js` (pure, `tests/e2e/test_range_logic.mjs`): the
+  stage's still frames (an overview of the whole rig, and a launcher view
+  9.6 m wide with the launcher at 14 % and the floor at the bottom), the
+  intro (1.0 s still, 0.25 s cross-fade), a critically damped follow
+  (omega 5) with a lead of 2v/omega on a smoothed velocity (the follow at
+  omega 3.2 lagged Boop by about 6 m), the aim from a drag, warmth and sparks,
+  the ghost's colour, the card (one line, the pay, at most two buys, Again and
+  Next).
+- `client/src/range_view.js`: pieces by kind with a painted need bar (the
+  frame is the need, the fill the best hit, green when met), the hanging bell,
+  foam, pad, the sling and the cannon, the ghost (a 1.5 m stub), debris, the
+  gear on Boop at the part centres (tier 1 amber, tier 2 blue), warmth glows,
+  spark points, KO stars, the pop burst.
+- `client/src/range_mode.js`: the flow, the input in capture phase (the room's
+  toys do not see a Range click), the camera override (field of view 22 deg:
+  the doors' side faces smeared at wider angles), the room's buttons that do
+  not apply hidden (Reset Boop, Unlock All, Body Feel).
+- `client/src/range_sound.js`: launch, break, bell, KO, pop, clear. Each one is
+  short, goes through the sound engine's compressor and has its own gate.
+
+A headless pass over all six stages at 1280x720 (SwiftShader, CPU): each clear
+launch clears with its card (+$50, 80, 130, 210, 330, 500), each too hard
+launch gives a KO or a pop and pays, the gear of the kit shows, 0 console
+errors. Boop standing is 52.2 px tall. In flight the smallest box was 36 to 52
+px: the camera scale does not change, Boop curls up.
+
+### 12.6 Removed
+
+`client/src/range_camera.js`, `client/src/range_gesture.js` and their tests
+(the free-fling camera and gesture of the lane), and
+`tests/server/measure_range.py`, `measure_range_repeat.py`,
+`measure_range_walls.py`, `range_new_player.py` (the lane's measures). They are
+in the git history.

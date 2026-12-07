@@ -46,7 +46,8 @@ const GEAR_OF = Object.freeze({ helmet: "range_gear_head", kneepads: "range_gear
 
 const CSS = `
 body.rg-on .ramp-strip,body.rg-on #first-play-guide,body.rg-on #tool-hint-pill,body.rg-on .econ-pops,
-body.rg-on #cam-controls,body.rg-on .hud-bottom,body.rg-on #preset-bar,body.rg-on #world-state-bar{display:none !important}
+body.rg-on #cam-controls,body.rg-on .hud-bottom,body.rg-on .preset-card,body.rg-on #world-state-bar,
+body.rg-on #btn-reset,body.rg-on #btn-clear-pins,body.rg-on #btn-sandbox{display:none !important}
 .rg-btn{pointer-events:auto;min-height:36px;padding:6px 14px;border-radius:999px;border:1px solid rgba(24,34,52,0.16);
 background:rgba(255,255,255,0.95);color:#182234;font:600 14px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;
 box-shadow:0 2px 8px rgba(24,34,52,0.12);cursor:pointer;white-space:nowrap}

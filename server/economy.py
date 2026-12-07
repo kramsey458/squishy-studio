@@ -1798,7 +1798,7 @@ class Economy:
         now: float,
         unlocked: Iterable[int],
     ) -> TickEconomy:
-        """The Range's run pay (docs/GAME.md §11.3): meters by zone, wall hits, first breaks, first feats.
+        """The Range's run pay (docs/RANGE.md section 7, server/range_progress.py run_pay).
 
         No multiplier: the pay factor of the room does not touch it. The run also goes into
         the ramp's book, goals, stars and rank, but neither the ramp's run pay nor its prizes
