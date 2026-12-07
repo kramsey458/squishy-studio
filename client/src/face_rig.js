@@ -562,6 +562,14 @@ export class BoopFaceRig {
   }
 
   /**
+   * Apply BoopMind (C13) output to this face rig's controller.
+   * @param {any} mindOut
+   */
+  applyMindOutput(mindOut) {
+    this.controller.applyMindOutput(mindOut);
+  }
+
+  /**
    * Update anchor transforms and animated expression visuals for one frame.
    * Zero heap allocations.
    *

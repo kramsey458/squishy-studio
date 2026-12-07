@@ -86,7 +86,36 @@ function pad4(n) {
   return (n + 3) & ~3;
 }
 
-const utf8Decoder = new TextDecoder("utf-8");
+/**
+ * Worklet-safe UTF-8 decoder (AudioWorkletGlobalScope in Chromium does not expose TextDecoder).
+ * @param {Uint8Array} bytes
+ */
+function decodeUtf8(bytes) {
+  if (typeof TextDecoder === "function") {
+    return new TextDecoder("utf-8").decode(bytes);
+  }
+  let out = "";
+  for (let i = 0; i < bytes.length; ) {
+    const b0 = bytes[i++];
+    if (b0 < 0x80) {
+      out += String.fromCharCode(b0);
+    } else if ((b0 & 0xe0) === 0xc0 && i < bytes.length) {
+      const b1 = bytes[i++];
+      out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
+    } else if ((b0 & 0xf0) === 0xe0 && i + 1 < bytes.length) {
+      const b1 = bytes[i++];
+      const b2 = bytes[i++];
+      out += String.fromCharCode(((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f));
+    } else if ((b0 & 0xf8) === 0xf0 && i + 2 < bytes.length) {
+      const b1 = bytes[i++];
+      const b2 = bytes[i++];
+      const b3 = bytes[i++];
+      const cp = (((b0 & 0x07) << 18) | ((b1 & 0x3f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f)) - 0x10000;
+      out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+    }
+  }
+  return out;
+}
 
 /**
  * Parse a BMOD v1 ArrayBuffer or Uint8Array into typed array views.
@@ -114,7 +143,7 @@ export function parseModesBinary(input) {
   if (base > byteLength) {
     throw new Error("Truncated BMOD header");
   }
-  const headerJson = utf8Decoder.decode(new Uint8Array(buf, byteOffset + 12, hdrLen));
+  const headerJson = decodeUtf8(new Uint8Array(buf, byteOffset + 12, hdrLen));
   const header = JSON.parse(headerJson);
   const off = header.offsets;
   const nModes = header.n_modes | 0;
@@ -480,13 +509,18 @@ export class ModalSynthDSP {
       this.pulseModeGain[baseGainOff + m] *= bodyScale;
     }
 
-    // Sub-bass chest thump driven by Band-A compliance & impulse (balanced under Band B)
+    // Sub-bass chest thump driven by Band-A compliance & impulse.
+    // On hard hits (impulse >= 2.0 N*s), apply a smooth low-frequency boost up to +12 dB (4.0x)
+    // so heavy slams carry unmistakable sub-bass weight while staying safely below 0 dBFS.
+    const hardHitNorm = clamp((impulse - 1.5) / 4.5, 0, 1);
+    const bassBoost = 1.0 + 3.0 * hardHitNorm * hardHitNorm; // 1.0x (0 dB) .. 4.0x (+12 dB)
     const subDrive =
       Math.min(1.6, Math.sqrt(bandAEnergy + 0.12)) *
       impGain *
       prof.subMix *
       (1.0 - 0.85 * this.frost) *
       0.34 *
+      bassBoost *
       invPulseArea;
     this.pulseSubAmp[slot] = subDrive;
 

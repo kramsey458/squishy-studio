@@ -122,6 +122,18 @@ export class HudController {
     this._lastVignetteOpacity = -1;
     this._lastVignetteTear = false;
 
+    // Boop Senses HUD switches (all optional-chained so preview.html stays safe)
+    this.sensesMasterCheck = document.getElementById("set-senses-master");
+    this.sensesSubList = document.getElementById("senses-sub-list");
+    this.senseChecks = {
+      pseudoHaptics: document.getElementById("set-sense-haptics"),
+      modalAudio: document.getElementById("set-sense-modal"),
+      vocalTract: document.getElementById("set-sense-vocal"),
+      mind: document.getElementById("set-sense-mind"),
+      strainWrinkles: document.getElementById("set-sense-wrinkles"),
+      skinWaves: document.getElementById("set-sense-waves"),
+    };
+
     this.worldStateBar = document.getElementById("world-state-bar");
     this.badgeGravity = document.getElementById("badge-gravity");
     this.badgeSlowMo = document.getElementById("badge-slowmo");
@@ -254,6 +266,15 @@ export class HudController {
       this.cb.onReplayHit?.();
     });
 
+    this.sensesMasterCheck?.addEventListener("change", (ev) => {
+      this.cb.onSensesChange?.({ master: Boolean(ev.target.checked) });
+    });
+    for (const [key, el] of Object.entries(this.senseChecks)) {
+      el?.addEventListener("change", (ev) => {
+        this.cb.onSensesChange?.({ [key]: Boolean(ev.target.checked) });
+      });
+    }
+
     this.connModalBtn?.addEventListener("click", () => {
       if (this.modalAction === "take_control") {
         this.cb.onTakeControl();
@@ -312,6 +333,23 @@ export class HudController {
       this.replayHitBtn.disabled = !info.hasReplayClip;
       this.replayHitBtn.classList.toggle("active", Boolean(info.replayPlaying));
       this.replayHitBtn.textContent = info.replayPlaying ? "Replaying 0.25\u00d7..." : "Replay Last Hit (L)";
+    }
+  }
+
+  /**
+   * Synchronize Boop Senses master and per-sense checkboxes in the Settings drawer.
+   * @param {{ master: boolean, pseudoHaptics: boolean, modalAudio: boolean, vocalTract: boolean, mind: boolean, strainWrinkles: boolean, skinWaves: boolean }} info
+   */
+  applySensesState(info) {
+    if (!info) return;
+    if (this.sensesMasterCheck) {
+      this.sensesMasterCheck.checked = Boolean(info.master);
+    }
+    this.sensesSubList?.classList.toggle("disabled", !info.master);
+    for (const [key, el] of Object.entries(this.senseChecks)) {
+      if (!el) continue;
+      el.checked = Boolean(info[key]);
+      el.disabled = !info.master;
     }
   }
 

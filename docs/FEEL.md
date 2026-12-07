@@ -108,3 +108,34 @@ Constraints respected: `dt = 1/300 s` (5 substeps/frame), `K = 10` passes on Jel
 3. **Decision needed after M0 GPU timing finishes:** Confirm whether Rubber and Dough stay in `HELLO.presets` (potentially with Rubber softened slightly if needed) or are trimmed to the presets that pass `sim_p99 <= 10 ms`. The client adapts automatically to `HELLO.presets`.
 4. **Decision on client-side micro hit-stop & instant slow-mo replay:** Part B implements a latency-safe 22–42 ms client-side impact hold (strictly disabled while dragging/acting and under `prefers-reduced-motion`) plus an opt-in local 0.25× replay of the last heavy impact (`L` key / Settings button, cancelled immediately on any pointer action). Confirm during real-GPU playtesting whether the default hit-stop duration feels punchy or should be tuned lighter/stronger.
 5. **Real-GPU E2E gate verification owed:** Once `runs/BENCH_ACTIVE` clears and the real server is ready, run `harness.py --headed` on the RTX 4080 SUPER with the feel layer defaults ON to verify real-GPU frame time p95 $\le 16.7\text{ ms}$, input latency p50 $\le 60\text{ ms}$ / p95 $\le 90\text{ ms}$, and visual filmstrip quality on live physics.
+
+---
+
+## 5. Wired Senses Layer & Game-Feel Talks Adoption (Board Issues 8 & 12)
+
+All six Boop Senses (`pseudoHaptics`, `modalAudio`, `vocalTract`, `mind`, `strainWrinkles`, `skinWaves`) plus a master **Boop Senses (All)** switch are wired in the client (all default ON; turning Master OFF restores exact pre-senses behaviour, pinned by `tests/e2e/test_senses_wiring.mjs`). All relative module/asset URLs (`new URL(..., import.meta.url)`) work under both root and sub-path static hosting.
+
+### 5.1 Adopted from Board Issue 8 (Three Game-Feel Talks)
+1. **Hit pause near 20 ms scaled with impulse:** `HitStopController` (`client/src/feel_logic.js`) keeps light taps (`strength < 0.50`) at `0 ms`, triggers `~20 ms` on medium-hard hits (`strength = 0.60`), and scales monotonically up to `42 ms` on extreme slams — strictly `0 ms` while acting/grabbed or under `prefers-reduced-motion`, locked atomically on the deepest-squash snapshot.
+2. **Trauma-driven 3D rotational camera shake:** `CameraFeelRig` adds `trauma` in `[0, 1]` (`+0.10..0.20` on light hits, `+0.50` on hard slams), decays linearly (`1.35 /s`), computes `shake = trauma^2`, and applies **rotation-only** 3D pitch/yaw/roll (`±3.2° / ±3.2° / ±4.2°` max) driven by smooth 1D Hermite noise with independent integer seeds per axis (`101`, `202`, `303`) so the camera never clips into room walls.
+3. **HUD Shake-Off switch:** `#set-camera-shake` ("Camera Shake & Punch") disables both directional kick and trauma rotational shake immediately.
+4. **Hard-hit low-frequency boost:** `ModalSynthDSP` (`client/src/modal_synth_core.js`) adds up to **+12 dB** (`4.0×`) sub-bass chest-thump drive on hard hits (`impulse >= 2.0 N·s`), paired with sub-thump reinforcement in `SoundSynth._playImpact` and protected by `SoundSynth`'s master `DynamicsCompressor` + `0.88` soft `WaveShaper` limiter.
+5. **Time-step-scaled 10% easing:** `CameraFeelRig` throw lead-follow uses exact `1 - (1 - 0.10)^(dt * 60)` easing (dt-invariant across 30 / 60 / 120 Hz to `< 1e-5`).
+6. **Minimal pointer-to-grab latency:** `InputController` sends `INPUT` synchronously on `pointerdown`/`pointermove` with zero buffering and snaps the virtual cursor to the raw pointer on `pointerdown`. Measured live on Metal Chromium: **15.9 ms p50 / 25.8 ms p95** (`2` sim frames) on `mock_server` and **25.2 ms p50 / 26.7 ms p95** (`2` sim frames p50, `3` p95) on `python -m server --backend toy`.
+
+### 5.2 Adopted from Board Issue 12 (Pseudo-Haptics Stiffness JND)
+- `PRESET_HAPTIC_PROFILE` (`client/src/pseudo_haptics.js`) now orders displayed stiffness (`1 / loadGain`) strictly in Young's modulus $E$ order (**Jelly 25 kPa < Gummy 80 kPa < Rubber 200 kPa < Dough 400 kPa**) with **+30.7% to +36.4%** stiffness spacing between every adjacent pair across `2–20 cm` extensions (> **2.3×** the 13.4% JND of Lécuyer et al. 2000, incorporating the ~9% PSE stiffening bias), plus bounded live body-stiffness modulation (`[0.82, 1.28]`) estimated from grab-marker spring extension vs held-point travel. At `10 cm` extension: Jelly `0.862`, Gummy `0.645` (+33.6%), Rubber `0.485` (+32.9%), Dough `0.370` (+31.1%).
+
+### 5.3 Mind World-Reset Memory Policy (`client/src/mind.js`)
+- On a world reset (`cmd: "reset"`), `BoopMind.onWorldReset()` clears acute physical shock (`injury`, `flinchTimer`, `stun`, `dizzy`, `fatigue`, `sulkTimer`) so Boop starts physically fresh in the reset room, while **preserving episodic tool memory** (`toolThreat`, `toolAffinity`, `episodes`) and retaining **70% of learned trust** (blended 30% toward neutral `0.55`). Equipping a blade after tearing Boop and hitting Reset still makes Boop cower and avert his eyes (`toolThreat[BLADE] = 0.72`).
+
+### 5.4 Measured Performance & Audio Levels (Wired Senses)
+| Measurement | Result | Source / Artifact |
+|---|---|---|
+| Node test suite (all client + senses + skin waves + wiring) | **76 / 76 pass** (2.25 s) | `tests/e2e/test_*.mjs` |
+| Play-sequence WAV (modal + vocal + mind cues via `0.88` limiter) | Peak **-4.09 dBFS** (0 clipping, 0 NaN), RMS **-20.54 dBFS** (`0.0940`), hard-slam `<150 Hz` boost **+34.9 dB** vs light tap | `tests/e2e/out/play_sequence_senses.wav` |
+| Metal GPU frame time — `mock_server` (Senses OFF -> ON) | `p50 16.7 -> 16.7 ms`, `p95 16.8 -> 16.7 ms` (0 console errors) | `tests/e2e/out/senses_e2e_report.json` |
+| Metal GPU frame time — real server `toy` (Senses OFF -> ON) | `p50 16.7 -> 16.7 ms`, `p95 16.8 -> 16.7 ms` (0 console errors) | `tests/e2e/out/senses_e2e_report.json` |
+| Strain wrinkles (`PrincipalStrainField`) per-frame cost | **0.145 ms** Node / **0.2–0.6 ms** browser Metal | `client/src/strain_wrinkles.js` |
+| Impact skin waves (`SkinWaves`) per-frame cost | **0.13 ms** CPU (1..4 waves); **GLSL shader** auto-engaged above 4 waves | `client/src/skin_waves.js` |
+| Mind-at-work filmstrip (idle -> pet -> slap -> sulk -> forgive) | 5-panel close-up verified visually, 0 errors | `tests/e2e/out/filmstrip_mind_story.png` |

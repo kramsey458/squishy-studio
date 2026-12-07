@@ -174,6 +174,37 @@ export class BoopMind {
     this.loomingPos = [0, 0.25, 0.5];
   }
 
+  /**
+   * Handle a world reset (`cmd: "reset"` / full scene rebuild):
+   * - Clears acute physical shock (flinch, stun, dizzy, fatigue, injury, sulk, kinematic trackers)
+   *   so Boop starts physically fresh and uninjured in the reset room.
+   * - Preserves episodic tool memory (toolThreat, toolAffinity, episodes) and retains 70% of
+   *   learned trust/valence toward baseline so Boop visibly remembers how the player treated him!
+   */
+  onWorldReset() {
+    this.arousal = clamp(this.cfg.initialArousal, 0, 1);
+    this.trust = clamp(this.trust * 0.7 + this.cfg.initialTrust * 0.3, 0, 1);
+    this.valence = clamp(this.valence * 0.5 + this.cfg.initialValence * 0.5, -1, 1);
+    this.fatigue = 0.0;
+    this.dizzy = 0.0;
+    this.stun = 0.0;
+    this.flinchTimer = 0.0;
+    this.injury = false;
+    this.sulkTimer = 0.0;
+    this.forgivingTimer = 0.0;
+    this.calmTimeSinceTrauma = 0.0;
+    this._prevHeadPos = null;
+    this._prevHeadForward = null;
+    this._bodyVel[0] = 0;
+    this._bodyVel[1] = 0;
+    this._bodyVel[2] = 0;
+    this._propHistory.clear();
+    this._prevCursorPos = null;
+    this.looming = 0.0;
+    this.loomingTau = Infinity;
+    this.regime = "idle";
+  }
+
   /** Get episodic threat level H[toolId] in [0, 1]. */
   getToolThreat(toolId) {
     return this.toolThreat.get(toolId) || 0.0;

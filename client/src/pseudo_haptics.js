@@ -36,13 +36,21 @@ export const PSEUDO_HAPTICS_DEFAULTS = Object.freeze({
   ghostReturnTauSec: 0.065,
 });
 
-/** Per-preset viscoelastic resistance tuning (0 Jelly, 1 Gummy, 2 Rubber, 3 Dough). */
+/**
+ * Per-preset viscoelastic resistance tuning (0 Jelly, 1 Gummy, 2 Rubber, 3 Dough).
+ * Spaced in Young's modulus E order (25, 80, 200, 400 kPa) so adjacent presets
+ * differ in displayed stiffness (1 / loadGain) by ~31-36% (> 2.3x the 13.4% JND
+ * of Lecuyer et al. 2000) across 2-20 cm extensions, including the ~9% PSE bias.
+ */
 export const PRESET_HAPTIC_PROFILE = Object.freeze({
-  0: Object.freeze({ name: "Jelly", ke: 2.6, kp: 1.45, kv: 0.12, recoilScale: 0.92 }),
-  1: Object.freeze({ name: "Gummy", ke: 3.5, kp: 1.65, kv: 0.22, recoilScale: 1.0 }),
-  2: Object.freeze({ name: "Rubber", ke: 4.5, kp: 1.85, kv: 0.15, recoilScale: 1.18 }),
-  3: Object.freeze({ name: "Dough", ke: 4.1, kp: 1.55, kv: 0.48, recoilScale: 0.65 }),
+  0: Object.freeze({ name: "Jelly", ePa: 25_000, k0: 1.0, ke: 1.6, kp: 1.2, kv: 0.1, recoilScale: 0.92 }),
+  1: Object.freeze({ name: "Gummy", ePa: 80_000, k0: 1.3, ke: 2.5, kp: 1.55, kv: 0.22, recoilScale: 1.0 }),
+  2: Object.freeze({ name: "Rubber", ePa: 200_000, k0: 1.7, ke: 3.6, kp: 1.85, kv: 0.16, recoilScale: 1.18 }),
+  3: Object.freeze({ name: "Dough", ePa: 400_000, k0: 2.22, ke: 4.8, kp: 1.95, kv: 0.5, recoilScale: 0.65 }),
 });
+
+/** Stiffness JND from Lecuyer et al. 2000 (virtual vs real springs, 27 subjects). */
+export const STIFFNESS_JND = 0.134;
 
 function clamp(x, lo, hi) {
   return x < lo ? lo : x > hi ? hi : x;
@@ -62,12 +70,13 @@ function finiteOr(x, fallback) {
  * @param {number} [preset=1] Material preset id (0..3)
  * @returns {number} Gain in (0, 1]
  */
-export function computeLoadGain(extension, extensionRate, tearProgress, preset = 1) {
+export function computeLoadGain(extension, extensionRate, tearProgress, preset = 1, stiffnessRatio = 1.0) {
   const prof = PRESET_HAPTIC_PROFILE[preset] || PRESET_HAPTIC_PROFILE[1];
   const e = Math.max(0, finiteOr(extension, 0));
   const ratePos = clamp(Math.max(0, finiteOr(extensionRate, 0)), 0, 3.0);
   const p = clamp(finiteOr(tearProgress, 0), 0, 1.5);
-  const denom = 1.0 + prof.ke * e + prof.kp * p * p + prof.kv * ratePos;
+  const kScale = clamp(finiteOr(stiffnessRatio, 1.0), 0.72, 1.45);
+  const denom = prof.k0 * kScale + prof.ke * kScale * e + prof.kp * p * p + prof.kv * ratePos;
   return 1.0 / denom;
 }
 
@@ -356,6 +365,7 @@ export class PseudoHapticsController {
     const frost = clamp(finiteOr(input.frost, 0), 0, 1);
     const glue = clamp(finiteOr(input.glue, 0), 0, 1);
     const preset = input.preset ?? 1;
+    const stiffnessRatio = clamp(finiteOr(input.stiffnessRatio, 1.0), 0.72, 1.45);
     const intensity = this.intensity;
 
     // Resolve unit pull direction
@@ -434,7 +444,7 @@ export class PseudoHapticsController {
       const proj = rawDx * ux + rawDy * uy;
       // Treat near-zero hand motion as loading if extension is present (matches steady tension)
       isLoading = proj >= -1e-6;
-      loadGain = computeLoadGain(ext, extRate, tearProg, preset);
+      loadGain = computeLoadGain(ext, extRate, tearProg, preset, stiffnessRatio);
       detentFactor = isLoading ? computeDetentFactor(tearProg, this.cfg) : 1.0;
       materialFactor = computeMaterialFactor(frost, glue);
       rawGain = isLoading

@@ -460,6 +460,16 @@ body {
   border-top: 1px solid rgba(24, 34, 52, 0.08);
 }
 
+.setting-sub-list {
+  padding-left: 10px;
+  margin-top: 4px;
+  border-left: 2px solid rgba(37, 99, 235, 0.18);
+}
+
+.setting-sub-list.disabled {
+  opacity: 0.45;
+}
+
 .setting-label-row {
   display: flex;
   align-items: center;

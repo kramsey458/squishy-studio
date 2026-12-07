@@ -9,7 +9,9 @@
  * - Includes deterministic offline render self-test and 16-bit PCM WAV encoder.
  */
 
+import { ModalSynth } from "./modal_synth.js";
 import { EVENT_TYPE } from "./protocol.js";
+import { VocalTractSynth } from "./vocal_tract.js";
 
 export const AUDIO_STORAGE_KEY = "squishy_studio_audio_v1";
 export const MAX_SIMULTANEOUS_VOICES = 16;
@@ -597,17 +599,18 @@ export class SoundSynth {
 
     const dur = prof.decaySec + 0.05 + clamp(Math.log1p(impulse) * 0.03, 0, 0.09);
 
-    // 1. Sub-bass body thump (scales with impulse -> physical weight on heavy slams)
-    const subDur = clamp(0.08 + Math.log1p(impulse) * 0.045, 0.08, 0.21);
+    // 1. Sub-bass body thump (scales with impulse; +low-end punch on hard hits per issue 8)
+    const hardBassBoost = 1.0 + clamp((impulse - 2.0) / 5.0, 0, 1) * 0.55;
+    const subDur = clamp(0.08 + Math.log1p(impulse) * 0.045, 0.08, 0.23);
     const subOsc = ctx.createOscillator();
     subOsc.type = "sine";
     const subStart = clamp(96 * partyPitch * sizePitch, 54, 155);
-    const subEnd = clamp(38 * partyPitch * sizePitch, 28, 72);
+    const subEnd = clamp(36 * partyPitch * sizePitch, 28, 72);
     subOsc.frequency.setValueAtTime(subStart, t);
     subOsc.frequency.exponentialRampToValueAtTime(subEnd, t + subDur * 0.78);
     const subGain = ctx.createGain();
     subGain.gain.setValueAtTime(0.0001, t);
-    subGain.gain.linearRampToValueAtTime(subGainAmt * 0.72, t + 0.0025);
+    subGain.gain.linearRampToValueAtTime(clamp(subGainAmt * 0.72 * hardBassBoost, 0.04, 0.76), t + 0.0025);
     subGain.gain.exponentialRampToValueAtTime(0.0001, t + subDur);
     subOsc.connect(subGain);
     subGain.connect(this.mixBus);
@@ -1152,6 +1155,125 @@ export class SoundSynth {
     return true;
   }
 
+  /**
+   * Synthesise an expressive BoopMind voice cue ("purr"|"gasp"|"groan"|"whimper"|"sigh"|"relief_chirp")
+   * routed through mixBus -> compressor -> softLimiter and governed by MAX_SIMULTANEOUS_VOICES.
+   * @param {string} cue
+   * @param {number} [atTime]
+   */
+  playMindCue(cue, atTime) {
+    if (!cue) return false;
+    const t = Math.max(this.ctx.currentTime, atTime ?? this.ctx.currentTime);
+    if (!this._checkRateLimit(EVENT_TYPE.STATE, t)) return false;
+    const ctx = this.ctx;
+
+    if (cue === "purr") {
+      const dur = 0.28;
+      const osc = ctx.createOscillator();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(68, t);
+      osc.frequency.linearRampToValueAtTime(76, t + dur * 0.5);
+      osc.frequency.linearRampToValueAtTime(64, t + dur);
+      const lfo = ctx.createOscillator();
+      lfo.type = "sine";
+      lfo.frequency.value = 24;
+      const lfoGain = ctx.createGain();
+      lfoGain.gain.value = 0.07;
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.value = 260;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.14, t + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      lfo.connect(lfoGain);
+      lfoGain.connect(g.gain);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(this.mixBus);
+      osc.start(t);
+      lfo.start(t);
+      osc.stop(t + dur + 0.02);
+      lfo.stop(t + dur + 0.02);
+      this._registerVoice(t, dur + 0.02, 2, (stopAt) => {
+        g.gain.cancelScheduledValues(stopAt);
+        g.gain.setTargetAtTime(0.0001, stopAt, 0.008);
+        try {
+          osc.stop(stopAt + 0.02);
+          lfo.stop(stopAt + 0.02);
+        } catch {
+          // ignore
+        }
+      });
+      return true;
+    }
+
+    if (cue === "gasp" || cue === "sigh") {
+      const isGasp = cue === "gasp";
+      const dur = isGasp ? 0.14 : 0.32;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.setValueAtTime(isGasp ? 900 : 1200, t);
+      bp.frequency.exponentialRampToValueAtTime(isGasp ? 2200 : 480, t + dur);
+      bp.Q.value = isGasp ? 3.2 : 2.0;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(isGasp ? 0.16 : 0.11, t + (isGasp ? 0.02 : 0.05));
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.mixBus);
+      src.start(t, (t * 0.51) % 1.0);
+      src.stop(t + dur + 0.02);
+      this._registerVoice(t, dur + 0.02, 2, (stopAt) => {
+        g.gain.cancelScheduledValues(stopAt);
+        g.gain.setTargetAtTime(0.0001, stopAt, 0.008);
+        try {
+          src.stop(stopAt + 0.02);
+        } catch {
+          // ignore
+        }
+      });
+      return true;
+    }
+
+    if (cue === "groan" || cue === "whimper" || cue === "relief_chirp") {
+      const dur = cue === "relief_chirp" ? 0.24 : 0.22;
+      const osc = ctx.createOscillator();
+      osc.type = cue === "groan" ? "sawtooth" : "sine";
+      const f0 = cue === "groan" ? 175 : cue === "whimper" ? 540 : 480;
+      const f1 = cue === "groan" ? 115 : cue === "whimper" ? 370 : 740;
+      osc.frequency.setValueAtTime(f0, t);
+      osc.frequency.exponentialRampToValueAtTime(f1, t + dur * 0.85);
+      const filt = ctx.createBiquadFilter();
+      filt.type = "bandpass";
+      filt.frequency.value = cue === "groan" ? 420 : 1200;
+      filt.Q.value = 2.4;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(cue === "groan" ? 0.14 : 0.15, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(filt);
+      filt.connect(g);
+      g.connect(this.mixBus);
+      osc.start(t);
+      osc.stop(t + dur + 0.02);
+      this._registerVoice(t, dur + 0.02, 3, (stopAt) => {
+        g.gain.cancelScheduledValues(stopAt);
+        g.gain.setTargetAtTime(0.0001, stopAt, 0.008);
+        try {
+          osc.stop(stopAt + 0.02);
+        } catch {
+          // ignore
+        }
+      });
+      return true;
+    }
+    return false;
+  }
+
   dispose() {
     if (this._stretchNodes) {
       for (const k of ["noiseSrc", "toneOsc", "lfo"]) {
@@ -1200,6 +1322,24 @@ export class AudioManager {
     this._bodySizeScales = new Map();
     this._eventsProcessed = 0;
     this.feelIntensity = 1.0;
+
+    // C4 Modal Synth & C6 Vocal Tract Synth (routed through SoundSynth.mixBus -> compressor -> softLimiter)
+    this.modalEnabled = true;
+    this.vocalEnabled = true;
+    this.mindAudioEnabled = true;
+    this._lastModalStrikeMs = -Infinity;
+    this._modalStrikesSent = 0;
+    this._vocalUpdatesSent = 0;
+    this._mindCuesPlayed = 0;
+
+    this.modalSynth = new ModalSynth();
+    this.vocalSynth = new VocalTractSynth();
+
+    // Preload modal binary via relative module URL (safe for root & sub-path static preview)
+    if (typeof fetch === "function" && typeof window !== "undefined") {
+      const modesUrl = new URL("../assets/boop_modes.bin", import.meta.url).href;
+      this.modalSynth.loadModes(modesUrl).catch(() => {});
+    }
   }
 
   _loadPrefs() {
@@ -1259,6 +1399,25 @@ export class AudioManager {
           volume: this.volume,
           muted: this.muted,
         });
+        // Load C4 modal & C6 vocal AudioWorklets strictly after user gesture; route into SoundSynth.mixBus
+        this.modalSynth
+          .init(this.ctx)
+          .then((ok) => {
+            if (ok && this.synth) {
+              this.modalSynth.setGain(this.modalEnabled ? 0.88 : 0.0);
+              this.modalSynth.connect(this.synth.mixBus);
+            }
+          })
+          .catch(() => {});
+        this.vocalSynth
+          .init(this.ctx)
+          .then((ok) => {
+            if (ok && this.synth) {
+              this.vocalSynth.setGain(this.vocalEnabled ? 0.68 : 0.0);
+              this.vocalSynth.connect(this.synth.mixBus);
+            }
+          })
+          .catch(() => {});
       } catch {
         return false;
       }
@@ -1296,6 +1455,25 @@ export class AudioManager {
     this.setMuted(!this.muted);
   }
 
+  /** @param {boolean} on */
+  setModalEnabled(on) {
+    this.modalEnabled = Boolean(on);
+    this.modalSynth.setGain(this.modalEnabled ? 0.88 : 0.0);
+    if (!this.modalEnabled) this.modalSynth.reset();
+  }
+
+  /** @param {boolean} on */
+  setVocalEnabled(on) {
+    this.vocalEnabled = Boolean(on);
+    this.vocalSynth.setGain(this.vocalEnabled ? 0.68 : 0.0);
+    if (!this.vocalEnabled) this.vocalSynth.reset();
+  }
+
+  /** @param {boolean} on */
+  setMindAudioEnabled(on) {
+    this.mindAudioEnabled = Boolean(on);
+  }
+
   /**
    * Forward one protocol event record from a SNAPSHOT.
    * @param {any} ev
@@ -1307,6 +1485,56 @@ export class AudioManager {
     const presetId = this._bodyPresets.get(ev.body) ?? this._bodyPresets.get(0) ?? 1;
     const sizeScale = this._bodySizeScales.get(ev.body) ?? 1.0;
     this.synth.triggerEvent(ev, presetId, undefined, sizeScale);
+
+    // Excite C4 real-FEM modal resonator bank on soft-body impacts (rate-limited, routed through limiter)
+    if (ev.type === EVENT_TYPE.IMPACT && this.modalEnabled && this.modalSynth.ready) {
+      const nowMs = this.ctx ? this.ctx.currentTime * 1000 : performance.now();
+      const minGapMs = (EVENT_RATE_LIMITS[EVENT_TYPE.IMPACT] || 0.032) * 1000;
+      if (nowMs - this._lastModalStrikeMs >= minGapMs) {
+        this._lastModalStrikeMs = nowMs;
+        const px = ev.pos && Number.isFinite(ev.pos[0]) ? clamp(ev.pos[0] / 1.2, -0.85, 0.85) : 0;
+        this.modalSynth.strike({
+          pos: ev.pos,
+          vec: ev.vec,
+          impulse: ev.magnitude,
+          speed: ev.param,
+          presetId,
+          pieceVolumeRatio: sizeScale * sizeScale * sizeScale,
+          pan: px,
+        });
+        this._modalStrikesSent++;
+      }
+    }
+  }
+
+  /**
+   * Stream physical torso-volume & neck-pinch control signals to the C6 Vocal Tract AudioWorklet.
+   * @param {{ squeakLevel: number, gruntLevel: number, gaspLevel: number, neckAreaRatio: number }} vm
+   * @param {number} [pan=0]
+   * @param {number} [wobbleMod=0]
+   */
+  updateVocalTract(vm, pan = 0, wobbleMod = 0) {
+    if (!this.unlocked || !this.vocalEnabled || !this.vocalSynth.workletLoaded || !vm) return;
+    this.vocalSynth.setControl({
+      squeakLevel: vm.squeakLevel,
+      gruntLevel: vm.gruntLevel,
+      gaspLevel: vm.gaspLevel,
+      neckAreaRatio: vm.neckAreaRatio,
+      wobbleMod,
+      pan: clamp(pan, -0.85, 0.85),
+    });
+    this._vocalUpdatesSent++;
+  }
+
+  /**
+   * Trigger a discrete BoopMind vocal cue ("purr", "gasp", "groan", "whimper", "sigh", "relief_chirp").
+   * @param {string} cue
+   */
+  playMindVoice(cue) {
+    if (!this.unlocked || !this.synth || !this.mindAudioEnabled || !cue) return false;
+    const ok = this.synth.playMindCue(cue);
+    if (ok) this._mindCuesPlayed++;
+    return ok;
   }
 
   /**
@@ -1335,6 +1563,11 @@ export class AudioManager {
     if (this.synth && this.unlocked) {
       this.synth.updateStretch(maxTear, rate);
       this.synth.updateWhoosh(maxSpeed, this.feelIntensity);
+      if (this.modalEnabled && this.modalSynth.ready) {
+        const b0 = bodies[0];
+        this.modalSynth.setMaterial(b0.preset);
+        this.modalSynth.setStretch(b0.tear_progress || 0);
+      }
     }
   }
 
@@ -1348,6 +1581,15 @@ export class AudioManager {
       voicesStolen: this.synth ? this.synth.voicesStolen : 0,
       rateLimitedCount: this.synth ? this.synth.rateLimitedCount : 0,
       contextState: this.ctx ? this.ctx.state : "uninitialized",
+      modalEnabled: this.modalEnabled,
+      modalReady: this.modalSynth.ready,
+      modalWorkletLoaded: this.modalSynth.workletLoaded,
+      modalStrikesSent: this._modalStrikesSent,
+      vocalEnabled: this.vocalEnabled,
+      vocalWorkletLoaded: this.vocalSynth.workletLoaded,
+      vocalUpdatesSent: this._vocalUpdatesSent,
+      mindAudioEnabled: this.mindAudioEnabled,
+      mindCuesPlayed: this._mindCuesPlayed,
     };
   }
 }

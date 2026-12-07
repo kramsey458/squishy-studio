@@ -40,6 +40,8 @@ import {
 } from "./gizmos.js";
 import { SurfaceBuffers, isBodyPartAllParked } from "./normals.js";
 import { BODY_FLAG, EVENT_TYPE } from "./protocol.js";
+import { SKIN_WAVES_GLSL, SKIN_WAVES_GLSL_MAX, SkinWaves } from "./skin_waves.js";
+import { PrincipalStrainField } from "./strain_wrinkles.js";
 import { StudioVfx } from "./vfx.js";
 
 export const CAMERA_PRESETS = Object.freeze({
@@ -215,7 +217,7 @@ function createSkinMaterial(uniforms) {
     clearcoat: style.clearcoat,
     clearcoatRoughness: style.clearcoatRoughness,
   });
-  mat.customProgramCacheKey = () => "squishy_skin_vattr_strain_v4";
+  mat.customProgramCacheKey = () => "squishy_skin_vattr_strain_v5";
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uPresetId = uniforms.uPresetId;
@@ -223,6 +225,13 @@ function createSkinMaterial(uniforms) {
     shader.uniforms.uImpactPos = uniforms.uImpactPos;
     shader.uniforms.uImpactAge = uniforms.uImpactAge;
     shader.uniforms.uImpactStrength = uniforms.uImpactStrength;
+    shader.uniforms.uWrinkleEnabled = uniforms.uWrinkleEnabled;
+    shader.uniforms.uWaveC = uniforms.uWaveC;
+    shader.uniforms.uWaveF = uniforms.uWaveF;
+    shader.uniforms.uWaveSpeed = uniforms.uWaveSpeed;
+    shader.uniforms.uWaveTime = uniforms.uWaveTime;
+    shader.uniforms.uWaveCount = uniforms.uWaveCount;
+    shader.uniforms.uWaveBound = uniforms.uWaveBound;
     shader.vertexShader = shader.vertexShader
       .replace(
         "#include <common>",
@@ -230,17 +239,27 @@ function createSkinMaterial(uniforms) {
 attribute vec3 aRestPos;
 attribute vec4 aVAttr;
 attribute vec2 aStrain;
+attribute vec4 aWrinkle;
+attribute vec4 aPrincipalStrain;
 varying vec3 vRestPos;
 varying vec4 vVAttr;
 varying vec2 vStrain;
-varying vec3 vSquishyWorldPos;`
+varying vec4 vWrinkle;
+varying vec4 vPrincipalStrain;
+varying vec3 vSquishyWorldPos;
+${SKIN_WAVES_GLSL}`
       )
       .replace(
         "#include <begin_vertex>",
         `#include <begin_vertex>
+if (uWaveCount > 0) {
+  transformed += skinWaveDisplacement(transformed, normalize(objectNormal));
+}
 vRestPos = aRestPos;
 vVAttr = aVAttr;
 vStrain = aStrain;
+vWrinkle = aWrinkle;
+vPrincipalStrain = aPrincipalStrain;
 vSquishyWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
       );
     shader.fragmentShader = shader.fragmentShader
@@ -250,10 +269,13 @@ vSquishyWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
 varying vec3 vRestPos;
 varying vec4 vVAttr;
 varying vec2 vStrain;
+varying vec4 vWrinkle;
+varying vec4 vPrincipalStrain;
 varying vec3 vSquishyWorldPos;
 uniform float uTime;
 uniform float uPresetId;
 uniform float uFeelIntensity;
+uniform float uWrinkleEnabled;
 uniform vec3 uImpactPos;
 uniform float uImpactAge;
 uniform float uImpactStrength;
@@ -282,6 +304,24 @@ float squishyGyroid(vec3 p) {
     if (stretch > 0.01) {
       vec3 thinTint = diffuseColor.rgb * 1.18 + vec3(0.08, 0.07, 0.05);
       diffuseColor.rgb = mix(diffuseColor.rgb, thinTint, clamp(stretch * 0.36 * fScale, 0.0, 0.45));
+    }
+  }
+
+  // Collision-safe principal-strain anisotropic micro-wrinkles & goosebumps (C10, zero outward protrusion)
+  if (uWrinkleEnabled > 0.5) {
+    float wAmp = clamp(vWrinkle.y, 0.0, 1.0);
+    float gbAmp = clamp(vWrinkle.z, 0.0, 1.0);
+    if (wAmp > 0.015) {
+      float theta = 0.5 * atan(vPrincipalStrain.w, vPrincipalStrain.z);
+      vec2 axis = vec2(cos(theta), sin(theta));
+      float phase = dot(vRestPos.xz, axis) * 155.0 + vRestPos.y * 95.0;
+      float fold = 0.5 + 0.5 * sin(phase + 0.65 * squishyGyroid(vRestPos * 60.0));
+      float creaseDark = (1.0 - fold) * wAmp * 0.19;
+      diffuseColor.rgb *= (1.0 - creaseDark);
+    }
+    if (gbAmp > 0.02) {
+      float dimple = smoothstep(0.35, 0.95, 0.5 + 0.5 * squishyGyroid(vRestPos * 260.0));
+      diffuseColor.rgb *= (1.0 - dimple * gbAmp * 0.06);
     }
   }
 
@@ -539,16 +579,43 @@ export class StudioScene {
     this.roomMax = [1.2, 1.5, 0.8];
 
     // Shared shader uniforms (zero per-frame allocation) — created before _buildRoom()
+    this.sensesEffective = {
+      strainWrinkles: true,
+      skinWaves: true,
+    };
+    this._pendingMindOut = null;
+    this._lastSimTime = 0;
+    this._lastWrinkleMs = 0;
+    this._lastSkinWaveMs = 0;
+    this._skinWaveMode = "off"; // "off" | "cpu" | "shader"
+
+    const waveCInit = Array.from({ length: SKIN_WAVES_GLSL_MAX }, () => new THREE.Vector4(0, 0, 0, 0));
+    const waveFInit = Array.from({ length: SKIN_WAVES_GLSL_MAX }, () => new THREE.Vector4(0, 0, 0, 0.025));
+
     this.shaderUniforms = {
       uTime: { value: 0 },
       uPresetId: { value: 1 },
       uFeelIntensity: { value: this.feelSettings.intensity },
+      uWrinkleEnabled: { value: 1.0 },
       uImpactPos: { value: new THREE.Vector3(0, 0, 0) },
       uImpactAge: { value: 10.0 },
       uImpactDur: { value: 0.48 },
       uImpactStrength: { value: 0.0 },
       uImpactColor: { value: new THREE.Color(0xff7f5c) },
+      uWaveC: { value: waveCInit },
+      uWaveF: { value: waveFInit },
+      uWaveSpeed: { value: new THREE.Vector2(13.1, 5.345) },
+      uWaveTime: { value: 0.0 },
+      uWaveCount: { value: 0 },
+      uWaveBound: { value: new THREE.Vector2(0.006, 0.002) },
     };
+
+    /** @type {PrincipalStrainField | null} */
+    this.strainField = null;
+    /** @type {SkinWaves | null} */
+    this.skinWaves = null;
+    /** @type {Float32Array | null} */
+    this._skinWavePos = null;
 
     this.roomGroup = new THREE.Group();
     this.stickyMeshes = new Map();
@@ -781,6 +848,10 @@ export class StudioScene {
       ],
       cameraFovDelta: Number(this.cameraFeel.fovDelta.toFixed(4)),
       cameraRollDelta: Number(this.cameraFeel.rollDelta.toFixed(5)),
+      cameraTrauma: Number(this.cameraFeel.trauma.toFixed(4)),
+      cameraShakePitch: Number(this.cameraFeel.shakePitch.toFixed(5)),
+      cameraShakeYaw: Number(this.cameraFeel.shakeYaw.toFixed(5)),
+      cameraShakeRoll: Number(this.cameraFeel.shakeRoll.toFixed(5)),
       lastKickMagnitude: Number(this.cameraFeel.lastKickMagnitude.toFixed(4)),
       hitStopRemainingMs: Number(this.hitStop.remainingMs.toFixed(2)),
       hitStopTriggers: this.hitStop.totalTriggers,
@@ -1114,6 +1185,71 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
   }
 
   /**
+   * Toggle visual senses (C10 strain wrinkles & paper-01 impact skin waves).
+   * When off, both skip CPU work and set shader uniforms to 0 (exact pre-senses behaviour).
+   * @param {{ strainWrinkles?: boolean, skinWaves?: boolean }} eff
+   */
+  setSensesEnabled(eff) {
+    if (!eff) return;
+    if (eff.strainWrinkles !== undefined) {
+      this.sensesEffective.strainWrinkles = Boolean(eff.strainWrinkles);
+      if (this.shaderUniforms?.uWrinkleEnabled) {
+        this.shaderUniforms.uWrinkleEnabled.value = this.sensesEffective.strainWrinkles ? 1.0 : 0.0;
+      }
+      if (!this.sensesEffective.strainWrinkles) {
+        this._lastWrinkleMs = 0;
+      }
+    }
+    if (eff.skinWaves !== undefined) {
+      this.sensesEffective.skinWaves = Boolean(eff.skinWaves);
+      if (this.skinWaves) {
+        this.skinWaves.opts.enabled = this.sensesEffective.skinWaves;
+        if (!this.sensesEffective.skinWaves) {
+          this.skinWaves.clear();
+          this.shaderUniforms.uWaveCount.value = 0;
+          this._skinWaveMode = "off";
+          this._lastSkinWaveMs = 0;
+        }
+      }
+    }
+  }
+
+  /**
+   * Store the latest BoopMind output for body 0 (or `null` when mind sense is off).
+   * @param {any} mindOut
+   */
+  applyMindOutput(mindOut) {
+    this._pendingMindOut = mindOut || null;
+  }
+
+  /**
+   * Return unit head forward direction [x, y, z] from body 0's eye basis (for BoopMind spin tracking).
+   * @param {number} [bodyId=0]
+   */
+  getHeadForward(bodyId = 0) {
+    const rig = this.faceRigByBodyId.get(bodyId) || this.faceRigs[bodyId];
+    if (!rig || !rig._basisL) return null;
+    const b = rig._basisL;
+    const fx = b[9];
+    const fy = b[10];
+    const fz = b[11];
+    if (!Number.isFinite(fx + fy + fz)) return null;
+    return [fx, fy, fz];
+  }
+
+  getVisualSensesStats() {
+    return {
+      strainWrinklesEnabled: this.sensesEffective.strainWrinkles,
+      wrinkleLastMs: Number(this._lastWrinkleMs.toFixed(4)),
+      wrinkleStats: this.strainField ? { ...this.strainField.stats } : null,
+      skinWavesEnabled: this.sensesEffective.skinWaves,
+      skinWaveMode: this._skinWaveMode,
+      skinWaveLastMs: Number(this._lastSkinWaveMs.toFixed(4)),
+      skinWaveStats: this.skinWaves ? { ...this.skinWaves.stats } : null,
+    };
+  }
+
+  /**
    * Allocate GPU buffers once to HELLO.limits (§2.1).
    * @param {any} hello
    */
@@ -1148,6 +1284,10 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       }
 
       this.surfaceBuffers = new SurfaceBuffers(maxVerts, maxTris);
+      this.strainField = new PrincipalStrainField(maxVerts, maxTris);
+      this.skinWaves = new SkinWaves(maxVerts, { enabled: this.sensesEffective.skinWaves });
+      this.skinWaves.setPreset(this.currentPreset);
+      this._skinWavePos = new Float32Array(maxVerts * 3);
       this.skinColors = new Float32Array(maxVerts * 3).fill(1.0);
       this.interiorColors = new Float32Array(maxVerts * 3).fill(1.0);
       this.restPosBuf = new Float32Array(maxVerts * 3);
@@ -1159,6 +1299,10 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       sharedVAttr.setUsage(THREE.DynamicDrawUsage);
       const skinStrainAttr = new THREE.BufferAttribute(this.surfaceBuffers.vertStrain, 2);
       skinStrainAttr.setUsage(THREE.DynamicDrawUsage);
+      const skinWrinkleAttr = new THREE.BufferAttribute(this.strainField.vertexWrinkle, 4);
+      skinWrinkleAttr.setUsage(THREE.DynamicDrawUsage);
+      const skinPrincipalAttr = new THREE.BufferAttribute(this.strainField.vertexStrain, 4);
+      skinPrincipalAttr.setUsage(THREE.DynamicDrawUsage);
 
       this.skinGeo = new THREE.BufferGeometry();
       this.skinGeo.setAttribute("position", sharedPosAttr);
@@ -1169,6 +1313,8 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       this.skinGeo.setAttribute("aRestPos", sharedRestAttr);
       this.skinGeo.setAttribute("aVAttr", sharedVAttr);
       this.skinGeo.setAttribute("aStrain", skinStrainAttr);
+      this.skinGeo.setAttribute("aWrinkle", skinWrinkleAttr);
+      this.skinGeo.setAttribute("aPrincipalStrain", skinPrincipalAttr);
       this.skinGeo.setIndex(new THREE.BufferAttribute(this.surfaceBuffers.skinIndices, 1));
       this.skinGeo.setDrawRange(0, 0);
       this.skinGeo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.5, 0), 3.0);
@@ -1272,6 +1418,7 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     this.skinMaterial.clearcoat = style.clearcoat;
     this.skinMaterial.clearcoatRoughness = style.clearcoatRoughness;
     this.interiorMaterial.color.setHex(style.interior);
+    this.skinWaves?.setPreset(presetId);
   }
 
   /**
@@ -1286,7 +1433,7 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
    * Route any protocol event to reactive face, impact feel layer, and pooled VFX.
    * @param {any} ev
    */
-  handleProtocolEvent(ev) {
+  handleProtocolEvent(ev, snap = null, state = null) {
     if (!ev) return;
     this.handleFaceEvent(ev);
     const style = PRESET_STYLES[this.currentPreset] || PRESET_STYLES[1];
@@ -1297,12 +1444,19 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       if (pm) propColorHex = pm.userData.colorHex;
     }
 
-    // Impact feel layer (directional camera spring, hit-stop, contact shadow pulse, vignette, replay capture)
+    // Impact feel layer (directional camera spring, trauma shake, hit-stop, contact shadow pulse, vignette, replay capture)
     if (ev.type === EVENT_TYPE.IMPACT || ev.type === EVENT_TYPE.PROP_IMPACT) {
       const isProp = ev.type === EVENT_TYPE.PROP_IMPACT;
       const strength = classifyImpactStrength(ev.magnitude, ev.param, this.impactMin);
       this.cameraFeel.onImpact(ev.vec, strength, this.feelSettings, isProp);
       if (!isProp) {
+        if (this.skinWaves && this.sensesEffective.skinWaves) {
+          const wavePos = snap?.pos || state?.currSnap?.pos;
+          const waveTime = snap?.sim_time ?? state?.currSnap?.sim_time ?? this._lastSimTime;
+          if (wavePos && Number.isFinite(waveTime)) {
+            this.skinWaves.addImpact(ev, waveTime, wavePos, state?.body || null, state?.piece || null);
+          }
+        }
         this.hitStop.trigger(
           strength,
           this.isPointerActing,
@@ -1368,6 +1522,19 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
         this.restPosBuf.set(state.restPos.subarray(0, state.nVerts * 3), 0);
         this.skinGeo.attributes.aRestPos.needsUpdate = true;
       }
+      if (this.strainField && state.tri && state.restPos) {
+        this.strainField.buildFromTopology({
+          tri: state.tri,
+          restPos: state.restPos,
+          weld: state.weld,
+          triMaterial: state.triMaterial,
+          nVerts: state.nVerts,
+          nTris: state.nTris,
+        });
+      }
+      if (this.skinWaves && state.tri) {
+        this.skinWaves.setSurface(state.nVerts, state.tri, state.nTris);
+      }
       this._recomputeHeadParked(state);
 
       state.topoDirty = false;
@@ -1415,6 +1582,12 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     let drawAnchors = frame.anchors;
     let drawNAnchors = frame.nAnchors;
     let replayActive = false;
+    let tSim = state.currSnap ? state.currSnap.sim_time : this._lastSimTime;
+    if (state.prevSnap && state.currSnap) {
+      const a = frame.alpha ?? 1.0;
+      tSim = state.prevSnap.sim_time + a * (state.currSnap.sim_time - state.prevSnap.sim_time);
+    }
+    this._lastSimTime = tSim;
 
     if (this.replayBuffer?.playing) {
       const rp = this.replayBuffer.samplePlayback(dt, state.topoEpoch, state.nVerts);
@@ -1422,12 +1595,13 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
         drawPos = rp.pos;
         drawAnchors = rp.anchors;
         drawNAnchors = rp.nAnchors;
+        if (Number.isFinite(rp.simTime)) tSim = rp.simTime;
         replayActive = true;
       } else {
         this._emitFeelState();
       }
     } else if (this.replayBuffer) {
-      this.replayBuffer.record(frame.pos, state.nVerts, frame.anchors, frame.nAnchors, state.topoEpoch);
+      this.replayBuffer.record(frame.pos, state.nVerts, frame.anchors, frame.nAnchors, state.topoEpoch, tSim);
       if (this.replayBuffer.hasClip !== this._lastHasReplayClip) {
         this._lastHasReplayClip = this.replayBuffer.hasClip;
         this._emitFeelState();
@@ -1467,9 +1641,74 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     this._lastDrawnMeshFrame = pose.meshSnapshotFrame;
     this._lastDrawnAnchorFrame = pose.anchorSnapshotFrame;
 
+    if (frame.discontinuity && this.skinWaves) {
+      this.skinWaves.clear();
+      this.shaderUniforms.uWaveCount.value = 0;
+    }
+
     if (pose.updateMesh) {
+      let meshPos = drawPos;
+      // Paper 01 impact skin waves: CPU form (exact affine complement) for 1..4 active waves;
+      // automatic GLSL vertex-shader form above 4 active waves!
+      if (this.sensesEffective.skinWaves && this.skinWaves) {
+        const sw = this.skinWaves;
+        let liveWaves = 0;
+        for (let w = 0; w < sw.maxWaves; w++) {
+          if (!sw.active[w]) continue;
+          const wt = tSim - sw.t0[w];
+          if (wt > sw.opts.maxLife || sw.beta * wt > sw.dMax[w] + sw.opts.cullK * sw.eps[w]) {
+            sw.active[w] = 0;
+            continue;
+          }
+          if (wt > 0) liveWaves++;
+        }
+        if (liveWaves > 4) {
+          // GPU shader path (> 4 simultaneous waves)
+          const t0 = performance.now();
+          let outIdx = 0;
+          const uC = this.shaderUniforms.uWaveC.value;
+          const uF = this.shaderUniforms.uWaveF.value;
+          for (let w = 0; w < sw.maxWaves && outIdx < SKIN_WAVES_GLSL_MAX; w++) {
+            if (!sw.active[w]) continue;
+            uC[outIdx].set(sw.cx[3 * w], sw.cx[3 * w + 1], sw.cx[3 * w + 2], sw.t0[w]);
+            uF[outIdx].set(sw.fx[3 * w], sw.fx[3 * w + 1], sw.fx[3 * w + 2], sw.eps[w]);
+            outIdx++;
+          }
+          this.shaderUniforms.uWaveSpeed.value.set(sw.alpha, sw.beta);
+          this.shaderUniforms.uWaveTime.value = tSim;
+          this.shaderUniforms.uWaveCount.value = outIdx;
+          this.shaderUniforms.uWaveBound.value.set(sw.opts.maxDisp, sw.opts.maxInward);
+          sw.stats.active = outIdx;
+          this._skinWaveMode = "shader";
+          this._lastSkinWaveMs = performance.now() - t0;
+        } else if (liveWaves > 0) {
+          // CPU path (1..4 active waves, ~0.16 ms for 1 wave, includes affine complementary projection)
+          this.shaderUniforms.uWaveCount.value = 0;
+          const t0 = performance.now();
+          const d = sw.update(tSim, this.surfaceBuffers.skinNormals);
+          if (sw.stats.evaluated > 0 && this._skinWavePos) {
+            const out = this._skinWavePos;
+            const n3 = state.nVerts * 3;
+            for (let k = 0; k < n3; k++) out[k] = drawPos[k] + d[k];
+            meshPos = out;
+          }
+          this._skinWaveMode = "cpu";
+          this._lastSkinWaveMs = performance.now() - t0;
+        } else {
+          this.shaderUniforms.uWaveCount.value = 0;
+          sw.stats.active = 0;
+          sw.stats.evaluated = 0;
+          this._skinWaveMode = "idle";
+          this._lastSkinWaveMs = 0;
+        }
+      } else {
+        this.shaderUniforms.uWaveCount.value = 0;
+        this._skinWaveMode = "off";
+        this._lastSkinWaveMs = 0;
+      }
+
       this.surfaceBuffers.updatePositionsAndNormals(
-        drawPos,
+        meshPos,
         state.weld,
         state.nVerts,
         dt,
@@ -1479,6 +1718,16 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       this.skinGeo.attributes.normal.needsUpdate = true;
       if (this.skinGeo.attributes.aStrain) {
         this.skinGeo.attributes.aStrain.needsUpdate = true;
+      }
+      // C10 collision-safe principal-strain micro-wrinkles (~0.145 ms/frame)
+      if (this.sensesEffective.strainWrinkles && this.strainField) {
+        const rig0 = this.faceRigByBodyId.get(0) || this.faceRigs[0];
+        const flinchLvl = rig0 ? Math.max(rig0.controller.impactPulse, rig0.controller.anticipationLevel) : 0;
+        const tW0 = performance.now();
+        this.strainField.update(drawPos, state.vattr, flinchLvl);
+        this._lastWrinkleMs = performance.now() - tW0;
+        this.skinGeo.attributes.aWrinkle.needsUpdate = true;
+        this.skinGeo.attributes.aPrincipalStrain.needsUpdate = true;
       }
       if (this.surfaceBuffers.interiorIndexCount > 0) {
         this.interiorGeo.attributes.normal.needsUpdate = true;
@@ -1811,8 +2060,10 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       rig.setFeelIntensity(this.feelSettings.intensity);
       if (bm.id === 0) {
         rig.setAnticipation(ant.level, ant.nx, ant.ny, ant.nz);
+        rig.applyMindOutput(this._pendingMindOut);
       } else {
         rig.setAnticipation(0, 0, 1, 0);
+        rig.applyMindOutput(null);
       }
 
       rig.update(dt, anchors, base, bSnap, discontinuity, rayOrigin, rayDir);
@@ -1890,8 +2141,15 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
         this.camTarget.z + toff[2] + off[2] * 0.35
       );
       this.camera.lookAt(_vLook);
-      if (Math.abs(this.cameraFeel.rollDelta) > 1e-4) {
-        this.camera.rotateZ(this.cameraFeel.rollDelta);
+      if (Math.abs(this.cameraFeel.shakePitch) > 1e-5) {
+        this.camera.rotateX(this.cameraFeel.shakePitch);
+      }
+      if (Math.abs(this.cameraFeel.shakeYaw) > 1e-5) {
+        this.camera.rotateY(this.cameraFeel.shakeYaw);
+      }
+      const totalRoll = this.cameraFeel.rollDelta + this.cameraFeel.shakeRoll;
+      if (Math.abs(totalRoll) > 1e-4) {
+        this.camera.rotateZ(totalRoll);
       }
       const nextFov = this.baseFov + this.cameraFeel.fovDelta;
       if (Math.abs(nextFov - this.camera.fov) > 0.005) {

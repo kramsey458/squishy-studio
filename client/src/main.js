@@ -10,11 +10,18 @@
 
 import { AudioManager, runOfflineAudioRenderTest } from "./audio.js";
 import { ConnectionManager } from "./connection.js";
+import {
+  SENSES_STORAGE_KEY,
+  createDefaultSensesSettings,
+  resolveEffectiveSenses,
+} from "./feel_logic.js";
 import { HudController } from "./hud.js";
 import { InputController } from "./input.js";
-import { EVENT_TYPE } from "./protocol.js";
+import { BoopMind } from "./mind.js";
+import { BTN, EVENT_TYPE } from "./protocol.js";
 import { StudioScene } from "./scene.js";
 import { ClientState } from "./state.js";
+import { VocalTractAnatomy } from "./vocal_tract.js";
 
 // Capture console errors & uncaught exceptions for window.__squishy
 const consoleErrors = [];
@@ -48,6 +55,7 @@ const uiParam = params.get("ui");
 const debugParam = params.get("debug");
 const wsParam = params.get("ws");
 const feelParam = params.get("feel");
+const sensesParam = params.get("senses");
 
 const defaultWsUrl = `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.host}/ws`;
 const wsUrl = wsParam || defaultWsUrl;
@@ -55,6 +63,37 @@ const wsUrl = wsParam || defaultWsUrl;
 const canvas = document.getElementById("viewport");
 const state = new ClientState();
 const studioScene = new StudioScene(canvas);
+const boopMind = new BoopMind();
+const vocalAnatomy = new VocalTractAnatomy();
+
+function loadSensesSettings() {
+  const defaults = createDefaultSensesSettings();
+  try {
+    if (typeof localStorage !== "undefined") {
+      const raw = localStorage.getItem(SENSES_STORAGE_KEY);
+      if (raw) {
+        const p = JSON.parse(raw);
+        for (const k of Object.keys(defaults)) {
+          if (typeof p[k] === "boolean") defaults[k] = p[k];
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return defaults;
+}
+
+const sensesSettings = loadSensesSettings();
+if (sensesParam === "0" || sensesParam === "false") {
+  sensesSettings.master = false;
+} else if (sensesParam === "1" || sensesParam === "true") {
+  Object.assign(sensesSettings, createDefaultSensesSettings());
+}
+let effectiveSenses = resolveEffectiveSenses(sensesSettings);
+let lastMindOut = null;
+let lastVocalMeasure = null;
+
 studioScene.setCameraPreset(camParam);
 if (feelParam === "0" || feelParam === "false") {
   studioScene.setFeelSettings({ intensity: 0.0 }, false);
@@ -83,6 +122,9 @@ hud = new HudController({
   },
   onCommand(payload) {
     audio.unlockFromGesture();
+    if (payload && payload.cmd === "reset") {
+      boopMind.onWorldReset();
+    }
     connection.sendCommand(payload).catch(() => {});
   },
   onToggleDebug(on) {
@@ -111,6 +153,9 @@ hud = new HudController({
   onReplayHit() {
     studioScene.triggerImpactReplay(state);
   },
+  onSensesChange(partial) {
+    setSensesSettings(partial, true);
+  },
   onTakeControl() {
     audio.unlockFromGesture();
     connection.takeControl();
@@ -134,8 +179,42 @@ hud.applyAudioState({
 studioScene.onFeelChange = (info) => {
   hud.applyFeelState(info);
   audio.feelIntensity = info.intensity;
+  inputCtrl?.pseudoHaptics.setIntensity(info.reducedMotion ? 0 : info.intensity);
 };
 studioScene._emitFeelState();
+
+function saveSensesSettings() {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(SENSES_STORAGE_KEY, JSON.stringify(sensesSettings));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function applyAllSenses() {
+  effectiveSenses = resolveEffectiveSenses(sensesSettings);
+  inputCtrl?.setPseudoHapticsEnabled(effectiveSenses.pseudoHaptics);
+  audio.setModalEnabled(effectiveSenses.modalAudio);
+  audio.setVocalEnabled(effectiveSenses.vocalTract);
+  audio.setMindAudioEnabled(effectiveSenses.mind);
+  studioScene.setSensesEnabled(effectiveSenses);
+  if (!effectiveSenses.mind) {
+    lastMindOut = null;
+    studioScene.applyMindOutput(null);
+  }
+  hud.applySensesState(sensesSettings);
+}
+
+function setSensesSettings(partial, persist = true) {
+  if (!partial) return;
+  for (const k of Object.keys(sensesSettings)) {
+    if (partial[k] !== undefined) sensesSettings[k] = Boolean(partial[k]);
+  }
+  applyAllSenses();
+  if (persist) saveSensesSettings();
+}
 
 if (uiParam === "0" || uiParam === "false") {
   hud.setUiVisible(false);
@@ -172,9 +251,22 @@ connection = new ConnectionManager({
   },
 });
 
-state.onEvent = (ev) => {
-  studioScene.handleProtocolEvent(ev);
+state.onEvent = (ev, snap) => {
+  studioScene.handleProtocolEvent(ev, snap, state);
   audio.handleEvent(ev);
+  if (ev.type === EVENT_TYPE.TEAR && effectiveSenses.pseudoHaptics) {
+    inputCtrl?.onTearEvent(ev);
+  }
+  if (ev.type === EVENT_TYPE.IMPACT && effectiveSenses.vocalTract) {
+    vocalAnatomy.onImpact(ev);
+  }
+  if (effectiveSenses.mind) {
+    const voiceCues = [];
+    boopMind.handleEvent(ev, { activeTool: inputCtrl?.activeTool ?? 0 }, voiceCues);
+    for (let i = 0; i < voiceCues.length; i++) {
+      audio.playMindVoice(voiceCues[i]);
+    }
+  }
   if (ev.type === EVENT_TYPE.UNLOCK) {
     hud.notifyUnlock(ev.a);
   } else if (ev.type === EVENT_TYPE.ROLLBACK) {
@@ -201,6 +293,7 @@ inputCtrl = new InputController({
       if (hud.helpOpen) hud.setHelpVisible(false);
       else if (hud.settingsOpen) hud.setSettingsVisible(false);
     } else if (action === "reset") {
+      boopMind.onWorldReset();
       connection.sendCommand({ cmd: "reset" }).catch(() => {});
     } else if (action === "toggle_mute") {
       audio.toggleMute();
@@ -218,6 +311,10 @@ inputCtrl = new InputController({
 });
 
 window.addEventListener("resize", () => studioScene.resize());
+applyAllSenses();
+inputCtrl.pseudoHaptics.setIntensity(
+  studioScene.feelSettings.reducedMotion ? 0 : studioScene.feelSettings.intensity
+);
 
 // Documented test hook surface (§10, tests/e2e/README.md)
 window.__squishy = {
@@ -286,6 +383,9 @@ window.__squishy = {
     hud.setActiveTool(toolId);
   },
   sendCommand(payload) {
+    if (payload && payload.cmd === "reset") {
+      boopMind.onWorldReset();
+    }
     return connection.sendCommand(payload);
   },
   getFaceState(bodyId = 0) {
@@ -299,6 +399,73 @@ window.__squishy = {
   },
   setFeelSettings(partial) {
     studioScene.setFeelSettings(partial, false);
+  },
+  getSensesState() {
+    return {
+      settings: { ...sensesSettings },
+      effective: { ...effectiveSenses },
+      pseudoHaptics: {
+        enabled: inputCtrl.pseudoHaptics.enabled,
+        gain: Number(inputCtrl.pseudoHaptics.currentGain.toFixed(4)),
+        detent: Number(inputCtrl.pseudoHaptics.currentDetent.toFixed(4)),
+        snapTimer: Number(inputCtrl.pseudoHaptics.snapTimer.toFixed(4)),
+        grabLatency: inputCtrl.getGrabLatencyStats(),
+      },
+      audio: audio.getStatus(),
+      vocal: lastVocalMeasure
+        ? {
+            ready: vocalAnatomy.ready,
+            volumeRatio: Number(lastVocalMeasure.volumeRatio.toFixed(4)),
+            neckAreaRatio: Number(lastVocalMeasure.neckAreaRatio.toFixed(4)),
+            intact: lastVocalMeasure.intact,
+            squeakLevel: Number(lastVocalMeasure.squeakLevel.toFixed(4)),
+            gruntLevel: Number(lastVocalMeasure.gruntLevel.toFixed(4)),
+            gaspLevel: Number(lastVocalMeasure.gaspLevel.toFixed(4)),
+          }
+        : { ready: vocalAnatomy.ready },
+      mind: lastMindOut
+        ? {
+            regime: lastMindOut.regime,
+            state: { ...lastMindOut.state },
+            gazeTarget: { ...lastMindOut.gazeTarget },
+            episodesCount: boopMind.episodes.length,
+            toolThreats: Object.fromEntries(boopMind.toolThreat.entries()),
+          }
+        : { regime: "off" },
+      visual: studioScene.getVisualSensesStats(),
+    };
+  },
+  setSensesSettings(partial) {
+    setSensesSettings(partial, false);
+  },
+  getMindState() {
+    return {
+      enabled: effectiveSenses.mind,
+      regime: boopMind.regime,
+      trust: Number(boopMind.trust.toFixed(4)),
+      valence: Number(boopMind.valence.toFixed(4)),
+      arousal: Number(boopMind.arousal.toFixed(4)),
+      fatigue: Number(boopMind.fatigue.toFixed(4)),
+      dizzy: Number(boopMind.dizzy.toFixed(4)),
+      sulkTimer: Number(boopMind.sulkTimer.toFixed(3)),
+      toolThreats: Object.fromEntries(boopMind.toolThreat.entries()),
+      episodes: boopMind.episodes.slice(),
+      lastOut: lastMindOut,
+    };
+  },
+  stepMindDirect(stepInput) {
+    if (!effectiveSenses.mind) return null;
+    lastMindOut = boopMind.step(stepInput);
+    studioScene.applyMindOutput(lastMindOut);
+    return lastMindOut;
+  },
+  resetMind() {
+    boopMind.reset();
+    lastMindOut = null;
+    studioScene.applyMindOutput(null);
+  },
+  getGrabLatencyStats() {
+    return inputCtrl.getGrabLatencyStats();
   },
   triggerImpactReplay() {
     return studioScene.triggerImpactReplay(state);
@@ -397,10 +564,84 @@ function animate(nowMs) {
   requestAnimationFrame(animate);
   const frame = state.sampleFrame(nowMs);
   if (frame) {
+    inputCtrl.observeFrame(frame, nowMs);
+
+    // Rebuild C6 vocal anatomy before studioScene.updateFromFrame clears state.topoDirty
+    if (state.topoDirty && state.nTris > 0) {
+      vocalAnatomy.buildFromTopology({
+        tri: state.tri,
+        restPos: state.restPos,
+        part: state.part,
+        piece: state.piece,
+        triMaterial: state.triMaterial,
+        body: state.body,
+        nTris: state.nTris,
+        nVerts: state.nVerts,
+        bodyId: 0,
+      });
+    }
+
+    // Step C13 BoopMind from protocol snapshot + local cursor/tool knowledge
+    if (effectiveSenses.mind) {
+      const headPos =
+        frame.anchors && frame.anchors.length >= 3
+          ? [frame.anchors[0], frame.anchors[1], frame.anchors[2]]
+          : null;
+      const headForward = studioScene.getHeadForward(0);
+      const cursorPos = inputCtrl.lastCursorWorldPos;
+      const cursorVel = inputCtrl.lastCursorVel;
+      const cursorSpd = Math.hypot(cursorVel[0], cursorVel[1], cursorVel[2]);
+      let gentlePet = false;
+      if (headPos && cursorPos && inputCtrl.activeTool === 0 && !(inputCtrl.buttons & BTN.ACT)) {
+        const dHead = Math.hypot(
+          cursorPos[0] - headPos[0],
+          cursorPos[1] - headPos[1],
+          cursorPos[2] - headPos[2]
+        );
+        if (dHead < 0.24 && cursorSpd > 0.04 && cursorSpd < 1.8) {
+          gentlePet = true;
+        }
+      }
+      lastMindOut = boopMind.step({
+        dt: frame.dtSec,
+        body: frame.bodies?.[0] || null,
+        headPos,
+        headForward,
+        props: frame.props,
+        activeTool: inputCtrl.activeTool,
+        cursorWorldPos: cursorPos,
+        cursorVel,
+        cursorActing: (inputCtrl.buttons & BTN.ACT) !== 0,
+        gentlePet,
+        discontinuity: Boolean(frame.discontinuity),
+      });
+      studioScene.applyMindOutput(lastMindOut);
+      for (let i = 0; i < lastMindOut.voiceTriggers.length; i++) {
+        audio.playMindVoice(lastMindOut.voiceTriggers[i]);
+      }
+    } else {
+      lastMindOut = null;
+      studioScene.applyMindOutput(null);
+    }
+
     studioScene.updateFromFrame(state, frame);
     hud.updateFromSnapshotWorld(frame.gravity, frame.timeScale);
     hud.updateImpactVignette(studioScene.vignette.opacity, studioScene.vignette.isTear);
     audio.updateBodies(frame.bodies, frame.dtSec, studioScene.derivedComSpeed);
+
+    // Stream C6 physical lung-volume & neck-pinch vocal tract when enabled
+    if (effectiveSenses.vocalTract && vocalAnatomy.ready) {
+      lastVocalMeasure = vocalAnatomy.measureFrame(
+        frame.pos,
+        state.piece,
+        frame.dtSec,
+        Boolean(frame.discontinuity)
+      );
+      const pan = frame.anchors && frame.anchors.length >= 1 ? frame.anchors[0] / 1.2 : 0;
+      audio.updateVocalTract(lastVocalMeasure, pan, 0);
+    } else {
+      lastVocalMeasure = null;
+    }
   }
   studioScene.render();
   if (hud.debugOn && ++debugTick % 6 === 0) {

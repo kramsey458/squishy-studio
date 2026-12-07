@@ -502,6 +502,27 @@ export class VocalTractAnatomy {
     out.detachedJustNow = detachedJustNow;
     return out;
   }
+
+  /**
+   * Inject a physical chesty slam grunt impulse on a heavy protocol IMPACT event
+   * when head and torso are still intact (handles brief stiff-floor slams even if
+   * volume compression peaked between snapshots).
+   * @param {{ magnitude?: number, param?: number, body?: number }} ev
+   */
+  onImpact(ev) {
+    if (!this.ready || !this.wasIntact || !ev) return false;
+    if (ev.body !== undefined && ev.body !== 0xff && ev.body !== this.bodyId) return false;
+    const imp = Math.max(0, finiteOr(ev.magnitude, 0));
+    const spd = Math.max(0, finiteOr(ev.param, 0));
+    if (imp < 1.8 && spd < 3.6) return false;
+    const gStr = clamp((imp - 1.4) / 5.5 + Math.max(0, spd - 3.0) * 0.06, 0.28, 1.0);
+    if (gStr >= this.gruntStrength || this.gruntHoldTimer <= 0.03) {
+      this.gruntStrength = Math.max(this.gruntStrength, gStr);
+      this.gruntHoldTimer = Math.max(this.gruntHoldTimer, 0.16);
+      return true;
+    }
+    return false;
+  }
 }
 
 /**
@@ -783,5 +804,92 @@ export class VocalTractController {
       pan: opts.pan ?? 0,
     });
     return m;
+  }
+}
+
+/**
+ * Main-thread AudioWorklet wrapper for Boop's Physical Vocal Tract (C6).
+ * Uses a relative module URL so static sub-path hosting (including web preview) works.
+ */
+export class VocalTractSynth {
+  /**
+   * @param {{ sampleRate?: number, workletUrl?: string }} [opts]
+   */
+  constructor(opts = {}) {
+    this.sampleRate = opts.sampleRate || 48000;
+    this.workletUrl = opts.workletUrl || new URL("./vocal_tract_worklet.js", import.meta.url).href;
+    /** @type {BaseAudioContext | null} */
+    this.ctx = null;
+    /** @type {AudioWorkletNode | null} */
+    this.node = null;
+    /** @type {GainNode | null} */
+    this.output = null;
+    this.workletLoaded = false;
+    this.gain = 0.68;
+  }
+
+  /**
+   * @param {BaseAudioContext} audioCtx
+   * @param {string} [workletUrl]
+   */
+  async init(audioCtx, workletUrl = this.workletUrl) {
+    this.ctx = audioCtx;
+    this.sampleRate = audioCtx.sampleRate || this.sampleRate;
+    this.output = audioCtx.createGain();
+    this.output.gain.value = 1.0;
+
+    if (!audioCtx.audioWorklet || typeof AudioWorkletNode === "undefined") {
+      this.workletLoaded = false;
+      return false;
+    }
+
+    await audioCtx.audioWorklet.addModule(workletUrl);
+    this.node = new AudioWorkletNode(audioCtx, "boop-vocal-tract", {
+      numberOfInputs: 0,
+      numberOfOutputs: 1,
+      outputChannelCount: [2],
+    });
+    this.node.connect(this.output);
+    this.workletLoaded = true;
+    this.node.port.postMessage({ type: "set_gain", value: this.gain });
+    return true;
+  }
+
+  /** @param {{ squeakLevel?: number, gruntLevel?: number, gaspLevel?: number, neckAreaRatio?: number, wobbleMod?: number, pan?: number }} ctrl */
+  setControl(ctrl) {
+    if (!this.node) return false;
+    this.node.port.postMessage({
+      type: "control",
+      squeakLevel: ctrl.squeakLevel ?? 0,
+      gruntLevel: ctrl.gruntLevel ?? 0,
+      gaspLevel: ctrl.gaspLevel ?? 0,
+      neckAreaRatio: ctrl.neckAreaRatio ?? 1.0,
+      wobbleMod: ctrl.wobbleMod ?? 0,
+      pan: ctrl.pan ?? 0,
+    });
+    return true;
+  }
+
+  /** @param {number} value */
+  setGain(value) {
+    this.gain = clamp(finiteOr(value, 0.68), 0, 2);
+    this.node?.port.postMessage({ type: "set_gain", value: this.gain });
+  }
+
+  reset() {
+    this.node?.port.postMessage({ type: "reset" });
+  }
+
+  /** @param {AudioNode} dest */
+  connect(dest) {
+    if (this.output && dest) this.output.connect(dest);
+  }
+
+  disconnect() {
+    try {
+      this.output?.disconnect();
+    } catch {
+      // ignore
+    }
   }
 }

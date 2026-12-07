@@ -645,6 +645,59 @@ export function computeEyeGazeFromRay(eyeBasis12, rayOrigin, rayDir, headCentre3
 }
 
 /**
+ * Compute eye-local gaze [-1, 1]^2 directly toward a 3D world point (used by BoopMind gazeTarget).
+ * @param {Float32Array | number[]} eyeBasis12
+ * @param {Float32Array | number[]} worldPos
+ * @param {Float32Array | number[]} outXY
+ */
+export function computeEyeGazeToWorldPoint(eyeBasis12, worldPos, outXY) {
+  if (!eyeBasis12 || !worldPos) {
+    outXY[0] = 0;
+    outXY[1] = 0;
+    return;
+  }
+  const ox = eyeBasis12[0];
+  const oy = eyeBasis12[1];
+  const oz = eyeBasis12[2];
+  const rx = eyeBasis12[3];
+  const ry = eyeBasis12[4];
+  const rz = eyeBasis12[5];
+  const ux = eyeBasis12[6];
+  const uy = eyeBasis12[7];
+  const uz = eyeBasis12[8];
+  const fx = eyeBasis12[9];
+  const fy = eyeBasis12[10];
+  const fz = eyeBasis12[11];
+
+  let dx = worldPos[0] - ox;
+  let dy = worldPos[1] - oy;
+  let dz = worldPos[2] - oz;
+  const dLen = Math.hypot(dx, dy, dz);
+  if (dLen < 1e-5) {
+    outXY[0] = 0;
+    outXY[1] = 0;
+    return;
+  }
+  dx /= dLen;
+  dy /= dLen;
+  dz /= dLen;
+
+  const localR = dx * rx + dy * ry + dz * rz;
+  const localU = dx * ux + dy * uy + dz * uz;
+  const localF = dx * fx + dy * fy + dz * fz;
+  const frontFactor = localF > -0.25 ? 1.0 : 0.45;
+  let gx = clamp(localR * 1.45 * frontFactor, -1.0, 1.0);
+  let gy = clamp(localU * 1.45 * frontFactor, -1.0, 1.0);
+  const mag = Math.hypot(gx, gy);
+  if (mag > 1.0) {
+    gx /= mag;
+    gy /= mag;
+  }
+  outXY[0] = gx;
+  outXY[1] = gy;
+}
+
+/**
  * Per-buddy reactive face controller.
  * Manages state preset blending, discontinuity snapping, natural irregular blinking,
  * cursor gaze smoothing, continuous physics signals, and transient impact/tear/heal pulses.
@@ -695,6 +748,13 @@ export class BuddyFaceController {
 
     this.lastState = BUDDY_STATE.IDLE;
     this.initialized = false;
+
+    // BoopMind (C13) optional overrides (null when mind sense is off -> exact old behaviour)
+    this._mindBias = null;
+    this._mindStateOverride = null;
+    this._mindGazeTarget = null;
+    this._mindGazeL = new Float32Array(2);
+    this._mindGazeR = new Float32Array(2);
   }
 
   /** Fast deterministic PRNG (xorshift32) in [0, 1). */
@@ -767,6 +827,35 @@ export class BuddyFaceController {
   }
 
   /**
+   * Apply per-tick emotional, anticipatory, and gaze outputs from BoopMind (C13).
+   * Passing `null` clears all mind overrides so the face runs identically to pre-senses behaviour.
+   * @param {any} mindOut
+   */
+  applyMindOutput(mindOut) {
+    if (!mindOut) {
+      this._mindBias = null;
+      this._mindStateOverride = null;
+      this._mindGazeTarget = null;
+      return;
+    }
+    const fr = mindOut.faceRequest;
+    if (fr) {
+      if (fr.anticipationLevel > this.anticipationLevel) {
+        this.anticipationLevel = fr.anticipationLevel;
+        this.anticipationDir[0] = fr.anticipationDir[0];
+        this.anticipationDir[1] = fr.anticipationDir[1];
+        this.anticipationDir[2] = fr.anticipationDir[2];
+      }
+      this._mindBias = fr.expressionBias || null;
+      this._mindStateOverride = fr.stateOverride ?? null;
+    } else {
+      this._mindBias = null;
+      this._mindStateOverride = null;
+    }
+    this._mindGazeTarget = mindOut.gazeTarget && mindOut.gazeTarget.active ? mindOut.gazeTarget : null;
+  }
+
+  /**
    * Advance expression blending, blinking, continuous signals, and gaze.
    * Zero heap allocations.
    *
@@ -783,7 +872,11 @@ export class BuddyFaceController {
     const safeDt = clamp(Number.isFinite(dt) ? dt : 0.016, 0, 0.12);
     this.time += safeDt;
 
-    const rawState = bodyRec ? bodyRec.state : BUDDY_STATE.IDLE;
+    const bodyState = bodyRec ? bodyRec.state : BUDDY_STATE.IDLE;
+    const rawState =
+      this._mindStateOverride !== null && bodyState !== BUDDY_STATE.FROZEN
+        ? this._mindStateOverride
+        : bodyState;
     const preset = STATE_PRESETS[rawState] || STATE_PRESETS[BUDDY_STATE.IDLE];
     const flags = bodyRec ? bodyRec.flags || 0 : 0;
     const tearProg = clamp(bodyRec ? Number(bodyRec.tear_progress) || 0 : 0, 0, 1.5);
@@ -930,6 +1023,18 @@ export class BuddyFaceController {
       tgt.squintX *= 1 - h;
     }
 
+    // 2e. BoopMind affective expression bias (zero effect when mind sense is off)
+    if (this._mindBias && !isFrozen) {
+      const mb = this._mindBias;
+      if (mb.browFurrow) tgt.browFurrow = clamp(tgt.browFurrow + mb.browFurrow * 0.65, -1, 1);
+      if (mb.mouthCurve) tgt.mouthCurve = clamp(tgt.mouthCurve + mb.mouthCurve * 0.55, -1, 1);
+      if (mb.cheekBlush) tgt.cheekBlush = clamp(Math.max(tgt.cheekBlush, mb.cheekBlush), 0, 1);
+      if (mb.upperLid) tgt.upperLid = clamp(Math.max(tgt.upperLid, mb.upperLid), 0, 0.95);
+      if (mb.shiverAmp) tgt.shiverAmp = clamp(Math.max(tgt.shiverAmp, mb.shiverAmp), 0, 1);
+      if (mb.happyArc) tgt.happyArc = clamp(Math.max(tgt.happyArc, mb.happyArc), 0, 1);
+      if (mb.spiralMix) tgt.spiralMix = clamp(Math.max(tgt.spiralMix, mb.spiralMix), 0, 1);
+    }
+
     // 3. Blend current -> target smoothly (or snap immediately on discontinuity / first frame)
     const snapNow = discontinuity || !this.initialized;
     const blendTau = wince > 0.4 ? 0.022 : brace > 0.35 ? 0.045 : 0.09; // ultra-fast reaction on hit & brace
@@ -1022,10 +1127,25 @@ export class BuddyFaceController {
       // Incoming surface lies in direction -anticipationDir
       const antGx = clamp(-this.anticipationDir[0] * 0.85, -1, 1);
       const antGy = clamp(-this.anticipationDir[1] * 0.85, -1, 1);
-      const txL = this._targetGazeL[0] * gw * (1 - braceLook) + antGx * braceLook;
-      const tyL = clamp((this._targetGazeL[1] * gw + limpDroopY) * (1 - braceLook) + antGy * braceLook, -1, 1);
-      const txR = this._targetGazeR[0] * gw * (1 - braceLook) + antGx * braceLook;
-      const tyR = clamp((this._targetGazeR[1] * gw + limpDroopY) * (1 - braceLook) + antGy * braceLook, -1, 1);
+      let txL = this._targetGazeL[0] * gw * (1 - braceLook) + antGx * braceLook;
+      let tyL = clamp((this._targetGazeL[1] * gw + limpDroopY) * (1 - braceLook) + antGy * braceLook, -1, 1);
+      let txR = this._targetGazeR[0] * gw * (1 - braceLook) + antGx * braceLook;
+      let tyR = clamp((this._targetGazeR[1] * gw + limpDroopY) * (1 - braceLook) + antGy * braceLook, -1, 1);
+
+      // BoopMind gaze target override (threat, avert, pet, curious)
+      if (this._mindGazeTarget && this._mindGazeTarget.worldPos) {
+        const mw = clamp(this._mindGazeTarget.weight ?? 0.85, 0, 1);
+        if (eyeLBasis12) {
+          computeEyeGazeToWorldPoint(eyeLBasis12, this._mindGazeTarget.worldPos, this._mindGazeL);
+          txL = txL * (1 - mw) + this._mindGazeL[0] * mw;
+          tyL = clamp(tyL * (1 - mw) + this._mindGazeL[1] * mw, -1, 1);
+        }
+        if (eyeRBasis12) {
+          computeEyeGazeToWorldPoint(eyeRBasis12, this._mindGazeTarget.worldPos, this._mindGazeR);
+          txR = txR * (1 - mw) + this._mindGazeR[0] * mw;
+          tyR = clamp(tyR * (1 - mw) + this._mindGazeR[1] * mw, -1, 1);
+        }
+      }
 
       const gAlpha = snapNow ? 1.0 : 1.0 - Math.exp(-safeDt / 0.06);
       this.gazeL[0] += (txL - this.gazeL[0]) * gAlpha;

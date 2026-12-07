@@ -7,6 +7,7 @@
  */
 
 export const FEEL_STORAGE_KEY = "squishy_studio_feel_v1";
+export const SENSES_STORAGE_KEY = "squishy_studio_senses_v1";
 export const MAX_IMPACT_DECALS = 16;
 export const MAX_IMPACT_STARS = 8;
 export const MAX_MOTION_TRAIL_POINTS = 24;
@@ -49,6 +50,64 @@ export function createDefaultFeelSettings(prefersReducedMotion = false) {
     cameraShake: true,
     reducedMotion: Boolean(prefersReducedMotion),
   };
+}
+
+/**
+ * Create default Boop Senses settings (all senses + master default ON).
+ * When `master` is false (or all individual flags are false), every sense
+ * disengages cleanly and the client runs identically to pre-senses behaviour.
+ */
+export function createDefaultSensesSettings() {
+  return {
+    master: true,
+    pseudoHaptics: true,
+    modalAudio: true,
+    vocalTract: true,
+    mind: true,
+    strainWrinkles: true,
+    skinWaves: true,
+  };
+}
+
+/**
+ * Resolve effective per-sense flags by gating every sense with `master`.
+ * @param {ReturnType<typeof createDefaultSensesSettings> | null | undefined} settings
+ */
+export function resolveEffectiveSenses(settings) {
+  const s = settings || createDefaultSensesSettings();
+  const on = Boolean(s.master);
+  return {
+    master: on,
+    pseudoHaptics: on && Boolean(s.pseudoHaptics),
+    modalAudio: on && Boolean(s.modalAudio),
+    vocalTract: on && Boolean(s.vocalTract),
+    mind: on && Boolean(s.mind),
+    strainWrinkles: on && Boolean(s.strainWrinkles),
+    skinWaves: on && Boolean(s.skinWaves),
+  };
+}
+
+/**
+ * Deterministic 1D smooth Perlin-style cubic Hermite noise in [-1, 1] with an
+ * independent integer seed per axis (board issue 8: smooth noise, one seed per axis).
+ * @param {number} t Continuous time coordinate
+ * @param {number} seed Integer axis seed
+ */
+export function smoothNoise1D(t, seed) {
+  const x = Number.isFinite(t) ? t : 0;
+  const i0 = Math.floor(x);
+  const f = x - i0;
+  const u = f * f * (3.0 - 2.0 * f);
+  const hash = (n) => {
+    let h = (Math.imul(n ^ seed, 0x27d4eb2d) ^ Math.imul(seed, 0x165667b1)) >>> 0;
+    h ^= h >>> 15;
+    h = Math.imul(h, 0x85ebca6b) >>> 0;
+    h ^= h >>> 13;
+    return (h / 0x80000000) - 1.0;
+  };
+  const v0 = hash(i0);
+  const v1 = hash(i0 + 1);
+  return v0 + (v1 - v0) * u;
 }
 
 /**
@@ -307,6 +366,15 @@ export class CameraFeelRig {
     this.rollDelta = 0;
     this.rollVel = 0;
 
+    // Trauma-driven 3D rotational shake (board issue 8: 0..1 trauma, linear decay,
+    // shake = trauma^2, rotation only in 3D, smooth noise with one seed per axis)
+    this.trauma = 0;
+    this.traumaDecayPerSec = 1.35;
+    this.noiseTime = 0;
+    this.shakePitch = 0;
+    this.shakeYaw = 0;
+    this.shakeRoll = 0;
+
     // Throw lead-follow target bias (world metres, additive on top of user camTarget)
     this.targetOffset = new Float32Array(3);
 
@@ -322,6 +390,10 @@ export class CameraFeelRig {
     this.fovVel = 0;
     this.rollDelta = 0;
     this.rollVel = 0;
+    this.trauma = 0;
+    this.shakePitch = 0;
+    this.shakeYaw = 0;
+    this.shakeRoll = 0;
     this.targetOffset.fill(0);
     this.lastKickMagnitude = 0;
   }
@@ -384,6 +456,10 @@ export class CameraFeelRig {
       this.rollVel += -nx * (0.14 + s * 0.28) * intensity * propScale;
     }
 
+    // Trauma accumulation (board issue 8: small hit +0.1..0.2, hard hit +0.5, clamped [0, 1])
+    const addTrauma = (0.10 + 0.42 * s) * propScale * Math.min(1.25, intensity);
+    this.trauma = clamp(this.trauma + addTrauma, 0, 1);
+
     this.lastKickMagnitude = kickVel;
     this.lastKickNormal[0] = -nx;
     this.lastKickNormal[1] = -ny;
@@ -428,6 +504,10 @@ export class CameraFeelRig {
       this.fovVel = 0;
       this.rollDelta *= decay;
       this.rollVel = 0;
+      this.trauma = 0;
+      this.shakePitch = 0;
+      this.shakeYaw = 0;
+      this.shakeRoll = 0;
       this.targetOffset[0] *= decay;
       this.targetOffset[1] *= decay;
       this.targetOffset[2] *= decay;
@@ -493,7 +573,29 @@ export class CameraFeelRig {
       this.rollVel = 0;
     }
 
+    // Trauma rotational 3D shake: linear decay, shake = trauma^2, smooth noise (one seed/axis)
+    if (this.trauma > 0) {
+      this.noiseTime += safeDt * 18.0;
+      const shake = this.trauma * this.trauma * Math.min(1.2, intensity);
+      // Max comfortable 3D rotational shake: +/-3.2 deg pitch/yaw, +/-4.2 deg roll
+      this.shakePitch = 0.056 * shake * smoothNoise1D(this.noiseTime, 101);
+      this.shakeYaw = 0.056 * shake * smoothNoise1D(this.noiseTime, 202);
+      this.shakeRoll = 0.073 * shake * smoothNoise1D(this.noiseTime, 303);
+      this.trauma = Math.max(0, this.trauma - this.traumaDecayPerSec * safeDt);
+      if (this.trauma < 1e-4) {
+        this.trauma = 0;
+        this.shakePitch = 0;
+        this.shakeYaw = 0;
+        this.shakeRoll = 0;
+      }
+    } else {
+      this.shakePitch = 0;
+      this.shakeYaw = 0;
+      this.shakeRoll = 0;
+    }
+
     // Gentle throw lead-follow on targetOffset (never active while grabbed/acting)
+    // Time-step-scaled 10%-per-60Hz-frame easing (board issue 8)
     let tgtX = 0;
     let tgtY = 0;
     let tgtZ = 0;
@@ -507,8 +609,8 @@ export class CameraFeelRig {
         tgtZ = clamp(comPos[2] * 0.10 + comVel[2] * 0.012, -0.08, 0.08) * leadW;
       }
     }
-    const followTau = (tgtX !== 0 || tgtY !== 0 || tgtZ !== 0) ? 0.11 : 0.34;
-    const alpha = 1.0 - Math.exp(-safeDt / followTau);
+    const perFrameFrac = (tgtX !== 0 || tgtY !== 0 || tgtZ !== 0) ? 0.10 : 0.05;
+    const alpha = 1.0 - Math.pow(1.0 - perFrameFrac, safeDt * 60.0);
     this.targetOffset[0] += (tgtX - this.targetOffset[0]) * alpha;
     this.targetOffset[1] += (tgtY - this.targetOffset[1]) * alpha;
     this.targetOffset[2] += (tgtZ - this.targetOffset[2]) * alpha;
@@ -750,10 +852,11 @@ export class HitStopController {
     if (this.cooldownMs > 0) return 0;
 
     const s = clamp(strength, 0, 1);
-    if (s < 0.62) return 0;
+    // Board issue 8: ~20 ms hit pause scaled monotonically with impulse (0 ms for light hits <= 0.48)
+    if (s < 0.50) return 0;
 
-    const u = (s - 0.62) / 0.38;
-    const durMs = Math.min(MAX_HITSTOP_MS, (20 + u * 22) * Math.min(1.2, intensity));
+    const u = (s - 0.50) / 0.50;
+    const durMs = Math.min(MAX_HITSTOP_MS, (16 + u * 24) * Math.min(1.2, intensity));
     this._armedDurationMs = durMs;
     this._seekingPeak = true;
     this._hasRenderedPeak = false;
@@ -1315,6 +1418,7 @@ export class ImpactReplayBuffer {
     this.nVertsRing = new Uint32Array(capacity);
     this.nAncRing = new Uint16Array(capacity);
     this.epochRing = new Uint32Array(capacity);
+    this.simTimeRing = new Float64Array(capacity);
 
     this.writeIdx = 0;
     this.recordedCount = 0;
@@ -1323,6 +1427,7 @@ export class ImpactReplayBuffer {
     this.hasClip = false;
     this.clipPos = new Float32Array(capacity * maxVerts * 3);
     this.clipAnc = new Float32Array(capacity * maxAnchors * 3);
+    this.clipSimTime = new Float64Array(capacity);
     this.clipNVerts = 0;
     this.clipNAnc = 0;
     this.clipEpoch = 0;
@@ -1340,7 +1445,7 @@ export class ImpactReplayBuffer {
   /**
    * Record one live snapshot frame into the pre-allocated ring (zero allocation).
    */
-  record(pos, nVerts, anchors, nAnchors, topoEpoch) {
+  record(pos, nVerts, anchors, nAnchors, topoEpoch, simTime = 0) {
     if (this.playing || nVerts <= 0 || nVerts > this.maxVerts) return;
     const slot = this.writeIdx;
     const pOff = slot * this.maxVerts * 3;
@@ -1353,6 +1458,7 @@ export class ImpactReplayBuffer {
     this.nVertsRing[slot] = nVerts;
     this.nAncRing[slot] = ancCopy;
     this.epochRing[slot] = topoEpoch;
+    this.simTimeRing[slot] = Number.isFinite(simTime) ? simTime : 0;
 
     this.writeIdx = (slot + 1) % this.capacity;
     if (this.recordedCount < this.capacity) this.recordedCount++;
@@ -1395,6 +1501,7 @@ export class ImpactReplayBuffer {
         const dstA = outIdx * this.maxAnchors * 3;
         this.clipAnc.set(this.ancRing.subarray(srcA, srcA + a3), dstA);
       }
+      this.clipSimTime[outIdx] = this.simTimeRing[slot];
       outIdx++;
     }
     if (outIdx >= 8) {
@@ -1462,6 +1569,7 @@ export class ImpactReplayBuffer {
       pos: this.outPos,
       anchors: this.outAnc,
       nAnchors: this.clipNAnc,
+      simTime: this.clipSimTime[i0] * inv + this.clipSimTime[i1] * frac,
       progress: this.playHead / Math.max(1, this.clipFrames - 1),
     };
   }

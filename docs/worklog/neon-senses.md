@@ -303,3 +303,24 @@ const vocalAnatomy = new VocalTractAnatomy();
 1. Once `neon-client` lands the feel layer, apply the five Wiring snippets above (plus a thin `AudioWorkletProcessor` wrapper around `VocalTractDSP` so C6 streams live alongside C4 in the audio thread) and do an interactive mouse + headphones tuning pass with the owner.
 2. Pair `PrincipalStrainField` (`strain_wrinkles.js`) with a half-res additive-depth thickness pass in `scene.js` to unlock both collision-safe inward micro-wrinkles (C10) and the toggleable Maxwell Photoelastic Polariscope X-Ray mode (C21).
 3. Wire `BoopMind.bracingIntent` to the server-side C14 `BoopMotor` active-ragdoll muscle controller once M1/M3 muscle `GameEnergy` lands.
+
+---
+
+## 6. Wiring Pass, Issue 8 & Issue 12, and Mac Metal GPU Verification (2026-12-06)
+
+All senses modules (C1 pseudo-haptics, C4 modal synth, C6 vocal tract, C10 strain wrinkles, C13 `BoopMind`, and Paper 01 `skin_waves.js`) are now wired live into the client with HUD switches and verified in Chromium on Metal GPU against both `mock_server.py` and `python -m server --backend toy`.
+
+### Key Engineering Fixes Made During Wiring
+1. **Chromium `AudioWorkletGlobalScope` `TextDecoder` bug caught & fixed:** In real Chromium, `TextDecoder` is not exposed inside `AudioWorkletGlobalScope`, which prevented `modal_synth_worklet.js` from loading. Replaced `new TextDecoder("utf-8")` in `client/src/modal_synth_core.js` with a pure-JS `decodeUtf8()` fallback. Both `boop-modal-synth` and the new `boop-vocal-tract` (`client/src/vocal_tract_worklet.js`) now load cleanly via relative module URLs (`new URL(..., import.meta.url).href`) after user gesture and route through `SoundSynth.mixBus -> compressor -> 0.88 WaveShaper limiter`.
+2. **Board Issue 12 (Pseudo-Haptics JND):** Spaced `PRESET_HAPTIC_PROFILE` monotonically in Young's modulus $E$ order (Jelly 25, Gummy 80, Rubber 200, Dough 400 kPa) by **+30.7% to +36.4%** (>2.3× the 13.4% JND) at 2–20 cm extensions, plus bounded live grab-point stiffness modulation `[0.82, 1.28]`.
+3. **Board Issue 8 (Three Game-Feel Talks):** Added trauma-driven 3D rotational camera shake (`0..1`, `+0.5` hard hit, linear decay `1.35/s`, `shake = trauma^2`, smooth Hermite noise with distinct axis seeds `101/202/303`, rotation-only), tuned hit pause around `~20 ms` scaled with impulse (`16..42 ms`), switched follow easing to time-step-scaled `10%` per 60 Hz frame, added up to `+12 dB` sub-bass boost on hard hits in `ModalSynthDSP`, and measured pointer-to-grab latency (`15.9–25.2 ms p50`, `2` sim frames).
+4. **Skin Waves (`client/src/skin_waves.js`) + Strain Wrinkles (`client/src/strain_wrinkles.js`):** Wired `SkinWaves` with automatic switching between CPU evaluation (`1..4` waves, affine complementary projection, `0.2 ms` browser) and GPU `SKIN_WAVES_GLSL` vertex shader (`>4` active waves), plus collision-safe C10 anisotropic wrinkle shading (`0.2–0.6 ms` browser).
+5. **World-Reset Memory Policy:** `BoopMind.onWorldReset()` clears acute physical shock (`injury`, `dizzy`, `stun`, `flinchTimer`, `sulkTimer`) while retaining episodic tool threats/affinities, episode log, and 70% of learned trust.
+
+### Verification Summary
+- **Node tests:** `76 / 76` passing (`test_protocol_js`, `test_client_state`, `test_face_and_audio`, `test_vfx_and_ui`, `test_feel_layer`, `test_senses`, `test_skin_waves`, `test_senses_wiring`).
+- **Play-sequence WAV (`tests/e2e/out/play_sequence_senses.wav`):** `48 kHz` stereo 16-bit PCM, peak **`-4.09 dBFS`**, RMS **`-20.54 dBFS`** (`0.0940`), hard-slam `<150 Hz` boost **`+34.9 dB`** over light tap, `0` NaN, `0` clipping.
+- **Mac Metal GPU E2E (`tests/e2e/verify_senses_e2e.cjs`, `tests/e2e/out/senses_e2e_report.json`):**
+  - `mock_server`: `0` console errors; both AudioWorklets loaded (`modalStrikesSent=1`, `vocalUpdatesSent=52`, `mindCuesPlayed=1`); frame time BEFORE (Senses OFF) `16.7 / 16.8 ms` (p50/p95) vs AFTER (Senses ON) `16.7 / 16.7 ms`; grab latency `15.9 ms p50 / 25.8 ms p95` (`2` sim frames, `minGain=0.609`).
+  - `real_server` (`python -m server --backend toy`): `0` console errors; both AudioWorklets loaded (`modalStrikesSent=1`, `vocalUpdatesSent=32`); frame time BEFORE `16.7 / 16.8 ms` vs AFTER `16.7 / 16.7 ms` (`wrinkle=0.2 ms`, `skinWave=0.2 ms` CPU); grab latency `25.2 ms p50 / 26.7 ms p95` (`2` sim frames p50 / `3` p95, `minGain=0.429`).
+- **Mind Filmstrip (`tests/e2e/out/filmstrip_mind_story.png`):** 5 close-up panels (`idle` -> `affectionate` -> `flinch` -> `sulk` with averted gaze `[-0.37, -0.29]` -> `forgiving`), plus post-reset blade-fear cower verified (`toolThreat[BLADE]=0.719`).
