@@ -237,8 +237,16 @@ test("the ghost's colour comes from the last result", () => {
 
 test("the card's one line names the cause in plain words", () => {
   assert.match(causeLine({ result: "clear" }), /Cleared/);
-  assert.match(causeLine({ result: "ko", part: "pelvis", why: "crush_launch" }), /launcher: the hips/);
-  assert.match(causeLine({ result: "pop", part: "leg_l", why: "tear" }), /left leg stretched/);
+  assert.equal(causeLine({ result: "ko", part: "pelvis", why: "crush_launch" }), "Too hard: his hips took the launcher's push and knocked him out. Pull less, or wear a chest pad.");
+  assert.equal(causeLine({ result: "ko", part: "head", why: "crush" }), "Too hard: his head took the hit and knocked him out. Pull less, or wear a helmet.");
+  assert.equal(causeLine({ result: "pop", part: "leg_l", why: "tear" }), "Too hard: his left leg stretched too far and popped off. Pull less, or wear kneepads.");
+  assert.equal(causeLine({ result: "pop", part: "arm_r", why: "tear" }), "Too hard: his right arm stretched too far and popped off. Pull less.");
+  // The advice follows the gear that the player owns: a better tier, or only "Pull less." at the top
+  const hips = { result: "ko", part: "pelvis", why: "crush_launch" };
+  const pad = (level) => [{ key: "chestpad", level, top: 2 }, { key: "helmet", level: 0, top: 2 }];
+  assert.equal(causeLine(hips, pad(0)), "Too hard: his hips took the launcher's push and knocked him out. Pull less, or wear a chest pad.");
+  assert.equal(causeLine(hips, pad(1)), "Too hard: his hips took the launcher's push and knocked him out. Pull less, or wear a better chest pad.");
+  assert.equal(causeLine(hips, pad(2)), "Too hard: his hips took the launcher's push and knocked him out. Pull less.");
   const soft = causeLine({ result: "weak", why: "soft", piece: "door", goals: [{ key: "door", force_n: 600, need_n: 1200, hits: 1, met: false }] });
   assert.equal(soft, "Too soft: the door took 50% of what it needs.");
   assert.match(causeLine({ result: "weak", why: "short", piece: "bell", goals: [{ key: "bell", hits: 0 }] }), /did not reach the bell/);

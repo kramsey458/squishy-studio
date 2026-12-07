@@ -931,7 +931,8 @@ open (sky) and the right wall (§2.9 plane 3) is open while the Range is on.
   "on": true, "phase": "tally", "open_x": 1.2, "rig_x": 3.2, "hold": false,
   "objects": [], "best": {"distance_m": 11.4, ...}, "runs": 3,
   "level": 0, "levels_open": 2, "launcher": "sling", "launchers": ["sling", "cannon"],
-  "kit": {"levels": {}, "launch_speed_max_mps": 14.0, "power_mps": {"sling": 14.0, "cannon": 18.0},
+  "kit": {"levels": {}, "tiers": {"sling": 0, "cannon": 1, "helmet": 1, "kneepads": 0, "chestpad": 0},
+          "launch_speed_max_mps": 14.0, "power_mps": {"sling": 14.0, "cannon": 18.0},
           "pull_length_m": 0.5, "gear": {"range_gear_head": 1.6, "range_gear_legs": 1.0, "range_gear_body": 1.0},
           "limits": {"head": 64.0, ...}, "tear_limits": {"leg_l": 3.0, ...}},
   "broken": ["door"], "met": ["door"], "best_goal": {"s1/door": 1031.6},
@@ -948,7 +949,9 @@ open (sky) and the right wall (§2.9 plane 3) is open while the Range is on.
 - `launcher`: the launcher of the next launch; `launchers`: the ones the kit has.
 - `kit`: the kit in real units: each launcher's speed at a full pull, the Sling
   band, the gear factor of each part group, and each part's limit with its gear.
-  `kit.levels` is set only by the test hook `range_kit`.
+  `kit.tiers`: the tier of each kit row that these values match now (the
+  server's KIT is the one home of the tier values); the page draws the gear and
+  the tier marks from it. `kit.levels` is set only by the test hook `range_kit`.
 - `broken`, `met`: this run's goals (piece keys). `best_goal`: the best hit on
   each goal of each stage, `"<stage>/<piece>"`, in N.
 - A `SCENE` comes when the Range turns on or off, when a run starts or ends, and
@@ -1044,7 +1047,7 @@ as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
               "pay_rate": 10, "pay_first": 50, "pay_repeat": 5}, ...],
   "open": 2, "walls_broken": 1, "runs": 4, "last_fail": "weak_sling",
   "next": [{"key": "kneepads", "name": "Kneepads", "tier": "Foam Pads", "kind": "gear", "level": 1,
-            "now": "none", "next": "x1.6", "price": 55.0, "runs": 2, "text": "..."}, ...],
+            "now": "none", "next": "x1.45", "price": 55.0, "runs": 2, "text": "..."}, ...],
   "launcher_pick_from": 3, "material_from": 5, "fill": "air", "fills": [...],
   "last": {"run": 4, "lines": [{"kind": "first", "key": "s1", "text": "Cardboard Door: first clear", "cents": 5000}],
            "total_cents": 5000, "walls_before": 0, "money_cents": 5000},
