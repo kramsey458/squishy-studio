@@ -1351,3 +1351,191 @@ colour) points to the next goal when it is out of the view; no number.
   The file stays outside the repository.
 - Part B (the wide stages) is on hold by the owner's word. None of it
   exists.
+
+## 18. The aim repair, the launcher's look and the buy rows (2026-12-07)
+
+The owner played part A (build web-preview-907fc9af31a7) on stage 1 with
+the sling: "there is no way to shoot him forward in the range only up or
+back", then "or the graphics make it look like its shooting opposite".
+Later: "the slingshot/launcher/whatever device is propelling boop needs a
+better animation and more clear launch/drag animation so its very intuitive
+and obvious how much power/force/direction is being applied". On a run
+card's buy row ("Helmet: Hard Hat / none to x1.6"): "none to 1.6x what the
+heck does this mean??".
+
+### 18.1 The cause, as measured
+
+Real pointer drags (Playwright, 1280x720, the server stand-in) on the base
+9d8e1eb, 15 cases on each launcher (sling on stage 1, cannon on stage 3):
+eight drag directions from the launcher, one drag from Boop, one in open
+space, two at once after a stage loads, three after Again (two of them
+during the hop). The old rule launched against the drag and clamped the
+angle to the launcher's range.
+
+- Each drag with a part to the right or down (right, down, down-right) sent
+  85 deg on the sling and 45 deg on the cannon. Each drag up (up, up-left,
+  up-right) sent 0 deg on the sling and -30 deg on the cannon. Only a drag
+  to the left gave an angle that the player chose. A player who drags
+  toward where Boop must go gets the steepest shot: "only up". The stub
+  pointed against the hand's motion: "looks like its shooting opposite".
+- All 26 cases that launched flew forward (x_max 6.9 to 15.1 m from 2.4 m).
+  "Back" came from a void run: a light pull (0.15 to 0.35) at 85 deg
+  travels less than 2 m (VOID_RUN_M). The phase goes from flight straight to
+  the room with no card, and Boop resets to his standing place 0.80 m
+  behind the launcher. To the player that is a shot backwards.
+- A press during the stage intro only ended the intro (no aim). A press in
+  open space did nothing. Both read as "the control does not work".
+- The screenshot's Boop, standing outside the pouch while the stub showed,
+  was not reproduced: at each release on this build he sat in the seat. It
+  can come from the preview's slower solver (Pyodide), where the hop can
+  still run when the press comes. It is guarded now (18.2).
+
+### 18.2 The repair: he flies along the line of the drag
+
+- `aimFromDrag` (range_logic.js): Boop flies along the line of the drag,
+  always forward. A drag back (to the left) launches against the drag, as a
+  sling does. A drag forward launches along the drag, as a throw does. The
+  two give the same line, so no drag gives a reversed shot. A drag within
+  15 deg of straight down launches up. Then the angle is clamped to the
+  launcher's range.
+- The pull is the drag's length over the launcher's stroke on the screen,
+  so the pouch or the plate stays under the pointer, 1 to 1 (85 px for the
+  sling and 56 px for the cannon at 1280 wide). A forward drag draws the
+  pouch back by the same length, on the launch line.
+- Each press on the canvas in the room phase aims: on Boop, on the launcher
+  or in open space, and in the intro too (the press ends it). A press during
+  the hop seats him at once (`hurryHop`). The fire seats him first
+  (`seatNow`). The right button cancels.
+- The same 30 cases after the repair: each drag goes forward. On the
+  sling, right, down-right, left and up-left send 0 deg, up and down send
+  85 deg, and up-right and down-left send 45 deg. On the cannon the same
+  drags send 0, -30, 0, -30, 45, 45, 45 and 45 deg (its range is -30 to
+  45). Each press aims (in open space and in the intro too). He sits in the
+  seat at each release.
+- A light pull up still makes a void run, with the reset to the standing
+  place and the hop. That is now the player's choice, shown by a short arc
+  of dots, and not the result of a forward drag.
+
+### 18.3 The dots: the stub could lie
+
+The server path (range_world, the stand-in that the page draws), Boop's
+centre at 60 Hz, against the aim's drawing over the first 2.5 m or to the
+floor. 33 launches: the sling at 0, 20, 45, 70 and 85 deg; the cannon (tier
+1 and tier 3) at -30, 0 and 45 deg; each at a pull of 0.3, 0.6 and 1.0.
+
+- The old straight stub. The largest error: 32.6 deg at pull 0.3, 8.5 deg
+  at 0.6, 3.2 deg at 1.0. A light shot drops at once, and a straight line
+  does not show it.
+- The new arc of dots (`aimArc`): the push over the stroke (the plate's
+  spring, s = L(1 - cos wt), with gravity free across the line), then a
+  ballistic arc. The largest error at pull 0.6 and 1.0: 2.2 deg and
+  0.061 m. At pull 0.3: 6.3 deg and 0.169 m.
+- Two light shots (70 and 85 deg at 0.3) pass the top of their arc inside
+  2.5 m. There the angle from the seat flips and the angle metric fails
+  (24 and 108 deg). The dots stay within 0.166 m and 0.09 m of the path.
+- The cannon at -30 deg meets the floor 0.3 to 0.5 m from the seat. The
+  dots stop at the floor, with one dot where he meets it.
+- The test: `tests/e2e/fixtures/range_aim_paths.json` keeps the 33 real
+  paths (written by `tests/server/record_range_aim_paths.py`). The logic
+  test draws the arc for each and holds it to 0.08 m and 2.5 deg at pull 0.6
+  and over, and to 0.2 m at 0.3.
+
+### 18.4 Why the stage looked faded
+
+Not the intro's fade: in the screenshot the sling and Boop show in full
+colour. The backdrop's plywood arch (40 m back, a pale cut-out that the fog
+did not touch) filled a third of the view behind the Cardboard Door stage.
+It read as a faded door, the stage's name. It is now a three-lobed bush in
+a green that the fog takes.
+
+### 18.5 The launcher shows the power and the direction
+
+- The pouch (sling) and the plate (cannon) follow the pointer 1 to 1
+  (18.2). The bands stretch and get thinner (a strap's width goes as the
+  root of rest length over length, from 0.4 to 1.15). The coil compresses.
+- From 80% pull the launcher strains. The band's colour goes from its tier
+  colour toward white-hot, its width flickers by 8%, and it trembles 4 mm
+  across its line at 23 Hz. The coil trembles 6% across. Only the launcher
+  moves: the camera stays still.
+- The direction: an arc of 14 dots (18.3), white with a dark rim, large near
+  him and smaller and fainter to the end. It shows only while the aim can
+  fire.
+- The release (part A, kept): the pouch whips past the fork, the plate
+  punches with a recoil, and Boop's picture does not jump.
+- The ghost of the last pull: 14 small dots in the colour of its result
+  (green a clear, red a knock-out, grey the rest), at half strength, and at
+  18% while the player aims. Small, coloured and faint, so it does not read
+  as the live aim.
+
+### 18.6 The buy rows
+
+The card's sub-line was "none to x1.6". Each row now gives one plain line
+from the data (`next_buys` sends `now_v`, `next_v` and `parts`):
+
+| Row | Price | Line |
+| --- | --- | --- |
+| Sling: Thick Band | $60 | Launches him 22% faster. |
+| Sling: Giant Band | $210 | Launches him 18% faster. |
+| Spring Cannon: Heavy Coil | $115 | Launches him 44% faster. |
+| Spring Cannon: Super Coil | $290 | Launches him 31% faster. |
+| Helmet: Hard Hat | $15 | His head gets 60% tougher. |
+| Helmet: Crash Helmet | $150 | His head gets 50% tougher. |
+| Kneepads: Foam Pads | $55 | His legs get 45% tougher. |
+| Kneepads: Spring Guards | $145 | His legs get 45% tougher. |
+| Chest Pad: Puffy Vest | $80 | His chest and hips get 43% tougher. |
+| Chest Pad: Stunt Armor | $240 | His chest and hips get 68% tougher. |
+
+"Legs", not "knees": the card's knock-out lines say legs. A launcher that
+the player does not have yet gets "A new launcher: N m/s at a full pull."
+A logic test holds the wording (no "none", no "x1.6", a number, the part);
+a server test holds the numbers.
+
+### 18.7 What changed, by file
+
+- Server: only `range_progress.next_buys` (three new keys, PROTOCOL 10.7).
+  No change in range_world.py or room_build.py.
+- range_logic.js: `AIM`, `aimFromDrag`, `aimArc`, `GEAR_PARTS`, `buyLine`,
+  `cardModel` (the detail line).
+- range_mode.js: the pointer handlers (any press aims, the right button
+  cancels), `aimUpdate`, `fire`, `powerNow`, `aimForView`, the ghost's
+  speed, `getState` (`aimDots`), `screenPoints` (`fullPx`).
+- range_view.js: the dots (`arcAt`, `_setDots`, `aimDotsWorld`,
+  `ghostColour`), `setAim`, `setGhost`, `hurryHop`, `seatNow`,
+  `_seatBeats`, the strain in `_placePouch` and `_setCharge`, the bush.
+- Proof 2 gets a "drags" check: real drags from Boop's screen point, back
+  and forward, each checked for the angle sent (1 deg), the pull (0.04),
+  the seat at the release, the dots and their direction (12 deg), and a
+  forward flight. The recorder gets `--clip pulls`.
+
+### 18.8 Results
+
+- Proof 1: ok (server physics unchanged). Each band, each full pull and
+  each stuck check passes. 6 stages in 18 runs, 8.1 min at 27 s a run.
+- Proof 2 at 1280x720: PASS, each check. Errors 0, the seat check passes,
+  0 shakes. The new "drags" check passes 4 of 4: s1 back 20 deg / 0.45,
+  s1 forward 0 deg / 0.5, s1 forward 40 deg / 0.5, s3 back 20 deg / 0.8.
+  Each sends its angle and pull exactly, with Boop in the seat at the
+  release. Each draws 11 dots with a direction of 14.5, -4.7, 36.4 and
+  18.5 deg (the arc's sag at a part pull), and each lands at 11 to 18.6 m.
+- Proof 2 at 1920x1080: FAIL on the camera check only, with 3 shakes. A
+  rerun gave 2 shakes, both on the y axis in the stage 2 hard launch, at a
+  peak acceleration of 579 and 437 m/s^2. Each other check passes,
+  drags 4 of 4. The base 9d8e1eb, run at once after under the same load,
+  fails the same check (1 y shake, in another flight). The load: another
+  session's print check and a test run, on the CPU all through. The
+  stand-in ran at 53.7 to 55.1 snapshots a second, and Boop's place held
+  still in 5% of the flight frames. That is section 17.7's limit, and the
+  repair does not cause it (no camera code changed). Rerun on a quiet
+  machine.
+- The logic tests: 37 of 37 (range_logic), and 43 of 43 with the money
+  tests. The Range server tests: 29 of 29.
+- The recording (`--clip pulls`, 1920x1080, 96 s, with sound, console
+  errors 0): stage 2 with the sling at 55 deg and stage 4 with the cannon at
+  14 deg. Each has a light pull (0.35, back), a middle pull (0.65, pointed
+  forward) and a full pull (1.0, back), all by real drags. Each of the 6
+  sends its angle and pull (1 deg, 0.03). Sound starts: 23 in 96 s, at most
+  3 in one second (budget 6). The file stays outside the repository.
+- Not proved: the screenshot's standing Boop (not reproduced on this
+  build, and guarded). The web preview (Pyodide) was not run here: it
+  loads its packages from the network. No person has played the new aim
+  yet.

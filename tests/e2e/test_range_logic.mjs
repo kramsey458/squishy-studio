@@ -37,7 +37,10 @@ import {
   INTRO,
   LAUNCHER_BACK_M,
   LAUNCHER_FRAC,
+  AIM,
+  aimArc,
   aimFromDrag,
+  buyLine,
   causeLine,
   debrisChunks,
   cardModel,
@@ -381,14 +384,120 @@ test("the intro: a still frame for 1.0 s, a 0.25 s fade, then done; a skip ends 
   assert.equal(introAt(0.2, true).phase, "done");
 });
 
-test("the aim goes against the drag, with the pull from its length", () => {
-  const a = aimFromDrag(-1.0, -1.0, 2.0);
-  assert.ok(Math.abs(a.angleDeg - 45) < 1e-9);
-  assert.ok(Math.abs(a.pull - Math.SQRT2 / 2) < 1e-9);
-  assert.ok(a.ok);
-  assert.equal(aimFromDrag(-9, 0, 2).pull, 1);
-  assert.equal(aimFromDrag(0, 9, 2, [-30, 85]).angleDeg, -30); // a drag up aims down, to the limit
-  assert.equal(aimFromDrag(-0.05, 0, 2).ok, false); // a short pull cancels
+test("the aim: Boop flies along the line of the drag, always forward; the pull is the drag over the stroke", () => {
+  // The real drags of the repair (2026-12-07, docs/worklog/opus-range.md section 18): screen
+  // directions as the page sees them (y up), a drag of 0.3 m on a stroke of 0.45 m
+  const SLING = [0, 85];
+  const CANNON_RANGE = [-30, 45];
+  const d = 0.3;
+  const r = Math.SQRT1_2 * d;
+  const cases = [
+    // [name, dx, dy, sling angle, cannon angle]
+    ["back (left)", -d, 0, 0, 0],
+    ["back and down", -r, -r, 45, 45],
+    ["back and up", -r, r, 0, -30],
+    ["straight down", 0, -d, 85, 45],
+    ["forward (right)", d, 0, 0, 0],
+    ["forward and up", r, r, 45, 45],
+    ["forward and down", r, -r, 0, -30],
+    ["straight up", 0, d, 85, 45],
+    ["down, a little forward", 0.03, -d, 84.3, 45],
+    ["up, a little back", -0.03, d, 84.3, 45],
+  ];
+  for (const [name, dx, dy, s, c] of cases) {
+    const a = aimFromDrag(dx, dy, 0.45, SLING);
+    assert.ok(Math.abs(a.angleDeg - s) < 0.1, `${name}: sling ${a.angleDeg}`);
+    assert.ok(Math.abs(aimFromDrag(dx, dy, 0.45, CANNON_RANGE).angleDeg - c) < 0.1, `${name}: cannon`);
+    // Never back, never down for the sling: he always goes toward the target
+    assert.ok(Math.cos((a.angleDeg * Math.PI) / 180) >= 0, name);
+    assert.equal(a.back, dx < 0, name);
+    assert.ok(Math.abs(a.pull - Math.hypot(dx, dy) / 0.45) < 1e-9, name);
+  }
+  // A forward drag goes forward: the fault of the owner's play (a drag right sent him straight up)
+  assert.equal(aimFromDrag(0.3, 0, 0.45, SLING).angleDeg, 0);
+  // 1 to 1: a drag of the whole stroke is a full pull, further stays full
+  assert.equal(aimFromDrag(-0.45, 0, 0.45, SLING).pull, 1);
+  assert.equal(aimFromDrag(-2, 0, 0.45, SLING).pull, 1);
+  assert.equal(aimFromDrag(-0.03, 0, 0.45, SLING, 0.08).ok, false); // a short pull cancels
+  assert.equal(AIM.upWithinDeg, 15);
+});
+
+test("the aim's dots stay on the real path: the first metres of 33 real launches", () => {
+  // tests/e2e/fixtures/range_aim_paths.json (tests/server/record_range_aim_paths.py): Boop's centre
+  // at 60 Hz from the seat, at the angles of the repair, a light, a middle and a full pull
+  const data = JSON.parse(fs.readFileSync(new URL("./fixtures/range_aim_paths.json", import.meta.url), "utf8"));
+  const distTo = (p, poly) => {
+    let best = Infinity;
+    for (let i = 1; i < poly.length; i++) {
+      const [ax, ay] = poly[i - 1];
+      const [bx, by] = poly[i];
+      const dx = bx - ax;
+      const dy = by - ay;
+      const l2 = dx * dx + dy * dy;
+      const t = l2 > 1e-12 ? Math.max(0, Math.min(1, ((p[0] - ax) * dx + (p[1] - ay) * dy) / l2)) : 0;
+      best = Math.min(best, Math.hypot(p[0] - ax - t * dx, p[1] - ay - t * dy));
+    }
+    return best;
+  };
+  let worstDeg = 0;
+  let worstOff = 0;
+  let checked = 0;
+  for (const f of data.paths) {
+    const floor = f.floor_y + AIM.floorM;
+    const dotsShown = aimArc(f.seat, f.angle_deg, f.speed_mps, f.stroke_m, floor);
+    const fine = [f.seat, ...aimArc(f.seat, f.angle_deg, f.speed_mps, f.stroke_m, floor, { dotM: 0.01, startM: 0, arcM: AIM.arcM + 0.3 })];
+    const reach = dotsShown.length ? Math.hypot(dotsShown.at(-1)[0] - f.seat[0], dotsShown.at(-1)[1] - f.seat[1]) : 0;
+    const tag = `${f.launcher} ${JSON.stringify(f.kit)} ${f.angle_deg} deg pull ${f.pull}`;
+    let peak = -Infinity;
+    for (const c of f.com) {
+      const s = Math.hypot(c[0] - f.seat[0], c[1] - f.seat[1]);
+      if (s > reach || c[1] < floor) break; // the dots end at the floor or at their length
+      peak = Math.max(peak, c[1]);
+      if (s < 0.3) continue;
+      const off = distTo(c, fine);
+      worstOff = Math.max(worstOff, off);
+      assert.ok(off <= (f.pull >= 0.6 ? 0.08 : 0.2), `${tag}: ${off.toFixed(3)} m off the dots at ${s.toFixed(2)} m`);
+      if (c[1] >= peak) {
+        // The direction from the seat, on the rising part (past the top the angle from the seat is no measure)
+        const q = fine.find((m) => Math.hypot(m[0] - f.seat[0], m[1] - f.seat[1]) >= s) || fine.at(-1);
+        const real = (Math.atan2(c[1] - f.seat[1], c[0] - f.seat[0]) * 180) / Math.PI;
+        const drawn = (Math.atan2(q[1] - f.seat[1], q[0] - f.seat[0]) * 180) / Math.PI;
+        const e = Math.abs(real - drawn);
+        if (f.pull >= 0.6) {
+          worstDeg = Math.max(worstDeg, e);
+          assert.ok(e <= 2.5, `${tag}: ${e.toFixed(1)} deg off at ${s.toFixed(2)} m`);
+        }
+      }
+      checked += 1;
+    }
+    // Aimed down, the cannon's dots stop at the floor near the muzzle (he meets it there)
+    if (f.angle_deg < 0) assert.ok(reach < 0.7, `${tag}: the dots reach ${reach.toFixed(2)} m past the floor`);
+    else if (f.pull >= 0.6 && f.angle_deg >= 20) assert.ok(reach >= AIM.arcM - AIM.dotM - 1e-9, `${tag}: only ${reach.toFixed(2)} m of dots`);
+  }
+  assert.ok(checked > 150, `${checked} points checked`);
+  assert.ok(worstDeg <= 2.5 && worstOff <= 0.2, `worst ${worstDeg} deg, ${worstOff} m`);
+});
+
+test("the buy rows say what he gets in plain words: no 'none', no 'x1.6'", () => {
+  const rows = [
+    [{ kind: "gear", key: "helmet", now_v: 1.0, next_v: 1.6 }, "His head gets 60% tougher."],
+    [{ kind: "gear", key: "helmet", now_v: 1.6, next_v: 2.4 }, "His head gets 50% tougher."],
+    [{ kind: "gear", key: "chestpad", now_v: 1.0, next_v: 1.43 }, "His chest and hips get 43% tougher."],
+    [{ kind: "gear", key: "kneepads", now_v: 1.45, next_v: 2.1 }, "His legs get 45% tougher."],
+    [{ kind: "launcher", key: "sling", now_v: 18, next_v: 22 }, "Launches him 22% faster."],
+    [{ kind: "launcher", key: "cannon", now_v: 26, next_v: 34 }, "Launches him 31% faster."],
+    [{ kind: "launcher", key: "cannon", now_v: 0, next_v: 18 }, "A new launcher: 18 m/s at a full pull."],
+  ];
+  for (const [o, want] of rows) {
+    const line = buyLine(o);
+    assert.equal(line, want);
+    assert.ok(!/none|x\d/.test(line), line);
+  }
+  // The card shows it under each buy's name
+  const eco = { next: [{ key: "helmet", name: "Helmet", tier: "Hard Hat", kind: "gear", now: "none", next: "x1.6", now_v: 1, next_v: 1.6, price: 15 }] };
+  const m = cardModel({ run: { result: "weak", why: "short", goals: [] }, eco, last: {}, moneyCents: 0, levelIdx: 0, levelsOpen: 1, levelCount: 6 });
+  assert.equal(m.buys[0].label, "Helmet: Hard Hat");
+  assert.equal(m.buys[0].detail, "His head gets 60% tougher.");
 });
 
 test("warmth from 50 percent of the limit, sparks on gear from 75 percent", () => {

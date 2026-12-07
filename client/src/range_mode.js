@@ -5,7 +5,11 @@
  *   toys, the orbit and the zoom of the room do not act.
  * - A stage opens on a still frame of its whole rig for 1.0 s, then a 0.25 s cross-fade to the
  *   still launcher view. A click or a key skips it. Tab (held) shows the whole rig.
- * - Aim: drag back from the launcher (or Boop) and let go to fire. A right click cancels.
+ * - Aim: press anywhere on the play space and drag; let go to fire. Boop flies along the line of
+ *   the drag, always forward: drag back as a sling, or drag toward where he should go. The press
+ *   seats him in the launcher at once (also in the stage intro, which it skips). The pouch or the
+ *   plate follows the pointer 1 to 1, and an arc of dots shows his true first metres. A right
+ *   click cancels.
  * - In the air: hold the left button or Space to spread, let go to tuck.
  * - The run card: one line, the pay with up to two one-click buys, Again (Space or R) or Next
  *   (Space or Enter after a clear).
@@ -25,7 +29,6 @@ import { mountMoneyPill, mountMotes, mountSideLog } from "./range_money.js";
 import { RangeView } from "./range_view.js";
 import { RangeSound } from "./range_sound.js";
 import {
-  AIM,
   FOLLOW,
   RangeContactGate,
   ScrollCamera,
@@ -688,7 +691,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       s.lastRunId = r.last_run.id;
       s.lastRun = r.last_run;
       const l = r.last_run.launch || {};
-      s.ghost = { angleDeg: Number(l.angle_deg) || 30, pull: Number(l.pull) || 0, result: r.last_run.result };
+      s.ghost = {
+        angleDeg: Number(l.angle_deg) || 30,
+        pull: Number(l.pull) || 0,
+        speed: Number(l.speed_mps) || 0,
+        launcher: r.last_run.launcher || l.launcher || s.launcher,
+        result: r.last_run.result,
+      };
       if (r.last_run.result === "clear") sound.clear();
       payRun(r.last_run);
       for (const cb of runEndListeners) {
@@ -913,32 +922,32 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     return view.bodyM ? applyMatrix(view.bodyM, s.com) : s.com.slice();
   }
 
-  /** A press near the launcher or Boop starts the aim. */
-  function nearLauncher(cx, cy) {
-    const f = frames();
-    if (!f) return false;
-    const pxPerM = (canvas.clientWidth || window.innerWidth) / f.launcher.w;
-    const lp = view.launchAt || [s.rigX, rigY()];
-    const a = screenOf(lp[0], lp[1] + 0.3);
-    const dc = drawnCom();
-    const b = screenOf(dc[0], dc[1]);
-    const r = Math.max(56, AIM.grabRadiusM * pxPerM);
-    return Math.hypot(cx - a.x, cy - a.y) <= r || Math.hypot(cx - b.x, cy - b.y) <= r;
+  /** The launcher's top speed now (m/s): SCENE.range.kit.power_mps. */
+  function powerNow() {
+    return Number(s.kit?.power_mps?.[s.launcher]) || 18;
+  }
+
+  /** The live aim for the view: the pull, the angle, the drag's side and the launch speed. */
+  function aimForView(a) {
+    return { pull: a.pull, angleDeg: a.angleDeg, back: a.back, ok: a.ok, speed: a.pull * powerNow() };
   }
 
   function aimUpdate(ev) {
     const f = frames();
     if (!f || !s.aim) return;
+    // Metres per CSS px at Boop's plane: the launcher view's width over the canvas
     const mPerPx = f.launcher.w / Math.max(1, canvas.clientWidth || window.innerWidth);
     const dx = (ev.clientX - s.aim.x0) * mPerPx;
     const dy = -(ev.clientY - s.aim.y0) * mPerPx;
     // Each launcher's own aim range (the sling lobs from 0 to 85 deg, the cannon fires from -30 to 45)
     const rng = s.hello?.angle_deg_by_launcher?.[s.launcher] || s.hello?.angle_deg || [-30, 85];
-    const a = aimFromDrag(dx, dy, AIM.dragFullFrac * f.launcher.w, rng, Number(s.hello?.pull_min) || 0.08);
+    // 1 to 1: a drag of the launcher's whole stroke is a full pull (the pouch or the plate follows the pointer)
+    const a = aimFromDrag(dx, dy, view.drawM(s.launcher), rng, Number(s.hello?.pull_min) || 0.08);
     s.aim.pull = a.pull;
     s.aim.angleDeg = a.angleDeg;
     s.aim.ok = a.ok;
-    view.setAim(a.ok ? a : { pull: a.pull, angleDeg: a.angleDeg });
+    s.aim.back = a.back;
+    view.setAim(aimForView(a));
   }
 
   function cancelAim() {
@@ -953,6 +962,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   }
 
   function fire(pull, angleDeg) {
+    // He leaves from the seat that the server starts the launch from: a release before the hop has
+    // ended seats him now (no fire from where he stands)
+    view.seatNow();
     const a = (angleDeg * Math.PI) / 180;
     s.restAngle = angleDeg;
     s.restAngles[`${s.level}|${s.launcher}`] = angleDeg;
@@ -973,25 +985,28 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       ev.stopPropagation();
       ev.preventDefault();
       if (!drawer.hidden) drawer.hidden = true;
-      if (s.intro && skipIntro()) return;
       if (ev.button === 2) {
         cancelAim();
         return;
       }
       if (ev.button !== 0) return;
-      if (s.phase === "room" && !s.aim && nearLauncher(ev.clientX, ev.clientY)) {
+      // The stage intro: a press skips it and aims at once (the drag is relative: the cut to the
+      // launcher view under the pointer does not move the aim)
+      if (s.intro) skipIntro();
+      if (s.phase === "room" && !s.aim) {
+        // The grab seats him: a hop not begun or under way ends within 0.1 s
         if (s.hopPending) {
           view.startHop(true);
           s.hopPending = null;
         }
         view.hurryHop();
-        s.aim = { id: ev.pointerId, x0: ev.clientX, y0: ev.clientY, pull: 0, angleDeg: s.restAngle, ok: false };
+        s.aim = { id: ev.pointerId, x0: ev.clientX, y0: ev.clientY, pull: 0, angleDeg: s.restAngle, ok: false, back: false };
         try {
           canvas.setPointerCapture?.(ev.pointerId);
         } catch {
           // fine without capture
         }
-        view.setAim({ pull: 0, angleDeg: s.restAngle });
+        view.setAim({ pull: 0, angleDeg: s.restAngle, back: false, ok: false, speed: 0 });
       } else if (s.phase === "flight") {
         setHold(true);
       }
@@ -1198,6 +1213,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       boopScalePx: boopScalePx(),
       ax: cam.ax, // the follow's own acceleration (m/s^2): proof 2 bounds it
       ay: cam.ay,
+      com: [s.com[0], s.com[1]], // Boop's centre (proof 2: each drag sends him forward)
     });
   }
 
@@ -1281,8 +1297,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         hold: s.hold,
         aim: s.aim ? { pull: s.aim.pull, angleDeg: s.aim.angleDeg, ok: s.aim.ok } : null,
         ghost: s.ghost
-          ? { ...s.ghost, kind: ghostKind(s.ghost.result), visible: view.ghost.visible, colour: view.ghost.userData.shaft.material.color.getHex() }
+          ? { ...s.ghost, kind: ghostKind(s.ghost.result), visible: view.ghost.visible, colour: view.ghostColour() }
           : null,
+        aimDots: view.aimDotsWorld(), // the live aim's arc (world x, y), [] when no aim shows
         gear: gearLevels(),
         launcherTier: { ...view.launcherTier },
         gearShown: {
@@ -1321,11 +1338,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (s.intro) skipIntro();
       return fire(pull, angleDeg);
     },
-    /** Test hook: the launcher's and Boop's place on the screen (CSS px). */
+    /** Test hook: the launcher's and Boop's place on the screen (CSS px), and a full pull's drag in CSS px. */
     screenPoints() {
       const lp = view.launchAt || [s.rigX, rigY()];
       const dc = drawnCom();
-      return { launcher: screenOf(lp[0], lp[1] + 0.3), boop: screenOf(dc[0], dc[1]) };
+      const f = frames();
+      const pxPerM = f ? (canvas.clientWidth || window.innerWidth) / f.launcher.w : 0;
+      return { launcher: screenOf(lp[0], lp[1] + 0.3), boop: screenOf(dc[0], dc[1]), fullPx: view.drawM(s.launcher) * pxPerM };
     },
     startSampling() {
       s.samples = [];

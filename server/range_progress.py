@@ -198,6 +198,10 @@ def next_buys(
                 "level": lv + 1,
                 "now": format_value(key, kit_value(key, lv)),
                 "next": format_value(key, float(row["tiers"][lv + 1][0])),
+                # The numbers of the card's plain line (client/src/range_logic.js buyLine)
+                "now_v": kit_value(key, lv),
+                "next_v": float(row["tiers"][lv + 1][0]),
+                "parts": list(row.get("parts", ())),
                 "price": price,
                 "runs": runs,
                 "text": row["text"],

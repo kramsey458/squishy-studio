@@ -157,14 +157,29 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   body: the part warms from 50 to 100 percent of its limit, and the gear
   sparks from 75 percent. The barrier carries its need and the best hit as a
   bar painted on itself.
-- **The ghost of the last pull:** a faint stub of the last launch stays at
-  the launcher, 1.5 m long. Grey means that it was too soft. Red means that
-  it ended in a knock-out or a limb pop. It gives the player a reference to
-  calibrate against, with no number.
+- **The aim (2026-12-07, after the owner's play):** Boop flies along the line
+  of the drag, always forward. A drag back (to the left) shoots against it,
+  as a sling. A drag forward points where he goes. A drag within 15 deg of
+  the vertical shoots up. The pouch or the cannon's plate follows the pointer
+  1 to 1 up to its stroke (a drag of the whole stroke is a full pull), so
+  the power shows on the launcher: the sling's bands stretch and thin, the
+  pouch with Boop travels back, the cannon's coil compresses. From 80
+  percent of a full pull the bands warm toward red and tremble (the bands
+  and the coil only: never Boop, the frame or the camera). An arc of white
+  dots with a dark rim shows the true first 2.5 m of his path (the push,
+  then the ballistic arc; it ends where he meets the floor): within 2.2 deg
+  and 0.06 m of the real path at a pull of 0.6 or more.
+- **The ghost of the last pull:** the arc of the last launch, in small
+  plain dots, faint (fainter still while a live aim shows). Grey means that
+  it was too soft. Red means that it ended in a knock-out or a limb pop.
+  Green means a clear. It gives the player a reference to calibrate
+  against, with no number.
 - **The launch, in four beats** (2026-12-07). (1) *Seat:* at the launcher
   Boop crouches, hops and lands in the launcher (0.5 s, 0.3 s on Again): he
   sits in the Sling's pouch, or lies head first in the Spring Cannon's
-  trough. A click hurries the hop. (2) *Pull:* the pouch, or the cannon's
+  trough. A press seats him (the hop ends within 0.1 s), and a release
+  before the hop has ended seats him at once: no launch from where he
+  stands. (2) *Pull:* the pouch, or the cannon's
   plate on its spring, draws him back along the aim. His body squashes along
   the pull and leans into it, and his face braces. (3) *Release:* the server
   starts the launch from that same seat, so there is no jump. The plate's
@@ -219,8 +234,9 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   the goal that he hit last. The posts' height ticks and the lane's 1 m
   boards show a high lob's height and a fast flight's speed, with no
   numbers.
-- **Controls:** drag on the launcher and release to fire. A right click
-  cancels. Hold the left mouse button or Space to spread, release to tuck.
+- **Controls:** press anywhere on the play space, drag, and release to
+  fire (the aim above). A press in the stage intro skips it and aims. A
+  right click cancels. Hold the left mouse button or Space to spread, release to tuck.
   Keys 1 and 2 or a small icon pick the launcher, from stage 3. Four colour
   swatches pick the material, from stage 5. Space, Enter or R is "Again" or
   "Next" on the run card.
