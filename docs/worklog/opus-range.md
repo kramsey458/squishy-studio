@@ -743,10 +743,11 @@ blue and rings on its stem; rings on the Cannon), so a launcher buy shows at
 the next launch too. The recording showed a third: the too hard lob of stage 2
 (Sling 3 at 82 deg) climbs about 30 m, and the follow, held to the rig's top,
 lost Boop for seconds. Boop now comes first: the follow's target keeps him
-0.8 m inside the right and top edges, also past the rig (`FOLLOW.keepM`), and
-after each damped step a hard limit keeps his centre 0.4 m inside every edge
-(`FollowCamera.keepInside`): the damped follow alone lagged the 26 m/s lob at
-its start and at its landing. The limit moves with Boop, in his direction, so
+0.8 m inside the right edge and 1.4 m under the top edge, also past the rig
+(`FOLLOW.keepM`, `keepTopM`), and after each damped step a hard limit keeps his
+centre 0.4 m inside the edges and 1.0 m under the top, below the stage strip
+(`FollowCamera.keepInside`, never under the floor frame): the damped follow
+alone lagged the 26 m/s lob at its start and at its landing. The limit moves with Boop, in his direction, so
 it adds no shake. Proof 2 checks his centre on the screen in every flight
 sample.
 

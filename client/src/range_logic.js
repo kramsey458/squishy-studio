@@ -19,8 +19,10 @@ export const FOLLOW = Object.freeze({
   aimFracX: 0.4, // Boop sits at this part of the view width from the left when the camera follows
   topFrac: 0.68, // the camera rises when Boop goes above this part of the view height
   floorMarginM: 0.35, // the floor sits this far above the bottom of the view
-  keepM: 0.8, // Boop stays at least this far inside the right and top edges, also past the rig
+  keepM: 0.8, // Boop stays at least this far inside the right edge, also past the rig
+  keepTopM: 1.4, // and this far under the top edge (the stage strip covers the top 96 px)
   insideM: 0.4, // a hard limit after the damped step: Boop's centre never comes nearer an edge
+  insideTopM: 1.0, // the hard limit at the top: under the stage strip (0.72 m at 720p) with Boop's half height
 });
 export const AIM = Object.freeze({
   dragFullFrac: 0.22, // a drag of this part of the view width is a full pull
@@ -100,7 +102,7 @@ export function stepDamped(x, v, target, omega, dt) {
  * bottom until Boop climbs above FOLLOW.topFrac of the height, then the view rises with him. The
  * centre stays between the launcher view (``home``) and the rig's right end, and between the
  * floor and the rig's top, but Boop comes first: a launch over the rig's top or past its end
- * keeps him FOLLOW.keepM inside the view.
+ * keeps him FOLLOW.keepM inside the right edge and FOLLOW.keepTopM under the top edge.
  */
 export function followTarget(com, home, box) {
   const w = home.w;
@@ -112,7 +114,7 @@ export function followTarget(com, home, box) {
   cx = clamp(cx, home.cx, Math.max(home.cx, box.x1 + 0.5 - 0.5 * w));
   cy = clamp(cy, floorCy, Math.max(floorCy, box.y1 + 0.6 - 0.5 * h));
   cx = Math.max(cx, com[0] - 0.5 * w + FOLLOW.keepM);
-  cy = Math.max(cy, com[1] - 0.5 * h + FOLLOW.keepM);
+  cy = Math.max(cy, com[1] - 0.5 * h + FOLLOW.keepTopM);
   return [cx, cy];
 }
 
@@ -145,16 +147,17 @@ export class FollowCamera {
 
   /**
    * After the damped step: move the centre just enough that the point (Boop's centre) is ``m``
-   * inside each edge. The damped follow lags a very fast launch or fall; this keeps Boop on the
+   * inside each edge (``mTop`` at the top, under the stage strip). The damped follow lags a very fast launch or fall; this keeps Boop on the
    * screen. It moves with Boop, in his direction, so it adds no shake. It never takes the centre
    * below ``minCy`` (the floor frame: Boop on the floor shows there, also when he lands flat).
    */
-  keepInside(px, py, minCy = -Infinity, m = FOLLOW.insideM) {
+  keepInside(px, py, minCy = -Infinity, m = FOLLOW.insideM, mTop = FOLLOW.insideTopM) {
     const hx = 0.5 * this.w - m;
     const hy = 0.5 * this.h - m;
+    const ht = 0.5 * this.h - mTop;
     if (px > this.cx + hx) this.cx = px - hx;
     else if (px < this.cx - hx) this.cx = px + hx;
-    if (py > this.cy + hy) this.cy = py - hy;
+    if (py > this.cy + ht) this.cy = py - ht;
     else if (py < this.cy - hy) this.cy = Math.max(py + hy, Math.min(this.cy, minCy));
   }
 

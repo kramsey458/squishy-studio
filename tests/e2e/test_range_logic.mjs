@@ -95,7 +95,7 @@ test("Boop comes first: over the rig's top or past its end he stays inside the v
   ]) {
     const [cx, cy] = followTarget(com, f.launcher, f.box);
     assert.ok(com[0] <= cx + f.launcher.w / 2 - FOLLOW.keepM + 1e-9);
-    assert.ok(com[1] <= cy + f.launcher.h / 2 - FOLLOW.keepM + 1e-9);
+    assert.ok(com[1] <= cy + f.launcher.h / 2 - FOLLOW.keepTopM + 1e-9);
   }
 });
 
@@ -118,7 +118,8 @@ test("a fast lob stays on the screen: the hard limit after the damped step", () 
     cam.keepInside(x, y, f.launcher.cy);
     assert.ok(Math.abs(x - cam.cx) <= cam.w / 2 - FOLLOW.insideM + 1e-9);
     // (the last step goes under the floor's level: the floor frame holds there)
-    if (y > 0.1) assert.ok(Math.abs(y - cam.cy) <= cam.h / 2 - FOLLOW.insideM + 1e-9);
+    if (y > 0.1) assert.ok(y - cam.cy >= -(cam.h / 2 - FOLLOW.insideM) - 1e-9);
+    assert.ok(y - cam.cy <= cam.h / 2 - FOLLOW.insideTopM + 1e-9); // under the stage strip
   }
 });
 

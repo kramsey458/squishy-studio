@@ -14,8 +14,8 @@ Checks (each one PASS or FAIL in the report):
   errors      0 console errors and 0 page errors in the whole session
   frames      the page's frame rate in flight, and the stand-in's snapshot rate (60 a second)
   boop_size   Boop 48 px tall or more in flight, at the camera's scale (his standing height
-              times the screen's pixels per metre at his place), and his centre on the screen
-              in every flight sample; the smallest box of his surface in flight is reported
+              times the screen's pixels per metre at his place), and his centre on the screen,
+              under the top bar and the strip, in every flight sample; the smallest box of his surface in flight is reported
               too (he curls up)
   no_text     no visible text over the play space (below the top bar and the Range strip)
               while Boop stands at the launcher, in the intro and in flight
@@ -92,6 +92,16 @@ TEXT_CHECK_JS = r"""
   }
   // The phase in the same read: the run card shows only in the tally, where it is allowed
   return { top, out, phase: window.__squishyRange.getState().phase };
+}
+"""
+
+# Boop's centre on the screen, the canvas size, and the bottom of the top bar and the strip.
+IN_VIEW_JS = r"""
+() => {
+  const tops = [document.querySelector("header.hud-top"), document.querySelector(".rg-strip")]
+    .filter((e) => e && e.getClientRects().length)
+    .map((e) => e.getBoundingClientRect().bottom);
+  return [window.__squishyRange.screenPoints().boop, innerWidth, innerHeight, tops.length ? Math.max(...tops) : 0];
 }
 """
 
@@ -209,9 +219,9 @@ class Proof:
             if s["phase"] == "flight":
                 self.flight_scale_px.append(s["boopScalePx"])
                 self.flight_box_px.append(s["boopPx"])
-                b = self.pg.evaluate("() => [window.__squishyRange.screenPoints().boop, innerWidth, innerHeight]")
+                b = self.pg.evaluate(IN_VIEW_JS)
                 self.in_view_checks += 1
-                if not (0 <= b[0]["x"] <= b[1] and 0 <= b[0]["y"] <= b[2]):
+                if not (0 <= b[0]["x"] <= b[1] and b[3] <= b[0]["y"] <= b[2]):
                     self.out_of_view.append({"where": where, "x": round(b[0]["x"]), "y": round(b[0]["y"])})
                 self.text_check(f"{where} flight")
                 if shots < 2 and time.monotonic() - t0 > 0.3 + 0.6 * shots:
