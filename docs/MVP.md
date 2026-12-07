@@ -1,7 +1,7 @@
 # The MVP: one loop that is fun
 
-Status: draft 6 of 2026-12-07, after big dawg's review and the owner's
-decision that the play room pays no money. This page is the plan of record
+Status: draft 7 of 2026-12-07. It has big dawg's review, the owner's decision
+that the play room pays no money, and the owner's core identity of the Range. This page is the plan of record
 until the MVP is live. `docs/ROADMAP.md` is the long view; where the two
 disagree, this page wins.
 
@@ -40,13 +40,67 @@ progress".
 | Feature | What it is | Its job |
 |---|---|---|
 | **The play room** | the room as it is now: Boop, the Hand, the tools, the props, the materials | free play with the body: vibes, experiments and the limits of the system. It pays no money and has no ranks, goals, shop or money display |
-| **The Range** | the right wall opens: launch, fly, land, break a wall, go farther | the game: runs, upgrades, walls. It carries all pay and all progress |
+| **The Range** | the right wall opens on levels: launch Boop from a start to hit a target or to break a barrier with enough force, and keep him whole | the game: levels, the shop, gear and power. It carries all pay and all progress |
 
 They are one world with one Boop and one door between them (the right wall).
 The wallet lives on the Range. What the player buys or unlocks there works in
 the room too. Every tool, prop and material of the room is free from the
 start. The MVP has
 these two features and no third one.
+
+## The Range: its core identity
+
+The owner's words, 2026-12-07, recorded in full. This is the identity of the
+Range. Where another part of the plan disagrees, this section wins.
+
+> "range game like where you try to laucnh boop from a starting point via a
+> few mechanisms (player can choose) and the goal is to hit a target/break
+> through a barrier with enough force without killing boop or dismembering
+> him. can buy items like helmet, kneepads, etc to improve boops durability
+> so he can withstand a higher force threshold. player skill and fun element
+> when trying to optimize strategy to launch boop and hit level goal. too
+> hard and he just dies. too weak and you dont reach the target. like the
+> game learn to fly. player needs to calibrate force and physics used for
+> boop to reach stated goal for level. range will have custom tailored
+> levels where you have to launch boop to a variety of increasingly
+> difficult targets while using the shop and money mechanic for player
+> progression and power growth."
+
+The same thing as rules:
+
+1. **Levels.** The Range is a row of levels made by hand, each harder than
+   the last. A level has a start, a stated goal and a layout.
+2. **The goal.** Hit a target, or break through a barrier. A barrier breaks
+   at a force in newtons. The level states it.
+3. **The launch.** The player picks one of a few launch mechanisms and sets
+   it (pull, angle, power). In the air the body still acts: spread, tuck,
+   which part hits first.
+4. **The window.** Too weak: Boop does not reach the target or does not
+   break the barrier. Too hard: Boop dies or loses a limb. The run counts
+   only if the goal is met and Boop is whole. The skill is to calibrate the
+   force and the physics into that window.
+5. **Durability.** Each body part takes a peak force up to a limit. Gear from
+   the shop (a helmet, kneepads and more) raises the limit of the part that
+   it covers. More durability lets Boop hit harder, so harder barriers open.
+6. **Money and the shop.** A cleared level pays. The money buys gear
+   (durability) and power (stronger and new mechanisms). This is the
+   progression: power growth against harder levels.
+7. **The model** is the classic launch game that the owner named: short
+   runs, an instant retry, a buy that shows on the next run. Only ideas
+   carry over, never names, art, text or tables.
+
+The orchestrator's readings (the owner can change each one):
+
+- A failed run costs nothing but the run: the retry is instant and a buy is
+  never taken away.
+- "Dies" is a knock-out in Boop's own style, with no gore. A lost limb pops
+  off and is back on the next run.
+- The goal's need and Boop's limit show as meters on the barrier and at the
+  edge of the screen, never as text over the play space.
+- Distance for its own sake is no longer the goal. It can come back later as
+  an endless level.
+- Gear is worn on the body, so the wardrobe of lane 4 and the gear of the
+  shop are one system in the end.
 
 ## What the MVP is
 
@@ -56,7 +110,7 @@ minutes and wants one more run. Stand-in physics, labelled as such.
 | # | Part | State |
 |---|---|---|
 | 1 | The room: Hand (grab, throw), Slap, Nail and stretch, three props with a slingshot throw, four materials, a body that gets up again | live |
-| 2 | The Range, slice 1: slingshot launch that stretches the body, spread to glide and tuck to dive, bounces and skips, walls 1 to 3 that break at a force in newtons, three upgrade ladders (sling, skin, bounce), a run card of three items (distance and best, the pay with the next buy as one tap, "Again") | in build |
+| 2 | The Range, slice 1: the first levels made by hand (targets and barriers with a stated force), two launch mechanisms to pick from (the slingshot and one more), spread and tuck in the air, a durability limit for each body part with a knock-out or a lost limb above it, first gear (helmet, kneepads and one more), a power ladder, a run card of three items (the result against the goal, the pay with the next buy as one tap, "Again") | in build, redirected from the distance game |
 | 3 | One wallet, on the Range only. The next buy is one tap on the run card. The room pays nothing and shows no money | in build |
 | 4 | A clean screen: no text and no numbers over the play space | in build |
 | 5 | A clean sound: crisp, tied to contact, with a budget against spam | in build |
@@ -73,9 +127,11 @@ quiet money display (motes to the pill, a log at the side) moves to the Range.
 
 ## Done means
 
-1. A scripted new player on the Range: the next buy is never more than 3 runs
-   away, each buy shows on the next run (a longer flight or a harder hit),
-   and 3 walls break in about 10 minutes.
+1. A scripted new player on the Range: clears the first levels in about 10
+   minutes, the next buy is never more than 3 runs away, and each buy shows
+   on the next run (a harder hit that Boop survives, or a stronger launch).
+   On each level a launch that is too weak fails the goal, and a launch that
+   is too hard knocks Boop out or costs a limb. Both are tested.
 2. The page loads with 0 console errors at 390x844, 844x390 and 1280x720, and
    holds 60 frames a second on the stand-in.
 3. The tests pass on a clean export.
@@ -93,8 +149,8 @@ Recorded where it was measured, and parked. No session works on these now.
   stretch on a phone, Boop's size percent on an upright phone.
 - Wording polish from blind readers, stills, reels, Safari and Firefox runs by
   script.
-- The Range after slice 1: walls 4 to 9, puff, fills, pads, vents, long sling,
-  self-sling, build slots, feats, a full shop, trials, the end.
+- The Range after slice 1: more levels, more mechanisms, more gear, a full
+  shop, an endless distance level, puff, fills, pads, vents, feats, trials.
 - More feats, more goals, more tools, more toys.
 - The experimental views (behind Boop, Boop's eyes).
 - The face, the mind, the voice, muscles, tearing as a milestone.
@@ -145,7 +201,7 @@ The Range is half of the essence, so it waits for nothing.
 
 ## After the MVP (candidates, in this order unless the owner's notes say otherwise)
 
-1. The Range, slice 2: walls 4 to 6 with their new verbs, then the rest.
+1. The Range, slice 2: the next levels, mechanisms and gear.
 2. The real solver under the game (M1), and the Range on it.
 3. The owner's phone and Safari, checked by script.
 4. Everything in "Not in the MVP".
