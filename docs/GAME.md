@@ -427,9 +427,9 @@ act), seeds 8 and 9, 30 min each. Tools: §10.8.
 | R4 rooms (1.3 × 1.8, 1.8 × 1.5, 2.4 × 1.5 m) | progressor 10 min passed (2.6 % from the mean); progressor 1 min failed (5.3 %); varied 1 min failed (11.9 %); varied 10 min failed (13.6 %). Cause: a drag throw in the narrow room is shorter, so Boop flies slower. Fix to decide: scale the drag throw with the room width (a change of feel on the phone) |
 | R5 fair and kind | passed: 10 min idle $0.00; Sandbox $0.00; each anti-exploit test passes |
 | R6 save | passed: today's save loads with no loss (test); export then import gives the same state (test) |
-| R7 screen | passed on the build before the last tuning (ramp-hud3): no touch target under 44 px at 390 × 844 and 844 × 390, bars as at the base (140, 85, 120 px), no console error, the camera unchanged |
+| R7 screen | passed on the final build (ramp-hud4): no touch target under 44 px at 390 × 844 and 844 × 390, bars as at the base (140, 85, 120 px), no console error, the camera unchanged |
 | R8 suites | passed: `pytest tests/server` 150 passed, 1 skipped (soak deselected); `node --test tests/e2e/*.mjs` 147 of 148, the one failure is the known codec test. Under heavy CPU load the replay tests can fail on the base commit too (work log) |
-| R9 screenshots | `out/ramp_shots/` (not in git), from ramp-hud3 |
+| R9 screenshots | `out/ramp_shots/` (not in git), from ramp-hud4 |
 
 The first 3 minutes (seed 8): a stretch star at 1.6 s, the first goal at
 2.1 s, rank 1 at 19 s, the bowling ball at 20 s, a goal every 10 to 20 s,
