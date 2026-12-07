@@ -51,6 +51,7 @@ from .range_world import (
     PROP_MASS_MAX_KG,
     PROP_SPEED_MAX_MPS,
     RANGE_COMMANDS,
+    RANGE_RELATIVE_FROM_M,
     RangeWorld,
 )
 from .protocol import (
@@ -3917,7 +3918,7 @@ class ToyBackend(PhysicsBackend):
         v_mark = self._range.internal_begin(body, vel, grabbed)  # the Range: internal forces sum to zero
         # 4. Second-order 11-cluster viscoelastic shape matching + volume-preserving bulge + joint skeleton
         prev_centers = body.cluster_centers
-        if self._range.on:
+        if self._range.on and abs(float(pos[0, 0])) > RANGE_RELATIVE_FROM_M:
             # Sums relative to one point of the body, so that float32 stays exact far from the origin
             # (the Range). Identical maths: each column block of WQ_flat sums to zero.
             x_ref = pos[0].copy()

@@ -26,10 +26,14 @@ The air model (one honest model, its constants and sources in
 
     That is a pressure p = 1/2 rho |v|^2 C_max cos(phi) on each face that
     meets the air (the "sine law" of inclined flat plates), and nothing on the
-    lee side. The force of a triangle goes in equal parts to its 3 vertices.
-    In still air each triangle's force opposes its own motion
-    (F_t . v_t <= 0), so the air never adds energy. Drag is the part of the
-    total force against the motion, lift the part across it.
+    lee side or in the shadow of a face nearer the oncoming air (a depth
+    buffer seen from the flow). The velocity of a triangle comes from the 11
+    shape-matching clusters (v_t = A v_k), and its force goes back to them by
+    the same weights (F_k = A^T F_t); each cluster spreads its force over its
+    vertices by mass. So the power of the air on the body is
+    sum_t F_t . v_t <= 0 exactly: the air never adds energy, and the thin skin
+    is never pushed in alone. Drag is the part of the total force against the
+    motion, lift the part across it.
 
     rho   = 1.225 kg/m^3  (ISA sea level, 15 C)
     C_max = 1.17          (square flat plate normal to the flow, Hoerner,
@@ -58,7 +62,8 @@ SHADOW_CELL_M = 0.025  # cell of the depth buffer seen from the oncoming air (su
 SHADOW_DEPTH_M = 0.03  # a face this far behind the front face of its cell is in its shadow
 
 # Limits of the CPU stand-in (HELLO.limits, measured by tests/server/measure_range.py G4)
-BODY_SPEED_MAX_MPS = 45.0  # the fastest whole-body speed that passes the stand-in gates
+RANGE_RELATIVE_FROM_M = 64.0  # m: beyond this the cluster sums are relative to one vertex (float32 precision)
+BODY_SPEED_MAX_MPS = 40.0  # the fastest whole-body speed that passes G4 (45 m/s into the floor leaves 25 tets flipped)
 VERTEX_SPEED_LIMIT_MPS = 60.0  # safety clamp per vertex (spin adds to the body speed)
 ROLLBACK_SPEED_MPS = 80.0  # a vertex faster than this is a runaway (rollback cause 3)
 PROP_SPEED_MAX_MPS = 32.0  # the charged throw's cap (server/prop_throw.py)
@@ -240,6 +245,7 @@ class RangeWorld:
         self.max_split = 1
         self._w_com32: np.ndarray | None = None
         self.muscle_work_j = 0.0  # positive work of the flight pose so far (tests read it)
+        self.pose_enabled = True  # False: a passive Boop with no flight pose (measurements of the physics alone)
         self._air_tick = 0
         self._air_fresh = False
         self._wm_rows: dict[int, np.ndarray] = {}
@@ -452,12 +458,12 @@ class RangeWorld:
         self.bind_asset(asset)
         body = tb._bodies[0]
         # Centre and its velocity, summed relative to one vertex (exact far from the origin)
-        x_ref = body.pos[0].astype(np.float64)
-        self._com = self._w_com @ (body.pos.astype(np.float64) - x_ref) + x_ref
-        self._vcom = self._w_com @ body.vel.astype(np.float64)
+        x_ref = body.pos[0]
+        self._com = (self._w_com32 @ (body.pos - x_ref[None, :])).astype(np.float64) + x_ref.astype(np.float64)
+        self._vcom = (self._w_com32 @ body.vel).astype(np.float64)
 
         # Pose levels: during a run the finger picks the pose; otherwise the pose fades out
-        if self.phase == "flight":
+        if self.phase == "flight" and self.pose_enabled:
             # The tuck is for the air and the bounce: slow (on the ground or at the top of an arc),
             # Boop lets go, so that a tumbled body can take its shape back
             settled = float(np.linalg.norm(self._vcom)) < TUCK_RELAX_MPS and (
@@ -784,8 +790,9 @@ class RangeWorld:
         if not self.on or not tb._bodies or dt_tick <= 0.0:
             return
         body = tb._bodies[0]
-        com = self._w_com @ (body.pos.astype(np.float64) - body.pos[0].astype(np.float64)) + body.pos[0].astype(np.float64)
-        vcom = self._w_com @ body.vel.astype(np.float64)
+        x_ref = body.pos[0]
+        com = (self._w_com32 @ (body.pos - x_ref[None, :])).astype(np.float64) + x_ref.astype(np.float64)
+        vcom = (self._w_com32 @ body.vel).astype(np.float64)
         speed = float(np.linalg.norm(vcom))
         touching = bool(body.touching_support)
         # Down on the floor: standing on its feet, or lying low in any pose

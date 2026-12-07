@@ -154,3 +154,49 @@ pay comes from variety. The pace after the first minutes is a taste question
 6. The top prize: the laws lab at $1,500. Its price and what it lets the player set.
 7. A face that the player draws, as a cosmetic entry (never a photo of a real person)?
 8. Challenges: all shown from the start (now), or opened one at a time?
+
+## 9. The Range
+
+The owner's words (2026-12-06): "a steady side scroll that is smooth and moves
+as boop travels in the world/level ... I want this to be fun and realistic".
+The Range is a play mode beside the sandbox. The sandbox does not change.
+Code: `server/range_world.py`, `client/src/range_mode.js`,
+`client/src/range_camera.js`, `client/src/range_view.js`. Wire:
+`docs/PROTOCOL.md` §9. Design, model and numbers:
+`docs/worklog/opus-range.md`.
+
+### 9.1 The loop
+
+1. One button ("The Range") opens the right wall of the room onto a long lane.
+2. In the room: fling Boop out through the open wall with any toy (the hand
+   is enough). The run starts when Boop's centre passes the wall.
+3. In the air: hold one finger anywhere (or Space) and Boop spreads its arms
+   and legs and catches the air. Let go and Boop tucks: less drag, and it
+   keeps more speed when it lands. The pose comes from Boop's own body.
+4. Bounces and slides on the real stand-in contact. Placed objects change the
+   flight: a fan lifts a spread Boop (not a tucked one), a bouncer throws it
+   back up.
+5. At rest (or "End run"): a tally of distance, highest point, top speed, air
+   time, bounces and hardest hit, each with its best. "Again" puts Boop back
+   in the room in one tap. "Build" places a fan or a bouncer on the lane.
+
+The measures are one record of name and value pairs. The client gives it to
+other modules through `window.__squishyRange.onRunEnd(cb)`, and the wire has it
+in `SCENE.range.last_run` (PROTOCOL §9.4). The Range pays nothing by itself:
+the economy decides what a run is worth.
+
+### 9.2 Upgrade ideas (for the economy)
+
+Each idea changes one real number of the model, so the player feels the
+physics, not a bonus. The economy owner picks the prices and the order.
+
+| Idea | What changes | What the player feels |
+|---|---|---|
+| Springier material | restitution and stiffness of Boop (a Rubber-like skin for the Range) | higher, longer bounces; more distance after the first landing |
+| Longer pull | the hand's release speed cap (15 m/s today; the Range keeps shape to 45 m/s) | distance grows about with the square of the launch speed |
+| Lower gravity | `g` on the Range only (for example 0.6 g) | longer arcs, more air time, the fan lifts more |
+| Thinner air | air density `rho` (1.225 kg/m³ at sea level; 0.9 at 3 km) | less drag: a tucked Boop flies farther |
+| Ice floor | floor friction on the lane | Boop slides far after the landing |
+| Wing suit | a light membrane between the arms and legs (more outline when spread) | spread becomes a real glide: today a spread Boop needs about 45 m/s to carry its weight |
+| More objects | `max_objects` and the object kinds (a ramp, a long fan) | build a course |
+| Launch pad | a spring pad in the room that the player charges | strong launches without a fast flick |

@@ -21,6 +21,7 @@ import { HudController } from "./hud.js";
 import { InputController } from "./input.js";
 import { BoopMind } from "./mind.js";
 import { BTN, EVENT_TYPE } from "./protocol.js";
+import { mountRange } from "./range_mode.js";
 import { StudioScene } from "./scene.js";
 import { ClientState } from "./state.js";
 import { HitVibrationController } from "./touch_haptics.js";
@@ -384,6 +385,7 @@ state.onEvent = (ev, snap) => {
 };
 
 mountEconomyHud({ connection, state, scene: studioScene, hud }); // force economy (docs/GAME.md)
+const rangeMode = mountRange({ connection, state, scene: studioScene, hud, canvas }); // the Range (docs/GAME.md)
 
 inputCtrl = new InputController({
   canvas,
@@ -857,6 +859,7 @@ function animate(nowMs) {
       lastVocalMeasure = null;
     }
   }
+  rangeMode.update(nowMs);
   studioScene.render();
   if (aimCtx && aimCanvas) {
     inputCtrl.drawPropAimOverlay(aimCtx, window.innerWidth, window.innerHeight);

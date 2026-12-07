@@ -193,6 +193,8 @@ than one tick's substeps: game time slows instead.
 - `limits.max_verts` and `limits.max_tris` are capacities for the session. The
   client allocates its GPU buffers once and uses a draw range.
 - `impact_min` is the smallest impulse (N·s) that produces an impact event.
+- `limits` also has three speed and mass limits (additions of §9.1):
+  `body_speed_max_mps`, `prop_speed_max_mps` and `prop_mass_max_kg`.
 
 ### 2.2 `TOPOLOGY` (0x02, binary)
 
@@ -847,3 +849,126 @@ prop back to that time, `skin` of a radius inside the surface. The normal
 contact then gives the reduced-mass impulse. The room box keeps the prop
 inside. The cap of such a prop only goes down. When the prop is at the normal
 cap or slower, it is a normal prop again.
+
+## 9. Additions for the Range (additive, version 1)
+
+The Range (`docs/GAME.md` "The Range", `server/range_world.py`) is a play mode
+that the player enters on purpose. The right wall of the room opens onto a long
+lane. The player flings Boop out, the run is measured, and a tally shows the
+result. The Range adds `HELLO` fields, a `SCENE` field, eight commands and one
+event type. All are additive: the protocol version stays 1, and a client that
+does not know them ignores them (§1.5). When the Range is off, the room and its
+physics are exactly as before.
+
+### 9.1 `HELLO.limits` and `HELLO.range`
+
+```json
+"limits": {"max_verts": 20000, "max_tris": 40000, "max_props": 32,
+           "max_pins": 16, "max_bodies": 4,
+           "body_speed_max_mps": 40.0, "prop_speed_max_mps": 32.0, "prop_mass_max_kg": 7.5},
+"range": {
+  "open_x": 1.2,
+  "signs_m": [10, 25, 50, 100, 250, 500, 1000],
+  "measures": ["distance_m", "max_height_m", "top_speed_mps", "air_time_s", "bounces", "peak_force_n"],
+  "objects": {"fan": {"radius": 2.0, "height": 14.0, "w0": 55.0},
+              "bouncer": {"half_x": 0.7, "half_z": 0.8, "top": 0.14, "restitution": 0.9}},
+  "max_objects": 16,
+  "air": {"rho": 1.225, "cp_max": 1.17}
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `limits.body_speed_max_mps` | the highest speed of Boop that the server keeps in shape (the Range; the room keeps `speed_cap`) |
+| `limits.prop_speed_max_mps` | the highest launch speed of a prop (a charged throw, §8.2) |
+| `limits.prop_mass_max_kg` | the heaviest prop (the bowling ball) |
+| `range.open_x` | x of the open wall (m). Distance is measured from here. |
+| `range.signs_m` | the distances (m) of the signposts along the lane |
+| `range.measures` | the names in a run record (§9.4), in display order |
+| `range.objects` | the kinds that `range_place` takes, with their sizes (m) and strengths |
+| `range.max_objects` | the most placed objects at one time |
+| `range.air` | air density (kg/m³) and the flat-plate pressure coefficient of the air model |
+
+The lane: the floor, the left wall and the lane sides z = `room.min[2]` and
+z = `room.max[2]` go on along the whole lane. The ceiling is only over the room.
+The right wall (§2.9 plane 3) is open while the Range is on.
+
+### 9.2 `SCENE.range`
+
+```json
+"range": {
+  "on": true, "phase": "tally", "open_x": 1.2, "hold": false,
+  "objects": [{"id": 1, "kind": "fan", "x": 14.0, "z": 0.0}],
+  "best": {"distance_m": 31.2, "max_height_m": 4.1, "top_speed_mps": 15.0,
+           "air_time_s": 2.4, "bounces": 6, "peak_force_n": 2210.0},
+  "runs": 3,
+  "last_run": {"id": 3, "end": "rest", "time_s": 6.95, "records": ["distance_m"],
+               "measures": {"distance_m": 31.2, "max_height_m": 2.0, "top_speed_mps": 14.1,
+                            "air_time_s": 2.4, "bounces": 4, "peak_force_n": 1820.0}}
+}
+```
+
+- `phase`: `off` (the sandbox), `room` (Boop is in the room; a run starts when
+  Boop's centre passes `open_x`), `flight` (a run is on; `run.id` is present)
+  or `tally` (the run ended; `last_run` holds it).
+- `hold`: the player holds (spread). It is false outside a flight.
+- A `SCENE` comes when the Range turns on or off, when a run starts or ends, and
+  after each command of §9.3 that changes something.
+
+### 9.3 Commands
+
+| `cmd` | Arguments | Effect |
+|---|---|---|
+| `range` | `on` (bool) | Turn the Range on (`phase` `room`) or off. Off puts Boop back in the room (`REPLY` with a discontinuity) and closes the wall. |
+| `range_hold` | `on` (bool) | Spread while true, tuck while false. Only in `flight`; else `hold` stays false. |
+| `range_end` | none | End the run now (`end` `tap`). `result` `{"ended": bool}`. |
+| `range_again` | none | Boop back in the room, ready (`phase` `room`), with a discontinuity. The objects and the best stay. |
+| `range_place` | `kind` (`fan` or `bouncer`), `x` (m), `z` (m, optional) | Place an object. `x` from `open_x + 1` to `open_x + 2000`. `result` `{"object": {...}}`. A bad kind or position, or `max_objects` reached: error `range`. |
+| `range_remove` | `id` | Take an object away. An unknown id: error `range`. |
+| `range_clear` | none | Take all objects away. |
+| `range_restore` | `objects` (list of `{kind, x, z}`), `best` (object of §9.4 names) | Give back what a client saved. Objects come back only when none are placed. Each best takes the larger value. Unknown names are dropped. `result` `{"placed": n}`. |
+
+`range_hold`, `range_end` and `range_again` need the Range on (else error
+`range`). The object commands and `range_restore` work at any time.
+
+In the Range, `test_place` and `test_launch` (§3.2) take speeds up to
+`limits.body_speed_max_mps` (40 m/s). In the room they keep `speed_cap`.
+
+### 9.4 The run record
+
+At the end of each run the server sends one record of name and value pairs:
+`SCENE.range.last_run.measures` (and event 13 with `a` = 2). The client hook
+`window.__squishyRange.onRunEnd(cb)` gives it to other modules (for example the
+economy) as `{id, end, measures, best, records}`.
+
+| Name | Unit | Meaning |
+|---|---|---|
+| `distance_m` | m | the farthest x of Boop's centre past `open_x` |
+| `max_height_m` | m | the highest y of Boop's centre |
+| `top_speed_mps` | m/s | the highest speed of Boop's centre |
+| `air_time_s` | s | the time with no contact with a support |
+| `bounces` | count | new contacts with the floor or a bouncer after 0.15 s or more in the air, at 1 m/s or more |
+| `peak_force_n` | N | the hardest hit of the run (§6.1 force) |
+
+`end` is `rest` (speed under 0.3 m/s for 0.6 s on the ground), `tap`
+(`range_end`) or `time` (60 s). `records` lists the names that beat the best.
+The Reset button ends a run with no record.
+
+### 9.5 Event type 13 `range`
+
+| Field | Value |
+|---|---|
+| `body` | 0 |
+| `a` | 1 = run start, 2 = run end, 3 = bounce |
+| `b` | the run id |
+| `pos`, `vec` | Boop's centre and its velocity |
+| `magnitude` | start: the speed (m/s). End: the distance (m). Bounce: the speed (m/s). |
+| `param` | the number of runs done |
+
+Events of type 13 never change the physics.
+
+### 9.6 Positions far from the room
+
+Boop can be 2 km from the origin. `SNAPSHOT` positions in `f32` (§2.1) carry
+that. The `u16` encoding (`quant` is the room box) cannot: use `f32` with the
+Range.
