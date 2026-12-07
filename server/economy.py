@@ -211,12 +211,12 @@ TIER_PRICES: dict[int, int] = {1: 0, 2: 60, 3: 200, 4: 500, 5: 1000}
 # changes a rule of physics. Later: "material", "room", "cosmetic".
 SHOP: dict[str, dict[str, Any]] = {
     "grab": {"price": 0, "category": "tool", "icon": "hand", "hint": "Drag Boop anywhere. Let go to throw."},
-    "poke": {"price": 0, "category": "tool", "icon": "finger", "hint": "Tap Boop for a quick push."},
+    "poke": {"price": 0, "category": "tool", "icon": "finger", "hint": "Swipe across Boop to slap it. A faster swipe hits harder."},
     "pin": {"price": 0, "category": "tool", "icon": "pin", "hint": "Tap Boop to pin that spot. Tap the pin again to free it."},
-    "ball": {"price": 0, "category": "toy", "icon": "ball", "hint": "Throw a bouncy ball. Drag to aim, let go to throw."},
-    "crate": {"price": 0, "category": "toy", "icon": "crate", "hint": "Throw a heavy box."},
-    "bowling_ball": {"price": 50, "category": "toy", "icon": "bowling", "hint": "Throw a heavy bowling ball."},
-    "bat": {"price": 60, "category": "toy", "icon": "bat", "hint": "Hold to swing a bat. It goes away when you let go."},
+    "ball": {"price": 0, "category": "toy", "icon": "ball", "hint": "Pull back and let go to throw a bouncy ball."},
+    "crate": {"price": 0, "category": "toy", "icon": "crate", "hint": "Pull back and let go to throw a heavy box."},
+    "bowling_ball": {"price": 50, "category": "toy", "icon": "bowling", "hint": "Pull back and let go to throw a heavy bowling ball."},
+    "bat": {"price": 60, "category": "toy", "icon": "bat", "hint": "Swipe across Boop to swing the bat. A faster swipe hits harder."},
     "slow_motion": {"price": 75, "category": "law", "icon": "slow", "hint": "Slow time down. Tap again for full speed."},
     "gravity_flip": {"price": 90, "category": "law", "icon": "flip", "hint": "Turn gravity upside down. Tap again to turn it back."},
     "zero_g": {"price": 110, "category": "law", "icon": "zero_g", "hint": "Switch gravity off. Tap again to switch it on."},

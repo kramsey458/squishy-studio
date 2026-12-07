@@ -18,7 +18,7 @@ export const SAVE_FORMAT = "squishy-economy";
 /** Names for the shop and the tool bar. A tool missing here shows its id name. */
 export const ITEM_NAMES = Object.freeze({
   grab: "Grab",
-  poke: "Poke",
+  poke: "Slap",
   pin: "Nail",
   ball: "Ball",
   crate: "Crate",

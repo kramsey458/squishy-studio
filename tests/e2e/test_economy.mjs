@@ -284,3 +284,25 @@ test("a balance above the event field adds the amount to the last money", () => 
   assert.equal(r.balanceSaturated, true);
   assert.equal(m.balanceCents, 5_000_000_250);
 });
+
+test("the ramp's throw upgrades reach the slingshot (Faster throws, Quick charge)", async () => {
+  const { computeSlingshotLaunch, getSlingshotSpeedRange, SLINGSHOT_SPEEDS } = await import("../../client/src/controls_logic.js");
+  const [v0, v1] = SLINGSHOT_SPEEDS[3];
+  assert.deepEqual(getSlingshotSpeedRange(3, null), [v0, v1]);
+  const [b0, b1] = getSlingshotSpeedRange(3, null, 1.36);
+  assert.ok(Math.abs(b0 - v0 * 1.36) < 1e-9 && b1 >= v1 && b1 >= b0);
+  assert.ok(getSlingshotSpeedRange(5, { speed_cap: 32, props: [] }, 10)[1] <= 32);
+  const base = {
+    toolId: 3, pressX: 100, pressY: 300, pressedOnBoop: false,
+    startWorld: [-0.6, 0.35, 0.0], camSideStart: [0.0, 0.35, 0.55], aimWorld: [0.0, 0.3, 0.0],
+    camRight: [1, 0, 0], camUp: [0, 1, 0], gravity: [0, -9.81, 0],
+    roomMin: [-1.2, 0.0, -0.8], roomMax: [1.2, 1.5, 0.8], propRadius: 0.08,
+  };
+  // A half pull: part charge with no upgrade, full charge with "Quick charge" at half the pull.
+  const half = { ...base, curX: 30, curY: 300, maxPullPx: 70 };
+  const plain = computeSlingshotLaunch(half);
+  const quick = computeSlingshotLaunch({ ...half, pullScale: 0.4 });
+  assert.ok(plain.charge < 0.6 && quick.charge === 1);
+  const fast = computeSlingshotLaunch({ ...half, speedScale: 1.5 });
+  assert.ok(fast.speed > plain.speed);
+});

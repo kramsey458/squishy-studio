@@ -104,7 +104,9 @@ UPGRADES: dict[str, dict[str, Any]] = {
         "top": 6,
         "step": 0.1,
         "boost": "charge_ramp_s",
-        "hint": "A held throw is at full power 0.1 s sooner.",
+        # The slingshot (client/src/controls_logic.js) reads it as a shorter pull:
+        # full power at charge_ramp_s / 0.9 of the whole pull.
+        "hint": "A throw needs 11 % less pull for full power.",
     },
     "mass": {
         "name": "Heavier toys",
@@ -707,7 +709,7 @@ class Ramp:
         if key == "pay":
             return f"×{(1.0 + step) ** lv:.2f}".replace(".00", "")
         if key == "charge":
-            return f"{self.boosts_now().get('charge_ramp_s', 0.9):.1f} s"
+            return f"{100.0 * self.boosts_now().get('charge_ramp_s', 0.9) / 0.9:.0f} % pull"
         if key == "combo":
             return f"{self.combo_window():.1f} s"
         b = UPGRADES[key]["boost"]

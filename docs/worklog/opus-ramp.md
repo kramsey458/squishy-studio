@@ -50,6 +50,16 @@ Base 89553f0. Design: `docs/GAME.md` version 1 (§9 and §10). Code:
 11. **The blue ring on the wall is not part of the pop.** It is the shockwave
     ring of `client/src/vfx.js` (colour 0x38bdf8, a poke ripple). The ramp
     does not change it. Its owner can decide whether it needs a word.
+12. **The merge with the controls pass (integrate-3, 2026-12-07).** The toys
+    now fly with the slingshot (`throw_prop`), not with a held press. So the
+    throw upgrades must reach it: "Faster throws" scales the slingshot's speed
+    range on the client and the server cap follows; "Heavier toys" sets the
+    mass of a `throw_prop` toy; "Quick charge" now gives full power with a
+    shorter pull (11 % of the pull for each level), because the slingshot has
+    no hold time. The Slap is the free "poke" tool and the bat keeps its
+    price, so no new tool needed a price. The shop words follow the new
+    gestures. Choice for stable play: the low end of the speed range rises,
+    the full-pull speed stays, as for the held throw.
 
 ## Gates
 

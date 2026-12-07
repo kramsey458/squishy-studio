@@ -101,6 +101,7 @@ _NORMAL_COMMANDS = frozenset({
     "reset",
     "heal",
     "clear_props",
+    "throw_prop",
     "clear_pins",
     "clear_tools",
     "second_body",
@@ -1178,6 +1179,11 @@ class ServerCore:
         elif cmd == "heal":
             if not self._is_tool_allowed(17):
                 return "locked"
+        elif cmd == "throw_prop":
+            kind = payload.get("kind")
+            tool_for_kind = {0: 3, 1: 4, 2: 5}.get(kind) if isinstance(kind, int) and not isinstance(kind, bool) else None
+            if tool_for_kind is not None and not self._is_tool_allowed(tool_for_kind):
+                return "locked"
         elif cmd == "second_body":
             if bool(payload.get("on", False)) and not self._is_tool_allowed(18):
                 return "locked"
@@ -1194,6 +1200,24 @@ class ServerCore:
                 return "range"
         elif cmd == "set_gravity":
             if payload.get("mode") not in ("normal", "flip", "zero"):
+                return "range"
+        elif cmd == "throw_prop":
+            kind = payload.get("kind")
+            if isinstance(kind, bool) or not isinstance(kind, int) or kind not in (0, 1, 2):
+                return "range"
+            pos = payload.get("pos")
+            vel = payload.get("vel")
+            if (
+                not isinstance(pos, list)
+                or len(pos) != 3
+                or not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in pos)
+            ):
+                return "range"
+            if (
+                not isinstance(vel, list)
+                or len(vel) != 3
+                or not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in vel)
+            ):
                 return "range"
         elif cmd == "set_time_scale":
             v = payload.get("value")

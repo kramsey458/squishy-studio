@@ -280,7 +280,7 @@ Upgrades are data in `UPGRADES` (`server/ramp.py`). Price of level L:
 | Upgrade | Price | Growth | Top | Effect each level | Boost (backend) | Limit (`HELLO.limits`) |
 |---|---|---|---|---|---|---|
 | Bigger pay | $50 | 1.45 | none | all pay ×1.35 | (economy) | — |
-| Quick charge | $55 | 1.9 | 6 | a held throw is full 0.1 s sooner | `charge_ramp_s` | — |
+| Quick charge | $55 | 1.9 | 6 | full power with 11 % less pull (slingshot) or 0.1 s less hold | `charge_ramp_s` | — |
 | Heavier toys | $80 | 1.75 | 8 | ball, crate, bowling ball +20 % mass | `prop_mass_scale` | `prop_mass_max_kg` |
 | Faster throws | $120 | 1.75 | 8 | thrown toys +12 % speed | `prop_speed_scale` | `prop_speed_max_mps` |
 | Strong arm | $160 | 1.8 | 5 | a thrown Boop +10 % speed | `fling_scale` | `body_speed_max_mps` |

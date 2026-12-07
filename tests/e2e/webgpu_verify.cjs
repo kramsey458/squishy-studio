@@ -121,7 +121,15 @@ function startStaticServer() {
     const report = await page.evaluate(async () => {
       const { solverMod, hubMod, protoMod } = window.__webgpuMods;
       const { WebGpuNedoSolver } = solverMod;
-      const { WebGpuProtocolSession, WebGpuSolverBackend, ROOM_MIN, ROOM_MAX } = hubMod;
+      const {
+        WebGpuAdaptiveController,
+        WebGpuProtocolSession,
+        WebGpuSolverBackend,
+        WEBGPU_ADAPT_TIERS,
+        formatAdapterName,
+        ROOM_MIN,
+        ROOM_MAX,
+      } = hubMod;
       const { BTN, encodeCommand, encodeInput } = protoMod;
 
       if (!navigator.gpu) throw new Error("navigator.gpu unavailable");
@@ -379,6 +387,8 @@ function startStaticServer() {
         return new WebGpuNedoSolver(device, meshMeta, meshBin, w32Bin, {
           useF16: opts.useF16 !== undefined ? Boolean(opts.useF16 && device.features.has("shader-f16")) : device.features.has("shader-f16"),
           weightsFp16Bin: w16Bin,
+          dt: opts.dt ?? (1.0 / 300.0),
+          frameDt: opts.frameDt ?? (1.0 / 60.0),
           gravity: opts.gravity ?? 9.81,
           enableRoom: true,
           floorY: ROOM.floorY,
@@ -389,6 +399,11 @@ function startStaticServer() {
           enableDat: true,
           comoving: opts.comoving !== false,
           enableRigidRef: Boolean(opts.enableRigidRef),
+          gpuWorkMultiplier: opts.gpuWorkMultiplier ?? 1.0,
+          maxSubstepsPerSubmit: opts.maxSubstepsPerSubmit ?? 0,
+          minIters: opts.minIters ?? 0,
+          adaptScaleTol: opts.adaptScaleTol ?? 0.0,
+          adaptGradTol: opts.adaptGradTol ?? 0.0,
           frameVelocityMode: opts.frameVelocityMode || "midrange",
           queryRadius: opts.queryRadius ?? 0.02,
           predictorDatRounds: opts.predictorDatRounds ?? 8,
@@ -867,6 +882,320 @@ function startStaticServer() {
           overflowEvents: endMeta.overflowEvents,
         });
       }
+
+      // ---- 5b. Step 8: GPU work multiplier (2x) bit-identity & exact GPU timing ratio check ----
+      {
+        const s1 = makeFullSolver({ useF16: true, comoving: true, enableRigidRef: true, maxSubstepsPerSubmit: 1, gpuWorkMultiplier: 1.0 });
+        const s2 = makeFullSolver({ useF16: true, comoving: true, enableRigidRef: true, maxSubstepsPerSubmit: 1, gpuWorkMultiplier: 2.0 });
+        s1.setStateMorton(dropStart.p, dropStart.v);
+        s2.setStateMorton(dropStart.p, dropStart.v);
+        await s1.forceDetect();
+        await s2.forceDetect();
+        const g1 = [], g2 = [];
+        for (let f = 0; f < 25; f++) {
+          const r1 = await s1.stepSubsteps(5, 10, { sync: true, readPositions: true });
+          const r2 = await s2.stepSubsteps(5, 10, { sync: true, readPositions: true });
+          if (r1.gpuMs != null) g1.push(r1.gpuMs);
+          if (r2.gpuMs != null) g2.push(r2.gpuMs);
+        }
+        const p1 = await s1.readPositionsMorton();
+        const p2 = await s2.readPositionsMorton();
+        let maxDiffMm = 0;
+        for (let i = 0; i < nVerts; i++) {
+          const d = Math.hypot(p1[i * 3] - p2[i * 3], p1[i * 3 + 1] - p2[i * 3 + 1], p1[i * 3 + 2] - p2[i * 3 + 2]) * 1000;
+          if (d > maxDiffMm) maxDiffMm = d;
+        }
+        s1.destroy();
+        s2.destroy();
+        const p50_1 = pct(g1)?.p50 || 1;
+        const p50_2 = pct(g2)?.p50 || 1;
+        out.gpuWorkMultiplierCheck = {
+          gpu1x_p50_ms: p50_1,
+          gpu2x_p50_ms: p50_2,
+          measuredRatio: Math.round((p50_2 / p50_1) * 1000) / 1000,
+          physicsMaxDiffMm: maxDiffMm,
+          bitIdentical: maxDiffMm === 0,
+        };
+      }
+
+      // ---- 5c. Step 8: Adaptive controller unit verification ----
+      {
+        const ctrl = new WebGpuAdaptiveController();
+        for (let i = 0; i < 6; i++) ctrl.observeTick(22.0, 21.0); // over 16.67ms -> drops from T0
+        const droppedTier = ctrl.tierIndex;
+        const ctrlSlow = new WebGpuAdaptiveController({ fixedTier: WEBGPU_ADAPT_TIERS.length - 1 });
+        let tripped = false;
+        for (let w = 0; w < 8; w++) {
+          if (ctrlSlow.observePerfWindow({ elapsedSec: 1.0, realtimeRatio: 0.35, ticksPerSec: 8.0, timeScale: 1.0, pageHidden: false })) {
+            tripped = true;
+            break;
+          }
+        }
+        out.adaptControllerCheck = {
+          droppedFromT0: droppedTier > 0,
+          droppedTier,
+          tooSlowTripped: tripped,
+          adapterLabelSample: formatAdapterName({ vendor: "apple", architecture: "metal-3", device: "", description: "" }),
+        };
+      }
+
+      // ---- 5d. Step 8: Adapted 20 s substep-dumped runs (R2 for 1x violent, 1x idle-drop, 2x slow-GPU violent, wall 10 m/s) ----
+      async function runAdaptedSubstepAudit(label, { gpuWorkMultiplier = 1.0, mode = "violent", durationSimSec = 20.0 } = {}) {
+        const adapt = new WebGpuAdaptiveController();
+        const initTier = adapt.currentTier;
+        const s = makeFullSolver({
+          useF16: true,
+          comoving: true,
+          enableRigidRef: true,
+          maxSubstepsPerSubmit: 1,
+          gpuWorkMultiplier,
+          queryRadius: 0.02,
+        });
+        s.setConfig({ dt: initTier.dt, frameDt: 1 / initTier.tickHz });
+        const backend = new WebGpuSolverBackend(s, meshMeta, meshBin, initTier.substeps);
+        await backend.reset(mode === "idle_drop" ? 0.60 : 0.25);
+
+        const dumper = makeDumper(`${label}.f32`, 60);
+        await dumper.push(await s.readPositionsMorton());
+
+        let nonFinite = 0, floorPenMm = 0, wallCeilPenMm = 0, totalSubstates = 1;
+        const tickGpuMsList = [];
+        const tierCounts = {};
+        let totalSimulatedBudgetSec = 0;
+
+        backend.step = async (substeps, iterations) => {
+          let frameGpu = 0;
+          let posMorton = null;
+          let datMeta = null;
+          for (let sub = 0; sub < substeps; sub++) {
+            const res = await s.stepSubsteps(1, iterations, { sync: true, readPositions: true });
+            if (res.gpuMs != null) frameGpu += res.gpuMs;
+            posMorton = res.positions;
+            datMeta = res.datMeta;
+            await dumper.push(posMorton);
+            totalSubstates += 1;
+            const st = inspectState(posMorton, ROOM);
+            nonFinite += st.nonFiniteCoords;
+            if (st.floorPenMm > floorPenMm) floorPenMm = st.floorPenMm;
+            if (st.wallCeilPenMm > wallCeilPenMm) wallCeilPenMm = st.wallCeilPenMm;
+          }
+          if (!posMorton) posMorton = await s.readPositionsMorton();
+          tickGpuMsList.push(frameGpu);
+          return { posMorton, gpuMs: frameGpu, datMeta: datMeta || await s.readDatMeta() };
+        };
+
+        const sess = new WebGpuProtocolSession(backend, { iterations: initTier.iterations });
+        let seq = 1;
+        const sendCmd = (payload) => sess.enqueueRaw(encodeCommand(seq++, payload));
+        const sendInp = (opts) => sess.enqueueRaw(encodeInput({
+          seq: seq++,
+          client_ms: Math.round(sess.simTime * 1000),
+          ray_origin: opts.ro || [0, 0.45, 2.2],
+          ray_dir: opts.rd || [0, -0.1, -1],
+          cam_forward: [0, 0, -1],
+          depth_offset: opts.depth || 0,
+          buttons: opts.buttons || 0,
+          modifiers: opts.modifiers || 0,
+          tool: opts.tool || 0,
+          view_frame: sess.frame,
+          pick_vertex: opts.pickVert ?? 0xffffffff,
+          pick_epoch: 1,
+        }));
+
+        const partVert = (pId) => {
+          for (let i = 0; i < backend.surfPartCompact.length; i++) {
+            if (backend.surfPartCompact[i] === pId) return i;
+          }
+          return 0;
+        };
+        const vHead = partVert(0), vTorso = partVert(1), vArm = partVert(3), vLeg = partVert(5);
+        const rayToPoint = (tx, ty, tz) => {
+          const ro = [0, 0.55, 2.4];
+          const dx = tx - ro[0], dy = ty - ro[1], dz = tz - ro[2];
+          const len = Math.hypot(dx, dy, dz);
+          return { ro, rd: [dx / len, dy / len, dz / len] };
+        };
+
+        let lastPhase = "";
+        let nextDropAt = 5.0;
+        let ticks = 0;
+
+        while (sess.simTime < durationSimSec - 1e-6) {
+          const t = sess.simTime;
+          if (mode === "idle_drop") {
+            if (t >= nextDropAt && t < durationSimSec - 1.0) {
+              sendCmd({ cmd: "reset", height: 0.60 });
+              nextDropAt += 5.0;
+            }
+          } else {
+            // Same 20 s violent choreography indexed by physical time t (seconds)
+            if (t >= 0.16 && t < 0.75) {
+              const u = (t - 0.16) / 0.59;
+              if (lastPhase !== "w1") {
+                lastPhase = "w1";
+                sendInp({ tool: 0, buttons: BTN.ACT, pickVert: vHead, ...rayToPoint(0, 0.4, 0) });
+              } else {
+                sendInp({ tool: 0, buttons: BTN.ACT, ...rayToPoint(-0.2 + 1.35 * u, 0.5 + 0.5 * Math.sin(u * Math.PI), 0) });
+              }
+            } else if (t >= 0.75 && lastPhase === "w1") {
+              lastPhase = "r1";
+              sendInp({ tool: 0, buttons: 0, ...rayToPoint(1.15, 0.6, 0) });
+            } else if (t >= 2.0 && t < 2.66) {
+              const u = (t - 2.0) / 0.66;
+              if (lastPhase !== "w2") {
+                lastPhase = "w2";
+                sendInp({ tool: 0, buttons: BTN.ACT, pickVert: vArm, ...rayToPoint(0.5, 0.3, 0) });
+              } else {
+                sendInp({ tool: 0, buttons: BTN.ACT, ...rayToPoint(0.6 - 1.75 * u, 0.8 - 0.5 * u, -0.3 * Math.sin(u * 3)) });
+              }
+            } else if (t >= 2.66 && lastPhase === "w2") {
+              lastPhase = "r2";
+              sendInp({ tool: 0, buttons: 0, ...rayToPoint(-1.15, 0.3, 0) });
+            } else if (t >= 3.5 && t < 4.33) {
+              const u = (t - 3.5) / 0.83;
+              if (lastPhase !== "w3") {
+                lastPhase = "w3";
+                sendCmd({ cmd: "set_preset", preset: 0 });
+                sendInp({ tool: 0, buttons: BTN.ACT, pickVert: vHead, ...rayToPoint(-0.5, 0.3, 0) });
+              } else {
+                const yT = u < 0.5 ? (0.3 + 2.2 * u) : (1.4 - 2.65 * (u - 0.5));
+                sendInp({ tool: 0, buttons: BTN.ACT, ...rayToPoint(0.8 * Math.sin(u * 6), Math.max(0.06, Math.min(1.42, yT)), 0) });
+              }
+            } else if (t >= 4.33 && lastPhase === "w3") {
+              lastPhase = "r3";
+              sendInp({ tool: 0, buttons: 0, ...rayToPoint(0, 0.08, 0) });
+            } else if (t >= 6.0 && lastPhase === "r3") {
+              lastPhase = "p2";
+              sendCmd({ cmd: "set_preset", preset: 2 });
+            } else if (t >= 6.2 && t < 7.3 && lastPhase !== "poke_done") {
+              const idx = Math.floor((t - 6.2) / 0.22);
+              const tag = `pk_${idx}`;
+              if (idx < 5 && lastPhase !== tag) {
+                lastPhase = tag;
+                const ang = idx * 0.4;
+                sendInp({ tool: 1, buttons: BTN.ACT, pickVert: vTorso, ro: [Math.sin(ang), 0.4, 2.0], rd: [-0.4 * Math.sin(ang), -0.1, -0.9] });
+                sendInp({ tool: 1, buttons: 0 });
+              } else if (idx >= 5) {
+                lastPhase = "poke_done";
+              }
+            } else if (t >= 7.66 && t < 9.33) {
+              const u = (t - 7.66) * 8.4;
+              if (lastPhase !== "f8") {
+                lastPhase = "f8";
+                sendInp({ tool: 0, buttons: BTN.ACT, pickVert: vLeg, ...rayToPoint(0, 0.3, 0) });
+              } else {
+                sendInp({ tool: 0, buttons: BTN.ACT, ...rayToPoint(1.05 * Math.sin(u), 0.72 + 0.58 * Math.sin(2 * u), 0.45 * Math.cos(u)) });
+              }
+            } else if (t >= 9.33 && lastPhase === "f8") {
+              lastPhase = "f8r";
+              sendInp({ tool: 0, buttons: 0, ...rayToPoint(1.0, 0.9, 0) });
+            } else if (t >= 10.33 && lastPhase === "f8r") {
+              lastPhase = "gflip";
+              sendCmd({ cmd: "set_gravity", mode: "flip" });
+            } else if (t >= 11.66 && lastPhase === "gflip") {
+              lastPhase = "gnorm";
+              sendCmd({ cmd: "set_gravity", mode: "normal" });
+            } else if (t >= 13.0 && t < 14.33) {
+              const u = (t - 13.0) / 1.33;
+              if (lastPhase !== "dough") {
+                lastPhase = "dough";
+                sendCmd({ cmd: "set_preset", preset: 3 });
+                sendInp({ tool: 0, buttons: BTN.ACT, pickVert: vTorso, ...rayToPoint(0, 0.3, 0) });
+              } else {
+                sendInp({ tool: 0, buttons: BTN.ACT, ...rayToPoint(-1.05 * Math.cos(u * 9), 0.5 + 0.6 * Math.sin(u * 11), -0.65 * Math.sin(u * 7)) });
+              }
+            } else if (t >= 14.33 && lastPhase === "dough") {
+              lastPhase = "dough_r";
+              sendInp({ tool: 0, buttons: 0, ...rayToPoint(-1.0, 0.4, -0.6) });
+            } else if (t >= 15.66 && lastPhase === "dough_r") {
+              lastPhase = "pin";
+              sendCmd({ cmd: "set_preset", preset: 1 });
+              sendInp({ tool: 2, buttons: BTN.ACT, pickVert: vLeg });
+              sendInp({ tool: 2, buttons: 0 });
+            } else if (t >= 15.85 && t < 16.85) {
+              const u = (t - 15.85) / 1.0;
+              if (lastPhase !== "stretch") {
+                lastPhase = "stretch";
+                sendInp({ tool: 0, buttons: BTN.ACT, pickVert: vHead, ...rayToPoint(0, 0.4, 0) });
+              } else {
+                sendInp({ tool: 0, buttons: BTN.ACT, ...rayToPoint(0.75 * u, 0.5 + 0.55 * u, 0.2 * u) });
+              }
+            } else if (t >= 16.85 && lastPhase === "stretch") {
+              lastPhase = "unpin";
+              sendInp({ tool: 0, buttons: 0, ...rayToPoint(0.75, 1.05, 0.2) });
+              sendCmd({ cmd: "clear_pins" });
+            } else if (t >= 17.66 && lastPhase === "unpin") {
+              lastPhase = "res";
+              sendCmd({ cmd: "reset", height: 0.45 });
+            } else if (t >= 18.16 && t < 19.0) {
+              const u = (t - 18.16) / 0.84;
+              if (lastPhase !== "endw") {
+                lastPhase = "endw";
+                sendInp({ tool: 0, buttons: BTN.ACT, pickVert: vHead, ...rayToPoint(0, 0.4, 0) });
+              } else {
+                sendInp({ tool: 0, buttons: BTN.ACT, ...rayToPoint(1.1 * Math.sin(u * 7), 0.75 - 0.65 * Math.abs(Math.cos(u * 5)), 0) });
+              }
+            } else if (t >= 19.0 && lastPhase === "endw") {
+              lastPhase = "done";
+              sendInp({ tool: 0, buttons: 0, ...rayToPoint(1.0, 0.2, 0) });
+            }
+          }
+
+          const curTier = adapt.currentTier;
+          tierCounts[curTier.name] = (tierCounts[curTier.name] || 0) + 1;
+          await sess.tick();
+          const lastGpu = tickGpuMsList[tickGpuMsList.length - 1] || 0;
+          const resAdapt = adapt.observeTick(lastGpu + 0.7, lastGpu);
+          if (resAdapt.changed) sess.setAdaptationTier(resAdapt.tier);
+          totalSimulatedBudgetSec += 1 / curTier.tickHz;
+          ticks += 1;
+        }
+
+        await dumper.flush();
+        const endMeta = await s.readDatMeta();
+        s.destroy();
+
+        const rec = {
+          label,
+          mode,
+          gpuWorkMultiplier,
+          nFrames: ticks,
+          simTimeSec: Math.round(sess.simTime * 1000) / 1000,
+          totalStates: totalSubstates,
+          useF16: true,
+          comoving: true,
+          enableRigidRef: true,
+          finalTier: adapt.currentTier.id,
+          finalTierName: adapt.currentTier.name,
+          tierCounts,
+          nonFiniteCoords: nonFinite,
+          maxFloorPenMm: Math.round(floorPenMm * 1000) / 1000,
+          maxWallCeilPenMm: Math.round(wallCeilPenMm * 1000) / 1000,
+          totalRefreshes: endMeta.totalRefreshes,
+          overflowEvents: endMeta.overflowEvents,
+          bufferGrowCount: endMeta.bufferGrowCount,
+          gpuMsSubstepSum: pct(tickGpuMsList),
+          budgetSec: Math.round(totalSimulatedBudgetSec * 1000) / 1000,
+        };
+        out.dumpedRuns.push(rec);
+        return rec;
+      }
+
+      const adapted1xViolent = await runAdaptedSubstepAudit("play_20s_adapted_sub", { gpuWorkMultiplier: 1.0, mode: "violent", durationSimSec: 20.0 });
+      await runAdaptedSubstepAudit("idle_drop_20s_adapted_sub", { gpuWorkMultiplier: 1.0, mode: "idle_drop", durationSimSec: 20.0 });
+      const adapted2xViolent = await runAdaptedSubstepAudit("play_20s_slow2x_adapted_sub", { gpuWorkMultiplier: 2.0, mode: "violent", durationSimSec: 20.0 });
+
+      // Also audit 10 m/s wall throw at the steady adapted tiers for 1x and 2x!
+      const t1x = WEBGPU_ADAPT_TIERS[adapted1xViolent.finalTier] || WEBGPU_ADAPT_TIERS[1];
+      const t2x = WEBGPU_ADAPT_TIERS[adapted2xViolent.finalTier] || WEBGPU_ADAPT_TIERS[WEBGPU_ADAPT_TIERS.length - 1];
+      await runSubstepDump("wall_10ms_adapted_1x_sub", wall10Start, {
+        useF16: true, comoving: true, enableRigidRef: true, dt: t1x.dt, frameDt: 1 / t1x.tickHz,
+        minIters: t1x.minIters ?? 0, adaptScaleTol: t1x.adaptScaleTol ?? 0.0, adaptGradTol: t1x.adaptGradTol ?? 0.0,
+      }, t1x.tickHz, t1x.substeps, t1x.iterations);
+      await runSubstepDump("wall_10ms_adapted_2x_sub", wall10Start, {
+        useF16: true, comoving: true, enableRigidRef: true, dt: t2x.dt, frameDt: 1 / t2x.tickHz,
+        minIters: t2x.minIters ?? 0, adaptScaleTol: t2x.adaptScaleTol ?? 0.0, adaptGradTol: t2x.adaptGradTol ?? 0.0,
+      }, t2x.tickHz, t2x.substeps, t2x.iterations);
 
       out.gpuErrors = gpuErrors;
       device.destroy();

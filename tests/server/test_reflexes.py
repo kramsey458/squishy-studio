@@ -610,6 +610,9 @@ def test_gate5_determinism_cmdlog_replay_bit_equal(tmp_path: Path) -> None:
         sa.frame_ms = 0.0
         sb.server_time = 0.0
         sb.frame_ms = 0.0
+        # The slow-tick flag (bit 1) comes from the wall clock too (as in c2712ee): a busy host sets it.
+        sa.flags = int(sa.flags) & ~0x02
+        sb.flags = int(sb.flags) & ~0x02
         assert pack_snapshot(sa) == pack_snapshot(sb), f"Bit mismatch in snapshot bytes at tick {idx + 1}"
 
 

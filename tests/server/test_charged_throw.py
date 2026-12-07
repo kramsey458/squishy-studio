@@ -237,6 +237,8 @@ def _wire_input(seq: int, frame: int, origin: tuple[float, ...], direction: tupl
 def _normalised(s: Any) -> bytes:
     s.server_time = 0.0
     s.frame_ms = 0.0
+    # The slow-tick flag (bit 1) comes from the wall clock, like the two times above: a busy host sets it.
+    s.flags = int(s.flags) & ~0x02
     return pack_snapshot(s)
 
 
@@ -335,3 +337,148 @@ def test_cmdlog_replay_bit_equal_with_charged_throws(name: str, tmp_path: Path) 
         assert np.array_equal(sr.pos, sa.pos), f"{name}: replay differs from the session at tick {i + 1}"
         assert sr.props == sa.props
         assert sr.markers == sa.markers
+
+
+def test_gate_h2_slingshot_throw_prop_accuracy_speed_and_zero_tunneling() -> None:
+    """Point 2 / Gate H2: `throw_prop` hits aimed body parts from left, above, and front
+    across low/mid/full force (27/27), matches displayed launch speed within 5%, enforces unlock,
+    and full-force bowling balls (32 m/s) have 0/50 tunneling through Boop."""
+    from server.prop_throw import aim_velocity
+    from server.protocol import EV_IMPACT, MSG_REPLY, prop_party
+
+    lo, hi = room_box(2.4, 1.5)
+    tb = ToyBackend(repo_root=REPO_ROOT, seed=77, room_min=lo, room_max=hi)
+    core = ServerCore(tb, ServerConfig(pace="step", test_commands=True, seed=77))
+    core.initialize()
+    try:
+        # 1. Unlock enforcement: bowling_ball (kind=2 -> tool 5) is locked before sandbox/purchase
+        seq = 1
+        core.handle(pack_command(CommandMsg(seq=seq, payload={"cmd": "throw_prop", "kind": 2, "pos": [-0.6, 0.4, 0.0], "vel": [10.0, 0.0, 0.0]})))
+        seq += 1
+        msgs = core.step_tick()
+        assert len(tb._props) == 0, "locked bowling_ball must not spawn"
+        assert any(b'"locked"' in m for m in msgs), "locked throw_prop must reply locked"
+
+        # Enable sandbox for full Gate H2 verification across ball/crate/bowling
+        core.handle(pack_command(CommandMsg(seq=seq, payload={"cmd": "set_sandbox", "on": True})))
+        seq += 1
+        core.step_tick()
+
+        asset = tb._require_asset()
+        grav = tb._gravity_vec()
+        hits = 0
+        total = 0
+
+        # 27 throws: 3 prop kinds x 3 directions (left, above, front) x 3 speeds (low, mid, full)
+        for kind in (0, 1, 2):
+            v0 = launch_speed(kind, 0.0)
+            v1 = launch_speed(kind, 1.0)
+            for force_frac in (0.15, 0.55, 1.0):
+                spd = v0 + (v1 - v0) * force_frac
+                for direction_name in ("left", "above", "front"):
+                    core.handle(pack_command(CommandMsg(seq=seq, payload={"cmd": "reset"})))
+                    seq += 1
+                    for _ in range(15):
+                        core.step_tick()
+                    # Aim at Boop's torso (left/front) or head (above)
+                    target_part = 0 if direction_name == "above" else 1
+                    aim = tb._bodies[0].pos[asset.surf_vert_ids[asset.surf_part == target_part]].mean(axis=0).copy()
+                    if direction_name == "left":
+                        start = np.array([aim[0] - 0.65, aim[1] + 0.05, aim[2]], dtype=np.float32)
+                    elif direction_name == "above":
+                        start = np.array([aim[0], min(float(hi[1]) - 0.14, float(aim[1]) + 0.58), aim[2]], dtype=np.float32)
+                    else:
+                        start = np.array([aim[0], aim[1] + 0.03, min(float(hi[2]) - 0.14, float(aim[2]) + 0.52)], dtype=np.float32)
+                    vel = aim_velocity(start, aim, spd, grav)
+                    displayed_spd = float(np.linalg.norm(vel))
+
+                    core.handle(
+                        pack_command(
+                            CommandMsg(
+                                seq=seq,
+                                payload={
+                                    "cmd": "throw_prop",
+                                    "kind": kind,
+                                    "pos": [float(x) for x in start],
+                                    "vel": [float(x) for x in vel],
+                                },
+                            )
+                        )
+                    )
+                    seq += 1
+                    bundle = core.step_tick_bundle()
+                    assert tb._throw.last_throw is not None
+                    pid = int(tb._throw.last_throw["prop"])
+                    p_party = prop_party(pid)
+                    measured_spd = float(tb._throw.last_throw["speed"])
+                    rel_err = abs(measured_spd - displayed_spd) / max(1e-3, displayed_spd)
+                    assert rel_err < 0.05, f"speed mismatch {measured_spd} vs {displayed_spd}"
+
+                    def _check_hit(snap: Any) -> bool:
+                        if not snap:
+                            return False
+                        for ev in snap.events:
+                            if ev.type == EV_IMPACT and ev.b == p_party:
+                                d_aim = float(np.linalg.norm(np.asarray(ev.pos, dtype=np.float32) - aim))
+                                if d_aim <= 0.22:
+                                    return True
+                        return False
+
+                    hit_ok = _check_hit(bundle.snapshot)
+                    for _ in range(25):
+                        if hit_ok:
+                            break
+                        b2 = core.step_tick_bundle()
+                        if _check_hit(b2.snapshot):
+                            hit_ok = True
+                    total += 1
+                    if hit_ok:
+                        hits += 1
+
+        assert hits == total == 27, f"expected 27/27 aimed slingshot hits, got {hits}/{total}"
+
+        # 50 full-force (32 m/s) bowling ball throws -> 0/50 tunneling through Boop!
+        tunnels = 0
+        for i in range(50):
+            core.handle(pack_command(CommandMsg(seq=seq, payload={"cmd": "reset"})))
+            seq += 1
+            for _ in range(12):
+                core.step_tick()
+            aim = tb._bodies[0].pos[asset.surf_vert_ids[asset.surf_part == 1]].mean(axis=0).copy()
+            ang = (i / 50.0) * math.pi * 0.9 - math.pi * 0.45
+            start = np.array(
+                [aim[0] + math.sin(ang) * 0.62, aim[1] + 0.08 + (i % 3) * 0.06, aim[2] + math.cos(ang) * 0.50],
+                dtype=np.float32,
+            )
+            vel = aim_velocity(start, aim, 32.0, grav)
+            core.handle(
+                pack_command(
+                    CommandMsg(
+                        seq=seq,
+                        payload={
+                            "cmd": "throw_prop",
+                            "kind": 2,
+                            "pos": [float(x) for x in start],
+                            "vel": [float(x) for x in vel],
+                        },
+                    )
+                )
+            )
+            seq += 1
+            b1 = core.step_tick_bundle()
+            pid = int(tb._throw.last_throw["prop"])
+            p_party = prop_party(pid)
+            hit_boop = bool(b1.snapshot and any(ev.type == EV_IMPACT and ev.b == p_party for ev in b1.snapshot.events))
+            for _ in range(18):
+                if hit_boop:
+                    break
+                b2 = core.step_tick_bundle()
+                if b2.snapshot and any(ev.type == EV_IMPACT and ev.b == p_party for ev in b2.snapshot.events):
+                    hit_boop = True
+                    break
+            if not hit_boop:
+                tunnels += 1
+            assert np.isfinite(tb._bodies[0].pos).all() and np.isfinite(tb._bodies[0].vel).all()
+        assert tunnels == 0, f"full-force bowling ball tunneled {tunnels}/50 times"
+    finally:
+        core.shutdown()

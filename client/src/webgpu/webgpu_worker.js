@@ -11,9 +11,16 @@ import { WebGpuPort } from "./webgpu_hub.js";
 
 const search = new URLSearchParams(self.location.search);
 const forceFp32 = search.get("f16") === "0" || search.get("f16") === "false" || search.get("fp32") === "1";
-const enableRigidRef = search.get("rigid") === "1" || search.get("rigid") === "true";
+const rigidParam = search.get("rigid");
+const enableRigidRef = rigidParam !== "0" && rigidParam !== "false";
 const rqParam = Number(search.get("rq"));
 const queryRadius = Number.isFinite(rqParam) && rqParam >= 0.008 && rqParam <= 0.05 ? rqParam : 0.02;
+const gpuLoadParam = Number(search.get("gpuLoad"));
+const gpuWorkMultiplier = Number.isFinite(gpuLoadParam) && gpuLoadParam >= 1 && gpuLoadParam <= 32 ? gpuLoadParam : 1.0;
+const tierParam = search.get("tier");
+const fixedTier = tierParam !== null && tierParam !== "" && Number.isInteger(Number(tierParam)) ? Number(tierParam) : null;
+const splitParam = search.get("split");
+const maxSubstepsPerSubmit = splitParam !== null && Number.isInteger(Number(splitParam)) ? Math.max(0, Number(splitParam)) : 1;
 const bundleParam = search.get("bundle");
 const bundleBaseUrl = bundleParam
   ? new URL(bundleParam, self.location.href).href
@@ -26,6 +33,9 @@ const port = new WebGpuPort({
   queryRadius,
   forceFp32,
   enableRigidRef,
+  gpuWorkMultiplier,
+  fixedTier,
+  maxSubstepsPerSubmit,
   dropHeight: 0.25,
 });
 
