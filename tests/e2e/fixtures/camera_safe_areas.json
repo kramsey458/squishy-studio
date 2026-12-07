@@ -1,0 +1,84 @@
+{
+  "about": "Safe areas (CSS px) measured in Chromium on the built web preview by tests/tools_mac/jobs/boop_framing.cjs (window.__squishyView.measureSafeArea(): HUD as shipped; the tool hint pill and the money card reserved at their longest, with the bold Next button). Desktop sizes without touch, phone and tablet sizes with touch. Room: HELLO room of the stand-in server.",
+  "measured": "2026-12-06",
+  "room": {
+    "min": [
+      -1.2,
+      0.0,
+      -0.8
+    ],
+    "max": [
+      1.2,
+      1.5,
+      0.8
+    ]
+  },
+  "sizes": [
+    {
+      "label": "desktop",
+      "width": 1280,
+      "height": 720,
+      "safe": {
+        "left": 0,
+        "top": 49,
+        "right": 1280,
+        "bottom": 503
+      }
+    },
+    {
+      "label": "desktop_fullhd",
+      "width": 1920,
+      "height": 1080,
+      "safe": {
+        "left": 0,
+        "top": 56,
+        "right": 1920,
+        "bottom": 849
+      }
+    },
+    {
+      "label": "ultrawide",
+      "width": 2560,
+      "height": 1080,
+      "safe": {
+        "left": 0,
+        "top": 56,
+        "right": 2560,
+        "bottom": 892
+      }
+    },
+    {
+      "label": "phone_portrait",
+      "width": 390,
+      "height": 844,
+      "safe": {
+        "left": 0,
+        "top": 60,
+        "right": 390,
+        "bottom": 489
+      }
+    },
+    {
+      "label": "phone_landscape",
+      "width": 844,
+      "height": 390,
+      "safe": {
+        "left": 0,
+        "top": 60,
+        "right": 844,
+        "bottom": 167
+      }
+    },
+    {
+      "label": "tablet_portrait",
+      "width": 768,
+      "height": 1024,
+      "safe": {
+        "left": 0,
+        "top": 60,
+        "right": 768,
+        "bottom": 750
+      }
+    }
+  ]
+}

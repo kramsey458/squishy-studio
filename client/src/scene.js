@@ -51,6 +51,7 @@ import { BODY_FLAG, EVENT_TYPE } from "./protocol.js";
 import { SKIN_WAVES_GLSL, SKIN_WAVES_GLSL_MAX, SkinWaves } from "./skin_waves.js";
 import { PrincipalStrainField } from "./strain_wrinkles.js";
 import { StudioVfx } from "./vfx.js";
+import { ViewFraming } from "./view_framing.js";
 
 export const CAMERA_PRESETS = Object.freeze({
   default: { pos: [0.0, 0.42, 1.32], target: [0.0, 0.23, 0.0] },
@@ -807,6 +808,8 @@ export class StudioScene {
     this.camTarget = new THREE.Vector3(...CAMERA_PRESETS.default.target);
     this.camPos = new THREE.Vector3(...CAMERA_PRESETS.default.pos);
     this.camSpherical = new THREE.Spherical();
+    // Largest orbit radius for wheel and pinch zoom (the room fit raises it)
+    this._zoomMax = 2.35;
 
     // Impact Feel Layer (camera springs, hit-stop, room shock resonance, peripheral vignette, local slow-mo replay)
     this.feelSettings = this._loadFeelSettings();
@@ -1000,6 +1003,10 @@ export class StudioScene {
       reducedMotion: this.feelSettings.reducedMotion,
       discontinuity: false,
     };
+
+    // Still view fitted to the room, edge arrow and "Find Boop" (docs/FEEL.md section 6.1)
+    this.framing = new ViewFraming(this);
+    this.framing.refit("init");
   }
 
   _loadFeelSettings() {
@@ -1657,6 +1664,7 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       this.roomMin = hello.room.min.slice(0, 3);
       this.roomMax = hello.room.max.slice(0, 3);
       this._buildRoom();
+      this.framing?.onRoomChanged();
     }
 
     if (typeof hello.impact_min === "number" && hello.impact_min > 0) {
@@ -2355,6 +2363,9 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       this.skinMaterial,
       fCtx
     );
+
+    // 11. Edge arrow and "Find Boop" (no camera motion)
+    this.framing?.update(state);
   }
 
   _recomputeHeadParked(state) {
@@ -2618,6 +2629,7 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
   }
 
   orbitBy(deltaX, deltaY) {
+    this.framing?.noteUserCamera();
     this.camSpherical.theta -= deltaX * 0.0065;
     this.camSpherical.phi = Math.max(
       0.18,
@@ -2627,6 +2639,7 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
   }
 
   panBy(deltaX, deltaY) {
+    this.framing?.noteUserCamera();
     const speed = this.camSpherical.radius * 0.0012;
     const right = _vR.setFromMatrixColumn(this.camera.matrixWorld, 0);
     const up = _vU.setFromMatrixColumn(this.camera.matrixWorld, 1);
@@ -2645,19 +2658,72 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
   }
 
   zoomBy(delta) {
+    this.framing?.noteUserCamera();
     this.camSpherical.radius = Math.max(
       0.42,
-      Math.min(2.35, this.camSpherical.radius * (1 + delta * 0.0012))
+      Math.min(this._zoomMax, this.camSpherical.radius * (1 + delta * 0.0012))
     );
     this._applyCamera();
   }
 
+  /**
+   * "default" (or an unknown name) is the still view fitted to the room
+   * (client/src/view_framing.js). The other presets are fixed close views.
+   */
   setCameraPreset(name) {
+    if ((name === "default" || !CAMERA_PRESETS[name]) && this.framing) {
+      this.framing.resetToFit("preset");
+      return;
+    }
     const preset = CAMERA_PRESETS[name] || CAMERA_PRESETS.default;
     this.setCamera(preset.pos, preset.target);
   }
 
+  /** A fixed pose (presets, tests): leaves the room fit, lens of 40 degrees. */
   setCamera(pos, target) {
+    this.framing?.setManual();
+    this._useLens(40, null, 0.03, 20.0, 2.35);
+    this._setPose(pos, target);
+  }
+
+  /** The fitted still view (client/src/camera_fit.js), in one cut. */
+  applyFittedCamera(fit) {
+    this._useLens(
+      fit.fovDeg,
+      [fit.width, fit.height, fit.viewOffset[0] * fit.width, fit.viewOffset[1] * fit.height],
+      fit.near,
+      fit.far,
+      Math.max(2.35, fit.radius * 1.6)
+    );
+    this._setPose(fit.pos, fit.target);
+  }
+
+  /** Fallback if no fit exists (an empty safe area): the old default pose. */
+  applyLegacyDefaultCamera() {
+    this._useLens(40, null, 0.03, 20.0, 2.35);
+    this._setPose(CAMERA_PRESETS.default.pos, CAMERA_PRESETS.default.target);
+  }
+
+  /**
+   * @param {number} fovDeg
+   * @param {null | number[]} view [fullWidth, fullHeight, offsetX, offsetY] in CSS px (lens shift)
+   */
+  _useLens(fovDeg, view, near, far, zoomMax) {
+    this.baseFov = fovDeg;
+    this.camera.fov = fovDeg;
+    this.camera.near = near;
+    this.camera.far = far;
+    if (view) {
+      // setViewOffset also sets the aspect to fullWidth / fullHeight (= the viewport).
+      this.camera.setViewOffset(view[0], view[1], view[2], view[3], view[0], view[1]);
+    } else {
+      this.camera.clearViewOffset();
+    }
+    this.camera.updateProjectionMatrix();
+    this._zoomMax = zoomMax;
+  }
+
+  _setPose(pos, target) {
     this.camPos.set(pos[0], pos[1], pos[2]);
     this.camTarget.set(target[0], target[1], target[2]);
     this.cameraFeel.reset();
@@ -2718,6 +2784,8 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
+    // A resize is not play: fit the still view to the new viewport.
+    this.framing?.onResize();
   }
 
   render() {

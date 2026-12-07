@@ -11,13 +11,11 @@
  *   (before the in-browser server can send STATUS frames itself),
  * - shows the runtime error on that screen if the runtime cannot start,
  * - pauses/resumes the worker cleanly when the page goes to the background,
- * - frames the camera cleanly for phone/tablet viewports and orientation changes,
  * - exposes window.__squishyPreview for headless proof runs.
  */
 
 import { setSocketFactory } from "./connection.js";
 import { LocalHub } from "./local_socket.js";
-import { CAMERA_PRESETS } from "./scene.js";
 
 const bootStartMs = performance.now();
 
@@ -117,52 +115,5 @@ window.addEventListener("pageshow", () => {
   hub.setVisibility(Boolean(document.hidden));
 });
 
-// ---------------------------------------------------------------------------
-// Responsive camera framing for phones and tablets (portrait, landscape, and
-// rotation). Only adjusts when ?cam= is absent and only at load or when the
-// viewport aspect/size changes — never moves the camera during play.
-// ---------------------------------------------------------------------------
-
-let lastFramedOrientation = null;
-
-function frameCameraForViewport(force = false) {
-  if (new URLSearchParams(window.location.search).has("cam")) return;
-  if (!window.__squishy?.setCamera) return;
-  const w = Math.max(1, window.innerWidth);
-  const h = Math.max(1, window.innerHeight);
-  const aspect = w / h;
-  const orientKey = `${w < h ? "P" : "L"}:${h <= 460 ? "S" : "T"}`;
-  if (!force && orientKey === lastFramedOrientation) return;
-  lastFramedOrientation = orientKey;
-
-  const { pos, target } = CAMERA_PRESETS.default;
-  let k = 1.0;
-  let targetY = target[1];
-  if (aspect < 1) {
-    // Portrait phone / tablet: pull back along view axis so full Boop and room fit cleanly
-    k = Math.min(1.65, Math.max(1.05, 0.82 / aspect));
-  } else if (h <= 460) {
-    // Short landscape phone (e.g. 844x390): pull back slightly so top & bottom bars never touch Boop
-    k = 1.24;
-    targetY = 0.21;
-  } else if (w <= 900) {
-    k = 1.08;
-  }
-
-  const adjTarget = [target[0], targetY, target[2]];
-  window.__squishy.setCamera(
-    pos.map((p, i) => adjTarget[i] + (p - target[i]) * k),
-    adjTarget
-  );
-}
-
-document.addEventListener("DOMContentLoaded", () => {
-  frameCameraForViewport(true);
-});
-
-window.addEventListener("resize", () => {
-  frameCameraForViewport(false);
-});
-window.addEventListener("orientationchange", () => {
-  setTimeout(() => frameCameraForViewport(true), 80);
-});
+// The still view is fitted to the room and the HUD in client/src/view_framing.js
+// (all viewports, on resize and on orientation change).

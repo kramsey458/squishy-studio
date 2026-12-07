@@ -34,7 +34,7 @@ captures and debugging:
 
 | Parameter | Values | Effect |
 |---|---|---|
-| `cam` | `default`, `front`, `three_quarter`, `side`, `top`, `closeup`, `face_closeup`, `tear` | Starts on a fixed filmstrip camera preset. |
+| `cam` | `default`, `front`, `three_quarter`, `side`, `top`, `closeup`, `face_closeup`, `tear` | `default` (also with no `cam`) is the still view fitted to the room and the HUD (`client/src/view_framing.js`). The other names start on a fixed filmstrip camera preset. |
 | `ui` | `0` / `false`, `1` / `true` | Hides or shows the HUD overlay (`#hud-root`). |
 | `debug` | `0` / `false`, `1` / `true` | Enables the Debug telemetry HUD on connect and sends `set_debug`. |
 | `ws` | `ws://127.0.0.1:<port>/ws` | Overrides the WebSocket endpoint (defaults to same host `/ws`). |
@@ -50,8 +50,8 @@ captures and debugging:
 | `currentFrame` | `number` | Latest `SNAPSHOT.frame` drawn by the render loop. |
 | `getMetrics()` | `object` | Returns `frameMsP50`, `frameMsP95`, `frameMsSamples`, `latencyMsP50`, `latencyMsP95`, `latencySamples`, `fps`, `snapshotsReceived`, `topoEpoch`, `nVerts`, `nTris`, `nInteriorTris`, `connectionState`, `currentFrame`, `serverStats`, `bodies`, `propsCount`, `markersCount`, `eventsCount`, `consoleErrorCount`. |
 | `getLatencySamples()` | `Array<object>` | Raw latency probe samples (`seq`, `sendMs`, `recvMs`, `drawMs`, `totalMs`, `networkMs`) per §3. |
-| `setCameraPreset(name)` | `void` | Switches immediately to one of the named filmstrip cameras and renders. |
-| `setCamera(pos, target)` | `void` | Places camera at `[x, y, z]` looking at `[tx, ty, tz]` and renders. |
+| `setCameraPreset(name)` | `void` | Switches immediately to one of the named filmstrip cameras and renders. `default` returns to the fitted still view. |
+| `setCamera(pos, target)` | `void` | Places camera at `[x, y, z]` looking at `[tx, ty, tz]` (lens of 40 degrees, no fit) and renders. |
 | `setUiVisible(bool)` | `void` | Toggles `#hud-root` visibility. |
 | `setDebugVisible(bool)` | `void` | Toggles the debug telemetry panel and sends `set_debug`. |
 | `setSettingsVisible(bool)` | `void` | Opens or closes the collapsible Settings panel. |
@@ -69,3 +69,22 @@ captures and debugging:
 | `runOfflineAudioTest(opts)` | `Promise<object>` | Renders every protocol event type + continuous `tear_progress` ramp in an `OfflineAudioContext` and checks non-silence, peak < 1.0 (no clipping), zero NaN, and voice stealing. |
 | `setPointerTarget(x, y)` | `void` | Updates local pointer gaze ray from CSS pixel coordinates (or `null` to clear). |
 | `getBodyScreenBounds(bodyId=0)` | `object \| null` | Projected CSS-pixel bounding box and per-part centers (`head`, `torso`, `arm_l`, etc.) so E2E tests can drive real mouse events onto Boop. |
+
+## `window.__squishyView` Test Hooks (still view fitted to the room)
+
+`client/src/view_framing.js` installs these. The default camera is fitted to the
+room box from HELLO, the viewport and the safe area (the screen part that the
+HUD does not cover). It is fitted again on resize and orientation change only
+(and while the HUD settles before the first touch of the scene). Gate A of the
+fit: `tests/e2e/test_camera_fit.mjs`. Gates B, C, D and F in the browser:
+`tests/tools_mac/jobs/boop_framing.cjs`.
+
+| Method | Type | Description |
+|---|---|---|
+| `getState()` | `object` | `mode` (`fit` or `manual`), `playStarted`, `userMoved`, `safe`, `fit` (pose, field of view, lens shift, corner projections, `boopFrac`, `boopFracBound`, `binding`), `boopBox`, `arrowVisible`, `findVisible`, `stats` (refits and their reasons, HUD changes during play, arrow and "Find Boop" counts). |
+| `measureSafeArea()` | `object` | Safe area in CSS px (`left`, `top`, `right`, `bottom`, `width`, `height`). The tool hint pill and the money card count even while hidden. |
+| `getCameraMatrices()` | `object` | Camera `world` and `projection` matrices (16 numbers each). |
+| `projectRoomCorners()` | `Array<{x, y}>` | The 8 room corners projected with the live camera (CSS px). |
+| `getBodyWorldBox(bodyId=0)` | `object \| null` | World box (`min`, `max`, m) of one body's drawn vertices. |
+| `refit()`, `resetToFit()` | `object`, `void` | Fit again now; return to the fitted view in one cut. |
+| `orbitBy(dx, dy)`, `zoomBy(d)` | `void` | The player's own camera control, with no input events (for the edge arrow and "Find Boop" checks). |
