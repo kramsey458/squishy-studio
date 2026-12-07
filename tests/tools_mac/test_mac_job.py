@@ -345,3 +345,30 @@ def test_auto_takes_the_m6_unless_it_refuses(monkeypatch):
 def test_fetch_refuses_a_path_outside_the_job(fake):
     assert mj.main(["fetch", "a", "../../etc", "x"]) == mj.EXIT_USAGE
     assert fake.calls == []
+
+
+def test_clean_with_a_prefix_keeps_the_jobs_of_other_sessions(monkeypatch, tmp_path, capsys):
+    """A session deletes only its own finished jobs: another session may not have fetched its results yet."""
+    home = tmp_path / "boop"
+    for name in ("neon-phone-1", "neon-skin-1"):
+        (home / "jobs" / name / mj.META).mkdir(parents=True)
+    monkeypatch.setattr(mj, "boop_home", lambda: home)
+    monkeypatch.setattr(mj, "jobs_dir", lambda: home / "jobs")
+    monkeypatch.setattr(mj, "all_jobs", lambda: [{"name": "neon-phone-1", "state": "finished"},
+                                                  {"name": "neon-skin-1", "state": "finished"}])
+    monkeypatch.setattr(mj, "dir_gb", lambda p: 0.0)
+    a = SimpleNamespace(everything=False, older_than_hours=0.0, cache=False, prefix="neon-phone-")
+    assert mj.r_clean(a) == 0
+    assert json.loads(capsys.readouterr().out)["removed_jobs"] == ["neon-phone-1"]
+    assert not (home / "jobs" / "neon-phone-1").exists() and (home / "jobs" / "neon-skin-1").exists()
+
+
+def test_clean_passes_the_prefix_and_refuses_a_bad_one(monkeypatch):
+    fake = FakeSSH()
+    monkeypatch.setattr(mj, "RUN", fake)
+    args = mj.build_parser().parse_args(["clean", "--mac", "m6", "--older-than-hours", "0", "--prefix", "neon-phone-"])
+    mj.cmd_clean(args)
+    words = [c.words for c in fake.calls if "--prefix" in c.words][-1]
+    assert words[words.index("--prefix") + 1] == "neon-phone-"
+    with pytest.raises(SystemExit):
+        mj.build_parser().parse_args(["clean", "--prefix", "x; rm -rf ~"])

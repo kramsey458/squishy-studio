@@ -517,6 +517,12 @@ def cmd_stop(a) -> int:
     return rc
 
 
+def _prefix(s: str) -> str:
+    if not re.fullmatch(r"[a-z0-9-]{1,40}", s):
+        raise argparse.ArgumentTypeError("a prefix is 1 to 40 of [a-z0-9-]")
+    return s
+
+
 def cmd_clean(a) -> int:
     code = 0
     for m in ([a.mac] if a.mac else ORDER):
@@ -525,6 +531,8 @@ def cmd_clean(a) -> int:
             args.append("--cache")
         if a.everything:
             args.append("--everything")
+        if a.prefix:
+            args += ["--prefix", a.prefix]
         rc, out, err = call(m, "clean", *args, timeout=600)
         res = jload(out) or {"ok": False, "error": err.decode(errors="replace").strip()}
         res["mac"] = m
@@ -1062,6 +1070,8 @@ def r_clean(a) -> int:
     for j in jobs:
         if j["state"] == "running":
             continue
+        if a.prefix and not j["name"].startswith(a.prefix):
+            continue  # another session's job: its results may not be fetched yet
         jd = jobs_dir() / j["name"]
         mark = jd / META / "exit_code"
         t = (mark if mark.exists() else jd).stat().st_mtime
@@ -1162,6 +1172,7 @@ def remote_main(argv) -> int:
     p.add_argument("--older-than-hours", type=float, default=24.0)
     p.add_argument("--cache", action="store_true")
     p.add_argument("--everything", action="store_true")
+    p.add_argument("--prefix", default="")
     p = sub.add_parser("setup")
     p.add_argument("--mac", choices=sorted(LIMITS), required=True)
     sub.add_parser("install")
@@ -1211,6 +1222,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--older-than-hours", type=float, default=24.0)
     p.add_argument("--cache", action="store_true", help="also the uv and npm download caches")
     p.add_argument("--everything", action="store_true", help="all of ~/boop (no job of ours may run)")
+    p.add_argument("--prefix", default="", type=_prefix,
+                   help="only finished jobs whose name starts with this: use it to delete only your own jobs")
     return ap
 
 
