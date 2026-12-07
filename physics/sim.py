@@ -30,7 +30,8 @@ from nedo.nn.network import LearnedOptimizer  # noqa: E402
 from nedo.solver.solver import Solver  # noqa: E402
 from nedo.state import Control, State  # noqa: E402
 
-__all__ = ["SimSettings", "ColliderPart", "SceneSpec", "Sim", "FRAME_DT", "load_network", "box_part"]
+__all__ = ["SimSettings", "ColliderPart", "SceneSpec", "Sim", "FRAME_DT", "load_network", "box_part",
+           "make_sim"]
 
 FRAME_DT = 1.0 / 60.0
 
@@ -77,6 +78,19 @@ class SimSettings:
     # percentile. In a wall hit a part of the body has stopped and a part still flies: the largest speed of a
     # vertex in the frame sets the number of DAT refreshes, and the middle of the range makes it smallest.
     frame_velocity: str = "mean"
+    # The grid build of a self-contact refresh (third_party/nedo/PATCHES.md, attempt 4 of M1). The table has
+    # grid_side^3 cells (a power of 2; upstream 64) and wraps, so its size changes no pair. "scatter" puts the
+    # primitives in their cells with one kernel in place of the stable sort ("stable", upstream): the pairs
+    # are the same sets, in another order inside a row.
+    grid_side: int = 64
+    grid_sort: str = "stable"
+    # The solver of the game only (physics/game_sim.py, physics/game_dat.py): the planes of the room are hard.
+    # The target of every step of a vertex is put inside the room before the truncation, so no vertex passes a
+    # plane. The inertial position stays free. False: the room is a penalty only (M0).
+    hard_room: bool = False
+    # The solver of the game only: the 7 splits of each tet are DAT pairs, so no tet turns inside out in a step
+    # (physics/game_dat.py). False: the truncation guards the surface only (the release).
+    tet_dat: bool = False
     # buffer reserves (None: the solver's defaults)
     grid_row_reserve: tuple | None = None
     graph_pair_reserve: tuple | None = None
@@ -125,6 +139,15 @@ class SimSettings:
     def to_dict(self) -> dict:
         return asdict(self)
 
+    def keyed(self) -> dict:
+        """``to_dict`` for a key of a result file. A setting of ``LATE_SETTINGS`` at its default is left out,
+        so a setting that came after the first results changes no key of an old result."""
+        body = self.to_dict()
+        for name in LATE_SETTINGS:
+            if body[name] == _DEFAULTS[name]:
+                del body[name]
+        return body
+
     def with_(self, **changes) -> "SimSettings":
         return replace(self, **changes)
 
@@ -133,8 +156,13 @@ class SimSettings:
         import hashlib
         import json
 
-        text = json.dumps(self.to_dict(), sort_keys=True, default=list)
+        text = json.dumps(self.keyed(), sort_keys=True, default=list)
         return hashlib.sha1(text.encode()).hexdigest()[:12]
+
+
+# Settings that came after results were on disk, with their defaults (``SimSettings.keyed``).
+LATE_SETTINGS = ("tet_dat",)
+_DEFAULTS = {name: getattr(SimSettings(), name) for name in LATE_SETTINGS}
 
 
 @dataclass
@@ -243,6 +271,12 @@ class Sim:
         if self.settings.step_scale_floor is not None:
             self.network.min_log_scale = math.log(self.settings.step_scale_floor)
         self.solver = Solver(self.model, self.network, self.collider_faces, config=self.settings.solver_config())
+        # The grid build of a refresh: the detector carries it, and each contact query reads it when it is made.
+        side = int(self.settings.grid_side)
+        if side not in (8, 16, 32, 64) or self.settings.grid_sort not in ("stable", "scatter"):
+            raise ValueError(f"grid_side {self.settings.grid_side} or grid_sort {self.settings.grid_sort!r}")
+        self.solver.detector.grid_log_side = side.bit_length() - 1
+        self.solver.detector.grid_scatter = self.settings.grid_sort == "scatter"
 
         self.step_index = 0
         self.state = State(
@@ -373,6 +407,10 @@ class Sim:
             middle = ends.mean(0)
         return middle.double().cpu().numpy() + self.frame.velocity
 
+    def _guard_frame(self, velocity: np.ndarray) -> np.ndarray:
+        # A limit on the chosen frame velocity. None here; ``GameSim`` has one for its hard room.
+        return velocity
+
     def _in_frame(self, body: torch.Tensor, shift) -> torch.Tensor:
         return body if shift is None else body - shift
 
@@ -392,7 +430,7 @@ class Sim:
         parts = self.frame.schedule(self.step_index, count)
         for index, (choose, substeps) in enumerate(parts):
             if choose:
-                self._set_frame_velocity(self.frame.choose(self.frame_target()))
+                self._set_frame_velocity(self._guard_frame(self.frame.choose(self.frame_target())))
             terms = self._advance(substeps, energy and index == len(parts) - 1)
         return terms
 
@@ -464,6 +502,15 @@ class Sim:
         speed_sq = (self.state.velocity + self._frame_velocity_tensor).square().sum(-1)
         return float(0.5 * (self.model.vertex_mass * speed_sq).sum())
 
+    def mechanical_energy(self, gravity: float | None = None) -> float:
+        """Kinetic energy plus the potential energy of gravity over y = 0 (J),
+        world frame. The elastic energy is not in it. It is never negative,
+        so a value above that of a start at rest shape is energy that the
+        solver made."""
+        g = self.settings.gravity if gravity is None else float(gravity)
+        height = float((self._mass_share[:, 0] * self.state.positions[:, 1]).sum() + self._offset_tensor[1])
+        return self.kinetic_energy() + float(self.model.vertex_mass.sum()) * g * height
+
     def max_speed(self) -> float:
         return float((self.state.velocity + self._frame_velocity_tensor).norm(dim=-1).max())
 
@@ -513,3 +560,14 @@ class Sim:
         now = (self.state.positions[edges[:, 0]] - self.state.positions[edges[:, 1]]).norm(dim=-1)
         rest = (self.model.rest[edges[:, 0]] - self.model.rest[edges[:, 1]]).norm(dim=-1)
         return float((now / rest.clamp_min(1e-12)).max())
+
+
+def make_sim(scene: SceneSpec, settings: SimSettings | None = None, **options) -> Sim:
+    """The solver for a scene: ``GameSim`` with the analytic room when the
+    scene asks for it (``scene.meta["analytic"]``, the M1 path), or ``Sim``
+    with the collider meshes of the scene (the M0 path)."""
+    if scene.meta.get("analytic"):
+        from .game_sim import GameSim
+
+        return GameSim.from_scene(scene, settings, **options)
+    return Sim(scene, settings, **options)

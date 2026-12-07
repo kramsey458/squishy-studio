@@ -54,8 +54,9 @@ def _reset_step_status(status: wp.array[int], prepare_pending: wp.array[int], fi
 
 @wp.kernel(enable_backward=False)
 def _maybe_finish(candidate: wp.array[wp.vec3], positions: wp.array[wp.vec3], velocity: wp.array[wp.vec3],
-                  status: wp.array[int], finish_flag: wp.array[int], dt: float, total_iters: int):
-    if finish_flag[0] == 0 or status[ITER_INDEX] != total_iters or status[_REFRESH] != 0:
+                  status: wp.array[int], finish_flag: wp.array[int], dt: float):
+    # Squishy Studio (PATCHES.md): the limit of this step, not the count at capture time.
+    if finish_flag[0] == 0 or status[ITER_INDEX] != status[_LIMIT] or status[_REFRESH] != 0:
         return
     i = wp.tid()
     velocity[i] = (candidate[i] - positions[i]) / dt
@@ -264,7 +265,6 @@ class IterationGraph:
                 self.status_wp,
                 self.finish_flag_wp,
                 float(self.solver.model.config.dt),
-                int(self.solver.config.iterations),
             ],
         )
 
@@ -335,6 +335,10 @@ class IterationGraph:
                 attachment_targets = self.solver.energy.targets
             sources.append(attachment_targets)
         torch._foreach_copy_(targets, sources)
+        # Squishy Studio (PATCHES.md): an energy with live buffers loads them here, before each substep.
+        load_energy = getattr(self.energy, "load_controls", None)
+        if load_energy is not None:
+            load_energy(control)
 
     def load(self, state, control):
         targets = [
@@ -391,13 +395,23 @@ class IterationGraph:
                 refit=False,
             )
         dt = solver.model.config.dt
-        damping = math.exp(-solver.model.config.damping_rate * dt) if solver.model.config.damping_rate else 1.0
-        inertial = solver.constrain(state.positions + (dt * damping) * state.velocity, control)
+        # Squishy Studio (PATCHES.md): an energy with live buffers gives the inertial position (live damping)
+        # and the predictor target (live gravity).
+        predict = getattr(self.energy, "predict", None)
+        predictor_target = getattr(self.energy, "predictor_target", None)
+        if predict is not None:
+            inertial = solver.constrain(predict(state.positions, state.velocity), control)
+        else:
+            damping = math.exp(-solver.model.config.damping_rate * dt) if solver.model.config.damping_rate else 1.0
+            inertial = solver.constrain(state.positions + (dt * damping) * state.velocity, control)
         state.inertial.copy_(inertial)
         if solver.dat is None:
             state.candidate.copy_(state.inertial)
             if solver.config.predictor_gravity:
-                state.candidate[:, 1] -= solver.model.config.gravity * (dt * dt)
+                if predictor_target is not None:
+                    state.candidate.copy_(predictor_target(state.candidate))
+                else:
+                    state.candidate[:, 1] -= solver.model.config.gravity * (dt * dt)
                 state.candidate.copy_(solver.constrain(state.candidate, control))
             self.status[_REFRESH:_REFRESH + 1].zero_()
             self.condition.fill_(1)
@@ -405,8 +419,11 @@ class IterationGraph:
             return
         self.status[_REFRESH:_REFRESH + 1].zero_()
         if self.pred_target is not None:
-            target = state.inertial.clone()
-            target[:, 1] -= solver.model.config.gravity * (dt * dt)
+            if predictor_target is not None:
+                target = predictor_target(state.inertial)
+            else:
+                target = state.inertial.clone()
+                target[:, 1] -= solver.model.config.gravity * (dt * dt)
             self.pred_target.copy_(solver.constrain(target, control))
             state.candidate.copy_(state.positions)
             self.pred_remaining.fill_(8)

@@ -5,7 +5,7 @@ Measured 2026-12-06 and 2026-12-07 (UTC). Owner: Fable. Work log:
 `docs/worklog/fable-m0.md`. Every number here is read from a result file
 under `runs/` (not tracked) by `scripts/m0_report.py` or `scripts/m0_measure.py`.
 
-## Status: complete. The M0 gate passes, with one decision for the orchestrator
+## Status: complete. The M0 gate passes with Jelly and Gummy (ruling below)
 
 > **Ruling of the orchestrator, 2026-12-06 22:10, after a cross-model review.** This ruling decides where it differs from the text below.
 >
@@ -16,18 +16,15 @@ under `runs/` (not tracked) by `scripts/m0_report.py` or `scripts/m0_measure.py`
 > 5. For M1, from the review. The server must not let the solver rest: at a 60 Hz pace with resting frames the GPU clocks down and a frame costs 37 to 40 percent more, and the first wall hit after a rest of 1.1 s costs 14.5 to 17.2 ms. The speed cap must be a measured one: 8.5 m/s until a higher speed passes T3. The throw at 0.85 times the formula speed fails hard (depth 250 mm, `I_self` 571 to 781), so the formula is not a limit to trust.
 > 6. One small difference: the status table cites 0.39 mm for the floor check, and the file on disk holds the second run, 0.43 mm. Section 4.1 names both.
 
-**Three presets pass every gate of section 11 in each of three runs, at the
-M0 limit of 10 ms: Jelly, Gummy and Rubber. Dough has no valid setting.** No
-fallback is taken. Two of four attempts on the gate `sim_p99` are used.
-
-**The decision that is not mine:** the first three confirmation runs (tool
-`m0-4`, mode `full`) failed `sim_p99` on every candidate. The cause is in the
-per-frame times: a start effect of the timed pass (the GPU had rested), not
-the solver. I changed the tool (`m0-5`: 60 frames run and are not timed after
-the load reading; no timed frame is left out) and ran the confirmation again.
-The gate passes on those runs, and on three more runs in mode `timing` with
-the unchanged tool. Both sets are in section 8.3. If the orchestrator rules
-that the `m0-4` runs count, the gate `sim_p99` has failed after attempt 2.
+**Two presets pass every gate of section 11 in every clean run, at the M0
+limit of 10 ms: Jelly and Gummy. Rubber is not valid at 10 ms (two clean
+readings over the limit: 10.01 and 10.03 ms). Dough has no valid setting and
+is removed.** No fallback is taken. Three of four attempts on the gate
+`sim_p99` are used: the first three confirmation runs (tool `m0-4`, mode
+`full`) failed it on every candidate and count as a failed attempt, and the
+warm-up of the timed pass (tool `m0-5`) is attempt 3. The cross-model review
+(three grids of its own) found that the warm-up is a fix of the
+measurement. Both sets of runs are in section 8.3.
 
 Two kinds of numbers are in this document:
 
@@ -44,12 +41,12 @@ Two kinds of numbers are in this document:
 | Tools and tests | **144 passed** on the GPU with the final code (2026-12-07 05:36 UTC). `verify_vendor.py`: clean. |
 | `K_ref` | 60 at dt 1/300 s, verified at 120. Three cases need more: 120 (Dough T3, Jelly T2 with damping) and 240 (Rubber T3 with damping). |
 | Time step, radius, frame rule | dt = 1/300 s (the only one that passes). r_q = 20 mm. Frame rule `"mean"`. |
-| Chosen settings | Jelly K = 10. Gummy K = 10 with a damping of 1 /s. Rubber K = 15 with a damping of 1 /s (section 9). |
-| `sim_p99`, worst test of the worst of three runs | Jelly 9.38 ms, Gummy 8.51 ms, Rubber 9.83 ms. |
-| `K_burst` | Jelly 18, Gummy 22, Rubber 25. |
+| Chosen settings | Jelly K = 10. Gummy K = 10 with a damping of 1 /s (section 9). Rubber K = 15 with a damping of 1 /s is the candidate that returns if attempt 4 puts it under 10 ms in three runs. |
+| `sim_p99`, worst test of the worst of three runs of this session | Jelly 9.38 ms, Gummy 8.51 ms. Over both sessions: Jelly up to 9.94 ms, Gummy up to 8.53 ms. Rubber 9.83 ms here, and 10.01 and 10.03 ms in two other clean readings: not valid. |
+| `K_burst` | Jelly 18, Gummy 22 (Rubber 25, if it returns). |
 | World-frame T3 (review S2) | Passes every gate on the three presets. |
-| Floor check (review S4) | T1 passes. T3 fails on 1 of 78 states (0.39 mm against 0.3 mm). The diagnostic shows that the upstream floor is the side that is not converged there (section 4.1). |
-| Literal throw at 0.85 x formula `v_max` | Fails on every preset (39 to 50 m/s): information, no gate (section 11). |
+| Floor check (review S4) | T1 passes. T3 fails on 1 of 78 states (0.39 mm in the first run and 0.43 mm in the second, against 0.3 mm). It stays recorded as failed, and the limit stays. The diagnostic shows that the upstream floor is the side that is not converged there (section 4.1). |
+| Literal throw at 0.85 x formula `v_max` | Fails on every preset (39 to 50 m/s), section 11. Ruling: the speed cap is 8.5 m/s until M1 measures a higher speed that passes T3. |
 | Fallbacks taken | None. |
 
 ## 1. Machine, load and method
@@ -741,9 +738,12 @@ turn, quiet GPU.)
 | T2 | 4.68 / 7.64 ms | 4.99 / 7.54 ms |
 
 A frame at the pace of play costs 2 to 7% more at the median and no more at
-p99. So the start effect is not what every frame of play pays: it needs a
-GPU that has rested for more than a second. It stays a spike cause for M1
-(section 10).
+p99 in this measurement. **The cross-model review found that this
+measurement hides a cost** (section 13): the two ways run in turn in one
+loop, so each inherits the GPU state of the other. In its last 60 frames
+the paced T2 run costs 37 to 40% more (the GPU clocks down at about 27%
+duty). So play at 60 Hz may pay a part of the start effect in every frame.
+M1 measures it without the alternation (`docs/M1_RESULTS.md`).
 
 **The tool change (`m0-5`).** `timed_pass` now runs `WARM_AFTER_IDLE` = 60
 frames that are not timed between the load reading and the first timed
@@ -800,11 +800,15 @@ run).
 | Attempt | Hypothesis and change | Result |
 |---|---|---|
 | 1 | The flight frames pay for DAT refreshes because the body moves in the solver's frame. Change: the co-moving frame (section 4.4). | Kept. Flight frames 15.0 to 7.3 ms in the profile. |
-| 2 | The impact frames pay for refreshes that a better frame rule removes. Change: `"midrange"`. | False at r_q 20 mm (section 8.1). Not kept. |
-| Not attempts | r_q 20 mm and the damping (search axes of section 11), fix M1 (ruling), the warm-up of the timed pass (a fix of the measurement). | |
+| 2 | The impact frames pay for refreshes that a better frame rule removes. Change: `"midrange"`. | False at r_q 20 mm (section 8.1). Not kept. The `m0-4` confirmation runs failed and count for this attempt (ruling). |
+| 3 | The failed runs pay for a GPU that rested before the timed pass, not for the solver. Change: the warm-up of the timed pass after its load reading (`m0-5`). | Kept. Jelly and Gummy pass in every clean run of both sessions. Rubber does not (10.01 ms in `ctimes2`, 10.03 ms in the `m0-4` repetitions after the first). |
+| Not attempts | r_q 20 mm and the damping (search axes of section 11), fix M1 (ruling). | |
 
-The gate passes on the `m0-5` runs with 0.2 to 1.5 ms to spare, and the
-candidates with no damping are 0.6 to 0.8 ms under the limit. That is a thin
+One attempt is left. It is used in M1 (a cheaper refresh).
+
+The gate passes for Jelly and Gummy with 0.6 to 1.5 ms to spare in this
+session, and the candidates with no damping are 0.6 to 0.8 ms under the
+limit (Jelly reached 9.94 ms in the review's runs). That is a thin
 margin: the first wall-hit frame of T3 costs 8 to 10 ms in every repetition,
 and one burst from another program in a run fails that run. M1 adds the
 room, the coupling and the props to the same frame.
@@ -845,6 +849,12 @@ the worst of the three `confirm` runs with tool `m0-5` (section 8.3).
 | Rubber (200 kPa) | 15 | 1 /s | 25 | 58.6 m/s | 0.66 / 0.22 / 2.69 mm | 0.07 / 0.00 / 0.36 mm | 0 | 7.65 / 8.64 / **9.83** ms |
 | Dough (400 kPa) | none | - | - | - | T3 fails up to K = 25 (3.21 mm) | passes | 0 | over 10 ms from K = 18 |
 
+**Ruling: Rubber is not valid at 10 ms.** Its row is the worst of the three
+`confirm` runs of this session (9.83 ms), and two other clean readings are
+over the limit (10.01 ms in `ctimes2`, 10.03 ms in the `m0-4` repetitions
+after the first; the mean of 11 clean runs is 9.72 ms). The worst run
+decides. The row stays as the candidate for attempt 4. Dough is removed.
+
 Each value is the worst of the three runs. The spread between the three runs
 of a chosen setting: `sim_p99` of T3 9.14 to 9.38 ms (Jelly), 7.85 to
 8.51 ms (Gummy), 9.64 to 9.83 ms (Rubber). One-frame error of T3 1.72 to
@@ -856,8 +866,10 @@ time differ by 2.0 / 0.1 / 3.1% (Jelly), 6.8 / 0.5 / 5.0% (Gummy) and
 
 The other valid setting of Gummy is K = 9 with no damping (worst `sim_p99`
 9.19 ms). It is not chosen: its T1 depth is 4.63 to 4.83 mm against 5 mm and
-its T3 one-frame error is 2.31 mm. **The damping of 1 /s on Gummy and Rubber
-is a feel decision as well** (section 13).
+its T3 one-frame error is 2.31 mm. **The damping of 1 /s on Gummy** is
+accepted by the orchestrator as a solver setting for now, because M1 needs
+the margin. It is not a feel choice (it takes about 18% of the speed in
+0.2 s of flight): remove it as soon as the frame budget allows (section 13).
 
 **T3 in the world frame (review S2), grid `world`, and with a spin, grid
 `spin`:**
@@ -1090,7 +1102,29 @@ additions; r_q is a search axis; fix M1 is not an attempt; attempt 2 is the
 `"midrange"` frame; no gate changes, dt stays 1/300 s, no impact frame is
 left out of p99.
 
-Decisions for the orchestrator:
+The items that were open at the end of M0, each with the orchestrator's
+ruling of 2026-12-06 (the ruling at the top of this document decides):
+
+| # | Ruling |
+|---|---|
+| 1 | The `m0-4` runs count as a failed attempt. The warm-up (`m0-5`) is attempt 3 of 4 and is a fix of the measurement. |
+| 2 | Valid at 10 ms: Jelly (K = 10, no damping) and Gummy (K = 10, damping 1 /s). Rubber is not valid at 10 ms. It returns if attempt 4 puts it under 10 ms on the M0 proxies in three runs. |
+| 3 | Damping 1 /s is accepted as a solver setting for now. Remove it when the frame budget allows. |
+| 4 | Dough is removed. It returns only if a setting passes the same gates. |
+| 5 | The speed cap is a measured one: 8.5 m/s until M1 finds the highest launch speed that passes every T3 gate in three runs, per preset. |
+| 6 | The floor check stays recorded as failed (0.39 and 0.43 mm against 0.3 mm). It is a check of the step-2 review, not a gate of the specification. The limit stays. |
+| 7 | The spin result of Rubber stays recorded. |
+| 8 | Stands. |
+
+A finding of the review for M1: the `paced` measurement of section 8.3
+alternates the two ways in one loop, and that hides a cost. At a 60 Hz pace
+with resting frames (about 27% duty) the GPU clocks down and a frame costs
+37 to 40% more, and the first T3 wall hit after a rest of 1.1 s costs 14.5
+to 17.2 ms. The statement of section 8.3, "a frame at the pace of play
+costs 2 to 7% more", is therefore not safe. M1 settles the frame time in
+play first (`docs/M1_RESULTS.md`).
+
+The items as they were written before the ruling:
 
 1. **Which confirmation runs count for `sim_p99`** (section 8.3). With tool
    `m0-4` in mode `full` every candidate fails it in at least one run. With

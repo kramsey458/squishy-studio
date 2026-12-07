@@ -54,9 +54,12 @@ def floor_collider(side: float = 3.0, thickness: float = ROOM["wall"]) -> Collid
     return box_part((0.0, -thickness / 2.0, 0.0), (side, thickness, side), name="floor")
 
 
-def room_colliders() -> list:
-    """Floor, ceiling and four walls as six separate boxes."""
-    w, h, d, t = ROOM["width"], ROOM["height"], ROOM["depth"], ROOM["wall"]
+def room_colliders(size=None) -> list:
+    """Floor, ceiling and four walls as six separate boxes. ``size``: width,
+    height and depth in metres (the room of M0 when it is None). The floor is
+    at y = 0 and the room is centred on x = 0 and z = 0."""
+    w, h, d = (ROOM["width"], ROOM["height"], ROOM["depth"]) if size is None else (float(v) for v in size)
+    t = ROOM["wall"]
     span_x, span_z, span_y = w + 2 * t, d + 2 * t, h + 2 * t
     return [
         box_part((0.0, -t / 2, 0.0), (span_x, t, span_z), name="floor"),
@@ -138,12 +141,18 @@ def squash_scene(mesh: TetMesh, *, squash: float = 0.4, settle: float = 0.5, low
                            "plate_rest_y": top + start_gap})
 
 
-def throw_scene(mesh: TetMesh, speed: float, *, direction=(0.80, 0.33, 0.50), start=(-0.6, 0.55, -0.2),
-                spin=(0.0, 0.0, 0.0), duration: float = 2.0, name: str = "throw") -> SceneSpec:
+def throw_scene(mesh: TetMesh, speed: float, *, direction=(0.80, 0.33, 0.50), start=None,
+                spin=(0.0, 0.0, 0.0), duration: float = 2.0, name: str = "throw", room=None) -> SceneSpec:
     """The body starts in the room with a rigid launch velocity of ``speed``
     m/s along ``direction``. The default direction hits the +x wall, then the
     +z wall and the ceiling or floor: three bounces in well under 2 s at 6 m/s
-    and above. ``spin`` is an angular velocity (rad/s) about the centre."""
+    and above. ``spin`` is an angular velocity (rad/s) about the centre.
+    ``room``: width, height and depth of the room (the room of M0 when it is
+    None). The default ``start`` is a quarter of the width and an eighth of
+    the depth from the centre: (-0.6, 0.55, -0.2) in the room of M0."""
+    width, _, depth = (ROOM["width"], ROOM["height"], ROOM["depth"]) if room is None else (float(v) for v in room)
+    if start is None:
+        start = (-0.25 * width, 0.55, -0.125 * depth)
     positions = _placed(mesh, 0.0)
     centre = (positions.min(0) + positions.max(0)) / 2.0
     positions = positions - centre + np.asarray(start, dtype=np.float64)
@@ -154,9 +163,9 @@ def throw_scene(mesh: TetMesh, speed: float, *, direction=(0.80, 0.33, 0.50), st
     if spin.any():
         velocity = velocity + np.cross(spin, positions - np.asarray(start, dtype=np.float64))
     return SceneSpec(name=name, mesh=mesh, positions=positions, velocity=velocity,
-                     colliders=room_colliders(), duration=duration,
+                     colliders=room_colliders(room), duration=duration,
                      meta={"proxy": "throw", "speed": float(speed), "direction": direction.tolist(),
-                           "start": list(start)})
+                           "start": list(start), "room": None if room is None else [float(v) for v in room]})
 
 
 def proxy_scene(test: str, mesh: TetMesh, settings: SimSettings, **options) -> SceneSpec:
@@ -164,9 +173,20 @@ def proxy_scene(test: str, mesh: TetMesh, settings: SimSettings, **options) -> S
 
     T0 is upright. T1 and T2 start lying on the back unless ``tilt_degrees``
     is given. T3 uses ``0.85 * settings.v_max`` unless ``speed`` is given.
+
+    ``analytic=True`` gives the same scene for the solver of the game
+    (``physics.sim.make_sim`` then builds a ``GameSim``): the floor and the
+    walls are the analytic planes of ``GameEnergy`` and the plate of T2 is a
+    kinematic box. The box colliders stay in the scene: the depth and the
+    load are measured against them as before.
     """
     test = test.upper()
     options = {k: tuple(v) if isinstance(v, list) else v for k, v in options.items()}
+    if options.pop("analytic", False):
+        scene = proxy_scene(test, mesh, settings, **options)
+        scene.name += "-game"
+        scene.meta["analytic"] = True
+        return scene
     if test == "T0":
         return drop_scene(mesh, **{"height": 0.8, "name": "T0-drop", **options})
     if test == "T1":

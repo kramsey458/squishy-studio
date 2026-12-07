@@ -26,10 +26,17 @@ part of the upstream repository and are not vendored.
 |---|---|---|
 | `nedo/nn/fused.py` | `fused_finish` takes the floor of the log step scale as a run-time argument `MIN_LS` in place of the constant `MIN_LOG_SCALE`. `FusedOptimizer` keeps the network as `self.source` and passes `source.min_log_scale` (default -20.0). | See "Step-scale floor" below. |
 | `nedo/nn/network.py` | `LearnedOptimizer` has the class attribute `min_log_scale = MIN_LOG_SCALE`, and `forward` clamps with it. | The same floor for the reference (not fused) path. |
+| `nedo/solver/graph.py` | (1) `_maybe_finish` compares the iteration count with `status[_LIMIT]` and no longer takes `total_iters`. (2) `load_controls` calls `energy.load_controls(control)` when the energy has that method. (3) `prepare` takes the inertial position from `energy.predict(positions, velocity)` and the predictor target from `energy.predictor_target(inertial)` when the energy has those methods. | See "Live values" below (M1). |
+| `nedo/solver/solver.py` | `Solver.prepare` (the host path) uses the same two hooks as `prepare` of the graph. | The host path and the graph must prepare a step the same way. |
+| `nedo/collision/hash_kernels.py` | `grid_keys_histogram`, `_nearby_ranges` and `query_contacts` take the logarithm of the table side as the last argument `L` (default 6: the 64^3 table of upstream) in place of the constants 63, 64 and 4096. New kernel `grid_scatter`. | See "Grid build" below (M1, attempt 4 on the frame time). |
+| `nedo/collision/hash.py` | `_build_grid` takes `log_side` and `scatter` (defaults: upstream). A `GridQuery` reads them from the attributes `grid_log_side` and `grid_scatter` of its detector, when the detector has them. | The same. |
 
 Every other file is byte-identical to the pinned commit. With the default
-value (-20.0) the two changed files compute the same numbers as upstream: the
-golden rollout runs with the upstream floor and still reproduces
+value (-20.0) the two files of the step-scale floor compute the same numbers
+as upstream, and the two solver files do so with every energy of the
+release (no released energy has the hook methods, and the limit of a step
+equals the count at capture time when nothing changes it): the golden
+rollout runs with the upstream floor and still reproduces
 (`tests/physics/test_golden.py`). Checkpoint `checkpoints/2026-12-05.pt` has
 sha256 `2be06733c735120e89ad008b1a79e216290a3026db9b83d5cb6389e06b3c498f`.
 
@@ -70,6 +77,61 @@ What the game's floor is and is not (review of step 2, S4):
   graph is captured: a change after the capture has no effect (as fact 7 of
   the specification says of every setting). It is a run-time value only in
   the sense that it is not a compile-time constant.
+
+### Live values (2026-12-06, M1)
+
+The release freezes every Python scalar when the CUDA graph is captured
+(specification, facts 7 and 8). The game needs gravity, damping, the
+material and the number of iterations to change in play with no new graph.
+Three small changes make room for that. They add no behaviour of their own.
+
+- **The limit of a step (fact 8).** The loop of the graph reads its limit
+  from the status buffer, but `_maybe_finish`, the kernel that commits the
+  step, compared the count with the number of iterations at capture time. A
+  step with another limit ran and was never committed. It now compares with
+  `status[_LIMIT]`, the limit of that step. Test:
+  `tests/physics/test_game_energy.py::test_two_iteration_limits_through_one_graph`
+  (limits 18, 10 and 25 through a graph captured at 10; every substep is
+  committed).
+- **Buffers of the energy.** `IterationGraph.load_controls` runs before each
+  substep. It now also calls `energy.load_controls(control)` when the energy
+  has that method. `physics/game_energy.py` copies its row of the substep
+  there (the room and the targets in the moving frame).
+- **The start of a step.** `prepare` computed the inertial position with a
+  frozen damping factor and moved the predictor target down by a frozen
+  `gravity * dt^2` along -Y. Both now come from the energy when it has
+  `predict` and `predictor_target` (live damping, and gravity as a live
+  vector: item 7a of section 7). The same in `Solver.prepare`.
+
+### Grid build (2026-12-07, M1)
+
+Each self-contact refresh builds two hash grids (triangles and edges). The
+build of upstream clears a table of 64^3 counters, takes a prefix sum over
+it, and puts the primitives in cell order with a stable sort. Measured on
+Boop at a wall hit (`scripts/m1_refresh.py`): the build is about two thirds
+of a refresh, and the sort of the 4,578 edge keys alone is one half of the
+grid query of the edges.
+
+- **The table side.** The table wraps, and the narrow phase tests the true
+  distance, so a smaller table drops no pair: it can only add candidates
+  when the body is longer than the table (side times the cell, about 1 m at
+  32 cells). `L` is a compile-time constant of the three kernels.
+- **The scatter.** `grid_scatter` gives each primitive a place in the range
+  of its cell with one atomic decrement of the end of that range (the
+  inclusive prefix sum). After the kernel the same buffer holds the start of
+  each range, which is the offsets table of upstream. The primitives of one
+  cell are in no fixed order. The pairs are the same sets: only their order
+  in a row changes. A row limit (`vt_buffer_size`, `ee_buffer_size`) would
+  cut a row by that order, so a query with a row limit keeps the stable
+  sort.
+
+With the defaults every query is the one of upstream. The game sets the two
+values through `SimSettings.grid_side` and `grid_sort` (`physics/sim.py`).
+`tests/physics/test_grid_build.py` compares the pair sets of every build.
+
+The game's energies themselves are not in this folder:
+`physics/game_energy.py` (it uses `contact_potential`, `friction_work`, the
+pair tests of the self-contact kernels and `_tet_kinematics` from here).
 
 To check: `python scripts/verify_vendor.py`. It compares every file here with
 `requirements/nedo-vendor.sha256`, the sha256 list of the pinned commit. That

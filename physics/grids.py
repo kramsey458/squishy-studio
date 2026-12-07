@@ -20,7 +20,7 @@ from . import scenes as S
 from .bench import PRESETS, SPEED_TARGET, T3_SPEED
 from .sim import SimSettings
 
-__all__ = ["GRIDS", "SCENES", "T2_SQUASH", "T1_DURATION", "base_settings", "scenes_for"]
+__all__ = ["GRIDS", "SCENES", "T2_SQUASH", "T1_DURATION", "base_settings", "scenes_for", "chosen_settings"]
 
 # Squash of the T2 proxy per preset: the fraction of the lying body's height
 # at which the plate carries 10 buddy masses (565 N), capped at 0.85.
@@ -332,9 +332,14 @@ def burst() -> list:
                                base=_base(preset), mode="timing", tests=["T2", "T3"])]
 
 
-def _chosen(preset: str) -> SimSettings:
-    return SimSettings().with_(**base_settings(preset, **_base(preset), dt=1.0 / 300.0, iterations=CHOSEN_K[preset],
-                                               query_radius=CHOSEN_RADIUS))
+def chosen_settings(preset: str, **changes) -> SimSettings:
+    """The chosen setting of a preset (docs/M0_BENCHMARKS.md, "Chosen settings"), with ``changes``."""
+    values = base_settings(preset, **_base(preset), dt=1.0 / 300.0, iterations=CHOSEN_K[preset],
+                           query_radius=CHOSEN_RADIUS)
+    return SimSettings().with_(**{**values, **changes})
+
+
+_chosen = chosen_settings
 
 
 def t0() -> list:
@@ -354,7 +359,172 @@ def literal() -> list:
                                scene={"T3": {"speed": S.SPEED_FRACTION * _chosen(preset).v_max}})]
 
 
+# ----- M1 -----------------------------------------------------------------
+
+# The presets that are valid after M0 (the ruling at the top of docs/M0_BENCHMARKS.md).
+M1_PRESETS = ("jelly", "gummy")
+M1_LIMIT_MS = 12.0
+# The solver of the game: the analytic room and the kinematic box (physics/game_sim.py).
+M1_SCENE = {test: {"analytic": True} for test in ("T0", "T1", "T2", "T3")}
+
+
+def m1gate() -> list:
+    """The M1 gate: the M0 settings on the solver of the game. Every gate of
+    section 11 but the frame time, with the analytic room and with the plate
+    of T2 as a kinematic box. To run three times (``--name m1gate1`` to
+    ``m1gate3``): the worst run decides."""
+    return [{**spec, "sim_p99_max_ms": M1_LIMIT_MS} for preset in M1_PRESETS
+            for spec in _by_dt(preset, preset, {300: [CHOSEN_K[preset]]}, {"query_radius": [CHOSEN_RADIUS]},
+                               base=_base(preset), mode="gates", scene=M1_SCENE)]
+
+
+def m1times() -> list:
+    """The frame time of the settings of ``m1gate`` (limit 12 ms), frames
+    back to back on a quiet GPU. To run three times. The frame time at the
+    pace of play is measured by ``scripts/m1_measure.py pace``."""
+    return _timing(m1gate())
+
+
+# Launch speeds of the body, m/s. 8.5 is the M0 cap. 19 is the body speed after the charged throw of the
+# stand-in (the parity target of 2026-12-06).
+M1_SPEEDS = (8.5, 10.0, 12.0, 14.0, 16.0, 19.0)
+
+
+def m1speed() -> list:
+    """The speed cap (M1 item D): T3 on the solver of the game over a ladder
+    of launch speeds, every gate of section 11 but the frame time. To run
+    three times (``--name m1speed1`` to ``m1speed3``). The cap of a preset
+    is the highest speed at which every run passes every gate, with every
+    lower speed passing too."""
+    return [{**spec, "sim_p99_max_ms": M1_LIMIT_MS} for preset in M1_PRESETS for speed in M1_SPEEDS
+            for spec in _by_dt(f"{preset}-v{speed:g}", preset, {300: [CHOSEN_K[preset]]},
+                               {"query_radius": [CHOSEN_RADIUS]}, base=_base(preset), mode="gates", tests=["T3"],
+                               scene={"T3": {"analytic": True, "speed": speed}})]
+
+
+# The smallest and the tallest room of the web preview (width, height, depth in metres; board issue 2).
+M1_ROOMS = ((1.3, 1.5, 1.6), (1.3, 2.6, 1.6))
+
+
+def m1rooms() -> list:
+    """T3 at the chosen settings in rooms that are not the room of M0: every
+    gate of section 11 but the frame time. An extra check, not a gate of M1."""
+    return [{**spec, "sim_p99_max_ms": M1_LIMIT_MS} for preset in M1_PRESETS for room in M1_ROOMS
+            for spec in _by_dt(f"{preset}-room{room[0]:g}x{room[1]:g}", preset, {300: [CHOSEN_K[preset]]},
+                               {"query_radius": [CHOSEN_RADIUS]}, base=_base(preset), mode="gates", tests=["T3"],
+                               scene={"T3": {"analytic": True, "room": list(room)}})]
+
+
+def m1roomtimes() -> list:
+    """The frame time of the throws of ``m1rooms`` (limit 12 ms), on a quiet GPU."""
+    return _timing(m1rooms())
+
+
+def m1speedtimes() -> list:
+    """The frame time of the throws of ``m1speed`` (limit 12 ms), on a quiet GPU. To run three times."""
+    return _timing(m1speed())
+
+
+# Attempt 4 of M1 on ``sim_p99``: the cheaper grid build of a self-contact refresh (third_party/nedo/PATCHES.md).
+GRID_BUILDS = {"release": {"grid_side": 64, "grid_sort": "stable"}, "scatter32": {"grid_side": 32, "grid_sort": "scatter"}}
+# (preset, K, damping): the two valid presets of M0, and the two that the ruling of M0 names for this attempt
+# (Gummy with no damping, Rubber).
+M1B_CANDIDATES = (("jelly", 10, 0.0), ("gummy", 10, 1.0), ("gummy", 10, 0.0), ("rubber", 15, 1.0))
+
+
+def _m1b(mode: str, builds, scene=None, limit=None) -> list:
+    specs = [spec for preset, k, damping in M1B_CANDIDATES for build in builds
+             for spec in _by_dt(f"{preset}-d{damping:g}-{build}", preset, {300: [k]},
+                                {"query_radius": [CHOSEN_RADIUS]},
+                                base=_base(preset, damping_rate=damping, **GRID_BUILDS[build]), mode=mode,
+                                scene=scene)]
+    return [{**spec, "sim_p99_max_ms": limit} for spec in specs] if limit else specs
+
+
+def m1b() -> list:
+    """Attempt 4: every gate of section 11 but the frame time on the M0
+    proxies (collider meshes), with the new grid build. To run three times."""
+    return _m1b("gates", ("scatter32",))
+
+
+def m1btimes() -> list:
+    """Attempt 4: the frame time on the M0 proxies (limit 10 ms) with the grid
+    build of the release and with the new one, side by side in one sweep, on
+    a quiet GPU. To run three times (``--name m1btimes1`` to ``m1btimes3``)."""
+    return _m1b("timing", ("release", "scatter32"))
+
+
+def m1bgame() -> list:
+    """Attempt 4 on the solver of the game: every gate but the frame time,
+    with the new grid build (limit of M1: 12 ms)."""
+    return _m1b("gates", ("scatter32",), scene=M1_SCENE, limit=M1_LIMIT_MS)
+
+
+def m1bgametimes() -> list:
+    """Attempt 4 on the solver of the game: the frame time with both grid
+    builds, on a quiet GPU. To run three times."""
+    return _m1b("timing", ("release", "scatter32"), scene=M1_SCENE, limit=M1_LIMIT_MS)
+
+
+# The guards of the game's truncation (physics/game_dat.py): the hard room, and the tets as DAT pairs.
+GUARDS = {"none": {}, "room": {"hard_room": True}, "guard": {"hard_room": True, "tet_dat": True}}
+# Launch speeds of T3 with the guards, m/s: the ladder of ``m1speed`` and three speeds above it.
+M1_GUARD_SPEEDS = (*M1_SPEEDS, 25.0, 30.0, 40.0)
+
+
+def _m1guard(mode: str, guards, *, builds=("release",), tests=None, speeds=(None,)) -> list:
+    specs = []
+    for preset in M1_PRESETS:
+        for guard in guards:
+            for build in builds:
+                for speed in speeds:
+                    scene = M1_SCENE if speed is None else {"T3": {"analytic": True, "speed": speed}}
+                    label = f"{preset}-{guard}-{build}" + ("" if speed is None else f"-v{speed:g}")
+                    specs.extend(_by_dt(label, preset, {300: [CHOSEN_K[preset]]}, {"query_radius": [CHOSEN_RADIUS]},
+                                        base=_base(preset, **GUARDS[guard], **GRID_BUILDS[build]), mode=mode,
+                                        tests=tests, scene=scene))
+    return [{**spec, "sim_p99_max_ms": M1_LIMIT_MS} for spec in specs]
+
+
+def m1guard() -> list:
+    """The guards on the solver of the game: every gate of section 11 but the
+    frame time, T1 to T3 at the chosen settings. To run three times."""
+    return _m1guard("gates", ("guard",))
+
+
+def m1guardtimes() -> list:
+    """The price of the guards in frame time (limit 12 ms): no guard, the
+    room, the room and the tets, and both with the new grid build, side by
+    side in one sweep on a quiet GPU. To run three times."""
+    return (_m1guard("timing", ("none", "room", "guard")) + _m1guard("timing", ("guard",), builds=("scatter32",)))
+
+
+def m1guardspeed() -> list:
+    """The speed ladder of T3 with the guards: every gate but the frame time.
+    To run three times."""
+    return _m1guard("gates", ("guard",), tests=["T3"], speeds=M1_GUARD_SPEEDS)
+
+
+def m1guardspeedtimes() -> list:
+    """The frame time of the throws of ``m1guardspeed`` (limit 12 ms), on a quiet GPU."""
+    return _timing(m1guardspeed())
+
+
 GRIDS = {
+    "m1gate": m1gate,
+    "m1guard": m1guard,
+    "m1guardtimes": m1guardtimes,
+    "m1guardspeed": m1guardspeed,
+    "m1guardspeedtimes": m1guardspeedtimes,
+    "m1b": m1b,
+    "m1btimes": m1btimes,
+    "m1bgame": m1bgame,
+    "m1bgametimes": m1bgametimes,
+    "m1times": m1times,
+    "m1speed": m1speed,
+    "m1speedtimes": m1speedtimes,
+    "m1rooms": m1rooms,
+    "m1roomtimes": m1roomtimes,
     "frame": frame,
     "final": final,
     "times": times,

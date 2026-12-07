@@ -59,8 +59,15 @@ def test_grids():
             assert config["mesh"].startswith(("boop", "cache:"))
             assert settings.poisson_ratio == 0.4 and settings.density == 1000.0
             assert settings.dat and settings.predictor_gravity and settings.cuda_graph and settings.reuse_contacts
-            if config["test"] == "T3" and name != "literal":    # the decided launch speed, for every candidate
+            if name in ("m1speed", "m1speedtimes"):             # the ladder of M1 item D: from the M0 cap up
+                assert config["scene"]["speed"] in grids.M1_SPEEDS and min(grids.M1_SPEEDS) == 8.5
+            elif name in ("m1guardspeed", "m1guardspeedtimes"):  # the same ladder with the guards, and above it
+                assert config["scene"]["speed"] in grids.M1_GUARD_SPEEDS
+                assert set(grids.M1_SPEEDS) < set(grids.M1_GUARD_SPEEDS)
+            elif config["test"] == "T3" and name != "literal":  # the decided launch speed, for every candidate
                 assert config["scene"]["speed"] == pytest.approx(8.5)
+            if name in ("m1rooms", "m1roomtimes"):
+                assert tuple(config["scene"]["room"]) in grids.M1_ROOMS
             if name == "literal":                               # 0.85 x the setting's own formula v_max
                 assert config["scene"]["speed"] == pytest.approx(0.85 * settings.v_max) and settings.v_max > 10.0
     assert bench.PRESETS == {"jelly": 25e3, "gummy": 80e3, "rubber": 200e3, "dough": 400e3}
@@ -525,6 +532,22 @@ def test_linked_settings_follow_an_axis_and_slow_settings_are_dropped():
     a, b = bench.settings_of(configs[1]), bench.settings_of(configs[1]).with_(graph_pair_reserve=None)
     assert bench.physics_key(a) == bench.physics_key(b) and a.key() != b.key()
     assert bench.physics_key(a) != bench.physics_key(a.with_(query_radius=0.01))
+
+
+def test_a_late_setting_at_its_default_changes_no_key():
+    # A result on disk keeps its key when a setting comes later (SimSettings.keyed).
+    from physics.sim import LATE_SETTINGS, SimSettings
+
+    base = SimSettings()
+    assert "tet_dat" in LATE_SETTINGS and "tet_dat" not in base.keyed() and "tet_dat" in base.to_dict()
+    late = base.with_(tet_dat=True)
+    assert late.keyed()["tet_dat"] is True
+    assert late.key() != base.key() and bench.physics_key(late) != bench.physics_key(base)
+    config = bench.make_config("T1", settings={"iterations": 10})
+    assert bench.config_key(config) == bench.config_key(bench.make_config("T1", settings={"iterations": 10,
+                                                                                           "tet_dat": False}))
+    assert bench.config_key(config) != bench.config_key(bench.make_config("T1", settings={"iterations": 10,
+                                                                                           "tet_dat": True}))
 
 
 def test_near_and_far_pairs():

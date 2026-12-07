@@ -27,7 +27,8 @@ from pathlib import Path
 from .paths import runs_dir
 
 __all__ = ["BenchFlag", "gpu_sample", "HostLoad", "load_report", "note_baseline", "wait_until_clean",
-           "CLEAN_LIMITS", "FLAG_NAME", "flag_is_fresh"]
+           "CLEAN_LIMITS", "FLAG_NAME", "flag_is_fresh", "flag_wanted", "game_processes", "train_active", "UntimedFlag", "untimed_active",
+           "timed_job_active"]
 
 FLAG_NAME = "BENCH_ACTIVE"
 FLAG_PERIOD = 30.0          # seconds between refreshes (the rule asks for 60 or less)
@@ -35,12 +36,21 @@ FLAG_STALE = 300.0          # an older file counts as stale
 
 # A moment is "clean" when other programs leave the GPU and the CPU alone.
 # The idle desktop of this PC uses 2.2 to 3.4 GB and 2 to 33% of the GPU
-# (measured in M0 step 1), so the limits sit just above that.
+# (measured in M0 step 1). With a slicer, a chat program and a browser open it
+# holds 4.2 to 4.7 GB at 7 to 8% load (M1): memory that idle programs hold is
+# not load. So the memory limit sits above that, and a game is found by its
+# load, by its memory (the one of M0 held 7.7 GB) and by its process.
 CLEAN_LIMITS = {
     "gpu_utilization_max": 35.0,        # percent, read while this process is idle
-    "gpu_other_memory_max_mib": 4300.0,  # MiB used by other programs
+    "gpu_other_memory_max_mib": 6000.0,  # MiB used by other programs (4300 up to tool m0-5)
     "host_cpu_max": 50.0,               # percent of all host CPUs
 }
+
+TRAIN_FLAG = "TRAIN_ACTIVE"             # written by the trainer (docs/AGENTS.md, "One GPU, three users")
+# A program from one of these folders that uses the GPU is a game.
+GAME_FOLDERS = ("\\steamapps\\common\\", "\\world of warcraft\\", "\\epic games\\", "\\riot games\\",
+                "\\ea games\\", "\\origin games\\", "\\xboxgames\\", "\\battle.net\\games\\", "\\gog galaxy\\games\\")
+WINDOWS_NVIDIA_SMI = "/mnt/c/Windows/System32/nvidia-smi.exe"
 
 
 class BenchFlag:
@@ -58,6 +68,8 @@ class BenchFlag:
         self.label = label
         self.period = float(period)
         self._active = bool(active)
+        self._wrote = False                 # remove only a file that this object wrote
+        self._keep = False
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._thread = None
@@ -68,12 +80,23 @@ class BenchFlag:
                 stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 self.path.write_text(f"{stamp} pid {os.getpid()} {self.label}\n", encoding="utf-8", newline="\n")
-            else:
+                self._wrote = True
+            elif self._wrote:
                 self.path.unlink(missing_ok=True)
+                self._wrote = False
+
+    def leave(self):
+        """Leave a fresh file in place at the end, for the timed job that
+        follows this process (it goes stale after ``FLAG_STALE`` seconds)."""
+        self._keep = True
 
     def _run(self):
         while not self._stop.wait(self.period):
             self._write()
+
+    @property
+    def active(self) -> bool:
+        return self._active
 
     def set(self, active: bool):
         if bool(active) != self._active:
@@ -90,10 +113,33 @@ class BenchFlag:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=5.0)
+        if self._keep and self._active:
+            self._write()
+            return False
         with self._lock:
             self._active = False
-            self.path.unlink(missing_ok=True)
+            if self._wrote:
+                self.path.unlink(missing_ok=True)
+                self._wrote = False
         return False
+
+
+UNTIMED_FLAG = "PHYSICS_ACTIVE"          # untimed GPU work of the physics tools (see ``UntimedFlag``)
+
+
+class UntimedFlag(BenchFlag):
+    """Keeps ``runs/PHYSICS_ACTIVE`` fresh while a physics job that measures no frame time uses the GPU. Nobody
+    yields to this file. A waiting timed job reads it: GPU load beside it is this project's own work, which
+    yields to ``BENCH_ACTIVE`` by itself, and not the load of another program."""
+
+    def __init__(self, label: str = "", *, path: Path | None = None, period: float = FLAG_PERIOD,
+                 active: bool = True):
+        super().__init__(label, path=Path(path) if path is not None else runs_dir() / UNTIMED_FLAG,
+                         period=period, active=active)
+
+
+def untimed_active(path: Path | None = None) -> bool:
+    return flag_is_fresh(Path(path) if path is not None else runs_dir() / UNTIMED_FLAG)
 
 
 def flag_is_fresh(path: Path | None = None, *, now: float | None = None) -> bool:
@@ -120,6 +166,29 @@ def gpu_sample() -> dict:
     except Exception as error:
         return {"name": None, "memory_used_mib": None, "memory_total_mib": None, "utilization": None,
                 "line": f"nvidia-smi failed: {type(error).__name__}"}
+
+
+def game_processes() -> list:
+    """The GPU programs of the Windows host that are games (by their folder).
+    Empty when the list cannot be read (no WSL interop): the load and memory
+    limits still stand then."""
+    program = WINDOWS_NVIDIA_SMI if os.path.exists(WINDOWS_NVIDIA_SMI) else "nvidia-smi"
+    try:
+        lines = subprocess.run([program, "--query-compute-apps=name", "--format=csv,noheader"],
+                               capture_output=True, text=True, timeout=20, check=True).stdout.splitlines()
+    except Exception:
+        return []
+    games = []
+    for line in lines:
+        name = line.strip()
+        if any(folder in name.lower() for folder in GAME_FOLDERS):
+            games.append(name.replace("\\", "/").rsplit("/", 1)[-1])
+    return sorted(set(games))
+
+
+def train_active(path: Path | None = None) -> bool:
+    """True while a training run holds the GPU (a fresh ``runs/TRAIN_ACTIVE``)."""
+    return flag_is_fresh(Path(path) if path is not None else runs_dir() / TRAIN_FLAG)
 
 
 class HostLoad:
@@ -220,7 +289,7 @@ def note_baseline(force: bool = False):
 
 
 def load_report(*, other_memory_mib: float | None = None, host: HostLoad | None = None, host_window: float = 6.0,
-                limits: dict | None = None) -> dict:
+                limits: dict | None = None, games: list | None = None) -> dict:
     """One reading of the surroundings. Call it while this process is idle on
     the GPU (the load figure of ``nvidia-smi`` is an average over about a
     second, so the caller waits first).
@@ -245,28 +314,96 @@ def load_report(*, other_memory_mib: float | None = None, host: HostLoad | None 
             reasons.append(f"other programs hold {other:.0f} MiB of GPU memory")
     if cpu["mean"] is not None and cpu["mean"] > limits["host_cpu_max"]:
         reasons.append(f"host CPU load {cpu['mean']:.0f}%")
-    return {"gpu": gpu["line"], "gpu_utilization": gpu["utilization"], "gpu_memory_used_mib": gpu["memory_used_mib"],
+    games = game_processes() if games is None else list(games)
+    if games:
+        reasons.append(f"a game uses the GPU ({', '.join(games)})")
+    return {"games": games, "gpu": gpu["line"], "gpu_utilization": gpu["utilization"], "gpu_memory_used_mib": gpu["memory_used_mib"],
             "gpu_other_memory_mib": other, "host_cpu_mean": cpu["mean"], "host_cpu_max": cpu["max"],
             "host_cpu_samples": cpu["samples"], "wsl_loadavg": _loadavg(), "clean": not reasons,
             "reasons": reasons}
 
 
+CPU_REASON = "host CPU load"
+FLAG_SETTLE = 20.0          # seconds: the trainer polls the flag every 15 s
+
+
+def flag_wanted(report: dict, training: bool) -> bool:
+    """Must a waiting timed job hold ``BENCH_ACTIVE`` at this reading?
+
+    No while the host CPU is the only reason for the wait: the trainer does
+    not load the host CPU, so it may use the GPU until the CPU is quiet. GPU
+    load beside a loud CPU counts as the trainer's while ``TRAIN_ACTIVE`` is
+    fresh (``training``; the caller also gives True for untimed work of the
+    physics tools, ``PHYSICS_ACTIVE``). A game, or GPU load of another
+    program, keeps the flag."""
+    reasons = report.get("reasons", [])
+    if report.get("games") or not any(reason.startswith(CPU_REASON) for reason in reasons):
+        return True
+    others = [reason for reason in reasons if not reason.startswith(CPU_REASON)]
+    return bool(others) and not training
+
+
+def timed_job_active(path: Path | None = None) -> bool:
+    """True while a timed benchmark holds a fresh ``runs/BENCH_ACTIVE``. Work that measures no frame time asks
+    this (it holds no flag of its own)."""
+    return flag_is_fresh(Path(path) if path is not None else runs_dir() / FLAG_NAME)
+
+
 def wait_until_clean(*, host: HostLoad | None = None, timeout: float = 0.0, poll: float = 20.0, needed: int = 3,
-                     log=None, sleep=time.sleep, report=None) -> dict:
+                     log=None, sleep=time.sleep, report=None, share_with_training: bool = False,
+                     flag: BenchFlag | None = None, settle: float = FLAG_SETTLE) -> dict:
     """Wait until ``needed`` readings in a row are clean, at most ``timeout``
     seconds. Returns the last reading, with ``waited`` seconds. A timeout of 0
     takes one reading and returns.
+
+    share_with_training: for work that measures no frame time. Its results do
+    not depend on the load of the GPU or of the host, so it runs beside the
+    training and beside other untimed work (a job of another session that
+    writes no flag is such work). It waits for two things only: a game (the
+    owner plays) and a timed benchmark (``runs/BENCH_ACTIVE``). A timed job
+    leaves it False.
+
+    flag: the ``BenchFlag`` of a timed job. The job holds ``runs/BENCH_ACTIVE``
+    while it waits (the trainer yields to that file), but not while the host
+    CPU is the only reason for the wait (``flag_wanted``). When the CPU is
+    quiet the job takes the flag again, and the wait ends only after the flag
+    was held for ``settle`` seconds and ``needed`` readings in a row were
+    clean, each with a new reading of the CPU. On a clean return the flag is
+    held.
 
     Use it only in a process that has no CUDA context yet: every reading takes
     the GPU memory in use as memory of other programs."""
     started = time.monotonic()
     streak = 0
+    held_since = started if flag is not None and flag.active else None
     read = report or (lambda: load_report(other_memory_mib=gpu_sample()["memory_used_mib"], host=host))
     while True:
         report = read()
+        if share_with_training and not report["clean"] and not report.get("games"):
+            rest = [reason for reason in report["reasons"] if not reason.startswith(CPU_REASON)]
+            if train_active():
+                report = {**report, "clean": True, "shared_with_training": True}
+            elif not rest:
+                report = {**report, "clean": True, "host_cpu_ignored": True}
+            else:
+                report = {**report, "clean": True, "shared_with_other_load": rest}
+        if share_with_training and timed_job_active():
+            # A timed benchmark comes before other physics work: wait until its flag is gone.
+            report = {**report, "clean": False,
+                      "reasons": [*report.get("reasons", []), "a timed benchmark holds the GPU"]}
+        now = time.monotonic()
+        if flag is not None and timeout > 0:
+            wanted = flag_wanted(report, train_active() or untimed_active())
+            if wanted != flag.active:
+                flag.set(wanted)
+                held_since = now if wanted else None
+                if log is not None:
+                    log("BENCH_ACTIVE taken: the host CPU is quiet" if wanted
+                        else "BENCH_ACTIVE released: only the host CPU is loud, the trainer may use the GPU")
         streak = streak + 1 if report["clean"] else 0
-        report["waited"] = round(time.monotonic() - started, 1)
-        if streak >= needed or timeout <= 0 or time.monotonic() - started >= timeout:
+        report["waited"] = round(now - started, 1)
+        settled = flag is None or timeout <= 0 or (held_since is not None and now - held_since >= settle)
+        if (streak >= needed and settled) or timeout <= 0 or now - started >= timeout:
             return report
         if log is not None and streak == 0:
             log(f"waiting for a clean GPU: {'; '.join(report['reasons'])}")

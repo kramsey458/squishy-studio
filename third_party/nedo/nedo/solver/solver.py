@@ -98,8 +98,15 @@ class Solver:
         else:
             state.body_contact = None
         dt = self.model.config.dt
-        damping = math.exp(-self.model.config.damping_rate * dt) if self.model.config.damping_rate else 1.0
-        state.inertial = self.constrain(state.positions + dt * damping * state.velocity, control)
+        # Squishy Studio (PATCHES.md): an energy with live buffers gives the inertial position (live damping)
+        # and the predictor target (live gravity).
+        predict = getattr(self.energy, "predict", None)
+        predictor_target = getattr(self.energy, "predictor_target", None)
+        if predict is not None:
+            state.inertial = self.constrain(predict(state.positions, state.velocity), control)
+        else:
+            damping = math.exp(-self.model.config.damping_rate * dt) if self.model.config.damping_rate else 1.0
+            state.inertial = self.constrain(state.positions + dt * damping * state.velocity, control)
         if self.dat is None:
             if self.model.config.cloth_contact_stiffness == 0.0:
                 state.collision_snapshot = ContactSnapshot(state.inertial.detach(), self._empty_pairs)
@@ -108,8 +115,11 @@ class Solver:
         elif not self.config.reuse_contacts or state.collision_snapshot is None:
             state.collision_snapshot = self.detect(state.positions)
         if self.config.predictor_gravity:
-            target = state.inertial.clone()
-            target[:, 1] -= self.model.config.gravity * (dt * dt)
+            if predictor_target is not None:
+                target = predictor_target(state.inertial)
+            else:
+                target = state.inertial.clone()
+                target[:, 1] -= self.model.config.gravity * (dt * dt)
             target = self.constrain(target, control)
             if self.dat is None:
                 state.candidate = target.detach()
