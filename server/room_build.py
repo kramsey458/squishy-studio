@@ -382,7 +382,7 @@ class PieceSpace:
     """Placed pieces and their physics, inside bounds that the host chooses.
 
     The play room keeps one space over its live room box (``RoomBuild``). A Range stage can
-    load its rig into a space of its own, up to SPACE_WIDTH_MAX_M x SPACE_HEIGHT_MAX_M. A piece
+    load its rig into a space of its own, up to ``width_max`` x SPACE_HEIGHT_MAX_M. A piece
     outside the bounds stays in the space, off: it acts on nothing until the bounds include it.
 
     The host is a ``ToyBackend`` (duck typed). The space uses these names of it: ``_caps.dt``,
@@ -399,6 +399,10 @@ class PieceSpace:
     that splits its substeps (the Range, ``range_world.substep_split``) can ask
     ``space.near_body(body.pos, body.vel, t_ahead)`` before it decides.
     """
+
+    # The widest box (m): the room builder's limit. A host with a longer space (the Range's stages)
+    # sets its own; the broad phase keeps only the cells that hold a piece, so width costs nothing.
+    width_max = SPACE_WIDTH_MAX_M
 
     def __init__(
         self,
@@ -447,7 +451,7 @@ class PieceSpace:
         x1, y1 = float(bounds_max[0]), float(bounds_max[1])
         if not _finite(x0, y0, x1, y1) or x1 <= x0 or y1 <= y0:
             raise ValueError("bounds")
-        if x1 - x0 > SPACE_WIDTH_MAX_M + 1e-6 or y1 - y0 > SPACE_HEIGHT_MAX_M + 1e-6:
+        if x1 - x0 > self.width_max + 1e-6 or y1 - y0 > SPACE_HEIGHT_MAX_M + 1e-6:
             raise ValueError("bounds over the space limits")
         self.bounds_min = (x0, y0)
         self.bounds_max = (x1, y1)

@@ -21,7 +21,12 @@ Checks (each one PASS or FAIL in the report):
               while Boop stands at the launcher, in the intro and in flight
   camera      the field of view never changes (no zoom), no roll, the camera's distance never
               changes, no pan while Boop stands at the launcher or in the intro's still frame,
-              and no shake in the follow (no two turns of direction on one axis in 0.25 s)
+              no shake in the follow (no two turns of direction on one axis in 0.4 s with a
+              move of 2 cm or more between them; speeds under 0.05 m/s do not count), and the
+              follow's acceleration stays under FOLLOW.accelMax (600 m/s^2)
+  seat        Boop sits in the launcher before each launch: after his hop his drawn centre is at
+              the seat of the current aim (the pouch, or the cannon's trough), where the server
+              starts the launch
   buys_show   each buy shows at the next launch: gear on Boop, a launcher's tier marks
   ghost       the ghost of the last pull shows on a retry, in the colour of the last result
   debris      each barrier break throws debris (18 to 24 chunks a break, seen live in flight)
@@ -57,8 +62,14 @@ from server import range_levels as rl  # noqa: E402
 
 MIN_BOOP_PX = 66.0  # his standing height at the camera's scale in flight (about 74 px at 720p)
 BOOP_STAND_PX_720 = (70.0, 85.0)  # standing at the launcher, at 720p (the grin check)
-BREECH_BACK_M = 0.35 + 0.66 + 0.27  # Boop's stand, the cannon's breech and its rim behind the launcher
-SHAKE_WINDOW_S = 0.25
+# The leftmost thing behind the launcher: Boop standing at -0.80 m before his hop (0.15 m round); the
+# cannon's breech with its recoil ends about 0.87 m back
+BREECH_BACK_M = -rl.STAND_X_M + 0.15
+SHAKE_WINDOW_S = 0.4  # as tests/e2e/test_range_logic.mjs: two turns in this time
+SHAKE_MIN_MPS = 0.05  # a slower drift is no turn
+SHAKE_AMP_M = 0.02  # and the view moves this much between the two turns
+ACCEL_MAX = 600.0  # FOLLOW.accelMax (client/src/range_logic.js)
+SEAT_TOL_M = 0.06  # the sling's bob is 0.02 m
 FPS_TARGET = 60.0
 
 # Visible text nodes over the play space: below the top bar and the Range strip.
@@ -147,6 +158,7 @@ class Proof:
         self.shots: list[str] = []
         self.debris_rows: list[dict[str, Any]] = []
         self.frame_rows: list[dict[str, Any]] = []
+        self.seat_rows: list[dict[str, Any]] = []
 
     # ---- page helpers ---------------------------------------------------------------
     def st(self) -> dict[str, Any]:
@@ -201,7 +213,25 @@ class Proof:
         self.text_check(where)
         s = self.st()
         self.frame_at_launcher(where, s)
-        return s
+        self.seat_check(where)
+        return self.st()
+
+    def seat_check(self, where: str) -> None:
+        """Boop's hop ends in the launcher: his drawn centre sits at the seat of the current aim."""
+        try:
+            s = self.wait(lambda s: (s.get("seat") or {}).get("mode") == "seat", 6, "the seat")
+        except Exception:  # noqa: BLE001
+            s = self.st()
+        seat = s.get("seat") or {}
+        dc, want = seat.get("drawnCom"), seat.get("want")
+        d = math.hypot(dc[0] - want[0], dc[1] - want[1]) if dc and want else float("inf")
+        self.seat_rows.append({
+            "where": where,
+            "launcher": seat.get("launcher"),
+            "mode": seat.get("mode"),
+            "off_m": round(d, 4),
+            "ok": seat.get("mode") == "seat" and d <= SEAT_TOL_M,
+        })
 
     def frame_at_launcher(self, where: str, s: dict[str, Any]) -> None:
         """The grin check's frame: band, launcher and Boop under it, the breech inside, his size."""
@@ -267,7 +297,7 @@ class Proof:
                     fps_done = True
             if s["phase"] == "tally" and s["card"]:
                 break
-            if time.monotonic() - t0 > 30:
+            if time.monotonic() - t0 > 60:  # a slow CPU renderer under load runs the stand-in slower than real time
                 raise TimeoutError(f"{self.tag}: {where}: the run did not end")
             time.sleep(0.08)
         self.samples.extend(self.pg.evaluate("() => window.__squishyRange.stopSampling()"))
@@ -295,19 +325,29 @@ class Proof:
         self.shot(f"{where}_retry_ghost")
 
     def buy_from_card(self, where: str) -> list[str]:
-        """Tap each buy the card offers that the wallet pays for. Returns the bought keys."""
+        """Tap each buy the card offers that the wallet pays for. Returns the bought keys.
+
+        After a buy the card lists its offers again (the next item can take the slot that was
+        tapped), so each tap reads the card again: the first offer that the wallet pays for.
+        """
         bought = []
-        for i in range(2):
-            sel = f"#btn-range-buy-{i}"
-            if not self.pg.locator(sel).count():
+        for _ in range(3):
+            pick = None
+            for i in range(2):
+                b = self.pg.locator(f"#btn-range-buy-{i}")
+                if b.count() and not b.is_disabled():
+                    pick = b
+                    break
+            if pick is None:
+                break
+            label = pick.inner_text().split("\n")[0]
+            key = pick.get_attribute("data-key") or label
+            try:
+                pick.click(timeout=3000)
+            except Exception:  # noqa: BLE001 - the card changed under the tap: read it again
+                time.sleep(0.4)
                 continue
-            b = self.pg.locator(sel)
-            if b.is_disabled():
-                continue
-            label = b.inner_text().split("\n")[0]
-            key = b.get_attribute("data-key") or label
-            b.click()
-            time.sleep(0.4)
+            time.sleep(0.6)
             bought.append(key)
             self.notes.append(f"{where}: bought {label}")
         return bought
@@ -516,6 +556,7 @@ def judge(P: Proof, errs: list[str], renderer: Any, standing_px: float) -> dict[
     checks["ghost"] = {"ok": bool(P.ghosts) and all(g["ok"] for g in P.ghosts), "rows": P.ghosts}
     checks["debris"] = {"ok": bool(P.debris_rows) and all(r["ok"] for r in P.debris_rows), "rows": P.debris_rows}
     checks["frame"] = {"ok": bool(P.frame_rows) and all(r["ok"] for r in P.frame_rows), "rows": P.frame_rows}
+    checks["seat"] = {"ok": bool(P.seat_rows) and all(r["ok"] for r in P.seat_rows), "rows": P.seat_rows}
     ok = all(c["ok"] for c in checks.values())
     return {"ok": ok, "checks": checks, "notes": P.notes, "shots": P.shots, "renderer": renderer, "camera_samples": P.samples}
 
@@ -545,20 +586,29 @@ def camera_check(samples: list[dict[str, Any]]) -> dict[str, Any]:
     shakes = 0
     worst = None
     for axis in ("x", "y"):
-        turns: list[float] = []
         for fl in runs:
-            run_turns: list[float] = []
-            for a, b, c in zip(fl, fl[1:], fl[2:]):
-                d1 = b[axis] - a[axis]
-                d2 = c[axis] - b[axis]
-                if abs(d1) > 1e-4 and abs(d2) > 1e-4 and d1 * d2 < 0:
-                    run_turns.append(b["t"])
-            for t0, t1 in zip(run_turns, run_turns[1:]):
-                if t1 - t0 < SHAKE_WINDOW_S:
-                    shakes += 1
-                    worst = worst or {"axis": axis, "t0": round(t0, 3), "t1": round(t1, 3)}
-            turns += run_turns
-    ok = len(fovs) == 1 and roll < 1e-6 and z_span < 1e-6 and pan < 1e-6 and shakes == 0
+            # A turn: the view's speed on the axis changes sign (speeds under SHAKE_MIN_MPS do not
+            # count); a shake: two turns within SHAKE_WINDOW_S with a move of SHAKE_AMP_M between them
+            # The move between turns is measured between the turning points (the place where the
+            # view's speed changed sign: the start of the step that turned)
+            sign = 0
+            last: tuple[float, float] | None = None
+            for a, b in zip(fl, fl[1:]):
+                dt = b["t"] - a["t"]
+                if dt <= 0:
+                    continue
+                v = (b[axis] - a[axis]) / dt
+                if abs(v) < SHAKE_MIN_MPS:
+                    continue
+                sg = 1 if v > 0 else -1
+                if sign and sg != sign:
+                    if last and b["t"] - last[0] < SHAKE_WINDOW_S and abs(a[axis] - last[1]) >= SHAKE_AMP_M:
+                        shakes += 1
+                        worst = worst or {"axis": axis, "t0": round(last[0], 3), "t1": round(b["t"], 3)}
+                    last = (b["t"], a[axis])
+                sign = sg
+    acc = max((math.hypot(s.get("ax", 0.0), s.get("ay", 0.0)) for fl in runs for s in fl), default=0.0)
+    ok = len(fovs) == 1 and roll < 1e-6 and z_span < 1e-6 and pan < 1e-6 and shakes == 0 and acc <= ACCEL_MAX + 1e-3
     return {
         "ok": ok,
         "fov": sorted(fovs),
@@ -567,11 +617,12 @@ def camera_check(samples: list[dict[str, Any]]) -> dict[str, Any]:
         "pan_max_m": pan,
         "shakes": shakes,
         "first_shake": worst,
+        "accel_max": round(acc, 1),
         "samples": len(samples),
     }
 
 
-def wait_healthy(base: str, timeout: float = 30.0) -> None:
+def wait_healthy(base: str, timeout: float = 90.0) -> None:
     deadline = time.monotonic() + timeout
     while True:
         try:

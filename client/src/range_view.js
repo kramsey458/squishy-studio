@@ -17,11 +17,36 @@
  */
 
 import * as THREE from "../vendor/three/three.module.min.js";
-import { CANNON, DEBRIS, GHOST, cannonLift, debrisChunks, ghostKind, partCentroids, warmth } from "./range_logic.js";
+import {
+  BEATS,
+  CANNON,
+  DEBRIS,
+  GHOST,
+  LAYERS,
+  SEAT,
+  applyMatrix,
+  bodyMatrix,
+  cannonLift,
+  debrisChunks,
+  ghostKind,
+  hopAt,
+  layerHalfWidth,
+  layerSlots,
+  partCentroids,
+  pullSquash,
+  recoilAt,
+  seatPose,
+  slotHash,
+  warmth,
+  whipAt,
+} from "./range_logic.js";
 
 const DEPTH = 1.0; // m: the depth of the rig's pieces across the lane
 const GROUND_BACK = 120;
 const GROUND_FRONT = 6;
+const LAYER = LAYERS; // the parallax layers (range_logic.js)
+const SLING_FORK_Z = -0.24; // the sling's Y stands this far behind the play plane (Boop in front of it)
+const PENNANT_COL = [0xf59e0b, 0x2f6fd6, 0xdc6b9a, 0x16a34a, 0x8b5cf6, 0xef6c3a, 0x0ea5a4];
 const DEBRIS_MAX = DEBRIS.pool;
 const SPARK_MAX = 96;
 
@@ -38,7 +63,6 @@ const MAT_COL = Object.freeze({
 });
 const TIER_COL = [0x000000, 0xf59e0b, 0x2f6fd6]; // tier 2 a clear blue: dark gear hid Boop
 const LAUNCHER_TIER_COL = [0xdc2626, 0xf59e0b, 0x2f6fd6]; // the band: red, then amber, then blue
-const STAND_X_M = -0.35; // Boop stands this far behind the launcher (HELLO.range.stand_x_m)
 const GHOST_COL = Object.freeze({ soft: 0x8b93a1, hurt: 0xdc2626, clear: 0x16a34a });
 
 function makeCanvas(w, h) {
@@ -72,6 +96,38 @@ function hillGeometry(width, height, seed) {
   shape.lineTo(width / 2, 0);
   shape.lineTo(-width / 2, 0);
   return new THREE.ShapeGeometry(shape);
+}
+
+/** Hills that repeat every ``period`` metres (so a shift by a whole period does not show). */
+function periodicHills(width, period, height, seed) {
+  const shape = new THREE.Shape();
+  shape.moveTo(-width / 2, 0);
+  const n = Math.round((width / period) * 64);
+  const w = (2 * Math.PI) / period;
+  for (let i = 0; i <= n; i++) {
+    const x = -width / 2 + (i / n) * width;
+    const y = height * (0.55 + 0.25 * Math.sin(w * x + seed) + 0.15 * Math.sin(3 * w * x + seed * 2.3) + 0.07 * Math.sin(5 * w * x + seed * 0.7));
+    shape.lineTo(x, Math.max(0.05 * height, y));
+  }
+  shape.lineTo(width / 2, 0);
+  shape.lineTo(-width / 2, 0);
+  return new THREE.ShapeGeometry(shape);
+}
+
+/** A cut-paper cloud (three bumps on a flat base), as a canvas texture. */
+function cloudTexture() {
+  const c = makeCanvas(256, 96);
+  const g = c.getContext("2d");
+  g.fillStyle = "rgba(255,255,255,0.92)";
+  g.beginPath();
+  g.ellipse(70, 62, 52, 26, 0, 0, Math.PI * 2);
+  g.ellipse(128, 48, 62, 38, 0, 0, Math.PI * 2);
+  g.ellipse(190, 62, 50, 24, 0, 0, Math.PI * 2);
+  g.fill();
+  g.fillRect(30, 62, 200, 22);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
 }
 
 function disposeTree(obj) {
@@ -117,6 +173,7 @@ export class RangeView {
     this._savedBg = null;
     this.parts = { names: [], core: [], surf: new Uint8Array(0) };
     this._cent = new Float64Array(7 * 3);
+    this._centW = new Float64Array(7 * 3); // as drawn: with the seat's render transform
     this._counts = new Int32Array(7);
     this._radius = new Float64Array(7).fill(0.08);
     this._radiusReady = false;
@@ -138,7 +195,7 @@ export class RangeView {
   _buildWorld() {
     const floorY = this.studio.roomMin[1];
     const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(400, GROUND_BACK + GROUND_FRONT),
+      new THREE.PlaneGeometry(1600, GROUND_BACK + GROUND_FRONT),
       new THREE.MeshStandardMaterial({ color: 0xd5e2c3, roughness: 0.95 })
     );
     ground.rotation.x = -Math.PI / 2;
@@ -158,12 +215,12 @@ export class RangeView {
       g.fillRect(0, 0, 2, 8);
       const t = new THREE.CanvasTexture(c);
       t.wrapS = THREE.RepeatWrapping;
-      t.repeat.set(200, 1); // 400 m: a repeat is 2 m
+      t.repeat.set(400, 1); // 800 m: a repeat is 2 m
       t.colorSpace = THREE.SRGBColorSpace;
       return t;
     })();
     const lane = new THREE.Mesh(
-      new THREE.PlaneGeometry(400, DEPTH + 0.4),
+      new THREE.PlaneGeometry(800, DEPTH + 0.4),
       new THREE.MeshStandardMaterial({ color: 0xffffff, map: laneTex, roughness: 0.9 })
     );
     lane.rotation.x = -Math.PI / 2;
@@ -171,43 +228,117 @@ export class RangeView {
     lane.receiveShadow = true;
     this.group.add(lane);
     this.lane = lane;
-    // Bay posts behind the lane every 3 m, with a tick each metre of height and no numbers: a high
-    // lob shows its height, and a fast flight shows its speed as the posts pass
+    // Layer 3: birch posts every 5 m with a tick each metre of height (no numbers), and a taller
+    // post with a pennant every 25 m: a high lob shows its height and a fast flight its speed
     {
+      const L = LAYER.posts;
+      this.postZ = -L.z;
       const postGeo = new THREE.BoxGeometry(0.06, 9, 0.06);
       const tickGeo = new THREE.BoxGeometry(0.24, 0.03, 0.03);
       const halfGeo = new THREE.BoxGeometry(0.12, 0.02, 0.02);
-      const posts = [];
-      for (let x = -30; x <= 330; x += 3) posts.push(x);
-      const z = -(0.5 * DEPTH + 0.9);
-      const pm = new THREE.InstancedMesh(postGeo, new THREE.MeshStandardMaterial({ color: 0xd2cbbb, roughness: 0.85 }), posts.length);
-      const tm = new THREE.InstancedMesh(tickGeo, new THREE.MeshStandardMaterial({ color: 0x8c8474, roughness: 0.85 }), posts.length * 8);
-      const hm = new THREE.InstancedMesh(halfGeo, new THREE.MeshStandardMaterial({ color: 0xa79f8e, roughness: 0.85 }), posts.length * 8);
-      const M = new THREE.Matrix4();
-      posts.forEach((x, i) => {
-        M.makeTranslation(x, floorY + 4.5, z);
-        pm.setMatrixAt(i, M);
-        for (let k = 0; k < 8; k++) {
-          M.makeTranslation(x, floorY + 1 + k, z + 0.04);
-          tm.setMatrixAt(i * 8 + k, M);
-          M.makeTranslation(x, floorY + 0.5 + k, z + 0.04);
-          hm.setMatrixAt(i * 8 + k, M);
-        }
-      });
-      for (const m of [pm, tm, hm]) {
-        m.instanceMatrix.needsUpdate = true;
+      const mk = (geo, col, n) => {
+        const m = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ color: col, roughness: 0.85 }), n);
         m.frustumCulled = false;
+        m.count = 0;
         this.group.add(m);
-      }
-      this.posts = pm;
+        return m;
+      };
+      this.postMesh = mk(postGeo, 0xd2cbbb, L.pool);
+      this.tickMesh = mk(tickGeo, 0x8c8474, L.pool * 8);
+      this.halfMesh = mk(halfGeo, 0xa79f8e, L.pool * 8);
+      this.posts = this.postMesh;
+      const pennantShape = new THREE.Shape();
+      pennantShape.moveTo(0, 0);
+      pennantShape.lineTo(0.9, -0.28);
+      pennantShape.lineTo(0, -0.56);
+      pennantShape.lineTo(0, 0);
+      const swallow = new THREE.Shape();
+      swallow.moveTo(0, 0);
+      swallow.lineTo(0.9, 0);
+      swallow.lineTo(0.62, -0.28);
+      swallow.lineTo(0.9, -0.56);
+      swallow.lineTo(0, -0.56);
+      swallow.lineTo(0, 0);
+      const pgeo = [new THREE.ShapeGeometry(pennantShape), new THREE.ShapeGeometry(swallow)];
+      const tallGeo = new THREE.BoxGeometry(0.1, 9.2, 0.1);
+      const tallMat = new THREE.MeshStandardMaterial({ color: 0xb08a5a, roughness: 0.8 });
+      this.pennants = Array.from({ length: Math.ceil(L.pool / L.pennantEvery) + 2 }, () => {
+        const g = new THREE.Group();
+        const post = new THREE.Mesh(tallGeo, tallMat);
+        post.position.y = 4.6;
+        const flags = pgeo.map((geo) => {
+          const f = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7, side: THREE.DoubleSide }));
+          f.position.set(0.045, 2.75, 0.03);
+          g.add(f);
+          return f;
+        });
+        g.add(post);
+        g.userData = { flags };
+        g.visible = false;
+        this.group.add(g);
+        return g;
+      });
     }
+    // Layer 2: low craft cut-outs (paper pines, plywood arches, studio hills) every 30 to 40 m
+    {
+      const pine = new THREE.Shape();
+      pine.moveTo(-1.6, 1.2);
+      pine.lineTo(0, 6.5);
+      pine.lineTo(1.6, 1.2);
+      pine.lineTo(0.25, 1.2);
+      pine.lineTo(0.25, 0);
+      pine.lineTo(-0.25, 0);
+      pine.lineTo(-0.25, 1.2);
+      pine.lineTo(-1.6, 1.2);
+      const arch = new THREE.Shape();
+      arch.moveTo(-3, 0);
+      arch.lineTo(-3, 2.5);
+      arch.absarc(0, 2.5, 3, Math.PI, 0, true);
+      arch.lineTo(3, 0);
+      arch.lineTo(1.8, 0);
+      arch.lineTo(1.8, 2.5);
+      arch.absarc(0, 2.5, 1.8, 0, Math.PI, false);
+      arch.lineTo(-1.8, 0);
+      arch.lineTo(-3, 0);
+      const bump = new THREE.Shape();
+      bump.moveTo(-7, 0);
+      bump.absellipse(0, 0, 7, 3.2, Math.PI, 0, true);
+      bump.lineTo(-7, 0);
+      const geos = [new THREE.ShapeGeometry(pine), new THREE.ShapeGeometry(arch), new THREE.ShapeGeometry(bump)];
+      const cols = [0xb9cfac, 0xd6c6a6, 0xc3d6b6];
+      this.mids = Array.from({ length: LAYER.mid.pool }, () => {
+        const g = new THREE.Group();
+        const kinds = geos.map((geo, i) => {
+          const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: cols[i], fog: false }));
+          g.add(m);
+          return m;
+        });
+        g.userData = { kinds };
+        g.visible = false;
+        this.group.add(g);
+        return g;
+      });
+    }
+    // Layer 1: far hills (one long strip that repeats every 200 m) and high paper clouds
     this.far = new THREE.Group();
-    const far1 = new THREE.Mesh(hillGeometry(900, 26, 1.3), new THREE.MeshBasicMaterial({ color: 0xc4d6cc, fog: false }));
-    far1.position.set(60, floorY - 2, -110);
-    const far2 = new THREE.Mesh(hillGeometry(700, 12, 4.1), new THREE.MeshBasicMaterial({ color: 0xb4cda5, fog: false }));
-    far2.position.set(60, floorY - 1, -70);
+    const H = LAYER.hills;
+    const far1 = new THREE.Mesh(periodicHills(H.width, H.period, 26, 1.3), new THREE.MeshBasicMaterial({ color: 0xc4d6cc, fog: false }));
+    far1.position.set(0, floorY - 2, -H.z);
+    const far2 = new THREE.Mesh(periodicHills(H.width, H.period / 2, 9, 4.1), new THREE.MeshBasicMaterial({ color: 0xbcd3b0, fog: false }));
+    far2.position.set(0, floorY - 1, -H.z + 8);
     this.far.add(far1, far2);
     this.group.add(this.far);
+    const cloudTex = cloudTexture();
+    this.clouds = Array.from({ length: LAYER.clouds.pool }, () => {
+      const m = new THREE.Mesh(
+        new THREE.PlaneGeometry(1, 0.375),
+        new THREE.MeshBasicMaterial({ map: cloudTex, transparent: true, depthWrite: false, fog: false, color: 0xf8fafc })
+      );
+      m.visible = false;
+      this.group.add(m);
+      return m;
+    });
+    this.frame = { cx: 0, w: 12, h: 6.75, fov: 22 };
     this.hemi = new THREE.HemisphereLight(0xeef5ff, 0xb9c7a5, 0.6);
     this.group.add(this.hemi);
     this.sun = new THREE.DirectionalLight(0xffffff, 0.9);
@@ -231,11 +362,7 @@ export class RangeView {
     }
     if (!on) {
       this.clearFx();
-      this._liftHeld = 0;
-      this._offX = 0;
-      this._offY = 0;
-      this.studio.setBodyRenderOffset?.(0, 0);
-      this.gearGroup.position.set(0, 0, 0);
+      this.freeBody();
     }
   }
 
@@ -243,7 +370,17 @@ export class RangeView {
     const r = hello?.range;
     if (!r) return;
     this.hello = r;
-    if (Number.isFinite(Number(r.stand_x_m))) this.cannonPivot.position.x = Number(r.stand_x_m);
+    if (r.seat) {
+      this.seat = {
+        sling: { ...SEAT.sling, ...(r.seat.sling || {}) },
+        cannon: { ...SEAT.cannon, ...(r.seat.cannon || {}) },
+        clear_m: Number.isFinite(Number(r.seat.clear_m)) ? Number(r.seat.clear_m) : SEAT.clear_m,
+        com_h_m: Number.isFinite(Number(r.seat.com_h_m)) ? Number(r.seat.com_h_m) : SEAT.com_h_m,
+      };
+    }
+    const ss = r.sling_stroke_m;
+    if (Array.isArray(ss) && ss.length) this.strokes.sling = ss.map((x) => Number(Array.isArray(x) ? x[1] : x)); // [top speed, stroke] each tier
+    if (Number.isFinite(Number(r.cannon?.stroke_m))) this.strokes.cannon = Number(r.cannon.stroke_m);
     const p = r.parts || {};
     this.parts = {
       names: Array.isArray(p.names) ? p.names : [],
@@ -519,6 +656,23 @@ export class RangeView {
     return fresh;
   }
 
+  /** The next goal not met yet (the nearest to the launcher): {x, y, mat, kind}, or null. */
+  nextGoal(met, broken) {
+    let best = null;
+    for (const it of this.items.values()) {
+      if (!it.bar || !(it.need > 0)) continue;
+      if ((met || []).includes(it.key) || (broken || []).includes(it.key)) continue;
+      const p = it.group.position;
+      if (!best || p.x < best.x) best = { x: p.x, y: p.y + 0.5 * (it.len || 0) * Math.abs(Math.sin(it.group.rotation.z)), mat: it.mat, kind: it.kind };
+    }
+    return best;
+  }
+
+  /** A material's colour (the goal sign takes its goal's). */
+  matHex(mat) {
+    return MAT_COL[mat] ?? 0x8c8474;
+  }
+
   /**
    * A hit on a goal (RANGE event 5): the bar moves now, a met barrier breaks, the bell rings.
    * Returns true when a barrier broke now (not when it broke already).
@@ -575,21 +729,34 @@ export class RangeView {
   _buildLaunchers() {
     this.launchers = new THREE.Group();
     this.group.add(this.launchers);
+    this.seat = SEAT; // HELLO.range.seat replaces it (configure)
+    this.strokes = { sling: [0.45, 0.6, 0.65], cannon: 0.3 }; // HELLO.range.sling_stroke_m, cannon.stroke_m
     const wood = new THREE.MeshStandardMaterial({ color: 0x7c4a22, roughness: 0.8 });
     const steel = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.4, metalness: 0.5 });
-    // Sling: a fork at x = 0 and a band to the pouch
+    // Sling: a Y in the picture plane just behind Boop (so no prong crosses him in the side view);
+    // he sits in a leather pouch slung between the two tips, held by two straps
     const sling = new THREE.Group();
-    const stem = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.42, 0.07), wood);
-    stem.position.set(0.05, 0.21, 0);
+    const pouch0 = SEAT.sling.pouch;
+    const forkZ = SLING_FORK_Z;
+    const stem = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.34, 0.075), wood);
+    stem.position.set(pouch0[0], 0.17, forkZ);
     sling.add(stem);
-    for (const z of [-0.22, 0.22]) {
-      const prong = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.5, 0.06), wood);
-      prong.position.set(0.05, 0.62, z * 0.8);
-      prong.rotation.x = z > 0 ? -0.35 : 0.35;
+    this.slingTips = [];
+    for (const dx of [-0.19, 0.19]) {
+      // A prong from the fork (0.32 m) out to its tip beside the pouch
+      const a = new THREE.Vector3(pouch0[0], 0.32, forkZ);
+      const b = new THREE.Vector3(pouch0[0] + dx, 0.74, forkZ);
+      const prong = new THREE.Mesh(new THREE.BoxGeometry(0.055, 1, 0.055), wood);
+      prong.position.copy(a).add(b).multiplyScalar(0.5);
+      prong.scale.y = a.distanceTo(b);
+      prong.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
       sling.add(prong);
+      const tip = new THREE.Mesh(new THREE.SphereGeometry(0.04, 10, 8), wood);
+      tip.position.copy(b);
+      sling.add(tip);
+      this.slingTips.push(b);
     }
-    // The band: two straps from the prong tips to a leather pouch that holds Boop at his back
-    // (_updateSling places them each frame: the pouch sits at his torso and draws him back with the pull)
+    // The band: two straps from the prong tips to the pouch (placed each frame: they follow the pouch)
     const bandMat = new THREE.MeshStandardMaterial({ color: LAUNCHER_TIER_COL[0], roughness: 0.6 });
     this.band = { material: bandMat };
     this.straps = [-1, 1].map(() => {
@@ -597,63 +764,60 @@ export class RangeView {
       sling.add(m);
       return m;
     });
-    this.pouch = new THREE.Mesh(
-      new THREE.BoxGeometry(0.05, 0.2, 0.22),
-      new THREE.MeshStandardMaterial({ color: 0x5b3a1e, roughness: 0.85 })
-    );
+    this.pouch = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.03, 0.14), new THREE.MeshStandardMaterial({ color: 0x5b3a1e, roughness: 0.85 }));
     sling.add(this.pouch);
     this._tmpA = new THREE.Vector3();
     this._tmpB = new THREE.Vector3();
     this._xAxis = new THREE.Vector3(1, 0, 0);
-    this.holdBoop = false; // Boop stands in the launcher (the page's phase is "room")
+    this.holdBoop = false; // the page's phase is "room": Boop is in the launcher (or hops into it)
     this._aimNow = { angleDeg: 30, pull: 0 };
     // Tier marks: a ring on the stem for each tier past the first (a buy shows at the next launch)
-    this.slingMarks = [0.12, 0.26].map((y) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.05, 0.1), new THREE.MeshStandardMaterial({ color: LAUNCHER_TIER_COL[1], roughness: 0.5 }));
-      m.position.set(0.05, y, 0);
+    this.slingMarks = [0.1, 0.2].map((y) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.045, 0.1), new THREE.MeshStandardMaterial({ color: LAUNCHER_TIER_COL[1], roughness: 0.5 }));
+      m.position.set(pouch0[0], y, forkZ);
       m.visible = false;
       sling.add(m);
       return m;
     });
     this.sling = sling;
-    // Spring Cannon: an open trough behind Boop on the launch line (open to the camera, so Boop and
-    // his gear stay in view), a plate at his back, a coil spring to the breech. The whole turns with
-    // the aim about Boop's centre (HELLO.range.stand_x_m), and the plate draws back with the pull.
+    // Spring Cannon: an open trough (open to the camera, so Boop and his gear stay in view) on a
+    // post; Boop lies head first in it, his feet on the plate; the coil runs from the plate to the
+    // breech. The whole turns with the aim about its pivot and rises on the post (cannonLift).
+    const C = SEAT.cannon;
     const cannon = new THREE.Group();
+    const mount = new THREE.Group(); // the recoil moves the mount back along the barrel
     const pivot = new THREE.Group();
-    pivot.position.set(STAND_X_M, CANNON.pivotY, 0);
-    // The post under the pivot, behind the trough: aimed up, the cannon rises on it (cannonLift)
+    mount.add(pivot);
     const post = new THREE.Mesh(new THREE.BoxGeometry(0.09, 1, 0.09), steel);
-    post.position.set(STAND_X_M, 0.5, -0.36);
+    post.position.set(C.pivot[0], 0.5, -0.32);
     const foot = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.04, 0.3), steel);
-    foot.position.set(STAND_X_M, 0.02, -0.36);
-    cannon.add(post, foot);
+    foot.position.set(C.pivot[0], 0.02, -0.32);
+    cannon.add(post, foot, mount);
     this.cannonPost = post;
-    const half = (geo) => {
+    const half = (geo, mat = steel) => {
       // A shape built round the y axis, turned to lie along x
-      const m = new THREE.Mesh(geo, steel);
+      const m = new THREE.Mesh(geo, mat);
       m.rotation.z = -Math.PI / 2;
       return m;
     };
-    const trough = half(new THREE.CylinderGeometry(0.27, 0.27, 0.84, 24, 1, true, Math.PI / 2, Math.PI));
-    trough.material = steel.clone();
+    const len = C.back_m + C.front_m;
+    const trough = half(new THREE.CylinderGeometry(C.radius_m, C.radius_m, len, 24, 1, true, Math.PI / 2, Math.PI), steel.clone());
     trough.material.side = THREE.DoubleSide;
-    trough.position.x = -0.24;
-    const breech = half(new THREE.CylinderGeometry(0.27, 0.27, 0.06, 24));
-    breech.position.x = -0.66;
-    const plate = half(new THREE.CylinderGeometry(0.19, 0.19, 0.04, 20));
-    plate.material = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.35, metalness: 0.4 });
-    plate.position.x = -0.22;
+    trough.position.x = 0.5 * (C.front_m - C.back_m);
+    const breech = half(new THREE.CylinderGeometry(C.radius_m, C.radius_m, 0.06, 24));
+    breech.position.x = -C.back_m;
+    const plate = half(
+      new THREE.CylinderGeometry(C.radius_m * 0.72, C.radius_m * 0.72, 0.04, 20),
+      new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.35, metalness: 0.4 })
+    );
     const pts = [];
     for (let i = 0; i <= 120; i++) {
       const t = i / 120;
       const a = t * 6 * 2 * Math.PI;
-      pts.push(new THREE.Vector3(t, 0.14 * Math.cos(a), 0.14 * Math.sin(a)));
+      pts.push(new THREE.Vector3(t, 0.13 * Math.cos(a), 0.13 * Math.sin(a)));
     }
-    const coil = new THREE.Mesh(
-      new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 240, 0.018, 6, false),
-      new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.3, metalness: 0.6 })
-    );
+    this.cannonCoilMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.3, metalness: 0.6 });
+    const coil = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 240, 0.017, 6, false), this.cannonCoilMat);
     // A ring on the back half only (the half in front would cross Boop)
     const backRing = (r, tube, col) => {
       const g = new THREE.Group();
@@ -664,27 +828,36 @@ export class RangeView {
       g.userData.mesh = m;
       return g;
     };
-    const rim = backRing(0.27, 0.03, 0xf59e0b);
-    rim.position.x = 0.18;
+    const rim = backRing(C.radius_m, 0.03, 0xf59e0b);
+    rim.position.x = C.front_m;
     pivot.add(trough, breech, plate, coil, rim);
     this.cannonRim = rim.userData.mesh;
     this.cannonPlate = plate;
     this.cannonCoil = coil;
-    this.cannonMarks = [-0.5, -0.36].map((x) => {
-      const g = backRing(0.285, 0.025, LAUNCHER_TIER_COL[1]);
+    this.cannonMarks = [-C.back_m + 0.08, -C.back_m + 0.18].map((x) => {
+      const g = backRing(C.radius_m + 0.015, 0.025, LAUNCHER_TIER_COL[1]);
       g.position.x = x;
       g.visible = false;
       pivot.add(g);
       g.material = g.userData.mesh.material;
       return g;
     });
-    this._setCharge(0);
-    cannon.add(pivot);
+    cannon.add(mount);
     this.cannon = cannon;
+    this.cannonMount = mount;
     this.launcherTier = { sling: 0, cannon: 0 };
     this.cannonPivot = pivot;
+    // The shot's smoke: soft paper rings out of the muzzle (render only)
+    this.smoke = Array.from({ length: CANNON.smoke }, () => {
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.glow, color: 0xffffff, transparent: true, opacity: 0, depthWrite: false }));
+      sp.visible = false;
+      sp.renderOrder = 6;
+      this.group.add(sp);
+      return { sp, v: new THREE.Vector3(), t: 0, life: 0 };
+    });
+    this._setCharge(0);
     this.launchers.add(sling, cannon);
-    // Aim and ghost stubs
+    // Aim and ghost stubs (from Boop's seat)
     const stub = (col, opacity) => {
       const g = new THREE.Group();
       const shaft = new THREE.Mesh(
@@ -706,6 +879,11 @@ export class RangeView {
     this.aim = stub(0xffffff, 0.95);
     this.ghost = stub(GHOST_COL.soft, 0.7);
     this.launchers.add(this.aim, this.ghost);
+    // The seat's state: "stand" (where the server's body stands), "hop", "seat", "release" (the
+    // push has begun: the seat holds until the server's body leaves its standing place), "free"
+    this.beat = { mode: "free", t: 0, dur: BEATS.hopS, rel: null, whipT: -1, whipDraw: 0, recoilT: -1, bobT: 0 };
+    this.bodyM = null; // the body's render transform now (column-major), or null
+    this._bodyMat = new THREE.Matrix4();
     this.setLauncher("sling");
   }
 
@@ -733,99 +911,310 @@ export class RangeView {
     this.cannon.visible = this.launcherName === "cannon";
   }
 
+  /** The launcher's stroke now (m): a full pull draws Boop back by all of it. */
+  drawM(launcher = this.launcherName) {
+    if (launcher === "cannon") return Number(this.strokes.cannon) || 0.3;
+    const t = Math.max(0, Math.min(this.strokes.sling.length - 1, Math.round(Number(this.launcherTier?.sling) || 0)));
+    return Number(this.strokes.sling[t]) || 0.45;
+  }
+
+  /** Boop's seat at an aim (in the launchers' frame): {x, y, rot}. */
+  seatAt(angleDeg, pull, launcher = this.launcherName) {
+    return seatPose(this.seat, launcher, angleDeg, pull, this.drawM(launcher));
+  }
+
   _setStub(stub, angleDeg, pull) {
     const len = Math.max(0.05, GHOST.lengthM * Math.max(0, Math.min(1, pull)));
+    const st = this.seatAt(angleDeg, 0);
     stub.rotation.z = (angleDeg * Math.PI) / 180;
-    stub.position.set(0, 0.3, 0.05);
+    stub.position.set(st.x, st.y, 0.3);
     stub.userData.shaft.scale.x = len;
     stub.userData.shaft.position.x = len / 2;
     stub.userData.tip.position.x = len;
   }
 
-  /** The cannon's plate drawn back by ``pull`` of its 0.30 m stroke; the coil spans plate to breech. */
-  _setCharge(pull) {
-    const px = -0.22 - 0.3 * Math.max(0, Math.min(1, pull));
+  /** The cannon's plate at Boop's feet, drawn back with ``pull``; the coil spans the plate to the breech. */
+  _setCharge(pull, plateBack = null) {
+    const C = this.seat?.cannon || SEAT.cannon;
+    const d = this.drawM("cannon") * Math.max(0, Math.min(1, pull));
+    const px = plateBack == null ? C.seat_m - d - 0.21 : plateBack;
     this.cannonPlate.position.x = px;
-    const x0 = -0.63;
+    const x0 = -C.back_m + 0.03;
     const x1 = px - 0.02;
     this.cannonCoil.position.x = x0;
     this.cannonCoil.scale.x = Math.max(0.02, x1 - x0);
+    // From 80 percent of a full charge the coil warms amber (render only)
+    const warm = Math.max(0, Math.min(1, (pull - 0.8) / 0.2));
+    this.cannonCoilMat.color.setRGB(0.58 + 0.38 * warm, 0.64 + 0.0 * warm, 0.72 - 0.6 * warm);
   }
 
-  /** The live aim (null hides it): the stub, the sling's band stretched back, the cannon turned and charged. */
+  /** The live aim (null hides it): the stub, the sling's pouch drawn back, the cannon turned and charged. */
   setAim(aim) {
     this.aim.visible = Boolean(aim);
     const angle = aim ? aim.angleDeg : this._restAngle ?? 30;
     const pull = aim ? aim.pull : 0;
     if (aim) this._setStub(this.aim, angle, pull);
-    this.cannonPivot.rotation.z = (angle * Math.PI) / 180;
-    this._lift = cannonLift(angle);
-    this.cannonPivot.position.y = CANNON.pivotY + this._lift;
-    this.cannonPost.scale.y = CANNON.pivotY + this._lift;
-    this.cannonPost.position.y = 0.5 * (CANNON.pivotY + this._lift);
-    this._setCharge(pull);
-    // The band and the pouch follow in _updateSling (each frame, with Boop's torso)
     this._aimNow = { angleDeg: angle, pull: Math.max(0, Math.min(1, pull)) };
   }
 
-  /**
-   * The launcher holds Boop: while he stands in it, the sling's pouch sits at his back at torso
-   * height and the pull draws him back with it (and the cannon's plate draws him back in the
-   * trough). A render-only shift of his body: the server's body stays put until the launch, and
-   * the shift ends at the launch, so he snaps forward with the band.
-   */
-  _updateSling(has, dt = 0) {
-    const a = (this._aimNow.angleDeg * Math.PI) / 180;
-    const pull = this._aimNow.pull;
-    const dx = Math.cos(a);
-    const dy = Math.sin(a);
-    const hold = this.holdBoop && has;
-    const cannon = this.launcherName === "cannon";
-    const draw = hold ? (cannon ? 0.3 : 0.26) * pull : 0;
-    // The cannon's lift carries Boop in it; at the launch it fades out over CANNON.liftOutS
-    let lift = 0;
-    if (hold && cannon) {
-      lift = this._lift || 0;
-      this._liftHeld = lift;
-      this._liftT = 0;
-    } else if (this._liftHeld > 0) {
-      this._liftT += dt;
-      const k = 1 - this._liftT / CANNON.liftOutS;
-      if (k <= 0) this._liftHeld = 0;
-      lift = Math.max(0, k) * this._liftHeld;
-    }
-    const ox = -dx * draw;
-    const oy = -dy * draw + lift;
-    if (ox !== this._offX || oy !== this._offY) {
-      this._offX = ox;
-      this._offY = oy;
-      this.studio.setBodyRenderOffset?.(ox, oy);
-      this.gearGroup.position.set(ox, oy, 0);
-    }
-    if (!this.sling.visible) return;
+  /** The launcher's place in the world (the launch point). */
+  _launchWorld() {
     const L = this.launchers.position;
-    let px;
-    let py;
-    if (hold) {
-      // The torso's centre (part 1), moved with the draw, and the pouch at his back
-      const r = Math.max(0.08, this._radius[1] || 0.12);
-      px = this._cent[3] + ox - dx * r * 1.05 - L.x;
-      py = this._cent[4] + oy - dy * r * 1.05 - L.y;
-    } else {
-      px = 0.05 - dx * 0.12;
-      py = 0.7 - dy * 0.12;
+    return [L.x, L.y];
+  }
+
+  /**
+   * The launch beats (docs/RANGE.md section 5), render only. ``startHop``: Boop stands where the
+   * server's body is and hops into the seat; ``quick``: the short hop after Again.
+   */
+  startHop(quick = false) {
+    this.beat.mode = "stand";
+    this.beat.t = 0;
+    this.beat.dur = quick ? BEATS.hopQuickS : BEATS.hopS;
+    this.beat.rel = null;
+    this.beat.go = true;
+  }
+
+  /** Hold Boop where the server's body stands (before the hop: the stage intro). */
+  standStill() {
+    this.beat.mode = "stand";
+    this.beat.t = 0;
+    this.beat.go = false;
+  }
+
+  /** A grab while he hops: the hop ends in the next 0.1 s. */
+  hurryHop() {
+    const b = this.beat;
+    if (b.mode === "hop" || (b.mode === "stand" && b.go)) {
+      b.mode = "hop";
+      b.t = Math.max(b.t, b.dur - 0.1);
     }
-    this.pouch.position.set(px, py, 0);
-    this.pouch.rotation.set(0, 0, a);
+  }
+
+  /** The release: the seat holds its drawn pose until the server's body has left its standing place. */
+  release(angleDeg, pull, launcher = this.launcherName) {
+    const b = this.beat;
+    b.rel = { angleDeg, pull, launcher, t: 0, stand: this._standAt ? this._standAt.slice() : null };
+    b.mode = "release";
+    if (launcher === "sling") {
+      b.whipT = 0;
+      b.whipDraw = this.drawM("sling") * Math.max(0, Math.min(1, pull));
+      b.whipAngle = angleDeg;
+    } else {
+      b.recoilT = 0;
+      b.recoilAngle = angleDeg;
+      this._puff(angleDeg, pull);
+    }
+  }
+
+  /** Back to no transform (the Range off, a reset). */
+  freeBody() {
+    this.beat.mode = "free";
+    this.beat.rel = null;
+    this._applyBody(null);
+    this.studio.bodyBrace = null;
+  }
+
+  _applyBody(m) {
+    this.bodyM = m;
+    if (m) this._bodyMat.fromArray(m);
+    else this._bodyMat.identity();
+    this.studio.setBodyRenderMatrix?.(m ? this._bodyMat : null);
+    this.gearGroup.matrixAutoUpdate = false;
+    this.gearGroup.matrix.copy(this._bodyMat);
+    this.gearGroup.matrixWorldNeedsUpdate = true;
+  }
+
+  _puff(angleDeg, pull) {
+    const C = this.seat.cannon;
+    const a = (angleDeg * Math.PI) / 180;
+    const lift = cannonLift(angleDeg, this.seat);
+    const [lx, ly] = this._launchWorld();
+    const mx = lx + C.pivot[0] + Math.cos(a) * C.front_m;
+    const my = ly + C.pivot[1] + lift + Math.sin(a) * C.front_m;
+    this.smoke.forEach((s, i) => {
+      const sp = 0.6 + 1.6 * (i / this.smoke.length) + 0.4 * Math.random();
+      const spread = (Math.random() - 0.5) * 0.9;
+      s.v.set(Math.cos(a + spread) * sp, Math.sin(a + spread) * sp + 0.25, (Math.random() - 0.5) * 0.4);
+      s.sp.position.set(mx, my, 0.05);
+      s.t = 0;
+      s.life = 0.45 + 0.35 * Math.random() * (0.5 + 0.5 * pull);
+      s.sp.visible = true;
+    });
+  }
+
+  /**
+   * Each frame: the seat's render transform of Boop's body, the pouch and the straps, the cannon's
+   * plate and recoil, and the smoke. ``com``: the server's body centre (world).
+   */
+  _seatBeats(has, dt, com) {
+    const b = this.beat;
+    const [lx, ly] = this._launchWorld();
+    const cannon = this.launcherName === "cannon";
+    const hold = this.holdBoop && has;
+    // The server's body stands here in the room (the hop starts from it)
+    if (hold && b.mode !== "release") this._standAt = [com[0], com[1], com[2]];
+    if (!hold && b.mode !== "release") {
+      if (b.mode !== "free") this.freeBody();
+    }
+    let pose = null; // {angleDeg, pull}
+    if (b.mode === "release") {
+      b.rel.t += dt;
+      const st = b.rel.stand;
+      const gone = st && Math.hypot(com[0] - st[0], com[1] - st[1]) > BEATS.handoffM;
+      if (gone || b.rel.t > BEATS.handoffMaxS || !has) {
+        this.freeBody();
+      } else pose = { angleDeg: b.rel.angleDeg, pull: b.rel.pull, launcher: b.rel.launcher };
+    } else if (hold) {
+      if (b.mode === "free") this.standStill();
+      if (b.mode === "stand" && b.go) b.mode = "hop";
+      if (b.mode === "hop") {
+        b.t += dt;
+        if (b.t >= b.dur) b.mode = "seat";
+      }
+      if (b.mode === "seat") b.bobT += dt;
+      pose = { angleDeg: this._aimNow.angleDeg, pull: this._aimNow.pull, launcher: this.launcherName };
+    }
+    // The cannon turns with the aim (or holds its pose through the release) and rises on its post
+    const cAngle = pose && pose.launcher === "cannon" ? pose.angleDeg : this._aimNow.angleDeg;
+    const cPull = pose && pose.launcher === "cannon" && b.mode !== "release" ? pose.pull : b.mode === "release" ? b.rel.pull : 0;
+    this._placeCannon(cAngle, b.mode === "release" ? 0 : cPull, dt);
+    if (pose && b.mode !== "stand") {
+      const seat = seatPose(this.seat, pose.launcher, pose.angleDeg, pose.pull, this.drawM(pose.launcher));
+      const a = (pose.angleDeg * Math.PI) / 180;
+      const u = [Math.cos(a), Math.sin(a)];
+      let sx = lx + seat.x;
+      let sy = ly + seat.y;
+      let rot = seat.rot;
+      let axial = 1;
+      let lateral = 1;
+      let squashU = u;
+      let back = pose.launcher === "cannon" ? 0.2 : 0.12;
+      let brace = null;
+      if (b.mode === "hop") {
+        const hp = hopAt(b.t, b.dur);
+        const c0 = this._standAt || com;
+        const rise = BEATS.hopRiseM + Math.max(0, sy - c0[1]) * 0.3;
+        sx = c0[0] + (sx - c0[0]) * hp.k;
+        sy = c0[1] + (sy - c0[1]) * hp.k + rise * hp.lift;
+        rot = rot * hp.k;
+        axial = hp.squash;
+        lateral = 1 / Math.sqrt(hp.squash);
+        squashU = [-Math.sin(rot), Math.cos(rot)]; // along his up axis
+        back = 0.2;
+      } else {
+        [axial, lateral] = pullSquash(pose.launcher, pose.pull);
+        if (b.mode === "seat" && pose.launcher === "sling") sy += BEATS.bobM * Math.sin(2 * Math.PI * BEATS.bobHz * b.bobT);
+        brace = { level: 0.85 * Math.min(1, pose.pull * 1.25), nx: u[0], ny: u[1] };
+      }
+      const pz = com[2];
+      const sPt = [sx, sy, pz];
+      const pivot = [sx - squashU[0] * back, sy - squashU[1] * back];
+      this._applyBody(bodyMatrix(com, sPt, rot, squashU, axial, lateral, pivot));
+      this.studio.bodyBrace = brace;
+    } else {
+      if (b.mode === "stand" && hold) this._applyBody(null);
+      this.studio.bodyBrace = null;
+    }
+    this._placePouch(pose, dt, has ? com : null);
+    this._stepSmoke(dt);
+  }
+
+  _placeCannon(angleDeg, pull, dt) {
+    const C = this.seat.cannon;
+    const b = this.beat;
+    const lift = cannonLift(angleDeg, this.seat);
+    const a = (angleDeg * Math.PI) / 180;
+    this.cannonPivot.rotation.z = a;
+    this.cannonPivot.position.set(C.pivot[0], C.pivot[1] + lift, 0);
+    this.cannonPost.scale.y = Math.max(0.02, C.pivot[1] + lift);
+    this.cannonPost.position.set(C.pivot[0], 0.5 * (C.pivot[1] + lift), -0.32);
+    let back = 0;
+    if (b.recoilT >= 0) {
+      b.recoilT += dt;
+      back = recoilAt(b.recoilT);
+      if (b.recoilT > CANNON.recoilOutS + CANNON.recoilBackS) b.recoilT = -1;
+    }
+    this.cannonMount.position.set(-Math.cos(a) * back, -Math.sin(a) * back, 0);
+    // After the shot the plate snaps forward to the end of its stroke and comes back
+    if (b.mode === "release" || b.recoilT >= 0) this._setCharge(0, C.seat_m - 0.21 + 0.06 * Math.max(0, 1 - (b.recoilT < 0 ? 1 : b.recoilT / 0.2)));
+    else this._setCharge(pull);
+  }
+
+  _placePouch(pose, dt, com = null) {
+    if (!this.sling.visible) return;
+    const b = this.beat;
+    const p0 = this.seat.sling.pouch;
+    let ang = this._aimNow.angleDeg;
+    let d = 0; // along the aim line from the pouch's rest point (negative: drawn back)
+    let lean = 0; // 0: the pouch under him; 1: at his back
+    if (pose && pose.launcher === "sling" && b.mode !== "release") {
+      ang = pose.angleDeg;
+      d = -this.drawM("sling") * pose.pull;
+      lean = Math.min(1, pose.pull * 1.4);
+    } else if (b.whipT >= 0) {
+      b.whipT += dt;
+      ang = b.whipAngle;
+      d = whipAt(b.whipT, b.whipDraw);
+      // The pouch pushes him through its stroke: it never runs on ahead of him while he is still in it
+      // (his body leaves it at the rest point, then the band whips past and settles)
+      if (com && b.whipT < BEATS.whipSettleS) {
+        const s0 = seatPose(this.seat, "sling", ang, 0, this.drawM("sling"));
+        const [lx, ly] = this._launchWorld();
+        const r = (ang * Math.PI) / 180;
+        const dB = (com[0] - lx - s0.x) * Math.cos(r) + (com[1] - ly - s0.y) * Math.sin(r);
+        if (dB < 0) d = Math.min(d, Math.max(-b.whipDraw, dB));
+      }
+      lean = 0.5;
+      if (b.whipT > BEATS.whipSettleS * 2) b.whipT = -1;
+    }
+    const a = (ang * Math.PI) / 180;
+    const ux = Math.cos(a);
+    const uy = Math.sin(a);
+    let px = p0[0] + ux * d;
+    let py = p0[1] + uy * d;
+    const seatClamp = (this.seat.com_h_m ?? SEAT.com_h_m) + (this.seat.clear_m ?? SEAT.clear_m) - this.seat.sling.sit_m;
+    py = Math.max(py, seatClamp);
+    // Behind him along the aim as the pull grows: the pouch cups his back
+    const nx = ux * lean;
+    const ny = (1 - lean) + uy * lean;
+    const nl = Math.hypot(nx, ny) || 1;
+    if (pose && pose.launcher === "sling" && b.mode !== "release") {
+      const cy = py + this.seat.sling.sit_m;
+      px = px - (nx / nl) * 0.16 * lean;
+      py = cy - (ny / nl) * 0.16;
+    }
+    const pz = SLING_FORK_Z * 0.35;
+    this.pouch.position.set(px, py, pz);
+    this.pouch.rotation.set(0, 0, Math.atan2(ny / nl, nx / nl) - Math.PI / 2);
+    const tx = -(ny / nl) * 0.085; // the pouch's two ends (across his back or under him)
+    const ty = (nx / nl) * 0.085;
     for (let k = 0; k < 2; k++) {
-      const z = k === 0 ? -0.2 : 0.2;
-      const A = this._tmpA.set(0.05, 0.86, z);
-      const B = this._tmpB.set(px, py, z * 0.45);
+      const A = this._tmpA.copy(this.slingTips[k]);
+      const sg = this.slingTips[k].x < this.seat.sling.pouch[0] ? 1 : -1;
+      const B = this._tmpB.set(px + sg * tx, py + sg * ty, pz);
       const m = this.straps[k];
       m.position.copy(A).add(B).multiplyScalar(0.5);
       const len = A.distanceTo(B);
       m.scale.set(Math.max(0.01, len), 1, 1);
       m.quaternion.setFromUnitVectors(this._xAxis, B.sub(A).normalize());
+    }
+  }
+
+  _stepSmoke(dt) {
+    for (const s of this.smoke) {
+      if (!s.sp.visible) continue;
+      s.t += dt;
+      if (s.t >= s.life) {
+        s.sp.visible = false;
+        continue;
+      }
+      s.v.multiplyScalar(Math.exp(-3 * dt));
+      s.sp.position.addScaledVector(s.v, dt);
+      const k = s.t / s.life;
+      const r = 0.12 + 0.35 * k;
+      s.sp.scale.set(r, r, 1);
+      s.sp.material.opacity = 0.55 * (1 - k);
     }
   }
 
@@ -975,7 +1364,7 @@ export class RangeView {
   }
 
   _burst(part, hex, n, speed) {
-    const c = this._cent;
+    const c = this._centW;
     const at = part >= 0 && part < 7 ? [c[3 * part], c[3 * part + 1], c[3 * part + 2]] : this._com || [0, 0, 0];
     const col = new THREE.Color(hex);
     for (let k = 0; k < n; k++) {
@@ -1048,7 +1437,8 @@ export class RangeView {
   update(dt, pos, com, wearGear, camX = 0) {
     if (!this.group.visible) return;
     this._com = com;
-    this.far.position.x = camX * 0.9;
+    if (camX !== this.frame.cx) this.frame.cx = camX;
+    this._updateWorld();
     const floorY = this.rigY;
     // Debris
     for (const d of this.debris) {
@@ -1116,7 +1506,17 @@ export class RangeView {
     if (has) {
       partCentroids(pos, surf, 7, this._cent, this._counts);
       if (!this._radiusReady) this._measureRadius(pos, surf);
-      if (wearGear) this._placeGear();
+      if (wearGear) this._placeGear(); // in the body's own frame: the gear group carries the seat's transform
+    }
+    // The seat's render transform this frame (the hop, the seat, the release's hand-off)
+    this._seatBeats(Boolean(has), dt, com);
+    const cw = this._centW;
+    for (let i = 0; i < 7; i++) {
+      const q = [this._cent[3 * i], this._cent[3 * i + 1], this._cent[3 * i + 2]];
+      const w = this.bodyM ? applyMatrix(this.bodyM, q) : q;
+      cw[3 * i] = w[0];
+      cw[3 * i + 1] = w[1];
+      cw[3 * i + 2] = w[2];
     }
     for (let i = 0; i < 7; i++) {
       const sp = this.warmSprites[i];
@@ -1124,7 +1524,7 @@ export class RangeView {
       sp.visible = Boolean(has) && w > 0.01;
       if (!sp.visible) continue;
       // A halo behind the part (the body hides its middle): his face and his squash stay clear
-      sp.position.set(this._cent[3 * i], this._cent[3 * i + 1], this._cent[3 * i + 2] - this._radius[i] * 1.1);
+      sp.position.set(cw[3 * i], cw[3 * i + 1], cw[3 * i + 2] - this._radius[i] * 1.1);
       const r = this._radius[i] * 1.6;
       sp.scale.set(r, r, 1);
       sp.material.color.setRGB(1, 0.62 - 0.5 * w, 0.12 * (1 - w));
@@ -1139,11 +1539,102 @@ export class RangeView {
         if (!on) continue;
         const a = this.koT * 5 + (k * Math.PI * 2) / 3;
         const r = this._radius[0] * 2.2;
-        st.position.set(this._cent[0] + Math.cos(a) * r, this._cent[1] + this._radius[0] * 1.5 + Math.sin(a) * r * 0.3, this._cent[2] + 0.15);
+        st.position.set(cw[0] + Math.cos(a) * r, cw[1] + this._radius[0] * 1.5 + Math.sin(a) * r * 0.3, cw[2] + 0.15);
       }
       if (!on) this.koT = -1;
     }
-    this._updateSling(Boolean(has), dt);
+  }
+
+  /** The view's frame now (from the page's camera): its centre x, width and height (m) and fov. */
+  setFrame(cx, w, h, fovDeg) {
+    const f = this.frame;
+    f.cx = cx;
+    f.w = w;
+    f.h = h;
+    f.fov = fovDeg;
+  }
+
+  /** The ground, the lane and the parallax layers round the camera (any stage width). */
+  _updateWorld() {
+    const f = this.frame;
+    const floorY = this.studio.roomMin[1];
+    const cx = f.cx;
+    this.ground.position.x = cx;
+    this.lane.position.x = Math.round(cx / LAYER.laneM) * LAYER.laneM;
+    this.far.position.x = Math.round(cx / LAYER.hills.period) * LAYER.hills.period;
+    // Posts every 5 m; a pennant post at each 25 m
+    {
+      const L = LAYER.posts;
+      const half = layerHalfWidth(f.w, f.h, f.fov, L.z);
+      let [k0, k1] = layerSlots(cx, half, L.period);
+      const stride = Math.max(1, Math.ceil((k1 - k0 + 1) / L.pool));
+      k0 = Math.floor(k0 / stride) * stride;
+      const M = this._postM || (this._postM = new THREE.Matrix4());
+      let n = 0;
+      let pn = 0;
+      for (let k = k0; k <= k1 && n < L.pool; k += stride) {
+        const x = k * L.period;
+        if (k % L.pennantEvery === 0) {
+          const g = this.pennants[pn++];
+          if (g) {
+            const mi = Math.round(k / L.pennantEvery);
+            g.visible = true;
+            g.position.set(x, floorY, this.postZ - 0.05);
+            const flags = g.userData.flags;
+            const shape = mi % 2 === 0 ? 0 : 1;
+            flags[0].visible = shape === 0;
+            flags[1].visible = shape === 1;
+            flags[shape].material.color.setHex(PENNANT_COL[((mi % PENNANT_COL.length) + PENNANT_COL.length) % PENNANT_COL.length]);
+          }
+        }
+        M.makeTranslation(x, floorY + 4.5, this.postZ);
+        this.postMesh.setMatrixAt(n, M);
+        for (let t = 0; t < 8; t++) {
+          M.makeTranslation(x, floorY + 1 + t, this.postZ + 0.04);
+          this.tickMesh.setMatrixAt(n * 8 + t, M);
+          M.makeTranslation(x, floorY + 0.5 + t, this.postZ + 0.04);
+          this.halfMesh.setMatrixAt(n * 8 + t, M);
+        }
+        n++;
+      }
+      for (let i = pn; i < this.pennants.length; i++) this.pennants[i].visible = false;
+      this.postMesh.count = n;
+      this.tickMesh.count = n * 8;
+      this.halfMesh.count = n * 8;
+      for (const m of [this.postMesh, this.tickMesh, this.halfMesh]) m.instanceMatrix.needsUpdate = true;
+    }
+    // Cut-outs
+    {
+      const L = LAYER.mid;
+      const half = layerHalfWidth(f.w, f.h, f.fov, L.z);
+      const [k0, k1] = layerSlots(cx, half, L.period);
+      let n = 0;
+      for (let k = k0; k <= k1 && n < this.mids.length; k++) {
+        const g = this.mids[n++];
+        const kind = Math.floor(slotHash(k, 11) * 3);
+        g.userData.kinds.forEach((m, i) => (m.visible = i === kind));
+        const sc = 0.45 + 0.35 * slotHash(k, 12);
+        g.scale.set(sc, sc, 1);
+        g.position.set(k * L.period + (slotHash(k, 13) - 0.5) * 10, floorY, -L.z - 2 * slotHash(k, 14));
+        g.visible = true;
+      }
+      for (let i = n; i < this.mids.length; i++) this.mids[i].visible = false;
+    }
+    // Clouds
+    {
+      const L = LAYER.clouds;
+      const half = layerHalfWidth(f.w, f.h, f.fov, L.z);
+      const [k0, k1] = layerSlots(cx, half, L.period);
+      let n = 0;
+      for (let k = k0; k <= k1 && n < this.clouds.length; k++) {
+        const m = this.clouds[n++];
+        const w = 16 + 14 * slotHash(k, 21);
+        m.scale.set(w, w, 1);
+        m.position.set(k * L.period + (slotHash(k, 22) - 0.5) * 30, floorY + 10 + 20 * slotHash(k, 23), -L.z + 1);
+        m.visible = true;
+      }
+      for (let i = n; i < this.clouds.length; i++) this.clouds[i].visible = false;
+    }
   }
 
   _measureRadius(pos, surf) {
@@ -1192,8 +1683,8 @@ export class RangeView {
     }
   }
 
-  /** The world centre of part ``i`` (for tests). */
+  /** The world centre of part ``i`` as drawn (with the seat's transform; for tests). */
   partCentre(i) {
-    return [this._cent[3 * i], this._cent[3 * i + 1], this._cent[3 * i + 2]];
+    return [this._centW[3 * i], this._centW[3 * i + 1], this._centW[3 * i + 2]];
   }
 }

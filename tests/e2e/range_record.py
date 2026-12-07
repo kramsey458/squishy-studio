@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Proof 3 of docs/RANGE.md section 9: a recording of the Range with its sound (60 to 90 s).
 
-The script starts the server, opens the page in headless Chromium at 1280x720 with a video
+The script starts the server, opens the page in headless Chromium at 1280x720 (--size) with a video
 recording, records the page's own sound mix (the sound engine's last node, through the test hook
 `window.__squishyRange.startAudioRecording`), and plays stages 1, 2, 3 and 6 as a new player
 would: a soft try, the clear, a buy, Next; a knock-out on stage 2 for the contrast; the Cannon on
@@ -22,6 +22,7 @@ fail and then a clear.
 
 Usage:
     python tests/e2e/range_record.py [--port 8792] [--out tests/e2e/out/range_record] [--clip calibrate --stages 3,4]
+        [--size 1920x1080]
 Needs ffmpeg on the PATH. Writes range_record.mp4 and a timeline (timeline.json) in --out.
 """
 from __future__ import annotations
@@ -43,7 +44,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from server import range_levels as rl  # noqa: E402
 
-SIZE = (1280, 720)
+SIZE = [1280, 720]  # the window (--size)
 MAX_STARTS_PER_S = 6  # the sound budget of the sound engine (client/src/audio.js SOUND_BUDGET)
 
 
@@ -138,7 +139,9 @@ def main() -> int:
     ap.add_argument("--out", default=str(E2E_DIR / "out" / "range_record"))
     ap.add_argument("--clip", default="", choices=("", "calibrate"))
     ap.add_argument("--stages", default="3,4", help="1-based stages of the calibrate clip")
+    ap.add_argument("--size", default="1280x720", help="the window, WIDTHxHEIGHT")
     args = ap.parse_args()
+    SIZE[:] = [int(v) for v in args.size.lower().split("x")]
     clip_ok = True
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
