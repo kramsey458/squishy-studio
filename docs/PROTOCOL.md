@@ -798,8 +798,10 @@ stays 1. A client that does not know these additions ignores them (§1.5).
   that press, and the release is the carry and fling of before. At the default
   camera distance (about 3.9 m) 0.06 m is about 0.9 degrees of view, or about
   30 px at 1280 x 720.
-- Launch speed: `at_zero + charge * (at_full - at_zero)` m/s, not more than
-  `speed_cap`.
+- Launch speed: `at_zero + charge * (at_full - at_zero)` m/s up to `full_s`.
+- Overcharge: a still hold past `full_s` goes on. The speed grows by e for
+  each `over_s` (0.8 s) more, from `at_full` up to `speed_cap` (the one safety
+  limit, 400 m/s, `server/limits.py`). There is no felt cap in the play room.
 - The server aims the prop so that its first touch on Boop is near the aimed
   point. It knows Boop's surface, so it can change the centre line by up to one
   prop radius when the straight centre aim touches another part first.
@@ -809,7 +811,8 @@ stays 1. A client that does not know these additions ignores them (§1.5).
 ```json
 "charged_throw": {
   "tap_s": 0.15, "ramp_s": 0.9, "full_s": 1.05, "hold_radius_m": 0.06,
-  "speed_cap": 32.0, "skin": 0.25, "marker_kind": 6,
+  "speed_cap": 400.0, "sane_speed": 32.0, "over_s": 0.8,
+  "skin": 0.25, "marker_kind": 6,
   "props": [{"kind": 0, "tool": 3, "at_zero": 6.2, "at_full": 30.0},
             {"kind": 1, "tool": 4, "at_zero": 5.4, "at_full": 26.0},
             {"kind": 2, "tool": 5, "at_zero": 5.8, "at_full": 32.0}]
@@ -822,13 +825,19 @@ stays 1. A client that does not know these additions ignores them (§1.5).
 | `ramp_s` | hold time (s) from charge 0 to charge 1 |
 | `full_s` | `tap_s + ramp_s`: the hold time of full charge |
 | `hold_radius_m` | a press that moves the prop more than this (m, drag plane) is a carry |
-| `speed_cap` | the highest launch speed (m/s) of a charged prop |
+| `speed_cap` | the one safety limit (m/s) of a launch: no player reaches it as a felt cap |
+| `sane_speed` | past this speed (m/s) a throw is absurd: the client draws the aim in the danger style |
+| `over_s` | past `full_s`, the speed grows by e for each `over_s` (s) more |
 | `props[]` | per prop kind (§2.9): its tool, the speed at charge 0 and at charge 1 (m/s) |
 | `skin` | after a swept contact, the prop stops this fraction of its radius inside the surface |
 | `marker_kind` | the marker kind of the charge (6) |
 
-`HELLO.speed_cap` stays the cap of all other motion. Only a charged prop can
-be faster.
+`HELLO.speed_cap` (15 m/s in the stand-in) is now only the speed past which a
+prop gets the swept contact of §8.4. All motion in the room, of props, of the
+hand and of Boop, is limited only by the safety limit `charged_throw.speed_cap`.
+Boop's vertices also keep a shape speed of 21 m/s relative to his centre of
+mass (`server/limits.py`, `BODY_SHAPE_SPEED_MS`). The body as a whole can fly
+at the safety limit.
 
 ### 8.3 Marker kind 6 `charge`
 
@@ -840,7 +849,7 @@ record for it:
 | `slot` | the prop id |
 | `kind` | 6 |
 | point | the aimed point on Boop (it follows Boop) |
-| target | x: charge 0 to 1, y: launch speed at this charge (m/s), z: hold time (s) |
+| target | x: charge 0 to 1, y: launch speed at this hold (m/s, past `at_full` in the overcharge), z: hold time (s) |
 
 The marker ends at the release, or when the press becomes a carry.
 
@@ -857,4 +866,4 @@ the prop is at the normal cap or slower, it is a normal prop again.
 
 | `cmd` | Arguments | Effect |
 |---|---|---|
-| `throw_prop` | `kind` (`0` ball, `1` crate, `2` bowling ball), `pos` (`[x,y,z]` m), `vel` (`[vx,vy,vz]` m/s) | Spawns and launches a prop from `pos` (clamped inside the room box shrunk by prop radius) with velocity `vel` (capped to that kind's `at_full` speed in `HELLO.charged_throw`). Enforces tool unlock (tools 3/4/5) unless sandbox is on. Launches faster than `HELLO.speed_cap` enter the same fast-prop swept-contact path (§8.4). Returns `result: {prop, speed}` and emits `SCENE` and `EV_TOOL`. |
+| `throw_prop` | `kind` (`0` ball, `1` crate, `2` bowling ball), `pos` (`[x,y,z]` m), `vel` (`[vx,vy,vz]` m/s) | Spawns and launches a prop from `pos` (clamped inside the room box shrunk by prop radius) with velocity `vel` (capped to the safety limit `HELLO.charged_throw.speed_cap`). Launches faster than `HELLO.speed_cap` enter the same fast-prop swept-contact path (§8.4). Returns `result: {prop, speed}` and emits `SCENE` and `EV_TOOL`. |

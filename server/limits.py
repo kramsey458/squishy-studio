@@ -18,7 +18,11 @@ import math
 # The one internal safety limit on any speed in the room (props, Boop's
 # vertices, the hand, the bat), m/s. Measured: see SAFETY_NOTE.
 SAFETY_SPEED_MS: float = 400.0
-SAFETY_NOTE = "set from tests/server/measure_absurd.py (the stand-in's break speed)"
+SAFETY_NOTE = (
+    "measured with tests/server/measure_absurd.py: each prop and Boop at 30 to 400 m/s "
+    "in the 4 materials keep their shape and come back; the first breaks are at 1000 m/s "
+    "(a crate tunnels, Gummy stays out of shape for 5.8 s) and Boop leaves the room at 2000 m/s"
+)
 
 # Past this speed a throw is "absurd": the aim arrow shows the danger. It is
 # the full-pull speed of before (the old cap of the bowling ball).

@@ -271,7 +271,9 @@ Method: `tests/e2e/sound_sessions.py` records four play sessions from the stand-
 | D | before | 4.07 (20) | 7 | -13.6 | -5.4 | -52.9 | 0.025 % | -40.5 | 210 ms |
 | D | after | 0.53 (4) | 2 | -32.1 | -5.7 | -69.0 | 0.125 % | -62.1 | 0 ms |
 | D | More sounds | 2.37 (5) | 5 | -26.4 | -5.1 | -69.3 | 0.012 % | -59.6 | 145 ms |
+| E (400 m/s hits) | after | 2.40 (6) | 4 | -24.0 | -4.5 | -55.7 | 0.236 % | -49.6 | 5 ms |
 
+- **Session E** (room-free branch): 20 s of hits at the 400 m/s safety limit of the play room. Each prop goes into Boop and into the wall, Boop is flung into a wall, a bowling ball is overcharged, and five bowling balls come in one second. The budget holds.
 - **Events** are one-shot starts plus modal strikes. A strike within 5 ms of a start counts as part of that sound. **Voices** are SoundSynth voices after the cap.
 - **Share above 3 kHz:** the share went up, but the energy went down. In C, the absolute power above 3 kHz fell 5 dB, and above 1.5 kHz it fell 10 dB. The share went up because the loud low drone left the default mix. That drone was the modal rolling texture (-13.8 LUFS in C) and the vocal tract (-10.0 LUFS). So rule 5 is judged on absolute energy and on the longest tone, not on the share. The screech of the old mix sat at 1.5–2.5 kHz, under the 3 kHz line.
 - **The suspects in the old mix**, from per-layer solos:
