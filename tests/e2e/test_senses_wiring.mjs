@@ -113,7 +113,7 @@ function PSEUDO_HAPTIC_PROFILE_MAX_GAIN() {
 
 test("Issue 8: CameraFeelRig trauma (0..1, +0.5 hard, linear decay, shake=trauma^2, 3D rotation-only smooth noise)", () => {
   const cam = new CameraFeelRig();
-  const settings = createDefaultFeelSettings(false);
+  const settings = { ...createDefaultFeelSettings(false), cameraShake: true }; // the rig is opt-in
 
   // Small hit adds ~0.1..0.2 trauma
   cam.onImpact([0, 1, 0], 0.15, settings, false);

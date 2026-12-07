@@ -93,9 +93,22 @@ test("Impulse -> strength, particle counts, and audio loudness rise monotonicall
   assert.ok(computeSizePitchScale(0.5) > computeSizePitchScale(1.0));
 });
 
-test("CameraFeelRig produces directional spring kick along -normal, FOV pull, Dutch roll, and lead-follow", () => {
+test("The camera stays still by default: a hard hit moves, turns and zooms it by exactly zero", () => {
   const cam = new CameraFeelRig();
   const settings = createDefaultFeelSettings(false);
+  assert.equal(settings.cameraShake, false, "camera motion is off by default (owner, 2026-12-06)");
+  assert.equal(cam.onImpact([0, 1, 0], 1.0, settings, false), 0);
+  for (let i = 0; i < 30; i++) cam.step(1 / 60, [0, 0.5, 0], [6, 0, 0], false, false, settings);
+  assert.equal(Math.hypot(cam.offset[0], cam.offset[1], cam.offset[2]), 0);
+  assert.equal(cam.fovDelta, 0);
+  assert.equal(cam.rollDelta, 0);
+  assert.equal(cam.trauma, 0);
+  assert.equal(Math.abs(cam.shakePitch) + Math.abs(cam.shakeYaw) + Math.abs(cam.shakeRoll), 0);
+});
+
+test("CameraFeelRig produces directional spring kick along -normal, FOV pull, Dutch roll, and lead-follow", () => {
+  const cam = new CameraFeelRig();
+  const settings = { ...createDefaultFeelSettings(false), cameraShake: true }; // the rig is opt-in
 
   // 1. Floor hit (normal +Y) kicks camera downward (-Y) on first rendered frame (16.7 ms)
   const weakKick = cam.onImpact([0, 1, 0], 0.25, settings, false);

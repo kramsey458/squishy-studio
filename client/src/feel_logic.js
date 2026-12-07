@@ -6,7 +6,7 @@
  * Honesty rule: this module never modifies simulated vertex positions.
  */
 
-export const FEEL_STORAGE_KEY = "squishy_studio_feel_v1";
+export const FEEL_STORAGE_KEY = "squishy_studio_feel_v2"; // v2: camera shake is off by default; a saved v1 choice is dropped
 export const SENSES_STORAGE_KEY = "squishy_studio_senses_v1";
 export const MAX_IMPACT_DECALS = 16;
 export const MAX_IMPACT_STARS = 8;
@@ -41,13 +41,15 @@ export function clamp(x, lo, hi) {
 }
 
 /**
- * Create default feel settings (all defaults ON and tuned).
+ * Create default feel settings (impact feel on; camera motion off).
  * @param {boolean} [prefersReducedMotion=false]
  */
 export function createDefaultFeelSettings(prefersReducedMotion = false) {
   return {
     intensity: 1.0, // 0.0 (off) .. 1.5 (boosted)
-    cameraShake: true,
+    // OFF by default (the owner, 2026-12-06: the moving camera causes nausea). The camera stays still
+    // unless the player turns "Camera Shake & Punch" on. Impact feel comes from Boop, not from the camera.
+    cameraShake: false,
     reducedMotion: Boolean(prefersReducedMotion),
   };
 }
