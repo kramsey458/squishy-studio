@@ -1,6 +1,6 @@
 # The MVP: one loop that is fun
 
-Status: draft 2 of 2026-12-07, under review. This page is the plan of record
+Status: draft 3 of 2026-12-07, under review. This page is the plan of record
 until the MVP is live. `docs/ROADMAP.md` is the long view; where the two
 disagree, this page wins.
 
@@ -13,18 +13,20 @@ individual parts".
 
 ## The essence
 
-Two things, and they are one game (the owner, 2026-12-07: "the range is part
-of the essence too"):
+Playing with Boop's soft body is the fun. The Range is part of the essence
+because it makes that play fun: it gives the body something to do, a
+direction and a reason to come back. (The owner, 2026-12-07: "the range is
+part of the essence too", and: "the range is to make playing with boop's soft
+body fun".)
 
-1. **Boop's soft body.** To touch it, stretch it, throw it and watch it answer
-   is the fun.
-2. **The Range.** To launch that body, fly it, break a wall with it and go
-   farther each run is the game. It gives the fun a direction and a reason to
-   come back.
+So the body is the star in the room and on the Range. A launch stretches it,
+the flight is its shape in the air, a landing squashes and bounces it, a wall
+is something to hit with it. A Range feature that does not make the body more
+fun to watch or to handle does not belong in the MVP.
 
-One loop holds both: touch or launch Boop, the body answers (you see it, hear
-it, feel it), the answer pays, the pay opens a new way to play or a longer
-flight, again. Everything else serves this, or waits.
+One loop holds it all: touch or launch Boop, the body answers (you see it,
+hear it, feel it), the answer pays, the pay opens a new way to play or a
+longer flight, again. Everything else serves this, or waits.
 
 ## What the MVP is
 
