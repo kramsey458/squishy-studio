@@ -246,6 +246,10 @@ class WebSession:
     def sim_time(self) -> float:
         return float(self.core.sim_time)
 
+    @property
+    def range_active(self) -> bool:
+        return bool(getattr(self.core.backend, "range_active", False))
+
     def tick(
         self,
         wall_dt: float | None = None,

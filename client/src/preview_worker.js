@@ -326,12 +326,13 @@ function reportPerf(now) {
   const seconds = Math.max(0.001, (now - perf.windowStart) / 1000);
   const simNow = session ? Number(session.sim_time) : perf.simTimeStart;
   const simDelta = Math.max(0, simNow - perf.simTimeStart);
-  const tier = currentTier();
+  const rangeOn = Boolean(session && session.range_active);
+  const tier = rangeOn ? ADAPT_TIERS[0] : currentTier();
   self.postMessage({
     t: "perf",
     tick_hz: tickHz,
-    effective_tick_hz: tier.hz,
-    adapt_tier: adaptTier,
+    effective_tick_hz: rangeOn ? tickHz : tier.hz,
+    adapt_tier: rangeOn ? 0 : adaptTier,
     ticks_per_s: n / seconds,
     realtime_ratio: simDelta / seconds,
     sim_time: simNow,
@@ -349,7 +350,8 @@ function tickOnce() {
   tickTimer = null;
   if (pageHidden || !liveGen || !session || !session.can_tick()) return;
   const t0 = performance.now();
-  const tier = currentTier();
+  const rangeOn = Boolean(session.range_active);
+  const tier = rangeOn ? ADAPT_TIERS[0] : currentTier();
   const nominalDt = 1 / tier.hz;
   const wallDt =
     lastTickStartMs > 0
@@ -359,7 +361,9 @@ function tickOnce() {
 
   let packed;
   try {
-    packed = session.tick_packed(wallDt, tier.maxSubsteps);
+    packed = rangeOn
+      ? session.tick_packed(null, null)
+      : session.tick_packed(wallDt, tier.maxSubsteps);
   } catch (err) {
     console.error("[preview worker] tick failed:", err);
     return;
@@ -374,7 +378,7 @@ function tickOnce() {
   }
   const t1 = performance.now();
   const cost = t1 - t0;
-  updateAdaptTier(cost);
+  if (!rangeOn) updateAdaptTier(cost);
 
   perf.ticks += 1;
   perf.costSum += cost;
@@ -383,7 +387,7 @@ function tickOnce() {
   perf.substepsSum += session.last_substeps || 0;
   if (t1 - perf.windowStart >= 1000) reportPerf(t1);
 
-  const nextPeriod = 1000 / currentTier().hz;
+  const nextPeriod = 1000 / (rangeOn ? tickHz : currentTier().hz);
   nextDeadline += nextPeriod;
   if (t1 >= nextDeadline) nextDeadline = t1;
   // Always yield at least 1 ms when overrunning so incoming touch INPUT messages are processed promptly.
