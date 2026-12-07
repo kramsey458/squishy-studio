@@ -335,7 +335,21 @@ slowest frames.
   +1.9 ms more on the frames of a hit at 8.5 m/s.** At 34 m/s it costs
   much more (section 4.2).
 - These are not gate readings. The gate readings with the guards are the
-  sweeps `m1guardtimes` and `m1rangetimes` (timed, three runs): **owed**.
+  sweeps `m1guardtimes` and `m1rangetimes` (timed, three runs). **Run 1
+  of 3** (`sim_p99` in ms, limit 12, every row with a clean reading):
+
+  | Set | Jelly T1 / T2 / T3 | Gummy T1 / T2 / T3 |
+  |---|---|---|
+  | none | 6.26 / 5.80 / 8.97 | 6.24 / 5.65 / 8.13 |
+  | `room` | 6.64 / 5.70 / 9.86 | 6.79 / 5.75 / 8.48 |
+  | `guard` | 6.41 / 5.71 / **12.83** | 6.81 / 5.89 / 10.09 |
+  | `guard`, grid build 32 with scatter | 7.00 / 5.67 / 11.32 | 6.31 / 5.67 / 8.43 |
+  | `range` | 7.76 / 5.88 / **15.77** | 6.68 / 5.82 / 9.74 |
+  | `range`, grid build 32 with scatter | 7.05 / 5.89 / **14.45** | 6.77 / 5.90 / 8.73 |
+
+  So far: `room` passes everywhere. `guard` passes for Gummy, and for
+  Jelly only with the grid build of item B. `range` passes for Gummy and
+  fails on the first hit of Jelly T3. Runs 2 and 3 are owed.
   The default of the game (which set, or none) waits for them. For a
   trial, the environment variable `SQUISHY_GUARDS` (`room`, `guard` or
   `range`) turns a set on when the server starts.
@@ -413,19 +427,18 @@ of section 11 with the guards, three runs), `m1guardtimes` and
 
 ## 6. The wall hit at speed and the load on each body part
 
-**State: both presets are done with the set `guard` (one run, untimed). The same rows with the set `range` run now (queue 9).**
+**State: both presets are done with the sets `guard` and `range` (one run each, untimed).**
 
 This is the first measure of the Range (`docs/MVP.md`, draft 7, and
 `docs/RANGE.md`): the hit, and what each part of Boop takes.
 `scripts/m1_range.py recovery --head-on --lead <part>` throws Boop
 straight at a wall, with no gravity, with one part first: one hand (the
 rest pose), the head, the feet, the front or the back. The tables below
-have the set `guard` (section 4.1): `runs/m1/range_wall_<preset>.json`.
-Above about 14 m/s a hit with `guard` is valid but not faithful (section
-4.2). The rows with the set `range` are faithful at every speed:
-`runs/m1/range_wall_p48_<preset>.json`. The first of them (Jelly, the hand
-and the head first) give the same loads to 5% and the same crush to
-4 J/kg, because the frame mean of a load is the momentum of the part.
+have the set `range` (section 4.2), which is faithful at every speed:
+`runs/m1/range_wall_p48_<preset>.json`. The same rows with the set
+`guard` are in `runs/m1/range_wall_<preset>.json`. They give the same
+loads to about 5%, because the frame mean of a load is the momentum of
+the part, but above about 14 m/s they are not faithful.
 
 The parts are `tet_part` of `assets/boop/boop.npz`. Boop has 5.76 kg: head
 2.19 kg, torso 1.43 kg, pelvis 0.60 kg, each arm 0.38 kg, each leg 0.39 kg.
@@ -442,97 +455,108 @@ The parts are `tet_part` of `assets/boop/boop.npz`. Boop has 5.76 kg: head
 - **Checks:** no inverted tet, depth under 5 mm, no self intersection in
   any substep, no energy gain, finite.
 
-**Jelly, straight at the wall, both guards on:**
+**Jelly, straight at the wall, the set `range`:**
 
 | Lead | Speed, m/s | Checks | Body, kN | Head, kN (g) | Torso, kN (g) | Pelvis, kN (g) | Arm, kN (g) | Leg, kN (g) | Highest crush, J/kg | Least volume | Speed back, m/s | Shape back, s |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| hand | 4 | pass | 0.77 | 0.40 (19) | 0.20 (14) | 0.08 (14) | 0.09 (23) | 0.11 (28) | 10 (arm_l) | 0.84 | 1.9 | 1.53 |
-| hand | 8.5 | pass | 2.30 | 1.07 (50) | 0.66 (47) | 0.26 (45) | 0.24 (63) | 0.23 (60) | 20 (arm_l) | 0.58 | 2.8 | 1.78 |
-| hand | 14 | pass | 4.43 | 1.86 (86) | 1.20 (85) | 0.50 (85) | 0.39 (104) | 0.40 (105) | 24 (arm_l) | 0.20 | 4.2 | 1.73 |
-| hand | 20 | pass | 6.85 | 2.77 (129) | 1.73 (123) | 0.74 (126) | 0.53 (140) | 0.56 (147) | 21 (arm_l) | 0.30 | 4.4 | 1.40 |
-| hand | 26 | pass | 9.42 | 3.75 (175) | 2.29 (163) | 1.00 (172) | 0.69 (185) | 0.72 (188) | 19 (arm_l) | 0.08 | 4.3 | 1.08 |
-| hand | 34 | pass | 11.72 | 4.48 (208) | 2.93 (209) | 1.22 (209) | 0.78 (208) | 0.87 (227) | 18 (arm_l) | 0.13 | 4.3 | 1.07 |
-| head | 4 | pass | 0.48 | 0.44 (20) | 0.22 (16) | 0.11 (18) | 0.07 (17) | 0.07 (19) | 4 (torso) | 0.84 | 1.8 | 0.97 |
-| head | 8.5 | pass | 1.29 | 1.10 (51) | 0.59 (42) | 0.30 (51) | 0.22 (58) | 0.22 (58) | 16 (head) | 0.43 | 1.8 | 1.97 |
-| head | 14 | pass | 3.32 | 1.84 (86) | 1.18 (84) | 0.52 (89) | 0.36 (96) | 0.39 (102) | 23 (head) | 0.18 | 4.2 | 1.87 |
-| head | 20 | pass | 6.20 | 2.63 (123) | 1.72 (123) | 0.74 (127) | 0.50 (133) | 0.57 (150) | 22 (head) | 0.23 | 4.2 | 1.22 |
-| head | 26 | pass | 8.90 | 3.43 (160) | 2.28 (163) | 0.99 (169) | 0.65 (174) | 0.74 (193) | 19 (head) | 0.12 | 4.2 | 1.18 |
-| head | 34 | pass | 11.35 | 4.50 (210) | 2.91 (207) | 1.16 (198) | 0.82 (219) | 0.73 (191) | 15 (head) | 0.22 | 3.7 | 1.48 |
-| feet | 4 | pass | 0.46 | 0.33 (15) | 0.19 (14) | 0.08 (14) | 0.08 (21) | 0.09 (23) | 6 (leg_l) | 0.84 | 1.9 | 1.50 |
-| feet | 8.5 | pass | 1.39 | 1.05 (49) | 0.62 (44) | 0.29 (49) | 0.22 (60) | 0.21 (54) | 20 (pelvis) | 0.44 | 3.5 | 1.22 |
-| feet | 14 | pass | 3.52 | 2.02 (94) | 1.20 (85) | 0.50 (86) | 0.37 (100) | 0.33 (86) | 23 (pelvis) | 0.21 | 4.1 | 1.28 |
-| feet | 20 | pass | 6.16 | 2.87 (134) | 1.73 (123) | 0.72 (123) | 0.51 (136) | 0.47 (122) | 24 (leg_r) | 0.26 | 4.3 | 0.93 |
-| feet | 26 | pass | 8.81 | 3.77 (175) | 2.27 (162) | 0.94 (160) | 0.67 (178) | 0.61 (159) | 20 (leg_r) | 0.17 | 4.2 | 1.10 |
-| feet | 34 | pass | 10.94 | 4.14 (193) | 2.92 (208) | 1.22 (208) | 0.80 (215) | 0.80 (209) | 18 (pelvis) | 0.23 | 3.8 | 1.23 |
+| hand | 4 | pass | 0.76 | 0.40 (18) | 0.20 (14) | 0.08 (14) | 0.09 (23) | 0.11 (28) | 10 (arm_l) | 0.84 | 1.9 | 1.55 |
+| hand | 8.5 | pass | 2.26 | 1.05 (49) | 0.65 (46) | 0.26 (44) | 0.22 (58) | 0.23 (60) | 24 (arm_l) | 0.55 | 2.4 | 2.40 |
+| hand | 14 | pass | 4.38 | 1.83 (85) | 1.19 (84) | 0.49 (84) | 0.36 (96) | 0.40 (104) | 26 (arm_l) | 0.16 | 4.1 | 1.27 |
+| hand | 20 | pass | 6.79 | 2.76 (129) | 1.72 (122) | 0.73 (125) | 0.52 (139) | 0.56 (146) | 22 (arm_l) | 0.31 | 4.4 | 1.48 |
+| hand | 26 | pass | 9.08 | 3.59 (167) | 2.24 (160) | 0.96 (163) | 0.67 (178) | 0.69 (181) | 22 (arm_l) | 0.07 | 4.4 | 1.72 |
+| hand | 34 | pass | 11.99 | 4.70 (219) | 2.93 (209) | 1.24 (212) | 0.86 (231) | 0.88 (230) | 20 (arm_l) | 0.07 | 4.4 | 1.47 |
+| head | 4 | pass | 0.48 | 0.44 (20) | 0.22 (16) | 0.11 (18) | 0.06 (17) | 0.07 (19) | 4 (torso) | 0.84 | 1.8 | 0.95 |
+| head | 8.5 | pass | 1.29 | 1.09 (50) | 0.59 (42) | 0.29 (50) | 0.21 (57) | 0.22 (58) | 17 (head) | 0.42 | 1.8 | 3.18 |
+| head | 14 | pass | 3.30 | 1.84 (86) | 1.18 (84) | 0.52 (88) | 0.36 (96) | 0.40 (104) | 24 (head) | 0.16 | 4.3 | 1.82 |
+| head | 20 | pass | 6.15 | 2.63 (123) | 1.72 (122) | 0.74 (126) | 0.49 (132) | 0.59 (155) | 23 (head) | 0.22 | 4.4 | 1.47 |
+| head | 26 | pass | 8.74 | 3.42 (159) | 2.24 (159) | 0.96 (165) | 0.65 (174) | 0.72 (187) | 20 (head) | 0.15 | 4.5 | 1.45 |
+| head | 34 | pass | 11.85 | 4.47 (208) | 2.94 (210) | 1.28 (219) | 0.84 (223) | 0.92 (241) | 19 (head) | 0.07 | 4.7 | 1.08 |
+| feet | 4 | pass | 0.46 | 0.32 (15) | 0.19 (14) | 0.08 (14) | 0.08 (21) | 0.09 (23) | 6 (leg_l) | 0.84 | 1.9 | 1.62 |
+| feet | 8.5 | pass | 1.37 | 1.05 (49) | 0.61 (43) | 0.28 (48) | 0.22 (60) | 0.21 (54) | 21 (pelvis) | 0.43 | 3.5 | 2.18 |
+| feet | 14 | pass | 3.48 | 1.99 (93) | 1.19 (85) | 0.50 (86) | 0.37 (99) | 0.33 (86) | 25 (leg_r) | 0.20 | 4.2 | 1.30 |
+| feet | 20 | pass | 6.13 | 2.85 (133) | 1.72 (122) | 0.72 (122) | 0.50 (134) | 0.47 (122) | 25 (leg_l) | 0.25 | 4.2 | 1.22 |
+| feet | 26 | pass | 8.68 | 3.72 (173) | 2.23 (159) | 0.93 (159) | 0.64 (172) | 0.61 (159) | 21 (leg_l) | 0.19 | 4.3 | 1.27 |
+| feet | 34 | pass | 11.84 | 4.78 (222) | 2.92 (208) | 1.22 (208) | 0.83 (223) | 0.80 (208) | 20 (leg_r) | 0.08 | 4.2 | 1.22 |
 | front | 4 | pass | 1.40 | 0.45 (21) | 0.37 (26) | 0.16 (27) | 0.11 (29) | 0.10 (27) | 2 (head) | 0.88 | 1.6 | 0.17 |
-| front | 8.5 | pass | 3.32 | 1.16 (54) | 0.86 (61) | 0.37 (63) | 0.24 (64) | 0.24 (63) | 5 (head) | 0.72 | 2.9 | 0.35 |
-| front | 14 | pass | 5.46 | 1.94 (90) | 1.39 (99) | 0.60 (102) | 0.39 (103) | 0.39 (102) | 7 (head) | 0.21 | 3.8 | 0.17 |
-| front | 20 | pass | 7.78 | 2.81 (131) | 1.97 (140) | 0.83 (141) | 0.54 (144) | 0.55 (144) | 7 (head) | 0.20 | 4.0 | 0.12 |
-| front | 26 | pass | 9.99 | 3.74 (174) | 2.48 (177) | 1.04 (177) | 0.68 (182) | 0.69 (180) | 7 (head) | 0.32 | 4.1 | 0.12 |
-| front | 34 | pass | 12.59 | 4.68 (218) | 3.15 (224) | 1.32 (225) | 0.85 (227) | 0.88 (228) | 6 (head) | 0.45 | 4.0 | 0.12 |
-| back | 4 | pass | 1.37 | 0.45 (21) | 0.38 (27) | 0.16 (27) | 0.11 (29) | 0.10 (27) | 2 (head) | 0.86 | 1.6 | 0.27 |
+| front | 8.5 | pass | 3.31 | 1.15 (54) | 0.86 (61) | 0.37 (63) | 0.24 (63) | 0.24 (63) | 5 (head) | 0.71 | 3.0 | 0.35 |
+| front | 14 | pass | 5.48 | 1.95 (91) | 1.39 (99) | 0.60 (102) | 0.38 (103) | 0.39 (102) | 7 (head) | 0.22 | 3.8 | 0.17 |
+| front | 20 | pass | 7.77 | 2.80 (130) | 1.97 (141) | 0.83 (142) | 0.54 (144) | 0.54 (142) | 7 (head) | 0.19 | 4.0 | 0.12 |
+| front | 26 | pass | 9.98 | 3.71 (173) | 2.49 (178) | 1.05 (178) | 0.67 (180) | 0.69 (181) | 7 (head) | 0.32 | 4.1 | 0.15 |
+| front | 34 | pass | 12.92 | 4.85 (226) | 3.23 (230) | 1.35 (230) | 0.86 (230) | 0.88 (230) | 7 (head) | 0.42 | 4.1 | 0.12 |
+| back | 4 | pass | 1.38 | 0.45 (21) | 0.38 (27) | 0.16 (27) | 0.11 (29) | 0.10 (27) | 2 (head) | 0.86 | 1.6 | 0.27 |
+| back | 8.5 | pass | 3.38 | 1.16 (54) | 0.87 (62) | 0.37 (63) | 0.24 (65) | 0.25 (65) | 5 (head) | 0.68 | 2.9 | 0.33 |
+| back | 14 | pass | 5.55 | 1.98 (92) | 1.40 (100) | 0.59 (101) | 0.39 (104) | 0.40 (104) | 7 (head) | 0.23 | 3.8 | 0.17 |
+| back | 20 | pass | 7.80 | 2.83 (132) | 1.96 (140) | 0.82 (140) | 0.54 (144) | 0.55 (145) | 7 (head) | 0.17 | 4.0 | 0.17 |
+| back | 26 | pass | 9.97 | 3.73 (174) | 2.48 (177) | 1.04 (178) | 0.68 (180) | 0.68 (178) | 7 (head) | 0.30 | 4.1 | 0.12 |
+| back | 34 | pass | 12.93 | 4.86 (226) | 3.23 (230) | 1.34 (229) | 0.86 (230) | 0.89 (231) | 7 (head) | 0.41 | 4.1 | 0.12 |
 
 **Jelly, other rows:**
 
 | Row | Checks | Inverted tets | Depth, mm | Energy, highest over start | Body, kN | Speed back, m/s |
 |---|---|---|---|---|---|---|
-| 8.5 m/s, the direction of T3, both guards | pass | 0 | 0.0 | 1.00 | 1.66 | 2.9 |
-| 20 m/s, the direction of T3, both guards | pass | 0 | 0.0 | 1.00 | 5.23 | 4.5 |
-| 8.5 m/s, straight, head first, no guard | **fail**: inverted | 5389 | 27.6 | 1.00 | 1.32 | 2.4 |
-| 20 m/s, straight, head first, no guard | **fail**: inverted | 6317 | 160.4 | 1.67 | 7.44 | 17.0 |
+| 20 m/s, the direction of T3, the set `range` | pass | 0 | 0.0 | 1.00 | 5.16 | 4.7 |
+| 8.5 m/s, the direction of T3, the set `range` | pass | 0 | 0.0 | 1.00 | 1.65 | 2.1 |
 
-**Gummy, straight at the wall, both guards on:**
+**Gummy, straight at the wall, the set `range`:**
 
 | Lead | Speed, m/s | Checks | Body, kN | Head, kN (g) | Torso, kN (g) | Pelvis, kN (g) | Arm, kN (g) | Leg, kN (g) | Highest crush, J/kg | Least volume | Speed back, m/s | Shape back, s |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| hand | 4 | pass | 0.81 | 0.42 (19) | 0.19 (14) | 0.09 (16) | 0.07 (20) | 0.10 (25) | 13 (arm_l) | 0.94 | 1.6 | 0.42 |
-| hand | 8.5 | pass | 2.50 | 1.18 (55) | 0.64 (46) | 0.29 (49) | 0.21 (55) | 0.22 (57) | 28 (arm_l) | 0.83 | 2.9 | 0.40 |
-| hand | 14 | pass | 4.85 | 2.10 (98) | 1.23 (87) | 0.54 (92) | 0.39 (103) | 0.39 (102) | 48 (arm_l) | 0.77 | 3.9 | 0.47 |
-| hand | 20 | pass | 7.20 | 3.12 (145) | 1.73 (123) | 0.78 (133) | 0.54 (143) | 0.55 (143) | 54 (arm_l) | 0.50 | 4.9 | 0.47 |
-| hand | 26 | pass | 9.46 | 3.92 (183) | 2.26 (161) | 1.00 (171) | 0.71 (189) | 0.71 (186) | 55 (arm_l) | 0.25 | 5.5 | 0.35 |
-| hand | 34 | pass | 11.60 | 4.50 (209) | 2.91 (207) | 1.22 (208) | 0.80 (215) | 0.83 (216) | 50 (arm_l) | 0.20 | 5.5 | 0.35 |
-| head | 4 | pass | 0.55 | 0.43 (20) | 0.21 (15) | 0.10 (17) | 0.05 (13) | 0.07 (19) | 4 (torso) | 0.94 | 1.6 | 0.32 |
-| head | 8.5 | pass | 1.52 | 1.09 (51) | 0.58 (41) | 0.28 (47) | 0.17 (47) | 0.17 (46) | 18 (head) | 0.83 | 3.0 | 0.28 |
-| head | 14 | pass | 3.50 | 1.80 (84) | 1.14 (82) | 0.55 (94) | 0.34 (90) | 0.36 (94) | 39 (head) | 0.58 | 3.9 | 0.43 |
-| head | 20 | pass | 5.85 | 2.61 (122) | 1.67 (119) | 0.75 (128) | 0.48 (128) | 0.57 (149) | 51 (head) | 0.46 | 5.3 | 0.32 |
-| head | 26 | pass | 8.57 | 3.42 (159) | 2.22 (158) | 0.95 (163) | 0.62 (167) | 0.73 (190) | 57 (head) | 0.26 | 5.8 | 0.37 |
-| head | 34 | pass | 11.01 | 4.48 (208) | 2.90 (206) | 1.12 (191) | 0.80 (215) | 0.83 (216) | 46 (head) | 0.21 | 5.6 | 0.32 |
-| feet | 4 | pass | 0.44 | 0.24 (11) | 0.16 (11) | 0.09 (16) | 0.06 (15) | 0.09 (23) | 9 (leg_r) | 0.95 | 1.1 | 0.32 |
-| feet | 8.5 | pass | 1.58 | 1.03 (48) | 0.59 (42) | 0.26 (44) | 0.21 (55) | 0.21 (54) | 20 (leg_l) | 0.81 | 3.5 | 0.35 |
-| feet | 14 | pass | 3.55 | 2.05 (95) | 1.12 (80) | 0.49 (83) | 0.35 (94) | 0.33 (86) | 44 (leg_l) | 0.57 | 4.8 | 0.33 |
-| feet | 20 | pass | 5.80 | 3.01 (140) | 1.66 (118) | 0.71 (122) | 0.50 (132) | 0.47 (122) | 52 (leg_l) | 0.52 | 5.6 | 0.42 |
-| feet | 26 | pass | 8.54 | 3.96 (184) | 2.23 (159) | 0.93 (159) | 0.66 (175) | 0.61 (159) | 56 (leg_l) | 0.32 | 5.7 | 0.42 |
-| feet | 34 | pass | 10.81 | 4.55 (212) | 2.90 (207) | 1.22 (208) | 0.81 (216) | 0.80 (209) | 54 (leg_l) | 0.20 | 5.8 | 0.40 |
-| front | 4 | pass | 1.47 | 0.52 (24) | 0.38 (27) | 0.16 (27) | 0.11 (30) | 0.11 (28) | 1 (head) | 0.97 | 1.6 | 0.05 |
-| front | 8.5 | pass | 3.49 | 1.28 (60) | 0.89 (64) | 0.37 (63) | 0.23 (62) | 0.24 (63) | 3 (head) | 0.92 | 2.4 | 0.05 |
-| front | 14 | pass | 5.83 | 2.21 (103) | 1.47 (105) | 0.60 (103) | 0.37 (100) | 0.39 (103) | 6 (head) | 0.64 | 3.1 | 0.08 |
-| front | 20 | pass | 8.26 | 3.17 (148) | 2.09 (149) | 0.86 (146) | 0.52 (140) | 0.55 (144) | 9 (head) | 0.64 | 4.1 | 0.08 |
-| front | 26 | pass | 10.56 | 4.04 (188) | 2.66 (190) | 1.10 (188) | 0.68 (181) | 0.71 (185) | 13 (head) | 0.66 | 4.8 | 0.08 |
-| front | 34 | **fail**: i_self | 13.19 | 4.94 (230) | 3.32 (237) | 1.37 (234) | 0.87 (234) | 0.90 (235) | 14 (head) | 0.70 | 4.8 | 0.03 |
-| back | 4 | pass | 1.47 | 0.52 (24) | 0.39 (28) | 0.17 (28) | 0.11 (29) | 0.11 (29) | 1 (head) | 0.98 | 1.5 | 0.05 |
-| back | 8.5 | pass | 3.44 | 1.27 (59) | 0.89 (63) | 0.37 (62) | 0.23 (62) | 0.24 (62) | 3 (head) | 0.95 | 2.3 | 0.07 |
-| back | 14 | pass | 5.80 | 2.21 (103) | 1.48 (105) | 0.60 (103) | 0.37 (99) | 0.39 (100) | 6 (head) | 0.63 | 3.1 | 0.08 |
-| back | 20 | pass | 8.23 | 3.16 (147) | 2.09 (149) | 0.85 (145) | 0.52 (140) | 0.54 (142) | 9 (head) | 0.62 | 4.0 | 0.08 |
-| back | 26 | pass | 10.53 | 4.07 (189) | 2.64 (188) | 1.08 (184) | 0.68 (181) | 0.70 (184) | 13 (head) | 0.65 | 4.7 | 0.08 |
-| back | 34 | pass | 13.15 | 4.92 (229) | 3.32 (237) | 1.37 (234) | 0.87 (232) | 0.90 (235) | 13 (head) | 0.71 | 4.7 | 0.05 |
+| hand | 4 | pass | 0.85 | 0.44 (20) | 0.21 (15) | 0.10 (16) | 0.07 (19) | 0.11 (28) | 13 (arm_l) | 0.94 | 1.7 | 0.42 |
+| hand | 8.5 | pass | 2.50 | 1.18 (55) | 0.64 (45) | 0.28 (49) | 0.20 (54) | 0.22 (58) | 29 (arm_l) | 0.83 | 2.9 | 0.40 |
+| hand | 14 | pass | 4.80 | 2.12 (99) | 1.19 (84) | 0.53 (90) | 0.37 (99) | 0.39 (101) | 55 (arm_l) | 0.73 | 4.0 | 0.48 |
+| hand | 20 | pass | 7.02 | 3.04 (142) | 1.68 (119) | 0.73 (125) | 0.56 (150) | 0.54 (141) | 60 (arm_l) | 0.46 | 5.3 | 0.47 |
+| hand | 26 | pass | 9.16 | 3.65 (170) | 2.23 (159) | 0.98 (168) | 0.72 (193) | 0.71 (185) | 59 (arm_l) | 0.21 | 5.7 | 0.47 |
+| hand | 34 | pass | 12.12 | 4.94 (230) | 2.93 (209) | 1.27 (216) | 0.90 (240) | 0.91 (236) | 54 (arm_l) | 0.15 | 5.8 | 0.35 |
+| head | 4 | pass | 0.57 | 0.46 (22) | 0.22 (16) | 0.11 (18) | 0.06 (16) | 0.08 (20) | 5 (torso) | 0.94 | 1.8 | 0.42 |
+| head | 8.5 | pass | 1.53 | 1.09 (51) | 0.57 (41) | 0.27 (46) | 0.17 (46) | 0.17 (45) | 19 (head) | 0.83 | 3.1 | 0.28 |
+| head | 14 | pass | 3.47 | 1.78 (83) | 1.10 (78) | 0.52 (88) | 0.34 (90) | 0.36 (94) | 48 (head) | 0.53 | 4.3 | 0.47 |
+| head | 20 | pass | 5.98 | 2.62 (122) | 1.67 (119) | 0.73 (125) | 0.49 (132) | 0.58 (152) | 61 (head) | 0.36 | 5.8 | 0.42 |
+| head | 26 | pass | 8.54 | 3.42 (159) | 2.22 (158) | 0.98 (166) | 0.63 (168) | 0.75 (195) | 60 (head) | 0.24 | 6.0 | 0.32 |
+| head | 34 | pass | 11.81 | 4.47 (208) | 2.92 (208) | 1.29 (220) | 0.82 (219) | 0.95 (248) | 56 (head) | 0.11 | 5.9 | 0.32 |
+| feet | 4 | pass | 0.46 | 0.25 (11) | 0.15 (11) | 0.09 (15) | 0.06 (15) | 0.09 (23) | 9 (leg_l) | 0.94 | 1.2 | 0.32 |
+| feet | 8.5 | pass | 1.58 | 1.00 (47) | 0.58 (42) | 0.26 (44) | 0.20 (55) | 0.21 (54) | 20 (leg_l) | 0.80 | 3.6 | 0.35 |
+| feet | 14 | pass | 3.36 | 1.99 (93) | 1.00 (72) | 0.48 (82) | 0.35 (93) | 0.32 (84) | 58 (leg_l) | 0.51 | 5.0 | 0.43 |
+| feet | 20 | pass | 5.90 | 3.06 (142) | 1.67 (119) | 0.71 (122) | 0.51 (135) | 0.47 (122) | 65 (leg_r) | 0.45 | 5.8 | 0.42 |
+| feet | 26 | pass | 8.45 | 3.91 (182) | 2.22 (158) | 0.93 (159) | 0.64 (172) | 0.61 (159) | 63 (leg_l) | 0.28 | 5.9 | 0.52 |
+| feet | 34 | pass | 11.84 | 5.08 (237) | 2.91 (208) | 1.22 (208) | 0.82 (220) | 0.80 (208) | 59 (leg_l) | 0.14 | 6.1 | 0.42 |
+| front | 4 | pass | 1.49 | 0.53 (24) | 0.38 (27) | 0.16 (27) | 0.11 (30) | 0.11 (29) | 1 (head) | 0.97 | 1.6 | 0.05 |
+| front | 8.5 | pass | 3.49 | 1.29 (60) | 0.89 (63) | 0.37 (63) | 0.23 (62) | 0.24 (63) | 3 (head) | 0.92 | 2.3 | 0.05 |
+| front | 14 | pass | 5.86 | 2.24 (104) | 1.48 (105) | 0.61 (103) | 0.37 (100) | 0.39 (103) | 6 (head) | 0.62 | 3.2 | 0.05 |
+| front | 20 | pass | 8.34 | 3.21 (149) | 2.08 (148) | 0.85 (146) | 0.54 (145) | 0.56 (146) | 11 (head) | 0.49 | 4.5 | 0.03 |
+| front | 26 | pass | 10.61 | 4.08 (190) | 2.66 (189) | 1.11 (189) | 0.68 (182) | 0.71 (185) | 14 (head) | 0.62 | 4.8 | 0.03 |
+| front | 34 | pass | 13.49 | 5.17 (241) | 3.37 (240) | 1.40 (239) | 0.88 (234) | 0.91 (238) | 16 (head) | 0.59 | 5.2 | 0.03 |
+| back | 4 | pass | 1.47 | 0.52 (24) | 0.39 (28) | 0.17 (29) | 0.11 (29) | 0.11 (29) | 1 (head) | 0.98 | 1.5 | 0.05 |
+| back | 8.5 | pass | 3.45 | 1.27 (59) | 0.89 (63) | 0.37 (62) | 0.23 (62) | 0.24 (62) | 3 (head) | 0.95 | 2.3 | 0.07 |
+| back | 14 | pass | 5.83 | 2.24 (104) | 1.47 (105) | 0.60 (103) | 0.37 (98) | 0.39 (101) | 6 (head) | 0.61 | 3.1 | 0.08 |
+| back | 20 | pass | 8.30 | 3.16 (147) | 2.09 (149) | 0.86 (147) | 0.53 (142) | 0.56 (146) | 10 (head) | 0.51 | 4.3 | 0.08 |
+| back | 26 | pass | 10.60 | 4.08 (190) | 2.65 (189) | 1.09 (186) | 0.68 (181) | 0.71 (186) | 14 (head) | 0.61 | 4.8 | 0.10 |
+| back | 34 | pass | 13.56 | 5.20 (242) | 3.38 (241) | 1.39 (238) | 0.88 (234) | 0.92 (239) | 16 (head) | 0.59 | 5.4 | 0.05 |
 
 **Gummy, other rows:**
 
 | Row | Checks | Inverted tets | Depth, mm | Energy, highest over start | Body, kN | Speed back, m/s |
 |---|---|---|---|---|---|---|
-| 20 m/s, the direction of T3, both guards | **fail**: i_self | 0 | 0.0 | 1.00 | 5.51 | 4.9 |
-| 20 m/s, straight, head first, no guard | **fail**: inverted | 6154 | 175.3 | 1.00 | 6.47 | 13.2 |
-| 8.5 m/s, the direction of T3, both guards | pass | 0 | 0.0 | 1.00 | 1.79 | 1.1 |
-| 8.5 m/s, straight, head first, no guard | **fail**: inverted | 303 | 3.8 | 1.00 | 1.49 | 3.7 |
+| 20 m/s, the direction of T3, the set `range` | pass | 0 | 0.0 | 1.00 | 5.34 | 5.2 |
+| 8.5 m/s, the direction of T3, the set `range` | pass | 0 | 0.0 | 1.00 | 1.79 | 1.1 |
+
+**Without a guard, head first (`runs/m1/range_wall_<preset>.json`):**
+
+| Row | Checks | Inverted tets | Depth, mm | Energy, highest over start |
+|---|---|---|---|---|
+| Jelly, 8.5 m/s | **fail**: inverted | 5389 | 27.6 | 1.00 |
+| Jelly, 20 m/s | **fail**: inverted | 6317 | 160.4 | 1.67 |
+| Gummy, 8.5 m/s | **fail**: inverted | 303 | 3.8 | 1.00 |
+| Gummy, 20 m/s | **fail**: inverted | 6154 | 175.3 | 1.00 |
 
 What the tables say:
 
-1. **Every row of Jelly passes, and 30 of 32 rows of Gummy**, up to
-   34 m/s, the top speed of the launchers of `docs/RANGE.md`. No tet
-   inverts, the depth is 0, and no row gains energy. Two rows of Gummy
-   have one self intersection for a moment (20 m/s in the direction of
-   T3, 34 m/s with the front first). Without a guard the hit fails
-   already at 8.5 m/s.
+1. **Every row passes with `range`: 32 of 32 for Jelly and 32 of 32 for
+   Gummy**, up to 34 m/s, the top speed of the launchers of
+   `docs/RANGE.md`. No tet inverts, the depth is 0, no row has a self
+   intersection and no row gains energy. With `guard`, Jelly passes 32
+   of 32 and Gummy 30 of 32 (one self intersection for a moment at 20 m/s
+   in the direction of T3 and at 34 m/s with the front first). Without a
+   guard the hit fails already at 8.5 m/s.
 2. **The push of the wall goes up with the speed in a straight line:**
    0.5 to 1.4 kN at 4 m/s, 1.3 to 3.3 kN at 8.5 m/s, 3.3 to 5.5 kN at
    14 m/s, 6.2 to 7.8 kN at 20 m/s, 11 to 12.6 kN at 34 m/s. The flat
@@ -544,7 +568,7 @@ What the tables say:
    rendered frame, so the mean over a frame is the momentum of the part
    over 1/60 s. To tell a square hit from a crooked one at these speeds,
    read the substep peak or the crush, not the frame mean.
-4. **The crush has a ceiling: near 25 J/kg for Jelly and near 55 J/kg for
+4. **The crush has a ceiling: near 25 J/kg for Jelly and near 60 J/kg for
    Gummy.** It does not go up above 14 m/s (Jelly) or 20 m/s (Gummy). The
    faithful rows with `range` show the same ceiling, so it is the
    material: a part that is pressed almost flat holds no more elastic

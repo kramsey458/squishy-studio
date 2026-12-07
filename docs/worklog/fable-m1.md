@@ -934,3 +934,20 @@ What to do when it ends:
    are done. Section 7: the landing, the flight and the prop.
 5. The gate run of the E2E (a visible window, a quiet GPU):
    `tests/server/e2e_nedo.py --headed`.
+
+### 2026-12-07, 12:45 UTC: wall hits with `range`, and run 1 of the timed guard sweeps
+
+- **Wall hits with `range`: 64 of 64 rows pass** (Jelly and Gummy, five
+  leads, 4 to 34 m/s, and the direction of T3). No self intersection.
+  The crush of Gummy stops near 60 J/kg. Section 6 of the results has
+  these tables now.
+- **`m1guardtimes1` and `m1rangetimes1`** (timed, every row clean,
+  `sim_p99`, limit 12 ms). Jelly T3: none 8.97, `room` 9.86, `guard`
+  **12.83**, `guard` with the grid build 32 with scatter 11.32, `range`
+  **15.77**, `range` with that grid build **14.45**. Gummy T3: 8.13, 8.48,
+  10.09, 8.43, 9.74, 8.73. T1 and T2 pass in every row (5.65 to 7.76).
+  One run of three. No verdict yet.
+- The side-by-side price for T1 and T2 (`guard_cost10q_*`): each set
+  costs +0.05 to +0.3 ms on the mean and at most +0.9 ms on the slowest
+  frames. The reading of Jelly T3 in that batch has a baseline of 7.74 ms
+  (5.6 ms in four other readings), so I do not use it.
