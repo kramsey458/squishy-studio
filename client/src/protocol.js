@@ -64,6 +64,7 @@ export const MARKER_KIND = Object.freeze({
   FAN: 3,
   VORTEX: 4,
   RAY_HIT: 5,
+  CHARGE: 6, // charged throw (docs/PROTOCOL.md section 8.3): target = [charge 0..1, launch speed m/s, hold s]
 });
 
 export const EVENT_TYPE = Object.freeze({

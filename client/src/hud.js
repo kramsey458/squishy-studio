@@ -4,27 +4,20 @@
  * (§1.6, §2.1, §2.6, §2.7, §2.8, §2.9, §3.2).
  */
 
-export const TOOL_LABELS = Object.freeze({
-  grab: "Grab",
-  poke: "Poke",
-  pin: "Nail",
-  ball: "Ball",
-  crate: "Crate",
-  bowling_ball: "Bowling",
-  bat: "Bat",
-  gravity_flip: "Flip G",
-  zero_g: "Zero-G",
-  slow_motion: "Slow-Mo",
-  fan: "Fan",
-  vortex: "Vortex",
-  freeze_ray: "Freeze",
-  soften_ray: "Soften",
-  sticky: "Sticky",
-  blade: "Blade",
-  shockwave: "Pulse",
-  heal: "Heal",
-  second_body: "2nd Boop",
-});
+import {
+  CONTROL_META,
+  FirstPlayGuideController,
+  getControlMeta,
+  getLockedToolHint,
+  getToolHint,
+  getToolLabel,
+  isToolMergedOutOfPalette,
+} from "./controls_logic.js";
+import { createIconSvg } from "./tool_icons.js";
+
+export const TOOL_LABELS = Object.freeze(
+  Object.fromEntries(Object.values(CONTROL_META).map((m) => [m.name, m.label]))
+);
 
 export const TOOL_SHORTCUTS = Object.freeze({
   grab: "Q",
@@ -79,6 +72,7 @@ export class HudController {
   constructor(callbacks) {
     this.cb = callbacks;
     this.uiRoot = document.getElementById("hud-root");
+    this.dockRow = document.getElementById("dock-row");
     this.toolBar = document.getElementById("tool-bar");
     this.presetBar = document.getElementById("preset-bar");
     this.settingsPresetBar = document.getElementById("settings-preset-bar");
@@ -103,8 +97,22 @@ export class HudController {
 
     this.toughnessSlider = document.getElementById("set-toughness");
     this.toughnessValEl = document.getElementById("set-toughness-val");
+    this.setReflexesCheck = document.getElementById("set-reflexes");
     this.setSandboxCheck = document.getElementById("set-sandbox");
+    this.setTouchOrbitCheck = document.getElementById("set-touch-orbit");
     this.setDebugCheck = document.getElementById("set-debug");
+
+    // On-screen camera rail (Zoom In / Zoom Out / Fit)
+    this.camControls = document.getElementById("cam-controls");
+    this.camZoomInBtn = document.getElementById("btn-cam-zoom-in");
+    this.camZoomOutBtn = document.getElementById("btn-cam-zoom-out");
+    this.camFitBtn = document.getElementById("btn-cam-fit");
+
+    // Non-blocking 3-step first-play guide
+    this.guideEl = document.getElementById("first-play-guide");
+    this.guideTextEl = document.getElementById("guide-step-text");
+    this.guideSkipBtn = document.getElementById("btn-guide-skip");
+    this._guideFinishTimer = null;
 
     this.audioMuteBtn = document.getElementById("btn-audio-mute");
     this.audioVolumeSlider = document.getElementById("audio-volume");
@@ -138,10 +146,13 @@ export class HudController {
     this.worldStateBar = document.getElementById("world-state-bar");
     this.badgeGravity = document.getElementById("badge-gravity");
     this.badgeSlowMo = document.getElementById("badge-slowmo");
+    this.badgeSecondBody = document.getElementById("badge-second-body");
+    this.badgeSandbox = document.getElementById("badge-sandbox");
     this.slowMoVignette = document.getElementById("slowmo-vignette");
 
     this.toastEl = document.getElementById("notice-toast");
     this.toolHintPill = document.getElementById("tool-hint-pill");
+    this._tempHintTimer = null;
     this._isCoarsePointer =
       typeof window !== "undefined" &&
       typeof window.matchMedia === "function" &&
@@ -149,6 +160,16 @@ export class HudController {
     if (this.audioUnlockHint && this._isCoarsePointer) {
       this.audioUnlockHint.textContent = "Tap for sound";
     }
+    this.guide = new FirstPlayGuideController({
+      storage: (() => {
+        try {
+          return typeof localStorage !== "undefined" ? localStorage : null;
+        } catch {
+          return null;
+        }
+      })(),
+      coarse: this._isCoarsePointer,
+    });
 
     // Overlays
     this.loadingOverlay = document.getElementById("loading-overlay");
@@ -169,6 +190,8 @@ export class HudController {
     this.activeToolId = 0;
     this.activePresetId = 1;
     this.toughness = 1.0;
+    this.reflexesOn = true;
+    this.touchOrbitOn = false;
     this.sandboxOn = false;
     this.debugOn = false;
     this.settingsOpen = false;
@@ -179,7 +202,59 @@ export class HudController {
     this.toastTimer = null;
     this.modalAction = "retry";
 
+    this._decorateStaticButtons();
     this._bindButtons();
+    this._syncDockSafeArea();
+    if (typeof window !== "undefined") {
+      window.addEventListener("resize", () => this._syncDockSafeArea());
+    }
+    this._renderGuide();
+    this._updateToolHint();
+  }
+
+  _syncDockSafeArea() {
+    if (!this.dockRow || typeof window === "undefined") return;
+    const isLandscapeRail = window.innerHeight <= 460;
+    if (isLandscapeRail) {
+      this.dockRow.setAttribute("data-safe-area", "left");
+    } else {
+      this.dockRow.removeAttribute("data-safe-area");
+    }
+    if (this.toolBar && isLandscapeRail) {
+      this.toolBar.scrollLeft = 0;
+    }
+  }
+
+  _decorateStaticButtons() {
+    if (this.resetBtn) {
+      this.resetBtn.textContent = "";
+      this.resetBtn.append(createIconSvg("reset", "btn-icon"), document.createTextNode("Reset Boop"));
+    }
+    if (this.settingsBtn) {
+      this.settingsBtn.textContent = "";
+      this.settingsBtn.append(createIconSvg("settings", "btn-icon"), document.createTextNode("Settings"));
+    }
+    if (this.camZoomInBtn) {
+      this.camZoomInBtn.textContent = "";
+      const lbl = document.createElement("span");
+      lbl.className = "cam-btn-lbl";
+      lbl.textContent = "+";
+      this.camZoomInBtn.append(createIconSvg("zoom_in", "cam-icon"), lbl);
+    }
+    if (this.camZoomOutBtn) {
+      this.camZoomOutBtn.textContent = "";
+      const lbl = document.createElement("span");
+      lbl.className = "cam-btn-lbl";
+      lbl.textContent = "\u2212";
+      this.camZoomOutBtn.append(createIconSvg("zoom_out", "cam-icon"), lbl);
+    }
+    if (this.camFitBtn) {
+      this.camFitBtn.textContent = "";
+      const lbl = document.createElement("span");
+      lbl.className = "cam-btn-lbl cam-fit-lbl";
+      lbl.textContent = "Fit";
+      this.camFitBtn.append(createIconSvg("cam_fit", "cam-icon"), lbl);
+    }
   }
 
   _bindButtons() {
@@ -202,11 +277,38 @@ export class HudController {
       this.cb.onCommand({ cmd: "clear_tools" });
     });
 
+    this.setReflexesCheck?.addEventListener("change", (ev) => {
+      const on = Boolean(ev.target.checked);
+      this.reflexesOn = on;
+      this.cb.onCommand({ cmd: "set_reflexes", on });
+    });
+    this.setTouchOrbitCheck?.addEventListener("change", (ev) => {
+      const on = Boolean(ev.target.checked);
+      this.touchOrbitOn = on;
+      this.cb.onTouchOrbit?.(on);
+    });
     this.sandboxBtn?.addEventListener("click", () => {
       this.cb.onCommand({ cmd: "set_sandbox", on: !this.sandboxOn });
     });
     this.setSandboxCheck?.addEventListener("change", (ev) => {
       this.cb.onCommand({ cmd: "set_sandbox", on: Boolean(ev.target.checked) });
+    });
+
+    this.camZoomInBtn?.addEventListener("click", () => {
+      this.camZoomInBtn?.blur?.();
+      this.cb.onCameraZoomIn?.();
+    });
+    this.camZoomOutBtn?.addEventListener("click", () => {
+      this.camZoomOutBtn?.blur?.();
+      this.cb.onCameraZoomOut?.();
+    });
+    this.camFitBtn?.addEventListener("click", () => {
+      this.camFitBtn?.blur?.();
+      this.cb.onCameraFit?.();
+    });
+    this.guideSkipBtn?.addEventListener("click", () => {
+      this.guide.skip();
+      this._renderGuide();
     });
 
     this.debugBtn?.addEventListener("click", () => {
@@ -303,7 +405,20 @@ export class HudController {
     for (const btn of [this.audioMuteBtn, this.setAudioMuteBtn]) {
       if (btn) {
         btn.classList.toggle("muted", info.muted);
-        btn.textContent = info.muted ? "Muted" : "Sound";
+        btn.classList.toggle("audio-active", !info.muted && info.unlocked);
+        btn.classList.toggle("audio-locked", !info.muted && !info.unlocked);
+        btn.dataset.audioState = info.muted ? "muted" : info.unlocked ? "on" : "locked";
+        btn.textContent = "";
+        btn.append(createIconSvg(info.muted ? "sound_off" : "sound_on", "btn-icon"));
+        const lbl = document.createElement("span");
+        lbl.textContent = info.muted ? "Muted" : info.unlocked ? "Sound" : "Sound";
+        btn.append(lbl);
+        if (!info.muted) {
+          const chip = document.createElement("span");
+          chip.className = info.unlocked ? "state-chip state-on" : "state-chip state-warn";
+          chip.textContent = info.unlocked ? "ON" : "TAP";
+          btn.append(chip);
+        }
       }
     }
     for (const sl of [this.audioVolumeSlider, this.setAudioVolumeSlider]) {
@@ -317,6 +432,62 @@ export class HudController {
     if (this.audioUnlockHint) {
       this.audioUnlockHint.classList.toggle("hidden", info.unlocked);
     }
+  }
+
+  /** @param {boolean} on */
+  applyTouchOrbitState(on) {
+    this.touchOrbitOn = Boolean(on);
+    if (this.setTouchOrbitCheck) {
+      this.setTouchOrbitCheck.checked = this.touchOrbitOn;
+    }
+  }
+
+  /** Render the 3-step non-blocking first-play guide. */
+  _renderGuide() {
+    if (!this.guideEl || !this.guideTextEl) return;
+    const st = this.guide.getState();
+    if (!st.visible) {
+      if (!this._guideFinishTimer) {
+        this.guideEl.classList.add("hidden");
+        this.guideEl.classList.remove("guide-complete");
+      }
+      return;
+    }
+    this.guideEl.classList.remove("hidden", "guide-complete");
+    this.guideEl.dataset.step = st.stepId || "";
+    this.guideEl.dataset.stepIndex = String(st.stepIndex);
+    this.guideTextEl.textContent = st.text;
+    if (this.guideSkipBtn) this.guideSkipBtn.classList.remove("hidden");
+  }
+
+  /**
+   * Advance the first-play guide on a real player action ("drag" | "flick" | "poke").
+   * @param {"drag" | "flick" | "poke"} action
+   */
+  recordGuideAction(action) {
+    const advanced = this.guide.recordAction(action);
+    if (!advanced) return false;
+    if (this.guide.done && this.guideEl && this.guideTextEl) {
+      this.guideEl.classList.remove("hidden");
+      this.guideEl.classList.add("guide-complete");
+      this.guideTextEl.textContent = "Nice! Try the tools below";
+      if (this.guideSkipBtn) this.guideSkipBtn.classList.add("hidden");
+      if (this._guideFinishTimer) clearTimeout(this._guideFinishTimer);
+      this._guideFinishTimer = setTimeout(() => {
+        this._guideFinishTimer = null;
+        this.guideEl?.classList.add("hidden");
+        this.guideEl?.classList.remove("guide-complete");
+      }, 1400);
+    } else {
+      this._renderGuide();
+    }
+    return true;
+  }
+
+  getGuideState() {
+    const st = this.guide.getState();
+    const visibleInDom = Boolean(this.guideEl && !this.guideEl.classList.contains("hidden"));
+    return { ...st, visibleInDom };
   }
 
   /**
@@ -387,6 +558,7 @@ export class HudController {
   /** @param {boolean} open */
   setSettingsVisible(open) {
     this.settingsOpen = Boolean(open);
+    if (this.settingsOpen) this.hideToast();
     this.settingsPanel?.classList.toggle("hidden", !this.settingsOpen);
     this.settingsBtn?.classList.toggle("active", this.settingsOpen);
   }
@@ -416,6 +588,7 @@ export class HudController {
     }
     this._renderTools();
     this._renderPresets();
+    this._updateToolHint();
   }
 
   /** @param {any} scene */
@@ -439,9 +612,25 @@ export class HudController {
           this.toughnessValEl.textContent = `${this.toughness.toFixed(2)}\u00d7`;
         }
       }
+      if (typeof scene.settings.reflexes === "boolean") {
+        this.reflexesOn = scene.settings.reflexes;
+        if (this.setReflexesCheck) this.setReflexesCheck.checked = this.reflexesOn;
+      }
       if (typeof scene.settings.sandbox === "boolean") {
         this.sandboxOn = scene.settings.sandbox;
-        this.sandboxBtn?.classList.toggle("active", this.sandboxOn);
+        if (this.sandboxBtn) {
+          this.sandboxBtn.classList.toggle("active", this.sandboxOn);
+          this.sandboxBtn.textContent = "";
+          const sLbl = document.createElement("span");
+          sLbl.textContent = "Sandbox";
+          this.sandboxBtn.append(sLbl);
+          if (this.sandboxOn) {
+            const chip = document.createElement("span");
+            chip.className = "state-chip state-on";
+            chip.textContent = "ON";
+            this.sandboxBtn.append(chip);
+          }
+        }
         if (this.setSandboxCheck) this.setSandboxCheck.checked = this.sandboxOn;
       }
       if (typeof scene.settings.gravity_mode === "string") {
@@ -481,25 +670,39 @@ export class HudController {
   _updateWorldStateIndicators() {
     const showGrav = this.gravityMode === "flip" || this.gravityMode === "zero";
     const showSlow = this.timeScale < 0.92;
+    const showSecond = Boolean(this.secondBodyOn);
+    const showSandbox = Boolean(this.sandboxOn);
 
     if (this.badgeGravity) {
       this.badgeGravity.classList.toggle("hidden", !showGrav);
       this.badgeGravity.classList.toggle("pill-grav-flip", this.gravityMode === "flip");
       this.badgeGravity.classList.toggle("pill-grav-zero", this.gravityMode === "zero");
       if (this.gravityMode === "flip") {
-        this.badgeGravity.textContent = "\u2191 Gravity Flipped";
+        this.badgeGravity.textContent = "\u2191 Gravity Flipped ON";
       } else if (this.gravityMode === "zero") {
-        this.badgeGravity.textContent = "\u25ce Zero-G";
+        this.badgeGravity.textContent = "\u25ce No Gravity ON";
       }
     }
     if (this.badgeSlowMo) {
       this.badgeSlowMo.classList.toggle("hidden", !showSlow);
       if (showSlow) {
-        this.badgeSlowMo.textContent = `Slow-Mo ${this.timeScale.toFixed(2)}\u00d7`;
+        this.badgeSlowMo.textContent = `Slow-Mo ${this.timeScale.toFixed(2)}\u00d7 ON`;
+      }
+    }
+    if (this.badgeSecondBody) {
+      this.badgeSecondBody.classList.toggle("hidden", !showSecond);
+      if (showSecond) {
+        this.badgeSecondBody.textContent = "2 Boops ON";
+      }
+    }
+    if (this.badgeSandbox) {
+      this.badgeSandbox.classList.toggle("hidden", !showSandbox);
+      if (showSandbox) {
+        this.badgeSandbox.textContent = "Sandbox ON (All Unlocked)";
       }
     }
     if (this.worldStateBar) {
-      this.worldStateBar.classList.toggle("hidden", !showGrav && !showSlow);
+      this.worldStateBar.classList.toggle("hidden", !showGrav && !showSlow && !showSecond && !showSandbox);
     }
     if (this.slowMoVignette) {
       this.slowMoVignette.classList.toggle("hidden", !showSlow);
@@ -513,18 +716,32 @@ export class HudController {
     this._updateToolHint();
   }
 
+  /**
+   * Temporarily display a status/locked/toggle hint in `#tool-hint-pill`,
+   * then automatically restore the active pointer tool's hint.
+   * @param {string} text
+   * @param {number} [durationMs=3400]
+   */
+  showToolHintText(text, durationMs = 3400) {
+    if (!this.toolHintPill || !text) return;
+    if (this._tempHintTimer) clearTimeout(this._tempHintTimer);
+    this.toolHintPill.textContent = text;
+    this.toolHintPill.classList.remove("hidden");
+    this._tempHintTimer = setTimeout(() => {
+      this._tempHintTimer = null;
+      this._updateToolHint();
+    }, durationMs);
+  }
+
   _updateToolHint() {
     if (!this.toolHintPill) return;
-    // Prop tools: 3=ball, 4=crate, 5=bowling_ball
-    if (this.activeToolId === 3 || this.activeToolId === 4 || this.activeToolId === 5) {
-      this.toolHintPill.textContent = this._isCoarsePointer
-        ? "Tap Boop to throw, or drag to fling"
-        : "Click Boop to throw, or drag to fling";
-      this.toolHintPill.classList.remove("hidden");
-    } else if (this.activeToolId === 2) {
-      this.toolHintPill.textContent = this._isCoarsePointer
-        ? "Tap Boop to nail in place — yank hard to rip it out"
-        : "Click Boop to nail in place — grab & yank hard to rip it out";
+    if (this._tempHintTimer) {
+      clearTimeout(this._tempHintTimer);
+      this._tempHintTimer = null;
+    }
+    const hint = getToolHint(this.activeToolId, { coarse: this._isCoarsePointer });
+    if (hint) {
+      this.toolHintPill.textContent = hint;
       this.toolHintPill.classList.remove("hidden");
     } else {
       this.toolHintPill.classList.add("hidden");
@@ -620,8 +837,13 @@ export class HudController {
       group.appendChild(tag);
 
       for (const tool of list) {
+        if (isToolMergedOutOfPalette(tool.name, this.activeToolId)) {
+          continue;
+        }
         const unlocked = this.sandboxOn || this.unlockedSet.has(tool.id);
         const isCmd = tool.kind !== "pointer";
+        const isCmdOn = isCmd && this._isCommandToolActive(tool);
+        const meta = getControlMeta(tool.name);
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "tool-btn";
@@ -631,11 +853,13 @@ export class HudController {
         btn.dataset.toolName = tool.name;
         btn.dataset.tier = String(tier);
         btn.dataset.locked = unlocked ? "0" : "1";
+        btn.dataset.active = unlocked && ((!isCmd && tool.id === this.activeToolId) || isCmdOn) ? "1" : "0";
+        btn.setAttribute("aria-pressed", btn.dataset.active === "1" ? "true" : "false");
 
         if (unlocked) {
           if (!isCmd && tool.id === this.activeToolId) {
             btn.classList.add("active");
-          } else if (isCmd && this._isCommandToolActive(tool)) {
+          } else if (isCmdOn) {
             btn.classList.add("active");
           }
         }
@@ -643,23 +867,29 @@ export class HudController {
           btn.classList.add("just-unlocked");
         }
 
-        const label = TOOL_LABELS[tool.name] || tool.name;
+        const label = getToolLabel(tool.name);
         const shortcut = TOOL_SHORTCUTS[tool.name];
+        const hintDesc = getToolHint(tool.name, { coarse: this._isCoarsePointer, isOn: isCmdOn });
         btn.title = unlocked
-          ? `${label} (Tier ${tier}${shortcut ? `, key ${shortcut}` : ""})`
-          : `${label} (Tier ${tier} — Locked; keep playing or enable Sandbox)`;
+          ? `${label}${shortcut ? ` (${shortcut})` : ""}: ${hintDesc}`
+          : `${label} — Locked; ${meta?.lockedSummary || "keep playing or enable Sandbox"}`;
 
         if (!unlocked) {
-          const lock = document.createElement("span");
-          lock.className = "lock-glyph";
-          lock.textContent = "\ud83d\udd12";
-          lock.setAttribute("aria-hidden", "true");
-          btn.appendChild(lock);
+          btn.appendChild(createIconSvg("lock", "lock-icon"));
         }
+        btn.appendChild(createIconSvg(meta?.icon || "hand", "tool-icon"));
 
         const txt = document.createElement("span");
+        txt.className = "tool-lbl";
         txt.textContent = label;
         btn.appendChild(txt);
+
+        if (isCmdOn && unlocked) {
+          const onChip = document.createElement("span");
+          onChip.className = "on-chip";
+          onChip.textContent = "ON";
+          btn.appendChild(onChip);
+        }
 
         if (shortcut && unlocked) {
           const kh = document.createElement("span");
@@ -670,11 +900,13 @@ export class HudController {
 
         btn.addEventListener("click", () => {
           if (!unlocked) {
+            const lockedMsg = getLockedToolHint(tool.name, { coarse: this._isCoarsePointer });
+            this.showToolHintText(lockedMsg, 3200);
             if (isCmd) {
               // Let server enforce and return REPLY error: "locked"
               this._runCommandTool(tool);
             } else {
-              this.showToast(`Locked: ${label} — keep playing or enable Sandbox`, "error");
+              this.showToast(lockedMsg, "error");
             }
             return;
           }
@@ -691,7 +923,9 @@ export class HudController {
         group.appendChild(btn);
       }
 
-      this.toolBar.appendChild(group);
+      if (group.querySelector(".tool-btn")) {
+        this.toolBar.appendChild(group);
+      }
     }
   }
 
@@ -699,16 +933,22 @@ export class HudController {
     if (tool.name === "gravity_flip") {
       const next = this.gravityMode === "flip" ? "normal" : "flip";
       this.cb.onCommand({ cmd: "set_gravity", mode: next });
+      this.showToolHintText(getToolHint(tool.name, { coarse: this._isCoarsePointer, isOn: next === "flip" }), 3400);
     } else if (tool.name === "zero_g") {
       const next = this.gravityMode === "zero" ? "normal" : "zero";
       this.cb.onCommand({ cmd: "set_gravity", mode: next });
+      this.showToolHintText(getToolHint(tool.name, { coarse: this._isCoarsePointer, isOn: next === "zero" }), 3400);
     } else if (tool.name === "slow_motion") {
       const next = this.timeScale < 0.92 ? 1.0 : 0.25;
       this.cb.onCommand({ cmd: "set_time_scale", value: next });
+      this.showToolHintText(getToolHint(tool.name, { coarse: this._isCoarsePointer, isOn: next < 0.92 }), 3400);
     } else if (tool.name === "heal") {
       this.cb.onCommand({ cmd: "heal" });
+      this.showToolHintText(getToolHint(tool.name, { coarse: this._isCoarsePointer, isOn: true }), 2600);
     } else if (tool.name === "second_body") {
-      this.cb.onCommand({ cmd: "second_body", on: !this.secondBodyOn });
+      const nextOn = !this.secondBodyOn;
+      this.cb.onCommand({ cmd: "second_body", on: nextOn });
+      this.showToolHintText(getToolHint(tool.name, { coarse: this._isCoarsePointer, isOn: nextOn }), 3400);
     }
   }
 
@@ -871,6 +1111,14 @@ export class HudController {
    * @param {string} text
    * @param {"info" | "unlock" | "error"} [kind="info"]
    */
+  hideToast() {
+    if (this.toastTimer) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    this.toastEl?.classList.add("hidden");
+  }
+
   showToast(text, kind = "info") {
     if (!this.toastEl) return;
     this.toastEl.textContent = text;

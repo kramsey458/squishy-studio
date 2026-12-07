@@ -1370,9 +1370,11 @@ class ToyBackend(PhysicsBackend):
         ptr_speed: float,
     ) -> None:
         """Apply velocity-scaled poke/slap impulse + traveling body wave (Goal 3)."""
-        # Slow touch (< 0.5 m/s): gentle 1.1 m/s local dimple nudge (won't topple Boop).
-        # Fast swipe (5-10 m/s): vicious 7.2-14 m/s slap that launches Boop!
-        poke_speed = min(14.5, 0.40 + 1.36 * ptr_speed)
+        # Stationary touch/click tap (ptr_speed < 0.15, no hover): crisp finger-tap impulse
+        # (~3.3 m/s, >= 60 N peak force on every body part including limbs so touch pokes feel lively and earn pay).
+        # Moving mouse/swipe pokes (ptr_speed >= 0.15): exact monotonic cursor-speed scaling!
+        eff_ptr_speed = 2.15 if ptr_speed < 0.15 else ptr_speed
+        poke_speed = min(14.5, 0.40 + 1.36 * eff_ptr_speed)
         if ptr_speed > 0.6:
             p_dir = ptr_vel / ptr_speed
             slap_w = min(0.75, ptr_speed / 6.0)
@@ -1383,10 +1385,10 @@ class ToyBackend(PhysicsBackend):
             imp_dir = ray_dir
 
         d2 = np.sum((body.pos - pt[None, :]) ** 2, axis=1)
-        rad = 0.075 + 0.055 * min(1.0, ptr_speed / 6.0)
+        rad = 0.075 + 0.055 * min(1.0, eff_ptr_speed / 6.0)
         w = np.exp(-d2 / (rad * rad)).astype(np.float32)
         # Gentle touch stays local; fast slap sends follow-through momentum across the whole body!
-        glob_share = 0.02 + 0.36 * min(1.0, max(0.0, ptr_speed - 0.6) / 5.5)
+        glob_share = 0.02 + 0.36 * min(1.0, max(0.0, eff_ptr_speed - 0.6) / 5.5)
         dv = ((w * (1.0 - glob_share) + glob_share)[:, None] * imp_dir[None, :]) * poke_speed
         body.vel += dv
 
@@ -1685,7 +1687,7 @@ class ToyBackend(PhysicsBackend):
                         else 1e9
                     )
                     d_pt = float(np.linalg.norm(pin.target - pt)) if v is not None else 1e9
-                    if d_pt < 0.085 or d_ray < 0.055:
+                    if d_pt < 0.095 or d_ray < 0.085:
                         removed_pt = pin.target.copy()
                         del self._pins[slot]
                         break
@@ -1835,7 +1837,7 @@ class ToyBackend(PhysicsBackend):
                     mkind = MARKER_FAN if tool == 10 else MARKER_VORTEX
                     picked_key = None
                     for key, em in self._emitters.items():
-                        if key[0] == mkind and float(np.linalg.norm(em.pos - tgt)) < 0.11:
+                        if key[0] == mkind and float(np.linalg.norm(em.pos - tgt)) < 0.14:
                             picked_key = key
                             break
                     if picked_key is not None:
@@ -2011,7 +2013,7 @@ class ToyBackend(PhysicsBackend):
                             (1.0 - a_g) * self._grab.cursor_vel + a_g * v_g
                         ).astype(np.float32)
                         self._grab.cursor_speed = float(np.linalg.norm(self._grab.cursor_vel))
-            elif tool == 1 and allowed_tool and ptr_speed > 1.8:
+            elif tool == 1 and allowed_tool and ptr_speed > 0.85:
                 # Hold-and-swipe slap with Poke tool!
                 if (self._last_sim_time - self._last_poke_swipe_time) >= 0.11:
                     v, pt = self._pick_surface_vertex(inp, pick_frame)

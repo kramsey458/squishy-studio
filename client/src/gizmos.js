@@ -832,10 +832,11 @@ export class MarkerPoolRig {
     this._geoVortexRing = new THREE.TorusGeometry(0.068, 0.0042, 8, 26, Math.PI * 1.45);
     this._geoRayHalo = new THREE.SphereGeometry(0.032, 14, 10);
     // Physical 3D Nail geometries (Goal 2)
-    this._geoNailHead = new THREE.CylinderGeometry(0.022, 0.020, 0.006, 16);
-    this._geoNailWasher = new THREE.TorusGeometry(0.021, 0.0036, 8, 20);
-    this._geoNailShaft = new THREE.CylinderGeometry(0.0048, 0.0018, 0.058, 10);
-    this._geoNailStressRing = new THREE.TorusGeometry(0.028, 0.0032, 8, 24);
+    this._geoNailHead = new THREE.CylinderGeometry(0.024, 0.022, 0.007, 18);
+    this._geoNailStud = new THREE.SphereGeometry(0.008, 10, 8);
+    this._geoNailWasher = new THREE.TorusGeometry(0.023, 0.0044, 8, 20);
+    this._geoNailShaft = new THREE.CylinderGeometry(0.0052, 0.002, 0.06, 10);
+    this._geoNailStressRing = new THREE.TorusGeometry(0.030, 0.0036, 8, 24);
     this._geoNailPinch = new THREE.SphereGeometry(0.009, 10, 8);
   }
 
@@ -849,28 +850,39 @@ export class MarkerPoolRig {
       const nailGroup = new THREE.Group();
       const nailBody = new THREE.Group();
       const nailSteelMat = new THREE.MeshStandardMaterial({
-        color: 0xdbe4ee,
-        roughness: 0.24,
-        metalness: 0.82,
+        color: 0xf1f5f9,
+        roughness: 0.20,
+        metalness: 0.42,
+        emissive: 0x475569,
+        emissiveIntensity: 0.25,
+      });
+      const nailStudMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.18,
+        metalness: 0.2,
+        emissive: 0xe2e8f0,
+        emissiveIntensity: 0.35,
       });
       const nailWasherMat = new THREE.MeshStandardMaterial({
-        color: 0xe11d48,
-        roughness: 0.32,
-        metalness: 0.18,
-        emissive: 0x000000,
-        emissiveIntensity: 0.0,
+        color: 0xf43f5e,
+        roughness: 0.28,
+        metalness: 0.14,
+        emissive: 0xe11d48,
+        emissiveIntensity: 0.22,
       });
       // Nail axis runs along local +Y (head at +0.026, tip buried at -0.032)
       const nailHead = new THREE.Mesh(this._geoNailHead, nailSteelMat);
       nailHead.position.y = 0.026;
       nailHead.castShadow = true;
+      const nailStud = new THREE.Mesh(this._geoNailStud, nailStudMat);
+      nailStud.position.y = 0.030;
       const nailWasher = new THREE.Mesh(this._geoNailWasher, nailWasherMat);
       nailWasher.rotation.x = Math.PI / 2;
       nailWasher.position.y = 0.022;
       const nailShaft = new THREE.Mesh(this._geoNailShaft, nailSteelMat);
       nailShaft.position.y = -0.003;
       nailShaft.castShadow = true;
-      nailBody.add(nailShaft, nailWasher, nailHead);
+      nailBody.add(nailShaft, nailWasher, nailHead, nailStud);
       nailGroup.add(nailBody);
 
       const nailStressMat = new THREE.MeshBasicMaterial({
@@ -1060,6 +1072,12 @@ export class MarkerPoolRig {
         continue;
       }
       const m = markers[i];
+      if (m.kind === MARKER_KIND.CHARGE) {
+        // The charge of a charged throw is a 2D ring on the aim overlay (input.js), not a 3D gizmo.
+        // Its target field holds numbers (charge, speed, hold time), not a point.
+        slot.root.visible = false;
+        continue;
+      }
       slot.root.visible = true;
       slot.nailGroup.visible = false;
       slot.tetherGroup.visible = false;
