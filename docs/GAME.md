@@ -456,55 +456,68 @@ client adds the amounts (PROTOCOL.md §9).
 The owner's words (2026-12-06): "a steady side scroll that is smooth and moves
 as boop travels in the world/level ... I want this to be fun and realistic".
 The Range is a play mode beside the sandbox. The sandbox does not change.
-Code: `server/range_world.py`, `client/src/range_mode.js`,
-`client/src/range_camera.js`, `client/src/range_view.js`. Wire:
-`docs/PROTOCOL.md` §9. Design, model and numbers:
-`docs/worklog/opus-range.md`.
+Code: `server/range_world.py` (physics), `server/range_progress.py`
+(progression data and pay), `client/src/range_mode.js`,
+`client/src/range_gesture.js`, `client/src/range_camera.js`,
+`client/src/range_view.js`. Wire: `docs/PROTOCOL.md` §10. Design, model and
+numbers: `docs/worklog/opus-range.md`.
 
 ### 11.1 The loop
 
 1. One button ("The Range") opens the right wall of the room onto a long lane.
 2. In the room: press Boop, pull back, let go (a slingshot). While the finger
-   pulls, the band, an arrow, the arc and the speed in m/s show. The run
-   starts at the launch. The camera keeps Boop at 35 % from the left and the
+   pulls, the band, an arrow, the arc and the speed in m/s show. A better
+   Sling is a longer, thicker band: the full pull is farther back on the
+   screen. At the release the band pushes Boop's back, so the back leaves
+   faster than the front: the body squashes along the launch line and springs
+   out into a stretch (the centre of mass leaves at exactly the launch speed).
+   The run starts at the launch. The camera keeps Boop at 35 % from the left and the
    world scrolls; it moves back as Boop climbs, so Boop and the ground are
    always in view. Signs stand at 10, 25, 50, 100, 150, 250, 400, 600 and
-   1000 m, and an orange flag at the player's best. Passing it gives a small
-   pop of the distance number. (Any toy still works: a hand fling out of the
+   1000 m, and an orange line and flag at the player's best. Passing it makes
+   the line pulse, with no words. (Any toy still works: a hand fling out of the
    wall also starts a run.)
-3. In the air: hold one finger anywhere (or Space) and Boop spreads its arms
-   and legs and glides on the skin between them (like a flying squirrel): it
+3. In the air, one finger (or Space): hold and Boop spreads its arms and
+   legs and glides on the skin between them (like a flying squirrel). It
    climbs while it is fast and then sails down slowly. Let go and Boop tucks
-   into a ball and dives: less drag, and it rolls on after the landing. Glide
-   at the top of the arc, dive before the landing: that flies farthest. The
-   pose comes from Boop's own body.
-4. Bounces and slides on the real stand-in contact. Placed objects change the
-   flight: a fan lifts a spread Boop (not a tucked one), a bouncer throws it
-   back up.
-5. At rest (or "End run"): the card shows the distance big, the best, and how
-   far it is to the next sign, then the other measures. "Again" puts Boop
-   back in the room in one tap. "Build" places a fan or a bouncer on the lane.
-   A run under 2 m is no run: no card, Boop goes back at once.
+   into a ball and dives: less drag, a harder hit, and it rolls on after the
+   landing. The pose comes from Boop's own body. (Slice 2: once puffs are
+   open, a tap under 0.25 s is a puff, and a press becomes a hold only after
+   0.25 s, so a tap never tucks or spreads. A tap with a second finger during
+   a hold is a puff too. While puffs are closed, a press spreads at once.)
+4. Bounces, skips and slides on the real stand-in contact. A wall across the
+   lane stops Boop (§11.3). Placed objects change the flight: a fan lifts a
+   spread Boop (not a tucked one), a bouncer throws it back up.
+5. When Boop is slow (under 1.5 m/s on the ground for 0.25 s), or at "End
+   run": the run card (§11.3). There is no long roll to a stop: from the stop
+   of a run to the next launch is 3 s or less. "Again" puts Boop back in the
+   room in one tap, always at the same place. A run under 2 m is no run: no
+   card, Boop goes back at once. A run also ends when Boop gains less than
+   0.5 m in 2.5 s under 3 m/s on the ground, or in 1 s after a hit on a wall
+   that stands, so a run never drags on.
 
-### 11.1a Upgrade levels (hooks for the economy)
+### 11.1a The kit in real units
 
-Three numbers, 1 to 10, set with `range_levels` (PROTOCOL §11.3) or
-`window.__squishyRange.setLevels`. Each is one real quantity:
+Each level of the kit (§11.3) is one real quantity of the model, so the
+player feels the physics, not a bonus:
 
-| Level | Real quantity | Level 1 | Level 10 |
+| Kit | Real quantity | Level 0 | Top |
 |---|---|---|---|
-| `launch_power_level` | the band's exit speed at full pull (and its force F = m v² / L, L = 0.6 m) | 12 m/s (1.4 kN) | 40 m/s (15.4 kN), the speed limit of the stand-in |
-| `glide_level` | the glide membrane's area and its lift to drag | 0.18 m², 5 | 0.42 m², 9.5 |
-| `bounce_level` | a sprung lane: the share of a hit's lost speed that it gives back (friction drops by the same share) | 0 % | 54 % |
+| Sling | the band's exit speed at full pull, its full stretch L and its force F = m v² / L; steps of 2 m/s (no 28 m/s) | 12 m/s, L 0.5 m (1.7 kN) | 40 m/s, L 1.0 m (9.2 kN), the speed limit of the stand-in |
+| Skin | the glide skin's area; its lift to drag grows with it (5 + 12.5 per m² over 0.18 m²); the lift stops at 1.3 times Boop's weight | 0.18 m², 5 | 0.33 m², 6.9 (slice 1) |
+| Bounce | a sprung lane: the share of a hit's lost speed that it gives back (friction drops by the same share); steps of 20 % | 0 % | 80 % |
+| Puffs (slice 2, closed) | puffs in each flight | 1 | 4 |
+| Puff power (slice 2, closed) | the speed that one puff adds along the flight | 4 m/s | 12 m/s |
+| Fill (slice 2, closed) | Boop's mass (a switch, not a level). The band and the air push the same, so a heavy Boop flies lower and hits harder | air ×1.0 | water ×1.6 |
 
-The launch speed grows by the same factor at each level (×1.14), so the
-distance (about the square of the speed) grows by about 30 % per level.
-Settings has a test group "Range upgrades (test)" until the economy sets them.
+The puff and the water fill are built and tested, but they stay closed in
+slice 1: they come back when Boop's body shows them (docs/MVP.md).
 
 The measures are one record of name and value pairs. The client gives it to
 other modules through `window.__squishyRange.onRunEnd(cb)`, and the wire has it
-in `SCENE.range.last_run` (PROTOCOL §11.4). The Range pays nothing by itself:
-the economy decides what a run is worth.
+in `SCENE.range.last_run` (PROTOCOL §10.4). The Range world pays nothing by
+itself: the economy pays a run with `server/range_progress.py`. Settings has a
+test group "Range kit (test)" that sets the kit with no money.
 
 ### 11.2 Upgrade ideas (for the economy)
 
@@ -521,3 +534,92 @@ physics, not a bonus. The economy owner picks the prices and the order.
 | Bigger membrane | `GLIDE_AREA_M2` (0.18 m² today, a wing suit's loading) and its lift to drag | longer glides at lower speed |
 | More objects | `max_objects` and the object kinds (a ramp, a long fan) | build a course |
 | Launch pad | a spring pad in the room that the player charges | strong launches without a fast flick |
+
+### 11.3 The progression (slice 1: the first ten minutes)
+
+The goal of the first ten minutes: each buy makes the next run visibly
+better on Boop's body (a longer flight or a harder hit), and the player
+always has a next buy that is 3 runs away or less. The Range is the one
+wallet and all progress: a new player starts with $0 and earns only by runs
+(the play room pays nothing). The data is in `server/range_progress.py`
+(walls, pay, kit, fills). New steps are new rows there, not new code. The
+plan of record is `docs/MVP.md`.
+
+**Walls.** Three walls stand across the lane in slice 1, at 25, 60 and
+100 m. Each wall carries its meter on its face: its name and need in small
+figures, and the best hit so far as a bar. One hit at or over the need
+breaks it. A broken wall stays broken, leaves soft pieces on the lane (no
+physics) and opens the next part of the lane. A hit under the need stops
+Boop, still pays, and moves the bar. Each first break pays a prize:
+
+| Wall | Prize | Gives |
+|---|---|---|
+| 1 (25 m) | $20 | the skip: a flat landing on Rubber at speed sends Boop on; the first Bounce level free. The flight pill shows "Land flat to skip" for 3 runs. |
+| 2 (60 m) | $60 | the next zone (its meters pay more) |
+| 3 (100 m) | $150 | the open lane past 100 m |
+
+Slice 2 adds the rows that are built and closed now: the puff (a tap in the
+air pushes Boop along its flight) and the water fill (Boop 1.6 times
+heavier), each one when the body shows it, walls past 100 m, and skins over
+0.33 m² (with a pilot that tucks before the landing; the plain player flew no
+farther with them).
+
+**The force of a hit** is its impulse into the wall in the first 0.1 s of the
+contact, over a standard contact time of 1/30 s (Boop's own squash lasts 2 to
+3 ticks): the mean force of the hit. It is m × Δv, so a faster or heavier Boop
+always hits harder, and two like hits give like forces. (The largest impulse
+of one tick, the room's peak force, varies by ±50 % between like hits on a
+soft body.)
+
+**The need of a wall** comes from measured hits, not from a guess: need =
+1.1 × the median force of the expected kit in a tuck dive. The expected kit
+is the plain player's kit one buy before the wall should fall, so the next
+Sling breaks it. `tests/server/measure_range_walls.py` flies that kit into
+the wall at three angles with the same flight rule as the scripted player
+and prints the need.
+
+**Pay.** A run pays its meters by zone: zone 1 is from the launch to wall 1,
+and each zone after a wall pays 1.5 times the zone before it ($0.50 a meter
+in zone 1). So pay grows because the flight grows. A wall hit pays with the
+room's force formula, and a first break pays the wall's prize. There is no
+multiplier and no feat. The run also goes into the room's book, goals and
+stars, but they pay nothing on the Range: the Range carries all pay.
+
+**Kit.** Three ladders of tiers in slice 1, each tier one real value and one
+price (§11.1a): Sling, Skin and Bounce. Each tier costs about 2.5 to 3 runs of
+the pay where the plain player buys it: about $12 a run in zone 1, $25 to $42
+in zone 2, $60 to $84 in zone 3 and $270 past wall 3. After a run that hit a
+standing wall, the card's one tap offers the Sling first: a wider skin or a
+livelier lane does not make that hit harder. The room sells nothing. (The plan says
+that a Range buy also acts in the play room: a stronger sling, the skin, the
+bounce. That is not built in slice 1.)
+
+**The run card** has three items only: the distance, big, with the best (or
+"New best!"); the pay that counts up and the wallet, with the next buy as
+ONE tap (the cheapest next tier, "$P · tap to buy" or "$P · N runs"); and
+"Again", always at the same place. A short landscape screen gets a compact
+card. There are no pay lines and no shop of columns.
+
+**In flight** the play space belongs to Boop and the physics: no text and no
+numbers pop up over it. Fixed places at the edge show only the distance, big,
+and the next wall ("Wall 2: 60 m, 3.8 kN"). Passing the best line makes the
+line pulse, with no words. A wall carries its own meter on its face; a hit
+moves the bar at once, and a break is the wall breaking into soft pieces,
+with no banner. Money and "new best" wait for the run card. The room's goal
+list, money pops and first-play hints are hidden while the Range is on.
+
+**The test that decides** is `tests/server/range_new_player.py`: a scripted
+new player plays ten minutes of game time with a plain rule. It launches at
+a full pull, glides from the top of the arc, tucks when a tucked dive reaches
+the next wall, uses Rubber after wall 1, and buys the cheapest next tier
+when the money is there. Time counts the flight and fixed times for the aim
+(1.5 s), the card (1 s) and each buy (2 s). The targets (docs/MVP.md): the
+next buy is never more than 3 runs away, each buy shows on the next run (a
+longer flight, a harder hit on the same wall, or a break), and 3 walls break
+in about 10 minutes. When the curve is off, change the data, not the code.
+The measured curves are in `docs/worklog/opus-range.md`.
+
+**Later rows** (room is left for them, none is built): walls at 160, 220,
+380, 600, 900, 1,300 and 2,000 m; feats (firsts that the physics judges); a long
+sling and a self-sling; helium (×0.7) and sand (×2.5) fills; a jelly pad and
+a vent to build; prices for build slots; trials; a fresh range; the end.

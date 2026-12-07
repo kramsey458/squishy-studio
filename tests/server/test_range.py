@@ -15,6 +15,7 @@ for _p in (str(REPO_ROOT), str(Path(__file__).resolve().parent)):
         sys.path.insert(0, _p)
 
 from economy_sim import Player, make_core  # noqa: E402
+from server import range_progress as rp  # noqa: E402
 from server import range_world as RW  # noqa: E402
 from server.toy_backend import ToyBackend, _tet_signed_volumes  # noqa: E402
 
@@ -282,18 +283,26 @@ def test_slingshot_levels_give_their_exit_speed() -> None:
     lv = r.rw.levels_json(r.rw._mass_kg)
     assert abs(lv["launch_speed_max_mps"] - RW.LAUNCH_V1_MPS) < 1e-6
     # the band that gives it: F * L / 2 = m v^2 / 2
-    assert abs(lv["band_force_n"] * RW.PULL_LENGTH_M - r.rw._mass_kg * RW.LAUNCH_V1_MPS**2) < 1.0
+    assert abs(lv["pull_length_m"] - RW.PULL_LENGTH_M) < 1e-6
+    assert abs(lv["band_force_n"] * lv["pull_length_m"] - r.rw._mass_kg * RW.LAUNCH_V1_MPS**2) < 1.0
     out = r.cmd("range_launch", {"dir": [1.0, 1.0], "pull": 1.0})
     assert out.ok and out.result["launched"]
     assert abs(out.result["speed_mps"] - RW.LAUNCH_V1_MPS) < 0.01
     assert r.rw.phase == "flight"
     vx = float(r.m @ r.body.vel[:, 0].astype(np.float64)) / float(r.m.sum())
     assert abs(vx - RW.LAUNCH_V1_MPS * math.cos(math.radians(45.0))) < 0.3
-    # the top level is the speed that HELLO reports as the limit
-    assert r.cmd("range_levels", {"launch_power_level": 99, "glide_level": 3, "bounce_level": 2}).ok
+    # the release squashes the body: the back leaves faster than the front
+    u = np.array([1.0, 1.0, 0.0]) / math.sqrt(2.0)
+    pos = r.body.pos.astype(np.float64)
+    along = (pos - (r.m @ pos) / float(r.m.sum())) @ u
+    v_along = r.body.vel.astype(np.float64) @ u
+    assert float(v_along[along < 0.0].mean()) > float(v_along[along > 0.0].mean()) + 0.5
+    # the top level of the Sling is the speed that HELLO reports as the limit, on the longest band
+    assert r.cmd("range_levels", {"sling": 99, "skin": 3, "bounce": 2}).ok
     lv = r.rw.levels_json(r.rw._mass_kg)
-    assert lv["launch_power_level"] == RW.LEVEL_MAX
+    assert lv["levels"]["sling"] == rp.kit_top("sling")
     assert abs(lv["launch_speed_max_mps"] - RW.BODY_SPEED_MAX_MPS) < 1e-6
+    assert abs(lv["pull_length_m"] - RW.PULL_LENGTH_MAX_M) < 1e-6
     assert lv["glide_area_m2"] > RW.GLIDE_AREA_M2 and lv["lane_spring_share"] > 0.0
     # a launch only from the room
     assert not r.cmd("range_launch", {"dir": [1.0, 0.5], "pull": 1.0}).ok
@@ -320,8 +329,159 @@ def test_a_run_under_two_metres_is_no_run() -> None:
 def test_the_sprung_lane_only_acts_on_the_lane() -> None:
     rw = RW.RangeWorld(np.array([-1.2, 0.0, -0.8]), np.array([1.2, 1.5, 0.8]))
     rw.on = True
-    assert rw.surface_params(0.5, 0.8, 5.0) == (0.5, 0.8)  # level 1: a plain floor
-    rw.levels["bounce_level"] = 6
+    assert rw.surface_params(0.5, 0.8, 5.0) == (0.5, 0.8)  # no Bounce level: a plain floor
+    rw.kit["range_bounce"] = rp.kit_value("bounce", 5, 0)
     e, f = rw.surface_params(0.5, 0.8, 5.0)
     assert e > 0.5 and f < 0.8
     assert rw.surface_params(0.5, 0.8, 0.0) == (0.5, 0.8)  # in the room: no change
+
+
+# ---------------------------------------------------------------------------
+# The progression (docs/GAME.md §11.3): pay, walls, puff, the economy
+# ---------------------------------------------------------------------------
+
+
+def test_run_pay_is_meters_by_zone_wall_hits_and_firsts() -> None:
+    rec = {
+        "measures": {"distance_m": 30.0, "skips": 1, "glide_s": 0.0, "wall_dive_mps": 0.0},
+        "walls": [{"wall": 1, "force_n": rp.WALLS[0]["need_n"] + 1.0, "broke": True}],
+    }
+    pay = rp.run_pay(rec, 0, set())
+    kinds = [x.kind for x in pay.lines]
+    assert kinds[:2] == ["zone", "zone"]
+    z1 = rp.WALLS[0]["at_m"] * rp.zone_rate(1)
+    z2 = (30.0 - rp.WALLS[0]["at_m"]) * rp.zone_rate(2)
+    assert abs(pay.lines[0].dollars - z1) < 1e-9 and abs(pay.lines[1].dollars - z2) < 1e-9
+    assert abs(rp.zone_rate(2) - 1.5 * rp.zone_rate(1)) < 1e-12
+    assert "wall_hit" in kinds and "wall_break" in kinds
+    assert not [x for x in pay.lines if x.kind == "feat"]  # no feats in slice 1 (docs/MVP.md)
+    # the same run again: no wall prize (a wall pays once)
+    prog = rp.RangeProgress()
+    first = prog.settle(rec)
+    again = prog.settle({**rec, "walls": []})
+    assert first.total > again.total
+    assert {x.kind for x in again.lines} == {"zone"}
+    assert prog.walls == 1 and prog.level("bounce") == 1  # wall 1 gives the first Bounce level
+    # the save keeps it, and a merge never loses a level or a wall
+    back = rp.RangeProgress.from_json(prog.to_json())
+    assert back.walls == 1 and back.feats == prog.feats and back.runs == 2
+    merged = rp.RangeProgress.merge(back, rp.RangeProgress())
+    assert merged.walls == 1 and merged.level("bounce") == 1
+
+
+def test_kit_categories_are_rows_with_rising_prices() -> None:
+    for key, row in rp.KIT.items():
+        prices = [p for _, p in row["tiers"]]
+        vals = [v for v, _ in row["tiers"]]
+        assert prices[0] == 0.0 and all(b > a for a, b in zip(prices, prices[1:])), key
+        assert all(b > a for a, b in zip(vals, vals[1:])), key
+    assert rp.KIT["sling"]["tiers"][-1][0] == RW.BODY_SPEED_MAX_MPS  # Sling stops at the limit of HELLO
+    # closed until its wall; the puff opens past the three walls of slice 1 (docs/MVP.md)
+    opens = int(rp.KIT["puff_count"]["opens"])
+    assert opens > rp.wall_count()
+    assert not rp.kit_open("puff_count", opens - 1) and rp.kit_open("puff_count", opens)
+    assert rp.kit_value("puff_count", 0, opens - 1) == 0.0 and rp.kit_value("puff_count", 0, opens) == 1.0
+
+
+def _fly(r: _Rig, seconds: float) -> None:
+    for _ in range(int(seconds * 60)):
+        r.step(1)
+        if r.rw.phase != "flight":
+            break
+
+
+def test_a_wall_stops_boop_and_a_hard_hit_breaks_it() -> None:
+    # A soft hit: the wall stands, Boop stays before it, the hit is in the record
+    r = _Rig()
+    r.cmd("range_levels", {"sling": 2})
+    r.step(2)
+    need = rp.WALLS[0]["need_n"]
+    rp.WALLS[0]["need_n"] = 1e9  # this wall cannot break
+    try:
+        assert r.cmd("range_launch", {"dir": [1.0, 0.35], "pull": 1.0}).ok
+        _fly(r, 30.0)
+    finally:
+        rp.WALLS[0]["need_n"] = need
+    rec = r.rw.take_run_record()
+    assert rec is not None and r.rw.walls_broken == 0
+    assert rec["walls"] and rec["walls"][0]["wall"] == 1 and not rec["walls"][0]["broke"]
+    assert rec["walls"][0]["force_n"] > 100.0
+    assert rec["measures"]["distance_m"] <= rp.WALLS[0]["at_m"] + 0.05
+    assert r.rw.take_run_record() is None  # once
+    # A hit at the need breaks it; Boop goes on through, and a broken wall is not in the physics
+    r2 = _Rig()
+    r2.cmd("range_levels", {"sling": 4})
+    r2.step(2)
+    rp.WALLS[0]["need_n"] = 200.0
+    try:
+        assert r2.cmd("range_launch", {"dir": [1.0, 0.35], "pull": 1.0}).ok
+        _fly(r2, 40.0)
+    finally:
+        rp.WALLS[0]["need_n"] = need
+    rec2 = r2.rw.take_run_record()
+    assert rec2 is not None and r2.rw.walls_broken >= 1 and rec2["walls"][0]["broke"]
+    assert rec2["measures"]["distance_m"] > rp.WALLS[0]["at_m"] + 1.0
+    kinds = [e.a for e in r2.events if e.type == RW.EV_RANGE]
+    assert RW.RANGE_EV_WALL in kinds
+
+
+def test_a_puff_pushes_along_the_flight_and_counts_down() -> None:
+    # The puff is closed in slice 1 (it opens past wall 3), so the kit is set in real units here
+    r = _Rig()
+    power = float(rp.KIT["puff_power"]["tiers"][2][0])
+    r.rw.set_kit({"range_puffs": 2.0, "range_puff_mps": power})
+    r.step(2)
+    assert r.cmd("range_launch", {"dir": [1.0, 1.0], "pull": 0.8}).ok
+    r.step(20)
+    assert r.rw.puffs_left == 2
+    v0 = (r.m @ r.body.vel.astype(np.float64)) / float(r.m.sum())
+    out = r.cmd("range_puff", {})
+    assert out.ok and out.result["puffed"] and out.result["puffs_left"] == 1
+    v1 = (r.m @ r.body.vel.astype(np.float64)) / float(r.m.sum())
+    dv = v1 - v0
+    assert abs(float(np.linalg.norm(dv)) - power) < 0.05
+    assert float(dv @ v0) > 0.0  # along the flight
+    r.cmd("range_puff", {})
+    assert not r.cmd("range_puff", {}).result["puffed"]  # none left
+    _fly(r, 30.0)
+    rec = r.rw.take_run_record()
+    assert rec is not None and rec["measures"]["puffs"] == 2
+
+
+def test_the_economy_pays_a_range_run_and_sells_the_kit() -> None:
+    core = make_core()
+    p = Player(core)
+    p.command({"cmd": "range", "on": True})
+    p.wait(0.3)
+    eco = core.economy
+    assert eco.ledger.balance_cents == 0
+    price = rp.kit_price("sling", 0)
+    assert price is not None
+    paid = 0
+    for run in range(1, 4):  # the first buy is 3 runs away or less (docs/MVP.md)
+        p.command({"cmd": "range_launch", "dir": [1.0, 0.6], "pull": 1.0})
+        for _ in range(40 * 20):
+            p.tick(3)
+            if core.backend._range.phase != "flight":
+                break
+        p.tick(2)
+        assert eco.range.runs == run
+        last = eco.range_last
+        assert last and last["lines"][0]["kind"] == "zone" and last["total_cents"] > 0
+        # The Range carries all pay: no room pay and no ramp prize, the wallet is the runs' pay
+        assert {x["kind"] for x in last["lines"]} <= {"zone", "wall_hit", "wall_break", "skip"}
+        paid += last["total_cents"]
+        assert eco.ledger.balance_cents == paid
+        if eco.ledger.balance_cents >= price * 100:
+            break
+        p.command({"cmd": "range_again"})
+        p.tick(2)
+    # A buy of the cheapest level, then the backend has the new Sling
+    assert eco.ledger.balance_cents >= price * 100
+    rep = p.command({"cmd": "buy", "range": "sling"})
+    assert rep.get("ok") and eco.range.level("sling") == 1
+    p.tick(2)
+    assert core.backend._range.launch_speed_max() == rp.kit_value("sling", 1, 0)
+    assert not p.command({"cmd": "buy", "range": "puff_count"}).get("ok")  # closed in slice 1
+    save = eco.save()
+    assert save["range"]["levels"]["sling"] == 1 and save["range"]["runs"] == eco.range.runs

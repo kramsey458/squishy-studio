@@ -48,6 +48,7 @@ from .economy import (
 from .prop_throw import CHARGED_SPEED_CAP, HOLD_RADIUS_M, PropThrow, hello_info, launch_speed
 from .range_world import (
     BODY_SPEED_MAX_MPS,
+    RANGE_BOOSTS,
     RANGE_COMMANDS,
     RANGE_RELATIVE_FROM_M,
     RangeWorld,
@@ -1032,8 +1033,9 @@ class ToyBackend(PhysicsBackend):
     def capabilities(self) -> BackendCapabilities:
         return self._caps
 
-    # Boosts that set_boosts() applies (server/ramp.py, the physical upgrades)
-    BOOSTS = ("prop_mass_scale", "prop_speed_scale", "fling_scale", "charge_ramp_s")
+    # Boosts that set_boosts() applies (server/ramp.py, the physical upgrades; server/range_progress.py,
+    # the Range's kit in real units)
+    BOOSTS = ("prop_mass_scale", "prop_speed_scale", "fling_scale", "charge_ramp_s", *RANGE_BOOSTS)
 
     def set_boosts(self, boosts: dict[str, float]) -> None:
         """The ramp's physical upgrades. Each is clamped; the results never pass HELLO.limits."""
@@ -1043,6 +1045,17 @@ class ToyBackend(PhysicsBackend):
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
                 out[key] = max(lo, min(hi, float(v)))
         self._boosts = out
+        if isinstance(boosts, dict):
+            self._range.set_kit({k: v for k, v in boosts.items() if k in RANGE_BOOSTS})
+
+    @property
+    def range_active(self) -> bool:
+        """The Range is on: the economy pays its runs, not its hits."""
+        return bool(self._range.on)
+
+    def take_run_record(self) -> dict[str, Any] | None:
+        """The record of a finished Range run, once (PROTOCOL.md §9.6, §10.4)."""
+        return self._range.take_run_record()
 
     def _boosted_mass(self, kind: int) -> float | None:
         """A thrown toy's mass with the "Heavier toys" upgrade, never over prop_mass_max_kg."""

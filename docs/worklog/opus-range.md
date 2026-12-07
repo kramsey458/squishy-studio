@@ -462,3 +462,108 @@ right". Changes:
 - The run ends sooner: under 0.5 m/s for 0.4 s on the ground (was 0.3 m/s for
   0.6 s). From the stop to the next launch: 0.4 s to the card, one tap on
   "Again" (Boop back in the room in about 0.1 s), then the fling.
+
+## 11. Slice 1: the progression (2026-12-07, docs/MVP.md drafts 5 and 6)
+
+The plan of record is `docs/MVP.md`. The Range joins first. The Range is the
+one wallet: a new player starts with $0 and earns only by runs. The play room
+pays nothing. The test that decides is `tests/server/range_new_player.py` (a
+plain player, 10 minutes of game time). All numbers below are from the CPU
+stand-in.
+
+### 11.1 Changes for the MVP
+
+- **Slow end.** The run ends under 1.5 m/s on the ground for 0.25 s (was
+  0.5 m/s for 0.4 s): no long roll to a stop. A roll at that speed adds well
+  under a meter.
+- **Pay.** The ramp's goals and stars still see a Range run, but their prizes
+  do not pay on the Range (`server/economy.py` `_on_range_run`). No feats in
+  slice 1 (`FEATS` is empty; the rows are in a comment).
+- **Closed rows.** The puff and the water fill are built and tested, but
+  closed (they open past wall 3). They come back when Boop's body shows them.
+  Walls past 120 m are later rows.
+- **Run card.** Three items: the distance with the best, the pay with the next
+  buy as one tap, and "Again". A compact card for a short landscape screen.
+- **Launch on the body.** At the release the back of Boop leaves faster than
+  the front (15 % of the launch speed, at most 2.5 m/s; the centre of mass
+  leaves at exactly the launch speed). The body squashes along the launch line
+  and springs out. A better Sling is a longer band: its full stretch grows from
+  0.5 m to 1.0 m, and the finger's full pull on the screen grows with it. The
+  band is thicker and darker with a better Sling.
+- **The one tap.** After a run that hit a standing wall, the card offers the
+  Sling first (`HIT_KIT`). A wider skin or a livelier lane does not make that
+  hit harder, so such a buy would not show on the next run.
+
+### 11.2 Wall needs
+
+The force of a hit is the impulse into the wall in the first 0.1 s of the
+contact over 1/30 s (§11.3 of GAME.md). It is monotonic in m × Δv. The largest
+impulse of one tick varied by ±50 % between like hits, so it is not used.
+
+Sweep 3 (impulse force, glide trim), the plain flight rule, kN:
+
+| Wall | Kit | Force |
+|---|---|---|
+| 1 | Sling 16 | 2.01 |
+| 1 | Sling 20 | 3.00 |
+| 2 | Sling 25 | 3.42 to 3.54 |
+| 2 | Sling 30 | 4.06 |
+| 3 | Sling 30, Skin 0.33 | 3.64 |
+| 3 | Sling 30, Skin 0.40 | 4.54 |
+| 3 | Sling 35 | 5.55 |
+| 3 | Sling 40 | 9.39 |
+
+With the launch squash and the full kit of session E (Skin 0.70, Bounce
+56 %), a hit on wall 3 at 120 m is weaker: Sling 35 gives 2.8 to 3.3 kN, Sling
+40 gives 3.9 kN. A big skin climbs while it is fast and then sails slowly, so
+Boop arrives at 120 m slowly. This is the physics, not a fault.
+
+The rule (`tests/server/measure_range_walls.py`): the need is the midpoint of
+the median hits (3 angles) of the plain player's kit one Sling before the wall
+should fall and of the same kit with the next Sling.
+
+### 11.3 Bounce steps
+
+Bounce levels on the open lane (walls down, Rubber, the plain flight, 35 deg):
+
+| Bounce share | 0 | 8 % | 16 % | 24 % | 32 % | 40 % | 48 % | 56 % |
+|---|---|---|---|---|---|---|---|---|
+| Sling 20, Skin 0.27 (m) | 53.6 | 54.2 | 56.3 | 56.5 | 54.5 | 58.4 | 57.7 | 58.2 |
+| Sling 30, Skin 0.40 (m) | 134.4 | 141.7 | 140.1 | 141.8 | 142.3 | 138.4 | 144.8 | 148.6 |
+
+A step of 8 % is lost in the tumble of a soft landing (±3 m). The ladder is now
+0, 20, 40 and 60 %.
+
+### 11.4 Sessions of the 10-minute player
+
+| Session | Data | Runs | Walls (run) | Best | Max runs to the next buy | Buys that show | Result |
+|---|---|---|---|---|---|---|---|
+| C | wall 3 need 10.4 kN, the old pilot | 48 | 2 | 120 m | 6 | not measured | fail |
+| D | impulse force, glide trim, needs 2.2 / 3.8 / 5.0 / 8.5 kN, 4 walls | 50 | 4 (5, 18, 31, 44) | 466.5 m | 3 | not measured | walls pass; stuck stretches at walls were flat |
+| E | MVP: 3 walls, no feats, puff and water closed, slow end, launch squash, the cheapest buy first | 70 | 2 (7, 19) | 120 m | 29 | 9 of 20 | fail: wall 3 (5.0 kN) does not break with all the kit (3.9 kN); all bought by minute 6; skin and bounce buys at a standing wall do not show |
+| F | the Sling first after a stop at a wall; Sling steps of 2 m/s; bounce steps of 8 %; needs 2.1 / 3.8 / 3.85 kN | 51 | 3 (5, 19, 35) | 219.8 m | 14 | 17 of 22 | fail: all bought by minute 6; skins of 0.58 and 0.70 m² made the flight shorter at Sling 40 |
+| G | prices at about 2.5 runs; skin to 0.48 m²; bounce steps of 20 %; needs 2.2 / 3.6 / 3.7 kN | 57 | 3 (9, 27, 45; minute 6.6) | 232.6 m | 2 | 18 of 21 | pass on gaps; misses: Skin 0.27 (+0.6 m), Skin 0.40 (0 m), Skin 0.48 (−10 m) |
+| H | wall 3 at 100 m (need 4.25 kN), no Sling 28 | 55 | 3 | 232.6 m | 7 | 18 of 20 | fail: gaps after all was bought (skin rows of G) |
+| I | skin 0.22 and 0.33 only; bounce to 80 %; needs 2.2 / 3.75 / 4.45 kN | 54 | 3 (9, 25, 35; minute 4.6) | 263.4 m | 9 | 17 of 18 | fail: all bought by minute 7.5; Bounce 80 % (−1.9 m) |
+
+| J | wall 3 at 100 m; each buy at about 3 runs; needs 2.2 / 3.75 / 4.6 kN; no Bounce 80 % | 59 | 3 (10, 28, 42; minute 5.5) | 231.2 m | 9 | 14 of 17 | fail: last buy at minute 7.7; misses: Sling 34 at wall 3 (+3.6 %), Bounce 40 % (+0.4 m), Bounce 60 % (−1.3 m) |
+| K | wall 3 need 4.55 kN (the midpoint of the session's own hits); Skin 0.27 back, priced for the lane past wall 3 | 59 | 3 (10, 28, 42; minute 5.5) | 231.2 m | 6 | 17 of 18 | the gaps pass until the last buy (minute 8.5); 6 runs with nothing to buy after it; miss: Sling 34 at wall 3 (+3.6 %) |
+
+Session K is the state of the stable point (commit "Range slice 1, stable
+point"). Measured and not met: 3 walls break at minute 5.5, not about 10;
+slice 1 has 18 buys that show, so its buys end at minute 8.5 (the plain
+player at 2.5 s from the stop to the next launch); Sling 34 hits wall 3 only
+3.6 % harder than Sling 32; Bounce steps show at Sling 40 in some sessions
+and not in others (the landing tumble).
+
+Two findings set the data after these sessions:
+
+- At wall 2 (60 m), Sling 26 and Sling 28 hit alike (3.54 and 3.57 kN, three
+  angles): the plain player arrives in a glide. Sling 28 is not a tier, so
+  each Sling buy hits harder.
+- At 120 m the hits of Sling 38 and 40 (3.5 to 3.8 kN) were no harder than at
+  wall 2. At 100 m they are 4.3 and 4.6 kN. Wall 3 is at 100 m, so the needs
+  rise from wall to wall.
+- The plain player's run is about 10.5 s (the flight, 1.5 s to aim, 1 s on the
+  card, 2 s for a buy), about 55 runs in 10 minutes. Slice 1 has 17 buys that
+  show, so each buy costs about 3 runs of the pay where the player buys it.

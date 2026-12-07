@@ -48,6 +48,7 @@ from typing import Any
 import numpy as np
 
 from .backend import CommandOutcome
+from . import range_progress as rp
 from .protocol import EV_RANGE, EventRecord
 
 # ---------------------------------------------------------------------------
@@ -88,6 +89,8 @@ STEER_MIN_SPEED = 3.0  # m/s
 GLIDE_AREA_M2 = 0.18
 GLIDE_CL = 0.9  # a cambered membrane at its best angle (wing suits: 0.6 to 1.0)
 GLIDE_LD = 5.0  # lift to drag of the membrane alone (the body's own drag comes from the outline)
+GLIDE_LOAD_MAX = 1.3  # the most lift, in Boop's weights: a gentle climb when fast, never a loop
+G_MPS2 = 9.81
 
 # Flight pose (cluster goal offsets in Boop's body frame: x left, y up, z front)
 POSE_TAU_S = 0.10  # muscle time constant of a pose change
@@ -108,13 +111,25 @@ TUCK_RELAX_MPS = 3.0  # slower than this, the tuck lets go
 TUCK_FLEX = 0.25  # bones shorten by this part in a full tuck (the curl reflex goes to 0.52; at 0.3 two tets stay flipped)
 
 # The run
-REST_SPEED_MPS = 0.50  # the run card comes fast: slower than this for REST_HOLD_S is a stop
-REST_HOLD_S = 0.40
+# The run ends when Boop is slow on the ground: no long roll to a stop (the stop of a run to the
+# next launch is 3 s or less). A roll at this speed adds well under a meter.
+REST_SPEED_MPS = 1.5
+REST_HOLD_S = 0.25
 REST_LOW_M = 0.30  # a centre this low is on the floor in any pose (Boop stands at 0.21)
 RUN_MAX_S = 60.0
+# A stall ends a run too: no new distance for STALL_S while slower than STALL_SPEED_MPS on the ground
+# (a bouncy lane can keep Boop moving in place), or no new distance for STALL_WALL_S after a wall hit
+# at any speed (a standing wall throws Boop back; the run is over)
+STALL_S = 2.5
+STALL_GAIN_M = 0.5
+STALL_SPEED_MPS = 3.0
+STALL_WALL_S = 1.0
 BOUNCE_MIN_AIR_S = 0.15
 BOUNCE_MIN_SPEED_MPS = 1.0
-MEASURES = ("distance_m", "max_height_m", "top_speed_mps", "air_time_s", "bounces", "peak_force_n")
+MEASURES = (
+    "distance_m", "max_height_m", "top_speed_mps", "air_time_s", "bounces", "peak_force_n",
+    "skips", "glide_s", "wall_dive_mps", "puffs",
+)
 
 # Objects that the player places on the range
 MAX_OBJECTS = 16
@@ -138,31 +153,38 @@ BOUNCER = {
 }
 OBJECT_KINDS = {"fan": FAN, "bouncer": BOUNCER}
 
-# Upgrades: one number each (1 to LEVEL_MAX), each a real physical quantity. The economy sets them with
-# the command `range_levels` (docs/PROTOCOL.md section 10.3).
-LEVEL_MAX = 10
-# Launch: a slingshot band. A linear band that pulls with F at its full stretch PULL_LENGTH_M stores
-# F * PULL_LENGTH_M / 2 and gives it to Boop: v = sqrt(F * PULL_LENGTH_M / m). The exit speed at full pull
-# goes from LAUNCH_V1_MPS (level 1) to LAUNCH_VMAX_MPS (the top level, the highest speed that passes G4).
-PULL_LENGTH_M = 0.6
-LAUNCH_V1_MPS = 12.0
-LAUNCH_VMAX_MPS = 40.0
+# The kit (docs/GAME.md §11.3): the economy sets it with set_boosts, in real units (server/range_progress.py
+# KIT). The command `range_levels` sets it by level for tests (docs/PROTOCOL.md section 10.3).
+# Launch: a slingshot band. A linear band that pulls with F at its full stretch L stores F * L / 2 and
+# gives it to Boop: v = sqrt(F * L / m). A better Sling is a longer band: the full stretch grows from
+# PULL_LENGTH_M (the first Sling) to PULL_LENGTH_MAX_M (the top Sling), so the player pulls Boop
+# farther back on the screen (client/src/range_mode.js scales the pull by it).
+PULL_LENGTH_M = 0.5
+PULL_LENGTH_MAX_M = 1.0
+LAUNCH_V1_MPS = float(rp.KIT["sling"]["tiers"][0][0])
+LAUNCH_VTOP_MPS = float(rp.KIT["sling"]["tiers"][-1][0])
+# The release: the band pushes Boop's back, so the back leaves faster than the front. The body squashes
+# along the launch line, then springs out into a stretch in the first part of the flight. The centre
+# of mass leaves at exactly the launch speed. The front-to-back speed difference is this share of the
+# launch speed, up to LAUNCH_SQUASH_MAX_MPS.
+LAUNCH_SQUASH_SHARE = 0.15
+LAUNCH_SQUASH_MAX_MPS = 2.5
 LAUNCH_ANGLE_MIN_DEG = 5.0
 LAUNCH_ANGLE_MAX_DEG = 80.0
 PULL_MIN = 0.08  # a shorter pull is no launch
-# Glide: membrane area +15 % of level 1 per level and its lift to drag +0.5 per level (a bigger and
-# better-made skin, like the step from a beginner's wing suit to a big one).
-GLIDE_AREA_STEP = 0.15
-GLIDE_LD_STEP = 0.5
+# Skin: a bigger skin is also a better-made one: the membrane's lift to drag grows with its area.
+GLIDE_LD_PER_M2 = 12.5
 # Bounce: a sprung lane surface (like a sprung gym floor). The lane gives back this share of the speed
 # that Boop's own material loses at a hit, and its friction drops by the same share (longer skips).
-BOUNCE_SHARE_STEP = 0.06
+BOUNCE_SHARE_MAX = 0.8
 VOID_RUN_M = 2.0  # a run shorter than this is no run: no card, no best, Boop goes back at once
 
 RANGE_EV_START = 1
 RANGE_EV_END = 2
 RANGE_EV_BOUNCE = 3
 RANGE_EV_VOID = 4  # a run under VOID_RUN_M: Boop goes back
+RANGE_EV_WALL = 5  # a wall hit ended or a wall broke: vec = [wall number, broke 0/1, peak force N]
+RANGE_EV_PUFF = 6  # a puff: magnitude = the speed it added, vec = [puffs left, 0, 0]
 
 RANGE_COMMANDS = frozenset({
     "range",
@@ -175,7 +197,11 @@ RANGE_COMMANDS = frozenset({
     "range_restore",
     "range_launch",
     "range_levels",
+    "range_puff",
 })
+
+# The boosts of the kit that set_boosts gives to the Range (server/range_progress.py)
+RANGE_BOOSTS = (*(row["boost"] for row in rp.KIT.values()), "range_walls", "range_fill_mass")
 
 # Room planes that the open range changes: 1 ceiling (open sky, also over the room), 3 right wall (gone).
 # The floor, the left wall and the back and front walls (the sides of the lane) stay at every x.
@@ -217,6 +243,16 @@ class RunState:
     time_s: float = 0.0
     end: str = ""
     final_x: float = 0.0
+    skips: int = 0
+    glide_s: float = 0.0
+    puffs: int = 0
+    wall_dive_mps: float = 0.0
+    wall_hits: dict[int, float] = field(default_factory=dict)  # wall index -> peak force of this run (N)
+    wall_broke: set[int] = field(default_factory=set)
+    prog_m: float = 0.0  # the distance at the last progress (stall rule)
+    stall_s: float = 0.0
+    takeoff_vx: float = 0.0  # forward speed at the last take-off from the ground
+    skip_air_s: float = -1.0  # air time since that take-off (-1: no take-off to judge)
 
     def measures(self) -> dict[str, float]:
         return {
@@ -226,6 +262,10 @@ class RunState:
             "air_time_s": round(self.air_time_s, 3),
             "bounces": int(self.bounces),
             "peak_force_n": round(self.peak_force_n, 1),
+            "skips": int(self.skips),
+            "glide_s": round(self.glide_s, 3),
+            "wall_dive_mps": round(self.wall_dive_mps, 3),
+            "puffs": int(self.puffs),
         }
 
 
@@ -262,7 +302,19 @@ class RangeWorld:
         self.last_run: dict[str, Any] | None = None
         self.best: dict[str, float] = {}
         self.runs_done = 0
-        self.levels: dict[str, int] = {"launch_power_level": 1, "glide_level": 1, "bounce_level": 1}
+        self.levels: dict[str, int] = {k: 0 for k in rp.KIT}  # the test levels (range_levels)
+        self.kit: dict[str, float] = rp.boosts({}, 0, "air")  # the kit in real units (set_boosts)
+        self.walls_broken = 0  # walls broken in order (a wall stops Boop until it breaks)
+        self.puffs_left = 0
+        self._wall_imp = [0.0] * len(rp.WALLS)  # impulse into each wall this tick (N s)
+        self._wall_in = [False] * len(rp.WALLS)  # a vertex inside the wall's face this tick
+        self._wall_touch = [False] * len(rp.WALLS)
+        self._wall_vin = [0.0] * len(rp.WALLS)  # forward speed when the contact began
+        self._wall_j = [0.0] * len(rp.WALLS)  # impulse of the hit in progress, in its window (N s)
+        self._wall_age = [0.0] * len(rp.WALLS)  # time since the hit in progress began (s)
+        self._wall_peak = [0.0] * len(rp.WALLS)  # force of the hit in progress (N)
+        self._vcom_prev = np.zeros(3, dtype=np.float64)
+        self._record: dict[str, Any] | None = None  # the run record for the economy (take_run_record)
         self._void_reset = False
         self._mass_kg = 5.76  # Boop's mass; set from the asset
         self._w_com: np.ndarray | None = None
@@ -356,23 +408,52 @@ class RangeWorld:
     # ------------------------------------------------------------------
 
     def launch_speed_max(self) -> float:
-        """Exit speed (m/s) of a full pull at the launch level."""
-        lv = self.levels["launch_power_level"]
-        return LAUNCH_V1_MPS * (LAUNCH_VMAX_MPS / LAUNCH_V1_MPS) ** ((lv - 1) / (LEVEL_MAX - 1))
+        """Exit speed (m/s) of a full pull with the Sling of the kit."""
+        return max(1.0, min(BODY_SPEED_MAX_MPS, float(self.kit["range_sling_mps"])))
+
+    def pull_length_m(self) -> float:
+        """The band's full stretch with the Sling of the kit (longer with a better Sling)."""
+        span = max(1e-6, LAUNCH_VTOP_MPS - LAUNCH_V1_MPS)
+        k = max(0.0, min(1.0, (self.launch_speed_max() - LAUNCH_V1_MPS) / span))
+        return PULL_LENGTH_M + (PULL_LENGTH_MAX_M - PULL_LENGTH_M) * k
 
     def band_force_n(self, mass_kg: float) -> float:
         """The band's pull at full stretch that gives that exit speed: F = m v^2 / L."""
         v = self.launch_speed_max()
-        return mass_kg * v * v / PULL_LENGTH_M
+        return mass_kg * self.fill_mass() * v * v / self.pull_length_m()
 
     def glide_area_m2(self) -> float:
-        return GLIDE_AREA_M2 * (1.0 + GLIDE_AREA_STEP * (self.levels["glide_level"] - 1))
+        return float(self.kit["range_skin_m2"])
 
     def glide_ld(self) -> float:
-        return GLIDE_LD + GLIDE_LD_STEP * (self.levels["glide_level"] - 1)
+        return GLIDE_LD + GLIDE_LD_PER_M2 * max(0.0, self.glide_area_m2() - GLIDE_AREA_M2)
 
     def lane_spring_share(self) -> float:
-        return BOUNCE_SHARE_STEP * (self.levels["bounce_level"] - 1)
+        return float(self.kit["range_bounce"])
+
+    def fill_mass(self) -> float:
+        """Boop's mass over its own (1 with air, 1.6 with water)."""
+        return float(self.kit["range_fill_mass"])
+
+    def set_kit(self, boosts: dict[str, float]) -> None:
+        """The economy's kit in real units, clamped to the stand-in's limits."""
+        lim = {
+            "range_sling_mps": (1.0, BODY_SPEED_MAX_MPS),
+            "range_skin_m2": (0.05, 1.0),
+            "range_bounce": (0.0, BOUNCE_SHARE_MAX),
+            "range_puffs": (0.0, 8.0),
+            "range_puff_mps": (0.0, 20.0),
+            "range_walls": (0.0, float(len(rp.WALLS))),
+            "range_fill_mass": (0.5, 3.0),
+        }
+        for k, (lo, hi) in lim.items():
+            v = boosts.get(k)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
+                self.kit[k] = max(lo, min(hi, float(v)))
+        walls = int(self.kit["range_walls"])
+        # A wall that broke in this flight stays broken until the economy has the run
+        self.walls_broken = max(self.walls_broken, walls) if self.phase == "flight" else walls
+        self.scene_dirty = True
 
     def surface_params(self, restitution: float, friction: float, com_x: float) -> tuple[float, float]:
         """Restitution and friction of the room planes for a body whose centre is at com_x.
@@ -387,14 +468,18 @@ class RangeWorld:
 
     def levels_json(self, mass_kg: float) -> dict[str, Any]:
         return {
-            **self.levels,
-            "level_max": LEVEL_MAX,
+            "levels": dict(self.levels),
             "launch_speed_max_mps": round(self.launch_speed_max(), 2),
             "band_force_n": round(self.band_force_n(mass_kg), 1),
-            "pull_length_m": PULL_LENGTH_M,
+            "pull_length_m": round(self.pull_length_m(), 3),
+            "pull_length_max_m": PULL_LENGTH_MAX_M,
             "glide_area_m2": round(self.glide_area_m2(), 4),
             "glide_lift_to_drag": round(self.glide_ld(), 2),
             "lane_spring_share": round(self.lane_spring_share(), 3),
+            "puffs": int(self.kit["range_puffs"]),
+            "puff_mps": round(float(self.kit["range_puff_mps"]), 2),
+            "fill_mass": round(self.fill_mass(), 3),
+            "walls_broken": int(self.walls_broken),
         }
 
     def room_plane_hits(self, plane_id: int, pos: np.ndarray, hit_idx: np.ndarray) -> np.ndarray:
@@ -534,6 +619,9 @@ class RangeWorld:
         """Pose levels, the tick's air force and the steering couple (Range on only)."""
         self.events = []
         self.set_room(tb._room_min, tb._room_max)
+        for n in range(len(self._wall_imp)):
+            self._wall_imp[n] = 0.0
+            self._wall_in[n] = False
         if self._void_reset:
             self._void_reset = False
             if self.on:
@@ -594,6 +682,8 @@ class RangeWorld:
                     np.matmul(self._G, f_k.astype(np.float32), out=self._acc_air)
                     if self.phase == "flight" and self.spread > 0.05 and not body.touching_support:
                         self._add_glide(body, asset)
+                    if self.fill_mass() != 1.0:  # the same air force on a heavier Boop (water fill)
+                        self._acc_air *= np.float32(1.0 / self.fill_mass())
 
         # Steering of a spread Boop in the air
         if (
@@ -617,11 +707,16 @@ class RangeWorld:
         belly_down = min(1.0, max(0.0, -float(front @ up)) / 0.7)  # full lift within 45 deg of belly down
         ldir = up - float(up @ u) * u  # square to the flight path, in the vertical plane
         ln = float(np.linalg.norm(ldir))
-        lift = 0.5 * RHO_AIR * sp * sp * self.glide_area_m2() * GLIDE_CL * float(self.spread) * belly_down
+        mass = float(np.sum(asset.vert_mass))
+        # Trim: when fast, Boop flattens the skin to the flight path (as gliders do), so the lift
+        # never passes GLIDE_LOAD_MAX x its weight. Without it a big skin at 30 m/s pulls 3.5 g,
+        # loops up and stalls at the top.
+        lift_cap = GLIDE_LOAD_MAX * mass * self.fill_mass() * G_MPS2
+        lift = min(0.5 * RHO_AIR * sp * sp * self.glide_area_m2() * GLIDE_CL, lift_cap)
+        lift *= float(self.spread) * belly_down
         if ln < 0.2 or lift <= 0.0:  # flying straight up or down: no glide
             return
         f = lift * (ldir / ln) - (lift / self.glide_ld()) * u
-        mass = float(np.sum(asset.vert_mass))
         assert self._acc_air is not None
         self._acc_air += (f / mass).astype(np.float32)[None, :]
         self.air.glide_n = lift
@@ -793,13 +888,15 @@ class RangeWorld:
         dt: float,
         impact_acc: Any,
     ) -> tuple[int, bool]:
-        """Bouncer pads: a box with a springy top. Returns (contact pairs, touching support)."""
-        if not self.on or not self.objects:
+        """Bouncer pads (a box with a springy top) and the walls. Returns (contact pairs, touching support)."""
+        if not self.on:
             return 0, False
         pairs = 0
         support = False
         b = BOUNCER
         soft_p = soft_party(body.body_id, body.piece_id)
+        if body.body_id == 0 and self.walls_broken < len(rp.WALLS):
+            pairs += self._wall_contacts(tb, body, asset, pos, vel, dt, impact_acc, soft_p)
         for o in self.objects.values():
             if o.kind != "bouncer":
                 continue
@@ -857,6 +954,46 @@ class RangeWorld:
                     vel[ri, 0] = np.maximum(vel[ri, 0], 0.0) * np.float32(-0.5) * -1.0
         return pairs, support
 
+    def _wall_contacts(
+        self, tb: Any, body: Any, asset: Any, pos: np.ndarray, vel: np.ndarray, dt: float, impact_acc: Any, soft_p: int
+    ) -> int:
+        """The first wall that stands: a slab across the lane, from the floor to above any flight.
+
+        A dead hit: the wall takes most of the energy (restitution WALL_RESTITUTION). The impulse
+        into the wall, with the fill's mass, gives the hit's force (_wall_tick).
+        """
+        n = self.walls_broken
+        w = rp.WALLS[n]
+        x0 = self.open_x + float(w["at_m"])
+        px = pos[:, 0]
+        idx = np.nonzero((px > x0) & (px < x0 + rp.WALL_THICK_M))[0]
+        if len(idx) == 0:
+            return 0
+        self._wall_in[n] = True
+        pos[idx, 0] = x0
+        vx = vel[idx, 0]
+        closing = vx > 0.0
+        if np.any(closing):
+            c_idx = idx[closing]
+            v_in = vx[closing]
+            v_out = np.where(v_in > 0.30, -v_in * rp.WALL_RESTITUTION, 0.0).astype(np.float32)
+            vel[c_idx, 0] = v_out
+            imp = asset.vert_mass[c_idx] * (v_in - v_out)
+            total = float(imp.sum())
+            if total > 1e-6:
+                self._wall_imp[n] += total * self.fill_mass()
+                w_pos = (pos[c_idx] * imp[:, None]).sum(axis=0) / total
+                v_close = float(np.sum(imp * v_in) / total)
+                tb._add_impact(
+                    impact_acc, soft_p, plane_party(3), body.body_id, total,
+                    w_pos.astype(np.float32), np.array([-1.0, 0.0, 0.0], dtype=np.float32),
+                    v_close, False, peak_force=total / dt,
+                )
+        keep = np.float32(rp.WALL_SLIP_KEEP)
+        vel[idx, 1] *= keep
+        vel[idx, 2] *= keep
+        return len(idx)
+
     def substep_split(self, body: Any, dt: float) -> int:
         """Smaller substeps for a body faster than SPLIT_FROM_MPS near a surface (Range only).
 
@@ -883,6 +1020,9 @@ class RangeWorld:
             near = float(self.room_max[1]) - float(hi[1]) < reach or (
                 not self.on and float(self.room_max[0]) - float(hi[0]) < reach
             )
+        if not near and self.on and self.walls_broken < len(rp.WALLS):
+            x0 = self.open_x + float(rp.WALLS[self.walls_broken]["at_m"])
+            near = float(hi[0]) > x0 - reach and float(lo[0]) < x0 + rp.WALL_THICK_M
         if not near and self.on:
             for o in self.objects.values():
                 if o.kind == "bouncer" and float(lo[1]) < BOUNCER["top"] + reach and (
@@ -928,11 +1068,24 @@ class RangeWorld:
         if not touching:
             run.air_time_s += dt_tick
             run.airborne_s += dt_tick
+            if self._touch_prev:  # a take-off from the ground: judge it as a skip
+                run.takeoff_vx = float(vcom[0])
+                run.skip_air_s = 0.0
+            if run.skip_air_s >= 0.0:
+                run.skip_air_s += dt_tick
+                if run.skip_air_s >= rp.SKIP_MIN_AIR_S:
+                    if run.takeoff_vx >= rp.SKIP_MIN_FORWARD_MPS:
+                        run.skips += 1
+                    run.skip_air_s = -1.0
+            if self.spread >= rp.GLIDE_MIN_SPREAD:
+                run.glide_s += dt_tick
         else:
             if (not self._touch_prev) and run.airborne_s >= BOUNCE_MIN_AIR_S and speed >= BOUNCE_MIN_SPEED_MPS:
                 run.bounces += 1
                 self._event(RANGE_EV_BOUNCE, run.run_id, com, vcom, speed)
             run.airborne_s = 0.0
+            run.skip_air_s = -1.0
+        self._wall_tick(tb, body, run, com, vcom, dt_tick)
         for fs in tb._last_tick_force_samples:
             if fs.body == 0 and fs.other != "push":
                 run.peak_force_n = max(run.peak_force_n, float(fs.force))
@@ -941,16 +1094,71 @@ class RangeWorld:
             run.rest_s += dt_tick
         else:
             run.rest_s = 0.0
-        if run.rest_s >= REST_HOLD_S:
+        if run.distance_m > run.prog_m + STALL_GAIN_M:
+            run.prog_m = run.distance_m
+            run.stall_s = 0.0
+        else:
+            run.stall_s += dt_tick
+        stalled = (run.stall_s >= STALL_S and speed < STALL_SPEED_MPS and grounded) or (
+            run.stall_s >= STALL_WALL_S and any(n not in run.wall_broke for n in run.wall_hits)
+        )
+        if run.rest_s >= REST_HOLD_S or stalled:
             self._finish_run("rest", com, vcom)
         elif run.time_s >= RUN_MAX_S:
             self._finish_run("time", com, vcom)
+
+    def _wall_tick(self, tb: Any, body: Any, run: RunState, com: np.ndarray, vcom: np.ndarray, dt_tick: float) -> None:
+        """The hit on a wall: its force, a break at the need, a punch through.
+
+        The force of a hit is its impulse into the wall over the first WALL_HIT_WINDOW_S of the
+        contact, divided by a standard contact time WALL_HIT_TAU_S: the mean force of a hit
+        that lasts that long. A soft body squashes over a few ticks, so the largest impulse of
+        one tick is noisy (+-50 % between like hits); the whole hit's impulse is m * dv, so a
+        faster or heavier Boop always hits harder.
+        """
+        for n in range(len(rp.WALLS)):
+            imp = self._wall_imp[n]
+            touching = self._wall_in[n] or imp > 0.0
+            if touching:
+                if not self._wall_touch[n]:  # the hit begins: Boop's speed before it, and the pose
+                    self._wall_vin[n] = max(0.0, float(self._vcom_prev[0]))
+                    self._wall_peak[n] = 0.0
+                    self._wall_j[n] = 0.0
+                    self._wall_age[n] = 0.0
+                    if self.tuck >= 0.5:
+                        run.wall_dive_mps = max(run.wall_dive_mps, self._wall_vin[n])
+                if self._wall_age[n] < rp.WALL_HIT_WINDOW_S:
+                    self._wall_j[n] += imp
+                self._wall_age[n] += dt_tick
+                force = self._wall_j[n] / rp.WALL_HIT_TAU_S
+                self._wall_peak[n] = max(self._wall_peak[n], force)
+                run.wall_hits[n] = max(run.wall_hits.get(n, 0.0), force)
+                need = float(rp.WALLS[n]["need_n"])
+                if force >= need and n == self.walls_broken:
+                    self.walls_broken = n + 1
+                    run.wall_broke.add(n)
+                    # Through the wall: Boop keeps part of its speed before the hit (one shift of all
+                    # vertices, so the body's own motion stays)
+                    keep = rp.WALL_THROUGH_KEEP * self._wall_vin[n]
+                    if keep > float(vcom[0]):
+                        body.vel[:, 0] += np.float32(keep - float(vcom[0]))
+                    self._wall_touch[n] = False
+                    self.scene_dirty = True
+                    self._event(RANGE_EV_WALL, run.run_id, com, np.array([n + 1, 1.0, self._wall_peak[n]]), self._wall_peak[n])
+                    continue
+            elif self._wall_touch[n]:  # the hit ended under the need
+                self._event(RANGE_EV_WALL, run.run_id, com, np.array([n + 1, 0.0, self._wall_peak[n]]), self._wall_peak[n])
+            self._wall_touch[n] = touching
+        self._vcom_prev = vcom.copy()
 
     def _start_run(self, com: np.ndarray, vcom: np.ndarray, sim_time: float) -> None:
         run_id = self._next_run_id
         self._next_run_id += 1
         self.run = RunState(run_id=run_id, t_start=sim_time, start_x=float(com[0]))
         self.run.top_speed_mps = float(np.linalg.norm(vcom))
+        self.puffs_left = int(self.kit["range_puffs"])
+        self._vcom_prev = np.asarray(vcom, dtype=np.float64).copy()
+        self._wall_touch = [False] * len(rp.WALLS)
         self.phase = "flight"
         self._touch_prev = False
         self.scene_dirty = True
@@ -977,12 +1185,22 @@ class RangeWorld:
                 if k in self.best or v > 0:
                     records.append(k)
                 self.best[k] = v
+        walls = [
+            {"wall": n + 1, "force_n": round(f, 1), "broke": n in run.wall_broke} for n, f in sorted(run.wall_hits.items())
+        ]
         self.last_run = {
             "id": run.run_id,
             "end": why,
             "measures": meas,
             "records": records,
             "time_s": round(run.time_s, 3),
+            "walls": walls,
+        }
+        self._record = {
+            "mode": "range",
+            "measures": meas,
+            "walls": walls,
+            "point": [float(com[0]), float(com[1]), float(com[2])],
         }
         self.runs_done += 1
         self.phase = "tally"
@@ -990,6 +1208,12 @@ class RangeWorld:
         self.scene_dirty = True
         self._event(RANGE_EV_END, run.run_id, com, vcom, meas["distance_m"])
         self.run = None
+
+    def take_run_record(self) -> dict[str, Any] | None:
+        """The record of the run that just ended, once (the economy pays it, PROTOCOL.md §9.6)."""
+        rec = self._record
+        self._record = None
+        return rec
 
     def _event(self, kind: int, run_id: int, com: np.ndarray, vcom: np.ndarray, mag: float) -> None:
         self.events.append((kind, run_id, com.copy(), vcom.copy(), float(mag)))
@@ -1014,6 +1238,10 @@ class RangeWorld:
             },
             "max_objects": MAX_OBJECTS,
             "air": {"rho": RHO_AIR, "cp_max": CP_MAX},
+            "walls": [
+                {"key": w["key"], "name": w["name"], "at_m": w["at_m"], "need_n": w["need_n"]} for w in rp.WALLS
+            ],
+            "wall": {"thick_m": rp.WALL_THICK_M, "height_m": rp.WALL_HEIGHT_M},
         }
 
     def scene(self) -> dict[str, Any]:
@@ -1026,6 +1254,8 @@ class RangeWorld:
             "best": dict(self.best),
             "runs": self.runs_done,
             "levels": self.levels_json(self._mass_kg),
+            "walls_broken": int(self.walls_broken),
+            "puffs_left": int(self.puffs_left),
         }
         if self.run is not None:
             out["run"] = {"id": self.run.run_id}
@@ -1169,22 +1399,61 @@ class RangeWorld:
             a = math.radians(ang)
             v = np.array([speed * math.cos(a), speed * math.sin(a), 0.0], dtype=np.float32)
             body = tb._bodies[0]
-            body.vel[:] = v[None, :]
+            pos = body.pos.astype(np.float64)
+            com = self._w_com @ pos
+            # The back leaves faster than the front (LAUNCH_SQUASH_*). The added speed is linear in the
+            # position along the launch line, measured from the centre of mass, so its mass-weighted
+            # mean is zero: the centre of mass leaves at exactly v.
+            u = np.array([math.cos(a), math.sin(a), 0.0])
+            s_along = (pos - com) @ u
+            reach = float(np.max(np.abs(s_along)))
+            dv = min(LAUNCH_SQUASH_SHARE * speed, LAUNCH_SQUASH_MAX_MPS)
+            if reach > 1e-6 and dv > 0.0:
+                extra = (-0.5 * dv / reach) * s_along
+                extra -= float(self._w_com @ extra)
+                body.vel[:] = (v[None, :].astype(np.float64) + extra[:, None] * u[None, :]).astype(body.vel.dtype)
+            else:
+                body.vel[:] = v[None, :]
             body.dazed_timer = max(body.dazed_timer, 0.4)
             tb._last_external_action_time = tb._last_sim_time
-            com = self._w_com @ body.pos.astype(np.float64)
             self._start_run(com, v.astype(np.float64), float(tb._last_sim_time))
             return True, None, {"launched": True, "speed_mps": round(speed, 2), "angle_deg": round(ang, 1)}, False
         if cmd == "range_levels":
-            for k in self.levels:
+            # Test hook: the kit by level ({"sling": 3, ...}), and "walls" (broken) and "fill" ("water")
+            for k in rp.KIT:
                 v = args.get(k)
                 if v is None:
                     continue
                 if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(float(v)):
                     return False, "range", {}, False
-                self.levels[k] = int(max(1, min(LEVEL_MAX, round(float(v)))))
+                lv = int(max(0, min(rp.kit_top(k), round(float(v)))))
+                self.levels[k] = lv
+                self.kit[rp.KIT[k]["boost"]] = rp.kit_value(k, lv, len(rp.WALLS))
+            walls = args.get("walls")
+            if isinstance(walls, int) and not isinstance(walls, bool):
+                self.walls_broken = max(0, min(len(rp.WALLS), walls))
+                self.kit["range_walls"] = float(self.walls_broken)
+            fill = args.get("fill")
+            if isinstance(fill, str) and fill in rp.FILLS:
+                self.kit["range_fill_mass"] = float(rp.FILLS[fill]["mass"])
             self.scene_dirty = True
             return True, None, {"levels": self.levels_json(self._mass_kg)}, False
+        if cmd == "range_puff":
+            # Boop blows out air: a push along the flight (reaction), once for each puff of the kit
+            if self.phase != "flight" or self.run is None or self.puffs_left <= 0 or not tb._bodies:
+                return True, None, {"puffed": False, "puffs_left": int(self.puffs_left)}, False
+            body = tb._bodies[0]
+            v = self._w_com @ body.vel.astype(np.float64)
+            sp = float(np.linalg.norm(v))
+            u = v / sp if sp > 1.0 else np.array([math.cos(math.radians(30.0)), math.sin(math.radians(30.0)), 0.0])
+            dv = float(self.kit["range_puff_mps"])
+            body.vel += (u * dv).astype(np.float32)[None, :]
+            self.puffs_left -= 1
+            self.run.puffs += 1
+            self.scene_dirty = True
+            com = self._w_com @ body.pos.astype(np.float64)
+            self._event(RANGE_EV_PUFF, self.run.run_id, com, np.array([float(self.puffs_left), 0.0, 0.0]), dv)
+            return True, None, {"puffed": True, "puffs_left": int(self.puffs_left)}, False
         if cmd == "range_end":
             if self.phase == "flight" and self.run is not None:
                 body = tb._bodies[0]

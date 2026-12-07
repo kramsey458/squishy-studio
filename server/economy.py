@@ -68,6 +68,7 @@ from .protocol import (
     EventRecord,
 )
 from .ramp import RAMP, UPGRADES, Act, News, Ramp, RampState, hit_size, stars_for, upgrade_price
+from .range_progress import FILLS, KIT, RangeProgress, fill_open, kit_price
 
 Vec3 = tuple[float, float, float]
 
@@ -1516,6 +1517,8 @@ class Economy:
         self.ledger = Ledger()
         self.profile = Profile()
         self.ramp = Ramp(self.tuning, limits=self.limits, boosts=self.boost_names, offers=self.offers, ramp=self.ramp_tuning)
+        self.range = RangeProgress()  # the Range's kit, walls, feats and runs (server/range_progress.py)
+        self.range_last: dict[str, Any] | None = None  # the pay lines of the last Range run (the card)
         self.engine.reset()
         self.builder.reset()
         self.restored = False
@@ -1547,7 +1550,7 @@ class Economy:
 
     def boosts(self) -> dict[str, float]:
         """What the backend applies (``set_boosts``): scales and times, clamped there to its limits."""
-        return self.ramp.boosts_now()
+        return {**self.ramp.boosts_now(), **self.range.boosts()}
 
     # -- per tick --------------------------------------------------------
 
@@ -1747,6 +1750,8 @@ class Economy:
             if act_seq == self._last_run_act:
                 return TickEconomy(events=[], scene_dirty=False, rewards=[])
             self._last_run_act = act_seq
+        if mode == "range":
+            return self._on_range_run(record, point, measures, units, float(sim_time), unlocked)
         now = float(sim_time)
         self.ramp.on_time(now, True)
         dollars, news = self.ramp.on_run(measures, units, now, self.owned_names(unlocked), self.ways_left())
@@ -1784,10 +1789,102 @@ class Economy:
         self._last_scene_time = now
         return TickEconomy(events=evs, scene_dirty=True, rewards=rewards, prizes=prizes, news=news)
 
+    def _on_range_run(
+        self,
+        record: Mapping[str, Any],
+        point: Vec3,
+        measures: Mapping[str, float],
+        units: Mapping[str, str],
+        now: float,
+        unlocked: Iterable[int],
+    ) -> TickEconomy:
+        """The Range's run pay (docs/GAME.md §11.3): meters by zone, wall hits, first breaks, first feats.
+
+        No multiplier: the pay factor of the room does not touch it. The run also goes into
+        the ramp's book, goals, stars and rank, but neither the ramp's run pay nor its prizes
+        pay: this pay is all that a run earns.
+        """
+        self.ramp.on_time(now, True)
+        _ramp_pay, news = self.ramp.on_run(measures, units, now, self.owned_names(unlocked), self.ways_left())
+        walls_before = self.range.walls
+        pay = self.range.settle(record)
+        cents = int(round(max(0.0, pay.total) * 100.0))
+        evs: list[EventRecord] = []
+        rewards: list[Reward] = []
+        if cents > 0:
+            dist = float(record.get("measures", {}).get("distance_m", 0.0))
+            r = Reward(
+                body=0,
+                reasons=REWARD_AIR,
+                amount_cents=cents,
+                point=point,
+                kind="run",
+                other="range",
+                note=f"Run {self.range.runs}",
+                size=3,
+                label="run/range",
+                force=0.0,
+                speed=dist,
+            )
+            self.ledger.credit(cents)
+            evs.append(reward_event(r, self.ledger.balance_cents))
+            rewards.append(r)
+        # The Range carries all pay (the owner, 2026-12-07): the ramp's goals and stars of a Range run
+        # are news with no prize, so a player earns only by the runs themselves.
+        prizes: list[Reward] = []
+        self.range_last = {
+            "run": self.range.runs,
+            "lines": [{"kind": x.kind, "key": x.key, "text": x.text, "cents": int(round(x.dollars * 100))} for x in pay.lines],
+            "total_cents": cents,
+            "walls_before": walls_before,
+        }
+        if self.range.walls != walls_before:
+            self.boosts_dirty = True  # a wall broke: the backend's wall count and the free levels
+        self._sync_engine()
+        self.last_news = news
+        self._scene_pending = False
+        self._last_scene_time = now
+        return TickEconomy(events=evs, scene_dirty=True, rewards=rewards, prizes=prizes, news=news)
+
+    def buy_range(self, key: Any) -> CommandResult:
+        """Buy the next level of a Range kit category (open, below its top, and enough money)."""
+        if not isinstance(key, str) or key not in KIT or not self.range.can_buy(key):
+            return CommandResult(ok=False, error="range")
+        lv = self.range.level(key)
+        price = kit_price(key, lv)
+        assert price is not None
+        cents = int(round(price * 100))
+        if not self.ledger.debit(cents):
+            return CommandResult(
+                ok=False,
+                error="funds",
+                result={"range": key, "level": lv, "price": price, "money_cents": self.ledger.balance_cents},
+            )
+        self.range.levels[key] = lv + 1
+        self.ramp.on_buy()
+        self.boosts_dirty = True
+        return CommandResult(
+            ok=True,
+            result={"range": key, "level": lv + 1, "price": price, "money_cents": self.ledger.balance_cents},
+            scene_dirty=True,
+        )
+
+    def set_fill(self, name: Any) -> CommandResult:
+        """The Range's fill switch (free once its wall broke)."""
+        if not isinstance(name, str) or name not in FILLS or not fill_open(name, self.range.walls):
+            return CommandResult(ok=False, error="range")
+        self.range.fill = name
+        self.boosts_dirty = True
+        return CommandResult(ok=True, result={"fill": name}, scene_dirty=True)
+
     # -- commands --------------------------------------------------------
 
     def handle_command(self, cmd: str, payload: Mapping[str, Any], unlocked: Iterable[int]) -> CommandResult:
         if cmd == "buy":
+            if "range" in payload:
+                return self.buy_range(payload.get("range"))
+            if "fill" in payload:
+                return self.set_fill(payload.get("fill"))
             if "upgrade" in payload:
                 return self.buy_upgrade(payload.get("upgrade"))
             return self.buy(payload.get("tool"), unlocked)
@@ -1868,6 +1965,7 @@ class Economy:
             return CommandResult(ok=False, error="range")
         ledger, profile = loaded
         ramp_state = RampState.from_json(profile.extra.pop("ramp", None))
+        range_state = RangeProgress.from_json(profile.extra.pop("range", None))
         stars_from_records = bool(ramp_state.extra.pop("stars_from_records", False))
         if replace:
             # An import replaces money, records, discoveries and the ramp. A bought
@@ -1878,6 +1976,10 @@ class Economy:
             self.ledger = ledger
             self.profile = profile
             self.ramp.state = ramp_state
+            for k, v in self.range.levels.items():
+                range_state.levels[k] = max(int(v), range_state.level(k))
+            range_state.walls = max(range_state.walls, self.range.walls)
+            self.range = range_state
         else:
             self.profile.version = max(self.profile.version, profile.version)
             self.ledger.balance_cents = min(MAX_MONEY_CENTS, self.ledger.balance_cents + ledger.balance_cents)
@@ -1896,6 +1998,7 @@ class Economy:
             merged_extra.update(self.profile.extra)
             self.profile.extra = merged_extra
             self.ramp.state = merge_ramp(self.ramp.state, ramp_state)
+            self.range = RangeProgress.merge(range_state, self.range)
         if stars_from_records:
             # A save of version 1: the ways it found count, and the stars its records
             # already reach count as given (no second pay).
@@ -1924,6 +2027,7 @@ class Economy:
     def save(self) -> dict[str, Any]:
         blob = make_save(self.ledger, self.profile)
         blob["ramp"] = self.ramp.state.to_json()
+        blob["range"] = self.range.to_json()
         return blob
 
     def steps(self, unlocked: Iterable[int]) -> list[dict[str, Any]]:
@@ -1973,6 +2077,7 @@ class Economy:
             "discoveries": {"found": found, "total": total},
             "challenges": challenges,
             "ramp": ramp,
+            "range": {**self.range.payload(self.ledger.balance_cents / 100.0), "last": self.range_last},
             "restored": self.restored,
             "save": self.save(),
         }

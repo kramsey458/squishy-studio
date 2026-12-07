@@ -17,6 +17,7 @@ import * as THREE from "../vendor/three/three.module.min.js";
 import { EVENT_TYPE } from "./protocol.js";
 import { ChaseCamera, SideScrollCamera, VIEW_LABELS, nextView } from "./range_camera.js";
 import { RangeView } from "./range_view.js";
+import { FlightGesture } from "./range_gesture.js";
 
 const STORE_KEY = "squishy.range.v1";
 const VIEWS_KEY = "squishy.range.views.v1";
@@ -33,6 +34,7 @@ export const MEASURE_LABELS = Object.freeze({
 });
 
 const CSS = `
+body.rg-on .ramp-strip,body.rg-on #first-play-guide,body.rg-on #tool-hint-pill,body.rg-on .econ-pops{display:none !important}
 .rg-btn{pointer-events:auto;min-height:44px;min-width:44px;padding:8px 14px;border-radius:999px;
 border:1px solid rgba(24,34,52,0.16);background:rgba(255,255,255,0.95);color:#182234;
 font:600 14px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;box-shadow:0 4px 14px rgba(24,34,52,0.14);cursor:pointer}
@@ -47,38 +49,36 @@ color:#111827;text-shadow:0 1px 0 rgba(255,255,255,0.8)}
 .rg-pill{position:fixed;left:0;right:0;margin:0 auto;width:max-content;z-index:13;pointer-events:none;max-width:calc(100vw - 32px);box-sizing:border-box;
 padding:8px 14px;border-radius:999px;background:rgba(17,24,39,0.82);color:#fff;
 font:600 14px/1.25 system-ui,-apple-system,"Segoe UI",sans-serif;text-align:center}
-.rg-card{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:20;pointer-events:auto;
-width:min(360px,calc(100vw - 32px));padding:16px;border-radius:16px;background:rgba(255,255,255,0.97);color:#111827;
+.rg-card{position:fixed;left:50%;bottom:max(84px,10vh);transform:translateX(-50%);z-index:20;pointer-events:auto;
+max-height:calc(100vh - 120px);overflow-y:auto;box-sizing:border-box;
+width:min(380px,calc(100vw - 32px));padding:16px;border-radius:16px;background:rgba(255,255,255,0.97);color:#111827;
 box-shadow:0 12px 40px rgba(17,24,39,0.25);font:500 14px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif}
-.rg-card h2{margin:0 0 4px;font:700 14px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;color:#6b7280}
 .rg-hero{text-align:center;margin:0 0 10px}
 .rg-hero .n{font:800 56px/1 system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums;letter-spacing:-1px}
 .rg-hero .u{font:800 24px/1 system-ui,-apple-system,"Segoe UI",sans-serif;margin-left:4px}
 .rg-hero .b{margin-top:4px;font:700 14px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;color:#6b7280}
 .rg-hero .b.new{color:#15803d}
-.rg-pay:empty{display:none}
-.rg-pay{text-align:center;margin:0 0 10px;font:800 18px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif}
-.rg-rows{display:grid;grid-template-columns:1fr auto auto;gap:4px 12px;align-items:baseline;margin-bottom:14px;font-size:13px}
-.rg-rows .v{font-weight:800;font-variant-numeric:tabular-nums;text-align:right}
-.rg-rows .b{color:#6b7280;font-size:12px;text-align:right;font-variant-numeric:tabular-nums}
-.rg-rows .new{color:#15803d;font-weight:800}
-.rg-actions{display:flex;gap:10px}
-.rg-actions .rg-btn{flex:1}
-.rg-actions .rg-btn.primary{flex:2;font-size:16px}
 .rg-build{position:fixed;left:0;right:0;margin:0 auto;width:max-content;max-width:calc(100vw - 24px);box-sizing:border-box;z-index:15;display:flex;gap:8px;flex-wrap:wrap;justify-content:center;
 pointer-events:auto;padding:8px;border-radius:999px;background:rgba(255,255,255,0.9);box-shadow:0 4px 14px rgba(24,34,52,0.14)}
 .rg-build[hidden]{display:none}
 .rg-ptr{position:fixed;z-index:13;pointer-events:none;padding:6px 10px;border-radius:999px;background:rgba(255,255,255,0.94);
 color:#182234;font:700 13px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;box-shadow:0 2px 8px rgba(24,34,52,0.16)}
 .rg-sling{position:fixed;left:0;top:0;width:100vw;height:100vh;z-index:12;pointer-events:none}
-.rg-live.pop .rg-dist{animation:rgpop .55s ease-out;color:#b45309}
-@keyframes rgpop{0%{transform:scale(1)}35%{transform:scale(1.28)}100%{transform:scale(1)}}
-.rg-next{text-align:center;margin:-4px 0 10px;font:700 14px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif;color:#374151}
 .rg-lv{display:flex;align-items:center;gap:8px;margin:6px 0}
 .rg-lv .t{flex:1;font-size:13px}
 .rg-lv .u{display:block;color:#6b7280;font-size:11px}
 .rg-lv button{min-width:34px;min-height:34px;border-radius:10px;border:1px solid #d1d5db;background:#fff;font:800 16px/1 system-ui,sans-serif}
 .rg-lv .n{min-width:22px;text-align:center;font-weight:800;font-variant-numeric:tabular-nums}
+.rg-paybuy{display:flex;align-items:center;gap:10px;margin:0 0 12px;padding:8px 10px;border-radius:12px;background:#f3f4f6}
+.rg-paybuy .p{flex:1;min-width:0}
+.rg-paybuy .p b{display:block;font:800 20px/1.15 system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums;color:#065f46}
+.rg-paybuy .p span{display:block;font:600 12px/1.25 system-ui,sans-serif;color:#6b7280;font-variant-numeric:tabular-nums}
+.rg-paybuy .rg-btn{max-width:62%;white-space:normal;line-height:1.2;text-align:center}
+.rg-paybuy .rg-btn:disabled{opacity:0.5;cursor:default}
+.rg-paybuy .rg-btn small{display:block;font-weight:600;font-size:12px;opacity:0.85}
+.rg-again{width:100%;min-height:52px;font-size:18px}
+@media (max-height:460px){.rg-card{bottom:12px;padding:10px 14px}.rg-hero{margin:0 0 6px}.rg-hero .n{font-size:40px}.rg-paybuy{margin:0 0 8px}.rg-again{min-height:46px}}
+.rg-live .rg-puffs{font:800 18px/1 system-ui,sans-serif;letter-spacing:4px;color:#1d4ed8;min-height:18px}
 .rg-warn{margin:4px 0 6px;padding:8px;border-radius:8px;background:#fef3c7;color:#78350f;font-size:12px;line-height:1.35}
 `;
 
@@ -155,12 +155,19 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
     againAtMs: -1,
     againMs: [],
     liveMax: { h: 0, v: 0 },
-    levels: { launch_power_level: 1, glide_level: 1, bounce_level: 1, level_max: 10, launch_speed_max_mps: 12 },
+    levels: { levels: {}, launch_speed_max_mps: 12 },
+    eco: null, // SCENE.economy.range: the kit, the walls, the next buys, the last run's pay
+    money: 0, // cents
+    wallsBroken: 0, // the physics' count (a wall can break mid-flight)
+    puffsLeft: 0,
+    walls: [], // HELLO.range.walls
+    gesture: new FlightGesture(),
+    payShown: { id: -1, t0: 0 },
+    wallHint: null, // {text, until}: a broken wall's hint in the edge pill until that run
     sling: null, // {id, x, y}: a pull in progress (screen px)
     voidUntil: 0,
     bestAtStart: 0,
     passedBest: false,
-    popUntil: 0,
   };
 
   // ---- DOM ------------------------------------------------------------------
@@ -193,7 +200,8 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
   live.hidden = true;
   const liveDist = el("div", "rg-dist", "0.0 m");
   const liveSub = el("div", "rg-sub", "");
-  live.append(liveDist, liveSub);
+  const livePuffs = el("div", "rg-puffs", "");
+  live.append(liveDist, liveSub, livePuffs);
 
   const pill = el("div", "rg-pill", "");
   pill.hidden = true;
@@ -207,22 +215,22 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
   card.hidden = true;
   card.setAttribute("role", "dialog");
   card.setAttribute("aria-label", "Run result");
-  const cardTitle = el("h2", "", "Run");
+  // The run card has three items: (1) the distance with the best, (2) the pay with the next buy as
+  // one tap, (3) "Again", always at the same place (docs/GAME.md §11.3).
   const hero = el("div", "rg-hero");
-  // The economy fills this (the pay of the run) from window.__squishyRange.onRunEnd; empty, it takes no room
-  const pay = el("div", "rg-pay");
-  pay.dataset.rangePay = "";
-  const rows = el("div", "rg-rows");
-  const actions = el("div", "rg-actions");
-  const againBtn = el("button", "rg-btn primary", "Again");
+  const payBuy = el("div", "rg-paybuy");
+  const payText = el("div", "p");
+  const paySum = el("b", "", "");
+  const payWallet = el("span", "", "");
+  payText.append(paySum, payWallet);
+  const buyBtn = el("button", "rg-btn primary", "");
+  buyBtn.type = "button";
+  buyBtn.id = "btn-range-buy";
+  payBuy.append(payText, buyBtn);
+  const againBtn = el("button", "rg-btn primary rg-again", "Again");
   againBtn.type = "button";
   againBtn.id = "btn-range-again";
-  const cardBuildBtn = el("button", "rg-btn", "Build");
-  cardBuildBtn.type = "button";
-  cardBuildBtn.id = "btn-range-card-build";
-  actions.append(cardBuildBtn, againBtn);
-  const nextLine = el("div", "rg-next", "");
-  card.append(cardTitle, hero, nextLine, pay, rows, actions);
+  card.append(hero, payBuy, againBtn);
 
   const buildBar = el("div", "rg-build");
   buildBar.hidden = true;
@@ -274,32 +282,36 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
   group.append(head, warn, row1, row2, lockNote);
   if (settingsPanel) settingsPanel.appendChild(group);
 
-  // Settings group "Range upgrades (test)": sets the three levels until the economy sets them
+  // Settings group "Range kit (test)": sets the kit by level for a test (the economy sets it again
+  // at the next buy or wall)
   const lvGroup = el("div", "setting-group");
   lvGroup.id = "settings-range-upgrades";
   const lvHead = el("div", "setting-label-row");
-  lvHead.appendChild(el("span", "setting-label", "Range upgrades (test)"));
+  lvHead.appendChild(el("span", "setting-label", "Range kit (test)"));
   lvGroup.appendChild(lvHead);
   const lvRows = {};
   for (const [key, name] of [
-    ["launch_power_level", "Launch band"],
-    ["glide_level", "Glide skin"],
-    ["bounce_level", "Springy lane"],
+    ["sling", "Sling"],
+    ["skin", "Skin"],
+    ["bounce", "Bounce"],
+    ["puff_count", "Puffs"],
+    ["puff_power", "Puff power"],
   ]) {
     const row = el("div", "rg-lv");
-    const t = el("span", "t", name);
+    const tt = el("span", "t", name);
     const u = el("span", "u", "");
-    t.appendChild(u);
+    tt.appendChild(u);
     const minus = el("button", "", "−");
     minus.type = "button";
     minus.id = `rg-lv-${key}-down`;
-    const n = el("span", "n", "1");
+    const n = el("span", "n", "0");
     const plus = el("button", "", "+");
     plus.type = "button";
     plus.id = `rg-lv-${key}-up`;
-    minus.addEventListener("click", () => send({ cmd: "range_levels", [key]: (s.levels[key] || 1) - 1 }));
-    plus.addEventListener("click", () => send({ cmd: "range_levels", [key]: (s.levels[key] || 1) + 1 }));
-    row.append(t, minus, n, plus);
+    const lv = () => Number(s.levels.levels?.[key] ?? 0);
+    minus.addEventListener("click", () => send({ cmd: "range_levels", [key]: lv() - 1 }));
+    plus.addEventListener("click", () => send({ cmd: "range_levels", [key]: lv() + 1 }));
+    row.append(tt, minus, n, plus);
     lvGroup.appendChild(row);
     lvRows[key] = { n, u };
   }
@@ -309,13 +321,15 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
     const L = s.levels;
     const set = (k, unit) => {
       if (!lvRows[k]) return;
-      lvRows[k].n.textContent = String(L[k] ?? 1);
+      lvRows[k].n.textContent = String(L.levels?.[k] ?? 0);
       lvRows[k].u.textContent = unit;
     };
     const kn = Number.isFinite(L.band_force_n) ? `${(L.band_force_n / 1000).toFixed(1)} kN band · ` : "";
-    set("launch_power_level", `${kn}${Number(L.launch_speed_max_mps || 12).toFixed(0)} m/s at full pull`);
-    set("glide_level", `${Number(L.glide_area_m2 || 0.18).toFixed(2)} m² skin · lift ${Number(L.glide_lift_to_drag || 5).toFixed(1)}× its drag`);
-    set("bounce_level", `gives back ${Math.round(100 * (L.lane_spring_share || 0))} % of a hit's lost speed`);
+    set("sling", `${kn}${Number(L.launch_speed_max_mps || 12).toFixed(0)} m/s at full pull`);
+    set("skin", `${Number(L.glide_area_m2 || 0.18).toFixed(2)} m² skin · lift ${Number(L.glide_lift_to_drag || 5).toFixed(1)}× its drag`);
+    set("bounce", `gives back ${Math.round(100 * (L.lane_spring_share || 0))} % of a hit's lost speed`);
+    set("puff_count", `${Number(L.puffs || 0)} in each flight`);
+    set("puff_power", `${Number(L.puff_mps || 0)} m/s each`);
   }
   renderLevels();
 
@@ -432,13 +446,27 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
     lockNote.hidden = !reducedMotion();
   }
 
+  const money = (cents) => `$${(Number(cents || 0) / 100).toFixed(2)}`;
+
+  /** The wall that stands next (or null): {name, at_m, need_n, best_n}. */
+  function nextWall() {
+    const broken = Math.max(s.wallsBroken, Number(s.eco?.walls_broken || 0));
+    const w = s.walls[broken];
+    if (!w) return null;
+    const ew = s.eco?.walls?.[broken];
+    return { ...w, best_n: Number(ew?.best_n || 0) };
+  }
+
+  function puffMax() {
+    return Number(s.levels?.puffs || 0);
+  }
+
   function renderTally() {
     const run = s.lastRun;
     if (!run) return;
-    cardTitle.textContent = run.end === "tap" ? `Run ${run.id} (ended)` : `Run ${run.id}`;
-    rows.textContent = "";
+    const num = s.eco?.last?.run ?? run.id;
+    // (1) The distance, big, and the best
     const newBest = new Set(run.records || []);
-    // Distance first and big
     hero.textContent = "";
     const d = run.measures?.distance_m;
     const n = el("span", "n", Number.isFinite(d) ? d.toFixed(1) : "-");
@@ -446,21 +474,40 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
     const hb = el(
       "div",
       newBest.has("distance_m") ? "b new" : "b",
-      newBest.has("distance_m") ? "New best distance!" : `best ${formatMeasure("distance_m", s.best?.distance_m)}`
+      newBest.has("distance_m") ? "New best!" : `best ${formatMeasure("distance_m", s.best?.distance_m)}`
     );
     hero.append(n, u, hb);
-    const signs = (view.signs || []).filter((m) => Number.isFinite(m)).sort((a, b) => a - b);
-    const next = Number.isFinite(d) ? signs.find((m) => m > d) : null;
-    nextLine.textContent = next != null ? `${(next - d).toFixed(1)} m to the ${next} m sign` : "Past the last sign!";
-    for (const name of Object.keys(MEASURE_LABELS)) {
-      if (name === "distance_m") continue;
-      const v = run.measures?.[name];
-      const lab = el("span", "", MEASURE_LABELS[name][0]);
-      const val = el("span", "v", formatMeasure(name, v));
-      const best = el("span", newBest.has(name) ? "b new" : "b", newBest.has(name) ? "New best!" : `best ${formatMeasure(name, s.best?.[name])}`);
-      lab.dataset.measure = name;
-      rows.append(lab, val, best);
+    // (2) The pay counts up (update() moves it) beside the next buy; (3) "Again"
+    if (s.payShown.id !== num) s.payShown = { id: num, t0: performance.now() };
+    renderBuy();
+  }
+
+  /** The next buy as one tap: the cheapest open tier, or how many runs until it is paid. */
+  function renderBuy() {
+    const row = (s.eco?.next || [])[0];
+    buyBtn.textContent = "";
+    buyBtn.dataset.key = row?.key || "";
+    if (!row) {
+      buyBtn.disabled = true;
+      buyBtn.append("All bought");
+      return;
     }
+    const have = s.money / 100;
+    const can = have + 1e-9 >= row.price;
+    const perRun = Math.max(1, Number(s.eco?.last?.total_cents || 0) / 100);
+    const runs = Math.max(1, Math.ceil((row.price - have) / perRun));
+    const price = `$${Number(row.price).toFixed(0)}`;
+    buyBtn.disabled = !can;
+    buyBtn.append(`${row.name} ${row.next}`, el("small", "", can ? `${price} · tap to buy` : `${price} · ${runs} run${runs === 1 ? "" : "s"}`));
+  }
+
+  function renderTotal(nowMs) {
+    const last = s.eco?.last;
+    if (!last || card.hidden) return;
+    const k = Math.min(1, (nowMs - s.payShown.t0) / 700);
+    const ease = 1 - (1 - k) * (1 - k);
+    paySum.textContent = `+${money(Math.round(Number(last.total_cents || 0) * ease))}`;
+    payWallet.textContent = `wallet ${money(s.money)}`;
   }
 
   function showTally(on) {
@@ -501,6 +548,8 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
     layout();
     modeBtn.textContent = s.on ? "Leave Range" : "The Range ›";
     modeBtn.classList.toggle("on", s.on);
+    // The Range shows only its own things: the room's goal list and first-play hints wait in the room.
+    document.body.classList.toggle("rg-on", s.on);
     endBtn.hidden = !(s.on && s.phase === "flight");
     buildBtn.hidden = !(s.on && s.phase === "room" && s.build == null);
     live.hidden = !(s.on && (s.phase === "flight" || s.phase === "tally") && s.build == null);
@@ -523,7 +572,11 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
             : "Press Boop, pull back, let go"
       );
     } else if (s.phase === "flight") {
-      setPill(s.hold ? "Gliding · let go to dive" : "Hold to glide · let go to dive");
+      // The flight shows only the distance, the next wall and the puffs; a hint while the player learns
+      const runs = Number(s.eco?.runs || 0);
+      if (runs < 3) setPill(s.hold ? "Gliding · let go to dive" : "Hold to glide · let go to dive");
+      else if (s.wallHint && runs < s.wallHint.until) setPill(s.wallHint.text);
+      else setPill("");
     } else {
       setPill("");
     }
@@ -535,6 +588,7 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
   connection.onHello = (hello) => {
     origHello?.(hello);
     view.configure(hello);
+    s.walls = Array.isArray(hello?.range?.walls) ? hello.range.walls.slice() : [];
     s.openX = hello?.range?.open_x ?? scene.roomMax[0];
     view.setOn(s.on);
     if (hello?.range && !s.restored && (store.objects.length || Object.keys(store.best || {}).length)) {
@@ -560,6 +614,21 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
       renderLevels();
     }
     if (Number.isFinite(r.open_x)) s.openX = r.open_x;
+    if (Number.isFinite(r.walls_broken)) s.wallsBroken = r.walls_broken;
+    if (Number.isFinite(r.puffs_left)) s.puffsLeft = r.puffs_left;
+    if (msg.economy?.range) {
+      const wallsBefore = Number(s.eco?.walls_broken || 0);
+      s.eco = msg.economy.range;
+      s.money = Number(msg.economy.money_cents || 0);
+      // A broken wall's new verb: its hint shows in the edge pill for the next 3 runs
+      const wallsNow = Number(s.eco.walls_broken || 0);
+      const w = wallsNow > wallsBefore && s.eco.runs > 0 ? s.eco.walls?.[wallsNow - 1] : null;
+      if (w?.hint) s.wallHint = { text: w.hint, until: Number(s.eco.runs || 0) + 3 };
+    }
+    const ewalls = s.eco?.walls || [];
+    const broken = Math.max(s.wallsBroken, Number(s.eco?.walls_broken || 0));
+    view.setWalls(s.walls.map((w, i) => ({ best_n: Number(ewalls[i]?.best_n || 0), broken: i < broken })));
+    if (!card.hidden) renderBuy();
     view.setObjects(s.objects);
     view.setBest(s.best.distance_m || 0);
     if (s.on !== wasOn) {
@@ -593,8 +662,11 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
     if (s.on && s.phase === "tally" && s.lastRun && s.tallyShownId !== s.lastRun.id && s.build == null) {
       s.tallyShownId = s.lastRun.id;
       showTally(true);
+    } else if (s.on && s.phase === "tally" && !card.hidden && msg.economy?.range) {
+      renderTally();
     }
     if (s.phase !== "tally") showTally(false);
+    if (s.phase !== "flight" && prevPhase === "flight") s.gesture.reset();
     if (s.on && s.phase === "room" && prevPhase !== "room") {
       // Again (or the run did not start): one cut back to the room view
       side.reset(s.base?.viewW ?? 3, s.base?.viewH ?? 2);
@@ -605,6 +677,8 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
       }
     }
     if (s.phase === "flight" && prevPhase !== "flight") {
+      s.gesture.reset();
+      s.pointers.clear();
       s.liveMax = { h: 0, v: 0 };
       s.bestAtStart = s.best.distance_m || 0;
       s.passedBest = false;
@@ -617,6 +691,10 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
   state.onEvent = (ev, snap) => {
     origEvent?.(ev, snap);
     if (ev.type === EVENT_TYPE.RANGE && ev.a === 1) s.liveMax = { h: 0, v: 0 };
+    if (ev.type === EVENT_TYPE.RANGE && ev.a === 5 && Array.isArray(ev.vec)) {
+      // A wall hit: the meter on the wall moves now; a break breaks the wall. No text.
+      view.hitWall(Math.round(ev.vec[0]), Number(ev.vec[2]) || 0, ev.vec[1] > 0.5);
+    }
     if (ev.type === EVENT_TYPE.RANGE && ev.a === 4) {
       // A run under 2 m: no card, Boop is back in the room
       s.voidUntil = performance.now() + 1800;
@@ -632,13 +710,31 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
     refreshUi();
   }
 
+  /** The actions of the flight gesture (client/src/range_gesture.js): spread, tuck, puff. */
+  function doGesture(actions) {
+    for (const a of actions) {
+      if (a === "spread") setHold(true);
+      else if (a === "tuck") setHold(false);
+      else if (a === "puff") send({ cmd: "range_puff" });
+    }
+  }
+
   function flightTouch() {
     return s.on && s.phase === "flight" && s.build == null;
   }
 
   // ---- The slingshot (the Range's launcher): press Boop, pull back, let go -------------
+  /** How far up the Sling is (0 = the first band, 1 = the top band), from the band's full stretch. */
+  function slingGrade() {
+    const L = Number(s.levels.pull_length_m);
+    const top = Number(s.levels.pull_length_max_m);
+    if (!Number.isFinite(L) || !Number.isFinite(top) || top <= 0.5) return 0;
+    return Math.max(0, Math.min(1, (L - 0.5) / (top - 0.5)));
+  }
+  /** The finger's pull (px) for a full stretch: a better Sling is a longer band, so Boop goes farther back. */
   function slingFull() {
-    return Math.max(90, Math.min(240, 0.3 * Math.min(window.innerWidth, window.innerHeight)));
+    const base = Math.max(110, Math.min(300, 0.42 * Math.min(window.innerWidth, window.innerHeight)));
+    return base * (0.55 + 0.45 * slingGrade());
   }
   function boopScreen() {
     const c = scene.projectToScreen(s.com[0], s.com[1], s.com[2]);
@@ -680,10 +776,12 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
     const b = boopScreen();
     const a = (ang * Math.PI) / 180;
     const v = slingSpeed(sl);
-    // The band: two strands from Boop's sides to the pouch under the finger
+    // The band: two strands from Boop's sides to the pouch under the finger. A better Sling is a
+    // thicker, darker band, and it thins as it stretches.
+    const grade = slingGrade();
     g.lineCap = "round";
-    g.strokeStyle = "rgba(124,45,18,0.92)";
-    g.lineWidth = 7 - 3 * pull;
+    g.strokeStyle = grade > 0.5 ? "rgba(127,29,29,0.95)" : "rgba(124,45,18,0.92)";
+    g.lineWidth = (6 + 5 * grade) * (1 - 0.45 * pull);
     for (const oy of [-b.r * 0.8, b.r * 0.8]) {
       g.beginPath();
       g.moveTo(b.x, b.y + oy);
@@ -781,7 +879,7 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
         ev.stopPropagation();
         ev.preventDefault();
         s.pointers.add(ev.pointerId);
-        setHold(true);
+        doGesture(s.gesture.press(ev.pointerId, performance.now(), puffMax() > 0));
       } else if (s.on && s.build) {
         ev.stopPropagation();
         ev.preventDefault();
@@ -827,7 +925,7 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
     if (s.pointers.has(ev.pointerId)) {
       ev.stopPropagation();
       s.pointers.delete(ev.pointerId);
-      if (s.pointers.size === 0 && !s.keyHold) setHold(false);
+      doGesture(s.gesture.release(ev.pointerId, performance.now(), puffMax() > 0 && ev.type === "pointerup"));
     }
   };
   window.addEventListener("pointerup", up, { capture: true });
@@ -850,7 +948,7 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
       ev.preventDefault();
       ev.stopPropagation();
       s.keyHold = true;
-      setHold(true);
+      doGesture(s.gesture.press("key", performance.now(), puffMax() > 0));
     },
     { capture: true }
   );
@@ -859,7 +957,7 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
     (ev) => {
       if (ev.code !== "Space" || !s.keyHold) return;
       s.keyHold = false;
-      if (s.pointers.size === 0) setHold(false);
+      doGesture(s.gesture.release("key", performance.now(), puffMax() > 0));
     },
     { capture: true }
   );
@@ -893,7 +991,9 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
     send({ cmd: "range_again" });
   });
   buildBtn.addEventListener("click", () => setBuild("fan"));
-  cardBuildBtn.addEventListener("click", () => setBuild("fan"));
+  buyBtn.addEventListener("click", () => {
+    if (buyBtn.dataset.key) send({ cmd: "buy", range: buyBtn.dataset.key });
+  });
   bFan.addEventListener("click", () => setBuild("fan"));
   bBounce.addEventListener("click", () => setBuild("bouncer"));
   bRemove.addEventListener("click", () => setBuild("remove"));
@@ -1027,18 +1127,22 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
         s.liveMax.v = Math.max(s.liveMax.v, speed);
         liveDist.textContent = `${dist.toFixed(1)} m`;
         if (!s.passedBest && s.bestAtStart >= 2 && dist > s.bestAtStart) {
-          // Past the best line: a small pop of the number (no camera motion)
+          // Past the best line: the line itself pulses. No words over the play (the card says it).
           s.passedBest = true;
-          s.popUntil = performance.now() + 1500;
-          live.classList.remove("pop");
-          void live.offsetWidth;
-          live.classList.add("pop");
+          view.pulseBest();
         }
-        liveSub.textContent =
-          performance.now() < s.popUntil ? "New best!" : `${speed.toFixed(1)} m/s · ${h.toFixed(1)} m up`;
+        // In flight: the distance, the next wall and the puffs, at fixed places. Nothing else.
+        const nw = nextWall();
+        liveSub.textContent = nw ? `${nw.name}: ${nw.at_m} m, ${(nw.need_n / 1000).toFixed(1)} kN` : "All walls are down";
+        const pm = puffMax();
+        const left = Math.max(0, Math.min(pm, s.puffsLeft));
+        livePuffs.textContent = pm > 0 ? "●".repeat(left) + "○".repeat(pm - left) : "";
+        doGesture(s.gesture.tick(performance.now()));
       } else if (s.phase === "tally" && s.lastRun) {
         liveDist.textContent = `${formatMeasure("distance_m", s.lastRun.measures?.distance_m)}`;
         liveSub.textContent = "Run over";
+        livePuffs.textContent = "";
+        renderTotal(performance.now());
       }
     }
     if (s.overrideOn && v !== "side" && v !== "room" && !s.build) {
@@ -1142,6 +1246,12 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
         againMs: s.againMs.slice(),
         pill: pill.hidden ? "" : pill.textContent,
         levels: { ...s.levels },
+        eco: s.eco ? JSON.parse(JSON.stringify(s.eco)) : null,
+        money: s.money,
+        wallsBroken: s.wallsBroken,
+        puffsLeft: s.puffsLeft,
+        liveSub: liveSub.textContent,
+        cardTotal: paySum.textContent,
         sling: Boolean(s.sling),
         passedBest: s.passedBest,
       };
@@ -1166,7 +1276,7 @@ export function mountRange({ connection, state, scene, hud, canvas }) {
       viewBtn.click();
       return currentView();
     },
-    /** The economy sets the upgrade levels: {launch_power_level, glide_level, bounce_level} (1 to 10). */
+    /** Test hook: the kit by level, {sling, skin, bounce, puff_count, puff_power} (and walls, fill). */
     setLevels(levels) {
       return send({ cmd: "range_levels", ...levels });
     },

@@ -40,6 +40,7 @@ const COL = Object.freeze({
   fan: 0x2563eb,
   bouncer: 0xea580c,
 });
+const PULSE_WHITE = new THREE.Color(0xffffff);
 
 function makeCanvas(w, h) {
   const c = document.createElement("canvas");
@@ -135,6 +136,11 @@ export class RangeView {
     this.fanSpec = { radius: 2.0, height: 14.0 };
     this.bouncerSpec = { half_x: 0.7, half_z: 0.8, top: 0.14 };
     this.objectMeshes = new Map();
+    this.walls = []; // [{key, name, at_m, need_n}] from HELLO.range.walls
+    this.wallSpec = { thick_m: 0.4, height_m: 120 };
+    this.wallState = []; // [{best_n, broken}] from the economy
+    this.liveHits = []; // [{best_n, broken}] from the wall events of this session (the meter moves at the hit)
+    this.bestPulseT0 = null;
     this._savedBg = null;
     this._build();
   }
@@ -146,6 +152,8 @@ export class RangeView {
     if (Array.isArray(r.signs_m)) this.signs = r.signs_m.slice();
     if (r.objects?.fan) this.fanSpec = { ...this.fanSpec, ...r.objects.fan };
     if (r.objects?.bouncer) this.bouncerSpec = { ...this.bouncerSpec, ...r.objects.bouncer };
+    if (Array.isArray(r.walls)) this.walls = r.walls.slice();
+    if (r.wall) this.wallSpec = { ...this.wallSpec, ...r.wall };
     this.laneMin = this.studio.roomMin[2];
     this.laneMax = this.studio.roomMax[2];
     this._build();
@@ -312,6 +320,117 @@ export class RangeView {
     this.objGroup = new THREE.Group();
     this.group.add(this.objGroup);
     this._objectsKey = "";
+
+    // Walls across the lane: a slab from the floor to above any flight, a sign with the need
+    // and the best hit, and soft pieces on the ground once it is broken (pieces: no physics)
+    this.wallItems = [];
+    const laneW = this.laneMax - this.laneMin;
+    const colors = [0xf3eee2, 0xc9a26b, 0x9b6a3c, 0xa04a3a, 0x8a8f98];
+    this.walls.forEach((w, i) => {
+      const g = new THREE.Group();
+      const H = Number(this.wallSpec.height_m) || 120;
+      const T = Number(this.wallSpec.thick_m) || 0.4;
+      const x0 = this.openX + Number(w.at_m);
+      const mat = new THREE.MeshLambertMaterial({ color: colors[i % colors.length] });
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(T, H, laneW + 0.6), mat);
+      slab.position.set(x0 + T / 2, floorY + H / 2, laneMid);
+      const edge = new THREE.Mesh(
+        new THREE.BoxGeometry(T + 0.04, 0.08, laneW + 0.64),
+        new THREE.MeshBasicMaterial({ color: 0x1f2937 })
+      );
+      edge.position.set(x0 + T / 2, floorY + 0.04, laneMid);
+      const c = makeCanvas(512, 256);
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      const sign = new THREE.Mesh(
+        new THREE.PlaneGeometry(1.6, 0.8),
+        new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false })
+      );
+      sign.position.set(x0 - 0.02, floorY + 1.9, this.laneMax + 0.32);
+      sign.renderOrder = 3;
+      const pieces = new THREE.Group();
+      for (let k = 0; k < 9; k++) {
+        const s = 0.25 + ((k * 37) % 11) / 22;
+        const pc = new THREE.Mesh(new THREE.BoxGeometry(s, 0.06 + (k % 3) * 0.04, s * 0.8), mat);
+        pc.position.set(x0 + 0.3 + ((k * 53) % 17) * 0.35, floorY + 0.05, this.laneMin + ((k * 29) % 13) / 13 * laneW);
+        pc.rotation.y = (k * 1.7) % Math.PI;
+        pieces.add(pc);
+      }
+      pieces.visible = false;
+      g.add(slab, edge, sign, pieces);
+      this.group.add(g);
+      this.wallItems.push({ slab, edge, sign, pieces, canvas: c, tex, key: "" });
+    });
+    this._drawWalls();
+  }
+
+  /** Each wall's best hit (N) and whether it is broken: [{best_n, broken}] (the economy's view). */
+  setWalls(list) {
+    this.wallState = Array.isArray(list) ? list : [];
+    if (this.wallState.every((st) => !st.broken && !(Number(st.best_n) > 0))) this.liveHits = [];  // a fresh save
+    this._drawWalls();
+  }
+
+  /** A hit on wall n (1 = the first) as it happens: the meter moves now, a break breaks the wall. */
+  hitWall(n, forceN, broke) {
+    const i = n - 1;
+    if (!(i >= 0) || !this.walls[i]) return;
+    const live = this.liveHits[i] || { best_n: 0, broken: false };
+    this.liveHits[i] = { best_n: Math.max(live.best_n, Number(forceN) || 0), broken: live.broken || Boolean(broke) };
+    this._drawWalls();
+  }
+
+  _drawWalls() {
+    (this.wallItems || []).forEach((it, i) => {
+      const w = this.walls[i];
+      const st = this.wallState[i] || {};
+      const live = this.liveHits[i] || {};
+      const broken = Boolean(st.broken) || Boolean(live.broken);
+      const best = Math.max(Number(st.best_n) || 0, Number(live.best_n) || 0);
+      const key = `${broken}|${best.toFixed(0)}`;
+      it.slab.visible = !broken;
+      it.edge.visible = !broken;
+      it.pieces.visible = broken;
+      // A broken wall is its pieces on the ground: no sign, no words
+      it.sign.visible = !broken;
+      if (key === it.key || broken) return;
+      it.key = key;
+      // The meter on the wall's face: a bar of the best hit against the need, small figures
+      const g = it.canvas.getContext("2d");
+      const W = it.canvas.width;
+      const H = it.canvas.height;
+      g.clearRect(0, 0, W, H);
+      g.fillStyle = "rgba(17,24,39,0.82)";
+      g.beginPath();
+      g.roundRect(8, 8, W - 16, H - 16, 28);
+      g.fill();
+      g.fillStyle = "rgba(255,255,255,0.85)";
+      g.textBaseline = "middle";
+      g.font = '700 38px system-ui, -apple-system, "Segoe UI", sans-serif';
+      g.textAlign = "left";
+      g.fillText(w.name, 40, 58);
+      g.textAlign = "right";
+      g.fillText(`${(Number(w.need_n) / 1000).toFixed(1)} kN`, W - 40, 58);
+      const frac = Math.max(0, Math.min(1, best / Math.max(1, Number(w.need_n))));
+      g.fillStyle = "rgba(255,255,255,0.22)";
+      g.fillRect(40, 104, W - 80, 110);
+      g.fillStyle = "#fbbf24";
+      g.fillRect(40, 104, (W - 80) * frac, 110);
+      if (best > 0) {
+        g.fillStyle = "#111827";
+        g.textAlign = frac > 0.3 ? "right" : "left";
+        g.font = '700 32px system-ui, -apple-system, "Segoe UI", sans-serif';
+        const x = frac > 0.3 ? 40 + (W - 80) * frac - 14 : 40 + (W - 80) * frac + 14;
+        if (frac <= 0.3) g.fillStyle = "rgba(255,255,255,0.85)";
+        g.fillText((best / 1000).toFixed(1), x, 159);
+      }
+      it.tex.needsUpdate = true;
+    });
+  }
+
+  /** The run passed the best line: the line pulses (no words). */
+  pulseBest() {
+    this.bestPulseT0 = performance.now();
   }
 
   _makeFan(o) {
@@ -442,6 +561,10 @@ export class RangeView {
         board.scale.set(k, k, 1);
         board.position.y = floorY + 1.75 * k;
       }
+      for (const it of this.wallItems || []) {
+        it.sign.scale.set(k, k, 1);
+        it.sign.position.y = this.studio.roomMin[1] + 1.9 * k;
+      }
       if (this.bestItems) {
         const { pole, flag, stripe } = this.bestItems;
         pole.scale.set(k, k, k);
@@ -449,6 +572,21 @@ export class RangeView {
         flag.scale.set(k, k, 1);
         flag.position.y = floorY + 1.15 * k;
         stripe.scale.set(Math.min(k, 4), 1, 1);
+      }
+    }
+    // The best line's pulse: wider and lighter for 0.7 s, then back
+    if (this.bestItems && this.bestPulseT0 != null) {
+      const { stripe } = this.bestItems;
+      const base = Math.min(this._signK || 1, 4);
+      const t = (performance.now() - this.bestPulseT0) / 700;
+      if (t >= 1) {
+        this.bestPulseT0 = null;
+        stripe.scale.x = base;
+        stripe.material.color.setHex(COL.best);
+      } else {
+        const a = Math.sin(Math.PI * t);
+        stripe.scale.x = base * (1 + 5 * a);
+        stripe.material.color.setHex(COL.best).lerp(PULSE_WHITE, 0.55 * a);
       }
     }
     // Ground: start at the open wall or follow the camera, in whole mark periods

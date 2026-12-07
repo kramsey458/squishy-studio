@@ -298,6 +298,34 @@ async function main() {
   await shot("1_range_room");
   mark("range_on");
 
+  /**
+   * The visible text over the play space during a flight: elements with their own text whose
+   * centre is in the middle of the screen (20..80 % across, 22..78 % down). The fixed HUD places
+   * are at the edges. Returns a list of short descriptions (empty = pass).
+   */
+  async function textOverPlay() {
+    return page.evaluate(() => {
+      const W = window.innerWidth;
+      const H = window.innerHeight;
+      const out = [];
+      for (const e of document.body.querySelectorAll("*")) {
+        if (e.closest("canvas, svg, script, style")) continue;
+        let own = "";
+        for (const n of e.childNodes) if (n.nodeType === 3) own += n.textContent;
+        if (!own.trim()) continue;
+        if (e.checkVisibility && !e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+        const r = e.getBoundingClientRect();
+        if (r.width < 1 || r.height < 1) continue;
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        if (cx > 0.2 * W && cx < 0.8 * W && cy > 0.22 * H && cy < 0.78 * H) {
+          out.push(`${e.tagName.toLowerCase()}${e.id ? "#" + e.id : ""}${e.className && typeof e.className === "string" ? "." + e.className.split(/\s+/)[0] : ""}: ${own.trim().slice(0, 40)}`);
+        }
+      }
+      return out;
+    });
+  }
+
   // ---- G1 + G5 + G7: the loops --------------------------------------------------------------
   const frameTimes = [];
   let pass = 0;
@@ -350,6 +378,8 @@ async function main() {
         await holdFor(holdMs);
       }
       loop.hold_ms = holdMs;
+      // docs/MVP.md, Done 4: no text node over the play space in play
+      loop.text_over_play = await textOverPlay();
       const sEnd = await waitPhase(["tally"], 45000);
       loop.tally = sEnd.phase === "tally";
       if (k === 0) mark("first_tally");
@@ -367,7 +397,7 @@ async function main() {
       loop.again_ok = okAgain && back.phase === "room";
       const st2 = await rs();
       loop.again_hook_ms = st2.againMs.length ? st2.againMs[st2.againMs.length - 1] : null;
-      loop.pass = loop.tally && loop.tally_visible && loop.again_ok && loop.measures != null;
+      loop.pass = loop.tally && loop.tally_visible && loop.again_ok && loop.measures != null && loop.text_over_play.length === 0;
     } else {
       loop.samples = await page.evaluate(() => window.__squishyRange.stopSampling());
       loop.pass = false;
@@ -379,7 +409,10 @@ async function main() {
     for (let i = 1; i < ft.length; i++) frameTimes.push(ft[i] - ft[i - 1]);
     if (loop.pass) pass++;
     rep.loops.push(loop);
-    console.log(`${TAG} loop ${k + 1}/${LOOPS}: ${loop.pass ? "pass" : "FAIL"} attempts ${loop.attempts} distance ${loop.measures ? loop.measures.distance_m : "-"} again ${loop.again_ms} ms`);
+    console.log(
+      `${TAG} loop ${k + 1}/${LOOPS}: ${loop.pass ? "pass" : "FAIL"} attempts ${loop.attempts} distance ${loop.measures ? loop.measures.distance_m : "-"} again ${loop.again_ms} ms` +
+        ` text over play ${loop.text_over_play ? loop.text_over_play.length : "-"}${loop.text_over_play && loop.text_over_play.length ? " " + JSON.stringify(loop.text_over_play.slice(0, 4)) : ""}`,
+    );
     await sleep(page, 700);
   }
 
