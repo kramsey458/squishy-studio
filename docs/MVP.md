@@ -1,6 +1,7 @@
 # The MVP: one loop that is fun
 
-Status: draft 5 of 2026-12-07, after big dawg's review. This page is the plan of record
+Status: draft 6 of 2026-12-07, after big dawg's review and the owner's
+decision that the play room pays no money. This page is the plan of record
 until the MVP is live. `docs/ROADMAP.md` is the long view; where the two
 disagree, this page wins.
 
@@ -25,21 +26,26 @@ is something to hit with it. A Range feature that does not make the body more
 fun to watch or to handle does not belong in the MVP.
 
 One loop holds it all: touch or launch Boop, the body answers (you see it,
-hear it, feel it), the answer pays, the pay opens a new way to play or a
-longer flight, again. Everything else serves this, or waits.
+hear it, feel it). On the Range the answer pays, the pay opens a new way to
+play or a longer flight, again. In the room nothing pays: the answer of the
+body is the whole reward. Everything else serves this, or waits.
 
 ## Two features
 
 The owner, 2026-12-07: "I do want 2 features though, the range and a 'play'
-room like we have now".
+room like we have now". And: "play room is 0 money, just vibes and
+experimenting and exploiting limits of the system, Range carries all pay and
+progress".
 
 | Feature | What it is | Its job |
 |---|---|---|
-| **The play room** | the room as it is now: Boop, the Hand, the tools, the props, the materials | free play with the body, with no pressure. The place to try a new toy and to see what the body does |
-| **The Range** | the right wall opens: launch, fly, land, break a wall, go farther | the game: runs, pay, upgrades, walls. It gives the play a direction |
+| **The play room** | the room as it is now: Boop, the Hand, the tools, the props, the materials | free play with the body: vibes, experiments and the limits of the system. It pays no money and has no ranks, goals, shop or money display |
+| **The Range** | the right wall opens: launch, fly, land, break a wall, go farther | the game: runs, upgrades, walls. It carries all pay and all progress |
 
-They are one world with one Boop, one wallet and one door between them (the
-right wall). What the player buys or unlocks works in both. The MVP has
+They are one world with one Boop and one door between them (the right wall).
+The wallet lives on the Range. What the player buys or unlocks there works in
+the room too. Every tool, prop and material of the room is free from the
+start. The MVP has
 these two features and no third one.
 
 ## What the MVP is
@@ -51,7 +57,7 @@ minutes and wants one more run. Stand-in physics, labelled as such.
 |---|---|---|
 | 1 | The room: Hand (grab, throw), Slap, Nail and stretch, three props with a slingshot throw, four materials, a body that gets up again | live |
 | 2 | The Range, slice 1: slingshot launch that stretches the body, spread to glide and tuck to dive, bounces and skips, walls 1 to 3 that break at a force in newtons, three upgrade ladders (sling, skin, bounce), a run card of three items (distance and best, the pay with the next buy as one tap, "Again") | in build |
-| 3 | One wallet. The next buy is one tap on the run card. In the room, one compact row shows the next buy | in build |
+| 3 | One wallet, on the Range only. The next buy is one tap on the run card. The room pays nothing and shows no money | in build |
 | 4 | A clean screen: no text and no numbers over the play space | in build |
 | 5 | A clean sound: crisp, tied to contact, with a budget against spam | in build |
 | 6 | A first-play guide of three steps, and a save that survives a reload | live |
@@ -59,11 +65,9 @@ minutes and wants one more run. Stand-in physics, labelled as such.
 The limb switch is in the build as it is (off by default). It gets no more
 work before the MVP. It joins only if it joins with no conflict.
 
-The Range carries the progress. The room gets no new ranks, goals or shop
-work before the MVP. Open point for the owner: does the room pay money at
-all? The review says no (pure free play; the Range pays). Until the owner
-decides, the room's quiet pay stays, because he asked for it and for its
-display.
+The Range carries all pay and all progress (the owner's decision, above). The
+room's pay, pops, ranks, goals, strip and shop row come out of the build. The
+quiet money display (motes to the pill, a log at the side) moves to the Range.
 
 ## Done means
 
@@ -126,9 +130,9 @@ The Range is half of the essence, so it waits for nothing.
 
 1. Join the Range, slice 1, and the sound, each as soon as it is ready. Put
    it live. The join that has both is the MVP candidate.
-2. The room's compact row and its money display with no text over the play
-   space join when they are ready and clean. They are never a condition for
-   step 1.
+2. The room with no money (pay, pops, ranks, goals and the strip removed,
+   every toy free) joins when it is ready and clean. It is never a condition
+   for step 1.
 3. One feel pass on the live candidate at 390x844, by script: the time from
    the stop of a run to the next launch is 3 seconds or less, a buy shows on
    the next run, and no text is over the play space.
