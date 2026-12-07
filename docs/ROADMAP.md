@@ -117,6 +117,13 @@ so each line is a sign and not a count):
 - A purchase that is the same thing with a new look is disliked. Each
   purchase changes the physics or the play.
 - A challenge never locks the sandbox, and nothing interrupts play.
+- The first game had a top prize that gave the player power over the game
+  itself. Boop's top prize is the laws laboratory: the player sets the laws
+  of physics by hand.
+- Players shared ways to earn for years, and most were combinations of two
+  things. A combination pays. The one exploit to prevent is pay with no play.
+- An update reset each player's save in the first game. Each update of Boop
+  moves the old save forward, and a test proves it.
 
 ## Four layers, in the order they depend on each other
 
