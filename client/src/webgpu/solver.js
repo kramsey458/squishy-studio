@@ -153,6 +153,7 @@ export class WebGpuNedoSolver {
       predictorDatRounds: opts.predictorDatRounds ?? 8,
       comoving: opts.comoving !== false,
       enableRigidRef: Boolean(opts.enableRigidRef),
+      enableXpbdUninvert: Boolean(opts.enableXpbdUninvert),
       frameVelocityMode: opts.frameVelocityMode || "midrange",
       autoGrowPairs: opts.autoGrowPairs !== false,
       gpuWorkMultiplier: Math.max(1.0, Number(opts.gpuWorkMultiplier) || 1.0),
@@ -167,7 +168,8 @@ export class WebGpuNedoSolver {
 
     this.frame = MovingFrame.forConfig(this.config, this.config.frameDt);
     this.stepIndex = 0;
-    this._cachedVelStats = { mean: [0, 0, 0], midrange: [0, 0, 0] };
+    this._cachedVelStats = { mean: [0, 0, 0], midrange: [0, 0, 0], vmin: [0, 0, 0], vmax: [0, 0, 0] };
+    this._cachedPosAabb = { min: [-0.2, 0.0, -0.2], max: [0.2, 0.5, 0.2] };
     this._overflowed = false;
     this._hasPinned = false;
     this.overflowEvents = 0;
@@ -275,8 +277,8 @@ export class WebGpuNedoSolver {
     this.lastUpdBuf = this._makeBuffer(v4Bytes, S | SRC | DST);
     this.dirOrDispBuf = this._makeBuffer(v4Bytes, S | SRC | DST);
 
-    // Per-workgroup velocity stats for zero-roundtrip co-moving frame selection (nStatWg * 3 vec4s)
-    this.velStatsBytes = this.nStatWg * 3 * 16;
+    // Per-workgroup velocity & AABB stats for zero-roundtrip co-moving frame selection (nStatWg * 5 vec4s)
+    this.velStatsBytes = this.nStatWg * 5 * 16;
     this.velStatsBuf = this._makeBuffer(this.velStatsBytes, S | SRC | DST);
 
     // Scratch buffers for FEM + NN
@@ -304,8 +306,8 @@ export class WebGpuNedoSolver {
     this.fractionsBuf = this._makeBuffer((this.nVerts + 4) * 4, S | SRC | DST);
     this.datStepBuf = this._makeBuffer(v4Bytes, S);
     this.pairCountsBuf = this._makeBuffer(8 * 4, S | SRC | DST);
-    this.indirectArgsBuf = this._makeBuffer(24 * 4, S | IND | SRC | DST);
-    this.iterIndirectBuf = this._makeBuffer(18 * 4, S | IND | DST);
+    this.indirectArgsBuf = this._makeBuffer(27 * 4, S | IND | SRC | DST);
+    this.iterIndirectBuf = this._makeBuffer(24 * 4, S | IND | DST);
     this.rigidPartialsBuf = this._makeBuffer(this.nStatWg * 5 * 16, S);
 
     // Staging readback buffers
@@ -355,15 +357,15 @@ export class WebGpuNedoSolver {
     this.pVGrad = makePipelines(SHADER_VERTEX_GRAD_REDUCE, [U, R, R, R, R, R, RW, RW, RW], ["vertex_grad_reduce", "grad_reduce_only"]);
     this.pEnc = makePipelines(makeNnEncodeShader(this.useF16, this.useSubgroupMatrix), [U, R, R, R, R, R, RW, RW], ["nn_encode"]);
     this.pUpd = makePipelines(makeNnUpdateShader(this.useF16, this.useSubgroupMatrix), [U, R, R, R, R, RW, RW], ["nn_update"]);
-    this.pFin = makePipelines(SHADER_NN_FINISH, [U, R, RW, R, RW, R, RW, RW, RW], ["nn_finish"]);
+    this.pFin = makePipelines(SHADER_NN_FINISH, [U, R, RW, R, RW, R, RW, RW, RW], ["nn_scale_head", "nn_finish"]);
     this.pDetect = makePipelines(SHADER_SELF_CONTACT_DETECT, [U, R, R, RW, RW, RW, RW], [
       "build_surf_spheres", "detect_vt_onepass", "detect_ee_onepass",
     ]);
     this.pScGrad = makePipelines(SHADER_SELF_CONTACT_GRAD, [U, R, R, R, R, RW], [
       "self_contact_vt_grad", "self_contact_ee_grad",
     ]);
-    this.pDat = makePipelines(SHADER_DAT, [U, RW, RW, R, RW, R, RW, R], [
-      "dat_init", "dat_vt_truncate", "dat_ee_truncate",
+    this.pDat = makePipelines(SHADER_DAT, [U, RW, RW, R, RW, R, RW, R, R], [
+      "dat_init", "dat_vt_truncate", "dat_ee_truncate", "dat_tet_truncate",
       "dat_apply_iter", "dat_apply_predictor",
     ]);
     this.pTetXpbd = makePipelines(SHADER_TET_XPBD, [U, RW, RW, R, R, RW, RW, RW, RW], [
@@ -376,7 +378,7 @@ export class WebGpuNedoSolver {
       "iter_gate_reset", "iter_gate_check", "iter_gate_xpbd",
     ]);
     this.pRigid = makePipelines(SHADER_RIGID_PREMOVE, [U, RW, RW, RW, R, RW], [
-      "rigid_centroids", "rigid_cov", "rigid_solve_apply",
+      "rigid_centroids", "rigid_cov", "rigid_solve", "rigid_plane_check", "rigid_apply",
     ]);
   }
 
@@ -443,7 +445,7 @@ export class WebGpuNedoSolver {
     ]);
     this.bgDat = this._mkBg(this.pDat.bgl, [
       this.paramsBuf, this.xCandBuf, this.dirOrDispBuf, this.xRefBuf,
-      this.lastUpdBuf, this.pairsBuf, this.fractionsBuf, this.pairCountsBuf,
+      this.lastUpdBuf, this.pairsBuf, this.fractionsBuf, this.pairCountsBuf, this.tetsBuf,
     ]);
   }
 
@@ -541,10 +543,12 @@ export class WebGpuNedoSolver {
     this._writeParams();
   }
 
-  _computeVelStatsCpu(vel3) {
+  _computeVelStatsCpu(vel3, pos3 = null) {
     let mvx = 0, mvy = 0, mvz = 0, mSum = 0;
     let minX = Infinity, minY = Infinity, minZ = Infinity;
     let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    let pMinX = Infinity, pMinY = Infinity, pMinZ = Infinity;
+    let pMaxX = -Infinity, pMaxY = -Infinity, pMaxZ = -Infinity;
     for (let i = 0; i < this.nVerts; i++) {
       const m = this.vertexMass[i];
       const vx = vel3[i * 3], vy = vel3[i * 3 + 1], vz = vel3[i * 3 + 2];
@@ -552,30 +556,56 @@ export class WebGpuNedoSolver {
       if (vx < minX) minX = vx; if (vx > maxX) maxX = vx;
       if (vy < minY) minY = vy; if (vy > maxY) maxY = vy;
       if (vz < minZ) minZ = vz; if (vz > maxZ) maxZ = vz;
+      if (pos3) {
+        const px = pos3[i * 3], py = pos3[i * 3 + 1], pz = pos3[i * 3 + 2];
+        if (px < pMinX) pMinX = px; if (px > pMaxX) pMaxX = px;
+        if (py < pMinY) pMinY = py; if (py > pMaxY) pMaxY = py;
+        if (pz < pMinZ) pMinZ = pz; if (pz > pMaxZ) pMaxZ = pz;
+      }
     }
     const invM = mSum > 0 ? 1.0 / mSum : 0.0;
     this._cachedVelStats = {
       mean: [mvx * invM, mvy * invM, mvz * invM],
       midrange: [0.5 * (minX + maxX), 0.5 * (minY + maxY), 0.5 * (minZ + maxZ)],
+      vmin: [minX, minY, minZ],
+      vmax: [maxX, maxY, maxZ],
     };
+    if (pos3) {
+      this._cachedPosAabb = {
+        min: [pMinX, pMinY, pMinZ],
+        max: [pMaxX, pMaxY, pMaxZ],
+      };
+    }
   }
 
   _updateVelStatsFromGpu(f32View) {
     let mvx = 0, mvy = 0, mvz = 0, mSum = 0;
     let minX = Infinity, minY = Infinity, minZ = Infinity;
     let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    let pMinX = Infinity, pMinY = Infinity, pMinZ = Infinity;
+    let pMaxX = -Infinity, pMaxY = -Infinity, pMaxZ = -Infinity;
     for (let w = 0; w < this.nStatWg; w++) {
-      const b = w * 12;
+      const b = w * 20;
       mvx += f32View[b]; mvy += f32View[b + 1]; mvz += f32View[b + 2]; mSum += f32View[b + 3];
       const lnx = f32View[b + 4], lny = f32View[b + 5], lnz = f32View[b + 6];
       const lxx = f32View[b + 8], lxy = f32View[b + 9], lxz = f32View[b + 10];
+      const xnx = f32View[b + 12], xny = f32View[b + 13], xnz = f32View[b + 14];
+      const xxx = f32View[b + 16], xxy = f32View[b + 17], xxz = f32View[b + 18];
       if (lnx < minX) minX = lnx; if (lny < minY) minY = lny; if (lnz < minZ) minZ = lnz;
       if (lxx > maxX) maxX = lxx; if (lxy > maxY) maxY = lxy; if (lxz > maxZ) maxZ = lxz;
+      if (xnx < pMinX) pMinX = xnx; if (xny < pMinY) pMinY = xny; if (xnz < pMinZ) pMinZ = xnz;
+      if (xxx > pMaxX) pMaxX = xxx; if (xxy > pMaxY) pMaxY = xxy; if (xxz > pMaxZ) pMaxZ = xxz;
     }
     const invM = mSum > 0 ? 1.0 / mSum : 0.0;
     this._cachedVelStats = {
       mean: [mvx * invM, mvy * invM, mvz * invM],
       midrange: [0.5 * (minX + maxX), 0.5 * (minY + maxY), 0.5 * (minZ + maxZ)],
+      vmin: [minX, minY, minZ],
+      vmax: [maxX, maxY, maxZ],
+    };
+    this._cachedPosAabb = {
+      min: [pMinX, pMinY, pMinZ],
+      max: [pMaxX, pMaxY, pMaxZ],
     };
   }
 
@@ -587,7 +617,7 @@ export class WebGpuNedoSolver {
     this.frame.reset();
     this.stepIndex = 0;
     this._overflowed = false;
-    this._computeVelStatsCpu(vel3);
+    this._computeVelStatsCpu(vel3, pos3);
 
     let pinW = null;
     this._hasPinned = false;
@@ -616,8 +646,8 @@ export class WebGpuNedoSolver {
     const lsVal = logScale ?? [this.config.initialLogScale, this.config.initialLogScale, this.config.initialLogScale];
     q.writeBuffer(this.statAndLsBuf, this.nStatWg * 16, new Float32Array([lsVal[0], lsVal[1], lsVal[2], 0]));
     q.writeBuffer(this.pairCountsBuf, 0, new Uint32Array(8));
-    q.writeBuffer(this.indirectArgsBuf, 0, new Uint32Array(24));
-    q.writeBuffer(this.iterIndirectBuf, 0, new Uint32Array(18));
+    q.writeBuffer(this.indirectArgsBuf, 0, new Uint32Array(27));
+    q.writeBuffer(this.iterIndirectBuf, 0, new Uint32Array(24));
     this._writeParams();
   }
 
@@ -760,6 +790,12 @@ export class WebGpuNedoSolver {
     pass.setBindGroup(0, this.bgDat, d);
     pass.dispatchWorkgroupsIndirect(indBuf, eeOff);
 
+    pass.setPipeline(this.pDat.dat_tet_truncate);
+    pass.setBindGroup(0, this.bgDat, d);
+    if (conditionalPred) pass.dispatchWorkgroupsIndirect(this.indirectArgsBuf, 96);
+    else if (gatedIter) pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 72);
+    else pass.dispatchWorkgroups(Math.ceil(this.nTets / 256));
+
     pass.setPipeline(isPredictor ? this.pDat.dat_apply_predictor : this.pDat.dat_apply_iter);
     pass.setBindGroup(0, this.bgDat, d);
     if (conditionalPred) pass.dispatchWorkgroupsIndirect(this.indirectArgsBuf, 84);
@@ -856,6 +892,11 @@ export class WebGpuNedoSolver {
       }
     }
 
+    pass.setPipeline(this.pFin.nn_scale_head);
+    pass.setBindGroup(0, this.bgFin, d);
+    if (gated) pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 84);
+    else pass.dispatchWorkgroups(1);
+
     pass.setPipeline(this.pFin.nn_finish);
     pass.setBindGroup(0, this.bgFin, d);
     if (gated) pass.dispatchWorkgroupsIndirect(this.iterIndirectBuf, 36);
@@ -933,6 +974,10 @@ export class WebGpuNedoSolver {
     pass.setPipeline(this.pUpd.nn_update);
     pass.setBindGroup(0, this.bgUpd, d);
     pass.dispatchWorkgroups(this.nPoolWg);
+
+    pass.setPipeline(this.pFin.nn_scale_head);
+    pass.setBindGroup(0, this.bgFin, d);
+    pass.dispatchWorkgroups(1);
 
     pass.setPipeline(this.pFin.nn_finish);
     pass.setBindGroup(0, this.bgFin, d);
@@ -1066,7 +1111,13 @@ export class WebGpuNedoSolver {
         pass.setPipeline(this.pRigid.rigid_cov);
         pass.setBindGroup(0, this.bgRigid, [dynOff]);
         pass.dispatchWorkgroups(wgV);
-        pass.setPipeline(this.pRigid.rigid_solve_apply);
+        pass.setPipeline(this.pRigid.rigid_solve);
+        pass.setBindGroup(0, this.bgRigid, [dynOff]);
+        pass.dispatchWorkgroups(1);
+        pass.setPipeline(this.pRigid.rigid_plane_check);
+        pass.setBindGroup(0, this.bgRigid, [dynOff]);
+        pass.dispatchWorkgroups(wgV);
+        pass.setPipeline(this.pRigid.rigid_apply);
         pass.setBindGroup(0, this.bgRigid, [dynOff]);
         pass.dispatchWorkgroups(wgV);
       }
@@ -1095,34 +1146,82 @@ export class WebGpuNedoSolver {
     pass.setBindGroup(0, this.bgPrepFin, [dynOff]);
     pass.dispatchWorkgroups(wgV);
 
-    if (this.config.enableDat) {
-      // Single gated XPBD tet-volume un-inversion round (8 passes + DAT) AFTER finish_substep:
-      // 0 extra workgroups on >99.5% of substeps where all tets have J >= 0.03; minimal Metal
-      // dispatch overhead so R4 (2x slow GPU) holds >= 0.95x real time at dt = 1/270 s.
+    if (this.config.enableDat && this.config.enableXpbdUninvert) {
       this._encodeXpbdUninvert(pass, dynOff, [8], true);
     }
   }
 
   async _stepChunk(substeps, K, chooseFrame, { sync = true, readPositions = false, maxSubstepsPerSubmit = null } = {}) {
     const savedFrame = this.frame.cloneState();
-    let velShift = [0, 0, 0];
+    const prevFrameVel = [this.frame.velocity[0], this.frame.velocity[1], this.frame.velocity[2]];
+    let newVel = [prevFrameVel[0], prevFrameVel[1], prevFrameVel[2]];
     if (chooseFrame && this.config.comoving && !this._overflowed) {
       const base = this.config.frameVelocityMode === "midrange"
         ? this._cachedVelStats.midrange
         : this._cachedVelStats.mean;
       const targetWorld = [
-        base[0] + this.frame.velocity[0],
-        base[1] + this.frame.velocity[1],
-        base[2] + this.frame.velocity[2],
+        base[0] + prevFrameVel[0],
+        base[1] + prevFrameVel[1],
+        base[2] + prevFrameVel[2],
       ];
-      const newVel = this.frame.choose(targetWorld);
-      velShift = [
-        newVel[0] - this.frame.velocity[0],
-        newVel[1] - this.frame.velocity[1],
-        newVel[2] - this.frame.velocity[2],
-      ];
-      this.frame.velocity = newVel;
+      newVel = this.frame.choose(targetWorld);
     }
+    if (this.config.comoving && !this._overflowed && this.config.enableRoom) {
+      // Plane approach guard (H2):
+      // 1) At frame-choice boundaries, zero any inward normal component of frame velocity when
+      //    the fastest limb velocity (vmin/vmax) could reach a room plane within the period.
+      // 2) On EVERY chunk (even mid-period when chooseFrame == false, e.g. grab-spring whip),
+      //    hard-clamp any inward component that would carry the body AABB past a room plane
+      //    during this chunk, so x0 + frame_offset_next is ALWAYS strictly feasible at s=0.
+      const c = this.config;
+      const off = this.frame.offset;
+      const aabb = this._cachedPosAabb;
+      const minX = aabb.min[0] + off[0], minY = aabb.min[1] + off[1], minZ = aabb.min[2] + off[2];
+      const maxX = aabb.max[0] + off[0], maxY = aabb.max[1] + off[1], maxZ = aabb.max[2] + off[2];
+      const vminW = [
+        this._cachedVelStats.vmin[0] + prevFrameVel[0],
+        this._cachedVelStats.vmin[1] + prevFrameVel[1],
+        this._cachedVelStats.vmin[2] + prevFrameVel[2],
+      ];
+      const vmaxW = [
+        this._cachedVelStats.vmax[0] + prevFrameVel[0],
+        this._cachedVelStats.vmax[1] + prevFrameVel[1],
+        this._cachedVelStats.vmax[2] + prevFrameVel[2],
+      ];
+      const horizon = (chooseFrame ? this.frame.period * 1.25 : substeps) * c.dt;
+      const gravMargin = 0.5 * Math.abs(c.gravity) * horizon * horizon;
+      const grabBonus = c.grabTarget[3] > 0 ? 0.04 : 0.0;
+      const margin = 0.005 + grabBonus;
+      const vLoY = Math.min(vminW[1], newVel[1]);
+      const vHiY = Math.max(vmaxW[1], newVel[1]);
+      const vLoX = Math.min(vminW[0], newVel[0]);
+      const vHiX = Math.max(vmaxW[0], newVel[0]);
+      const vLoZ = Math.min(vminW[2], newVel[2]);
+      const vHiZ = Math.max(vmaxW[2], newVel[2]);
+      if (newVel[1] < 0 && (minY - c.floorY) <= (-vLoY) * horizon + gravMargin + margin) {
+        newVel[1] = 0.0;
+      }
+      if (c.ceilY > c.floorY && newVel[1] > 0 && (c.ceilY - maxY) <= vHiY * horizon + gravMargin + margin) {
+        newVel[1] = 0.0;
+      }
+      if (c.roomHx > 0) {
+        if (newVel[0] < 0 && (minX + c.roomHx) <= (-vLoX) * horizon + margin) newVel[0] = 0.0;
+        if (newVel[0] > 0 && (c.roomHx - maxX) <= vHiX * horizon + margin) newVel[0] = 0.0;
+      }
+      if (c.roomHz > 0) {
+        if (newVel[2] < 0 && (minZ + c.roomHz) <= (-vLoZ) * horizon + margin) newVel[2] = 0.0;
+        if (newVel[2] > 0 && (c.roomHz - maxZ) <= vHiZ * horizon + margin) newVel[2] = 0.0;
+      }
+      if (c.plate[3] > 0 && newVel[1] > 0 && (c.plate[1] - maxY) <= vHiY * horizon + gravMargin + margin) {
+        newVel[1] = 0.0;
+      }
+    }
+    const velShift = [
+      newVel[0] - prevFrameVel[0],
+      newVel[1] - prevFrameVel[1],
+      newVel[2] - prevFrameVel[2],
+    ];
+    this.frame.velocity = newVel;
     const chosenVel = [this.frame.velocity[0], this.frame.velocity[1], this.frame.velocity[2]];
     const offsets = this.config.comoving
       ? this.frame.advance(substeps)
@@ -1296,6 +1395,8 @@ export class WebGpuNedoSolver {
         p.dispatchWorkgroups(this.nPoolWg);
       });
       runPass("nn_finish", (p) => {
+        p.setPipeline(this.pFin.nn_scale_head); p.setBindGroup(0, this.bgFin, d);
+        p.dispatchWorkgroups(1);
         p.setPipeline(this.pFin.nn_finish); p.setBindGroup(0, this.bgFin, d);
         p.dispatchWorkgroups(this.nFinWg);
       });

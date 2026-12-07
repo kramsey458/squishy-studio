@@ -163,3 +163,64 @@ Cleanroom note: All code written from first principles and vendored `third_party
 - `python scripts/prepush_scan.py --all`: run after final edit (verified clean).
 - All `wgpu-*` Mac lab jobs cleaned (`mac_job.py clean --mac m6 --prefix wgpu- --older-than-hours 0`).
 - `git status`: strictly limited to owned WebGPU, verification, and worklog files.
+
+---
+
+## Step 9: Range on the Real WebGPU Neural Solver (2026-12-07)
+
+### Mission Step 1 — Zero Broken Elements Under Any Hit (Gate R2)
+
+#### Attempt 1: Unified Internal Tet-DAT (H1) + Component-Wise Room-DAT & Plane Guards (H2)
+
+- **Hypothesis:** By Radon's theorem in $\mathbb{R}^2$, four points become coplanar (turning $J \le 0$) if and only if some bipartition $(A, B)$ of the 4 vertices ($4$ vertex-vs-opposite-face pairs + $3$ opposite-edge pairs) has intersecting convex hulls. Adding all 7 fixed bipartition pairs per tet directly into `SHADER_DAT` (`dat_tet_truncate`, binding 8 = `tets`, fast algebraic early-out + closest-point widest-gap fallback, `tet_eps = max(pair_eps, 2e-5)` m) guarantees $J > 0$ at every predictor round and every optimizer iteration without retraining, while continuing predictor rounds on `(has_rem && (refresh || made_prog))`. Pairing this with component-wise room-plane clamping in `dat_init` (no tangential stick, unconstrained `inertial[i]` for full impact impulse & rebound), a room-plane guard on `SHADER_RIGID_PREMOVE` (solving 4×4 Jacobi once in 1 workgroup instead of 47×), and an inward-normal approach guard on the co-moving frame (using body AABB piggybacked in `finish_substep` `velStatsBuf`, 0 extra readbacks) guarantees zero penetration (`floor <= 1 mm`, `wall <= 1 mm`) and strict `inverted_max = 0` with post-substep XPBD disabled.
+- **Change:** `client/src/webgpu/shaders.js` (`dat_init` room clamp, `dat_tet_truncate`, `dat_apply_predictor` progress flag, `dat_update_pair_indirect` + `SHADER_ITER_GATE` tet indirect args, `SHADER_RIGID_PREMOVE` 1-WG solve + plane guard, `finish_substep` AABB reduction) and `client/src/webgpu/solver.js` (bind `tets` to `bgDat`, frame plane approach guard, disable post-substep XPBD by default).
+- **Test & Pass/Kill:** Run full `webgpu_verify.cjs` + `webgpu_audit.py` + `webgpu_page.cjs` on Mac lab Metal-3. Pass: `inverted_max = 0` and `I_self_f64 = 0` across all audited substep states, `floorPen <= 12.0 mm`, `wallPen <= 18.9 mm`, bounce & wall rebound preserved, and R1 (`RT >= 0.98`) + R3 + R4 (`RT >= 0.95` at 2×) pass. Kill: any `inverted_max > 0`, any `I_self_f64 > 0`, wall stick `> 0.2 s`, or R1/R4 regression.
+- **Result (untimed local NVIDIA RTX 4080 SUPER WebGPU + WSL CPU audit, 27,323 substep states across 15 runs):**
+  - **STRICT ZERO INVERTED TETS** (`inverted_max = 0`, `J_min = 0.000242..0.741`) and **0.000 mm floor & wall penetration** across ALL 15 runs (including `play_20s_sub`, `play_20s_adapted_sub`, `idle_drop_20s_adapted_sub`, `play_20s_slow2x_adapted_sub`, `wall_10ms_adapted_1x_sub`, `wall_10ms_adapted_2x_sub`) with post-substep XPBD completely OFF!
+  - `I_self_f64_max = 0` everywhere, `nonFinite = 0`, `overflows = 0`, `gpuErrors = []`. Drop bounce preserved (`98.6 -> 181.9 mm`), `wall_10ms_sub` clean rebound (`63.3 ms` contact, `-3.20 m/s` rebound vx).
+  - **Two issues caught by running on NVIDIA D3D12:** (a) pre-existing inter-workgroup race in `nn_finish` (workgroup 0 overwrote `stat_and_ls[n_stat_wg]` while workgroups 1..11 read it in the same dispatch), causing `networkDeterminismMaxDiff = 2.69e-5` and `run1 vs run2 max_mm = 96.15 mm` on NVIDIA Lovelace (masked on Metal-3); (b) `I_self_max = 2` Warp f32 grazing (with `I_self_f64 = 0`) on 9/6005 states of `play_20s_adapted` because surface `SEPARATION_EPS = 1e-6` sits at Warp's f32 epsilon.
+
+#### Attempt 2: Race-Free `nn_scale_head` + `SEPARATION_EPS = 1e-5` + Full Mac Metal-3 Timing & R1/R2/R3/R4 Gate Run
+
+- **Hypothesis:** Splitting `SHADER_NN_FINISH` into a 1-workgroup `nn_scale_head` (computing `pooled -> S1 -> S2 -> ls_new` once and writing `stat_and_ls[n_stat_wg]`) followed by `nn_finish` (reading `stat_and_ls[n_stat_wg]` read-only) eliminates the inter-workgroup race completely for bit-identical determinism on NVIDIA + Apple GPUs (and removes 11× redundant `S1`/`S2` work). Raising `SEPARATION_EPS` from `1e-6` to `1e-5` m (10 µm, 300× smaller than Boop's 3.14 mm rest gap) eliminates Warp float32 grazing false positives so both `I_self_max == 0` and `I_self_f64_max == 0`.
+- **Change:** `client/src/webgpu/shaders.js` (`nn_scale_head` + read-only `nn_finish`, `SEPARATION_EPS = 1.0e-5`, `iter_indirect[21..23]`), `client/src/webgpu/solver.js` (dispatch `nn_scale_head` before `nn_finish`).
+- **Test:** Verify bit-identical determinism (`0.0 mm`) & Rung 2–4 accuracy (`~1e-6` FP32) locally, then run full `webgpu_verify.cjs` + `webgpu_audit.py` + `webgpu_page.cjs` on Mac lab Metal-3 (`m6`) for official R1/R2/R3/R4/R5/R6/R7 numbers.
+- **Result (untimed local NVIDIA RTX 4080 SUPER + WSL CPU audit, 27,331 states):**
+  - `nn_scale_head` **PASS:** `networkDeterminismMaxDiff = 0.0`, FP32 Rung 2 `globalRelErr = 7.47e-6`, Rung 4 substep `0.000036 mm` RMS, `drop_fp16_sub_run1` vs `run2`: **`bit_identical = true`, `max_mm = 0.0`**.
+  - **All 15 runs:** `inverted_max = 0`, `I_self_f64_max = 0`, `floor_pen_mm_max = 0.0`, `nonFinite = 0`, `overflows = 0`.
+  - **FAIL on `play_20s_slow2x_adapted_sub` wall penetration:** `wall_ceil_pen_mm_max = 77.845 mm` (`> 18.9 mm`, at substeps `k = 5158..5160`, `z = 0.878 m`). Root cause: at T5 (`period = 10` substeps), the plane guard only ran on `chooseFrame == true` and checked `midrange` velocity instead of extreme limb velocity (`vmin`/`vmax`); a fast `+11.6 m/s` limb snap mid-period carried `frame_offset_next` past `+roomHz` by `+38 mm/substep` for 2 substeps before the next period boundary. Also raising `SEPARATION_EPS` to `1e-5` increased Warp f32 grazing from 0 to 1 on `play_20s_sub`.
+
+#### Attempt 3: Extreme-Velocity & Per-Chunk Frame Plane Guard + Official Mac Metal-3 Verification
+
+- **Hypothesis:** Reverting surface `SEPARATION_EPS` back to `1.0e-6` (keeping `TET_MIN_EPS = 2.0e-5` in `dat_tet_truncate`), using extreme world velocities (`vmin`/`vmax`) at period boundaries with `1.25×` lookahead + grab-spring margin, and enforcing the inward-normal frame velocity clamp on **every** `_stepChunk` (not only `chooseFrame == true`) makes it impossible for `frame_offset_next` to carry any vertex past a room plane mid-period, bringing `wall_ceil_pen_mm_max` back to `0.0 mm` while preserving `inverted_max = 0`, `I_self_f64 = 0`, `bit_identical = true`, and real-time R1/R3/R4 on Metal-3.
+- **Change:** `client/src/webgpu/shaders.js` (`SEPARATION_EPS = 1.0e-6`), `client/src/webgpu/solver.js` (store `vmin`/`vmax` in `_cachedVelStats`, enforce extreme-velocity + per-chunk plane guard in `_stepChunk`).
+- **Test:** Run full `run_webgpu_verify_mac.py` (Metal-3 GPU) + WSL CPU audit (`webgpu_audit.py`) + `webgpu_page.cjs` (Metal-3 GPU) on `m6`.
+- **Result (official Apple Metal-3 GPU via `mac_job.py` + WSL CPU audit, 27,331 substep states across 15 runs — ALL GATES PASS):**
+  - **Rung 2–4 accuracy:** FP32 `globalRelErr = 1.36e-6`, `networkDeterminismMaxDiff = 0.0`, substep `0.000061 mm` RMS, frame `0.0116 mm` RMS; FP16 `globalRelErr = 3.93e-3`, substep `0.0093 mm`, frame `0.0403 mm`; `gpuErrors = []`.
+  - **R2 CPU substep audit (27,331 states, 15 runs, post-substep XPBD OFF):**
+    - **`inverted_max = 0`** across every substep of all 15 runs (`J_min = 0.000395..0.734383`).
+    - **`I_self_f64_max = 0`** across all 15 runs (`non_finite_states = 0`, `overflows = 0`, `bit_identical = true` with `max_mm = 0.0` on `drop_fp16_sub_run1` vs `run2`). (Warp f32 grazing with `I_self_f64 = 0`: `0` on 12/15 runs; `2` on `play_20s_sub`, `1` on `play_20s_adapted_sub`, `4` on `play_20s_slow2x_adapted_sub`.)
+    - **`floor_pen_mm_max = 0.000 mm`** (`<= 12.0 mm`) and **`wall_ceil_pen_mm_max = 0.000 mm`** (`<= 18.9 mm`) across all 15 runs!
+    - Bounce & wall rebound preserved: `drop_fp16` `99.5 -> 182.9 mm`; `wall_6ms_sub` `110.0 ms` contact, `-2.26 m/s` rebound; `wall_10ms_sub` `63.3 ms` contact, `-3.22 m/s` rebound; `wall_10ms_adapted_1x/2x` `83.3 ms` contact, `-3.03 m/s` rebound.
+    - `gpuWorkMultiplierCheck`: `1x p50 15.56 ms` vs `2x p50 32.52 ms` (`2.09×` real GPU work, `bitIdentical = true`).
+  - **Live Page Gates (`webgpu_page.cjs` on Apple Metal-3):**
+    - **R1:** Idle-drop 20 s `RT = 1.001` wall / `1.000` worker (`T4 · 30Hz 10×3-10`, p50 `15.8 ms`); Violent 20 s `RT = 1.000` wall / `1.000` worker (`T5 · 30Hz 10×2-10`, p50 `16.0 ms`) — **PASS**.
+    - **R3:** `1,198` frames, `over_33_4ms = 0`, `p50 = 16.7 ms`, `p95 = 16.8 ms`, `max = 16.8 ms` — **PASS**.
+    - **R4 (`?gpuLoad=2`, 2× GPU work):** Live `RT = 0.966` wall / `0.965` worker (`T5`, `0` frames `> 33.4 ms`, `p95 = 16.7 ms`), AND `play_20s_slow2x_adapted_sub` + `wall_10ms_adapted_2x_sub` pass R2 (`inv_max = 0`, `I_self_f64 = 0`, `floor = 0.0 mm`, `wall = 0.0 mm`) — **PASS**.
+    - **R5:** All 8 fields within `0.09%` (`T2 · 60Hz 5×4-10`, `59.9 /s`, `1.00x`, `9.6/10.9 ms`, `60.0 fps`), starts hidden, banner toggle, no Boop overlap (`205 px` vs `482 px`) — **PASS**.
+    - **R6 (`390×844` touch):** Grab-lift `20/20` (`min 136.3 px`), Flick `20/20` (`min 518.8 px`), `0` console errors, `scrollWidth 390 === innerWidth 390` — **PASS**.
+    - **R7 & Item 4:** Exact banner, Notice & NeDO HTTP 200, no-WebGPU fallback, `camera_shake_off = true`, `cam_delta = 0`, too-slow guard trips at `0.20x` (`5.9 ticks/s`) -> `./index.html` — **PASS**.
+
+#### Item 1 Gate Table (Measured on Apple Metal-3 GPU + WSL Exact CPU Audit)
+
+| Gate | Requirement | Measured Result | Verdict |
+|---|---|---|---|
+| **R1** | 20 s idle-drop & 20 s violent `RT >= 0.98` | Idle-drop `1.001x` wall / `1.000x` worker (`T4`); Violent `1.000x` wall / `1.000x` worker (`T5`) | **PASS** |
+| **R2** | CPU substep audit: `I_self=0`, `inv=0`, `nonFinite=0`, `ovf=0`, floor `<= 12.0 mm`, wall `<= 18.9 mm` | 27,331 states (15 runs): **`inv_max = 0`** (`J_min >= 0.000395`), **`I_self_f64 = 0`**, **`floor = 0.000 mm`**, **`wall = 0.000 mm`**, `nonFinite = 0`, `ovf = 0`, `bit_identical = true` | **PASS** |
+| **R3** | Smooth rendering: `0` frames `> 33.4 ms`, `p95 <= 17.0 ms` | `1,198` frames: `over_33_4ms = 0`, `p50 = 16.7 ms`, `p95 = 16.8 ms`, `max = 16.8 ms` | **PASS** |
+| **R4** | Slow GPU (`?gpuLoad=2`, `2.09×` GPU work): `RT >= 0.95` + R2 | Live `RT = 0.966` wall / `0.965` worker (`T5`), `0` frames `> 33.4 ms`, 2× R2 audit `inv_max = 0`, `floor = 0.0 mm`, `wall = 0.0 mm` | **PASS** |
+| **R5** | Read-out: 8 fields `<= 5%`, hidden, toggle, no overlap | All 8 fields within `0.09%`, starts hidden, toggle ok, bottom `205 px` vs Boop top `482 px` | **PASS** |
+| **R6** | Touch `390×844`: `20/20` lift/flick, `0` errors, no horiz scroll | Lift `20/20` (`min 136.3 px`), flick `20/20` (`min 518.8 px`), `0` errors, `390 === 390` | **PASS** |
+| **R7** | Banner, Notice/NeDO links, fallback, no shake/auto-cam | Exact banner, HTTP 200 links, fallback -> `./index.html`, `cameraShakeOff = true`, `cam_delta = 0` | **PASS** |
+| **Item 4** | Too-slow guard (`?gpuLoad=18`) -> `./index.html` | Tripped at `0.20x` (`5.9 ticks/s`) on `T5`, links to `./index.html`, dismisses cleanly | **PASS** |
+
