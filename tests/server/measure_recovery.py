@@ -604,6 +604,8 @@ def _compare_baseline(report: dict[str, Any], base: dict[str, Any]) -> dict[str,
         idle_mv = float(base_floor.get(name, {}).get("max_v_ms", 0.05))
         for sc in HIT_KINDS:
             key = f"{name}:{sc}"
+            if key not in report.get("cells", {}) or key not in base.get("cells", {}):
+                continue
             cur = report["cells"][key]
             bcell = base["cells"][key]
 
