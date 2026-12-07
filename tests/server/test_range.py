@@ -249,6 +249,14 @@ def test_stage_selection_and_the_launcher_pick() -> None:
     assert not r.cmd("range_level", {"launcher": "cannon"}).ok
 
 
+def test_the_kit_tells_the_page_each_tier() -> None:
+    """The page draws the gear and the tier marks from kit.tiers (the tier values live in KIT only)."""
+    r = _Rig()
+    assert r.rw.kit_json()["tiers"] == {"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0}
+    assert r.cmd("range_kit", {"sling": 2, "cannon": 3, "helmet": 1, "kneepads": 1, "chestpad": 2}).ok
+    assert r.rw.kit_json()["tiers"] == {"sling": 2, "cannon": 3, "helmet": 1, "kneepads": 1, "chestpad": 2}
+
+
 # ---------------------------------------------------------------------------
 # The wallet: the Range carries all pay; the room pays nothing
 # ---------------------------------------------------------------------------

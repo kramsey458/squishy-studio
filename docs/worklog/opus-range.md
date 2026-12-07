@@ -954,3 +954,118 @@ pulls fully (`--persona full`; a measure only).
 - Proof 2: PASS at 1280x720 and 1920x1080 (errors 0, Boop 73.7 and 110.6 px,
   no text over the play, camera 0 shakes, buys, ghost, debris, frame).
 - Node tests 25 pass.
+
+## 15. A full pull is always too hard (2026-12-07, the orchestrator's decision)
+
+The orchestrator took finding 14.2 as the important one: a player who always
+pulls fully must not clear a stage ("too hard and he just dies. too weak and
+you dont reach the target ... player needs to calibrate force").
+
+### 15.1 The cannon stages (3 to 6): done by the launch load
+
+The cannon's own push is the real upper limit. Measured at a full charge
+with the stage's kit, the launch load on the hips and the legs is near the
+limit at every angle, and it does not change with the angle (stage 3 hips
+0.90, stage 4 legs 0.94, stage 5 hips 0.82, stage 6 legs 0.93 of the old
+limits). Cannon 1 reaches 49, 54 and 58 J/kg on the hips at charges 0.7, 0.85
+and 1.0. Cannons 2 and 3 grow about with the square of the speed. So small
+changes to the limits and the gear put each full charge over the limit, with
+no hidden multiplier:
+
+- The hips' bare limit: 64 to 56 J/kg (Cannon 1 full: 58).
+- Kneepads: x1.6 and x2.4 to x1.45 and x2.1 (Cannon 2 full: 39 on the legs
+  against 37.7; Cannon 3 full: 58 against 54.6).
+- Chest Pad: x1.6 to x1.43, then x2.4 (Cannon 2 full: 84 to 86 on the hips
+  against 80; Cannon 3 full: 133 against 134 holds, and the legs give first).
+- The launch window: the load in the crush window after the plate stops
+  (`launch_end_s`) is the launch's. A stage 3 full charge said "crush" (a
+  hit) for a peak one tick after the plate stopped; it now says the launcher.
+- Stage 5's test angle: -8 to -6 deg. Its clear area is a narrow diagonal,
+  from (pull 0.60, 0 deg) to (0.95, -10 deg). At -8 deg the band was 0.15; at
+  -6 deg it is 0.70 to 0.90.
+
+### 15.2 The run card says "too hard" and what to do
+
+"Too hard: his hips took the launcher's push and knocked him out. Pull less,
+or wear a better chest pad." The part, what loaded it (the launcher's push,
+the hit, or a stretch), and the answer. The advice follows the wallet's kit:
+"a chest pad" when none is owned, "a better chest pad" when a tier is owned,
+and only "Pull less." at the top tier or for an arm (no gear covers the
+arms). Tests in `tests/e2e/test_range_logic.mjs`.
+
+### 15.3 The sling: it cannot be too hard (needs a design decision)
+
+Measured, not changed:
+
+- At a full sling pull (14 m/s, the first tier), no contact goes over about
+  0.78 of a limit with the Hard Hat on. Hits knock Boop out only from about
+  26 m/s. The cardboard door takes at most 40 N s (about 6.9 m/s off Boop),
+  so a hard stop behind the goal meets him at about 7 m/s: no knock-out. The
+  hard stop of 14.2 does not work at sling or Cannon 1 speeds.
+- The sling's launch load at 14 m/s stays under 0.6 of the limit, also with
+  a 0.12 m band. A head-first sling did not concentrate the hits.
+- So a full sling pull clears: stage 1 from -5 to 50 deg; stage 2 (Thick
+  Band) at 30, 35, 40 and 80 deg; stage 3 (Thick Band) from -20 to 20 deg;
+  stage 4 (Giant Band) from -20 to 30 deg.
+
+Two designs work (maps of stage 1 with the Hard Hat, `-30` to `85` deg):
+
+| Option | Full pull | Clear band at 20 deg | Aim at the right pull |
+|---|---|---|---|
+| (a) Sling tier 1 at 26 m/s on a 0.5 m band | knock-out by the launch at every angle (torso 1.35 to 2.98 of the limit) | 0.40 to 0.70 | 16 of 24 angles at 0.55 |
+| (b) Spring Cannon 1 (18 m/s) from stage 1 | knock-out by the launch at every angle (hips 1.02 to 1.05) | 0.60 to 0.90 | 16 of 24 angles at 0.75 |
+
+- (a) keeps the sling on stage 1 with a wide band. The ladder must then rise
+  so that each tier still fails with the gear of its stages (about 26, 31
+  and 36 m/s on short bands), so the sling becomes as fast as the cannon and
+  is no longer "gentle on Boop".
+- (b) has a thin margin (2 to 5 percent), and the sling leaves the Range
+  (the play room keeps it).
+- Either way stage 1's door frame must narrow for the aim rule.
+
+### 15.4 Proof 1
+
+New checks: an aim sweep at the right pull (each stage clears at half of the
+angles or fewer), the part `full` (a full pull with each launcher that the
+stage lets the player pick, at the scripted player's tier and at the best
+tier that its money buys, with its gear at the clear), and the runs (23 or
+more) in place of the time.
+
+| Stage | Band (pull) | Aim at the right pull | Full pull, cannon (best tier) | Full pull, sling (best tier) |
+|---|---|---|---|---|
+| 1 | sling 20 deg: 0.75 to 1.00 | 11 of 24 (46%) | - | clears (-5 to 50 deg) |
+| 2 | sling 50 deg: 0.75 to 0.95 | 6 of 24 (25%) | - | clears at 30, 35, 40, 80 deg |
+| 3 | cannon 14 deg: 0.70 to 0.90 | 8 of 24 (33%) | knock-out, hips, launch | clears (-20 to 20 deg) |
+| 4 | cannon 12 deg: 0.65 to 0.95 | 8 of 24 (33%) | knock-out, hips, launch | clears (-10 to 30 deg) |
+| 5 | cannon -6 deg: 0.70 to 0.95 | 2 of 24 (8%) | knock-out, hips, launch | clears at 10 deg |
+| 6 | cannon 5 deg: 0.75 to 0.95 | 6 of 24 (25%) | left leg pops, launch | clears (5 to 20 deg) |
+
+- Every cannon row passes: a knock-out or a pop by the launch, it pays, and
+  a full charge clears at no angle. A lower cannon tier on stages 3 and 5
+  also clears at no angle.
+- Every sling row fails (15.3). PROOF 1 therefore says FAILED: the 9 sling
+  rows only.
+- The player: 6 stages in 23 runs, the stuck check and the old-stage rule
+  pass. Script time 5.01 minutes; at the design's 27 s a run, 10.35 minutes
+  (no human run time measured yet).
+- The materials on stage 5 each clear. The launch now loads them
+  differently: at 0.80 of the charge Jelly tears an arm and Rubber knocks
+  out, so their band is 0.70 only (Gummy and Dough 0.70 to 0.90). Stage 6
+  (reported only): Jelly does not clear, and Dough clears only at a full
+  charge, so with Dough a full charge clears stage 6 (open).
+
+### 15.5 Proof 2 and the recording
+
+- Proof 2 first failed on `buys_show`: the page took the gear's tier from
+  its factor (1.6 and 2.4 fixed in the client), so the new factors showed no
+  kneepads and no chest pad. The server now sends `kit.tiers` (each kit
+  row's tier from KIT, the one home of the tier values), and the page draws
+  the gear from it (a test). Then PASS at 1280x720 and 1920x1080 (errors 0,
+  Boop 73.7 and 110.6 px, camera 0 shakes, buys, ghost, debris, frame).
+- `tests/e2e/range_record.py --clip calibrate --stages 4`: the clip starts
+  from a saved wallet with the stage's kit (the card's buys and advice match
+  Boop's gear). Stage 4, a full charge: "Too hard: his hips took the
+  launcher's push and knocked him out. Pull less, or wear a better chest
+  pad." Again, 0.8 of the charge: "Cleared!" 22 s, sound peak 5 starts in a
+  second (budget 6), console errors 0. Stage 1 waits on 15.3.
+- Unit tests: Node 25, pytest 20 (the new tiers test).

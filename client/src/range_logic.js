@@ -420,6 +420,15 @@ const PART_WORDS = Object.freeze({
   leg_r: "right leg",
 });
 
+// The gear that covers each part (server/range_levels.py PART_GEAR); the arms have none yet
+const PART_GEAR = Object.freeze({ head: "helmet", torso: "chestpad", pelvis: "chestpad", leg_l: "kneepads", leg_r: "kneepads" });
+// The advice: [none owned yet, a tier owned and a better one for sale]
+const GEAR_WORDS = Object.freeze({
+  helmet: ["a helmet", "a better helmet"],
+  chestpad: ["a chest pad", "a better chest pad"],
+  kneepads: ["kneepads", "better kneepads"],
+});
+
 const GOAL_WORDS = Object.freeze({
   door: "the door",
   glass: "the glass",
@@ -435,9 +444,10 @@ function goalWord(key) {
 
 /**
  * One plain line for the run card: the result, or the cause of the failure.
- * ``run``: SCENE.range.last_run.
+ * ``run``: SCENE.range.last_run. ``kit``: SCENE.range.wallet.kit (the gear that the player owns:
+ * the advice names a better tier, or only "Pull less." at the top).
  */
-export function causeLine(run) {
+export function causeLine(run, kit = null) {
   if (!run) return "";
   const part = PART_WORDS[run.part] || run.part || "";
   const why = String(run.why || "");
@@ -447,14 +457,16 @@ export function causeLine(run) {
     if (!barrier && goals.some((g) => g.kind === "target")) return "Cleared! Boop rang the bell and stayed whole.";
     return "Cleared! Boop broke through and stayed whole.";
   }
-  if (run.result === "ko") {
-    if (why.endsWith("_launch")) return `Knocked out in the launcher: the ${part} took too hard a push.`;
-    return `Knocked out: the ${part} took too hard a hit.`;
-  }
-  if (run.result === "pop") {
-    if (why.startsWith("tear")) return `Limb pop: the ${part} stretched too far.`;
-    if (why.endsWith("_launch")) return `Limb pop in the launcher: the ${part} took too hard a push.`;
-    return `Limb pop: the ${part} took too hard a hit.`;
+  if (run.result === "ko" || run.result === "pop") {
+    // Too hard: say it plainly, say what took it, and say what to do (pull less, or the gear)
+    const took = why.startsWith("tear") ? "stretched too far" : why.endsWith("_launch") ? "took the launcher's push" : "took the hit";
+    const end = run.result === "ko" ? "and knocked him out" : "and popped off";
+    const key = PART_GEAR[run.part];
+    const row = key && Array.isArray(kit) ? kit.find((k) => k?.key === key) : null;
+    const level = Number(row?.level) || 0;
+    const more = !row || !(Number(row.level) >= Number(row.top));
+    const fix = key && more ? `Pull less, or wear ${GEAR_WORDS[key][level > 0 ? 1 : 0]}.` : "Pull less.";
+    return `Too hard: his ${part} ${took} ${end}. ${fix}`;
   }
   const goals = run.goals || [];
   const next = goals.find((g) => !g.met) || goals[goals.length - 1];
@@ -480,7 +492,7 @@ export function dollars(cents) {
 export function cardModel({ run, eco, last, moneyCents, levelIdx, levelsOpen, levelCount, materialsOpen = false }) {
   const tone = run?.result || "weak";
   const lastStage = levelCount > 0 && levelIdx === levelCount - 1;
-  let line = tone === "clear" && lastStage ? "All six stages cleared! Boop broke through and stayed whole." : causeLine(run);
+  let line = tone === "clear" && lastStage ? "All six stages cleared! Boop broke through and stayed whole." : causeLine(run, eco?.kit);
   // No kit answers a tear (Jelly tears its arms on the Big Wall): the material does
   if (materialsOpen && (tone === "pop" || tone === "ko") && String(run?.why || "").startsWith("tear")) {
     line += " A firmer material holds together.";

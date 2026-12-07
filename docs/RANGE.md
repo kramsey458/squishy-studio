@@ -72,11 +72,22 @@ barrier, a target and foam.
   pad knocks Boop out in the barrel.
 - Both push Boop with a real moving surface. The launch load comes from the
   simulation.
-- **Gear, worn on Boop's body, two tiers each (dv):**
+- **Gear, worn on Boop's body, two tiers each (`server/range_progress.py`
+  KIT holds the numbers):**
   - Helmet: the head takes 1.6 times, then 2.4 times the load. It adds mass,
     so a tuck hits harder.
-  - Kneepads: the legs take 1.6 times, then 2.4 times.
-  - Chest pad: the torso and the pelvis take 1.6 times, then 2.4 times.
+  - Kneepads: the legs take 1.45 times, then 2.1 times.
+  - Chest pad: the torso and the pelvis take 1.43 times, then 2.4 times.
+- **A full charge is always too hard (2026-12-07).** The gear that a player
+  owns on a stage holds the launch of the cannon that the stage needs up to
+  about 0.95 of a full charge, not the full charge: the cannon's own push on
+  the hips or the legs knocks Boop out or pops a leg at a full pull, at every
+  angle. So the player calibrates the pull on every stage, and better gear
+  moves the limit up, never away.
+- **Open: the sling (2026-12-07).** At its speeds (14 to 26 m/s, long bands)
+  no contact and no launch reaches a limit, so a full sling pull still clears
+  stages 1 to 4. The two designs that fix it, measured, wait on a decision
+  (docs/worklog/opus-range.md section 15.3).
 
 ## 6. The measures
 
@@ -86,8 +97,9 @@ barrier, a target and foam.
 - **Crush of a part:** the mean elastic energy of the part for each kilogram,
   as a moving mean over 3 ticks (50 ms), so that a spike of one substep never
   kills. Over the limit on the head, the torso or the pelvis: a knock-out.
-  Over the limit on an arm or a leg: the limb pops. Bare limits (dv): head
-  85, torso 95, pelvis 95, legs 65, arms 55 J/kg, times the gear factor.
+  Over the limit on an arm or a leg: the limb pops. Bare limits (measured on
+  the stand-in, `server/range_levels.py` PART_LIMIT_JKG): head 40, torso 70,
+  pelvis 56, legs 26, arms 55 J/kg, times the gear factor.
 - **Tear of a limb:** the stretch ratio of a limb bone, held for 2 ticks.
   Over 1.70 for an arm or 1.75 times the kneepad factor for a leg (dv): the
   limb pops.
@@ -163,8 +175,20 @@ barrier, a target and foam.
    fails safely. The right launch clears over a measured band of pull (the
    target is 20 percent or more, the measured band is recorded). A launch
    that is too hard or has no armour gives a real knock-out or limb pop and
-   still pays. A scripted new player clears the six stages in about 7 to 10
-   minutes, with each buy at most 3 runs away and no gain from an old stage.
+   still pays. **A full pull always fails** (the owner's "too hard and he just
+   dies"): with the best launcher tier that a player can own on that stage
+   and the gear that the scripted player owns there, a full pull gives a
+   knock-out or a limb pop by a real contact (the launch load, the hit, or a
+   hard surface behind the goal) at the stage's angle, still pays, and clears
+   at no angle. **Aim counts:** at the right pull a stage clears over about
+   half of the aim range (-30 to 85 deg) or less; the measured aim band is
+   recorded. The max-gear player at the end of the track may clear old stages
+   with ease (the power growth). A scripted new player clears the six stages
+   in 23 runs or more, with each buy at most 3 runs away and no gain from an
+   old stage. **Its time:** 7 to 10 minutes at a measured human run time. The
+   script itself is faster than a person (it reads nothing and learns the
+   angle at once: 13 s a run against the design's 27 s), so its own minutes
+   are recorded, not judged (orchestrator, 2026-12-07).
 2. **Readability and comfort, automated.** 0 console errors. 60 frames a
    second on the stand-in. Boop 66 px tall or more in flight (his standing
    height at the camera's scale), 70 to 85 px standing at 720p. No text over
