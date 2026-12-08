@@ -108,7 +108,7 @@ Three full Mac GPU + balance iterations were run and every contact sheet inspect
    - Visually verified every release strip (`sheet_release_sling.png`, `sheet_release_cannon.png`): 1:1 pouch/plate contact on `f0` in both Side and 3/4 views, smooth one-motion launch stretch, clean 3D band whip, and clear Jelly-vs-Rubber silhouette difference.
 
 ### 3.6 Final Proof PNG Paths (128 individual PNGs + 11 labeled contact sheets)
-Root directory: `C:/Users/Kyler/.t3/userdata/providers/antigravity/f0c2c5383ab98cb67e593048a7ed5ac9e7d120465fb38e1787aa9d6caec2fcc7/antigravity-acp/brain/9afca592-f766-4499-8b3b-6a2e324ac573/scratch/out_final/seat_shots/`
+Root directory: `(session scratch)/out_final/seat_shots/`
 - Hero full game-view shots: `game_stage1_sling_rest.png`, `game_sling_jelly_live_drag.png`, `game_sling_jelly_rest.png`, `game_sling_jelly_full.png`, `game_sling_rubber_full.png`, `game_cannon_jelly_rest.png`, `game_cannon_jelly_full.png`, `game_cannon_rubber_full.png`.
 - Contact sheets (`sheets/`): `sheet_material_compare.png`, `sheet_release_sling.png`, `sheet_release_cannon.png`, `sheet_sling_jelly_side.png`, `sheet_sling_jelly_3q.png`, `sheet_sling_rubber_side.png`, `sheet_sling_rubber_3q.png`, `sheet_cannon_jelly_side.png`, `sheet_cannon_jelly_3q.png`, `sheet_cannon_rubber_side.png`, `sheet_cannon_rubber_3q.png`.
 
@@ -155,4 +155,4 @@ Merged `origin/main` (`a934afa`: 3rd art pass of `range_look`, launch layout/aim
   - Proof 2 with camera check (`tests/e2e/range_page_proof.py`, `1280x720` & `1920x1080`): **`PROOF 2: ok`** (`0` console/page errors, `60.0 fps`, `fov [22]`, `roll 0`, `distance_span_m 0.0`, `pan 0.0`, `shakes 0`, `accel_max 150.9`, `seat/frame/drags/boop_size/no_text/debris` all PASS).
   - Seat Proof (`tests/e2e/range_seat_proof.py`, `server`, `1920x1080`, all 4 materials): **`SEAT PROOF PASS`** — Sling drag errors `3.7–7.3 px` (tol `19.0`), bands `[1.0, 1.0]`, tip gap `0.0 px`; Cannon drag errors `1.6–6.1 px` (tol `14.6`), plate ok; zero-jump release.
   - Pull & Start-View Shots (`tests/e2e/range_pull_shots.py`, `1920x1080`, Rubber): **`PULL SHOTS PASS`** (all 6 start zooms `1.273–3.773`, full pull margins `>= 50.7 px`, zoom during aim & widest-zoom release ok).
-  - Dedicated `1920x1080` Metal GPU shots (entered through Room, non-default Rubber `preset=2`, `0` console/page errors, all 23 PNGs visually verified): `C:/Users/Kyler/.t3/userdata/providers/antigravity/f0c2c5383ab98cb67e593048a7ed5ac9e7d120465fb38e1787aa9d6caec2fcc7/antigravity-acp/brain/9afca592-f766-4499-8b3b-6a2e324ac573/scratch/out_merge2/merge_shots/`.
+  - Dedicated `1920x1080` Metal GPU shots (entered through Room, non-default Rubber `preset=2`, `0` console/page errors, all 23 PNGs visually verified): `(session scratch)/out_merge2/merge_shots/`.
