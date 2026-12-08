@@ -765,6 +765,7 @@ export class RangeView {
       }
     }
     this.clearFx();
+    this.look?.resetRun();
   }
 
   // ---------------------------------------------------------------------------
@@ -2074,7 +2075,7 @@ export class RangeView {
       }
       if (!on) this.koT = -1;
     }
-    this.look?.update(dt, com);
+    this.look?.update(dt, com, pos);
   }
 
   /** The view's frame now (from the page's camera): its centre x, width and height (m) and fov. */
