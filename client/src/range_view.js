@@ -43,6 +43,7 @@ import {
   warmth,
   whipAt,
 } from "./range_logic.js";
+import { createRangeLook } from "./range_look/index.js";
 
 const DEPTH = 1.0; // m: the depth of the rig's pieces across the lane
 const GROUND_BACK = 120;
@@ -198,6 +199,8 @@ export class RangeView {
     this._buildLaunchers();
     this._buildGear();
     this._buildFx();
+    // The look (client/src/range_look/): it dresses what this view builds and draws the world round it
+    this.look = createRangeLook(this);
   }
 
   // ---------------------------------------------------------------------------
@@ -376,6 +379,7 @@ export class RangeView {
       this.clearFx();
       this.freeBody();
     }
+    this.look?.setOn(on);
   }
 
   configure(hello) {
@@ -444,6 +448,7 @@ export class RangeView {
     this.sun.target.position.set(lx + 8, rigY, 0);
     this.clearFx();
     this.setGhost(null);
+    this.look?.setLevel(level);
   }
 
   _material(mat, opts = {}) {
@@ -1541,6 +1546,7 @@ export class RangeView {
       d.rest = 0;
       d.age = 0;
     });
+    this.look?.debris(it, slots, chunks.length, v);
   }
 
   clearFx() {
@@ -1676,6 +1682,7 @@ export class RangeView {
       }
       if (!on) this.koT = -1;
     }
+    this.look?.update(dt, com);
   }
 
   /** The view's frame now (from the page's camera): its centre x, width and height (m) and fov. */
