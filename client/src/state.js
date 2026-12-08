@@ -111,6 +111,9 @@ export class ClientState {
     this.interpAnchors = null;
     this.interpProps = [];
     this.interpMarkers = [];
+    this.interpDetachedLimbs = [];
+    /** @type {Map<string, Float32Array>} */
+    this._detachedBufs = new Map();
 
     this.snapshotsReceived = 0;
     this.lastSnapshotRecvMs = 0;
@@ -361,11 +364,24 @@ export class ClientState {
     const hasImpactEvent = Boolean(
       snap.events && snap.events.some((ev) => ev.type === 1 || ev.type === 11)
     );
-    // Copy pos & anchors out of the WebSocket buffer so they persist across ticks
+    // Copy pos, anchors, and any detached soft-body limb streams out of the WebSocket buffer
+    let copiedLimbs = null;
+    if (snap.detached_limbs && snap.detached_limbs.length > 0) {
+      copiedLimbs = snap.detached_limbs.map((dl) => ({
+        body: dl.body,
+        part: dl.part,
+        n_surf: dl.n_surf,
+        seam_end: [dl.seam_end[0], dl.seam_end[1], dl.seam_end[2]],
+        seam_axis: [dl.seam_axis[0], dl.seam_axis[1], dl.seam_axis[2]],
+        seam_radius: dl.seam_radius,
+        pos: new Float32Array(dl.pos),
+      }));
+    }
     const stored = {
       ...snap,
       pos: new Float32Array(snap.pos),
       anchors: new Float32Array(snap.anchors),
+      detached_limbs: copiedLimbs,
       recvMs,
       impactSnap: hasImpactEvent,
     };
@@ -498,6 +514,50 @@ export class ClientState {
       }
     }
 
+    // Detached soft-body limbs (matched by (body, part), zero-alloc buffer reuse)
+    this.interpDetachedLimbs.length = 0;
+    if (curr.detached_limbs && curr.detached_limbs.length > 0) {
+      const prevLimbMap =
+        prev && prev.detached_limbs && prev.detached_limbs.length > 0
+          ? new Map(prev.detached_limbs.map((l) => [`${l.body}:${l.part}`, l]))
+          : null;
+      for (const l1 of curr.detached_limbs) {
+        const key = `${l1.body}:${l1.part}`;
+        const l0 = prevLimbMap ? prevLimbMap.get(key) : null;
+        if (!l0 || l0.n_surf !== l1.n_surf || alpha >= 0.999) {
+          this.interpDetachedLimbs.push(l1);
+        } else {
+          const nF = l1.pos.length;
+          let buf = this._detachedBufs.get(key);
+          if (!buf || buf.length !== nF) {
+            buf = new Float32Array(nF);
+            this._detachedBufs.set(key, buf);
+          }
+          const p0 = l0.pos;
+          const p1 = l1.pos;
+          const inv = 1.0 - alpha;
+          for (let i = 0; i < nF; i++) buf[i] = p0[i] * inv + p1[i] * alpha;
+          const ax = l0.seam_axis[0] * inv + l1.seam_axis[0] * alpha;
+          const ay = l0.seam_axis[1] * inv + l1.seam_axis[1] * alpha;
+          const az = l0.seam_axis[2] * inv + l1.seam_axis[2] * alpha;
+          const al = Math.hypot(ax, ay, az) || 1;
+          this.interpDetachedLimbs.push({
+            body: l1.body,
+            part: l1.part,
+            n_surf: l1.n_surf,
+            seam_end: [
+              l0.seam_end[0] * inv + l1.seam_end[0] * alpha,
+              l0.seam_end[1] * inv + l1.seam_end[1] * alpha,
+              l0.seam_end[2] * inv + l1.seam_end[2] * alpha,
+            ],
+            seam_axis: [ax / al, ay / al, az / al],
+            seam_radius: l0.seam_radius * inv + l1.seam_radius * alpha,
+            pos: buf,
+          });
+        }
+      }
+    }
+
     this.drawnFrame = curr.frame;
 
     // Resolve latency probe entries drawn with curr as interpolation end (weight > 0)
@@ -533,6 +593,7 @@ export class ClientState {
       nAnchors: nA3 / 3,
       props: this.interpProps,
       markers: this.interpMarkers,
+      detachedLimbs: this.interpDetachedLimbs,
       gravity: curr.gravity,
       frameMs: curr.frame_ms,
       timeScale: curr.time_scale,

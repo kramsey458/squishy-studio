@@ -1801,6 +1801,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       hold: s.hold,
       glide: s.glide,
       inFlight: s.phase === "flight",
+      detachedLimbs: state.interpDetachedLimbs,
     });
     // The mark on Boop in a wider view, before the launch (BOOP_MARK)
     {

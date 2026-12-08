@@ -198,7 +198,7 @@ export class RangeLook {
   }
 
   /** Each frame while the Range shows (range_view.js update). */
-  update(dt, com, pos = null) {
+  update(dt, com, pos = null, detachedLimbs = null) {
     if (!this.on) return;
     const d = Math.min(0.1, Math.max(0, Number(dt) || 0));
     this.time += d;
@@ -218,7 +218,7 @@ export class RangeLook {
     const drawn = com ? this._drawnCentre(com) : null;
     this._boopAt = drawn;
     this.shade.update(drawn ? drawn[0] : NaN, drawn ? drawn[2] : NaN, this.rigs.tops, this.view.rigY);
-    this.hurt.update(d, pos, com);
+    this.hurt.update(d, pos, com, detachedLimbs);
     if (this.closeCam && com) {
       const c = this.closeCam;
       c.aspect = this.studio.camera.aspect;
