@@ -306,6 +306,42 @@ popup ater every level". One screen that the player opens himself
   the release does not change the scale. A cut (a new stage,
   Again, the overview, a launch from a moved planning view) hides under a
   0.12 s fade.
+- **The long courses: Boop is the star** (2026-12-08). The Brick Viaduct
+  and the Open Field are 165 m and endless. Before, the Viaduct opened 98 m
+  wide and the Field 67 m: Boop was a few pixels, and a hurt Boop at rest
+  was about 12 px. The rule stands: nothing zooms, shakes or rolls by
+  itself, and a zoom from the wheel is the player's. Now (`LONG` in
+  `range_logic.js`):
+  - *The start:* a long course opens at stage 1's start zoom at most
+    (`longFrames`): Boop is as large as on stage 1 (about 12.7 m wide at
+    1920x1080). The far goal shows on the course map in the top bar, by the
+    edge tabs, the pan and the wheel.
+  - *The flight:* the player's zoom stays. The floor stands 17 percent of
+    the height over the bottom (`longFlightHome`: no pull needs the room
+    under him in the flight). The lead grows with his speed: 0.07 m for each
+    m/s, at most 16 percent of the width (Boop at about 16 percent of the
+    width at 25 m/s), eased in over 0.5 s and out over 0.6 s, so the release
+    has no jerk. On a long course the edge guard lets the view catch up the
+    distance that it lost at the launch (`keep.catchUp`): before, Boop stayed
+    at 38 percent of the width. The short stages keep the full guard, which
+    stops a turn of the view at a rebound. The height follow uses his own
+    smoothed vertical acceleration (`gEff`, upward to 0.5 g at most) in
+    place of g: in the fan's lift the view held him at the top edge.
+  - *After the run:* when he is slower than 2.5 m/s, the view settles on him
+    in 1.2 s (`RestSettle`): his x in the middle of the width, his centre 38
+    percent of the height over the bottom, at the player's zoom. The path is
+    a minimum-jerk curve that goes on from the view's own place, speed and
+    acceleration and ends at rest on him (a spring came back 0.2 m). The
+    player's pan holds it; after the pan the settle starts again from where
+    the view is.
+  - *One distance:* a hurt run on a long course ends where the limp body
+    rests (at most 14 s after the break), not 1 s after it. The Field's bar
+    shows the flight's farthest point, and after the run the run's own
+    distance (the card's). The Field's best is set at the end of a whole run
+    only: a knocked-out or torn Boop sets none. The Field's window of
+    sections also slides after the run.
+  The six short stages keep their start zoom (the goal in view, 2026-12-07);
+  `tests/e2e/range_long_shots.py` play C shows stage 5 both ways.
 - **The flight camera is smooth by design** (2026-12-07). Two parts make it
   so on a slow page and a late server too. (1) *Boop's motion for the
   camera* (`BoopTrack` in client/src/range_logic.js): his place is his drawn

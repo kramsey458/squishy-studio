@@ -967,10 +967,16 @@ open (sky) and the right wall (§2.9 plane 3) is open while the Range is on.
           "pull_length_m": 0.45, "gear": {"range_gear_head": 1.6, "range_gear_legs": 1.0, "range_gear_body": 1.0},
           "limits": {"head": 64.0, ...}, "tear_limits": {"leg_l": 3.0, ...}},
   "broken": ["door"], "met": ["door"], "best_goal": {"s1/door": 1031.6},
-  "run": {"id": 4, "launcher": "sling"},
+  "run": {"id": 4, "launcher": "sling", "hurt": false},
   "last_run": {...}
 }
 ```
+
+- `run.hurt`: a part gave out in this run (a knock-out or a pop). On a long
+  course (`course`) the run then goes on until the limp body rests, at most
+  14 s (`server/range_flight.py` `LONG_FAIL_END_S`); the page's bar gives no
+  best for it. `field_best_m` (the Open Field) is set at the end of a whole
+  run only: a hurt run never sets it.
 
 - `phase`: `off` (the sandbox), `room` (Boop stands at the launcher; a run
   starts at `range_launch`), `flight` (a run is on; `run` is present) or

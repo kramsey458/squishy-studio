@@ -138,3 +138,65 @@ def test_open_field_streams_sections_and_stays_sound_at_1km() -> None:
     assert vmax < 0.05, vmax
     assert vol_ratio > 0.98, vol_ratio
     assert int(np.count_nonzero(vols < 0.0)) == 0
+
+
+def test_open_field_hurt_run_ends_at_rest_sets_no_best_and_the_window_follows_in_the_tally() -> None:
+    """2026-12-08: a knocked-out run ended 1 s after the break (28 m) while the limp body flew on to
+    88 m and the bar counted on; it also set "Best 28 m". Now the run ends where he rests (one
+    distance for the bar and the card), sets no best, and the Field's window slides after the run."""
+    r = _Rig()
+    assert r.cmd("range_level", {"course": "field", "launcher": "cannon"}).ok
+    rw = r.rw
+    a = math.radians(26.0)
+    assert r.cmd("range_launch", {"dir": [math.cos(a), math.sin(a)], "pull": 0.9, "launcher": "cannon"}).ok
+    r.step(45)
+    assert rw.phase == "flight" and rw.run is not None
+    # A knock-out in the air (the head gives out), as _body_tick sets it
+    run = rw.run
+    run.gave.append(0)
+    run.gave_how[0] = "crush"
+    run.gave_share[0] = 1.2
+    run.gave_when[0] = "flight"
+    run.fail_s = 0.0
+    run.ko = True
+    rw.limp = True
+    t_break = run.time_s
+    assert rw.scene()["run"]["hurt"] is True
+    x0 = float(rw.launch_point()[0])
+    for _ in range(int(16.0 * 60)):
+        r.step(1)
+        if rw.phase != "flight":
+            break
+    assert rw.phase == "tally"
+    last = rw.last_run
+    assert last["result"] in ("ko", "pop"), last["result"]
+    dist = float(last["measures"]["distance_m"])
+    # The run went on past the old end (1 s after the break) unless he rested sooner, and it ended
+    # at rest or at the cap
+    held = float(last["time_s"]) - t_break
+    assert held <= rf.LONG_FAIL_END_S + 0.05, held
+    # One truth: he lies near the run's distance and stays there
+    x_end = float(rw._com[0]) - x0
+    assert dist >= x_end - 2e-3 and dist - x_end < 3.0, (dist, x_end)
+    r.step(60)
+    assert abs((float(rw._com[0]) - x0) - x_end) < 2.0
+    # A hurt run sets no best
+    assert rw.field_best_m == 0.0
+    assert rw.scene()["field_best_m"] == 0.0
+    # The window slides after the run too (a body that moves on in the tally never leaves it)
+    sec0 = rw._field_sec
+    r.body.pos[:, 0] += 250.0
+    r.step(3)
+    assert rw._field_sec > sec0 + 1, (sec0, rw._field_sec)
+    # A whole run sets the best when it ends: its own distance, the card's
+    assert r.cmd("range_again", {}).ok
+    r.step(10)
+    b = math.radians(30.0)
+    assert r.cmd("range_launch", {"dir": [math.cos(b), math.sin(b)], "pull": 0.35, "launcher": "cannon"}).ok
+    for _ in range(int(40.0 * 60)):
+        r.step(1)
+        if rw.phase == "tally":
+            break
+    last = rw.last_run
+    assert last["result"] == "field", last["result"]
+    assert abs(rw.field_best_m - float(last["measures"]["distance_m"])) < 2e-3

@@ -58,7 +58,12 @@ LONG_CLEAR_SPEED_MPS = 4.0
 LONG_CLEAR_HOLD_S = 0.35
 LONG_STALL_S = 1.5
 LONG_STALL_WALL_S = 0.65
-LONG_FAIL_END_S = 1.0
+# A hurt run on a long course ends when the limp body rests (LONG_REST_*), and at the latest this
+# long after the break. So the run's distance is where he came to rest: the bar, the card and the
+# record give one number, and the Field's window slides under him while he flies on. (2026-12-08:
+# it was 1.0 s; the run ended at 28 m while the limp body flew on to 88 m.) The page's card waits
+# as long at most (client/src/range_look/hurt.js HURT.cardLastS).
+LONG_FAIL_END_S = 14.0
 LONG_TURF_BRAKE_SPEED_MPS = 4.5
 LONG_TURF_BRAKE_RATE = 4.2  # 1/s extra grounded drag below 4.5 m/s so landings finish briskly
 FIELD_RUN_MAX_S = 120.0

@@ -70,6 +70,11 @@ import {
   groundUnder,
   TRACK,
   wallBoxes,
+  LONG,
+  RestSettle,
+  isLongRow,
+  longFlightHome,
+  longFrames,
 } from "./range_logic.js";
 
 const FOV = 22; // a long lens: the rig reads as a side view, with little perspective on its depth
@@ -212,6 +217,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const cam = new ScrollCamera();
   const camTarget = new ScrollTarget();
   const track = new BoopTrack(); // the flight camera's estimate of Boop's motion (fed with each snapshot)
+  const settle = new RestSettle(); // a long course: the view settles on Boop after the run
   const plan = new PlanView(); // the planning view before a launch (only the player moves it)
   const look = new LookPan(); // the look after the run (range_pan.js; only the player moves it)
   const sound = new RangeSound(audio);
@@ -227,6 +233,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     freeKit: false,
     glide: 0,
     fieldBestM: 0,
+    runHurt: false, // SCENE.range.run.hurt: a part gave out in this run
     levelsOpen: 1,
     launcher: "sling",
     launchers: ["sling"],
@@ -500,7 +507,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (!row) return null;
     if (key !== s.framesKey) {
       s.framesKey = key;
-      s.frames = stageFrames(row, s.rigX, rigY(), s.hello?.view_m || [10, 5.625], aspect(), s.topFrac || 0);
+      const vm = s.hello?.view_m || [10, 5.625];
+      s.frames = stageFrames(row, s.rigX, rigY(), vm, aspect(), s.topFrac || 0);
+      // A long course opens at stage 1's zoom at most (range_logic LONG): Boop is the star
+      if (isLongRow(row)) {
+        const ref = s.hello?.levels?.[0];
+        longFrames(s.frames, ref ? stageFrames(ref, s.rigX, rigY(), vm, aspect(), s.topFrac || 0) : null);
+      }
     }
     return s.frames;
   }
@@ -695,8 +708,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     }
     if (s.phase === "flight" || s.phase === "tally") {
       // The flight keeps the width that the player chose (the release does not change the scale)
-      const home = homeNow(f);
-      if (Math.abs(cam.w - home.w) > 1e-6 || Math.abs(cam.h - home.h) > 1e-6) cam.cut(home);
+      const home0 = homeNow(f);
+      if (Math.abs(cam.w - home0.w) > 1e-6 || Math.abs(cam.h - home0.h) > 1e-6) cam.cut(home0);
+      // A long course: the floor low on the page and a lead of a share of the width (range_logic LONG)
+      const home = f.long ? longFlightHome(home0, f.box) : home0;
+      camTarget.leadCfg = f.long ? LONG : null;
       // The side scroll (docs/RANGE.md section 8): Boop at about a third of the width with a lead,
       // the height followed only when he would leave the frame; never a shake, roll or zoom
       // The solid pieces ahead brace the scroll (he meets a wall with room behind him for a rebound)
@@ -706,23 +722,39 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const air = s.com[1] > groundUnder(s.com[0], s.com[1], f.box, walls) + FOLLOW.airM;
       const e = track.frame(dt, s.com, air);
       const g = track.gScreen;
-      const t = camTarget.update([e.x, e.y], [e.vx, e.vy], dt, home, f.box, walls, g);
+      let t = camTarget.update([e.x, e.y], [e.vx, e.vy], dt, home, f.box, walls, g);
+      let minCy = home.floorCy; // the floor frame: the lowest the view goes
       // After the run the player's own look holds the follow (range_pan.js) until it is back
       const [lx, ly] = s.phase === "tally" ? panDir() : [0, 0];
       if (lx || ly) {
         look.setBase(cam.frame);
-        look.keys(lx, ly, dt, f.box, home.floorCy);
+        look.keys(lx, ly, dt, f.box, home0.floorCy);
       }
-      if (look.active) cam.cut(look.step(dt));
-      else cam.step(t, dt, {
-        x: e.x,
-        y: e.y,
-        vx: e.vx,
-        vy: e.vy,
-        ay: air ? -g : 0,
-        floorY: f.box.y0 + 0.08,
-        minCy: home.floorCy, // the floor frame: the lowest the view goes
-      });
+      // A long course, after the run: the view settles on Boop at rest, in the middle of the page, at
+      // the player's zoom (range_logic RestSettle: a path of its own, then it stays on him)
+      const settling = f.long && s.phase === "tally" && !look.active && (settle.on || Math.hypot(e.vx, e.vy) < LONG.settleMps);
+      if (look.active) {
+        cam.cut(look.step(dt));
+        settle.reset(); // after the look, a new settle from where the view is
+      } else if (settling && !settle.done) {
+        cam.place(settle.update(e, cam, dt, home.h));
+      } else {
+        if (settling) {
+          const p = settle.update(e, cam, dt, home.h);
+          t = { x: p.cx, y: p.cy, vx: 0, vy: 0, ay: 0 };
+          minCy = Math.min(minCy, p.cy);
+        }
+        cam.step(t, dt, {
+          x: e.x,
+          y: e.y,
+          vx: e.vx,
+          vy: e.vy,
+          ay: air ? -(f.long ? camTarget.gEff : g) : 0, // a long course: his own fall (a fan holds him up)
+          floorY: f.box.y0 + 0.08,
+          minCy,
+          catchUp: Boolean(f.long), // the view catches up the launch's lag (range_logic keepAxis)
+        });
+      }
     } else if (s.phase === "room") {
       // The planning view: where the player put it (the play view until they move it)
       plan.setStage(f);
@@ -827,6 +859,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.kit = r.kit || s.kit;
     s.broken = r.broken || [];
     s.met = r.met || [];
+    s.runHurt = Boolean(r.run?.hurt);
     s.bestGoal = r.best_goal || {};
     if (r.surf_part) view.setSurfParts(r.surf_part); // the HELLO came before the server had loaded Boop
     if (Number.isFinite(r.rig_x)) s.rigX = r.rig_x;
@@ -939,6 +972,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       view.release(fl.angleDeg, fl.pull, fl.launcher);
       flightUi.onFlightStart();
       camTarget.reset(s.com);
+      settle.reset();
       track.reset(s.com);
       // His launch speed now: the camera moves with him from the release (a late first tick)
       if (s.fired && s.fired.speed > 0) {
@@ -1130,8 +1164,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const m = cardNow();
     card.dataset.tone = m.tone;
     if (s.freeKit) {
+      // One truth: the run's distance is where he came to rest, and a hurt run sets no best
       const dist = Math.round(Number(s.lastRun?.measures?.distance_m) || 0);
-      const best = Math.round(Math.max(dist, s.fieldBestM || 0));
+      const hurt = m.tone === "ko" || m.tone === "pop";
+      const best = Math.round(hurt ? s.fieldBestM || 0 : Math.max(dist, s.fieldBestM || 0));
       if (s.lastRun?.result === "field") {
         cardLine.textContent = `Flew ${dist} m! Best: ${best} m.`;
       } else if (s.course === "field" && (m.tone === "ko" || m.tone === "pop")) {
@@ -1239,10 +1275,20 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       kit: s.kit,
       glide: s.glide,
       courseRow: s.course ? row : null,
-      distM: s.phase === "room" ? 0 : Math.max(0, s.com[0] - s.rigX),
       bestM: s.fieldBestM,
+      ...barTruth(),
     });
     layout();
+  }
+
+  /** The Field's bar: the run's own distance after the run, and whether this run is hurt (no best). */
+  function barTruth() {
+    const ended = s.phase === "tally" && s.lastRun;
+    const res = ended ? s.lastRun.result : "";
+    return {
+      lastDistM: ended ? Number(s.lastRun?.measures?.distance_m) : NaN,
+      hurt: ended ? res === "ko" || res === "pop" : s.runHurt,
+    };
   }
 
   function renderDrawer() {
@@ -1818,6 +1864,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         phase: s.phase,
         broken: s.broken,
         bestM: s.fieldBestM,
+        ...barTruth(),
       });
     }
     updateGoalSign();
@@ -2027,6 +2074,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         },
         camAccel: [cam.ax, cam.ay],
         camVel: [cam.vx, cam.vy],
+        settle: { on: settle.on, done: settle.done }, // a long course: the view's settle on Boop after the run
+        runHurt: s.runHurt,
+        bar: flightUi.distPill.hidden ? null : { now: flightUi.distNow.textContent, best: flightUi.distBest.textContent },
         goalSign: goalEl.classList.contains("on") ? { ...(s.goalSign || {}) } : null,
         boopPx: boopHeightPx(),
         boopScalePx: boopScalePx(),

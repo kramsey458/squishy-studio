@@ -2467,3 +2467,108 @@ action column took half of the row): fixed before the M6 run.
 
 Blocked 2.9 min before rng-shop1 and 2.8 min before rng-shop2 (other
 sessions' jobs). Jobs ran 6.0 and 0.5 min.
+
+## 27. The long courses: Boop is the star (2026-12-08)
+
+The order (from the orchestrator, after real-GPU pictures of the live build): the framing of the
+Brick Viaduct and the Open Field is the biggest visible fault. The Viaduct opened 98 m wide and the
+Field 67 m (Boop a few pixels inside the ring); the result card showed about 80 m (a hurt Boop at
+rest was about 12 px); the flight was as wide. Three faults in the flight code: (a) the bar counted
+on to 88 m while the card said 28 m, and a knocked-out run set "Best 28 m"; (b) the Field's window
+slid only in the flight; (c) the card frame (see above). The rule stands: no zoom, shake or roll
+that the player did not cause. docs/RANGE.md ("The long courses: Boop is the star") has the design.
+
+### 27.1 The server (the three faults)
+
+- `server/range_flight.py` `LONG_FAIL_END_S`: 1.0 s to 14.0 s. A hurt run on a long course ends
+  when the limp body rests (`LONG_REST_*`), at most 14 s after the break. The run's distance is then
+  where he lies: the bar, the card and the record give one number.
+- `server/range_world.py`:
+  - the tick's Field window: it slides in `flight` and `tally`;
+  - `tick_end`: the live update of `field_best_m` is gone (it kept the distance at the break:
+    the "Best 28 m");
+  - `_finish_run`: the Field's best is set at the end of a whole run only (`not run.gave`);
+  - `scene`: `run.hurt` (a part gave out in this run).
+
+### 27.2 The client
+
+- `client/src/range_logic.js`:
+  - `LONG`, `isLongRow`, `longFrames` (the start zoom at most stage 1's), `longFlightHome` (the
+    flight's floor 17 percent of the height over the bottom);
+  - `ScrollTarget.leadCfg` (the long lead: 0.07 m per m/s, at most 16 percent of the width, eased),
+    and its height on a long course takes his own smoothed vertical acceleration (`gEff`): in the
+    Viaduct's fan the view trailed him by g / omega^2 and he rode the top edge;
+  - `RestSettle` and `quinticTo`: the settle on Boop after the run (a minimum-jerk path from the
+    view's own place, speed and acceleration; a spring version came back 0.2 m);
+  - `keepAxis` `toGo` and `ScrollCamera.step` `keep.catchUp` (long courses only): the edge guard took
+    the follow's catch-up command as held for 0.6 s and capped it, so the 2.3 m that the view lost at
+    the launch never came back (Boop stayed at 38 percent of the width). On the short stages the
+    cap stays: there it holds the view from a turn at a rebound (two real-flight checks found
+    turns when it was off);
+  - `ScrollCamera.place` (the settle's path).
+- `client/src/range_mode.js`: `frames` (`longFrames` with stage 1's frames), `updateCamera` (the
+  long home, the lead rule, the settle in the tally, `catchUp`, his own fall for the keep),
+  `settle.reset` at the launch, `s.runHurt` from the scene, `renderCard` (the Field's best: none
+  for a hurt run), `barTruth` for the bar, and `getState` (`settle`, `runHurt`, `bar`).
+- `client/src/range_flight_ui.js`: `fieldBar` (one truth: the flight's farthest point, after the
+  run the run's own distance; no best from a hurt run) and `runMax`.
+
+### 27.3 The proofs
+
+- tests/e2e/test_range_logic.mjs: three new tests (the long start, floor, lead, launch catch-up
+  and updraft; the settle; the bar). tests/server/test_range_flight.py: a hurt Field run ends at
+  rest, sets no best, the window slides in the tally, and a whole run sets its own distance.
+- tests/e2e/range_long_shots.py (new; Mac step `long` in tests/tools_mac/jobs/range_owed.py): the
+  pictures of the order through the Room entry. The Field's swoop rule runs in the page each frame
+  (Space as key events): from Python it came 30 to 50 ms late (256 m against 433 m on the PC). If no
+  try passes 500 m, a real run is moved ahead to 470 m in its flight by `test_place`, and the facts
+  say `placed`. The rest pictures wait for the visible card (the hurt look holds it at opacity 0,
+  class `rg-wait`, until he lies still).
+
+### 27.4 The results
+
+- Logic tests 67/67. tests/server/test_range_flight.py with tests/server/test_range.py: 40/40.
+- tests/server/range_flight_proof.py on the PC: ALL FLIGHT PROOFS: PASS (the flight table, the
+  Viaduct with the cannon and the sling, the Open Field with best 730.6 m and its 1.5 km soundness,
+  the determinism after Again).
+- Proof 2 (range_page_proof.py, 1280x720 and 1920x1080) on the PC: ok, zero console errors. On the
+  Mac M6: 3/3.
+- range_long_shots.py, real GPU at 1920x1080 through the Room entry, zero console errors:
+  - PC (RTX 4080 SUPER, D3D11), final run: all checks pass. The Viaduct and the Field open 12.734 m
+    wide, the same as stage 1 (Boop 60.2 px against 60.3 px; before 98 m and 67 m). The full pull
+    fits. In the flight at 20 m, Boop is at 0.24 of the width while the view moves at 24 m/s, at the
+    same zoom. The fan glide keeps him under the top edge. At rest with the card, Boop is in the
+    middle of the width at about 60 px: a knocked-out Boop on the boards (KO, "wear a helmet") and
+    one on the fan's cushion (KO, "wear a chest pad"). The Field: a real run to 601 m (no move), the
+    frame at 515 m (bar "515 m Best 515 m", Boop 62 px with the wings at 0.23 of the width), and the
+    card "Flew 601 m! Best: 601 m." with the bar "601 m Best 601 m" (the best before was 247 m).
+  - Mac M6 (Python poll, Rubber 0.82): all checks pass, a real 515 m frame, the run ended KO at
+    595 m with the bar 595 m and the card "(595 m, Best 0 m)": one truth, and no best from a KO.
+- I read each picture myself (PC pc-long2, pc-long4, pc-long6; Mac rng-long1).
+
+### 27.5 Failures and open findings
+
+- The Field's 500 m on the PC: the earlier PC runs did not pass 500 m (Python poll 256 m, the
+  in-page rule with Rubber 433 m, Gummy 218 to 335 m, the server rule at 0.85 knocked him out at
+  117 m four times). The final PC run reached 601 m with the server rule at 0.85 (Gummy). The run
+  is a lottery of the swoop timing: the `test_place` move stays in the script as the last way to a
+  500 m frame, and the facts then say `placed`.
+- Mac, the Field's end at 595 m: Boop was not in the picture. He probably lay inside the blue skip
+  cushion (the PC's 601 m picture shows him on top of one). This is a look or sim finding for the
+  sessions that own the cushion and the injuries, not a camera fault: the view was on his place.
+- In the page the Viaduct's scripted runs often end KO (the 0.80 run with the fan, and all the
+  bare-armour runs). The server proof's skill runs clear in the band 0.70 to 0.85. The full pull
+  (1.00) knocks him out at the launch (crush_launch), with the cannon and the sling.
+
+### 27.6 The six short stages
+
+Stage 5 opens 37.7 m wide (Boop 20.4 px). At stage 1's zoom (12.7 m) he is 60.3 px, three times
+larger, but the pad and the shutter go off the page. My judgement: a closer start helps (a cap near
+2.0 in zoom keeps the goal near the edge and doubles Boop), but it changes the 2026-12-07 rule "the
+goal in view", so it is the owner's choice. Not applied. Both pictures: pc-long2 and rng-long1,
+`s5_start` and `s5_closer`.
+
+### 27.7 Lab time
+
+Mac M6 (step `long` and proof 2): blocked 4 s, ran 462 s. The PC ran five picture runs, proof 2
+and the flight proof (427 s) while two other sessions ran: no timing number from these runs counts.
