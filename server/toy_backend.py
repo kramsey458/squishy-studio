@@ -146,10 +146,11 @@ BAT_OMEGA_SAFETY = 160.0  # rad/s, the bat's swing (the old cap was 18 rad/s)
 # a wall at 120 m/s). A tet below -5 % of its rest volume for HEAL_AFTER_S with
 # no break is pulled toward its rest shape, rotated to fit, by HEAL_RATE of the
 # gap at each check (every HEAL_CHECK_S). Nailed vertices are left alone.
-HEAL_AFTER_S = 0.20
-HEAL_RATE = 0.60
+HEAL_AFTER_S = 0.70
+HEAL_RATE = 0.25
 HEAL_CHECK_S = 0.10
 HEAL_INVERTED_REL = -0.05
+HEAL_MAX_STEP_M = 0.012
 
 # Anatomical bone half-cone limits (deg) relative to parent cluster rotation:
 # 0:neck, 1:upper_torso->belly, 2:belly->pelvis, 3/5:shoulders, 4/6:elbows, 7/8:hips
@@ -158,9 +159,11 @@ _BONE_CONE_DEG = np.array([115.0, 115.0, 115.0, 145.0, 150.0, 145.0, 150.0, 145.
 _BONE_CONE_COS = np.cos(np.deg2rad(_BONE_CONE_DEG)).astype(np.float32)
 _BONE_CONE_SIN = np.sin(np.deg2rad(_BONE_CONE_DEG)).astype(np.float32)
 
-# Quiet rest velocity deadband: damps tiny idle floor micro-jitter without sticking to pokes/throws
-REST_DEADBAND_SPEED = 0.03  # m/s
-REST_DEADBAND_HOLD_S = 0.25  # s of quiet support before deadband engages
+# Quiet rest velocity deadband: damps tiny idle floor micro-jitter only when truly idle and
+# releases immediately on any outside input, contact change, grab, or velocity wake-up.
+REST_DEADBAND_SPEED = 0.012  # m/s max vertex speed
+REST_DEADBAND_HOLD_S = 0.35  # s of quiet support before deadband engages
+REST_WAKE_JUMP = 0.006  # m/s vertex speed jump that immediately wakes a resting body
 
 # Material preset dynamics parameters — designed from physical wobble frequency,
 # exact 10%-envelope ring time (2.0 / 1.0 / 0.6 / 0.2 s), Poisson bulge coupling,
@@ -925,7 +928,8 @@ class _SoftBody:
     # Height of the surface under the feet: the room floor, or the top of a placed piece (server/room_build.py)
     support_y: float = 0.0
     rest_sleep_s: float = 0.0
-    inv_fold_s: float = 0.0
+    sleep_vmax: float = 0.0
+    prev_contact_pairs: int = 0
 
 
 @dataclass(slots=True)
@@ -4333,10 +4337,16 @@ class ToyBackend(PhysicsBackend):
                 entry[6] = pf
 
     def _heal_stuck_tets(self, body: _SoftBody, asset: _BoopAsset, elapsed: float) -> int:
-        """Ease the tets that stay inside out back toward their rest shape. Returns how many."""
-        # Voluntary fetal curl (Play Room) or active flight tuck (Range) intentionally creases the skin
-        if body.mood.curl_level > 0.25 or (self._range.on and self._range.tuck > 0.25):
-            body.inv_fold_s = 0.0
+        """Ease only locally stuck inside-out tets gently toward rest without disturbing velocity or spin."""
+        # Never fire while grabbed, pinned, curled, or actively tucked in flight
+        is_grabbed = self._grab is not None and self._grab.body_id == body.body_id
+        has_pin = any(pin.body_id == body.body_id for pin in self._pins.values())
+        if (
+            is_grabbed
+            or has_pin
+            or body.mood.curl_level > 0.25
+            or (self._range.on and self._range.tuck > 0.25)
+        ):
             stuck_c = self._tet_stuck.get(body.body_id)
             if stuck_c is not None:
                 stuck_c[:] = 0.0
@@ -4355,91 +4365,25 @@ class ToyBackend(PhysicsBackend):
             self._tet_stuck[body.body_id] = stuck
         rel = _tet_signed_volumes(body.pos, asset.tets) / self._tet_rest_vols
         inv = rel < np.float32(HEAL_INVERTED_REL)
-        n_inv_now = int(np.count_nonzero(inv))
-        if n_inv_now > 64 or (n_inv_now > 0 and body.core_speed < 0.15):
-            body.inv_fold_s += float(elapsed)
-        else:
-            body.inv_fold_s = 0.0
         np.add(stuck, np.float32(elapsed), out=stuck, where=inv)
-        np.maximum(np.float32(0.0), stuck - np.float32(elapsed), out=stuck, where=~inv)
+        stuck[~inv] = np.float32(0.0)
         ids = np.flatnonzero(stuck >= np.float32(HEAL_AFTER_S))
-        fold_wait = (0.25 if self._range.on else 0.45) if n_inv_now > 64 else 0.60
-        if len(ids) == 0 and body.inv_fold_s < fold_wait:
-            return 0
-        # A nail holds its region where it is: while any nail pins this body, skip aggressive
-        # unfolding so hanging/stretched limbs stay calm and never fight the nails.
-        has_pin = any(pin.body_id == body.body_id for pin in self._pins.values())
-        if has_pin:
-            body.inv_fold_s = 0.0
+        if len(ids) == 0:
             return 0
         pinned = np.zeros(len(body.pos), dtype=bool)
-        prop_touching = False
         if self._props:
             for prop in self._props.values():
                 r_p = prop.bounding_radius() + 0.04
                 d_p = body.pos - prop.pos[None, :]
                 near_p = np.einsum("ij,ij->i", d_p, d_p) < np.float32(r_p * r_p)
                 if np.any(near_p):
-                    prop_touching = True
                     pinned |= near_p
         if pinned.any():
             pinned[asset.tets[pinned[asset.tets].any(axis=1)].ravel()] = True
         tets = asset.tets
         box_lo, box_hi = self._range.contact_box(self._room_min, self._room_max)
-        # Coherent whole-body Kabsch unfolding when a large fold (>64 tets) persists for >=fold_wait
-        # (e.g. a 40 m/s wall crash), or when a settled body (core_speed < 0.15) keeps any crease
-        # for >=0.60 s: unfolds cleanly in one 3x3 SVD (<0.3 ms) with zero boundary shear.
-        if (not prop_touching) and body.inv_fold_s >= fold_wait and (n_inv_now > 64 or (n_inv_now > 0 and body.core_speed < 0.15)):
-            active_ids = np.flatnonzero(inv)
-            inv_verts = np.unique(tets[active_ids].ravel()).astype(np.int64)
-            inv_mask = np.zeros(len(body.pos), dtype=bool)
-            inv_mask[inv_verts] = True
-            w_fit = asset.vert_mass.astype(np.float64) * np.where(inv_mask, 0.15, 1.0)
-            w_sum = max(1e-9, float(w_fit.sum()))
-            p64 = body.pos.astype(np.float64)
-            q64 = asset.tet_verts.astype(np.float64)
-            pc = (p64 * w_fit[:, None]).sum(axis=0) / w_sum
-            qc = (q64 * w_fit[:, None]).sum(axis=0) / w_sum
-            u, _s, vt = np.linalg.svd(((p64 - pc) * w_fit[:, None]).T @ (q64 - qc))
-            if np.linalg.det(u @ vt) < 0.0:
-                u[:, 2] *= -1.0
-            R_fit = (u @ vt).astype(np.float64)
-            full_rel = (q64 - qc) @ R_fit.T
-            pc_safe = pc.copy()
-            for ax in range(3):
-                lo_a, hi_a = float(box_lo[ax]), float(box_hi[ax])
-                tmin = pc_safe[ax] + float(full_rel[:, ax].min())
-                tmax = pc_safe[ax] + float(full_rel[:, ax].max())
-                if tmin < lo_a:
-                    pc_safe[ax] += lo_a - tmin
-                elif tmax > hi_a:
-                    pc_safe[ax] -= tmax - hi_a
-            pos_rigid = pc_safe + full_rel
-            base_rate = np.full(len(body.pos), 0.98, dtype=np.float64)
-            base_rate[pinned] = 0.0
-            moved = np.flatnonzero(base_rate > 1e-3)
-            if len(moved) == 0:
-                return 0
-            new_pos = p64[moved] + (pos_rigid[moved] - p64[moved]) * base_rate[moved, None]
-            body.pos[moved] = np.clip(new_pos.astype(np.float32), box_lo[None, :], box_hi[None, :])
-            # Sync cluster_centers to the unfolded mesh so _step_soft_body's finite-difference
-            # cluster velocity (centers - prev_centers)/dt does not inject fake spin!
-            x_ref = body.pos[0]
-            body.cluster_centers = (
-                asset.Wm_norm_T[: asset.n_part_clusters] @ (body.pos - x_ref[None, :]) + x_ref[None, :]
-            ).astype(np.float32)
-            v_mean = (asset.Wm_norm_T[-1] @ body.vel).astype(np.float32)
-            if pc_safe[1] > pc[1] + 0.005:
-                v_mean[1] = np.float32(0.0)
-            damp = (1.0 - 0.90 * base_rate[moved]).astype(np.float32)
-            body.vel[moved] = v_mean[None, :] + (body.vel[moved] - v_mean[None, :]) * damp[:, None]
-            body.wave_vel *= np.float32(0.10)
-            body.inv_fold_s = 0.0
-            stuck[active_ids] = 0.0
-            return int(len(active_ids))
-        # Local 1-ring Kabsch for small creases or early transient inversions (preserves poses & dents).
-        # Weight healthy neighbors higher than inverted vertices so a folded ear/limb tip aligns to
-        # the right-side-out body instead of fitting to its own flipped 1-ring.
+        # Local 1-ring Kabsch ONLY: weight healthy neighbors higher than inverted vertices so a
+        # folded crease aligns to the right-side-out body, capped per step with zero velocity/spin wipe.
         inv_vert = np.zeros(len(body.pos), dtype=bool)
         inv_vert[tets[inv].ravel()] = True
         acc = np.zeros((len(body.pos), 3), dtype=np.float64)
@@ -4495,32 +4439,33 @@ class ToyBackend(PhysicsBackend):
                     target[:, ax] += lo_a - tmin
                 elif tmax > hi_a:
                     target[:, ax] -= tmax - hi_a
-            rate_t = min(0.96, 0.85 + max(0.0, float(stuck[int(tid)]) - HEAL_AFTER_S) * 1.5)
-            w_acc = np.where(np.isin(ring, core), 1.0, 0.30)
-            np.add.at(acc, ring, (target - p) * (rate_t * w_acc)[:, None])
+            w_acc = np.where(np.isin(ring, core), 1.0, 0.25)
+            np.add.at(acc, ring, (target - p) * (HEAL_RATE * w_acc)[:, None])
             np.add.at(cnt, ring, w_acc)
         moved = np.flatnonzero(cnt > 0.0)
         if len(moved) == 0:
             return 0
-        new_pos = body.pos[moved] + (acc[moved] / cnt[moved, None]).astype(np.float32)
+        delta = (acc[moved] / cnt[moved, None]).astype(np.float32)
+        d_len = np.linalg.norm(delta, axis=1)
+        over = d_len > np.float32(HEAL_MAX_STEP_M)
+        if np.any(over):
+            delta[over] *= (np.float32(HEAL_MAX_STEP_M) / d_len[over])[:, None]
+        new_pos = body.pos[moved] + delta
         body.pos[moved] = np.clip(new_pos, box_lo[None, :], box_hi[None, :])
         x_ref = body.pos[0]
         body.cluster_centers = (
             asset.Wm_norm_T[: asset.n_part_clusters] @ (body.pos - x_ref[None, :]) + x_ref[None, :]
         ).astype(np.float32)
-        if body.core_speed < 0.30:
-            v_mean = (asset.Wm_norm_T[-1] @ body.vel).astype(np.float32)
-            body.vel[moved] = v_mean[None, :] + (body.vel[moved] - v_mean[None, :]) * np.float32(0.35)
         # If plastic creep is holding an inverted crease on a settled body, ease only the affected cluster's plastic_F
-        if body.plastic_active and body.core_speed < 0.5 and len(ids) <= 32:
+        if body.plastic_active and body.core_speed < 0.35 and len(ids) <= 32:
             inv_v = np.unique(tets[ids].ravel()).astype(np.int64)
             cl_inv = (asset.W_part[inv_v] > 0.35).any(axis=0)
             if np.any(cl_inv):
                 ci = np.flatnonzero(cl_inv)
-                body.plastic_F[ci] += (asset.eye_parts[ci] - body.plastic_F[ci]) * np.float32(0.55)
+                body.plastic_F[ci] += (asset.eye_parts[ci] - body.plastic_F[ci]) * np.float32(0.25)
                 body.plastic_F[asset.n_part_clusters] += (
                     asset.eye_parts[asset.n_part_clusters] - body.plastic_F[asset.n_part_clusters]
-                ) * np.float32(0.30)
+                ) * np.float32(0.15)
         return int(len(ids))
 
     def _step_props(
@@ -5455,9 +5400,8 @@ class ToyBackend(PhysicsBackend):
             restit, fric = self._range.surface_params(restit, fric, cx_b)
         r_min = self._room_min
         r_max = self._room_max
-        # Generous reach + substep travel so a fast body never bypasses room containment
-        step_pad = max(abs(float(v_g[0])), abs(float(v_g[1])), abs(float(v_g[2]))) * dt
-        reach = (0.95 if (grabbed or self._pins) else 0.58) + step_pad
+        # Generous reach so even a violently stretched / shaken limb never bypasses room containment
+        reach = 0.95 if (grabbed or self._pins) else 0.58
         glue_updated = False
 
         room_planes = (
@@ -5484,7 +5428,6 @@ class ToyBackend(PhysicsBackend):
             if grav_mag > 1e-3 and float(up_vec[axis] * sign) > 0.5:
                 if np.any(asset.support_vert_mask[hit_idx]):
                     touching_support = True
-            pen_all = np.maximum(np.float32(0.0), (np.float32(coord) - pos[hit_idx, axis]) * np.float32(sign))
             pos[hit_idx, axis] = coord
 
             vn_in = vel[hit_idx, axis] * sign
@@ -5496,17 +5439,6 @@ class ToyBackend(PhysicsBackend):
                 new_vn = np.where(bounce_mask, rel_v * restit, 0.0)
                 dv_n_all = rel_v + new_vn
                 vel[c_idx, axis] = sign * new_vn
-                # Swept TOI rebound: active for all real bounces in Range (compensates flight split cap = 2),
-                # and for fast hits (>18 m/s) in Play Room so gentle Play Room bounces stay unchanged.
-                toi_thresh = 0.30 if self._range.on else 18.0
-                if float(rel_v.max()) > toi_thresh:
-                    t_rem = np.minimum(dt32, pen_all[closing] / np.maximum(np.float32(1e-5), rel_v))
-                    rebound_d = np.where(
-                        rel_v > np.float32(toi_thresh),
-                        np.minimum(np.float32(0.25), new_vn * t_rem),
-                        np.float32(0.0),
-                    )
-                    pos[c_idx, axis] = np.float32(coord) + np.float32(sign) * rebound_d
 
                 # Excite traveling cluster wave ONLY on real impacts (> 1.4 m/s), using hit subset!
                 max_rv = float(rel_v.max())
@@ -5626,14 +5558,29 @@ class ToyBackend(PhysicsBackend):
         core_vel = asset.Wm_norm_T[1] @ vel
         body.core_vel = core_vel.astype(np.float32, copy=True)
         body.core_speed = float(np.linalg.norm(core_vel))
-        # Quiet rest velocity deadband: settles residual idle sway/creep without affecting pokes/throws
+        # Quiet rest velocity deadband: settles tiny idle floor micro-jitter only when truly idle,
+        # never while outside input, contact change, or grab is present, and releases immediately.
         m_b = body.mood
+        recent_input = (sim_time - self._last_external_action_time) < REST_DEADBAND_HOLD_S
+        contact_changed = abs(contact_pairs - body.prev_contact_pairs) > 8
+        vmax_now = float(np.max(np.abs(vel)))
+        woke_up = (
+            body.rest_sleep_s >= REST_DEADBAND_HOLD_S
+            and vmax_now > body.sleep_vmax + REST_WAKE_JUMP
+        )
+        v_cap = 0.030 if self._range.on else REST_DEADBAND_SPEED
+        core_cap = 0.008 if self._range.on else 0.005
         quiet_rest = (
             touching_support
             and (not grabbed)
             and (not self._pins)
             and (not self._emitters)
-            and body.core_speed < REST_DEADBAND_SPEED
+            and (not recent_input)
+            and (not contact_changed)
+            and (not woke_up)
+            and body.core_speed < core_cap
+            and vmax_now < v_cap
+            and err_max < 0.012
             and body.dazed_timer <= 0.0
             and m_b.stun_timer <= 0.0
             and m_b.reflex_mode == "idle"
@@ -5646,15 +5593,19 @@ class ToyBackend(PhysicsBackend):
         )
         if quiet_rest:
             body.rest_sleep_s = min(1.0, body.rest_sleep_s + dt)
-            if body.rest_sleep_s >= REST_DEADBAND_HOLD_S and err_max < 0.015:
-                if float(np.max(np.abs(vel))) < 0.05:
-                    vel *= np.float32(math.exp(-60.0 * dt))
-                    vel[np.abs(vel) < np.float32(0.002)] = np.float32(0.0)
-                    core_vel = asset.Wm_norm_T[1] @ vel
-                    body.core_vel = core_vel.astype(np.float32, copy=True)
-                    body.core_speed = float(np.linalg.norm(core_vel))
+            if body.rest_sleep_s >= REST_DEADBAND_HOLD_S:
+                vel *= np.float32(math.exp(-40.0 * dt))
+                vel[np.abs(vel) < np.float32(0.001)] = np.float32(0.0)
+                core_vel = asset.Wm_norm_T[1] @ vel
+                body.core_vel = core_vel.astype(np.float32, copy=True)
+                body.core_speed = float(np.linalg.norm(core_vel))
+                body.sleep_vmax = float(np.max(np.abs(vel)))
+            else:
+                body.sleep_vmax = vmax_now
         else:
             body.rest_sleep_s = 0.0
+            body.sleep_vmax = 0.0
+        body.prev_contact_pairs = contact_pairs
         return contact_pairs
 
     def _collide_body_prop(

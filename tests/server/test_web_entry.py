@@ -299,6 +299,35 @@ def test_packed_round_trip() -> None:
     assert code == 0 and blob == b""
 
 
+def test_jsnull_tick_across_range_exit_and_reset() -> None:
+    """Pyodide maps JS null to JsNull (not None, raises TypeError on float())."""
+    class _JsNull:
+        def __bool__(self) -> bool:
+            return False
+
+    js_null = _JsNull()
+    s = WebSession(REPO_ROOT, seed=1)
+    s.connect()
+    s.initialize()
+    seq = 1
+    for cmd_payload in (
+        {"cmd": "range", "on": True},
+        {"cmd": "range", "on": False},
+        {"cmd": "range", "on": True},
+        {"cmd": "reset"},
+    ):
+        seq += 1
+        frames, code = s.receive(pack_command(CommandMsg(seq=seq, payload=cmd_payload)))
+        assert code is None, (cmd_payload, code)
+        for _ in range(3):
+            blob = s.tick_packed(js_null, js_null)  # type: ignore[arg-type]
+            assert isinstance(blob, bytes)
+            assert s.phase == "ready"
+            assert s.can_tick()
+    assert isinstance(s.tick(js_null, js_null), list)  # type: ignore[arg-type]
+    assert s.phase == "ready"
+
+
 # ---------------------------------------------------------------------------
 # Build script
 # ---------------------------------------------------------------------------

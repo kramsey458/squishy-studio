@@ -110,9 +110,8 @@ ROLLBACK_SPEED_MPS = 80.0  # a vertex faster than this is a runaway (rollback ca
 SPIN_KEEP_RADS = 14.0  # the spin of the whole body that the damping keeps (the room lifted it to 100)
 SPLIT_STEP_M = 0.03  # a fast body near a surface moves at most this far per substep
 SPLIT_FROM_MPS = 21.0  # below this speed (15 m/s x 1.4, the old vertex clamp) nothing changes
-SPLIT_MAX = 2  # cap in flight (swept TOI handles floor/plates/pieces without 7x substeps)
-SPLIT_LAUNCH_MAX = 5  # higher split only during the brief launch stroke/rebound (<= 0.15 s)
-SPLIT_LAUNCH_S = 0.15
+SPLIT_MAX = 8  # launch stroke and thin rig pieces keep full split so loads/forces stay exact
+SPLIT_FLOOR_MAX = 2  # open floor/wall/bouncer flight cap (half-spaces + swept bouncer top)
 
 # Steering of a spread Boop (a flying squirrel's reflex): a couple from the air, bounded by
 # q * S * c * Cm_max. Boop steers with its spread limbs; the panels above give the forces.
@@ -1308,7 +1307,6 @@ class RangeWorld:
             side_idx = idx[~from_top]
             if len(top_idx):
                 support = True
-                pen_top = np.maximum(np.float32(0.0), np.float32(top) - pos[top_idx, 1])
                 pos[top_idx, 1] = top
                 vn = vel[top_idx, 1]
                 closing = vn < 0.0
@@ -1317,8 +1315,6 @@ class RangeWorld:
                     rel_v = -vn[closing]
                     new_vn = np.where(rel_v > 0.30, rel_v * b["restitution"], 0.0)
                     vel[c_idx, 1] = new_vn
-                    t_rem = np.minimum(dt32, pen_top[closing] / np.maximum(np.float32(1e-5), rel_v))
-                    pos[c_idx, 1] = np.float32(top) + np.minimum(np.float32(0.25), new_vn * t_rem)
                     imp = asset.vert_mass[c_idx] * (rel_v + new_vn)
                     total = float(imp.sum())
                     if total > 1e-6:
@@ -1420,7 +1416,8 @@ class RangeWorld:
         reach = vmax * dt * 5.0 * 2.0 + 0.05  # two ticks of travel
         lo = body.pos.min(axis=0)
         hi = body.pos.max(axis=0)
-        near = self._piston is not None or self.pieces.near_body(body.pos, body.vel, dt * 10.0)
+        near_pieces = self._piston is not None or self.pieces.near_body(body.pos, body.vel, dt * 10.0)
+        near = near_pieces
         if not near and vmax >= SPLIT_FROM_MPS:
             near = float(lo[1]) - float(self.room_min[1]) < reach or float(lo[0]) - float(self.room_min[0]) < reach
             if not near:
@@ -1435,8 +1432,7 @@ class RangeWorld:
         if not near:
             return 1
         n = int(math.ceil(vmax * dt / SPLIT_STEP_M))
-        in_launch = self._piston is not None or (self.run is not None and self.run.time_s < SPLIT_LAUNCH_S)
-        cap = SPLIT_LAUNCH_MAX if in_launch else SPLIT_MAX
+        cap = SPLIT_MAX if near_pieces else SPLIT_FLOOR_MAX
         n = max(1, min(cap, n))
         self.last_split = max(self.last_split, n)
         self.max_split = max(self.max_split, n)
@@ -1866,6 +1862,8 @@ class RangeWorld:
         for slot in [s for s, p in tb._pins.items() if p.body_id == 0]:
             tb._pins.pop(slot, None)
         tb._healthy_ring.clear()
+        tb._tet_stuck.pop(0, None)
+        tb._heal_clock = 0.0
         tb._vattr_dirty = True
         tb._scene_dirty = True
         self.spread = 0.0

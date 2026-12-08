@@ -327,12 +327,15 @@ function reportPerf(now) {
   const simNow = session ? Number(session.sim_time) : perf.simTimeStart;
   const simDelta = Math.max(0, simNow - perf.simTimeStart);
   const rangeOn = Boolean(session && session.range_active);
-  const tier = rangeOn ? ADAPT_TIERS[0] : currentTier();
+  const tier = currentTier();
+  const effectiveHz = rangeOn
+    ? Math.min(tickHz, Math.round(1000 / Math.max(1000 / tickHz, ewmaCostMs)))
+    : tier.hz;
   self.postMessage({
     t: "perf",
     tick_hz: tickHz,
-    effective_tick_hz: rangeOn ? tickHz : tier.hz,
-    adapt_tier: rangeOn ? 0 : adaptTier,
+    effective_tick_hz: effectiveHz,
+    adapt_tier: adaptTier,
     ticks_per_s: n / seconds,
     realtime_ratio: simDelta / seconds,
     sim_time: simNow,
@@ -361,8 +364,10 @@ function tickOnce() {
 
   let packed;
   try {
+    // In Range, omit wall_dt/max_substeps (undefined -> Python None, never JS null/JsNull)
+    // so every machine runs the exact same fixed 1/60 s step.
     packed = rangeOn
-      ? session.tick_packed(null, null)
+      ? session.tick_packed(undefined, undefined)
       : session.tick_packed(wallDt, tier.maxSubsteps);
   } catch (err) {
     console.error("[preview worker] tick failed:", err);
@@ -378,7 +383,7 @@ function tickOnce() {
   }
   const t1 = performance.now();
   const cost = t1 - t0;
-  if (!rangeOn) updateAdaptTier(cost);
+  updateAdaptTier(cost);
 
   perf.ticks += 1;
   perf.costSum += cost;
