@@ -81,8 +81,11 @@ class Goal:
     pid: int
     key: str
     kind: str
-    need_n: float
+    need_n: float  # the force that it needs now (N): the whole need less the carried damage
     x1: float = 0.0  # world x of the far side of the piece (a launch that ends past it went over)
+    need_base: float = 0.0  # the whole need (N), with no carried damage
+    carry: float = 0.0  # carried damage of the failed tries before this run (share of need_base)
+    marks: list = field(default_factory=list)  # the cracks of those tries: [t (m), share, side]
     met: bool = False
     broken: bool = False
     best_n: float = 0.0  # the hardest hit of the run (N)
@@ -100,7 +103,14 @@ class Goal:
     broken_pc: Any = None
     damaged_now: bool = False
 
+    def set_carry(self, carry: float, marks: list | None = None) -> None:
+        """The damage that the barrier keeps from the failed tries (server/range_hit.py)."""
+        self.carry = max(0.0, min(rhit.CARRY_MAX, float(carry)))
+        self.marks = [list(m) for m in (marks or [])]
+        self.need_n = rhit.need_with_carry(self.need_base, self.carry)
+
     def reset(self) -> None:
+        """A fresh run. The carried damage stays (set_carry)."""
         self.met = False
         self.broken = False
         self.best_n = 0.0
@@ -221,12 +231,40 @@ class RangeRig:
             self.keys[pc.pid] = key
             if pc.kind in GOAL_KINDS:
                 need = float((pc.params or {}).get("need_n", 0.0))
-                self._goals[pc.pid] = Goal(pc.pid, key, pc.kind, need, x1=pc.x1)
+                self._goals[pc.pid] = Goal(pc.pid, key, pc.kind, need, x1=pc.x1, need_base=need)
             elif pc.kind == "foam":
                 self._foam.append(pc.pid)
 
+    def set_damage(self, damage: dict[str, dict[str, Any]] | None) -> None:
+        """The carried damage of this stage's barriers: {piece key: {"carry", "marks"}}. A barrier
+        with no entry is whole. A target carries none."""
+        dmg = damage or {}
+        for g in self._goals.values():
+            row = dmg.get(g.key) if g.kind == "barrier" else None
+            if row:
+                g.set_carry(float(row.get("carry", 0.0)), row.get("marks"))
+            else:
+                g.set_carry(0.0)
+
+    def tries_json(self, cleared: bool) -> list[dict[str, Any]]:
+        """What each barrier took in the run that just ended, for the player's progress
+        (RangeProgress.note_damage): the hardest hit, and the crack that it left."""
+        out: list[dict[str, Any]] = []
+        for g in self.goals():
+            if g.kind != "barrier":
+                continue
+            item: dict[str, Any] = {"key": g.key, "force_n": float(g.best_n), "need_base": float(g.need_base)}
+            if g.broken and not cleared:
+                # It broke, but the run failed: it stands again, as cracked as a barrier can be
+                item["mark"] = [round(float(g.damage_t), 3), 0.99, float(g.damage_side)]
+                item["force_n"] = max(item["force_n"], float(g.need_base))
+            elif not g.broken and g.damage_share >= rhit.CRACK_MIN_SHARE:
+                item["mark"] = [round(float(g.damage_t), 3), round(float(g.damage_share), 3), float(g.damage_side)]
+            out.append(item)
+        return out
+
     def reset(self) -> None:
-        """A fresh run: every barrier stands again, every goal forgets."""
+        """A fresh run: every barrier stands again, every goal forgets. The carried damage stays."""
         for g in self._goals.values():
             g.reset()
         if self.space is not None:
@@ -251,16 +289,31 @@ class RangeRig:
         return out
 
     def damage_json(self) -> dict[str, dict[str, Any]]:
-        """Current near-miss barrier damage map keyed by barrier key (empty when intact or broken)."""
+        """The damage of each barrier, by its key (none for a whole or a broken barrier).
+
+        ``share``, ``t``, ``side``: the crack of this run's hardest hit (share 0: none yet).
+        ``carry``: the damage of the failed tries before this run (a share of ``need_base``),
+        ``marks``: their cracks ([t, share, side] each), ``need_n``: the force that it needs now.
+        """
         out: dict[str, dict[str, Any]] = {}
         for g in self._goals.values():
-            if g.kind == "barrier" and not g.broken and g.damage_share >= rhit.CRACK_MIN_SHARE:
-                out[g.key] = {
-                    "pid": int(g.pid),
-                    "share": round(float(g.damage_share), 3),
-                    "t": round(float(g.damage_t), 3),
-                    "side": float(g.damage_side),
-                }
+            if g.kind != "barrier" or g.broken:
+                continue
+            live = g.damage_share >= rhit.CRACK_MIN_SHARE
+            if not live and g.carry <= 0.0 and not g.marks:
+                continue
+            item: dict[str, Any] = {
+                "pid": int(g.pid),
+                "share": round(float(g.damage_share), 3) if live else 0.0,
+                "t": round(float(g.damage_t), 3),
+                "side": float(g.damage_side),
+            }
+            if g.carry > 0.0 or g.marks:
+                item["carry"] = round(float(g.carry), 4)
+                item["marks"] = [list(m) for m in g.marks]
+                item["need_n"] = round(float(g.need_n), 1)
+                item["need_base"] = round(float(g.need_base), 1)
+            out[g.key] = item
         return out
 
     def to_json(self) -> list[dict[str, Any]]:
@@ -408,6 +461,9 @@ class RangeRig:
                 float(com[2]),
             )
             g.broken_pc = pc
+            side_v = (float(com[0]) - pc.x) * pc.nx + (float(com[1]) - pc.y) * pc.ny
+            g.damage_t = float(t_hit)
+            g.damage_side = -1.0 if side_v >= 0.0 else 1.0
             slab_kg = float((pc.params or {}).get("slab_mass_kg", 0.0))
             if slab_kg > 0.0:
                 mass = float(asset.vert_mass.sum())
@@ -454,6 +510,8 @@ def foam_shell(tb: Any, body: Any, asset: Any, dt: float, impact_acc: Any, space
     px = pos[:, 0]
     xlo = float(px.min())
     xhi = float(px.max())
+    ylo: float | None = None
+    yhi = 0.0
     pairs = 0
     for pid in foam:
         pc = space.pieces.get(pid)
@@ -465,6 +523,12 @@ def foam_shell(tb: Any, body: Any, asset: Any, dt: float, impact_acc: Any, space
         if xhi < pc.x - ex or xlo > pc.x + ex:
             continue
         ey = abs(pc.uy) * pc.hl + reach
+        if ylo is None:
+            py = pos[:, 1]
+            ylo = float(py.min())
+            yhi = float(py.max())
+        if yhi < pc.y - ey - 1e-3 or ylo > pc.y + ey + 1e-3:
+            continue  # no vertex passes the filter below (1 mm for float32 rounding)
         cand = np.nonzero((np.abs(px - pc.x) < ex) & (np.abs(pos[:, 1] - pc.y) < ey))[0]
         if len(cand) == 0:
             continue

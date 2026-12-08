@@ -20,6 +20,7 @@
  * writes text over the play space.
  */
 
+import { TOY_ICONS } from "./range_look/ui_icons.js";
 import { TOY_FALLBACK, toyAt, toySpot, trayModel } from "./toybox_logic.js";
 
 const CSS = `
@@ -40,6 +41,8 @@ const CSS = `
 .tb-tile.held{background:var(--rg-ink,#2b211c);color:var(--rg-chalk,#fff4dc)}
 .tb-tile.packed{box-shadow:inset 0 0 0 2px var(--rg-go,#3f9d62)}
 .tb-tile:disabled{opacity:.42;cursor:default}
+.tb-tile.shop svg{filter:grayscale(.7);opacity:.6}
+.tb-tile.shop .tb-left{padding:2px 6px;border-radius:999px;background:var(--rg-ink,#2b211c);color:var(--rg-gold,#f6b93b);font-size:11px}
 .tb-tile svg{width:52px;height:38px}
 .tb-name{font-weight:800;font-size:13px}
 .tb-does{font-weight:600;font-size:11px;color:var(--rg-dim,#78685a)}
@@ -48,29 +51,8 @@ const CSS = `
 .tb-tray.drop{box-shadow:0 0 0 3px var(--rg-gold,#f6b93b),var(--rg-shadow,0 10px 30px rgba(0,0,0,.3))}
 `;
 
-// The toys' marks in the tray: the same shapes and colours as on the course (blue lifts, orange
-// bounces, the foam's pink is soft)
-export const TOY_ICONS = {
-  fan: `<svg viewBox="0 0 52 38"><rect x="6" y="30" width="40" height="5" rx="2" fill="#343c47"/><rect x="4" y="33" width="44" height="3" rx="1.5" fill="#4aa3ea"/>
-    <g fill="none" stroke="#4aa3ea" stroke-width="3" stroke-linecap="round"><path d="M16 27c-3-5 3-9 0-15"/><path d="M26 27c-3-5 3-9 0-17"/><path d="M36 27c-3-5 3-9 0-15"/></g>
-    <g fill="#4aa3ea"><path d="M12 13l4-6 4 6z"/><path d="M22 11l4-6 4 6z"/><path d="M32 13l4-6 4 6z"/></g></svg>`,
-  pad: `<svg viewBox="0 0 52 38"><path d="M8 34h34V31L8 17z" fill="#7d5230"/><path d="M7 15l37 15v4L7 19z" fill="#f47a1c"/>
-    <g fill="none" stroke="#f47a1c" stroke-width="3" stroke-linecap="round"><path d="M28 18l8-12"/></g><path d="M31 6l8-2-1 8z" fill="#f47a1c"/></svg>`,
-  mattress: `<svg viewBox="0 0 52 38"><rect x="3" y="31" width="46" height="4" rx="2" fill="#2b3038"/><rect x="5" y="17" width="20" height="15" rx="5" fill="#dba9bb"/>
-    <rect x="27" y="17" width="20" height="15" rx="5" fill="#dba9bb"/><path d="M24 6c0 5 0 6 0 9" stroke="#78685a" stroke-width="2.5" stroke-linecap="round"/>
-    <path d="M19 9l5 6 5-6" fill="none" stroke="#78685a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-  spring: `<svg viewBox="0 0 52 38"><rect x="6" y="32" width="40" height="4" rx="2" fill="#2b3038"/>
-    <path d="M13 31l8-3-8-3 8-3-8-3 8-3M31 31l8-3-8-3 8-3-8-3 8-3" fill="none" stroke="#596675" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-    <rect x="7" y="11" width="38" height="5" rx="2" fill="#596675"/><rect x="9" y="8" width="34" height="4" rx="2" fill="#f47a1c"/>
-    <path d="M26 6V1M23 3.5l3-3 3 3" fill="none" stroke="#f47a1c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-  balloons: `<svg viewBox="0 0 52 38"><g fill="none" stroke="#9a917c" stroke-width="1.4"><path d="M26 37L17 20M26 37V17M26 37l9-17"/></g>
-    <ellipse cx="17" cy="13" rx="7" ry="8.5" fill="#4aa3ea"/><ellipse cx="35" cy="13" rx="7" ry="8.5" fill="#2f6076"/>
-    <ellipse cx="26" cy="9" rx="7.5" ry="9" fill="#7fb1c2"/><ellipse cx="23.5" cy="5.5" rx="2" ry="3" fill="#fff" opacity=".5"/></svg>`,
-  rocket: `<svg viewBox="0 0 52 38"><path d="M14 29l-6 5 2-8z" fill="#596675"/><path d="M14 29l8 1-3 6z" fill="#596675"/>
-    <rect x="13" y="10" width="11" height="26" rx="3" transform="rotate(45 26 19)" fill="#e4dcc6"/>
-    <path d="M36 5l9-3-3 9z" fill="#9c4a36"/><path d="M31 13l5 5" stroke="#9c4a36" stroke-width="3"/>
-    <path d="M12 30l-7 7M15 33l-5 5" stroke="#ffa13a" stroke-width="3" stroke-linecap="round"/></svg>`,
-};
+// The toys' marks live with the Range's other pictures (client/src/range_look/ui_icons.js)
+export { TOY_ICONS };
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -169,14 +151,23 @@ export class ToyBox {
       b.type = "button";
       b.id = `btn-toy-${t.key}`;
       b.dataset.toy = t.key;
-      b.disabled = !t.ok && !(this.held?.toy === t.key);
+      b.disabled = !t.ok && !t.shop && !(this.held?.toy === t.key);
       if (this.held?.toy === t.key && this.held.id == null) b.classList.add("held");
       if (t.packed) b.classList.add("packed");
+      if (t.shop) {
+        b.classList.add("shop");
+        b.title = `${t.name}: in the Shop`;
+      }
       const icon = el("span");
       icon.innerHTML = TOY_ICONS[t.key] || "";
-      b.append(icon, el("span", "tb-name", t.name), el("span", "tb-does", t.does), el("span", "tb-left", `×${t.left}`));
+      b.append(icon, el("span", "tb-name", t.name), el("span", "tb-does", t.does), el("span", "tb-left", t.shop ? "Shop" : `×${t.left}`));
       b.addEventListener("click", (ev) => {
         ev.stopPropagation();
+        if (t.shop) {
+          if (this.held) this.cancel();
+          this.ctx.openShop?.(t.key); // none owned: its shelf in the Shop
+          return;
+        }
         this.pick(t.key);
       });
       this.tiles.append(b);

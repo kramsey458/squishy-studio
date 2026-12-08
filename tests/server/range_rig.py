@@ -25,13 +25,15 @@ TICK_S = 1.0 / 60.0
 
 
 class StageRig:
-    def __init__(self, seed: int = 7, preset: int = 0) -> None:
+    def __init__(self, seed: int = 7, preset: int = 0, carry: bool = False) -> None:
+        """``carry``: False (the default here) makes each launch start on whole barriers, so a
+        sweep measures the stage's own window. True keeps the damage of failed tries, as the game."""
         self.p = Player(make_core(seed=seed))
         self.rw = self.p.core.backend._range
         if preset:
             self.p.command({"cmd": "set_preset", "preset": int(preset)})
         self.p.command({"cmd": "range", "on": True})
-        self.p.command({"cmd": "range_kit", "open": 6})
+        self.p.command({"cmd": "range_kit", "open": 6, "carry": bool(carry)})
         self.p.wait(0.2)
 
     def stage(self, index: int, kit: dict[str, int] | None = None) -> None:

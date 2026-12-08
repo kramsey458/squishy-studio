@@ -49,8 +49,28 @@ uses what a soft body has and a rigid ball has not:
   price, and "You can buy it" or the money still to go), and "Again" or
   "Next". The next launch is ready in 2 s or less. The card has no buy
   buttons: the player buys in the shop (section 7, "The shop").
-- The same launch gives the same result: `range_again` resets the air tick,
-  the barrier accumulators and puts Boop in one exact rest pose.
+- The same launch on the same barrier gives the same result: `range_again`
+  resets the air tick, the barrier accumulators and puts Boop in one exact
+  rest pose.
+- **Barriers keep their damage (2026-12-08).** A failed try leaves its crack
+  on the barrier for the next tries of that stage, and the cracks grow with
+  the measured force. The kept damage lowers the force that the barrier
+  needs. The rules (`server/range_hit.py`, design values):
+  - a hit under 45 % of the need leaves no crack and keeps nothing, so
+    repetition alone never breaks a barrier that the player's gear cannot
+    nearly break;
+  - a hit that cracks the barrier keeps 0.35 times its share of the whole
+    need: a hit at 90 % breaks the barrier on the next equal try, a hit at
+    50 % on the fourth;
+  - kept damage counts for 70 % of the whole need at most;
+  - a clear makes the stage whole: a new visit starts with no damage;
+  - a barrier that broke in a run that failed (a knock-out after the
+    break) stands again with the full step of damage;
+  - the save keeps it with the player's progress.
+  The cracks are the read-out: one crack for each kept try (six at most),
+  and all of them grow while the barrier gets weaker. The barrier's bar
+  shows the kept damage as its first part (dark red, hatched), and the hit
+  of this run fills on from there. A target (the bell) keeps no damage.
 
 ## 4. The six stages
 
@@ -84,8 +104,8 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   Its pouch holds Boop upright by his chest (the torso only), and the band
   lets go like a spring, so the load on his chest grows with the square of
   the pull. An over-pull knocks him out through his chest.
-- **Spring Cannon, the flat breacher** (free after stage 2): 18, 26, 34 m/s
-  over a stroke of 0.30 m, head first along the barrel. Aimed from -30 to
+- **Spring Cannon, the flat breacher** (free after stage 2): 18, 26, 34, and
+  37 m/s for the Comet Coil (2026-12-08), over a stroke of 0.30 m, head first along the barrel. Aimed from -30 to
   45 deg. Its piston pushes his trunk (the chest and the hips). An
   overcharge crushes his hips or his legs.
 - Neither one is the better one: only the sling lobs above 45 deg (over
@@ -93,12 +113,16 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   head first (stages 4 to 6).
 - Both push Boop with a real moving surface. The launch load comes from the
   simulation.
-- **Gear, worn on Boop's body, two tiers each (`server/range_progress.py`
+- **Gear, worn on Boop's body, three tiers each (`server/range_progress.py`
   KIT holds the numbers):**
-  - Helmet: the head takes 1.6 times, then 2.4 times the load. It adds mass,
-    so a tuck hits harder.
-  - Kneepads: the legs take 1.45 times, then 2.1 times.
-  - Chest pad: the torso and the pelvis take 1.43 times, then 2.4 times.
+  - Helmet: the head takes 1.6 times, then 2.4 times, then 3.2 times the
+    load. It adds mass, so a tuck hits harder.
+  - Kneepads: the legs take 1.45 times, then 2.1 times, then 2.8 times.
+  - Chest pad: the torso and the pelvis take 1.43 times, then 2.4 times,
+    then 3.2 times.
+  - There is no fourth gear tier (2026-12-08). The third tier takes the
+    hardest launch that his body can take: above 39 m/s an arm tears, and
+    no gear is on his arms. A fourth tier would show nothing in the next run.
 - **A full pull is always too hard (2026-12-07).** The gear that a player
   owns on a stage holds the launch that the stage needs, not a full pull:
   the launcher's own push knocks Boop out or pops a leg at a full pull of
@@ -132,12 +156,20 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
 
 | Stage | Test Pay rate | First clear | Repeat clear |
 |---|---|---|---|
-| 1 | $10 | $50 | $5 |
+| 1 | $12 | $50 | $5 |
 | 2 | $16 | $80 | $8 |
 | 3 | $26 | $130 | $14 |
 | 4 | $42 | $210 | $22 |
 | 5 | $66 | $330 | $35 |
 | 6 | $100 | $500 | $55 |
+| 7, the Brick Viaduct | $140 | $600 | $70 |
+
+The Open Field has no goal. It pays for what the flight measured
+(`server/range_flight.py`, the Field's `pay`): the distance in bands ($0.28
+for each metre to 100 m, $0.15 to 300 m, $0.12 to 700 m, then $0.08) and the
+airtime in bands ($0.50 for each second to 30 s, then $0.25). The first metres
+pay most: a short hop pays, and a long chain does not flood the shop. A flight
+that ends in a knock-out or a lost limb pays half.
 
 - A failed run on a stage that is not cleared pays the rate times the share
   of the goal reached (0.25 to 1.0). A knock-out and a limb pop pay the same.
@@ -154,15 +186,45 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   shows the money still to go, not a cheaper buy for another part. A weak
   run's launcher comes first only when the wallet holds its price (else the
   next buy would be more than 3 runs away).
-- Two rules that a script checks: the next buy is never more than 3 runs
-  away, and a failed try on the newest stage always pays more than a repeat
-  of an old one.
-- The ten buys, in price order: Helmet 1 $15, Kneepads 1 $55, Sling 2
-  $60, Chest pad 1 $80, Cannon 2 $115, Kneepads 2 $145, Helmet 2 $150,
-  Sling 3 $210, Chest pad 2 $240, Cannon 3 $290. (The draft had Helmet 1
-  $30, Kneepads 1 $45 and Kneepads 2 $190: two gaps of 4 runs to a buy.
-  Kneepads 2 went from $180 to $145 with the launcher decision: the player
-  clears stage 1 sooner and reached stage 5 $5 short of it.)
+- The long courses are in the economy (2026-12-08). They use the player's
+  own kit and they pay. The Open Field opens with the clear of stage 2 (the
+  free Spring Cannon comes then): its row comes to the Stages list, and the
+  card of that clear names it ("New in Stages: the Open Field."). The Brick
+  Viaduct is stage 7: it opens with the clear of stage 6. Before that the
+  server refuses them. The Glide Suit acts on the long courses only: the six
+  short stages keep the flight that their windows were measured with.
+- The card's offer names a buy that the next run shows: the answer to the
+  failure, then the kit that the stage to play was built for (its
+  `tests["kit"]`), then the cheapest. After a run on a short stage the card
+  does not offer wings. A stage can name rows that the card does not offer
+  while it is the stage to play (`offer_skip`): stage 2 names the Sling,
+  because a stronger band flies over its skylight at the pull that cleared
+  before. The Shop still sells it.
+- The price ladder (18 buys, `server/range_progress.py` `KIT`): Hard Hat $12,
+  Thick Band $45, Foam Pads $60, Heavy Coil $115, Puffy Vest $125, Giant Band
+  $175, Crash Helmet $250, Spring Guards $290, Stunt Armor $345, Paper Wings
+  $355, Super Coil $375, Long Band $450, Stunt Glider $480, Comet Coil $520,
+  Comet Wing $620, and three dream items: Dome Helmet $850, Piston Guards
+  $900, Shell Armor $950. (2026-12-08, part 3: the Comet Coil and the Comet
+  Wing are new. The Stunt Glider was $760 and the dream items were $1000 to
+  $1100: a larger sample of Field flights gave a lower pay for each run at
+  the end of the track, so these prices came down to keep the rules below.
+  Part 4: eight items of the track cost 4 % more, because the medals of the
+  goal ladders now pay a part of the track.)
+- Four rules that a simulated player proves
+  (`tests/server/test_range_economy.py`, the model is
+  `tests/server/range_economy.py`): a first-time player buys the first item
+  after 1 or 2 runs. On the track a player buys an item each 1.7 to 2.9 runs
+  (a run pays 35 % to 60 % of the next useful item). No item needs more than
+  5 runs of saving, except the three dream items at 6 to 8 runs. A player
+  with no skill growth clears all seven stages by buying. One more rule from
+  before: a failed try on the newest stage always pays more than a repeat of
+  an old one.
+- The simulated player's table for the average player, 2026-12-08: 19 runs to
+  the clear of the Viaduct with 11 buys, then the Field to the last buy at
+  run 51. The scripted new player on the real sim
+  (`tests/server/range_proof.py --part player`): six stages in 17 runs with
+  8 buys, the first one after run 1. `python tests/server/range_economy.py --persona average` prints it.
 
 ### The shop (2026-12-08)
 
@@ -171,15 +233,32 @@ popup ater every level". One screen that the player opens himself
 (`client/src/range_shop.js`):
 
 - Two ways in: the "Shop" button in the top bar (before a launch and after a
-  run; a green dot when a buy is in reach), and the Shop offer on the run
+  run; a gold dot when the wallet holds the price of an item), and the Shop offer on the run
   card (it opens the shop on the offered item). Escape, "Close" or a press
   outside the panel closes it. The run card stays under it.
-- All items in view by class: Launchers, Body gear, Flight gear (empty until
-  a flight item exists). Each item shows its tiers, each tier with its name,
-  what it changes in plain words ("22 m/s at a full pull: 22% faster than the
-  Sling.", "His head gets 60% tougher."), its price, and its state: worn or
-  fitted, "Wear" or "Fit" (an owned tier), "Buy $X" (or the money still to
-  go), "Free" (the Spring Cannon's first tier), or after the tier before it.
+- All items in view by class: Launchers, Body gear, Flight gear (the Glide
+  Suit: locked until a long course is open, with what opens it).
+- **Each item is one shelf with three places (2026-12-08, the progression
+  brief).** "Yours": the tier that he has on, with its picture and what it
+  does. "Next": the one step to take, with its picture, what the next run
+  shows in plain words ("22 m/s at a full pull: 22% faster than the Sling.",
+  "His head gets 60% tougher."), and its price on the button. The button is
+  gold when the wallet holds the price. Else the place shows the money still
+  to go and a bar of how far he is. "Later": the tier after it as a dark
+  outline with no name. The player sees one step to take and one step to
+  want, never a list of all tiers. The last tier of a row has no "Later"
+  place, and a row with its top tier on says "Top tier".
+- An owned tier that he does not wear is a small button under "Yours"
+  ("Also yours: Hard Hat"). Gear's "Take off" is there too. The Spring
+  Cannon's first tier shows "Free" behind a lock. A dream item has a "Dream
+  item" mark.
+- Each row has four tiers on its shelf: the Sling (Sling, Thick Band, Giant
+  Band, Long Band), the Spring Cannon (Spring Cannon, Heavy Coil, Super Coil,
+  Comet Coil), the Glide Suit (Bare, Paper Wings, Stunt Glider, Comet Wing),
+  and each body gear (nothing, then three tiers). Each tier has its own
+  colour on Boop or on the launcher in the play (amber, blue, steel, and
+  violet for the two Comet tiers), and its picture in the shop has the same
+  colour: a buy shows on the next run.
 - A locked item shows a lock and what opens it: the Spring Cannon, "Free
   when you clear stage 2.". A launcher that the player owns shows "Use" from
   stage 3 (before a launch), or when he can pick it.
@@ -192,6 +271,96 @@ popup ater every level". One screen that the player opens himself
   (`server/range_progress.py` KIT, one home). The layout is data
   (`range_shop.js` SHOP: the classes, their order, their rows and the
   words): a later study can change it with no change to the code.
+
+### The goals (2026-12-08)
+
+Four ladders of goals, each with four medals: bronze, silver, gold and
+platinum. A medal pays money one time, with the run that earned it. All of it
+is data (`server/range_goals.py` GOALS).
+
+| Ladder | It reads | Bronze | Silver | Gold | Platinum |
+| --- | --- | --- | --- | --- | --- |
+| Distance | the distance of a run | 15 m | 30 m | 300 m | 800 m |
+| Top force | the hardest hit of a run that he ended whole | 1,500 N | 5,000 N | 10,000 N | 20,000 N |
+| Airtime | the time in the air of a run | 2 s | 8 s | 30 s | 70 s |
+| Clean landing | clean landings in a row | 1 | 3 | 6 | 12 |
+| Pay | | $3 | $8 | $20 | $100 |
+
+- **Top force counts only when he stays whole.** A hit that knocks him out or
+  tears a limb sets no record. The distance and the airtime of a hurt run
+  count: he flew that far.
+- **A clean landing** is a run that he ended whole and that got somewhere: a
+  clear, or a flight of 50 m or more on a course with no goal (the Open
+  Field). The ladder counts them in a row. A knock-out or a torn limb starts
+  the row again. A whole run that is not a clear changes nothing. The best
+  row and its medals stay. So this ladder pulls against Top force: a hard
+  launch can set a force record, and it can end the row.
+- **Why not "on his feet or on a mat".** That was the first plan. His soft
+  body does not stand after a flight. A measure of "he sits up" (his up axis
+  and his head over his hips) was true in 8 of 41 stage runs and in none of
+  18 Field flights, and in the picture a Boop that it called clean looked
+  flat on the floor. A mat is at three places only. A rule of "no warm part"
+  was also tried: the launch push sets the load, so it is a rule about the
+  pull, not about the landing. The row of clean runs is what a player can
+  see: he is whole, the card says "Cleared" or gives the flight's distance.
+- **Where a player sees them.** The Goals control in the bar opens the Goals
+  page: each ladder with its four medals (his are in colour, the next one is
+  pale with its value and its pay, the later ones are dark), his best, and a
+  bar to the next medal. The landing ladder also shows the row that he has
+  now. The Stages list ends with a strip of the top medal of each ladder. A
+  press on it opens the Goals page.
+- **The run card** shows each new medal of the run with its pay, and one line
+  for the nearest next medal ("12 m more for the silver distance medal").
+  The nearest is the ladder with the largest share of its step done. A
+  ladder with no value yet is not named.
+- **A new medal** puts a gold dot on the Goals control until he opens the
+  page, and plays one short two-note cue (one cue for a run, after the
+  clear's notes). The play space gets no text.
+- **The pay is small on purpose.** A medal is news, not income. All medals of
+  the track pay less than a tenth of the track's kit, so the rules of the
+  simulated player hold (`tests/server/test_range_economy.py`). A medal is
+  not part of "a run's pay" in the card's count of runs to the next buy.
+- The save keeps the best of each ladder, the row now and the medals paid
+  (`progress.goals`). A medal that the wallet paid never pays again.
+
+### The payout as motion (2026-12-08)
+
+When a run ends, its pay flies to the money pill as gold motes. Each part of
+the pay leaves the place that earned it (`client/src/range_payout.js`).
+
+| The pay | It leaves |
+| --- | --- |
+| The prize of a stage (first clear, clear, or the pay of a weak try) | the goal: the last goal that he met, or the goal that he hit hardest |
+| The distance pay of the Field | the place where he landed |
+| The airtime pay of the Field | the top of the flight |
+| A distance medal, a landing medal | the place where he landed |
+| An airtime medal | the top of the flight |
+| A top force medal | the place of his last hit on a goal |
+
+- **The larger share is larger.** A place sends more motes and larger motes
+  for a larger share of the pay (12 px to 30 px). A larger pay sends more
+  motes: 4 for a pay under half of the usual pay, 6 for a usual pay, two more
+  for each doubling, 16 at most. A first clear sends 10 or more. A place
+  always sends one mote or more.
+- **The pill counts as the motes land.** Each mote carries a part of the
+  cents. The parts add to the pay exactly. The pill makes a small pulse for a
+  mote, and a large pulse at the end of a first clear.
+- **A place off the page** (the top of a long flight) sends its motes from
+  the edge of the page in its direction. A place on the page shows one soft
+  ring when its first mote leaves. No mote leaves the page, and no mote goes
+  over the bar before it comes to the pill.
+- **It is short.** The last mote leaves 0.76 s or less after the first, and a
+  mote flies 0.52 s to 0.9 s.
+- **A click or a key ends it at once.** The motes go and the pill shows the
+  wallet's money with no count. The press keeps its own job: R and Space
+  start the next try in the same press. A held key (Space from the flight)
+  does not end it. A buy while the motes fly also ends it.
+- With "less motion" set in the system, no mote flies and the pill shows the
+  money at once.
+- No text and no number goes over the play space. The numbers are in the
+  pill, in the card and in the log line of the bar.
+- The numbers of the motion are data (`PAYOUT` in `range_payout.js`). The
+  places are data too (`PLACE_OF_KIND`, `PLACE_OF_MEDAL`).
 
 ## 8. The screen, the camera and the controls
 

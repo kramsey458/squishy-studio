@@ -9,9 +9,9 @@ A toy has:
 - ``key`` and ``name`` (the tray's label);
 - ``where``: ``"course"`` (the player puts it on the course or in the room) or ``"body"`` (it is
   strapped to Boop for the next run);
-- ``count``: how many the player owns. The count is the limit in each place: a stage's build and
-  the room each take up to that many. The progression (branch ``prog``) sets the counts and the
-  prices later. ``price_cents`` is its place, None for now;
+- ``tiers``: the toy's shelf in the Shop (``TOY_TIERS``): how many the player owns at each level.
+  Level 0 is the free set. The count is the limit in each place: a stage's build and the room each
+  take up to that many. ``count`` is the count of the free set;
 - ``half_x``: the half length (m) that the toy takes on the floor, for the placing rules;
 - the numbers of its physics on the Range (``range``) and in the room (``room``).
 
@@ -90,14 +90,40 @@ ROCKET_TRUNK_SHARE = 0.7
 ROCKET_SECS = 0.7
 G_MPS2 = 9.81
 
+# The Toys shelf of the Shop (the progression, 2026-12-08: docs/worklog/toybox.md, the merge). Each
+# step is (the count owned, its price $, the stage where it helps first, 1-based). Level 0 is the
+# free set: one of each course toy, so the first Build step needs no buy. A second copy helps from
+# stage 1 (two toys on a course). A third helps from stage 6, the first stage with three spots.
+# The balloons help from stage 2 and the rocket from stage 4 (its late push clears the bricks:
+# tests/server/test_toybox.py). Each price is 1.7 to 2.9 runs of the simulated player's pay on that
+# stage: an average run pays 35 % to 60 % of it (tests/server/test_toybox.py).
+_COURSE_STEPS: tuple[tuple[int, float, int], ...] = ((1, 0.0, 1), (2, 60.0, 1), (3, 380.0, 6))
+TOY_TIERS: dict[str, tuple[tuple[int, float, int], ...]] = {
+    "fan": _COURSE_STEPS,
+    "pad": _COURSE_STEPS,
+    "mattress": _COURSE_STEPS,
+    "spring": _COURSE_STEPS,
+    "balloons": ((0, 0.0, 1), (1, 90.0, 2)),
+    "rocket": ((0, 0.0, 1), (1, 230.0, 4)),
+}
+# The names of the counts on the shelf (one, two, three of a toy)
+TOY_COUNT_NAMES: dict[str, tuple[str, ...]] = {
+    "fan": ("1 fan", "2 fans", "3 fans"),
+    "pad": ("1 bounce pad", "2 bounce pads", "3 bounce pads"),
+    "mattress": ("1 mattress", "2 mattresses", "3 mattresses"),
+    "spring": ("1 spring", "2 springs", "3 springs"),
+    "balloons": ("No balloons", "Balloons"),
+    "rocket": ("No rocket", "Rocket"),
+}
+
+
 TOYS: dict[str, dict[str, Any]] = {
     "fan": {
         "key": "fan",
         "name": "Fan",
         "does": "Lifts him",
         "where": "course",
-        "count": 2,
-        "price_cents": None,
+        "count": TOY_TIERS["fan"][0][0],
         "half_x": FAN_RADIUS_M,
         "range": {"radius": FAN_RADIUS_M, "height": FAN_HEIGHT_M, "w0": FAN_W0_MPS, "flat": 1.0},
         "room": {"kind": "fan", "size": ROOM_FAN_SIZE, "power": ROOM_FAN_POWER},
@@ -107,8 +133,7 @@ TOYS: dict[str, dict[str, Any]] = {
         "name": "Bounce pad",
         "does": "Throws him up and on",
         "where": "course",
-        "count": 2,
-        "price_cents": None,
+        "count": TOY_TIERS["pad"][0][0],
         "half_x": 0.5 * PAD_LENGTH_M * math.cos(PAD_ANGLE_RAD) + 0.05,
         "range": {"length": PAD_LENGTH_M, "angle": PAD_ANGLE_RAD, "low": PAD_LOW_M},
         "room": {"kind": "pad", "length": PAD_LENGTH_M * ROOM_SCALE, "power": ROOM_PAD_POWER},
@@ -118,8 +143,7 @@ TOYS: dict[str, dict[str, Any]] = {
         "name": "Mattress",
         "does": "Soft landing",
         "where": "course",
-        "count": 2,
-        "price_cents": None,
+        "count": TOY_TIERS["mattress"][0][0],
         "half_x": 0.5 * MATTRESS_LENGTH_M + 0.2,
         "range": {"length": MATTRESS_LENGTH_M, "core_y": MATTRESS_CORE_Y_M, "soft": MATTRESS_SOFT_M},
         "room": {"kind": "foam", "length": MATTRESS_LENGTH_M * ROOM_SCALE, "size": ROOM_SCALE, "soft": ROOM_MATTRESS_SOFT_M},
@@ -129,8 +153,7 @@ TOYS: dict[str, dict[str, Any]] = {
         "name": "Spring",
         "does": "Kicks him straight up",
         "where": "course",
-        "count": 2,
-        "price_cents": None,
+        "count": TOY_TIERS["spring"][0][0],
         "half_x": 0.5 * SPRING_LENGTH_M + SPRING_RAMP_M + 0.05,
         "range": {"length": SPRING_LENGTH_M, "height": SPRING_HEIGHT_M, "kick": SPRING_KICK_MPS, "ramp": SPRING_RAMP_M},
         "room": {"kind": "pad", "length": SPRING_LENGTH_M * ROOM_SCALE, "kick": ROOM_SPRING_KICK_MPS},
@@ -140,8 +163,7 @@ TOYS: dict[str, dict[str, Any]] = {
         "name": "Balloons",
         "does": "Float him, then pop",
         "where": "body",
-        "count": 1,
-        "price_cents": None,
+        "count": TOY_TIERS["balloons"][0][0],
         "half_x": 0.0,
         "body": {"rise": BALLOON_RISE_MPS, "secs": BALLOON_SECS},
     },
@@ -150,14 +172,78 @@ TOYS: dict[str, dict[str, Any]] = {
         "name": "Rocket",
         "does": "F in the air: a blast",
         "where": "body",
-        "count": 1,
-        "price_cents": None,
+        "count": TOY_TIERS["rocket"][0][0],
         "half_x": 0.0,
         "body": {"accel": ROCKET_ACCEL, "secs": ROCKET_SECS},
     },
 }
 TOY_ORDER: tuple[str, ...] = tuple(TOYS)
 COURSE_TOYS = frozenset(k for k, t in TOYS.items() if t["where"] == "course")
+
+
+def toy_top(key: str) -> int:
+    """The highest level of a toy's shelf."""
+    return len(TOY_TIERS[key]) - 1
+
+
+def toy_count(key: str, level: int) -> int:
+    """How many of a toy the player owns at a level of its shelf."""
+    lv = max(0, min(toy_top(key), int(level)))
+    return int(TOY_TIERS[key][lv][0])
+
+
+def toy_price(key: str, level: int) -> float | None:
+    """The price of the next step from ``level``; None at the top."""
+    if key not in TOY_TIERS or level >= toy_top(key):
+        return None
+    return float(TOY_TIERS[key][level + 1][1])
+
+
+def owned_counts(levels: dict[str, int]) -> dict[str, int]:
+    """The count of each toy for the levels of the player's shelves (a toy with no level: the free set)."""
+    return {k: toy_count(k, int(levels.get(k, 0))) for k in TOYS}
+
+
+def _toy_line(key: str, n: int) -> str:
+    if TOYS[key]["where"] == "body":
+        return "On Boop for each run that you strap it on." if n > 0 else ""
+    return f"Up to {n} on a course, and {n} in the play room."
+
+
+def shelf_rows(levels: dict[str, int]) -> list[dict[str, Any]]:
+    """The Toys shelf of the Shop (SCENE.range.wallet.toys): one row of the kind "toy" for each toy,
+    in the form of a kit row (client/src/range_shop.js shopModel reads both)."""
+    out = []
+    for key in TOY_ORDER:
+        lv = max(0, min(toy_top(key), int(levels.get(key, 0))))
+        out.append(
+            {
+                "key": key,
+                "name": TOYS[key]["name"],
+                "tier": TOY_COUNT_NAMES[key][lv],
+                "kind": "toy",
+                "level": lv,
+                "worn": lv,
+                "wear_min": 0,
+                "top": toy_top(key),
+                "value": float(toy_count(key, lv)),
+                "price": toy_price(key, lv),
+                "text": TOYS[key]["does"] + ".",
+                "tiers": [
+                    {
+                        "level": i,
+                        "name": TOY_COUNT_NAMES[key][i],
+                        "value": float(n),
+                        "price": None if i == 0 else float(price),
+                        "line": _toy_line(key, n),
+                        "helps_from": int(stage),
+                        "dream": False,
+                    }
+                    for i, (n, price, stage) in enumerate(TOY_TIERS[key])
+                ],
+            }
+        )
+    return out
 BODY_TOYS = frozenset(k for k, t in TOYS.items() if t["where"] == "body")
 
 # ---------------------------------------------------------------------------
@@ -351,13 +437,30 @@ class Placed:
 class ToyBox:
     """The player's toys: the count of each, the build of each stage, the toys strapped to Boop."""
 
-    owned: dict[str, int] = field(default_factory=lambda: {k: int(t["count"]) for k, t in TOYS.items()})
+    owned: dict[str, int] = field(default_factory=lambda: owned_counts({}))
     builds: dict[str, list[Placed]] = field(default_factory=dict)
     packs: dict[str, list[str]] = field(default_factory=dict)
     next_id: int = 1
 
     def pieces(self, stage: str) -> list[Placed]:
         return self.builds.get(stage, [])
+
+    def set_owned(self, counts: dict[str, int]) -> bool:
+        """The player's counts (his Toys shelves). A build or a pack with more of a toy than he owns
+        now (a new save) gives back its newest toys. True when a build changed."""
+        self.owned = {k: int(counts.get(k, 0)) for k in TOYS}
+        changed = False
+        for stage, build in self.builds.items():
+            keep: list[Placed] = []
+            for p in sorted(build, key=lambda q: q.tid):
+                if sum(1 for q in keep if q.toy == p.toy) < self.owned.get(p.toy, 0):
+                    keep.append(p)
+            if len(keep) != len(build):
+                self.builds[stage] = keep
+                changed = True
+        for stage, pack in self.packs.items():
+            self.packs[stage] = [k for k in pack if self.owned.get(k, 0) > 0]
+        return changed
 
     def pack(self, stage: str) -> list[str]:
         return self.packs.get(stage, [])
@@ -570,7 +673,6 @@ def hello_json() -> dict[str, Any]:
                 "does": t["does"],
                 "where": t["where"],
                 "count": int(t["count"]),
-                "price_cents": t["price_cents"],
                 "half_x": round(float(t["half_x"]), 4),
                 "range": dict(t.get("range", {})),
                 "room": dict(t.get("room", {})),

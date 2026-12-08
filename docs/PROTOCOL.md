@@ -1009,8 +1009,8 @@ open (sky) and the right wall (§2.9 plane 3) is open while the Range is on.
 | `range_hold` | `on` (bool) | Spread while true, tuck (a head-first dart along the flight) while false. Only in `flight`, and not after a knock-out. |
 | `range_end` | none | End the run now (`end` `tap`). `result` `{"ended": bool}`. |
 | `range_again` | `next` (bool, optional) | Back to the launcher (`phase` `room`) with a fresh rig and one exact rest pose: the same launch gives the same run. `next`: the next stage when it is open. |
-| `range_kit` | any of `sling`, `cannon`, `helmet`, `kneepads`, `chestpad` (levels), `open` (stages open) | A test hook: set the kit with no money. The wallet sets the kit again after a buy, a restore or a stage cleared (§10.7). `result` `{"kit": {...}}` as in §10.2. Works at any time. |
-| `range_buy` | `key` (a kit key) | Buy the next tier with the wallet's money (§10.7). `result` `{"range": key, "level", "price", "money_cents"}`. Error `range` if the key is not for sale or at its top, `funds` if the wallet is short. |
+| `range_kit` | any of `sling`, `cannon`, `helmet`, `kneepads`, `chestpad`, `glide` (levels), `open` (stages open), `carry` (bool) | A test hook: set the kit with no money. `glide` sets the wings on each stage (the wallet's Glide Suit acts on the long courses only). `open` also opens each long course. `carry: false` makes each try start on whole barriers (the stage proofs); `true` is the game's rule (barriers keep their damage). The wallet sets the kit again after a buy, a restore or a stage cleared (§10.7). `result` `{"kit": {...}}` as in §10.2. Works at any time. |
+| `range_buy` | `key` (a kit key or a toy key) | Buy the next tier with the wallet's money (§10.7). A toy key buys the toy's next step (§10.8). `result` `{"range": key, "level", "price", "money_cents"}`. Error `range` if the key is not for sale or at its top, `funds` if the wallet is short. |
 | `range_equip` | `key` (a kit key), `level` (int) | Wear a tier that the wallet owns (the shop, §10.7): from the row's `wear_min` to its owned level. Gear's level 0 takes it off. No money moves; a buy wears its new tier. The kit and Boop's seat follow at once. `result` `{"range": key, "worn", "level"}`. Error `range` for a tier not owned or under `wear_min`. |
 | `range_restore` | `best`, `best_goal` (the records, as in §10.2), `wallet` (optional: the save blob of §10.7) | Restore a save. Records keep the larger value. The wallet loads once per server session; a later or broken blob changes nothing. `result` `{"restored": true, "wallet": bool, "money_cents"}`. |
 
@@ -1092,6 +1092,12 @@ as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
   "levels": [{"key": "s1", "name": "Cardboard Door", "cleared": 1, "open": true,
               "pay_rate": 10, "pay_first": 50, "pay_repeat": 5}, ...],
   "open": 2, "walls_broken": 1, "runs": 4, "last_fail": "weak_sling",
+  "goals": {"tracks": [{"key": "distance", "name": "Distance", "unit": "m", "text": "...", "count": false,
+                        "streak": false, "now": 0, "best": 17.97, "medals": 1,
+                        "tiers": [{"tier": 1, "medal": "bronze", "at": 15.0, "dollars": 3.0, "got": true}, ...],
+                        "next": {"medal": "silver", "at": 30.0, "more": 12.03, "share": 0.198,
+                                 "text": "13 m more for the silver distance medal"}}, ...],
+            "nearest": {"track": "distance", "medal": "silver", ...}, "medals": 3, "medals_max": 16},
   "next": [{"key": "kneepads", "name": "Kneepads", "tier": "Foam Pads", "kind": "gear", "level": 1,
             "now": "none", "next": "x1.45", "now_v": 1.0, "next_v": 1.45, "parts": ["leg_l", "leg_r"],
             "price": 55.0, "runs": 2, "text": "..."}, ...],
@@ -1104,6 +1110,15 @@ as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
 }
 ```
 
+`SCENE.range.damage` (barriers keep their damage, 2026-12-08): one entry for each barrier that
+stands and has a crack, by its piece key: `{"pid", "share", "t", "side"}` is the crack of this
+run's hardest hit (`share` 0: none yet; `t` in m from the piece's middle). A barrier that keeps
+damage from failed tries of its stage also has `"carry"` (a share of its whole need, 0.70 at
+most), `"marks"` (the kept cracks, `[t, share, side]` each, six at most), `"need_n"` (the force
+that it needs now) and `"need_base"` (its whole need). The save keeps it in
+`progress.damage`: `{"<stage>/<piece>": {"carry", "marks"}}`. A clear of the stage removes its
+entries. `last_run.goals[].need_n` is the need of that run.
+
 - `kit`: each row, its level, value and the price of the next tier (null at
   the top or not for sale: the Spring Cannon's first tier is the clear of
   stage 2). `worn`: the tier that the player wears (the owned level unless he
@@ -1111,7 +1126,8 @@ as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
   `wear_min`: the lowest tier he can wear (a launcher's first real tier, gear's
   0: none). `tiers`: the whole ladder for the shop, each tier's name, value and
   price (null: tier 0, or not for sale; `free_at`: the stage whose clear gives
-  it).
+  it). `line`: the tier's own plain line, when the row has one. `dream`: true
+  for a dream item (a far goal; the shop's shelf marks it).
 - `levels`: the stages, their clears and pay. `walls_broken`: the stages
   cleared in order from the first.
 - `next`: the run card's two buys. The buy that answers the last failure comes
@@ -1123,8 +1139,38 @@ as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
   launcher: its top speed in m/s), for the card's plain line ("His legs get 45%
   tougher.", "Launches him 22% faster."). `now` and `next` are the same values
   as short text (kept for old pages).
+- `courses`: one row for each long course, `{"key", "name", "cleared", "open",
+  "opens_after"}`. A course opens when the first `opens_after` stages are
+  cleared (the Open Field 2, the Greenhouse 3, the Brick Viaduct 6). `range_level` with a
+  `course` that is not open gives the error `range` with `{"locked": key}`.
+  `SCENE.range.courses_open` lists the keys of the open courses (it also
+  follows the test hook `range_kit` `open`). The long courses use the
+  wallet's kit and pay like a stage (2026-12-08): `free_kit` and `no_pay` in
+  the course rows of `HELLO.range.courses` are false.
+- `toys`: the Toys shelves (§10.8), one row for each toy in the form of a
+  `kit` row: `kind` `"toy"`, `level` (the step that the player owns), `value`
+  (the count of that step), `price` (of the next step, null at the top),
+  `tiers` (each step's `value`, `price`, `line` and `helps_from`: the first
+  stage where it helps). `worn` is the level and `wear_min` is 0: a toy is
+  not worn.
+- The kit row `glide` (kind `flight`) is for sale when a long course is open.
+  Its tiers carry a `line` (the plain words of the tier).
+- `last.lines` on a course with no goal (the Open Field): one line for each
+  measure that paid, `kind` `distance` or `air`, with the measure in `value`.
 - `last.lines`: the pay of the last run (`kind` `first`, `clear` or `test`), in
   cents. `total_cents` is the wallet's gain.
+- `goals` (the goal ladders, 2026-12-08, `server/range_goals.py`): four
+  tracks (`distance`, `force`, `air`, `landing`), each with four medals. A
+  track has its `best`, the `medals` paid, its `tiers` and its `next` medal
+  (null at the top). `landing` counts clean landings in a row (`streak`
+  true): `best` is the longest row, `now` is the row at this time, and its
+  `next` counts from `now`. `nearest` is the next medal with the largest
+  share of its step done (null before a track has a value): the card's one
+  line. A new medal pays one time, with its run: one
+  line in `last.lines` of the `kind` `medal`, with the track in `key`, the
+  tier (1 to 4) in `value` and the medal's name in `text`. The save keeps
+  `progress.goals`: `{"best": {track: value}, "medals": {track: count},
+  "streak": {"landing": row}}`.
 - Pay: a clear pays the first-clear prize, then the repeat prize. A fail on a
   stage not cleared pays the rate × the share (at least 0.4); on a cleared
   stage half the repeat prize × the share. A knock-out and a pop pay the same
@@ -1150,7 +1196,7 @@ One inventory of toys for the Range and the room (`server/toybox.py`,
 shows (rig y = 0), in the middle of the lane, at a rig x that the player picks.
 
 - `HELLO.range.toybox`: `order` (the tray's order), `toys` (by key: `name`,
-  `does`, `where` (`course` or `body`), `count`, `price_cents` (null for now),
+  `does`, `where` (`course` or `body`), `count` (the free set of a new save),
   `half_x` (m on the floor), `range` (the numbers of its physics on the
   Range), `room` (the numbers of its room piece)), `gap_m` (free floor between
   two toys), `room_scale` (a room toy is the Range toy at this scale).
@@ -1158,7 +1204,7 @@ shows (rig y = 0), in the middle of the lane, at a rig x that the player picks.
   `slots` (how many toys it takes, 0 for no build), `no_place` ([[x0, x1], ...]
   rig x spans where no toy may stand), `x_min`, `x_max`, `pieces`
   ([{`id`, `toy`, `x`}]), `pack` (the body toys strapped on), `owned` (the
-  count of each toy), `body` (the body toys on Boop now: `balloons` `"lift"`
+  count of each toy: the wallet's Toys shelves, §10.7), `body` (the body toys on Boop now: `balloons` `"lift"`
   or `""`, `rocket` `""`, `"ready"` or `"burn"`, `popped` and `burns`: counts
   that go up at each pop and each burn, for the sounds), `spent` (the ids of
   the springs that fired in this run, for the dark deck).
@@ -1184,10 +1230,18 @@ shows (rig y = 0), in the middle of the lane, at a rig x that the player picks.
 The build of each stage stays for `range_again` and for each return to the
 stage. The same build and the same pull give the same run.
 
-The course `skylight` (`range_level` with `course: "skylight"`) is the stage
-that needs a build. A low roof over the launch keeps each pull flat. The
-skylight (a glass `barrier`, 1100 N) is above the far half of the lane. Free
-loadout, no pay, 2 toy spots.
+The course `greenhouse` (`range_level` with `course: "greenhouse"`) is the
+stage that needs a build. A low roof over the launch keeps each pull flat. The
+glass roof (the `barrier` `glass`, 1100 N) is above the far half of the lane.
+It opens after 3 stages. The wallet's kit and pay apply, as on the other long
+courses. 2 toy spots.
+
+The toys are for sale on the Toys shelves of the Shop (`SCENE.range.wallet.toys`,
+`range_buy` with a toy key). A new save owns the free set: one fan, one bounce
+pad, one mattress and one spring. The wallet's save keeps `progress.toys`
+(`{"<toy>": level}`, levels over 0 only). A restore keeps the larger level of
+each toy. When the owned count of a toy goes down, the newest placed toys of
+that kind go back to the box, and a body toy with none owned leaves the pack.
 
 The same toys go in the play room through the room builder (§11.5): a
 `place_piece` with `toy` in place of `kind`. One inventory: the owned count of
@@ -1265,7 +1319,7 @@ prop is party `a`. The piece is party `b`: `0x10000000 | (256 + id)`.
 | `cmd` | Arguments | Effect |
 |---|---|---|
 | `set_room` | `width`, `height` (m) | Sets the live room, from the start room to `max_width` x `max_height`. Boop and the props move inside the new box. Returns `result` = `SCENE.room`. Out of range: `error: "range"`. |
-| `place_piece` | `kind`, `pos` (`[x, y]`), `angle` (rad), `length` (m), optional `size` and `power`; or `toy` and `pos` | Adds a piece. The server holds the centre inside the live room and the length in its range. Returns `result: {id}` and a `TOOL` event (`a` = 256 + the kind's index in `kinds`, `b` = 1). At `max_pieces`: `error: "range"`, `result: {reason: "max_pieces"}`. With `toy` (§11.5): the toy stands on the floor at `pos[0]`; when the room holds the owned count of it: `error: "range"`, `result: {reason: "no_toys"}`. |
+| `place_piece` | `kind`, `pos` (`[x, y]`), `angle` (rad), `length` (m), optional `size` and `power`. A toy: `toy` and `pos` | Adds a piece. The server holds the centre inside the live room and the length in its range. Returns `result: {id}` and a `TOOL` event (`a` = 256 + the kind's index in `kinds`, `b` = 1). At `max_pieces`: `error: "range"`, `result: {reason: "max_pieces"}`. With `toy` (§11.5): the toy stands on the floor at `pos[0]`. When the room holds the owned count of it: `error: "range"`, `result: {reason: "no_toys"}`. |
 | `move_piece` | `id`, and any of `pos`, `angle`, `length`, `size`, `power` | Moves or changes a piece. What it does not name stays. It lets go of what its spikes hold. The client sends it a few times a second while the player drags a piece, so Boop feels the piece move. |
 | `remove_piece` | `id` | Removes a piece. A `TOOL` event with `b` = 2. |
 | `clear_pieces` | none | Removes all pieces. `result: {removed}`. |

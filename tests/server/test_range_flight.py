@@ -26,13 +26,16 @@ def _nob(*_a: Any, **_k: Any) -> None:
 
 
 class _Rig:
-    def __init__(self, seed: int = 7, preset: int = 1) -> None:
+    def __init__(self, seed: int = 7, preset: int = 1, full_kit: bool = True) -> None:
         self.tb = ToyBackend(repo_root=REPO_ROOT, seed=seed)
         self.tb.initialize(_nob)
         self.frame = 0
         self.t = 0.0
         self.cmd("set_preset", {"preset": preset})
         self.cmd("range", {"on": True})
+        if full_kit:
+            # The kit of the flight proofs, and each course open (a player's courses open by his clears)
+            self.cmd("range_kit", {**rf.VIADUCT_DEFAULT_KIT, "open": 6})
         self.step(1)
 
     def cmd(self, name: str, args: dict[str, Any] | None = None) -> Any:
@@ -58,28 +61,45 @@ def test_hello_exposes_courses_and_glide_tiers_without_changing_six_stages() -> 
     h = r.tb.range_hello()
     assert len(h["levels"]) == 6
     keys = [c["key"] for c in h["courses"]]
-    assert keys == ["viaduct", "field", "skylight"]
-    assert len(h["glide_tiers"]) == 3
+    assert keys == ["viaduct", "field", "greenhouse"]
+    assert [g["name"] for g in h["glide_tiers"]] == ["Bare", "Paper Wings", "Stunt Glider", "Comet Wing"]
     v = h["courses"][0]
-    assert v["free_kit"] is True and v["no_pay"] is True and v["endless"] is False
+    # The courses use the player's own kit and pay (2026-12-08): no free loadout
+    assert v["free_kit"] is False and v["no_pay"] is False and v["endless"] is False
+    assert v["opens_after"] == 6
     assert any(o["kind"] == "fan" for o in v["objects"])
     f = h["courses"][1]
-    assert f["endless"] is True and f["no_pay"] is True and f["field_section_m"] == rf.FIELD_SECTION_M
+    assert f["endless"] is True and f["no_pay"] is False and f["field_section_m"] == rf.FIELD_SECTION_M
+    assert f["opens_after"] == 2
 
 
-def test_free_course_loadout_does_not_leak_into_paid_stages() -> None:
-    r = _Rig()
-    assert r.rw.kit_json()["tiers"] == {"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0}
-    assert r.cmd("range_level", {"course": "viaduct"}).ok
-    assert r.rw.free_kit is True and r.rw.glide_tier == 2
-    assert r.rw.kit_json()["tiers"]["cannon"] == 3
-    assert r.rw.kit_json()["sling_level"] == 3
-    assert r.rw.pull_length_m() == pytest.approx(rf.SLING_LONG_STROKE_M)
-    # Returning to Stage 1 restores the wallet's real kit and clears glide_tier
+def test_a_course_is_locked_until_its_stages_are_cleared_and_uses_the_players_kit() -> None:
+    r = _Rig(full_kit=False)
+    bare = {"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, "glide": 0}
+    assert r.rw.kit_json()["tiers"] == bare
+    out = r.cmd("range_level", {"course": "field"})
+    assert not out.ok and r.rw.course == ""  # locked: stage 2 is not cleared
+    prog = r.rw.wallet.progress
+    prog.cleared.update({"s1": 1, "s2": 1})
+    prog.levels["glide"] = 1
+    r.rw.sync_kit()
+    assert not r.cmd("range_level", {"course": "viaduct"}).ok  # stage 7: it needs all six
+    assert r.cmd("range_level", {"course": "field"}).ok
+    # The player's kit: the free Spring Cannon of stage 2, and the wings that he bought
+    assert r.rw.free_kit is False and r.rw.launcher == "cannon"
+    assert r.rw.kit_json()["tiers"] == {**bare, "cannon": 1, "glide": 1}
+    assert r.rw.glide_tier == 1
+    # The wings act on the long courses only: a short stage keeps the flight of its windows
     assert r.cmd("range_level", {"level": 0}).ok
-    assert r.rw.course == "" and r.rw.free_kit is False and r.rw.glide_tier == 0
-    assert r.rw.kit_json()["tiers"] == {"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0}
-    assert r.rw.wallet.cents == 0
+    assert r.rw.course == "" and r.rw.glide_tier == 0
+    assert r.rw.kit_json()["tiers"]["glide"] == 1
+
+
+def test_the_long_band_is_the_slings_top_tier() -> None:
+    r = _Rig()
+    assert r.rw.kit_json()["sling_level"] == 3
+    assert r.cmd("range_level", {"course": "viaduct", "launcher": "sling"}).ok
+    assert r.rw.pull_length_m() == pytest.approx(rf.SLING_LONG_STROKE_M)
 
 
 def test_tuck_and_spread_diverge_within_first_second() -> None:

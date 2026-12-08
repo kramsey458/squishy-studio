@@ -405,6 +405,11 @@ async function runViaductCapture(browser, port) {
   // Enter through the play room
   await page.click("#btn-range");
   await waitFor(page, () => window.__squishyRange.getState().on === true, 10000);
+  // A player's courses open by his clears and use his own kit: the test hook opens them with the full kit
+  await page.evaluate(() =>
+    window.__squishy.sendCommand({ cmd: "range_kit", sling: 3, cannon: 3, helmet: 2, kneepads: 2, chestpad: 2, glide: 2, open: 6 })
+  );
+  await waitFor(page, () => (window.__squishyRange.getState().coursesOpen || []).length === 2, 10000);
   await page.click("#btn-range-stages");
   await waitFor(page, () => !!document.getElementById("btn-range-course-viaduct"), 5000);
   await page.click("#btn-range-course-viaduct");
@@ -655,6 +660,10 @@ async function runFieldCapture(browser, port) {
   await waitFor(page, () => window.__squishyRange.getState().on === true, 10000);
   // Enter Open Field via its dedicated top-bar button beside Stages
   // The Open Field is in the stage list (the bar names each course one time)
+  await page.evaluate(() =>
+    window.__squishy.sendCommand({ cmd: "range_kit", sling: 3, cannon: 3, helmet: 2, kneepads: 2, chestpad: 2, glide: 2, open: 6 })
+  );
+  await waitFor(page, () => (window.__squishyRange.getState().coursesOpen || []).length === 2, 10000);
   await page.click("#btn-range-stages");
   await page.click("#btn-range-course-field");
   await waitFor(
@@ -890,6 +899,10 @@ async function runPyodideProof(browser) {
 
     await page.click("#btn-range");
     await waitFor(page, () => window.__squishyRange.getState().on === true, 15000);
+    await page.evaluate(() =>
+      window.__squishy.sendCommand({ cmd: "range_kit", sling: 3, cannon: 3, helmet: 2, kneepads: 2, chestpad: 2, glide: 2, open: 6 })
+    );
+    await waitFor(page, () => (window.__squishyRange.getState().coursesOpen || []).length === 2, 10000);
     await page.click("#btn-range-stages");
     await waitFor(page, () => !!document.getElementById("btn-range-course-viaduct"), 5000);
     await page.click("#btn-range-course-viaduct");

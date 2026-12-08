@@ -10,12 +10,12 @@
 export const TOY_FALLBACK = Object.freeze({
   order: ["fan", "pad", "mattress", "spring", "balloons", "rocket"],
   toys: {
-    fan: { name: "Fan", does: "Lifts him", where: "course", count: 2, half_x: 1.4 },
-    pad: { name: "Bounce pad", does: "Throws him up and on", where: "course", count: 2, half_x: 0.62 },
-    mattress: { name: "Mattress", does: "Soft landing", where: "course", count: 2, half_x: 1.4 },
-    spring: { name: "Spring", does: "Kicks him straight up", where: "course", count: 2, half_x: 0.8 },
-    balloons: { name: "Balloons", does: "Float him, then pop", where: "body", count: 1, half_x: 0 },
-    rocket: { name: "Rocket", does: "F in the air: a blast", where: "body", count: 1, half_x: 0 },
+    fan: { name: "Fan", does: "Lifts him", where: "course", count: 1, half_x: 1.4 },
+    pad: { name: "Bounce pad", does: "Throws him up and on", where: "course", count: 1, half_x: 0.62 },
+    mattress: { name: "Mattress", does: "Soft landing", where: "course", count: 1, half_x: 1.4 },
+    spring: { name: "Spring", does: "Kicks him straight up", where: "course", count: 1, half_x: 0.8 },
+    balloons: { name: "Balloons", does: "Float him, then pop", where: "body", count: 0, half_x: 0 },
+    rocket: { name: "Rocket", does: "F in the air: a blast", where: "body", count: 0, half_x: 0 },
   },
   gap_m: 0.1,
 });
@@ -55,6 +55,8 @@ export function trayModel(box, build) {
     const left = toyLeft(box, build, key);
     const onBody = t.where === "body";
     const packed = (build?.pack || []).includes(key);
+    // None owned (a toy of the Toys shelf that he has not bought): the tile leads to the Shop
+    const shop = Number(build?.owned?.[key] ?? t.count ?? 0) <= 0;
     return {
       key,
       name: t.name,
@@ -62,8 +64,9 @@ export function trayModel(box, build) {
       where: t.where,
       left,
       packed,
+      shop,
       // A course toy needs a free spot and one left; a body toy is strapped on or off
-      ok: onBody ? packed || left > 0 : left > 0 && used < slots,
+      ok: !shop && (onBody ? packed || left > 0 : left > 0 && used < slots),
     };
   });
   return { slots, used, free: Math.max(0, slots - used), tiles, on: slots > 0 };

@@ -14,6 +14,8 @@ Homes:
 - `server/range_world.py`: builds the placed toys into the stage (`_toy_rows`, `_toy_command`).
 - `client/src/toybox_logic.js`: the same rules in the page (pure). `client/src/toybox.js`: the tray
   and the pointer. `client/src/toybox_view.js`: the toys in 3D.
+- The Toys shelves of the Shop: `TOY_TIERS` in `server/toybox.py` (the prices), `toys` in
+  `server/range_progress.py` (what the player owns), the class "Toys" in `client/src/range_shop.js`.
 - Tests: `tests/server/test_toybox.py`, `tests/e2e/test_toybox.mjs`. Pictures: `tests/e2e/toybox_shots.py`.
 - The wire: docs/PROTOCOL.md section 10.8.
 
@@ -183,20 +185,21 @@ Speed (`perf_check.py --toys`, built preview, RTX 4080 SUPER): PASS. A toy put d
 costs no frame over 25 ms. The room throw held still in 7.3 % of its moving frames (the gate is
 10 %). The Range windows are the same as before part 3.
 
-## Part 4: the Skylight, a stage that needs a build
+## Part 4: the Greenhouse, a stage that needs a build
 
-A new course, the Skylight (Stages drawer, after the Open Field). The pull alone cannot clear it. A
-spring in the right place clears it.
+A new course, the Greenhouse (Stages drawer, after the Open Field). The pull alone cannot clear it. A
+spring in the right place clears it. It opens with the clear of stage 3.
 
-- **The stage.** A low concrete roof (3.2 m) is over the launch, from x -2 to 9.5. A glass
-  skylight (a barrier of 1100 N) is at 5.4 m, from x 11.5 to 19. A concrete backstop is at 23.2 m.
-  The roof keeps each pull flat and low. Under the roof, he cannot climb to 5.4 m. Past the roof,
-  he is already on his way down. The goal: break the glass from below, and land whole.
-- **The answer.** A spring under the skylight. He slides onto it, it kicks him straight up, and
-  he goes through the glass at 1100 to 1700 N. The pull sets where he lands on the floor, so the
+- **The stage.** A low concrete roof (3.2 m) is over the launch, from x -2 to 9.5. A glass roof (a
+  barrier of 1100 N) is at 5.4 m, from x 11.5 to 19. A concrete backstop is at 23.2 m. The roof
+  keeps each pull flat and low. Under the roof, he cannot climb to 5.4 m. Past the roof, he is
+  already on his way down. The goal: break the glass from below, and land whole.
+- **The answer.** A spring under the glass. He slides onto it, it kicks him straight up, and he
+  goes through the glass at 1100 to 1700 N. The pull sets where he lands on the floor, so the
   player must match the pull to the spring's place.
-- **Free loadout, no pay, 2 toy spots.** It is a course row (`server/range_flight.py`), not a row
-  in LEVELS. LEVELS, the prices and the Shop belong to branch `prog`.
+- **An economy course with 2 toy spots.** It is a course row (`server/range_flight.py`), not a row
+  in LEVELS. The player's own kit, the pay of a course and the carried damage apply, as on the
+  Viaduct and the Field.
 
 Decisions:
 
@@ -208,34 +211,78 @@ Decisions:
   the roof, he fell back on the spring, and it threw him again until the run's time end (30 s). Now
   the deck goes dark after the kick, and the run ends in about 2 s. The next launch and Again make
   it ready again. In the room a spring fires each time: the room is for play.
-- **The course gives gear: a helmet, knee pads and a chest pad.** With no gear, a full pull knocked
-  him out at the launch, against the roof. A stage that knocks him out before the player can build
-  teaches nothing.
+- **A full pull knocks him out against the roof.** This is the course's lesson about force: the
+  failure shows on Boop. With the kit of a player after stage 3 (a helmet and knee pads, no chest
+  pad), pulls of 0.9 and 1.0 knock him out. Pulls up to 0.8 leave him whole.
 - **The mattress is not part of the answer.** The first right build was a spring and a mattress.
   The spring alone clears the same pulls, with no hurt. The mattress stays in the box: it is not a
   wrong build, only an unnecessary one.
-- **The result card says the course's name.** It said "Brick Viaduct" on each free course. The
-  real-GPU picture showed it.
+- **The result card says the course's name.** Main's card does the same now.
 
-The proof (`python tests/server/toybox_skylight_proof.py`): 18 pulls each build (pull 0.5 to 1.0
-by 0.1, at 15°, 25° and 35°), sling, the course gear.
+The proof (`python tests/server/toybox_greenhouse_proof.py`): pulls 0.5 to 1.0 by 0.1, at 15°, 25°
+and 35°, with the sling and the cannon, with three kits: "stage" (the kit after stage 3: cannon 1,
+helmet 1, knee pads 1), "mid" (one more tier on each) and "top" (each item at its top tier).
 
-| Build | Clear | Weak | Hurt | Pulls that clear |
+| Build (stage kit, sling) | Clear | Weak | Hurt | Pulls that clear |
 |---|---|---|---|---|
-| Nothing | 0 | 18 | 0 | none |
-| Spring under the roof (6.0 m) | 0 | 18 | 0 | none |
-| Fan under the skylight (13.0 m) | 0 | 18 | 0 | none |
-| Bounce pad under the skylight (12.5 m) | 0 | 18 | 0 | none |
-| Mattress under the skylight (13.0 m) | 0 | 18 | 0 | none |
-| Spring under the skylight (12.5 m) | 9 | 9 | 0 | 15°: 0.7, 0.8, 0.9. 25°: 0.6, 0.7. 35°: 0.6, 0.8, 0.9, 1.0 |
+| Nothing | 0 | 12 | 6 | none |
+| Spring under the roof (6.0 m) | 0 | 12 | 6 | none |
+| Fan, pad or mattress under the glass | 0 | 12 | 6 | none |
+| Spring at 11.5 m | 4 | 8 | 6 | 25°: 0.6, 0.7. 35°: 0.6, 0.8 |
+| Spring at 12.5 m | 6 | 6 | 6 | 15°: 0.7, 0.8. 25°: 0.6, 0.7. 35°: 0.6, 0.8 |
+| Spring at 13.5 m | 2 | 10 | 6 | 15°: 0.7. 35°: 0.6 |
 
-Each run ends. No pull alone touches the skylight. The right build clears 50 % of the grid (the
-floor is 40 %), at each angle, and never hurts him.
+The 6 hurt runs are the pulls of 0.9 and 1.0 with no build. Each run ends. No pull alone touches the
+glass. A spring at 12.5 m clears at each angle, and it clears 6 of the 12 pulls that leave him
+whole with no build (50 %, the floor is 40 %). A spring also clears with the cannon and with the
+mid and the top kits. The near misses hit the glass at 65 to 96 % of its need.
 
-Pictures (real GPU, real mouse and keys, 1920x1080): `python tests/e2e/toybox_skylight_shots.py`.
+Pictures (real GPU, real mouse and keys, 1920x1080): `python tests/e2e/toybox_greenhouse_shots.py`.
 The bare pull goes under the roof and comes down short of the glass. A spring put at 12.5 m with
 the mouse clears the stage, the glass falls in shards, and the deck shows spent.
 
 Speed (`perf_check.py --toys`, built preview, RTX 4080 SUPER): PASS. A toy put down costs no frame
 over 25 ms. The room throw held still in 7.8 % of its moving frames (the gate is 10 %). The Range
 windows are the same as in part 3.
+
+## The merge with main's progression
+
+Main got the progression while this branch was open: the Shop shelves (four tiers for each item),
+the carried damage of the barriers, the goal ladders and the payout's motes. Main also has a stage 2
+"Skylight Drop". The merge keeps each feature of the two branches.
+
+Decisions:
+
+- **The course of part 4 is now the Greenhouse.** "Skylight" was the name of main's stage 2. Two
+  places with one name confuse the player. The key is `greenhouse` and the glass's key is `glass`.
+- **The Greenhouse is an economy course.** Main's long courses use the player's own kit, pay, and
+  open after a stage (`opens_after`). A free loadout on one course only gives a different rule to
+  learn. The Greenhouse opens with the clear of stage 3: the Field opens with stage 2, so each clear
+  opens one new thing.
+- **The Greenhouse pays at the rate 34** (first clear 170 $, a repeat 18 $). The simulated player
+  (`tests/server/range_economy.py`, `side=True`) plays the Greenhouse when it opens, until it
+  clears. Its rules: 1.7 to 2.9 runs for each buy, no gap over 5 runs, and 6 to 8 runs to a dream
+  item. A grid of rates found one that keeps each rule for the three kinds of player: rate 32
+  leaves a dream item 5 runs away, and rate 36 gives the average player a buy each 1.58 runs.
+- **A weak Greenhouse run offers no kit.** The answer is a toy, not more gear. The card's offer for
+  a weak run there is empty (`ANSWER["weak_greenhouse"]`).
+- **The toys are a Shop class, "Toys", with the same shelves.** Each toy has an owned count, a next
+  tier and a later tier, as the gear. A course toy has three steps: 1 (free), 2 (60 $), 3 (380 $).
+  The balloons (90 $) and the rocket (230 $) have one step each. The prices meet the rule of the
+  simulated player: an average run on the stage where the toy helps first pays 35 to 60 % of its
+  price (`test_an_average_run_pays_35_to_60_percent_of_each_toy_step`).
+- **A new save has a free set:** one fan, one bounce pad, one mattress and one spring. The first
+  Build step needs no buy, and the Greenhouse's answer (one spring) is in the free set. The
+  balloons and the rocket are the first toys to buy.
+- **A toy is never "lent" and has no "None".** The Shop's free loadout of the Field lends the gear,
+  not the toys. A toy is not worn, so its shelf has no "None" button. The dot on the bar's Shop
+  button counts the gear buys only: with the toys, it would show at each visit. In the Shop, the
+  rail marks a toy that the player can buy, as it marks the gear.
+- **A tray tile with no toy says "Shop".** A click on it opens the Shop at that toy. The tray shows
+  each toy, so the player sees what more there is to get.
+- **A save keeps the toys.** The wallet's save has `progress.toys`. A restore merges as for the
+  gear: the larger count wins, so nothing bought is lost. When the owned count goes down (a test,
+  or a reset), the newest placed toys go back to the box.
+- **The placed toys and the carried cracks are two separate things.** The build stays for Again
+  and for each return to the stage. The barrier's damage stays with the progress, as on main. The
+  picture tool checks the two after R and after Space, also while the payout's motes fly.

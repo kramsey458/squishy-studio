@@ -44,6 +44,16 @@ def _trace(r: StageRig, launcher: str, pull: float, ang: float, max_s: float = 1
     return dict(rw.last_run or {}), pts
 
 
+def _own(rw: Any, **levels: int) -> None:
+    """The player's Toys shelves at these levels (as a buy does: the save, then the counts)."""
+    rw.wallet.progress.toys.update(levels)
+    rw._sync_toys()  # the toys only: a test's kit (range_kit) stays
+
+
+# Two of each course toy and the body toys: the counts of the toy box before the Toys shelf
+TWO_EACH = {"fan": 1, "pad": 1, "mattress": 1, "spring": 1, "balloons": 1, "rocket": 1}
+
+
 def _build(r: StageRig, stage: str, items: list[tuple[str, float]]) -> None:
     if r.rw.phase == "tally":
         r.again()
@@ -95,6 +105,7 @@ def test_fits_keeps_toys_apart_and_on_the_course() -> None:
 
 def test_a_toy_box_counts_each_toy_on_each_stage() -> None:
     box = tbx.ToyBox()
+    box.set_owned(tbx.owned_counts(TWO_EACH))
     rules = {"slots": 5, "no_place": [[-3.0, 1.6]], "x_min": 1.6, "x_max": 40.0}
     a = box.place("s1", "fan", 3.0, rules)
     b = box.place("s1", "fan", 7.0, rules)
@@ -210,6 +221,7 @@ def _room(width: float = 2.4, height: float = 1.5) -> Any:
     from test_room_build import _backend, _Run
 
     r = _Run(_backend())
+    _own(r.tb._range, **TWO_EACH)
     if (width, height) != (2.4, 1.5):
         r.cmd("set_room", width=width, height=height)
     return r
@@ -372,6 +384,7 @@ def test_the_room_rocket_fires_once_for_each_strap() -> None:
 def test_on_the_range_the_rocket_clears_the_bricks_only_with_a_good_time() -> None:
     r = StageRig()
     r.stage(3, S4_KIT)
+    _own(r.rw, rocket=1)
     _build(r, "s4", [])
     assert r.p.command({"cmd": "toy_pack", "toy": "rocket", "on": True})["ok"]
     out = {}
@@ -393,49 +406,177 @@ def test_on_the_range_the_rocket_clears_the_bricks_only_with_a_good_time() -> No
 
 
 # ---------------------------------------------------------------------------
-# Part 4: the Skylight, a stage that needs a build (tests/server/toybox_skylight_proof.py: the grid)
+# Part 4: the Greenhouse, a stage that needs a build (tests/server/toybox_greenhouse_proof.py: the grid)
 # ---------------------------------------------------------------------------
 
 
-def _skylight(items: list[tuple[str, float]]) -> StageRig:
+# The kit that the Greenhouse was built for: its tests["kit"] with the plain Sling and the free cannon
+GREENHOUSE_KIT = {"sling": 0, "cannon": 1, "helmet": 1, "kneepads": 1, "chestpad": 0}
+
+
+def _greenhouse(items: list[tuple[str, float]]) -> StageRig:
     r = StageRig()
-    assert r.p.command({"cmd": "range_level", "course": "skylight", "launcher": "sling"})["ok"]
+    r.p.command({"cmd": "range_kit", **GREENHOUSE_KIT, "open": 6})
+    assert r.p.command({"cmd": "range_level", "course": "greenhouse", "launcher": "sling"})["ok"]
     r.p.wait(0.1)
     for toy, x in items:
         assert r.p.command({"cmd": "toy_place", "toy": toy, "x": x})["ok"], (toy, x)
     return r
 
 
-def _skylight_shot(r: StageRig, pull: float, ang: float) -> tuple[dict[str, Any], float]:
+def _greenhouse_shot(r: StageRig, pull: float, ang: float) -> tuple[dict[str, Any], float]:
     run, _pts = _trace(r, "sling", pull, ang, max_s=30.0)
-    sky = [g for g in run.get("goals") or [] if g.get("key") == "skylight"]
+    sky = [g for g in run.get("goals") or [] if g.get("key") == "glass"]
     return run, float(sky[0]["force_n"]) if sky else 0.0
 
 
-def test_the_skylight_takes_a_build_and_toys_may_stand_under_its_roof() -> None:
-    rules = tbx.build_rules("skylight", rf.LONG_COURSES["skylight"])
+def test_the_greenhouse_takes_a_build_and_toys_may_stand_under_its_roof() -> None:
+    rules = tbx.build_rules("greenhouse", rf.LONG_COURSES["greenhouse"])
     assert rules["slots"] == 2
     assert tbx.fits("spring", 6.0, rules, []) and tbx.fits("spring", 12.5, rules, [])
-    assert "skylight" in rf.COURSE_ORDER
+    assert "greenhouse" in rf.COURSE_ORDER
 
 
-def test_the_skylight_needs_a_build() -> None:
-    r = _skylight([])
-    run, force = _skylight_shot(r, 0.8, 25.0)
-    assert run["result"] == "weak" and force == 0.0, "no pull alone reaches the skylight"
-    r = _skylight([("spring", 12.5)])
+def test_the_greenhouse_needs_a_build() -> None:
+    r = _greenhouse([])
+    run, force = _greenhouse_shot(r, 0.8, 25.0)
+    assert run["result"] == "weak" and force == 0.0, "no pull alone reaches the glass"
+    r = _greenhouse([("spring", 12.5)])
     for pull, ang in ((0.7, 15.0), (0.6, 25.0)):
-        run, force = _skylight_shot(r, pull, ang)
-        assert run["result"] == "clear" and force >= rf.SKYLIGHT_NEED_N, (pull, ang, run["result"], force)
+        run, force = _greenhouse_shot(r, pull, ang)
+        assert run["result"] == "clear" and force >= rf.GREENHOUSE_NEED_N, (pull, ang, run["result"], force)
 
 
 def test_a_range_spring_fires_once_in_a_run() -> None:
     # A spring under the roof: one kick into the concrete, then a plain plate (no throw up and down
     # between them until the run's time runs out)
-    r = _skylight([("spring", 6.0)])
+    r = _greenhouse([("spring", 6.0)])
     run, pts = _trace(r, "sling", 0.5, 15.0, max_s=30.0)
     assert r.rw.phase == "tally" and len(pts) < 6 * 60, "the run ends soon"
-    tid = r.rw.toybox.pieces("skylight")[0].tid
+    tid = r.rw.toybox.pieces("greenhouse")[0].tid
     assert r.rw.scene()["toybox"]["spent"] == [tid]
     r.again()
     assert r.rw.scene()["toybox"]["spent"] == [], "Again: it is ready to throw again"
+
+
+def test_the_greenhouse_is_a_stage_of_the_economy() -> None:
+    # The player's own kit and a stage's pay; it opens with the clear of stage 3 (the Field with stage 2)
+    row = rf.LONG_COURSES["greenhouse"]
+    assert row["free_kit"] is False and row["no_pay"] is False and row["opens_after"] == 3
+    assert row["pay"]["first"] > 0 and row["pay"]["rate"] > 0
+    assert rf.LONG_COURSES["field"]["opens_after"] != row["opens_after"], "each clear names one new course"
+    from server import range_progress as rp
+    from server import range_levels as rl
+
+    p = rp.RangeProgress()
+    for lv in rl.LEVELS[:2]:
+        p.cleared[lv["key"]] = 1
+    assert not p.course_open("greenhouse")
+    p.cleared[rl.LEVELS[2]["key"]] = 1
+    assert p.course_open("greenhouse")
+    # Its clear pays the first prize once, and it does not count as a stage of the six
+    pay = p.settle({"level": "greenhouse", "result": "clear", "share": 1.0, "launcher": "sling", "measures": {"distance_m": 14.0}})
+    assert any(x.kind == "first" for x in pay.lines) and p.walls == 3
+    # The free set has a spring: the stage needs no buy
+    assert p.toy_counts()["spring"] >= 1
+
+
+# ---------------------------------------------------------------------------
+# The Toys shelf of the Shop (the merge with the progression)
+# ---------------------------------------------------------------------------
+
+
+def test_the_free_set_is_one_of_each_course_toy_and_the_body_toys_are_bought() -> None:
+    from server import range_progress as rp
+
+    counts = rp.RangeProgress().toy_counts()
+    assert counts == {"fan": 1, "pad": 1, "mattress": 1, "spring": 1, "balloons": 0, "rocket": 0}
+    rows = {r["key"]: r for r in tbx.shelf_rows({})}
+    assert [r["key"] for r in tbx.shelf_rows({})] == list(tbx.TOY_ORDER)
+    assert rows["fan"]["tier"] == "1 fan" and rows["fan"]["price"] == 60.0 and rows["fan"]["kind"] == "toy"
+    assert rows["rocket"]["value"] == 0.0 and rows["rocket"]["tiers"][1]["name"] == "Rocket"
+    for key, steps in tbx.TOY_TIERS.items():
+        counts_up = [n for n, _p, _s in steps]
+        prices = [p for _n, p, _s in steps[1:]]
+        assert counts_up == sorted(set(counts_up)), key
+        assert prices == sorted(prices) and all(p > 0 for p in prices), key
+    from server.range_progress import KIT
+
+    assert not set(tbx.TOYS) & set(KIT), "a toy key is never a kit key (one buy command for both)"
+
+
+def test_a_toy_buy_adds_one_to_the_box_and_the_save_keeps_it() -> None:
+    from server.range_wallet import RangeWallet
+
+    w = RangeWallet()
+    ok, err, _res = w.buy("fan")
+    assert not ok and err == "funds"
+    w.cents = 10_000
+    ok, _err, res = w.buy("fan")
+    assert ok and res["level"] == 1 and w.cents == 10_000 - 6_000
+    assert w.progress.toy_counts()["fan"] == 2
+    w2 = RangeWallet()
+    assert w2.restore(w.to_json())
+    assert w2.progress.toy_counts()["fan"] == 2 and w2.progress.toys == {"fan": 1}
+    payload = w2.payload()
+    assert next(r for r in payload["toys"] if r["key"] == "fan")["tier"] == "2 fans"
+    # The card does not offer toys: it names the next step of the track
+    assert all(o["key"] not in tbx.TOYS for o in w2.progress.next_buys(9999.0, n=20))
+
+
+def test_the_range_buys_a_toy_and_the_build_can_use_it() -> None:
+    r = StageRig()
+    r.stage(0)
+    rw = r.rw
+    assert r.p.command({"cmd": "toy_place", "toy": "fan", "x": 3.0})["ok"]
+    assert not r.p.command({"cmd": "toy_place", "toy": "fan", "x": 6.0})["ok"], "one fan in the free set"
+    rw.wallet.cents = 10_000
+    assert r.p.command({"cmd": "range_buy", "key": "fan"})["ok"]
+    assert rw.scene()["toybox"]["owned"]["fan"] == 2
+    assert r.p.command({"cmd": "toy_place", "toy": "fan", "x": 6.0})["ok"]
+    # A restore joins the saves (nothing bought is lost): both fans stay
+    from server.range_wallet import RangeWallet
+
+    assert r.p.command({"cmd": "range_restore", "best": {}, "best_goal": {}, "wallet": RangeWallet().to_json()})["ok"]
+    assert [p.x for p in rw.toybox.pieces("s1")] == [3.0, 6.0]
+    # Fewer toys than a build (a count can go down only in a new box): the newest go back
+    box = tbx.ToyBox()
+    box.set_owned(tbx.owned_counts({"fan": 1, "balloons": 1}))
+    rules = {"slots": 5, "no_place": [], "x_min": 1.6, "x_max": 40.0}
+    assert box.place("s1", "fan", 3.0, rules) and box.place("s1", "fan", 7.0, rules)
+    assert box.set_pack("s1", "balloons", True)
+    assert box.set_owned(tbx.owned_counts({})) is True
+    assert [q.x for q in box.pieces("s1")] == [3.0] and box.pack("s1") == []
+
+
+def _stage_run_pay() -> dict[str, list[float]]:
+    """The mean pay of a run on each stage of the track, for each persona of the simulated player."""
+    import sys
+    from pathlib import Path
+
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import range_economy as eco
+
+    out: dict[str, list[float]] = {}
+    for name in eco.PERSONAS:
+        j = eco.play(name)
+        by: dict[str, list[float]] = {}
+        for row in j.rows:
+            if not j.track_runs or row.run <= j.track_runs:
+                by.setdefault(row.where, []).append(row.pay)
+        for k, v in by.items():
+            out.setdefault(k, []).append(sum(v) / len(v))
+    return out
+
+
+def test_an_average_run_pays_35_to_60_percent_of_each_toy_step() -> None:
+    # The rule of the simulated player: on the stage where a toy step helps first, a run (the mean of
+    # each persona's runs there) pays 35 % to 60 % of its price
+    pays = _stage_run_pay()
+    for key, steps in tbx.TOY_TIERS.items():
+        for n, price, stage in steps[1:]:
+            for pay in pays[f"s{stage}"]:
+                share = pay / price
+                assert 0.35 <= share <= 0.60, f"{key} x{n} (${price:g}, stage {stage}): a run pays {share:.0%}"

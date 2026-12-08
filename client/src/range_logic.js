@@ -2262,6 +2262,11 @@ export function payWord(line) {
   const kind = line?.kind;
   if (kind === "first") return "first clear";
   if (kind === "clear") return "clear";
+  // A course with no goal pays for what the flight measured (the Open Field)
+  if (kind === "distance") return `${Math.round(Number(line?.value) || 0)} m`;
+  if (kind === "air") return `${Math.round(Number(line?.value) || 0)} s in the air`;
+  // A new medal of a goal ladder (server/range_goals.py): its name
+  if (kind === "medal") return String(line?.text || "medal").toLowerCase();
   const share = Number(line?.value);
   return share > 0 ? `${Math.round(100 * Math.min(1, share))}% force` : "force";
 }
@@ -2318,7 +2323,8 @@ export function cardModel({ run, eco, last, moneyCents, levelIdx, levelsOpen, le
     ok: (Number(moneyCents) || 0) >= Math.round((Number(o.price) || 0) * 100),
   }));
   const cleared = tone === "clear";
-  const next = levelIdx + 1 < levelCount && (levelIdx + 1 < levelsOpen || cleared);
+  // A long course has no next stage (the stage list goes back)
+  const next = !isCourse && levelIdx + 1 < levelCount && (levelIdx + 1 < levelsOpen || cleared);
   return { tone, line, payCents, buys, next, primary: cleared && next ? "next" : "again" };
 }
 

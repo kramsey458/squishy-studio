@@ -6,7 +6,7 @@ It starts ``python -m server --test-commands``, opens the room and plays the bui
 mouse:
 
   1. Build: the tray's TOYS group shows the fan, the bounce pad and the mattress with their counts
-     (``room_tray``); a click on the fan and the pointer over the floor show its ghost
+     (``room_tray``: one of each, the free set of a new save, server/toybox.py TOY_TIERS); a click on the fan and the pointer over the floor show its ghost
      (``room_fan_ghost``); clicks put a fan, a mattress and a pad on the floor (``room_built``); the
      counts go down by one; a drag moves the fan along the floor (``room_moved``); a right click
      takes the pad back and its count goes up again.
@@ -133,7 +133,7 @@ def run(pw: Any, base: str, w: int, h: int, out: Path) -> dict[str, Any]:
         fx["floor_in_view"] = [round(R.scr(x, 0.0)[0]) for x in (-2.4, 2.4)]
         labels = {k: R.tile(k)[2] for k in ("fan", "pad", "mattress")}
         fx["tiles"] = labels
-        chk["tray_has_three_toys_with_counts"] = all("×2" in v for v in labels.values())
+        chk["tray_has_three_toys_with_counts"] = all("×1" in v for v in labels.values())  # the free set
         R.shot("room_tray")
         R.place("fan", -0.9, shot="room_fan_ghost")
         chk["fan_ghost_shows"] = True
@@ -141,7 +141,7 @@ def run(pw: Any, base: str, w: int, h: int, out: Path) -> dict[str, Any]:
         R.place("pad", 1.8)
         s = R.st()
         fx["toys"] = s["toys"]
-        chk["one_inventory_counts_go_down"] = s["toys"]["used"] == {"fan": 1, "mattress": 1, "pad": 1} and "×1" in R.tile("fan")[2]
+        chk["one_inventory_counts_go_down"] = s["toys"]["used"] == {"fan": 1, "mattress": 1, "pad": 1} and "×0" in R.tile("fan")[2]
         toys = {p["params"]["toy"]: p for p in R.toys()}
         floor = float(s["room"]["min"][1])
         chk["toys_stand_on_the_floor"] = abs(toys["fan"]["pos"][1] - floor) < 0.01 and abs(toys["mattress"]["pos"][1] - floor) < 0.01
@@ -167,7 +167,7 @@ def run(pw: Any, base: str, w: int, h: int, out: Path) -> dict[str, Any]:
         pg.mouse.click(*R.scr(1.8, 0.15), button="right")
         R.wait(lambda s: not any((p.get("params") or {}).get("toy") == "pad" for p in s["pieces"]), 10, "the pad taken back")
         time.sleep(0.4)
-        chk["right_click_takes_back"] = "×2" in R.tile("pad")[2]
+        chk["right_click_takes_back"] = "×1" in R.tile("pad")[2]
         R.place("pad", -1.75)
         pad = next(p for p in R.toys() if p["params"]["toy"] == "pad")
         chk["pad_on_the_left_faces_the_room"] = pad["angle"] < -0.3

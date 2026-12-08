@@ -1,0 +1,219 @@
+"""The Range's prices and pay, proved by a simulated player (tests/server/range_economy.py).
+
+The rules (the progression brief of 2026-12-08, docs/RANGE.md section 7):
+
+1. A first-time player buys the first item after 1 or 2 runs.
+2. An average run pays 35 % to 60 % of the next useful item: on the track (stage 1 to the Brick
+   Viaduct) a player buys an item each 1.7 to 2.9 runs.
+3. No item needs more than 5 runs of saving, except the 2 or 3 dream items at 6 to 8 runs.
+4. No stage is a dead end: a player with no skill growth clears the whole track by buying.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+for _p in (str(REPO_ROOT), str(Path(__file__).resolve().parent)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import range_economy as eco  # noqa: E402
+
+from server import range_flight as rf  # noqa: E402
+from server import range_levels as rl  # noqa: E402
+from server import range_progress as rp  # noqa: E402
+from server.range_wallet import RangeWallet  # noqa: E402
+
+TRACK = [*(row["key"] for row in rl.LEVELS), "viaduct"]
+
+
+@pytest.fixture(scope="module")
+def journeys() -> dict[str, eco.Journey]:
+    return {name: eco.play(name) for name in eco.PERSONAS}
+
+
+def test_a_first_time_player_buys_the_first_item_after_one_or_two_runs(journeys: dict[str, eco.Journey]) -> None:
+    for name, j in journeys.items():
+        assert j.buys and 1 <= j.buys[0]["run"] <= 2, f"{name}: first buy at run {j.buys[0]['run'] if j.buys else 0}"
+
+
+def test_an_average_run_pays_35_to_60_percent_of_the_next_useful_item(journeys: dict[str, eco.Journey]) -> None:
+    for name, j in journeys.items():
+        s = eco.summary(j)
+        # A buy each 1.7 to 2.9 runs is a run that pays 35 % to 60 % of an item
+        assert 1.0 / 0.60 <= s["runs_per_buy"] <= 1.0 / 0.35, f"{name}: {s['runs_per_buy']} runs for each buy on the track"
+
+
+def test_no_item_needs_more_than_five_runs_except_the_dream_items(journeys: dict[str, eco.Journey]) -> None:
+    dream_rows = {(key, int(row["dream"])) for key, row in rp.KIT.items() if row.get("dream")}
+    assert 2 <= len(dream_rows) <= 3
+    for name, j in journeys.items():
+        assert j.all_bought_at > 0, f"{name}: did not buy all the kit in {len(j.rows)} runs"
+        for b in j.buys:
+            if b["dream"]:
+                assert 6 <= b["gap"] <= 8, f"{name}: the dream item {b['name']} took {b['gap']} runs"
+            else:
+                assert b["gap"] <= 5, f"{name}: {b['name']} took {b['gap']} runs of saving"
+        assert {(b["key"], b["level"]) for b in j.buys if b["dream"]} == dream_rows
+        # Each tier of each row was a buy (none is out of reach)
+        assert len(j.buys) == sum(1 for row in rp.KIT.values() for _v, p in row["tiers"][1:] if p)
+
+
+def test_no_stage_is_a_dead_end_for_a_player_with_no_skill_growth(journeys: dict[str, eco.Journey]) -> None:
+    j = journeys["no_growth"]
+    assert [k for k in TRACK if k in j.cleared_at] == TRACK, f"cleared: {j.cleared_at}"
+    assert j.track_runs <= 40
+    # He never gets better: he moves on with what he buys, and with the damage that the barriers keep
+    assert eco.PERSONAS["no_growth"]["learn"] == 0.0
+    # No stage takes a player more than 8 runs (the detours to the Field count)
+    for name, jj in journeys.items():
+        last = 0
+        for key in TRACK:
+            assert jj.cleared_at[key] - last <= 8, f"{name}: {key} took {jj.cleared_at[key] - last} runs"
+            last = jj.cleared_at[key]
+
+
+def test_the_field_pays_for_distance_and_airtime_in_bands() -> None:
+    bands = [[100.0, 0.5], [300.0, 0.2], [1.0e9, 0.1]]
+    assert rp.band_pay(0.0, bands) == 0.0
+    assert rp.band_pay(60.0, bands) == pytest.approx(30.0)
+    assert rp.band_pay(250.0, bands) == pytest.approx(50.0 + 30.0)
+    assert rp.band_pay(1300.0, bands) == pytest.approx(50.0 + 40.0 + 100.0)
+    rec = {"level": "field", "result": "field", "measures": {"distance_m": 245.0, "air_time_s": 20.0}}
+    pay = rp.run_pay(rec, 0)
+    assert [x.kind for x in pay.lines] == ["distance", "air"]
+    assert pay.total == pytest.approx(round(100 * 0.28 + 145 * 0.15) + round(20 * 0.5))
+    # A longer flight pays more, and each next metre pays less
+    far = rp.run_pay({**rec, "measures": {"distance_m": 900.0, "air_time_s": 90.0}}, 0).total
+    assert pay.total < far < pay.total * 900.0 / 245.0
+    # A flight that ends hurt pays a share. A hop under the void distance pays nothing.
+    hurt = rp.run_pay({**rec, "result": "ko", "part": "pelvis"}, 0).total
+    assert 0.0 < hurt < pay.total
+    assert rp.run_pay({**rec, "measures": {"distance_m": 1.0, "air_time_s": 0.2}}, 0).total == 0.0
+    # The Field's pay does not grow with clears (it has no goal)
+    assert rp.run_pay(rec, 5).total == pay.total
+
+
+def test_the_viaduct_is_stage_seven_with_a_wall_prize() -> None:
+    p = rp.RangeProgress()
+    assert not p.course_open("viaduct") and not p.course_open("field")
+    for row in rl.LEVELS[:2]:
+        p.cleared[row["key"]] = 1
+    assert p.course_open("field") and not p.course_open("viaduct")
+    for row in rl.LEVELS:
+        p.cleared[row["key"]] = 1
+    assert p.course_open("viaduct")
+    pay = p.settle({"level": "viaduct", "launcher": "cannon", "result": "clear", "share": 1.0, "measures": {"distance_m": 120.0}})
+    prize = sum(x.dollars for x in pay.lines if x.kind != "medal")  # the medals of the run pay apart
+    assert prize == rf.LONG_COURSES["viaduct"]["pay"]["first"] and p.cleared["viaduct"] == 1
+    assert p.walls == rl.level_count()  # the six stages still count the open stages
+    # A failed try on the Viaduct pays more than a repeat of the Big Wall
+    v = rf.LONG_COURSES["viaduct"]["pay"]
+    assert v["rate"] * rp.SHARE_MIN > rl.LEVELS[-1]["pay"]["repeat"]
+
+
+def test_the_card_offers_what_the_stage_needs_and_wings_only_for_a_course() -> None:
+    p = rp.RangeProgress()
+    for row in rl.LEVELS[:3]:
+        p.cleared[row["key"]] = 1
+    p.levels.update({"helmet": 1, "kneepads": 1})
+    p.last_level, p.last_fail, p.last_launcher = "s4", "weak_cannon", "cannon"
+    # Stage 4 was built for the Heavy Coil and the Puffy Vest: they come before the cheaper Thick Band
+    keys = [o["key"] for o in p.next_buys(0.0, n=3)]
+    assert keys[:2] == ["cannon", "chestpad"]
+    assert "glide" not in [o["key"] for o in p.next_buys(9999.0, n=9)]  # a short stage: no wings
+    # After a flight on the Field the card offers what flies farther, when the wallet holds it
+    p.last_level, p.last_fail = "field", "far"
+    assert p.next_buys(400.0, n=1)[0]["key"] == "glide"
+    assert p.can_buy("glide")
+    # No long course is open: the wings are not for sale
+    assert not rp.RangeProgress().can_buy("glide")
+
+
+def test_the_card_does_not_offer_a_stronger_band_on_the_skylight_stage() -> None:
+    """Stage 2 was built for the plain Sling. A stronger band flies over its glass at the old pull
+    (the scripted new player of range_proof.py bought it there and stayed stuck)."""
+    p = rp.RangeProgress(cleared={"s1": 1})
+    p.settle({"level": "s2", "result": "weak", "share": 0.5, "launcher": "sling", "measures": {"distance_m": 9.0}})
+    assert "sling" not in [o["key"] for o in p.next_buys(9999.0, n=9)]
+    assert p.can_buy("sling")  # the Shop still sells it
+    # On stage 1 the Thick Band answers a weak run
+    q = rp.RangeProgress()
+    q.settle({"level": "s1", "result": "weak", "share": 0.5, "launcher": "sling", "measures": {"distance_m": 9.0}})
+    assert q.next_buys(9999.0, n=1)[0]["key"] == "sling"
+
+
+def test_the_wallet_sends_each_pay_line_with_its_measure() -> None:
+
+    w = RangeWallet()
+    w.progress.cleared.update({"s1": 1, "s2": 1})
+    last = w.settle({"level": "field", "launcher": "cannon", "result": "field", "measures": {"distance_m": 245.0, "air_time_s": 20.0}})
+    # The run's own lines first, then the new medals (kind "medal": the key is the track, the value the tier)
+    assert [(x["kind"], x["value"]) for x in last["lines"] if x["kind"] != "medal"] == [("distance", 245.0), ("air", 20.0)]
+    assert [(x["kind"], x["key"], x["value"]) for x in last["lines"][2:]] == [
+        ("medal", "distance", 1.0), ("medal", "distance", 2.0), ("medal", "air", 1.0), ("medal", "air", 2.0), ("medal", "landing", 1.0)]
+    assert last["total_cents"] == sum(x["cents"] for x in last["lines"]) == w.cents
+    fail = w.settle({"level": "s3", "launcher": "cannon", "result": "weak", "share": 0.64, "measures": {"distance_m": 9.0}})
+    assert fail["lines"][0]["kind"] == "test" and fail["lines"][0]["value"] == 0.64
+
+
+def test_each_shelf_of_the_shop_has_four_tiers_in_rising_price_and_value() -> None:
+    """The shop shows one shelf for each row (client/src/range_shop.js): yours, next, later."""
+    for key, row in rp.KIT.items():
+        # A launcher and the wings have four tiers. Body gear has nothing and three tiers.
+        assert len(row["tiers"]) - rp.wear_min(key) == 4, key
+        prices = [p for _v, p in row["tiers"][1:] if p]
+        assert prices == sorted(prices) and len(set(prices)) == len(prices), f"{key}: the prices rise: {prices}"
+        values = [v for v, _p in row["tiers"]]
+        assert values == sorted(values) and len(set(values)) == len(values), f"{key}: each tier is more than the one before: {values}"
+        assert len(row["tier_names"]) == len(row["tiers"]), key
+    by = {r["key"]: r for r in RangeWallet().payload()["kit"]}
+    # The payload marks the dream items for the shelf: the third tier of each body gear
+    for key in ("helmet", "kneepads", "chestpad"):
+        assert [t["dream"] for t in by[key]["tiers"]] == [False, False, False, True], key
+    assert not any(t["dream"] for t in by["sling"]["tiers"] + by["cannon"]["tiers"] + by["glide"]["tiers"])
+    assert by["cannon"]["tiers"][4]["name"] == "Comet Coil" and rp.kit_value("cannon", 4) == 37.0
+    assert by["glide"]["tiers"][3]["name"] == "Comet Wing" and rf.glide_spec(3)["name"] == "Comet Wing"
+    # The Comet Wing has no more parasitic drag than the Stunt Glider, and a longer wing
+    g2, g3 = rf.glide_spec(2), rf.glide_spec(3)
+    assert g3["S"] * g3["cd0"] <= g2["S"] * g2["cd0"] and g3["AR"] > g2["AR"] and g3["S"] > g2["S"]
+
+
+def test_the_table_of_the_report_prints() -> None:
+    text = eco.table(eco.play("average"))
+    assert text.splitlines()[0].split()[:3] == ["run", "where", "result"]
+    assert "Hard Hat" in text and "viaduct" in text and "field" in text
+
+
+@pytest.mark.parametrize("persona", sorted(eco.PERSONAS))
+def test_the_goal_ladders_give_a_medal_often_and_do_not_replace_the_pay(persona: str) -> None:
+    """The medals of the simulated player (server/range_goals.py). A medal is news, not income: the
+    first one comes in the first three runs, no long row of runs is without one on the track, and
+    all the medals of the track pay less than a tenth of what the track's kit costs."""
+    j = eco.play(persona)
+    s = eco.summary(j)
+    assert 1 <= s["first_medal_run"] <= 3, s
+    assert s["medals_track"] >= 8, s
+    track_medals = [r.run for r in j.rows if r.medals and r.run <= j.track_runs]
+    gaps = [b - a for a, b in zip([0, *track_medals], track_medals)]
+    assert max(gaps) <= 8, f"{persona}: {max(gaps)} runs on the track with no medal"
+    prices = sum(b["price"] for b in j.buys if b["run"] <= j.track_runs)
+    assert s["medal_pay_track"] <= 0.10 * prices, s
+    # The top medals stay as far goals: he does not have all 16 at his last buy
+    assert s["medals"] < 16, s
+
+
+@pytest.mark.parametrize("persona", tuple(eco.PERSONAS))
+def test_a_player_who_also_clears_the_greenhouse_keeps_each_rule(persona: str) -> None:
+    # The Greenhouse (the toy box) is a side stage: it opens with the clear of stage 3 and pays as a
+    # stage. A player who clears it on the way keeps the rules of the track
+    j = eco.play(persona, side=True)
+    s = eco.summary(j)
+    assert "greenhouse" in j.cleared_at and j.track_runs > 0, s
+    assert 1.0 / 0.60 <= s["runs_per_buy"] <= 1.0 / 0.35, s
+    assert s["gap_max"] <= 5, s
+    assert all(6 <= g <= 8 for g in s["dream_gaps"].values()), s
+    assert j.all_bought_at > 0, s

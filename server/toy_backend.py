@@ -4044,6 +4044,7 @@ class ToyBackend(PhysicsBackend):
                         self._room_max,
                         self._range.pieces.space if self._range.on else None,
                         self._range.objects if self._range.on else None,
+                        hold_ok=not is_last_sub,
                     )
 
             # 2c. Advance live physical Range barrier slabs (zero cost when no barrier broke)

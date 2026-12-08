@@ -64,7 +64,9 @@ class RangeWallet:
         self.last = {
             "run": self.progress.runs,
             "lines": [
-                {"kind": x.kind, "key": x.key, "text": x.text, "cents": int(round(x.dollars * 100))} for x in pay.lines
+                # value: the share of the goal (test pay) or the measure that paid (the side log's word)
+                {"kind": x.kind, "key": x.key, "text": x.text, "cents": int(round(x.dollars * 100)), "value": round(float(x.value), 4)}
+                for x in pay.lines
             ],
             "total_cents": cents,
             "walls_before": walls_before,
@@ -77,11 +79,12 @@ class RangeWallet:
         self.earned_cents = min(MAX_WALLET_CENTS, self.earned_cents + max(0, int(cents)))
 
     def buy(self, key: Any) -> tuple[bool, str | None, dict[str, Any]]:
-        """Buy the next tier of a kit category: open, below its top, and enough money."""
-        if not isinstance(key, str) or key not in rp.KIT or not self.progress.can_buy(key):
+        """Buy the next tier of a kit category, or one more of a toy (its Toys shelf): open, below
+        its top, and enough money."""
+        if not isinstance(key, str) or not self.progress.can_buy(key):
             return False, "range", {}
         lv = self.progress.level(key)
-        price = rp.kit_price(key, lv)
+        price = self.progress.price_of(key)
         if price is None:
             return False, "range", {}
         cents = int(round(price * 100))

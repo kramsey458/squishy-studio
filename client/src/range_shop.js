@@ -16,9 +16,20 @@
  * The screen's look (2026-12-08) is the Range's family (client/src/range_look/ui_css.js): an ink head
  * with the bar's money pill, chalk paper, and one picture for each tier of each item, drawn in code
  * (client/src/range_look/ui_icons.js itemArt). A rail at the left names the classes and jumps to
- * one, so the screen still works with many more items. Each tier's row says its state with a shape
- * as well as a colour: worn (a green tick), owned (a "Wear" button), can buy (a gold button), not
- * the money yet (a faint button, what is missing and a bar of how far he is), locked (a lock).
+ * one, so the screen still works with many more items.
+ *
+ * Toys (2026-12-08, the toy box): a class "Toys" with one shelf for each toy of the toy box
+ * (SCENE.range.wallet.toys, server/toybox.py TOY_TIERS: one home). Its tiers are counts: "Yours" is
+ * how many he owns, "Next" one more, "Later" the count after it. A toy is not worn: no "Also
+ * yours" buttons. The free set (one of each course toy) is his from the start. The gold dot of
+ * the Shop control counts the kit only: a toy is an extra, not the next step of the track.
+ *
+ * Shelves (2026-12-08, the progression brief): each item is one shelf with three places. "Yours":
+ * the tier that he has on. "Next": the next tier with its picture, what the next run shows, and
+ * its price on the button (gold when the wallet holds it; else what is missing and a bar of how
+ * far he is). "Later": the tier after it as a dark outline. The player sees one step to take and
+ * one step to want, not a list of all tiers. An owned tier that he does not wear is a small
+ * button under "Yours" (gear's "None" takes it off). shopModel gives the places (``item.shelf``).
  */
 
 import { buyLine, dollars } from "./range_logic.js";
@@ -30,49 +41,24 @@ export const SHOP = Object.freeze({
   classes: Object.freeze([
     Object.freeze({ key: "launchers", title: "Launchers", kinds: Object.freeze(["launcher"]), order: Object.freeze(["sling", "cannon"]) }),
     Object.freeze({ key: "body", title: "Body gear", kinds: Object.freeze(["gear"]), order: Object.freeze(["helmet", "chestpad", "kneepads"]) }),
-    Object.freeze({ key: "flight", title: "Flight gear", kinds: Object.freeze(["flight"]), order: Object.freeze(["glide", "sling_long"]), empty: "Nothing here yet." }),
-  ]),
-  // Flight gear data (server/range_flight.py GLIDE_TIERS & SLING_LONG): included free on Brick Viaduct & Open Field
-  flight: Object.freeze([
-    Object.freeze({
-      key: "glide",
-      name: "Glide Suit",
-      kind: "flight",
-      wear_min: 0,
-      text: "Hold in flight to spread your wings, ride updraft fans, and flare before landing.",
-      tiers: Object.freeze([
-        Object.freeze({ level: 0, name: "Bare", value: 0.14, price: null, line: "Spread arms and legs for basic glide and flare." }),
-        Object.freeze({ level: 1, name: "Paper Wings", value: 0.28, price: null, line: "Broader paper foil: twice the wing area for steadier glides." }),
-        Object.freeze({ level: 2, name: "Stunt Glider", value: 0.42, price: null, line: "Full cambered wing: 3x area for long swoops and fan climbs." }),
-      ]),
-    }),
-    Object.freeze({
-      key: "sling_long",
-      name: "Long Band",
-      kind: "flight",
-      wear_min: 0,
-      text: "Extra-long Sling draw band tuned for tall Brick Viaduct and Open Field arcs.",
-      tiers: Object.freeze([
-        Object.freeze({ level: 0, name: "Standard Sling", value: 26.0, price: null, line: "Short-stage Sling bands (up to 26 m/s)." }),
-        Object.freeze({ level: 1, name: "Long Band", value: 32.6, price: null, line: "33 m/s at a full pull over a 1.02 m draw stroke." }),
-      ]),
-    }),
+    Object.freeze({ key: "flight", title: "Flight gear", kinds: Object.freeze(["flight"]), order: Object.freeze(["glide"]), empty: "Nothing here yet." }),
+    Object.freeze({ key: "toys", title: "Toys", kinds: Object.freeze(["toy"]), order: Object.freeze(["fan", "pad", "mattress", "spring", "balloons", "rocket"]) }),
   ]),
   // The words (plain). {name} a tier's name, {stage} a stage's number, {price} a price
   words: Object.freeze({
     none: "None",
     noneLine: "Nothing on: no protection.",
     // A tier that he has: gear is worn, a launcher's tier is fitted
-    on: Object.freeze({ gear: "Worn", launcher: "Fitted", flight: "Worn" }),
-    put: Object.freeze({ gear: "Wear", launcher: "Fit", flight: "Wear" }),
+    on: Object.freeze({ gear: "Worn", launcher: "Fitted", flight: "Worn", toy: "In your box" }),
+    put: Object.freeze({ gear: "Wear", launcher: "Fit", flight: "Wear", toy: "Use" }),
     inUse: "In use",
     use: "Use",
     buy: "Buy",
     free: "Free",
     locked: "Locked",
     freeLoadout: "Free loadout",
-    longCourses: "Long courses",
-    longCourseOnly: "Included free on Brick Viaduct & Open Field.",
+    longCourses: "Open Field",
+    longCourseOnly: "For the Open Field: clear stage {stage} to open it.",
     freeAt: "Free when you clear stage {stage}.",
     after: "After {name}.",
     short: "{price} more",
@@ -81,6 +67,16 @@ export const SHOP = Object.freeze({
     offerOk: "You can buy it",
     offerShort: "{price} more to go",
     allBought: "All the kit is yours",
+    // The shelf's three places
+    yours: "Yours",
+    next: "Next",
+    later: "Later",
+    nothing: Object.freeze({ gear: "Nothing on", launcher: "Not yours yet", flight: "No wings", toy: "None yet" }),
+    top: "Top tier",
+    topLine: "The best there is.",
+    dream: "Dream item",
+    wearAlso: "Also yours:",
+    takeOff: "Take off",
   }),
 });
 
@@ -100,28 +96,31 @@ export function tierLine(row, tier, prev) {
 /**
  * The shop's content. ``wallet``: SCENE.range.wallet; ``launcher``: the launcher of the stage now;
  * ``levelIdx``: the stage (0-based); ``phase``: the Range's phase; ``moneyCents``: the wallet's money;
- * ``freeKit``: true on free-loadout long courses (Viaduct, Open Field); ``kit`` / ``glide``: live
- * free-course loadout tiers; ``flight``: optional flight-gear item rows (from ``SHOP.flight``).
+ * ``freeKit``: true on a course with a free loadout (none now: the long courses use the player's
+ * kit); ``kit`` / ``glide``: the live tiers of such a loadout. Flight gear (the Glide Suit) is a
+ * wallet row like the body gear. It is for sale when a long course is open (``wallet.courses``).
  * Returns {money, freeLoadout, classes: [{key, title, empty, items}], offer (the card's), offers (the wallet's next buys), canBuy}. An item: {key, name, text,
  * kind, owned, worn, have (he has a tier of it), locked, lock (what opens it), inUse, canUse, useNote,
  * tiers}. A tier: {level, name, line, price, state, short, after}; its state is "on" (worn or fitted),
  * "owned" (put it on), "buy", "short" (not the money yet), "free" (it comes with a clear) or "later"
  * (after the tier before it). Gear's "None" (take it off) shows only when he has a tier of it.
+ * ``item.shelf``: {own (the tier on, or null), next (the one step to take: a buy, a free tier, or a
+ * locked one; null at the top), later (the tier after it, or null), others (owned, not on), top}.
  */
-export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "room", moneyCents = 0, freeKit = false, kit = null, glide = 0, flight = null }) {
+export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "room", moneyCents = 0, freeKit = false, kit = null, glide = 0 }) {
   const money = Math.max(0, Math.round(Number(moneyCents) || 0));
-  const baseRows = Array.isArray(wallet?.kit) ? wallet.kit : [];
-  const extraFlight = Array.isArray(flight) ? flight : [];
-  const rows = extraFlight.length
-    ? [...baseRows, ...extraFlight.filter((f) => !baseRows.some((r) => r.key === f.key))]
-    : baseRows;
+  // The kit rows and the Toys shelves (rows of the kind "toy", in the same form)
+  const rows = [...(Array.isArray(wallet?.kit) ? wallet.kit : []), ...(Array.isArray(wallet?.toys) ? wallet.toys : [])];
+  // Flight gear acts on the long courses: it is for sale when one of them is open
+  const courses = Array.isArray(wallet?.courses) ? wallet.courses : [];
+  const flightOpen = freeKit || courses.some((c) => c.open);
+  const flightFrom = courses.reduce((m, c) => Math.min(m, Number(c.opens_after) || 0), Infinity);
   const pickFrom = Number(wallet?.launcher_pick_from) || 3;
   const stageNo = (Number(levelIdx) || 0) + 1;
   const W = SHOP.words;
   let canBuy = 0;
   const freeWorn = (row, maxLv) => {
     if (row.key === "glide") return Math.max(0, Math.min(maxLv, Math.round(Number(glide) || 0)));
-    if (row.key === "sling_long") return Number(kit?.sling_level) >= 3 ? 1 : 0;
     const t = kit?.tiers?.[row.key];
     if (t != null && Number.isFinite(Number(t))) return Math.max(0, Math.min(maxLv, Math.round(Number(t))));
     return maxLv;
@@ -129,47 +128,60 @@ export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "r
   const item = (row) => {
     const isLauncher = row.kind === "launcher";
     const isFlight = row.kind === "flight";
+    const isToy = row.kind === "toy";
+    const lent = freeKit && !isToy; // a free loadout lends the kit, not toys
     const tiers = Array.isArray(row.tiers) ? row.tiers : [];
     const maxLv = tiers.reduce((m, t) => Math.max(m, Number(t.level) || 0), 0);
     const wearMin = Math.max(0, Number(row.wear_min) || 0);
-    const owned = freeKit ? maxLv : isFlight ? 0 : Math.max(0, Number(row.level) || 0);
-    const worn = freeKit ? Math.max(wearMin, freeWorn(row, maxLv)) : isFlight ? -1 : Number.isFinite(Number(row.worn)) ? Number(row.worn) : owned;
-    // A launcher is his from its first real tier (the cannon comes with a clear); gear from tier 1; flight gear on long courses
-    const have = freeKit
-      ? true
-      : isFlight
-        ? false
-        : isLauncher
-          ? owned >= wearMin && (Number(tiers.find((t) => Number(t.level) === owned)?.value) || 0) > 0
-          : owned >= 1;
+    const owned = lent ? maxLv : Math.max(0, Number(row.level) || 0);
+    const worn = isToy ? owned : lent ? Math.max(wearMin, freeWorn(row, maxLv)) : Number.isFinite(Number(row.worn)) ? Number(row.worn) : owned;
+    const valueAt = (lv) => Number(tiers.find((t) => Number(t.level) === lv)?.value) || 0;
+    // A launcher is his from its first real tier (the cannon comes with a clear); gear and flight gear
+    // from tier 1; a toy when he owns one or more (the free set: one of each course toy)
+    const have = lent ? true : isLauncher ? owned >= wearMin && valueAt(owned) > 0 : isToy ? valueAt(owned) > 0 : owned >= 1;
+    const shut = isFlight && !flightOpen; // no long course is open yet
     const out = [];
     for (const t of tiers) {
       const lv = Number(t.level);
-      if (lv < wearMin || (!isLauncher && !isFlight && lv === 0 && !have)) continue;
+      if (lv < wearMin || (!isLauncher && lv === 0 && !have)) continue;
       const prev = out.length ? out[out.length - 1] : null;
-      const price = freeKit || t.price == null ? null : Number(t.price);
+      const price = lent || t.price == null ? null : Number(t.price);
       let state;
-      if (isFlight && !freeKit) state = "free";
+      if (shut) state = "later";
       else if (lv <= owned && (have || lv === 0)) state = lv === worn ? "on" : "owned";
       else if (lv === owned + 1 || (isLauncher && !have && lv === wearMin)) {
         if (price == null) state = "free";
         else state = money >= cents(price) ? "buy" : "short";
       } else state = "later";
-      if (state === "buy") canBuy += 1;
+      if (state === "buy" && !isToy) canBuy += 1;
       out.push({
         level: lv,
-        name: lv === 0 && !isLauncher && !isFlight ? W.none : t.name || row.name,
+        name: lv === 0 && !isLauncher && !isFlight && !isToy ? W.none : t.name || row.name,
         line: tierLine(row, t, isLauncher ? prev : null),
         value: Number(t.value) || 0,
         price,
         state,
         freeAt: t.free_at ?? null,
+        dream: Boolean(t.dream),
         short: state === "short" ? cents(price) - money : 0,
-        after: state === "later" && prev ? prev.name : "",
+        after: state === "later" && prev && !shut ? prev.name : "",
       });
     }
     const free = out.find((t) => t.state === "free");
-    const locked = (isLauncher && !have) || (isFlight && !freeKit);
+    const locked = (isLauncher && !have) || shut;
+    // The shelf: what he has on, the one step to take, the one step to want (a dark outline)
+    const own = out.find((t) => t.state === "on") || null;
+    const step =
+      out.find((t) => t.state === "buy" || t.state === "short" || t.state === "free") ||
+      out.find((t) => t.state === "later" && t.level > (have ? owned : -1)) ||
+      null;
+    const shelf = {
+      own,
+      next: step,
+      later: step ? out.find((t) => t.level === step.level + 1) || null : null,
+      others: isToy ? [] : out.filter((t) => t.state === "owned"),
+      top: !step,
+    };
     const inUse = isLauncher && have && row.key === launcher;
     const pickOpen = freeKit || stageNo >= pickFrom;
     let useNote = "";
@@ -183,12 +195,13 @@ export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "r
       worn,
       have,
       locked,
-      lockBadge: isFlight && !freeKit ? W.longCourses : null,
-      lock: locked ? (isFlight && !freeKit ? W.longCourseOnly : free?.freeAt ? fill(W.freeAt, { stage: free.freeAt }) : W.locked) : null,
+      lockBadge: shut ? W.longCourses : null,
+      lock: locked ? (shut ? fill(W.longCourseOnly, { stage: Number.isFinite(flightFrom) ? flightFrom : "" }) : free?.freeAt ? fill(W.freeAt, { stage: free.freeAt }) : W.locked) : null,
       inUse,
       canUse: isLauncher && have && !inUse && pickOpen && phase === "room",
       useNote,
       tiers: out,
+      shelf,
     };
   };
   const classes = SHOP.classes.map((c) => {
@@ -237,18 +250,7 @@ const CSS = `
 .rg-rail i[hidden],.rg-shopbtn i[hidden]{display:none}
 .rg-shop-body{flex:1;min-width:0;overflow:auto;padding:2px 20px 22px;scroll-behavior:smooth}
 .rg-shop-class h3{margin:18px 2px 10px;font:800 12px/1.2 var(--rg-font);letter-spacing:.09em;text-transform:uppercase;color:var(--rg-dim)}
-.rg-shop-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:14px;align-items:start}
 .rg-shop-empty{padding:14px 16px;border-radius:14px;border:1.5px dashed rgba(43,33,28,0.24);color:var(--rg-dim)}
-.rg-item{border-radius:18px;background:#fffaf0;border:1px solid var(--rg-line);padding:12px;display:flex;flex-direction:column;gap:10px;
-  box-shadow:0 1px 0 rgba(43,33,28,0.08);transition:box-shadow .2s ease,border-color .2s ease}
-.rg-item.focus{border-color:var(--rg-gold2);box-shadow:0 0 0 3px rgba(246,185,59,0.45)}
-.rg-item.locked{background:var(--rg-paper)}
-.rg-item-head{display:grid;grid-template-columns:78px 1fr;gap:12px;align-items:center}
-.rg-plate{width:78px;height:78px;border-radius:16px;background:radial-gradient(circle at 50% 38%,#fff8e6 0,var(--rg-paper2) 78%);border:1px solid var(--rg-line);
-  display:flex;align-items:center;justify-content:center}
-.rg-art{display:block;width:100%;height:100%}
-.rg-plate .rg-art{width:86%;height:86%}
-.rg-item.locked .rg-plate .rg-art,.rg-tier.later .rg-tier-art .rg-art{filter:grayscale(0.85);opacity:0.5}
 .rg-item-title{display:flex;align-items:center;gap:8px;margin:0 0 3px}
 .rg-item-title b{font:800 17px/1.2 var(--rg-font);flex:1;min-width:0}
 .rg-badge{display:inline-flex;align-items:center;gap:5px;font:700 12px/1 var(--rg-font);padding:5px 9px;border-radius:999px;background:var(--rg-paper2);color:var(--rg-dim);white-space:nowrap}
@@ -256,28 +258,8 @@ const CSS = `
 .rg-badge.use{background:var(--rg-ink);color:var(--rg-chalk)}
 .rg-badge.lock{background:var(--rg-paper3);color:var(--rg-ink)}
 .rg-item-title .rg-btn{min-height:30px;padding:0 12px;font-size:13px}
-.rg-item p{margin:0;color:var(--rg-dim);font-size:13px}
-.rg-item p.why{color:var(--rg-ink);font-weight:700;display:flex;align-items:center;gap:6px;padding:7px 10px;border-radius:10px;background:var(--rg-paper2)}
-.rg-item p.why .rg-ic{width:14px;height:14px}
-.rg-tiers{display:flex;flex-direction:column;gap:5px}
-.rg-tier{position:relative;display:grid;grid-template-columns:40px 1fr auto;align-items:center;gap:10px;padding:6px 10px 6px 6px;border-radius:13px;background:var(--rg-paper);overflow:hidden}
 .rg-tier-art{width:40px;height:40px;border-radius:10px;background:var(--rg-paper2);display:flex;align-items:center;justify-content:center}
 .rg-tier-art .rg-art{width:90%;height:90%}
-.rg-tier.on{background:rgba(63,157,98,0.15);box-shadow:inset 0 0 0 1.5px var(--rg-go)}
-.rg-tier.on .rg-tier-art{background:#fffaf0}
-.rg-tier.later .rg-tier-text{opacity:0.62}
-.rg-tier-text{min-width:0}
-.rg-tier-text b{display:block;font:700 14px/1.25 var(--rg-font)}
-.rg-tier-text small{display:block;color:var(--rg-dim);font-size:12px;line-height:1.3}
-.rg-tier .act{flex:0 0 auto;min-width:84px;display:flex;flex-direction:column;align-items:flex-end;gap:3px;font:700 13px/1.2 var(--rg-font);white-space:nowrap;font-variant-numeric:tabular-nums}
-.rg-tier .act .rg-btn{min-height:32px;padding:0 12px;font-size:13px;border-radius:10px}
-.rg-tier .act .rg-btn.primary::before{content:"";width:13px;height:13px;border-radius:50%;background:#ffe7a3;box-shadow:inset 0 0 0 2px var(--rg-gold2)}
-.rg-tier .act .rg-btn:disabled{opacity:1;background:var(--rg-paper2);border-color:transparent;color:var(--rg-dim)}
-.rg-tier .act small{font:700 11.5px/1 var(--rg-font);color:var(--rg-dim)}
-.rg-tier .act.on{flex-direction:row;align-items:center;gap:5px;color:var(--rg-go2)}
-.rg-tier .act.on .rg-ic{width:16px;height:16px}
-.rg-tier .act.muted{flex-direction:row;align-items:center;gap:5px;color:var(--rg-dim);font-weight:700}
-.rg-tier .act.muted .rg-ic{width:13px;height:13px}
 .rg-tier-bar{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(43,33,28,0.08)}
 .rg-tier-bar i{display:block;height:100%;background:var(--rg-gold);border-radius:0 2px 2px 0}
 .rg-shopoffer{display:flex;align-items:center;justify-content:flex-start;gap:10px;width:100%;margin:0 0 10px;min-height:54px;text-align:left;border-radius:13px;padding:6px 12px 6px 6px;
@@ -293,19 +275,62 @@ const CSS = `
 .rg-shopoffer i{display:none}
 .rg-shopoffer.ok i{display:block}
 .rg-shopoffer em{font-style:normal;display:flex;color:var(--rg-dim)}
+.rg-art{display:block;width:100%;height:100%}
+.rg-shelves{display:flex;flex-direction:column;gap:12px}
+.rg-shelf{display:grid;grid-template-columns:minmax(190px,0.82fr) 3fr;gap:14px;align-items:stretch;padding:12px 12px 0;border-radius:18px;background:#fffaf0;
+  border:1px solid var(--rg-line);box-shadow:0 1px 0 rgba(43,33,28,0.08);transition:box-shadow .2s ease,border-color .2s ease}
+.rg-shelf.focus{border-color:var(--rg-gold2);box-shadow:0 0 0 3px rgba(246,185,59,0.45)}
+.rg-shelf.locked{background:var(--rg-paper)}
+.rg-shelf-head{display:flex;flex-direction:column;gap:6px;padding:4px 0 14px 4px;min-width:0}
+.rg-shelf-head p{margin:0;color:var(--rg-dim);font-size:13px}
+.rg-shelf-head p.why{color:var(--rg-ink);font-weight:700;display:flex;align-items:center;gap:6px;padding:7px 10px;border-radius:10px;background:var(--rg-paper2)}
+.rg-shelf-head p.why .rg-ic{width:14px;height:14px;flex:0 0 auto}
+.rg-shelf-head .rg-item-title{flex-wrap:wrap}
+/* The three places stand on a plank */
+.rg-slots{display:grid;grid-template-columns:1fr 1.3fr 0.52fr;gap:10px;align-items:stretch;padding:0 4px 10px;
+  border-bottom:7px solid #9a6a3c;border-radius:0 0 6px 6px;box-shadow:0 3px 0 rgba(43,33,28,0.22)}
+.rg-slot{position:relative;display:grid;grid-template-columns:64px 1fr;grid-template-rows:auto 1fr;column-gap:10px;row-gap:4px;align-items:center;align-content:start;
+  padding:8px 10px 9px 8px;border-radius:13px;background:var(--rg-paper);min-width:0;overflow:hidden}
+.rg-slot>em{grid-column:1 / -1;font:800 10.5px/1 var(--rg-font);letter-spacing:.1em;text-transform:uppercase;font-style:normal;color:var(--rg-dim)}
+.rg-slot .rg-slot-art{width:64px;height:64px;border-radius:13px;background:radial-gradient(circle at 50% 38%,#fff8e6 0,var(--rg-paper2) 78%);
+  border:1px solid var(--rg-line);display:flex;align-items:center;justify-content:center}
+.rg-slot .rg-slot-art .rg-art{width:88%;height:88%}
+.rg-slot-text{min-width:0;display:flex;flex-direction:column;gap:2px}
+.rg-slot-text b{font:800 14.5px/1.2 var(--rg-font)}
+.rg-slot-text small{color:var(--rg-dim);font-size:12px;line-height:1.3}
+.rg-slot-text .state{display:inline-flex;align-items:center;gap:5px;font:700 12.5px/1.2 var(--rg-font);color:var(--rg-go2)}
+.rg-slot-text .state .rg-ic{width:15px;height:15px}
+.rg-slot.own{background:rgba(63,157,98,0.13);box-shadow:inset 0 0 0 1.5px var(--rg-go)}
+.rg-slot.own.none{background:var(--rg-paper);box-shadow:inset 0 0 0 1.5px rgba(43,33,28,0.14)}
+.rg-slot.own.none .rg-slot-art{background:transparent;border-style:dashed}
+.rg-slot.own.none .rg-slot-art .rg-art{filter:grayscale(1);opacity:0.22}
+.rg-slot-more{grid-column:1 / -1;display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-top:4px;font:600 11.5px/1 var(--rg-font);color:var(--rg-dim)}
+.rg-slot-more .rg-btn{min-height:24px;height:24px;padding:0 9px;font-size:11.5px;border-radius:8px}
+.rg-slot.next{background:#fff3d6;box-shadow:inset 0 0 0 1.5px rgba(246,185,59,0.75)}
+.rg-slot.next.short,.rg-slot.next.wait{background:var(--rg-paper);box-shadow:inset 0 0 0 1.5px rgba(43,33,28,0.14)}
+.rg-slot.next.wait .rg-slot-art .rg-art{filter:grayscale(0.85);opacity:0.55}
+.rg-slot.next .act{grid-column:1 / -1;display:flex;align-items:center;gap:10px;margin-top:5px;font:700 13px/1.2 var(--rg-font);font-variant-numeric:tabular-nums}
+.rg-slot.next .act .rg-btn{min-height:34px;padding:0 14px;font-size:14px;border-radius:10px}
+.rg-slot.next .act .rg-btn.primary::before{content:"";width:13px;height:13px;border-radius:50%;background:#ffe7a3;box-shadow:inset 0 0 0 2px var(--rg-gold2)}
+.rg-slot.next .act .rg-btn:disabled{opacity:1;background:var(--rg-paper2);border-color:transparent;color:var(--rg-dim)}
+.rg-slot.next .act small{font:700 12px/1.2 var(--rg-font);color:var(--rg-dim)}
+.rg-slot.next .act .muted{display:inline-flex;align-items:center;gap:5px;color:var(--rg-dim)}
+.rg-slot.next .act .muted .rg-ic{width:13px;height:13px}
+.rg-slot.next .rg-tier-bar{height:4px}
+.rg-slot.top{background:var(--rg-paper);box-shadow:inset 0 0 0 1.5px rgba(43,33,28,0.14)}
+.rg-slot.top .rg-slot-art{background:transparent;border:0;color:var(--rg-gold2)}
+.rg-slot.top .rg-slot-art .rg-ic{width:34px;height:34px}
+.rg-dream{position:absolute;top:6px;right:7px;font:800 10px/1 var(--rg-font);letter-spacing:.06em;text-transform:uppercase;padding:4px 7px;border-radius:999px;
+  background:var(--rg-ink);color:var(--rg-gold)}
+/* Later: a dark outline of the tier after the next one */
+.rg-slot.later{grid-template-columns:1fr;justify-items:center;background:transparent;box-shadow:inset 0 0 0 1.5px rgba(43,33,28,0.1);padding:8px 6px 9px}
+.rg-slot.later>em{justify-self:start;padding-left:2px}
+.rg-slot.later .rg-slot-art{background:transparent;border:0}
+.rg-slot.later .rg-slot-art .rg-art{filter:brightness(0);opacity:0.62}
+.rg-slot.last{grid-column:2 / -1}
 @media (max-width: 820px){.rg-shop-rail{display:none}}
+@media (max-width: 980px){.rg-shelf{grid-template-columns:1fr}.rg-shelf-head{padding-bottom:0}}
 `;
-
-/** The level of the tier whose picture stands for the item: what he has on, or what comes next. */
-export function heroLevel(it) {
-  const tiers = it?.tiers || [];
-  if (it?.have) {
-    const lv = it.kind === "gear" && it.worn === 0 ? it.owned : it.worn;
-    if (tiers.some((t) => t.level === lv)) return lv;
-  }
-  const nextTier = tiers.find((t) => t.state === "buy" || t.state === "short" || t.state === "free") || tiers.find((t) => t.level > 0) || tiers[0];
-  return nextTier ? nextTier.level : 0;
-}
 
 /**
  * The shop on the page: ``button`` (the top bar's), ``offer`` (the run card's), and the screen.
@@ -489,22 +514,24 @@ export function createShop(doc, hooks) {
         body.appendChild(sec);
         continue;
       }
-      const grid = el("div", "rg-shop-grid");
-      for (const it of c.items) grid.appendChild(itemCard(it));
-      sec.appendChild(grid);
+      const shelves = el("div", "rg-shelves");
+      for (const it of c.items) shelves.appendChild(shelfOf(it));
+      sec.appendChild(shelves);
       body.appendChild(sec);
     }
     body.scrollTop = top;
     markRail();
   }
 
-  function itemCard(it) {
+  /** One item as a shelf: its name and words, then "Yours", "Next" and "Later" on a plank. */
+  function shelfOf(it) {
     const W = SHOP.words;
-    const card = el("div", `rg-item${it.locked ? " locked" : ""}${it.key === focusKey ? " focus" : ""}`);
-    card.dataset.item = it.key;
-    const hd = el("div", "rg-item-head");
-    hd.appendChild(plate(it.key, heroLevel(it), "rg-plate"));
-    const info = el("div");
+    const kind = it.kind === "launcher" ? "launcher" : it.kind === "flight" ? "flight" : it.kind === "toy" ? "toy" : "gear";
+    // A toy's picture shows its count (client/src/range_look/ui_icons.js toyArt); the kit's, its tier
+    const art = (tier) => (kind === "toy" ? Math.max(1, Number(tier?.value) || 0) : tier ? tier.level : 0);
+    const shelf = el("div", `rg-shelf${it.locked ? " locked" : ""}${it.key === focusKey ? " focus" : ""}`);
+    shelf.dataset.item = it.key;
+    const hd = el("div", "rg-shelf-head");
     const ttl = el("div", "rg-item-title");
     ttl.appendChild(el("b", "", it.name));
     if (it.locked) {
@@ -519,65 +546,112 @@ export function createShop(doc, hooks) {
       u.addEventListener("click", () => hooks.use?.(it.key));
       ttl.appendChild(u);
     }
-    info.append(ttl, el("p", "", it.text));
-    hd.appendChild(info);
-    card.appendChild(hd);
+    hd.append(ttl, el("p", "", it.text));
     const why = it.lock || it.useNote;
     if (why) {
       const p = el("p", "why");
       if (it.lock) p.appendChild(mark("lock"));
       p.append(why);
-      card.appendChild(p);
+      hd.appendChild(p);
     }
-    const list = el("div", "rg-tiers");
-    for (const t of it.tiers) {
-      const row = el("div", `rg-tier ${t.state}`);
-      row.dataset.level = String(t.level);
-      const left = el("div", "rg-tier-text");
-      left.append(el("b", "", t.name), el("small", "", t.line));
-      const act = el("div", "act");
-      const kind = it.kind === "launcher" || it.key === "sling_long" ? "launcher" : it.kind === "flight" ? "flight" : "gear";
-      if (t.state === "on") {
-        act.classList.add("on");
-        act.append(mark("check"), W.on[kind]);
-      } else if (t.state === "owned") {
-        const b = el("button", "rg-btn", W.put[kind]);
+    const slots = el("div", "rg-slots");
+    const S = it.shelf || {};
+    const text = (name, line) => {
+      const d = el("div", "rg-slot-text");
+      d.appendChild(el("b", "", name));
+      if (line) d.appendChild(el("small", "", line));
+      return d;
+    };
+    // Yours: the tier that he has on, and the other owned tiers as small buttons
+    const bare = !S.own || (kind === "gear" && S.own.level === 0); // nothing on: a faint picture of the first tier
+    const own = el("div", `rg-slot own${bare ? " none" : ""}`);
+    own.dataset.slot = "own";
+    own.appendChild(el("em", "", W.yours));
+    if (!bare) {
+      own.dataset.level = String(S.own.level);
+      const t = text(S.own.name, S.own.line);
+      const st = el("span", "state");
+      st.append(mark("check"), W.on[kind]);
+      t.appendChild(st);
+      own.append(plate(it.key, art(S.own), "rg-slot-art"), t);
+    } else {
+      const first = it.tiers.find((t) => t.level > 0) || it.tiers[0];
+      own.append(plate(it.key, art(first), "rg-slot-art"), text(W.nothing[kind], ""));
+    }
+    if (S.others?.length) {
+      const more = el("div", "rg-slot-more");
+      more.append(W.wearAlso);
+      for (const t of S.others) {
+        const off = kind === "gear" && t.level === 0; // gear's "None": the button says what it does
+        const b = el("button", "rg-btn", off ? W.takeOff : t.name);
         b.type = "button";
         b.id = `shop-wear-${it.key}-${t.level}`;
+        b.title = off ? W.takeOff : `${W.put[kind]}: ${t.name}`;
         b.addEventListener("click", () => hooks.wear?.(it.key, t.level));
-        act.appendChild(b);
-      } else if (t.state === "buy" || t.state === "short") {
-        const b = el("button", `rg-btn${t.state === "buy" ? " primary" : ""}`, `${W.buy} ${dollars(t.price * 100)}`);
+        more.appendChild(b);
+      }
+      own.appendChild(more);
+    }
+    slots.appendChild(own);
+    // Next: the one step to take, with its price on the button
+    const n = S.next;
+    if (n) {
+      const wait = n.state === "later" || n.state === "free";
+      const next = el("div", `rg-slot next${n.state === "short" ? " short" : ""}${wait ? " wait" : ""}`);
+      next.dataset.slot = "next";
+      next.dataset.level = String(n.level);
+      next.dataset.state = n.state;
+      next.appendChild(el("em", "", W.next));
+      if (n.dream) next.appendChild(el("span", "rg-dream", W.dream));
+      next.append(plate(it.key, art(n), "rg-slot-art"), text(n.name, n.line));
+      const act = el("div", "act");
+      if (n.state === "buy" || n.state === "short") {
+        const b = el("button", `rg-btn${n.state === "buy" ? " primary" : ""}`, `${W.buy} ${dollars(n.price * 100)}`);
         b.type = "button";
         b.id = `shop-buy-${it.key}`;
-        b.disabled = t.state !== "buy";
+        b.disabled = n.state !== "buy";
         b.addEventListener("click", () => hooks.buy?.(it.key));
         act.appendChild(b);
-        if (t.state === "short") {
-          act.appendChild(el("small", "", fill(W.short, { price: dollars(t.short) })));
+        if (n.state === "short") {
+          act.appendChild(el("small", "", fill(W.short, { price: dollars(n.short) })));
           // How far he is: the share of the price that he has
-          const price = Math.max(1, cents(t.price));
+          const price = Math.max(1, cents(n.price));
           const bar = el("div", "rg-tier-bar");
           const barFill = el("i");
-          barFill.style.width = `${Math.round(100 * Math.max(0, Math.min(1, 1 - t.short / price)))}%`;
+          barFill.style.width = `${Math.round(100 * Math.max(0, Math.min(1, 1 - n.short / price)))}%`;
           bar.appendChild(barFill);
-          row.appendChild(bar);
+          next.appendChild(bar);
         }
-      } else if (t.state === "free") {
-        act.classList.add("muted");
-        if (it.locked) act.appendChild(mark("lock"));
-        act.append(W.free);
       } else {
-        act.classList.add("muted");
-        act.appendChild(mark("lock"));
-        act.append(t.price != null ? dollars(t.price * 100) : "");
-        if (t.after) left.appendChild(el("small", "", fill(W.after, { name: t.after })));
+        const m = el("span", "muted");
+        m.appendChild(mark("lock"));
+        m.append(n.state === "free" ? W.free : n.price != null ? dollars(n.price * 100) : "");
+        act.appendChild(m);
       }
-      row.prepend(plate(it.key, t.level), left, act);
-      list.appendChild(row);
+      next.appendChild(act);
+      slots.appendChild(next);
+    } else {
+      const top = el("div", "rg-slot top");
+      top.dataset.slot = "next";
+      top.dataset.state = "top";
+      top.appendChild(el("em", "", W.next));
+      const art = el("div", "rg-slot-art");
+      art.appendChild(mark("check"));
+      top.append(art, text(W.top, W.topLine));
+      slots.appendChild(top);
     }
-    card.appendChild(list);
-    return card;
+    // Later: the tier after it, as a dark outline (a thing to want, with no words). With no tier
+    // after it, the place before it takes the room: the shelf ends there.
+    if (S.later) {
+      const later = el("div", "rg-slot later");
+      later.dataset.slot = "later";
+      later.dataset.level = String(S.later.level);
+      later.appendChild(el("em", "", W.later));
+      later.appendChild(plate(it.key, art(S.later), "rg-slot-art"));
+      slots.appendChild(later);
+    } else slots.lastChild.classList.add("last");
+    shelf.append(hd, slots);
+    return shelf;
   }
 
   return api;

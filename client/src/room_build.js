@@ -397,7 +397,12 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
       if (!t || t.where !== "body") continue;
       const owned = Number(st.room?.toys?.owned?.[key] ?? t.count ?? 0);
       const on = key === "balloons" ? worn.balloons === "lift" : worn.rocket === "ready" || worn.rocket === "burn";
-      const tip = key === "rocket" ? "Rocket: click to strap it on his back. F: a short blast." : `${t.name}: ${t.does}. Click to tie them to his hand.`;
+      const tip =
+        owned <= 0
+          ? `${t.name}: ${t.does}. Buy it in the Shop of the Range.`
+          : key === "rocket"
+            ? "Rocket: click to strap it on his back. F: a short blast."
+            : `${t.name}: ${t.does}. Click to tie them to his hand.`;
       const b = makeBtn(t.name, null, tip, () => wearToy(key, !on), `toy-btn${owned > 0 ? "" : " toy-empty"}`);
       const icon = document.createElement("span");
       icon.className = "toy-icon";

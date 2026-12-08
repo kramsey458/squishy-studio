@@ -61,15 +61,16 @@ test("the tray counts each toy and the free spots", () => {
   const m = trayModel(BOX, build);
   assert.equal(m.used, 1);
   assert.equal(m.free, 1);
+  // The spring, the balloons and the rocket: the free set's counts (one spring, no body toy)
   assert.deepEqual(
-    m.tiles.map((t) => [t.key, t.left, t.ok]),
+    m.tiles.map((t) => [t.key, t.left, t.ok, t.shop]),
     [
-      ["fan", 1, true],
-      ["pad", 2, true],
-      ["mattress", 2, true],
-      ["spring", 2, true],
-      ["balloons", 1, true],
-      ["rocket", 1, true],
+      ["fan", 1, true, false],
+      ["pad", 2, true, false],
+      ["mattress", 2, true, false],
+      ["spring", 1, true, false],
+      ["balloons", 0, false, true],
+      ["rocket", 0, false, true],
     ]
   );
   const full = trayModel(BOX, { ...S1, pieces: [{ id: 1, toy: "fan", x: 4 }, { id: 2, toy: "pad", x: 6.5 }] });
@@ -148,7 +149,7 @@ test("part 3: a room spring is a flat plate that kicks with its own speed", () =
 });
 
 test("part 3: the balloons and the rocket go on Boop with no spot on the course", () => {
-  const build = { slots: 1, pieces: [{ id: 1, toy: "fan", x: 4 }], pack: ["rocket"], left: {} };
+  const build = { slots: 1, pieces: [{ id: 1, toy: "fan", x: 4 }], pack: ["rocket"], owned: { fan: 1, balloons: 1, rocket: 1 } };
   const m = trayModel(BOX, build);
   const by = Object.fromEntries(m.tiles.map((t) => [t.key, t]));
   assert.equal(m.free, 0);
@@ -189,4 +190,35 @@ test("part 4: a spent spring's deck goes dark until the next launch", async () =
   assert.notEqual(deck.material, orange, "spent: dark");
   v.setSpent([]);
   assert.equal(deck.material, orange, "ready again: orange");
+});
+
+test("the toy box merge: a toy that he owns none of leads to the Shop, and the Shop has a Toys shelf", async () => {
+  const { shopModel, SHOP } = await import("../../client/src/range_shop.js");
+  const m = trayModel(BOX, { ...S1, owned: { fan: 1, pad: 1, mattress: 1, spring: 1, balloons: 0, rocket: 0 } });
+  const by = Object.fromEntries(m.tiles.map((x) => [x.key, x]));
+  assert.equal(by.rocket.shop, true, "no rocket: the tile leads to the Shop");
+  assert.equal(by.rocket.ok, false, "and it does not go on Boop");
+  assert.equal(by.spring.shop, false);
+  assert.ok(SHOP.classes.some((c) => c.key === "toys" && c.kinds.includes("toy")));
+  // SCENE.range.wallet.toys as the server sends it (server/toybox.py shelf_rows)
+  const step = (level, name, value, price, line) => ({ level, name, value, price, line, helps_from: 1, dream: false });
+  const wallet = {
+    kit: [],
+    toys: [
+      { key: "fan", name: "Fan", kind: "toy", level: 1, worn: 1, wear_min: 0, top: 2, value: 2, price: 380, text: "Lifts him.",
+        tiers: [step(0, "1 fan", 1, null, "Up to 1"), step(1, "2 fans", 2, 60, "Up to 2"), step(2, "3 fans", 3, 380, "Up to 3")] },
+      { key: "rocket", name: "Rocket", kind: "toy", level: 0, worn: 0, wear_min: 0, top: 1, value: 0, price: 230, text: "A blast.",
+        tiers: [step(0, "No rocket", 0, null, ""), step(1, "Rocket", 1, 230, "On Boop")] },
+    ],
+  };
+  const shop = shopModel({ wallet, moneyCents: 50000 });
+  const toys = Object.fromEntries(shop.classes.find((c) => c.key === "toys").items.map((x) => [x.key, x]));
+  assert.equal(toys.fan.shelf.own.name, "2 fans", "Yours: how many he owns");
+  assert.equal(toys.fan.shelf.next.name, "3 fans");
+  assert.equal(toys.fan.shelf.next.state, "buy");
+  assert.equal(toys.fan.shelf.later, null, "the top step: no Later place");
+  assert.deepEqual(toys.fan.shelf.others, [], "a toy is not worn: no lower counts to put on");
+  assert.equal(toys.rocket.shelf.own, null);
+  assert.equal(toys.rocket.shelf.next.name, "Rocket");
+  assert.equal(shop.canBuy, 0, "the gold dot counts the kit only");
 });

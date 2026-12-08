@@ -183,10 +183,10 @@ def play_a(pw: Any, base: str, w: int, h: int, mat: int, out: Path, res: dict[st
             "card_dom": visible(pg, "#range-card"),
         }
         chk["empty"] = {
-            "ok": [c[0] for c in fx["empty"]["classes"]] == ["Launchers", "Body gear", "Flight gear"]
+            "ok": [c[0] for c in fx["empty"]["classes"]] == ["Launchers", "Body gear", "Flight gear", "Toys"]
             and cannon.get("locked") is True and "stage 2" in str(cannon.get("lock"))
             and states(sling)[0] == [0, "on"] and all(st != "on" for _lv, st in states(helmet))
-            and visible(pg, "#range-shop .rg-item.locked") and visible(pg, "#range-shop .rg-badge.lock")
+            and visible(pg, "#range-shop .rg-shelf.locked") and visible(pg, "#range-shop .rg-badge.lock")
             and fx["empty"]["money_pill"] == "$0",
         }
         s = close_shop(P)
@@ -217,7 +217,7 @@ def play_a(pw: Any, base: str, w: int, h: int, mat: int, out: Path, res: dict[st
         offer = (shop(s).get("model") or {}).get("offer") or {}
         s = open_shop(P, "#btn-range-shop-offer")
         time.sleep(0.4)
-        focus = pg.evaluate("() => document.querySelector('#range-shop .rg-item.focus')?.dataset.item || ''")
+        focus = pg.evaluate("() => document.querySelector('#range-shop .rg-shelf.focus')?.dataset.item || ''")
         P.shot("shop_offer")
         fx["offer"] = {"offer": offer, "focus": focus}
         chk["offer_focus"] = {"ok": bool(offer) and focus == offer.get("key")}

@@ -31,6 +31,7 @@ const GLYPHS = Object.freeze({
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.3 9.4a2.8 2.8 0 1 1 4.2 2.4c-1 .6-1.5 1.2-1.5 2.3"/><path d="M12 17.3v.1"/>',
   lock: '<rect x="5" y="10.5" width="14" height="10" rx="2.4"/><path d="M8.2 10.5V7.6a3.8 3.8 0 0 1 7.6 0v2.9"/>',
   check: '<path d="M4.8 12.6l4.6 4.6L19.4 7"/>',
+  medal: '<path d="M8.2 3l2.6 5.4M15.8 3l-2.6 5.4M8.2 3h7.6"/><circle cx="12" cy="14.6" r="6.2"/><path d="M12 12v5.2"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   boop: '<circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3.4M12 17.8v3.4M2.8 12h3.4M17.8 12h3.4"/>',
   power: '<path d="M13.2 2.8L5.6 13.4h5.2l-1 7.8 7.6-10.6h-5.2z"/>',
@@ -76,8 +77,10 @@ const C = Object.freeze({
   skin: "#ff8a66",
   white: "#fff8ea",
   // range_view.js: the gear's tiers, and the launchers' bands and rings
-  gear: ["#bfae90", "#f59e0b", "#2f6fd6"],
-  band: ["#dc2626", "#f59e0b", "#2f6fd6"],
+  gear: ["#bfae90", "#f59e0b", "#2f6fd6", "#dfe6ee", "#7c3aed"],
+  band: ["#dc2626", "#f59e0b", "#2f6fd6", "#dfe6ee", "#7c3aed"],
+  comet: "#7c3aed",
+  gold: "#facc15",
 });
 
 const shape = (d, fill, w = 3) => `<path d="${d}" fill="${fill}" stroke="${INK}" stroke-width="${w}" stroke-linejoin="round" stroke-linecap="round"/>`;
@@ -85,10 +88,22 @@ const stroke = (d, col, w, extra = "") => `<path d="${d}" fill="none" stroke="${
 /** A thick line with an ink edge (a fork's arm, a band, a batten). */
 const rod = (d, col, w) => stroke(d, INK, w + 5) + stroke(d, col, w);
 const shine = (d) => stroke(d, "#ffffff", 3, ' stroke-opacity="0.55"');
+/** A small gold star: the mark of the Comet set (the Comet Coil). */
+const star = (cx, cy, r = 7) => {
+  const pts = [];
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + (i * Math.PI) / 5;
+    const q = i % 2 ? 0.45 * r : r;
+    pts.push(`${(cx + q * Math.cos(a)).toFixed(1)} ${(cy + q * Math.sin(a)).toFixed(1)}`);
+  }
+  return `<path d="M${pts.join("L")}Z" fill="${C.gold}" stroke="${INK}" stroke-width="2" stroke-linejoin="round"/>`;
+};
+const TOP = 4; // the cannon's top tier (the Comet Coil)
+const GEAR_TOP = 3; // the body gear's top tier
 
 function slingArt(tier, long = false) {
   const t = Math.max(0, Math.min(2, tier));
-  const band = C.band[t];
+  const band = C.band[long ? 3 : t];
   const bw = [4, 6, 8][t];
   const py = long ? 66 : 48;
   return (
@@ -103,9 +118,10 @@ function slingArt(tier, long = false) {
 }
 
 function cannonArt(tier) {
-  const t = Math.max(1, Math.min(3, tier));
+  const t = Math.max(1, Math.min(TOP, tier));
   const hoops = [];
-  for (let i = 0; i < t; i++) hoops.push(`<rect x="${34 + 11 * i}" y="38" width="6" height="32" rx="2.5" fill="${C.band[t - 1]}" stroke="${INK}" stroke-width="2.4"/>`);
+  const step = t > 3 ? 9 : 11;
+  for (let i = 0; i < t; i++) hoops.push(`<rect x="${34 + step * i}" y="38" width="6" height="32" rx="2.5" fill="${t >= TOP ? C.comet : C.band[t - 1]}" stroke="${INK}" stroke-width="2.4"/>`);
   return (
     // The base: an oak block and an iron wheel
     shape("M20 84h50l-6-16H28z", C.oak) +
@@ -117,7 +133,8 @@ function cannonArt(tier) {
     hoops.join("") +
     `<rect x="74" y="35" width="9" height="38" rx="3.5" fill="${C.enamelLit}" stroke="${INK}" stroke-width="3"/>` +
     `</g>` +
-    `<circle cx="40" cy="78" r="12" fill="${C.steel}" stroke="${INK}" stroke-width="3"/><circle cx="40" cy="78" r="3.4" fill="${INK}"/>`
+    `<circle cx="40" cy="78" r="12" fill="${C.steel}" stroke="${INK}" stroke-width="3"/><circle cx="40" cy="78" r="3.4" fill="${INK}"/>` +
+    (t >= TOP ? star(72, 76, 8) : "")
   );
 }
 
@@ -128,7 +145,7 @@ function noneArt() {
 
 function helmetArt(tier) {
   if (tier <= 0) return noneArt();
-  const col = C.gear[Math.min(2, tier)];
+  const col = C.gear[Math.min(GEAR_TOP, tier)];
   if (tier === 1) {
     // A hard hat: a dome, a ridge and a brim
     return shape("M20 62a28 30 0 0 1 56 0z", col) + shape("M43 31h10v31H43z", C.white, 2.6) + shine("M27 52a21 21 0 0 1 9-15") + shape("M12 62h72v6a5 5 0 0 1-5 5H17a5 5 0 0 1-5-5z", col);
@@ -138,36 +155,42 @@ function helmetArt(tier) {
     shape("M16 66a32 34 0 0 1 64 0v6a7 7 0 0 1-7 7H23a7 7 0 0 1-7-7z", col) +
     shape("M41 29.5a34 34 0 0 1 14 0V79H41z", C.gear[1], 2.6) +
     shine("M23 56a25 26 0 0 1 9-18") +
-    shape("M56 58h24v9a4 4 0 0 1-4 4H56z", "#22303f", 2.6)
+    shape("M56 58h24v9a4 4 0 0 1-4 4H56z", "#22303f", 2.6) +
+    // The dome has a row of rivets at its edge
+    (tier >= 3 ? [22, 31, 62, 71].map((x) => `<circle cx="${x}" cy="74" r="2" fill="${INK}"/>`).join("") : "")
   );
 }
 
 function vestArt(tier) {
   if (tier <= 0) return noneArt();
-  const col = C.gear[Math.min(2, tier)];
+  const col = C.gear[Math.min(GEAR_TOP, tier)];
   const body = "M33 16l7 8h16l7-8 15 12-8 12v40H26V40l-8-12z";
   if (tier === 1) {
     return shape(body, col) + stroke("M26 50h44M26 62h44M48 26v54", INK, 2, ' stroke-opacity="0.45"') + shine("M31 30l4 6");
   }
   return (
     shape(body, col) +
-    shape("M34 40h28v24a14 14 0 0 1-28 0z", C.steelLit, 2.6) +
+    shape("M34 40h28v24a14 14 0 0 1-28 0z", tier >= 3 ? C.enamelLit : C.steelLit, 2.6) +
     stroke("M26 70h44", INK, 2.4, ' stroke-opacity="0.5"') +
     `<rect x="43" y="66" width="10" height="8" rx="2" fill="${C.gear[1]}" stroke="${INK}" stroke-width="2.4"/>` +
-    shine("M40 46h10")
+    // The shell has two ribs on its plate
+    (tier >= 3 ? stroke("M38 50h20M40 58h16", INK, 2.2, ' stroke-opacity="0.55"') : shine("M40 46h10"))
   );
 }
 
 function kneeArt(tier) {
   if (tier <= 0) return noneArt();
-  const col = C.gear[Math.min(2, tier)];
+  const col = C.gear[Math.min(GEAR_TOP, tier)];
   const pad = (x) =>
     stroke(`M${x - 17} 38h34M${x - 17} 62h34`, INK, 9) +
     stroke(`M${x - 17} 38h34M${x - 17} 62h34`, C.leather, 4.5) +
     `<rect x="${x - 13}" y="27" width="26" height="46" rx="12" fill="${col}" stroke="${INK}" stroke-width="3"/>` +
-    (tier >= 2
-      ? stroke(`M${x - 6} 40l12 5-12 5 12 5-12 5`, C.steelLit, 3)
-      : stroke(`M${x - 5} 40v20M${x + 5} 40v20`, INK, 2, ' stroke-opacity="0.4"'));
+    (tier >= 3
+      ? // A piston: a rod and its cap
+        stroke(`M${x} 36v22`, INK, 7) + stroke(`M${x} 36v22`, C.steel, 3.4) + `<rect x="${x - 7}" y="56" width="14" height="9" rx="2.5" fill="${C.brass}" stroke="${INK}" stroke-width="2.2"/>`
+      : tier === 2
+        ? stroke(`M${x - 6} 40l12 5-12 5 12 5-12 5`, C.steelLit, 3)
+        : stroke(`M${x - 5} 40v20M${x + 5} 40v20`, INK, 2, ' stroke-opacity="0.4"'));
   return pad(28) + pad(68);
 }
 
@@ -178,9 +201,9 @@ function glideArt(tier) {
     return rod("M40 54L20 44M56 54L76 44M43 68L34 84M53 68L62 84", C.skin, 6) + boop;
   }
   const paper = tier === 1;
-  const sail = paper ? C.canvas : C.sail;
-  const frame = paper ? C.oak : C.brass;
-  const span = paper ? 36 : 43;
+  const sail = paper ? C.canvas : tier >= 3 ? C.comet : C.sail;
+  const frame = paper ? C.oak : tier >= 3 ? C.gold : C.brass;
+  const span = paper ? 36 : tier >= 3 ? 46 : 43;
   const wing = (s) => {
     const x = (v) => 48 + s * v;
     const d = `M${x(5)} 40C${x(0.5 * span)} 32 ${x(0.9 * span)} 34 ${x(span)} 42L${x(span - 4)} 50Q${x(0.75 * span)} 50 ${x(0.7 * span)} 58Q${x(0.5 * span)} 56 ${x(0.42 * span)} 66Q${x(0.22 * span)} 62 ${x(5)} 70Z`;
@@ -198,14 +221,53 @@ export function blobArt(colour) {
   );
 }
 
+// The toys' marks in the tray: the same shapes and colours as on the course (blue lifts, orange
+// bounces, the foam's pink is soft)
+export const TOY_ICONS = {
+  fan: `<svg viewBox="0 0 52 38"><rect x="6" y="30" width="40" height="5" rx="2" fill="#343c47"/><rect x="4" y="33" width="44" height="3" rx="1.5" fill="#4aa3ea"/>
+    <g fill="none" stroke="#4aa3ea" stroke-width="3" stroke-linecap="round"><path d="M16 27c-3-5 3-9 0-15"/><path d="M26 27c-3-5 3-9 0-17"/><path d="M36 27c-3-5 3-9 0-15"/></g>
+    <g fill="#4aa3ea"><path d="M12 13l4-6 4 6z"/><path d="M22 11l4-6 4 6z"/><path d="M32 13l4-6 4 6z"/></g></svg>`,
+  pad: `<svg viewBox="0 0 52 38"><path d="M8 34h34V31L8 17z" fill="#7d5230"/><path d="M7 15l37 15v4L7 19z" fill="#f47a1c"/>
+    <g fill="none" stroke="#f47a1c" stroke-width="3" stroke-linecap="round"><path d="M28 18l8-12"/></g><path d="M31 6l8-2-1 8z" fill="#f47a1c"/></svg>`,
+  mattress: `<svg viewBox="0 0 52 38"><rect x="3" y="31" width="46" height="4" rx="2" fill="#2b3038"/><rect x="5" y="17" width="20" height="15" rx="5" fill="#dba9bb"/>
+    <rect x="27" y="17" width="20" height="15" rx="5" fill="#dba9bb"/><path d="M24 6c0 5 0 6 0 9" stroke="#78685a" stroke-width="2.5" stroke-linecap="round"/>
+    <path d="M19 9l5 6 5-6" fill="none" stroke="#78685a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  spring: `<svg viewBox="0 0 52 38"><rect x="6" y="32" width="40" height="4" rx="2" fill="#2b3038"/>
+    <path d="M13 31l8-3-8-3 8-3-8-3 8-3M31 31l8-3-8-3 8-3-8-3 8-3" fill="none" stroke="#596675" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="7" y="11" width="38" height="5" rx="2" fill="#596675"/><rect x="9" y="8" width="34" height="4" rx="2" fill="#f47a1c"/>
+    <path d="M26 6V1M23 3.5l3-3 3 3" fill="none" stroke="#f47a1c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  balloons: `<svg viewBox="0 0 52 38"><g fill="none" stroke="#9a917c" stroke-width="1.4"><path d="M26 37L17 20M26 37V17M26 37l9-17"/></g>
+    <ellipse cx="17" cy="13" rx="7" ry="8.5" fill="#4aa3ea"/><ellipse cx="35" cy="13" rx="7" ry="8.5" fill="#2f6076"/>
+    <ellipse cx="26" cy="9" rx="7.5" ry="9" fill="#7fb1c2"/><ellipse cx="23.5" cy="5.5" rx="2" ry="3" fill="#fff" opacity=".5"/></svg>`,
+  rocket: `<svg viewBox="0 0 52 38"><path d="M14 29l-6 5 2-8z" fill="#596675"/><path d="M14 29l8 1-3 6z" fill="#596675"/>
+    <rect x="13" y="10" width="11" height="26" rx="3" transform="rotate(45 26 19)" fill="#e4dcc6"/>
+    <path d="M36 5l9-3-3 9z" fill="#9c4a36"/><path d="M31 13l5 5" stroke="#9c4a36" stroke-width="3"/>
+    <path d="M12 30l-7 7M15 33l-5 5" stroke="#ffa13a" stroke-width="3" stroke-linecap="round"/></svg>`,
+};
+
+/** A toy's picture on its Toys shelf: ``n`` of its mark, one behind the other (1 to 3). */
+function toyArt(key, n) {
+  const inner = String(TOY_ICONS[key] || "").replace(/^<svg[^>]*>/, "").replace(/<\/svg>\s*$/, "");
+  const k = Math.max(1, Math.min(3, Math.round(Number(n) || 1)));
+  const places = { 1: [[8, 19, 80]], 2: [[2, 8, 62], [32, 40, 62]], 3: [[0, 2, 54], [21, 22, 54], [42, 42, 54]] }[k];
+  return places.map(([x, y, w]) => `<svg x="${x}" y="${y}" width="${w}" height="${(w * 38) / 52}" viewBox="0 0 52 38">${inner}</svg>`).join("");
+}
+
 const ART = Object.freeze({
-  sling: (lv) => slingArt(lv),
+  sling: (lv) => slingArt(Math.min(lv, 2), lv >= 3), // tier 3: the Long Band
   sling_long: (lv) => slingArt(2, lv >= 1),
   cannon: (lv) => cannonArt(lv),
   helmet: helmetArt,
   chestpad: vestArt,
   kneepads: kneeArt,
   glide: glideArt,
+  // The toys (the Toys shelf): the level is the count to draw
+  fan: (n) => toyArt("fan", n),
+  pad: (n) => toyArt("pad", n),
+  mattress: (n) => toyArt("mattress", n),
+  spring: (n) => toyArt("spring", n),
+  balloons: (n) => toyArt("balloons", n),
+  rocket: (n) => toyArt("rocket", n),
 });
 
 /** True when ``key`` has a picture of its own. */

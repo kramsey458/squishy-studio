@@ -2,8 +2,12 @@
 
     python tests/e2e/toybox_p3_shots.py [--size 1920x1080] [--out DIR] [--json FILE]
 
-It starts ``python -m server --test-commands`` and plays with the real mouse and keys:
+It starts ``python -m server --test-commands`` and plays with the real mouse and keys. The free set
+of a new save has no balloons and no rocket (server/toybox.py TOY_TIERS): the page starts with a
+save of $400 and no toys, and the player buys them first.
 
+  0. The Range's Shop: the Toys shelves; a click buys the balloons, a click buys the rocket
+     (``p3_shop_bought``). "‹ Room" goes back to the room.
   1. The room: the tray's TOYS group shows the spring, the balloons and the rocket (``p3_room_tray``);
      a click puts a spring on the floor; Boop dropped on it goes straight up (``p3_room_spring``).
      A click on the balloons ties them to his hand: he floats (``p3_room_balloons``), then they pop
@@ -36,11 +40,29 @@ from toybox_room_shots import Room  # noqa: E402
 from toybox_shots import S4_KIT, Page, free_port, wait_http  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
+# A save with money and no toys (client/src/range_mode.js SAVE_KEY, server/range_wallet.py to_json)
+SAVE = {
+    "wallet": {
+        "format": "squishy-range-wallet", "version": 1, "cents": 40000, "earned_cents": 40000, "spent_cents": 0,
+        "progress": {"kit": {}, "cleared": {}, "runs": 0},
+    },
+}
+SEED_JS = "(v) => { try { if (!localStorage.getItem('squishy_range_v1')) localStorage.setItem('squishy_range_v1', v); } catch (e) {} }"
+
+
+def toy_level(s: dict[str, Any], key: str) -> int:
+    for c in ((s.get("shop") or {}).get("model") or {}).get("classes") or []:
+        for it in c.get("items") or []:
+            if it.get("key") == key:
+                return int(it.get("owned") or 0)
+    return -1
 
 
 def run(pw: Any, base: str, w: int, h: int, out: Path) -> dict[str, Any]:
     b = pw.chromium.launch(headless=False, args=["--ignore-gpu-blocklist"])
-    pg = b.new_context(viewport={"width": w, "height": h}).new_page()
+    ctx = b.new_context(viewport={"width": w, "height": h})
+    ctx.add_init_script(f"({SEED_JS})({json.dumps(json.dumps(SAVE))})")
+    pg = ctx.new_page()
     errs: list[str] = []
     pg.on("pageerror", lambda e: errs.append(f"page error: {e}"))
     pg.on("console", lambda m: errs.append(m.text) if m.type == "error" else None)
@@ -61,6 +83,26 @@ def run(pw: Any, base: str, w: int, h: int, out: Path) -> dict[str, Any]:
         fx["renderer"] = rend
         chk["real_gpu"] = not any(k in rend.lower() for k in ("swiftshader", "llvmpipe", "software"))
         time.sleep(1.0)
+        # 0. The Shop: buy the balloons and the rocket
+        pg.click("#btn-range")
+        P.wait(lambda s: s["on"] and s["phase"] == "room", 20, "the Range")
+        time.sleep(1.0)
+        pg.click("#btn-range-shop")
+        s0 = P.wait(lambda s: bool((s.get("shop") or {}).get("open")), 5, "the Shop")
+        fx["shop_start"] = {"money": s0.get("money"), "balloons": toy_level(s0, "balloons"), "rocket": toy_level(s0, "rocket")}
+        pg.click("#shop-buy-balloons")
+        P.wait(lambda s: toy_level(s, "balloons") == 1, 5, "the balloons bought")
+        pg.click("#shop-buy-rocket")
+        s1 = P.wait(lambda s: toy_level(s, "rocket") == 1, 5, "the rocket bought")
+        time.sleep(0.8)
+        P.shot("p3_shop_bought")
+        fx["shop_end"] = {"money": s1.get("money"), "pill": s1.get("pill")}
+        chk["shop_buys_the_toys"] = s0.get("money") == 40000 and s1.get("money") == 40000 - 9000 - 23000
+        pg.keyboard.press("Escape")
+        P.wait(lambda s: not (s.get("shop") or {}).get("open"), 5, "the Shop closes")
+        pg.click("#btn-range-back")
+        P.wait(lambda s: not s["on"], 10, "the room")
+        time.sleep(1.5)
         # 1. The room
         pg.click('.tool-btn[data-tool-name="build"]')
         R.wait(lambda s: s["building"], 5, "build mode")
@@ -71,7 +113,7 @@ def run(pw: Any, base: str, w: int, h: int, out: Path) -> dict[str, Any]:
         pg.click("#btn-cam-zoom-out")
         time.sleep(1.2)
         fx["tiles"] = {k: R.tile(k)[2] for k in ("spring", "balloons", "rocket")}
-        chk["room_tray_has_part_3_toys"] = "×2" in fx["tiles"]["spring"]
+        chk["room_tray_has_part_3_toys"] = "×1" in fx["tiles"]["spring"]  # the free set: one spring
         R.shot("p3_room_tray")
         R.place("spring", 0.6)
         sp = next(p for p in R.toys() if p["params"]["toy"] == "spring")

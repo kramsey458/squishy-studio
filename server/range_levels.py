@@ -101,7 +101,7 @@ LEVELS: tuple[dict[str, Any], ...] = (
             seg("plank", (8.0, 2.46), (8.0, 6.0), key="lintel", mat="concrete", w=0.3),
             seg("foam", (12.6, 0.0), (12.6, 6.0), key="foam", soft=0.7, mat="foam"),
         ],
-        "pay": {"rate": 10.0, "first": 50.0, "repeat": 5.0},
+        "pay": {"rate": 12.0, "first": 50.0, "repeat": 5.0},
         "tests": {"kit": {}, "band": ["sling", 20.0, ""], "weak": ["sling", 0.5, 20.0, ""], "clear": ["sling", 0.7, 20.0, ""], "hard": ["sling", 1.0, 20.0, "", {}]},
     },
     {
@@ -119,6 +119,11 @@ LEVELS: tuple[dict[str, Any], ...] = (
             seg("plank", (18.025, 0.0), (18.025, 8.5), key="end", mat="concrete", w=0.4, side=-1),
         ],
         "pay": {"rate": 16.0, "first": 80.0, "repeat": 8.0},
+        # The card does not offer these rows while this is the stage to play (the Shop still sells
+        # them). A stronger band flies over the skylight at the pull that cleared before, and knocks
+        # him out at the launch one step higher: the scripted new player bought the Thick Band here
+        # and then failed 119 times (tests/server/range_proof.py, 2026-12-08).
+        "offer_skip": ["sling"],
         "tests": {"kit": {"helmet": 1}, "band": ["sling", 65.0, ""], "weak": ["sling", 0.5, 65.0, ""], "clear": ["sling", 0.7, 65.0, ""], "hard": ["sling", 1.0, 65.0, "", {}]},
     },
     {

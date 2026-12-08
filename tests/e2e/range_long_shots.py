@@ -113,7 +113,15 @@ def on_page(p: dict[str, Any], w: int, h: int) -> bool:
 
 
 def course(P: Page, key: str) -> dict[str, Any]:
-    """A long course by its button (the Stages list for the Viaduct, the top bar for the Field)."""
+    """A long course by its button (the Stages list for the Viaduct, the top bar for the Field).
+
+    A player's courses open by his clears and use his own kit (2026-12-08). This tool looks at
+    the flight, so the test hook opens them and gives the full kit of the flight proofs.
+    """
+    P.pg.evaluate(
+        "() => window.__squishy.sendCommand({cmd: 'range_kit', sling: 3, cannon: 3, helmet: 2, kneepads: 2, chestpad: 2, glide: 2, open: 6})"
+    )
+    P.wait(lambda s: key in (s.get("coursesOpen") or []), 10, f"{key} open")
     if key == "field":
         P.pg.click("#btn-range-field")
     else:
