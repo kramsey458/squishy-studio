@@ -4,8 +4,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { buildSaveFromScene, parseSave } from "../../client/src/room_build_logic.js";
+import { HANDLE, PIECE_UI, buildSaveFromScene, handlePoints, parseSave } from "../../client/src/room_build_logic.js";
 import {
+  ROOM_FAN_TILT,
   TOY_FALLBACK,
   roomToyAt,
   roomToyHalf,
@@ -116,11 +117,60 @@ test("a room toy stands on the floor, inside the room, and a pad faces the room"
   assert.equal(roomToySpec(HELLO, "rocket", 0, room), null);
 });
 
-test("the room's counts are the owned counts less the toys in the room", () => {
-  const toys = { owned: { fan: 2, pad: 2, mattress: 2 }, used: { fan: 2, pad: 1 } };
-  assert.equal(roomToyLeft(HELLO, toys, "fan"), 0);
-  assert.equal(roomToyLeft(HELLO, toys, "pad"), 1);
-  assert.equal(roomToyLeft(HELLO, toys, "mattress"), 2);
+test("the room has no count for a toy that the player owns, and none of a toy he does not own", () => {
+  const toys = { owned: { fan: 1, pad: 2, mattress: 1, spring: 0 }, used: { fan: 4, pad: 1 } };
+  assert.equal(roomToyLeft(HELLO, toys, "fan"), Infinity, "four fans in the room from one owned");
+  assert.equal(roomToyLeft(HELLO, toys, "pad"), Infinity);
+  assert.equal(roomToyLeft(HELLO, toys, "spring"), 0);
+});
+
+test("one fan and one pad in the room's bar: PIECES has no fan and no pad", () => {
+  assert.deepEqual(
+    PIECE_UI.map((u) => u.kind),
+    ["plank", "peg", "spikes"]
+  );
+});
+
+test("a room fan and a room pad have the size square and the strength arrow; the fan's arrow aims", () => {
+  const room = { min: [-2.4, 0, -0.8], max: [2.4, 1.5, 0.8] };
+  const fan = { id: 1, ...roomToySpec(HELLO, "fan", -1, room) };
+  const pad = { id: 2, ...roomToySpec(HELLO, "pad", 1, room) };
+  const spring = { id: 3, ...roomToySpec(HELLO, "spring", 0, room) };
+  const mat = { id: 4, ...roomToySpec(HELLO, "mattress", 0.5, room) };
+  const hf = handlePoints(fan);
+  assert.equal(hf[HANDLE.END0], null);
+  assert.ok(hf[HANDLE.END1] && hf[HANDLE.END1][1] > fan.pos[1], "the fan's arrow points up out of it");
+  assert.ok(hf[HANDLE.SIZE]);
+  assert.equal(hf[HANDLE.POWER], null);
+  const hp = handlePoints(pad);
+  assert.equal(hp[HANDLE.END0], null, "a toy pad has no end handles: it stands on the floor");
+  assert.equal(hp[HANDLE.END1], null);
+  assert.ok(hp[HANDLE.SIZE] && hp[HANDLE.POWER]);
+  assert.deepEqual(handlePoints(spring), [null, null, null, null]);
+  assert.deepEqual(handlePoints(mat), [null, null, null, null]);
+  // The tune: a pad twice the size is twice as long and stands as low at its end; a fan aims
+  // its air up to 60 degrees from straight up, and its body takes more floor
+  const big = roomToySpec(HELLO, "pad", 1, room, { size: 2, power: 3 });
+  const own = roomToySpec(HELLO, "pad", 1, room);
+  assert.ok(Math.abs(big.length - 2 * own.length) < 1e-3);
+  assert.equal(big.size, 2);
+  assert.equal(big.power, 3);
+  assert.equal(big.params.side, own.params.side);
+  const tilted = roomToySpec(HELLO, "fan", -1, room, { angle: 2.0 });
+  assert.ok(Math.abs(tilted.angle - ROOM_FAN_TILT) < 1e-3, "the aim stops at 60 degrees");
+  assert.equal(tilted.pos[1], room.min[1], "an aimed fan still stands on the floor");
+  const wide = roomToySpec(HELLO, "fan", -1, room, { size: 2 * fan.size });
+  assert.ok(Math.abs(roomToyHalf(HELLO, "fan", wide.size) - 2 * roomToyHalf(HELLO, "fan")) < 1e-9);
+  // The size square stops at the walls: the biggest fan still fits the room (server/toybox.py)
+  const huge = roomToySpec(HELLO, "fan", -1, room, { size: 6 });
+  assert.ok(huge && huge.size < 6, "the room caps the size");
+  assert.ok(2 * roomToyHalf(HELLO, "fan", huge.size) <= room.max[0] - room.min[0]);
+  // The save keeps a toy's tune, also at 1
+  const save = buildSaveFromScene({ room: { min: room.min, max: room.max }, pieces: [{ ...pad, size: 1, power: 1 }] });
+  assert.equal(save.pieces[0].size, 1);
+  assert.equal(save.pieces[0].power, 1);
+  const back = parseSave(JSON.stringify(save));
+  assert.equal(back.pieces[0].size, 1);
 });
 
 test("a click on a room toy picks it, and a save keeps the toy's name", () => {

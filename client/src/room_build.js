@@ -5,14 +5,16 @@
  *
  * Desktop first (mouse and keyboard). In build mode:
  *
- * - drag on empty space: draw a plank, spike board or pad (from the press point)
- * - click on empty space: put a peg, a fan, or a short piece
+ * - drag on empty space: draw a plank or a spike board (from the press point)
+ * - click on empty space: put a peg or a short piece
+ * - TOYS: a fan, a bounce pad, a mattress or a spring from the toy box, on the floor where you
+ *   click (no count in the room); the balloons and the rocket go on Boop
  * - drag a piece: move it (it moves in the world while you drag: push Boop with it)
  * - drag a round handle: change the length and the angle
  * - drag the square at a piece's top corner: make it bigger or smaller ([ and ] too)
  * - drag the arrow tip of a fan or a pad: longer is stronger (a fan's arrow also aims it)
  * - right-click a piece, or Delete: remove it. "Clear all" asks one time more.
- * - 1 to 5: choose a piece. Shift while drawing: angles in steps of 15 degrees.
+ * - 1 to 3: choose a piece. Shift while drawing: angles in steps of 15 degrees.
  * - Escape: drop the selection, then leave build mode
  *
  * The view in a larger room: it follows Boop with a calm dead zone, with a
@@ -53,7 +55,7 @@ import {
 import { SideScroll } from "./side_scroll_logic.js";
 import { createIconSvg } from "./tool_icons.js";
 import { TOY_ICONS } from "./toybox.js";
-import { TOY_FALLBACK, roomScale, roomToyAt, roomToyHalf, roomToyLeft, roomToySpec } from "./toybox_logic.js";
+import { ROOM_FAN_TILT, TOY_FALLBACK, roomScale, roomToyAt, roomToyGrow, roomToyHalf, roomToyLeft, roomToySpec } from "./toybox_logic.js";
 import { ToyboxView } from "./toybox_view.js";
 import { BodyToysView } from "./body_toys_view.js";
 import { RangeSound } from "./range_sound.js";
@@ -110,7 +112,12 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
   // The toys of the toy box (server/toybox.py): the Range toys' bodies at the room's scale
   let toyBox = null; // HELLO.range.toybox
   const toyView = new ToyboxView({ group: pieces3d.group, look: null });
-  pieces3d.toyKit = { view: toyView, scale: roomScale(null), half: (toy) => roomToyHalf(toyBox, toy) };
+  pieces3d.toyKit = {
+    view: toyView,
+    scale: roomScale(null),
+    half: (toy, size) => roomToyHalf(toyBox, toy, size),
+    grow: (toy, size) => roomToyGrow(toyBox, toy, size),
+  };
   // The balloons and the rocket on Boop in the room (the Range draws its own: client/src/range_mode.js).
   // A bit smaller than on the Range: the start room is 1.5 m high.
   const bodyToys = new BodyToysView(scene.scene, BODY_TOY_SCALE);
@@ -365,7 +372,8 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
     });
     bar.appendChild(g1);
 
-    // The toy box: the same toys as on the Range, with the same counts (one inventory)
+    // The toy box: the same toys as on the Range (one inventory). A toy that the player owns has
+    // no count in the room; the Range keeps the count on each stage.
     const gt = group("TOYS", "build-group toy-group");
     for (const key of toyBox?.order || TOY_FALLBACK.order) {
       const t = toyBox?.toys?.[key] || TOY_FALLBACK.toys[key];
@@ -373,9 +381,11 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
       const kind = `toy:${key}`;
       const left = roomToyLeft(toyBox, st.room?.toys, key);
       const b = makeBtn(
-        `${t.name} ×${left}`,
+        t.name,
         null,
-        `${t.name}: ${t.does}. Click the floor to put it there. Right click it to take it back.`,
+        left > 0
+          ? `${t.name}: ${t.does}. Click the floor to put it there. Right click it to take it back.`
+          : `${t.name}: ${t.does}. Buy it in the Shop of the Range.`,
         () => chooseKind(kind),
         `toy-btn${left > 0 ? "" : " toy-empty"}`
       );
@@ -565,6 +575,9 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
     if (sel && st.hoverHandle === HANDLE.SIZE) return SIZE_HINT;
     if (sel && st.hoverHandle >= 0 && isPowerHandle(sel, st.hoverHandle)) return POWER_HINT;
     const selToy = sel?.params?.toy || pieceById(st.hover)?.params?.toy;
+    if (selToy && (selToy === "fan" || selToy === "pad") && sel?.params?.toy) {
+      return `Drag the toy along the floor. ${selToy === "fan" ? "The arrow: strength and aim." : "The arrow: strength."} The square: size.`;
+    }
     if (selToy) return "Drag the toy along the floor. Right click it to take it back.";
     if (st.hover >= 0 || st.selected >= 0) return EDIT_HINT;
     const toy = toyOfKind(st.kind);
@@ -583,7 +596,7 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
   }
 
   function handleUnder(sel, q, mpp) {
-    if (sel?.params?.toy) return -1; // a toy has no handles
+    // A toy: the fan and the pad have the size square and the strength arrow (handlePoints)
     return sel ? handleAt(sel, q, HANDLE_PX * mpp, st.kinds, st.room?.tune || null, st.room) : -1;
   }
 
@@ -764,6 +777,19 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
       } else if (d.mode === "handle") {
         const qq = d.handle === HANDLE.SIZE || isPowerHandle(d.base, d.handle) ? q : clampToRoom(q, st.room);
         const f = dragHandle(d.base, d.handle, qq, st.kinds, { shift: ev.shiftKey, tune: st.room?.tune || null });
+        const toy = d.base.params?.toy;
+        if (toy) {
+          // A toy keeps its place on the floor: the square sizes the whole toy, the arrow sets its
+          // strength (a fan: and its aim, up to ROOM_FAN_TILT from straight up)
+          const tune = { size: f.size ?? d.base.size, power: f.power ?? d.base.power, angle: f.angle ?? d.base.angle };
+          if (toy === "fan") tune.angle = Math.max(-ROOM_FAN_TILT, Math.min(ROOM_FAN_TILT, Number(tune.angle) || 0));
+          else delete tune.angle;
+          d.spec = roomToySpec(toyBox, toy, d.base.pos[0], st.room, tune);
+          if (!d.spec) return;
+          pieces3d.setGhost(d.spec, true);
+          sendMoveSoon(d, tune);
+          return;
+        }
         d.spec = { ...d.base, ...f };
         pieces3d.setGhost(d.spec, true);
         sendMoveSoon(d, f);

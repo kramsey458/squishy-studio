@@ -113,7 +113,7 @@ def run(pw: Any, base: str, w: int, h: int, out: Path) -> dict[str, Any]:
         pg.click("#btn-cam-zoom-out")
         time.sleep(1.2)
         fx["tiles"] = {k: R.tile(k)[2] for k in ("spring", "balloons", "rocket")}
-        chk["room_tray_has_part_3_toys"] = "×1" in fx["tiles"]["spring"]  # the free set: one spring
+        chk["room_tray_has_part_3_toys"] = "Spring" in fx["tiles"]["spring"] and "×" not in fx["tiles"]["spring"]
         R.shot("p3_room_tray")
         R.place("spring", 0.6)
         sp = next(p for p in R.toys() if p["params"]["toy"] == "spring")

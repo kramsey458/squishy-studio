@@ -5,11 +5,14 @@
 It starts ``python -m server --test-commands``, opens the room and plays the build tray with the real
 mouse:
 
-  1. Build: the tray's TOYS group shows the fan, the bounce pad and the mattress with their counts
-     (``room_tray``: one of each, the free set of a new save, server/toybox.py TOY_TIERS); a click on the fan and the pointer over the floor show its ghost
-     (``room_fan_ghost``); clicks put a fan, a mattress and a pad on the floor (``room_built``); the
-     counts go down by one; a drag moves the fan along the floor (``room_moved``); a right click
-     takes the pad back and its count goes up again.
+  1. Build: the bar (``room_bar`` and its crop ``room_bar_crop``) has one fan and one bounce pad:
+     PIECES is plank, peg and spikes, TOYS is the toy box (the free set of a new save, one of each,
+     server/toybox.py TOY_TIERS) with no count, and no two buttons overlap. A click on the fan and
+     the pointer over the floor show its ghost (``room_fan_ghost``); clicks put a fan, a mattress
+     and a pad on the floor (``room_built``); the room has no count for an owned toy, so the tiles
+     stay on; a drag moves the fan along the floor (``room_moved``); its size square makes it larger
+     (``room_fan_sized``) and smaller again; a right click takes the pad back. A bar wider than the
+     window must scroll (its arrow shows).
   2. Play: Boop dropped over the fan floats (``room_fan_float``), dropped on the pad he flies into
      the room (``room_pad_throw``), dropped hard on the mattress he stays round (``room_mattress``).
 
@@ -34,6 +37,31 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from toybox_shots import free_port, wait_http  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
+
+# The build bar: the kinds of PIECES, the TOYS, each label, the overlaps and the bar's box
+BAR_JS = """() => {
+  const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const btns = [...document.querySelectorAll('.build-group .tool-btn')].filter(vis);
+  const rs = btns.map((e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; });
+  let overlap = 0;
+  for (let i = 0; i < rs.length; i++) for (let j = i + 1; j < rs.length; j++) {
+    const a = rs[i], b = rs[j];
+    if (a[0] < b[2] - 0.5 && b[0] < a[2] - 0.5 && a[1] < b[3] - 0.5 && b[1] < a[3] - 0.5) overlap++;
+  }
+  const out = rs.filter((r) => r[0] < 0 || r[2] > innerWidth || r[1] < 0 || r[3] > innerHeight).length;
+  // A bar wider than the window scrolls: its arrow shows (client/src/hud.js)
+  const tb = document.getElementById('tool-bar');
+  const arrow = document.getElementById('tool-scroll-right');
+  const scrolls = !!(tb && tb.scrollWidth > tb.clientWidth + 6 && arrow && !arrow.classList.contains('hidden'));
+  return {
+    scrolls,
+    pieces: btns.filter((e) => e.dataset.kind).map((e) => e.dataset.kind),
+    toys: btns.filter((e) => e.dataset.toy).map((e) => e.dataset.toy),
+    words: btns.map((e) => e.textContent.trim().toLowerCase()),
+    overlap, out,
+    box: [Math.min(...rs.map((r) => r[0])), Math.min(...rs.map((r) => r[1])), Math.max(...rs.map((r) => r[2])), Math.max(...rs.map((r) => r[3]))],
+  };
+}"""
 
 
 class Room:
@@ -77,6 +105,10 @@ class Room:
         if not b:
             raise RuntimeError(f"no room tile {toy}")
         return float(b[0]), float(b[1]), str(b[2])
+
+    def empty(self, toy: str) -> bool:
+        """True when the tile of ``toy`` is greyed (the player owns none)."""
+        return bool(self.pg.evaluate(f"() => document.getElementById('btn-room-toy-{toy}').classList.contains('toy-empty')"))
 
     def toys(self) -> list[dict[str, Any]]:
         return [p for p in self.st()["pieces"] if (p.get("params") or {}).get("toy")]
@@ -133,15 +165,29 @@ def run(pw: Any, base: str, w: int, h: int, out: Path) -> dict[str, Any]:
         fx["floor_in_view"] = [round(R.scr(x, 0.0)[0]) for x in (-2.4, 2.4)]
         labels = {k: R.tile(k)[2] for k in ("fan", "pad", "mattress")}
         fx["tiles"] = labels
-        chk["tray_has_three_toys_with_counts"] = all("×1" in v for v in labels.values())  # the free set
-        R.shot("room_tray")
+        chk["tray_toys_have_no_count"] = all("×" not in v for v in labels.values()) and not any(R.empty(k) for k in labels)
+        # The bar: one fan and one pad (PIECES keeps what is not a toy), and no two buttons overlap
+        bar = pg.evaluate(BAR_JS)
+        fx["bar"] = bar
+        chk["bar_pieces_are_plank_peg_spikes"] = bar["pieces"] == ["plank", "peg", "spikes"]
+        chk["bar_has_one_fan_and_one_pad"] = (
+            sum("fan" in t for t in bar["words"]) == 1 and sum(t.endswith("pad") for t in bar["words"]) == 1
+        )
+        chk["bar_no_overlap"] = bar["overlap"] == 0
+        chk["bar_fits_or_scrolls"] = bar["out"] == 0 or bar["scrolls"]
+        R.shot("room_bar")
+        x0, y0, x1, y1 = bar["box"]
+        clip = {"x": max(0.0, x0 - 8), "y": max(0.0, y0 - 8), "width": min(w, x1 + 8) - max(0.0, x0 - 8), "height": min(h, y1 + 8) - max(0.0, y0 - 8)}
+        pg.screenshot(path=str(out / f"{w}x{h}_room_bar_crop.png"), clip=clip)
+        res["shots"]["room_bar_crop"] = str(out / f"{w}x{h}_room_bar_crop.png")
         R.place("fan", -0.9, shot="room_fan_ghost")
         chk["fan_ghost_shows"] = True
         R.place("mattress", 0.75)
         R.place("pad", 1.8)
         s = R.st()
         fx["toys"] = s["toys"]
-        chk["one_inventory_counts_go_down"] = s["toys"]["used"] == {"fan": 1, "mattress": 1, "pad": 1} and "×0" in R.tile("fan")[2]
+        # One fan owned, one fan placed: the fan tile stays on (the room has no count, 2026-12-08)
+        chk["room_has_no_count"] = s["toys"]["used"] == {"fan": 1, "mattress": 1, "pad": 1} and not R.empty("fan")
         toys = {p["params"]["toy"]: p for p in R.toys()}
         floor = float(s["room"]["min"][1])
         chk["toys_stand_on_the_floor"] = abs(toys["fan"]["pos"][1] - floor) < 0.01 and abs(toys["mattress"]["pos"][1] - floor) < 0.01
@@ -162,12 +208,42 @@ def run(pw: Any, base: str, w: int, h: int, out: Path) -> dict[str, Any]:
         fan = next(p for p in R.toys() if p["params"]["toy"] == "fan")
         chk["drag_moves_a_toy_along_the_floor"] = abs(fan["pos"][1] - floor) < 0.01
         time.sleep(0.5)
+        chk["moved_fan_is_picked"] = R.st()["selected"] == fan["id"]
         R.shot("room_moved")
+        # The size square: drag it out, the fan grows (it stays on the floor)
+        grip = pg.evaluate("([i, e]) => window.__squishyBuild.handles(i, e)", [fan["id"], None])[2]
+        to = pg.evaluate("([i, e]) => window.__squishyBuild.handles(i, e)", [fan["id"], {"size": 2.2}])[2]
+        a, bpt = R.scr(*grip), R.scr(*to)
+        pg.mouse.move(*a)
+        time.sleep(0.25)
+        pg.mouse.down()
+        R.move(a, bpt, 24)
+        time.sleep(0.2)
+        pg.mouse.up()
+        s = R.wait(lambda s: any((p.get("params") or {}).get("toy") == "fan" and p["size"] > 1.9 for p in s["pieces"]), 10, "the fan grew")
+        fan = next(p for p in R.toys() if p["params"]["toy"] == "fan")
+        fx["fan_size"] = fan["size"]
+        chk["size_square_grows_the_fan"] = fan["size"] > 1.9 and abs(fan["pos"][1] - floor) < 0.01
+        pg.mouse.move(*R.scr(0.0, 2.6))
+        time.sleep(0.5)
+        R.shot("room_fan_sized")
+        # And back: the square in again makes it smaller (the room's space for the pad)
+        grip = pg.evaluate("([i, e]) => window.__squishyBuild.handles(i, e)", [fan["id"], None])[2]
+        to = pg.evaluate("([i, e]) => window.__squishyBuild.handles(i, e)", [fan["id"], {"size": 1.4}])[2]
+        a, bpt = R.scr(*grip), R.scr(*to)
+        pg.mouse.move(*a)
+        time.sleep(0.25)
+        pg.mouse.down()
+        R.move(a, bpt, 24)
+        time.sleep(0.2)
+        pg.mouse.up()
+        R.wait(lambda s: any((p.get("params") or {}).get("toy") == "fan" and p["size"] < 1.6 for p in s["pieces"]), 10, "the fan shrank")
+        chk["size_square_makes_it_smaller_again"] = True
         # Right click takes the pad back
         pg.mouse.click(*R.scr(1.8, 0.15), button="right")
         R.wait(lambda s: not any((p.get("params") or {}).get("toy") == "pad" for p in s["pieces"]), 10, "the pad taken back")
         time.sleep(0.4)
-        chk["right_click_takes_back"] = "×1" in R.tile("pad")[2]
+        chk["right_click_takes_back"] = not R.empty("pad")
         R.place("pad", -1.75)
         pad = next(p for p in R.toys() if p["params"]["toy"] == "pad")
         chk["pad_on_the_left_faces_the_room"] = pad["angle"] < -0.3

@@ -5,8 +5,9 @@ For each desktop size (1280x720 and 1920x1080), in headless Chromium:
 
 1. Open the preview and wait for "ready".
 2. Click Build. Click the 8x width and the 3x ceiling.
-3. With the mouse: draw a plank, click a peg, draw a spike board and a bouncy
-   pad, click a fan. Drag the plank to move it. Right-click the peg to remove it.
+3. With the mouse: draw a plank, click a peg, draw a spike board (PIECES, keys 1 to
+   3). Put a bounce pad and a fan from the TOYS tiles on the floor. Drag the plank to
+   move it. Right-click the peg to remove it.
 4. Scroll along the hall with the mouse wheel. Record the highest view speed.
 5. Put more pieces (the test hook) to 30 and measure the frame rate.
 6. Reload the page: the room size and the 30 pieces come back.
@@ -121,7 +122,8 @@ def run_size(p: Any, url: str, w: int, h: int, timeout_s: float, headed: bool, g
     rep["view_window"] = s["view"]
     rep["checks"]["room_8x_3x"] = True
 
-    # 2. Pieces with the mouse (keys 1 to 5 choose the kind).
+    # 2. Pieces with the mouse (keys 1 to 3 choose the kind). The pad and the fan come from
+    # the toy box (the TOYS tiles): the room has one of each (2026-12-08).
     page.keyboard.press("1")
     drag(scr(-0.9, 0.55), scr(0.1, 0.75))  # plank
     wait_pieces(1)
@@ -131,11 +133,11 @@ def run_size(p: Any, url: str, w: int, h: int, timeout_s: float, headed: bool, g
     page.keyboard.press("3")
     drag(scr(-1.0, 1.25), scr(-0.3, 1.25))  # spike board
     wait_pieces(3)
-    page.keyboard.press("4")
-    drag(scr(0.3, 0.06), scr(0.9, 0.06))  # bouncy pad on the floor
+    page.click("#btn-room-toy-pad")
+    click(scr(0.6, 0.15))  # the bounce pad, on the floor
     wait_pieces(4)
-    page.keyboard.press("5")
-    drag(scr(-0.6, 0.1), scr(-0.6, 0.6))  # fan, blowing up
+    page.click("#btn-room-toy-fan")
+    click(scr(-0.6, 0.15))  # the fan, on the floor, blowing up
     wait_pieces(5)
     kinds = sorted(p_["kind"] for p_ in st()["pieces"])
     rep["kinds_placed"] = kinds

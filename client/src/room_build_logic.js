@@ -8,7 +8,12 @@
  * plane: centre (x, y), axis u = (cos a, sin a), face n = (-sin a, cos a).
  */
 
-/** The kinds in tray order, with the words of the tray and of the hint line. */
+/**
+ * The builder's pieces in tray order (PIECES), with the words of the tray and of the hint line.
+ * The fan, the bounce pad, the mattress and the spring come from the toy box (TOYS,
+ * client/src/toybox.js): one of each in the bar (2026-12-08). A builder fan or pad of an old save
+ * still loads as it was, with its handles.
+ */
 export const PIECE_UI = Object.freeze([
   {
     kind: "plank",
@@ -27,18 +32,6 @@ export const PIECE_UI = Object.freeze([
     label: "Spikes",
     icon: "spikes",
     hint: "Drag to draw a spike board. It grabs Boop for a moment.",
-  },
-  {
-    kind: "pad",
-    label: "Bouncy pad",
-    icon: "pad",
-    hint: "Drag to draw a bouncy pad. Each bounce goes higher.",
-  },
-  {
-    kind: "fan",
-    label: "Fan",
-    icon: "fan_piece",
-    hint: "Click to put a fan. Drag to aim its air.",
   },
 ]);
 
@@ -281,6 +274,14 @@ export function handleAt(p, q, tolM, kinds = FALLBACK_KINDS, tune = null, room =
  * place 3.
  */
 export function handlePoints(p, kinds = FALLBACK_KINDS, tune = null, room = null) {
+  const toy = p?.params?.toy;
+  if (toy) {
+    // A toy of the toy box stands on the floor: no end handles. The fan and the pad have the size
+    // square and the strength arrow (the fan's arrow also aims it). The other toys have none.
+    if (toy !== "fan" && toy !== "pad") return [null, null, null, null];
+    const all = handlePoints({ ...p, params: null }, kinds, tune, room);
+    return toy === "fan" ? [null, all[1], all[2], null] : [null, null, all[2], all[3]];
+  }
   const out = [null, null, sizeGripPoint(p, kinds, tune, room), null];
   const lim = tuneLimits(tune);
   const a = p.angle || 0;
@@ -444,8 +445,13 @@ export function buildSaveFromScene(scene) {
     // Size and strength only when they are not 1: a save of before reads the same (v 1).
     if (finite(p.size) && Math.abs(p.size - 1) > 1e-6) out.size = p.size;
     if (finite(p.power) && Math.abs(p.power - 1) > 1e-6) out.power = p.power;
-    // A toy of the toy box keeps its name: it stands again on the floor (server/toybox.py)
-    if (typeof p.params?.toy === "string") out.params = { toy: p.params.toy };
+    // A toy of the toy box keeps its name: it stands again on the floor (server/toybox.py). A fan
+    // and a pad keep their size and strength also at 1 (a toy's own size is not 1).
+    if (typeof p.params?.toy === "string") {
+      out.params = { toy: p.params.toy };
+      if (finite(p.size) && p.size > 0) out.size = p.size;
+      if (finite(p.power) && p.power > 0) out.power = p.power;
+    }
     pieces.push(out);
   }
   return { v: 1, room, pieces };

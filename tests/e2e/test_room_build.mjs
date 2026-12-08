@@ -230,9 +230,10 @@ test("easeAxis never passes its goal and stops on it", () => {
 // ---------------------------------------------------------------------------
 
 test("each tray piece has a click shape and a drag shape", () => {
+  // The fan and the pad come from the toy box (TOYS): PIECES keeps what is not a toy
   assert.deepEqual(
     PIECE_UI.map((u) => u.kind),
-    ["plank", "peg", "spikes", "pad", "fan"]
+    ["plank", "peg", "spikes"]
   );
   for (const ui of PIECE_UI) {
     const k = FALLBACK_KINDS[ui.kind];
@@ -384,12 +385,13 @@ test("3D pieces: one mesh group per piece, a change rebuilds only that piece, a 
   const rp = new RoomPieces(scene3);
   rp.setDepth(-0.8, 0.8);
   assert.ok(rp.frontZ > 0.78 && rp.frontZ < 0.8);
-  const pieces = PIECE_UI.map((u, i) => ({
+  // Each kind: the builder's fan and pad of an old save also still draw
+  const pieces = ["plank", "peg", "spikes", "pad", "fan"].map((kind, i) => ({
     id: i + 1,
-    kind: u.kind,
+    kind,
     pos: [i * 0.4 - 0.8, 0.6],
     angle: 0,
-    length: FALLBACK_KINDS[u.kind].d,
+    length: FALLBACK_KINDS[kind].d,
     on: true,
   }));
   rp.sync(pieces, FALLBACK_KINDS);

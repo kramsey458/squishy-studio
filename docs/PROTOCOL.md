@@ -1245,12 +1245,14 @@ that kind go back to the box, and a body toy with none owned leaves the pack.
 
 The same toys go in the play room through the room builder (§11.5): a
 `place_piece` with `toy` in place of `kind`. One inventory: the owned count of
-a toy is the limit on each stage and in the room.
+a toy is the limit on each stage. In the room, a toy that the player owns has
+no count: only `max_pieces` limits it (2026-12-08, §11.5).
 
 ## 11. Additions for the room builder (additive, version 1)
 
 In the play room, the player can make the room larger and put pieces in it
-(planks, pegs, spike boards, bouncy pads, fans). There is no new message type:
+(planks, pegs, spike boards, and the fans, pads, mattresses and springs of the
+toy box, §11.5). There is no new message type:
 `SCENE` gets two fields and there are six new commands. The protocol version
 stays 1. A client that does not know these additions ignores them (§1.5).
 The play room pays nothing: no command in this section gives money, rank or a
@@ -1319,7 +1321,7 @@ prop is party `a`. The piece is party `b`: `0x10000000 | (256 + id)`.
 | `cmd` | Arguments | Effect |
 |---|---|---|
 | `set_room` | `width`, `height` (m) | Sets the live room, from the start room to `max_width` x `max_height`. Boop and the props move inside the new box. Returns `result` = `SCENE.room`. Out of range: `error: "range"`. |
-| `place_piece` | `kind`, `pos` (`[x, y]`), `angle` (rad), `length` (m), optional `size` and `power`. A toy: `toy` and `pos` | Adds a piece. The server holds the centre inside the live room and the length in its range. Returns `result: {id}` and a `TOOL` event (`a` = 256 + the kind's index in `kinds`, `b` = 1). At `max_pieces`: `error: "range"`, `result: {reason: "max_pieces"}`. With `toy` (§11.5): the toy stands on the floor at `pos[0]`. When the room holds the owned count of it: `error: "range"`, `result: {reason: "no_toys"}`. |
+| `place_piece` | `kind`, `pos` (`[x, y]`), `angle` (rad), `length` (m), optional `size` and `power`. A toy: `toy` and `pos` | Adds a piece. The server holds the centre inside the live room and the length in its range. Returns `result: {id}` and a `TOOL` event (`a` = 256 + the kind's index in `kinds`, `b` = 1). At `max_pieces`: `error: "range"`, `result: {reason: "max_pieces"}`. With `toy` (§11.5): the toy stands on the floor at `pos[0]`, with the optional `size`, `power` and `angle` of a fan or a pad. When the player owns none of it: `error: "range"`, `result: {reason: "no_toys"}`. |
 | `move_piece` | `id`, and any of `pos`, `angle`, `length`, `size`, `power` | Moves or changes a piece. What it does not name stays. It lets go of what its spikes hold. The client sends it a few times a second while the player drags a piece, so Boop feels the piece move. |
 | `remove_piece` | `id` | Removes a piece. A `TOOL` event with `b` = 2. |
 | `clear_pieces` | none | Removes all pieces. `result: {removed}`. |
@@ -1354,10 +1356,21 @@ a soft shell of `params.soft` m). Each toy is the Range toy at `room_scale`. It
 stands on the floor, inside the room. A pad throws toward the middle of the
 room (`params.side`: 1 to +x, -1 to -x).
 
-- `move_piece` on a toy reads `pos[0]` only: the toy stays on the floor with
-  its shape.
+- The room has no count for a toy that the player owns (2026-12-08). The
+  player can put it in the room as many times as `max_pieces` lets. A toy with
+  none owned gets `no_toys`. The Range keeps the owned count on each stage.
+- A toy fan and a toy pad take `size` and `power` (§11.4), and a fan also
+  `angle`. `size` scales the whole toy (the length of a pad too), up to the
+  size that fills the room's width. A fan's `angle` aims its air, up to 60
+  degrees (1.0472 rad) from straight up. The fan stands on the floor at each
+  angle. The spring and the mattress have no tune.
+- `move_piece` on a toy reads `pos[0]`, and on a fan or a pad also `size`,
+  `power` and `angle`. The toy stays on the floor.
 - `restore_build` stands each saved toy (an item with `params.toy`) on the
-  floor again, up to the owned count.
+  floor again with its tune, when the player owns at least one.
+- The client makes a fan and a pad only as toys (2026-12-08). The `fan` and
+  `pad` kinds with no `params.toy` stay in the protocol: the fan and the pad
+  of an old save load as they were (place, aim, size and strength).
 - `SCENE.room.toys`: `owned` (the count of each toy, the same as
   `SCENE.range.toybox.owned`) and `used` (the toys in the room, by key).
   `SCENE.room.kinds` lists `foam` while a mattress stands in the room.
