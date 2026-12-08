@@ -85,6 +85,7 @@ def boop_px_at(w_px: float) -> float:
 # cannon's breech with its recoil ends about 0.87 m back
 BREECH_BACK_M = -rl.STAND_X_M + 0.15
 SHAKE_WINDOW_S = 0.4  # as tests/e2e/test_range_logic.mjs: two turns in this time
+SAMPLE_GAP_S = 0.5  # s: a longer pause between samples is a pause of the sampling (a cut can hide in it)
 SHAKE_MIN_MPS = 0.05  # a slower drift is no turn
 SHAKE_AMP_M = 0.02  # and the view moves this much between the two turns
 ACCEL_MAX = 600.0  # FOLLOW.accelMax (client/src/range_logic.js)
@@ -640,9 +641,15 @@ def camera_check(samples: list[dict[str, Any]]) -> dict[str, Any]:
     # No shake: two turns of direction on one axis within SHAKE_WINDOW_S in the follow. Only
     # samples of one unbroken follow count together: the cut back to the launcher between two runs
     # is a cut, not a turn.
+    # A new launch right after a run's card (tally, then flight) or after a pause in the sampling
+    # (SAMPLE_GAP_S with no sample: the proof set up the next run, and the view cut back to the
+    # launcher) also starts a new follow, as a room sample between them does.
     runs: list[list[dict[str, Any]]] = [[]]
     for s in samples:
         if s["phase"] in ("flight", "tally") and not s["overview"]:
+            prev = runs[-1][-1] if runs[-1] else None
+            if prev and ((prev["phase"] == "tally" and s["phase"] == "flight") or s["t"] - prev["t"] > SAMPLE_GAP_S):
+                runs.append([])
             runs[-1].append(s)
         elif runs[-1]:
             runs.append([])
