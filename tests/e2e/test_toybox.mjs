@@ -4,10 +4,32 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { TOY_FALLBACK, toyAt, toyFits, toyLeft, toySpot, trayModel } from "../../client/src/toybox_logic.js";
+import { buildSaveFromScene, parseSave } from "../../client/src/room_build_logic.js";
+import {
+  TOY_FALLBACK,
+  roomToyAt,
+  roomToyHalf,
+  roomToyLeft,
+  roomToySpec,
+  toyAt,
+  toyFits,
+  toyLeft,
+  toySpot,
+  trayModel,
+} from "../../client/src/toybox_logic.js";
 import { toyShape } from "../../client/src/toybox_view.js";
 
 const BOX = TOY_FALLBACK;
+// HELLO.range.toybox as the server sends it (server/toybox.py hello_json), with the room numbers
+const HELLO = {
+  ...TOY_FALLBACK,
+  room_scale: 0.5,
+  toys: {
+    fan: { ...TOY_FALLBACK.toys.fan, room: { kind: "fan", size: 1.4, power: 0.45 } },
+    pad: { ...TOY_FALLBACK.toys.pad, room: { kind: "pad", length: 0.65, power: 1.6 } },
+    mattress: { ...TOY_FALLBACK.toys.mattress, room: { kind: "foam", length: 1.2, size: 0.5, soft: 0.26 } },
+  },
+};
 // Stage 1 (server/toybox.py build_rules("s1")): the launcher, the door and the foam
 const S1 = { slots: 2, no_place: [[-3, 1.6], [7.65, 8.35], [12.25, 12.95]], x_min: 1.6, x_max: 11.4, pieces: [], pack: [], owned: { fan: 2, pad: 2, mattress: 2 } };
 
@@ -70,4 +92,44 @@ test("each toy's shape follows its physics", () => {
   const mat = toyShape("mattress", { range: { length: 2.4, core_y: -0.1, soft: 0.38 } });
   assert.ok(Math.abs(mat.top - 0.48) < 1e-9);
   assert.deepEqual(toyShape("fan", { range: { radius: 1.4, height: 7 } }), { radius: 1.4, height: 7 });
+});
+
+// ---- Part 2: the same toys in the play room ----------------------------------------------
+
+test("a room toy stands on the floor, inside the room, and a pad faces the room", () => {
+  const room = { min: [-2.4, 0, -0.8], max: [2.4, 1.5, 0.8] };
+  const fan = roomToySpec(HELLO, "fan", -1, room);
+  assert.equal(fan.kind, "fan");
+  assert.deepEqual(fan.pos, [-1, 0]);
+  assert.equal(fan.params.toy, "fan");
+  const left = roomToySpec(HELLO, "pad", -1.5, room);
+  const right = roomToySpec(HELLO, "pad", 1.5, room);
+  assert.ok(-Math.sin(left.angle) > 0.4, "a pad on the left throws to the right");
+  assert.ok(-Math.sin(right.angle) < -0.4, "a pad on the right throws to the left");
+  const mat = roomToySpec(HELLO, "mattress", 99, room);
+  assert.equal(mat.kind, "foam");
+  assert.ok(mat.pos[0] + roomToyHalf(HELLO, "mattress") <= 2.4, "kept inside the room");
+  assert.equal(roomToySpec(HELLO, "rocket", 0, room), null);
+});
+
+test("the room's counts are the owned counts less the toys in the room", () => {
+  const toys = { owned: { fan: 2, pad: 2, mattress: 2 }, used: { fan: 2, pad: 1 } };
+  assert.equal(roomToyLeft(HELLO, toys, "fan"), 0);
+  assert.equal(roomToyLeft(HELLO, toys, "pad"), 1);
+  assert.equal(roomToyLeft(HELLO, toys, "mattress"), 2);
+});
+
+test("a click on a room toy picks it, and a save keeps the toy's name", () => {
+  const room = { min: [-2.4, 0, -0.8], max: [2.4, 1.5, 0.8] };
+  const pieces = [
+    { id: 4, kind: "fan", pos: [-1, 0], params: { toy: "fan" } },
+    { id: 5, kind: "plank", pos: [1, 0.2], angle: 0, length: 0.6 },
+  ];
+  assert.equal(roomToyAt(HELLO, pieces, [-0.8, 0.2], room)?.id, 4);
+  assert.equal(roomToyAt(HELLO, pieces, [1, 0.2], room), null, "a plank is not a toy");
+  const save = buildSaveFromScene({ room: { min: room.min, max: room.max }, pieces });
+  assert.deepEqual(save.pieces[0].params, { toy: "fan" });
+  const back = parseSave(JSON.stringify(save));
+  assert.deepEqual(back.pieces[0].params, { toy: "fan" });
+  assert.equal(back.pieces[1].params, undefined);
 });

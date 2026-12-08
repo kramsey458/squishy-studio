@@ -42,7 +42,8 @@ Decisions:
 - **A toy pad throws along its face from each side.** A kicker that slopes down toward the goal
   shows where it throws. In the first test a lob hit its tall end and the pad threw Boop back to
   the launcher. Now a toy pad kicks along its face normal wherever he touches it
-  (`RangeSpace._pad_kick`): the shape never lies. The stage pads keep their own contact normal.
+  (`PieceSpace._pad_kick`, for each pad with `params.toy`): the shape never lies. The stage pads
+  and the room builder's pads keep their own contact normal.
 - **Floor only, x only.** A toy stands on the floor in the middle of the lane. The player sets one
   number (where), with one gesture. Height, angle and power are not in part 1: fewer modes over
   more hints (the owner's zero-confusion rule).
@@ -77,3 +78,51 @@ Pictures (real GPU, real mouse, 1920x1080): `python tests/e2e/toybox_shots.py`.
 
 Not proved in part 1: the reload of a build (not saved), a toy under a stage's ceiling (the fan's
 air passes through planks: the stand-in's air does not know the pieces), the phone.
+
+## Part 2: the same tray in the play room
+
+The room's build bar gets a TOYS group: the fan, the bounce pad and the mattress with the same
+icons, names and counts as the Range tray. A click on a toy, then a click on the floor puts it
+there. A drag moves it along the floor. A right click takes it back to the box. Boop plays on them
+as on any room piece.
+
+Decisions:
+
+- **A room toy is a room piece with `params.toy`.** The room builder already has a fan (a jet) and
+  a pad. The toy fan and the toy pad are those pieces with fixed numbers. The mattress is the stage
+  foam (a core under a soft shell, `range_pieces.foam_shell`), now run for the room's pieces too
+  (one call in `toy_backend.py`, before the room's contacts). No new contact code.
+- **Half size in the room.** The first room is 2.4 m wide and 1.5 m high. The Range toys (a 2.8 m
+  fan, a 2.4 m mattress) do not fit. Each room toy is the Range toy at `ROOM_SCALE` 0.5, with the
+  same body and look (`ToyboxView.roomBody`). Boop keeps his size, so the toys read as toys.
+- **Floor only, x only, as on the Range.** A toy has no handles: no angle, no size, no power. The
+  room builder's own pieces keep all of those. The two sets do not mix modes.
+- **A room pad throws toward the middle of the room.** The room has no goal side. A pad that throws
+  into the near wall is a dead toy. So a pad on the left half throws to the right, and on the right
+  half to the left. Its slope shows the side, and the ghost shows the side before the click.
+- **One inventory.** The room takes up to the owned count of each toy, the same count as each stage
+  (`SCENE.room.toys`: owned and used). A toy in the room does not use up a stage's toys. When the
+  room holds all of one toy, the tile shows x0 and a click on the floor gives one hint line in the
+  tool hint (not over the play space).
+- **The save keeps the toys.** The room's browser save keeps `params.toy`. A restore stands each
+  toy on the floor again, up to the owned count.
+- **The fan's ghost air is faint.** In the first pictures the ghost painted the fan's air as a solid
+  blue curtain. The ghost now paints the body and leaves the air at 8 % opacity.
+
+Measured (tests/server/test_toybox.py, room 2.4 to 4.8 m wide): over the fan Boop floats about 1 m
+up and stays over it. Dropped on a pad at the left, he flies up 1.3 m or more and into the room.
+A hard drop (6 m/s from 2.8 m) squashes him flat on the floor (centre 3 cm up). On the mattress
+his centre stays 26 cm or more up.
+
+Pictures (real GPU, real mouse, 1920x1080): `python tests/e2e/toybox_room_shots.py`.
+
+Speed (`perf_check.py --toys`, built preview, RTX 4080 SUPER): a toy put down costs no frame over
+24 ms. In the room, the worker's tick with a fan and a mattress costs about the same as with a
+plain fan and plank (about 9 ms at 5 substeps). But the mattress, put down into Boop's feet, gave a
+tick spike. The worker then goes to its 45 Hz tier, and its rule to come back (5.5 ms a tick) does
+not hold while Boop floats on the fan. In 2 of 5 runs, the drawn Boop then held still in 10 to 13 %
+of his moving frames during a throw (the gate is 10 %, a room with no toys gives 3 %). Not a
+freeze. The worker's tiers belong to branch `perf2`: recorded for it, not changed here.
+
+Not proved in part 2: a toy in a room smaller than the toy (the server refuses it), the sound of a
+mattress hit (its kind is not in the room's sound table: it sounds as a wall).

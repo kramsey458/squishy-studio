@@ -100,3 +100,83 @@ export function toyAt(box, pieces, x, y, tall = { fan: 0.9, pad: 0.9, mattress: 
   }
   return best;
 }
+
+// ---- The same toys in the play room (server/toybox.py room_piece) ---------------------------
+
+/** The room numbers of each toy when the server sent none (an old server): half the Range toy. */
+const ROOM_FALLBACK = Object.freeze({
+  fan: { kind: "fan", size: 1.4, power: 0.45 },
+  pad: { kind: "pad", length: 0.65, power: 1.6 },
+  mattress: { kind: "foam", length: 1.2, size: 0.5, soft: 0.26 },
+});
+const PAD_ANGLE = -0.5;
+const PAD_LOW = 0.04;
+
+/** The scale of a room toy against the same toy on the Range. */
+export function roomScale(box) {
+  return Number(box?.room_scale) || 0.5;
+}
+
+/** The half length (m) that a room toy takes on the floor. */
+export function roomToyHalf(box, toy) {
+  const h = Number(box?.toys?.[toy]?.half_x ?? TOY_FALLBACK.toys[toy]?.half_x) || 0.5;
+  return h * roomScale(box);
+}
+
+/**
+ * The room piece of a toy that stands on the floor at x (the server's room_piece), or null.
+ * ``room``: SCENE.room ({min, max}). A pad throws toward the middle of the room.
+ */
+export function roomToySpec(box, toy, x, room) {
+  const spec = box?.toys?.[toy] || TOY_FALLBACK.toys[toy];
+  if (!spec || spec.where !== "course" || !Number.isFinite(x) || !room?.min || !room?.max) return null;
+  const rm = { ...(ROOM_FALLBACK[toy] || {}), ...(box?.toys?.[toy]?.room || {}) };
+  const lo = Number(room.min[0]);
+  const hi = Number(room.max[0]);
+  const fy = Number(room.min[1]);
+  const h = roomToyHalf(box, toy);
+  if (hi - lo < 2 * h + 0.04) return null;
+  const cx = Math.round(Math.min(hi - h - 0.02, Math.max(lo + h + 0.02, x)) * 1000) / 1000;
+  const params = { toy };
+  if (toy === "fan") return { kind: "fan", pos: [cx, fy], angle: 0, length: 0.24, size: rm.size, power: rm.power, params };
+  if (toy === "pad") {
+    const L = Number(rm.length);
+    const side = cx <= 0.5 * (lo + hi) ? 1 : -1;
+    const a = PAD_ANGLE * side;
+    const dy = 0.5 * L * Math.sin(Math.abs(a));
+    params.side = side;
+    return { kind: "pad", pos: [cx, Math.round((fy + PAD_LOW + dy) * 10000) / 10000], angle: a, length: L, size: 1, power: rm.power, params };
+  }
+  if (toy === "mattress") {
+    params.soft = Number(rm.soft);
+    return { kind: "foam", pos: [cx, fy], angle: 0, length: Number(rm.length), size: rm.size, power: 1, params };
+  }
+  return null;
+}
+
+/** How many of ``toy`` the player can still put in the room (SCENE.room.toys: owned and used). */
+export function roomToyLeft(box, roomToys, toy) {
+  const owned = Number(roomToys?.owned?.[toy] ?? box?.toys?.[toy]?.count ?? 0);
+  const used = Number(roomToys?.used?.[toy] || 0);
+  return Math.max(0, owned - used);
+}
+
+/** The room toy under a room point q (its box on the floor), or null. ``pieces``: SCENE.pieces. */
+export function roomToyAt(box, pieces, q, room, tall = { fan: 0.5, pad: 0.4, mattress: 0.45 }) {
+  if (!q || !room?.min) return null;
+  const fy = Number(room.min[1]);
+  let best = null;
+  let bestD = Infinity;
+  for (const p of pieces || []) {
+    const toy = p?.params?.toy;
+    if (!toy || p.on === false) continue;
+    const h = roomToyHalf(box, toy);
+    const dx = Math.abs(q[0] - p.pos[0]);
+    if (dx > h || q[1] < fy - 0.05 || q[1] > fy + (tall[toy] || 0.5)) continue;
+    if (dx < bestD) {
+      best = p;
+      bestD = dx;
+    }
+  }
+  return best;
+}

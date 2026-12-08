@@ -199,3 +199,110 @@ def test_each_course_toy_builds_rows_or_objects(toy: str) -> None:
     assert rows or objs
     for row in rows:
         assert row["key"] == "toy_9" and row["params"]["toy"] == toy
+
+
+# ---------------------------------------------------------------------------
+# Part 2: the same toys in the play room (server/room_build.py)
+# ---------------------------------------------------------------------------
+
+
+def _room(width: float = 2.4, height: float = 1.5) -> Any:
+    from test_room_build import _backend, _Run
+
+    r = _Run(_backend())
+    if (width, height) != (2.4, 1.5):
+        r.cmd("set_room", width=width, height=height)
+    return r
+
+
+def _room_com(r: Any) -> tuple[float, float]:
+    from test_room_build import _com
+
+    c = _com(r.tb)
+    return float(c[0]), float(c[1])
+
+
+def test_the_room_takes_up_to_the_owned_count_of_each_toy() -> None:
+    r = _room(4.8, 1.5)
+    owned = r.tb._range.toybox.owned
+    assert r.tb._build.room_json(r.tb)["toys"]["owned"] == owned, "one inventory: the room reads the Range's counts"
+    ids = [r.cmd("place_piece", toy="fan", pos=[x, 0.9])["id"] for x in (-1.5, 1.5)[: owned["fan"]]]
+    out = r.try_cmd("place_piece", toy="fan", pos=[0.0, 0.0])
+    assert not out.ok and out.result == {"reason": "no_toys"}, "no third fan"
+    assert r.tb._build.room_json(r.tb)["toys"]["used"] == {"fan": 2}
+    r.cmd("remove_piece", id=ids[0])
+    r.cmd("place_piece", toy="fan", pos=[0.0, 0.0])  # taken back: it is in the box again
+    assert not r.try_cmd("place_piece", toy="rocket", pos=[0.0, 0.0]).ok
+    # The room's toys do not use up the stage's: the count is the limit in each place
+    assert r.tb._range.toybox.left("s1", "fan") == owned["fan"]
+
+
+def test_a_room_toy_stands_on_the_floor_and_a_pad_faces_the_room() -> None:
+    r = _room(4.8, 1.5)
+    floor = float(r.tb._room_min[1])
+    fid = r.cmd("place_piece", toy="fan", pos=[-1.0, 1.2])["id"]
+    pid = r.cmd("place_piece", toy="pad", pos=[-1.4, 0.8])["id"]
+    mid = r.cmd("place_piece", toy="mattress", pos=[1.2, 0.5])["id"]
+    sp = r.tb._build.space.pieces
+    assert sp[fid].kind == "fan" and sp[fid].y == pytest.approx(floor) and sp[fid].angle == 0.0
+    assert sp[mid].kind == "foam" and sp[mid].y == pytest.approx(floor)
+    assert sp[pid].kind == "pad" and sp[pid].nx > 0.4, "a pad on the left throws to the right"
+    assert min(sp[pid].y0, sp[pid].y1) >= floor - 0.02, "the pad's low end is on the floor"
+    r.cmd("move_piece", id=pid, pos=[1.8, 1.0])
+    assert sp[pid].nx < -0.4 and sp[pid].x == pytest.approx(1.8), "moved to the right, it turns to the room"
+    assert sp[pid].params["toy"] == "pad", "a moved toy stays a toy"
+    # A toy keeps inside the room
+    r.cmd("move_piece", id=mid, pos=[30.0, 0.0])
+    assert sp[mid].x + 0.5 * sp[mid].length <= float(r.tb._room_max[0])
+
+
+def test_a_saved_room_build_restores_its_toys_up_to_the_count() -> None:
+    r = _room(4.8, 1.5)
+    r.cmd("place_piece", toy="pad", pos=[-1.0, 0.0])
+    r.cmd("place_piece", kind="plank", pos=[0.0, 0.8], angle=0.0, length=0.6)
+    saved = r.tb._build.pieces_json()
+    extra = dict(saved[0], pos=[1.0, 0.0])
+    r2 = _room()
+    res = r2.cmd("restore_build", room={"width": 4.8, "height": 1.5}, pieces=[*saved, extra, dict(extra, pos=[1.5, 0.0])])
+    assert res["placed"] == 4 - 1, "the third pad is over the count"
+    assert r2.tb._build.room_json(r2.tb)["toys"]["used"] == {"pad": 2}
+
+
+def test_the_room_fan_floats_boop_the_pad_throws_him_into_the_room_the_mattress_catches_him() -> None:
+    # The fan: Boop floats over it, about 1 m up, and stays over it
+    r = _room(2.4, 3.0)
+    r.cmd("place_piece", toy="fan", pos=[0.0, 0.0])
+    r.place_boop(0.0, 0.5)
+    ys, xs = [], []
+    for _ in range(240):
+        r.step()
+        x, y = _room_com(r)
+        ys.append(y)
+        xs.append(x)
+    assert min(ys[60:]) > 0.6 and sum(ys[60:]) / len(ys[60:]) > 1.0, "the fan keeps him in the air"
+    assert max(abs(x) for x in xs) < 0.3, "the jet keeps him over the fan"
+
+    # The pad: dropped on a pad at the left, he flies up and to the right
+    r = _room(4.8, 3.0)
+    r.cmd("place_piece", toy="pad", pos=[-0.6, 0.0])
+    r.place_boop(-0.6, 1.0)
+    pts = []
+    for _ in range(120):
+        r.step()
+        pts.append(_room_com(r))
+    assert max(y for _x, y in pts) > 1.3, "the pad throws him up"
+    assert max(x for x, _y in pts) > 1.0, "and into the room"
+
+    # The mattress: a hard drop squashes him flat on the floor, the mattress keeps him round
+    lows = {}
+    for mat in (False, True):
+        r = _room(2.4, 4.5)
+        if mat:
+            r.cmd("place_piece", toy="mattress", pos=[0.0, 0.0])
+        r.place_boop(0.0, 2.8, vel=(0.0, -6.0, 0.0))
+        low = 9.0
+        for _ in range(90):
+            r.step()
+            low = min(low, _room_com(r)[1])
+        lows[mat] = low
+    assert lows[False] < 0.12 and lows[True] > 0.2, lows

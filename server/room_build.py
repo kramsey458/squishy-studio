@@ -1188,6 +1188,11 @@ class PieceSpace:
         key = (body.body_id, pc.pid)
         if self._pad_cool.get(key, -1.0) > self.time:
             return
+        if pc.params and pc.params.get("toy"):
+            # A toy pad (server/toybox.py) throws along its face from each side: its shape shows
+            # where it throws, and a hit on its tall end does not throw Boop back.
+            nwx = np.full_like(nwx, np.float32(pc.nx))
+            nwy = np.full_like(nwy, np.float32(pc.ny))
         nx = float(np.mean(nwx))
         ny = float(np.mean(nwy))
         nn = math.hypot(nx, ny)
@@ -1531,10 +1536,59 @@ class RoomBuild:
         self.max_w = round(max(sw, min(ROOM_WIDTH_MAX_M, sw * ROOM_WIDTH_FACTOR_MAX)), 4)
         self.max_h = round(max(sh, min(ROOM_HEIGHT_MAX_M, sh * ROOM_HEIGHT_FACTOR_MAX)), 4)
         self.space = PieceSpace(self.start_min, self.start_max, pad_speed_max=PAD_SPEED_MAX)
+        self._foam: list[int] = []  # the ids of the room's mattresses (toys with a soft shell)
 
     @property
     def pieces(self) -> dict[int, Piece]:
         return self.space.pieces
+
+    # ------------------------------------------------------------------
+    # The toys of the toy box in the room (server/toybox.py)
+    # ------------------------------------------------------------------
+
+    def toys_used(self) -> dict[str, int]:
+        """How many of each toy stand in the room."""
+        out: dict[str, int] = {}
+        for pc in self.space.pieces.values():
+            toy = (pc.params or {}).get("toy")
+            if isinstance(toy, str):
+                out[toy] = out.get(toy, 0) + 1
+        return out
+
+    def _toy_piece(self, tb: ToyBackend, toy: Any, x: Any, *, pid: int | None) -> Piece | None:
+        """A room toy on the floor at x, or None (not a room toy, a bad x, a room too small)."""
+        from . import toybox as tbx  # toybox imports range_pieces, which imports this module
+
+        if not isinstance(toy, str) or not _finite(x):
+            return None
+        args = tbx.room_piece(toy, float(x), float(tb._room_min[1]), (float(tb._room_min[0]), float(tb._room_max[0])))
+        if args is None:
+            return None
+        if args["kind"] not in KINDS:
+            from .range_pieces import ensure_kinds
+
+            ensure_kinds()  # the stage foam is a kind of the Range's spaces
+        return self.space.make_piece(args, pid=pid, kinds=ROOM_KINDS | {args["kind"]}, tune=True)
+
+    def _toy_owned(self, tb: ToyBackend, toy: str) -> int:
+        rng = getattr(tb, "_range", None)
+        box = getattr(rng, "toybox", None)
+        if box is None:
+            from . import toybox as tbx
+
+            return int(tbx.TOYS.get(toy, {}).get("count", 0))
+        return int(box.owned.get(toy, 0))
+
+    def _refresh_toys(self) -> None:
+        self._foam = [pid for pid in sorted(self.space.pieces) if self.space.pieces[pid].kind == "foam"]
+
+    def soft_shell(self, tb: ToyBackend, body: Any, asset: Any, dt: float, impact_acc: Any) -> int:
+        """One substep of the soft shells of the room's mattresses (the stage foam's shell)."""
+        if not self._foam:
+            return 0
+        from .range_pieces import foam_shell
+
+        return foam_shell(tb, body, asset, dt, impact_acc, self.space, self._foam)
 
     # ------------------------------------------------------------------
     # State
@@ -1548,6 +1602,7 @@ class RoomBuild:
             tb._room_max = self.start_max.copy()
             self.space.clear(restart_ids=True)
             self.space.set_bounds(tb._room_min, tb._room_max)
+            self._refresh_toys()
 
     def room_json(self, tb: ToyBackend) -> dict[str, Any]:
         return {
@@ -1557,7 +1612,8 @@ class RoomBuild:
             "max_height": self.max_h,
             "max_pieces": MAX_PIECES,
             # The shapes of the room kinds (half thickness r, length range lo..hi, default d).
-            "kinds": {k: {n: KINDS[k][n] for n in ("r", "lo", "hi", "d")} for k in KINDS if k in ROOM_KINDS},
+            # (and the stage foam while a toy mattress stands in the room, server/toybox.py)
+            "kinds": {k: {n: KINDS[k][n] for n in ("r", "lo", "hi", "d")} for k in KINDS if k in ROOM_KINDS or (k == "foam" and self._foam)},
             # The player's size and power of a piece (docs/PROTOCOL.md section 11.4).
             "tune": {
                 "size": [SIZE_MIN, SIZE_MAX],
@@ -1573,6 +1629,17 @@ class RoomBuild:
                     "lat_damp": FAN_LAT_DAMP,
                 },
             },
+            # The toy box (server/toybox.py): the toys that the player owns and the toys in the room.
+            # One inventory: a stage's build and the room each take up to the owned count.
+            "toys": self._toys_json(tb),
+        }
+
+    def _toys_json(self, tb: ToyBackend) -> dict[str, Any]:
+        from . import toybox as tbx
+
+        return {
+            "owned": {k: self._toy_owned(tb, k) for k in tbx.TOY_ORDER},
+            "used": self.toys_used(),
         }
 
     def pieces_json(self) -> list[dict[str, Any]]:
@@ -1583,6 +1650,11 @@ class RoomBuild:
     # ------------------------------------------------------------------
 
     def apply(self, tb: ToyBackend, cmd: str, args: dict[str, Any]) -> CommandOutcome:
+        out = self._apply(tb, cmd, args)
+        self._refresh_toys()
+        return out
+
+    def _apply(self, tb: ToyBackend, cmd: str, args: dict[str, Any]) -> CommandOutcome:
         space = self.space
         if cmd == "set_room":
             w = args.get("width")
@@ -1601,7 +1673,16 @@ class RoomBuild:
         if cmd == "place_piece":
             if len(space.pieces) >= MAX_PIECES:
                 return CommandOutcome(ok=False, error="range", result={"reason": "max_pieces"})
-            pc = self._piece_from_args(tb, args, pid=None)
+            toy = args.get("toy")
+            if toy is not None:
+                # A toy of the toy box: it stands on the floor at pos[0]. The owned count is the limit.
+                if not isinstance(toy, str) or self.toys_used().get(toy, 0) >= self._toy_owned(tb, toy):
+                    return CommandOutcome(ok=False, error="range", result={"reason": "no_toys"})
+                pos = args.get("pos")
+                x = pos[0] if isinstance(pos, (list, tuple)) and pos else None
+                pc = self._toy_piece(tb, toy, x, pid=None)
+            else:
+                pc = self._piece_from_args(tb, args, pid=None)
             if pc is None:
                 return CommandOutcome(ok=False, error="range")
             space.put(pc)
@@ -1613,6 +1694,16 @@ class RoomBuild:
             if isinstance(pid, bool) or not isinstance(pid, int) or pid not in space.pieces:
                 return CommandOutcome(ok=False, error="range")
             old = space.pieces[pid]
+            toy = (old.params or {}).get("toy")
+            if toy is not None:
+                # A toy moves along the floor only: it keeps its shape (a pad turns to face the room)
+                pos = args.get("pos", [old.x, old.y])
+                x = pos[0] if isinstance(pos, (list, tuple)) and pos else None
+                pc = self._toy_piece(tb, toy, x, pid=pid)
+                if pc is None:
+                    return CommandOutcome(ok=False, error="range")
+                space.put(pc)
+                return CommandOutcome(ok=True, result={"id": pid}, scene_changed=True)
             merged = {
                 "kind": old.kind,
                 "pos": args.get("pos", [old.x, old.y]),
@@ -1650,8 +1741,22 @@ class RoomBuild:
             space.clear()
             placed = 0
             if isinstance(raw, list):
+                used: dict[str, int] = {}
                 for item in raw[:MAX_PIECES]:
                     if not isinstance(item, dict):
+                        continue
+                    toy = (item.get("params") or {}).get("toy") if isinstance(item.get("params"), dict) else None
+                    if toy is not None:
+                        # A saved toy stands again on the floor, up to the owned count
+                        if not isinstance(toy, str) or used.get(toy, 0) >= self._toy_owned(tb, toy):
+                            continue
+                        pos = item.get("pos")
+                        x = pos[0] if isinstance(pos, (list, tuple)) and pos else None
+                        pc = self._toy_piece(tb, toy, x, pid=None)
+                        if pc is not None:
+                            used[toy] = used.get(toy, 0) + 1
+                            space.pieces[pc.pid] = pc
+                            placed += 1
                         continue
                     # No clamp: a piece outside a smaller room waits, off, until the room grows again.
                     pc = self._piece_from_args(tb, item, pid=None, clamp=False)

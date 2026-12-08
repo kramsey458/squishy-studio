@@ -50,6 +50,15 @@ MATTRESS_LENGTH_M = 2.4
 MATTRESS_CORE_Y_M = -0.1  # the core's centre: its top is 0.1 m over the floor
 MATTRESS_SOFT_M = 0.38  # the soft shell over the core: the mat's top is 0.48 m over the floor
 
+# The same toys in the play room (server/room_build.py): each is the Range toy at half its size, so
+# that it fits the small room, with the same shape. A room toy is a room piece with params.toy: the
+# room's fan (a jet), the room's pad and the stage foam. Boop is the same size in both places.
+ROOM_SCALE = 0.5
+ROOM_FAN_SIZE = 1.4  # the room fan's size: its jet is 0.22 m wide at the mouth, 3.6 m long
+ROOM_FAN_POWER = 0.45  # Boop floats about 1 m over it (tests/server/test_toybox.py)
+ROOM_PAD_POWER = 1.6  # the room pad's kick: 5.8 m/s at the least
+ROOM_MATTRESS_SOFT_M = 0.26
+
 TOYS: dict[str, dict[str, Any]] = {
     "fan": {
         "key": "fan",
@@ -60,6 +69,7 @@ TOYS: dict[str, dict[str, Any]] = {
         "price_cents": None,
         "half_x": FAN_RADIUS_M,
         "range": {"radius": FAN_RADIUS_M, "height": FAN_HEIGHT_M, "w0": FAN_W0_MPS, "flat": 1.0},
+        "room": {"kind": "fan", "size": ROOM_FAN_SIZE, "power": ROOM_FAN_POWER},
     },
     "pad": {
         "key": "pad",
@@ -70,6 +80,7 @@ TOYS: dict[str, dict[str, Any]] = {
         "price_cents": None,
         "half_x": 0.5 * PAD_LENGTH_M * math.cos(PAD_ANGLE_RAD) + 0.05,
         "range": {"length": PAD_LENGTH_M, "angle": PAD_ANGLE_RAD, "low": PAD_LOW_M},
+        "room": {"kind": "pad", "length": PAD_LENGTH_M * ROOM_SCALE, "power": ROOM_PAD_POWER},
     },
     "mattress": {
         "key": "mattress",
@@ -80,6 +91,7 @@ TOYS: dict[str, dict[str, Any]] = {
         "price_cents": None,
         "half_x": 0.5 * MATTRESS_LENGTH_M + 0.2,
         "range": {"length": MATTRESS_LENGTH_M, "core_y": MATTRESS_CORE_Y_M, "soft": MATTRESS_SOFT_M},
+        "room": {"kind": "foam", "length": MATTRESS_LENGTH_M * ROOM_SCALE, "size": ROOM_SCALE, "soft": ROOM_MATTRESS_SOFT_M},
     },
 }
 TOY_ORDER: tuple[str, ...] = tuple(TOYS)
@@ -204,6 +216,45 @@ def range_rows(toy: str, x: float, tid: int) -> tuple[list[dict[str, Any]], list
     return [], []
 
 
+def room_half_x(toy: str) -> float:
+    """The half length (m) that a room toy takes on the floor."""
+    return float(TOYS[toy]["half_x"]) * ROOM_SCALE
+
+
+def room_piece(toy: str, x: float, floor_y: float, room_x: tuple[float, float]) -> dict[str, Any] | None:
+    """The room piece (server/room_build.py schema) of one toy that stands on the floor at x.
+
+    The toy keeps inside the room. A pad throws toward the middle of the room: its low end looks to
+    the far wall, so it never throws Boop into the near wall. Its shape shows the side.
+    """
+    spec = TOYS.get(toy)
+    if spec is None or spec["where"] != "course" or "room" not in spec or not math.isfinite(x):
+        return None
+    room = spec["room"]
+    lo, hi = float(room_x[0]), float(room_x[1])
+    h = room_half_x(toy)
+    if hi - lo < 2.0 * h + 0.04:
+        return None
+    x = round(min(hi - h - 0.02, max(lo + h + 0.02, float(x))), X_ROUND)
+    fy = float(floor_y)
+    params: dict[str, Any] = {"toy": toy}
+    if toy == "fan":
+        # Its centre on the floor: the housing stands 0.1 m high, the air goes up from its top
+        return {"kind": "fan", "pos": [x, fy], "angle": 0.0, "length": 0.24, "size": room["size"], "power": room["power"], "params": params}
+    if toy == "pad":
+        L = float(room["length"])
+        side = 1.0 if x <= 0.5 * (lo + hi) else -1.0  # +1: it throws to +x
+        a = PAD_ANGLE_RAD * side
+        dy = 0.5 * L * math.sin(abs(a))
+        yc = fy + PAD_LOW_M + dy  # the low end stands at ``low``, as on the Range
+        params["side"] = side
+        return {"kind": "pad", "pos": [x, round(yc, 4)], "angle": a, "length": L, "size": 1.0, "power": room["power"], "params": params}
+    if toy == "mattress":
+        params["soft"] = float(room["soft"])
+        return {"kind": "foam", "pos": [x, fy], "angle": 0.0, "length": float(room["length"]), "size": room["size"], "power": 1.0, "params": params}
+    return None
+
+
 # ---------------------------------------------------------------------------
 # The state: the build of each stage and the toys strapped to Boop
 # ---------------------------------------------------------------------------
@@ -310,10 +361,12 @@ def hello_json() -> dict[str, Any]:
                 "price_cents": t["price_cents"],
                 "half_x": round(float(t["half_x"]), 4),
                 "range": dict(t.get("range", {})),
+                "room": dict(t.get("room", {})),
             }
             for k, t in TOYS.items()
         },
         "gap_m": TOY_GAP_M,
+        "room_scale": ROOM_SCALE,
     }
 
 

@@ -55,7 +55,7 @@ export class ToyboxView {
     this.zones.visible = false;
     this.group.add(this.zones);
     this._zonesKey = "";
-    this._ribbonTex = view.flight?._ribbonTex || makeRibbonTexture();
+    this._ribbonTex = view.flight?._ribbonTex || null; // made on the first fan (a canvas texture)
     this._fans = [];
     this._time = 0;
     this._plainMats = null;
@@ -99,6 +99,7 @@ export class ToyboxView {
 
   _fan(shape, ghost) {
     const g = new THREE.Group();
+    if (!this._ribbonTex) this._ribbonTex = makeRibbonTexture();
     const air = makeFanGroup(shape.radius, shape.height, this._ribbonTex);
     air.traverse((o) => {
       if (o.isMesh) o.userData.ownMat = true; // a fan's air has materials of its own
@@ -220,6 +221,38 @@ export class ToyboxView {
     if (toy === "pad") return ghost ? this._ghostPad(shape) : this._pad(shape);
     if (toy === "mattress") return this._mattress(shape);
     return new THREE.Group();
+  }
+
+  /**
+   * A toy of the play room (client/src/room_pieces.js): the Range toy's body in Range units. The
+   * caller scales it by the room scale. ``opts.range`` replaces numbers of the toy's Range shape,
+   * ``opts.shape`` numbers of the shape itself. ``opts.lift``: the height of a fan's housing (the
+   * room fan's contact shape stands over the floor, so its grate sits on a plinth).
+   */
+  roomBody(toy, opts = {}) {
+    const spec = this.box?.toys?.[toy];
+    const shape = { ...toyShape(toy, { range: { ...(spec?.range || {}), ...(opts.range || {}) } }), ...(opts.shape || {}) };
+    const ghost = Boolean(opts.ghost);
+    if (toy === "fan") {
+      const g = this._fan(shape, ghost);
+      const lift = Number(opts.lift) || 0;
+      if (lift > 0) {
+        for (const ch of g.children) ch.position.y += lift;
+        const plinth = mesh(roundedBox(2 * shape.radius + 0.3, lift, 1.5, Math.min(0.03, 0.3 * lift), 1), this._mats().iron);
+        plinth.position.y = 0.5 * lift;
+        g.add(plinth);
+      }
+      return g;
+    }
+    if (toy === "pad") return ghost ? this._ghostPad(shape) : this._pad(shape);
+    if (toy === "mattress") return this._mattress(shape);
+    return new THREE.Group();
+  }
+
+  /** Let go of a body that ``roomBody`` made (its geometry, its own materials, its air). */
+  release(obj) {
+    obj.parent?.remove(obj);
+    this._drop(obj);
   }
 
   _ghostPad(shape) {

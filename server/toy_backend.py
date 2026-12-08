@@ -5700,6 +5700,7 @@ class ToyBackend(PhysicsBackend):
             contact_pairs += cp_r
             touching_support = touching_support or sup_r
         if self._build.space._active or self._build.space._catches:
+            contact_pairs += self._build.soft_shell(self, body, asset, dt, impact_acc)  # room mattresses
             cp_b, sup_b = self._build.space.collide_body(
                 self, body, asset, dt, impact_acc, params, grabbed, up_vec, centers[n_p], v_lim
             )

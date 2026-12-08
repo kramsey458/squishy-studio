@@ -1117,7 +1117,7 @@ export function flightPieces(pieces, kinds, tuneFan = null) {
     const size = Number.isFinite(p.size) && p.size > 0 ? p.size : 1;
     const power = Number.isFinite(p.power) && p.power > 0 ? p.power : 1;
     const a = Number(p.angle) || 0;
-    const segment = p.kind === "plank" || p.kind === "spikes" || p.kind === "pad";
+    const segment = p.kind === "plank" || p.kind === "spikes" || p.kind === "pad" || p.kind === "foam";
     const len = Number(p.length) || 0;
     const fp = {
       id: p.id,

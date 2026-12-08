@@ -48,7 +48,7 @@ const CSS = `
 
 // The toys' marks in the tray: the same shapes and colours as on the course (blue lifts, orange
 // bounces, the foam's pink is soft)
-const ICONS = {
+export const TOY_ICONS = {
   fan: `<svg viewBox="0 0 52 38"><rect x="6" y="30" width="40" height="5" rx="2" fill="#343c47"/><rect x="4" y="33" width="44" height="3" rx="1.5" fill="#4aa3ea"/>
     <g fill="none" stroke="#4aa3ea" stroke-width="3" stroke-linecap="round"><path d="M16 27c-3-5 3-9 0-15"/><path d="M26 27c-3-5 3-9 0-17"/><path d="M36 27c-3-5 3-9 0-15"/></g>
     <g fill="#4aa3ea"><path d="M12 13l4-6 4 6z"/><path d="M22 11l4-6 4 6z"/><path d="M32 13l4-6 4 6z"/></g></svg>`,
@@ -160,7 +160,7 @@ export class ToyBox {
       if (this.held?.toy === t.key && this.held.id == null) b.classList.add("held");
       if (t.packed) b.classList.add("packed");
       const icon = el("span");
-      icon.innerHTML = ICONS[t.key] || "";
+      icon.innerHTML = TOY_ICONS[t.key] || "";
       b.append(icon, el("span", "tb-name", t.name), el("span", "tb-does", t.does), el("span", "tb-left", `×${t.left}`));
       b.addEventListener("click", (ev) => {
         ev.stopPropagation();

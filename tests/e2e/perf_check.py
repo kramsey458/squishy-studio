@@ -354,6 +354,14 @@ class Page:
 
 def scenarios(P: Page, res: dict[str, Any], room_only: bool, toys: bool = False) -> None:
     pg = P.pg
+    if toys:
+        # The toy box in the room (part 2): a fan and a mattress on the floor, under the throw
+        P.start(True)
+        for c in ({"cmd": "place_piece", "toy": "fan", "pos": [-0.6, 0.0]}, {"cmd": "place_piece", "toy": "mattress", "pos": [0.6, 0.0]}):
+            P.ev("(c) => window.__squishy.sendCommand(c)", c)
+            time.sleep(1.0)
+        res["room_toy_place"] = P.stop("room_toy_place")
+        res["room_toys_placed"] = P.ev("() => (window.__squishyBuild?.getState().toys || {}).used || null")
     res["room_rest"] = P.record("room_rest", 5.0, track=True)
     b = P.ev("() => window.__squishy.getBodyScreenBounds(0)")
     if b:
@@ -482,7 +490,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--delay-ms", type=int, default=250, help="the local server's delay before each response")
     ap.add_argument("--size", default="", help="WxH page size; default: the window maximized on the main screen")
     ap.add_argument("--room-only", action="store_true")
-    ap.add_argument("--toys", action="store_true", help="put two toys of the toy box on stage 1 before the pull")
+    ap.add_argument("--toys", action="store_true", help="put two toys of the toy box in the room and on stage 1 before the throw and the pull")
     ap.add_argument("--strict", action="store_true", help="a frame over 100 ms also fails")
     args = ap.parse_args(argv)
     if OWNER_FLAG.exists():
