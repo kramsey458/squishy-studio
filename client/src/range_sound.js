@@ -133,19 +133,24 @@ export class RangeSound {
     this._tone(b, t, 1585, 1580, 0.7, LEVEL * 0.18 * k);
   }
 
+  /** A knock-out: the low, dull thud of his body, a short wet crunch and one crack inside. No tune. */
   ko() {
     const b = this._bus();
     if (!b || !this._gate("ko", 0.5)) return;
     const t = b.ctx.currentTime;
-    this._tone(b, t, 520, 300, 0.14, LEVEL * 0.6, "triangle");
-    this._tone(b, t + 0.13, 390, 210, 0.2, LEVEL * 0.5, "triangle");
+    this._tone(b, t, 96, 40, 0.2, LEVEL * 0.95);
+    this._noiseHit(b, t, 420, 1.4, 0.09, LEVEL * 0.75);
+    this._noiseHit(b, t + 0.018, 1500, 5.0, 0.035, LEVEL * 0.4);
   }
 
+  /** A torn limb: his material creaks as it stretches, then a low snap with a wet end. */
   pop() {
     const b = this._bus();
     if (!b || !this._gate("pop", 0.3)) return;
     const t = b.ctx.currentTime;
-    this._tone(b, t, 640, 190, 0.07, LEVEL * 0.7);
+    this._noiseHit(b, t, 260, 3.0, 0.11, LEVEL * 0.55);
+    this._tone(b, t + 0.07, 210, 60, 0.09, LEVEL * 0.9);
+    this._noiseHit(b, t + 0.07, 900, 2.0, 0.05, LEVEL * 0.6);
   }
 
   clear() {

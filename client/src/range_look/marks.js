@@ -52,6 +52,9 @@ function styleControl() {
 .rg-goal.on { opacity: 0.96; }
 .rg-goal svg circle:first-child { fill: ${hex(MARKS.chalk)}; stroke: ${ink}; stroke-width: 1.6; }
 .rg-goal .rg-goal-chev, .rg-goal .rg-goal-ring { stroke: ${hex(MATERIALS.signal.base)}; }
+.rg-card[data-tone="ko"], .rg-card[data-tone="pop"] { transition: opacity 0.7s ease; }
+.rg-card[data-tone="ko"] .rg-line, .rg-card[data-tone="pop"] .rg-line { color: ${ink}; font-weight: 500; }
+.rg-card.rg-wait { opacity: 0; pointer-events: none; transition: none; }
 `;
   document.head.append(st);
 }

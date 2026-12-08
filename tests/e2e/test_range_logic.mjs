@@ -761,22 +761,24 @@ test("the ghost's colour comes from the last result", () => {
   assert.equal(ghostKind("clear"), "clear");
 });
 
-test("the card's one line names the cause in plain words", () => {
+test("the card's one line: a failed goal names its cause, a hurt Boop only what to do", () => {
   assert.match(causeLine({ result: "clear" }), /Cleared/);
-  assert.equal(causeLine({ result: "ko", part: "pelvis", why: "crush_launch" }), "Too hard: his hips took the launcher's push and knocked him out. Pull less, or wear a chest pad.");
-  assert.equal(causeLine({ result: "ko", part: "head", why: "crush" }), "Too hard: his head took the hit and knocked him out. Pull less, or wear a helmet.");
-  assert.equal(causeLine({ result: "pop", part: "leg_l", why: "tear" }), "Too hard: his left leg stretched too far and popped off. Pull less, or wear kneepads.");
-  assert.equal(causeLine({ result: "pop", part: "arm_r", why: "tear" }), "Too hard: his right arm stretched too far and popped off. Pull less.");
+  // Too hard: the picture shows what broke, where and why. The card names none of it.
+  assert.equal(causeLine({ result: "ko", part: "pelvis", why: "crush_launch" }), "Pull less, or wear a chest pad.");
+  assert.equal(causeLine({ result: "ko", part: "head", why: "crush" }), "Pull less, or wear a helmet.");
+  assert.equal(causeLine({ result: "pop", part: "leg_l", why: "tear" }), "Pull less, or wear kneepads.");
+  assert.equal(causeLine({ result: "pop", part: "arm_r", why: "tear" }), "Pull less.");
   // The advice follows the gear that the player owns: a better tier, or only "Pull less." at the top
   const hips = { result: "ko", part: "pelvis", why: "crush_launch" };
   const pad = (level) => [{ key: "chestpad", level, top: 2 }, { key: "helmet", level: 0, top: 2 }];
-  assert.equal(causeLine(hips, pad(0)), "Too hard: his hips took the launcher's push and knocked him out. Pull less, or wear a chest pad.");
-  assert.equal(causeLine(hips, pad(1)), "Too hard: his hips took the launcher's push and knocked him out. Pull less, or wear a better chest pad.");
-  assert.equal(causeLine(hips, pad(2)), "Too hard: his hips took the launcher's push and knocked him out. Pull less.");
-  // The sling's pouch holds his chest: its over-pull snaps the chest
+  assert.equal(causeLine(hips, pad(0)), "Pull less, or wear a chest pad.");
+  assert.equal(causeLine(hips, pad(1)), "Pull less, or wear a better chest pad.");
+  assert.equal(causeLine(hips, pad(2)), "Pull less.");
   const chest = { result: "ko", part: "torso", why: "crush_launch", launcher: "sling" };
-  assert.equal(causeLine(chest, pad(0)), "Too hard: the sling snapped his chest and knocked him out. Pull less, or wear a chest pad.");
-  assert.equal(causeLine({ ...chest, launcher: "cannon" }, pad(0)), "Too hard: his chest took the launcher's push and knocked him out. Pull less, or wear a chest pad.");
+  assert.equal(causeLine(chest, pad(0)), "Pull less, or wear a chest pad.");
+  for (const run of [hips, chest, { result: "pop", part: "leg_l", why: "tear" }]) {
+    assert.doesNotMatch(causeLine(run, pad(0)), /his |hips|knocked|popped|snapped|Too hard/);
+  }
   const soft = causeLine({ result: "weak", why: "soft", piece: "door", goals: [{ key: "door", force_n: 600, need_n: 1200, hits: 1, met: false }] });
   assert.equal(soft, "Too soft: the door took 50% of what it needs.");
   assert.match(causeLine({ result: "weak", why: "short", piece: "bell", goals: [{ key: "bell", hits: 0 }] }), /did not reach the bell/);

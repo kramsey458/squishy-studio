@@ -586,10 +586,115 @@ All on the Mac lab, the look at `73b03e1` against `main` at `910393c`:
 - **Existing functions:** this pass changes none. The look still has only its six hook lines in
   `client/src/range_view.js` and `StudioScene.render` in `client/src/scene.js`.
 
+## The injury is the message (rounds h1 to h6)
+
+The owner's words: "if i fail because boop breaks something i should see and feel it, it should not
+be the game telling me i failed cause he is hurt". And: "injury is visceral". Before this job a
+failed run showed three stars or a white puff, and a card that named the part.
+
+### What a player sees now
+
+- **The moment of the break.** The picture holds for 0.1 s on the frame of the break. The hurt part
+  flashes. His own material bursts from the place in globs and lumps (40 globs and 4 lumps for a
+  knock-out). A low thud with a wet crunch replaces the two-tone tune, and a creak with a low snap
+  replaces the pop. The camera does not move.
+- **The body after it.** The hurt place stays dark, wet and caved in for the rest of the run. He
+  leaks: drops fall from the place along his flight and stick where they land. A pool of his
+  material grows under him when he rests. A knocked-out Boop stays limp until the next launch, and
+  his face goes from a wince to a slack face. A torn limb leaves his body as its own piece. Strands
+  of his material stretch between the stump and the limb, get thin and snap. The stump shows his
+  inside, and his face stays in pain.
+- **The reason.** A smear of his material stays on the thing that hit him, at the contact point: on
+  the floor, on the top of a plank, or on the face of a wall. A break in the launcher bursts in the
+  launcher.
+- **The card.** It waits until he rests (1.8 s at the least, 4.5 s at the most) and then fades in.
+  In the pictures it came 2.2 to 3.8 s after the break. Its line no longer names the part. It gives
+  only the advice ("Pull less, or wear a chest pad."). R is one key away at any moment.
+- **A near miss.** A hit with a contact from 75 % of a part's limit gives the same beat, smaller:
+  a short flash, 4 to 12 globs, a small smear, a faint mark that stays, and a wince. It has no
+  hold. A strain with no contact (the push of a launcher) gives only the faint mark.
+- The old stars and the old white puff do not show while the look is on.
+
+No text and no number is in the play space. The colours are his own: the skin colour and the
+inside colour of his material (`PRESET_STYLES` in `client/src/scene.js`).
+
+### The signal from the server
+
+The page did not know where a part was hit. `server/range_world.py` now sends one more RANGE event,
+`RANGE_EV_WHERE` (9), just before each load step and each give-out of a part. It has the contact
+point on the part, the direction of the push, and a flag: 1 with a contact in the last 0.12 s, 0
+with none. `_note_hits` measures it from the contacts that the crush measure already reads. The
+second change keeps a knocked-out Boop limp until the next launch (`LIMP_HOLD_S`). No launch result
+changes: the server suite has the same failures as `main`, and one new test
+(`test_a_part_that_gives_out_says_where_and_boop_stays_limp`).
+
+### Where the code is
+
+- `client/src/range_look/hurt.js` (new): all of the injury. Its pure parts have a test,
+  `tests/e2e/test_range_look_hurt.mjs`.
+- `client/src/range_look/boop.js`: the skin's shader gets the bruise, the wet gloss, the dent (the
+  vertices move inward), the flash, and it drops the pixels of a torn limb.
+- `client/src/range_look/post.js`: `hold(seconds)`. The hold is a time, so it is the same on each
+  screen.
+- `client/src/range_look/marks.js`: the card's wait and its fade.
+- **Hook lines.** `client/src/range_mode.js`: 1 new line in `state.onEvent`
+  (`view.look?.event(ev)`). `client/src/range_view.js`: the hook line in `update` now gives `pos`
+  also, and 1 new line in `resetRun()`.
+- **Existing functions changed.** `causeLine` in `client/src/range_logic.js` (the line of a hurt
+  run is only the advice). `ko()` and `pop()` in `client/src/range_sound.js`. In
+  `server/range_world.py`: `__init__`, `contacts_end`, `_body_tick`, `_reset_loads`, `tick_end`,
+  and the new `_note_hits` and `_where`.
+
+### Pictures
+
+`tests/tools_mac/jobs/range_look_shots.cjs --mode hurt` enters through the play room, then
+launches. For each kind of result it keeps six frames from the hit to rest (from the page's
+screencast at 1920x1080, JPEG quality 95, so that the frame of the hit is not missed), the card and
+a clip. Round h6 is the record:
+
+| Kind | Launch | Result |
+|---|---|---|
+| Torso knock-out | stage 1, sling, full pull | the sling's push crushes his chest |
+| Pelvis knock-out | stage 4, cannon 0.9, no chest pad | the cannon's push crushes his hips |
+| Torn limbs | stage 4, clear launch, no kneepads | the cannon's push tears off the two legs |
+| Survived hard hit | stage 3, clear launch, limbs spread | 91 % of a limit at the landing |
+| Head knock-out in flight | stage 6, clear launch, no helmet | his head breaks on the barrier |
+
+No page error in each round. Frame times with the injury (median and 95 % point of a whole launch,
+no frame limit, round h4): Low 1.3 and 3.5 ms, Medium 2.9 and 5.0 ms, High 3.2 and 6.2 ms. They are
+the times of a clear flight. One frame of 50 to 60 ms comes at the break, in the hold.
+
+### Checks of the injury job
+
+All on the Mac lab, the look against `main` at `cee52aa`:
+
+- **Client tests:** 276 of 277 pass on the look, 270 of 271 on `main`. The one failure is the same
+  test on each (the Python reference codec). The 6 new tests are the injury's.
+- **Server suite:** 6 failed, 489 passed, 14 errors on the look. 6 failed, 488 passed, 14 errors on
+  `main`, with the same names. The 1 new test is the signal's.
+- **Proof 2, CPU renderer:** pass at 1280x720 and at 1920x1080, on each. It has a knock-out launch.
+- **Proof 2 through the probe on the real GPU:** pass at each size, on each, 60 frames a second.
+- `python scripts/prepush_scan.py --all`: clean.
+- Two small changes came after these checks: the strands pull a torn limb along, and a smear
+  goes when its thing breaks. After them: the client tests on this PC, and round h6 with no page
+  error.
+
 ## Not proved, and not yet good
 
 Said plainly:
 
+- **The injury is drawn, not simulated.** A torn limb is a piece of the page: the simulated limb is
+  still on his body. It still pulls on him, it still casts its shadow from the body, and the piece
+  has no contacts of its own (it stops where he stops). A true tear needs the sim: the limb as its
+  own body, as in the play room.
+- **The hurt part does not bend the wrong way and he does not drag it.** The dent is in the skin
+  only. A crumple, a wrong bend and a limp body that drags the part need the sim: a part that
+  gave out must lose its stiffness and its muscle.
+- **Each break in the pictures is at the launcher or at a barrier.** No launch of the list tore one
+  limb alone in the flight. The two legs go together at the cannon.
+- **One frame of 50 to 60 ms comes at the break.** It is in the hold, so the eye does not see a
+  stop of its own. Its cause is not found.
+- **The sounds of the injury are not heard by a person yet.** They are numbers only.
 - **A laptop with no graphics card is not measured.** No such machine was in reach. The only real
   GPU measured is the Apple M6, which is strong: Low costs 2.1 ms a frame there. The start measure
   of Auto and the guard are the answer for a weak GPU, and they are tested by numbers only.

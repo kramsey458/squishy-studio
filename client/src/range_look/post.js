@@ -248,17 +248,39 @@ void main() {
     this.renderer.render(this.scene, this.cam);
   }
 
+  /**
+   * Hold the picture for ``seconds`` (0.2 s at most; the beat of an injury, hurt.js): the scene is
+   * not drawn again, the last picture of it goes to the canvas. The camera does not move by this.
+   * The hold is a time, not a count of frames: it is the same on a fast and on a slow display.
+   */
+  hold(seconds) {
+    const ms = 1000 * Math.max(0, Math.min(0.2, Number(seconds) || 0));
+    this._holdUntil = Math.max(this._holdUntil || 0, performance.now() + ms);
+  }
+
+  /** True while the picture holds. */
+  get holding() {
+    return Boolean(this._drawn) && performance.now() < (this._holdUntil || 0);
+  }
+
   /** Draw ``scene`` through the grade to the canvas. Returns the draw calls of the scene itself. */
   render(scene, camera) {
     const r = this.renderer;
+    const had = this.rt;
     this._ensure();
+    if (this.rt !== had) this._drawn = false; // a new target has no picture yet
     const auto = r.info.autoReset;
     r.info.autoReset = false;
     r.info.reset();
-    r.setRenderTarget(this.rt);
-    r.render(scene, camera);
-    const calls = r.info.render.calls;
-    const tris = r.info.render.triangles;
+    if (!this.holding) {
+      r.setRenderTarget(this.rt);
+      r.render(scene, camera);
+      this._drawn = true;
+      this._calls = r.info.render.calls;
+      this._tris = r.info.render.triangles;
+    }
+    const calls = this._calls;
+    const tris = this._tris;
     const f = this.finalMat.uniforms;
     if (this.bloom) {
       this.brightMat.uniforms.tScene.value = this.rt.texture;

@@ -21,6 +21,7 @@ import * as THREE from "../../vendor/three/three.module.min.js";
 import { BoopShade, LookBoop } from "./boop.js";
 import { LookFar } from "./far.js";
 import { LookFx } from "./fx.js";
+import { HurtLook } from "./hurt.js";
 import { LookLighting } from "./lighting.js";
 import { dressMarks } from "./marks.js";
 import { LOOK_U } from "./materials.js";
@@ -75,6 +76,7 @@ export class RangeLook {
     }
     view.group.add(this.sky.mesh, this.world.group, this.far.group, this.fx.group, this.shade.mesh);
     this.rigs = new LookRigs(view);
+    this.hurt = new HurtLook(this);
     dressMarks(view);
     this.closeCam = null;
     this.cpu = softRenderer(studio.renderer.getContext());
@@ -141,6 +143,7 @@ export class RangeLook {
       if (st.roomGroup) st.roomGroup.visible = this._roomWas !== false;
       if (st.renderHook === this._render) st.renderHook = null;
       this.fx.clear();
+      this.hurt.clear();
       this.setCloseup(false);
     }
     this.boop.setEnv(this.lighting.envTexture);
@@ -174,6 +177,17 @@ export class RangeLook {
     for (const pc of level?.pieces || []) end = Math.max(end, view.rigX + Number(pc.pos?.[0] || 0));
     this.world.setLandmarkAt(end + 9);
     this.fx.clear();
+    this.hurt.clear();
+  }
+
+  /** A RANGE event from the server (range_mode.js hands each one on): the injury reads it. */
+  event(ev) {
+    if (this.on) this.hurt.event(ev);
+  }
+
+  /** The view set the rig up for the next launch (range_view.js resetRun): Boop is whole again. */
+  resetRun() {
+    this.hurt.clear();
   }
 
   /** The view threw the debris of the barrier ``it`` into ``slots`` (range_view.js _spawnDebris). */
@@ -184,7 +198,7 @@ export class RangeLook {
   }
 
   /** Each frame while the Range shows (range_view.js update). */
-  update(dt, com) {
+  update(dt, com, pos = null) {
     if (!this.on) return;
     const d = Math.min(0.1, Math.max(0, Number(dt) || 0));
     this.time += d;
@@ -204,6 +218,7 @@ export class RangeLook {
     const drawn = com ? this._drawnCentre(com) : null;
     this._boopAt = drawn;
     this.shade.update(drawn ? drawn[0] : NaN, drawn ? drawn[2] : NaN, this.rigs.tops, this.view.rigY);
+    this.hurt.update(d, pos, com);
     if (this.closeCam && com) {
       const c = this.closeCam;
       c.aspect = this.studio.camera.aspect;
@@ -284,6 +299,7 @@ export class RangeLook {
     const r = this.studio.renderer;
     return {
       on: this.on,
+      hurt: this.hurt.stats(),
       quality: this.quality.name,
       fixed: this.quality.fixed,
       steps: this.quality.steps,
