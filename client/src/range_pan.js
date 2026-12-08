@@ -75,7 +75,7 @@ export class LookPan {
     const b = this.base;
     if (!b || !box) return [0, 0, 0, 0];
     const x0 = Math.min(b.cx, box.x0 - PLAN.edgeM + 0.5 * b.w) - b.cx;
-    const x1 = Math.max(b.cx, box.x1 + PLAN.edgeM - 0.5 * b.w) - b.cx;
+    const x1 = box.endless ? Infinity : Math.max(b.cx, box.x1 + PLAN.edgeM - 0.5 * b.w) - b.cx;
     const fy = Number.isFinite(Number(floorCy)) ? Number(floorCy) : b.cy;
     const y0 = Math.min(b.cy, fy) - b.cy;
     const y1 = Math.max(b.cy, box.y1 + PLAN.edgeM + (Number(b.topM) || 0) - 0.5 * b.h) - b.cy;

@@ -22,20 +22,49 @@ export const SHOP = Object.freeze({
   classes: Object.freeze([
     Object.freeze({ key: "launchers", title: "Launchers", kinds: Object.freeze(["launcher"]), order: Object.freeze(["sling", "cannon"]) }),
     Object.freeze({ key: "body", title: "Body gear", kinds: Object.freeze(["gear"]), order: Object.freeze(["helmet", "chestpad", "kneepads"]) }),
-    Object.freeze({ key: "flight", title: "Flight gear", kinds: Object.freeze(["flight"]), order: Object.freeze([]), empty: "Nothing here yet." }),
+    Object.freeze({ key: "flight", title: "Flight gear", kinds: Object.freeze(["flight"]), order: Object.freeze(["glide", "sling_long"]), empty: "Nothing here yet." }),
+  ]),
+  // Flight gear data (server/range_flight.py GLIDE_TIERS & SLING_LONG): included free on Brick Viaduct & Open Field
+  flight: Object.freeze([
+    Object.freeze({
+      key: "glide",
+      name: "Glide Suit",
+      kind: "flight",
+      wear_min: 0,
+      text: "Hold in flight to spread your wings, ride updraft fans, and flare before landing.",
+      tiers: Object.freeze([
+        Object.freeze({ level: 0, name: "Bare", value: 0.14, price: null, line: "Spread arms and legs for basic glide and flare." }),
+        Object.freeze({ level: 1, name: "Paper Wings", value: 0.28, price: null, line: "Broader paper foil: twice the wing area for steadier glides." }),
+        Object.freeze({ level: 2, name: "Stunt Glider", value: 0.42, price: null, line: "Full cambered wing: 3x area for long swoops and fan climbs." }),
+      ]),
+    }),
+    Object.freeze({
+      key: "sling_long",
+      name: "Long Band",
+      kind: "flight",
+      wear_min: 0,
+      text: "Extra-long Sling draw band tuned for tall Brick Viaduct and Open Field arcs.",
+      tiers: Object.freeze([
+        Object.freeze({ level: 0, name: "Standard Sling", value: 26.0, price: null, line: "Short-stage Sling bands (up to 26 m/s)." }),
+        Object.freeze({ level: 1, name: "Long Band", value: 32.6, price: null, line: "33 m/s at a full pull over a 1.02 m draw stroke." }),
+      ]),
+    }),
   ]),
   // The words (plain). {name} a tier's name, {stage} a stage's number, {price} a price
   words: Object.freeze({
     none: "None",
     noneLine: "Nothing on: no protection.",
     // A tier that he has: gear is worn, a launcher's tier is fitted
-    on: Object.freeze({ gear: "Worn", launcher: "Fitted" }),
-    put: Object.freeze({ gear: "Wear", launcher: "Fit" }),
+    on: Object.freeze({ gear: "Worn", launcher: "Fitted", flight: "Worn" }),
+    put: Object.freeze({ gear: "Wear", launcher: "Fit", flight: "Wear" }),
     inUse: "In use",
     use: "Use",
     buy: "Buy",
     free: "Free",
     locked: "Locked",
+    freeLoadout: "Free loadout",
+    longCourses: "Long courses",
+    longCourseOnly: "Included free on Brick Viaduct & Open Field.",
     freeAt: "Free when you clear stage {stage}.",
     after: "After {name}.",
     short: "{price} more",
@@ -52,6 +81,7 @@ const cents = (dollarsIn) => Math.round((Number(dollarsIn) || 0) * 100);
 
 /** A tier's plain line: a launcher's top speed (and how much faster than the tier under it), gear's toughness. */
 export function tierLine(row, tier, prev) {
+  if (tier?.line) return String(tier.line);
   const v = Number(tier?.value) || 0;
   if (row.kind !== "launcher") return v <= 1 ? SHOP.words.noneLine : buyLine({ kind: "gear", key: row.key, now_v: 1, next_v: v });
   const top = `${Math.round(v)} m/s at a full pull`;
@@ -61,36 +91,58 @@ export function tierLine(row, tier, prev) {
 
 /**
  * The shop's content. ``wallet``: SCENE.range.wallet; ``launcher``: the launcher of the stage now;
- * ``levelIdx``: the stage (0-based); ``phase``: the Range's phase; ``moneyCents``: the wallet's money.
- * Returns {money, classes: [{key, title, empty, items}], offer (the card's), offers (the wallet's next buys), canBuy}. An item: {key, name, text,
+ * ``levelIdx``: the stage (0-based); ``phase``: the Range's phase; ``moneyCents``: the wallet's money;
+ * ``freeKit``: true on free-loadout long courses (Viaduct, Open Field); ``kit`` / ``glide``: live
+ * free-course loadout tiers; ``flight``: optional flight-gear item rows (from ``SHOP.flight``).
+ * Returns {money, freeLoadout, classes: [{key, title, empty, items}], offer (the card's), offers (the wallet's next buys), canBuy}. An item: {key, name, text,
  * kind, owned, worn, have (he has a tier of it), locked, lock (what opens it), inUse, canUse, useNote,
  * tiers}. A tier: {level, name, line, price, state, short, after}; its state is "on" (worn or fitted),
  * "owned" (put it on), "buy", "short" (not the money yet), "free" (it comes with a clear) or "later"
  * (after the tier before it). Gear's "None" (take it off) shows only when he has a tier of it.
  */
-export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "room", moneyCents = 0 }) {
+export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "room", moneyCents = 0, freeKit = false, kit = null, glide = 0, flight = null }) {
   const money = Math.max(0, Math.round(Number(moneyCents) || 0));
-  const rows = Array.isArray(wallet?.kit) ? wallet.kit : [];
+  const baseRows = Array.isArray(wallet?.kit) ? wallet.kit : [];
+  const extraFlight = Array.isArray(flight) ? flight : [];
+  const rows = extraFlight.length
+    ? [...baseRows, ...extraFlight.filter((f) => !baseRows.some((r) => r.key === f.key))]
+    : baseRows;
   const pickFrom = Number(wallet?.launcher_pick_from) || 3;
   const stageNo = (Number(levelIdx) || 0) + 1;
   const W = SHOP.words;
   let canBuy = 0;
+  const freeWorn = (row, maxLv) => {
+    if (row.key === "glide") return Math.max(0, Math.min(maxLv, Math.round(Number(glide) || 0)));
+    if (row.key === "sling_long") return Number(kit?.sling_level) >= 3 ? 1 : 0;
+    const t = kit?.tiers?.[row.key];
+    if (t != null && Number.isFinite(Number(t))) return Math.max(0, Math.min(maxLv, Math.round(Number(t))));
+    return maxLv;
+  };
   const item = (row) => {
     const isLauncher = row.kind === "launcher";
+    const isFlight = row.kind === "flight";
     const tiers = Array.isArray(row.tiers) ? row.tiers : [];
-    const owned = Math.max(0, Number(row.level) || 0);
-    const worn = Number.isFinite(Number(row.worn)) ? Number(row.worn) : owned;
+    const maxLv = tiers.reduce((m, t) => Math.max(m, Number(t.level) || 0), 0);
     const wearMin = Math.max(0, Number(row.wear_min) || 0);
-    // A launcher is his from its first real tier (the cannon comes with a clear); gear from tier 1
-    const have = isLauncher ? owned >= wearMin && (Number(tiers.find((t) => Number(t.level) === owned)?.value) || 0) > 0 : owned >= 1;
+    const owned = freeKit ? maxLv : isFlight ? 0 : Math.max(0, Number(row.level) || 0);
+    const worn = freeKit ? Math.max(wearMin, freeWorn(row, maxLv)) : isFlight ? -1 : Number.isFinite(Number(row.worn)) ? Number(row.worn) : owned;
+    // A launcher is his from its first real tier (the cannon comes with a clear); gear from tier 1; flight gear on long courses
+    const have = freeKit
+      ? true
+      : isFlight
+        ? false
+        : isLauncher
+          ? owned >= wearMin && (Number(tiers.find((t) => Number(t.level) === owned)?.value) || 0) > 0
+          : owned >= 1;
     const out = [];
     for (const t of tiers) {
       const lv = Number(t.level);
-      if (lv < wearMin || (!isLauncher && lv === 0 && !have)) continue;
+      if (lv < wearMin || (!isLauncher && !isFlight && lv === 0 && !have)) continue;
       const prev = out.length ? out[out.length - 1] : null;
-      const price = t.price == null ? null : Number(t.price);
+      const price = freeKit || t.price == null ? null : Number(t.price);
       let state;
-      if (lv <= owned && (have || lv === 0)) state = lv === worn ? "on" : "owned";
+      if (isFlight && !freeKit) state = "free";
+      else if (lv <= owned && (have || lv === 0)) state = lv === worn ? "on" : "owned";
       else if (lv === owned + 1 || (isLauncher && !have && lv === wearMin)) {
         if (price == null) state = "free";
         else state = money >= cents(price) ? "buy" : "short";
@@ -98,7 +150,7 @@ export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "r
       if (state === "buy") canBuy += 1;
       out.push({
         level: lv,
-        name: lv === 0 && !isLauncher ? W.none : t.name || row.name,
+        name: lv === 0 && !isLauncher && !isFlight ? W.none : t.name || row.name,
         line: tierLine(row, t, isLauncher ? prev : null),
         value: Number(t.value) || 0,
         price,
@@ -109,9 +161,9 @@ export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "r
       });
     }
     const free = out.find((t) => t.state === "free");
-    const locked = isLauncher && !have;
+    const locked = (isLauncher && !have) || (isFlight && !freeKit);
     const inUse = isLauncher && have && row.key === launcher;
-    const pickOpen = stageNo >= pickFrom;
+    const pickOpen = freeKit || stageNo >= pickFrom;
     let useNote = "";
     if (isLauncher && have && !inUse) useNote = !pickOpen ? fill(W.pickFrom, { stage: pickFrom }) : phase !== "room" ? W.pickAtStart : "";
     return {
@@ -123,7 +175,8 @@ export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "r
       worn,
       have,
       locked,
-      lock: locked ? (free?.freeAt ? fill(W.freeAt, { stage: free.freeAt }) : W.locked) : null,
+      lockBadge: isFlight && !freeKit ? W.longCourses : null,
+      lock: locked ? (isFlight && !freeKit ? W.longCourseOnly : free?.freeAt ? fill(W.freeAt, { stage: free.freeAt }) : W.locked) : null,
       inUse,
       canUse: isLauncher && have && !inUse && pickOpen && phase === "room",
       useNote,
@@ -139,14 +192,16 @@ export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "r
     return { key: c.key, title: c.title, empty: c.empty || "", items: mine.map(item) };
   });
   // The wallet's next buys (the answer to the last run first, then the cheapest): the card offers the first
-  const offers = (Array.isArray(wallet?.next) ? wallet.next : []).map((nx) => ({
-    key: nx.key,
-    label: String(nx.tier || nx.name || ""),
-    price: Number(nx.price) || 0,
-    ok: money >= cents(nx.price),
-    short: Math.max(0, cents(nx.price) - money),
-  }));
-  return { money, classes, offer: offers[0] || null, offers, canBuy };
+  const offers = freeKit
+    ? []
+    : (Array.isArray(wallet?.next) ? wallet.next : []).map((nx) => ({
+        key: nx.key,
+        label: String(nx.tier || nx.name || ""),
+        price: Number(nx.price) || 0,
+        ok: money >= cents(nx.price),
+        short: Math.max(0, cents(nx.price) - money),
+      }));
+  return { money, freeLoadout: Boolean(freeKit), classes, offer: offers[0] || null, offers, canBuy };
 }
 
 const CSS = `
@@ -309,8 +364,8 @@ export function createShop(doc, hooks) {
 
   function draw() {
     if (!model) return;
-    money.textContent = dollars(model.money);
-    const key = JSON.stringify(model.classes) + focusKey;
+    money.textContent = model.freeLoadout ? SHOP.words.freeLoadout : dollars(model.money);
+    const key = JSON.stringify(model.classes) + String(model.freeLoadout) + focusKey;
     if (key === drawn) return;
     drawn = key;
     const top = body.scrollTop;
@@ -341,7 +396,7 @@ export function createShop(doc, hooks) {
     if (it.locked) {
       const b = el("span", "rg-badge lock");
       b.innerHTML = LOCK_SVG;
-      b.append(W.locked);
+      b.append(it.lockBadge || W.locked);
       hd.appendChild(b);
     } else if (it.inUse) hd.appendChild(el("span", "rg-badge use", W.inUse));
     else if (it.canUse) {
@@ -362,7 +417,7 @@ export function createShop(doc, hooks) {
       const left = el("div");
       left.append(el("b", "", t.name), el("small", "", t.line));
       const act = el("div", "act");
-      const kind = it.kind === "launcher" ? "launcher" : "gear";
+      const kind = it.kind === "launcher" || it.key === "sling_long" ? "launcher" : it.kind === "flight" ? "flight" : "gear";
       if (t.state === "on") {
         act.classList.add("on");
         act.textContent = W.on[kind];

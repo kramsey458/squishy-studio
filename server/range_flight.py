@@ -1,0 +1,395 @@
+"""Long-flight aerodynamics, the Brick Viaduct stage, and the endless Open Field.
+
+Pure simulation module (no I/O, no clock, no randomness): safe for both the desktop server and
+Pyodide in the web preview (`scripts/build_preview.py`).
+
+Three layers of flight on one input (Hold = spread/glide/flare, Release = tuck/dive):
+1. Real outline drag at 60 Hz (`RangeWorld.air_forces`, scaled by `(1 - fairing * deploy)` when
+   wings are deployed so bluff torso drag is not double-counted on top of wing drag).
+2. Pose-Coupled Circulation Wing Polar (`compute_wing_polar`): reads Boop's real deformed hand
+   span (`||c[5] - c[7]||`) and live angle of attack `alpha` against relative airflow
+   `v_a = v_com - wind(com)`, computes a cambered pre-stall + smooth post-stall polar, caps lift
+   at `1.9 g`, and distributes force across trunk and upper arms (zero force on fingertips to
+   eliminate arm-tip flutter while flexing the wings visibly).
+3. Airflow-Trimmed Glider Righting Reflex (`compute_glide_steer`): trims pitch to
+   `clamp(max(gamma + 8.5 deg, +2.0 deg), -20 deg, +18 deg)` so cruise/apex gives peak L/D glide
+   while holding Spread during a steep dive pitches the nose up into a high-lift airbrake flare.
+"""
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import numpy as np
+
+from .range_pieces import seg
+
+# ---------------------------------------------------------------------------
+# Glide Suit tiers & aerodynamic constants
+# ---------------------------------------------------------------------------
+
+# Glide Suit tiers: (S_wing m^2, aspect ratio AR, parasitic C_D0, fairing drag cut, label)
+GLIDE_TIERS: tuple[dict[str, Any], ...] = (
+    {"tier": 0, "name": "Bare", "S": 0.14, "AR": 3.2, "cd0": 0.055, "fairing": 0.38},
+    {"tier": 1, "name": "Paper Wings", "S": 0.28, "AR": 5.0, "cd0": 0.042, "fairing": 0.62},
+    {"tier": 2, "name": "Stunt Glider", "S": 0.42, "AR": 6.5, "cd0": 0.035, "fairing": 0.76},
+)
+
+ALPHA_TRIM_DEG = 8.5  # cruise angle of attack above flight path (near peak L/D)
+FLARE_FLOOR_DEG = 2.0  # minimum nose pitch to horizon while spread -> automatic dive flare
+PITCH_MAX_DEG = 18.0  # cap on nose pitch so high-speed climbs never loop
+PITCH_MIN_DEG = -20.0
+STALL_DEG = 18.0
+CAMBER_DEG = 3.5
+WING_G_MAX = 1.9
+WING_G_MIN = -0.4
+GLIDE_STEER_OMEGA = 11.0  # rad/s, critically damped pitch/roll righting reflex
+GLIDE_STEER_COEFF = 0.26 * 0.45 * 0.35  # torque authority q * coeff
+
+# Long-range Sling tier (free-loadout long courses only; keeps paid 3-tier Sling untouched on S1-S6)
+SLING_LONG_MPS = 32.6
+SLING_LONG_STROKE_M = 1.02
+
+# Fast run-end thresholds on long courses (Viaduct & Open Field)
+LONG_REST_SPEED_MPS = 2.2
+LONG_REST_HOLD_S = 0.25
+LONG_REST_LOW_M = 0.34
+LONG_CLEAR_SPEED_MPS = 4.0
+LONG_CLEAR_HOLD_S = 0.35
+LONG_STALL_S = 1.5
+LONG_STALL_WALL_S = 0.65
+LONG_FAIL_END_S = 1.0
+LONG_TURF_BRAKE_SPEED_MPS = 4.5
+LONG_TURF_BRAKE_RATE = 4.2  # 1/s extra grounded drag below 4.5 m/s so landings finish briskly
+FIELD_RUN_MAX_S = 120.0
+
+# ---------------------------------------------------------------------------
+# Cluster lift weights (flutter-free: 0% on hand_l=5 & hand_r=7, gentle upward bias on upper arms)
+# ---------------------------------------------------------------------------
+
+
+def wing_cluster_weights(asset: Any) -> np.ndarray:
+    """Normalized per-cluster weights (P,) for wing polar forces: exact sum = 1, zero on hands."""
+    cm = np.asarray(asset.cluster_mass, dtype=np.float64).copy()
+    n_p = len(cm)
+    scale = np.ones(n_p, dtype=np.float64)
+    if n_p >= 8:
+        scale[4] = 1.50  # upper_arm_l: gentle visible upward wing flex under lift/flare
+        scale[6] = 1.50  # upper_arm_r
+        scale[5] = 0.0   # hand_l: zero fingertip force -> zero flutter
+        scale[7] = 0.0   # hand_r
+    w = cm * scale
+    tot = float(w.sum())
+    if tot <= 1e-9:
+        w = np.ones(n_p, dtype=np.float64) / max(1, n_p)
+    else:
+        w /= tot
+    return w.astype(np.float32)
+
+
+def glide_spec(tier: int) -> dict[str, Any]:
+    i = max(0, min(len(GLIDE_TIERS) - 1, int(tier)))
+    return GLIDE_TIERS[i]
+
+
+# ---------------------------------------------------------------------------
+# Layer 2 & Layer 3 flight physics (called from RangeWorld)
+# ---------------------------------------------------------------------------
+
+
+def compute_wing_polar(
+    rw: Any,
+    body: Any,
+    asset: Any,
+    rho_air: float,
+    g_mps2: float,
+    wing_w: np.ndarray,
+) -> None:
+    """Pose-Coupled Circulation Wing Polar: scales outline bluff drag and adds lift + wing drag."""
+    wind = rw.wind_at(rw._com[None, :])
+    va = rw._vcom - (wind[0] if wind is not None else 0.0)
+    sp = float(np.linalg.norm(va))
+    if sp < 3.0:
+        return
+    u = va / sp
+    # Live wing deployment read from REAL deformed hand-cluster span (clusters 5 & 7) + pose blend
+    c = body.cluster_centers
+    if len(c) >= 8:
+        span_now = float(np.linalg.norm(c[5] - c[7]))
+        span_deploy = max(0.0, min(1.0, (span_now - 0.22) / 0.14))
+    else:
+        span_deploy = float(rw.spread)
+    deploy = max(0.0, min(1.0, 0.35 * float(rw.spread) + 0.65 * span_deploy)) * float(rw.spread > 0.05)
+    if deploy <= 0.01:
+        return
+    spec = glide_spec(rw.glide_tier)
+    fairing = float(spec["fairing"])
+    if fairing > 0.0 and rw._acc_air is not None:
+        rw._acc_air *= np.float32(1.0 - fairing * deploy)
+    R = np.asarray(body.core_rot, dtype=np.float64)
+    e_head = R[:, 1]
+    e_up_wing = -R[:, 2]  # back faces up when belly (R[:, 2]) faces down
+    sin_a = max(-1.0, min(1.0, -float(u @ e_up_wing)))
+    cos_a = float(u @ e_head)
+    alpha = math.atan2(sin_a, max(0.15, abs(cos_a)))
+    a_stall = math.radians(STALL_DEG)
+    x_st = max(-40.0, min(40.0, -14.0 * (abs(alpha) - a_stall)))
+    w_stall = 1.0 / (1.0 + math.exp(x_st))
+    a_eff = alpha + math.radians(CAMBER_DEG)
+    cl_lin = max(-0.8, min(1.45, 2.0 * math.pi * 0.78 * a_eff))
+    cl_post = 1.05 * math.sin(2.0 * alpha)
+    belly_down = max(0.0, min(1.0, (float(e_up_wing[1]) + 0.15) / 0.65))
+    cl = ((1.0 - w_stall) * cl_lin + w_stall * cl_post) * belly_down
+    cd = float(spec["cd0"]) + (cl * cl) / (math.pi * 0.85 * float(spec["AR"])) + 1.20 * (math.sin(alpha) ** 2) * w_stall
+    q = 0.5 * rho_air * sp * sp
+    s_eff = float(spec["S"]) * deploy
+    up = np.array([0.0, 1.0, 0.0])
+    ldir = up - float(up @ u) * u
+    ln = float(np.linalg.norm(ldir))
+    if ln < 0.15:
+        return
+    ldir /= ln
+    mass = float(rw._mass_kg)
+    lift = max(WING_G_MIN * mass * g_mps2, min(WING_G_MAX * mass * g_mps2, q * s_eff * cl))
+    drag = q * s_eff * cd
+    f = lift * ldir - drag * u
+    # Distribute across trunk & upper-arm clusters via _G (exact sum = f, zero fingertip force)
+    f_k = wing_w[:, None] * f.astype(np.float32)[None, :]
+    assert rw._acc_air is not None
+    rw._acc_air += rw._G @ f_k
+    rw.air.glide_n = lift
+    rw.air.glide_force = f
+
+
+def compute_glide_steer(
+    rw: Any,
+    body: Any,
+    asset: Any,
+    dt_tick: float,
+    rho_air: float,
+    steer_min_speed: float,
+    rotvec_fn: Any,
+) -> None:
+    """Airflow-trimmed glider righting reflex: cruise glide near apex + high-G flare in a dive."""
+    pos = body.pos.astype(np.float64)
+    r = pos - rw._com[None, :]
+    m = np.asarray(asset.vert_mass, dtype=np.float64)
+    vrel = body.vel.astype(np.float64) - rw._vcom[None, :]
+    L = (m[:, None] * np.cross(r, vrel)).sum(axis=0)
+    inertia = float(np.dot(m, np.einsum("ij,ij->i", r, r))) * (2.0 / 3.0) + 1e-4
+    omega = L / inertia
+    wind = rw.wind_at(rw._com[None, :])
+    va = rw._vcom - (wind[0] if wind is not None else 0.0)
+    sp = float(np.linalg.norm(va))
+    if sp < steer_min_speed:
+        return
+    up = np.array([0.0, 1.0, 0.0])
+    R = np.asarray(body.core_rot, dtype=np.float64)
+    h = np.array([va[0], 0.0, va[2]])
+    hn = float(np.linalg.norm(h))
+    if hn < 0.25 * sp:
+        h = R[:, 1] - float(R[:, 1] @ up) * up
+        hn = float(np.linalg.norm(h))
+        if hn < 1e-3:
+            h = np.array([1.0, 0.0, 0.0])
+            hn = 1.0
+    h = h / hn
+    gamma = math.atan2(float(va[1]), hn)
+    pitch_tgt = max(gamma + math.radians(ALPHA_TRIM_DEG), math.radians(FLARE_FLOOR_DEG))
+    pitch_tgt = max(math.radians(PITCH_MIN_DEG), min(math.radians(PITCH_MAX_DEG), pitch_tgt))
+    e_head = math.cos(pitch_tgt) * h + math.sin(pitch_tgt) * up
+    e_front = math.sin(pitch_tgt) * h - math.cos(pitch_tgt) * up
+    e_left = np.cross(e_head, e_front)
+    R_t = np.stack([e_left, e_head, e_front], axis=1)
+    theta = rotvec_fn(R_t @ R.T)
+    w_nat = GLIDE_STEER_OMEGA
+    tau = inertia * (w_nat * w_nat * theta - 2.0 * w_nat * omega)
+    q = 0.5 * rho_air * sp * sp
+    auth = min(1.0, float(rw.spread) / 0.45)
+    tau_max = q * GLIDE_STEER_COEFF * auth
+    tn = float(np.linalg.norm(tau))
+    if tn > tau_max:
+        tau *= tau_max / tn
+    rw.air.steer_nm = float(np.linalg.norm(tau))
+    n_sub = max(1, int(round(dt_tick / (1.0 / 300.0))))
+    d_omega = tau / inertia * (dt_tick / n_sub)
+    rw._steer_dv = np.cross(np.broadcast_to(d_omega, r.shape), r).astype(np.float32)
+    rw._steer_active = True
+
+
+# ---------------------------------------------------------------------------
+# Brick Viaduct (165 m) & Endless Open Field definitions
+# ---------------------------------------------------------------------------
+
+VIADUCT_DEFAULT_KIT: dict[str, int] = {
+    "sling": 3,
+    "cannon": 3,
+    "helmet": 2,
+    "kneepads": 2,
+    "chestpad": 2,
+    "glide": 2,
+}
+
+# Repeating section blueprint for the endless Open Field (pure data, shared with client).
+# Each section repeats every FIELD_SECTION_M metres starting at x = FIELD_START_X_M.
+# Layout designed so skilled players chain hundreds to 1000+ metres:
+#   Updraft Fan (hold spread to soar) -> Wide Bounce Pad (tuck-dive to bounce skyward)
+#   -> Forward-Canted Kicker Pad (normal (+0.20, +0.98) restores forward speed AND height!)
+#   -> Soft Skip Cushion (trampoline cushion preserving 99.7% forward speed) -> next Updraft Fan!
+FIELD_SECTION_M = 80.0
+FIELD_START_X_M = 40.0
+FIELD_PAD_SPEED_MAX = 25.0  # crisp high bounce & forward kicker pads for absurd distance chains
+
+# Two alternating section flavors (even / odd) so the field stays lively and rhythmic forever.
+FIELD_TEMPLATES: tuple[dict[str, Any], ...] = (
+    {
+        "pieces": [
+            # Wide flat bounce pad at +25 m inside section
+            seg("pad", (20.0, 0.035), (30.0, 0.035), key="pad_a", mat="rubber"),
+            # Forward-canted speed kicker pad at +47.5 m: slopes down toward +x so normal points UP-RIGHT
+            # (boosts both forward speed +vx and height +vy when Boop dives onto it!)
+            seg("pad", (44.0, 1.45), (51.0, 0.04), key="kicker_a", mat="rubber", ramp=True),
+        ],
+        "objects": [
+            # Tall smooth updraft fan at section start (+0 m)
+            {"kind": "fan", "x": 0.0, "z": 0.0, "radius": 6.5, "height": 32.0, "w0": 52.0},
+            # Wide soft skip cushion (trampoline bouncer) at +65 m
+            {"kind": "bouncer", "x": 65.0, "z": 0.0, "half_x": 5.0, "top": 0.22, "restitution": 0.97, "slip_keep": 0.998},
+        ],
+    },
+    {
+        "pieces": [
+            # Forward-canted speed kicker pad first (+25.5 m), then wide flat bounce pad (+49 m)
+            seg("pad", (22.0, 1.45), (29.0, 0.04), key="kicker_b", mat="rubber", ramp=True),
+            seg("pad", (44.0, 0.035), (54.0, 0.035), key="pad_b", mat="rubber"),
+        ],
+        "objects": [
+            {"kind": "fan", "x": 2.0, "z": 0.0, "radius": 6.5, "height": 32.0, "w0": 52.0},
+            {"kind": "bouncer", "x": 66.0, "z": 0.0, "half_x": 5.0, "top": 0.22, "restitution": 0.97, "slip_keep": 0.998},
+        ],
+    },
+)
+
+
+def field_section_rows(sec_idx: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Deterministic pieces and objects (in rig coordinates) for Open Field section ``sec_idx >= 0``."""
+    if sec_idx < 0:
+        return [], []
+    base_x = FIELD_START_X_M + sec_idx * FIELD_SECTION_M
+    tpl = FIELD_TEMPLATES[sec_idx % len(FIELD_TEMPLATES)]
+    pieces: list[dict[str, Any]] = []
+    for row in tpl["pieces"]:
+        pos = row["pos"]
+        pieces.append({
+            **row,
+            "key": f"{row.get('key', 'fp')}_{sec_idx}",
+            "pos": [round(float(pos[0]) + base_x, 4), round(float(pos[1]), 4)],
+        })
+    objs: list[dict[str, Any]] = []
+    for o in tpl["objects"]:
+        objs.append({**o, "x": round(float(o["x"]) + base_x, 4)})
+    return pieces, objs
+
+
+def field_window(sec_center: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]], float, float]:
+    """Active rolling window of Open Field pieces/objects around ``sec_center``."""
+    s0 = max(0, int(sec_center) - 1)
+    s1 = max(2, int(sec_center) + 2)
+    pieces: list[dict[str, Any]] = []
+    objs: list[dict[str, Any]] = []
+    # Launch pier always stays active near section 0
+    if s0 == 0:
+        pieces.extend(FIELD_PIER_PIECES)
+    for sec in range(s0, s1 + 1):
+        sp, so = field_section_rows(sec)
+        pieces.extend(sp)
+        objs.extend(so)
+    x_lo = -6.0 if s0 == 0 else FIELD_START_X_M + s0 * FIELD_SECTION_M - 24.0
+    x_hi = FIELD_START_X_M + (s1 + 1) * FIELD_SECTION_M + 24.0
+    return pieces, objs, x_lo, x_hi
+
+
+def field_section_for_x(rig_x_rel: float) -> int:
+    if rig_x_rel < FIELD_START_X_M:
+        return 0
+    return max(0, int((rig_x_rel - FIELD_START_X_M) // FIELD_SECTION_M))
+
+
+FIELD_PIER_PIECES: list[dict[str, Any]] = [
+    seg("plank", (-1.6, 4.975), (0.6, 4.975), key="pier", mat="concrete", w=0.3, side=-1),
+    seg("plank", (-0.5, 0.0), (-0.5, 4.95), key="pier_post", mat="concrete", w=0.8),
+]
+
+
+LONG_COURSES: dict[str, dict[str, Any]] = {
+    "viaduct": {
+        "key": "viaduct",
+        "name": "Brick Viaduct",
+        "goal_text": "Soar over the fan, dive under the cap, smash the bricks.",
+        "mode": "stage",
+        "size": [165.0, 26.0],
+        "launch": [0.0, 5.0],
+        "start_target": [58.5, 67.5, 0.0, 12.0],
+        "free_kit": True,
+        "no_pay": True,
+        "endless": False,
+        "course_map": True,
+        "length_max": 24.0,
+        "pad_speed_max": 12.0,
+        "default_launcher": "cannon",
+        "default_kit": dict(VIADUCT_DEFAULT_KIT),
+        "pieces": [
+            seg("plank", (-1.6, 4.975), (0.6, 4.975), key="pier", mat="concrete", w=0.3, side=-1),
+            seg("plank", (-0.5, 0.0), (-0.5, 4.95), key="pier_post", mat="concrete", w=0.8),
+            # Mid-viaduct stone pier right past the 62m updraft fan: you must ride the fan over it!
+            seg("plank", (78.0, 0.0), (78.0, 17.5), key="mid_pier", mat="concrete", w=1.4),
+            seg("barrier", (120.0, 0.0), (120.0, 11.0), key="bricks", need_n=1800.0, mat="brick", slab_mass_kg=3.2),
+            seg("plank", (120.0, 11.2), (120.0, 24.0), key="cap", mat="concrete", w=0.3),
+            seg("plank", (136.0, 0.0), (136.0, 18.0), key="backstop", mat="concrete", w=0.4, side=-1),
+        ],
+        "objects": [
+            {"kind": "fan", "x": 62.0, "z": 0.0, "radius": 5.5, "height": 26.0, "w0": 58.0},
+        ],
+        "landmarks": [
+            # Tall brick viaduct archway in midground: rolls into the 10 m frame ~30 m before the bricks
+            {"kind": "viaduct_arch", "x": 120.0, "z": -58.0, "width": 16.0, "height": 24.0, "mat": "brick"},
+            {"kind": "fan_beacon", "x": 62.0, "z": -22.0, "height": 18.0},
+        ],
+        "ground_marks": [
+            {"kind": "dive_chevron", "x": 85.0},
+            {"kind": "dive_chevron", "x": 95.0},
+            {"kind": "dive_chevron", "x": 105.0},
+        ],
+        "board_every_m": 25.0,
+        "pay": {"rate": 0.0, "first": 0.0, "repeat": 0.0},
+    },
+    "field": {
+        "key": "field",
+        "name": "Open Field",
+        "goal_text": "No wall, no pay — chain fans, pads and ramps as far as you can fly.",
+        "mode": "field",
+        "size": [2000.0, 32.0],
+        "launch": [0.0, 5.0],
+        "start_target": [39.0, 46.5, 0.0, 12.0],
+        "free_kit": True,
+        "no_pay": True,
+        "endless": True,
+        "course_map": True,
+        "length_max": 24.0,
+        "pad_speed_max": FIELD_PAD_SPEED_MAX,
+        "default_launcher": "cannon",
+        "default_kit": dict(VIADUCT_DEFAULT_KIT),
+        "pieces": list(FIELD_PIER_PIECES),
+        "objects": [],
+        "field_section_m": FIELD_SECTION_M,
+        "field_start_x_m": FIELD_START_X_M,
+        "field_templates": [
+            {"pieces": list(t["pieces"]), "objects": list(t["objects"])}
+            for t in FIELD_TEMPLATES
+        ],
+        "board_every_m": 50.0,
+        "pay": {"rate": 0.0, "first": 0.0, "repeat": 0.0},
+    },
+}
+
+COURSE_ORDER: tuple[str, ...] = ("viaduct", "field")

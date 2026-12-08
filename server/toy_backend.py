@@ -4782,12 +4782,15 @@ class ToyBackend(PhysicsBackend):
         v_mark = self._range.internal_begin(body, vel, grabbed)  # the Range: internal forces sum to zero
         # 4. Second-order 11-cluster viscoelastic shape matching + volume-preserving bulge + joint skeleton
         prev_centers = body.cluster_centers
-        if self._range.on and abs(float(pos[0, 0])) > RANGE_RELATIVE_FROM_M:
+        use_rel = self._range.on and abs(float(pos[0, 0])) > RANGE_RELATIVE_FROM_M
+        x_shift: np.ndarray | None = None
+        if use_rel:
             # Sums relative to one point of the body, so that float32 stays exact far from the origin
             # (the Range). Identical maths: each column block of WQ_flat sums to zero.
             x_ref = pos[0].copy()
             pos_rel = pos - x_ref[None, :]
             centers = asset.Wm_norm_T @ pos_rel + x_ref[None, :]  # (11, 3)
+            x_shift = np.array([x_ref[0], np.float32(0.0), np.float32(0.0)], dtype=np.float32)
         else:
             pos_rel = pos
             centers = asset.Wm_norm_T @ pos  # (11, 3)
@@ -4995,16 +4998,23 @@ class ToyBackend(PhysicsBackend):
         c_goal = self._range.flight_pose(body, asset, dt, centers, prev_centers, c_goal, k_base_nom, R, params)
 
         # ONE single fused BLAS SGEMM computes part clusters + global cluster blend simultaneously!
+        # Far from the origin (Range > 64 m), shift x by x_shift before the SGEMM so float32
+        # weights summing to ~1 never multiply large x coordinates (1 km+) and inject sub-mm noise.
         goal_rhs = np.empty((4 * n_p + 4, 3), dtype=np.float32)
-        goal_rhs[:n_p] = c_goal
+        if x_shift is not None:
+            goal_rhs[:n_p] = c_goal - x_shift[None, :]
+            goal_rhs[4 * n_p] = centers[n_p] - x_shift
+        else:
+            goal_rhs[:n_p] = c_goal
+            goal_rhs[4 * n_p] = centers[n_p]
         goal_rhs[n_p : 4 * n_p] = M[:n_p].transpose(0, 2, 1).reshape(3 * n_p, 3)
-        goal_rhs[4 * n_p] = centers[n_p]
         goal_rhs[4 * n_p + 1 :] = M[n_p].T
         goal = asset.W_fused_presets[body.preset] @ goal_rhs
         if pin_cluster_w is not None and not grabbed:
             # Attenuate whole-body global rest-pose pull on nailed part clusters so pulled limbs
             # keep their full local 3D shape at the nail instead of snapping back toward the torso.
-            goal_part = asset.W_part @ c_goal + asset.Wq_part_flat @ goal_rhs[n_p : 4 * n_p]
+            c_goal_g = (c_goal - x_shift[None, :]) if x_shift is not None else c_goal
+            goal_part = asset.W_part @ c_goal_g + asset.Wq_part_flat @ goal_rhs[n_p : 4 * n_p]
             pin_v_w = asset.W_part @ pin_cluster_w
             goal += (goal_part - goal) * (np.float32(0.88) * pin_v_w)[:, None]
 
@@ -5095,7 +5105,8 @@ class ToyBackend(PhysicsBackend):
                 tilt_w = max(min(1.0, (1.0 - up_dot) * 14.0), 0.35 if body.getup_timer > 0.0 else 0.0)
                 pg = np.float32(params["pose_gain"] * force_scale * eff_pose_blend * tilt_w)
                 goal *= np.float32(1.0 - pg)
-                goal += (pg_center * pg)[None, :]
+                pg_c = (pg_center - x_shift) if x_shift is not None else pg_center
+                goal += (pg_c * pg)[None, :]
                 goal += asset.q_global @ (R_up.T * pg)
 
         # 5b. Strictly passive gravity-support floor reaction (when NOT fully upright-standing):
@@ -5257,7 +5268,10 @@ class ToyBackend(PhysicsBackend):
                 self._vattr_dirty = True
 
         # Reuse `goal` buffer in-place as `err = goal - pos` (zero extra 3004x3 allocation!)
-        goal -= pos
+        if x_shift is not None:
+            goal -= pos - x_shift[None, :]
+        else:
+            goal -= pos
         err = goal
         omega0 = params["omega0"]
         if compute_strain:

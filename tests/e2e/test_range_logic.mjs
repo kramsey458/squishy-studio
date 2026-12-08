@@ -1543,6 +1543,56 @@ test("the height's dead band: a free target that swings back and forth turns the
   assert.ok(FOLLOW.turnHoldS >= 0.4);
 });
 
+test("endless follow passes 2000 m with no clamp, shake or zoom, and long courses open with their first target in view", () => {
+  const viaduct = {
+    key: "viaduct",
+    size: [165, 26],
+    launch: [0, 5],
+    start_target: [58.5, 67.5, 0, 12],
+    endless: false,
+    pieces: [{ id: 1, key: "bricks", kind: "barrier", pos: [120, 5.5], angle: Math.PI / 2, length: 11, r: 0.12, params: { need_n: 1900 } }],
+  };
+  const field = {
+    key: "field",
+    size: [2000, 32],
+    launch: [0, 5],
+    start_target: [39.0, 46.5, 0, 12],
+    endless: true,
+    pieces: [],
+  };
+  for (const lv of [viaduct, field]) {
+    const f = stageFrames(lv, 3.2, 0, VIEW, 16 / 9, 105 / 1080);
+    assert.ok(f.goal, `${lv.key}: start target`);
+    assert.ok(f.start > 1.5 && f.start * f.launcher.w <= planWMax(f) + 1e-9, `${lv.key}: start zoom ${f.start}`);
+    const fr = homeFrame(f, f.start * f.launcher.w);
+    const X = Math.min(f.goal.x1, f.goal.x0 + START.seenM);
+    assert.ok(fr.cx + 0.5 * fr.w - X >= START.marginFrac * fr.w - 1e-9, `${lv.key}: target in start view with margin`);
+    // Boop's seat stays at LAUNCHER_FRAC from left edge
+    assert.ok(Math.abs((f.anchor[0] - (fr.cx - 0.5 * fr.w)) / fr.w - LAUNCHER_FRAC) < 1e-6, `${lv.key}: launcher frac`);
+  }
+  const ff = stageFrames(field, 3.2, 0, VIEW, 16 / 9, 105 / 1080);
+  assert.equal(ff.box.endless, true);
+  assert.ok(planWMax(ff) < 400, `endless planWMax stays bounded: ${planWMax(ff)}`);
+  const tgt = new ScrollTarget();
+  const cam = new ScrollCamera();
+  const H = homeFrame(ff, ff.start * ff.launcher.w);
+  cam.cut(H);
+  tgt.reset([3.2, 5.4]);
+  // Fly past 2500 m on endless Open Field: target and camera follow freely past 2000 m without clamping
+  const tFar = tgt.update([2500, 6.0], [22, 0], 1 / 60, H, ff.box, [], FOLLOW.g);
+  assert.ok(tFar.x > 2500, `endless target must follow past 2000 m, got ${tFar.x}`);
+  // Step camera across a long 2500 m cruise (keeping player zoom fixed)
+  tgt.reset([2100, 6.0]);
+  cam.cut({ ...H, cx: 2100 });
+  for (let i = 0; i < 600; i++) {
+    const x = 2100 + 25 * (i / 60);
+    const T = tgt.update([x, 6.0], [25, 0], 1 / 60, H, ff.box, [], FOLLOW.g);
+    cam.step(T, 1 / 60, { x, y: 6.0, vx: 25, vy: 0, ay: 0, floorY: 0.08, minCy: H.floorCy });
+    assert.equal(cam.w, H.w, "endless flight never zooms");
+  }
+  assert.ok(cam.cx > 2300, `camera followed past 2300 m: ${cam.cx}`);
+});
+
 test("3D sling pouch, twin-post fork, depth bands, and cannon rig frames match collider contract", () => {
   const f0 = slingRigFrame(SEAT, 30, 0, 0.6);
   const f1 = slingRigFrame(SEAT, 45, 1, 0.6);
@@ -1804,4 +1854,58 @@ test("the shop: every item by class with its tiers, prices, plain lines, owned a
   assert.deepEqual(short.offer, { key: "kneepads", label: "Foam Pads", price: 55, ok: false, short: 3450 });
   // No wallet yet: an empty shop, no throw
   assert.equal(shopModel({ wallet: null }).classes[0].items.length, 0);
+});
+
+test("flight gear populates SHOP class 'flight', works free on Viaduct/Field, and LookPan handles endless courses", async () => {
+  const { SHOP, shopModel } = await import("../../client/src/range_shop.js");
+  assert.deepEqual(SHOP.classes[2].order, ["glide", "sling_long"]);
+  assert.deepEqual(SHOP.flight.map((x) => x.key), ["glide", "sling_long"]);
+  // On paid stage S1: Flight gear class is non-empty, marked Long courses, never changes canBuy or offer
+  const paid = shopModel({
+    wallet: shopWallet({}, {}, [{ key: "helmet", tier: "Hard Hat", price: 15 }]),
+    moneyCents: 2000,
+    flight: SHOP.flight,
+  });
+  assert.deepEqual(paid.classes[2].items.map((i) => i.key), ["glide", "sling_long"]);
+  assert.equal(paid.classes[2].items[0].locked, true);
+  assert.equal(paid.classes[2].items[0].lockBadge, SHOP.words.longCourses);
+  assert.equal(paid.canBuy, 1);
+  assert.equal(paid.offer?.key, "helmet");
+  // On free-loadout long course (Viaduct / Open Field): every class unlocked, Glide & Long Band wearable, no offer
+  const free = shopModel({
+    wallet: shopWallet({}, {}, [{ key: "helmet", tier: "Hard Hat", price: 15 }]),
+    launcher: "cannon",
+    levelIdx: 0,
+    phase: "room",
+    moneyCents: 0,
+    freeKit: true,
+    kit: { tiers: { sling: 2, cannon: 3, helmet: 2, chestpad: 2, kneepads: 2 }, sling_level: 3 },
+    glide: 2,
+    flight: SHOP.flight,
+  });
+  assert.equal(free.freeLoadout, true);
+  assert.equal(free.canBuy, 0);
+  assert.equal(free.offer, null);
+  const by = (k) => free.classes.flatMap((c) => c.items).find((i) => i.key === k);
+  assert.equal(by("cannon").inUse, true);
+  assert.equal(by("sling").canUse, true);
+  assert.equal(by("glide").locked, false);
+  assert.deepEqual(by("glide").tiers.map((t) => [t.name, t.state]), [["Bare", "owned"], ["Paper Wings", "owned"], ["Stunt Glider", "on"]]);
+  assert.deepEqual(by("sling_long").tiers.map((t) => [t.name, t.state]), [["Standard Sling", "owned"], ["Long Band", "on"]]);
+  // Endless LookPan after a >2000m run: right tab stays on, pans freely past 2500m, and returns home
+  const fieldLv = { key: "field", size: [2000, 32], launch: [0, 5], start_target: [39, 46.5, 0, 12], endless: true, pieces: [] };
+  const ff = stageFrames(fieldLv, 3.2, 0, VIEW, 16 / 9, 105 / 1080);
+  const H = homeFrame(ff, ff.launcher.w);
+  const L = new LookPan();
+  L.setBase({ cx: 2400, cy: H.cy, w: H.w, h: H.h, topM: H.topM });
+  assert.equal(L.edges(ff.box, H.floorCy).right, true);
+  assert.equal(L.edges(ff.box, H.floorCy).left, true);
+  for (let t = 0; t < 2; t += 1 / 60) {
+    L.keys(1, 0, 1 / 60, ff.box, H.floorCy);
+    L.step(1 / 60);
+  }
+  assert.ok(L.ox > 5, `endless LookPan moved right past 2400 m: ox=${L.ox}`);
+  L.home();
+  for (let t = 0; t < 3; t += 1 / 60) L.step(1 / 60);
+  assert.ok(!L.active && L.ox === 0);
 });
