@@ -18,7 +18,8 @@ This proof plays as a person does:
 
 For each material and stage it asserts:
   aim     the page sends the drag that was made (the pull within 0.03, the angle within 1.5 deg)
-  clear   at least one drag clears the stage
+  clear   at least one drag clears the stage, and one such drag ends inside the page (a drag that a
+          player's pointer can make: a pointer cannot leave the window)
   window  the drags that clear span at least --min-window-px on the screen (a band that a hand can
           hold: the clear pulls' span plus one step, times the full drag in px)
 and it records the clear window in pull and in px. A stage that no drag clears with the first kit is
@@ -147,6 +148,7 @@ class Player:
         x0, y0 = sp["launcher"]["x"], sp["launcher"]["y"]
         a = math.radians(angle_deg)
         ex, ey = x0 - length_px * math.cos(a), y0 + length_px * math.sin(a)
+        vw, vh = self.pg.evaluate("() => [innerWidth, innerHeight]")
         self.pg.mouse.move(x0, y0)
         self.pg.mouse.down()
         for k in range(1, 11):
@@ -155,7 +157,9 @@ class Player:
         time.sleep(0.15)
         aim = self.st().get("aim") or {}
         self.pg.mouse.up()
-        row: dict[str, Any] = {"px": round(length_px, 1), "pull_sent": aim.get("pull"), "angle_sent": aim.get("angleDeg")}
+        row: dict[str, Any] = {"px": round(length_px, 1), "pull_sent": aim.get("pull"), "angle_sent": aim.get("angleDeg"),
+                               "start_px": [round(x0, 1), round(y0, 1)], "end_px": [round(ex, 1), round(ey, 1)],
+                               "in_page": bool(0 <= ex <= vw and 0 <= ey <= vh)}
         try:
             self.wait(lambda s: s["phase"] != "room", 3, "the launch")
             s = self.wait(lambda s: (s["phase"] == "tally" and s.get("card")) or s["phase"] == "room", 40, "the run card")
@@ -230,18 +234,21 @@ def run_material(pw: Any, base: str, size: tuple[int, int], mat: int, stages: li
                     break  # past the window: harder drags only hurt him more
                 p += STEP
             clears = [d["pull"] for d in st["drags"] if d.get("result") == "clear"]
+            clears_in_page = [d["pull"] for d in st["drags"] if d.get("result") == "clear" and d.get("in_page")]
             lo, hi = (min(clears), max(clears)) if clears else (None, None)
             win_px = ((hi - lo) + STEP) * full if clears else 0.0
             best = max((g[1] for d in st["drags"] for g in d.get("goals", []) if g), default=0)
             need = max((g[2] for d in st["drags"] for g in d.get("goals", []) if g), default=0)
             st.update({
                 "clear_pulls": clears,
+                "clear_pulls_in_page": clears_in_page,
+                "full_drag_in_page": all(d.get("in_page") for d in st["drags"]),
                 "window_pull": None if not clears else [lo, hi],
                 "window_px": round(win_px, 1),
                 "best_force_n": best,
                 "need_n": need,
                 "aim_ok": all(d["aim_ok"] for d in st["drags"]),
-                "ok": bool(clears) and win_px >= min_window_px and all(d["aim_ok"] for d in st["drags"]),
+                "ok": bool(clears_in_page) and win_px >= min_window_px and all(d["aim_ok"] for d in st["drags"]),
             })
             res["stages"].append(st)
             print(f"{MATERIALS[mat]} s{si + 1} {'ok' if st['ok'] else 'FAIL'} window {st['window_pull']} = {st['window_px']} px "
@@ -310,7 +317,8 @@ def main() -> int:
     for r in results:
         for s in r.get("stages", []):
             print(f"  {r['material']:7s} s{s['stage']} {s['launcher']:6s} {s['angle']:5.1f} deg  window {s['window_pull']} "
-                  f"= {s['window_px']} px of a {s['full_drag_px']} px drag  {'ok' if s['ok'] else 'FAIL'}")
+                  f"= {s['window_px']} px of a {s['full_drag_px']} px drag, clears in the page {s['clear_pulls_in_page']}  "
+                  f"{'ok' if s['ok'] else 'FAIL'}")
     return 0 if ok else 1
 
 
