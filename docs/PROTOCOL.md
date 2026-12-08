@@ -1005,11 +1005,12 @@ open (sky) and the right wall (§2.9 plane 3) is open while the Range is on.
 | `range_again` | `next` (bool, optional) | Back to the launcher (`phase` `room`) with a fresh rig and one exact rest pose: the same launch gives the same run. `next`: the next stage when it is open. |
 | `range_kit` | any of `sling`, `cannon`, `helmet`, `kneepads`, `chestpad` (levels), `open` (stages open) | A test hook: set the kit with no money. The wallet sets the kit again after a buy, a restore or a stage cleared (§10.7). `result` `{"kit": {...}}` as in §10.2. Works at any time. |
 | `range_buy` | `key` (a kit key) | Buy the next tier with the wallet's money (§10.7). `result` `{"range": key, "level", "price", "money_cents"}`. Error `range` if the key is not for sale or at its top, `funds` if the wallet is short. |
+| `range_equip` | `key` (a kit key), `level` (int) | Wear a tier that the wallet owns (the shop, §10.7): from the row's `wear_min` to its owned level. Gear's level 0 takes it off. No money moves; a buy wears its new tier. The kit and Boop's seat follow at once. `result` `{"range": key, "worn", "level"}`. Error `range` for a tier not owned or under `wear_min`. |
 | `range_restore` | `best`, `best_goal` (the records, as in §10.2), `wallet` (optional: the save blob of §10.7) | Restore a save. Records keep the larger value. The wallet loads once per server session; a later or broken blob changes nothing. `result` `{"restored": true, "wallet": bool, "money_cents"}`. |
 
 `range_hold`, `range_end`, `range_again`, `range_launch` need the Range on
-(else error `range`). `range_level`, `range_kit`, `range_buy` and
-`range_restore` work at any time.
+(else error `range`). `range_level`, `range_kit`, `range_buy`, `range_equip`
+and `range_restore` work at any time.
 
 ### 10.4 The run record
 
@@ -1078,7 +1079,10 @@ as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
 "wallet": {
   "currency": "$", "money_cents": 5000, "earned_cents": 5000,
   "kit": [{"key": "helmet", "name": "Helmet", "tier": "Hard Hat", "kind": "gear", "parts": ["head"],
-           "level": 1, "top": 2, "value": 1.6, "now": "x1.6", "price": 150.0, "text": "..."}, ...],
+           "level": 1, "worn": 1, "wear_min": 0, "top": 2, "value": 1.6, "now": "x1.6", "price": 150.0,
+           "text": "...", "tiers": [{"level": 0, "name": "", "value": 1.0, "now": "none", "price": null,
+           "free_at": null}, {"level": 1, "name": "Hard Hat", "value": 1.6, "now": "x1.6", "price": 15.0,
+           "free_at": null}, ...]}, ...],
   "levels": [{"key": "s1", "name": "Cardboard Door", "cleared": 1, "open": true,
               "pay_rate": 10, "pay_first": 50, "pay_repeat": 5}, ...],
   "open": 2, "walls_broken": 1, "runs": 4, "last_fail": "weak_sling",
@@ -1090,13 +1094,18 @@ as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
            "total_cents": 5000, "walls_before": 0, "money_cents": 5000},
   "restored": true,
   "save": {"format": "squishy-range-wallet", "version": 1, "cents": 5000, "earned_cents": 5000,
-           "spent_cents": 0, "progress": {"kit": {}, "cleared": {"s1": 1}, "runs": 4}}
+           "spent_cents": 0, "progress": {"kit": {}, "cleared": {"s1": 1}, "runs": 4, "worn": {"sling": 0}}}
 }
 ```
 
 - `kit`: each row, its level, value and the price of the next tier (null at
   the top or not for sale: the Spring Cannon's first tier is the clear of
-  stage 2).
+  stage 2). `worn`: the tier that the player wears (the owned level unless he
+  chose a lower one in the shop, `range_equip`; the kit's physics use it).
+  `wear_min`: the lowest tier he can wear (a launcher's first real tier, gear's
+  0: none). `tiers`: the whole ladder for the shop, each tier's name, value and
+  price (null: tier 0, or not for sale; `free_at`: the stage whose clear gives
+  it).
 - `levels`: the stages, their clears and pay. `walls_broken`: the stages
   cleared in order from the first.
 - `next`: the run card's two buys. The buy that answers the last failure comes
@@ -1119,7 +1128,8 @@ as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
   with `range_restore` on the next connect. The format name is the one of
   `client/src/range_money.js`. The money of a restore is the saved money plus
   what this server session earned before it; the kit levels and the clears are
-  the larger of the two.
+  the larger of the two. `progress.worn` (only when a worn tier is under the
+  owned one) keeps the shop's choice.
 
 The Range's limits stay its own: the room's safety limit (`server/limits.py`,
 400 m/s) never changes a Range launch. While the Range is on, a vertex keeps

@@ -325,6 +325,57 @@ def test_the_wallet_save_comes_back_once_and_loses_nothing() -> None:
         assert not c.restore(bad) or c.cents == 0
 
 
+def test_the_shop_sees_each_ladder_and_wears_an_owned_tier() -> None:
+    """The shop (client/src/range_shop.js): the wallet's kit rows carry each whole ladder (prices
+    from KIT, their one home), the tier owned and the tier worn. A buy wears the new tier; equip
+    wears any owned tier (gear: 0 takes it off; a launcher keeps its first real tier); no money moves."""
+    w = RangeWallet()
+    w.cents = 100_000
+    kit = {r["key"]: r for r in w.payload()["kit"]}
+    for key, row in rp.KIT.items():
+        ladder = kit[key]["tiers"]
+        assert [t["level"] for t in ladder] == list(range(len(row["tiers"])))
+        assert [t["value"] for t in ladder] == [float(v) for v, _p in row["tiers"]]
+        assert [t["price"] for t in ladder[1:]] == [None if p is None else float(p) for _v, p in row["tiers"][1:]]
+        assert ladder[0]["price"] is None and kit[key]["worn"] == kit[key]["level"]
+    assert kit["cannon"]["tiers"][1]["free_at"] == rp.FREE_CANNON_AT and kit["cannon"]["wear_min"] == 1
+    assert kit["sling"]["wear_min"] == 0 and kit["helmet"]["wear_min"] == 0
+    # Buy twice: the top tier is worn; wear the first, then none; the physics follows; no money moves
+    assert w.buy("helmet")[0] and w.buy("helmet")[0]
+    money = w.cents
+    assert w.progress.worn_level("helmet") == 2 and w.boosts()["range_gear_head"] == pytest.approx(2.4)
+    assert w.equip("helmet", 1) == (True, None, {"range": "helmet", "worn": 1, "level": 2})
+    assert w.boosts()["range_gear_head"] == pytest.approx(1.6) and w.cents == money
+    assert w.equip("helmet", 0)[0] and w.boosts()["range_gear_head"] == pytest.approx(1.0)
+    row = {r["key"]: r for r in w.payload()["kit"]}["helmet"]
+    assert row["level"] == 2 and row["worn"] == 0
+    # Not owned, not a tier, not a row, or under a launcher's first tier: refused
+    for key, lv in (("helmet", 3), ("kneepads", 1), ("cannon", 1), ("cannon", 0), ("nothing", 0), ("helmet", True), ("helmet", "1")):
+        assert w.equip(key, lv) == (False, "range", {}), (key, lv)
+    # The save keeps the worn tier; a buy wears the new top again
+    back = rp.RangeProgress.from_json(w.progress.to_json())
+    assert back.worn == {"helmet": 0} and back.boosts()["range_gear_head"] == pytest.approx(1.0)
+    w.progress.cleared = {"s1": 1, "s2": 1}  # the Spring Cannon comes free
+    assert w.equip("cannon", 1)[0] and not w.equip("cannon", 0)[0]
+    assert w.buy("cannon")[0] and w.progress.worn_level("cannon") == 2
+    assert w.equip("cannon", 1)[0] and w.boosts()["range_cannon_mps"] == pytest.approx(18.0)
+    assert w.buy("cannon")[0] and w.progress.worn_level("cannon") == 3 and "cannon" not in w.progress.worn
+
+
+def test_range_equip_sets_the_kit_on_the_stage() -> None:
+    rig = StageRig()
+    t = rl.LEVELS[0]["tests"]
+    rig.stage(0, t["kit"])
+    run = rig.launch(*t["clear"])
+    assert run["result"] == "clear"
+    assert rig.p.command({"cmd": "range_buy", "key": "helmet"})["result"]["level"] == 1
+    assert rig.rw.kit["range_gear_head"] == pytest.approx(1.6)
+    r = rig.p.command({"cmd": "range_equip", "key": "helmet", "level": 0})
+    assert r["result"] == {"range": "helmet", "worn": 0, "level": 1}
+    assert rig.rw.kit["range_gear_head"] == pytest.approx(1.0) and rig.rw.kit_tiers()["helmet"] == 0
+    assert rig.p.command({"cmd": "range_equip", "key": "helmet", "level": 2}).get("ok") is False
+
+
 def test_the_room_pays_nothing_and_the_range_wallet_pays_its_runs() -> None:
     from economy_sim import Player, make_core
 

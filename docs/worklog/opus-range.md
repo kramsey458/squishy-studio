@@ -2358,3 +2358,112 @@ after the run (1484), the per-frame call (1616), `updatePanUi` and
 Blocked 6.1 min before rng-panbase (other sessions' fly-final3 and
 look-h1), 0 before rng-pan1, 7.1 min before rng-pan2 (look-h2) and 3.4
 min before rng-pan3 (look-h3). Jobs ran 0.6, 1.7, 9.1 and 1.6 min.
+
+## 26. The shop: one screen instead of two buys on each card (2026-12-08)
+
+The owner, after his play of the live build: "i want a separate shop/item
+menu instead of just havign 2 things popup ater every level". The order:
+remove the two buy cards, one Shop screen that the player opens himself (a
+button in the top bar and an offer on the run card), every item by class
+with its tiers, prices, plain lines, owned and equipped state, the locked
+ones with what opens them, the money pill; buy and equip there; the economy
+numbers as they are; the layout as data. docs/RANGE.md section 7 ("The
+shop") has the design.
+
+### 26.1 The server: the ladder and the worn tier
+
+- `RangeProgress.payload` gives each kit row its whole ladder (`tiers`:
+  name, value, price, `free_at` for the Spring Cannon's first tier), the
+  tier worn (`worn`) and the lowest tier to wear (`wear_min`).
+- `RangeProgress.worn`: the tier that the player wears when it is under
+  the owned one (gear's 0 takes it off). The kit's physics (`boosts`) and
+  so Boop's drawn gear use the worn tiers. A buy wears its new tier. The
+  save keeps `worn` (only when it is not empty); a restore reads and checks
+  it.
+- `range_equip {key, level}` (docs/PROTOCOL.md section 10.3): no money
+  moves; a tier not owned or under `wear_min` is error `range`. The prices
+  and the values are unchanged (KIT is their one home).
+
+### 26.2 The client (client/src/range_shop.js)
+
+- `SHOP`: the layout as data (the classes, their kinds and order, the
+  words). `shopModel`: plain logic (node tests); `createShop`: the screen,
+  the top bar's button and the card's offer.
+- A tier's state: on (worn or fitted), owned ("Wear" or "Fit"), buy, short
+  (the money still to go), free (with a clear), later (after the tier
+  before it). Gear's "None" row shows only when a tier of it is his. A
+  launcher has "Use" from stage 3, before a launch (the same rule as the
+  top bar's pick).
+- The card's offer is the wallet's first next buy (the answer to the last
+  failure first, then the cheapest), as the card's first buy was.
+
+### 26.3 The hook lines in range_mode.js
+
+`fly` (another session's branch) edits `renderCard`, `renderDrawer` and the
+loadout. Touched here, in lines on the branch after this change: the import
+(41); the card's children (325: `cardBuys` leaves the card but stays
+defined, because `fly`'s `renderCard` sets `cardBuys.hidden`); the shop on
+the page (350 to 355); `renderCard` loses its buy block (old 1026 to 1039,
+14 lines; nothing added there); `refreshUi` (1078 to 1080: the Shop button
+shows in the room and the tally, the model each SCENE); the keys while the
+shop is open (1480 to 1488); `getState` (1802, 1803: `card.offer` in place
+of `card.buys`, and `shop`). For the merge with `fly`: its free-kit card
+(the field course) hides `cardPay` and `cardBuys`; it should also hide
+`shop.offer` (one line).
+
+### 26.4 The proofs
+
+- `tests/e2e/test_range_logic.mjs`: the shop's model (classes, tiers,
+  states, plain lines, the locked cannon, Use, the offer).
+- `tests/server/test_range.py`: the ladder and the worn tier (pure), and
+  `range_equip` on the stage (the kit and the seat follow).
+- Proof 2 (`range_page_proof.py`) buys through the shop: the card's offer,
+  the first buy that the wallet pays for in the order of the wallet's next
+  buys (as the card did), then Escape; a new check `shop` (no buy button
+  on the card, the offer shows, Escape closes, the card stays).
+  `range_record.py` buys the same way.
+- `tests/e2e/range_shop_shots.py` (lab step `shop`): two plays at
+  1920x1080 by the Room entry: a new player (the shop with nothing owned,
+  the locked cannon, the card's offer, a buy, take off and wear, the hat on
+  stage 2), and a save with some owned on stage 3 (Use, Fit).
+
+### 26.5 Results
+
+On the M6 (Metal, Apple M6):
+
+- Proof 2 (rng-shop1), 3 runs of 3 PASS at 1280x720 and 1920x1080, every
+  check, 0 console errors. The new `shop` check passes in each: the card
+  has no buy button, its offer shows ("Hard Hat · $15", then "Foam Pads ·
+  $55", then "Puffy Vest · $80"), the shop buys (s1 the Hard Hat; s2 the
+  Foam Pads and the Thick Band; s3 the Puffy Vest), Escape closes it and
+  the card stays. `buys_show` passes: each buy shows at the next launch.
+- Logic: 62 of 62 pass.
+- The shop pictures (rng-shop2): 14 of 14 checks PASS, 0 console errors.
+  The first try (rng-shop1) failed: the script used four calls that the
+  lab's Playwright stand-in does not have (`Page.inner_text`,
+  `Locator.first`, `is_enabled`, `add_init_script`). The script now reads
+  the page by `evaluate`, and play B sets its save on a static page of the
+  same origin before the game page.
+- The server tests did not run on the M6 (no pytest there). On the PC
+  (after the owner's hold ended): tests/server/test_range.py and
+  test_web_entry.py, 45 of 45 pass.
+
+On the PC (RTX 4080 SUPER, D3D11): the shop pictures pass 14 of 14 (runs
+pc-shop2 and pc-shop4). Run pc-shop1 timed out once at the stage 1 launch
+(play A, after the shop closed); the same steps alone launched at once,
+and three later runs passed: no cause found, other sessions loaded the PC.
+Run pc-shop3 failed only on a 404 of the static page where play B sets its
+save (the browser's own request there, not the game's); the script now
+ignores errors only while it sets the save.
+
+Read by me: the shop with nothing owned (M6 and PC), the run card with its
+offer, the shop after the buy (the Hard Hat worn, "None" to take it off,
+the offer's item in focus), the shop with some owned on stage 3 ("Use" on
+the cannon, "Fit" on the Sling, "Buy $55" in reach), and Boop in the Hard
+Hat on stage 2. The tier text wrapped narrow in the first picture (the
+action column took half of the row): fixed before the M6 run.
+
+### 26.6 Time on the lab
+
+Blocked 2.9 min before rng-shop1 and 2.8 min before rng-shop2 (other
+sessions' jobs). Jobs ran 6.0 and 0.5 min.

@@ -42,9 +42,11 @@ uses what a soft body has and a rigid ball has not:
 - No stars, no timers, no ads, no second currency. The one score is the
   count of launches for the whole track.
 - After a knock-out or a limb pop, Boop tumbles for 1.2 s (dv). Then the run
-  card shows three items: one line with the result or the cause, the pay
-  with at most two one-click buys (the buy that answers the failure first),
-  and "Again" or "Next". The next launch is ready in 2 s or less.
+  card shows: one line with the result or the cause, the pay, the Shop offer
+  (the buy that answers the failure first, then the cheapest: its name, its
+  price, and "You can buy it" or the money still to go), and "Again" or
+  "Next". The next launch is ready in 2 s or less. The card has no buy
+  buttons: the player buys in the shop (section 7, "The shop").
 - The same launch gives the same result: `range_again` resets the air tick,
   the barrier accumulators and puts Boop in one exact rest pose.
 
@@ -150,6 +152,35 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   $30, Kneepads 1 $45 and Kneepads 2 $190: two gaps of 4 runs to a buy.
   Kneepads 2 went from $180 to $145 with the launcher decision: the player
   clears stage 1 sooner and reached stage 5 $5 short of it.)
+
+### The shop (2026-12-08)
+
+The owner: "i want a separate shop/item menu instead of just havign 2 things
+popup ater every level". One screen that the player opens himself
+(`client/src/range_shop.js`):
+
+- Two ways in: the "Shop" button in the top bar (before a launch and after a
+  run; a green dot when a buy is in reach), and the Shop offer on the run
+  card (it opens the shop on the offered item). Escape, "Close" or a press
+  outside the panel closes it. The run card stays under it.
+- All items in view by class: Launchers, Body gear, Flight gear (empty until
+  a flight item exists). Each item shows its tiers, each tier with its name,
+  what it changes in plain words ("22 m/s at a full pull: 22% faster than the
+  Sling.", "His head gets 60% tougher."), its price, and its state: worn or
+  fitted, "Wear" or "Fit" (an owned tier), "Buy $X" (or the money still to
+  go), "Free" (the Spring Cannon's first tier), or after the tier before it.
+- A locked item shows a lock and what opens it: the Spring Cannon, "Free
+  when you clear stage 2.". A launcher that the player owns shows "Use" from
+  stage 3 (before a launch), or when he can pick it.
+- The money pill in the shop's head.
+- Buy and wear there: a buy wears the new tier (`range_buy`); an owned lower
+  tier can be worn again (`range_equip`, docs/PROTOCOL.md section 10.3);
+  gear's "None" takes it off. The worn tier is the kit's physics and its
+  picture on Boop, and the save keeps it.
+- The prices, the values and the ladders are the server's
+  (`server/range_progress.py` KIT, one home). The layout is data
+  (`range_shop.js` SHOP: the classes, their order, their rows and the
+  words): a later study can change it with no change to the code.
 
 ## 8. The screen, the camera and the controls
 

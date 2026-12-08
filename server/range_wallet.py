@@ -5,7 +5,8 @@ progress"). So the money lives here, next to the Range, and not in ``ServerCore`
 
 - ``settle(record)`` pays one finished run (``server/range_progress.py`` run_pay)
   and keeps the clears;
-- ``buy(key)`` sells the next tier of a kit category;
+- ``buy(key)`` sells the next tier of a kit category (and wears it);
+- ``equip(key, level)`` wears an owned tier (the shop);
 - ``to_json`` / ``restore`` carry the wallet in the browser's storage between
   sessions (the client sends the blob back with ``range_restore``);
 - ``payload`` is ``SCENE.range.wallet`` (docs/PROTOCOL.md section 10).
@@ -90,6 +91,13 @@ class RangeWallet:
         self.spent_cents = min(MAX_WALLET_CENTS, self.spent_cents + cents)
         self.progress.buy(key)
         return True, None, {"range": key, "level": lv + 1, "price": price, "money_cents": self.cents}
+
+    def equip(self, key: Any, level: Any) -> tuple[bool, str | None, dict[str, Any]]:
+        """Wear an owned tier of a kit category (gear: 0 takes it off). No money moves."""
+        if not self.progress.can_wear(key, level):
+            return False, "range", {}
+        self.progress.wear(key, level)
+        return True, None, {"range": key, "worn": self.progress.worn_level(key), "level": self.progress.level(key)}
 
     # -- save -------------------------------------------------------------
 

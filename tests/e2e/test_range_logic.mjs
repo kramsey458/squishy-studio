@@ -1726,3 +1726,80 @@ test("the aim gauge: the same size on the page at every zoom, its needle at the 
   assert.equal(fillColour(0.5), "rgb(255,255,255)");
   assert.equal(fillColour(1), "rgb(251,146,60)");
 });
+
+// The shop (client/src/range_shop.js): the kit rows as the server sends them (server/range_progress.py payload)
+const SHOP_KIT = {
+  sling: ["launcher", "Sling", 0, [[18, 0, "Sling"], [22, 60, "Thick Band"], [26, 210, "Giant Band"]]],
+  cannon: ["launcher", "Spring Cannon", 1, [[0, null, ""], [18, null, "Spring Cannon"], [26, 115, "Heavy Coil"], [34, 290, "Super Coil"]]],
+  helmet: ["gear", "Helmet", 0, [[1, 0, ""], [1.6, 15, "Hard Hat"], [2.4, 150, "Crash Helmet"]]],
+  kneepads: ["gear", "Kneepads", 0, [[1, 0, ""], [1.45, 55, "Foam Pads"], [2.1, 145, "Spring Guards"]]],
+  chestpad: ["gear", "Chest Pad", 0, [[1, 0, ""], [1.43, 80, "Puffy Vest"], [2.4, 240, "Stunt Armor"]]],
+};
+function shopWallet(levels = {}, worn = {}, next = []) {
+  const kit = Object.entries(SHOP_KIT).map(([key, [kind, name, wearMin, tiers]]) => ({
+    key,
+    name,
+    kind,
+    level: levels[key] || 0,
+    worn: worn[key] ?? levels[key] ?? 0,
+    wear_min: wearMin,
+    text: `${name} text`,
+    tiers: tiers.map(([value, price, tname], i) => ({ level: i, name: tname, value, price: i === 0 ? null : price, free_at: key === "cannon" && i === 1 ? 2 : null })),
+  }));
+  return { kit, next, launcher_pick_from: 3 };
+}
+
+test("the shop: every item by class with its tiers, prices, plain lines, owned and worn, the locked cannon and what opens it", async () => {
+  const { SHOP, shopModel } = await import("../../client/src/range_shop.js");
+  // Nothing owned, $20 in the wallet, stage 1
+  const fresh = shopModel({ wallet: shopWallet({}, {}, [{ key: "helmet", tier: "Hard Hat", price: 15 }]), moneyCents: 2000 });
+  assert.deepEqual(fresh.classes.map((c) => c.key), SHOP.classes.map((c) => c.key));
+  assert.deepEqual(fresh.classes[0].items.map((i) => i.key), ["sling", "cannon"]);
+  assert.deepEqual(fresh.classes[1].items.map((i) => i.key), ["helmet", "chestpad", "kneepads"]);
+  assert.equal(fresh.classes[2].items.length, 0);
+  assert.ok(fresh.classes[2].empty.length > 0, "flight gear: an empty class says so");
+  const by = (m, k) => m.classes.flatMap((c) => c.items).find((i) => i.key === k);
+  const sling = by(fresh, "sling");
+  assert.deepEqual(sling.tiers.map((t) => t.state), ["on", "short", "later"]);
+  assert.equal(sling.inUse, true);
+  assert.equal(sling.tiers[0].line, "18 m/s at a full pull.");
+  assert.equal(sling.tiers[1].line, "22 m/s at a full pull: 22% faster than the Sling.");
+  assert.equal(sling.tiers[1].short, 4000, "$60 with $20: $40 more");
+  assert.equal(sling.tiers[2].after, "Thick Band");
+  // The cannon: locked, its first tier free with the clear of stage 2, no tier 0 shown
+  const cannon = by(fresh, "cannon");
+  assert.equal(cannon.locked, true);
+  assert.equal(cannon.lock, "Free when you clear stage 2.");
+  assert.deepEqual(cannon.tiers.map((t) => [t.level, t.state]), [[1, "free"], [2, "later"], [3, "later"]]);
+  assert.equal(cannon.tiers[0].line, "18 m/s at a full pull.");
+  // Gear: not locked; no "None" row before a tier is his; the Hard Hat is in reach
+  const helmet = by(fresh, "helmet");
+  assert.equal(helmet.locked, false);
+  assert.deepEqual(helmet.tiers.map((t) => [t.level, t.state]), [[1, "buy"], [2, "later"]]);
+  assert.equal(helmet.tiers[0].line, "His head gets 60% tougher.");
+  assert.equal(fresh.canBuy, 1);
+  assert.deepEqual(fresh.offer, { key: "helmet", label: "Hard Hat", price: 15, ok: true, short: 0 });
+
+  // Stage 3 after two clears: the cannon is his, a Hard Hat bought, the Thick Band bought and the Sling fitted
+  const lv = { sling: 1, cannon: 1, helmet: 1 };
+  const some = shopModel({ wallet: shopWallet(lv, { sling: 0 }), levelIdx: 2, launcher: "sling", phase: "room", moneyCents: 7000 });
+  const s2 = by(some, "sling");
+  assert.deepEqual(s2.tiers.map((t) => t.state), ["on", "owned", "short"]);
+  const c2 = by(some, "cannon");
+  assert.equal(c2.locked, false);
+  assert.equal(c2.canUse, true, "stage 3, before a launch: Use");
+  assert.deepEqual(c2.tiers.map((t) => t.state), ["on", "short", "later"]);
+  const h2 = by(some, "helmet");
+  assert.deepEqual(h2.tiers.map((t) => [t.name, t.state]), [["None", "owned"], ["Hard Hat", "on"], ["Crash Helmet", "short"]]);
+  assert.equal(h2.tiers[0].line, "Nothing on: no protection.");
+  assert.equal(some.offer, null);
+  // After a run (the tally): Use waits for the start; on stage 2 it waits for stage 3
+  assert.equal(by(shopModel({ wallet: shopWallet(lv), levelIdx: 2, phase: "tally", moneyCents: 0 }), "cannon").canUse, false);
+  assert.ok(by(shopModel({ wallet: shopWallet(lv), levelIdx: 2, phase: "tally", moneyCents: 0 }), "cannon").useNote.length > 0);
+  assert.equal(by(shopModel({ wallet: shopWallet(lv), levelIdx: 1, phase: "room", moneyCents: 0 }), "cannon").useNote, "You can pick it from stage 3.");
+  // The offer when short
+  const short = shopModel({ wallet: shopWallet({}, {}, [{ key: "kneepads", tier: "Foam Pads", price: 55 }]), moneyCents: 2050 });
+  assert.deepEqual(short.offer, { key: "kneepads", label: "Foam Pads", price: 55, ok: false, short: 3450 });
+  // No wallet yet: an empty shop, no throw
+  assert.equal(shopModel({ wallet: null }).classes[0].items.length, 0);
+});

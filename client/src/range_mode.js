@@ -38,6 +38,7 @@ import { RangeView } from "./range_view.js";
 import { RangeSound } from "./range_sound.js";
 import { LookPan, PAN_TAB, createPanTabs, planEdges } from "./range_pan.js";
 import { createAimGauge } from "./range_gauge.js";
+import { createShop, shopModel } from "./range_shop.js";
 import {
   BoopTrack,
   FOLLOW,
@@ -321,7 +322,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const againBtn = btn("", "rg-btn", "btn-range-again");
   const nextBtn = btn("", "rg-btn", "btn-range-next");
   cardActions.append(againBtn, nextBtn);
-  card.append(cardLine, cardPay, cardBuys, cardActions);
+  card.append(cardLine, cardPay, cardActions);
 
   const fade = el("canvas", "rg-fade");
   fade.hidden = true;
@@ -346,6 +347,12 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const gauge = createAimGauge(document);
   stageBox.after(gauge.readout);
   document.body.append(gauge.el, ...tabs.els);
+  // The shop (range_shop.js): its own screen, the Shop button in the top bar, the offer on the run card
+  const shop = createShop(document, { buy: (key) => send({ cmd: "range_buy", key }), wear: (key, level) => send({ cmd: "range_equip", key, level }), use: (name) => pickLauncher(name) });
+  stagesBtn.after(shop.button);
+  cardActions.before(shop.offer);
+  document.body.append(shop.el);
+  shop.button.addEventListener("click", () => (drawer.hidden = true));
 
   // The money: the pill in the strip, motes from Boop to it, the log under it (client/src/range_money.js)
   const pill = mountMoneyPill(strip);
@@ -1023,20 +1030,6 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     cardLine.textContent = m.line;
     payAmt.textContent = `+${dollars(m.payCents)}`;
     payWallet.textContent = `wallet ${dollars(s.money)}`;
-    const key = JSON.stringify(m.buys) + s.money;
-    if (cardBuys.dataset.key !== key) {
-      cardBuys.dataset.key = key;
-      cardBuys.textContent = "";
-      m.buys.forEach((b, i) => {
-        const bb = btn("", `rg-btn rg-buy${i === 0 && b.ok ? " primary" : ""}`, `btn-range-buy-${i}`);
-        const left = el("span", "", b.label);
-        left.appendChild(el("small", "", b.detail));
-        bb.append(left, el("span", "price", dollars(b.price * 100)));
-        bb.disabled = !b.ok;
-        bb.addEventListener("click", () => send({ cmd: "range_buy", key: b.key }));
-        cardBuys.appendChild(bb);
-      });
-    }
     againBtn.textContent = "";
     againBtn.append("Again", el("kbd", "", m.primary === "again" ? "Space" : "R"));
     againBtn.className = `rg-btn${m.primary === "again" ? " primary" : ""}`;
@@ -1082,6 +1075,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     matGroup.hidden = !(s.level + 1 >= matFrom);
     matBtns.forEach((b, i) => b.classList.toggle("on", s.preset === i));
     stagesBtn.hidden = s.levelsOpen <= 1;
+    shop.button.hidden = !(s.on && (s.phase === "room" || s.phase === "tally"));
+    if (shop.button.hidden && shop.isOpen) shop.close();
+    if (s.wallet) shop.update(shopModel({ wallet: s.wallet, launcher: s.launcher, levelIdx: s.level, phase: s.phase, moneyCents: s.money }));
     layout();
   }
 
@@ -1481,6 +1477,15 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     (ev) => {
       if (!s.on || typing(ev.target)) return;
       const code = ev.code;
+      if (shop.isOpen) {
+        // The shop's screen has the keys: Escape closes it (Tab, Space and Enter work its buttons)
+        ev.stopPropagation();
+        if (code === "Escape") {
+          ev.preventDefault();
+          shop.close();
+        }
+        return;
+      }
       const pan = Boolean(PAN_KEYS[code]) && (s.phase === "room" || s.phase === "tally") && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
       const mine = pan || ["Space", "Enter", "KeyR", "Tab", "Digit1", "Digit2", "Escape"].includes(code);
       if (!mine) return;
@@ -1794,7 +1799,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         },
         card: card.hidden
           ? null
-          : { line: cardLine.textContent, pay: payAmt.textContent, buys: [...cardBuys.children].map((b) => b.textContent), next: !nextBtn.hidden },
+          : { line: cardLine.textContent, pay: payAmt.textContent, offer: shop.offer.textContent, next: !nextBtn.hidden },
+        shop: { open: shop.isOpen, button: !shop.button.hidden, model: shop.model ? JSON.parse(JSON.stringify(shop.model)) : null },
         lastRun: s.lastRun ? JSON.parse(JSON.stringify(s.lastRun)) : null,
         money: s.money,
         pill: pill.el.textContent,
