@@ -246,6 +246,10 @@ class WebSession:
     def sim_time(self) -> float:
         return float(self.core.sim_time)
 
+    @property
+    def range_active(self) -> bool:
+        return bool(getattr(self.core.backend, "range_active", False))
+
     def tick(
         self,
         wall_dt: float | None = None,
@@ -254,6 +258,12 @@ class WebSession:
         """Advance one tick when a client is ready. Returns its frames in wire order."""
         if not self.can_tick():
             return []
+        # Pyodide FFI maps JS `null` to a `JsNull` proxy (not Python `None`); treat any
+        # non-numeric value as None so leaving Range never fails float()/int() conversion.
+        if wall_dt is not None and (isinstance(wall_dt, bool) or not isinstance(wall_dt, (int, float))):
+            wall_dt = None
+        if max_substeps is not None and (isinstance(max_substeps, bool) or not isinstance(max_substeps, (int, float))):
+            max_substeps = None
         t0 = time.perf_counter()
         try:
             bundle = self.core.step_tick_bundle(wall_dt=wall_dt, max_substeps=max_substeps)
