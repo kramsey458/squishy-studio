@@ -335,9 +335,9 @@ async function dragLaunch(page, pull, angleDeg, opts = {}) {
   }
   if (wheelStepsDuringAim !== 0) {
     await page.mouse.wheel(0, wheelStepsDuringAim * 100);
-    await sleep(500);
+    await sleep(550);
   } else {
-    await sleep(180);
+    await sleep(320);
   }
   const snap = await page.evaluate(() => {
     const s = window.__squishyRange.getState();
@@ -596,7 +596,7 @@ async function runFieldCapture(browser, port) {
   let flightText = null;
   const tStart = Date.now();
 
-  while (Date.now() - tStart < 105000) {
+  while (Date.now() - tStart < 72000) {
     const st = await page.evaluate(() => window.__squishyRange.getState());
     if (st.phase !== "flight") break;
     const now = Date.now();

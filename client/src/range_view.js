@@ -23,23 +23,29 @@ import {
   BEATS,
   BOOP_MARK,
   CANNON,
+  CANNON_RIG,
   DEBRIS,
   LAYERS,
   SEAT,
+  SLING_FORK,
+  SLING_POUCH,
   aimArc,
   aimArrow,
   applyMatrix,
   arrowShape,
-  bodyMatrix,
+  bandCurvePoints,
   cannonLift,
+  cannonRigFrame,
   debrisChunks,
   ghostKind,
   layerHalfWidth,
   layerSlots,
   partCentroids,
-  pullSquash,
+  pouchInnerU,
+  pouchParamsAt,
   recoilAt,
   seatPose,
+  slingRigFrame,
   slotHash,
   warmth,
   whipAt,
@@ -54,7 +60,10 @@ const GROUND_BACK = 120;
 // view zoomed far out: 100 m and more)
 const GROUND_FRONT = 400;
 const LAYER = LAYERS; // the parallax layers (range_logic.js)
-const SLING_FORK_Z = -0.24; // the sling's Y stands this far behind the play plane (Boop in front of it)
+const POUCH_NV = 11;
+const POUCH_NZ = 13;
+const BAND_SEGS = 14;
+const BAND_RING = 8;
 const PENNANT_COL = [0xf59e0b, 0x2f6fd6, 0xdc6b9a, 0x16a34a, 0x8b5cf6, 0xef6c3a, 0x0ea5a4];
 const DEBRIS_MAX = DEBRIS.pool;
 const SPARK_MAX = 96;
@@ -396,6 +405,9 @@ export class RangeView {
       this.seat = {
         sling: { ...SEAT.sling, ...(r.seat.sling || {}) },
         cannon: { ...SEAT.cannon, ...(r.seat.cannon || {}) },
+        fork: { ...SLING_FORK, ...(r.seat.fork || {}) },
+        pouch: { ...SLING_POUCH, ...(r.seat.pouch || {}) },
+        cannon_rig: { ...CANNON_RIG, ...(r.seat.cannon_rig || {}) },
         clear_m: Number.isFinite(Number(r.seat.clear_m)) ? Number(r.seat.clear_m) : SEAT.clear_m,
         com_h_m: Number.isFinite(Number(r.seat.com_h_m)) ? Number(r.seat.com_h_m) : SEAT.com_h_m,
       };
@@ -767,59 +779,278 @@ export class RangeView {
   // Launchers, aim and ghost
   // ---------------------------------------------------------------------------
 
+  /** Watertight thick-walled 3D parametric leather cradle geometry matching server/range_seat.py. */
+  _buildPouchGeometry() {
+    const nv = POUCH_NV;
+    const nz = POUCH_NZ;
+    const ns = (nv + 1) * (nz + 1);
+    const pos = new Float32Array(ns * 2 * 3);
+    const uv = new Float32Array(ns * 2 * 2);
+    const idx = [];
+    const vid = (iv, iz) => iv * (nz + 1) + iz;
+    for (let iv = 0; iv <= nv; iv++) {
+      for (let iz = 0; iz <= nz; iz++) {
+        const i = vid(iv, iz);
+        const u = iz / nz;
+        const v = iv / nv;
+        uv[2 * i] = u;
+        uv[2 * i + 1] = v;
+        uv[2 * (ns + i)] = u;
+        uv[2 * (ns + i) + 1] = v;
+      }
+    }
+    for (let iv = 0; iv < nv; iv++) {
+      for (let iz = 0; iz < nz; iz++) {
+        const a = vid(iv, iz);
+        const b = vid(iv + 1, iz);
+        const c = vid(iv + 1, iz + 1);
+        const d = vid(iv, iz + 1);
+        idx.push(a, b, c, a, c, d);
+        idx.push(ns + a, ns + c, ns + b, ns + a, ns + d, ns + c);
+      }
+    }
+    for (let iz = 0; iz < nz; iz++) {
+      const b0 = vid(0, iz);
+      const b1 = vid(0, iz + 1);
+      idx.push(b0, b1, ns + b1, b0, ns + b1, ns + b0);
+      const t0 = vid(nv, iz);
+      const t1 = vid(nv, iz + 1);
+      idx.push(t0, ns + t1, t1, t0, ns + t0, ns + t1);
+    }
+    for (let iv = 0; iv < nv; iv++) {
+      const f0 = vid(iv, 0);
+      const f1 = vid(iv + 1, 0);
+      idx.push(f0, ns + f1, f1, f0, ns + f0, ns + f1);
+      const n0 = vid(iv, nz);
+      const n1 = vid(iv + 1, nz);
+      idx.push(n0, n1, ns + n1, n0, ns + n1, ns + n0);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+    geo.setIndex(idx);
+    this._updatePouchGeometry(geo, pouchParamsAt(this.seat, 0));
+    return geo;
+  }
+
+  /** Update the 3D leather cradle mesh in-place from exact parametric surface prm (zero GC). */
+  _updatePouchGeometry(geo, prm) {
+    const nv = POUCH_NV;
+    const nz = POUCH_NZ;
+    const ns = (nv + 1) * (nz + 1);
+    const arr = geo.attributes.position.array;
+    const clear = 0.0015;
+    const thick = prm.thick;
+    for (let iv = 0; iv <= nv; iv++) {
+      const fv = iv / nv;
+      const v = -prm.h_bot + fv * (prm.h_bot + prm.h_top);
+      for (let iz = 0; iz <= nz; iz++) {
+        const fz = iz / nz;
+        const z = -prm.w_z + fz * (2 * prm.w_z);
+        const s = pouchInnerU(v, z, prm);
+        const uIn = s.u - clear;
+        const nLen = Math.hypot(1, s.du_dv, s.du_dz) || 1;
+        const nx = 1 / nLen;
+        const ny = -s.du_dv / nLen;
+        const nzN = -s.du_dz / nLen;
+        const i = iv * (nz + 1) + iz;
+        arr[3 * i] = uIn;
+        arr[3 * i + 1] = v;
+        arr[3 * i + 2] = z;
+        const o = ns + i;
+        arr[3 * o] = uIn - thick * nx;
+        arr[3 * o + 1] = v - thick * ny;
+        arr[3 * o + 2] = z - thick * nzN;
+      }
+    }
+    geo.attributes.position.needsUpdate = true;
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    if (this.pouchLugs) {
+      for (let k = 0; k < 2; k++) {
+        const lz = k === 0 ? -prm.w_z : prm.w_z;
+        const lu = pouchInnerU(prm.lug_v, lz, prm).u - 0.5 * thick;
+        this.pouchLugs[k].position.set(lu, prm.lug_v, lz);
+      }
+    }
+  }
+
+  /** Pre-allocated 3D curved latex ribbon/tube geometry for one depth band (zero per-frame GC). */
+  _buildBandGeometry() {
+    const nSeg = BAND_SEGS;
+    const nRing = BAND_RING;
+    const nVerts = (nSeg + 1) * nRing;
+    const pos = new Float32Array(nVerts * 3);
+    const uv = new Float32Array(nVerts * 2);
+    const idx = [];
+    for (let i = 0; i <= nSeg; i++) {
+      for (let j = 0; j < nRing; j++) {
+        const vi = i * nRing + j;
+        uv[2 * vi] = i / nSeg;
+        uv[2 * vi + 1] = j / nRing;
+      }
+    }
+    for (let i = 0; i < nSeg; i++) {
+      for (let j = 0; j < nRing; j++) {
+        const jn = (j + 1) % nRing;
+        const r0 = i * nRing + j;
+        const r0n = i * nRing + jn;
+        const r1 = (i + 1) * nRing + j;
+        const r1n = (i + 1) * nRing + jn;
+        idx.push(r0, r0n, r1n, r0, r1n, r1);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+    geo.setIndex(idx);
+    return geo;
+  }
+
+  /** Sweep the flat-oval 3D band cross-section along ``pts`` in-place (exact endpoints at tip & lug). */
+  _updateBandGeometry(geo, pts, halfH, halfW) {
+    const nSeg = pts.length - 1;
+    const nRing = BAND_RING;
+    const arr = geo.attributes.position.array;
+    for (let i = 0; i <= nSeg; i++) {
+      const pPrev = pts[Math.max(0, i - 1)];
+      const pNext = pts[Math.min(nSeg, i + 1)];
+      let tx = pNext[0] - pPrev[0];
+      let ty = pNext[1] - pPrev[1];
+      let tz = pNext[2] - pPrev[2];
+      const tl = Math.hypot(tx, ty, tz) || 1;
+      tx /= tl;
+      ty /= tl;
+      tz /= tl;
+      let rx = 0;
+      let ry = 0;
+      let rz = 1;
+      if (Math.abs(tz) > 0.9) {
+        rx = 0;
+        ry = 1;
+        rz = 0;
+      }
+      let nx = ry * tz - rz * ty;
+      let ny = rz * tx - rx * tz;
+      let nz = rx * ty - ry * tx;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      nx /= nl;
+      ny /= nl;
+      nz /= nl;
+      const bx = ty * nz - tz * ny;
+      const by = tz * nx - tx * nz;
+      const bz = tx * ny - ty * nx;
+      const p = pts[i];
+      for (let j = 0; j < nRing; j++) {
+        const phi = (j / nRing) * Math.PI * 2;
+        const cp = Math.cos(phi) * halfH;
+        const sp = Math.sin(phi) * halfW;
+        const vi = (i * nRing + j) * 3;
+        arr[vi] = p[0] + nx * cp + bx * sp;
+        arr[vi + 1] = p[1] + ny * cp + by * sp;
+        arr[vi + 2] = p[2] + nz * cp + bz * sp;
+      }
+    }
+    geo.attributes.position.needsUpdate = true;
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+  }
+
   _buildLaunchers() {
     this.launchers = new THREE.Group();
     this.group.add(this.launchers);
-    this.seat = SEAT; // HELLO.range.seat replaces it (configure)
-    this.strokes = { sling: [0.45, 0.6, 0.65], cannon: 0.3 }; // HELLO.range.sling_stroke_m, cannon.stroke_m
+    this.seat = { ...SEAT, fork: SLING_FORK, pouch: SLING_POUCH, cannon_rig: CANNON_RIG };
+    this.strokes = { sling: [0.45, 0.6, 0.65], cannon: 0.3 };
     const wood = new THREE.MeshStandardMaterial({ color: 0x7c4a22, roughness: 0.8 });
     const steel = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.4, metalness: 0.5 });
-    // Sling: a Y in the picture plane just behind Boop (so no prong crosses him in the side view);
-    // he sits in a leather pouch slung between the two tips, held by two straps
+    const brass = new THREE.MeshStandardMaterial({ color: 0xd8a93b, roughness: 0.35, metalness: 0.65 });
+    // Sling: true 3D twin-post fork straddling the play plane in depth (+/- Z) with recessed ground tie
     const sling = new THREE.Group();
-    const pouch0 = SEAT.sling.pouch;
-    const forkZ = SLING_FORK_Z;
-    const stem = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.34, 0.075), wood);
-    stem.position.set(pouch0[0], 0.17, forkZ);
-    sling.add(stem);
+    const F = SLING_FORK;
+    const tie = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.045, 2 * F.base_z + 0.14), steel);
+    tie.position.set(F.base_x, 0.0225, 0);
+    tie.castShadow = true;
+    tie.receiveShadow = true;
+    sling.add(tie);
     this.slingTips = [];
-    for (const dx of [-0.19, 0.19]) {
-      // A prong from the fork (0.32 m) out to its tip beside the pouch
-      const a = new THREE.Vector3(pouch0[0], 0.32, forkZ);
-      const b = new THREE.Vector3(pouch0[0] + dx, 0.74, forkZ);
-      const prong = new THREE.Mesh(new THREE.BoxGeometry(0.055, 1, 0.055), wood);
-      prong.position.copy(a).add(b).multiplyScalar(0.5);
-      prong.scale.y = a.distanceTo(b);
-      prong.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize());
-      sling.add(prong);
-      const tip = new THREE.Mesh(new THREE.SphereGeometry(0.04, 10, 8), wood);
-      tip.position.copy(b);
-      sling.add(tip);
-      this.slingTips.push(b);
+    this.slingMarks = [];
+    for (const sz of [-1, 1]) {
+      const foot = new THREE.Vector3(F.base_x, 0.04, sz * F.base_z);
+      const mid = new THREE.Vector3(F.base_x, F.crotch_y, sz * (F.base_z - 0.005));
+      const tip = new THREE.Vector3(F.tip_x, F.tip_y, sz * F.tip_z);
+      const lower = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.044, foot.distanceTo(mid), 10), wood);
+      lower.position.copy(foot).add(mid).multiplyScalar(0.5);
+      lower.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), mid.clone().sub(foot).normalize());
+      lower.castShadow = true;
+      const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, mid.distanceTo(tip), 10), wood);
+      upper.position.copy(mid).add(tip).multiplyScalar(0.5);
+      upper.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), tip.clone().sub(mid).normalize());
+      upper.castShadow = true;
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.038, 12, 10), brass);
+      cap.position.copy(tip);
+      cap.castShadow = true;
+      sling.add(lower, upper, cap);
+      this.slingTips.push(tip);
     }
-    // The band: two straps from the prong tips to the pouch (placed each frame: they follow the pouch)
-    const bandMat = new THREE.MeshStandardMaterial({ color: LAUNCHER_TIER_COL[0], roughness: 0.6 });
+    for (let i = 0; i < 2; i++) {
+      const y = 0.14 + 0.12 * i;
+      const ringGrp = new THREE.Group();
+      const ringMat = new THREE.MeshStandardMaterial({ color: LAUNCHER_TIER_COL[1], roughness: 0.45 });
+      for (const sz of [-1, 1]) {
+        const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.046, 0.04, 12), ringMat);
+        collar.position.set(F.base_x, y, sz * F.base_z);
+        ringGrp.add(collar);
+      }
+      ringGrp.material = ringMat;
+      ringGrp.visible = false;
+      sling.add(ringGrp);
+      this.slingMarks.push(ringGrp);
+    }
+    // The 3D curved latex depth bands: far (-Z) and near (+Z)
+    const bandMat = new THREE.MeshStandardMaterial({ color: LAUNCHER_TIER_COL[0], roughness: 0.52 });
     this.band = { material: bandMat };
-    this.straps = [-1, 1].map(() => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(1, 0.04, 0.04), bandMat);
+    this.straps = [0, 1].map(() => {
+      const m = new THREE.Mesh(this._buildBandGeometry(), bandMat);
+      m.castShadow = true;
+      m.frustumCulled = false;
       sling.add(m);
       return m;
     });
-    this.pouch = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.03, 0.14), new THREE.MeshStandardMaterial({ color: 0x5b3a1e, roughness: 0.85 }));
+    this._strapEndpoints = [
+      [
+        [F.tip_x, F.tip_y, -F.tip_z],
+        [0, 0.55, -SLING_POUCH.w_z],
+      ],
+      [
+        [F.tip_x, F.tip_y, F.tip_z],
+        [0, 0.55, SLING_POUCH.w_z],
+      ],
+    ];
+    // The 3D thick-walled curved leather cradle pouch (parametric geometry synced to server collider)
+    const pouchMat = new THREE.MeshStandardMaterial({ color: 0x6b4226, roughness: 0.82 });
+    this.pouch = new THREE.Mesh(this._buildPouchGeometry(), pouchMat);
+    this.pouch.castShadow = true;
+    this.pouch.receiveShadow = true;
+    this.pouch.frustumCulled = false;
+    this.pouch.userData.parametric = true;
+    this.pouchLugs = [-1, 1].map(() => {
+      const lug = new THREE.Mesh(new THREE.TorusGeometry(0.017, 0.006, 8, 14), brass);
+      lug.rotation.y = Math.PI / 2;
+      lug.castShadow = true;
+      this.pouch.add(lug);
+      return lug;
+    });
     sling.add(this.pouch);
+    this._pouchKey = "";
+    this._lastSlingFrame = null;
+    this._lastCannonFrame = null;
+    this._lastBandStrain = 0;
     this._tmpA = new THREE.Vector3();
     this._tmpB = new THREE.Vector3();
     this._xAxis = new THREE.Vector3(1, 0, 0);
-    this.holdBoop = false; // the page's phase is "room": Boop sits in the launcher
+    this.holdBoop = false;
     this._aimNow = { angleDeg: 30, pull: 0 };
-    // Tier marks: a ring on the stem for each tier past the first (a buy shows at the next launch)
-    this.slingMarks = [0.1, 0.2].map((y) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.045, 0.1), new THREE.MeshStandardMaterial({ color: LAUNCHER_TIER_COL[1], roughness: 0.5 }));
-      m.position.set(pouch0[0], y, forkZ);
-      m.visible = false;
-      sling.add(m);
-      return m;
-    });
+    this._seatSync = null;
     this.sling = sling;
     // Spring Cannon: an open trough (open to the camera, so Boop and his gear stay in view) on a
     // post; Boop lies head first in it, his feet on the plate; the coil runs from the plate to the
@@ -847,8 +1078,11 @@ export class RangeView {
     trough.position.x = 0.5 * (C.front_m - C.back_m);
     const breech = half(new THREE.CylinderGeometry(C.radius_m, C.radius_m, 0.06, 24));
     breech.position.x = -C.back_m;
+    const R = CANNON_RIG;
+    const plateGeo = new THREE.CylinderGeometry(R.plate_r, R.plate_r, R.plate_thick, 24);
+    plateGeo.translate(0, -0.5 * R.plate_thick, 0);
     const plate = half(
-      new THREE.CylinderGeometry(C.radius_m * 0.72, C.radius_m * 0.72, 0.04, 20),
+      plateGeo,
       new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.35, metalness: 0.4 })
     );
     const pts = [];
@@ -1079,6 +1313,48 @@ export class RangeView {
     return { pts: [...a.pts.map((p) => [p[0], p[1]]), [a.tip[0], a.tip[1]]], tip: [a.tip[0], a.tip[1]], dir: [a.dir[0], a.dir[1]], lengthM: a.lengthM };
   }
 
+  /** Clean read-only 3D launcher rig interface for look passes (frames, parametric pouch, band points). */
+  getLauncherRigData() {
+    const sf = this._lastSlingFrame || slingRigFrame(this.seat, this._aimNow.angleDeg, this._aimNow.pull, this.drawM("sling"));
+    const cf = this._lastCannonFrame || cannonRigFrame(this.seat, this._aimNow.angleDeg, this._aimNow.pull, this.drawM("cannon"));
+    return {
+      launcher: this.launcherName,
+      launchAt: this._launchWorld(),
+      sling: {
+        fork: { ...SLING_FORK, ...(this.seat?.fork || {}) },
+        tips: sf.tips.map((p) => p.slice()),
+        origin: sf.origin.slice(),
+        cupCenter: sf.cupCenter.slice(),
+        eu: sf.eu.slice(),
+        ev: sf.ev.slice(),
+        ez: sf.ez.slice(),
+        lean: sf.lean,
+        params: { ...sf.params },
+        lugs: sf.lugs.map((p) => p.slice()),
+        straps: this._strapEndpoints.map(([a, b]) => [a.slice(), b.slice()]),
+        strain: this._lastBandStrain || 0,
+      },
+      cannon: {
+        pivot: cf.pivot.slice(),
+        lift: cf.lift,
+        angleRad: cf.angleRad,
+        plateX: cf.plateX,
+        plateThick: cf.plateThick,
+        plateR: cf.plateR,
+        innerR: cf.innerR,
+        coilStart: cf.coilStart,
+        coilEnd: cf.coilEnd,
+        backM: cf.backM,
+        frontM: cf.frontM,
+      },
+    };
+  }
+
+  /** Provide snapshot-interpolated aim {launcher, angleDeg, pull} so 3D pouch/plate lock 1:1 to Boop's mesh. */
+  setSeatSync(sync) {
+    this._seatSync = sync || null;
+  }
+
   /** Test hook (the seat proof): world points of the drawn pouch, the fork tips, the straps' ends and the cannon's plate. */
   launcherPoints() {
     const w = (o) => {
@@ -1087,19 +1363,18 @@ export class RangeView {
       return [v.x, v.y, v.z];
     };
     this.sling.updateWorldMatrix(true, false);
+    const toW = (p) => {
+      const v = this.sling.localToWorld(new THREE.Vector3(p[0], p[1], p[2]));
+      return [v.x, v.y, v.z];
+    };
+    const sf = this._lastSlingFrame;
+    const pouchPt = sf ? toW(sf.cupCenter) : w(this.pouch);
     const tips = this.slingTips.map((b) => {
       const v = this.sling.localToWorld(b.clone());
       return [v.x, v.y, v.z];
     });
-    // Each strap's two drawn ends (its box runs along its own x from -0.5 to 0.5)
-    const straps = this.straps.map((m) => {
-      m.updateWorldMatrix(true, false);
-      return [-0.5, 0.5].map((x) => {
-        const v = new THREE.Vector3(x, 0, 0).applyMatrix4(m.matrixWorld);
-        return [v.x, v.y, v.z];
-      });
-    });
-    return { pouch: w(this.pouch), tips, straps, plate: w(this.cannonPlate) };
+    const straps = this._strapEndpoints.map(([a, b]) => [toW(a), toW(b)]);
+    return { pouch: pouchPt, tips, straps, plate: w(this.cannonPlate) };
   }
 
   /** The ghost's colour (hex). */
@@ -1107,17 +1382,16 @@ export class RangeView {
     return this.ghost.userData.dots[0].userData.face.material.color.getHex();
   }
 
-  /** The cannon's plate at Boop's feet, drawn back with ``pull``; the coil spans the plate to the breech. */
-  _setCharge(pull, plateBack = null) {
-    const C = this.seat?.cannon || SEAT.cannon;
-    const d = this.drawM("cannon") * Math.max(0, Math.min(1, pull));
-    const px = plateBack == null ? C.seat_m - d - 0.21 : plateBack;
-    this.cannonPlate.position.x = px;
-    const x0 = -C.back_m + 0.03;
-    const x1 = px - 0.02;
-    this.cannonCoil.position.x = x0;
-    this.cannonCoil.scale.x = Math.max(0.02, x1 - x0);
-    // From 80 percent of a full charge the coil warms amber and trembles across (render only)
+  /** The cannon's piston plate (front rubber face at exact collider plateX) and spring coil behind it. */
+  _setCharge(pull, plateXOverride = null, angleDeg = null) {
+    const ang = angleDeg != null ? angleDeg : this._aimNow?.angleDeg ?? 10;
+    const cf = cannonRigFrame(this.seat, ang, pull, this.drawM("cannon"), {
+      ...(plateXOverride != null ? { plateXOverride } : {}),
+    });
+    this._lastCannonFrame = cf;
+    this.cannonPlate.position.x = cf.plateX;
+    this.cannonCoil.position.x = cf.coilStart;
+    this.cannonCoil.scale.x = Math.max(0.02, cf.coilEnd - cf.coilStart);
     const warm = Math.max(0, Math.min(1, (pull - STRAIN.from) / (1 - STRAIN.from)));
     this.cannonCoilMat.color.setRGB(0.58 + 0.38 * warm, 0.64 + 0.0 * warm, 0.72 - 0.6 * warm);
     const tremble = 1 + 0.06 * warm * Math.sin(2 * Math.PI * STRAIN.hz * (this._strainT || 0));
@@ -1156,27 +1430,45 @@ export class RangeView {
    * The launch beats (docs/RANGE.md section 5), render only. Boop sits in the launcher's seat from
    * the first frame of a stage and after Again: he never stands beside it and never hops in.
    */
-  seatNow() {
+  seatNow(force = false) {
     const b = this.beat;
+    if (force) {
+      b.mode = "seat";
+      b.rel = null;
+      b.whipT = -1;
+      b.recoilT = -1;
+      b.bobT = 0;
+      this.cannonMount?.position?.set(0, 0, 0);
+      return;
+    }
     if (b.mode !== "seat" && b.mode !== "release") {
       b.mode = "seat";
       b.bobT = 0;
     }
   }
 
-  /** The release: the seat holds its drawn pose until the server's body has left its standing place. */
+  /** One-motion release: Boop's real soft-body mesh launches directly from the pouch/plate; bands/plate follow & whip. */
   release(angleDeg, pull, launcher = this.launcherName) {
     const b = this.beat;
-    b.rel = { angleDeg, pull, launcher, t: 0, stand: this._standAt ? this._standAt.slice() : null };
+    const p = Math.max(0, Math.min(1, Number(pull) || 0));
+    b.rel = {
+      angleDeg,
+      pull: p,
+      launcher,
+      t: 0,
+      draw: this.drawM(launcher) * p,
+      exited: false,
+      lastD: -this.drawM(launcher) * p,
+    };
     b.mode = "release";
     if (launcher === "sling") {
-      b.whipT = 0;
-      b.whipDraw = this.drawM("sling") * Math.max(0, Math.min(1, pull));
+      b.whipT = -1;
+      b.whipDraw = b.rel.draw;
       b.whipAngle = angleDeg;
     } else {
       b.recoilT = 0;
       b.recoilAngle = angleDeg;
-      this._puff(angleDeg, pull);
+      this._puff(angleDeg, p);
     }
   }
 
@@ -1217,71 +1509,68 @@ export class RangeView {
   }
 
   /**
-   * Each frame: the seat's render transform of Boop's body, the pouch and the straps, the cannon's
-   * plate and recoil, and the smoke. ``com``: the server's body centre (world).
+   * Each frame: sync the 3D leather cradle, depth bands, cannon piston plate and render-only face
+   * anticipation directly to Boop's real server soft-body mesh (zero fake bodyMatrix swap!).
    */
   _seatBeats(has, dt, com) {
     const b = this.beat;
-    this._strainT = (this._strainT || 0) + dt; // the clock of the launchers' strain tremble
-    const [lx, ly] = this._launchWorld();
-    const cannon = this.launcherName === "cannon";
+    this._strainT = (this._strainT || 0) + dt;
+    if (this.bodyM) this._applyBody(null);
     const hold = this.holdBoop && has;
     if (this.holdBoop && !has && b.mode !== "release") {
-      // No body this frame (a reset, a snapshot to come): the seat waits
       this._stepSmoke(dt);
       return;
     }
-    // The server's body stands here in the room (the release's hand-off waits until it leaves)
-    if (hold && b.mode !== "release") this._standAt = [com[0], com[1], com[2]];
     if (!hold && b.mode !== "release") {
       if (b.mode !== "free") this.freeBody();
     }
-    let pose = null; // {angleDeg, pull}
-    if (b.mode === "release") {
+    let pose = null;
+    if (b.mode === "release" && b.rel) {
       b.rel.t += dt;
-      const st = b.rel.stand;
-      const gone = st && Math.hypot(com[0] - st[0], com[1] - st[1]) > BEATS.handoffM;
-      if (gone || b.rel.t > BEATS.handoffMaxS || !has) {
-        this.freeBody();
-      } else pose = { angleDeg: b.rel.angleDeg, pull: b.rel.pull, launcher: b.rel.launcher };
+      if (b.rel.t > 1.0 && b.whipT < 0 && b.recoilT < 0) {
+        b.mode = "free";
+        b.rel = null;
+      } else {
+        pose = { angleDeg: b.rel.angleDeg, pull: b.rel.pull, launcher: b.rel.launcher };
+      }
+      this.studio.bodyBrace = null;
     } else if (hold) {
       this.seatNow();
       b.bobT += dt;
-      pose = { angleDeg: this._aimNow.angleDeg, pull: this._aimNow.pull, launcher: this.launcherName };
-    }
-    // The cannon turns with the aim (or holds its pose through the release) and rises on its post
-    const cAngle = pose && pose.launcher === "cannon" ? pose.angleDeg : this._aimNow.angleDeg;
-    const cPull = pose && pose.launcher === "cannon" && b.mode !== "release" ? pose.pull : b.mode === "release" ? b.rel.pull : 0;
-    this._placeCannon(cAngle, b.mode === "release" ? 0 : cPull, dt);
-    if (pose) {
-      const seat = seatPose(this.seat, pose.launcher, pose.angleDeg, pose.pull, this.drawM(pose.launcher));
-      const a = (pose.angleDeg * Math.PI) / 180;
-      const u = [Math.cos(a), Math.sin(a)];
-      const sx = lx + seat.x;
-      let sy = ly + seat.y;
-      const rot = seat.rot;
-      const squashU = u;
-      const back = pose.launcher === "cannon" ? 0.2 : 0.12;
-      const [axial, lateral] = pullSquash(pose.launcher, pose.pull);
-      if (b.mode === "seat" && pose.launcher === "sling") sy += BEATS.bobM * Math.sin(2 * Math.PI * BEATS.bobHz * b.bobT);
-      const brace = { level: 0.85 * Math.min(1, pose.pull * 1.25), nx: u[0], ny: u[1] };
-      const pz = com[2];
-      const sPt = [sx, sy, pz];
-      const pivot = [sx - squashU[0] * back, sy - squashU[1] * back];
-      this._applyBody(bodyMatrix(com, sPt, rot, squashU, axial, lateral, pivot));
-      this.studio.bodyBrace = brace;
+      const sync = this._seatSync;
+      pose =
+        sync && sync.launcher === this.launcherName
+          ? { angleDeg: sync.angleDeg, pull: sync.pull, launcher: sync.launcher }
+          : { angleDeg: this._aimNow.angleDeg, pull: this._aimNow.pull, launcher: this.launcherName };
+      // Life before launch (render-only: worried brows, wide eyes, braced look downrange at high pull)
+      const p = Math.max(0, Math.min(1, pose.pull));
+      const t = Math.max(0, Math.min(1, (p - 0.12) / 0.80));
+      const lvl = t * t * (3 - 2 * t) * 0.95;
+      if (lvl > 0.02) {
+        const a = (pose.angleDeg * Math.PI) / 180;
+        this.studio.bodyBrace = { level: lvl, nx: Math.cos(a), ny: Math.sin(a) };
+      } else {
+        this.studio.bodyBrace = null;
+      }
     } else {
       this.studio.bodyBrace = null;
     }
+
+    const cAngle = pose && pose.launcher === "cannon" ? pose.angleDeg : this._aimNow.angleDeg;
+    const cPull = pose && pose.launcher === "cannon" && b.mode !== "release" ? pose.pull : 0;
+    this._placeCannon(cAngle, cPull, dt, has ? com : null);
     this._placePouch(pose, dt, has ? com : null);
     this._stepSmoke(dt);
   }
 
-  _placeCannon(angleDeg, pull, dt) {
+  _placeCannon(angleDeg, pull, dt, com = null) {
     const C = this.seat.cannon;
+    const R = this.seat.cannon_rig || CANNON_RIG;
     const b = this.beat;
     const lift = cannonLift(angleDeg, this.seat);
     const a = (angleDeg * Math.PI) / 180;
+    const ux = Math.cos(a);
+    const uy = Math.sin(a);
     this.cannonPivot.rotation.z = a;
     this.cannonPivot.position.set(C.pivot[0], C.pivot[1] + lift, 0);
     this.cannonPost.scale.y = Math.max(0.02, C.pivot[1] + lift);
@@ -1292,88 +1581,151 @@ export class RangeView {
       back = recoilAt(b.recoilT);
       if (b.recoilT > CANNON.recoilOutS + CANNON.recoilBackS) b.recoilT = -1;
     }
-    this.cannonMount.position.set(-Math.cos(a) * back, -Math.sin(a) * back, 0);
-    // After the shot the plate snaps forward to the end of its stroke and comes back
-    if (b.mode === "release" || b.recoilT >= 0) this._setCharge(0, C.seat_m - 0.21 + 0.06 * Math.max(0, 1 - (b.recoilT < 0 ? 1 : b.recoilT / 0.2)));
-    else this._setCharge(pull);
+    this.cannonMount.position.set(-ux * back, -uy * back, 0);
+    if (b.mode === "release" && b.rel && b.rel.launcher === "cannon") {
+      const restPlate = C.seat_m - R.plate_off;
+      const startPlate = restPlate - b.rel.draw;
+      let plateX = restPlate;
+      if (com && b.rel.t < 0.14) {
+        const [lx, ly] = this._launchWorld();
+        const comR = (com[0] - lx - C.pivot[0]) * ux + (com[1] - ly - (C.pivot[1] + lift)) * uy;
+        plateX = Math.max(startPlate, Math.min(restPlate + 0.065, comR - R.plate_off));
+      } else {
+        const k = Math.max(0, 1 - (b.recoilT < 0 ? 1 : b.recoilT / 0.22));
+        plateX = restPlate + 0.06 * k;
+        b.rel.exited = true;
+      }
+      this._setCharge(0, plateX, angleDeg);
+    } else if (b.recoilT >= 0) {
+      const restPlate = C.seat_m - R.plate_off;
+      const k = Math.max(0, 1 - b.recoilT / 0.22);
+      this._setCharge(0, restPlate + 0.06 * k, angleDeg);
+    } else {
+      this._setCharge(pull, null, angleDeg);
+    }
   }
 
   _placePouch(pose, dt, com = null) {
     if (!this.sling.visible) return;
     const b = this.beat;
-    const p0 = this.seat.sling.pouch;
+    const drawM = this.drawM("sling");
     let ang = this._aimNow.angleDeg;
-    let d = 0; // along the aim line from the pouch's rest point (negative: drawn back)
-    let lean = 0; // 0: the pouch under him; 1: at his back
-    if (pose && pose.launcher === "sling" && b.mode !== "release") {
+    let pullEff = 0;
+    let dOverride = null;
+    let sagScale = 1.0;
+    let leanOverride = null;
+    let whipAmp = 0;
+    let whipPhase = 0;
+    let bandSag = 0;
+
+    const live = Boolean(pose && pose.launcher === "sling" && b.mode !== "release");
+    if (live) {
       ang = pose.angleDeg;
-      d = -this.drawM("sling") * pose.pull;
-      lean = Math.min(1, pose.pull * 1.4);
+      pullEff = pose.pull;
+      const slack = Math.max(0, 1 - pullEff / 0.28);
+      bandSag = 0.028 * slack * slack;
+    } else if (b.mode === "release" && b.rel && b.rel.launcher === "sling") {
+      ang = b.rel.angleDeg;
+      const a = (ang * Math.PI) / 180;
+      const ux = Math.cos(a);
+      const uy = Math.sin(a);
+      if (!b.rel.exited) {
+        let dTrack = -b.rel.draw;
+        if (com) {
+          const s0 = seatPose(this.seat, "sling", ang, 0, drawM);
+          const [lx, ly] = this._launchWorld();
+          const dB = (com[0] - lx - s0.x) * ux + (com[1] - ly - s0.y) * uy;
+          dTrack = Math.max(-b.rel.draw, Math.min(0.03, Math.max(b.rel.lastD, dB)));
+          b.rel.lastD = dTrack;
+        } else {
+          dTrack = Math.min(0.03, -b.rel.draw + (b.rel.t / 0.08) * b.rel.draw);
+        }
+        dOverride = dTrack;
+        pullEff = Math.max(0, Math.min(1, -dTrack / Math.max(1e-4, drawM)));
+        sagScale = 0.35 + 0.65 * Math.min(1, pullEff * 1.5);
+        if (dTrack >= 0.015 || b.rel.t >= 0.20) {
+          b.rel.exited = true;
+          b.whipT = 0;
+          b.whipDraw = b.rel.draw;
+          b.whipAngle = ang;
+        }
+      }
+      if (b.rel.exited && b.whipT >= 0) {
+        b.whipT += dt;
+        const wt = b.whipT;
+        const dWhip = whipAt(wt + 0.045, b.whipDraw);
+        dOverride = dWhip;
+        pullEff = Math.max(0, Math.min(1, -dWhip / Math.max(1e-4, drawM)));
+        sagScale = 0.22;
+        leanOverride = 0.35 * Math.exp(-5 * wt);
+        whipAmp = 0.055 * Math.min(1, b.rel.pull * 1.2) * Math.exp(-6.5 * wt);
+        whipPhase = 34 * wt;
+        if (wt > BEATS.whipSettleS * 2.2) {
+          b.whipT = -1;
+          b.mode = "free";
+          b.rel = null;
+        }
+      }
     } else if (b.whipT >= 0) {
       b.whipT += dt;
-      ang = b.whipAngle;
-      d = whipAt(b.whipT, b.whipDraw);
-      // The pouch pushes him through its stroke: it never runs on ahead of him while he is still in it
-      // (his body leaves it at the rest point, then the band whips past and settles)
-      if (com && b.whipT < BEATS.whipSettleS) {
-        const s0 = seatPose(this.seat, "sling", ang, 0, this.drawM("sling"));
-        const [lx, ly] = this._launchWorld();
-        const r = (ang * Math.PI) / 180;
-        const dB = (com[0] - lx - s0.x) * Math.cos(r) + (com[1] - ly - s0.y) * Math.sin(r);
-        if (dB < 0) d = Math.min(d, Math.max(-b.whipDraw, dB));
-      }
-      lean = 0.5;
-      if (b.whipT > BEATS.whipSettleS * 2) b.whipT = -1;
+      ang = b.whipAngle ?? ang;
+      dOverride = whipAt(b.whipT + 0.045, b.whipDraw);
+      sagScale = 0.22;
+      leanOverride = 0.3 * Math.exp(-5 * b.whipT);
+      whipAmp = 0.045 * Math.exp(-6.5 * b.whipT);
+      whipPhase = 34 * b.whipT;
+      if (b.whipT > BEATS.whipSettleS * 2.2) b.whipT = -1;
     }
-    const a = (ang * Math.PI) / 180;
-    const ux = Math.cos(a);
-    const uy = Math.sin(a);
-    let px = p0[0] + ux * d;
-    let py = p0[1] + uy * d;
-    const seatClamp = (this.seat.com_h_m ?? SEAT.com_h_m) + (this.seat.clear_m ?? SEAT.clear_m) - this.seat.sling.sit_m;
-    py = Math.max(py, seatClamp);
-    // Behind him along the aim as the pull grows: the pouch cups his back
-    const nx = ux * lean;
-    const ny = (1 - lean) + uy * lean;
-    const nl = Math.hypot(nx, ny) || 1;
-    if (pose && pose.launcher === "sling" && b.mode !== "release") {
-      const cy = py + this.seat.sling.sit_m;
-      px = px - (nx / nl) * 0.16 * lean;
-      py = cy - (ny / nl) * 0.16;
+
+    const frame = slingRigFrame(this.seat, ang, pullEff, drawM, {
+      ...(dOverride != null ? { dOverride } : {}),
+      sagScale,
+      ...(leanOverride != null ? { leanOverride } : {}),
+    });
+    this._lastSlingFrame = frame;
+
+    const prm = frame.params;
+    const pKey = `${prm.cz.toFixed(4)}|${prm.cbot.toFixed(4)}|${prm.sag.toFixed(4)}`;
+    if (pKey !== this._pouchKey) {
+      this._pouchKey = pKey;
+      this._updatePouchGeometry(this.pouch.geometry, prm);
     }
-    const pz = SLING_FORK_Z * 0.35;
-    // The strain of a live pull from STRAIN.from on: the bands warm and tremble (not the pouch)
-    const live = pose && pose.launcher === "sling" && b.mode !== "release";
-    const strain = live ? Math.max(0, Math.min(1, (pose.pull - STRAIN.from) / (1 - STRAIN.from))) : 0;
+    this.pouch.position.set(frame.origin[0], frame.origin[1], 0);
+    this.pouch.rotation.set(0, 0, Math.atan2(frame.eu[1], frame.eu[0]));
+
+    const strain = live ? Math.max(0, Math.min(1, (pullEff - STRAIN.from) / (1 - STRAIN.from))) : 0;
+    this._lastBandStrain = strain;
     this.band.material.color.setHex(this._bandCol ?? LAUNCHER_TIER_COL[0]);
     if (strain > 0) this.band.material.color.lerp(this._hot || (this._hot = new THREE.Color(STRAIN.hot)), STRAIN.warmMax * strain);
-    this.pouch.position.set(px, py, pz);
-    this.pouch.rotation.set(0, 0, Math.atan2(ny / nl, nx / nl) - Math.PI / 2);
-    const tx = -(ny / nl) * 0.085; // the pouch's two ends (across his back or under him)
-    const ty = (nx / nl) * 0.085;
+
+    if (!this._strapRest) {
+      const restF = slingRigFrame(this.seat, 30, 0, drawM);
+      const t0 = restF.tips[0];
+      const l0 = restF.lugs[0];
+      this._strapRest = Math.hypot(t0[0] - l0[0], t0[1] - l0[1], t0[2] - l0[2]);
+    }
+
     for (let k = 0; k < 2; k++) {
-      const A = this._tmpA.copy(this.slingTips[k]);
-      const sg = this.slingTips[k].x < this.seat.sling.pouch[0] ? 1 : -1;
-      const B = this._tmpB.set(px + sg * tx, py + sg * ty, pz);
-      const m = this.straps[k];
-      m.position.copy(A).add(B).multiplyScalar(0.5);
-      const len = A.distanceTo(B);
-      // A band thins as it stretches (its volume kept): a full pull reads at a glance
-      const rest = this._strapRest || (this._strapRest = Math.hypot(this.slingTips[0].x - p0[0], this.slingTips[0].y - p0[1]));
-      let thick = Math.max(STRAIN.thinMin, Math.min(1.15, Math.sqrt(rest / Math.max(0.01, len))));
+      const tip = frame.tips[k];
+      const lug = frame.lugs[k];
+      this._strapEndpoints[k][0] = tip;
+      this._strapEndpoints[k][1] = lug;
+      const len = Math.hypot(lug[0] - tip[0], lug[1] - tip[1], lug[2] - tip[2]);
+      let scale = Math.max(STRAIN.thinMin, Math.min(1.12, Math.sqrt(this._strapRest / Math.max(0.05, len))));
+      let trembleM = 0;
       if (strain > 0) {
         const w = Math.sin(2 * Math.PI * STRAIN.hz * this._strainT + 1.7 * k);
-        thick *= 1 + 0.08 * strain * w;
-        // A tremble across the band (its middle moves; its ends stay on the tip and the pouch)
-        const dx = B.x - A.x;
-        const dy = B.y - A.y;
-        const dl = Math.hypot(dx, dy) || 1;
-        const j = STRAIN.trembleM * strain * Math.sin(2 * Math.PI * STRAIN.hz * 1.3 * this._strainT + 0.9 * k);
-        m.position.x += (-dy / dl) * j;
-        m.position.y += (dx / dl) * j;
+        scale *= 1 + 0.07 * strain * w;
+        trembleM = STRAIN.trembleM * strain * Math.sin(2 * Math.PI * STRAIN.hz * 1.3 * this._strainT + 0.9 * k);
       }
-      m.scale.set(Math.max(0.01, len), thick, thick);
-      m.quaternion.setFromUnitVectors(this._xAxis, B.sub(A).normalize());
+      const pts = bandCurvePoints(tip, lug, {
+        nSegs: BAND_SEGS,
+        sagM: bandSag,
+        trembleM,
+        whipAmp,
+        whipPhase: whipPhase + 0.8 * k,
+      });
+      this._updateBandGeometry(this.straps[k].geometry, pts, 0.019 * scale, 0.011 * scale);
     }
   }
 

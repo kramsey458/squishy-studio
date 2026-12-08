@@ -166,6 +166,56 @@ class Seat:
         win = np.zeros_like(d)
         win[y0:y1, x0:x1] = True
         d &= win
+        # Reject scattered 1-2 px swaying grass/foliage diffs (range_look wind) so only Boop's solid body remains.
+        # Our 3D near sling band passes in front of Boop's torso, splitting his head and lower body into two
+        # nearby solid blobs (~6 px apart), so keep the largest blob plus any solid >=60 px blob within 24 px.
+        if d.any():
+            p = np.pad(d.astype(np.uint8), 1)
+            nbr = (p[:-2, :-2] + p[:-2, 1:-1] + p[:-2, 2:]
+                   + p[1:-1, :-2] + p[1:-1, 1:-1] + p[1:-1, 2:]
+                   + p[2:, :-2] + p[2:, 1:-1] + p[2:, 2:])
+            solid = d & (nbr >= 5)
+            if int(solid.sum()) >= MIN_PIXELS:
+                sy, sx = np.nonzero(solid)
+                pts = set(zip(sy.tolist(), sx.tolist()))
+                comps: list[list[tuple[int, int]]] = []
+                while pts:
+                    seed = pts.pop()
+                    comp = [seed]
+                    stack = [seed]
+                    while stack:
+                        cy0, cx0 = stack.pop()
+                        for dy in (-1, 0, 1):
+                            for dx in (-1, 0, 1):
+                                nb = (cy0 + dy, cx0 + dx)
+                                if nb in pts:
+                                    pts.remove(nb)
+                                    comp.append(nb)
+                                    stack.append(nb)
+                    comps.append(comp)
+                comps.sort(key=len, reverse=True)
+                main = comps[0]
+                my0 = min(q[0] for q in main)
+                my1 = max(q[0] for q in main)
+                mx0 = min(q[1] for q in main)
+                mx1 = max(q[1] for q in main)
+                kept = list(main)
+                pad_px = 24
+                for comp in comps[1:]:
+                    if len(comp) < 60:
+                        continue
+                    cy0 = min(q[0] for q in comp)
+                    cy1 = max(q[0] for q in comp)
+                    cx0 = min(q[1] for q in comp)
+                    cx1 = max(q[1] for q in comp)
+                    if cx1 >= mx0 - pad_px and cx0 <= mx1 + pad_px and cy1 >= my0 - pad_px and cy0 <= my1 + pad_px:
+                        kept.extend(comp)
+                        my0, my1 = min(my0, cy0), max(my1, cy1)
+                        mx0, mx1 = min(mx0, cx0), max(mx1, cx1)
+                if len(kept) >= MIN_PIXELS:
+                    d = np.zeros_like(d)
+                    by, bx = zip(*kept)
+                    d[np.array(by), np.array(bx)] = True
         ys, xs = np.nonzero(d)
         n = int(len(xs))
         if n < MIN_PIXELS:
@@ -187,7 +237,7 @@ class Seat:
 
     @staticmethod
     def band_share(img: np.ndarray, a: dict[str, float], b: dict[str, float]) -> float:
-        """The share of a strap's drawn line (from its end at the fork tip to its end at the pouch) that is band-coloured (red, tier 0)."""
+        """The share of a 3D band's unoccluded drawn line (from fork tip to pouch lug) that is band-coloured (red, tier 0)."""
         h, w, _ = img.shape
         hits = 0
         seen = 0
@@ -197,21 +247,24 @@ class Seat:
             y = int(round(a["y"] + (b["y"] - a["y"]) * t))
             if not (0 <= x < w and 0 <= y < h):
                 continue
-            best = 0
-            for dy in (-1, 0, 1):
-                for dx in (-1, 0, 1):
+            hit = False
+            occluded = False
+            for dy in (-2, -1, 0, 1, 2):
+                for dx in (-2, -1, 0, 1, 2):
                     yy, xx = min(h - 1, max(0, y + dy)), min(w - 1, max(0, x + dx))
                     r, g, bl = (int(v) for v in img[yy, xx])
+                    if r - max(g, bl) > 38:
+                        hit = True
+                        break
                     if min(r, g, bl) > 200 or max(r, g, bl) < 70:
-                        best = max(best, -1)  # the aim's white arrow or its dark rim over the band
-                        continue
-                    if r - max(g, bl) > 45:
-                        best = 1
-            if best == -1:
+                        occluded = True  # the aim's solid white arrow or its dark rim over the band
+                if hit:
+                    break
+            if not hit and occluded:
                 continue
             seen += 1
-            hits += 1 if best == 1 else 0
-        return hits / seen if seen else 0.0
+            hits += 1 if hit else 0
+        return hits / seen if seen >= 10 else 0.0
 
     def run_launcher(self, launcher: str) -> dict[str, Any]:
         s = self.st()
@@ -220,7 +273,8 @@ class Seat:
         drag_full = float(sp.get("dragPx") or full)  # the drag of a full pull
         ls = self.pg.evaluate("() => window.__squishyRange.launcherScreen()")
         seat_px = sp["boop"]  # where the page's logic puts him (a cross-check only: the pixels decide)
-        window = (float(ls["pouch"]["x"]), float(ls["pouch"]["y"]), 3.5 * full + 220.0)
+        anchor = ls["pouch"] if launcher == "sling" else ls["plate"]
+        window = (float(anchor["x"]), float(anchor["y"]), 3.5 * full + 220.0)
         row: dict[str, Any] = {"launcher": launcher, "full_px": round(full, 1), "drag_px": round(drag_full, 1), "checks": {}}
         rest = self.measure(f"{launcher}_rest", window)
         ok_found = rest["found"]
@@ -232,7 +286,8 @@ class Seat:
         W = rest["x1"] - rest["x0"]
         if launcher == "sling":
             P = ls["pouch"]
-            on = rest["x0"] - 0.1 * W <= P["x"] <= rest["x1"] + 0.1 * W and rest["y0"] + 0.35 * H <= P["y"] <= rest["y1"] + 0.25 * H
+            # The 3D curved leather cradle cups behind Boop's spine/pelvis (x0) and under his lower torso/seat
+            on = rest["x0"] - 0.25 * W <= P["x"] <= rest["x1"] + 0.1 * W and rest["y0"] + 0.35 * H <= P["y"] <= rest["y1"] + 0.25 * H
         else:
             P = ls["plate"]
             g = 0.35 * max(W, H)
