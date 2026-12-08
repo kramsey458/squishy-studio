@@ -42,6 +42,15 @@ CASES = [
     (5, None, "cannon", 0.8, 5.0),
     (5, None, "cannon", 0.85, 5.0),
     (5, None, "cannon", 0.9, 5.0),
+    # Proof 2's own flights, each with the kit that proof 2 gives it (tests/e2e/range_page_proof.py).
+    # Its stage 6 clear (above: Spring Cannon 3, 0.9 at 5 deg) shook the view in y on the page
+    # (2026-12-07): at each barrier break Boop's drawn place held for two frames, then jumped.
+    (0, {}, "sling", 0.45, 20.0),
+    (0, {}, "sling", 0.5, 0.0),
+    (0, {}, "sling", 0.5, 40.0),
+    (2, {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 1}, "cannon", 0.8, 20.0),
+    (3, {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 2, "chestpad": 0}, "cannon", 0.9, 12.0),
+    (1, {"helmet": 1}, "sling", 1.0, 65.0),
 ]
 
 
@@ -66,7 +75,7 @@ def main() -> int:
     for i, kit, launcher, pull, ang in CASES:
         row = rl.LEVELS[i]
         k = dict(row["tests"]["kit"]) if kit is None else dict(kit)
-        if launcher == "cannon":
+        if launcher == "cannon" and kit is None:  # the best cannon; a kit given here is kept as it is
             k["cannon"] = 3
         rig.stage(i, k)
         rw = rig.rw

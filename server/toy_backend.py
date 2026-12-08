@@ -5778,6 +5778,8 @@ class ToyBackend(PhysicsBackend):
         return self._range.hello()
 
     def range_scene(self) -> dict[str, Any]:
+        if getattr(self, "_asset", None) is not None:
+            self._range.bind_asset(self._asset)  # a HELLO before the load had no part map: SCENE carries it
         return self._range.scene()
 
     def get_scene_state(self) -> BackendSceneState:
