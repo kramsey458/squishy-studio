@@ -5,7 +5,9 @@
  * physical materials, the hero reserve). Each colour is a triad (shade, base, lit): the shade
  * leans to the sky, the lit tone to the sun, never to grey. The physical materials keep their own
  * base colour in every stage, so that a wall reads as brick at a glance. Strong colour belongs to
- * Boop, the goal and the bounce pads.
+ * Boop, the goal and the bounce pads: each goal carries the signal paint (``signal``) and nothing
+ * else does. The guide marks (the aim arrow, the ghost, the "Back to Boop" control) are chalk on
+ * ink (``MARKS``).
  *
  * Colours are sRGB hex. A sun direction points from the scene to the sun: the camera looks along
  * -z, so a positive z is a sun in front of the scene (on the camera's side).
@@ -40,7 +42,12 @@ export const MATERIALS = Object.freeze({
   enamel: { shade: 0x1d3a4a, base: 0x2f6076, lit: 0x7fb1c2, rough: 0.34, metal: 0.25 }, // the cannon's painted barrel
   cream: { shade: 0x9a917c, base: 0xe4dcc6, lit: 0xfbf6e6, rough: 0.6, metal: 0 }, // painted poles, trims
   oxide: { shade: 0x5e2a20, base: 0x9c4a36, lit: 0xcf8566, rough: 0.7, metal: 0 }, // red-oxide paint: bands, barn
+  signal: { shade: 0x8a2412, base: 0xd9431f, lit: 0xff9468, rough: 0.42, metal: 0.1 }, // the goal's paint: hero reserve
+  cane: { shade: 0x5f5a40, base: 0x9a9370, lit: 0xc8c09a, rough: 0.7, metal: 0 }, // the height canes: quiet
 });
+
+/** The guide marks: one light and one dark, warm as the grade's light and its deepest shade. */
+export const MARKS = Object.freeze({ chalk: 0xfff4dc, ink: 0x2b211c });
 
 /**
  * The six places. ``sun``: [azimuth, elevation] (deg) and its colour and strength; ``sky``: zenith,
