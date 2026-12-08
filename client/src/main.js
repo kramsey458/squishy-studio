@@ -822,9 +822,10 @@ connection.connect();
 let debugTick = 0;
 function animate(nowMs) {
   requestAnimationFrame(animate);
-  const frame = state.sampleFrame(nowMs);
+  const replaying = rangeMode.isReplaying();
+  const frame = replaying ? rangeMode.replayFrame(nowMs) : state.sampleFrame(nowMs);
   if (frame) {
-    inputCtrl.observeFrame(frame, nowMs);
+    if (!replaying) inputCtrl.observeFrame(frame, nowMs);
 
     // Rebuild C6 vocal anatomy & Paper 15 barycentric modal surface before studioScene.updateFromFrame clears state.topoDirty
     if (state.topoDirty && state.nTris > 0) {

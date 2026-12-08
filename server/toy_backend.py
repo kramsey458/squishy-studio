@@ -62,6 +62,7 @@ from .prop_throw import (
     launch_speed,
     prop_scale_for_room,
 )
+from .range_hit import pack_range_slabs_ext
 from .range_hurt import pack_detached_limbs_ext
 from .range_world import (
     BODY_SPEED_MAX_MPS,
@@ -4009,7 +4010,8 @@ class ToyBackend(PhysicsBackend):
             is_last_sub = sub_i == (n_sub - 1)
 
             # 1. Advance non-held dynamic props
-            self._step_props(dt, grav, force_scale, impact_acc)
+            if self._props:
+                self._step_props(dt, grav, force_scale, impact_acc)
 
             # 2. Advance each soft body (clustered shape matching + room/prop contacts)
             for body in self._bodies:
@@ -4043,6 +4045,16 @@ class ToyBackend(PhysicsBackend):
                         self._range.pieces.space if self._range.on else None,
                         self._range.objects if self._range.on else None,
                     )
+
+            # 2c. Advance live physical Range barrier slabs (zero cost when no barrier broke)
+            if self._range.on and self._range.slabs.slabs and not seated_idle:
+                self._range.slabs.step(
+                    dt,
+                    grav,
+                    self._room_min,
+                    self._room_max,
+                    self._range.pieces.space,
+                )
 
             # 3. Soft-body to soft-body cluster separation when 2nd body is active
             if len(self._bodies) >= 2:
@@ -4325,7 +4337,12 @@ class ToyBackend(PhysicsBackend):
             dl for b in self._bodies if b.hurt is not None and b.hurt.detached for dl in b.hurt.detached.values()
         ]
         ext_limbs = pack_detached_limbs_ext(all_detached) if all_detached else None
-        snap_exts = [ext_limbs] if ext_limbs is not None else []
+        ext_slabs = pack_range_slabs_ext(self._range.slabs.slabs) if (self._range.on and self._range.slabs.slabs) else None
+        snap_exts = []
+        if ext_limbs is not None:
+            snap_exts.append(ext_limbs)
+        if ext_slabs is not None:
+            snap_exts.append(ext_slabs)
 
         return TickOutput(
             topo_epoch=self._topo_epoch,
@@ -4770,7 +4787,8 @@ class ToyBackend(PhysicsBackend):
                         )
 
         # 1b. Fans placed with the room builder (server/room_build.py)
-        self._build.space.air_body(self, body, asset, dt, force_scale)
+        if self._build.space._active:
+            self._build.space.air_body(self, body, asset, dt, force_scale)
         self._range.air_body(self, body, asset, dt, force_scale)  # the Range rig's pieces keep the start too
         if v_pre_ext is not None and not np.array_equal(vel, v_pre_ext):
             ext_force_active = True
@@ -4988,11 +5006,14 @@ class ToyBackend(PhysicsBackend):
             else 0.0
         )
         v_cur = centers[asset.bone_c] - centers[asset.bone_p]  # (9, 3)
-        l_cur = np.maximum(np.float32(1e-4), np.sqrt(np.einsum("ij,ij->i", v_cur, v_cur)))
+        l_cur = np.maximum(
+            np.float32(1e-4),
+            np.sqrt(v_cur[:, 0] * v_cur[:, 0] + v_cur[:, 1] * v_cur[:, 1] + v_cur[:, 2] * v_cur[:, 2]),
+        )
         l_target = asset.bone_l_rest * np.float32(1.0 - 0.24 * curl_flex)
         d_len = v_cur * (l_target / l_cur - np.float32(1.0))[:, None]
         R_mid = np.float32(0.5) * (R[asset.bone_p] + R[asset.bone_c])
-        d_ang = np.einsum("bij,bj->bi", R_mid, asset.bone_d_rest) - v_cur
+        d_ang = (R_mid @ asset.bone_d_rest[:, :, None])[:, :, 0] - v_cur
         corr = (
             d_len * np.float32(params["joint_len"])
             + d_ang * np.float32(params["joint_ang"] * (1.0 - 0.85 * curl_flex))
@@ -5064,7 +5085,10 @@ class ToyBackend(PhysicsBackend):
         # ONE single fused BLAS SGEMM computes part clusters + global cluster blend simultaneously!
         # Far from the origin (Range > 64 m), shift x by x_shift before the SGEMM so float32
         # weights summing to ~1 never multiply large x coordinates (1 km+) and inject sub-mm noise.
-        goal_rhs = np.empty((4 * n_p + 4, 3), dtype=np.float32)
+        goal_rhs = getattr(self, "_goal_rhs_buf", None)
+        if goal_rhs is None or goal_rhs.shape[0] != 4 * n_p + 4:
+            goal_rhs = np.empty((4 * n_p + 4, 3), dtype=np.float32)
+            self._goal_rhs_buf = goal_rhs
         if x_shift is not None:
             goal_rhs[:n_p] = c_goal - x_shift[None, :]
             goal_rhs[4 * n_p] = centers[n_p] - x_shift
@@ -5073,7 +5097,11 @@ class ToyBackend(PhysicsBackend):
             goal_rhs[4 * n_p] = centers[n_p]
         goal_rhs[n_p : 4 * n_p] = M[:n_p].transpose(0, 2, 1).reshape(3 * n_p, 3)
         goal_rhs[4 * n_p + 1 :] = M[n_p].T
-        goal = W_fused_use @ goal_rhs
+        goal = getattr(self, "_goal_buf", None)
+        if goal is None or goal.shape != pos.shape:
+            goal = np.empty_like(pos)
+            self._goal_buf = goal
+        np.matmul(W_fused_use, goal_rhs, out=goal)
         if pin_cluster_w is not None and not grabbed:
             # Attenuate whole-body global rest-pose pull on nailed part clusters so pulled limbs
             # keep their full local 3D shape at the nail instead of snapping back toward the torso.
@@ -5360,12 +5388,20 @@ class ToyBackend(PhysicsBackend):
             pos += d_smooth
             err -= d_smooth
         err2_cached: np.ndarray | None = None
+        need_err2 = (
+            compute_strain
+            or (self._range.on and body.body_id == 0 and self._range.phase == "flight")
+            or hurt is not None
+            or (not has_vattr_mod and not (err_max < 0.045 and (float(omega0 * omega0 * force_scale * reflex_stiff_mul) * dt * dt) <= 0.16))
+        )
+        if need_err2:
+            err2_cached = err[:, 0] * err[:, 0] + err[:, 1] * err[:, 1] + err[:, 2] * err[:, 2]
         if compute_strain:
             # Elastic potential energy of the clustered solver (J) once per tick (board issue 19)
-            err2_cached = np.einsum("ij,ij->i", err, err)
+            assert err2_cached is not None
             body.strain_energy = float(0.5 * (omega0 * omega0) * float(np.dot(asset.vert_mass, err2_cached)))
         if self._range.on:  # the crush of each part (server/range_world.py, "The measures of the body")
-            self._range.strain_sample(body, err, omega0)
+            self._range.strain_sample(body, err, omega0, err2=err2_cached)
         if hurt is not None:
             k_base = float(omega0 * omega0 * force_scale * reflex_stiff_mul)
             err2 = err2_cached if err2_cached is not None else np.einsum("ij,ij->i", err, err)
@@ -5405,7 +5441,8 @@ class ToyBackend(PhysicsBackend):
             # Fast-path linear symplectic step when all displacements are moderate (< 4.5 cm):
             # skips err2 einsum & h_mul allocation completely!
             if err_max < 0.045 and (k_base * dt * dt) <= 0.16:
-                vel += err * np.float32(k_base * dt)
+                err *= np.float32(k_base * dt)
+                vel += err
             else:
                 err2 = err2_cached if err2_cached is not None else np.einsum("ij,ij->i", err, err)
                 inv_r2 = np.float32(1.0 / (0.085 * 0.085))
@@ -5466,7 +5503,12 @@ class ToyBackend(PhysicsBackend):
                 dtype=np.float32,
             )
             np.subtract(pos, centers[n_p][None, :], out=err)
-            vel += err @ skew_T_s
+            tmp3 = getattr(self, "_tmp3_buf", None)
+            if tmp3 is None or tmp3.shape != pos.shape:
+                tmp3 = np.empty_like(pos)
+                self._tmp3_buf = tmp3
+            np.matmul(err, skew_T_s, out=tmp3)
+            vel += tmp3
 
         # The one safety limit on a vertex speed (server/limits.py; was 1.4 x 15 = 21 m/s, a felt cap).
         # The Range keeps its own measured limit (server/range_world.py). The zero-alloc min/max
@@ -5486,7 +5528,12 @@ class ToyBackend(PhysicsBackend):
         self._range.internal_end(body, vel, v_mark)
         # Symplectic position advance
         pos_before_pin = pos.copy() if surviving_nails else None
-        pos += vel * dt32
+        tmp_p = getattr(self, "_tmp3_buf", None)
+        if tmp_p is None or tmp_p.shape != pos.shape:
+            tmp_p = np.empty_like(pos)
+            self._tmp3_buf = tmp_p
+        np.multiply(vel, dt32, out=tmp_p)
+        pos += tmp_p
         self._range.contacts_begin(body, vel)  # the contact impulse on each part (server/range_world.py)
 
         # Post-step XPBD nail constraint projection: derives velocity directly from actual
@@ -5523,11 +5570,12 @@ class ToyBackend(PhysicsBackend):
         reach = 0.95 if (grabbed or self._pins) else 0.58
         glue_updated = False
 
+        range_on = self._range.on
         room_planes = (
             (0, 1, float(r_min[1]), 1.0, cy_b - reach < r_min[1]),
-            (1, 1, float(r_max[1]), -1.0, cy_b + reach > r_max[1]),
+            (1, 1, float(r_max[1]), -1.0, (not range_on) and (cy_b + reach > r_max[1])),
             (2, 0, float(r_min[0]), 1.0, cx_b - reach < r_min[0]),
-            (3, 0, float(r_max[0]), -1.0, cx_b + reach > r_max[0]),
+            (3, 0, float(r_max[0]), -1.0, (not range_on) and (cx_b + reach > r_max[0])),
             (4, 2, float(r_min[2]), 1.0, cz_b - reach < r_min[2]),
             (5, 2, float(r_max[2]), -1.0, cz_b + reach > r_max[2]),
         )
@@ -5651,11 +5699,12 @@ class ToyBackend(PhysicsBackend):
             )
             contact_pairs += cp_r
             touching_support = touching_support or sup_r
-        cp_b, sup_b = self._build.space.collide_body(
-            self, body, asset, dt, impact_acc, params, grabbed, up_vec, centers[n_p], v_lim
-        )
-        contact_pairs += cp_b
-        touching_support = touching_support or sup_b
+        if self._build.space._active or self._build.space._catches:
+            cp_b, sup_b = self._build.space.collide_body(
+                self, body, asset, dt, impact_acc, params, grabbed, up_vec, centers[n_p], v_lim
+            )
+            contact_pairs += cp_b
+            touching_support = touching_support or sup_b
         if self._range.on:
             self._range.contacts_end(body, vel)  # the contact impulse on each part (server/range_world.py)
 
@@ -5684,39 +5733,38 @@ class ToyBackend(PhysicsBackend):
         body.core_speed = float(np.linalg.norm(core_vel))
         # Quiet rest velocity deadband: settles tiny idle floor micro-jitter only when truly idle,
         # never while any outside force, fan, prop, input, contact change, or grab is present.
-        m_b = body.mood
-        recent_input = (sim_time - self._last_external_action_time) < REST_DEADBAND_HOLD_S
-        contact_changed = abs(contact_pairs - body.prev_contact_pairs) > 8
-        vmax_now = float(np.max(np.abs(vel)))
-        woke_up = (
-            body.rest_sleep_s >= REST_DEADBAND_HOLD_S
-            and vmax_now > body.sleep_vmax + REST_WAKE_JUMP
-        )
-        v_cap = 0.030 if self._range.on else REST_DEADBAND_SPEED
-        core_cap = 0.008 if self._range.on else 0.005
-        quiet_rest = (
-            touching_support
-            and (not grabbed)
-            and (not self._pins)
-            and (not self._emitters)
-            and (not ext_force_active)
-            and (not prop_hit_any)
-            and (not recent_input)
-            and (not contact_changed)
-            and (not woke_up)
-            and body.core_speed < core_cap
-            and vmax_now < v_cap
-            and err_max < 0.012
-            and body.dazed_timer <= 0.0
-            and m_b.stun_timer <= 0.0
-            and m_b.reflex_mode == "idle"
-            and m_b.scramble_level <= 0.005
-            and m_b.cower_level <= 0.005
-            and m_b.curl_level <= 0.005
-            and m_b.brace_level <= 0.005
-            and m_b.lean_level <= 0.005
-            and (not self._range.on or self._range._piston is None)
-        )
+        if touching_support:
+            m_b = body.mood
+            recent_input = (sim_time - self._last_external_action_time) < REST_DEADBAND_HOLD_S
+            contact_changed = abs(contact_pairs - body.prev_contact_pairs) > 8
+            v_cap = 0.030 if self._range.on else REST_DEADBAND_SPEED
+            core_cap = 0.008 if self._range.on else 0.005
+            if body.core_speed < core_cap and (not grabbed) and (not self._pins) and (not self._emitters) and (not ext_force_active) and (not prop_hit_any) and (not recent_input) and (not contact_changed):
+                vmax_now = float(np.max(np.abs(vel)))
+            else:
+                vmax_now = v_cap + 1.0
+            woke_up = (
+                body.rest_sleep_s >= REST_DEADBAND_HOLD_S
+                and vmax_now > body.sleep_vmax + REST_WAKE_JUMP
+            )
+            quiet_rest = (
+                (not woke_up)
+                and body.core_speed < core_cap
+                and vmax_now < v_cap
+                and err_max < 0.012
+                and body.dazed_timer <= 0.0
+                and m_b.stun_timer <= 0.0
+                and m_b.reflex_mode == "idle"
+                and m_b.scramble_level <= 0.005
+                and m_b.cower_level <= 0.005
+                and m_b.curl_level <= 0.005
+                and m_b.brace_level <= 0.005
+                and m_b.lean_level <= 0.005
+                and (not self._range.on or self._range._piston is None)
+            )
+        else:
+            vmax_now = 0.0
+            quiet_rest = False
         if quiet_rest:
             body.rest_sleep_s = min(1.0, body.rest_sleep_s + dt)
             if body.rest_sleep_s >= REST_DEADBAND_HOLD_S:

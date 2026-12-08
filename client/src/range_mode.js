@@ -37,6 +37,7 @@ import { mountMoneyPill, mountMotes, mountSideLog } from "./range_money.js";
 import { RangeView } from "./range_view.js";
 import { FlightTopBar } from "./range_flight_ui.js";
 import { RangeSound } from "./range_sound.js";
+import { RangeReplay } from "./range_replay.js";
 import { LookPan, PAN_TAB, createPanTabs, planEdges } from "./range_pan.js";
 import { createAimGauge } from "./range_gauge.js";
 import { createShop, SHOP, shopModel } from "./range_shop.js";
@@ -220,6 +221,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const settle = new RestSettle(); // a long course: the view settles on Boop after the run
   const plan = new PlanView(); // the planning view before a launch (only the player moves it)
   const look = new LookPan(); // the look after the run (range_pan.js; only the player moves it)
+  const replay = new RangeReplay(); // KeyV deterministic half-speed still-camera replay
   const sound = new RangeSound(audio);
   const contactGate = new RangeContactGate(); // Boop's contact sounds on the Range (RANGE_SOUND)
   const runEndListeners = new Set();
@@ -240,6 +242,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     kit: null,
     broken: [],
     met: [],
+    damage: {},
     bestGoal: {},
     lastRun: null,
     lastRunId: -1,
@@ -707,6 +710,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         fade.hidden = true;
       } else fade.style.opacity = String(1 - k);
     }
+    if (replay.active) {
+      // Half-speed replay keeps the camera completely still (zero tracking, zoom, or shake)
+      if (replay.cameraLock) cam.cut(replay.cameraLock);
+      return;
+    }
     if (s.phase === "flight" || s.phase === "tally") {
       // The flight keeps the width that the player chose (the release does not change the scale)
       const home0 = homeNow(f);
@@ -860,6 +868,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.kit = r.kit || s.kit;
     s.broken = r.broken || [];
     s.met = r.met || [];
+    s.damage = r.damage && typeof r.damage === "object" ? r.damage : {};
     s.runHurt = Boolean(r.run?.hurt);
     s.bestGoal = r.best_goal || {};
     if (r.surf_part) view.setSurfParts(r.surf_part); // the HELLO came before the server had loaded Boop
@@ -882,6 +891,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       view.setOn(s.on);
       setOverride(s.on);
       if (!s.on) {
+        replay.clear();
         s.intro = null;
         fade.hidden = true;
         s.aim = null;
@@ -894,6 +904,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       plan.clear();
     }
     if (newLevel) {
+      replay.clear();
       const row = levelRow();
       if (row) {
         view.setLevel(row, s.rigX, rigY());
@@ -931,6 +942,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       }
     }
     if (s.phase === "room" && prevPhase !== "room") {
+      if (replay.active) stopReplay(false);
       // Again, a new stage, or the Range on: a fresh rig and the gear of the kit now. The camera cuts
       // back to the launcher under a short cross-fade (never a scroll back), with Boop in the seat
       const again = !newLevel && (prevPhase === "flight" || prevPhase === "tally");
@@ -966,6 +978,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       view.setLauncherTiers(launcherLevels());
     }
     if (s.phase === "flight" && prevPhase !== "flight") {
+      replay.beginRun();
       look.reset();
       view.setGhost(null);
       view.clearLoads();
@@ -985,6 +998,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (s.phase !== "flight" && s.hold) s.hold = false;
     // A barrier breaks once, from the SCENE or the hit event, whichever comes first
     for (const it of view.setGoals(stageBest(), s.broken, s.met, s.vel)) sound.breakBarrier(it.mat);
+    view.setDamage(s.damage);
+    if (s.phase === "tally" && prevPhase === "flight" && replay.recording) {
+      replay.freeze();
+    }
     if (r.last_run && r.last_run.id !== s.lastRunId) {
       s.lastRunId = r.last_run.id;
       s.lastRun = r.last_run;
@@ -1044,10 +1061,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     return k > 0 ? [sx / k, sy / k] : null;
   }
 
-  const origEvent = state.onEvent;
-  state.onEvent = (ev, snap) => {
-    origEvent?.(ev, snap);
-    if (ev.type !== EVENT_TYPE.RANGE || !s.on) return;
+  function dispatchRangeEvent(ev, isReplay = false) {
     view.look?.event(ev); // the look draws the injury from the same events
     const v = Array.isArray(ev.vec) ? ev.vec : [0, 0, 0];
     if (ev.a === EV.START) {
@@ -1076,11 +1090,20 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const share = Number(ev.magnitude) || 0;
       view.setLoad(part, share);
       const now = performance.now() / 1000;
-      if (sparks(share, partHasGear(part)) && now - s.lastSpark[part] > 0.15) {
+      if (!isReplay && sparks(share, partHasGear(part)) && now - s.lastSpark[part] > 0.15) {
         s.lastSpark[part] = now;
         view.sparkAt(part);
       }
     }
+  }
+
+  const origEvent = state.onEvent;
+  state.onEvent = (ev, snap) => {
+    origEvent?.(ev, snap);
+    if (ev.type !== EVENT_TYPE.RANGE || !s.on) return;
+    if (replay.recording) replay.pushEvent(ev);
+    if (replay.active) return;
+    dispatchRangeEvent(ev, false);
   };
 
   // ---- The pay -----------------------------------------------------------------
@@ -1158,6 +1181,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       levelsOpen: s.levelsOpen,
       levelCount: levelCount(),
       materialsOpen: s.level + 1 >= Number(s.hello?.material_from || 5),
+      worn: s.kit?.tiers || null,
+      isCourse: Boolean(s.course),
     });
   }
 
@@ -1203,7 +1228,35 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     nextBtn.className = `rg-btn${m.primary === "next" ? " primary" : ""}`;
   }
 
+  function startReplay() {
+    if (!s.on || !replay.hasClip()) return false;
+    if (replay.active) stopReplay(false);
+    const liveMeta = { broken: s.broken.slice(), met: s.met.slice(), damage: { ...s.damage }, cardWasOpen: !card.hidden };
+    if (!replay.start(performance.now(), cam.frame, liveMeta)) return false;
+    showCard(false);
+    view.clearFx();
+    view.look?.post?.clear?.();
+    view.look?.hurt?.reset?.();
+    const first = replay.clip[0];
+    view.restoreBarriers(first.broken, first.met, first.damage);
+    s.replaySample = null;
+    return true;
+  }
+
+  function stopReplay(restoreCard = true) {
+    if (!replay.active) return;
+    const saved = replay.stop();
+    s.replaySample = null;
+    view.look?.post?.clear?.();
+    if (saved) {
+      view.restoreBarriers(saved.broken, saved.met, saved.damage);
+      if (restoreCard && s.on && s.phase === "tally" && s.lastRun) showCard(true);
+    }
+  }
+
   function again() {
+    if (replay.active) stopReplay(false);
+    view.look?.post?.clear?.();
     showCard(false);
     send({ cmd: "range_again" });
   }
@@ -1505,7 +1558,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (resetServer && s.phase === "room") sendAim(s.launcher, s.restAngle, 0, true);
   }
 
-  function fire(pull, angleDeg) {
+  function fire(pull, angleDeg, hold = false) {
     s.testAim = null;
     // A launch before the view is back (a quick drag from a planning view): the camera cuts to the
     // play view under the short cross-fade, as Again does (never a fast scroll back)
@@ -1528,7 +1581,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     view.setRestAngle(angleDeg);
     sound.launch(s.launcher, pull);
     s.fired = { pull, angleDeg, launcher: s.launcher, speed: pull * powerNow() };
-    return send({ cmd: "range_launch", dir: [Math.cos(a), Math.sin(a)], pull, launcher: s.launcher });
+    return send({ cmd: "range_launch", dir: [Math.cos(a), Math.sin(a)], pull, launcher: s.launcher, ...(hold ? { hold: true } : {}) });
   }
 
   function onCanvas(ev) {
@@ -1727,7 +1780,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         return;
       }
       const pan = Boolean(PAN_KEYS[code]) && (s.phase === "room" || s.phase === "tally") && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
-      const mine = pan || ["Space", "Enter", "KeyR", "Tab", "Digit1", "Digit2", "Escape"].includes(code);
+      const mine = pan || ["Space", "Enter", "KeyR", "KeyV", "Tab", "Digit1", "Digit2", "Escape"].includes(code);
       if (!mine) return;
       ev.preventDefault();
       ev.stopPropagation();
@@ -1744,13 +1797,18 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         return;
       }
       if (code === "Escape") {
-        if (s.aim) cancelAim();
+        if (replay.active) stopReplay(true);
+        else if (s.aim) cancelAim();
         else drawer.hidden = true;
         return;
       }
       if (code === "Digit1") return pickLauncher("sling");
       if (code === "Digit2") return pickLauncher("cannon");
-      if (code === "KeyR" && (s.phase === "flight" || s.phase === "tally")) {
+      if (code === "KeyV" && (s.phase === "tally" || replay.hasClip())) {
+        startReplay();
+        return;
+      }
+      if (code === "KeyR" && (s.phase === "flight" || s.phase === "tally" || replay.active)) {
         if (s.keyHold) s.keyHold = false;
         if (s.hold) setHold(false);
         again();
@@ -1839,6 +1897,29 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const dt = Math.min(0.1, real);
     s.lastMs = nowMs;
     if (!s.on) return;
+    if (replay.active && s.replaySample) {
+      const rs = s.replaySample;
+      const meta = rs.meta;
+      s.com = meta.com.slice();
+      s.vel = meta.vel.slice();
+      view.restoreBarriers(meta.broken, meta.met, meta.damage);
+      for (let i = 0; i < rs.events.length; i++) dispatchRangeEvent(rs.events[i], true);
+      updateCamera(nowMs, Math.min(TRACK.maxDtS, real));
+      view.holdBoop = false;
+      view.setFrame(cam.cx, cam.w, cam.h, FOV);
+      view.update(rs.simDt, meta.pos, meta.com, true, cam.cx, {
+        vel: meta.vel,
+        hold: meta.hold,
+        glide: meta.glide,
+        inFlight: meta.inFlight,
+        detachedLimbs: meta.detachedLimbs,
+        slabs: meta.slabs,
+      });
+      scene._applyCamera();
+      if (s.sampling) sample(nowMs);
+      if (rs.finished) stopReplay(true);
+      return;
+    }
     trackCom(dt);
     updateCamera(nowMs, Math.min(TRACK.maxDtS, real)); // the camera on real time (a slow page too)
     // The aim's arrow keeps its size on the page while the zoom eases (the wheel during the aim)
@@ -1858,7 +1939,28 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       glide: s.glide,
       inFlight: s.phase === "flight",
       detachedLimbs: state.interpDetachedLimbs,
+      slabs: state.interpSlabs,
     });
+    if (replay.recording && pos && state.currSnap) {
+      replay.record(nowMs / 1000, {
+        frame: state.drawnFrame,
+        pos,
+        anchors: state.interpAnchors,
+        nAnchors: state.currSnap.anchors ? state.currSnap.anchors.length / 3 : 0,
+        bodies: state.currSnap.bodies,
+        gravity: state.currSnap.gravity,
+        com: s.com,
+        vel: s.vel,
+        hold: s.hold,
+        glide: s.glide,
+        inFlight: s.phase === "flight",
+        detachedLimbs: state.interpDetachedLimbs,
+        slabs: state.interpSlabs,
+        broken: s.broken,
+        met: s.met,
+        damage: s.damage,
+      });
+    }
     // The mark on Boop in a wider view, before the launch (BOOP_MARK)
     {
       const show = s.phase === "room" && !s.intro && !s.overview;
@@ -2080,6 +2182,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         money: s.money,
         pill: pill.el.textContent,
         debris: view.debrisLive(),
+        slabs: view.slabs ? view.slabs.liveCount() : 0,
+        slabHitBoop: view.slabs ? view.slabs.hasBoopHit() : false,
+        cracks: view.slabs ? view.slabs.crackedCount() : 0,
+        damage: { ...s.damage },
+        replay: replay.getState(),
         breaks: view.breaks || 0,
         band: s.bandH,
         cardRect: card.hidden ? null : (({ left, top, right, bottom }) => ({ left, top, right, bottom }))(card.getBoundingClientRect()),
@@ -2151,9 +2258,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       }
     },
     /** Test hook: one launch as a drag would send it. */
-    launch(pull, angleDeg) {
+    launch(pull, angleDeg, hold = false) {
       if (s.intro) skipIntro();
-      return fire(pull, angleDeg);
+      return fire(pull, angleDeg, hold);
     },
     /** Test hook: the launcher's and Boop's place on the screen (CSS px), and a full pull's drag in CSS px. */
     screenPoints() {
@@ -2222,6 +2329,20 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       s.samples = [];
       return out;
     },
+    replayFrame(nowMs) {
+      if (!s.on || !replay.active) {
+        s.replaySample = null;
+        return null;
+      }
+      const rs = replay.sample(nowMs);
+      s.replaySample = rs;
+      return rs ? rs.frame : null;
+    },
+    isReplaying() {
+      return Boolean(s.on && replay.active);
+    },
+    startReplay,
+    stopReplay,
     update,
   };
   window.__squishyRange = api;
