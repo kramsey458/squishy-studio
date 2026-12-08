@@ -408,8 +408,8 @@ export class LookWorld {
     const stepX = 2.5;
     const cols = 128;
     // In front of the lane the land is flat; it reaches far toward the camera, because the floor
-    // stands at 43 percent of the view's height and a view zoomed far out sees 100 m and more of it
-    // (range_logic LENS and LAUNCHER_UP)
+    // stands at 30 to 40 percent of the view's height and a view zoomed far out sees 100 m and more
+    // of it (range_logic LENS and seatUp)
     const zs = [400, 160, 70, 34, 14, 6, 2.5, 1.2, LANE_HALF_Z + 0.02];
     for (let z = -LANE_HALF_Z - 0.02; z > -7; z -= 0.75) zs.push(z);
     // The land ends where the first painted ridge stands (far.js)

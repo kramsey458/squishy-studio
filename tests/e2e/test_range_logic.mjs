@@ -55,7 +55,10 @@ import {
   planWMax,
   boopMarkAlpha,
   BOOP_MARK,
-  LAUNCHER_UP,
+  seatUp,
+  START,
+  startZoom,
+  firstGoalBox,
   LAUNCHER_SEAT_M,
   buyLine,
   causeLine,
@@ -87,7 +90,7 @@ const S6 = { key: "s6", size: [36, 9], launch: [0, 4], pieces: [] };
 const VIEW = [10, 5.625]; // server/range_levels.py VIEW_M
 const TOP = 0.14; // the page's top band: 100 px of 720
 
-test("the launcher view is 10 m wide at 16:9 with the launcher at its place and the floor 43 percent up", () => {
+test("the launcher view is 10 m wide at 16:9 with the launcher at its place and Boop's seat 42 percent up", () => {
   const f = stageFrames(S1, 3.2, 0, VIEW, 16 / 9, TOP);
   assert.equal(f.launcher.w, 10);
   assert.ok(Math.abs(f.launcher.h - 5.625) < 1e-9);
@@ -102,11 +105,14 @@ test("the launcher view is 10 m wide at 16:9 with the launcher at its place and 
   const back = 3.2 - left;
   assert.ok(back >= LAUNCHER_FRAC * f.launcher.w - 1e-9 && back >= LAUNCHER_BACK_M - 1e-9);
   assert.ok(Math.abs(back - Math.max(LAUNCHER_FRAC * f.launcher.w, LAUNCHER_BACK_M)) < 1e-9);
-  // The launch point (on the floor here) LAUNCHER_UP of the height over the bottom: the floor frame
-  assert.ok(Math.abs(0 - (f.launcher.cy - f.launcher.h / 2) - LAUNCHER_UP * f.launcher.h) < 1e-9);
-  assert.ok(Math.abs(f.launcher.cy - floorFrameCy(f.box, f.launcher.h)) < 1e-9, "the release does not move the view up or down");
+  // Boop's seat (LAUNCHER_SEAT_M over the launch point, on the floor here) seatUp of the height over
+  // the bottom: a full pull straight down (37 percent of the height at 16:9) and 5 percent under it
+  assert.ok(Math.abs(seatUp(16 / 9) - 0.42) < 1e-9);
+  assert.ok(Math.abs(LAUNCHER_SEAT_M - (f.launcher.cy - f.launcher.h / 2) - seatUp(16 / 9) * f.launcher.h) < 1e-9);
+  assert.ok(Math.abs(seatUp(1500 / 1190) - (0.37 * (9 / 16) * (1500 / 1190) + 0.05)) < 1e-9, "a narrow page: its own pull");
   assert.deepEqual(f.anchor, [3.2, LAUNCHER_SEAT_M], "the zoom scales round Boop's seat");
-  assert.equal(f.launcher.floorCy, f.launcher.cy);
+  assert.equal(f.launcher.floorCy, f.launcher.cy, "the release does not move the view up or down");
+  assert.ok(Math.abs(floorFrameCy(f.box, f.launcher.h) - f.launcher.cy) < 0.01 * f.launcher.h, "FOLLOW.floorFrac: the play view's at 16:9");
   assert.ok(Math.abs(f.launcher.topM - TOP * f.launcher.h) < 1e-9);
   // The overview holds the whole rig under the top band
   assert.ok(f.overview.cx - f.overview.w / 2 <= f.box.x0 && f.overview.cx + f.overview.w / 2 >= f.box.x1);
@@ -270,7 +276,7 @@ test("the scroll camera keeps Boop in the frame on the worst flights, with a bou
           assert.ok(Math.abs(r.x - r.cx) <= 0.5 * r.w - 0.2, `${tag}: x out of the frame`);
           assert.ok(r.y - r.cy <= 0.5 * r.h - r.topM - 0.1, `${tag}: under the top band`);
           assert.ok(r.y - r.cy >= -0.5 * r.h + 0.1, `${tag}: over the bottom`);
-          assert.ok(r.cy >= floorFrameCy(f.box, r.h) - 0.2, `${tag}: a dip under the floor frame`);
+          assert.ok(r.cy >= f.launcher.floorCy - 0.2, `${tag}: a dip under the floor frame`);
           peak = Math.max(peak, Math.hypot(r.ax, r.ay));
         }
         assert.ok(peak <= FOLLOW.accelMax + 1e-6, `${v0} ${deg}: ${peak}`);
@@ -322,7 +328,7 @@ test("real flights from the server (walls, rebounds, knock-outs): Boop stays in 
         assert.ok(y - cam.cy <= 0.5 * cam.h - cam.topM - 0.3, `${tag}: under the top band`);
         assert.ok(y - cam.cy >= -0.5 * cam.h + 0.25, `${tag}: over the bottom`);
         assert.ok(Math.hypot(cam.ax, cam.ay) <= FOLLOW.accelMax + 1e-6, tag);
-        assert.ok(cam.cy >= floorFrameCy(f.box, cam.h) - 0.2, `${tag}: a dip under the floor frame`);
+        assert.ok(cam.cy >= f.launcher.floorCy - 0.2, `${tag}: a dip under the floor frame`);
         assert.equal(cam.w, f.launcher.w);
         rows.push({ vx: cam.vx, vy: cam.vy, cx: cam.cx, cy: cam.cy });
       });
@@ -469,7 +475,7 @@ function onPage(fr, x, y, W, H) {
   return [((x - (fr.cx - 0.5 * fr.w)) / fr.w) * W, ((fr.cy + 0.5 * fr.h - y) / fr.h) * H];
 }
 
-test("room to pull: a full pull back, back and down, or straight down ends 130 px or more inside the page, at every zoom", () => {
+test("room to pull: a full pull back ends 130 px or more inside the page, back and down or straight down 8 percent of its height, at every zoom", () => {
   // Boop at rest: the sling's seat 0.67 m over the launch point, the cannon's 0.37 m (seatPose)
   const seats = [seatPose(SEAT, "sling", REST_DEG.sling, 0, 0.45), seatPose(SEAT, "cannon", REST_DEG.cannon, 0, 0.3)];
   for (const [W, H] of [[1920, 1080], [1500, 1190], [1280, 720]]) {
@@ -482,14 +488,100 @@ test("room to pull: a full pull back, back and down, or straight down ends 130 p
         const c = Math.SQRT1_2 * D;
         const ends = { back: [x - D, y], backDown: [x - c, y + c], down: [x, y + D] };
         const m = 130 * (H / 1080) * (W < 1600 ? 0.95 : 1); // 130 px at 1080 (123 px at 1500 wide)
+        // The ground sits as low as a full pull down allows (seatUp): 48 px at 1080, 55 px at 1190
+        const mDown = 0.04 * H;
         for (const [name, [ex, ey]] of Object.entries(ends)) {
-          assert.ok(ex >= m && ey <= H - m, `${W}x${H} zoom ${fr.w.toFixed(1)} m: a full pull ${name} ends at ${ex.toFixed(0)}, ${ey.toFixed(0)}`);
+          assert.ok(ex >= m && ey <= H - mDown, `${W}x${H} zoom ${fr.w.toFixed(1)} m: a full pull ${name} ends at ${ex.toFixed(0)}, ${ey.toFixed(0)}`);
         }
         // Room over him for the arrow up: under the top band
         assert.ok(y > 0.2 * H, `${W}x${H}: Boop at ${y.toFixed(0)} px`);
       }
     }
   }
+});
+
+// The six stages as the page gets them (tests/e2e/fixtures/range_flights.json keeps their geometry; a
+// barrier or a target is a goal: params.need_n in server/range_levels.py)
+function withGoals(lv) {
+  const pieces = lv.pieces.map((p) => (p.kind === "barrier" || p.kind === "target" ? { ...p, params: { ...(p.params || {}), need_n: 1 } } : p));
+  return { ...lv, pieces };
+}
+const STAGES = (() => {
+  const data = JSON.parse(fs.readFileSync(new URL("./fixtures/range_flights.json", import.meta.url), "utf8"));
+  const by = {};
+  for (const fl of data.flights) {
+    if (!by[fl.level.key]) by[fl.level.key] = withGoals(fl.level);
+  }
+  return ["s1", "s2", "s3", "s4", "s5", "s6"].map((k) => by[k]);
+})();
+
+test("a stage opens at its start zoom: Boop, the launcher and the first goal show with a margin", () => {
+  assert.equal(STAGES.length, 6);
+  for (const [W, H, tf] of [[1920, 1080, 105 / 1080], [1500, 1190, 0.085], [1280, 720, TOP]]) {
+    for (const st of STAGES) {
+      const f = stageFrames(st, 3.2, 0, VIEW, W / H, tf);
+      const tag = `${st.key} ${W}x${H}`;
+      const g = f.goal;
+      assert.ok(g, `${tag}: a goal`);
+      assert.ok(f.start >= 1 && f.start * f.launcher.w <= planWMax(f) + 1e-9, `${tag}: ${f.start}`);
+      const fr = homeFrame(f, f.start * f.launcher.w);
+      const X = Math.min(g.x1, g.x0 + START.seenM);
+      const Y = Math.min(g.y1, g.y0 + START.seenM);
+      const right = fr.cx + 0.5 * fr.w;
+      const top = fr.cy + 0.5 * fr.h - fr.topM;
+      // The goal (its first 4 m) inside, with 6 percent of the view to its right and over it
+      assert.ok(right - X >= START.marginFrac * fr.w - 1e-9, `${tag}: the goal's end ${X} at the edge ${right}`);
+      assert.ok(top - Y >= START.marginFrac * fr.h - 1e-9, `${tag}: the goal's top ${Y} under the band at ${top}`);
+      assert.ok(g.x0 >= fr.cx - 0.5 * fr.w && g.y0 >= fr.cy - 0.5 * fr.h, `${tag}: its start in the view`);
+      // The launcher and Boop's seat in the view, at the same place on the page as in the play view
+      const at0 = onPage(f.launcher, f.anchor[0], f.anchor[1], W, H);
+      const at = onPage(fr, f.anchor[0], f.anchor[1], W, H);
+      assert.ok(Math.hypot(at[0] - at0[0], at[1] - at0[1]) < 1e-6, tag);
+      // The least such zoom: 2 percent closer, the goal or its margin leaves (or it is the play view)
+      if (f.start > 1 + 1e-9) {
+        const c = homeFrame(f, 0.98 * f.start * f.launcher.w);
+        const out = c.cx + 0.5 * c.w - X < START.marginFrac * c.w || c.cy + 0.5 * c.h - c.topM - Y < START.marginFrac * c.h;
+        assert.ok(out, `${tag}: ${f.start} is wider than it needs`);
+      }
+    }
+  }
+  // Stage 1 at 1920x1080: the door shows at about 1.27 times the play view (Boop about 59 px tall)
+  const s1 = stageFrames(STAGES[0], 3.2, 0, VIEW, 16 / 9, 105 / 1080);
+  assert.ok(s1.start > 1.2 && s1.start < 1.35, `${s1.start}`);
+  // A stage with no goal opens at the play view
+  assert.equal(stageFrames(WIDE, 3.2, 0, VIEW, 16 / 9, TOP).start, 1);
+  assert.equal(firstGoalBox(WIDE, 3.2, 0), null);
+  assert.equal(startZoom(s1, null), 1);
+});
+
+test("the start zoom is the stage's, the zoom after the wheel is the player's: Again keeps it, a new stage opens at its own", () => {
+  const f1 = stageFrames(STAGES[0], 3.2, 0, VIEW, 16 / 9, 105 / 1080);
+  const f4 = stageFrames(STAGES[3], 3.2, 0, VIEW, 16 / 9, 105 / 1080);
+  const p = new PlanView();
+  p.open();
+  assert.ok(Math.abs(p.widthFor(f1) - f1.start * f1.launcher.w) < 1e-9, "the intro's fade goes to the start view");
+  p.setStage(f1);
+  assert.ok(Math.abs(p.w - f1.start * f1.launcher.w) < 1e-9 && !p.away);
+  const H = homeFrame(f1, p.w);
+  assert.ok(Math.abs(p.cx - H.cx) < 1e-9 && Math.abs(p.cy - H.cy) < 1e-9);
+  // The wheel: his zoom from now on
+  p.zoomHome(2);
+  settle(p);
+  const mine = p.gw;
+  assert.ok(Math.abs(mine - f1.start * f1.launcher.w * PLAN.wheelStep ** 2) < 1e-9);
+  // Again (a fresh rig on the same stage): his zoom
+  p.clear();
+  p.setStage(f1);
+  assert.ok(Math.abs(p.w - mine) < 1e-9);
+  // A new stage: its start zoom
+  p.open();
+  p.setStage(f4);
+  assert.ok(Math.abs(p.w - f4.start * f4.launcher.w) < 1e-9);
+  assert.ok(f4.start > f1.start, "the bricks stand 12 m out");
+  // The wheel in goes to the play view and no closer
+  p.zoomHome(-20);
+  settle(p, 3);
+  assert.ok(Math.abs(p.w - f4.launcher.w) < 1e-6);
 });
 
 test("the player's zoom: the play view at any width keeps Boop's seat at its place on the page", () => {
@@ -516,11 +608,12 @@ test("the player's zoom: the play view at any width keeps Boop's seat at its pla
       assert.ok(planWMax(g) >= PLAN.outFrac * g.overview.w - 1e-9, `${tag}: and as wide as before`);
     }
   }
-  // Stage 1 at 1920x1080 (the game's box: 6.3 m tall; the band: 105 px): about 3 times the play view
+  // Stage 1 at 1920x1080 (the game's box: 6.3 m tall; the band: 105 px): about 2.5 times the play
+  // view (the seat sits at 0.42 of the page: more play space over it than before, 3.05 at 0.5)
   const S1T = { ...S1, size: [12, 6.3] };
   const g1 = stageFrames(S1T, 3.2, 0, VIEW, 16 / 9, 105 / 1080);
   assert.ok(Math.abs(g1.box.y1 - 6.3) < 1e-6, `${g1.box.y1}`);
-  assert.ok(planWMax(g1) > 2.9 * g1.launcher.w && planWMax(g1) < 3.2 * g1.launcher.w, `${planWMax(g1) / g1.launcher.w}`);
+  assert.ok(planWMax(g1) > 2.4 * g1.launcher.w && planWMax(g1) < 2.7 * g1.launcher.w, `${planWMax(g1) / g1.launcher.w}`);
 });
 
 test("the aim's arrow: one arrow on the true path, its first direction the launch, its length the power", () => {
@@ -1081,7 +1174,7 @@ function pageShakes(rows, key) {
   return out;
 }
 
-test("real flights at a page's frame rates, with late ticks and a slow server: in the frame, no shake", () => {
+test("real flights at a page's frame rates, with late ticks and a slow server, at zoom 1 and the start zoom: in the frame, no shake", () => {
   // The owner's camera job (2026-12-07): smooth by design at 60, 30, 16 and 10 frames a second, with
   // stalls and at half pace. 18 real flights (walls, rebounds, knock-outs), 4 windows, 3 seeds each.
   // The windows: [aspect, the top band's share] (the band is about 100 px high): 1280x720,
@@ -1112,9 +1205,11 @@ test("real flights at a page's frame rates, with late ticks and a slow server: i
   for (const C of CASES) {
     for (const fl of data.flights) {
       for (const [asp, top] of WINDOWS) {
-        for (const seed of [1, 2, 3]) {
-          const tag = `${JSON.stringify(C)} ${fl.level.key} ${fl.launcher} ${fl.pull} ${fl.angle_deg} aspect ${asp.toFixed(2)} top ${top} seed ${seed}`;
-          const f = stageFrames(fl.level, fl.rig[0], fl.rig[1], VIEW, asp, top);
+        // At the play view's zoom (1) and at the stage's start zoom (a stage opens there)
+        for (const [seed, zoom] of [[1, "one"], [2, "one"], [3, "one"], [1, "start"], [2, "start"], [3, "start"]]) {
+          const tag = `${JSON.stringify(C)} ${fl.level.key} ${fl.launcher} ${fl.pull} ${fl.angle_deg} aspect ${asp.toFixed(2)} top ${top} seed ${seed} zoom ${zoom}`;
+          const f0 = stageFrames(withGoals(fl.level), fl.rig[0], fl.rig[1], VIEW, asp, top);
+          const f = zoom === "start" ? { ...f0, launcher: homeFrame(f0, f0.start * f0.launcher.w) } : f0;
           const walls = wallBoxes(fl.level, fl.rig[0], fl.rig[1], []);
           const rows = pageFlight(fl, f, walls, { ...C, seed });
           assert.deepEqual(pageShakes(rows, "cx"), [], `${tag}: a shake in x`);
@@ -1243,7 +1338,7 @@ test("the wheel zooms round the pointer, from the play view out to the whole sta
   assert.ok(Math.abs(p.w - f.launcher.w) < 1e-3);
   // Never under the floor frame, at any step of the way
   p.zoom(3, 0.5, 0);
-  for (const fr of settle(p)) assert.ok(fr.cy >= Math.min(homeFrame(f, fr.w).cy, floorFrameCy(f.box, fr.h)) - 1e-9);
+  for (const fr of settle(p)) assert.ok(fr.cy >= Math.min(homeFrame(f, fr.w).cy, homeFrame(f, fr.w).floorCy) - 1e-9);
 });
 
 test("a drag in open space pans 1 to 1 (the stage stays under the pointer); the view stays over the stage", () => {
@@ -1256,7 +1351,7 @@ test("a drag in open space pans 1 to 1 (the stage stays under the pointer); the 
   p.drag(0, 384, 1920); // down: the view goes up 2 m
   assert.ok(Math.abs(p.cy - (f.launcher.cy + 2)) < 1e-9);
   p.drag(0, -5000, 1920); // far up: the view stops at the floor frame
-  assert.ok(Math.abs(p.cy - floorFrameCy(f.box, p.frame.h)) < 1e-9);
+  assert.ok(Math.abs(p.cy - homeFrame(f, p.w).floorCy) < 1e-9);
   p.drag(50000, 0, 1920); // far right: the view stops at the stage's start
   assert.ok(p.cx - 0.5 * p.w >= Math.min(f.launcher.cx - 0.5 * f.launcher.w, f.box.x0 - PLAN.edgeM) - 1e-9);
   p.drag(-500000, 0, 1920); // far left: at its end
