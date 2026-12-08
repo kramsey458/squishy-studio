@@ -169,7 +169,7 @@ def check_no_play_space_text(page: Any) -> list[str]:
             for (const el of document.querySelectorAll('body *')) {
                 const st = getComputedStyle(el);
                 if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) < 0.05) continue;
-                if (el.closest('.rg-bar, .rg-card, .rg-drawer, .rg-shop, .rg-edge-tab, .rg-gauge, #hud, #panel')) continue;
+                if (el.closest('.rg-bar, .rg-strip, .rg-card, .rg-drawer, .rg-shop, .rg-panel, .rg-popover, .rg-cue, .rg-pill, .rg-log, .rg-map, .rg-edge-tab, .rg-gauge, #hud, #panel')) continue;
                 let txt = '';
                 for (const n of el.childNodes) {
                     if (n.nodeType === 3) txt += n.textContent.trim();
@@ -274,6 +274,7 @@ def capture_flight(
             const w = window.__hitCap;
             w.stop = true;
             return {
+                launchT: w.launchT,
                 tBreak: w.tBreak, tCrack: w.tCrack, tSlabHit: w.tSlabHit, tTally: w.tTally,
                 maxSlabs: w.maxSlabs, maxCracks: w.maxCracks, sawSlabHit: w.sawSlabHit, nCam: w.cam.length
             };
@@ -484,7 +485,7 @@ SCENARIOS: list[dict[str, Any]] = [
         "level": 3,
         "kit": {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 2, "chestpad": 1},
         "launcher": "cannon",
-        "pull": 0.65,
+        "pull": 0.60,
         "angle": 12.0,
         "anchor": "tCrack",
         "offsets_ms": [-50, 50, 180, 380, 680, 1050],
@@ -495,11 +496,23 @@ SCENARIOS: list[dict[str, Any]] = [
         "level": 3,
         "kit": {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 2, "chestpad": 1},
         "launcher": "cannon",
-        "pull": 0.85,
+        "pull": 0.80,
         "angle": 12.0,
         "anchor": "tSlabHit",
-        "offsets_ms": [-140, -60, 0, 80, 200, 420],
-        "post_tally_s": 1.10,
+        "offsets_ms": [-180, -70, 0, 90, 220, 460],
+        "post_tally_s": 1.60,
+    },
+    {
+        "name": "jelly_tear_s6",
+        "level": 5,
+        "material": 0,
+        "kit": {"helmet": 2, "kneepads": 2, "sling": 1, "cannon": 3, "chestpad": 2},
+        "launcher": "cannon",
+        "pull": 1.00,
+        "angle": 5.0,
+        "anchor": "launchT",
+        "offsets_ms": [260, 420, 620, 980, 1800, 4200],
+        "post_tally_s": 3.20,
     },
 ]
 

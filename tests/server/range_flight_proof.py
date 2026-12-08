@@ -393,15 +393,15 @@ def prove_open_field(dr: DirectRunner) -> dict[str, Any]:
         return True
 
     r_chain = dr.fly("field", "cannon", 0.85, 26.0, field_skill, kit=kit, max_s=85.0, record_ticks=True)
-    r_chain2 = dr.fly("field", "cannon", 0.80, 26.0, field_skill, kit=kit, max_s=95.0)
-    r_sling_chain = dr.fly("field", "sling", 0.85, 38.0, field_skill, kit=kit, max_s=85.0)
+    r_chain2 = dr.fly("field", "cannon", 0.88, 26.0, field_skill, kit=kit, max_s=95.0)
+    r_sling_chain = dr.fly("field", "sling", 0.85, 36.0, field_skill, kit=kit, max_s=85.0)
     best_chain = max((r_chain, r_chain2, r_sling_chain), key=lambda r: r["d"])
 
     for lbl, r in [
         ("tuck_only", r_tuck),
         ("spread_only", r_spread),
         ("cannon_0.85_chain", r_chain),
-        ("cannon_0.80_chain", r_chain2),
+        ("cannon_0.88_chain", r_chain2),
         ("sling_0.85_chain", r_sling_chain),
     ]:
         print(f"  {lbl:20s} -> {r['res']:5s} ({r['part']}/{r['why'] or '-':8s}) d={r['d']:6.1f}m H={r['H']:4.1f}m topV={r['top_v']:4.1f} bnc={r['bounces']:2d} rb={r['rollbacks']} t={r['time_s']:.1f}s", flush=True)

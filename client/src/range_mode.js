@@ -1098,6 +1098,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       card.hidden = true;
       return;
     }
+    if (replay.active) return;
     if (card.hidden || s.cardFor !== s.lastRunId) {
       s.cardFor = s.lastRunId;
       placeCard();
@@ -1148,7 +1149,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       levelIdx: s.level,
       levelsOpen: s.levelsOpen,
       levelCount: levelCount(),
-      materialsOpen: s.level + 1 >= Number(s.hello?.material_from || 5),
+      materialsOpen: Boolean(s.freeKit) || s.level + 1 >= Number(s.hello?.material_from || 5),
       worn: s.kit?.tiers || null,
       isCourse: Boolean(s.course),
     });

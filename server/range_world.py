@@ -1659,11 +1659,12 @@ class RangeWorld:
         """
         if not self.on or body.body_id != 0:
             return 1
+        ring_thr = 8.0 if (self.course or self.spread > 0.05) else 12.0
         in_ringout = (
             self._piston is None
             and self.run is not None
             and self.run.time_s < 0.55
-            and body.strain_energy > 12.0
+            and body.strain_energy > ring_thr
         )
         if self._piston is None and (not in_ringout) and self._split_clear_subs > 0:
             self._split_clear_subs -= 1

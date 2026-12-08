@@ -16,8 +16,10 @@
 
 import * as THREE from "../vendor/three/three.module.min.js";
 
-const SLAB_FLAG_FOLDED = 1 << 0;
-const SLAB_FLAG_SHARD = 1 << 1;
+const SLAB_FLAG_SHARD = 1 << 0;
+const SLAB_FLAG_FOLDED = 1 << 1;
+const SLAB_FLAG_ASLEEP = 1 << 2;
+const SLAB_FLAG_HIT_BOOP = 1 << 3;
 
 const DEPTH = 1.0;
 
@@ -103,10 +105,10 @@ export class RangeSlabsView {
     return this.cracks.size;
   }
 
-  /** True if any active slab has physically collided with Boop (SLAB_FLAG_HIT_BOOP = 2). */
+  /** True if any active slab has physically collided with Boop (SLAB_FLAG_HIT_BOOP = 1 << 3). */
   hasBoopHit() {
     for (const entry of this.slabs.values()) {
-      if ((entry.flags & 2) !== 0) return true;
+      if ((entry.flags & SLAB_FLAG_HIT_BOOP) !== 0) return true;
     }
     return false;
   }
@@ -282,7 +284,10 @@ export class RangeSlabsView {
       const it = this.view.byKey?.get(key);
       if (!it || it.kind !== "barrier" || it.broken || !it.group) continue;
       wanted.add(key);
-      const hitT = Number(info?.hit_t) || 0;
+      const L = Math.max(0.5, Number(it.len) || 2.0);
+      const hitT = Number.isFinite(Number(info?.t))
+        ? Number(info.t)
+        : (Number(info?.hit_t) || 0) * L;
       const side = Number(info?.side) || -1;
       const cur = this.cracks.get(key);
       if (cur && cur.parent === it.group && Math.abs(cur.share - share) < 0.04 && Math.abs(cur.hitT - hitT) < 0.04) {
@@ -310,7 +315,8 @@ export class RangeSlabsView {
     const g = new THREE.Group();
     g.name = `range-crack-${it.key}`;
     const L = Math.max(0.5, Number(it.len) || 2.0);
-    const cx = Math.max(-0.42 * L, Math.min(0.42 * L, hitT * L));
+    const pad = Math.min(0.52, 0.25 * L);
+    const cx = Math.max(-0.5 * L + pad, Math.min(0.5 * L - pad, hitT));
     const sev = Math.max(0, Math.min(1, (share - 0.45) / 0.50)); // 0 at 45% -> 1 at 95%
     const zFront = 0.5 * DEPTH + 0.026;
     const wFace = 0.145; // sits proud of 0.24 m barrier face along local +/-y
