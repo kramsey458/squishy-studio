@@ -14,14 +14,17 @@ Range as a new player would (a fresh save: $0):
 Checks (each one PASS or FAIL in the report):
   errors      0 console errors and 0 page errors in the whole session
   frames      the page's frame rate in flight, and the stand-in's snapshot rate (60 a second)
-  boop_size   Boop 48 px tall or more in flight, at the camera's scale (his standing height
-              times the screen's pixels per metre at his place), and his centre on the screen,
+  boop_size   Boop 0.9 of his play-view height or more in flight, at the camera's scale (his
+              standing height times the screen's pixels per metre at his place) over the view's
+              zoom (a stage opens at its start zoom: wider than the play view; the smallest
+              size in px is reported), and his centre on the screen,
               under the top bar and the strip, in every flight sample; the smallest box of his surface in flight is reported
               too (he curls up)
   no_text     no visible text over the play space (below the top bar and the Range strip)
               while Boop stands at the launcher, in the intro and in flight
   camera      the field of view never changes (no zoom), no roll, the camera's distance never
-              changes, no pan while Boop stands at the launcher or in the intro's still frame,
+              changes within a launch (from the aim to the card: each stage opens at its own
+              start zoom, so two stages' distances differ), no pan while Boop stands at the launcher or in the intro's still frame,
               no shake in the follow (no two turns of direction on one axis in 0.4 s with a
               move of 2 cm or more between them; speeds under 0.05 m/s do not count), and the
               follow's acceleration stays under FOLLOW.accelMax (600 m/s^2)
@@ -37,8 +40,9 @@ Checks (each one PASS or FAIL in the report):
   debris      each barrier break throws debris (18 to 24 chunks a break, seen live in flight)
   frame       the grin check: the controls sit on the solid top band, the launcher and Boop under
               it, the Spring Cannon's breech inside the left edge, Boop 0.95 to 1.16 of his
-              standing height at the play view's scale (75 px at 1080p, 50 px at 720p with the 10 m
-              view), and the run card never over Boop
+              standing height at the play view's scale over the view's zoom (75 px at 1080p, 50 px
+              at 720p with the 10 m view, at zoom 1), at a stage's open its first goal in the view
+              under the band (the start zoom), and the run card never over Boop
 
 The headless browser renders with SwiftShader on the CPU: its frame rate is not the frame rate
 on a GPU. The report says so. Run on a quiet machine.
@@ -84,7 +88,9 @@ def boop_px_at(w_px: float) -> float:
 # The leftmost thing behind the launcher: Boop standing at -0.80 m before his hop (0.15 m round); the
 # cannon's breech with its recoil ends about 0.87 m back
 BREECH_BACK_M = -rl.STAND_X_M + 0.15
+START_SEEN_M = 4.0  # a stage opens with this much of its first goal in view (client/src/range_logic.js START.seenM)
 SHAKE_WINDOW_S = 0.4  # as tests/e2e/test_range_logic.mjs: two turns in this time
+SAMPLE_GAP_S = 0.5  # s: a longer pause between samples is a pause of the sampling (a cut can hide in it)
 SHAKE_MIN_MPS = 0.05  # a slower drift is no turn
 SHAKE_AMP_M = 0.02  # and the view moves this much between the two turns
 ACCEL_MAX = 600.0  # FOLLOW.accelMax (client/src/range_logic.js)
@@ -167,6 +173,7 @@ class Proof:
         self.text_checks = 0
         self.samples: list[dict[str, Any]] = []
         self.flight_scale_px: list[float] = []
+        self.flight_zoom: list[float] = []  # the view's zoom at each flight sample (its width over the play view's)
         self.flight_box_px: list[float] = []
         self.out_of_view: list[dict[str, Any]] = []
         self.in_view_checks = 0
@@ -182,6 +189,14 @@ class Proof:
         self.drag_rows: list[dict[str, Any]] = []
 
     # ---- page helpers ---------------------------------------------------------------
+    def add_samples(self, batch: list[dict[str, Any]]) -> None:
+        """One sampled stretch (the intro, or one launch from the aim to the card): its samples
+        carry its number, so the camera check holds the distance within it (camera_check)."""
+        n = 1 + max((int(x.get("batch", 0)) for x in self.samples), default=0)
+        for x in batch:
+            x["batch"] = n
+        self.samples.extend(batch)
+
     def st(self) -> dict[str, Any]:
         return self.pg.evaluate("() => window.__squishyRange.getState()")
 
@@ -224,8 +239,9 @@ class Proof:
             return 0.0
         return (len(t) - 1) / ((t[-1] - t[0]) / 1000.0)
 
-    def at_launcher(self, where: str) -> dict[str, Any]:
-        """Wait until Boop stands at the launcher with the intro done; the text check there."""
+    def at_launcher(self, where: str, opened: bool = False) -> dict[str, Any]:
+        """Wait until Boop stands at the launcher with the intro done; the text check there.
+        ``opened``: a stage has just opened (its start view: frame_at_launcher)."""
         s = self.wait(lambda s: s["phase"] == "room", 20, "the launcher")
         if s["intro"] != "done":
             self.pg.keyboard.press("Shift")  # a key skips the intro
@@ -233,7 +249,7 @@ class Proof:
         time.sleep(0.5)
         self.text_check(where)
         s = self.st()
-        self.frame_at_launcher(where, s)
+        self.frame_at_launcher(where, s, opened)
         self.seat_check(where)
         return self.st()
 
@@ -254,25 +270,49 @@ class Proof:
             "ok": seat.get("mode") == "seat" and d <= SEAT_TOL_M,
         })
 
-    def frame_at_launcher(self, where: str, s: dict[str, Any]) -> None:
-        """The grin check's frame: band, launcher and Boop under it, the breech inside, his size."""
+    def frame_at_launcher(self, where: str, s: dict[str, Any], opened: bool = False) -> None:
+        """The grin check's frame: band, launcher and Boop under it, the breech inside, his size at
+        the view's zoom. ``opened``: the stage has just opened (no wheel since): the view is at the
+        stage's start zoom, and its first goal shows under the band."""
         pts = self.pg.evaluate("() => window.__squishyRange.screenPoints()")
         W, H = self.pg.evaluate("() => [innerWidth, innerHeight]")
         band = float(s.get("band") or 0)
-        pxm = W / float(s["frame"]["w"])
+        fr = (s.get("plan") or {}).get("frame") or s["frame"]
+        pxm = W / float(fr["w"])
+        zoom = float((s.get("plan") or {}).get("zoom") or 1.0)
         lx = float(pts["launcher"]["x"])
         row = {
             "where": where,
             "band_px": round(band),
+            "zoom": round(zoom, 3),
             "launcher": [round(lx), round(float(pts["launcher"]["y"]))],
             "breech_x_px": round(lx - BREECH_BACK_M * pxm),
             "boop_y_px": round(float(pts["boop"]["y"])),
             "standing_px": round(float(s.get("boopScalePx") or 0), 1),
         }
         ok = band > 0 and row["breech_x_px"] >= 0 and row["boop_y_px"] > band and float(pts["launcher"]["y"]) > band
-        lo, hi = (f * boop_px_at(W) for f in BOOP_STAND_FRAC)
+        lo, hi = (f * boop_px_at(W) / zoom for f in BOOP_STAND_FRAC)
         row["standing_band_px"] = [round(lo, 1), round(hi, 1)]
         ok = ok and lo <= row["standing_px"] <= hi
+        start = s.get("start") or {}
+        g = start.get("goal")
+        if opened and g:
+            # The first goal's box in the view under the band (in px: its edges from the page's)
+            x0, x1 = fr["cx"] - 0.5 * fr["w"], fr["cx"] + 0.5 * fr["w"]
+            y0, y1 = fr["cy"] - 0.5 * fr["h"], fr["cy"] + 0.5 * fr["h"] - float(fr.get("topM") or 0)
+            pm = W / float(fr["w"])
+            # Its first START_SEEN_M (a long goal: its near part)
+            gap = {
+                "left": (g["x0"] - x0) * pm,
+                "right": (x1 - min(g["x1"], g["x0"] + START_SEEN_M)) * pm,
+                "bottom": (g["y0"] - y0) * pm,
+                "top": (y1 - min(g["y1"], g["y0"] + START_SEEN_M)) * pm,
+            }
+            row["start_zoom"] = round(float(start.get("zoom") or 0), 3)
+            row["goal_gap_px"] = {k: round(v) for k, v in gap.items()}
+            ok = ok and min(gap.values()) >= 0 and abs(zoom - float(start.get("zoom") or 0)) < 1e-6
+        elif opened:
+            row["goal_gap_px"] = None  # a stage with no goal (the play room's): nothing to show
         row["ok"] = ok
         self.frame_rows.append(row)
 
@@ -322,6 +362,7 @@ class Proof:
             debris_most = max(debris_most, int(s.get("debris") or 0))
             if s["phase"] == "flight":
                 self.flight_scale_px.append(s["boopScalePx"])
+                self.flight_zoom.append(float((s.get("plan") or {}).get("zoom") or 1.0))
                 self.flight_box_px.append(s["boopPx"])
                 b = self.pg.evaluate(IN_VIEW_JS)
                 self.in_view_checks += 1
@@ -340,7 +381,7 @@ class Proof:
                 raise TimeoutError(f"{self.tag}: {where}: the run did not end")
             time.sleep(0.08)
         flown = self.pg.evaluate("() => window.__squishyRange.stopSampling()")
-        self.samples.extend(flown)
+        self.add_samples(flown)
         time.sleep(0.3)
         self.shot(f"{where}_card")
         s = self.st()
@@ -444,8 +485,8 @@ def run_size(pw: Any, base: str, size: tuple[int, int], out: Path) -> dict[str, 
     P.shot("s1_intro_still")
     time.sleep(1.4)
     intro_samples = pg.evaluate("() => window.__squishyRange.stopSampling()")
-    P.samples.extend(intro_samples)
-    s = P.at_launcher("s1 launcher")
+    P.add_samples(intro_samples)
+    s = P.at_launcher("s1 launcher", opened=True)
     P.shot("s1_launcher")
     P.fps_room.append(P.fps(1500))
     P.snap_rates.append(P.snap_rate(2.0))
@@ -476,7 +517,7 @@ def run_size(pw: Any, base: str, size: tuple[int, int], out: Path) -> dict[str, 
     s = P.fly("s1_clear", pull, ang)
     P.buy_from_card("s1 card")
     pg.click("#btn-range-next")
-    P.at_launcher("s2 launcher")
+    P.at_launcher("s2 launcher", opened=True)
     P.check_kit_shows("s2 launcher", {"helmet": 1}, {}, "bought")
     P.shot("s2_launcher")
 
@@ -486,7 +527,7 @@ def run_size(pw: Any, base: str, size: tuple[int, int], out: Path) -> dict[str, 
     P.fly("s2_clear", pull, ang)
     b2 = P.buy_from_card("s2 card")
     pg.click("#btn-range-next")
-    s = P.at_launcher("s3 launcher")
+    s = P.at_launcher("s3 launcher", opened=True)
     P.shot("s3_launcher")
     gear_now = dict(s["gear"])
     P.check_kit_shows("s3 launcher", {k: gear_now[k] for k in ("helmet", "kneepads", "chestpad")}, {}, "bought")
@@ -505,7 +546,7 @@ def run_size(pw: Any, base: str, size: tuple[int, int], out: Path) -> dict[str, 
         P.notes.append(f"s3: the clear launch gave {(s3.get('lastRun') or {}).get('result')}")
     P.buy_from_card("s3 card")
     pg.click("#btn-range-next")
-    s = P.at_launcher("s4 launcher")
+    s = P.at_launcher("s4 launcher", opened=True)
     P.shot("s4_launcher")
     P.check_kit_shows("s4 launcher", {k: s["gear"][k] for k in ("helmet", "kneepads", "chestpad")}, {"sling": s["launcherTier"]["sling"], "cannon": s["launcherTier"]["cannon"]}, "bought")
 
@@ -551,7 +592,7 @@ def run_size(pw: Any, base: str, size: tuple[int, int], out: Path) -> dict[str, 
     P.cmd({"cmd": "range_kit", **{"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, **t["kit"], **change}, "open": 6})
     time.sleep(0.3)
     P.cmd({"cmd": "range_level", "level": 1, "launcher": hl})
-    P.at_launcher("s2 hard launcher")
+    P.at_launcher("s2 hard launcher", opened=True)
     s = P.fly("s2_hard", hpull, hang)
     P.notes.append(f"s2 hard launch: {(s.get('lastRun') or {}).get('result')}")
 
@@ -561,7 +602,7 @@ def run_size(pw: Any, base: str, size: tuple[int, int], out: Path) -> dict[str, 
     time.sleep(0.3)
     cl, cpull, cang, _ch = t["clear"]
     P.cmd({"cmd": "range_level", "level": 5, "launcher": cl})
-    P.at_launcher("s6 launcher")
+    P.at_launcher("s6 launcher", opened=True)
     P.shot("s6_launcher")
     s = P.fly("s6_clear", cpull, cang)
     P.notes.append(f"s6 clear launch: {(s.get('lastRun') or {}).get('result')}")
@@ -596,9 +637,18 @@ def judge(P: Proof, errs: list[str], renderer: Any, standing_px: float) -> dict[
     sc = [x for x in P.flight_scale_px if x > 0]
     bx = [x for x in P.flight_box_px if x > 0]
     min_px = MIN_BOOP_FRAC * boop_px_at(P.view_w)
+    # At the view's zoom: the floor over the zoom (a stage's start zoom is wider than the play view)
+    short = [
+        {"scale_px": round(x, 1), "zoom": round(z, 3), "floor_px": round(min_px / z, 1)}
+        for x, z in zip(P.flight_scale_px, P.flight_zoom)
+        if x > 0 and x < min_px / max(z, 1e-6)
+    ]
+    zs = sorted({round(z, 3) for z in P.flight_zoom})
     checks["boop_size"] = {
-        "ok": bool(sc) and min(sc) >= min_px,
-        "scale_px_floor": round(min_px, 1),
+        "ok": bool(sc) and not short,
+        "scale_px_floor_at_zoom_1": round(min_px, 1),
+        "zooms": zs,
+        "short": short[:5],
         "scale_px_min": round(min(sc), 1) if sc else None,
         "scale_px_max": round(max(sc), 1) if sc else None,
         "standing_box_px": round(standing_px, 1),
@@ -627,11 +677,16 @@ def judge(P: Proof, errs: list[str], renderer: Any, standing_px: float) -> dict[
 def camera_check(samples: list[dict[str, Any]]) -> dict[str, Any]:
     fovs = {round(s["fov"], 6) for s in samples}
     roll = max((abs(s["roll"]) for s in samples), default=0.0)
-    # The play views (the launcher view and the follow): one distance. The overview (the intro's
-    # still and Tab) is a still frame of its own.
+    # The play views (the launcher view and the follow): one distance in each sampled stretch (one
+    # launch from the aim to the card): the release and the flight never zoom. A stage opens at its
+    # own start zoom (range_logic startZoom), so two stages' distances differ. The overview (the
+    # intro's still and Tab) is a still frame of its own.
     follow = [s for s in samples if not s["overview"] and s["intro"] == "done"]
-    zs = [s["z"] for s in follow]
-    z_span = (max(zs) - min(zs)) if zs else 0.0
+    by: dict[int, list[float]] = {}
+    for s in follow:
+        by.setdefault(int(s.get("batch", 0)), []).append(s["z"])
+    z_span = max((max(v) - min(v) for v in by.values()), default=0.0)
+    distances = sorted({round(min(v), 2) for v in by.values()})
     # No pan: the camera stands still while Boop stands at the launcher, and in the intro's still
     pan = 0.0
     for a, b in zip(samples, samples[1:]):
@@ -640,9 +695,15 @@ def camera_check(samples: list[dict[str, Any]]) -> dict[str, Any]:
     # No shake: two turns of direction on one axis within SHAKE_WINDOW_S in the follow. Only
     # samples of one unbroken follow count together: the cut back to the launcher between two runs
     # is a cut, not a turn.
+    # A new launch right after a run's card (tally, then flight) or after a pause in the sampling
+    # (SAMPLE_GAP_S with no sample: the proof set up the next run, and the view cut back to the
+    # launcher) also starts a new follow, as a room sample between them does.
     runs: list[list[dict[str, Any]]] = [[]]
     for s in samples:
         if s["phase"] in ("flight", "tally") and not s["overview"]:
+            prev = runs[-1][-1] if runs[-1] else None
+            if prev and ((prev["phase"] == "tally" and s["phase"] == "flight") or s["t"] - prev["t"] > SAMPLE_GAP_S):
+                runs.append([])
             runs[-1].append(s)
         elif runs[-1]:
             runs.append([])
@@ -677,6 +738,7 @@ def camera_check(samples: list[dict[str, Any]]) -> dict[str, Any]:
         "fov": sorted(fovs),
         "roll_max": roll,
         "distance_span_m": z_span,
+        "distances_m": distances,
         "pan_max_m": pan,
         "shakes": shakes,
         "first_shake": worst,

@@ -418,6 +418,7 @@ class RangeWorld:
         # His centre over his feet at rest (m): measured on the body's asset when it is set up; until
         # then (a hello before the first body) the stand-in's value
         self.com_h = COM_H_REST_M
+        self.rest_h = 0.40
         self._next_run_id = 1
         self.scene_dirty = False
         self.events: list[Any] = []
@@ -495,6 +496,7 @@ class RangeWorld:
         self._w_com = np.asarray(asset.Wm_norm_T[asset.n_part_clusters], dtype=np.float64)
         rest = np.asarray(asset.tet_verts, dtype=np.float64)
         self.com_h = float((self._w_com @ rest)[1] - rest[:, 1].min())  # his centre over his feet at rest
+        self.rest_h = float(rest[:, 1].max() - rest[:, 1].min())  # standing height at rest (m)
         self._mass_kg = float(np.sum(np.asarray(asset.vert_mass, dtype=np.float64)))
         self._w_com32 = np.ascontiguousarray(asset.Wm_norm_T[asset.n_part_clusters], dtype=np.float32)
         m = np.asarray(asset.vert_mass, dtype=np.float64)
@@ -1717,7 +1719,7 @@ class RangeWorld:
             "levels": levels,
             "launchers": list(LAUNCHERS),
             "cannon": {"stroke_m": CANNON_STROKE_M},
-            "seat": seat_hello_spec(self.com_h),
+            "seat": seat_hello_spec(self.com_h, self.rest_h),
             "sling_stroke_m": [list(x) for x in SLING_STROKE_M],
             "pushed_parts": {k: list(v) for k, v in PUSHED_PARTS.items()},
             "pull_min": PULL_MIN,

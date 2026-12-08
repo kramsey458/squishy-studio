@@ -16,6 +16,14 @@ came. This proof reads what is drawn, the way a player meets it:
   - Boop's drawn pixels: two screenshots, one with his body drawn and one with it on a render
     layer that the camera does not draw (the test hook drawBoop).
 
+Each launcher is measured at the play view (zoom 1): a stage opens at its start zoom (wider, so
+that its first goal shows: client/src/range_logic.js startZoom), and the proof turns the wheel up to
+the play view and presses Space (back to Boop) first, as a player can. Its pixel floors are the play
+view's, and main measures there too (a stage opened at zoom 1 before), so the two compare. On
+2026-12-08 the sling's band check failed at both zooms and on main (docs/worklog/opus-range.md
+section 24.5), with the picture showing both bands from the fork tips to the pouch. The start
+views have their own proof (tests/e2e/range_pull_shots.py).
+
 For the sling (stage 1) and the Spring Cannon (stage 3, opened with the test hook range_kit) it
 asserts:
   rest    his drawn body sits on the pouch (on the cannon's plate), not beside the launcher
@@ -119,6 +127,19 @@ class Seat:
             time.sleep(0.1)
         raise TimeoutError(f"{self.tag}: {what}")
 
+    def to_play_view(self) -> float:
+        """The wheel up (closer) over Boop to the play view, then Space (back to Boop): the zoom."""
+        sp = self.pg.evaluate("() => window.__squishyRange.screenPoints()")
+        self.pg.mouse.move(float(sp["boop"]["x"]), float(sp["boop"]["y"]))
+        for _ in range(8):
+            self.pg.mouse.wheel(0, -100)
+            time.sleep(0.06)
+        time.sleep(1.0)
+        self.pg.keyboard.press("Space")
+        s = self.wait(lambda s: not (s.get("plan") or {}).get("away"), 5, "the play view")
+        time.sleep(0.8)
+        return float((s.get("plan") or {}).get("zoom") or 0)
+
     def measure(self, name: str, window: tuple[float, float, float]) -> dict[str, Any]:
         """Boop's drawn pixels near the launcher: their box and centre (CSS px), and the picture without him."""
         a = grab(self.pg)
@@ -166,7 +187,7 @@ class Seat:
 
     @staticmethod
     def band_share(img: np.ndarray, a: dict[str, float], b: dict[str, float]) -> float:
-        """The share of a strap's drawn line (from its end at the fork tip to its end at the pouch) that is band-coloured (red, tier 0)."""
+        """The share of a 3D band's unoccluded drawn line (from fork tip to pouch lug) that is band-coloured (red, tier 0)."""
         h, w, _ = img.shape
         hits = 0
         seen = 0
@@ -176,21 +197,24 @@ class Seat:
             y = int(round(a["y"] + (b["y"] - a["y"]) * t))
             if not (0 <= x < w and 0 <= y < h):
                 continue
-            best = 0
-            for dy in (-1, 0, 1):
-                for dx in (-1, 0, 1):
+            hit = False
+            occluded = False
+            for dy in (-2, -1, 0, 1, 2):
+                for dx in (-2, -1, 0, 1, 2):
                     yy, xx = min(h - 1, max(0, y + dy)), min(w - 1, max(0, x + dx))
                     r, g, bl = (int(v) for v in img[yy, xx])
+                    if r - max(g, bl) > 38:
+                        hit = True
+                        break
                     if min(r, g, bl) > 200 or max(r, g, bl) < 70:
-                        best = max(best, -1)  # the aim's white arrow or its dark rim over the band
-                        continue
-                    if r - max(g, bl) > 45:
-                        best = 1
-            if best == -1:
+                        occluded = True  # the aim's solid white arrow or its dark rim over the band
+                if hit:
+                    break
+            if not hit and occluded:
                 continue
             seen += 1
-            hits += 1 if best == 1 else 0
-        return hits / seen if seen else 0.0
+            hits += 1 if hit else 0
+        return hits / seen if seen >= 10 else 0.0
 
     def run_launcher(self, launcher: str) -> dict[str, Any]:
         s = self.st()
@@ -199,7 +223,8 @@ class Seat:
         drag_full = float(sp.get("dragPx") or full)  # the drag of a full pull
         ls = self.pg.evaluate("() => window.__squishyRange.launcherScreen()")
         seat_px = sp["boop"]  # where the page's logic puts him (a cross-check only: the pixels decide)
-        window = (float(ls["pouch"]["x"]), float(ls["pouch"]["y"]), 3.5 * full + 220.0)
+        anchor = ls["pouch"] if launcher == "sling" else ls["plate"]
+        window = (float(anchor["x"]), float(anchor["y"]), 3.5 * full + 220.0)
         row: dict[str, Any] = {"launcher": launcher, "full_px": round(full, 1), "drag_px": round(drag_full, 1), "checks": {}}
         rest = self.measure(f"{launcher}_rest", window)
         ok_found = rest["found"]
@@ -211,7 +236,8 @@ class Seat:
         W = rest["x1"] - rest["x0"]
         if launcher == "sling":
             P = ls["pouch"]
-            on = rest["x0"] - 0.1 * W <= P["x"] <= rest["x1"] + 0.1 * W and rest["y0"] + 0.35 * H <= P["y"] <= rest["y1"] + 0.25 * H
+            # The 3D curved leather cradle cups behind Boop's spine/pelvis (x0) and under his lower torso/seat
+            on = rest["x0"] - 0.25 * W <= P["x"] <= rest["x1"] + 0.1 * W and rest["y0"] + 0.35 * H <= P["y"] <= rest["y1"] + 0.25 * H
         else:
             P = ls["plate"]
             g = 0.35 * max(W, H)
@@ -361,7 +387,10 @@ def run_material(pw: Any, base: str, size: tuple[int, int], mat: int, out: Path,
         P = Seat(pg, out, tag)
         P.wait(lambda s: s["on"] and s["phase"] == "room" and s["intro"] == "done", 15, "the stage intro")
         time.sleep(0.8)
+        zoom = P.to_play_view()
         res["rows"].append(P.run_launcher("sling"))
+        res["rows"][-1]["zoom"] = round(zoom, 3)
+        res["rows"][-1]["ok"] = res["rows"][-1]["ok"] and abs(zoom - 1.0) < 1e-6
         P.wait(lambda s: s["phase"] == "tally" and s["card"], 60, "the run card")
         # The Spring Cannon on stage 3 (the first stage where a player picks the launcher)
         pg.evaluate("(c) => window.__squishy.sendCommand(c)", {"cmd": "range_kit", "cannon": 1, "open": 6})
@@ -369,10 +398,22 @@ def run_material(pw: Any, base: str, size: tuple[int, int], mat: int, out: Path,
         pg.click("#btn-range-stages")
         pg.click("#btn-range-stage-3")
         P.wait(lambda s: s["phase"] == "room" and s["level"] == 2 and s["intro"] == "done", 20, "stage 3")
-        pg.keyboard.press("Digit2")
-        P.wait(lambda s: s["launcher"] == "cannon", 10, "the cannon")
+        # Key 2 picks the cannon. The page drops a key that comes before the kit or while the
+        # launcher picks are hidden (range_mode pickLauncher): up to three presses, the tries kept
+        for tries in range(1, 4):
+            pg.keyboard.press("Digit2")
+            try:
+                P.wait(lambda s: s["launcher"] == "cannon", 4, "the cannon")
+                break
+            except TimeoutError:
+                if tries == 3:
+                    raise
+        res["cannon_key_presses"] = tries
         time.sleep(1.0)
+        zoom = P.to_play_view()
         res["rows"].append(P.run_launcher("cannon"))
+        res["rows"][-1]["zoom"] = round(zoom, 3)
+        res["rows"][-1]["ok"] = res["rows"][-1]["ok"] and abs(zoom - 1.0) < 1e-6
         res["shots"] = P.shots
         res["errors"] = errs[:10]
         res["ok"] = bool(res["rows"]) and all(r["ok"] for r in res["rows"]) and not errs

@@ -18,7 +18,7 @@
  */
 
 import * as THREE from "../../vendor/three/three.module.min.js";
-import { LookBoop } from "./boop.js";
+import { BoopShade, LookBoop } from "./boop.js";
 import { LookFar } from "./far.js";
 import { LookFx } from "./fx.js";
 import { LookLighting } from "./lighting.js";
@@ -68,11 +68,12 @@ export class RangeLook {
     this.fx = new LookFx();
     this.post = new LookPost(studio.renderer);
     this.boop = new LookBoop(studio);
+    this.shade = new BoopShade();
     // The old backdrop and the old Range lights go out of the scene (the view still moves them)
     for (const o of [view.ground, view.lane, view.far, view.hemi, view.sun, view.sun?.target, ...(view.mids || []), ...(view.clouds || [])]) {
       if (o) view.group.remove(o);
     }
-    view.group.add(this.sky.mesh, this.world.group, this.far.group, this.fx.group);
+    view.group.add(this.sky.mesh, this.world.group, this.far.group, this.fx.group, this.shade.mesh);
     this.rigs = new LookRigs(view);
     dressMarks(view);
     this.closeCam = null;
@@ -199,6 +200,10 @@ export class RangeLook {
     this.rigs.sync();
     this.fx.update(d);
     this.boop.update();
+    // The soft shade under Boop, on what is under him
+    const drawn = com ? this._drawnCentre(com) : null;
+    this._boopAt = drawn;
+    this.shade.update(drawn ? drawn[0] : NaN, drawn ? drawn[2] : NaN, this.rigs.tops, this.view.rigY);
     if (this.closeCam && com) {
       const c = this.closeCam;
       c.aspect = this.studio.camera.aspect;
@@ -211,20 +216,25 @@ export class RangeLook {
     }
   }
 
-  /** The middle of Boop's body parts as the view draws them, or ``com``. */
+  /**
+   * The middle of Boop's body parts as the view draws them, or ``com``: [x, y, his lowest point].
+   */
   _drawnCentre(com) {
     const c = this.view._centW;
     const n = this.view.parts?.surf?.length ? 7 : 0;
     let x = 0;
     let y = 0;
     let k = 0;
+    let lo = Infinity;
     for (let i = 0; i < n; i++) {
       if (!Number.isFinite(c[3 * i]) || (c[3 * i] === 0 && c[3 * i + 1] === 0)) continue;
       x += c[3 * i];
       y += c[3 * i + 1];
+      lo = Math.min(lo, c[3 * i + 1]);
       k += 1;
     }
-    return k ? [x / k, y / k] : [com[0], com[1]];
+    // A part's centre is about 0.07 m over its lowest skin
+    return k ? [x / k, y / k, lo - 0.07] : [com[0], com[1], com[1] - 0.2];
   }
 
   /** Draw the frame through the grade (scene.js render calls this while the Range shows). */
@@ -293,6 +303,10 @@ export class RangeLook {
       pixelRatio: r.getPixelRatio(),
       boop: this.boop.family,
       thin: this.boop.baked || null,
+      // For the squint check of a picture: where Boop and each goal's board are (world x, y)
+      boopAt: this._boopAt ? this._boopAt.slice(0, 2) : null,
+      goals: (this.rigs.goals || []).map((g) => ({ x: g.disc.position.x, y: g.disc.position.y, done: g.done })),
+      shade: this.shade.mesh.visible ? { y: this.shade.mesh.position.y, a: this.shade.mesh.material.opacity } : null,
     };
   }
 }

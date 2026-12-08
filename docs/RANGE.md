@@ -160,11 +160,17 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
 - **The aim (2026-12-07, after the owner's play):** Boop flies along the line
   of the drag, always forward. A drag back (to the left) shoots against it,
   as a sling. A drag forward points where he goes. A drag within 15 deg of
-  the vertical shoots up. A full pull is a drag of 16 percent of the page's
-  width (307 px at 1920 wide, 240 px at 1500), at any zoom, or the
-  launcher's stroke on the screen when that is longer. The pouch or the
+  the vertical shoots up. A full pull is a drag of 37 percent of the page's
+  height at 16:9 (`AIM.fullDragFrac`, `dragFullPx` in range_logic.js): 400 px
+  at 1920x1080, 312 px at 1500x1190 and 266 px at 1280x720, in page pixels
+  at every zoom, or the launcher's stroke on the screen when that is longer.
+  A light (0.3), a middle (0.6) and a full pull lie 120 px apart at 1080.
+  It was 16 percent of the width (307 px at 1920 wide), and the owner found
+  the launch "tight" (2026-12-07: "not enough space to pull it back for
+  power"). The pointer may leave the page during a drag: the canvas keeps
+  the pointer until the button comes up. The pouch or the
   cannon's plate moves with the pointer along the drag's line and travels
-  its whole stroke at a full pull (`dragFullM` in range_logic.js). Before
+  its whole stroke at a full pull. Before
   this (2026-12-07), the pouch followed the pointer 1 to 1, so a full pull
   was a drag of the stroke on the screen (130 px at 1920 wide), about 3.3
   times shorter than at part A, and the owner could not clear stage 1
@@ -178,7 +184,11 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   launch direction. It follows the true first metres of his path (the push,
   then the ballistic arc, `aimArrow` in client/src/range_logic.js), so it
   bends where the path bends, and it ends at the floor. Its length is the
-  power: 0.5 m at the shortest pull, 2.4 m at a full pull. At a pull of 0.6
+  power: 0.5 m at the shortest pull, 2.4 m at a full pull in the play view.
+  When the player zooms out, the arrow and its rim grow with the zoom, so it
+  keeps its size on the page, and from 1.3 times the play view's width a
+  white ring with a dark rim marks Boop (fully from 1.7 times;
+  `BOOP_MARK`). At a pull of 0.6
   or more its first direction is within 4 deg of the real path.
 - **The ghost of the last pull:** the arc of the last launch, in small
   plain dots, faint. It hides while a drag is live. Grey means that
@@ -205,7 +215,7 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   physics.
 - **No motion that can cause nausea.** A stage opens on one still frame of
   the whole rig for 1.0 s (dv), then a cross-fade of 0.25 s to the still view
-  at the launcher. No pan and no zoom. A click or a key skips it. `Tab`
+  at the launcher, at the stage's start zoom (below). No pan and no zoom. A click or a key skips it. `Tab`
   shows the still overview again. While Boop sits in the launcher the view
   moves only when the player moves it (the planning view, below). A small
   chevron with a ring at the edge, in the goal's colour, shows the direction
@@ -214,14 +224,35 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   zooming out"; `VIEW_M` in server/range_levels.py), 5.625 m high at 16:9.
   Boop (0.39 m) stands about 75 px tall at 1920x1080, 58 px in a window
   1500 px wide and 50 px at 720p. It was 6.8 m (110 px at 1080p), and the
-  stage 1 door, 8 m out, did not show from the launcher. Now the goals of
-  stages 1 and 2 show from the launcher. The launcher sits at 16 percent of
-  the width (1.6 m from the left edge, never less than 1.0 m), with the
-  Spring Cannon's breech inside the left edge. That is the drag of a full
-  pull, so a full drag straight back ends at the page's left edge: on a
-  window at the screen's edge the pointer stops there (at 14 percent a drag
-  back stopped at a pull of 0.88 at 1920 wide). The width is fixed, so a
+  stage 1 door, 8 m out, did not show from the launcher. The launcher sits
+  at 30 percent of the width (`LAUNCHER_FRAC`: 3 m from the left edge, never
+  less than 1.0 m). Boop's seat (0.4 m over the launch point) sits a full
+  pull's drag plus 5 percent of the page's height over the bottom (`seatUp`:
+  0.42 of the height on a page of 16:9 or wider), so that a full pull back,
+  back and down, or straight down from Boop ends inside the page: at
+  1920x1080 176 px from the left edge and 54 px over the bottom, at 1500x1190
+  138 px and 59 px, at 1280x720 118 px and 36 px (2026-12-07, the owner:
+  "not enough space to pull it back"). This puts the ground line as low as a
+  full pull down lets it: 87 px lower than before at 1920x1080 (the launch
+  point was at 43 percent of the height, `LAUNCHER_UP`), and the lower part of
+  the page shows more of the stage and less near ground. Before that, the launcher sat at 16
+  percent with the floor at the bottom, and a full pull back ended at the
+  page's left edge. The camera stands 20 percent of the view's height over the view's
+  centre and looks level through a shifted lens (`LENS`), so the frame on
+  Boop's plane stays the same, the lane shows from about 1.5 m up, and the
+  horizon stands at 70 percent of the height. The width is fixed, so a
   taller window shows more height, not a larger Boop.
+- **A stage opens at its start zoom** (2026-12-07): a new player sees Boop,
+  the launcher and the stage's first goal with no wheel. The start zoom is
+  the play view scaled round Boop's seat (Boop, the launcher and a full pull
+  keep their place on the page), just wide enough that the first goal (the
+  goal with the least x, its near 4 m: `START.seenM`) shows with 6 percent
+  of the view to its right and over it under the band (`startZoom`). The
+  zooms: s1 1.27, s2 1.85, s3 2.45, s4 1.90, s5 3.77, s6 1.59 (the same at
+  1920x1080, 1500x1190 and 1280x720: the goal's distance sets each one).
+  Boop then stands 59, 40, 31, 39, 20 and 47 px tall at 1920x1080. The
+  closest view is still the play view, one wheel notch at a time. After the
+  wheel, the zoom is the player's own (the planning view, below).
 - **The side scroll in flight** (2026-12-07). The view follows Boop sideways
   for the whole flight: he stays at about 30 percent of the width, with a
   lead of 0.04 s of his speed (0.45 m at most) in front. The scroll goes
@@ -239,7 +270,9 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   brakes or speeds the view, when he closes on an edge, so that his centre
   stays 0.5 m inside the sides (more in front of him at speed), 0.45 m under
   the top band and 0.3 m over the bottom; while a wall is ahead, his reach
-  ends at its face. The view's size never changes. A cut (a new stage,
+  ends at its face. The view's size never changes: the flight keeps the
+  width that the player chose with the wheel (the planning view, below), and
+  the release does not change the scale. A cut (a new stage,
   Again, the overview, a launch from a moved planning view) hides under a
   0.12 s fade.
 - **The flight camera is smooth by design** (2026-12-07). Two parts make it
@@ -255,14 +288,23 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   target moves only where his predicted place pushes past the band, so it
   goes one way at a time. It turns back only after a whole band (0.3 m), and
   not within 0.5 s of its last turn (the proof's shake is two turns in
-  0.4 s). The edge guard does not wait for it. The kept test
+  0.4 s). The edge guard does not wait for it. (3) *The height does not
+  turn back* at the top of a lob: a held target that lies behind the view's
+  last way (the feed-forward carried the view past it) stops the view
+  there in 0.05 s, and it stays while the target holds. Only the edge
+  guard and the floor frame's brake may turn it. (4) The look-ahead puts
+  the top of his path at most 0.72 of the play space over the bottom
+  (`FOLLOW.riseUnderBandFrac` under `bandHigh`). Over that line the band
+  took over at the top of his path and pushed the stopped view up again: a
+  turn (the start zoom's low floor put the line at 0.8). The kept test
   (`tests/e2e/test_range_logic.mjs`, "real flights at a page's frame
   rates") replays 18 recorded flights (walls, rebounds, knock-outs) with the
   page's timing: 60, 30, 16 and 10 frames a second (each frame 0.8 to 1.2
   of the mean, the main thread busy 85 percent of a frame under 55), a slow
   tick of 60 ms at each contact, slow ticks of 35 to 105 ms every 12 to 42
   ticks, and a server at half pace, at 1280x720, 1920x1080, 1500x1190 and
-  2000x994, three seeds each. No shake in x or y, no zoom, the acceleration
+  2000x994, three seeds each, at zoom 1 and at the stage's start zoom. No
+  shake in x or y, no zoom, the acceleration
   under 600 m/s^2, and Boop's centre 0.34 m or more inside the frame (the
   floor: 0.25 m). With his speed from his drawn place frame to frame (the
   page's path before), the same replay shakes in 5 of the 13 cases, and
@@ -282,10 +324,19 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   numbers.
 - **The planning view** (2026-12-07, before a launch): the player looks
   over the stage. A drag in open space pans, and the stage stays under the
-  pointer. The wheel zooms round the pointer, from the play view out to the
-  whole stage. A/D, W/S or the arrows pan (90 percent of the view's width a
+  pointer. The wheel zooms round the pointer, from the play view out to 1.6
+  times the whole stage, and wider for a tall stage, so that the stage's top
+  and 1 m of air over it show under the page's band (`planWMax`). The wheel also
+  zooms while the button is held in the aim: then it zooms round Boop's seat,
+  so Boop and the launcher keep their place on the page and a full pull
+  keeps its room, and the aim does not change (the drag is in page pixels).
+  The zoom is the player's own: "Back to Boop", the release, the flight and
+  Again keep it, and the camera never zooms by itself (2026-12-07, the
+  owner: "need to be able to zoom out more when im launching"). A new stage
+  opens at its own start zoom (above). A/D, W/S or the arrows pan (90 percent of the view's width a
   second). Space or the button "Back to Boop" (in the top band; it shows
-  only while the view is away) brings the view back, and so does the first
+  only while the view is away) brings the view back to Boop at the player's
+  zoom, and so does the first
   press on Boop or the launcher. Only the player moves it. The wheel, the
   keys and the way back ease in and out with a critically damped spring
   (95 percent in 0.4 s, no overshoot). It never rolls, it never goes under
@@ -333,9 +384,12 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
    a record only: it reads nothing and learns the angle at once (13 s a run).
 2. **Readability and comfort, automated.** 0 console errors. 60 frames a
    second on the stand-in. Boop 0.9 of his standing height at the play
-   view's scale or more in flight (45 px at 720p, 67 px at 1080p), and 0.95
-   to 1.16 of it standing (48 to 58 px at 720p, 71 to 87 px at 1080p). No
-   text over the play space. No shake, roll, zoom or pan by itself. Each buy shows on Boop at
+   view's scale over the view's zoom or more in flight (45 px at 720p,
+   67 px at 1080p at zoom 1), and 0.95 to 1.16 of it standing (48 to 58 px
+   at 720p, 71 to 87 px at 1080p at zoom 1). At each stage's open: its
+   start zoom, and its first goal in the view. No text over the play
+   space. No shake, roll, zoom or pan by itself (the distance holds within
+   each launch; each stage opens at its own zoom). Each buy shows on Boop at
    the next launch. The ghost of the last pull shows on a retry. Each
    barrier break throws 18 to 24 chunks. The Spring Cannon's breech shows.
    The run card never covers Boop. Boop sits in the launcher's seat before
@@ -344,7 +398,8 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
    the drawn pixels, because proof 2 reads the page's own state and was
    blind to the owner's fault. It runs in a headed Chrome on the real GPU,
    on a fresh web preview build by default, and enters as a player: the
-   Room, each of the four materials, then the Range. For the Sling (stage 1)
+   Room, each of the four materials, then the Range. It turns the wheel up
+   to the play view (zoom 1) first. For the Sling (stage 1)
    and the Spring Cannon (stage 3) it finds Boop's drawn pixels (a picture
    with him and one without him) and asserts: at rest he covers the pouch
    or the plate; at a light, a middle and a full real drag he moves back

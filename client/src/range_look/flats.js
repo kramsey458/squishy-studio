@@ -229,7 +229,10 @@ void main() {
   vec3 light = uSunLight * wrap + mix(uGroundLight, uSkyLight, n.y * 0.5 + 0.5);
   vec3 c = alb * light * 0.31831;
   c *= lookCloudShade(vWp);
-  c = mix(c, uLookHazeCol, lookHaze(vWp));
+  // A bush in the band behind the lane is as quiet as the ground there (world.js lookNear)
+  float nb = 1.0 - smoothstep(5.0, 22.0, -vWp.z - 0.8);
+  c = mix(c, vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))) * vec3(0.88, 0.98, 1.12), 0.4 * nb) * (1.0 - 0.2 * nb);
+  c = lookAir(c, vWp);
   gl_FragColor = vec4(c, t.a);
 }`;
 
@@ -272,6 +275,7 @@ export class LookFlats {
       uLookHazeK: LOOK_U.uLookHazeK,
       uLookHazeMax: LOOK_U.uLookHazeMax,
       uLookHazeStart: LOOK_U.uLookHazeStart,
+      uLookQuiet: LOOK_U.uLookQuiet,
     };
     this.mesh = new THREE.Mesh(
       geo,

@@ -18,8 +18,8 @@ This proof plays as a person does:
 
 For each material and stage it asserts:
   aim     the page sends the drag that was made (the pull within 0.03, the angle within 1.5 deg)
-  clear   at least one drag clears the stage, and one such drag ends inside the page (a drag that a
-          player's pointer can make: a pointer cannot leave the window)
+  clear   at least one drag clears the stage, and one such drag ends inside the page
+  room    every drag that it makes ends inside the page (the launcher leaves room to pull)
   window  the drags that clear span at least --min-window-px on the screen (a band that a hand can
           hold: the clear pulls' span plus one step, times the full drag in px)
 and it records the clear window in pull and in px. A stage that no drag clears with the first kit is
@@ -237,18 +237,20 @@ def run_material(pw: Any, base: str, size: tuple[int, int], mat: int, stages: li
             clears_in_page = [d["pull"] for d in st["drags"] if d.get("result") == "clear" and d.get("in_page")]
             lo, hi = (min(clears), max(clears)) if clears else (None, None)
             win_px = ((hi - lo) + STEP) * full if clears else 0.0
+            all_in_page = all(d.get("in_page") for d in st["drags"])
             best = max((g[1] for d in st["drags"] for g in d.get("goals", []) if g), default=0)
             need = max((g[2] for d in st["drags"] for g in d.get("goals", []) if g), default=0)
             st.update({
                 "clear_pulls": clears,
                 "clear_pulls_in_page": clears_in_page,
-                "full_drag_in_page": all(d.get("in_page") for d in st["drags"]),
+                "full_drag_in_page": all_in_page,
                 "window_pull": None if not clears else [lo, hi],
                 "window_px": round(win_px, 1),
                 "best_force_n": best,
                 "need_n": need,
                 "aim_ok": all(d["aim_ok"] for d in st["drags"]),
-                "ok": bool(clears_in_page) and win_px >= min_window_px and all(d["aim_ok"] for d in st["drags"]),
+                "ok": (bool(clears_in_page) and all_in_page and win_px >= min_window_px
+                       and all(d["aim_ok"] for d in st["drags"])),
             })
             res["stages"].append(st)
             print(f"{MATERIALS[mat]} s{si + 1} {'ok' if st['ok'] else 'FAIL'} window {st['window_pull']} = {st['window_px']} px "

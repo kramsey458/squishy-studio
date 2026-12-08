@@ -214,13 +214,14 @@ def seat_pose(launcher: str, angle_deg: float, pull: float, com_h: float, draw_m
     return x, y, 0.0
 
 
-def seat_hello_spec(com_h: float) -> dict[str, Any]:
+def seat_hello_spec(com_h: float, rest_h: float = 0.40) -> dict[str, Any]:
     """Exported in ``HELLO.range.seat`` so the client builds the exact same 3D launcher geometry."""
     return {
         "sling": {"pouch": list(SEAT_SLING["pouch"]), "sit_m": SEAT_SLING["sit_m"]},
         "cannon": {k: (list(v) if isinstance(v, tuple) else v) for k, v in SEAT_CANNON.items()},
         "clear_m": SEAT_CLEAR_M,
         "com_h_m": round(float(com_h), 4),
+        "rest_h_m": round(float(rest_h), 4),
         "fork": dict(SLING_FORK),
         "pouch": dict(SLING_POUCH),
         "cannon_rig": dict(CANNON_RIG),

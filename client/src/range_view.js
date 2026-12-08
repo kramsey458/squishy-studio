@@ -21,6 +21,7 @@ import {
   AIM,
   AIM_ARROW,
   BEATS,
+  BOOP_MARK,
   CANNON,
   CANNON_RIG,
   DEBRIS,
@@ -53,7 +54,10 @@ import { createRangeLook } from "./range_look/index.js";
 
 const DEPTH = 1.0; // m: the depth of the rig's pieces across the lane
 const GROUND_BACK = 120;
-const GROUND_FRONT = 6;
+// In front of the lane: the floor stands at 30 to 40 percent of the view's height and the camera looks down
+// a little (range_logic LENS), so the ground shows to about 1.6 view heights in front of the lane (a
+// view zoomed far out: 100 m and more)
+const GROUND_FRONT = 400;
 const LAYER = LAYERS; // the parallax layers (range_logic.js)
 const POUCH_NV = 11;
 const POUCH_NZ = 13;
@@ -1158,6 +1162,25 @@ export class RangeView {
     this.aim.add(this.aimRim, this.aimFill);
     this.aim.visible = false;
     this._arrow = null;
+    // The mark on Boop in a wider view (BOOP_MARK): a white ring with a dark rim, over the scene
+    const ringMesh = (r0, r1, col, opacity, order) => {
+      const mat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity, depthWrite: false, depthTest: false, toneMapped: false, side: THREE.DoubleSide });
+      const m = new THREE.Mesh(new THREE.RingGeometry(r0, r1, 48), mat);
+      m.renderOrder = order;
+      m.frustumCulled = false;
+      m.userData.alpha = opacity;
+      return m;
+    };
+    {
+      const B = BOOP_MARK;
+      this.boopMark = new THREE.Group();
+      this.boopMark.add(
+        ringMesh(B.rM - 0.5 * B.lineM - B.rimM, B.rM + 0.5 * B.lineM + B.rimM, 0x1f2937, 0.85, 6),
+        ringMesh(B.rM - 0.5 * B.lineM, B.rM + 0.5 * B.lineM, 0xffffff, 1, 7)
+      );
+      this.boopMark.visible = false;
+      this.group.add(this.boopMark);
+    }
     this.ghost = dots(GHOST_DOTS.n, GHOST_COL.soft);
     this._ghost = null;
     this.group.add(this.aim, this.ghost);
@@ -1228,11 +1251,27 @@ export class RangeView {
     });
   }
 
-  /** The arrow of this aim (aimArrow, world points from the seat), as arcAt. */
-  arrowAt(angleDeg, pull, speed, launcher = this.launcherName) {
+  /**
+   * The arrow of this aim (aimArrow, world points from the seat), as arcAt. ``scale``: the view's
+   * width over the play view's (the arrow keeps its size on the page).
+   */
+  arrowAt(angleDeg, pull, speed, launcher = this.launcherName, scale = 1) {
     const st = seatPose(this.seat, launcher, angleDeg, pull, this.drawM(launcher));
     const [lx, ly] = this._launchWorld();
-    return aimArrow([lx + st.x, ly + st.y], angleDeg, pull, speed, this.drawM(launcher), ly + AIM.floorM);
+    return aimArrow([lx + st.x, ly + st.y], angleDeg, pull, speed, this.drawM(launcher), ly + AIM.floorM, scale);
+  }
+
+  /**
+   * The mark on Boop (BOOP_MARK): ``alpha`` 0 hides it; its centre (world x, y) and ``scale`` (the
+   * view's width over the play view's: the same size on the page at every zoom).
+   */
+  setBoopMark(alpha, x, y, scale = 1) {
+    const on = alpha > 0.01;
+    this.boopMark.visible = on;
+    if (!on) return;
+    this.boopMark.position.set(x, y, 0.34);
+    this.boopMark.scale.set(scale, scale, 1);
+    for (const m of this.boopMark.children) m.material.opacity = m.userData.alpha * alpha;
   }
 
   /** Fills one of the arrow's meshes (the white face or its dark rim, ``grow`` m wider). */
@@ -1362,9 +1401,10 @@ export class RangeView {
     const pull = aim ? Math.max(0, Math.min(1, aim.pull)) : 0;
     const show = Boolean(aim && aim.ok);
     this.aim.visible = show;
-    this._arrow = show ? this.arrowAt(angle, pull, Number(aim.speed) || 0) : null;
+    const scale = aim ? Math.max(1, Number(aim.scale) || 1) : 1;
+    this._arrow = show ? this.arrowAt(angle, pull, Number(aim.speed) || 0, this.launcherName, scale) : null;
     if (this._arrow) {
-      this._fillArrow(this.aimRim, this._arrow, AIM_ARROW.rimM);
+      this._fillArrow(this.aimRim, this._arrow, AIM_ARROW.rimM * scale);
       this._fillArrow(this.aimFill, this._arrow, 0);
     }
     this._aiming = Boolean(aim);
