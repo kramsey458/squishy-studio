@@ -6,29 +6,37 @@ import fs from "node:fs";
 import {
   BEATS,
   CANNON,
+  CANNON_RIG,
   GOAL_SIGN,
   LAYERS,
   REST_DEG,
   SEAT,
+  SLING_FORK,
+  SLING_POUCH,
   BoopTrack,
   ScrollCamera,
   ScrollTarget,
   TRACK,
   applyMatrix,
+  bandCurvePoints,
   bodyMatrix,
   cameraDistance,
   cannonLift,
   cannonLowest,
+  cannonRigFrame,
   farFor,
   groundUnder,
   goalSign,
   layerHalfWidth,
   layerSlots,
+  pouchInnerU,
+  pouchParamsAt,
   pullSquash,
   rangeLoopLevels,
   recoilAt,
   restAngleFor,
   seatPose,
+  slingRigFrame,
   slotHash,
   wallBoxes,
   whipAt,
@@ -1271,4 +1279,37 @@ test("the height's dead band: a free target that swings back and forth turns the
     assert.ok(turns[k] - turns[k - 1] >= 0.4, `turns at ${turns.map((x) => x.toFixed(2))}`);
   }
   assert.ok(FOLLOW.turnHoldS >= 0.4);
+});
+
+test("3D sling pouch, twin-post fork, depth bands, and cannon rig frames match collider contract", () => {
+  const f0 = slingRigFrame(SEAT, 30, 0, 0.6);
+  const f1 = slingRigFrame(SEAT, 45, 1, 0.6);
+  // Twin-post depth fork straddles +/- Z cleanly forward of rest pouch
+  assert.equal(f0.tips.length, 2);
+  assert.ok(f0.tips[0][2] < -0.2 && f0.tips[1][2] > 0.2);
+  assert.equal(f0.tips[0][2], -f0.tips[1][2]);
+  assert.ok(f0.tips[0][0] > 0.1);
+  // Orthonormal local frame
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  assert.ok(Math.abs(dot(f1.eu, f1.ev)) < 1e-9);
+  assert.ok(Math.abs(Math.hypot(f1.eu[0], f1.eu[1]) - 1) < 1e-9);
+  // Pouch deepens and cinches with pull, inner cup bows backward (-u) at centre and wraps forward (+u) at rims
+  const p0 = pouchParamsAt(SEAT, 0);
+  const p1 = pouchParamsAt(SEAT, 1);
+  assert.ok(p1.sag > p0.sag && p1.cz > p0.cz);
+  const uCenter = pouchInnerU(0, 0, p1).u;
+  const uRim = pouchInnerU(0, p1.w_z, p1).u;
+  assert.ok(uCenter < 0 && uRim > uCenter);
+  // Lugs straddle depth symmetrically and band curve endpoints lock strictly to tip and lug
+  assert.ok(f1.lugs[0][2] < -0.1 && f1.lugs[1][2] > 0.1);
+  const pts = bandCurvePoints(f1.tips[0], f1.lugs[0], { nSegs: 12, sagM: 0.03, whipAmp: 0.02, whipPhase: 1 });
+  assert.equal(pts.length, 13);
+  assert.deepEqual(pts[0], f1.tips[0]);
+  assert.deepEqual(pts[12], f1.lugs[0]);
+  // Cannon piston plate sits exactly plate_off behind seatR and coil stays positive length behind plate
+  const c0 = cannonRigFrame(SEAT, 10, 0, 0.3);
+  const c1 = cannonRigFrame(SEAT, 10, 1, 0.3);
+  assert.ok(Math.abs(c0.plateX - (c0.seatR - CANNON_RIG.plate_off)) < 1e-9);
+  assert.ok(Math.abs(c1.plateX - (c0.plateX - 0.3)) < 1e-9);
+  assert.ok(c1.coilEnd > c1.coilStart);
 });

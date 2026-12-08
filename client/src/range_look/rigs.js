@@ -518,63 +518,67 @@ export class LookRigs {
     const rubber = solid("rubber", { space: "object", bump: 0, key: "o" });
     const V = (x, y, z) => new THREE.Vector3(x, y, z);
 
-    // ---- The sling: an oak fork on an iron foot, brass caps, latex bands, a leather pouch
+    // ---- The sling: a 3D twin-post oak fork straddling +/-Z on an iron tie-plate, brass tips,
+    // live 3D curved latex bands, and the live parametric 3D leather cradle pouch.
+    const rig = v.getLauncherRigData?.()?.sling;
+    const F = rig?.fork || { tip_x: 0.16, tip_y: 0.72, tip_z: 0.25, base_x: 0.16, base_z: 0.27, crotch_y: 0.26 };
     const keep = new Set([...v.straps, v.pouch, ...v.slingMarks]);
     for (const ch of v.sling.children) if (!keep.has(ch)) ch.visible = false;
-    const tips = v.slingTips;
-    const z = tips[0].z;
-    const x0 = 0.5 * (tips[0].x + tips[1].x);
-    const fork = V(x0, 0.34, z);
     const sl = new THREE.Group();
     sl.name = "look-sling";
-    const foot = mesh(roundedBox(0.56, 0.05, 0.4, 0.012, 1), iron);
-    foot.position.set(x0, 0.025, z);
-    const plinth = mesh(roundedBox(0.3, 0.09, 0.26, 0.02, 1), timber);
-    plinth.position.set(x0, 0.095, z);
-    const stem = mesh(roundedBox(0.105, 0.26, 0.105, 0.022, 2), timber);
-    stem.position.set(x0, 0.24, z);
-    sl.add(foot, plinth, stem);
-    for (const sx of [-1, 1]) {
-      sl.add(bar(V(x0 + sx * 0.21, 0.06, z), V(x0 + sx * 0.035, 0.27, z), 0.05, 0.06, timber, 0.012));
-      for (const sz of [-1, 1]) sl.add(bolt(x0 + sx * 0.22, 0.056, z + sz * 0.14, steel, 0.018, "y"));
-    }
-    for (const tip of tips) {
-      sl.add(bar(fork, tip.clone(), 0.074, 0.088, timber, 0.02));
-      // A brass cap on the tip, with the band's pin
-      const dir = tip.clone().sub(fork).normalize();
-      const cap = mesh(roundedCylinder(0.05, 0.085, 0.012, 14), brass);
-      cap.position.copy(tip).addScaledVector(dir, 0.01);
+    // Recessed wrought-iron floor tie-bar across Z (open draw corridor above y = 0.05 m)
+    const tie = mesh(roundedBox(0.24, 0.048, 2 * F.base_z + 0.18, 0.012, 1), iron);
+    tie.position.set(F.base_x, 0.024, 0);
+    sl.add(tie);
+    for (const sz of [-1, 1]) {
+      const footZ = sz * F.base_z;
+      const tipZ = sz * F.tip_z;
+      const foot = V(F.base_x, 0.055, footZ);
+      const knee = V(F.base_x, F.crotch_y, sz * (F.base_z - 0.004));
+      const tip = V(F.tip_x, F.tip_y, tipZ);
+      // Heavy iron foot socket + floor anchor bolts + forward brace gusset
+      const sock = mesh(roundedBox(0.14, 0.085, 0.12, 0.014, 1), iron);
+      sock.position.set(F.base_x, 0.082, footZ);
+      const gusset = bar(V(F.base_x + 0.095, 0.05, footZ), V(F.base_x + 0.02, 0.22, footZ), 0.036, 0.042, iron, 0.008);
+      sl.add(sock, gusset);
+      for (const sx of [-1, 1]) {
+        sl.add(bolt(F.base_x + sx * 0.08, 0.052, footZ + sz * 0.04, steel, 0.015, "y"));
+      }
+      // Sculpted twin oak posts rising from iron sockets to brass tips
+      sl.add(bar(foot, knee, 0.072, 0.082, timber, 0.018));
+      sl.add(bar(knee, tip, 0.064, 0.074, timber, 0.018));
+      // Iron reinforcement collar at knee height
+      const collar = mesh(roundedBox(0.092, 0.05, 0.092, 0.01, 1), iron);
+      collar.position.copy(knee);
+      sl.add(collar, bolt(F.base_x, knee.y, footZ + sz * 0.048, brass, 0.011));
+      // Brass cap on each fork tip with inward steel band-anchor pin
+      const dir = tip.clone().sub(knee).normalize();
+      const cap = mesh(roundedCylinder(0.044, 0.078, 0.012, 14), brass);
+      cap.position.copy(tip).addScaledVector(dir, 0.006);
       cap.quaternion.setFromUnitVectors(V(0, 1, 0), dir);
-      const pin = mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.16, 8).rotateX(Math.PI / 2), steel, { cast: false });
-      pin.position.copy(tip).add(V(0, 0, 0.04));
+      const pin = mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.07, 10).rotateX(Math.PI / 2), steel, { cast: false });
+      pin.position.copy(tip).add(V(0, 0, -sz * 0.025));
       sl.add(cap, pin);
     }
-    // An iron band round the fork's crotch
-    const yoke = mesh(roundedBox(0.19, 0.075, 0.13, 0.014, 1), iron);
-    yoke.position.copy(fork).add(V(0, 0.015, 0));
-    sl.add(yoke, bolt(x0 - 0.05, fork.y + 0.015, z + 0.07, brass, 0.013), bolt(x0 + 0.05, fork.y + 0.015, z + 0.07, brass, 0.013));
     v.sling.add(sl);
-    // The bands (the view stretches and colours them): flat latex
+    // Adopt live 3D curved latex bands (keep their dynamic tube BufferGeometry intact!)
     for (const s of v.straps) {
-      s.geometry.dispose();
-      s.geometry = roundedBox(1, 0.016, 0.05, 0.006, 1);
-      s.castShadow = false;
+      s.castShadow = true;
     }
-    adopt(v.band.material, { rough: 0.48, metal: 0, env: 0.5, tint: true });
-    // The pouch: a leather cradle, curved, with a rim
-    v.pouch.geometry.dispose();
-    const pg = roundedBox(0.2, 0.03, 0.16, 0.012, 2);
-    const pp = pg.attributes.position;
-    for (let i = 0; i < pp.count; i++) pp.setY(i, pp.getY(i) + 2.2 * pp.getX(i) * pp.getX(i) + 0.8 * pp.getZ(i) * pp.getZ(i));
-    pg.computeVertexNormals();
-    v.pouch.geometry = pg;
+    adopt(v.band.material, { rough: 0.46, metal: 0, env: 0.5, tint: true });
+    // Adopt live 3D parametric leather cradle pouch (keep its dynamic collider-synced geometry intact!)
     v.pouch.material.dispose();
     v.pouch.material = leather;
     v.pouch.castShadow = true;
+    v.pouch.receiveShadow = true;
+    if (v.pouchLugs) {
+      for (const lug of v.pouchLugs) {
+        lug.material?.dispose?.();
+        lug.material = brass;
+      }
+    }
     for (const m of v.slingMarks) {
-      m.geometry.dispose();
-      m.geometry = roundedBox(0.125, 0.04, 0.125, 0.01, 1);
-      adopt(m.material, { rough: 0.4, metal: 0.3, tint: true });
+      if (m.material) adopt(m.material, { rough: 0.4, metal: 0.3, tint: true });
     }
 
     // ---- The spring cannon: an enamelled steel trough on a trunnion, an iron pedestal
@@ -620,13 +624,18 @@ export class LookRigs {
     const cheek = mesh(roundedCylinder(0.085, 0.05, 0.01, 18).rotateX(Math.PI / 2), iron);
     cheek.position.set(0, 0, -R - 0.045);
     pv.add(breech, nut, pin, cheek);
-    // The plate at his feet: a piston head with a rubber face
+    // The plate at his feet: a piston head whose front rubber face sits at exact x = plateX (collider plane)
+    const cRig = v.getLauncherRigData?.()?.cannon;
+    const pThick = cRig?.plateThick ?? 0.048;
+    const pR = cRig?.plateR ?? R * 0.78;
     v.cannonPlate.geometry.dispose();
-    v.cannonPlate.geometry = roundedCylinder(R * 0.78, 0.05, 0.012, 24);
+    const pGeo = roundedCylinder(pR, pThick, 0.012, 24);
+    pGeo.translate(0, -0.5 * pThick, 0);
+    v.cannonPlate.geometry = pGeo;
     v.cannonPlate.material.dispose();
     v.cannonPlate.material = rubber;
-    const face = mesh(roundedCylinder(R * 0.6, 0.02, 0.006, 24), steel, { cast: false });
-    face.position.y = -0.03;
+    const face = mesh(roundedCylinder(pR * 0.76, 0.02, 0.006, 24), steel, { cast: false });
+    face.position.y = -pThick - 0.008;
     v.cannonPlate.add(face);
     adopt(v.cannonCoilMat, { rough: 0.3, metal: 0.9, env: 1.0 });
     v.cannonCoil.castShadow = true;

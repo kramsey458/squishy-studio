@@ -239,6 +239,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     builtLevel: -1,
     restH: 0,
     audioRec: null,
+    aimSending: false,
+    aimQueued: null,
+    aimLastSentKey: "",
+    aimHistory: [], // [{seq, launcher, angleDeg, pull}] for 1:1 snapshot-to-pouch/plate sync
+    debugCam: null, // test/proof hook only: {pos:[x,y,z], target:[x,y,z], fov?}
   };
 
   // ---- DOM ------------------------------------------------------------------
@@ -430,6 +435,20 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const override = {
     apply(camera) {
       if (!s.overrideOn) return false;
+      if (s.debugCam) {
+        const dc = s.debugCam;
+        const fov = Number(dc.fov) || 28;
+        camera.up.set(0, 1, 0);
+        camera.position.set(dc.pos[0], dc.pos[1], dc.pos[2]);
+        camera.lookAt(dc.target[0], dc.target[1], dc.target[2]);
+        if (camera.fov !== fov || Math.abs(camera.near - 0.05) > 0.005 || camera.far < 250) {
+          camera.fov = fov;
+          camera.near = 0.05;
+          camera.far = 320;
+          camera.updateProjectionMatrix();
+        }
+        return true;
+      }
       const f = cam.frame;
       const D = cameraDistance(f.h, FOV);
       camera.up.set(0, 1, 0);
@@ -706,10 +725,12 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     }
     view.setLauncher(s.launcher);
     const restKey = `${s.level}|${s.launcher}`;
+    let restChanged = false;
     if (s.on && restKey !== s.restKey) {
       s.restKey = restKey;
       s.restAngle = restAngleFor(s.restAngles, s.level, s.launcher);
       view.setRestAngle(s.restAngle);
+      restChanged = true;
     }
     if (s.phase === "room" && prevPhase !== "room") {
       // Again, a new stage, or the Range on: a fresh rig and the gear of the kit now. The camera cuts
@@ -724,6 +745,21 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       view.resetRun();
       view.setGear(gearLevels());
       if (s.ghost) view.setGhost(s.ghost);
+      const sa = r.seat_aim || { launcher: s.launcher, angle_deg: s.restAngle, pull: 0 };
+      const saAng = Number.isFinite(Number(sa.angle_deg)) ? Number(sa.angle_deg) : s.restAngle;
+      const saPull = Number.isFinite(Number(sa.pull)) ? Number(sa.pull) : 0;
+      resetSeatSync(sa.launcher || s.launcher, saAng, saPull);
+      if (Math.abs(saAng - s.restAngle) > 0.25 || saPull > 0.001) {
+        sendAim(s.launcher, s.restAngle, 0, true);
+      }
+    } else if (s.phase === "room" && restChanged) {
+      const sa = r.seat_aim || { launcher: s.launcher, angle_deg: s.restAngle, pull: 0 };
+      const saAng = Number.isFinite(Number(sa.angle_deg)) ? Number(sa.angle_deg) : s.restAngle;
+      const saPull = Number.isFinite(Number(sa.pull)) ? Number(sa.pull) : 0;
+      resetSeatSync(sa.launcher || s.launcher, saAng, saPull);
+      if (Math.abs(saAng - s.restAngle) > 0.25) {
+        sendAim(s.launcher, s.restAngle, 0, true);
+      }
     }
     if (s.phase === "room") {
       view.setGear(gearLevels());
@@ -1018,6 +1054,80 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     return { pull: a.pull, angleDeg: a.angleDeg, back: a.back, ok: a.ok, speed: a.pull * powerNow() };
   }
 
+  /** Seed the snapshot-to-pouch aim ring buffer when entering room phase or switching launcher. */
+  function resetSeatSync(launcher, angleDeg, pull = 0) {
+    s.aimHistory = [{ seq: 0, launcher, angleDeg, pull }];
+    s.aimQueued = null;
+    s.aimLastSentKey = `${launcher}|${angleDeg.toFixed(2)}|${pull.toFixed(4)}`;
+    view.setSeatSync({ launcher, angleDeg, pull });
+  }
+
+  /** Coalesced range_aim sender (max 1 in-flight, latest pointer always delivered, zero backlog in Pyodide). */
+  function sendAim(launcher, angleDeg, pull, force = false) {
+    if (!s.on || s.phase !== "room") return;
+    const p = Math.max(0, Math.min(1, Number(pull) || 0));
+    const ang = Number(angleDeg) || 0;
+    const key = `${launcher}|${ang.toFixed(2)}|${p.toFixed(4)}`;
+    if (!force && key === s.aimLastSentKey) return;
+    if (s.aimSending) {
+      s.aimQueued = { launcher, angleDeg: ang, pull: p };
+      return;
+    }
+    s.aimSending = true;
+    s.aimLastSentKey = key;
+    s.aimQueued = null;
+    const prom = connection.sendCommand({ cmd: "range_aim", launcher, angle_deg: ang, pull: p });
+    const seq = connection.seq >>> 0;
+    s.aimHistory.push({ seq, launcher, angleDeg: ang, pull: p });
+    if (s.aimHistory.length > 64) s.aimHistory.shift();
+    prom
+      .catch(() => {})
+      .finally(() => {
+        s.aimSending = false;
+        if (s.aimQueued && s.on && s.phase === "room") {
+          const q = s.aimQueued;
+          s.aimQueued = null;
+          sendAim(q.launcher, q.angleDeg, q.pull, false);
+        }
+      });
+  }
+
+  /** Look up the aim state reflected in a snapshot stamped with ``lastSeq``. */
+  function aimAtSeq(lastSeq) {
+    const H = s.aimHistory;
+    if (!H.length) return { launcher: s.launcher, angleDeg: s.aim?.angleDeg ?? s.restAngle, pull: s.aim?.pull ?? 0 };
+    let best = H[0];
+    for (let i = 1; i < H.length; i++) {
+      if (H[i].seq <= lastSeq) best = H[i];
+      else break;
+    }
+    return best;
+  }
+
+  /** Compute the exact pouch/plate aim matching state.interpPos this frame (using state.js alpha). */
+  function seatSyncNow(nowMs) {
+    const curr = state.currSnap;
+    if (!curr || !s.aimHistory.length) {
+      return { launcher: s.launcher, angleDeg: s.aim?.angleDeg ?? s.restAngle, pull: s.aim?.pull ?? 0 };
+    }
+    const prev = state.prevSnap;
+    let alpha = 1.0;
+    if (prev && prev.n_verts === curr.n_verts && !curr.impactSnap) {
+      const spanMs = Math.max(4, (curr.server_time - prev.server_time) * 1000);
+      const elapsed = Math.max(0, nowMs - curr.recvMs);
+      alpha = Math.min(1.0, Math.max(0.05, elapsed / spanMs));
+    }
+    const a1 = aimAtSeq(curr.last_input_seq ?? 0);
+    if (alpha >= 0.999 || !prev) return a1;
+    const a0 = aimAtSeq(prev.last_input_seq ?? 0);
+    if (a0.launcher !== a1.launcher) return a1;
+    return {
+      launcher: a1.launcher,
+      angleDeg: a0.angleDeg + (a1.angleDeg - a0.angleDeg) * alpha,
+      pull: a0.pull + (a1.pull - a0.pull) * alpha,
+    };
+  }
+
   function aimUpdate(ev) {
     const f = frames();
     if (!f || !s.aim) return;
@@ -1034,9 +1144,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.aim.ok = a.ok;
     s.aim.back = a.back;
     view.setAim(aimForView(a));
+    sendAim(s.launcher, a.angleDeg, a.pull);
   }
 
-  function cancelAim() {
+  function cancelAim(resetServer = true) {
     if (!s.aim) return;
     try {
       canvas.releasePointerCapture?.(s.aim.id);
@@ -1045,6 +1156,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     }
     s.aim = null;
     view.setAim(null);
+    if (resetServer && s.phase === "room") sendAim(s.launcher, s.restAngle, 0, true);
   }
 
   function fire(pull, angleDeg) {
@@ -1170,8 +1282,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (s.aim && ev.pointerId === s.aim.id) {
       ev.stopPropagation();
       const a = s.aim;
-      cancelAim();
-      if (ev.type === "pointerup" && a.ok && s.phase === "room") fire(a.pull, a.angleDeg);
+      const willFire = ev.type === "pointerup" && a.ok && s.phase === "room";
+      cancelAim(!willFire);
+      if (willFire) fire(a.pull, a.angleDeg);
       hoverCursor(ev);
       return;
     }
@@ -1350,6 +1463,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (homeBtn.hidden === away) homeBtn.hidden = !away;
     if (!s.aim) view.setAim(null);
     view.holdBoop = s.phase === "room";
+    if (s.phase === "room") view.setSeatSync(seatSyncNow(nowMs));
     const pos = state.interpPos && state.nVerts > 0 ? state.interpPos : null;
     view.setFrame(cam.cx, cam.w, cam.h, FOV);
     view.update(dt, pos, s.com, true, cam.cx);
@@ -1512,6 +1626,35 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const p = view.launcherPoints();
       const sc = (q) => scene.projectToScreen(q[0], q[1], q[2]);
       return { pouch: sc(p.pouch), tips: p.tips.map(sc), straps: p.straps.map((e) => e.map(sc)), plate: sc(p.plate) };
+    },
+    /** Clean read-only 3D launcher rig geometry interface (frames, parametric pouch, band endpoints). */
+    getLauncherRigData() {
+      return view.getLauncherRigData();
+    },
+    /** Test/proof hook: place a debug camera (e.g. 3/4 view) or null to restore normal side view. */
+    setDebugCamera(opts) {
+      s.debugCam = opts ? { pos: opts.pos.slice(), target: opts.target.slice(), fov: opts.fov } : null;
+      scene._applyCamera();
+    },
+    /** Test/proof hook: render one exact WebGL frame and return its PNG data URL (frame-accurate release capture). */
+    captureCanvasDataUrl() {
+      scene._applyCamera();
+      scene.render();
+      return scene.renderer.domElement.toDataURL("image/png");
+    },
+    /** Test/proof hook: drive exact server + client aim directly (angleDeg, pull, optional launcher). */
+    async setAimState(angleDeg, pull, launcher = s.launcher) {
+      if (s.intro) skipIntro();
+      const p = Math.max(0, Math.min(1, Number(pull) || 0));
+      const ang = Number(angleDeg) || 0;
+      const prom = connection.sendCommand({ cmd: "range_aim", launcher, angle_deg: ang, pull: p });
+      const seq = connection.seq >>> 0;
+      s.aimHistory.push({ seq, launcher, angleDeg: ang, pull: p });
+      if (s.aimHistory.length > 64) s.aimHistory.shift();
+      s.aimLastSentKey = `${launcher}|${ang.toFixed(2)}|${p.toFixed(4)}`;
+      const res = await prom;
+      view.setAim(p > 0 ? { pull: p, angleDeg: ang, ok: p >= (Number(s.hello?.pull_min) || 0.08), back: true, speed: p * powerNow() } : null);
+      return res;
     },
     /**
      * Test hook (the seat proof): draw Boop's body, face and gear, or not. It moves them to a render

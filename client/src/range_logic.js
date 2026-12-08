@@ -973,6 +973,47 @@ export const SEAT = Object.freeze({
   clear_m: 0.02,
   com_h_m: 0.2043,
 });
+
+/** Shared 3D launcher geometry constants matching server/range_seat.py (single source of truth). */
+export const SLING_FORK = Object.freeze({
+  tip_x: 0.16,
+  tip_y: 0.72,
+  tip_z: 0.25,
+  base_x: 0.16,
+  base_z: 0.27,
+  crotch_y: 0.26,
+});
+
+export const SLING_POUCH = Object.freeze({
+  w_z: 0.138,
+  h_bot: 0.126,
+  h_top: 0.088,
+  cz_rest: 0.048,
+  cz_pull: 0.028,
+  cbot_rest: 0.054,
+  cbot_pull: 0.018,
+  ctop_rest: 0.010,
+  ctop_pull: 0.010,
+  sag_rest: 0.014,
+  sag_pull: 0.034,
+  thick: 0.014,
+  back_rest: 0.096,
+  back_pull: 0.082,
+  spine_off: -0.046,
+  rest_tilt_deg: 24.0,
+  lean_pull_full: 0.50,
+  lug_v: 0.010,
+  body_yaw_deg: 74.0,
+  head_turn_deg: -16.0,
+});
+
+export const CANNON_RIG = Object.freeze({
+  plate_off: 0.214,
+  plate_thick: 0.048,
+  plate_r: 0.186,
+  inner_r: 0.228,
+  breech_pad: 0.04,
+});
 // The page's own timing of the launch beats (render only; the push itself is the server's)
 export const CANNON = Object.freeze({ recoilM: 0.08, recoilOutS: 0.05, recoilBackS: 0.2, smoke: 7 });
 
@@ -980,9 +1021,197 @@ function seatOf(seat) {
   return {
     sling: { ...SEAT.sling, ...(seat?.sling || {}) },
     cannon: { ...SEAT.cannon, ...(seat?.cannon || {}) },
+    fork: { ...SLING_FORK, ...(seat?.fork || {}) },
+    pouch: { ...SLING_POUCH, ...(seat?.pouch || {}) },
+    cannon_rig: { ...CANNON_RIG, ...(seat?.cannon_rig || {}) },
     clear_m: Number.isFinite(Number(seat?.clear_m)) ? Number(seat.clear_m) : SEAT.clear_m,
     com_h_m: Number.isFinite(Number(seat?.com_h_m)) ? Number(seat.com_h_m) : SEAT.com_h_m,
   };
+}
+
+/** Parametric 3D cradle pouch dimensions & curvatures at ``pull`` in [0, 1] (matches server/range_seat.py). */
+export function pouchParamsAt(seat, pull, sagScale = 1) {
+  const P = seatOf(seat).pouch;
+  const p = clamp(Number(pull) || 0, 0, 1);
+  const ss = Number.isFinite(Number(sagScale)) ? Number(sagScale) : 1;
+  return {
+    w_z: P.w_z,
+    h_bot: P.h_bot,
+    h_top: P.h_top,
+    cz: P.cz_rest + P.cz_pull * p,
+    cbot: P.cbot_rest + P.cbot_pull * p,
+    ctop: P.ctop_rest + P.ctop_pull * p,
+    sag: (P.sag_rest + P.sag_pull * p) * ss,
+    thick: P.thick,
+    lug_v: P.lug_v,
+  };
+}
+
+/** Exact inner cradle surface u(v, z) and partial derivatives matching server/range_seat.py:pouch_inner_u. */
+export function pouchInnerU(v, z, prm) {
+  const w_z = prm.w_z;
+  const h_bot = prm.h_bot;
+  const h_top = prm.h_top;
+  const cz = prm.cz;
+  const cbot = prm.cbot;
+  const ctop = prm.ctop;
+  const sag = prm.sag;
+  const zn = clamp(z / w_z, -1, 1);
+  const v_bot = clamp(-v / h_bot, 0, 1);
+  const v_top = clamp(v / h_top, 0, 1);
+  const vn = v < 0 ? clamp(v / h_bot, -1, 0) : clamp(v / h_top, 0, 1);
+  const hp = 0.5 * Math.PI;
+  const cv = Math.cos(hp * vn);
+  const sv = Math.sin(hp * vn);
+  const cz_c = Math.cos(hp * zn);
+  const sz_c = Math.sin(hp * zn);
+  const u = cz * zn * zn + cbot * v_bot * v_bot + ctop * v_top * v_top - sag * cv * cz_c;
+  const du_dz = Math.abs(z) <= w_z ? (2 * cz / w_z) * zn + sag * cv * (hp / w_z) * sz_c : 0;
+  const dv_scale = v < 0 ? 1 / h_bot : 1 / h_top;
+  const in_v = v >= -h_bot && v <= h_top;
+  const du_dv_q = v < 0 ? (-2 * cbot / h_bot) * v_bot : (2 * ctop / h_top) * v_top;
+  const du_dv = in_v ? du_dv_q + sag * cz_c * (hp * dv_scale) * sv : 0;
+  return { u, du_dv, du_dz };
+}
+
+/**
+ * Exact 3D Sling pouch frame, fork tips, and band lugs in launcher-local coordinates
+ * (1:1 match with server/range_seat.py:sling_rig_frame).
+ * ``opts``: { dOverride (m along aim from rest pouch, signed), sagScale, leanOverride }.
+ */
+export function slingRigFrame(seat, angleDeg, pull, drawM, opts = {}) {
+  const S = seatOf(seat);
+  const P = S.pouch;
+  const F = S.fork;
+  const p = clamp(Number(pull) || 0, 0, 1);
+  const a = (Number(angleDeg) * Math.PI) / 180;
+  const ux = Math.cos(a);
+  const uy = Math.sin(a);
+  const d = opts.dOverride != null ? Number(opts.dOverride) : -Math.max(0, Number(drawM) || 0) * p;
+  const sx = S.sling.pouch[0] + ux * d;
+  const sy = Math.max(S.sling.pouch[1] + uy * d + S.sling.sit_m, S.com_h_m + S.clear_m);
+  const lean = opts.leanOverride != null ? clamp(Number(opts.leanOverride), 0, 1) : smooth01(p / Math.max(1e-6, P.lean_pull_full));
+  const t0 = (P.rest_tilt_deg * Math.PI) / 180;
+  const nx = (1 - lean) * Math.cos(t0) + lean * ux;
+  const ny = (1 - lean) * Math.sin(t0) + lean * uy;
+  const nl = Math.hypot(nx, ny) || 1;
+  const eu = [nx / nl, ny / nl, 0];
+  const ev = [-eu[1], eu[0], 0];
+  const ez = [0, 0, 1];
+  const backOff = P.back_rest * (1 - lean) + P.back_pull * lean;
+  const origin = [
+    sx - backOff * eu[0] + P.spine_off * ev[0],
+    sy - backOff * eu[1] + P.spine_off * ev[1],
+    0,
+  ];
+  const prm = pouchParamsAt(seat, p, opts.sagScale ?? 1);
+  const lugs = [-prm.w_z, prm.w_z].map((lz) => {
+    const lu = pouchInnerU(prm.lug_v, lz, prm).u;
+    return [
+      origin[0] + lu * eu[0] + prm.lug_v * ev[0],
+      origin[1] + lu * eu[1] + prm.lug_v * ev[1],
+      lz,
+    ];
+  });
+  const tips = [
+    [F.tip_x, F.tip_y, -F.tip_z],
+    [F.tip_x, F.tip_y, F.tip_z],
+  ];
+  // Inner cup contact centre (for test hook & look anchoring)
+  const cupU = pouchInnerU(0, 0, prm).u;
+  const cupCenter = [origin[0] + (cupU + 0.04) * eu[0], origin[1] + (cupU + 0.04) * eu[1], 0];
+  return {
+    launcher: "sling",
+    seat: [sx, sy],
+    origin,
+    cupCenter,
+    eu,
+    ev,
+    ez,
+    lean,
+    params: prm,
+    lugs,
+    tips,
+    fork: F,
+  };
+}
+
+/**
+ * Exact 3D Spring Cannon barrel frame and piston plate face in launcher-local coordinates
+ * (1:1 match with server/range_seat.py:cannon_rig_frame).
+ */
+export function cannonRigFrame(seat, angleDeg, pull, drawM, opts = {}) {
+  const S = seatOf(seat);
+  const C = S.cannon;
+  const R = S.cannon_rig;
+  const p = clamp(Number(pull) || 0, 0, 1);
+  const a = (Number(angleDeg) * Math.PI) / 180;
+  const ux = Math.cos(a);
+  const uy = Math.sin(a);
+  const lift = cannonLift(angleDeg, S);
+  const pivot = [C.pivot[0], C.pivot[1] + lift, 0];
+  const eu = [ux, uy, 0];
+  const ev = [-uy, ux, 0];
+  const ez = [0, 0, 1];
+  const d = Math.max(0, Number(drawM) || 0) * p;
+  const seatR = C.seat_m - d;
+  const plateX = opts.plateXOverride != null ? Number(opts.plateXOverride) : seatR - R.plate_off;
+  const origin = [pivot[0] + plateX * ux, pivot[1] + plateX * uy, 0];
+  const coilStart = -C.back_m + R.breech_pad;
+  const coilEnd = Math.max(coilStart + 0.02, plateX - R.plate_thick);
+  return {
+    launcher: "cannon",
+    seat: [pivot[0] + ux * seatR, pivot[1] + uy * seatR],
+    pivot,
+    lift,
+    angleRad: a,
+    origin,
+    eu,
+    ev,
+    ez,
+    seatR,
+    plateX,
+    plateThick: R.plate_thick,
+    plateR: R.plate_r,
+    innerR: R.inner_r,
+    backM: C.back_m,
+    frontM: C.front_m,
+    coilStart,
+    coilEnd,
+  };
+}
+
+/**
+ * Sample ``nSegs + 1`` 3D centreline points along a sling band from ``tip`` to ``lug`` with optional
+ * gravity catenary slack (``sagM``), high-pull tremble (``trembleM``), and post-release whip wave.
+ * Endpoints remain strictly locked to ``tip`` and ``lug``.
+ */
+export function bandCurvePoints(tip, lug, opts = {}) {
+  const n = Math.max(2, Math.round(Number(opts.nSegs) || 12));
+  const sagM = Number(opts.sagM) || 0;
+  const trembleM = Number(opts.trembleM) || 0;
+  const whipAmp = Number(opts.whipAmp) || 0;
+  const whipPhase = Number(opts.whipPhase) || 0;
+  const dx = lug[0] - tip[0];
+  const dy = lug[1] - tip[1];
+  const dz = lug[2] - tip[2];
+  const xyLen = Math.hypot(dx, dy) || 1;
+  // Unit perpendicular in the play plane (x, y)
+  const px = -dy / xyLen;
+  const py = dx / xyLen;
+  const pts = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    const arch = 4 * t * (1 - t); // 0 at ends, 1 at midpoint
+    const sWave = whipAmp ? whipAmp * Math.sin(Math.PI * t) * Math.sin(2 * Math.PI * t + whipPhase) : 0;
+    const lat = trembleM * arch + sWave;
+    pts.push([
+      tip[0] + dx * t + px * lat,
+      tip[1] + dy * t - sagM * arch + py * lat,
+      tip[2] + dz * t,
+    ]);
+  }
+  return pts;
 }
 
 /** The lowest point of the cannon's barrel under its pivot (m, negative: below the pivot) at an aim. */
