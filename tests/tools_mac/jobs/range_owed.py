@@ -15,6 +15,10 @@ Steps, in the order given:
   servertests  pytest tests/server/test_range.py tests/server/test_web_entry.py (pytest from
                tests/tools_mac/_vendor when the Mac's venv has none: copy it there before the push,
                and do not commit it)
+  serversuite  pytest tests/server, all of it but the free-mode memory soak (a long soak)
+  clienttests  node --test tests/e2e/*.mjs (the job has no shell: the list is made here, sorted)
+  seatmid      the seat proof on the web preview, rubber only (its sling at a middle pull is the
+               picture to read)
 
 Each step writes its log to out/<step>.log; out/summary.json has each step's exit code and time, and
 is written again after each step. out/pick/ gets the pictures to read first (the view shots, and the
@@ -211,6 +215,17 @@ def main() -> int:
         elif step == "servertests":
             rows = [run("servertests", [PY, "-m", "pytest", "-q", "-p", "no:cacheprovider",
                                         "tests/server/test_range.py", "tests/server/test_web_entry.py"], 30)]
+        elif step == "serversuite":
+            rows = [run("serversuite", [PY, "-m", "pytest", "-q", "-rfE", "-p", "no:cacheprovider", "tests/server",
+                                        "--deselect", "tests/server/test_soak.py::test_free_mode_memory_soak"], 150)]
+        elif step == "clienttests":
+            files = sorted(str(f.relative_to(ROOT)) for f in e2e.glob("*.mjs"))
+            rows = [run("clienttests", ["node", "--test", *files], 20)]
+        elif step == "seatmid":
+            rows = [run("seatmid", [PY, str(e2e / "range_seat_proof.py"), "--target", "preview", "--size", "1920x1080",
+                                    "--materials", "2", "--out", str(OUT / "seat_preview"),
+                                    "--json", str(OUT / "seat_preview.json")], 20)]
+            pick()
         else:
             rows = [{"step": step, "rc": 2, "why": "unknown step"}]
         summary["steps"].extend(rows)
