@@ -391,6 +391,18 @@ def test_build_preview_bundle(tmp_path: Path) -> None:
     for f in manifest["files"]:
         assert len(a["py/" + f["path"]]) == f["size"]
 
+    # The page preloads its whole static module graph (the browser fetches it at once, not one
+    # import level after the next). Workers and worklets load in their own contexts: no preload.
+    preloads = [chunk.split('"', 1)[0] for chunk in html.split('<link rel="modulepreload" href="./')[1:]]
+    assert preloads[:2] == ["src/preview_boot.js", "src/main.js"]
+    for needed in ("src/range_mode.js", "src/range_look/index.js", "src/state.js", "vendor/three/three.core.min.js"):
+        assert needed in preloads, needed
+    assert len(preloads) == len(set(preloads))
+    for m in preloads:
+        assert m in a, m
+        assert not m.endswith(("_worker.js", "_worklet.js")) and not m.startswith("src/webgpu"), m
+    assert html.index('rel="modulepreload"') < html.index('<script type="module"')
+
 
 def test_build_refuses_repo_root() -> None:
     with pytest.raises(build_preview.BuildError):

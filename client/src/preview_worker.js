@@ -152,12 +152,38 @@ async function fetchBytes(url, attempts = 3) {
   }
 }
 
-async function boot() {
-  postProgress(true);
+/** Map `fn` over `items` with at most `limit` calls in flight; the results keep the order of `items`. */
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const lane = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane));
+  return out;
+}
+
+/**
+ * The manifest and the server's files, fetched beside the runtime's download. One file at a time
+ * after the runtime cost about 0.25 s a file on GitHub Pages (5.6 s for 22 small files, 0.4 MB, on a
+ * cold visit): now they come during the runtime's download and start.
+ */
+async function fetchServerFiles() {
   const manifestResp = await nativeFetch(MANIFEST_URL);
   if (!manifestResp.ok) throw new Error(`HTTP ${manifestResp.status} for py/manifest.json`);
   const manifest = await manifestResp.json();
   expectedBytes = RUNTIME_BYTES + manifest.files.reduce((a, f) => a + f.size, 0);
+  const datas = await mapLimit(manifest.files, 8, (f) => fetchBytes(new URL(f.path, PY_ROOT_URL)));
+  return { manifest, datas };
+}
+
+async function boot() {
+  postProgress(true);
+  const serverFiles = fetchServerFiles();
+  serverFiles.catch(() => {}); // a failure is thrown below, where boot waits for the files
 
   const mod = await import(`${PYODIDE_BASE}pyodide.mjs`);
   pyodide = await mod.loadPyodide({ indexURL: PYODIDE_BASE, stdout: () => {}, stderr: (s) => console.warn(s) });
@@ -167,13 +193,12 @@ async function boot() {
 
   stageDetail = "Loading Boop's mesh and the server code";
   postProgress(true);
-  // One file at a time: a few small files, and small static servers like it better.
-  for (const f of manifest.files) {
-    const data = await fetchBytes(new URL(f.path, PY_ROOT_URL));
+  const { manifest, datas } = await serverFiles;
+  manifest.files.forEach((f, i) => {
     const full = `${FS_ROOT}/${f.path}`;
     pyodide.FS.mkdirTree(full.slice(0, full.lastIndexOf("/")));
-    pyodide.FS.writeFile(full, data);
-  }
+    pyodide.FS.writeFile(full, datas[i]);
+  });
   countingFetch = false;
 
   // Import server/web_entry.py without server/__init__.py: that file imports
@@ -237,7 +262,8 @@ const ADAPT_TIERS = [
   { hz: 30, maxSubsteps: 2 }, // Tier 2: slow CPU / heavy throttle
 ];
 
-let tickTimer = null;
+let tickTimer = null; // a setTimeout id, or YIELD while a yield to the event loop is on its way
+const YIELD = "yield";
 let nextDeadline = 0;
 let lastTickStartMs = 0;
 let pageHidden = false;
@@ -304,17 +330,36 @@ function resetPerfWindow(now) {
   perf.simTimeStart = session ? Number(session.sim_time) : 0;
 }
 
+// A tick that is due or late runs after a yield to the event loop (the page's messages that wait
+// run first), not after a timer: a nested timer waits at least 4 ms, and that held each late tick
+// 4 ms or more (a long flight on a Windows PC: 51 to 53 ticks a second with the timer, 55 with the yield).
+const yieldChannel = new MessageChannel();
+yieldChannel.port1.onmessage = () => {
+  if (tickTimer !== YIELD) return;
+  tickTimer = null;
+  tickOnce();
+};
+
+function scheduleTick(delayMs) {
+  if (delayMs >= 1) {
+    tickTimer = setTimeout(tickOnce, delayMs);
+  } else {
+    tickTimer = YIELD;
+    yieldChannel.port2.postMessage(0);
+  }
+}
+
 function startTicking() {
   if (tickTimer !== null || pageHidden) return;
   const now = performance.now();
   nextDeadline = now;
   lastTickStartMs = 0;
   resetPerfWindow(now);
-  tickTimer = setTimeout(tickOnce, 0);
+  scheduleTick(0);
 }
 
 function stopTicking() {
-  if (tickTimer !== null) clearTimeout(tickTimer);
+  if (tickTimer !== null && tickTimer !== YIELD) clearTimeout(tickTimer);
   tickTimer = null;
   lastTickStartMs = 0;
 }
@@ -397,10 +442,7 @@ function tickOnce() {
   // Allow up to 2 ticks of smooth catch-up after an occasional launch/impact spike so the
   // Range holds a steady 60.0 ticks/s instead of permanently slipping behind wall time.
   if (t1 - nextDeadline > nextPeriod * 2) nextDeadline = t1;
-  // Yield at least 1 ms when overrunning so incoming touch INPUT messages are processed promptly.
-  const rem = nextDeadline - performance.now();
-  const delay = rem <= 0 ? (t1 - t0 > nextPeriod ? 1 : 0) : rem;
-  tickTimer = setTimeout(tickOnce, delay);
+  scheduleTick(nextDeadline - performance.now());
 }
 
 // ---------------------------------------------------------------------------
