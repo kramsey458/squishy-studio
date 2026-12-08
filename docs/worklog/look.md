@@ -769,17 +769,86 @@ The question was only: does a thing break the game or kill the feel.
 - The server suite and the proofs did not run again: no server file and no file of the engine
   changed after the merge.
 
+## The flight pieces and the two long courses (rounds d1 to d5)
+
+The pieces of the long flight were plain blocks, and the Viaduct and the Field had the world of a
+short stage. Now each piece has the Range's look and each course has its own painted world. The
+rounds ran on the Apple M6 at 1920 by 1080 and on the CPU renderer at 1280 by 720. Each round had
+zero console errors.
+
+### What a player sees now
+
+- **Each piece tells its job by its colour.** Blue lifts: a fan is a flush grate in a blue frame,
+  with three blower drums and their ducts behind the lane and two masts. Teal skips: a bouncer is
+  a pair of rubber pillows. Orange bounces: a pad is the stages' pad, and a kicker is an orange
+  ramp on an oak trestle with a steel lip. The view's own faint air column and its ribbons stay.
+- **The Viaduct** is a brick wall with nine arches, stone copings and a gate, in a world of
+  poplars with a water tower. The pier is a brick pier of the same wall.
+- **The Field** is an airfield: open grass, a hangar, a wind sock on a mast, bales and a wire
+  fence. Its sky has few, large clouds.
+- **The wings** are a swept sail with battens and a spar, on a leather pack. Tier 2 is a blue
+  sail with brass. Tier 1 is canvas with oak. The sun shows through the cloth, so the underside
+  is never a dark flag.
+- **The endless lane** of the Field has the deck and the kerbs of the stages.
+
+### Where the code is
+
+- `range_look/flight.js` (`LookFlight`) is new. It keeps its own meshes in the group
+  `look-flight`, follows `view.flight` each frame and hides the plain meshes. It changes no
+  file of the flight view. A piece has the size of its physics: a test holds the top of a
+  bouncer and the fan's grate, which must be flush with the lane.
+- `palette.js` has the two course looks (`COURSES`, `lookOfLevel`) and the tones of the pieces
+  (`FLIGHT_TONES`). `far.js` has the two far worlds. `world.js` has the open flora, the tower, the
+  hangar and the wire fence.
+- Functions of `RangeLook` that changed: the constructor, `_applyQuality`, `setOn`, `_setStage`,
+  `setLevel`, `update`, `setCloseup` and `stats`. No function outside `range_look` changed.
+- The wing shaders are drawn for three frames, a tenth of a millimetre large, at each new level.
+  Before that the first launch with wings had one frame of 167 ms.
+
+### Checks of the flight pieces
+
+- Look tests: 28 of 28 pass. `tests/e2e/test_range_look_flight.mjs` is new (9 tests).
+- Client tests on the Mac: 291 pass, 1 fails (the Python reference codec, as on main).
+- Clean flights on both courses: no frame over 16.8 ms. Low, Medium, High and the CPU renderer
+  all draw the pieces: 86 to 174 draw calls, 190,000 triangles on Low to 461,000 on High.
+- The picture job has the new mode `flightlook`.
+
+## The injury with the sim's limbs (rounds h1 to h4, hp1)
+
+Main got the sim half of the injury (`server/range_hurt.py`): a torn limb is its own soft body,
+and a knocked-out torso and a broken leg lose their stiffness. The question was only: does a thing
+break the game or kill the feel. The rounds ran on the Apple M6, and main's own picture tool
+(`tests/e2e/range_hurt_shots.py`) ran one time on the PC's GPU with the look on top.
+
+- **One limb only.** Each torn part draws the sim's limb and nothing else. The hidden part of
+  Boop does not draw, and the look's old copy (`_tear`) is never called. It is dead code now.
+- **The sim's limb shows 34 to 64 ms after the break.** The burst covers that time.
+- **The stump, the strands and the drops** are on the hip or the shoulder from 0.24 s and follow
+  the limp body. The pool forms where he rests. R clears all of it.
+- **The torn limb's raw end was too large.** It took the sim's seam radius, which is 70 mm for a
+  leg just after the tear, as wide as the limb. The end is now between 20 and 50 mm
+  (`limbEndR` in `hurt.js`, used in `_attachSimLimb` and `_syncSimLimbs`). The limbs lie on the
+  lane with a raw red end.
+- **The broken leg stays on him** (a crush). He rolls with it, the burst is at the break, and the
+  drops and the marks follow him along the lane.
+- **The knock-out flies limp**, with no limb of its own.
+
+The picture job has the new mode `limbcheck`. It takes its frames from the page's screencast,
+because a screenshot takes 0.3 s and the tear is faster.
+
 ## Not proved, and not yet good
 
 Said plainly:
 
-- **The injury is drawn, not simulated.** A torn limb is a piece of the page: the simulated limb is
-  still on his body. It still pulls on him, it still casts its shadow from the body, and the piece
-  has no contacts of its own (it stops where he stops). A true tear needs the sim: the limb as its
-  own body, as in the play room.
-- **The hurt part does not bend the wrong way and he does not drag it.** The dent is in the skin
-  only. A crumple, a wrong bend and a limp body that drags the part need the sim: a part that
-  gave out must lose its stiffness and its muscle.
+- **The frozen frame of a tear at the cannon shows the squash.** About 0.13 s after a cannon
+  launch his body is pale and flat. That is the plain squash of the cannon, with and without a
+  tear. The beat holds the picture near that moment. At the game's frame it reads as a hard hit.
+- **The broken-leg launch of main's tool gave "Short" with no break on the Mac**, in ten launches.
+  On the PC the same launch broke the leg. The cause is not found.
+- **Two of five clean Viaduct flights with all the kit ended in a knock-out at the far wall**, at
+  127 m. The card then says "Pull less, or wear a helmet.", and he wears one.
+- **The gate of the Viaduct and the pieces of the Field are not judged by a person in motion.**
+  The pictures are stills and one clean flight for each course.
 - **Each break in the pictures is at the launcher or at a barrier.** No launch of the list tore one
   limb alone in the flight. The two legs go together at the cannon.
 - **The warm-up of the injury's shaders is not measured on a slow GPU.** On the M6 the frame of

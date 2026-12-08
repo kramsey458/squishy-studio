@@ -21,11 +21,12 @@ import * as THREE from "../../vendor/three/three.module.min.js";
 import { BoopShade, LookBoop } from "./boop.js";
 import { LookFar } from "./far.js";
 import { LookFx } from "./fx.js";
+import { LookFlight } from "./flight.js";
 import { HurtLook } from "./hurt.js";
 import { LookLighting } from "./lighting.js";
 import { dressMarks } from "./marks.js";
 import { LOOK_U } from "./materials.js";
-import { stageIndexOf, stageLook } from "./palette.js";
+import { lookOfLevel, stageLook } from "./palette.js";
 import { LookPost } from "./post.js";
 import { LEVELS, LookQuality, askedLevel, softCapable, softRenderer } from "./quality.js";
 import { mountLookSetting } from "./settings.js";
@@ -77,6 +78,7 @@ export class RangeLook {
     view.group.add(this.sky.mesh, this.world.group, this.far.group, this.fx.group, this.shade.mesh);
     this.rigs = new LookRigs(view);
     this.hurt = new HurtLook(this);
+    this.flight = new LookFlight(this);
     dressMarks(view);
     this.closeCam = null;
     this.cpu = softRenderer(studio.renderer.getContext());
@@ -93,7 +95,7 @@ export class RangeLook {
         get quality() {
           return this.stats().quality;
         },
-        closeup: (on) => this.setCloseup(Boolean(on)),
+        closeup: (on, at = null) => this.setCloseup(Boolean(on), at),
         part: (name, on) => this._part(String(name), Boolean(on)),
         levels: Object.keys(LEVELS),
         debug: () => this, // the look itself, for a check that must read the scene
@@ -111,6 +113,7 @@ export class RangeLook {
     this.post.configure({ scale: Math.min(1, lv.maxRatio / Math.max(1, ratio)) * (lv.scale || 1), samples: lv.samples, bloom: lv.bloom });
     this.post.setGrain(lv.grain);
     this.hurt?.warm();
+    this.flight?.warm();
   }
 
   /** For the cost measure by part (no control of the game): show or hide one part of the look. */
@@ -140,8 +143,9 @@ export class RangeLook {
       this._roomWas = st.roomGroup ? st.roomGroup.visible : true;
       if (st.roomGroup) st.roomGroup.visible = false;
       st.renderHook = this._render;
-      if (!this.look) this._setStage(0);
+      if (!this.look) this._setStage(stageLook(0));
       this.hurt.warm();
+      this.flight.warm();
     } else {
       if (st.roomGroup) st.roomGroup.visible = this._roomWas !== false;
       if (st.renderHook === this._render) st.renderHook = null;
@@ -153,8 +157,8 @@ export class RangeLook {
     this.boop.setOn(on);
   }
 
-  _setStage(index) {
-    const look = stageLook(index);
+  /** The painted world, the light and the grade of ``look`` (palette.js: a stage's or a long course's). */
+  _setStage(look) {
     if (look === this.look) return;
     this.look = look;
     LOOK_U.uLookWrap.value = 0.3;
@@ -172,16 +176,19 @@ export class RangeLook {
   /** The view built the rig of ``level`` (range_view.js setLevel). */
   setLevel(level) {
     const view = this.view;
-    this._setStage(stageIndexOf(level?.key));
+    this._setStage(lookOfLevel(level));
     this.rigs.setFloor(view.rigY);
     this.rigs.dressLevel(level);
-    // The landmark stands behind the rig's far end
+    this.flight.setLevel(level);
+    // The landmark stands behind the rig's far end, or where a long course puts it
     let end = view.rigX + 10;
     for (const pc of level?.pieces || []) end = Math.max(end, view.rigX + Number(pc.pos?.[0] || 0));
-    this.world.setLandmarkAt(end + 9);
+    const lmAt = this.look.kit.landmarkAt;
+    this.world.setLandmarkAt(lmAt != null ? view.rigX + lmAt : end + 9);
     this.fx.clear();
     this.hurt.clear();
     this.hurt.warm();
+    this.flight.warm();
   }
 
   /** A RANGE event from the server (range_mode.js hands each one on): the injury reads it. */
@@ -216,6 +223,7 @@ export class RangeLook {
     // The shadows cover the lane in view, the shoulder behind it and what stands over the view
     this.lighting.fit(f.cx - 0.5 * f.w - 3, f.cx + 0.5 * f.w + 1, this.floorY - 0.4, Math.max(this.floorY + 4, cy + 0.5 * f.h + 1.5));
     this.rigs.sync();
+    this.flight.update();
     this.fx.update(d);
     this.boop.update();
     // The soft shade under Boop, on what is under him
@@ -227,7 +235,7 @@ export class RangeLook {
       const c = this.closeCam;
       c.aspect = this.studio.camera.aspect;
       // Boop as drawn (in the launcher the view draws him in its seat, away from his body's own place)
-      const at = this._drawnCentre(com);
+      const at = this.closeAt || this._drawnCentre(com);
       c.position.set(at[0] - 0.2, at[1] + 0.1, 2.5);
       c.lookAt(at[0], at[1], 0);
       c.updateProjectionMatrix();
@@ -290,8 +298,12 @@ export class RangeLook {
     }
   }
 
-  /** A second camera close to Boop, for a picture of his material (the page's camera stays as it is). */
-  setCloseup(on) {
+  /**
+   * A second camera close to Boop, for a picture of his material (the page's camera stays as it
+   * is). With ``at`` ([x, y]) it looks at that place, for a picture of a thing that left him.
+   */
+  setCloseup(on, at = null) {
+    this.closeAt = on && Array.isArray(at) ? [Number(at[0]) || 0, Number(at[1]) || 0] : null;
     if (!on) {
       this.closeCam = null;
       return;
@@ -304,6 +316,7 @@ export class RangeLook {
     return {
       on: this.on,
       hurt: this.hurt.stats(),
+      flight: this.flight.stats(),
       quality: this.quality.name,
       fixed: this.quality.fixed,
       steps: this.quality.steps,

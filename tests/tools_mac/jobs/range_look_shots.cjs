@@ -1043,6 +1043,9 @@ async function flyHurt(page, key, name, kit, pull, angle, row) {
 async function flyClean(page, key, row, tag) {
   await course(page, key, FULL_KIT);
   await page.evaluate(FRAMES_INSTALL);
+  const programs = () => page.evaluate(() => window.__squishyLook.debug().studio.renderer.info.programs.length);
+  row.programsBefore = await programs();
+  setTimeout(() => programs().then((n) => (row.programsAt2s = n)).catch(() => {}), 2000);
   const [pull, ang] = key === "field" ? [0.82, 26.0] : [0.8, 24.0];
   await page.evaluate(([p, a]) => window.__squishyRange.launch(p, a), [pull, ang]);
   await waitFor(page, "() => window.__squishyRange.getState().phase === 'flight'", 6000).catch(() => {});
@@ -1169,6 +1172,312 @@ async function flightcheck(port, report) {
       await step(`${key}_clean_after_tear`, (row) => flyClean(page, key, row, "clean2"));
     }
     report.look = await page.evaluate(() => { const s = window.__squishyLook.stats(); return { quality: s.quality, calls: s.calls, triangles: s.triangles }; });
+    report.errors = errors;
+  } finally {
+    await browser.close();
+  }
+}
+
+// The four launches of the sim half of the injury, as its own picture tool sets them
+// (tests/e2e/range_hurt_shots.py): [name, stage, kit, launcher, pull, angle, hold]
+const LIMB_RUNS = [
+  ["leg_tear", 3, { helmet: 1, kneepads: 0, sling: 1, cannon: 2, chestpad: 1, glide: 0 }, "cannon", 0.8, 12.0, false],
+  ["arm_tear", 3, { helmet: 2, kneepads: 2, sling: 1, cannon: 3, chestpad: 2, glide: 0 }, "cannon", 0.85, 12.0, true],
+  ["ko_limp", 0, { helmet: 0, kneepads: 0, sling: 0, cannon: 0, chestpad: 0, glide: 0 }, "sling", 1.0, 20.0, false],
+  ["leg_break", 2, { helmet: 2, kneepads: 0, sling: 1, cannon: 2, chestpad: 2, glide: 0 }, "cannon", 0.62, -5.0, true],
+  // The Mac's run of that launch broke nothing (rounds h1, h2): more bare-leg landings
+  ["leg_break_b", 2, { helmet: 1, kneepads: 0, sling: 1, cannon: 1, chestpad: 0, glide: 0 }, "cannon", 0.8, 20.0, false],
+  ["leg_break_c", 4, { helmet: 2, kneepads: 0, sling: 1, cannon: 2, chestpad: 1, glide: 0 }, "cannon", 1.0, -6.0, false],
+  ["leg_break_d", 2, { helmet: 2, kneepads: 0, sling: 1, cannon: 2, chestpad: 2, glide: 0 }, "cannon", 0.8, -5.0, true],
+  // Round h3 got no leg that broke alone: launches between "Short" (0.62) and a tear at the launcher (0.8)
+  ["legv_b", 2, { helmet: 2, kneepads: 0, sling: 1, cannon: 2, chestpad: 2, glide: 0 }, "cannon", 0.62, -5.0, false],
+  ["legv_c", 2, { helmet: 2, kneepads: 0, sling: 1, cannon: 2, chestpad: 2, glide: 0 }, "cannon", 0.7, -5.0, true],
+  ["legv_d", 2, { helmet: 2, kneepads: 0, sling: 1, cannon: 2, chestpad: 2, glide: 0 }, "cannon", 0.7, -5.0, false],
+  ["legv_e", 2, { helmet: 2, kneepads: 0, sling: 1, cannon: 2, chestpad: 2, glide: 0 }, "cannon", 0.75, -8.0, false],
+  ["legv_f", 2, { helmet: 2, kneepads: 0, sling: 1, cannon: 2, chestpad: 2, glide: 0 }, "cannon", 0.66, -14.0, false],
+  ["legv_g", 2, { helmet: 2, kneepads: 0, sling: 1, cannon: 2, chestpad: 2, glide: 0 }, "cannon", 0.7, 30.0, false],
+  // The leg tear's launch with kneepads: the same push with no tear
+  ["clean_cannon", 3, { helmet: 1, kneepads: 2, sling: 1, cannon: 2, chestpad: 1, glide: 0 }, "cannon", 0.8, 12.0, false],
+];
+const HURT_ALL = () => {
+  const h = window.__squishyLook.stats().hurt;
+  const L = window.__squishyLook.debug().hurt;
+  // Each limb mesh that is drawn, and the hidden share of each part on Boop's own skin
+  const drawn = L.limbs.map((l) => ({ part: l.part, sim: Boolean(l.sim), visible: l.mesh.visible, cap: Boolean(l.cap && l.cap.visible) }));
+  return { kind: h.kind, gave: h.gave, globs: h.globs, smears: h.smears, pool: h.pool, limbs: h.limbs, simLimbs: h.simLimbs, stumps: h.stumps, strands: h.strands, face: h.face, waiting: h.waiting, drawn, pending: L._pendingTears ? [...L._pendingTears.keys()] : null };
+};
+
+/**
+ * One hurt launch in the game's frame at 10 m, or with the close camera: frames of the page's
+ * screencast from the break on (a screenshot takes 0.3 s: too slow for the tear), then the card.
+ */
+async function limbRun(page, cdp, run, view, row) {
+  const [name, level, kit, launcher, pull, ang, hold] = run;
+  await send(page, { cmd: "set_preset", preset: 1 });
+  await stage(page, level, kit, launcher);
+  await page.mouse.move(W / 2, H / 2);
+  for (let i = 0; i < 14 && (await R(page)).frame.w > 10.3; i++) {
+    await page.mouse.wheel(0, -140);
+    await sleep(60);
+  }
+  await sleep(550);
+  if (view === "close") await page.evaluate(() => window.__squishyLook.closeup(true));
+  await page.evaluate(() => {
+    const w = (window.__limbWatch = { t: 0, launchT: 0, stop: false, rows: [] });
+    const step = () => {
+      if (w.stop || window.__limbWatch !== w) return;
+      const h = window.__squishyLook.stats().hurt;
+      const now = Date.now();
+      if (h.kind && !w.t) w.t = now;
+      if (w.t && now - w.t < 1600) w.rows.push([now - w.t, h.simLimbs, h.stumps, h.strands, h.globs, ...window.__squishyLook.debug().hurt.limbs.map((l) => Math.round(1000 * (l.radSim || 0)))]);
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  });
+  const frames = [];
+  const onFrame = (f) => {
+    frames.push({ t: f.metadata.timestamp * 1000, data: Buffer.from(f.data, "base64") });
+    cdp.send("Page.screencastFrameAck", { sessionId: f.sessionId }).catch(() => {});
+  };
+  cdp.on("Page.screencastFrame", onFrame);
+  await cdp.send("Page.startScreencast", { format: "jpeg", quality: 92, everyNthFrame: 1 });
+  await sleep(300);
+  await page.evaluate(([p, a]) => { window.__limbWatch.launchT = Date.now(); window.__squishyRange.launch(p, a); }, [pull, ang]);
+  if (hold) await send(page, { cmd: "range_hold", on: true });
+  await page.waitForFunction(() => window.__limbWatch.t && Date.now() - window.__limbWatch.t > 1700, null, { timeout: name.startsWith("clean") ? 3500 : 14000, polling: 50 }).catch(() => {});
+  await cdp.send("Page.stopScreencast").catch(() => {});
+  cdp.off("Page.screencastFrame", onFrame);
+  const watch = await page.evaluate(() => { const w = window.__limbWatch; w.stop = true; return { t: w.t, launchT: w.launchT, rows: w.rows }; });
+  row.broke = Boolean(watch.t);
+  row.frames = frames.length;
+  row.breakAfterLaunchMs = watch.t ? watch.t - watch.launchT : null;
+  if (!watch.t && frames.length && name.startsWith("clean")) {
+    // No break: the same launch for a comparison, by the time after the launch
+    row.shots = [];
+    for (let i = 0; i < 14; i++) {
+      const at = watch.launchT + 60 + 70 * i;
+      let best = frames[0];
+      for (const f of frames) if (Math.abs(f.t - at) < Math.abs(best.t - at)) best = f;
+      fs.writeFileSync(path.join(OUT_DIR, `${TAG ? TAG + "_" : ""}limb_${name}_${view}_${i}.jpg`), best.data);
+      row.shots.push(Math.round(best.t - watch.launchT));
+    }
+  }
+  if (watch.t && frames.length) {
+    // The first frame with the sim's limb and its stump, and the counts along the tear
+    const first = watch.rows.find((r) => r[1] > 0);
+    row.simLimbAfterMs = first ? first[0] : null;
+    row.track = watch.rows.filter((_, i) => i % 6 === 0).slice(0, 16);
+    const marks = [0, 50, 100, 160, 240, 340, 480, 650, 900, 1300];
+    row.shots = [];
+    for (let i = 0; i < marks.length; i++) {
+      let best = frames[0];
+      for (const f of frames) if (Math.abs(f.t - (watch.t + marks[i])) < Math.abs(best.t - (watch.t + marks[i]))) best = f;
+      fs.writeFileSync(path.join(OUT_DIR, `${TAG ? TAG + "_" : ""}limb_${name}_${view}_${i}.jpg`), best.data);
+      row.shots.push(Math.round(best.t - watch.t));
+    }
+  }
+  await page.waitForFunction(CARD_SEEN_NOW, null, { timeout: 12000, polling: 100 }).catch(() => {});
+  await sleep(300);
+  await shot(page, `limb_${name}_${view}_card`);
+  row.end = await page.evaluate(HURT_ALL);
+  const fin = await R(page);
+  row.result = fin.lastRun && fin.lastRun.result;
+  row.why = fin.lastRun && fin.lastRun.why;
+  row.card = fin.card;
+  if (view === "game" && row.broke && name.startsWith("legv")) {
+    // A launch of the search that broke him: a close picture of how he lies
+    await page.evaluate(() => window.__squishyLook.closeup(true));
+    await sleep(250);
+    await shot(page, `limb_${name}_lies`);
+    await page.evaluate(() => window.__squishyLook.closeup(false));
+  }
+  if (view === "close") {
+    // Each limb that left him, where it lies
+    for (const l of row.end.limbs || []) {
+      await page.evaluate((at) => window.__squishyLook.closeup(true, at), l.at);
+      await sleep(250);
+      await shot(page, `limb_${name}_part${l.part}`);
+    }
+    await page.evaluate(() => window.__squishyLook.closeup(false));
+  }
+  if (hold) await send(page, { cmd: "range_hold", on: false });
+  await page.keyboard.press("KeyR");
+  await sleep(1000);
+  row.afterR = await page.evaluate(HURT_ALL);
+}
+
+/**
+ * The look of the injury on the sim's real torn limbs (--mode limbcheck): a leg tear at the
+ * launcher, an arm tear at a barrier and a broken leg in a roll, each in the game's frame and close.
+ */
+async function limbcheck(port, report) {
+  const browser = await launchBrowser(false);
+  try {
+    const { page, errors, renderer } = await openPage(browser, port);
+    report.renderer = renderer;
+    await sleep(1200);
+    await send(page, { cmd: "set_preset", preset: 1 });
+    await sleep(900);
+    if (!(await R(page)).on) await page.click("#btn-range");
+    await sleep(900);
+    const out = (report.limbs = {});
+    const only = arg("--only", "");
+    const cdp = await page.context().newCDPSession(page);
+    for (const run of LIMB_RUNS) {
+      if (only && !only.split(",").includes(run[0])) continue;
+      for (const view of run[0].startsWith("legv") ? ["game"] : ["game", "close"]) {
+        const row = (out[`${run[0]}_${view}`] = {});
+        try {
+          await limbRun(page, cdp, run, view, row);
+        } catch (e) {
+          row.failed = String(e).slice(0, 300);
+          await cdp.send("Page.stopScreencast").catch(() => {});
+          await page.evaluate(() => window.__squishyLook.closeup(false)).catch(() => {});
+          await page.keyboard.press("KeyR").catch(() => {});
+          await sleep(1000);
+        }
+        row.errorsSoFar = errors.length;
+      }
+    }
+    report.errors = errors;
+  } finally {
+    await browser.close();
+  }
+}
+
+/**
+ * The planning view at ``dxM`` metres from the rig, about ``widthM`` metres wide: the wheel and the
+ * D key, as a player. The view has its own limits: the frame that it reached goes in the result.
+ */
+async function planTo(page, dxM, widthM) {
+  const rigX = await page.evaluate(() => window.__squishyLook.debug().view.rigX);
+  await page.mouse.move(W / 2, H / 2);
+  for (let i = 0; i < 40; i++) {
+    const w = (await R(page)).frame.w;
+    if (Math.abs(w - widthM) < 0.12 * widthM) break;
+    await page.mouse.wheel(0, w > widthM ? -100 : 100);
+    await sleep(140);
+  }
+  await sleep(500);
+  const key = (await R(page)).frame.cx < rigX + dxM ? "KeyD" : "KeyA";
+  const sign = key === "KeyD" ? 1 : -1;
+  await page.keyboard.down(key);
+  const t0 = Date.now();
+  while (Date.now() - t0 < 25000) {
+    if (sign * ((await R(page)).frame.cx - (rigX + dxM)) >= -0.5) break;
+    await sleep(30);
+  }
+  await page.keyboard.up(key);
+  // The lane at a quarter of the frame's height (the zoom is round the pointer, not round the lane)
+  const rigY = await page.evaluate(() => window.__squishyLook.debug().view.rigY);
+  const low = (f) => f.cy - (rigY + 0.25 * f.h);
+  const f1 = (await R(page)).frame;
+  if (Math.abs(low(f1)) > 0.04 * f1.h) {
+    const kv = low(f1) > 0 ? "KeyS" : "KeyW";
+    const sv = kv === "KeyS" ? 1 : -1;
+    await page.keyboard.down(kv);
+    const t1 = Date.now();
+    while (Date.now() - t1 < 12000) {
+      if (sv * low((await R(page)).frame) <= 0) break;
+      await sleep(30);
+    }
+    await page.keyboard.up(kv);
+  }
+  await sleep(700);
+  const f = (await R(page)).frame;
+  return { at: +(f.cx - rigX).toFixed(1), w: +f.w.toFixed(1), h: +f.h.toFixed(1), lane: +((f.cy - rigY) / f.h).toFixed(2) };
+}
+
+/** The glide suit close to Boop and in the game's frame, spread and tucked. */
+async function wingShots(page, key, tier, row) {
+  await course(page, key, { ...FULL_KIT, glide: tier });
+  await page.evaluate(([p, a]) => window.__squishyRange.launch(p, a), [0.82, 26.0]);
+  await waitFor(page, "() => window.__squishyRange.getState().phase === 'flight'", 6000);
+  for (let i = 0; i < 200 && !((await R(page)).distM >= 12); i++) await sleep(25);
+  await page.keyboard.down("Space");
+  await sleep(420);
+  await page.evaluate(() => window.__squishyLook.closeup(true));
+  await sleep(130);
+  await shot(page, `wings_t${tier}_spread`);
+  row.spread = await page.evaluate(() => window.__squishyLook.stats().flight);
+  await page.keyboard.up("Space");
+  await sleep(320);
+  await shot(page, `wings_t${tier}_tucked`);
+  await page.evaluate(() => window.__squishyLook.closeup(false));
+  await page.keyboard.down("Space");
+  await sleep(300);
+  await shot(page, `wings_t${tier}_game`);
+  await page.keyboard.up("Space");
+  row.phase = (await R(page)).phase;
+  await page.keyboard.press("KeyR");
+  await sleep(1100);
+}
+
+/**
+ * The dress of the flight pieces and the painted worlds of the two long courses (--mode
+ * flightlook): the launcher's frame, each piece in the planning view, the suit, and a clean flight.
+ */
+async function flightlook(port, report) {
+  const browser = await launchBrowser(false);
+  try {
+    const { page, errors, renderer } = await openPage(browser, port);
+    report.renderer = renderer;
+    await sleep(1200);
+    await send(page, { cmd: "set_preset", preset: 2 }); // Rubber, as in the flight's proof
+    await sleep(900);
+    if (!(await R(page)).on) await page.click("#btn-range");
+    await sleep(900);
+    const out = (report.flightlook = {});
+    const step = async (name, fn) => {
+      const row = (out[name] = {});
+      try {
+        await fn(row);
+      } catch (e) {
+        row.failed = String(e).slice(0, 300);
+        await page.keyboard.up("Space").catch(() => {});
+        await page.keyboard.up("KeyD").catch(() => {});
+        await page.evaluate(() => window.__squishyLook.closeup(false)).catch(() => {});
+      }
+      row.errorsSoFar = errors.length;
+    };
+    const look = () => page.evaluate(() => { const s = window.__squishyLook.stats(); return { stage: s.stage, quality: s.quality, calls: s.calls, triangles: s.triangles, flight: s.flight }; });
+    const STILLS = {
+      viaduct: [["fan", 60, 24], ["pier", 76, 40], ["gate", 118, 80], ["gate_near", 120, 44]],
+      field: [["fan", 38, 22], ["pad", 63, 16], ["kicker", 85, 14], ["bouncer", 103, 16], ["section", 120, 80]],
+    };
+    const only = arg("--only", "");
+    for (const key of ["viaduct", "field"]) {
+      if (only && only !== key) continue;
+      await step(`${key}_stills`, async (row) => {
+        await course(page, key, FULL_KIT);
+        await sleep(600);
+        await shot(page, `fl_${key}_home`);
+        row.home = await look();
+        for (const [name, dx, w] of STILLS[key]) {
+          row[name] = await planTo(page, dx, w);
+          await shot(page, `fl_${key}_${name}`);
+          row[name].look = await look();
+        }
+      });
+      if (SOFT) continue; // a CPU renderer: the stills only
+      await step(`${key}_flight`, (row) => flyClean(page, key, row, "look"));
+      // The levels of the look, at the launcher's frame
+      await step(`${key}_levels`, async (row) => {
+        await course(page, key, FULL_KIT);
+        for (const q of ["low", "medium", "high"]) {
+          await page.evaluate((x) => window.__squishyLook.setQuality(x), q);
+          await sleep(1300);
+          await shot(page, `fl_${key}_level_${q}`);
+          row[q] = await look();
+        }
+        await page.evaluate(() => window.__squishyLook.setQuality("auto"));
+        await sleep(900);
+      });
+    }
+    if (!only && !SOFT) {
+      await step("wings_t2", (row) => wingShots(page, "field", 2, row));
+      await step("wings_t1", (row) => wingShots(page, "field", 1, row));
+    }
     report.errors = errors;
   } finally {
     await browser.close();
@@ -1427,6 +1736,8 @@ async function main() {
     if (MODE === "hurt") await hurt(port, report);
     if (MODE === "hurtcheck") await hurtcheck(port, report);
     if (MODE === "flightcheck") await flightcheck(port, report);
+    if (MODE === "flightlook") await flightlook(port, report);
+    if (MODE === "limbcheck") await limbcheck(port, report);
   } finally {
     proc.kill("SIGTERM");
     fs.writeFileSync(path.join(OUT_DIR, `${TAG ? TAG + "_" : ""}look_${MODE}.json`), JSON.stringify(report, null, 1));
