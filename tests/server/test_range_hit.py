@@ -168,8 +168,10 @@ def test_real_slab_physically_collides_with_boop_and_exchanges_momentum() -> Non
     assert any(s.hit_boop_count > 0 for s in r.rw.slabs.slabs)
 
 
-def test_near_miss_cracks_appear_above_45_pct_and_reset_on_again() -> None:
-    """A non-breaking hit reaching >= 45% of need_n records visual crack damage and resets on Again."""
+def test_near_miss_cracks_appear_above_45_pct_and_stay_after_again() -> None:
+    """A non-breaking hit reaching >= 45% of need_n records visual crack damage. The barrier keeps
+    it after Again (2026-12-08, tests/server/test_range_carry.py); the test hook ``carry: False``
+    makes the barrier whole."""
     r = _Rig(preset=1)
     # Stage 1 Cardboard Door weak hit (pull=0.50 -> ~55-75% of 1200 N, does not break)
     r.launch(0, {}, "sling", 0.50, 20.0)
@@ -186,8 +188,13 @@ def test_near_miss_cracks_appear_above_45_pct_and_reset_on_again() -> None:
     assert saw_damage, f"expected near-miss crack on S1 door, got damage={r.rw.scene().get('damage')}"
     # No slabs spawned on a non-breaking near miss
     assert len(r.rw.slabs.slabs) == 0
-    # Damage resets cleanly on Again
+    # The barrier keeps the crack on Again: no crack of a new hit yet, one kept mark, a lower need
     assert r.cmd("range_again").ok
+    kept = r.rw.scene().get("damage") or {}
+    assert set(kept) == {"door"} and kept["door"]["share"] == 0.0 and len(kept["door"]["marks"]) == 1
+    assert 0.0 < kept["door"]["carry"] <= 0.70 and kept["door"]["need_n"] < kept["door"]["need_base"]
+    # The test hook makes each try start whole
+    assert r.cmd("range_kit", {"carry": False}).ok
     assert r.rw.scene().get("damage") == {}
 
 

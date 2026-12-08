@@ -22,6 +22,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import range_hit as rhit
 from . import range_levels as rl
 
 # ---------------------------------------------------------------------------
@@ -316,6 +317,34 @@ def run_pay(record: Mapping[str, Any], clears_before: int) -> RunPay:
 # ---------------------------------------------------------------------------
 
 
+def stage_keys() -> set[str]:
+    """The key of each stage and each long course."""
+    from . import range_flight as rf  # here: range_flight reads no progress
+
+    return {row["key"] for row in rl.LEVELS} | set(rf.LONG_COURSES)
+
+
+def _num(v: Any) -> float | None:
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
+        return float(v)
+    return None
+
+
+def _damage_row(key: Any, v: Any, stages: set[str]) -> dict[str, Any] | None:
+    """One saved damage entry, checked: {"carry", "marks"}; None for a broken entry."""
+    if not isinstance(key, str) or key.split("/")[0] not in stages or not isinstance(v, dict):
+        return None
+    carry = _num(v.get("carry"))
+    if carry is None or carry <= 0.0:
+        return None
+    marks = []
+    raw = v.get("marks")
+    for m in raw if isinstance(raw, list) else []:
+        if isinstance(m, list) and len(m) == 3 and all(_num(x) is not None for x in m):
+            marks.append([max(-50.0, min(50.0, float(m[0]))), max(0.0, min(0.99, float(m[1]))), -1.0 if float(m[2]) < 0 else 1.0])
+    return {"carry": round(min(rhit.CARRY_MAX, carry), 4), "marks": marks[: rhit.CARRY_MARKS_MAX]}
+
+
 @dataclass(slots=True)
 class RangeProgress:
     levels: dict[str, int] = field(default_factory=dict)  # kit key -> level bought
@@ -326,6 +355,9 @@ class RangeProgress:
     last_launcher: str = ""  # the launcher of the last run; not saved
     fill: str = "air"
     worn: dict[str, int] = field(default_factory=dict)  # kit key -> the tier worn, when under the owned one
+    # Barriers keep their damage: "stage/piece" -> {"carry": share of the whole need (0 to
+    # rhit.CARRY_MAX), "marks": [[t (m), share, side], ...]} (server/range_hit.py)
+    damage: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def walls(self) -> int:
@@ -366,6 +398,38 @@ class RangeProgress:
             self.last_fail = f"weak_{launcher}" if f"weak_{launcher}" in ANSWER else "weak"
         self.last_pay = pay.total
         return pay
+
+    def damage_of(self, stage: str) -> dict[str, dict[str, Any]]:
+        """The carried damage of a stage's barriers: {piece key: {"carry", "marks"}}."""
+        pre = f"{stage}/"
+        return {k[len(pre):]: v for k, v in self.damage.items() if k.startswith(pre)}
+
+    def note_damage(self, stage: str, tries: list[dict[str, Any]], cleared: bool) -> None:
+        """Keep what a run did to the barriers of ``stage`` (RangeRig.tries_json).
+
+        A clear makes the stage whole: the next visit starts with no damage. A failed run adds the
+        crack of each barrier's hardest hit, and the carried damage grows with the measured force
+        (rhit.carry_after). A hit that left no crack changes nothing.
+        """
+        pre = f"{stage}/"
+        if cleared:
+            for k in [k for k in self.damage if k.startswith(pre)]:
+                del self.damage[k]
+            return
+        for t in tries:
+            mark = t.get("mark")
+            if not mark:
+                continue
+            key = pre + str(t.get("key", ""))
+            row = self.damage.get(key) or {"carry": 0.0, "marks": []}
+            base = float(t.get("need_base", 0.0))
+            carry0 = float(row.get("carry", 0.0))
+            # The mark's own share was at least CRACK_MIN_SHARE of the need of that run
+            force = max(float(t.get("force_n", 0.0)), rhit.CRACK_MIN_SHARE * rhit.need_with_carry(base, carry0))
+            marks = [list(m) for m in row.get("marks", [])] + [[float(mark[0]), float(mark[1]), float(mark[2])]]
+            if len(marks) > rhit.CARRY_MARKS_MAX:
+                marks.remove(min(marks, key=lambda m: m[1]))  # the strongest cracks stay
+            self.damage[key] = {"carry": round(rhit.carry_after(carry0, force, base), 4), "marks": marks}
 
     def pay_per_run(self) -> float:
         """What a failed run pays now, about: the Test Pay of the newest open stage at half its goal."""
@@ -410,6 +474,11 @@ class RangeProgress:
         }
         if self.worn:
             out["worn"] = {k: int(v) for k, v in sorted(self.worn.items())}
+        if self.damage:
+            out["damage"] = {
+                k: {"carry": float(v["carry"]), "marks": [list(m) for m in v.get("marks", [])]}
+                for k, v in sorted(self.damage.items())
+            }
         return out
 
     @staticmethod
@@ -432,6 +501,12 @@ class RangeProgress:
         worn = obj.get("worn")
         if isinstance(worn, dict):
             p.worn = {k: v for k, v in worn.items() if k in KIT and isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= kit_top(k)}
+        dmg = obj.get("damage")
+        if isinstance(dmg, dict):
+            for k, v in dmg.items():
+                row = _damage_row(k, v, stage_keys())
+                if row is not None:
+                    p.damage[str(k)] = row
         return p
 
     @staticmethod
@@ -444,6 +519,11 @@ class RangeProgress:
             out.cleared[k] = max(a.cleared.get(k, 0), b.cleared.get(k, 0))
         out.runs = a.runs + b.runs
         out.worn = {**a.worn, **b.worn}
+        # The damage: of each barrier, the more damaged of the two. A stage that one of them cleared
+        # later than its last crack cannot be told apart here: the damage stays (it only helps).
+        for k in set(a.damage) | set(b.damage):
+            rows = [x[k] for x in (a.damage, b.damage) if k in x]
+            out.damage[k] = max(rows, key=lambda r: float(r.get("carry", 0.0)))
         return out
 
     def payload(self, money: float) -> dict[str, Any]:

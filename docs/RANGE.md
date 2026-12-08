@@ -49,8 +49,28 @@ uses what a soft body has and a rigid ball has not:
   price, and "You can buy it" or the money still to go), and "Again" or
   "Next". The next launch is ready in 2 s or less. The card has no buy
   buttons: the player buys in the shop (section 7, "The shop").
-- The same launch gives the same result: `range_again` resets the air tick,
-  the barrier accumulators and puts Boop in one exact rest pose.
+- The same launch on the same barrier gives the same result: `range_again`
+  resets the air tick, the barrier accumulators and puts Boop in one exact
+  rest pose.
+- **Barriers keep their damage (2026-12-08).** A failed try leaves its crack
+  on the barrier for the next tries of that stage, and the cracks grow with
+  the measured force. The kept damage lowers the force that the barrier
+  needs. The rules (`server/range_hit.py`, design values):
+  - a hit under 45 % of the need leaves no crack and keeps nothing, so
+    repetition alone never breaks a barrier that the player's gear cannot
+    nearly break;
+  - a hit that cracks the barrier keeps 0.35 times its share of the whole
+    need: a hit at 90 % breaks the barrier on the next equal try, a hit at
+    50 % on the fourth;
+  - kept damage counts for 70 % of the whole need at most;
+  - a clear makes the stage whole: a new visit starts with no damage;
+  - a barrier that broke in a run that failed (a knock-out after the
+    break) stands again with the full step of damage;
+  - the save keeps it with the player's progress.
+  The cracks are the read-out: one crack for each kept try (six at most),
+  and all of them grow while the barrier gets weaker. The barrier's bar
+  shows the kept damage as its first part (dark red, hatched), and the hit
+  of this run fills on from there. A target (the bell) keeps no damage.
 
 ## 4. The six stages
 

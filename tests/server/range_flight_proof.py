@@ -53,6 +53,7 @@ class DirectRunner:
         self.sim_t = 0.0
         self.cmd("set_preset", {"preset": int(preset)})
         self.cmd("range", {"on": True})
+        self.cmd("range_kit", {"carry": False})  # each flight starts on a whole wall (the window's proof)
         self.step(1)
 
     @property

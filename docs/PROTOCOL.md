@@ -1009,7 +1009,7 @@ open (sky) and the right wall (§2.9 plane 3) is open while the Range is on.
 | `range_hold` | `on` (bool) | Spread while true, tuck (a head-first dart along the flight) while false. Only in `flight`, and not after a knock-out. |
 | `range_end` | none | End the run now (`end` `tap`). `result` `{"ended": bool}`. |
 | `range_again` | `next` (bool, optional) | Back to the launcher (`phase` `room`) with a fresh rig and one exact rest pose: the same launch gives the same run. `next`: the next stage when it is open. |
-| `range_kit` | any of `sling`, `cannon`, `helmet`, `kneepads`, `chestpad` (levels), `open` (stages open) | A test hook: set the kit with no money. The wallet sets the kit again after a buy, a restore or a stage cleared (§10.7). `result` `{"kit": {...}}` as in §10.2. Works at any time. |
+| `range_kit` | any of `sling`, `cannon`, `helmet`, `kneepads`, `chestpad` (levels), `open` (stages open), `carry` (bool) | A test hook: set the kit with no money. `carry: false` makes each try start on whole barriers (the stage proofs); `true` is the game's rule (barriers keep their damage). The wallet sets the kit again after a buy, a restore or a stage cleared (§10.7). `result` `{"kit": {...}}` as in §10.2. Works at any time. |
 | `range_buy` | `key` (a kit key) | Buy the next tier with the wallet's money (§10.7). `result` `{"range": key, "level", "price", "money_cents"}`. Error `range` if the key is not for sale or at its top, `funds` if the wallet is short. |
 | `range_equip` | `key` (a kit key), `level` (int) | Wear a tier that the wallet owns (the shop, §10.7): from the row's `wear_min` to its owned level. Gear's level 0 takes it off. No money moves; a buy wears its new tier. The kit and Boop's seat follow at once. `result` `{"range": key, "worn", "level"}`. Error `range` for a tier not owned or under `wear_min`. |
 | `range_restore` | `best`, `best_goal` (the records, as in §10.2), `wallet` (optional: the save blob of §10.7) | Restore a save. Records keep the larger value. The wallet loads once per server session; a later or broken blob changes nothing. `result` `{"restored": true, "wallet": bool, "money_cents"}`. |
@@ -1103,6 +1103,15 @@ as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
            "spent_cents": 0, "progress": {"kit": {}, "cleared": {"s1": 1}, "runs": 4, "worn": {"sling": 0}}}
 }
 ```
+
+`SCENE.range.damage` (barriers keep their damage, 2026-12-08): one entry for each barrier that
+stands and has a crack, by its piece key: `{"pid", "share", "t", "side"}` is the crack of this
+run's hardest hit (`share` 0: none yet; `t` in m from the piece's middle). A barrier that keeps
+damage from failed tries of its stage also has `"carry"` (a share of its whole need, 0.70 at
+most), `"marks"` (the kept cracks, `[t, share, side]` each, six at most), `"need_n"` (the force
+that it needs now) and `"need_base"` (its whole need). The save keeps it in
+`progress.damage`: `{"<stage>/<piece>": {"carry", "marks"}}`. A clear of the stage removes its
+entries. `last_run.goals[].need_n` is the need of that run.
 
 - `kit`: each row, its level, value and the price of the next tier (null at
   the top or not for sale: the Spring Cannon's first tier is the clear of

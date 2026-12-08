@@ -446,6 +446,9 @@ class RangeWorld:
         self._t_sub = 0.0  # time of the substeps (the barriers' window)
         self._vcom_prev = np.zeros(3, dtype=np.float64)
         self._record: dict[str, Any] | None = None  # the record of the last run (take_run_record)
+        # Barriers keep their damage between the tries of a stage (server/range_hit.py). False: each
+        # try starts whole (the test hook range_kit carry: the stage proofs measure the whole window)
+        self.carry_on = True
         self._void_reset = False
         self._mass_kg = 5.76  # Boop's mass; set from the asset
         self._w_com: np.ndarray | None = None
@@ -663,8 +666,15 @@ class RangeWorld:
         ):
             self.pieces.reset()
             self.slabs.reset()
+            self._apply_damage()
             return
         self._build_level()
+
+    def _apply_damage(self) -> None:
+        """The barriers of this stage take the damage that the player's progress keeps for them."""
+        keep = self.carry_on and self.on and not self.level_row().get("endless")
+        self.pieces.set_damage(self.wallet.progress.damage_of(self.level_row()["key"]) if keep else None)
+        self.scene_dirty = True
 
     def _build_level(self) -> None:
         """The rig of the stage, fresh (a broken barrier stands again)."""
@@ -688,6 +698,7 @@ class RangeWorld:
                 )
             else:
                 self.pieces.build(row.get("pieces", []), ox, oy, row.get("size", [20.0, 6.0]))
+            self._apply_damage()
         else:
             self.pieces = RangeRig()  # no rig while the Range is off: the room keeps its own kinds only
         self._built_level_key = self._level_build_key()
@@ -2084,6 +2095,9 @@ class RangeWorld:
             "goals": goals,
             "point": [float(com[0]), float(com[1]), float(com[2])],
         }
+        if self.carry_on and not row.get("endless"):
+            # The barriers keep the cracks of a failed run. A clear makes the stage whole again
+            self.wallet.progress.note_damage(row["key"], self.pieces.tries_json(result == "clear"), result == "clear")
         if row.get("no_pay"):
             # The Field's best is a whole flight's, set when it ends: a knocked-out or torn Boop sets
             # none (2026-12-08: a best that rose in the flight kept the distance at the break)
@@ -2646,6 +2660,10 @@ class RangeWorld:
             op = args.get("open")
             if isinstance(op, int) and not isinstance(op, bool):
                 self.kit["range_open"] = float(max(1, min(rl.level_count(), op)))
+            if isinstance(args.get("carry"), bool):
+                # A test hook: False makes each try start on whole barriers (the stage proofs)
+                self.carry_on = bool(args["carry"])
+                self._apply_damage()
             if self.launcher not in self.launchers():
                 self.launcher = "sling"
             self._seat_applied_key = None
@@ -2840,6 +2858,8 @@ class RangeWorld:
                 applied = self.wallet.restore(args.get("wallet"))
                 if applied and not self.free_kit:
                     self.sync_kit()
+                if applied and self.phase in ("room", "off"):
+                    self._apply_damage()  # the saved cracks, before the first launch
             fb = args.get("field_best_m")
             if isinstance(fb, (int, float)) and not isinstance(fb, bool) and math.isfinite(float(fb)) and float(fb) >= 0:
                 self.field_best_m = max(self.field_best_m, float(fb))

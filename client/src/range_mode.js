@@ -969,6 +969,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     // A barrier breaks once, from the SCENE or the hit event, whichever comes first
     // Not in a replay: the clip sets the barriers then (the live state broke a barrier again, before its hit)
     if (!replay.active) {
+      view.setNeeds(s.damage); // a barrier that keeps damage needs less: the bars read it
       for (const it of view.setGoals(stageBest(), s.broken, s.met, s.vel)) sound.breakBarrier(it.mat);
       view.setDamage(s.damage);
     }
@@ -2207,6 +2208,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         slabs: view.slabs ? view.slabs.liveCount() : 0,
         slabHitBoop: view.slabs ? view.slabs.hasBoopHit() : false,
         cracks: view.slabs ? view.slabs.crackedCount() : 0,
+        crackMarks: view.slabs ? view.slabs.crackCount() : 0,
         damage: { ...s.damage },
         replay: { ...replay.getState(), breakSounds: s.replayBreakSounds || 0 },
         breaks: view.breaks || 0,

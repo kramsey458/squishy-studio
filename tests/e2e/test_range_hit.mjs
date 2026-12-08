@@ -310,3 +310,31 @@ test("finding (a): causeLine and cardModel never advise a helmet when Boop alrea
   });
   assert.equal(jellyTear.line, "Pull less. A firmer material holds together.");
 });
+
+test("a barrier keeps one crack for each failed try, and all of them grow with the carried damage", async () => {
+  const { crackMarks, CARRY } = await import("../../client/src/range_slabs.js");
+  // No entry: a whole barrier
+  assert.deepEqual(crackMarks(undefined, 2.3), []);
+  // This run's hit alone (no kept damage): one crack at the hit
+  const live = crackMarks({ share: 0.6, t: 0.3, side: -1 }, 2.3);
+  assert.equal(live.length, 1);
+  assert.deepEqual(live[0], { slot: "live", share: 0.6, t: 0.3, side: -1 });
+  // A hit under the crack threshold draws nothing
+  assert.deepEqual(crackMarks({ share: 0.2, t: 0, side: -1 }, 2.3), []);
+  // Two kept tries at the same place: two cracks at two places, both on the barrier
+  const kept = crackMarks({ share: 0, t: 0, side: -1, carry: 0.35, marks: [[0.1, 0.5, -1], [0.1, 0.5, -1]] }, 2.3);
+  assert.equal(kept.length, 2);
+  assert.deepEqual(kept.map((m) => m.slot), ["k0", "k1"]);
+  assert.ok(Math.abs(kept[0].t - kept[1].t) > 0.3, "equal tries do not hide each other");
+  for (const m of kept) assert.ok(Math.abs(m.t) <= 1.15 - 0.04 + 1e-9);
+  // The kept cracks grow with the carried damage: at the cap they are at their largest
+  const small = crackMarks({ carry: 0.1, marks: [[0, 0.5, -1]] }, 6)[0].share;
+  const mid = crackMarks({ carry: 0.4, marks: [[0, 0.5, -1]] }, 6)[0].share;
+  const full = crackMarks({ carry: CARRY.carryMax, marks: [[0, 0.5, -1]] }, 6)[0].share;
+  assert.ok(small < mid && mid < full, `${small} < ${mid} < ${full}`);
+  assert.ok(Math.abs(full - CARRY.full) < 1e-9);
+  // The kept cracks and this run's crack show together; the list never passes the spread's slots
+  const many = crackMarks({ share: 0.8, t: 0, side: 1, carry: 0.7, marks: Array.from({ length: 9 }, () => [0, 0.9, 1]) }, 6);
+  assert.equal(many.length, CARRY.spread.length + 1);
+  assert.equal(many[many.length - 1].slot, "live");
+});

@@ -499,7 +499,8 @@ export class RangeView {
     const g = new THREE.Group();
     g.position.set(x, y, 0);
     g.rotation.z = ang;
-    const item = { id: pc.id, key: pc.key, kind: pc.kind, group: g, mat, need: Number(prm.need_n) || 0, best: 0, broken: false, len: L };
+    // need: the force that it needs now; needBase: its whole need; carry: the damage that it keeps (setNeeds)
+    const item = { id: pc.id, key: pc.key, kind: pc.kind, group: g, mat, need: Number(prm.need_n) || 0, needBase: Number(prm.need_n) || 0, carry: 0, best: 0, broken: false, len: L };
     if (pc.kind === "plank" || pc.kind === "barrier") {
       const w = Math.max(2 * r, Number(prm.w) || (pc.kind === "barrier" ? 0.24 : 2 * r));
       const side = Number(prm.side) || 0;
@@ -676,19 +677,41 @@ export class RangeView {
     return bar;
   }
 
+  /**
+   * ``frac``: the best hit over the need now. ``bar.base``: the share of the whole need that the
+   * barrier's kept damage took already (setNeeds). The bar's frame is the whole need: the kept
+   * damage fills its first part in a dark red, and the hit fills on from there.
+   */
   _paintBar(bar, frac, met) {
     const f = Math.max(0, Math.min(1, frac));
-    if (Math.abs(f - bar.frac) < 0.004 && met === bar.met) return;
+    const base = Math.max(0, Math.min(0.9, Number(bar.base) || 0));
+    if (Math.abs(f - bar.frac) < 0.004 && met === bar.met && Math.abs(base - (bar.baseDrawn ?? 0)) < 0.004) return;
     bar.frac = f;
     bar.met = met;
+    bar.baseDrawn = base;
     const g = bar.canvas.getContext("2d");
     const W = bar.canvas.width;
     const H = bar.canvas.height;
     g.clearRect(0, 0, W, H);
     g.fillStyle = "rgba(17,24,39,0.78)";
     g.fillRect(0, 0, W, H);
+    const w0 = (W - 6) * base;
+    if (base > 0 && !met) {
+      g.fillStyle = "#b4442c";
+      g.fillRect(3, 3, w0, H - 6);
+      // Hatch marks: the kept damage reads as cracked, also with no colour
+      g.strokeStyle = "rgba(17,24,39,0.55)";
+      g.lineWidth = 2;
+      g.beginPath();
+      for (let x = 3 + 6; x < 3 + w0; x += 9) {
+        g.moveTo(x, 3);
+        g.lineTo(x - 5, H - 3);
+      }
+      g.stroke();
+    }
     g.fillStyle = met ? "#22c55e" : "#fbbf24";
-    g.fillRect(3, 3, (W - 6) * f, H - 6);
+    if (met) g.fillRect(3, 3, W - 6, H - 6);
+    else g.fillRect(3 + w0, 3, (W - 6 - w0) * f, H - 6);
     g.strokeStyle = "rgba(255,255,255,0.9)";
     g.lineWidth = 3;
     g.strokeRect(1.5, 1.5, W - 3, H - 3);
@@ -705,9 +728,11 @@ export class RangeView {
     const fresh = [];
     for (const it of this.items.values()) {
       if (!it.bar) continue;
-      const b = Math.max(Number(best?.[it.key]) || 0, it.liveBest || 0);
+      // A barrier keeps its past as damage (the bar's first part, setNeeds): its fill is this run's
+      // hit only. A target keeps no damage: its fill is the best hit of all the tries.
+      const b = it.kind === "barrier" ? Math.max(it.liveBest || 0, (it.liveShare || 0) * it.need) : Math.max(Number(best?.[it.key]) || 0, it.liveBest || 0);
       const isMet = (met || []).includes(it.key);
-      this._paintBar(it.bar, it.need > 0 ? b / it.need : 0, isMet);
+      this._paintBar(it.bar, it.need > 0 ? (isMet ? 1 : Math.min(0.97, b / it.need)) : 0, isMet);
       if (it.kind === "barrier" && (broken || []).includes(it.key) && this._break(it, vel)) fresh.push(it);
     }
     return fresh;
@@ -792,7 +817,27 @@ export class RangeView {
     return { broken, met, goalBars, liveBest };
   }
 
-  /** Sync near-miss visual cracks on intact barriers from SCENE.range.damage. */
+  /**
+   * The need of each barrier now, from SCENE.range.damage: a barrier that keeps damage from failed
+   * tries needs less force (server/range_hit.py). Call it before setGoals: the bars read the need.
+   */
+  setNeeds(damageMap) {
+    for (const it of this.items.values()) {
+      if (it.kind !== "barrier" || !(it.needBase > 0)) continue;
+      const info = damageMap?.[it.key];
+      const carry = Math.max(0, Math.min(0.9, Number(info?.carry) || 0));
+      it.liveShare = Math.max(0, Math.min(0.99, Number(info?.share) || 0)); // this run's crack, if an event was lost
+      if (carry === it.carry) continue;
+      it.carry = carry;
+      it.need = Number(info?.need_n) > 0 ? Number(info.need_n) : it.needBase * (1 - carry);
+      if (it.bar) {
+        it.bar.base = carry;
+        this._paintBar(it.bar, it.bar.frac, it.bar.met);
+      }
+    }
+  }
+
+  /** Sync the cracks of the barriers that stand from SCENE.range.damage. */
   setDamage(damageMap) {
     this.slabs?.syncDamage(damageMap);
   }
