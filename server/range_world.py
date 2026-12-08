@@ -110,8 +110,7 @@ ROLLBACK_SPEED_MPS = 80.0  # a vertex faster than this is a runaway (rollback ca
 SPIN_KEEP_RADS = 14.0  # the spin of the whole body that the damping keeps (the room lifted it to 100)
 SPLIT_STEP_M = 0.03  # a fast body near a surface moves at most this far per substep
 SPLIT_FROM_MPS = 21.0  # below this speed (15 m/s x 1.4, the old vertex clamp) nothing changes
-SPLIT_MAX = 8  # launch stroke and thin rig pieces keep full split so loads/forces stay exact
-SPLIT_FLOOR_MAX = 2  # open floor/wall/bouncer flight cap (half-spaces + swept bouncer top)
+SPLIT_MAX = 8
 
 # Steering of a spread Boop (a flying squirrel's reflex): a couple from the air, bounded by
 # q * S * c * Cm_max. Boop steers with its spread limbs; the panels above give the forces.
@@ -1267,7 +1266,6 @@ class RangeWorld:
             for pc in met_now:
                 self._goal_met_now(pc)
         b = BOUNCER
-        dt32 = np.float32(dt)
         for o in self.objects.values():
             if o.kind != "bouncer":
                 continue
@@ -1275,34 +1273,19 @@ class RangeWorld:
             z0, z1 = o.z - b["half_z"], o.z + b["half_z"]
             top = b["top"]
             px = pos[:, 0]
-            # Broad cull including swept travel along x for fast vertices
-            prev_x = px - vel[:, 0] * dt32
-            cand = np.nonzero((np.maximum(px, prev_x) > x0) & (np.minimum(px, prev_x) < x1))[0]
+            cand = np.nonzero((px > x0) & (px < x1))[0]
             if len(cand) == 0:
                 continue
             pz = pos[cand, 2]
             py = pos[cand, 1]
-            vy_c = vel[cand, 1]
-            prev_y = py - vy_c * dt32
-            # Swept top crossing: started above top, ended below top while crossing [x0,x1] x [z0,z1]
-            crossed_top = (prev_y >= top) & (py < top) & (vy_c < 0.0)
-            swept_top = np.zeros(len(cand), dtype=bool)
-            if np.any(crossed_top):
-                ct = np.nonzero(crossed_top)[0]
-                frac = (prev_y[ct] - top) / np.maximum(np.float32(1e-6), prev_y[ct] - py[ct])
-                xh = prev_x[cand[ct]] + (px[cand[ct]] - prev_x[cand[ct]]) * frac
-                prev_zc = pz[ct] - vel[cand[ct], 2] * dt32
-                zh = prev_zc + (pz[ct] - prev_zc) * frac
-                swept_top[ct] = (xh > x0) & (xh < x1) & (zh > z0) & (zh < z1)
-            inside = ((px[cand] > x0) & (px[cand] < x1) & (pz > z0) & (pz < z1) & (py < top)) | swept_top
-            if not np.any(inside):
-                continue
+            inside = (pz > z0) & (pz < z1) & (py < top)
             idx = cand[inside]
-            is_swept = swept_top[inside]
+            if len(idx) == 0:
+                continue
             pairs += len(idx)
             depth_top = top - pos[idx, 1]
             depth_x = np.minimum(pos[idx, 0] - x0, x1 - pos[idx, 0])
-            from_top = is_swept | (depth_top <= depth_x)
+            from_top = depth_top <= depth_x
             top_idx = idx[from_top]
             side_idx = idx[~from_top]
             if len(top_idx):
@@ -1416,8 +1399,7 @@ class RangeWorld:
         reach = vmax * dt * 5.0 * 2.0 + 0.05  # two ticks of travel
         lo = body.pos.min(axis=0)
         hi = body.pos.max(axis=0)
-        near_pieces = self._piston is not None or self.pieces.near_body(body.pos, body.vel, dt * 10.0)
-        near = near_pieces
+        near = self._piston is not None or self.pieces.near_body(body.pos, body.vel, dt * 10.0)
         if not near and vmax >= SPLIT_FROM_MPS:
             near = float(lo[1]) - float(self.room_min[1]) < reach or float(lo[0]) - float(self.room_min[0]) < reach
             if not near:
@@ -1432,8 +1414,7 @@ class RangeWorld:
         if not near:
             return 1
         n = int(math.ceil(vmax * dt / SPLIT_STEP_M))
-        cap = SPLIT_MAX if near_pieces else SPLIT_FLOOR_MAX
-        n = max(1, min(cap, n))
+        n = max(1, min(SPLIT_MAX, n))
         self.last_split = max(self.last_split, n)
         self.max_split = max(self.max_split, n)
         return n

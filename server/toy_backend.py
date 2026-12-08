@@ -930,6 +930,8 @@ class _SoftBody:
     rest_sleep_s: float = 0.0
     sleep_vmax: float = 0.0
     prev_contact_pairs: int = 0
+    sleep_vel_end: np.ndarray | None = None
+    prev_grav: np.ndarray | None = None
 
 
 @dataclass(slots=True)
@@ -4624,7 +4626,15 @@ class ToyBackend(PhysicsBackend):
         soft_p = soft_party(body.body_id, body.piece_id)
 
         # 1. External accelerations (gravity + emitters with true non-contact impulse reporting)
+        near_rest_watch = body.core_speed < 0.05 or body.rest_sleep_s > 0.0
+        ext_force_active = False
+        if near_rest_watch:
+            if body.sleep_vel_end is not None and not np.array_equal(vel, body.sleep_vel_end):
+                ext_force_active = True
+            if body.prev_grav is not None and not np.array_equal(grav, body.prev_grav):
+                ext_force_active = True
         vel += grav[None, :] * dt
+        v_pre_ext = vel.copy() if (near_rest_watch and not ext_force_active) else None
         self._range.apply_air(body, vel, dt)  # the air of the Range (server/range_world.py)
 
         if self._fan_boost > 0.0:
@@ -4706,6 +4716,8 @@ class ToyBackend(PhysicsBackend):
         # 1b. Fans placed with the room builder (server/room_build.py)
         self._build.space.air_body(self, body, asset, dt, force_scale)
         self._range.air_body(self, body, asset, dt, force_scale)  # the Range rig's pieces keep the start too
+        if v_pre_ext is not None and not np.array_equal(vel, v_pre_ext):
+            ext_force_active = True
 
         # 2. Grab Gaussian spring force — scales strongly with cursor speed (Goal 3)
         grabbed = self._grab is not None and self._grab.body_id == body.body_id
@@ -4910,9 +4922,9 @@ class ToyBackend(PhysicsBackend):
             d_len * np.float32(params["joint_len"])
             + d_ang * np.float32(params["joint_ang"] * (1.0 - 0.85 * curl_flex))
         )
-        # Anatomical bone angle cones (prevent limbs/head from folding inside-out through the body;
-        # skipped during active Range launch stroke so launch load measurement stays untouched)
-        if pin_cluster_w is None and (not self._range.on or self._range._piston is None):
+        # Anatomical bone angle cones in Play Room (prevent limbs/head from folding inside-out;
+        # disabled in Range so stage bands, launch loads, and barrier forces stay bit-exact with main)
+        if pin_cluster_w is None and not self._range.on:
             u_ref = (R[asset.bone_p] @ asset.bone_d_rest[:, :, None])[:, :, 0] / np.maximum(
                 np.float32(1e-4), asset.bone_l_rest
             )[:, None]
@@ -5540,8 +5552,8 @@ class ToyBackend(PhysicsBackend):
 
         # 8. Two-way soft-body <-> prop collisions
         inv_dt = 1.0 / dt
+        prop_hit_any = False
         if self._props:
-            prop_hit_any = False
             for ps in self._props.values():
                 cp = self._collide_body_prop(body, ps, asset, dt, inv_dt, impact_acc)
                 if cp > 0:
@@ -5559,7 +5571,7 @@ class ToyBackend(PhysicsBackend):
         body.core_vel = core_vel.astype(np.float32, copy=True)
         body.core_speed = float(np.linalg.norm(core_vel))
         # Quiet rest velocity deadband: settles tiny idle floor micro-jitter only when truly idle,
-        # never while outside input, contact change, or grab is present, and releases immediately.
+        # never while any outside force, fan, prop, input, contact change, or grab is present.
         m_b = body.mood
         recent_input = (sim_time - self._last_external_action_time) < REST_DEADBAND_HOLD_S
         contact_changed = abs(contact_pairs - body.prev_contact_pairs) > 8
@@ -5575,6 +5587,8 @@ class ToyBackend(PhysicsBackend):
             and (not grabbed)
             and (not self._pins)
             and (not self._emitters)
+            and (not ext_force_active)
+            and (not prop_hit_any)
             and (not recent_input)
             and (not contact_changed)
             and (not woke_up)
@@ -5605,6 +5619,18 @@ class ToyBackend(PhysicsBackend):
         else:
             body.rest_sleep_s = 0.0
             body.sleep_vmax = 0.0
+        if body.core_speed < 0.05 or body.rest_sleep_s > 0.0:
+            if body.sleep_vel_end is None or body.sleep_vel_end.shape != vel.shape:
+                body.sleep_vel_end = vel.copy()
+            else:
+                np.copyto(body.sleep_vel_end, vel)
+            if body.prev_grav is None:
+                body.prev_grav = grav.copy()
+            else:
+                np.copyto(body.prev_grav, grav)
+        else:
+            body.sleep_vel_end = None
+            body.prev_grav = None
         body.prev_contact_pairs = contact_pairs
         return contact_pairs
 
