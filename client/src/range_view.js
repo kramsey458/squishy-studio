@@ -764,22 +764,95 @@ export class RangeView {
     return n + (this.slabs ? this.slabs.liveCount() : 0);
   }
 
+  /** Light client-side debris chunks alive now (excluding server slabs). */
+  debrisLightLive() {
+    let n = 0;
+    for (const d of this.debris) if (d.live) n += 1;
+    return n;
+  }
+
+  /** Snapshot current visual goal state (broken, met, gauge bar fill/met, liveBest) for replay. */
+  snapshotGoals() {
+    const broken = [];
+    const met = [];
+    const goalBars = {};
+    const liveBest = {};
+    for (const it of this.items.values()) {
+      if (it.broken) broken.push(it.key);
+      if (it.bar) {
+        const isMet = Boolean(it.bar.met);
+        if (isMet) met.push(it.key);
+        goalBars[it.key] = {
+          frac: Math.max(0, Math.min(1, Number(it.bar.frac) || 0)),
+          met: isMet,
+        };
+        liveBest[it.key] = Number(it.liveBest) || 0;
+      }
+    }
+    return { broken, met, goalBars, liveBest };
+  }
+
   /** Sync near-miss visual cracks on intact barriers from SCENE.range.damage. */
   setDamage(damageMap) {
     this.slabs?.syncDamage(damageMap);
   }
 
-  /** Deterministically restore barrier visibility and crack overlays (used by KeyV replay). */
-  restoreBarriers(broken, met, damageMap) {
+  /** Deterministically restore barrier visibility, force gauge bars, and crack overlays (KeyV start/stop). */
+  restoreBarriers(broken, met, damageMap, goalBars = null, liveBestMap = null) {
     const br = new Set(broken || []);
+    const mt = new Set(met || []);
     for (const it of this.items.values()) {
-      if (it.kind !== "barrier") continue;
-      const isB = br.has(it.key);
-      it.broken = isB;
-      it.debrisDone = isB;
-      it.group.visible = !isB;
+      if (it.kind === "barrier") {
+        const isB = br.has(it.key);
+        it.broken = isB;
+        it.debrisDone = isB;
+        it.group.visible = !isB;
+      }
+      if (it.bar) {
+        it.liveBest = liveBestMap && Number.isFinite(Number(liveBestMap[it.key])) ? Number(liveBestMap[it.key]) : 0;
+        const gb = goalBars && goalBars[it.key];
+        if (gb) {
+          this._paintBar(it.bar, gb.frac, Boolean(gb.met));
+        } else {
+          const isMet = mt.has(it.key) || br.has(it.key);
+          this._paintBar(it.bar, isMet ? 1 : 0, isMet);
+        }
+      }
     }
     this.slabs?.syncDamage(damageMap);
+  }
+
+  /**
+   * Advance replay barriers & gauge bars for one replayed frame.
+   * Gauge bars follow the replayed frame's exact fill/color; any barrier transitioning
+   * from intact to broken spawns its light debris & look break dust ONCE and is returned
+   * so the caller plays breakBarrier sound exactly once at the replayed break.
+   */
+  stepReplayBarriers(broken, met, damageMap, goalBars, vel, com) {
+    if (com) this._com = com;
+    const br = new Set(broken || []);
+    const mt = new Set(met || []);
+    const fresh = [];
+    for (const it of this.items.values()) {
+      if (it.bar) {
+        const gb = goalBars && goalBars[it.key];
+        if (gb) {
+          this._paintBar(it.bar, gb.frac, Boolean(gb.met));
+        } else {
+          const isMet = mt.has(it.key) || br.has(it.key);
+          this._paintBar(it.bar, isMet ? 1 : 0, isMet);
+        }
+      }
+      if (it.kind !== "barrier") continue;
+      if (br.has(it.key)) {
+        if (this._break(it, vel)) fresh.push(it);
+      } else if (!it.debrisDone) {
+        it.broken = false;
+        it.group.visible = true;
+      }
+    }
+    this.slabs?.syncDamage(damageMap);
+    return fresh;
   }
 
   /** Back to a fresh rig for the next launch (Again): broken barriers stand again, debris goes. */
@@ -1985,6 +2058,7 @@ export class RangeView {
     for (const st of this.stars || []) st.visible = false;
     this.flight?.clearFx();
     this.slabs?.clear();
+    this.look?.fx?.clear?.();
   }
 
   // ---------------------------------------------------------------------------

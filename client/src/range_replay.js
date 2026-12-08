@@ -55,6 +55,20 @@ function cloneDamage(dmg) {
   return out;
 }
 
+function cloneGoalBars(bars) {
+  if (!bars || typeof bars !== "object") return {};
+  const out = {};
+  for (const [k, v] of Object.entries(bars)) {
+    if (v && typeof v === "object") {
+      out[k] = {
+        frac: Math.max(0, Math.min(1, Number(v.frac) || 0)),
+        met: Boolean(v.met),
+      };
+    }
+  }
+  return out;
+}
+
 function cloneEvents(events) {
   if (!Array.isArray(events) || events.length === 0) return [];
   return events.map((ev) => ({
@@ -127,6 +141,7 @@ export class RangeReplay {
       broken: Array.isArray(snap.broken) ? snap.broken.slice() : [],
       met: Array.isArray(snap.met) ? snap.met.slice() : [],
       damage: cloneDamage(snap.damage),
+      goalBars: cloneGoalBars(snap.goalBars),
       events: cloneEvents(this._pendingEvents),
     };
     this._pendingEvents.length = 0;

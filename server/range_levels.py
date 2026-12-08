@@ -111,8 +111,11 @@ LEVELS: tuple[dict[str, Any], ...] = (
         "size": [18.0, 8.5],
         "launch": [0.0, 0.0],
         "pieces": [
-            seg("plank", (6.0, 0.0), (6.0, 3.0), key="divider", mat="concrete", w=0.25),
-            seg("barrier", (8.0, 2.5), (16.0, 2.5), key="glass", need_n=840.0, mat="glass"),
+            # Closer divider (3.6 m, 1.9 m) + horizontal skylight (4.2..16.0 m at 2.5 m, 1500 N):
+            # soft lobs (0.44..0.58) clear the divider and crack the glass (45..99% -> 0.14 pull band,
+            # matching S4 brick), while strong dives (0.60..0.80) shatter cleanly (0.20 clear band).
+            seg("plank", (3.6, 0.0), (3.6, 1.9), key="divider", mat="concrete", w=0.25),
+            seg("barrier", (4.2, 2.5), (16.0, 2.5), key="glass", need_n=1500.0, mat="glass"),
             seg("plank", (18.025, 0.0), (18.025, 8.5), key="end", mat="concrete", w=0.4, side=-1),
         ],
         "pay": {"rate": 16.0, "first": 80.0, "repeat": 8.0},
@@ -155,10 +158,13 @@ LEVELS: tuple[dict[str, Any], ...] = (
             seg("plank", (-1.6, 2.975), (0.6, 2.975), key="ledge", mat="concrete", w=0.3, side=-1),
             seg("plank", (-0.5, 0.0), (-0.5, 2.95), key="ledge_post", mat="concrete", w=0.5),
             seg("plank", (4.0, 4.35), (18.0, 4.35), key="ceiling", mat="concrete", w=0.3, side=1),
-            seg("pad", (10.5, 0.035), (13.5, 0.035), key="pad", mat="rubber"),
-            seg("plank", (22.0, 2.35), (26.0, 2.35), key="shelf", mat="wood", w=0.15, side=-1),
-            seg("plank", (22.1, 0.0), (22.1, 2.325), key="shelf_post", mat="wood", w=0.15),
-            seg("barrier", (24.0, 2.5), (24.0, 6.5), key="shutter", need_n=1800.0, mat="wood"),
+            # Wider skip pad (6.5..15.0 m) + lower shelf (1.40 m) + reinforced timber shutter (2900 N):
+            # medium skips (0.42..0.64) reach and split the wood shutter (0.22 pull near-miss crack band,
+            # >= S4 brick's 0.14) while fast skips (0.65..0.90) smash straight through (0.25 clear band).
+            seg("pad", (6.5, 0.035), (15.0, 0.035), key="pad", mat="rubber"),
+            seg("plank", (22.0, 1.40), (26.0, 1.40), key="shelf", mat="wood", w=0.15, side=-1),
+            seg("plank", (22.1, 0.0), (22.1, 1.375), key="shelf_post", mat="wood", w=0.15),
+            seg("barrier", (24.0, 1.55), (24.0, 6.5), key="shutter", need_n=2900.0, mat="wood"),
             seg("plank", (26.225, 0.0), (26.225, 6.5), key="end", mat="concrete", w=0.4, side=-1),
         ],
         "pay": {"rate": 66.0, "first": 330.0, "repeat": 35.0},

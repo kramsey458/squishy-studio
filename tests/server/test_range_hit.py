@@ -393,3 +393,31 @@ def test_live_play_s6_window_and_natural_material_tears() -> None:
         assert lr_j.get("part") in ("arm_l", "arm_r"), (ang, lr_j)
         assert str(lr_j.get("why", "")).startswith("tear"), (ang, lr_j)
         assert r_j.body.hurt is not None and bool(r_j.body.hurt.detached), (ang, "expected detached limb")
+
+
+def test_near_miss_crack_pull_band_on_glass_and_timber_matches_brick() -> None:
+    """Job 3c: Near-miss crack pull bands on Stage 2 (glass) and Stage 5 (timber) match Stage 4 (brick)."""
+    r = _Rig(preset=1)
+
+    def crack_span(level: int, kit: dict[str, int], launcher: str, ang: float) -> tuple[float, list[float]]:
+        cracked: list[float] = []
+        for p100 in range(40, 74, 2):
+            p = p100 / 100.0
+            r.launch(level, kit, launcher, p, ang)
+            for _ in range(300):
+                r.step(1)
+                if r.rw.phase == "tally":
+                    break
+            g = ((r.rw.last_run or {}).get("goals") or [{}])[0]
+            dmg = r.rw.scene().get("damage") or {}
+            if dmg and not g.get("met"):
+                cracked.append(p)
+        span = round(max(cracked) - min(cracked), 2) if len(cracked) >= 2 else 0.0
+        return span, cracked
+
+    brick_span, brick_p = crack_span(3, dict(rl.LEVELS[3]["tests"]["kit"]), "cannon", 12.0)
+    glass_span, glass_p = crack_span(1, dict(rl.LEVELS[1]["tests"]["kit"]), "sling", 65.0)
+    wood_span, wood_p = crack_span(4, dict(rl.LEVELS[4]["tests"]["kit"]), "cannon", -6.0)
+    assert brick_span >= 0.14, (brick_span, brick_p)
+    assert glass_span >= brick_span, f"S2 glass crack span {glass_span} ({glass_p}) < S4 brick {brick_span}"
+    assert wood_span >= brick_span, f"S5 timber crack span {wood_span} ({wood_p}) < S4 brick {brick_span}"

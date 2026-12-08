@@ -235,6 +235,10 @@ export class RangeLook {
 
   /** The view threw the debris of the barrier ``it`` into ``slots`` (range_view.js _spawnDebris). */
   debris(it, slots, n, vel) {
+    const com = this.view?._com;
+    if (com && Number.isFinite(Number(com[0])) && Number.isFinite(Number(com[1]))) {
+      LOOK_U.uLookBoop.value.set(Number(com[0]), Number(com[1]), Number(com[2]) || 0);
+    }
     this.rigs.dressDebris(it, slots, n);
     const g = it.group;
     this.fx.breakAt(it.mat, g.position.x, g.position.y, it.len, g.rotation.z, vel, this.view.rigY);

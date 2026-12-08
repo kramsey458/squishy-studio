@@ -125,7 +125,7 @@ class DirectRunner:
             if t > 0.4 and t_touchdown < 0 and (body.touching_support or cy < 0.34):
                 if t_break > 0 or course != "viaduct":
                     t_touchdown = t
-            if 116.0 <= cx <= 120.5:
+            if 114.0 <= cx <= 118.5:
                 v_wall = max(v_wall, sp)
             if t_break < 0 and rw.pieces.goals() and rw.pieces.goals()[0].broken:
                 t_break = t
@@ -248,13 +248,41 @@ def prove_flight_table(dr: DirectRunner) -> dict[str, Any]:
     return {"rows": rows, "first_second": first_s, "tiers": tiers, "pump_gain_m": pump_gain, "bad_pump_loss_m": bad_loss, "ok": ok}
 
 
-def prove_viaduct_launcher(dr: DirectRunner, launcher: str, ang_deg: float, sweet_pull: float, sling_tier: int = 3) -> dict[str, Any]:
+def _longest_clear_run(rows: list[tuple[float, str]]) -> tuple[float, float, float]:
+    """Return (lo, hi, width) of the longest contiguous run of 'clear' results."""
+    best = (0.0, 0.0, 0.0)
+    lo = None
+    prev = None
+    for val, res in rows + [(0.0, "end")]:
+        if res == "clear":
+            if lo is None:
+                lo = val
+            prev = val
+            continue
+        if lo is not None and prev is not None:
+            w = round(prev - lo, 4)
+            if w > best[2] or (best[2] == 0.0 and best[0] == 0.0 and prev >= lo):
+                best = (lo, prev, w)
+        lo = None
+        prev = None
+    return best
+
+
+def prove_viaduct_launcher(
+    dr: DirectRunner,
+    launcher: str,
+    ang_deg: float,
+    sweet_pull: float,
+    sling_tier: int = 3,
+    *,
+    fast: bool = False,
+) -> dict[str, Any]:
     print(f"\n=== 2. BRICK VIADUCT PROOF: {launcher.upper()} (tier={sling_tier if launcher=='sling' else 3}, ang={ang_deg} deg) ===", flush=True)
     kit = {"sling": sling_tier, "cannon": 3, "helmet": 2, "kneepads": 2, "chestpad": 2, "glide": 2}
     # Base skill policy: hold Spread from open_t continuously across the 62m updraft fan & 78m viaduct pier until dive_x,
-    # then tuck-dive under the 11.2m concrete cap into the 120m bricks, and flare after break!
+    # then tuck-dive under the 15.2m concrete cap into the 118m bricks, and flare after break!
     open_t = 1.4 if launcher == "cannon" else 1.7
-    dive_x = 92.0 if launcher == "cannon" else 90.0
+    dive_x = 86.0 if launcher == "cannon" else 88.0
     p_tuck = lambda t, x, y, vx, vy, sup, tb: False
     p_glide = lambda t, x, y, vx, vy, sup, tb: t >= open_t and not sup
     p_skill = lambda t, x, y, vx, vy, sup, tb: ((t >= open_t and x < dive_x) or (tb > 0 and not sup))
@@ -279,9 +307,10 @@ def prove_viaduct_launcher(dr: DirectRunner, launcher: str, ang_deg: float, swee
 
     # Full pull check across angles (must hurt and 0 clears)
     lo_a, hi_a = RW.LAUNCH_ANGLE_DEG[launcher]
+    ang_step_full = 25 if fast else 10
     full_clears = []
     full_at_ang = None
-    for g in range(int(lo_a), int(hi_a) + 1, 10):
+    for g in range(int(lo_a), int(hi_a) + 1, ang_step_full):
         rf_g = dr.fly("viaduct", launcher, 1.00, float(g), p_skill, kit=kit)
         if rf_g["res"] == "clear":
             full_clears.append(g)
@@ -291,47 +320,53 @@ def prove_viaduct_launcher(dr: DirectRunner, launcher: str, ang_deg: float, swee
         full_at_ang = dr.fly("viaduct", launcher, 1.00, ang_deg, p_skill, kit=kit)
     print(f"  full_pull (1.00)   -> at {ang_deg} deg: {full_at_ang['res']} ({full_at_ang['part']}/{full_at_ang['why']}), clears={full_clears}", flush=True)
 
-    # Pull sweep
+    # Pull sweep (longest contiguous clear band)
     pull_sweep = []
-    for p100 in range(55, 101, 5):
+    pull_grid = (65, 70, 75, 80, 85, 90, 95) if fast else tuple(range(55, 101, 5))
+    for p100 in pull_grid:
         pl = p100 / 100.0
         rp_l = dr.fly("viaduct", launcher, pl, ang_deg, p_skill, kit=kit)
         pull_sweep.append((pl, rp_l["res"], rp_l["wall"], rp_l["d"]))
-    clears_p = [p for p, res, _, _ in pull_sweep if res == "clear"]
-    p_lo = min(clears_p) if clears_p else 0.0
-    p_hi = max(clears_p) if clears_p else 0.0
-    p_band = round(p_hi - p_lo, 2) if clears_p else 0.0
+    p_lo, p_hi, p_band = _longest_clear_run([(p, res) for p, res, _, _ in pull_sweep])
     print("  pull sweep: " + " ".join(f"{p:.2f}:{r}" for p, r, _, _ in pull_sweep) + f" | band={p_lo:.2f}..{p_hi:.2f} ({p_band:.2f})", flush=True)
+
+    # Angle sweep (longest contiguous clear band)
+    ang_sweep = []
+    ang_grid = (18, 24, 30, 36, 42) if fast else tuple(range(12, 45, 2))
+    for a_deg in ang_grid:
+        ra = dr.fly("viaduct", launcher, sweet_pull, float(a_deg), p_skill, kit=kit)
+        ang_sweep.append((float(a_deg), ra["res"], ra["wall"], ra["d"]))
+    a_lo, a_hi, a_band = _longest_clear_run([(a, res) for a, res, _, _ in ang_sweep])
+    print("  ang  sweep: " + " ".join(f"{int(a)}:{r}" for a, r, _, _ in ang_sweep) + f" | band={a_lo:.0f}..{a_hi:.0f} deg ({a_band:.0f} deg)", flush=True)
 
     # Open-time window sweep (s)
     open_sweep = []
-    open_grid = [0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.4, 2.6]
+    open_grid = (0.8, 1.4, 2.0) if fast else (0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.4, 2.6)
     for to in open_grid:
         ro = dr.fly("viaduct", launcher, sweet_pull, ang_deg, lambda t, x, y, vx, vy, sup, tb, to=to: (t >= to and x < dive_x) or (tb > 0 and not sup), kit=kit)
         open_sweep.append((to, ro["res"], ro["wall"], ro["d"]))
-    open_ok = [to for to, res, _, _ in open_sweep if res == "clear"]
-    open_win = round(max(open_ok) - min(open_ok), 2) if len(open_ok) >= 2 else 0.0
-    open_mid = open_ok[len(open_ok) // 2] if open_ok else 1.2
-    print("  t_open sweep: " + " ".join(f"{to:.1f}:{r}" for to, r, _, _ in open_sweep) + f" | win={open_win:.2f}s ({min(open_ok) if open_ok else 0:.1f}-{max(open_ok) if open_ok else 0:.1f}s)", flush=True)
+    o_lo, o_hi, open_win = _longest_clear_run([(to, res) for to, res, _, _ in open_sweep])
+    open_mid = round(0.5 * (o_lo + o_hi), 2) if open_win > 0 else 1.4
+    print("  t_open sweep: " + " ".join(f"{to:.1f}:{r}" for to, r, _, _ in open_sweep) + f" | win={open_win:.2f}s ({o_lo:.1f}-{o_hi:.1f}s)", flush=True)
 
     # Dive-time window sweep (s)
     dive_sweep = []
-    dive_grid = [2.6, 2.8, 3.0, 3.2, 3.4, 3.6, 3.8, 4.0, 4.2, 4.4, 4.6, 4.8, 5.0, 5.4, 5.8]
+    dive_grid = (3.2, 3.8, 4.4, 5.0) if fast else (2.6, 2.8, 3.0, 3.2, 3.4, 3.6, 3.8, 4.0, 4.2, 4.4, 4.6, 4.8, 5.0, 5.4, 5.8)
     for td in dive_grid:
         rd = dr.fly("viaduct", launcher, sweet_pull, ang_deg, lambda t, x, y, vx, vy, sup, tb, td=td, om=open_mid: (om <= t <= td) or (tb > 0 and not sup), kit=kit)
         dive_sweep.append((td, rd["res"], rd["wall"], rd["d"]))
-    dive_ok = [td for td, res, _, _ in dive_sweep if res == "clear"]
-    dive_win = round(max(dive_ok) - min(dive_ok), 2) if len(dive_ok) >= 2 else 0.0
-    print("  t_dive sweep: " + " ".join(f"{td:.1f}:{r}" for td, r, _, _ in dive_sweep) + f" | win={dive_win:.2f}s ({min(dive_ok) if dive_ok else 0:.1f}-{max(dive_ok) if dive_ok else 0:.1f}s)", flush=True)
+    d_lo, d_hi, dive_win = _longest_clear_run([(td, res) for td, res, _, _ in dive_sweep])
+    print("  t_dive sweep: " + " ".join(f"{td:.1f}:{r}" for td, r, _, _ in dive_sweep) + f" | win={dive_win:.2f}s ({d_lo:.1f}-{d_hi:.1f}s)", flush=True)
 
     ok = (
         r_weak["res"] == "weak" and r_weak["d"] < 115.0
         and len(full_clears) == 0 and full_at_ang["res"] in ("ko", "pop")
-        and r_no_glide["res"] != "clear" and r_no_glide["d"] < 119.0
+        and r_no_glide["res"] != "clear" and r_no_glide["d"] < 115.0
         and r_no_dive["res"] != "clear"
         and r_no_fan["res"] != "clear"
         and r_skill["res"] == "clear"
         and p_band >= 0.15
+        and a_band >= 10.0
         and open_win >= 0.4
         and dive_win >= 0.4
     )
@@ -350,9 +385,40 @@ def prove_viaduct_launcher(dr: DirectRunner, launcher: str, ang_deg: float, swee
         "skill": r_skill,
         "no_flare": r_no_flare,
         "pull_band": [p_lo, p_hi, p_band],
-        "open_window_s": [min(open_ok) if open_ok else 0.0, max(open_ok) if open_ok else 0.0, open_win],
-        "dive_window_s": [min(dive_ok) if dive_ok else 0.0, max(dive_ok) if dive_ok else 0.0, dive_win],
+        "angle_band_deg": [a_lo, a_hi, a_band],
+        "open_window_s": [o_lo, o_hi, open_win],
+        "dive_window_s": [d_lo, d_hi, dive_win],
         "ok": ok,
+    }
+
+
+def prove_viaduct_rubber_recipe(dr_rubber: DirectRunner, *, fast: bool = False) -> dict[str, Any]:
+    """Verify the look-session Rubber recipe (cannon 0.80 @ 24 deg, 34 <= x < dive_x) clears over a wide band around 82 m."""
+    kit = dict(rf.VIADUCT_DEFAULT_KIT)
+    rows: list[tuple[float, str]] = []
+    dx_grid = (78.0, 82.0, 88.0, 92.0) if fast else (76.0, 78.0, 80.0, 82.0, 84.0, 88.0, 92.0, 96.0)
+    for dx in dx_grid:
+        pol = lambda t, x, y, vx, vy, sup, tb, dx=dx: (34.0 <= x < dx and tb < 0) or (tb > 0 and not sup)
+        r = dr_rubber.fly("viaduct", "cannon", 0.80, 24.0, pol, kit=kit)
+        rows.append((dx, r["res"]))
+    lo, hi, w = _longest_clear_run(rows)
+    ok = lo <= 78.0 and hi >= 92.0 and w >= 14.0
+    print(f"  Rubber look-recipe divX: " + " ".join(f"{int(x)}:{res}" for x, res in rows) + f" | band={lo:.0f}..{hi:.0f}m ({w:.0f}m) -> {'PASS' if ok else 'FAIL'}", flush=True)
+    return {"dive_x_band_m": [lo, hi, w], "rows": rows, "ok": ok}
+
+
+def prove_viaduct_full(*, fast: bool = False) -> dict[str, Any]:
+    """Run the complete Brick Viaduct proof for both launchers (Cannon & Sling) plus Rubber look-recipe check."""
+    dr = DirectRunner(seed=7, preset=1)
+    dr_rub = DirectRunner(seed=7, preset=2)
+    vc = prove_viaduct_launcher(dr, "cannon", 24.0, 0.82, fast=fast)
+    vs = prove_viaduct_launcher(dr, "sling", 32.0, 0.80, sling_tier=3, fast=fast)
+    vr = prove_viaduct_rubber_recipe(dr_rub, fast=fast)
+    return {
+        "viaduct_cannon": vc,
+        "viaduct_sling_long": vs,
+        "viaduct_rubber_recipe": vr,
+        "ok": bool(vc["ok"] and vs["ok"] and vr["ok"]),
     }
 
 
@@ -479,13 +545,25 @@ def prove_determinism() -> dict[str, Any]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--json", default="")
+    ap.add_argument("--viaduct-only", action="store_true")
     args = ap.parse_args()
     t0 = time.perf_counter()
     dr = DirectRunner(seed=7, preset=1)
     rep: dict[str, Any] = {}
+    if args.viaduct_only:
+        vf = prove_viaduct_full(fast=False)
+        rep.update(vf)
+        rep["elapsed_s"] = round(time.perf_counter() - t0, 1)
+        print(f"\nBRICK VIADUCT FULL PROOF: {'PASS' if rep['ok'] else 'NEEDS TUNING'} ({rep['elapsed_s']}s)", flush=True)
+        if args.json:
+            Path(args.json).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.json).write_text(json.dumps(rep, indent=1), encoding="utf-8")
+        return 0 if rep["ok"] else 1
     rep["flight_table"] = prove_flight_table(dr)
-    rep["viaduct_cannon"] = prove_viaduct_launcher(dr, "cannon", 24.0, 0.85)
-    rep["viaduct_sling_long"] = prove_viaduct_launcher(dr, "sling", 34.0, 0.85, sling_tier=3)
+    dr_rub = DirectRunner(seed=7, preset=2)
+    rep["viaduct_cannon"] = prove_viaduct_launcher(dr, "cannon", 24.0, 0.82)
+    rep["viaduct_sling_long"] = prove_viaduct_launcher(dr, "sling", 32.0, 0.80, sling_tier=3)
+    rep["viaduct_rubber_recipe"] = prove_viaduct_rubber_recipe(dr_rub)
     # Also record Sling T3 (26 m/s) for honest comparison
     rep["viaduct_sling_t3_26mps"] = dr.fly(
         "viaduct", "sling", 0.80, 38.0,
@@ -500,6 +578,7 @@ def main() -> int:
         rep["flight_table"]["ok"]
         and rep["viaduct_cannon"]["ok"]
         and rep["viaduct_sling_long"]["ok"]
+        and rep["viaduct_rubber_recipe"]["ok"]
         and rep["open_field"]["ok"]
         and rep["determinism"]["ok"]
     )
