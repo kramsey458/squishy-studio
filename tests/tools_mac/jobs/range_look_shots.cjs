@@ -7,22 +7,26 @@
  *   node tests/tools_mac/jobs/range_look_shots.cjs --out out --python python [--mode shots|times|all]
  *        [--size 1920x1080] [--tag after]
  *
- * It enters as a player does: the play room first, then the Range. Pictures (PNG, the page as
- * shown, at --size):
- *   room               the play room before the Range
- *   room_after         the play room after the Range (the look must leave it as it was)
- *   s1_launcher        stage 1, Boop in the launcher
- *   s1_aim             stage 1, a held pull (a real mouse drag)
- *   s1_wide            stage 1, the whole rig (Tab held)
- *   s1_hit_0..3        stage 1, the door breaks (the frames after the break)
- *   s1_after           stage 1, the debris at rest
- *   s2_launcher, s2_wide, s2_hit_0..3    stage 2, the glass roof
- *   s3..s6_wide        the other stages, the whole rig
+ * It enters as a player does: the play room first (a material other than the default one, by
+ * --material), then the Range. Pictures (PNG, the page as shown, at --size), on Medium:
+ *   room, room_after   the play room before and after the Range (the look must leave it as it was)
+ *   settings           the Settings panel with the "Range Graphics" group
+ *   sN_launcher        stage N, Boop in the launcher (N = 1 to 6)
+ *   sN_pull_mid, sN_pull_full   a held pull of a half and of the whole (a real mouse drag), with
+ *                      the aim arrow (stages 1, 2 and 3: the sling twice and the cannon)
+ *   sN_wide            the whole rig (Tab held)
+ *   sN_plan_out        the planning view, the wheel out to the stage's limit
+ *   sN_pan_end, sN_pan_end_top, sN_pan_start_top   the planning view at the play size, at the
+ *                      stage's end, at its top there, and at its top over the launcher
+ *   s1_hit_0..3, s1_after, s2_hit_0..3, s2_after    a break and the debris at rest
  *   boop_<material>    a close view of Boop in each material (the look's test hook)
- *   q_low, q_medium, q_high             the same launcher frame at each quality level
+ *   q_low, q_medium, q_high (and _wide), q_low_s4   the quality levels
+ * The report has the level that Auto took and the cost that it measured (``auto``).
  * Frame times (--mode times): the page runs with no frame limit, so the interval between two
  * frames is the cost of a frame. For each quality level: p50 and p95 at the launcher, in the
  * whole-rig view and in a flight, with the draw calls. Written to OUT/look_times.json.
+ * A CPU renderer (--mode cpu --soft --looks off,soft): the frame times of the old look and of the
+ * look's level for a page with no graphics driver, each on a page of its own.
  */
 
 const { chromium } = require("playwright");
@@ -44,6 +48,8 @@ const SECONDS = Number(arg("--seconds", "6"));
 // --soft: a CPU renderer, only to find page errors before a job on a real GPU. Its pictures and
 // times are not evidence of the look.
 const SOFT = process.argv.includes("--soft");
+// The material of the run (set_preset: 0 jelly, 1 gummy the default, 2 rubber, 3 dough)
+const MATERIAL = Number(arg("--material", "3"));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -168,14 +174,14 @@ const CLEAR = [
   ["cannon", 0.9, 5],
 ];
 
-async function openPage(browser, port) {
+async function openPage(browser, port, look = SOFT ? "low" : "") {
   const ctx = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });
   const page = await ctx.newPage();
   const errors = [];
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
   page.on("pageerror", (e) => errors.push(String(e)));
   // On a CPU renderer the look is off by itself: the --soft pass asks for it by the address
-  await page.goto(`http://127.0.0.1:${port}/${SOFT ? "?look=low" : ""}`, { waitUntil: "domcontentloaded" });
+  await page.goto(`http://127.0.0.1:${port}/${look ? `?look=${look}` : ""}`, { waitUntil: "domcontentloaded" });
   await waitFor(page, "() => window.__squishy && window.__squishy.connectionState === 'ready'", 30000);
   await waitFor(page, "() => window.__squishyRange && document.getElementById('btn-range')", 10000);
   const renderer = await page.evaluate(() => window.__squishy.renderer);
@@ -219,49 +225,137 @@ async function hit(page, level, name) {
   await sleep(600);
 }
 
+/**
+ * A held pull by a real mouse drag, against the stage's clear angle: one picture at ``fracs[i]`` of
+ * a full pull each (the aim arrow shows). The drag ends with Escape: no launch.
+ */
+async function pulls(page, level, name, report) {
+  const [, , angle] = CLEAR[level];
+  const pts = await page.evaluate(() => window.__squishyRange.screenPoints());
+  const a = (angle * Math.PI) / 180;
+  const dx = -Math.cos(a) * pts.dragPx;
+  const dy = Math.sin(a) * pts.dragPx;
+  const bx = pts.boop.x;
+  const by = pts.boop.y;
+  await page.mouse.move(bx, by);
+  await page.mouse.down();
+  let at = 0;
+  for (const [label, frac] of [["mid", 0.5], ["full", 1.0]]) {
+    await page.mouse.move(bx + dx * frac, by + dy * frac, { steps: 10 });
+    at = frac;
+    await sleep(500);
+    await shot(page, `${name}_pull_${label}`);
+    const st = await R(page);
+    report.pulls = report.pulls || {};
+    report.pulls[`${name}_${label}`] = { aim: st.aim, arrow: Boolean(st.aimArrow), seat: st.seat.mode };
+  }
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await sleep(300);
+  return at;
+}
+
+/** Hold a pan key until the view stops (the stage's end or its top). */
+async function panTo(page, code) {
+  await page.keyboard.down(code);
+  let last = null;
+  for (let i = 0; i < 60; i++) {
+    await sleep(150);
+    const f = (await R(page)).frame;
+    const now = `${f.cx.toFixed(3)} ${f.cy.toFixed(3)}`;
+    if (now === last) break;
+    last = now;
+  }
+  await page.keyboard.up(code);
+  await sleep(350);
+}
+
+/**
+ * The planning view of a stage: zoomed out to the stage's limit, then at the play view's zoom at
+ * the stage's far end, at its top there, and at the top over the launcher.
+ */
+async function plan(page, name, report) {
+  await page.mouse.move(W * 0.5, H * 0.3);
+  for (let i = 0; i < 14; i++) {
+    await page.mouse.wheel(0, 100);
+    await sleep(50);
+  }
+  await sleep(900);
+  await shot(page, `${name}_plan_out`);
+  const st = await R(page);
+  report.plan = report.plan || {};
+  report.plan[name] = { out: st.frame, launcher: st.frames && st.frames.launcher, overview: st.frames && st.frames.overview };
+  await page.keyboard.press("Space");
+  await sleep(900);
+  await panTo(page, "KeyD");
+  await shot(page, `${name}_pan_end`);
+  report.plan[name].end = (await R(page)).frame;
+  await panTo(page, "KeyW");
+  await shot(page, `${name}_pan_end_top`);
+  await panTo(page, "KeyA");
+  await shot(page, `${name}_pan_start_top`);
+  await page.keyboard.press("Space");
+  await sleep(900);
+}
+
 async function shots(port, report) {
   const browser = await launchBrowser(false);
   try {
     const { page, errors, renderer } = await openPage(browser, port);
     report.renderer = renderer;
-    await sleep(1500);
+    await sleep(1200);
+    // A material other than the default one, chosen in the play room
+    await send(page, { cmd: "set_preset", preset: MATERIAL });
+    await sleep(900);
     await shot(page, "room");
     if (!(await R(page)).on) await page.click("#btn-range");
     await sleep(400);
     const hasLook = await page.evaluate(() => Boolean(window.__squishyLook));
     report.look = hasLook ? await page.evaluate(() => window.__squishyLook.stats()) : null;
 
-    // Stage 1
+    // Stage 1: at rest, two pulls with the arrow, the whole rig, the planning view, a hit
     await stage(page, 0);
+    if (hasLook) {
+      // Auto: the level that the start's measure took. Then the Settings group, and Medium for
+      // the pictures (the same level on each machine)
+      await waitFor(page, "() => window.__squishyLook.stats().startMs != null", 8000).catch(() => {});
+      report.auto = await page.evaluate(() => window.__squishyLook.stats());
+      await page.click("#btn-settings");
+      await sleep(500);
+      await page.evaluate(() => document.getElementById("set-look-group")?.scrollIntoView({ block: "center" }));
+      await sleep(300);
+      await shot(page, "settings");
+      const pick = async (id) => {
+        await page.click(`#set-look-${id}`);
+        await sleep(600);
+        const st = await page.evaluate(() => window.__squishyLook.stats());
+        return { quality: st.quality, choice: st.choice, fixed: st.fixed, kept: await page.evaluate(() => localStorage.getItem("squishy.range.look")), label: await page.evaluate(() => document.getElementById("set-look-val")?.textContent) };
+      };
+      report.settings = { low: await pick("low"), high: await pick("high"), auto: await pick("auto"), medium: await pick("medium") };
+      await page.click("#btn-settings-close").catch(() => {});
+      await sleep(600);
+    }
     await shot(page, "s1_launcher");
-    // A held pull by a real mouse drag: back and down from Boop (the sling's aim)
-    const pts = await page.evaluate(() => window.__squishyRange.screenPoints());
-    const bx = pts.boop.x;
-    const by = pts.boop.y;
-    await page.mouse.move(bx, by);
-    await page.mouse.down();
-    await page.mouse.move(bx - 0.55 * pts.fullPx, by + 0.2 * pts.fullPx, { steps: 8 });
-    await sleep(350);
-    await shot(page, "s1_aim");
-    await page.mouse.click(bx, by, { button: "right" }).catch(() => {});
-    await page.mouse.up();
-    await sleep(200);
-    await page.click("#btn-range-again").catch(() => {});
-    await stage(page, 0);
+    await pulls(page, 0, "s1", report);
     await wide(page, "s1_wide");
+    await plan(page, "s1", report);
     await hit(page, 0, "s1");
 
     // Stage 2
     await stage(page, 1);
     await shot(page, "s2_launcher");
+    await pulls(page, 1, "s2", report);
     await wide(page, "s2_wide");
+    await plan(page, "s2", report);
     await hit(page, 1, "s2");
 
-    // The other stages: the whole rig and the launcher
+    // The other stages: the launcher, the cannon's pull on stage 3, the whole rig, the planning view
     for (const level of [2, 3, 4, 5]) {
       await stage(page, level);
       await shot(page, `s${level + 1}_launcher`);
+      if (level === 2) await pulls(page, level, "s3", report);
       await wide(page, `s${level + 1}_wide`);
+      await plan(page, `s${level + 1}`, report);
     }
 
     // Boop close, in each material (the look's test hook holds a still close view)
@@ -281,7 +375,7 @@ async function shots(port, report) {
         await shot(page, `boop_${name}`);
         await page.evaluate(() => window.__squishyLook.closeup(false));
       }
-      await send(page, { cmd: "set_preset", preset: 1 });
+      await send(page, { cmd: "set_preset", preset: MATERIAL });
       await sleep(400);
       for (const q of ["low", "medium", "high"]) {
         await page.evaluate((x) => window.__squishyLook.setQuality(x), q);
@@ -289,7 +383,12 @@ async function shots(port, report) {
         await shot(page, `q_${q}`);
         await wide(page, `q_${q}_wide`);
       }
+      // A stage change on Low (its far plates are painted again)
+      await page.evaluate(() => window.__squishyLook.setQuality("low"));
+      await stage(page, 3);
+      await shot(page, "q_low_s4");
       await page.evaluate(() => window.__squishyLook.setQuality("medium"));
+      await stage(page, 0);
     }
     // Back to the play room: the look must leave the room as it was
     await page.click("#btn-range-back").catch(() => {});
@@ -304,9 +403,10 @@ async function shots(port, report) {
 
 /** The cost of each part of the look: the frame time at stage 1's launcher with that part hidden. */
 async function parts(port, report) {
+  const levels = String(arg("--levels", "low,medium")).split(",");
   const browser = await launchBrowser(true);
   try {
-    const { page, errors, renderer } = await openPage(browser, port);
+    const { page, errors, renderer } = await openPage(browser, port, SOFT ? levels[0] : "");
     report.renderer = renderer;
     report.soft = SOFT;
     await sleep(1000);
@@ -314,12 +414,12 @@ async function parts(port, report) {
     await sleep(600);
     report.start = await page.evaluate(() => window.__squishyLook.stats());
     const out = {};
-    for (const q of ["low", "medium"]) {
-      await page.evaluate((x) => window.__squishyLook.setQuality(x), q);
+    for (const q of levels) {
+      if (q !== report.start.quality || levels.length > 1) await page.evaluate((x) => window.__squishyLook.setQuality(x), q);
       await stage(page, 0);
       await sleep(800);
       const row = { all: stats(await frames(page, "false", SECONDS * 1000)) };
-      for (const name of ["sky", "clouds", "far", "flats", "grass", "world", "shadow"]) {
+      for (const name of ["sky", "clouds", "far", "flats", "grass", "world", "shadow", "rig", "boop", "post"]) {
         await page.evaluate((n) => window.__squishyLook.part(n, false), name);
         await sleep(400);
         row[`no_${name}`] = stats(await frames(page, "false", SECONDS * 1000));
@@ -407,12 +507,58 @@ async function times(port, report) {
   }
 }
 
+/** A CPU renderer: the frame times of each look in --looks, each on a page of its own. */
+async function cpu(port, report) {
+  const out = {};
+  for (const look of String(arg("--looks", "off,soft")).split(",")) {
+    const row = {};
+    out[look] = row;
+    const browser = await launchBrowser(!process.argv.includes("--paced"));
+    try {
+      const t0 = Date.now();
+      const { page, errors, renderer } = await openPage(browser, port, look);
+      report.renderer = renderer;
+      row.errors = errors;
+      await sleep(800);
+      if (!(await R(page)).on) await page.click("#btn-range");
+      await sleep(400);
+      await stage(page, 0);
+      row.ready_s = (Date.now() - t0) / 1000;
+      row.draw = await page.evaluate(() => (window.__squishyLook ? window.__squishyLook.stats() : null));
+      row.launcher = stats(await frames(page, "false", SECONDS * 1000));
+      await shot(page, `cpu_${look}`);
+      const [, pull, angle] = CLEAR[0];
+      await page.evaluate(([p, a]) => window.__squishyRange.launch(p, a), [pull, angle]);
+      await waitFor(page, "() => window.__squishyRange.getState().phase === 'flight'", 8000).catch(() => {});
+      row.flight = stats(await frames(page, "window.__squishyRange.getState().phase !== 'flight'", 15000));
+      await waitFor(page, "() => window.__squishyRange.getState().phase === 'tally'", 20000).catch(() => {});
+      row.broke = (await R(page)).breaks;
+      // A stage change (its far plates are painted again): the longest stop of the page
+      await page.click("#btn-range-again").catch(() => {});
+      await sleep(500);
+      const t1 = Date.now();
+      await stage(page, 3);
+      row.stage4_s = (Date.now() - t1) / 1000;
+      row.stage4 = stats(await frames(page, "false", SECONDS * 1000));
+      await shot(page, `cpu_${look}_s4`);
+      row.state = await page.evaluate(() => window.__squishy.connectionState);
+    } catch (e) {
+      row.failed = String(e).slice(0, 400);
+    } finally {
+      await browser.close();
+    }
+  }
+  report.soft = SOFT;
+  report.cpu = out;
+}
+
 async function main() {
   const { proc, port } = await startServer();
   const report = { tag: TAG, size: `${W}x${H}` };
   try {
     if (MODE === "smoke") await smoke(port, report);
     if (MODE === "parts") await parts(port, report);
+    if (MODE === "cpu") await cpu(port, report);
     if (MODE === "shots" || MODE === "all") await shots(port, report);
     if (MODE === "times" || MODE === "all") await times(port, report);
   } finally {
