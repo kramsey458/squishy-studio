@@ -326,11 +326,15 @@ function reportPerf(now) {
   const seconds = Math.max(0.001, (now - perf.windowStart) / 1000);
   const simNow = session ? Number(session.sim_time) : perf.simTimeStart;
   const simDelta = Math.max(0, simNow - perf.simTimeStart);
+  const rangeOn = Boolean(session && session.range_active);
   const tier = currentTier();
+  const effectiveHz = rangeOn
+    ? Math.min(tickHz, Math.round(1000 / Math.max(1000 / tickHz, ewmaCostMs)))
+    : tier.hz;
   self.postMessage({
     t: "perf",
     tick_hz: tickHz,
-    effective_tick_hz: tier.hz,
+    effective_tick_hz: effectiveHz,
     adapt_tier: adaptTier,
     ticks_per_s: n / seconds,
     realtime_ratio: simDelta / seconds,
@@ -349,7 +353,8 @@ function tickOnce() {
   tickTimer = null;
   if (pageHidden || !liveGen || !session || !session.can_tick()) return;
   const t0 = performance.now();
-  const tier = currentTier();
+  const rangeOn = Boolean(session.range_active);
+  const tier = rangeOn ? ADAPT_TIERS[0] : currentTier();
   const nominalDt = 1 / tier.hz;
   const wallDt =
     lastTickStartMs > 0
@@ -359,7 +364,11 @@ function tickOnce() {
 
   let packed;
   try {
-    packed = session.tick_packed(wallDt, tier.maxSubsteps);
+    // In Range, omit wall_dt/max_substeps (undefined -> Python None, never JS null/JsNull)
+    // so every machine runs the exact same fixed 1/60 s step.
+    packed = rangeOn
+      ? session.tick_packed(undefined, undefined)
+      : session.tick_packed(wallDt, tier.maxSubsteps);
   } catch (err) {
     console.error("[preview worker] tick failed:", err);
     return;
@@ -383,7 +392,7 @@ function tickOnce() {
   perf.substepsSum += session.last_substeps || 0;
   if (t1 - perf.windowStart >= 1000) reportPerf(t1);
 
-  const nextPeriod = 1000 / currentTier().hz;
+  const nextPeriod = 1000 / (rangeOn ? tickHz : currentTier().hz);
   nextDeadline += nextPeriod;
   if (t1 >= nextDeadline) nextDeadline = t1;
   // Always yield at least 1 ms when overrunning so incoming touch INPUT messages are processed promptly.

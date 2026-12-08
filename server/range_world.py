@@ -748,17 +748,19 @@ class RangeWorld:
         if vb is None or body.body_id != 0 or self._vpart is None or self._vmass64 is None:
             return
         self._v_before = None
+        ring = self._dv_ring
+        kick = self.pieces.kick_total() - self._kick_before
+        if not ring and not np.any(kick) and np.array_equal(vel, vb):
+            return
         m = self._vmass64
         n_p = len(rl.PARTS)
         dv = (vel - vb).astype(np.float64)
         j = np.empty((n_p, 3))
         for k in range(3):
             j[:, k] = np.bincount(self._vpart, weights=m * dv[:, k], minlength=n_p)
-        kick = self.pieces.kick_total() - self._kick_before
         if np.any(kick):
             j -= self._part_mass[:, None] * kick[None, :]
         t = self._t_sub
-        ring = self._dv_ring
         ring.append((t, j))
         while ring and ring[0][0] <= t - CRUSH_WINDOW_S:
             ring.popleft()
@@ -1861,6 +1863,8 @@ class RangeWorld:
         for slot in [s for s, p in tb._pins.items() if p.body_id == 0]:
             tb._pins.pop(slot, None)
         tb._healthy_ring.clear()
+        tb._tet_stuck.pop(0, None)
+        tb._heal_clock = 0.0
         tb._vattr_dirty = True
         tb._scene_dirty = True
         self.spread = 0.0

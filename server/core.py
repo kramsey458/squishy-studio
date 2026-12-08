@@ -606,7 +606,14 @@ class ServerCore:
         scene_before = self.backend.get_scene_state()
         time_scale = max(0.1, min(1.0, float(scene_before.time_scale)))
         dt_nom = float(self.caps.dt)
-        if wall_dt is None:
+        if wall_dt is not None and (isinstance(wall_dt, bool) or not isinstance(wall_dt, (int, float))):
+            wall_dt = None
+        if max_substeps is not None and (isinstance(max_substeps, bool) or not isinstance(max_substeps, (int, float))):
+            max_substeps = None
+        range_fixed = bool(getattr(self.backend, "range_active", False))
+        if wall_dt is None or range_fixed:
+            if wall_dt is not None:
+                self._sim_time_acc = 0.0
             self._substep_acc += time_scale * float(self.caps.substeps_per_frame)
             n_substeps = int(math.floor(self._substep_acc + 1e-9))
             self._substep_acc = max(0.0, self._substep_acc - n_substeps)

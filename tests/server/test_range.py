@@ -454,3 +454,53 @@ def test_a_stage_of_60_to_300_m_runs_like_a_short_one(monkeypatch: pytest.Monkey
     f0 = runs[20.0]["goals"][0]["force_n"]
     for width in (60.0, 300.0):
         assert runs[width]["goals"][0]["force_n"] == pytest.approx(f0, rel=0.15), width
+
+
+def test_launch_bit_equal_across_again_and_waits() -> None:
+    """The same pull gives bit-equal pos/vel after Again, after KO, mid-flight Again, and waits."""
+    def _setup(r: _Rig) -> None:
+        assert r.cmd("range_kit", {"open": 6, "cannon": 2, "helmet": 1, "kneepads": 1}).ok
+        assert r.cmd("range_level", {"level": 2, "launcher": "cannon"}).ok
+        r.step(2)
+
+    def _run_pull(r: _Rig, n_ticks: int = 80) -> tuple[np.ndarray, np.ndarray]:
+        a = math.radians(20.0)
+        assert r.cmd("range_launch", {"dir": [math.cos(a), math.sin(a)], "pull": 0.70, "launcher": "cannon"}).ok
+        r.step(n_ticks)
+        b = r.tb._bodies[0]
+        return b.pos.copy(), b.vel.copy()
+
+    r_ref = _Rig()
+    _setup(r_ref)
+    ref_pos, ref_vel = _run_pull(r_ref)
+
+    # 1. Again after a completed flight
+    assert r_ref.cmd("range_again", {}).ok
+    p1, v1 = _run_pull(r_ref)
+    assert np.array_equal(p1, ref_pos) and np.array_equal(v1, ref_vel)
+
+    # 2. Again after a mid-flight abort
+    a = math.radians(20.0)
+    assert r_ref.cmd("range_again", {}).ok
+    assert r_ref.cmd("range_launch", {"dir": [math.cos(a), math.sin(a)], "pull": 0.90, "launcher": "cannon"}).ok
+    r_ref.step(10)
+    assert r_ref.cmd("range_again", {}).ok
+    p2, v2 = _run_pull(r_ref)
+    assert np.array_equal(p2, ref_pos) and np.array_equal(v2, ref_vel)
+
+    # 3. Again after a hard KO run
+    assert r_ref.cmd("range_again", {}).ok
+    assert r_ref.cmd("range_launch", {"dir": [math.cos(a), math.sin(a)], "pull": 1.0, "launcher": "cannon"}).ok
+    r_ref.step(20)
+    assert r_ref.cmd("range_again", {}).ok
+    p3, v3 = _run_pull(r_ref)
+    assert np.array_equal(p3, ref_pos) and np.array_equal(v3, ref_vel)
+
+    # 4. Different idle wait lengths before launch (0, 1, 3, 7, 33 ticks)
+    for wait_ticks in (1, 3, 7, 33):
+        rw = _Rig()
+        _setup(rw)
+        rw.step(wait_ticks)
+        pw, vw = _run_pull(rw)
+        assert np.array_equal(pw, ref_pos), f"pos differed after wait={wait_ticks}"
+        assert np.array_equal(vw, ref_vel), f"vel differed after wait={wait_ticks}"
