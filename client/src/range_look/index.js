@@ -96,6 +96,7 @@ export class RangeLook {
         closeup: (on) => this.setCloseup(Boolean(on)),
         part: (name, on) => this._part(String(name), Boolean(on)),
         levels: Object.keys(LEVELS),
+        debug: () => this, // the look itself, for a check that must read the scene
       };
     }
   }

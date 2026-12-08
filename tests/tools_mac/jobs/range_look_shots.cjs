@@ -38,6 +38,11 @@
  * The report has each launch with its result and the look's own count of what it drew, and the
  * frame times of the kept launches on each quality level (a page with no frame limit).
  * --only a,b limits the launches to those names. --look NAME asks for a level by the address.
+ * The injury with the rest of the Range (--mode hurtcheck): a knock-out and a tear, each with the
+ * beat, the late card (Again, Next, the Shop offer), the pan after rest, the Shop from the card, and
+ * R from the card, in the flight and before the card. Pictures tog_NAME_*. Then ``marks``: what is
+ * drawn near his head after a hard hit. Then ``cost``: the longest frames of a hurt launch, each
+ * with the time of the look's and the view's methods in it.
  */
 
 const { chromium } = require("playwright");
@@ -863,6 +868,242 @@ async function hurt(port, report) {
   }
 }
 
+const CARD_SEEN = "() => { const c = document.querySelector('#range-card'); return Boolean(c && !c.hidden && !c.classList.contains('rg-wait')); }";
+const hurtNow = (page) =>
+  page.evaluate(() => { const h = window.__squishyLook.stats().hurt; return { kind: h.kind, gave: h.gave, globs: h.globs, smears: h.smears, pool: h.pool, limbs: h.limbs.length, waiting: h.waiting, face: h.face }; });
+const launchRun = (page, run) => page.evaluate(([p, a]) => window.__squishyRange.launch(p, a), [run[4], run[5]]);
+const waitHurt = (page) => page.waitForFunction(() => window.__squishyLook.stats().hurt.kind, null, { timeout: 9000, polling: "raf" });
+
+/** What is drawn near Boop's head now: each visible sprite, point set and instance set, and each mesh there. */
+const NEAR_HEAD = () => {
+  const L = window.__squishyLook.debug();
+  const c = L.view._centW;
+  const near = (x, y) => Math.hypot(x - c[0], y - c[1]) < 0.45;
+  const out = [];
+  L.studio.scene.traverse((o) => {
+    if (!(o.isMesh || o.isPoints || o.isSprite || o.isLine)) return;
+    for (let p = o; p; p = p.parent) if (!p.visible) return;
+    const m = Array.isArray(o.material) ? o.material[0] : o.material;
+    const row = { name: o.name || "", type: o.type, parent: (o.parent && o.parent.name) || "", col: m && m.color ? m.color.getHexString() : "", ro: o.renderOrder };
+    const e = o.matrixWorld.elements;
+    if (o.isInstancedMesh) {
+      const a = o.instanceMatrix.array;
+      let n = 0;
+      for (let i = 0; i < o.count; i++) {
+        const sx = Math.hypot(a[16 * i], a[16 * i + 1], a[16 * i + 2]);
+        if (sx > 1e-4 && near(a[16 * i + 12] + e[12], a[16 * i + 13] + e[13])) n++;
+      }
+      if (n) out.push({ ...row, count: o.count, nearHead: n });
+    } else if (o.isPoints) {
+      const a = o.geometry.attributes.position.array;
+      let n = 0;
+      for (let i = 0; i + 2 < a.length; i += 3) if (near(a[i] + e[12], a[i + 1] + e[13])) n++;
+      if (n) out.push({ ...row, nearHead: n });
+    } else if (near(e[12], e[13]) && (o.isSprite || o.isLine || (m && (m.transparent || m.emissive)))) {
+      out.push({ ...row, at: [+(e[12] - c[0]).toFixed(2), +(e[13] - c[1]).toFixed(2)], scale: +Math.hypot(e[0], e[1], e[2]).toFixed(3), op: m ? m.opacity : null });
+    }
+  });
+  return out.slice(0, 60);
+};
+
+/** Time each method of the look and the view, for each frame (the cost check). */
+const COST_INSTALL = () => {
+  const L = window.__squishyLook.debug();
+  const acc = {};
+  const P = (window.__cost = { frames: [], stop: false });
+  const wrap = (obj, label) => {
+    if (!obj || obj.__costWrapped) return;
+    obj.__costWrapped = true;
+    const proto = Object.getPrototypeOf(obj);
+    for (const k of Object.getOwnPropertyNames(proto)) {
+      const d = Object.getOwnPropertyDescriptor(proto, k);
+      if (k === "constructor" || !d || typeof d.value !== "function") continue;
+      const f = obj[k];
+      obj[k] = function (...a) {
+        const t = performance.now();
+        try {
+          return f.apply(this, a);
+        } finally {
+          acc[`${label}.${k}`] = (acc[`${label}.${k}`] || 0) + performance.now() - t;
+        }
+      };
+    }
+  };
+  for (const [k, o] of Object.entries({ look: L, hurt: L.hurt, view: L.view, post: L.post, rigs: L.rigs, world: L.world, far: L.far, boop: L.boop, fx: L.fx, lighting: L.lighting, shade: L.shade, studio: L.studio, vfx: L.studio.vfx })) wrap(o, k);
+  const info = L.studio.renderer.info;
+  let last = performance.now();
+  let progs = info.programs ? info.programs.length : 0;
+  const step = (now) => {
+    const np = info.programs ? info.programs.length : 0;
+    const top = Object.entries(acc).filter(([, v]) => v > 2).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([k, v]) => [k, +v.toFixed(1)]);
+    P.frames.push({ t: +now.toFixed(0), dt: +(now - last).toFixed(1), newPrograms: np - progs, beats: L.hurt.beats, phase: window.__squishyRange.getState().phase, top });
+    last = now;
+    progs = np;
+    for (const k of Object.keys(acc)) delete acc[k];
+    if (P.frames.length > 2400) P.frames.shift();
+    if (!P.stop) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+};
+
+async function hurtcheck(port, report) {
+  const browser = await launchBrowser(false);
+  try {
+    const { page, errors, renderer } = await openPage(browser, port);
+    report.renderer = renderer;
+    await sleep(1200);
+    await shot(page, "tog_room");
+    if (!(await R(page)).on) await page.click("#btn-range");
+    await sleep(900);
+    const seen = () => page.evaluate(`(${CARD_SEEN})()`);
+    const waitClass = () => page.evaluate(() => document.querySelector("#range-card").classList.contains("rg-wait"));
+    const out = (report.together = {});
+    for (const name of ["s1_hard", "s4_bare_legs"]) {
+      const run = HURT_RUNS.find((r) => r[0] === name);
+      const row = (out[name] = {});
+      try {
+        await stage(page, run[1], run[2], run[3]);
+        // 1. The beat, the hurt body, the late card
+        await launchRun(page, run);
+        await waitHurt(page);
+        const tb = Date.now();
+        await sleep(60);
+        await shot(page, `tog_${name}_1_beat`);
+        row.atBeat = { cardSeen: await seen(), hurt: await hurtNow(page) };
+        await sleep(700);
+        await shot(page, `tog_${name}_2_flight`);
+        await page.waitForFunction(CARD_SEEN, null, { timeout: 9000, polling: 50 });
+        row.cardAfterMs = Date.now() - tb;
+        await sleep(1000); // its fade
+        const st = await R(page);
+        row.card = st.card;
+        row.buttons = await page.evaluate(() => {
+          const vis = (q) => { const e = document.querySelector(q); return Boolean(e && !e.hidden && e.getBoundingClientRect().width > 0); };
+          const c = document.querySelector("#range-card");
+          return { again: vis("#btn-range-again"), next: vis("#btn-range-next"), offer: vis("#btn-range-shop-offer"), opacity: getComputedStyle(c).opacity, tone: c.dataset.tone };
+        });
+        row.atCard = { phase: st.phase, hurt: await hurtNow(page) };
+        await shot(page, `tog_${name}_3_card`);
+        // 2. The pan after rest: the player looks back along the lane
+        const cx0 = st.frame.cx;
+        await page.keyboard.down("KeyA");
+        await sleep(900);
+        await page.keyboard.up("KeyA");
+        await sleep(300);
+        const sp = await R(page);
+        row.pan = { movedM: +(sp.frame.cx - cx0).toFixed(2), look: sp.look && sp.look.active, card: Boolean(sp.card), hurt: await hurtNow(page) };
+        await shot(page, `tog_${name}_4_pan`);
+        // 3. The Shop from the card's offer, and back
+        if (row.buttons.offer) {
+          await page.click("#btn-range-shop-offer");
+          await sleep(600);
+          row.shopOpen = (await R(page)).shop.open;
+          await shot(page, `tog_${name}_5_shop`);
+          await page.keyboard.press("Escape");
+          await sleep(500);
+          const sb = await R(page);
+          row.afterShop = { open: sb.shop.open, card: Boolean(sb.card), hurt: await hurtNow(page) };
+        }
+        // 4. R from the card
+        await page.keyboard.press("KeyR");
+        await sleep(1100);
+        const s4 = await R(page);
+        row.rFromCard = { phase: s4.phase, card: s4.card, waitClass: await waitClass(), hurt: await hurtNow(page) };
+        await shot(page, `tog_${name}_6_again`);
+        // 5. R in the flight, just after the break
+        await stage(page, run[1], run[2], run[3]);
+        await launchRun(page, run);
+        await waitHurt(page);
+        await sleep(350);
+        await page.keyboard.press("KeyR");
+        await sleep(1300);
+        const s5 = await R(page);
+        row.rInFlight = { phase: s5.phase, card: s5.card, waitClass: await waitClass(), hurt: await hurtNow(page) };
+        await shot(page, `tog_${name}_7_r_in_flight`);
+        // 6. R while he lies there, before the card
+        await stage(page, run[1], run[2], run[3]);
+        await launchRun(page, run);
+        await waitHurt(page);
+        await sleep(1500);
+        const before = await seen();
+        await page.keyboard.press("KeyR");
+        await sleep(1300);
+        const s6 = await R(page);
+        row.rBeforeCard = { cardWasSeen: before, phase: s6.phase, card: s6.card, waitClass: await waitClass(), hurt: await hurtNow(page) };
+      } catch (e) {
+        row.failed = String(e).slice(0, 300);
+      }
+    }
+    // After the hurt runs, a clear run's card comes as usual
+    try {
+      await stage(page, 0);
+      await page.evaluate(([p, a]) => window.__squishyRange.launch(p, a), [CLEAR[0][1], CLEAR[0][2]]);
+      await waitFor(page, "() => window.__squishyRange.getState().phase === 'tally'", 20000);
+      await sleep(900);
+      const sc = await R(page);
+      out.clearAfter = { card: sc.card, seen: await seen(), hurt: await hurtNow(page) };
+      await shot(page, "tog_clear_card");
+      await page.keyboard.press("KeyR");
+      await sleep(800);
+    } catch (e) {
+      out.clearAfter = { failed: String(e).slice(0, 300) };
+    }
+
+    // What is drawn near his head after a hard hit
+    report.marks = [];
+    for (const name of ["s4_hard", "s6_bare_head"]) {
+      const run = HURT_RUNS.find((r) => r[0] === name);
+      try {
+        await stage(page, run[1], run[2], run[3]);
+        await launchRun(page, run);
+        await waitHurt(page);
+        const t0 = Date.now();
+        for (const ms of [150, 400, 700, 1000, 1300, 1600, 2000]) {
+          await sleep(Math.max(0, t0 + ms - Date.now()));
+          const list = await page.evaluate(NEAR_HEAD);
+          const b = await page.evaluate(() => window.__squishyRange.screenPoints().boop);
+          const clip = { x: Math.max(0, Math.min(W - 240, Math.round(b.x) - 120)), y: Math.max(0, Math.min(H - 180, Math.round(b.y) - 90)), width: 240, height: 180 };
+          await page.screenshot({ path: path.join(OUT_DIR, `${TAG ? TAG + "_" : ""}marks_${name}_${ms}.png`), clip });
+          report.marks.push({ name, ms, list });
+        }
+        await page.keyboard.press("KeyR");
+        await sleep(800);
+      } catch (e) {
+        report.marks.push({ name, failed: String(e).slice(0, 300) });
+      }
+    }
+
+    // The longest frames of a hurt launch
+    report.cost = {};
+    await page.evaluate(COST_INSTALL);
+    for (const name of ["s1_hard", "s4_bare_legs", "s1_hard_again", "s4_bare_legs_again"]) {
+      const run = HURT_RUNS.find((r) => r[0] === name.replace("_again", ""));
+      try {
+        await stage(page, run[1], run[2], run[3]);
+        await page.evaluate(() => (window.__cost.frames.length = 0));
+        await launchRun(page, run);
+        await page.waitForFunction(CARD_SEEN, null, { timeout: 12000, polling: 100 }).catch(() => {});
+        await sleep(400);
+        report.cost[name] = await page.evaluate(() => {
+          const f = window.__cost.frames;
+          const first = f.findIndex((x) => x.beats > 0);
+          const t0 = first >= 0 ? f[first].t : f[0].t;
+          const order = f.map((x, i) => [x.dt, i]).sort((a, b) => b[0] - a[0]).slice(0, 4).map((x) => x[1]).sort((a, b) => a - b);
+          const s = f.map((x) => x.dt).sort((a, b) => a - b);
+          return { n: f.length, p50: s[Math.floor(s.length / 2)], beatFrame: first, long: order.map((i) => ({ i, afterBeatMs: f[i].t - t0, ...f[i], before: f[i - 1] ? f[i - 1].top : null })) };
+        });
+        await page.keyboard.press("KeyR");
+        await sleep(800);
+      } catch (e) {
+        report.cost[name] = { failed: String(e).slice(0, 300) };
+      }
+    }
+    report.errors = errors;
+  } finally {
+    await browser.close();
+  }
+}
+
 async function main() {
   const { proc, port } = await startServer();
   const report = { tag: TAG, size: `${W}x${H}` };
@@ -873,6 +1114,7 @@ async function main() {
     if (MODE === "shots" || MODE === "all") await shots(port, report);
     if (MODE === "times" || MODE === "all") await times(port, report);
     if (MODE === "hurt") await hurt(port, report);
+    if (MODE === "hurtcheck") await hurtcheck(port, report);
   } finally {
     proc.kill("SIGTERM");
     fs.writeFileSync(path.join(OUT_DIR, `${TAG ? TAG + "_" : ""}look_${MODE}.json`), JSON.stringify(report, null, 1));
