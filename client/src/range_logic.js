@@ -200,8 +200,12 @@ export const LAUNCHER_BACK_M = 1.0;
  * goal with no wheel): the play view scaled round Boop's seat until the first goal (the goal with
  * the least x, as the goal sign; of a long goal its first seenM) shows with marginFrac of the view
  * to its right and over it, under the page's band. Never closer than the play view.
+ * At most capZoom (2026-12-08, the orchestrator: Boop at 20 px on stage 5 is worse than a goal one
+ * pan or one wheel notch away): Boop is at least 38 px at 1920x1080. Stages 3 and 5 open at the cap
+ * (2.45 and 3.77 before); the goal sign, a pulse of the edge tab on its side and the course map in
+ * the top bar show the way to the goal (frames' ``goalHidden``).
  */
-export const START = Object.freeze({ seenM: 4.0, marginFrac: 0.06 });
+export const START = Object.freeze({ seenM: 4.0, marginFrac: 0.06, capZoom: 2.0 });
 export const WARM = Object.freeze({ from: 0.5, sparkFrom: 0.75 });
 /**
  * A barrier break: 18 to 24 chunks fly on with Boop (client only: they fall and settle, no
@@ -262,7 +266,8 @@ function view(cx, cy, w, aspect, topFrac) {
  *   place on the page.
  * Each play view has ``floorCy``: the centre of its floor frame (the same view lowered to the floor
  * by the ledge's height), the lowest that the flight's view goes.
- * - goal: the first goal's box (firstGoalBox); start: the zoom that the stage opens at (startZoom).
+ * - goal: the first goal's box (firstGoalBox); fit: the zoom that shows it (startZoom); start: the
+ *   zoom that the stage opens at (fit, at most START.capZoom); goalHidden: the start hides the goal.
  */
 export function stageFrames(level, rigX, rigY, viewM, aspect, topFrac = 0) {
   const a = aspect > 0.2 ? aspect : 16 / 9;
@@ -285,7 +290,9 @@ export function stageFrames(level, rigX, rigY, viewM, aspect, topFrac = 0) {
   launcher.floorCy = cy - (ly - box.y0);
   const f = { overview, launcher, box, anchor: [lx, ly + LAUNCHER_SEAT_M], ledge: ly - box.y0 };
   f.goal = firstGoalBox(level, rigX, rigY);
-  f.start = startZoom(f, f.goal);
+  f.fit = startZoom(f, f.goal);
+  f.start = Math.min(f.fit, Math.max(1, START.capZoom));
+  f.goalHidden = f.fit > f.start + 1e-9;
   return f;
 }
 
@@ -330,6 +337,7 @@ export function longFrames(f, ref) {
   f.long = true;
   const cap = Number(ref?.start);
   if (Number.isFinite(cap) && cap >= 1 && cap < f.start) f.start = cap;
+  f.goalHidden = f.fit > f.start + 1e-9;
   return f;
 }
 

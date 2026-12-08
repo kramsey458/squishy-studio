@@ -12,8 +12,15 @@ Three plays, each on its own fresh server, each entering the Range by its button
   B. On Gummy: the Open Field's start (``field_start``) and runs with a swoop rule (run in the page,
      FIELD_TRIES) until one passes 500 m (``field_500m``); at the end the bar and the card tell one
      distance (``field_end_card``).
-  C. Stage 5: its start (``s5_start``) and the same at stage 1's zoom by the wheel (``s5_closer``),
-     for the question whether the short stages gain from the closer start too.
+  C. The short stages that open at the start zoom's cap (range_logic START.capZoom, 2026-12-08):
+     stage 3 and stage 5, each at its start during the edge tab's one pulse (``s3_pulse``,
+     ``s5_pulse``) and after it (``s3_start``, ``s5_start``: the goal sign, the right tab and the top
+     bar's map show the way), then the goal in view by one wheel notch (``s3_wheel``) and by one pan
+     with the right key (``s5_pan``).
+  D. Boop at rest on the Open Field's fan (the finding of 2026-12-08: at 595 m a limp Boop lay inside
+     the plain fan's housing, a box 0.22 m tall across the lane with no collider). A real launch that
+     ``test_place`` puts down hard on the grate of the fan at 602 m: at its left end (595.8 m,
+     ``fan_rest_edge``) and at its middle (``fan_rest_mid``), each with the card.
 
 The player's zoom is never changed in A and B: the start zoom is the page's. Exit code 0 when every
 check passes and the page logs no error. For a real GPU with no window (the Mac lab), run it with the
@@ -396,6 +403,50 @@ def play_b(pw: Any, base: str, w: int, h: int, mat: int, out: Path, res: dict[st
         b.close()
 
 
+GOAL_MAP_JS = "() => { const m = document.querySelector('.rg-map-wrap'); return !!m && !m.hidden && m.getBoundingClientRect().width > 0; }"
+
+
+def goal_in_view(s: dict[str, Any]) -> bool:
+    """The stage's first goal (its box in ``start``) inside the view shown now, under the band."""
+    fr = (s.get("plan") or {}).get("frame") or s.get("frame") or {}
+    g = (s.get("start") or {}).get("goal")
+    if not fr or not g:
+        return False
+    x0, x1 = fr["cx"] - 0.5 * fr["w"], fr["cx"] + 0.5 * fr["w"]
+    return x0 <= g["x0"] and g["x1"] <= x1
+
+
+def capped_start(P: Page, pg: Any, index: int, name: str) -> dict[str, Any]:
+    """Open stage ``index`` and read its capped start: a picture during the tab's pulse, one after it."""
+    P.cmd({"cmd": "range_kit", "open": 6})
+    P.cmd({"cmd": "range_level", "level": index, "launcher": "sling"})
+    P.wait(lambda s: s["phase"] == "room" and s["level"] == index and not s.get("card"), 20, f"stage {index + 1}")
+    P.wait(lambda s: s.get("intro") in ("done", None, False, ""), 10, "the stage intro")
+    time.sleep(0.3)  # the pulse's middle (PAN_TAB.pulseS 0.9 s)
+    P.shot(f"{name}_pulse")
+    time.sleep(1.2)
+    s = P.st()
+    P.shot(f"{name}_start")
+    st = s.get("start") or {}
+    tabs = s.get("tabs") or {}
+    facts = {
+        **start_facts(s, P.sp()),
+        "start_zoom": round(float(st.get("zoom") or 0), 3),
+        "fit": round(float(st.get("fit") or 0), 3),
+        "hidden": bool(st.get("hidden")),
+        "goal_in_view": goal_in_view(s),
+        "sign": bool(s.get("goalSign")),
+        "tab_right": bool(tabs.get("right")),
+        "pulses": int(tabs.get("pulses") or 0),
+        "map": bool(pg.evaluate(GOAL_MAP_JS)),
+    }
+    facts["ok"] = (
+        facts["hidden"] and abs(facts["zoom"] - 2.0) < 1e-3 and not facts["goal_in_view"] and facts["sign"]
+        and facts["tab_right"] and facts["pulses"] >= 1 and facts["map"]
+    )
+    return facts
+
+
 def play_c(pw: Any, base: str, w: int, h: int, mat: int, out: Path, res: dict[str, Any], errs: list[str]) -> None:
     b = pw.chromium.launch(headless=False, args=["--ignore-gpu-blocklist"])
     pg = b.new_context(viewport={"width": w, "height": h}).new_page()
@@ -406,29 +457,75 @@ def play_c(pw: Any, base: str, w: int, h: int, mat: int, out: Path, res: dict[st
     try:
         enter(P, pg, base, mat)
         ref = start_facts(P.st(), P.sp())
-        P.stage(4, "sling", {})
-        s = P.st()
-        P.shot("s5_start")
-        now = start_facts(s, P.sp())
-        # The wheel to stage 1's zoom (one notch, 100 px, is PLAN.wheelStep = 1.2), then Back to Boop
-        steps = math.log(ref["zoom"] / max(1e-6, now["zoom"])) / math.log(1.2)
+        # Stage 3: the goal one wheel notch away (PLAN.wheelStep 1.2: 2.0 to 2.4; it fits at 2.45)
+        s3 = capped_start(P, pg, 2, "s3")
         sp = P.sp()
         pg.mouse.move(float(sp["boop"]["x"]), float(sp["boop"]["y"]) - 120)
-        left = steps
-        while abs(left) > 1e-6:
-            k = max(-2.5, min(2.5, left))
-            pg.mouse.wheel(0, 100 * k)
-            left -= k
-            time.sleep(0.25)
-        time.sleep(0.6)
-        pg.keyboard.press("Space")
-        time.sleep(1.5)
-        P.shot("s5_closer")
-        closer = start_facts(P.st(), P.sp())
-        fx["s5"] = {"start": now, "closer": closer, "s1": ref}
-        res["checks"]["s5_shots"] = {"ok": closer["boop_px"] > now["boop_px"]}
+        pg.mouse.wheel(0, 100)
+        time.sleep(1.0)
+        s = P.st()
+        P.shot("s3_wheel")
+        s3["after_wheel"] = {"zoom": round(float((s.get("plan") or {}).get("zoom") or 0), 3), "goal_in_view": goal_in_view(s)}
+        # Stage 5: the goal one pan away (the right key held: PLAN.keyPanFrac of the width a second)
+        s5 = capped_start(P, pg, 4, "s5")
+        pg.keyboard.down("ArrowRight")
+        time.sleep(0.75)
+        pg.keyboard.up("ArrowRight")
+        time.sleep(0.8)
+        s = P.st()
+        P.shot("s5_pan")
+        s5["after_pan"] = {"zoom": round(float((s.get("plan") or {}).get("zoom") or 0), 3), "goal_in_view": goal_in_view(s)}
+        fx["capped"] = {"s1": ref, "s3": s3, "s5": s5}
+        res["checks"]["capped_starts"] = {
+            "ok": s3["ok"] and s5["ok"] and s3["after_wheel"]["goal_in_view"] and s5["after_pan"]["goal_in_view"]
+            and abs(s5["after_pan"]["zoom"] - s5["zoom"]) < 1e-3,
+            "s3": s3,
+            "s5": s5,
+        }
     except Exception:
         dump(P, "C")
+        raise
+    finally:
+        b.close()
+
+
+# Play D: where test_place puts him down on the Field's fan (its x 602 m, radius 6.5 m), and how
+FAN_PLACES = (("fan_rest_edge", 595.8), ("fan_rest_mid", 601.5))
+FAN_DROP = (1.2, -9.0)  # m/s: forward and down, a hard landing as at the end of a long run
+
+
+def play_d(pw: Any, base: str, w: int, h: int, mat: int, out: Path, res: dict[str, Any], errs: list[str]) -> None:
+    b = pw.chromium.launch(headless=False, args=["--ignore-gpu-blocklist"])
+    pg = b.new_context(viewport={"width": w, "height": h}).new_page()
+    pg.on("pageerror", lambda e: errs.append(f"D page error: {e}"))
+    pg.on("console", lambda m: errs.append(f"D {m.text}") if m.type == "error" else None)
+    P = Page(pg, out, f"{w}x{h}", res)
+    fx = res["facts"]
+    rows = {}
+    try:
+        enter(P, pg, base, mat)
+        course(P, "field")
+        P.cmd({"cmd": "range_kit", "helmet": 0, "kneepads": 0, "chestpad": 0, "glide": 0})
+        for i, (name, x_m) in enumerate(FAN_PLACES):
+            if i:
+                pg.keyboard.press("KeyR")
+                P.wait(lambda s: s["phase"] == "room" and not s.get("card"), 15, "Again")
+                time.sleep(1.0)
+            P.pull(0.6, FIELD_ANG)
+            pg.mouse.up()
+            s0 = P.wait(lambda s: s["phase"] == "flight" and float(s.get("distM") or 0) >= 8, 15, "the launch")
+            rig_x = float(s0["com"][0]) - float(s0["distM"])
+            P.cmd({"cmd": "test_place", "pos": [rig_x + x_m, 0.9, 0.0], "vel": [FAN_DROP[0], FAN_DROP[1], 0.0], "rest": False})
+            s = wait_rest_card(P, 40)
+            P.shot(name)
+            r = rest_check(P, s, w, h)
+            r["rest_x_m"] = round(float(s["com"][0]) - rig_x, 2)
+            r["distance_m"] = (s.get("lastRun") or {}).get("measures", {}).get("distance_m")
+            rows[name] = r
+        fx["fan_rest"] = rows
+        res["checks"]["fan_rest"] = {"ok": all(r["ok"] for r in rows.values()), **rows}
+    except Exception:
+        dump(P, "D")
         raise
     finally:
         b.close()
@@ -438,7 +535,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--size", default="1920x1080")
     ap.add_argument("--material", type=int, default=2)
-    ap.add_argument("--plays", default="ABC", help="which plays to run (A, B, C)")
+    ap.add_argument("--plays", default="ABCD", help="which plays to run (A, B, C, D)")
     ap.add_argument("--out", type=Path, default=REPO / "tests" / "e2e" / "out" / "range_long")
     ap.add_argument("--json", type=Path, default=None)
     args = ap.parse_args()
@@ -446,10 +543,10 @@ def main() -> int:
     w, h = (int(v) for v in args.size.split("x"))
     res: dict[str, Any] = {"size": f"{w}x{h}", "material": MATERIALS[args.material], "shots": {}, "checks": {}, "facts": {}}
     errs: list[str] = []
-    for name, play in (("A", play_a), ("B", play_b), ("C", play_c)):
+    for name, play in (("A", play_a), ("B", play_b), ("C", play_c), ("D", play_d)):
         if name not in args.plays:
             continue
-        srv = Server()
+        srv = Server(test_commands=name in "BD")  # B's fallback and D move him by test_place
         try:
             with sync_playwright() as pw:
                 play(pw, srv.base, w, h, args.material, args.out, res, errs)

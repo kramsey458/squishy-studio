@@ -162,16 +162,19 @@ function makeArchGroup(width, height) {
 
 function makeFanGroup(radius, height, ribbonTex) {
   const g = new THREE.Group();
+  // A grate flush with the lane: the fan has no collider (the server's air only), so a body lies on
+  // the lane over it. A box 0.22 m tall across the lane hid a limp Boop at 595 m on the Open Field
+  // (2026-12-08). The look's dressed fan (range_look/flight.js) is flat too.
   const housing = new THREE.Mesh(
-    new THREE.BoxGeometry(radius * 2.0, 0.18, 1.3),
+    new THREE.BoxGeometry(radius * 2.0, 0.03, 1.3),
     new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.45, metalness: 0.4 })
   );
-  housing.position.set(0, 0.09, 0);
+  housing.position.set(0, 0.015, 0);
   const rim = new THREE.Mesh(
-    new THREE.BoxGeometry(radius * 2.04, 0.06, 1.36),
+    new THREE.BoxGeometry(radius * 2.04, 0.02, 1.36),
     new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.35 })
   );
-  rim.position.set(0, 0.19, 0);
+  rim.position.set(0, 0.04, 0);
   g.add(housing, rim);
 
   // Subtle translucent column tint + animated rising vertical wind wisps

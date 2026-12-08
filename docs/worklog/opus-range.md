@@ -2580,3 +2580,75 @@ no conflict. Again on the PC: the server tests (test_range_flight, test_range, t
 46/46, the logic tests 67/67, test_range_look_hurt 8/8, ALL FLIGHT PROOFS: PASS, and
 range_long_shots.py play A: all checks pass, zero console errors. I read the hurt rest picture:
 the knocked-out Boop lies at 0.53 of the width, 59 px, the card shows.
+
+## 28. The short stages at the start zoom's cap, and the hidden Boop on the fan (2026-12-08)
+
+The order (the orchestrator, after it shipped section 27): (1) apply the cap near 2.0 to the short
+stages' start zoom. Boop at 20 px on stage 5 is worse than a goal one pan or one wheel notch away.
+Where the cap hides the first goal, make the way to it plain with no text over the play space: the
+edge tab on that side pulses once when the stage opens, and the course map in the top bar shows the
+goal. (2) Find out why Boop was not in the Mac's picture of the end of a 595 m Field run.
+
+### 28.1 The cap
+
+- `client/src/range_logic.js`: `START.capZoom` 2.0. `stageFrames` keeps the zoom that shows the goal
+  as `fit` and opens at `start` = min(fit, cap), with `goalHidden`. `longFrames` sets `goalHidden`
+  again after its own cap. At 1920x1080: s1 1.27, s2 1.85, s3 2.0 (fit 2.45), s4 1.90, s5 2.0 (fit
+  3.77), s6 1.59. Boop on s3 and s5: 38.4 px (before 31 and 20 px).
+- `client/src/range_pan.js`: `PAN_TAB.pulseS` and the tabs' `pulse(side)`: one CSS pulse of the
+  shown tab (a scale to 1.22 and back in 0.9 s, none with reduced motion), and a count (`pulses`).
+- `client/src/range_mode.js`: `s.tabPulse` is set when a new stage opens. `updatePanUi` pulses the
+  tab on the goal's side at the first frame in which the stage is open to play (after the intro, no
+  aim). A pan of the player first, or a goal in view, drops it. `stageMapRow` gives the top bar the
+  stage's row when its start hides the goal. `getState`: `start.fit`, `start.hidden`, `tabs.pulses`.
+- `client/src/range_flight_ui.js`: `stageRow`. The side map shows for such a stage, with each goal
+  marked by a ring in its colour (filled when met in this run). The long courses' map is as before.
+- The goal sign at the page's edge was already there (`goalSign`): it shows where the goal is.
+
+### 28.2 The hidden Boop on the fan
+
+The cause, from the Mac's picture (`rng-long1/long/1920x1080_field_end_card.png`, before the look's
+dressed pieces): the plain fan of `client/src/range_flight_view.js` had a housing and a rim, a box
+0.22 m tall and 1.36 m deep across the lane. The server's fan is air only (no collider), so a limp
+Boop lay on the lane inside the box at its left end (595.4 m). The view had settled on him: his
+goo mark shows at the box's end, in the middle of the page. It was a client draw fault, not a sim
+or camera fault. Since the look's dressed pieces (main a01c29a), the plain housing is hidden and the
+dressed fan is a flat grate (its frame in front of the lane is 0.07 m tall). Now the plain fan is a
+flat grate too (0.05 m), so no path draws a solid over a body that the physics lets through.
+
+Play D of `tests/e2e/range_long_shots.py` puts a launched Boop down hard on the fan by `test_place`:
+at 596 m (KO) he lies on the grate and shows beside the card. Over the fan's middle (604 m, KO) the
+limp body hangs in the column until the run ends at the 14 s limit, and the view settles on him in
+the air. That is the sim's updraft on a limp body: it is not hidden, so it is a note for the sim
+owner, not a fault of the view.
+
+`test_place` had never worked from the picture scripts: the shared `Server` started without
+`--test-commands`, so the server refused it and the page logged nothing. `Server(test_commands=...)`
+in `tests/e2e/range_shop_shots.py` now starts it with them for plays B (its 500 m fallback) and D.
+
+### 28.3 The proofs
+
+- tests/e2e/test_range_logic.mjs: the start test checks `fit` for the goal and `start` at most the
+  cap (stages 3 and 5 hidden at 1920x1080, stage 3 one notch away); the long-course tests read `fit`.
+  67/67.
+- tests/e2e/range_page_proof.py: at a stage's open with `start.hidden`, the goal is past the right
+  edge, and the goal sign, the right tab after one pulse and the top bar's map show.
+- tests/e2e/range_long_shots.py: play C is now stages 3 and 5 at the cap (during the pulse, after it,
+  then one wheel notch and one pan); play D is the fan.
+
+### 28.4 The results (PC, RTX 4080 SUPER, D3D11, other sessions running)
+
+- Logic tests 67/67. The look tests: flight 9/9, hurt 8/8, quality 9/9, shade 2/2. No server file
+  changed since section 27 (its server tests 46/46 and ALL FLIGHT PROOFS: PASS stand).
+- Proof 2, 1280x720 and 1920x1080: ok, zero console errors. Stage 3 opens at 2.0 (fit 2.445) with
+  the goal past the right edge, the goal sign, the right tab after one pulse and the map. The least
+  standing Boop at 1080p: 38.3 px (before 31.4 px).
+- range_long_shots.py at 1920x1080 through the Room entry, zero console errors, all checks pass:
+  - C (`lab/pc-cap1`): stages 3 and 5 at 2.0, Boop 38.4 px; the bell is in view after one wheel notch
+    (2.4) and the shutter after one pan (zoom kept).
+  - D (`lab/pc-cap2`): a KO Boop on the fan's grate at 596 m shows beside the card. At 604 m he hangs
+    in the column (above).
+  - A and B again (`lab/pc-cap3`): as in section 27. A real Field run to 526 m (the 515 m frame),
+    KO at the end on a fan's grate: he shows, the bar and the card say 526 m, the best stays 278 m.
+- I read each new picture myself: s3 and s5 (pulse, start, wheel, pan), both fan rests, the Field's
+  end.

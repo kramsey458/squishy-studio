@@ -6,6 +6,8 @@
  *   backstop, last-run ghost arc, live Boop dot + trail).
  * - Rolling 180 m Ahead-Scanner canvas + Distance/Best readout for Open Field.
  * - Compact Free Loadout strip shown ONLY at the launcher (`phase === "room"`), hidden in flight.
+ * - The same side map for a short stage whose start view hides its first goal (``stageRow``:
+ *   range_logic START.capZoom, 2026-12-08), with each goal marked.
  */
 
 function el(tag, cls, text) {
@@ -41,6 +43,7 @@ export class FlightTopBar {
     this.ghostTrail = [];
     this.ghostTone = "soft";
     this.course = null;
+    this.stageRow = null; // a short stage's row when its start hides its goal: the side map shows it
     this.runMax = 0; // the run's farthest point (m from the launch): fieldBar
 
     // 1. Quiet Course Map / Ahead-Scanner canvas inside top bar
@@ -146,11 +149,12 @@ export class FlightTopBar {
     }
   }
 
-  syncState({ freeKit, phase, launcher, kit, glide, courseRow, bestM, lastDistM, hurt }) {
+  syncState({ freeKit, phase, launcher, kit, glide, courseRow, stageRow, bestM, lastDistM, hurt }) {
     this._launcher = launcher || "cannon";
-    this.setCourse(courseRow);
+    this.stageRow = courseRow ? null : stageRow || null;
+    this.setCourse(courseRow || this.stageRow);
     const isField = Boolean(courseRow?.endless);
-    const showMap = Boolean(courseRow?.course_map);
+    const showMap = Boolean(courseRow?.course_map || this.stageRow);
     this.mapWrap.hidden = !showMap;
     this.distPill.hidden = !isField;
     // Free loadout strip shown ONLY at launcher, hidden during flight & tally
@@ -171,8 +175,10 @@ export class FlightTopBar {
   }
 
   /** Record Boop position and redraw the quiet top-bar side map / ahead scanner. */
-  drawFrame({ courseRow, rigX, rigY, com, phase, broken, bestM, lastDistM, hurt }) {
-    if (!courseRow?.course_map || this.mapWrap.hidden) return;
+  drawFrame({ courseRow, rigX, rigY, com, phase, broken, met, bestM, lastDistM, hurt }) {
+    const stage = courseRow?.course_map ? null : this.stageRow;
+    if (stage) courseRow = stage;
+    if (!courseRow || this.mapWrap.hidden) return;
     const rx = (Number(com?.[0]) || rigX) - rigX;
     const ry = Math.max(0, (Number(com?.[1]) || rigY) - rigY);
     if (courseRow.endless) {
@@ -187,10 +193,11 @@ export class FlightTopBar {
       const last = this.trail[this.trail.length - 1];
       if (!last || Math.hypot(rx - last[0], ry - last[1]) > 1.2) this.trail.push([rx, ry]);
     }
-    this._drawViaductMap(courseRow, rx, ry, broken || []);
+    this._drawViaductMap(courseRow, rx, ry, broken || [], stage ? met || [] : null);
   }
 
-  _drawViaductMap(row, bx, by, broken) {
+  /** ``met``: a short stage's goals met in this run (its goals are marked), or null (a long course). */
+  _drawViaductMap(row, bx, by, broken, met = null) {
     const g = this.ctx;
     const W = this.canvas.width;
     const H = this.canvas.height;
@@ -233,6 +240,24 @@ export class FlightTopBar {
       g.moveTo(mx(px - dx), my(py - dy));
       g.lineTo(mx(px + dx), my(py + dy));
       g.stroke();
+      // A short stage's goal: a ring at its middle in its colour (filled when met in this run)
+      if (met && Number(pc.params?.need_n) > 0) {
+        const col = pc.kind === "barrier" ? "#d9431f" : "#d97706";
+        g.strokeStyle = col;
+        g.lineWidth = pc.kind === "barrier" ? 3 : 3.2;
+        g.beginPath();
+        g.moveTo(mx(px - dx), my(py - dy));
+        g.lineTo(mx(px + dx), my(py + dy));
+        g.stroke();
+        g.lineWidth = 1.8;
+        g.beginPath();
+        g.arc(mx(px), my(py), 5, 0, Math.PI * 2);
+        g.stroke();
+        if (met.includes(pc.key)) {
+          g.fillStyle = col;
+          g.fill();
+        }
+      }
     }
 
     // Previous run ghost arc

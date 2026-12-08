@@ -70,10 +70,14 @@ def states(it: dict[str, Any]) -> list[list[Any]]:
 
 
 class Server:
-    def __init__(self) -> None:
+    def __init__(self, test_commands: bool = False) -> None:
+        """``test_commands``: the server takes the test hooks (test_place and others); a script that
+        sends one needs it, else the server refuses the command and the page logs nothing."""
         self.port = free_port()
-        self.proc = subprocess.Popen([sys.executable, "-m", "server", "--port", str(self.port), "--no-pid-file", "--no-cmdlog"],
-                                     cwd=REPO, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+        argv = [sys.executable, "-m", "server", "--port", str(self.port), "--no-pid-file", "--no-cmdlog"]
+        if test_commands:
+            argv.append("--test-commands")
+        self.proc = subprocess.Popen(argv, cwd=REPO, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
         self.base = f"http://127.0.0.1:{self.port}/"
         wait_http(self.base)
 

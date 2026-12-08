@@ -533,7 +533,7 @@ const STAGES = (() => {
   return ["s1", "s2", "s3", "s4", "s5", "s6"].map((k) => by[k]);
 })();
 
-test("a stage opens at its start zoom: Boop, the launcher and the first goal show with a margin", () => {
+test("a stage opens at its start zoom: Boop, the launcher and the first goal show with a margin, at most the cap", () => {
   assert.equal(STAGES.length, 6);
   for (const [W, H, tf] of [[1920, 1080, 105 / 1080], [1500, 1190, 0.085], [1280, 720, TOP]]) {
     for (const st of STAGES) {
@@ -541,8 +541,11 @@ test("a stage opens at its start zoom: Boop, the launcher and the first goal sho
       const tag = `${st.key} ${W}x${H}`;
       const g = f.goal;
       assert.ok(g, `${tag}: a goal`);
-      assert.ok(f.start >= 1 && f.start * f.launcher.w <= planWMax(f) + 1e-9, `${tag}: ${f.start}`);
-      const fr = homeFrame(f, f.start * f.launcher.w);
+      assert.ok(f.fit >= 1 && f.fit * f.launcher.w <= planWMax(f) + 1e-9, `${tag}: ${f.fit}`);
+      // The start: the fit, at most the cap (Boop at least 38 px at 1920x1080); hidden only past the cap
+      assert.ok(Math.abs(f.start - Math.min(f.fit, START.capZoom)) < 1e-12, `${tag}: ${f.start}`);
+      assert.equal(f.goalHidden, f.fit > START.capZoom + 1e-9, tag);
+      const fr = homeFrame(f, f.fit * f.launcher.w);
       const X = Math.min(g.x1, g.x0 + START.seenM);
       const Y = Math.min(g.y1, g.y0 + START.seenM);
       const right = fr.cx + 0.5 * fr.w;
@@ -556,13 +559,19 @@ test("a stage opens at its start zoom: Boop, the launcher and the first goal sho
       const at = onPage(fr, f.anchor[0], f.anchor[1], W, H);
       assert.ok(Math.hypot(at[0] - at0[0], at[1] - at0[1]) < 1e-6, tag);
       // The least such zoom: 2 percent closer, the goal or its margin leaves (or it is the play view)
-      if (f.start > 1 + 1e-9) {
-        const c = homeFrame(f, 0.98 * f.start * f.launcher.w);
+      if (f.fit > 1 + 1e-9) {
+        const c = homeFrame(f, 0.98 * f.fit * f.launcher.w);
         const out = c.cx + 0.5 * c.w - X < START.marginFrac * c.w || c.cy + 0.5 * c.h - c.topM - Y < START.marginFrac * c.h;
-        assert.ok(out, `${tag}: ${f.start} is wider than it needs`);
+        assert.ok(out, `${tag}: ${f.fit} is wider than it needs`);
       }
     }
   }
+  // 2026-12-08: at 1920x1080 stages 3 and 5 open at the cap (2.45 and 3.77 fit their goals); 1, 2, 4
+  // and 6 keep the zoom that shows their goal. Stage 3's goal is one wheel notch away.
+  const at = (i) => stageFrames(STAGES[i], 3.2, 0, VIEW, 16 / 9, 105 / 1080);
+  assert.deepEqual(STAGES.map((_, i) => at(i).goalHidden), [false, false, true, false, true, false]);
+  assert.ok(at(4).start === START.capZoom && at(4).fit > 3.5, `${at(4).fit}`);
+  assert.ok(at(2).fit <= START.capZoom * PLAN.wheelStep * 1.03, `stage 3: ${at(2).fit}`);
   // Stage 1 at 1920x1080: the door shows at about 1.27 times the play view (Boop about 59 px tall)
   const s1 = stageFrames(STAGES[0], 3.2, 0, VIEW, 16 / 9, 105 / 1080);
   assert.ok(s1.start > 1.2 && s1.start < 1.35, `${s1.start}`);
@@ -1551,7 +1560,7 @@ test("the height's dead band: a free target that swings back and forth turns the
   assert.ok(FOLLOW.turnHoldS >= 0.4);
 });
 
-test("endless follow passes 2000 m with no clamp, shake or zoom, and long courses open with their first target in view", () => {
+test("endless follow passes 2000 m with no clamp, shake or zoom, and long courses fit their first target (the start is capped)", () => {
   const viaduct = {
     key: "viaduct",
     size: [165, 26],
@@ -1571,10 +1580,11 @@ test("endless follow passes 2000 m with no clamp, shake or zoom, and long course
   for (const lv of [viaduct, field]) {
     const f = stageFrames(lv, 3.2, 0, VIEW, 16 / 9, 105 / 1080);
     assert.ok(f.goal, `${lv.key}: start target`);
-    assert.ok(f.start > 1.5 && f.start * f.launcher.w <= planWMax(f) + 1e-9, `${lv.key}: start zoom ${f.start}`);
-    const fr = homeFrame(f, f.start * f.launcher.w);
+    assert.ok(f.fit > 1.5 && f.fit * f.launcher.w <= planWMax(f) + 1e-9, `${lv.key}: the goal's zoom ${f.fit}`);
+    assert.ok(f.goalHidden && f.start === START.capZoom, `${lv.key}: the start is capped (${f.start})`);
+    const fr = homeFrame(f, f.fit * f.launcher.w);
     const X = Math.min(f.goal.x1, f.goal.x0 + START.seenM);
-    assert.ok(fr.cx + 0.5 * fr.w - X >= START.marginFrac * fr.w - 1e-9, `${lv.key}: target in start view with margin`);
+    assert.ok(fr.cx + 0.5 * fr.w - X >= START.marginFrac * fr.w - 1e-9, `${lv.key}: target in the fit view with margin`);
     // Boop's seat stays at LAUNCHER_FRAC from left edge
     assert.ok(Math.abs((f.anchor[0] - (fr.cx - 0.5 * fr.w)) / fr.w - LAUNCHER_FRAC) < 1e-6, `${lv.key}: launcher frac`);
   }
@@ -1610,7 +1620,7 @@ test("long courses: Boop is the star (stage 1's zoom at most, the floor low in t
     const s1 = stageFrames(STAGES[0], 3.2, 0, VIEW, W / H, tf);
     for (const lv of [viaduct, field]) {
       const tag = `${lv.key} ${W}x${H}`;
-      const raw = stageFrames(lv, 3.2, 0, VIEW, W / H, tf).start;
+      const raw = stageFrames(lv, 3.2, 0, VIEW, W / H, tf).fit;
       const f = longFrames(stageFrames(lv, 3.2, 0, VIEW, W / H, tf), s1);
       assert.equal(f.long, true);
       // Boop at least as large as on stage 1 (before: 98 m and 67 m wide at 1920x1080)
