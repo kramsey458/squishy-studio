@@ -1160,10 +1160,14 @@ shows (rig y = 0), in the middle of the lane, at a rig x that the player picks.
   ([{`id`, `toy`, `x`}]), `pack` (the body toys strapped on), `owned` (the
   count of each toy), `body` (the body toys on Boop now: `balloons` `"lift"`
   or `""`, `rocket` `""`, `"ready"` or `"burn"`, `popped` and `burns`: counts
-  that go up at each pop and each burn, for the sounds).
+  that go up at each pop and each burn, for the sounds), `spent` (the ids of
+  the springs that fired in this run, for the dark deck).
 - A spring is a flat `pad` row with `params.kick` (m/s): it kicks Boop along
   its face normal (straight up) at that speed, or faster when he comes in
-  fast, up to the pad limit.
+  fast, up to the pad limit. Two rubber `plank` rows (`range.ramp` m long)
+  go from the floor to the two ends of the plate. On the Range a spring fires
+  one time in each run. After it fires, it is `spent` until the next launch or
+  `range_again`. In the room a spring fires each time.
 - A body toy goes on Boop at the launch and comes off at the run's end. The
   balloons carry his weight and pull his climb speed to `body.rise` m/s for
   `body.secs` s, then they pop. The rocket's burn pushes him along his body
@@ -1179,6 +1183,11 @@ shows (rig y = 0), in the middle of the lane, at a rig x that the player picks.
 
 The build of each stage stays for `range_again` and for each return to the
 stage. The same build and the same pull give the same run.
+
+The course `skylight` (`range_level` with `course: "skylight"`) is the stage
+that needs a build. A low roof over the launch keeps each pull flat. The
+skylight (a glass `barrier`, 1100 N) is above the far half of the lane. Free
+loadout, no pay, 2 toy spots.
 
 The same toys go in the play room through the room builder (§11.5): a
 `place_piece` with `toy` in place of `kind`. One inventory: the owned count of

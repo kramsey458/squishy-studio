@@ -1204,7 +1204,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       } else if (s.course === "field" && (m.tone === "ko" || m.tone === "pop")) {
         cardLine.textContent = `${m.line} (${dist} m · Best ${best} m)`;
       } else if (m.tone === "clear") {
-        cardLine.textContent = "Cleared! Boop broke the Brick Viaduct and stayed whole.";
+        // The course's own name: the Viaduct and the Skylight share this card
+        cardLine.textContent = `Cleared! Boop broke the ${levelRow()?.name || "goal"} and stayed whole.`;
       } else {
         cardLine.textContent = m.line;
       }

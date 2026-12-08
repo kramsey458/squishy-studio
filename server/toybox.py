@@ -67,6 +67,9 @@ ROOM_MATTRESS_SOFT_M = 0.26
 SPRING_LENGTH_M = 0.9
 SPRING_HEIGHT_M = 0.32  # the plate's top over the floor
 SPRING_KICK_MPS = 13.0
+# A rubber ramp at each end, from the floor to the plate: a slide rides up onto the plate (and gets
+# the kick). With no ramps, a fast slide went under the plate and the gap crushed his head.
+SPRING_RAMP_M = 0.3
 ROOM_SPRING_KICK_MPS = 8.0
 # The balloon bundle: tied to his right hand for the next run (the room: at once). For BALLOON_SECS
 # it carries his weight and pulls his climb speed to BALLOON_RISE_MPS: a fast throw goes flat and
@@ -128,8 +131,8 @@ TOYS: dict[str, dict[str, Any]] = {
         "where": "course",
         "count": 2,
         "price_cents": None,
-        "half_x": 0.5 * SPRING_LENGTH_M + 0.1,
-        "range": {"length": SPRING_LENGTH_M, "height": SPRING_HEIGHT_M, "kick": SPRING_KICK_MPS},
+        "half_x": 0.5 * SPRING_LENGTH_M + SPRING_RAMP_M + 0.05,
+        "range": {"length": SPRING_LENGTH_M, "height": SPRING_HEIGHT_M, "kick": SPRING_KICK_MPS, "ramp": SPRING_RAMP_M},
         "room": {"kind": "pad", "length": SPRING_LENGTH_M * ROOM_SCALE, "kick": ROOM_SPRING_KICK_MPS},
     },
     "balloons": {
@@ -271,7 +274,13 @@ def range_rows(toy: str, x: float, tid: int) -> tuple[list[dict[str, Any]], list
     if toy == "spring":
         L = float(spec["length"])
         y = float(spec["height"]) - 0.035  # the plate (a pad of r 0.035) has its top at ``height``
-        return [seg("pad", (x - 0.5 * L, y), (x + 0.5 * L, y), key=key, mat="steel", toy="spring", kick=float(spec["kick"]))], []
+        R = float(spec["ramp"])
+        x0, x1 = x - 0.5 * L, x + 0.5 * L
+        return [
+            seg("pad", (x0, y), (x1, y), key=key, mat="steel", toy="spring", kick=float(spec["kick"])),
+            seg("plank", (x0 - R, 0.0), (x0, y - 0.03), key=key, mat="rubber", toy="spring"),
+            seg("plank", (x1, y - 0.03), (x1 + R, 0.0), key=key, mat="rubber", toy="spring"),
+        ], []
     if toy == "mattress":
         L = float(spec["length"])
         y = float(spec["core_y"])

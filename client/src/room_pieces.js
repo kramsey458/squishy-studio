@@ -228,7 +228,8 @@ export class RoomPieces {
       opts.range = { length: p.length / k, low: 0.04 / k };
     } else if (toy === "spring") {
       // The deck's top is the contact's top (a pad: its line and its radius)
-      opts.range = { length: p.length / k, height: (Number(p.pos[1]) + pieceRadius(p, this.kinds) - floor) / k };
+      // The room spring has no ramps (its plate is low: no gap to slide into)
+      opts.range = { length: p.length / k, height: (Number(p.pos[1]) + pieceRadius(p, this.kinds) - floor) / k, ramp: 0 };
     } else if (toy === "mattress") {
       const core = (Number(this.kinds?.foam?.r) || 0.2) * pieceSize(p);
       opts.shape = { length: p.length / k, top: (core + Number(p.params.soft || 0.26)) / k };

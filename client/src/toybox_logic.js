@@ -13,7 +13,7 @@ export const TOY_FALLBACK = Object.freeze({
     fan: { name: "Fan", does: "Lifts him", where: "course", count: 2, half_x: 1.4 },
     pad: { name: "Bounce pad", does: "Throws him up and on", where: "course", count: 2, half_x: 0.62 },
     mattress: { name: "Mattress", does: "Soft landing", where: "course", count: 2, half_x: 1.4 },
-    spring: { name: "Spring", does: "Kicks him straight up", where: "course", count: 2, half_x: 0.55 },
+    spring: { name: "Spring", does: "Kicks him straight up", where: "course", count: 2, half_x: 0.8 },
     balloons: { name: "Balloons", does: "Float him, then pop", where: "body", count: 1, half_x: 0 },
     rocket: { name: "Rocket", does: "F in the air: a blast", where: "body", count: 1, half_x: 0 },
   },

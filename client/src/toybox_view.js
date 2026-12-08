@@ -38,7 +38,7 @@ export function toyShape(toy, spec) {
     const top = (Number(r.core_y) || -0.1) + 0.2 + (Number(r.soft) || 0.38);
     return { length: L, top };
   }
-  if (toy === "spring") return { length: Number(r.length) || 0.9, height: Number(r.height) || 0.32 };
+  if (toy === "spring") return { length: Number(r.length) || 0.9, height: Number(r.height) || 0.32, ramp: Number(r.ramp ?? 0.3) || 0 };
   return {};
 }
 
@@ -233,7 +233,8 @@ export class ToyboxView {
 
   /**
    * A spring: a rubber foot on the lane, two fat steel coils and a steel plate with the orange deck
-   * of a bounce on top (orange throws). The deck's top is the contact's top.
+   * of a bounce on top (orange throws). The deck's top is the contact's top. On the Range a rubber
+   * ramp at each end goes from the lane up to the plate (``shape.ramp``: its length; the room: 0).
    */
   _spring(shape) {
     const g = new THREE.Group();
@@ -255,6 +256,25 @@ export class ToyboxView {
     const deck = mesh(roundedBox(L - 0.08, 0.025, 0.78, 0.01, 1), m.pad);
     deck.position.y = h - 0.0125;
     g.add(deck);
+    g.userData.deck = deck; // a spent spring's deck goes dark (setSpent)
+    const R = Number(shape.ramp) || 0;
+    if (R > 0) {
+      for (const side of [-1, 1]) {
+        const s = new THREE.Shape();
+        s.moveTo(0, 0);
+        s.lineTo(R, 0);
+        s.lineTo(R, plateY - 0.02);
+        s.closePath();
+        const geo = new THREE.ExtrudeGeometry(s, { depth: 0.86, bevelEnabled: false }).translate(-R, 0, -0.43);
+        const ramp = mesh(geo, m.rubber);
+        ramp.position.x = -0.5 * L;
+        if (side > 0) {
+          ramp.scale.x = -1;
+          ramp.position.x = 0.5 * L;
+        }
+        g.add(ramp);
+      }
+    }
     return g;
   }
 
@@ -335,6 +355,19 @@ export class ToyboxView {
         this._drop(e.obj);
         this.placed.delete(id);
       }
+    }
+  }
+
+  /**
+   * The springs that fired in this run (SCENE.range.toybox.spent: toy ids). A spring fires once in
+   * a run: its orange deck (orange throws) goes dark rubber until the next launch.
+   */
+  setSpent(ids) {
+    const spent = new Set(ids || []);
+    const m = this._mats();
+    for (const [id, e] of this.placed) {
+      const deck = e.obj.userData?.deck;
+      if (deck) deck.material = spent.has(id) ? m.rubber : m.pad;
     }
   }
 

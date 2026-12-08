@@ -1385,6 +1385,11 @@ class RangeWorld:
             if self.body_toys.step(body, asset, dt):
                 self.scene_dirty = True
                 tb._scene_dirty = True
+        sp = self.pieces.space
+        if sp is not None and sp.spent_new:
+            sp.spent_new = False  # a toy spring fired (it shows pressed down until the next launch)
+            self.scene_dirty = True
+            tb._scene_dirty = True
         if self.on and body.body_id == 0:
             self.pieces.air_body(tb, body, asset, dt, force_scale)
 
@@ -2287,7 +2292,11 @@ class RangeWorld:
             "damage": self.pieces.damage_json(),
             "best_goal": {k: round(v, 1) for k, v in self.best_goal.items()},
             "wallet": self.wallet.payload(),
-            "toybox": {**self.toybox.stage_json(self.stage_key(), self.build_rules()), "body": self.body_toys.state_json()},
+            "toybox": {
+                **self.toybox.stage_json(self.stage_key(), self.build_rules()),
+                "body": self.body_toys.state_json(),
+                "spent": self._spent_springs(),
+            },
         }
         if self.run is not None:
             # hurt: a part gave out in this run (the page: R starts again, no best for the bar)
@@ -2519,6 +2528,18 @@ class RangeWorld:
             discontinuity=disc,
             vertex_attr_changed=disc,
         )
+
+    def _spent_springs(self) -> list[int]:
+        """The ids of the toy springs that fired in this run (server/range_pieces.py RangeSpace.spent)."""
+        sp = self.pieces.space
+        if sp is None or not sp.spent:
+            return []
+        out = []
+        for pid in sp.spent:
+            key = self.pieces.keys.get(pid, "")
+            if key.startswith("toy_") and key[4:].isdigit():
+                out.append(int(key[4:]))
+        return sorted(out)
 
     def _toy_command(self, tb: Any, cmd: str, args: dict[str, Any]) -> tuple[bool, str | None, dict[str, Any], bool]:
         """The toy box on the Range (server/toybox.py): place, move, take back and strap on toys.

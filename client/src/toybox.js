@@ -326,6 +326,7 @@ export class ToyBox {
     const ry = this.ctx.rigY();
     const pieces = this.active || this.phase !== "off" ? this._others() : [];
     v.setBuild(pieces, rx, ry, this.held?.id ?? null);
+    v.setSpent?.(this.build?.spent || []);
     if (this.held && this.spot && this.active) {
       v.setGhost({ toy: this.held.toy, x: this.spot.x, ok: this.spot.ok }, rx, ry);
       v.setZones(this.build, rx, ry, -6, Number(this.build?.x_max || 30) + 12);

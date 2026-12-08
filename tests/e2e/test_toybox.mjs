@@ -176,3 +176,17 @@ test("part 3: the body toys' view says when the balloons pop and the rocket burn
   v.update(1 / 60, at, 1.5);
   assert.ok(v.balloonMeshes.every((b) => b.position.y <= 1.5), "under the ceiling");
 });
+
+test("part 4: a spent spring's deck goes dark until the next launch", async () => {
+  const THREE = await import("../../client/vendor/three/three.module.min.js");
+  const { ToyboxView } = await import("../../client/src/toybox_view.js");
+  const v = new ToyboxView({ group: new THREE.Group(), look: null });
+  v.setBox(BOX);
+  v.setBuild([{ id: 3, toy: "spring", x: 12.5 }], 0, 0);
+  const deck = v.placed.get(3).obj.userData.deck;
+  const orange = deck.material;
+  v.setSpent([3]);
+  assert.notEqual(deck.material, orange, "spent: dark");
+  v.setSpent([]);
+  assert.equal(deck.material, orange, "ready again: orange");
+});

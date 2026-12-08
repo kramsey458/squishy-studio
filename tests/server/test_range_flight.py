@@ -58,7 +58,7 @@ def test_hello_exposes_courses_and_glide_tiers_without_changing_six_stages() -> 
     h = r.tb.range_hello()
     assert len(h["levels"]) == 6
     keys = [c["key"] for c in h["courses"]]
-    assert keys == ["viaduct", "field"]
+    assert keys == ["viaduct", "field", "skylight"]
     assert len(h["glide_tiers"]) == 3
     v = h["courses"][0]
     assert v["free_kit"] is True and v["no_pay"] is True and v["endless"] is False

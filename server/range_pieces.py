@@ -131,12 +131,31 @@ class RangeSpace(PieceSpace):
             self.width_max = float(width_max)
         super().__init__(*args, **kwargs)
         self.kick_total = np.zeros(3)
+        # A toy spring (server/toybox.py) fires once in each run: after its kick it is a plain plate
+        # until the next launch. Under a low ceiling a spring that fired each touch threw Boop up
+        # and down between them until the run's time ran out.
+        self.spent: set[int] = set()  # the pids of the springs that fired in this run
+        self.spent_new = False  # the set changed (the scene shows it)
 
     def _pad_kick(self, tb: Any, body: Any, asset: Any, *args: Any) -> None:
+        pc = args[0]
+        spring = bool(pc.params) and pc.params.get("toy") == "spring"
+        if spring and pc.pid in self.spent:
+            return
         before = asset.Wm_norm_T[-1] @ body.vel
         super()._pad_kick(tb, body, asset, *args)
+        dv = (asset.Wm_norm_T[-1] @ body.vel - before).astype(np.float64)
         if body.body_id == 0:
-            self.kick_total += (asset.Wm_norm_T[-1] @ body.vel - before).astype(np.float64)
+            self.kick_total += dv
+        if spring and float(np.abs(dv).max()) > 1e-6:
+            self.spent.add(pc.pid)
+            self.spent_new = True
+
+    def reset_state(self) -> None:
+        super().reset_state()
+        if self.spent:
+            self.spent.clear()
+            self.spent_new = True
 
 
 class RangeRig:

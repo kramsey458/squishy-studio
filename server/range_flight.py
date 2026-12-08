@@ -419,4 +419,34 @@ LONG_COURSES: dict[str, dict[str, Any]] = {
     },
 }
 
-COURSE_ORDER: tuple[str, ...] = ("viaduct", "field")
+# The Skylight (the toy box, part 4: docs/worklog/toybox.md): a stage that needs a build. A low
+# concrete roof over the launcher keeps each pull flat (no pull goes over 3.2 m), and the goal is a
+# glass skylight 5.4 m up beyond the roof's end: no pull alone touches it. A spring under the
+# skylight kicks Boop up through it. A spring under the roof, a fan, a pad or a mattress fail.
+# Proof: tests/server/toybox_skylight_proof.py.
+SKYLIGHT_ROOF_Y_M = 3.2
+SKYLIGHT_Y_M = 5.4
+SKYLIGHT_NEED_N = 1100.0
+LONG_COURSES["skylight"] = {
+    "key": "skylight",
+    "name": "Skylight",
+    "goal_text": "Break the skylight from below with a toy. Land whole.",
+    "mode": "stage",
+    "size": [23.0, 9.0],
+    "launch": [0.0, 0.0],
+    "free_kit": True,
+    "no_pay": True,
+    "endless": False,
+    "course_map": False,
+    "default_launcher": "sling",
+    "default_kit": {"sling": 0, "cannon": 0, "helmet": 1, "kneepads": 1, "chestpad": 2, "glide": 0},
+    "pieces": [
+        seg("plank", (-2.0, SKYLIGHT_ROOF_Y_M), (9.5, SKYLIGHT_ROOF_Y_M), key="roof", mat="concrete", w=0.3, side=1),
+        seg("barrier", (11.5, SKYLIGHT_Y_M), (19.0, SKYLIGHT_Y_M), key="skylight", need_n=SKYLIGHT_NEED_N, mat="glass"),
+        seg("plank", (23.2, 0.0), (23.2, 9.0), key="backstop", mat="concrete", w=0.4, side=-1),
+    ],
+    "objects": [],
+    "pay": {"rate": 0.0, "first": 0.0, "repeat": 0.0},
+}
+
+COURSE_ORDER: tuple[str, ...] = ("viaduct", "field", "skylight")

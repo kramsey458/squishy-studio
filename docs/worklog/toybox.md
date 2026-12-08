@@ -182,3 +182,60 @@ Pictures (real GPU, real mouse and keys, 1920x1080): `python tests/e2e/toybox_p3
 Speed (`perf_check.py --toys`, built preview, RTX 4080 SUPER): PASS. A toy put down in the room
 costs no frame over 25 ms. The room throw held still in 7.3 % of its moving frames (the gate is
 10 %). The Range windows are the same as before part 3.
+
+## Part 4: the Skylight, a stage that needs a build
+
+A new course, the Skylight (Stages drawer, after the Open Field). The pull alone cannot clear it. A
+spring in the right place clears it.
+
+- **The stage.** A low concrete roof (3.2 m) is over the launch, from x -2 to 9.5. A glass
+  skylight (a barrier of 1100 N) is at 5.4 m, from x 11.5 to 19. A concrete backstop is at 23.2 m.
+  The roof keeps each pull flat and low. Under the roof, he cannot climb to 5.4 m. Past the roof,
+  he is already on his way down. The goal: break the glass from below, and land whole.
+- **The answer.** A spring under the skylight. He slides onto it, it kicks him straight up, and
+  he goes through the glass at 1100 to 1700 N. The pull sets where he lands on the floor, so the
+  player must match the pull to the spring's place.
+- **Free loadout, no pay, 2 toy spots.** It is a course row (`server/range_flight.py`), not a row
+  in LEVELS. LEVELS, the prices and the Shop belong to branch `prog`.
+
+Decisions:
+
+- **The spring has rubber ramps at its two ends.** The plate stood on its coils with a gap under
+  it. In the first runs, a fast slide went into the gap, and the plate crushed his head (a knock-out
+  at 4.3). Now he slides up a ramp onto the deck. The room spring has no ramps (a room piece has no
+  ramp contact).
+- **On the Range, a spring fires one time in each run.** A spring under the roof threw him up into
+  the roof, he fell back on the spring, and it threw him again until the run's time end (30 s). Now
+  the deck goes dark after the kick, and the run ends in about 2 s. The next launch and Again make
+  it ready again. In the room a spring fires each time: the room is for play.
+- **The course gives gear: a helmet, knee pads and a chest pad.** With no gear, a full pull knocked
+  him out at the launch, against the roof. A stage that knocks him out before the player can build
+  teaches nothing.
+- **The mattress is not part of the answer.** The first right build was a spring and a mattress.
+  The spring alone clears the same pulls, with no hurt. The mattress stays in the box: it is not a
+  wrong build, only an unnecessary one.
+- **The result card says the course's name.** It said "Brick Viaduct" on each free course. The
+  real-GPU picture showed it.
+
+The proof (`python tests/server/toybox_skylight_proof.py`): 18 pulls each build (pull 0.5 to 1.0
+by 0.1, at 15°, 25° and 35°), sling, the course gear.
+
+| Build | Clear | Weak | Hurt | Pulls that clear |
+|---|---|---|---|---|
+| Nothing | 0 | 18 | 0 | none |
+| Spring under the roof (6.0 m) | 0 | 18 | 0 | none |
+| Fan under the skylight (13.0 m) | 0 | 18 | 0 | none |
+| Bounce pad under the skylight (12.5 m) | 0 | 18 | 0 | none |
+| Mattress under the skylight (13.0 m) | 0 | 18 | 0 | none |
+| Spring under the skylight (12.5 m) | 9 | 9 | 0 | 15°: 0.7, 0.8, 0.9. 25°: 0.6, 0.7. 35°: 0.6, 0.8, 0.9, 1.0 |
+
+Each run ends. No pull alone touches the skylight. The right build clears 50 % of the grid (the
+floor is 40 %), at each angle, and never hurts him.
+
+Pictures (real GPU, real mouse and keys, 1920x1080): `python tests/e2e/toybox_skylight_shots.py`.
+The bare pull goes under the roof and comes down short of the glass. A spring put at 12.5 m with
+the mouse clears the stage, the glass falls in shards, and the deck shows spent.
+
+Speed (`perf_check.py --toys`, built preview, RTX 4080 SUPER): PASS. A toy put down costs no frame
+over 25 ms. The room throw held still in 7.8 % of its moving frames (the gate is 10 %). The Range
+windows are the same as in part 3.

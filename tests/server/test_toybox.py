@@ -390,3 +390,52 @@ def test_on_the_range_the_rocket_clears_the_bricks_only_with_a_good_time() -> No
         out[fire_t] = (rw.last_run or {}).get("result")
     assert out[None] == "weak" and out[0.3] == "weak", out
     assert out[0.8] == "clear", out
+
+
+# ---------------------------------------------------------------------------
+# Part 4: the Skylight, a stage that needs a build (tests/server/toybox_skylight_proof.py: the grid)
+# ---------------------------------------------------------------------------
+
+
+def _skylight(items: list[tuple[str, float]]) -> StageRig:
+    r = StageRig()
+    assert r.p.command({"cmd": "range_level", "course": "skylight", "launcher": "sling"})["ok"]
+    r.p.wait(0.1)
+    for toy, x in items:
+        assert r.p.command({"cmd": "toy_place", "toy": toy, "x": x})["ok"], (toy, x)
+    return r
+
+
+def _skylight_shot(r: StageRig, pull: float, ang: float) -> tuple[dict[str, Any], float]:
+    run, _pts = _trace(r, "sling", pull, ang, max_s=30.0)
+    sky = [g for g in run.get("goals") or [] if g.get("key") == "skylight"]
+    return run, float(sky[0]["force_n"]) if sky else 0.0
+
+
+def test_the_skylight_takes_a_build_and_toys_may_stand_under_its_roof() -> None:
+    rules = tbx.build_rules("skylight", rf.LONG_COURSES["skylight"])
+    assert rules["slots"] == 2
+    assert tbx.fits("spring", 6.0, rules, []) and tbx.fits("spring", 12.5, rules, [])
+    assert "skylight" in rf.COURSE_ORDER
+
+
+def test_the_skylight_needs_a_build() -> None:
+    r = _skylight([])
+    run, force = _skylight_shot(r, 0.8, 25.0)
+    assert run["result"] == "weak" and force == 0.0, "no pull alone reaches the skylight"
+    r = _skylight([("spring", 12.5)])
+    for pull, ang in ((0.7, 15.0), (0.6, 25.0)):
+        run, force = _skylight_shot(r, pull, ang)
+        assert run["result"] == "clear" and force >= rf.SKYLIGHT_NEED_N, (pull, ang, run["result"], force)
+
+
+def test_a_range_spring_fires_once_in_a_run() -> None:
+    # A spring under the roof: one kick into the concrete, then a plain plate (no throw up and down
+    # between them until the run's time runs out)
+    r = _skylight([("spring", 6.0)])
+    run, pts = _trace(r, "sling", 0.5, 15.0, max_s=30.0)
+    assert r.rw.phase == "tally" and len(pts) < 6 * 60, "the run ends soon"
+    tid = r.rw.toybox.pieces("skylight")[0].tid
+    assert r.rw.scene()["toybox"]["spent"] == [tid]
+    r.again()
+    assert r.rw.scene()["toybox"]["spent"] == [], "Again: it is ready to throw again"
