@@ -461,6 +461,9 @@ export class HurtLook {
     this.findRing.visible = false;
     this.group.add(this.findRing);
     this.findK = 0; // 0 to 1: how far the rest read is in
+    this._endT = -1; // the look's time at the run's end (runEnd)
+    this._replaying = false;
+    this._kept = null; // the marks as they were when a replay started
     this._slowS = 0; // he is slower than HURT_FIND.slowMps for this long (s)
     // The inside of him: the stump, the limb's torn end, the strands
     this.innerMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.28, clearcoat: 0.8, clearcoatRoughness: 0.15 });
@@ -741,6 +744,24 @@ export class HurtLook {
     const d0 = this.drips[0];
     if (!d0 || Math.hypot(this._vel[0], this._vel[1]) > HURT.restMps) return;
     const m = this.pool;
+    if (m.visible) {
+      // A piece of a barrier pushed him away from his pool: the pool stays there as a mark, and
+      // a new pool starts under him
+      const p = this._dripAt(d0);
+      if (p && Math.abs(p[0] - m.position.x) > Math.max(0.6, 1.3 * m.scale.x)) {
+        const k = this.smears[this._smearNext];
+        this._smearNext = (this._smearNext + 1) % SMEARS;
+        k.material.color.copy(m.material.color);
+        k.material.opacity = 0.92;
+        k.rotation.copy(m.rotation);
+        k.position.copy(m.position);
+        k.scale.copy(m.scale);
+        k.userData.wall = null;
+        k.userData.t0 = this.t;
+        k.visible = true;
+        m.visible = false;
+      }
+    }
     if (!m.visible) {
       const p = this._dripAt(d0);
       if (!p) return;
@@ -774,6 +795,7 @@ export class HurtLook {
       m.position.set(at[0], y + 0.006, Math.max(-0.5, Math.min(0.5, at[2])));
       m.scale.set(size * 1.5, size * 1.5, 1);
       m.userData.wall = null;
+      m.userData.t0 = this.t;
     } else {
       // If a nearby barrier already shattered on this frame, do not leave a smear floating in mid-air
       const items = this.view.items;
@@ -787,6 +809,7 @@ export class HurtLook {
       m.scale.set(size, size, 1);
       // The thing can break and leave: then its smear goes with it (_stepSmears)
       m.userData.wall = { at: [at[0], at[1]], dir: [dir[0], dir[1]], t0: this.t };
+      m.userData.t0 = this.t;
     }
     m.visible = true;
   }
@@ -1082,11 +1105,61 @@ export class HurtLook {
     this._stepFind(step);
   }
 
+  /** The run ended: the replay's clip ends at this time of the look. */
+  runEnd() {
+    this._endT = this.t;
+  }
+
+  /**
+   * A replay of the run's last ``durationS`` starts or stops (range_replay.js). The injury itself
+   * stays as it is. The marks that came in the clip (a smear, the pool) go back and come again
+   * from the replayed events, and the rest read is off: the replay has its own frame. At the
+   * replay's end each mark is as it was.
+   */
+  replay(on, durationS = 0) {
+    if (on && !this._replaying) {
+      const cut = (this._endT >= 0 ? this._endT : this.t) - Math.max(0, Number(durationS) || 0);
+      const p = this.pool;
+      this._kept = {
+        smears: this.smears.map((m) => ({ visible: m.visible, position: m.position.clone(), rotation: m.rotation.clone(), scale: m.scale.clone(), color: m.material.color.clone(), opacity: m.material.opacity, wall: m.userData.wall, t0: m.userData.t0 })),
+        next: this._smearNext,
+        pool: { visible: p.visible, position: p.position.clone(), rotation: p.rotation.clone(), scale: p.scale.clone(), s: this._poolS },
+      };
+      for (const m of this.smears) if (m.visible && Number(m.userData.t0) > cut) m.visible = false;
+      // The pool grows only at rest, and a run ends at rest: it came in the clip
+      p.visible = false;
+      this._poolS = 0;
+    } else if (!on && this._replaying && this._kept) {
+      const k = this._kept;
+      this.smears.forEach((m, i) => {
+        const o = k.smears[i];
+        m.visible = o.visible;
+        m.position.copy(o.position);
+        m.rotation.copy(o.rotation);
+        m.scale.copy(o.scale);
+        m.material.color.copy(o.color);
+        m.material.opacity = o.opacity;
+        m.userData.wall = o.wall;
+        m.userData.t0 = o.t0;
+      });
+      this._smearNext = k.next;
+      const p = this.pool;
+      p.visible = k.pool.visible;
+      p.position.copy(k.pool.position);
+      p.rotation.copy(k.pool.rotation);
+      p.scale.copy(k.pool.scale);
+      this._poolS = k.pool.s;
+      this._kept = null;
+    }
+    this._replaying = Boolean(on);
+    if (on) this._slowS = 0;
+  }
+
   /** A hurt Boop at rest: the rim, the dark under him and the ring (HURT_FIND). */
   _stepFind(step) {
     const F = HURT_FIND;
     const com = this._com;
-    this._slowS = this.hurtT >= 0 && Math.hypot(this._vel[0], this._vel[1]) < F.slowMps ? this._slowS + step : 0;
+    this._slowS = !this._replaying && this.hurtT >= 0 && Math.hypot(this._vel[0], this._vel[1]) < F.slowMps ? this._slowS + step : 0;
     const on = this._slowS >= F.afterS && Boolean(com);
     this.findK = on ? Math.min(1, this.findK + step / F.inS) : Math.max(0, this.findK - step / 0.15);
     const k = this.findK;
@@ -1358,6 +1431,8 @@ export class HurtLook {
     this.heldAt = -1;
     this.findK = 0;
     this._slowS = 0;
+    this._endT = -1;
+    this._kept = null; // the marks are gone: a replay that stops now puts nothing back
     this.look.post?.spot(0.5, 0.5, 0.06, 0);
     this.patch.visible = false;
     this.findRing.visible = false;
