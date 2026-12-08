@@ -394,9 +394,12 @@ function tickOnce() {
 
   const nextPeriod = 1000 / (rangeOn ? tickHz : currentTier().hz);
   nextDeadline += nextPeriod;
-  if (t1 >= nextDeadline) nextDeadline = t1;
-  // Always yield at least 1 ms when overrunning so incoming touch INPUT messages are processed promptly.
-  const delay = Math.max(t1 >= nextDeadline ? 1 : 0, nextDeadline - performance.now());
+  // Allow up to 2 ticks of smooth catch-up after an occasional launch/impact spike so the
+  // Range holds a steady 60.0 ticks/s instead of permanently slipping behind wall time.
+  if (t1 - nextDeadline > nextPeriod * 2) nextDeadline = t1;
+  // Yield at least 1 ms when overrunning so incoming touch INPUT messages are processed promptly.
+  const rem = nextDeadline - performance.now();
+  const delay = rem <= 0 ? (t1 - t0 > nextPeriod ? 1 : 0) : rem;
   tickTimer = setTimeout(tickOnce, delay);
 }
 

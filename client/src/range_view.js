@@ -53,6 +53,7 @@ import {
 import { createRangeLook } from "./range_look/index.js";
 import { partLocalTriangles } from "./range_look/hurt.js";
 import { RangeFlightView } from "./range_flight_view.js";
+import { RangeSlabsView } from "./range_slabs.js";
 
 const DEPTH = 1.0; // m: the depth of the rig's pieces across the lane
 const GROUND_BACK = 120;
@@ -215,6 +216,7 @@ export class RangeView {
     this._buildGear();
     this._buildFx();
     this.flight = new RangeFlightView(this);
+    this.slabs = new RangeSlabsView(this);
     // The look (client/src/range_look/): it dresses what this view builds and draws the world round it
     this.look = createRangeLook(this);
   }
@@ -755,11 +757,29 @@ export class RangeView {
     return true;
   }
 
-  /** Debris chunks alive now (for tests). */
+  /** Debris chunks alive now (light shards + real physical server slabs; for tests). */
   debrisLive() {
     let n = 0;
     for (const d of this.debris) if (d.live) n += 1;
-    return n;
+    return n + (this.slabs ? this.slabs.liveCount() : 0);
+  }
+
+  /** Sync near-miss visual cracks on intact barriers from SCENE.range.damage. */
+  setDamage(damageMap) {
+    this.slabs?.syncDamage(damageMap);
+  }
+
+  /** Deterministically restore barrier visibility and crack overlays (used by KeyV replay). */
+  restoreBarriers(broken, met, damageMap) {
+    const br = new Set(broken || []);
+    for (const it of this.items.values()) {
+      if (it.kind !== "barrier") continue;
+      const isB = br.has(it.key);
+      it.broken = isB;
+      it.debrisDone = isB;
+      it.group.visible = !isB;
+    }
+    this.slabs?.syncDamage(damageMap);
   }
 
   /** Back to a fresh rig for the next launch (Again): broken barriers stand again, debris goes. */
@@ -1964,6 +1984,7 @@ export class RangeView {
     this.popT = -1;
     for (const st of this.stars || []) st.visible = false;
     this.flight?.clearFx();
+    this.slabs?.clear();
   }
 
   // ---------------------------------------------------------------------------
@@ -2096,6 +2117,7 @@ export class RangeView {
       Number(flightState?.glide || 0),
       Boolean(flightState?.inFlight)
     );
+    this.slabs?.syncSlabs(flightState?.slabs || null);
     if (this.look) {
       this.look.update(dt, com, pos, flightState?.detachedLimbs || null);
     } else {

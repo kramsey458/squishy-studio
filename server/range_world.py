@@ -86,6 +86,7 @@ import numpy as np
 
 from .backend import CommandOutcome
 from . import range_flight as rf
+from . import range_hit as rhit
 from . import range_hurt as rh
 from . import range_levels as rl
 from . import range_progress as rp
@@ -172,6 +173,8 @@ TUCK_FLEX = 0.25  # bones shorten by this part in a full tuck (the curl reflex g
 REST_SPEED_MPS = 1.5
 REST_HOLD_S = 0.25
 REST_LOW_M = 0.30  # a centre this low is on the floor in any pose (Boop stands at 0.21)
+STILL_SPEED_MPS = 0.35  # truly at rest anywhere (including atop a fallen slab or foam mat)
+STILL_END_S = 1.25  # run ends in < 2 s after Boop comes to rest anywhere
 RUN_MAX_S = 30.0
 FAIL_END_S = 1.2  # time to see the knock-out or the pop before the card
 LIMP_HOLD_S = 0.5  # a knocked-out Boop stays dazed this long past each tick: limp until the next launch
@@ -328,6 +331,7 @@ class RunState:
     airborne_s: float = 0.0
     rest_s: float = 0.0
     clear_rest_s: float = 0.0
+    still_s: float = 0.0
     time_s: float = 0.0
     end: str = ""
     final_x: float = 0.0
@@ -349,6 +353,7 @@ class RunState:
     gave_share: dict[int, float] = field(default_factory=dict)  # strain / limit when it gave out
     gave_how: dict[int, str] = field(default_factory=dict)  # "crush" or "tear"
     gave_when: dict[int, str] = field(default_factory=dict)  # "launch" or "flight"
+    gave_t: dict[int, float] = field(default_factory=dict)  # run.time_s when the part gave out
     launch_crush: float = 0.0  # the peak crush share of the trunk during the launch push
     launch_crush_jkg: float = 0.0  # the same in J/kg
     launching: bool = True  # the launcher's plate still pushes
@@ -395,6 +400,7 @@ class RangeWorld:
         self.room_max = np.asarray(room_max, dtype=np.float32).copy()
         self.open_x = float(self.room_max[0])
         self.on = False
+        self._preset: int = 1
         self._preset_params = preset_params
         self._seating: SeatDeformer | None = (
             SeatDeformer(preset_params) if preset_params is not None else None
@@ -431,6 +437,10 @@ class RangeWorld:
         self._bouncer_kick = np.zeros(3)
         self.launcher = "sling"
         self.pieces = RangeRig()  # the rig on the shared piece engine (server/range_pieces.py)
+        self.slabs = rhit.RangeSlabWorld()  # real physical barrier slabs (server/range_hit.py)
+        self._built_level_key: tuple[Any, ...] | None = None
+        self._spread_pre: list[tuple[int, np.ndarray, np.float32]] = []
+        self._pose_dc: np.ndarray | None = None
         self.best_goal: dict[str, float] = {}  # "stage/piece" -> the hardest hit (the bar's mark, N)
         self.limp = False  # knocked out: no flight pose
         self._t_sub = 0.0  # time of the substeps (the barriers' window)
@@ -488,6 +498,7 @@ class RangeWorld:
         self.pose_enabled = True  # False: a passive Boop with no flight pose (measurements of the physics alone)
         self._air_tick = 0
         self._air_fresh = False
+        self._split_clear_subs = 0
         self._wm_rows: dict[int, np.ndarray] = {}
         self._build_level()
 
@@ -499,15 +510,15 @@ class RangeWorld:
         if self._asset is asset:
             return
         self._asset = asset
-        tris = np.asarray(asset.surf_tris, dtype=np.int64)
+        tris = np.asarray(asset.surf_tris, dtype=np.int32)
         self._t0 = tris[:, 0]
         self._t1 = tris[:, 1]
         self._t2 = tris[:, 2]
         self._tri_flat = tris.reshape(-1)
         self._tris = tris
-        self._idx9 = (tris[:, :, None] * 3 + np.arange(3)[None, None, :]).reshape(-1)
+        self._idx9 = (tris[:, :, None] * 3 + np.arange(3, dtype=np.int32)[None, None, :]).reshape(-1)
         self._n_surf = int(len(asset.surf_vert_ids))
-        self._surf_ids = np.asarray(asset.surf_vert_ids, dtype=np.int64)
+        self._surf_ids = np.asarray(asset.surf_vert_ids, dtype=np.int32)
         # The air acts through the material: the force on a face goes to the shape-matching
         # clusters that the face belongs to (membership w, a partition of 1 at each vertex) and is
         # spread over each cluster's mass. A face moves with the velocity of its clusters.
@@ -571,6 +582,15 @@ class RangeWorld:
             end = next(ch for _, ch in limb if ch not in parents)
             self._limb_bones.append((root, end, part, float(np.linalg.norm(rc[end] - rc[root]))))
         self._wing_w = rf.wing_cluster_weights(asset)
+        rest_c = asset.cluster_rest_centers
+        sp_keys = list(SPREAD_TARGETS.keys())
+        self._spread_idx = np.array(sp_keys, dtype=np.intp)
+        self._spread_off = np.ascontiguousarray(
+            np.stack([np.asarray(SPREAD_TARGETS[k], dtype=np.float32) - rest_c[1] for k in sp_keys], axis=0),
+            dtype=np.float32,
+        )
+        self._spread_gain = np.array([SPREAD_GAIN[k] for k in sp_keys], dtype=np.float32)[:, None]
+        self._pose_dc = np.zeros((n_p, 3), dtype=np.float32)
 
     # ------------------------------------------------------------------
     # The level
@@ -627,14 +647,35 @@ class RangeWorld:
                 params=params or None,
             )
 
+    def _level_build_key(self) -> tuple[Any, ...]:
+        ox, oy = self.rig_origin()
+        return (self.on, self.course, int(self.level_idx), round(ox, 4), round(oy, 4))
+
+    def _ensure_level_fresh(self) -> None:
+        """Reset barriers and slabs without rebuilding the whole PieceSpace when unchanged (eliminates launch hitch)."""
+        row = self.level_row()
+        key = self._level_build_key()
+        if (
+            self.on
+            and not row.get("endless")
+            and self._built_level_key == key
+            and self.pieces.space is not None
+        ):
+            self.pieces.reset()
+            self.slabs.reset()
+            return
+        self._build_level()
+
     def _build_level(self) -> None:
         """The rig of the stage, fresh (a broken barrier stands again)."""
         ox, oy = self.rig_origin()
         row = self.level_row()
         self._field_sec = -999
+        self.slabs.reset()
         if self.on:
             if row.get("endless"):
                 self._build_field_window(0)
+                self._built_level_key = self._level_build_key()
                 return
             if self.course:
                 self.pieces.build(
@@ -649,6 +690,7 @@ class RangeWorld:
                 self.pieces.build(row.get("pieces", []), ox, oy, row.get("size", [20.0, 6.0]))
         else:
             self.pieces = RangeRig()  # no rig while the Range is off: the room keeps its own kinds only
+        self._built_level_key = self._level_build_key()
         self.objects = {k: o for k, o in self.objects.items() if o.oid > 0}
         if self.on and self.course:
             for spec in row.get("objects", []):
@@ -715,12 +757,14 @@ class RangeWorld:
         """The crush limit of each part now (J/kg): its bare limit times the factor of its gear."""
         return np.array([float(rl.PART_LIMIT_JKG[p]) * self.gear(p) for p in rl.PARTS])
 
-    def tear_limits(self) -> np.ndarray:
-        """The tear limit of each part now (stretch ratio; no limit for the core). Kneepads raise the legs'."""
+    def tear_limits(self, preset: int | None = None) -> np.ndarray:
+        """The tear limit of each part now (stretch ratio; no limit for the core), scaled by material and kneepads."""
+        p_id = self._preset if preset is None else int(preset)
+        mat_mul = float(rl.TEAR_MAT_MUL.get(p_id, 1.0))
         out = np.full(len(rl.PARTS), np.inf)
         for i, p in enumerate(rl.PARTS):
             if p in rl.TEAR_LIMIT:
-                out[i] = float(rl.TEAR_LIMIT[p]) * (self.gear(p) if p.startswith("leg") else 1.0)
+                out[i] = float(rl.TEAR_LIMIT[p]) * mat_mul * (self.gear(p) if p.startswith("leg") else 1.0)
         return out
 
     def sync_kit(self) -> None:
@@ -798,12 +842,15 @@ class RangeWorld:
     # Crush and tear
     # ------------------------------------------------------------------
 
-    def strain_sample(self, body: Any, err: np.ndarray, omega0: float) -> None:
+    def strain_sample(self, body: Any, err: np.ndarray, omega0: float, err2: np.ndarray | None = None) -> None:
         """Hook of the solver, once per substep: err = goal - position of every vertex (the
         shape-matching error). Adds the elastic energy per kilogram of each part to the tick's sum."""
         if not self.on or body.body_id != 0 or self.phase != "flight" or self._vpart is None or self._vmass64 is None:
             return
-        e2 = np.einsum("ij,ij->i", err, err).astype(np.float64)
+        if err2 is None:
+            e2 = np.einsum("ij,ij->i", err, err).astype(np.float64)
+        else:
+            e2 = err2.astype(np.float64, copy=False)
         e_part = np.bincount(self._vpart, weights=self._vmass64 * e2, minlength=len(rl.PARTS))
         self._u_sum += (0.5 * float(omega0) * float(omega0)) * e_part / self._part_mass
         self._u_n += 1
@@ -828,7 +875,32 @@ class RangeWorld:
         self._v_before = None
         ring = self._dv_ring
         kick = (self.pieces.kick_total() + self._bouncer_kick) - self._kick_before
-        if not ring and not np.any(kick) and np.array_equal(vel, vb):
+        t = self._t_sub
+        has_kick = bool(np.any(kick))
+        # Bit-exact fast path: when no vertex velocity changed and no pad kicked this substep,
+        # j is identically zero; skip dv/bincount/_note_hits completely and only expire old ring entries.
+        if (not has_kick) and np.array_equal(vel, vb):
+            if not ring:
+                return
+            popped = False
+            cutoff = t - CRUSH_WINDOW_S
+            while ring and ring[0][0] <= cutoff:
+                ring.popleft()
+                popped = True
+            if (not popped) or (not ring):
+                return
+            n_p = len(rl.PARTS)
+            tot = np.zeros((n_p, 3))
+            for _, jj in ring:
+                tot += jj
+            tot_mag = np.sqrt(tot[:, 0] * tot[:, 0] + tot[:, 1] * tot[:, 1] + tot[:, 2] * tot[:, 2])
+            hurt = body.hurt
+            mass_eff = hurt.alive_mass if (hurt is not None and hurt.detached_parts) else self._mass_kg
+            took = tot_mag / max(1e-6, mass_eff)
+            np.maximum(self._dv_tick, took, out=self._dv_tick)
+            if self._piston is None:
+                local_took = tot_mag / self._part_mass
+                np.maximum(self._local_dv_tick, local_took, out=self._local_dv_tick)
             return
         m = self._vmass64
         n_p = len(rl.PARTS)
@@ -839,17 +911,17 @@ class RangeWorld:
         j = np.empty((n_p, 3))
         for k in range(3):
             j[:, k] = np.bincount(self._vpart, weights=m * dv[:, k], minlength=n_p)
-        if np.any(kick):
+        if has_kick:
             j -= self._part_mass[:, None] * kick[None, :]
-        t = self._t_sub
         self._note_hits(body, dv, j, t)
         ring.append((t, j))
-        while ring and ring[0][0] <= t - CRUSH_WINDOW_S:
+        cutoff = t - CRUSH_WINDOW_S
+        while ring and ring[0][0] <= cutoff:
             ring.popleft()
         tot = np.zeros((n_p, 3))
         for _, jj in ring:
             tot += jj
-        tot_mag = np.sqrt(np.einsum("ij,ij->i", tot, tot))
+        tot_mag = np.sqrt(tot[:, 0] * tot[:, 0] + tot[:, 1] * tot[:, 1] + tot[:, 2] * tot[:, 2])
         mass_eff = hurt.alive_mass if (hurt is not None and hurt.detached_parts) else self._mass_kg
         took = tot_mag / max(1e-6, mass_eff)
         np.maximum(self._dv_tick, took, out=self._dv_tick)
@@ -981,13 +1053,17 @@ class RangeWorld:
         surface vertex, in float32 (the solver's own precision).
         """
         x_ref = np.asarray(spos[0], dtype=np.float64)
-        rel = (np.asarray(spos, dtype=np.float64) - x_ref[None, :]).astype(np.float32)
-        P = np.take(rel.reshape(-1), self._idx9).reshape(-1, 3, 3)  # (T, 3, 3)
-        p0 = P[:, 0]
-        e1 = P[:, 1] - p0
-        e2 = P[:, 2] - p0
-        c = np.cross(e1, e2)
-        c *= np.float32(0.5)  # outward vector area
+        if abs(float(x_ref[0])) < 64.0 and spos.dtype == np.float32:
+            rel = spos - spos[0:1]
+        else:
+            rel = (np.asarray(spos, dtype=np.float64) - x_ref[None, :]).astype(np.float32)
+        p0 = rel[self._t0]
+        e1 = rel[self._t1] - p0
+        e2 = rel[self._t2] - p0
+        c = np.empty_like(e1)
+        c[:, 0] = (e1[:, 1] * e2[:, 2] - e1[:, 2] * e2[:, 1]) * np.float32(0.5)
+        c[:, 1] = (e1[:, 2] * e2[:, 0] - e1[:, 0] * e2[:, 2]) * np.float32(0.5)
+        c[:, 2] = (e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]) * np.float32(0.5)
         if tri_mask is not None:
             c[~tri_mask] = np.float32(0.0)
         v = self._A_tri @ self.cluster_vel(vel)  # (T, 3) face velocity
@@ -995,11 +1071,27 @@ class RangeWorld:
         if self.objects:
             wind = self.wind_at(cent.astype(np.float64) + x_ref[None, :])
             if wind is not None:
+                if self.limp:
+                    # A limp, knocked-out body cannot brace a canopy or drive its wings: it drapes
+                    # lengthwise in an updraft (effective upward catch well below weight) and spills
+                    # off-axis under radial shear, so it tumbles and sinks through the fan to the ground.
+                    wy = wind[:, 1]
+                    up = wy > 1.0
+                    if np.any(up):
+                        wind = wind.copy()
+                        wind[up, 1] = np.minimum(wy[up] * 0.30, 16.0)
+                        for o in self.objects.values():
+                            if o.kind == "fan":
+                                dx_c = float(self._com[0]) - o.x
+                                rad = float((o.params or {}).get("radius", FAN["radius"]))
+                                if abs(dx_c) < rad:
+                                    spill_dir = 1.0 if dx_c >= 0.0 else -1.0
+                                    wind[up, 0] += spill_dir * 4.5
                 v = v - wind.astype(np.float32)
-        cv = np.einsum("ij,ij->i", c, v)
+        cv = c[:, 0] * v[:, 0] + c[:, 1] * v[:, 1] + c[:, 2] * v[:, 2]
         np.maximum(cv, 0.0, out=cv)
-        vmag = np.sqrt(np.einsum("ij,ij->i", v, v))
-        cmag = np.sqrt(np.einsum("ij,ij->i", c, c))
+        vmag = np.sqrt(v[:, 0] * v[:, 0] + v[:, 1] * v[:, 1] + v[:, 2] * v[:, 2])
+        cmag = np.sqrt(c[:, 0] * c[:, 0] + c[:, 1] * c[:, 1] + c[:, 2] * c[:, 2])
         np.maximum(cmag, np.float32(1e-12), out=cmag)
         # Relative velocity of the body as a whole (area-weighted mean of the faces)
         vb = (cmag @ v).astype(np.float64) / max(1e-12, float(cmag.sum()))
@@ -1028,15 +1120,23 @@ class RangeWorld:
         wi = np.nonzero(cv > 0.0)[0]
         if len(wi) == 0:
             return out
-        a = np.array([1.0, 0.0, 0.0]) if abs(u[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
-        b1 = np.cross(u, a)
-        b1 /= np.linalg.norm(b1)
-        b2 = np.cross(u, b1)
-        basis = np.stack([b1, b2, u], axis=1).astype(np.float32)  # (3, 3)
+        ux, uy, uz = float(u[0]), float(u[1]), float(u[2])
+        if abs(ux) < 0.9:
+            b1x, b1y, b1z = 0.0, uz, -uy
+        else:
+            b1x, b1y, b1z = -uz, 0.0, ux
+        b1n = math.sqrt(b1x * b1x + b1y * b1y + b1z * b1z) or 1.0
+        b1x /= b1n
+        b1y /= b1n
+        b1z /= b1n
+        b2x = uy * b1z - uz * b1y
+        b2y = uz * b1x - ux * b1z
+        b2z = ux * b1y - uy * b1x
+        basis = np.array([[b1x, b2x, ux], [b1y, b2y, uy], [b1z, b2z, uz]], dtype=np.float32)  # (3, 3)
         q = cent[wi] @ basis  # (k, 3): plane coordinates and depth (larger = farther upstream)
         inv = np.float32(1.0 / SHADOW_CELL_M)
-        i1 = ((q[:, 0] - q[:, 0].min()) * inv).astype(np.int64)
-        i2 = ((q[:, 1] - q[:, 1].min()) * inv).astype(np.int64)
+        i1 = ((q[:, 0] - q[:, 0].min()) * inv).astype(np.int32)
+        i2 = ((q[:, 1] - q[:, 1].min()) * inv).astype(np.int32)
         key = i1 * (int(i2.max()) + 1) + i2
         dmax = np.full(int(key.max()) + 1, -np.inf, dtype=np.float32)
         np.maximum.at(dmax, key, q[:, 2])
@@ -1060,12 +1160,14 @@ class RangeWorld:
                 self.tuck = 0.0
         self._steer_active = False
         self.last_split = 1
+        self._split_clear_subs = 0
         if not self.on or not tb._bodies or dt_tick <= 0.0:
             self._air_active = False
             self._air_fresh = False
             return
         self.bind_asset(asset)
         body = tb._bodies[0]
+        self._preset = int(body.preset)
         hurt = body.hurt
         # Centre and its velocity, summed relative to one vertex (exact far from the origin)
         if hurt is not None and hurt.detached_parts:
@@ -1169,28 +1271,39 @@ class RangeWorld:
         rf.compute_glide_steer(self, body, asset, dt_tick, RHO_AIR, STEER_MIN_SPEED, _rotvec)
 
     def _compute_dart(self, body: Any, asset: Any, dt_tick: float) -> None:
-        pos = body.pos.astype(np.float64)
-        r = pos - self._com[None, :]
-        m = np.asarray(asset.vert_mass, dtype=np.float64)
-        vrel = body.vel.astype(np.float64) - self._vcom[None, :]
-        L = (m[:, None] * np.cross(r, vrel)).sum(axis=0)
-        inertia = float(np.dot(m, np.einsum("ij,ij->i", r, r))) * (2.0 / 3.0) + 1e-4
-        omega = L / inertia
         wind = self.wind_at(self._com[None, :])
         va = self._vcom - (wind[0] if wind is not None else 0.0)
         sp = float(np.linalg.norm(va))
         if sp < STEER_MIN_SPEED:
             return
+        r = body.pos.astype(np.float64) - self._com[None, :]
+        m = self._vmass64 if self._vmass64 is not None else np.asarray(asset.vert_mass, dtype=np.float64)
+        vrel = body.vel.astype(np.float64) - self._vcom[None, :]
+        rx, ry, rz = r[:, 0], r[:, 1], r[:, 2]
+        vx, vy, vz = vrel[:, 0], vrel[:, 1], vrel[:, 2]
+        L = np.array(
+            [
+                float(np.dot(m, ry * vz - rz * vy)),
+                float(np.dot(m, rz * vx - rx * vz)),
+                float(np.dot(m, rx * vy - ry * vx)),
+            ],
+            dtype=np.float64,
+        )
+        inertia = float(np.dot(m, rx * rx + ry * ry + rz * rz)) * (2.0 / 3.0) + 1e-4
+        omega = L / inertia
         u = va / sp
         head = np.asarray(body.core_rot, dtype=np.float64)[:, 1]
-        axis = np.cross(head, u)
-        sn = float(np.linalg.norm(axis))
-        cs = float(head @ u)
+        hx, hy, hz = float(head[0]), float(head[1]), float(head[2])
+        ux, uy, uz = float(u[0]), float(u[1]), float(u[2])
+        ax, ay, az = hy * uz - hz * uy, hz * ux - hx * uz, hx * uy - hy * ux
+        sn = math.sqrt(ax * ax + ay * ay + az * az)
+        cs = hx * ux + hy * uy + hz * uz
         ang = math.atan2(sn, cs)
         if sn < 1e-6:
             theta = np.zeros(3) if cs > 0.0 else np.array([0.0, 0.0, math.pi])
         else:
-            theta = axis / sn * ang
+            s_inv = ang / sn
+            theta = np.array([ax * s_inv, ay * s_inv, az * s_inv], dtype=np.float64)
         # Damp only the turn of the head axis (the roll about the flight path stays free)
         omega_t = omega - float(omega @ head) * head
         tau = inertia * (STEER_OMEGA * STEER_OMEGA * theta - 2.0 * STEER_OMEGA * omega_t)
@@ -1202,7 +1315,9 @@ class RangeWorld:
         self.air.steer_nm = float(np.linalg.norm(tau))
         n_sub = max(1, int(round(dt_tick / (1.0 / 300.0))))
         d_omega = tau / inertia * (dt_tick / n_sub)
-        self._steer_dv = np.cross(np.broadcast_to(d_omega, r.shape), r).astype(np.float32)
+        ox, oy, oz = float(d_omega[0]), float(d_omega[1]), float(d_omega[2])
+        skew_T = np.array([[0.0, oz, -oy], [-oz, 0.0, ox], [oy, -ox, 0.0]], dtype=np.float32)
+        self._steer_dv = r.astype(np.float32) @ skew_T
         self._steer_active = True
 
     # ------------------------------------------------------------------
@@ -1295,22 +1410,28 @@ class RangeWorld:
         cm = asset.cluster_mass
         R1 = body.core_rot
         c1 = c_goal[1]
-        rest = asset.cluster_rest_centers
-        dc = np.zeros((n_p, 3), dtype=np.float32)
+        dc = self._pose_dc
+        if dc is None or dc.shape != (n_p, 3):
+            dc = np.zeros((n_p, 3), dtype=np.float32)
+            self._pose_dc = dc
+        else:
+            dc.fill(np.float32(0.0))
         if self.spread > 1e-3:
-            for k, tgt_b in SPREAD_TARGETS.items():
-                off = np.asarray(tgt_b, dtype=np.float32) - rest[1]
-                tgt = c1 + R1 @ off
-                dc[k] += (tgt - c_goal[k]) * np.float32(SPREAD_GAIN[k] * self.spread)
+            sp32 = np.float32(self.spread)
+            tgt = c1[None, :] + self._spread_off @ R1.T
+            dc[self._spread_idx] += (tgt - c_goal[self._spread_idx]) * (self._spread_gain * sp32)
         if self.tuck > 1e-3 and R is not None and params is not None:
             s = np.float32(self.tuck)
             bp = asset.bone_p
             bc = asset.bone_c
             v_cur = centers[bc] - centers[bp]
-            l_cur = np.maximum(np.float32(1e-4), np.sqrt(np.einsum("ij,ij->i", v_cur, v_cur)))
+            l_cur = np.maximum(
+                np.float32(1e-4),
+                np.sqrt(v_cur[:, 0] * v_cur[:, 0] + v_cur[:, 1] * v_cur[:, 1] + v_cur[:, 2] * v_cur[:, 2]),
+            )
             d_len = v_cur * (asset.bone_l_rest * np.float32(-TUCK_FLEX) * s / l_cur)[:, None]
             r_mid = np.float32(0.5) * (R[bp] + R[bc])
-            d_ang = np.einsum("bij,bj->bi", r_mid, asset.bone_d_rest) - v_cur
+            d_ang = (r_mid @ asset.bone_d_rest[:, :, None])[:, :, 0] - v_cur
             corr = d_len * np.float32(params["joint_len"]) - d_ang * np.float32(params["joint_ang"] * 0.85) * s
             dc += asset.bone_scatter @ corr
         hurt = body.hurt
@@ -1322,7 +1443,7 @@ class RangeWorld:
         if colw is None:
             colw = cm
         dc -= ((colw @ dc) / float(colw.sum()))[None, :]
-        dn = np.linalg.norm(dc, axis=1)
+        dn = np.sqrt(dc[:, 0] * dc[:, 0] + dc[:, 1] * dc[:, 1] + dc[:, 2] * dc[:, 2])
         over = dn > POSE_MAX_OFFSET_M
         if np.any(over):
             dc[over] *= (np.float32(POSE_MAX_OFFSET_M) / dn[over])[:, None]
@@ -1373,8 +1494,16 @@ class RangeWorld:
             support = support or sup
             for pc in met_now:
                 self._goal_met_now(pc)
+            if self.slabs.slabs:
+                cp_s, sup_s = self.slabs.collide_body(
+                    tb, body, asset, pos, vel, dt, impact_acc, up_vec
+                )
+                pairs += cp_s
+                support = support or sup_s
         b = BOUNCER
         y0 = float(self.room_min[1])
+        cx_com = float(com[0])
+        cy_com = float(com[1])
         for o in self.objects.values():
             if o.kind != "bouncer":
                 continue
@@ -1382,9 +1511,12 @@ class RangeWorld:
             half_x = float(p["half_x"]) if p and "half_x" in p else b["half_x"]
             half_z = float(p["half_z"]) if p and "half_z" in p else b["half_z"]
             top = y0 + (float(p["top"]) if p and "top" in p else b["top"])
+            x0, x1 = o.x - half_x, o.x + half_x
+            # O(1) AABB cull skips all 3004-vert masks whenever Boop is airborne or away from this bouncer
+            if cy_com - 1.15 > top or cx_com + 1.15 < x0 or cx_com - 1.15 > x1:
+                continue
             restit = float(p["restitution"]) if p and "restitution" in p else b["restitution"]
             slip_keep = float(p["slip_keep"]) if p and "slip_keep" in p else b["slip_keep"]
-            x0, x1 = o.x - half_x, o.x + half_x
             z0, z1 = o.z - half_z, o.z + half_z
             px = pos[:, 0]
             cand = np.nonzero((px > x0) & (px < x1))[0]
@@ -1506,40 +1638,94 @@ class RangeWorld:
         self.scene_dirty = True
         key = f"{self.level_row()['key']}/{pc.key}"
         self.best_goal[key] = max(self.best_goal.get(key, 0.0), pc.best_n)
+        if pc.kind == "barrier" and pc.broken and pc.broken_pc is not None:
+            self.slabs.spawn_from_barrier(
+                pc.broken_pc,
+                pc.j_transfer,
+                pc.hit_at,
+                (float(self._com[0]), float(self._com[1]), float(self._com[2])),
+                (float(self._vcom[0]), float(self._vcom[1]), float(self._vcom[2])),
+            )
         self._event(RANGE_EV_HIT, run.run_id, self._com, np.array([float(pc.pid), 1.0, pc.best_n]), pc.best_n / max(1.0, pc.need_n))
 
     def substep_split(self, body: Any, dt: float) -> int:
         """Smaller substeps for a fast body near a surface (Range only).
 
         Near the rig's pieces (thin capsules) no vertex moves more than SPLIT_STEP_M in one substep,
-        so none passes through a piece. Near the room's planes (half spaces) only above SPLIT_FROM_MPS.
+        so none passes through a piece. Near the room's planes (half spaces) only above SPLIT_FROM_MPS
+        and only when the body actually closes on that plane within two ticks of travel.
+        During violent post-launch/post-impact elastic ring-out (strain_energy > 25 J), keeps a
+        3x split for ~0.2 s so launch decompression rings out identically to main.
         """
         if not self.on or body.body_id != 0:
             return 1
-        sp2 = np.einsum("ij,ij->i", body.vel, body.vel)
-        vmax = math.sqrt(float(sp2.max()))
+        ring_thr = 8.0 if (self.course or self.spread > 0.05) else 12.0
+        in_ringout = (
+            self._piston is None
+            and self.run is not None
+            and self.run.time_s < 0.55
+            and body.strain_energy > ring_thr
+        )
+        if self._piston is None and (not in_ringout) and self._split_clear_subs > 0:
+            self._split_clear_subs -= 1
+            return 1
+        vel = body.vel
+        v_axis_max = max(float(vel.max()), -float(vel.min()))
+        if self._piston is None and (not in_ringout) and v_axis_max * 1.7321 * dt <= SPLIT_STEP_M:
+            return 1
+        vx = vel[:, 0]
+        vy = vel[:, 1]
+        vz = vel[:, 2]
+        vmax = math.sqrt(float((vx * vx + vy * vy + vz * vz).max()))
         if self._piston is not None:
             vmax = max(vmax, float(self._piston["v_end"]))
-        if vmax * dt <= SPLIT_STEP_M:
+        if (not in_ringout) and vmax * dt <= SPLIT_STEP_M:
             return 1
-        reach = vmax * dt * 5.0 * 2.0 + 0.05  # two ticks of travel
-        lo = body.pos.min(axis=0)
-        hi = body.pos.max(axis=0)
-        near = self._piston is not None or self.pieces.near_body(body.pos, body.vel, dt * 10.0)
-        if not near and vmax >= SPLIT_FROM_MPS:
-            near = float(lo[1]) - float(self.room_min[1]) < reach or float(lo[0]) - float(self.room_min[0]) < reach
-            if not near:
-                near = float(lo[2]) - float(self.room_min[2]) < reach or float(self.room_max[2]) - float(hi[2]) < reach
+        # During post-launch elastic ring-out (time_s < 0.55 s while strain > 12 J), keep main's
+        # exact substep split so launch crush & release spin match main identically, then switch
+        # cleanly to fast open-sky flight once strain rings down.
+        if in_ringout:
+            self._split_clear_subs = 0
+            n_hi = max(1, min(SPLIT_MAX, int(math.ceil(vmax * dt / SPLIT_STEP_M))))
+            self.last_split = max(self.last_split, n_hi)
+            self.max_split = max(self.max_split, n_hi)
+            return n_hi
+        dt_reach = dt * 10.0  # two ticks of travel
+        pos = body.pos
+        near = self._piston is not None or self.pieces.near_body(pos, vel, dt_reach)
         if not near:
-            for o in self.objects.values():
-                if o.kind == "bouncer":
-                    p = o.params
-                    hx = float(p["half_x"]) if p and "half_x" in p else BOUNCER["half_x"]
-                    tp = float(self.room_min[1]) + (float(p["top"]) if p and "top" in p else BOUNCER["top"])
-                    if float(lo[1]) < tp + reach and (float(lo[0]) < o.x + hx + reach and float(hi[0]) > o.x - hx - reach):
-                        near = True
-                        break
+            lo = pos.min(axis=0)
+            hi = pos.max(axis=0)
+            vy_down = max(0.0, -float(vy.min()))
+            if vmax >= SPLIT_FROM_MPS:
+                # Directional plane reach: a high-speed X flight in open sky must not trigger
+                # phantom Z-wall or floor splits when velocity toward those walls is near zero.
+                vx_left = max(0.0, -float(vx.min()))
+                vz_lo = max(0.0, -float(vz.min()))
+                vz_hi = max(0.0, float(vz.max()))
+                near = (
+                    (float(lo[1]) - float(self.room_min[1]) < vy_down * dt_reach + 0.06)
+                    or (float(lo[0]) - float(self.room_min[0]) < vx_left * dt_reach + 0.06)
+                    or (float(lo[2]) - float(self.room_min[2]) < vz_lo * dt_reach + 0.05)
+                    or (float(self.room_max[2]) - float(hi[2]) < vz_hi * dt_reach + 0.05)
+                )
+            if not near and self.objects:
+                reach_x = vmax * dt_reach + 0.05
+                reach_y = vy_down * dt_reach + 0.08
+                lo_x, hi_x, lo_y = float(lo[0]), float(hi[0]), float(lo[1])
+                y0 = float(self.room_min[1])
+                for o in self.objects.values():
+                    if o.kind == "bouncer":
+                        p = o.params
+                        hx = float(p["half_x"]) if p and "half_x" in p else BOUNCER["half_x"]
+                        tp = y0 + (float(p["top"]) if p and "top" in p else BOUNCER["top"])
+                        if lo_y < tp + reach_y and lo_x < o.x + hx + reach_x and hi_x > o.x - hx - reach_x:
+                            near = True
+                            break
         if not near:
+            # Confirmed > 2 full ticks (10 substeps) clear of all pieces, planes, and bouncers:
+            # safe to skip redundant checks for the remaining substeps of this 5-substep tick.
+            self._split_clear_subs = 4
             return 1
         n = int(math.ceil(vmax * dt / SPLIT_STEP_M))
         n = max(1, min(SPLIT_MAX, n))
@@ -1584,6 +1770,8 @@ class RangeWorld:
         grounded = touching or float(com[1]) - float(self.room_min[1]) < rest_low
         run = self.run
         ended = self.pieces.end_tick(self._t_sub)
+        if self.pieces.take_damaged():
+            self.scene_dirty = True
         if self.phase != "flight" or run is None:
             self._touch_prev = touching
             return
@@ -1617,6 +1805,10 @@ class RangeWorld:
             run.rest_s += dt_tick
         else:
             run.rest_s = 0.0
+        if speed < STILL_SPEED_MPS:
+            run.still_s += dt_tick
+        else:
+            run.still_s = 0.0
         if is_long and run.goal_met and not run.gave and grounded and speed < rf.LONG_CLEAR_SPEED_MPS:
             run.clear_rest_s += dt_tick
         else:
@@ -1634,11 +1826,11 @@ class RangeWorld:
         out = (not endless) and (float(com[0]) > self.rig_origin()[0] + float(size[0]) + OUT_OF_RIG_M)
         if run.fail_s >= 0.0:
             run.fail_s += dt_tick
-        if run.fail_s >= fail_end_s or (run.fail_s >= 0.0 and run.rest_s >= rest_hold):
+        if run.fail_s >= fail_end_s or (run.fail_s >= 0.0 and (run.rest_s >= rest_hold or run.still_s >= STILL_END_S)):
             self._finish_run("gave", com, vcom)
         elif run.launching:
             return
-        elif run.rest_s >= rest_hold or run.clear_rest_s >= rf.LONG_CLEAR_HOLD_S or stalled:
+        elif run.rest_s >= rest_hold or run.still_s >= STILL_END_S or run.clear_rest_s >= rf.LONG_CLEAR_HOLD_S or stalled:
             self._finish_run("rest", com, vcom)
         elif out:
             self._finish_run("out", com, vcom)
@@ -1661,8 +1853,10 @@ class RangeWorld:
     def _body_tick(self, body: Any, run: RunState, com: np.ndarray) -> None:
         """The crush and the tear of each part against its limits: a knock-out or a pop above them."""
         self._strain_tick(body)
+        preset = int(body.preset)
+        self._preset = preset
         lim = self.limits()
-        tlim = self.tear_limits()
+        tlim = self.tear_limits(preset)
         crush = self.part_crush
         tear = self.part_tear
         c_share = crush / np.maximum(1e-6, lim)
@@ -1676,6 +1870,8 @@ class RangeWorld:
         if in_launch:
             run.launch_crush = max(run.launch_crush, float(max(c_share[1], c_share[2])))
             run.launch_crush_jkg = max(run.launch_crush_jkg, float(max(crush[1], crush[2])))
+        # Snapshot ko before iterating parts so simultaneous same-tick limb tears are never masked by loop index order
+        ko_prev = run.ko
         for i in range(len(rl.PARTS)):
             if i in run.gave:
                 continue
@@ -1695,13 +1891,13 @@ class RangeWorld:
             f_share = 0.0
             if not (crushed or torn) and (not in_launch) and self._piston is None and i in rh.LIMB_PARTS:
                 f_hit, f_tear, f_share = rh.eval_flight_limb_impact(
-                    i, self.part_local_dv, self.gear(rl.PARTS[i])
+                    i, self.part_local_dv, self.gear(rl.PARTS[i]), preset=preset
                 )
             if not (crushed or torn or f_hit):
                 continue
             core = rl.PARTS[i] in rl.CORE_PARTS
-            if (not core) and run.ko and (not f_hit):
-                # Once knocked out, limp joint softening should not trigger secondary stretch/elastic limb failures
+            if (not core) and ko_prev and (not f_hit):
+                # Once already knocked out on an earlier tick, limp softening should not trigger secondary stretch fails
                 continue
             if core:
                 is_detach = False
@@ -1724,6 +1920,7 @@ class RangeWorld:
             run.gave_how[i] = how
             run.gave_share[i] = share_val
             run.gave_when[i] = "launch" if in_launch else "flight"
+            run.gave_t[i] = float(run.time_s)
             if run.fail_s < 0.0:
                 run.fail_s = 0.0
             if core and not run.ko:
@@ -1764,6 +1961,7 @@ class RangeWorld:
         self.run.top_speed_mps = float(np.linalg.norm(vcom))
         self._vcom_prev = np.asarray(vcom, dtype=np.float64).copy()
         self.pieces.reset()
+        self.slabs.reset()
         self._reset_loads()
         self.limp = False
         self.phase = "flight"
@@ -1775,11 +1973,27 @@ class RangeWorld:
         """(result, part, why, piece): clear | weak | ko | pop, the part that gave out, why (one short
         key), and the key of the goal piece that the card names."""
         if run.gave:
-            core = [i for i in run.gave if rl.PARTS[i] in rl.CORE_PARTS]
-            first = core[0] if core else run.gave[0]
+            # Report the chronological primary failure wave so a later secondary wall hit
+            # never masks a launch tear (e.g. missing kneepads or soft-material arm tear).
+            t0 = min(run.gave_t.get(i, 0.0) for i in run.gave)
+            wave = [i for i in run.gave if run.gave_t.get(i, 0.0) <= t0 + 1e-6]
+            core = [i for i in wave if rl.PARTS[i] in rl.CORE_PARTS]
+            limbs = [i for i in wave if i not in core]
+            stretch_tears = [
+                i for i in limbs
+                if run.gave_how.get(i) == "tear" and float(run.tear_share[i]) > 1.0
+            ]
+            best_core_sh = max((run.gave_share.get(i, 0.0) for i in core), default=0.0)
+            best_tear = max(stretch_tears, key=lambda i: run.gave_share.get(i, 0.0)) if stretch_tears else None
+            if core and (best_tear is None or run.gave_share.get(best_tear, 0.0) <= best_core_sh):
+                first = core[0]
+                kind = "ko"
+            else:
+                first = best_tear if best_tear is not None else max(limbs, key=lambda i: run.gave_share.get(i, 0.0))
+                kind = "pop"
             how = run.gave_how.get(first, "crush")
             when = run.gave_when.get(first, "flight")
-            return ("ko" if core else "pop"), rl.PARTS[first], (f"{how}_launch" if when == "launch" else how), ""
+            return kind, rl.PARTS[first], (f"{how}_launch" if when == "launch" else how), ""
         if run.goal_met:
             return "clear", "", "", ""
         if self.level_row().get("mode") == "field":
@@ -2030,6 +2244,7 @@ class RangeWorld:
             "kit": self.kit_json(),
             "broken": [g.key for g in self.pieces.goals() if g.broken],
             "met": [g.key for g in self.pieces.goals() if g.met],
+            "damage": self.pieces.damage_json(),
             "best_goal": {k: round(v, 1) for k, v in self.best_goal.items()},
             "wallet": self.wallet.payload(),
         }
@@ -2325,7 +2540,7 @@ class RangeWorld:
             and abs(ang - self._seat_ang) < 2.0
             and abs(pull - self._seat_pull) < 0.04
         )
-        self._build_level()
+        self._ensure_level_fresh()
         body = self._fresh_body(tb, seat=False)
         # One-motion release: the launch starts from the exact same stateless soft-body seat shape
         # that step_seat() drew while aiming (zero swap, 0.000 m / 0.000 deg hand-off, bit-repeatable).
@@ -2360,6 +2575,8 @@ class RangeWorld:
         self.run.pull = pull
         self.run.angle_deg = ang
         self.run.launch_mps = speed
+        if bool(args.get("hold", False)):
+            self.hold = True
         return (
             True,
             None,
@@ -2394,6 +2611,9 @@ class RangeWorld:
                 self.spread = 0.0
                 self.tuck = 0.0
                 self.limp = False
+                self._piston = None
+                self.slabs.reset()
+                self._built_level_key = None
                 if self.free_kit:
                     self.course = ""
                     self.free_kit = False
@@ -2583,7 +2803,9 @@ class RangeWorld:
             self.spread = 0.0
             self.tuck = 0.0
             self.limp = False
-            self._build_level()
+            self._piston = None
+            self.slabs.reset()
+            self._ensure_level_fresh()
             self.scene_dirty = True
             return True, None, {"phase": "room", "level": self.level_idx}, True
         if cmd == "range_place":

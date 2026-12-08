@@ -2190,10 +2190,12 @@ function goalWord(key) {
 
 /**
  * One plain line for the run card: the result, or the cause of the failure.
- * ``run``: SCENE.range.last_run. ``kit``: SCENE.range.wallet.kit (the gear that the player owns:
- * the advice names a better tier, or only "Pull less." at the top).
+ * ``run``: SCENE.range.last_run. ``kit``: SCENE.range.wallet.kit.
+ * ``worn``: actual worn tiers (SCENE.range.kit.tiers) so free-kit courses never recommend gear
+ * Boop already wears; ``isCourse``: true on long glide courses (flight impact with top gear
+ * advises flaring before impact rather than buying gear).
  */
-export function causeLine(run, kit = null) {
+export function causeLine(run, kit = null, worn = null, isCourse = false) {
   if (!run) return "";
   const why = String(run.why || "");
   if (run.result === "clear") {
@@ -2204,13 +2206,22 @@ export function causeLine(run, kit = null) {
   }
   if (run.result === "ko" || run.result === "pop") {
     // Too hard. The picture shows what broke, where and why (range_look/hurt.js): the card names
-    // none of it. It says only what to do: pull less, or the gear for that part.
+    // none of it. It says only what to do, grounded in what truly hurt him and what he actually wears.
     const key = PART_GEAR[run.part];
     const row = key && Array.isArray(kit) ? kit.find((k) => k?.key === key) : null;
-    const level = Number(row?.level) || 0;
-    const more = !row || !(Number(row.level) >= Number(row.top));
-    const fix = key && more ? `Pull less, or wear ${GEAR_WORDS[key][level > 0 ? 1 : 0]}.` : "Pull less.";
-    return fix;
+    const hasWorn = Boolean(worn && key && Number.isFinite(Number(worn[key])));
+    const level = hasWorn ? Number(worn[key]) : Number(row?.level) || 0;
+    const top = Number(row?.top) || 2;
+    const more = hasWorn ? level < top : !row || !(Number(row.level) >= Number(row.top));
+    if (isCourse && key && more) {
+      return why.endsWith("_launch")
+        ? "Pull less, or pick more armor in the Loadout."
+        : "Flare before impact, or pick more armor in the Loadout.";
+    }
+    if (key && more) return `Pull less, or wear ${GEAR_WORDS[key][level > 0 ? 1 : 0]}.`;
+    if (isCourse && !why.endsWith("_launch")) return "Flare before impact, or pull less.";
+    if (!isCourse && why === "crush") return "Aim cleaner, or pull less.";
+    return "Pull less.";
   }
   const goals = run.goals || [];
   const next = goals.find((g) => !g.met) || goals[goals.length - 1];
@@ -2289,10 +2300,10 @@ export function dollars(cents) {
  *   pay lines of the run); moneyCents: the wallet; levelIdx and levelsOpen from SCENE.range.
  * Returns {tone, line, payCents, buys: [{key, label, price, ok}], next: bool, primary}.
  */
-export function cardModel({ run, eco, last, moneyCents, levelIdx, levelsOpen, levelCount, materialsOpen = false }) {
+export function cardModel({ run, eco, last, moneyCents, levelIdx, levelsOpen, levelCount, materialsOpen = false, worn = null, isCourse = false }) {
   const tone = run?.result || "weak";
   const lastStage = levelCount > 0 && levelIdx === levelCount - 1;
-  let line = tone === "clear" && lastStage ? "All six stages cleared! Boop broke through and stayed whole." : causeLine(run, eco?.kit);
+  let line = tone === "clear" && lastStage ? "All six stages cleared! Boop broke through and stayed whole." : causeLine(run, eco?.kit, worn, isCourse);
   // No kit answers a tear (Jelly tears its arms on the Big Wall): the material does
   if (materialsOpen && (tone === "pop" || tone === "ko") && String(run?.why || "").startsWith("tear")) {
     line += " A firmer material holds together.";

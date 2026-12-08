@@ -112,6 +112,7 @@ export class ClientState {
     this.interpProps = [];
     this.interpMarkers = [];
     this.interpDetachedLimbs = [];
+    this.interpSlabs = [];
     /** @type {Map<string, Float32Array>} */
     this._detachedBufs = new Map();
 
@@ -558,6 +559,39 @@ export class ClientState {
       }
     }
 
+    // Real physical Range barrier slabs (matched by id, slerp quat + lerp pos/fold)
+    this.interpSlabs.length = 0;
+    if (curr.slabs && curr.slabs.length > 0) {
+      const prevSlabMap =
+        prev && prev.slabs && prev.slabs.length > 0
+          ? new Map(prev.slabs.map((s) => [s.id, s]))
+          : null;
+      for (const s1 of curr.slabs) {
+        const s0 = prevSlabMap ? prevSlabMap.get(s1.id) : null;
+        if (!s0 || alpha >= 0.999) {
+          this.interpSlabs.push(s1);
+        } else {
+          const inv = 1.0 - alpha;
+          const q = [0, 0, 0, 1];
+          slerpQuat(s0.quat, s1.quat, alpha, q);
+          this.interpSlabs.push({
+            id: s1.id,
+            mat_id: s1.mat_id,
+            mat: s1.mat,
+            flags: s1.flags,
+            pos: [
+              s0.pos[0] * inv + s1.pos[0] * alpha,
+              s0.pos[1] * inv + s1.pos[1] * alpha,
+              s0.pos[2] * inv + s1.pos[2] * alpha,
+            ],
+            half: s1.half,
+            quat: q,
+            fold_rad: s0.fold_rad * inv + s1.fold_rad * alpha,
+          });
+        }
+      }
+    }
+
     this.drawnFrame = curr.frame;
 
     // Resolve latency probe entries drawn with curr as interpolation end (weight > 0)
@@ -594,6 +628,7 @@ export class ClientState {
       props: this.interpProps,
       markers: this.interpMarkers,
       detachedLimbs: this.interpDetachedLimbs,
+      slabs: this.interpSlabs,
       gravity: curr.gravity,
       frameMs: curr.frame_ms,
       timeScale: curr.time_scale,

@@ -32,6 +32,7 @@ from typing import Any, Callable
 
 import numpy as np
 
+from . import range_hit as rhit
 from . import room_build as rbm
 from .protocol import plane_party
 from .room_build import PIECE_PLANE_BASE, PieceSpace, register_kind
@@ -91,6 +92,13 @@ class Goal:
     t_met: float = -1.0
     ring: deque = field(default_factory=deque)  # (time, impulse) of each substep with a contact
     j_win: float = 0.0
+    damage_share: float = 0.0  # near-miss crack severity (>= CRACK_MIN_SHARE, < 1.0)
+    damage_t: float = 0.0  # local position along barrier segment where hit struck (m)
+    damage_side: float = -1.0  # normal side Boop struck from
+    hit_at: tuple[float, float, float] | None = None
+    j_transfer: float = 0.0  # exact normal impulse transferred to spawned slabs at break (N s)
+    broken_pc: Any = None
+    damaged_now: bool = False
 
     def reset(self) -> None:
         self.met = False
@@ -102,6 +110,13 @@ class Goal:
         self.t_met = -1.0
         self.ring.clear()
         self.j_win = 0.0
+        self.damage_share = 0.0
+        self.damage_t = 0.0
+        self.damage_side = -1.0
+        self.hit_at = None
+        self.j_transfer = 0.0
+        self.broken_pc = None
+        self.damaged_now = False
 
 
 class RangeSpace(PieceSpace):
@@ -206,6 +221,28 @@ class RangeRig:
 
     def goals(self) -> list[Goal]:
         return [self._goals[k] for k in sorted(self._goals)]
+
+    def take_damaged(self) -> list[Goal]:
+        """Return and clear goals whose near-miss crack state increased since last tick."""
+        out: list[Goal] = []
+        for g in self._goals.values():
+            if g.damaged_now:
+                g.damaged_now = False
+                out.append(g)
+        return out
+
+    def damage_json(self) -> dict[str, dict[str, Any]]:
+        """Current near-miss barrier damage map keyed by barrier key (empty when intact or broken)."""
+        out: dict[str, dict[str, Any]] = {}
+        for g in self._goals.values():
+            if g.kind == "barrier" and not g.broken and g.damage_share >= rhit.CRACK_MIN_SHARE:
+                out[g.key] = {
+                    "pid": int(g.pid),
+                    "share": round(float(g.damage_share), 3),
+                    "t": round(float(g.damage_t), 3),
+                    "side": float(g.damage_side),
+                }
+        return out
 
     def to_json(self) -> list[dict[str, Any]]:
         """The pieces in rig coordinates, with the radius of the kind (the client draws the capsule)."""
@@ -322,19 +359,46 @@ class RangeRig:
             g.j_win -= g.ring.popleft()[1]
         force = g.j_win / BREAK_TAU_S
         g.best_n = max(g.best_n, force)
+        if g.kind == "barrier" and force < g.need_n:
+            share = force / max(1.0, g.need_n)
+            if share >= rhit.CRACK_MIN_SHARE and share > g.damage_share + 0.01:
+                com = asset.Wm_norm_T[-1] @ body.pos
+                t_hit = max(-pc.hl, min(pc.hl, (float(com[0]) - pc.x) * pc.ux + (float(com[1]) - pc.y) * pc.uy))
+                side_v = (float(com[0]) - pc.x) * pc.nx + (float(com[1]) - pc.y) * pc.ny
+                g.damage_share = min(0.99, float(share))
+                g.damage_t = float(t_hit)
+                g.damage_side = -1.0 if side_v >= 0.0 else 1.0
+                g.hit_at = (
+                    float(pc.x + t_hit * pc.ux),
+                    float(pc.y + t_hit * pc.uy),
+                    float(com[2]),
+                )
+                g.damaged_now = True
+            return
         if force < g.need_n:
             return
         g.met = True
         g.t_met = t
         if g.kind == "barrier":
             g.broken = True
+            com = asset.Wm_norm_T[-1] @ body.pos
+            t_hit = max(-pc.hl, min(pc.hl, (float(com[0]) - pc.x) * pc.ux + (float(com[1]) - pc.y) * pc.uy))
+            g.hit_at = (
+                float(pc.x + t_hit * pc.ux),
+                float(pc.y + t_hit * pc.uy),
+                float(com[2]),
+            )
+            g.broken_pc = pc
             slab_kg = float((pc.params or {}).get("slab_mass_kg", 0.0))
             if slab_kg > 0.0:
                 mass = float(asset.vert_mass.sum())
                 target_loss = min(g.j_win, slab_kg / (mass + slab_kg) * (g.j_win * 1.45))
-                self._give_back(body, asset, pc, max(0.0, g.j_win - target_loss))
+                excess = max(0.0, g.j_win - target_loss)
+                self._give_back(body, asset, pc, excess)
             else:
-                self._give_back(body, asset, pc, min(imp, g.j_win - g.need_n * BREAK_TAU_S))
+                excess = min(imp, max(0.0, g.j_win - g.need_n * BREAK_TAU_S))
+                self._give_back(body, asset, pc, excess)
+            g.j_transfer = max(0.0, float(g.j_win - excess))
             if self.space is not None:
                 self.space.set_enabled(g.pid, False)
         self._met_now.append(g)

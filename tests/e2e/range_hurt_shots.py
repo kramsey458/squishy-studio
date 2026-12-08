@@ -277,9 +277,10 @@ def run_capture(out_dir: Path, width: int, height: int) -> dict[str, Any]:
                 cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 96, "everyNthFrame": 1})
                 time.sleep(0.30)
 
-                page.evaluate("([p, a]) => window.__squishyRange.launch(p, a)", [sc["pull"], sc["angle"]])
-                if sc["hold"]:
-                    page.evaluate("() => window.__squishy.sendCommand({ cmd: 'range_hold', on: true })")
+                page.evaluate(
+                    "([p, a, h]) => window.__squishyRange.launch(p, a, Boolean(h))",
+                    [sc["pull"], sc["angle"], bool(sc["hold"])],
+                )
 
                 try:
                     page.wait_for_function(

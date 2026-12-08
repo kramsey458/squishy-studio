@@ -88,7 +88,10 @@ export const EVENT_TYPE = Object.freeze({
 /** SNAPSHOT trailing extension section IDs (additive, version 1). */
 export const EXT_ID = Object.freeze({
   DETACHED_LIMBS: 0x0101,
+  RANGE_SLABS: 0x0102,
 });
+
+export const SLAB_MAT = Object.freeze(["cardboard", "glass", "wood", "brick"]);
 
 /**
  * Reason bits of a `reward` event (EVENT_TYPE.REWARD): `ev.a` bits 0..15.
@@ -600,10 +603,12 @@ function decodeSnapshot(view, flags, opts) {
 
   const extensions = skipExtensions(view, off);
   let detached_limbs = null;
+  let slabs = null;
   for (let i = 0; i < extensions.length; i++) {
     if (extensions[i].id === EXT_ID.DETACHED_LIMBS) {
       detached_limbs = decodeDetachedLimbsExt(extensions[i].payload);
-      break;
+    } else if (extensions[i].id === EXT_ID.RANGE_SLABS) {
+      slabs = decodeRangeSlabsExt(extensions[i].payload);
     }
   }
   return {
@@ -628,6 +633,7 @@ function decodeSnapshot(view, flags, opts) {
     events,
     extensions,
     detached_limbs,
+    slabs,
   };
 }
 
@@ -672,6 +678,54 @@ export function decodeDetachedLimbsExt(payload) {
     }
     off += nBytes;
     out.push({ body, part, n_surf, seam_end, seam_axis, seam_radius, pos });
+  }
+  return out;
+}
+
+/**
+ * Decode an EXT_ID.RANGE_SLABS (0x0102) extension payload into real physical barrier slabs.
+ * @param {Uint8Array} payload
+ * @returns {Array<{id: number, mat_id: number, mat: string, flags: number, pos: number[], half: number[], quat: number[], fold_rad: number}>}
+ */
+export function decodeRangeSlabsExt(payload) {
+  if (!payload || payload.byteLength < 4) return [];
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  const nSlabs = view.getUint16(0, true);
+  let off = 4;
+  const out = [];
+  for (let i = 0; i < nSlabs; i++) {
+    if (off + 48 > payload.byteLength) break;
+    const id = view.getUint16(off, true);
+    const mat_id = view.getUint8(off + 2);
+    const flags = view.getUint8(off + 3);
+    const pos = [
+      view.getFloat32(off + 4, true),
+      view.getFloat32(off + 8, true),
+      view.getFloat32(off + 12, true),
+    ];
+    const half = [
+      view.getFloat32(off + 16, true),
+      view.getFloat32(off + 20, true),
+      view.getFloat32(off + 24, true),
+    ];
+    const quat = [
+      view.getFloat32(off + 28, true),
+      view.getFloat32(off + 32, true),
+      view.getFloat32(off + 36, true),
+      view.getFloat32(off + 40, true),
+    ];
+    const fold_rad = view.getFloat32(off + 44, true);
+    off += 48;
+    out.push({
+      id,
+      mat_id,
+      mat: SLAB_MAT[mat_id] || "brick",
+      flags,
+      pos,
+      half,
+      quat,
+      fold_rad,
+    });
   }
   return out;
 }

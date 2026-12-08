@@ -176,18 +176,26 @@ def compute_glide_steer(
     rotvec_fn: Any,
 ) -> None:
     """Airflow-trimmed glider righting reflex: cruise glide near apex + high-G flare in a dive."""
-    pos = body.pos.astype(np.float64)
-    r = pos - rw._com[None, :]
-    m = np.asarray(asset.vert_mass, dtype=np.float64)
-    vrel = body.vel.astype(np.float64) - rw._vcom[None, :]
-    L = (m[:, None] * np.cross(r, vrel)).sum(axis=0)
-    inertia = float(np.dot(m, np.einsum("ij,ij->i", r, r))) * (2.0 / 3.0) + 1e-4
-    omega = L / inertia
     wind = rw.wind_at(rw._com[None, :])
     va = rw._vcom - (wind[0] if wind is not None else 0.0)
     sp = float(np.linalg.norm(va))
     if sp < steer_min_speed:
         return
+    r = body.pos.astype(np.float64) - rw._com[None, :]
+    m = rw._vmass64 if rw._vmass64 is not None else np.asarray(asset.vert_mass, dtype=np.float64)
+    vrel = body.vel.astype(np.float64) - rw._vcom[None, :]
+    rx, ry, rz = r[:, 0], r[:, 1], r[:, 2]
+    vx, vy, vz = vrel[:, 0], vrel[:, 1], vrel[:, 2]
+    L = np.array(
+        [
+            float(np.dot(m, ry * vz - rz * vy)),
+            float(np.dot(m, rz * vx - rx * vz)),
+            float(np.dot(m, rx * vy - ry * vx)),
+        ],
+        dtype=np.float64,
+    )
+    inertia = float(np.dot(m, rx * rx + ry * ry + rz * rz)) * (2.0 / 3.0) + 1e-4
+    omega = L / inertia
     up = np.array([0.0, 1.0, 0.0])
     R = np.asarray(body.core_rot, dtype=np.float64)
     h = np.array([va[0], 0.0, va[2]])
@@ -204,7 +212,14 @@ def compute_glide_steer(
     pitch_tgt = max(math.radians(PITCH_MIN_DEG), min(math.radians(PITCH_MAX_DEG), pitch_tgt))
     e_head = math.cos(pitch_tgt) * h + math.sin(pitch_tgt) * up
     e_front = math.sin(pitch_tgt) * h - math.cos(pitch_tgt) * up
-    e_left = np.cross(e_head, e_front)
+    e_left = np.array(
+        [
+            e_head[1] * e_front[2] - e_head[2] * e_front[1],
+            e_head[2] * e_front[0] - e_head[0] * e_front[2],
+            e_head[0] * e_front[1] - e_head[1] * e_front[0],
+        ],
+        dtype=np.float64,
+    )
     R_t = np.stack([e_left, e_head, e_front], axis=1)
     theta = rotvec_fn(R_t @ R.T)
     w_nat = GLIDE_STEER_OMEGA
@@ -218,7 +233,9 @@ def compute_glide_steer(
     rw.air.steer_nm = float(np.linalg.norm(tau))
     n_sub = max(1, int(round(dt_tick / (1.0 / 300.0))))
     d_omega = tau / inertia * (dt_tick / n_sub)
-    rw._steer_dv = np.cross(np.broadcast_to(d_omega, r.shape), r).astype(np.float32)
+    ox, oy, oz = float(d_omega[0]), float(d_omega[1]), float(d_omega[2])
+    skew_T = np.array([[0.0, oz, -oy], [-oz, 0.0, ox], [oy, -ox, 0.0]], dtype=np.float32)
+    rw._steer_dv = r.astype(np.float32) @ skew_T
     rw._steer_active = True
 
 
@@ -348,12 +365,14 @@ LONG_COURSES: dict[str, dict[str, Any]] = {
             seg("plank", (-0.5, 0.0), (-0.5, 4.95), key="pier_post", mat="concrete", w=0.8),
             # Mid-viaduct stone pier right past the 62m updraft fan: you must ride the fan over it!
             seg("plank", (78.0, 0.0), (78.0, 17.5), key="mid_pier", mat="concrete", w=1.4),
-            seg("barrier", (120.0, 0.0), (120.0, 11.0), key="bricks", need_n=1800.0, mat="brick", slab_mass_kg=3.2),
-            seg("plank", (120.0, 11.2), (120.0, 24.0), key="cap", mat="concrete", w=0.3),
-            seg("plank", (136.0, 0.0), (136.0, 18.0), key="backstop", mat="concrete", w=0.4, side=-1),
+            seg("barrier", (120.0, 0.0), (120.0, 12.2), key="bricks", need_n=1450.0, mat="brick", slab_mass_kg=3.2),
+            seg("plank", (120.0, 12.4), (120.0, 24.0), key="cap", mat="concrete", w=0.3),
+            seg("foam", (119.8, -0.02), (143.5, -0.02), key="catch_pad", soft=0.32, mat="foam"),
+            seg("foam", (144.0, 0.0), (144.0, 18.0), key="foam", soft=0.75, mat="foam"),
+            seg("plank", (145.0, 0.0), (145.0, 18.0), key="backstop", mat="concrete", w=0.4, side=-1),
         ],
         "objects": [
-            {"kind": "fan", "x": 62.0, "z": 0.0, "radius": 5.5, "height": 26.0, "w0": 58.0},
+            {"kind": "fan", "x": 62.0, "z": 0.0, "radius": 5.5, "height": 26.0, "w0": 61.0},
         ],
         "landmarks": [
             # Tall brick viaduct archway in midground: rolls into the 10 m frame ~30 m before the bricks
