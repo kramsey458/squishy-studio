@@ -33,6 +33,9 @@ export const KIT_WORDS = Object.freeze({ button: "Loadout", title: "Loadout", bo
 /** The words of the long stages (plain). */
 export const LONG_WORDS = Object.freeze({ head: "Long stages", hint: "All gear is free here.", card: "Next: the long stages. All gear is free there." });
 
+/** The words of the replay control on the card (the key is V: range_mode.js). */
+export const REPLAY_WORDS = Object.freeze({ button: "Replay", key: "V", title: "See the last moments again, slow (key V)" });
+
 /** The cues that the player saw (this browser): {loadout: 1, long: 1}. Apart from the game's save. */
 export const CUES_KEY = "squishy_range_look_cues_v1";
 
@@ -143,6 +146,17 @@ export function dressRangeUi(p) {
   // The card's line for the long stages (the card's own data-long shows it: range_mode.js renderCard)
   const actions = p.card?.querySelector(".rg-actions");
   if (actions) actions.before(make("div", "rg-card-note", LONG_WORDS.card));
+  // The replay: a quiet control under the card's two actions (the V key does the same)
+  if (actions && p.replay) {
+    const rb = make("button", "rg-btn rg-replay-btn", REPLAY_WORDS.button);
+    rb.type = "button";
+    rb.id = "btn-range-replay";
+    rb.title = REPLAY_WORDS.title;
+    lead(rb, "replay");
+    rb.appendChild(make("kbd", "", REPLAY_WORDS.key));
+    rb.addEventListener("click", () => p.replay());
+    actions.after(rb);
+  }
 
   // The first-time cues: a gold dot on a button
   const seen = readCues();

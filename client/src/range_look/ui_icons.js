@@ -20,6 +20,7 @@ const svg = (box, body, cls = "") => `<svg xmlns="http://www.w3.org/2000/svg" vi
 const GLYPHS = Object.freeze({
   back: '<path d="M14.5 5.5L8 12l6.5 6.5"/>',
   next: '<path d="M9.5 5.5L16 12l-6.5 6.5"/>',
+  replay: '<path d="M5 12a7 7 0 1 0 7-7 7.6 7.6 0 0 0-5.2 2.1L5 8.9"/><path d="M5 5v3.9h3.9"/><path d="M10.6 9.6v4.8l3.9-2.4z"/>',
   stages: '<path d="M6 21V4"/><path d="M6 5h12l-3 3.6 3 3.6H6"/>',
   shop: '<path d="M3.5 12.2V5.2a1.7 1.7 0 0 1 1.7-1.7h7l8.3 8.3a1.5 1.5 0 0 1 0 2.1l-6.4 6.4a1.5 1.5 0 0 1-2.1 0z"/><circle cx="8.2" cy="8.2" r="1.5"/>',
   kit: '<path d="M4 7h8M18.5 7H20M4 17h2.5M13 17h7"/><circle cx="15.2" cy="7" r="2.6"/><circle cx="9.8" cy="17" r="2.6"/>',

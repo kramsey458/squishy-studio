@@ -171,6 +171,9 @@ background:var(--rg-paper);color:var(--rg-ink);border:1px solid var(--rg-line);b
 .rg-buys{display:none}
 .rg-actions{display:flex;gap:8px}
 .rg-actions .rg-btn{flex:1;min-height:46px;font-size:16px;border-radius:13px}
+/* The replay: quiet, under the two actions (the picture has its own frame in a replay: post.js) */
+.rg-replay-btn{display:flex;width:100%;margin:8px 0 0;min-height:34px;background:transparent;border-color:transparent;color:var(--rg-dim);font-size:13.5px}
+.rg-replay-btn:hover{background:var(--rg-paper2);border-color:transparent;color:var(--rg-ink)}
 
 /* The stage list */
 .rg-drawer{position:fixed;left:12px;z-index:21;display:flex;flex-direction:column;gap:2px;min-width:236px;padding:8px;border-radius:16px;background:var(--rg-paper);
