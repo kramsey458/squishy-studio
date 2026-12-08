@@ -134,6 +134,13 @@ class RangeSpace(PieceSpace):
 
     def _pad_kick(self, tb: Any, body: Any, asset: Any, *args: Any) -> None:
         before = asset.Wm_norm_T[-1] @ body.vel
+        pc = args[0] if args else None
+        if pc is not None and (pc.params or {}).get("toy") and len(args) >= 4:
+            # A toy pad (server/toybox.py) throws along its face from each side: its shape shows
+            # where it throws. A hit on its tall end does not throw Boop back to the launcher.
+            nwx = np.full_like(args[2], np.float32(pc.nx))
+            nwy = np.full_like(args[3], np.float32(pc.ny))
+            args = (args[0], args[1], nwx, nwy, *args[4:])
         super()._pad_kick(tb, body, asset, *args)
         if body.body_id == 0:
             self.kick_total += (asset.Wm_norm_T[-1] @ body.vel - before).astype(np.float64)

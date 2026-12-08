@@ -133,6 +133,20 @@ export class RangeSound {
     this._tone(b, t, 1585, 1580, 0.7, LEVEL * 0.18 * k);
   }
 
+  /**
+   * The toy box (client/src/toybox.js): ``place`` is a soft, low wooden knock when a toy goes down.
+   * One short sound, no tune.
+   */
+  toy(kind) {
+    const b = this._bus();
+    if (!b || !this._gate(`toy_${kind}`, 0.12)) return;
+    const t = b.ctx.currentTime;
+    if (kind === "place") {
+      this._tone(b, t, 150, 85, 0.07, LEVEL * 0.32, "triangle");
+      this._noiseHit(b, t, 700, 1.5, 0.03, LEVEL * 0.18);
+    }
+  }
+
   /** A knock-out: the low, dull thud of his body, a short wet crunch and one crack inside. No tune. */
   ko() {
     const b = this._bus();

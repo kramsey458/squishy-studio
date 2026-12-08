@@ -90,6 +90,7 @@ from . import range_hit as rhit
 from . import range_hurt as rh
 from . import range_levels as rl
 from . import range_progress as rp
+from . import toybox as tbx
 from .range_pieces import RangeRig, rows_json
 from .range_seat import (
     CANNON_RIG,
@@ -282,7 +283,7 @@ RANGE_COMMANDS = frozenset({
     "range_restore",
     "range_buy",
     "range_equip",
-})
+}) | tbx.TOY_COMMANDS
 
 # The boosts of the kit in real units (server/range_progress.py boosts, set_kit)
 RANGE_BOOSTS = (*(row["boost"] for row in rp.KIT.values()), *rp.FIXED_BOOSTS, "range_open")
@@ -437,6 +438,7 @@ class RangeWorld:
         self._bouncer_kick = np.zeros(3)
         self.launcher = "sling"
         self.pieces = RangeRig()  # the rig on the shared piece engine (server/range_pieces.py)
+        self.toybox = tbx.ToyBox()  # the player's toys and the build of each stage (server/toybox.py)
         self.slabs = rhit.RangeSlabWorld()  # real physical barrier slabs (server/range_hit.py)
         self._built_level_key: tuple[Any, ...] | None = None
         self._spread_pre: list[tuple[int, np.ndarray, np.float32]] = []
@@ -649,7 +651,27 @@ class RangeWorld:
 
     def _level_build_key(self) -> tuple[Any, ...]:
         ox, oy = self.rig_origin()
-        return (self.on, self.course, int(self.level_idx), round(ox, 4), round(oy, 4))
+        return (self.on, self.course, int(self.level_idx), round(ox, 4), round(oy, 4), self.toybox.signature(self.stage_key()))
+
+    def stage_key(self) -> str:
+        """The key of the stage that shows: a course's key, or the short stage's key (s1 to s6)."""
+        return self.course or str(self.level_row().get("key", f"s{self.level_idx + 1}"))
+
+    def build_rules(self) -> dict[str, Any]:
+        """Where the player may put toys on this stage, and how many (server/toybox.py)."""
+        return tbx.build_rules(self.stage_key(), self.level_row())
+
+    def _toy_rows(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """The placed toys of this stage: rig rows for the stage's space, and objects (the fans)."""
+        rows: list[dict[str, Any]] = []
+        objs: list[dict[str, Any]] = []
+        if not self.on or self.level_row().get("endless"):
+            return rows, objs
+        for p in self.toybox.pieces(self.stage_key()):
+            r, o = tbx.range_rows(p.toy, p.x, p.tid)
+            rows.extend(r)
+            objs.extend(o)
+        return rows, objs
 
     def _ensure_level_fresh(self) -> None:
         """Reset barriers and slabs without rebuilding the whole PieceSpace when unchanged (eliminates launch hitch)."""
@@ -672,6 +694,7 @@ class RangeWorld:
         row = self.level_row()
         self._field_sec = -999
         self.slabs.reset()
+        toy_rows, toy_objs = self._toy_rows()
         if self.on:
             if row.get("endless"):
                 self._build_field_window(0)
@@ -679,7 +702,7 @@ class RangeWorld:
                 return
             if self.course:
                 self.pieces.build(
-                    row.get("pieces", []),
+                    [*row.get("pieces", []), *toy_rows],
                     ox,
                     oy,
                     row.get("size", [20.0, 6.0]),
@@ -687,13 +710,13 @@ class RangeWorld:
                     length_max=row.get("length_max"),
                 )
             else:
-                self.pieces.build(row.get("pieces", []), ox, oy, row.get("size", [20.0, 6.0]))
+                self.pieces.build([*row.get("pieces", []), *toy_rows], ox, oy, row.get("size", [20.0, 6.0]))
         else:
             self.pieces = RangeRig()  # no rig while the Range is off: the room keeps its own kinds only
         self._built_level_key = self._level_build_key()
         self.objects = {k: o for k, o in self.objects.items() if o.oid > 0}
-        if self.on and self.course:
-            for spec in row.get("objects", []):
+        if self.on:
+            for spec in [*(row.get("objects", []) if self.course else []), *toy_objs]:
                 params = {k: float(v) for k, v in spec.items() if k not in ("kind", "x", "z")}
                 self._place(
                     str(spec["kind"]),
@@ -1026,7 +1049,13 @@ class RangeWorld:
             base_y = y0 + float(p["y"]) if p and "y" in p else y0
             dz = pts[:, 2] - o.z
             r2 = (dx * dx + dz * dz) / (rad * rad)
-            prof = np.clip(1.0 - r2, 0.0, None) * np.clip(1.0 - (pts[:, 1] - base_y) / hgt, 0.0, 1.0)
+            if p and p.get("flat"):
+                # A toy fan (server/toybox.py): a jet with a full core and a soft edge, as strong up
+                # to half its height, then fading to its top. Small, so it must lift in a short pass.
+                edge = np.clip((1.0 - r2) * 3.0, 0.0, 1.0)
+                prof = edge * np.clip(2.0 * (1.0 - (pts[:, 1] - base_y) / hgt), 0.0, 1.0)
+            else:
+                prof = np.clip(1.0 - r2, 0.0, None) * np.clip(1.0 - (pts[:, 1] - base_y) / hgt, 0.0, 1.0)
             if base_y != y0:
                 prof = np.where(pts[:, 1] >= base_y, prof, 0.0)
             if not np.any(prof > 0.0):
@@ -2207,6 +2236,7 @@ class RangeWorld:
             },
             "load": {"crush_ticks": CRUSH_TICKS, "tear_ticks": TEAR_TICKS, "steps": list(LOAD_STEPS)},
             "fail_end_s": FAIL_END_S,
+            "toybox": tbx.hello_json(),
         }
 
     def surf_part_text(self) -> str:
@@ -2247,6 +2277,7 @@ class RangeWorld:
             "damage": self.pieces.damage_json(),
             "best_goal": {k: round(v, 1) for k, v in self.best_goal.items()},
             "wallet": self.wallet.payload(),
+            "toybox": self.toybox.stage_json(self.stage_key(), self.build_rules()),
         }
         if self.run is not None:
             # hurt: a part gave out in this run (the page: R starts again, no best for the bar)
@@ -2477,6 +2508,50 @@ class RangeWorld:
             discontinuity=disc,
             vertex_attr_changed=disc,
         )
+
+    def _toy_command(self, tb: Any, cmd: str, args: dict[str, Any]) -> tuple[bool, str | None, dict[str, Any], bool]:
+        """The toy box on the Range (server/toybox.py): place, move, take back and strap on toys.
+
+        The build changes only before a launch (the phase "room"): the stage's space is built again
+        with the toys in it, and the same build gives the same run.
+        """
+        stage = self.stage_key()
+        rules = self.build_rules()
+        if cmd == "toy_fire":
+            return True, None, {"fired": False}, False
+        if self.phase != "room":
+            return False, "range", {}, False
+        tid = args.get("id")
+        if cmd == "toy_place":
+            x = args.get("x")
+            if not isinstance(x, (int, float)) or isinstance(x, bool):
+                return False, "range", {}, False
+            p = self.toybox.place(stage, str(args.get("toy", "")), float(x), rules)
+            if p is None:
+                return False, "range", {}, False
+            res: dict[str, Any] = {"piece": p.to_json()}
+        elif cmd == "toy_move":
+            x = args.get("x")
+            if not isinstance(tid, int) or isinstance(tid, bool) or not isinstance(x, (int, float)) or isinstance(x, bool):
+                return False, "range", {}, False
+            p = self.toybox.move(stage, tid, float(x), rules)
+            if p is None:
+                return False, "range", {}, False
+            res = {"piece": p.to_json()}
+        elif cmd == "toy_take":
+            if not isinstance(tid, int) or isinstance(tid, bool) or not self.toybox.take(stage, tid):
+                return False, "range", {}, False
+            res = {"taken": tid}
+        elif cmd == "toy_pack":
+            if not self.toybox.set_pack(stage, str(args.get("toy", "")), bool(args.get("on", False))):
+                return False, "range", {}, False
+            res = {"pack": list(self.toybox.pack(stage))}
+        else:
+            return False, "unknown", {}, False
+        if cmd != "toy_pack":
+            self._build_level()
+        self.scene_dirty = True
+        return True, None, res, False
 
     def _place(
         self,
@@ -2808,6 +2883,8 @@ class RangeWorld:
             self._ensure_level_fresh()
             self.scene_dirty = True
             return True, None, {"phase": "room", "level": self.level_idx}, True
+        if cmd in tbx.TOY_COMMANDS:
+            return self._toy_command(tb, cmd, args)
         if cmd == "range_place":
             kind = str(args.get("kind", ""))
             x = args.get("x")

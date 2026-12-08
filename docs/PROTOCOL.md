@@ -1143,6 +1143,33 @@ the Range's absolute limit (60 m/s), the rollback guard is 80 m/s, the whole
 body's spin keeps 14 rad/s, and `test_launch` / `test_place` cap at
 `HELLO.limits.range_launch_max_mps` (40 m/s).
 
+### 10.8 The toy box (`HELLO.range.toybox`, `SCENE.range.toybox`)
+
+One inventory of toys for the Range and the room (`server/toybox.py`,
+`docs/worklog/toybox.md`). A course toy stands on the floor of the stage that
+shows (rig y = 0), in the middle of the lane, at a rig x that the player picks.
+
+- `HELLO.range.toybox`: `order` (the tray's order), `toys` (by key: `name`,
+  `does`, `where` (`course` or `body`), `count`, `price_cents` (null for now),
+  `half_x` (m on the floor), `range` (the numbers of its physics)), `gap_m`
+  (free floor between two toys).
+- `SCENE.range.toybox`: the build of the stage that shows: `stage` (its key),
+  `slots` (how many toys it takes; 0: no build), `no_place` ([[x0, x1], ...]
+  rig x spans where no toy may stand), `x_min`, `x_max`, `pieces`
+  ([{`id`, `toy`, `x`}]), `pack` (the body toys strapped on), `owned` (the
+  count of each toy).
+
+| `cmd` | Arguments | Effect |
+|---|---|---|
+| `toy_place` | `toy`, `x` (rig x) | Only in `room`. The toy goes on the stage's course when it fits (§ above). The stage's space is built again with it. `result` `{"piece": {id, toy, x}}`. Error `range` when it does not fit, no spot or no toy is left. |
+| `toy_move` | `id`, `x` | Only in `room`. Moves a placed toy when it fits there. |
+| `toy_take` | `id` | Only in `room`. The toy goes back to the box. |
+| `toy_pack` | `toy`, `on` (bool) | Only in `room`. Straps a body toy on Boop for the next runs, or takes it off. |
+| `toy_fire` | none | In `flight`: starts the burn of a strapped rocket (once in a run). |
+
+The build of each stage stays for `range_again` and for each return to the
+stage. The same build and the same pull give the same run.
+
 ## 11. Additions for the room builder (additive, version 1)
 
 In the play room, the player can make the room larger and put pieces in it
