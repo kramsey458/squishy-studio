@@ -7,6 +7,8 @@ Steps, in the order given:
                the screenshot decode (the bridge's against a decode in Python), and the GPU's name
   shots        tests/e2e/range_view_shots.py at 1920x1080, material 2 (rubber)
   seat         tests/e2e/range_seat_proof.py, server target, 1920x1080, the four materials
+  seatpreview  the same on the web preview (the owner's page: Pyodide in the page; it loads Pyodide
+               from its CDN, as the published page does)
   drag         tests/e2e/range_drag_proof.py, stage 1, the four materials, at 1920x1080 and 1500x1190
   proof2       tests/e2e/range_page_proof.py (proof 2 with the camera check), 720p and 1080p, three runs
   logic        node tests/e2e/test_range_logic.mjs
@@ -16,7 +18,8 @@ Steps, in the order given:
 
 Each step writes its log to out/<step>.log; out/summary.json has each step's exit code and time, and
 is written again after each step. out/pick/ gets the pictures to read first (the view shots, and the
-seat proof's rubber pictures). The job's command runs with no shell, from the pushed tree.
+seat proof's rubber pictures: the preview's when there are any, else the server's). The job's command
+runs with no shell, from the pushed tree.
 """
 
 from __future__ import annotations
@@ -146,8 +149,14 @@ setTimeout(() => { window.ready = 1; throw new Error('selftest pageerror'); }, 5
 def pick() -> None:
     d = OUT / "pick"
     d.mkdir(exist_ok=True)
-    for src in sorted((OUT / "views").glob("*.png")) + sorted((OUT / "seat").glob("1920x1080_rubber_*.png")):
+    seat = sorted((OUT / "seat_preview").glob("1920x1080_rubber_*.png"))
+    pre = "preview_"
+    if not seat:
+        seat, pre = sorted((OUT / "seat").glob("1920x1080_rubber_*.png")), "server_"
+    for src in sorted((OUT / "views").glob("*.png")):
         shutil.copy2(src, d / src.name)
+    for src in seat:
+        shutil.copy2(src, d / (pre + src.name))
 
 
 def main() -> int:
@@ -182,6 +191,10 @@ def main() -> int:
         elif step == "seat":
             rows = [run("seat", [PY, str(e2e / "range_seat_proof.py"), "--target", "server", "--size", "1920x1080",
                                  "--out", str(OUT / "seat"), "--json", str(OUT / "seat.json")], 45)]
+            pick()
+        elif step == "seatpreview":
+            rows = [run("seatpreview", [PY, str(e2e / "range_seat_proof.py"), "--target", "preview", "--size", "1920x1080",
+                                        "--out", str(OUT / "seat_preview"), "--json", str(OUT / "seat_preview.json")], 60)]
             pick()
         elif step == "drag":
             rows = [run(f"drag_{size}", [PY, str(e2e / "range_drag_proof.py"), "--target", "server", "--size", size,

@@ -342,6 +342,18 @@ def run_material(pw: Any, base: str, size: tuple[int, int], mat: int, out: Path,
             res["why"] = "a software renderer: this proof needs the real GPU"
             return res
         res["hello_surf_part"] = pg.evaluate("() => ((window.__squishy.hello || {}).range?.parts?.surf_part || '').length")
+        # The Python server keeps the Range (on, its stage and launcher) between page loads: the Room
+        # and stage 1 with the sling first, as a new player starts (a preview page starts so)
+        if pg.evaluate("() => window.__squishyRange.getState().on"):
+            pg.evaluate("(c) => window.__squishy.sendCommand(c)", {"cmd": "range", "on": False})
+            t0 = time.monotonic()
+            while pg.evaluate("() => window.__squishyRange.getState().on"):
+                if time.monotonic() - t0 > 15:
+                    raise TimeoutError("the Room")
+                time.sleep(0.1)
+            time.sleep(1.0)
+        pg.evaluate("(c) => window.__squishy.sendCommand(c)", {"cmd": "range_level", "level": 0, "launcher": "sling"})
+        time.sleep(0.3)
         # As a player: the material in the Room, then the Range
         pg.click(f'#preset-bar [data-preset-id="{mat}"]')
         time.sleep(1.5)
