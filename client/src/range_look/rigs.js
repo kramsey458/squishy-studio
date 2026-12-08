@@ -4,8 +4,13 @@
  *
  * This module dresses what client/src/range_view.js builds: it keeps the view's own objects (the
  * view moves them: the pouch, the bands, the cannon's plate and coil) and changes their shape and
- * material, and it adds the parts that give a rig its mass (a foot, braces, bands, bolts, the frame
+ * material, and it adds the parts that give a rig its mass (a foot, braces, bands, bolts, the mast
  * that holds a piece that floats). It changes no size that the physics knows.
+ *
+ * Each solid piece has a material and a reason. A piece that floats hangs on an iron mast behind
+ * the lane, in steel collars. A goal (a barrier or the bell) carries the signal paint, and a target
+ * board stands behind it: the goal is the second thing that the eye finds, after Boop. The height
+ * canes are quiet: thin, the tone of dry reed, a dark node each metre.
  */
 
 import * as THREE from "../../vendor/three/three.module.min.js";
@@ -14,7 +19,11 @@ import { MATERIALS } from "./palette.js";
 import { LANE_HALF_Z } from "./world.js";
 
 const DEPTH = 1.0; // the pieces' depth across the lane (range_view.js)
-const BACK_Z = -(LANE_HALF_Z + 0.22); // the frames that hold a floating piece stand behind the lane
+const BACK_Z = -(LANE_HALF_Z + 0.22); // behind the lane's back edge
+const MAST_Z = BACK_Z - 0.08; // the masts that hold a floating piece
+const BOARD_Z = BACK_Z - 0.3; // the goals' target boards
+const BOARD_R = 0.42; // m
+const SHEET = 1.3 / 0.12; // a cardboard chunk's length to its thickness (range_logic.js DEBRIS_SHAPE)
 
 const _adopted = new Set();
 /** Take a material that the view owns (it changes its colour) into the look's light. */
@@ -134,28 +143,45 @@ export class LookRigs {
     const view = this.view;
     const rows = new Map((level?.pieces || []).map((pc) => [pc.id, pc]));
     this.aos = [];
+    this.goals = [];
     const floorY = view.rigY;
+    const list = [];
     for (const it of view.items.values()) {
       const pc = rows.get(it.id) || {};
       const prm = pc.params || {};
       const g = it.group;
-      if (it.kind === "plank" || it.kind === "barrier") this._slab(it, prm);
+      const goal = it.kind === "barrier" || it.kind === "target";
+      if (it.kind === "plank" || it.kind === "barrier") this._slab(it, prm, goal);
       else if (it.kind === "foam") this._foam(it);
       else if (it.kind === "pad") this._pad(it);
       else if (it.kind === "target") this._bell(it);
       else this._boxes(g, it.mat);
-      // What holds a piece that floats, and the dark where a piece meets the floor
       g.updateMatrixWorld(true);
-      const box = new THREE.Box3().setFromObject(it.mesh);
+      list.push({ it, goal, box: new THREE.Box3().setFromObject(it.mesh) });
+    }
+    for (const { it, goal, box } of list) {
+      // What holds a piece that floats, and the dark where a piece meets the floor
       if (it.kind === "plank" || it.kind === "barrier") {
-        if (box.min.y > floorY + 0.25) this._frame(it, box, floorY);
-        else this._contact(it, box, floorY);
+        if (box.min.y <= floorY + 0.25) this._contact(it, box, floorY);
+        else if (!this._rests(it, box, list)) this._mast(it, box, floorY);
       } else if (it.kind === "foam" || it.kind === "pad") this._contact(it, box, floorY);
+      if (goal) this._board(it, box, floorY);
     }
   }
 
+  /** True when a plank stands under the piece and carries it (a ledge on its post, a pane on its sill). */
+  _rests(it, box, list) {
+    for (const o of list) {
+      if (o.it === it || o.it.kind !== "plank") continue;
+      const b = o.box;
+      if (b.min.x >= box.max.x || b.max.x <= box.min.x) continue;
+      if (b.max.y <= box.max.y && box.min.y - b.max.y < 0.4 && b.min.y < box.min.y - 0.2) return true;
+    }
+    return false;
+  }
+
   /** A plank or a barrier: a bevelled slab in its material, with the detail of that material. */
-  _slab(it, prm) {
+  _slab(it, prm, goal = false) {
     const box = it.mesh;
     const p = box.geometry.parameters || {};
     const L = p.width || it.len;
@@ -171,16 +197,17 @@ export class LookRigs {
       box.material = this.mat("glass");
       box.castShadow = false;
       box.renderOrder = 2;
-      // A frame of pale metal round the pane, with a bar across it each metre
-      const fm = this.mat("cream", { bump: 0 });
+      // A metal frame round the pane, with a bar across it each metre: a goal's frame has the
+      // signal paint, so the pane reads against any ground
+      const fm = goal ? this.mat("signal", { bump: 0 }) : this.mat("steel", { bump: 0 });
       for (const sz of [-1, 1]) {
-        const rail = mesh(roundedBox(L + 0.04, w * 0.82, 0.05, 0.01, 1), fm);
-        rail.position.set(0, box.position.y, sz * (d / 2 - 0.02));
+        const rail = mesh(roundedBox(L + 0.06, w * 0.95, 0.07, 0.012, 1), fm);
+        rail.position.set(0, box.position.y, sz * (d / 2 - 0.03));
         g.add(rail);
       }
       const n = Math.max(1, Math.round(L / 1.0));
       for (let k = 0; k <= n; k++) {
-        const mull = mesh(roundedBox(0.05, w * 0.82, d, 0.01, 1), fm);
+        const mull = mesh(roundedBox(k === 0 || k === n ? 0.09 : 0.05, w * 0.95, d, 0.012, 1), fm);
         mull.position.set(-L / 2 + (k / n) * L, box.position.y, 0);
         g.add(mull);
       }
@@ -233,6 +260,16 @@ export class LookRigs {
     }
     box.castShadow = name !== "glass";
     box.receiveShadow = true;
+    if (goal && name !== "glass") {
+      // The goal's paint: a band of signal colour round each end of the piece
+      const sig = this.mat("signal", { bump: 0 });
+      const t = Math.min(0.1, 0.06 * L);
+      for (const sx of [-1, 1]) {
+        const band = mesh(roundedBox(t, w + 0.016, d + 0.016, 0.005, 1), sig, { cast: false });
+        band.position.set(sx * (L / 2 - 0.6 * t), box.position.y, 0);
+        g.add(band);
+      }
+    }
   }
 
   /** Corrugated board: kraft liners on the broad faces, the flutes on the edge that the camera sees. */
@@ -304,7 +341,8 @@ export class LookRigs {
     it.mesh.material.dispose();
     it.mesh.material = this.mat("brass", { space: "object", bump: 0, key: "bell" });
     it.mesh.material.side = THREE.DoubleSide;
-    this._boxes(it.group, "steel", [it.mesh]);
+    // The bell's gallows carries the goal's paint
+    this._boxes(it.group, "signal", [it.mesh]);
   }
 
   /** Any raw box left in ``group``: a bevelled one in ``name``. */
@@ -331,30 +369,140 @@ export class LookRigs {
     this.aos.push({ m, it });
   }
 
-  /** A steel frame behind the lane that holds a piece that floats: posts from the ground and an arm to the piece. */
-  _frame(it, box, floorY) {
-    const sm = this.mat("cream", { bump: 0, key: "frame" });
+  /** An iron column behind the lane, bolted to a base plate. */
+  _column(g, x, top, floorY) {
+    const iron = this.mat("iron", { bump: 0, key: "mast" });
+    const steel = this.mat("steel", { bump: 0, key: "mast" });
+    const y0 = floorY - 0.06;
+    const col = mesh(roundedBox(0.13, top - y0, 0.13, 0.016, 1), iron);
+    col.position.set(x, (top + y0) / 2, MAST_Z);
+    const cap = mesh(roundedBox(0.17, 0.035, 0.17, 0.008, 1), steel, { cast: false });
+    cap.position.set(x, top + 0.012, MAST_Z);
+    const base = mesh(roundedBox(0.44, 0.045, 0.4, 0.01, 1), iron, { cast: false });
+    base.position.set(x, floorY - 0.04, MAST_Z);
+    g.add(col, cap, base);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) g.add(bolt(x + sx * 0.17, floorY - 0.012, MAST_Z + sz * 0.15, steel, 0.02, "y"));
+  }
+
+  /**
+   * What holds a piece that floats: iron behind the lane (nothing stands in the lane itself, where
+   * Boop flies). A tall piece hangs beside one mast, in two steel collars on the mast's arms. A
+   * long piece lies on a rail that a row of masts carries.
+   */
+  _mast(it, box, floorY) {
+    const iron = this.mat("iron", { bump: 0, key: "mast" });
+    const steel = this.mat("steel", { bump: 0, key: "mast" });
+    const V = (x, y, z) => new THREE.Vector3(x, y, z);
     const w = box.max.x - box.min.x;
-    const n = w > 2.5 ? Math.max(2, Math.round(w / 4) + 1) : 1;
-    const top = Math.min(box.max.y, box.min.y + 1.2);
+    const h = box.max.y - box.min.y;
+    const xc = (box.min.x + box.max.x) / 2;
+    const zFace = -DEPTH / 2;
     const g = new THREE.Group();
-    for (let k = 0; k < n; k++) {
-      const x = n === 1 ? (box.min.x + box.max.x) / 2 : box.min.x + 0.12 + (k / (n - 1)) * (w - 0.24);
-      // The frame casts no shadow: a thin post made a dark tuft in the grass with no clear cause (round 5)
-      const post = mesh(roundedBox(0.09, top - floorY + 0.1, 0.09, 0.012, 1), sm, { cast: false });
-      post.position.set(x, (top + floorY) / 2 - 0.02, BACK_Z);
-      const arm = mesh(roundedBox(0.08, 0.08, -BACK_Z - DEPTH / 2 + 0.14, 0.012, 1), sm, { cast: false });
-      arm.position.set(x, Math.min(top - 0.08, box.min.y + 0.1), (BACK_Z - DEPTH / 2) / 2);
-      const foot = mesh(roundedBox(0.34, 0.05, 0.34, 0.01, 1), sm);
-      foot.position.set(x, floorY - 0.045, BACK_Z);
-      g.add(post, arm, foot);
+    g.name = "look-mast";
+    if (h >= w) {
+      // The mast stands past the piece (down the lane), so the way under the piece stays clear
+      const xm = box.max.x + 0.34;
+      this._column(g, xm, box.max.y + 0.1, floorY);
+      const inset = Math.min(0.3, 0.22 * h);
+      const ys = h > 0.9 ? [box.min.y + inset, box.max.y - inset] : [(box.min.y + box.max.y) / 2];
+      for (const y of ys) {
+        const arm = mesh(roundedBox(xm - xc + 0.1, 0.1, 0.1, 0.014, 1), iron, { cast: false });
+        arm.position.set((xm + xc) / 2, y, MAST_Z);
+        const stub = mesh(roundedBox(0.1, 0.1, zFace - MAST_Z + 0.06, 0.014, 1), iron, { cast: false });
+        stub.position.set(xc, y, (zFace + MAST_Z) / 2);
+        const collar = mesh(roundedBox(w + 0.04, 0.11, DEPTH + 0.04, 0.012, 1), steel, { cast: false });
+        collar.position.set(xc, y, 0);
+        g.add(arm, stub, collar, bar(V(xm, y - 0.42, MAST_Z), V(xm - 0.3, y - 0.04, MAST_Z), 0.055, 0.055, iron, 0.01));
+        for (const sx of [-1, 1]) g.add(bolt(xc + sx * 0.3 * w, y, DEPTH / 2 + 0.022, iron, 0.018));
+      }
+    } else {
+      const n = Math.max(2, Math.round(w / 4) + 1);
+      const y = box.min.y - 0.07;
+      const rail = mesh(roundedBox(w + 0.1, 0.14, 0.09, 0.014, 1), iron, { cast: false });
+      rail.position.set(xc, y, zFace - 0.06);
+      g.add(rail);
+      for (let k = 0; k < n; k++) {
+        const x = box.min.x + 0.22 + (k / (n - 1)) * (w - 0.44);
+        this._column(g, x, y + 0.07, floorY);
+        const stub = mesh(roundedBox(0.1, 0.12, zFace - MAST_Z, 0.014, 1), iron, { cast: false });
+        stub.position.set(x, y, (zFace + MAST_Z) / 2);
+        g.add(stub);
+        // A knee brace to each side that has rail over it
+        for (const sx of [-1, 1]) {
+          if ((sx < 0 && k === 0) || (sx > 0 && k === n - 1)) continue;
+          g.add(bar(V(x, y - 0.5, MAST_Z), V(x + sx * 0.45, y - 0.03, MAST_Z), 0.055, 0.055, iron, 0.01));
+        }
+        g.add(bolt(x, y, zFace - 0.06 + 0.055, steel, 0.02));
+      }
     }
     this.view.rigGroup.add(g);
+  }
+
+  /** The target board's two faces: the signal rings of a goal that stands, and the quiet rings of a done one. */
+  _boardMat(done) {
+    const key = done ? "boardDone" : "board";
+    if (this.mats[key]) return this.mats[key];
+    const ring = new THREE.Color(done ? MATERIALS.concrete.base : MATERIALS.signal.base);
+    const m = solid("cream", {
+      space: "object",
+      bump: 0,
+      key,
+      extra: {
+        uniforms: { uBoardRing: { value: ring }, uBoardDone: { value: done ? 1 : 0 } },
+        pars: `uniform vec3 uBoardRing; uniform float uBoardDone;`,
+        color: `{
+  // Three rings: the centre, a broad ring and the rim's edge
+  float lookBr = length(vLookOp.xy) / ${BOARD_R.toFixed(2)};
+  float lookAa = fwidth(lookBr) + 0.004;
+  float lookIn = 1.0 - smoothstep(0.3 - lookAa, 0.3 + lookAa, lookBr);
+  float lookMid = smoothstep(0.58 - lookAa, 0.58 + lookAa, lookBr) * (1.0 - smoothstep(0.86 - lookAa, 0.86 + lookAa, lookBr));
+  diffuseColor.rgb = mix(diffuseColor.rgb * mix(1.0, 0.8, uBoardDone), uBoardRing * (0.86 + 0.28 * lookL), max(lookIn, lookMid));
+}`,
+      },
+    });
+    this.mats[key] = m;
+    return m;
+  }
+
+  /**
+   * A goal's target board: a round painted board on an iron stake behind the lane, at the goal's
+   * place. It marks each goal with one sign on every stage; it goes quiet when its goal is done.
+   */
+  _board(it, box, floorY) {
+    const iron = this.mat("iron", { bump: 0, key: "mast" });
+    const xc = (box.min.x + box.max.x) / 2;
+    const tall = box.max.y - box.min.y >= box.max.x - box.min.x;
+    // A tall goal: the board at the height of a flat launch; a long one (a pane): under its middle
+    const yc = tall ? Math.min((box.min.y + box.max.y) / 2, Math.max(box.min.y + 0.9, floorY + 1.6)) : box.min.y - 0.75;
+    const y = Math.max(floorY + 0.75, yc);
+    const g = new THREE.Group();
+    g.name = "look-board";
+    const disc = mesh(roundedCylinder(BOARD_R, 0.05, 0.012, 40).rotateX(Math.PI / 2), this._boardMat(false), { cast: false });
+    disc.position.set(xc, y, BOARD_Z);
+    const rim = mesh(new THREE.TorusGeometry(BOARD_R, 0.02, 8, 40), iron, { cast: false });
+    rim.position.copy(disc.position);
+    // A broad goal (the bell) has a broader board: the rings show round it
+    const sc = Math.max(1, (box.max.x - box.min.x + 0.5) / (2 * BOARD_R));
+    if (tall && sc > 1) {
+      disc.scale.set(sc, sc, 1);
+      rim.scale.set(sc, sc, 1);
+    }
+    const stake = mesh(roundedBox(0.07, y - floorY + 0.1, 0.07, 0.012, 1), iron, { cast: false });
+    stake.position.set(xc, (y + floorY - 0.1) / 2, BOARD_Z - 0.06);
+    g.add(stake, disc, rim);
+    this.view.rigGroup.add(g);
+    this.goals.push({ it, disc, done: false });
   }
 
   /** Each frame: a contact shade shows only while its piece stands. */
   sync() {
     for (const a of this.aos) a.m.visible = a.it.group.visible;
+    for (const gl of this.goals || []) {
+      const done = Boolean(gl.it.broken) || !gl.it.group.visible;
+      if (done === gl.done) continue;
+      gl.done = done;
+      gl.disc.material = this._boardMat(done);
+    }
   }
 
   // ---- The launchers --------------------------------------------------------------
@@ -492,41 +640,45 @@ export class LookRigs {
 
   _dressMarkers() {
     const v = this.view;
-    // A ranging pole: bands of one metre in cream and red oxide, a thin ring at each half metre.
-    // The bands carry the height with no number, so the old tick bars go.
+    // A range cane: thin, with a taper, the tone of dry reed, a dark node at each metre and a pair
+    // of nodes at the fifth. The nodes carry the height with no number, so the old tick bars go.
+    // (Cream poles with red bands cut the picture and read as prototype markers: round 11.)
     this.poleY = { value: 0 };
-    const pole = solid("cream", {
-      bump: 0,
-      macro: 0.06,
-      key: "pole",
-      extra: {
-        pars: `uniform float uPoleY;`,
-        uniforms: { uPoleY: this.poleY },
-        color: `{
+    const cane = (key) =>
+      solid("cane", {
+        bump: 0,
+        macro: 0.1,
+        key,
+        extra: {
+          pars: `uniform float uPoleY;`,
+          uniforms: { uPoleY: this.poleY },
+          lum: `{
   float lookM = vLookWp.y - uPoleY;
-  vec3 lookOx = lookRamp(vec3(0.112, 0.023, 0.014), vec3(0.332, 0.068, 0.037), vec3(0.62, 0.235, 0.133), 0.55);
-  // A ring of red oxide at each metre, and a longer band at the fifth metre
-  float lookRing = 1.0 - smoothstep(0.035, 0.045, abs(fract(lookM + 0.5) - 0.5));
-  float lookFive = 1.0 - smoothstep(0.14, 0.15, abs(lookM - 5.0));
-  diffuseColor.rgb = mix(diffuseColor.rgb, lookOx, max(lookRing, lookFive) * 0.9);
+  float lookNode = 1.0 - smoothstep(0.014, 0.024, abs(fract(lookM + 0.5) - 0.5));
+  float lookFive = 1.0 - smoothstep(0.014, 0.024, abs(abs(lookM - 5.0) - 0.07));
+  lookL -= 0.4 * max(lookNode * step(0.5, lookM), lookFive);
 }`,
-      },
-    });
-    this.poleMat = pole;
+          // Over the ground the cane takes the air's own tone: no dark line across the sky
+          color: `diffuseColor.rgb = mix(diffuseColor.rgb, uLookHazeCol, 0.62 * smoothstep(0.8, 4.0, vLookWp.y - uPoleY));`,
+        },
+      });
+    this.poleMat = cane("pole");
     v.postMesh.geometry.dispose();
-    v.postMesh.geometry = new THREE.CylinderGeometry(0.024, 0.024, 9, 10);
+    v.postMesh.geometry = new THREE.CylinderGeometry(0.007, 0.019, 9, 8);
     v.postMesh.material.dispose();
-    v.postMesh.material = pole;
+    v.postMesh.material = this.poleMat;
+    v.postMesh.castShadow = false;
     v.tickMesh.visible = false;
     v.halfMesh.visible = false;
-    const cream = solid("cream", { bump: 0, key: "pen" });
+    const mast = cane("pen");
     for (const g of v.pennants) {
       g.traverse((o) => {
         if (!o.isMesh) return;
         if (o.geometry.type === "BoxGeometry") {
           o.geometry.dispose();
-          o.geometry = new THREE.CylinderGeometry(0.034, 0.034, 9.2, 10);
-          o.material = cream;
+          o.geometry = new THREE.CylinderGeometry(0.012, 0.03, 9.2, 10);
+          o.material = mast;
+          o.castShadow = false;
         } else adopt(o.material, { rough: 0.85, metal: 0, tint: true });
       });
     }
@@ -561,14 +713,60 @@ export class LookRigs {
       g.computeVertexNormals();
       return g;
     };
-    const flap = () => {
-      // A flap of board with a fold across it
-      const g = roundedBox(1, 1, 1, 0.06, 1);
-      const p = g.attributes.position;
-      const fold = (R() - 0.5) * 0.3;
-      const up = 2.0 + 3 * R();
-      for (let i = 0; i < p.count; i++) if (p.getX(i) > fold) p.setY(i, p.getY(i) + (p.getX(i) - fold) * up);
-      return jitter(g, 0.3);
+    // Cardboard: a sheet with torn edges, one part folded up on a crease, and the board's section
+    // (two liners and the flutes) on each cut face. The view scales a chunk to 1.3 : 0.12 : 1.1
+    // (range_logic.js DEBRIS_SHAPE), so the sheet is drawn for that shape: thin, and the fold's
+    // angle true after the scale.
+    const sheet = (kind) => {
+      const thick = 0.42; // of the chunk's own thickness
+      const fold = [0.08, -0.12, 0.5, 0.0][kind];
+      const angle = [0.95, -0.7, 0, 1.45][kind];
+      const torn = (x0, z0, x1, z1, n, amp) => {
+        // Points from the first corner to the second, with a tear that bites into the sheet
+        const out = [];
+        const nx = -(z1 - z0);
+        const nz = x1 - x0;
+        const len = Math.hypot(nx, nz) || 1;
+        for (let i = 1; i < n; i++) {
+          const t = (i + (R() - 0.5) * 0.6) / n;
+          const bite = amp * R() * (i % 2 ? 1 : 0.35);
+          out.push([x0 + (x1 - x0) * t + (nx / len) * bite, z0 + (z1 - z0) * t + (nz / len) * bite]);
+        }
+        return out;
+      };
+      // The body: from the left edge (torn) to the crease, counter-clockwise from above
+      const body = [[fold, -0.5], [fold, 0.5], ...torn(fold, 0.5, -0.5, 0.5, kind === 2 ? 7 : 3, kind === 2 ? 0.2 : 0.05), [-0.5, 0.5], ...torn(-0.5, 0.5, -0.5, -0.5, 7, 0.2), [-0.5, -0.5]];
+      // The flap: a box's flap has cut corners
+      const flap = angle ? [[fold, -0.5], [0.5, -0.36], ...torn(0.5, -0.36, 0.5, 0.36, kind === 1 ? 6 : 2, kind === 1 ? 0.16 : 0.03), [0.5, 0.36], [fold, 0.5]] : null;
+      const pos = [];
+      const card = [];
+      const add = (pts, bend) => {
+        const shape = new THREE.Shape(pts.map(([x, z]) => new THREE.Vector2(x, -z)));
+        const eg = new THREE.ExtrudeGeometry(shape, { depth: thick, bevelEnabled: false, steps: 1 }).rotateX(-Math.PI / 2);
+        const p = eg.attributes.position;
+        const side = eg.groups.find((gr) => gr.materialIndex === 1) || { start: p.count, count: 0 };
+        for (let i = 0; i < p.count; i++) {
+          let x = p.getX(i);
+          const yl = p.getY(i) - thick / 2;
+          let y = yl;
+          if (bend) {
+            // Turn the part about the crease (the turn is true after the view's scale)
+            const u = x - fold;
+            x = fold + u * Math.cos(bend) - (yl * Math.sin(bend)) / SHEET;
+            y = yl * Math.cos(bend) + u * Math.sin(bend) * SHEET;
+          }
+          pos.push(x, y, p.getZ(i));
+          card.push(i >= side.start && i < side.start + side.count ? 1 : 0, yl > 0 ? 1 : -1);
+        }
+        eg.dispose();
+      };
+      add(body, 0);
+      if (flap) add(flap, angle);
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute("aCard", new THREE.Float32BufferAttribute(card, 2));
+      g.computeVertexNormals();
+      return g;
     };
     const shard = () => {
       // A pointed sliver of glass
@@ -593,7 +791,7 @@ export class LookRigs {
       return g;
     };
     const set = (fn) => [fn(), fn(), fn(), fn()];
-    this._debrisGeo = { cardboard: set(flap), glass: set(shard), brick: set(chunk), wood: set(splinter) };
+    this._debrisGeo = { cardboard: [sheet(0), sheet(1), sheet(2), sheet(3)], glass: set(shard), brick: set(chunk), wood: set(splinter) };
     return this._debrisGeo;
   }
 
@@ -619,8 +817,25 @@ export class LookRigs {
     }
   }
 
+  /** A chunk of corrugated board: the printed liner outside, the pale one inside, the flutes on each cut face. */
   _debrisCard() {
-    return solid("cardboard", { space: "object", key: "o" });
+    return solid("cardboard", {
+      space: "object",
+      key: "sheet",
+      extra: {
+        pars: `varying vec2 vCard;`,
+        lum: `{
+  // A cut face: dark flutes between two pale liners. A broad face: the inner liner is paler
+  float lookFl = 0.5 + 0.5 * sin((vLookOp.x + vLookOp.z) * 58.0);
+  float lookSec = mix(0.16 + 0.3 * lookFl, 0.84, smoothstep(0.55, 0.8, abs(vCard.y)));
+  lookL = mix(lookL + (vCard.y < 0.0 ? 0.14 : -0.03), lookSec, step(0.5, vCard.x));
+}`,
+        vertex: (vs) =>
+          vs
+            .replace("#include <common>", `#include <common>\nattribute vec2 aCard;\nvarying vec2 vCard;`)
+            .replace("#include <begin_vertex>", `#include <begin_vertex>\nvCard = aCard;`),
+      },
+    });
   }
 }
 
