@@ -25,7 +25,8 @@ test("the guard starts on Medium and keeps it at 60 frames a second", () => {
 });
 
 test("slow frames step one level down for each window, and never under Low", () => {
-  const q = new LookQuality(() => {}, null, "high");
+  const q = new LookQuality(() => {}, null);
+  q.set("high", false);
   let t = run(q, 30, 240);
   assert.equal(q.name, "medium");
   t = run(q, 30, 240, t);
@@ -53,14 +54,13 @@ test("one long interval is a hidden page, three in a row are slow frames", () =>
   assert.equal(r.name, "low");
 });
 
-test("a level from the address stays, and a CPU renderer starts on Low", () => {
+test("a level from the address stays, and a CPU renderer is known by its name", () => {
   assert.equal(askedLevel("?look=high"), "high");
   assert.equal(askedLevel("?x=1&look=off"), "off");
   assert.equal(askedLevel("?look=best"), null);
-  const q = new LookQuality(() => {}, "high", "low");
+  const q = new LookQuality(() => {}, "high");
   run(q, 80, 1000);
   assert.equal(q.name, "high");
-  assert.equal(new LookQuality(() => {}, null, "low").name, "low");
   const gl = (name) => ({ getExtension: () => ({ UNMASKED_RENDERER_WEBGL: 1 }), getParameter: () => name });
   assert.equal(softRenderer(gl("ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (LLVM 10.0.0)))")), true);
   assert.equal(softRenderer(gl("ANGLE (Apple, ANGLE Metal Renderer: Apple M6, Unspecified Version)")), false);

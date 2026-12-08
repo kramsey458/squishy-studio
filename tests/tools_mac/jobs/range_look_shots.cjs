@@ -174,7 +174,8 @@ async function openPage(browser, port) {
   const errors = [];
   page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
   page.on("pageerror", (e) => errors.push(String(e)));
-  await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded" });
+  // On a CPU renderer the look is off by itself: the --soft pass asks for it by the address
+  await page.goto(`http://127.0.0.1:${port}/${SOFT ? "?look=low" : ""}`, { waitUntil: "domcontentloaded" });
   await waitFor(page, "() => window.__squishy && window.__squishy.connectionState === 'ready'", 30000);
   await waitFor(page, "() => window.__squishyRange && document.getElementById('btn-range')", 10000);
   const renderer = await page.evaluate(() => window.__squishy.renderer);
@@ -301,6 +302,38 @@ async function shots(port, report) {
   }
 }
 
+/** The cost of each part of the look: the frame time at stage 1's launcher with that part hidden. */
+async function parts(port, report) {
+  const browser = await launchBrowser(true);
+  try {
+    const { page, errors, renderer } = await openPage(browser, port);
+    report.renderer = renderer;
+    report.soft = SOFT;
+    await sleep(1000);
+    if (!(await R(page)).on) await page.click("#btn-range");
+    await sleep(600);
+    report.start = await page.evaluate(() => window.__squishyLook.stats());
+    const out = {};
+    for (const q of ["low", "medium"]) {
+      await page.evaluate((x) => window.__squishyLook.setQuality(x), q);
+      await stage(page, 0);
+      await sleep(800);
+      const row = { all: stats(await frames(page, "false", SECONDS * 1000)) };
+      for (const name of ["sky", "clouds", "far", "flats", "grass", "world", "shadow"]) {
+        await page.evaluate((n) => window.__squishyLook.part(n, false), name);
+        await sleep(400);
+        row[`no_${name}`] = stats(await frames(page, "false", SECONDS * 1000));
+        await page.evaluate((n) => window.__squishyLook.part(n, true), name);
+      }
+      out[q] = row;
+    }
+    report.parts = out;
+    report.errors = errors;
+  } finally {
+    await browser.close();
+  }
+}
+
 /** A short pass for page errors: stage 1 (the launcher, the whole rig, a break) and stage 2. */
 async function smoke(port, report) {
   const browser = await launchBrowser(false);
@@ -379,6 +412,7 @@ async function main() {
   const report = { tag: TAG, size: `${W}x${H}` };
   try {
     if (MODE === "smoke") await smoke(port, report);
+    if (MODE === "parts") await parts(port, report);
     if (MODE === "shots" || MODE === "all") await shots(port, report);
     if (MODE === "times" || MODE === "all") await times(port, report);
   } finally {

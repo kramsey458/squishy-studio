@@ -8,6 +8,11 @@
  *
  * The page's address: ``?look=off`` keeps the old look (for a comparison), ``?look=low``,
  * ``?look=medium`` or ``?look=high`` picks a quality level.
+ *
+ * A page that draws on the CPU (a software renderer, no graphics driver) keeps the old look: the
+ * look needs a GPU. Measured on the lab's CPU renderer at 1280x720: 8 frames a second on Low,
+ * against 43 with the old look, and the page stalls so long that the server's connection closes.
+ * A level in the page's address turns the look on there all the same.
  */
 
 import * as THREE from "../../vendor/three/three.module.min.js";
@@ -23,10 +28,15 @@ import { LookRigs, setRigEnv } from "./rigs.js";
 import { LookSky } from "./sky.js";
 import { LookWorld } from "./world.js";
 
-/** The look for ``view``, or null when the page's address turns it off. */
+/** The look for ``view``, or null when the page's address or a CPU renderer turns it off. */
 export function createRangeLook(view) {
-  if (askedLevel() === "off") return null;
+  const asked = askedLevel();
+  if (asked === "off") return null;
   try {
+    if (!asked && softRenderer(view.studio.renderer.getContext())) {
+      if (typeof window !== "undefined") window.__squishyLookOff = "cpu renderer";
+      return null;
+    }
     return new RangeLook(view);
   } catch (err) {
     console.warn("range look: off after an error", err);
@@ -47,7 +57,7 @@ export class RangeLook {
     this.lighting = new LookLighting(studio);
     this.sky = new LookSky();
     this.world = new LookWorld(this.floorY, studio.roomMin[0], studio.renderer);
-    this.far = new LookFar(this.floorY);
+    this.far = new LookFar(this.floorY, studio.renderer);
     this.fx = new LookFx();
     this.post = new LookPost(studio.renderer);
     this.boop = new LookBoop(studio);
@@ -58,8 +68,7 @@ export class RangeLook {
     view.group.add(this.sky.mesh, this.world.group, this.far.group, this.fx.group);
     this.rigs = new LookRigs(view);
     this.closeCam = null;
-    this.soft = softRenderer(studio.renderer.getContext());
-    this.quality = new LookQuality((name, lv) => this._applyQuality(name, lv), askedLevel(), this.soft ? "low" : "medium");
+    this.quality = new LookQuality((name, lv) => this._applyQuality(name, lv));
     this._render = (renderer, scene, camera) => this.render(scene, camera);
     if (typeof window !== "undefined") {
       // For the checks and the pictures (no control of the game)
@@ -70,6 +79,7 @@ export class RangeLook {
           return this.stats().quality;
         },
         closeup: (on) => this.setCloseup(Boolean(on)),
+        part: (name, on) => this._part(String(name), Boolean(on)),
         levels: Object.keys(LEVELS),
       };
     }
@@ -79,10 +89,22 @@ export class RangeLook {
     this.level = lv;
     this.lighting.setShadowSize(lv.shadow);
     this.world.setDetail(lv.grass, lv.density, lv.tree);
-    this.far.setDetail(lv.paint);
+    this.far.setDetail(lv.paint, lv.bake);
     const ratio = this.studio.renderer.getPixelRatio();
     this.post.configure({ scale: Math.min(1, lv.maxRatio / Math.max(1, ratio)), samples: lv.samples, bloom: lv.bloom });
     this.post.setGrain(lv.grain);
+  }
+
+  /** For the cost measure by part (no control of the game): show or hide one part of the look. */
+  _part(name, on) {
+    if (name === "shadow") {
+      this.lighting.sun.castShadow = on;
+      return true;
+    }
+    const parts = { sky: this.sky.mesh, far: this.far.group, clouds: this.far.clouds, world: this.world.group, grass: this.world.grass, flats: this.world.flats.mesh };
+    if (!parts[name]) return false;
+    parts[name].visible = on;
+    return true;
   }
 
   /** The Range shows or hides: the look's light, world and grade come and go with it. */
@@ -153,7 +175,7 @@ export class RangeLook {
     const cy = this.studio.camera.position.y;
     if (com) LOOK_U.uLookBoop.value.set(com[0], com[1], com[2] || 0);
     this.world.update(f.cx, f.w, f.h, D);
-    this.far.update(f.cx, cy, f.w, f.h, D);
+    this.far.update(f.cx, cy, f.w, f.h, D, this.post.rt ? this.post.rt.width : 1920);
     // The shadows cover the lane in view, the shoulder behind it and what stands over the view
     this.lighting.fit(f.cx - 0.5 * f.w - 3, f.cx + 0.5 * f.w + 1, this.floorY - 0.4, Math.max(this.floorY + 4, cy + 0.5 * f.h + 1.5));
     this.rigs.sync();
@@ -209,13 +231,13 @@ export class RangeLook {
       quality: this.quality.name,
       fixed: this.quality.fixed,
       steps: this.quality.steps,
-      soft: this.soft,
       stage: this.look?.key || null,
       lights: this.lighting.activeLights(),
       lightNames: this.lighting.activeLightNames(),
       shadow: this.lighting.sun.shadow.mapSize.x,
       grass: this.world.grassCount,
       flats: this.world.flats.count || 0,
+      farBakes: this.far.bakes,
       calls: this.post.calls || 0,
       triangles: this.post.triangles || 0,
       target: this.post.rt ? [this.post.rt.width, this.post.rt.height, this.post.samples] : null,

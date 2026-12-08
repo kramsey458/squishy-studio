@@ -3,18 +3,19 @@
  * the same palette, grade and grain, the same world): a level changes only how fine the picture is.
  *
  * - Low: for a laptop with no separate graphics card. A smaller shadow map, less ground cover,
- *   fewer set pieces, two paint layers less on the far plates, no glow, the picture at the
- *   screen's own points (no more than 1 pixel a point).
+ *   fewer set pieces, two paint layers less on the far plates, each far plate painted one time
+ *   into a picture (far.js), no glow, the picture at the screen's own points (no more than 1
+ *   pixel a point).
  * - Medium: the default.
  * - High: a finer shadow map, the full ground cover, up to 2 pixels a point.
  *
  * A guard steps one level down when the frames come too slowly for a time. It never steps up by
  * itself. ``?look=low|medium|high`` in the page's address picks a level and stops the guard.
- * A machine that draws on the CPU (no graphics driver) starts on Low.
+ * A page that draws on the CPU (no graphics driver) gets no look at all: see index.js.
  */
 
 export const LEVELS = Object.freeze({
-  low: { shadow: 1024, grass: 3500, density: 0.55, maxRatio: 1.0, samples: 2, bloom: false, paint: 2, tree: 256, grain: 0.014 },
+  low: { shadow: 1024, grass: 3500, density: 0.55, maxRatio: 1.0, samples: 2, bloom: false, paint: 2, bake: true, tree: 256, grain: 0.014 },
   medium: { shadow: 2048, grass: 12000, density: 1, maxRatio: 1.5, samples: 4, bloom: true, paint: 4, tree: 512, grain: 0.018 },
   high: { shadow: 4096, grass: 30000, density: 1, maxRatio: 2.0, samples: 4, bloom: true, paint: 4, tree: 512, grain: 0.018 },
 });
@@ -27,7 +28,7 @@ const MIN_FRAMES = 10;
 const GAP_MS = 1500; // a longer interval: the page was hidden or stopped, no measure
 const GAPS = 3; // but this many such intervals one after the other: the frames are that slow
 
-/** True when the page draws on the CPU (a software renderer): the look starts on Low there. */
+/** True when the page draws on the CPU (a software renderer): the look stays off there. */
 export function softRenderer(gl) {
   try {
     const ext = gl.getExtension("WEBGL_debug_renderer_info");
@@ -47,10 +48,10 @@ export function askedLevel(search = globalThis.location?.search || "") {
 
 export class LookQuality {
   /** @param {(name: string, level: object) => void} apply */
-  constructor(apply, asked = askedLevel(), start = "medium") {
+  constructor(apply, asked = askedLevel()) {
     this.apply = apply;
     this.fixed = Boolean(asked && asked !== "off");
-    this.name = this.fixed ? asked : LEVELS[start] ? start : "medium";
+    this.name = this.fixed ? asked : "medium";
     this._dts = new Float32Array(WINDOW);
     this._n = 0;
     this._sum = 0;

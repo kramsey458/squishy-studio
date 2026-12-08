@@ -5,6 +5,12 @@
  * view). Each plate is a painting made by its shader: a silhouette, inner folds with a lit and a
  * shaded side under the stage's own sun, broad brush dabs, valley mist at its foot, and the one
  * haze by its depth. No picture comes from outside the code.
+ *
+ * On the Low level each plate is painted one time into a picture of its own (the same shader, at
+ * the screen's own fineness) and then drawn as that picture. Measured on an Apple M6: the four
+ * plate shaders were 1.0 ms of the 1.5 ms that the look added to a frame on Low. The picture is
+ * fixed to the world as the plate was, so the parallax is the same. A plate is painted again only
+ * when the view leaves its picture (the clouds drift, so theirs lasts some minutes).
  */
 
 import * as THREE from "../../vendor/three/three.module.min.js";
@@ -106,6 +112,7 @@ uniform vec4 uShape2; // mesa, canopy, snow, seed
 uniform float uFloor;
 uniform float uSunSide; // the sun's side along x: -1 the sun stands to the left
 uniform float uOctaves;
+uniform float uBake; // 1 while the plate is painted into its picture (see FLAT_FRAG)
 uniform vec3 uLookSunCol;
 ${LOOK_HAZE_PARS}
 ${FAR_GLSL}
@@ -139,7 +146,8 @@ void main() {
   float top = farTop(x, seed, 1.0);
   float aa = 1.5 * fwidth(y);
   float alpha = 1.0 - smoothstep(top - aa, top + aa, y);
-  if (alpha < 0.004) discard;
+  // (the picture keeps the ridge's colour past its edge, so that the edge has no dark fringe)
+  if (alpha < 0.004 && uBake < 0.5) discard;
   // The inner folds: a nearer shoulder of the same range, each with its own light
   float e = 2.0;
   float slope = (farTop(x + e, seed, 1.0) - farTop(x - e, seed, 1.0)) / (2.0 * e);
@@ -168,7 +176,7 @@ void main() {
   float mist = (1.0 - smoothstep(0.0, uShape.x * 1.05, y)) * 0.42;
   c = mix(c, uLookHazeCol, mist);
   c = mix(c, uLookHazeCol, lookHaze(vWp));
-  gl_FragColor = vec4(c, alpha);
+  gl_FragColor = uBake > 0.5 ? vec4(sqrt(max(c, vec3(0.0))), alpha) : vec4(c, alpha);
 }`;
 
 const CLOUD_FRAG = `varying vec3 vWp;
@@ -176,6 +184,7 @@ uniform vec3 uShade; uniform vec3 uBase; uniform vec3 uLit;
 uniform vec4 uCloud; // cover, lo, hi, size
 uniform float uFloor;
 uniform float uOctaves;
+uniform float uBake;
 uniform float uLookTime;
 uniform vec3 uLookSunDir;
 uniform vec3 uHorizon;
@@ -243,7 +252,7 @@ vec2 farHeaps(vec2 p, float cw, float y0, float hh, float cover, float seed) {
 }
 void main() {
   float y = vWp.y - uFloor;
-  // A slow drift, to the right
+  // A slow drift, to the right (CLOUD_DRIFT)
   vec2 p = vec2(vWp.x - uLookTime * 0.45, y);
   float lo = uCloud.y;
   float size = uCloud.w;
@@ -269,13 +278,36 @@ void main() {
   vec3 c2 = mix(farRamp(uShade, uBase, uLit, r2.y), uHorizon, 0.08 + 0.6 * low);
   acc = acc * (1.0 - r2.x) + c2 * r2.x;
   aa = aa * (1.0 - r2.x) + r2.x;
+  if (uBake > 0.5) {
+    gl_FragColor = vec4(sqrt(max(aa < 0.004 ? uBase : acc / aa, vec3(0.0))), aa);
+    return;
+  }
   if (aa < 0.004) discard;
   gl_FragColor = vec4(acc / max(aa, 1e-3), aa);
 }`;
 
+/** A plate drawn from its picture: colour as a square root (8 bits hold it), the cover in alpha. */
+const FLAT_FRAG = `varying vec3 vWp;
+uniform sampler2D uMap;
+uniform vec4 uRect; // the picture's place in the world: x0, y0, 1 / width, 1 / height (m)
+uniform float uShift; // m that the clouds went since the picture was painted
+void main() {
+  vec2 uv = (vec2(vWp.x - uShift, vWp.y) - uRect.xy) * uRect.zw;
+  vec4 t = texture2D(uMap, uv);
+  if (t.a < 0.004 || uv.y > 1.0) discard;
+  gl_FragColor = vec4(t.rgb * t.rgb, t.a);
+}`;
+
+const CLOUD_DRIFT = 0.45; // m/s, as in CLOUD_FRAG
+const BAKE_PX = 4096; // the width of a plate's picture (pixels), if the GPU allows it
+const BAKE_SLACK_M = 120; // the picture is at least this much wider than the view
+
 export class LookFar {
-  constructor(floorY) {
+  constructor(floorY, renderer = null) {
     this.floorY = floorY;
+    this.renderer = renderer;
+    this.baked = false;
+    this.bakes = 0;
     this.group = new THREE.Group();
     this.group.name = "look-far";
     this.octaves = { value: 4 };
@@ -287,6 +319,7 @@ export class LookFar {
       uLit: { value: new THREE.Color() },
       uFloor: { value: floorY },
       uOctaves: this.octaves,
+      uBake: { value: 0 },
       uLookHazeCol: LOOK_U.uLookHazeCol,
       uLookHazeK: LOOK_U.uLookHazeK,
       uLookHazeMax: LOOK_U.uLookHazeMax,
@@ -320,6 +353,97 @@ export class LookFar {
     this.clouds.renderOrder = -895;
     this.clouds.position.z = -254;
     this.group.add(this.clouds);
+    // The pictures of the Low level: one flat material for each plate, and a scene to paint in
+    this.plates = [...this.ridges, this.clouds];
+    for (const m of this.plates) {
+      m.userData.proc = m.material;
+      m.userData.flat = new THREE.ShaderMaterial({
+        uniforms: { uMap: { value: null }, uRect: { value: new THREE.Vector4(0, 0, 1, 1) }, uShift: { value: 0 } },
+        vertexShader: VERT,
+        fragmentShader: FLAT_FRAG,
+        transparent: true,
+        depthWrite: false,
+        fog: false,
+      });
+      m.userData.bake = null;
+    }
+    this._scene = new THREE.Scene();
+    this._quad = new THREE.Mesh(quad, this.clouds.material);
+    this._quad.frustumCulled = false;
+    this._scene.add(this._quad);
+    this._cam = new THREE.OrthographicCamera(-1, 1, 1, 0, 0.1, 100);
+    this._col = new THREE.Color();
+  }
+
+  /** The plates' pictures are old (a new stage, a new level): each is painted again when it shows. */
+  _stale() {
+    for (const m of this.plates) if (m.userData.bake) m.userData.bake.x0 = Infinity;
+  }
+
+  /** Paint the plate ``m`` into its picture, for a view of ``2 * half`` m round ``cx``. */
+  _bake(m, cx, half, bottom, top, need) {
+    const r = this.renderer;
+    const ud = m.userData;
+    const pw = Math.min(BAKE_PX, r.capabilities.maxTextureSize);
+    const density = Math.min(need, pw / (2 * half + BAKE_SLACK_M));
+    const wM = pw / density;
+    const hM = top - bottom;
+    const ph = Math.max(16, Math.min(pw, Math.ceil(hM * density)));
+    const slack = wM - 2 * half;
+    // The clouds drift to the right, so their picture has most of its spare width on the left
+    const x0 = cx - half - slack * (m === this.clouds ? 0.75 : 0.5);
+    const y0 = this.floorY + bottom;
+    let b = ud.bake;
+    if (!b || b.rt.width !== pw || b.rt.height !== ph) {
+      if (b) b.rt.dispose();
+      const rt = new THREE.WebGLRenderTarget(pw, ph, { depthBuffer: false, stencilBuffer: false, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter, generateMipmaps: false });
+      rt.texture.colorSpace = THREE.NoColorSpace;
+      b = ud.bake = { rt };
+    }
+    Object.assign(b, { x0, w: wM, need, time: LOOK_U.uLookTime.value });
+    const q = this._quad;
+    q.material = ud.proc;
+    q.position.set(x0 + 0.5 * wM, y0, m.position.z);
+    q.scale.set(wM, hM, 1);
+    const c = this._cam;
+    c.left = -0.5 * wM;
+    c.right = 0.5 * wM;
+    c.bottom = 0;
+    c.top = hM;
+    c.position.set(x0 + 0.5 * wM, y0, m.position.z + 10);
+    c.updateProjectionMatrix();
+    const blending = ud.proc.blending;
+    ud.proc.blending = THREE.NoBlending;
+    ud.proc.uniforms.uBake.value = 1;
+    const target = r.getRenderTarget();
+    const alpha = r.getClearAlpha();
+    r.getClearColor(this._col);
+    const auto = r.autoClear;
+    r.setRenderTarget(b.rt);
+    r.setClearColor(0x000000, 0);
+    r.autoClear = true;
+    r.render(this._scene, c);
+    r.setRenderTarget(target);
+    r.setClearColor(this._col, alpha);
+    r.autoClear = auto;
+    ud.proc.uniforms.uBake.value = 0;
+    ud.proc.blending = blending;
+    const fu = ud.flat.uniforms;
+    fu.uMap.value = b.rt.texture;
+    fu.uRect.value.set(x0, y0, 1 / wM, 1 / hM);
+    this.bakes += 1;
+  }
+
+  /** Draw the plate ``m`` from its picture; paint the picture first when the view needs a new one. */
+  _serve(m, cx, half, bottom, top, pxW) {
+    const ud = m.userData;
+    const drift = m === this.clouds ? CLOUD_DRIFT : 0;
+    const need = pxW / (2 * half); // pixels for one metre at this view
+    const b = ud.bake;
+    const shift = b ? (LOOK_U.uLookTime.value - b.time) * drift : 0;
+    if (!b || cx - half - shift < b.x0 || cx + half - shift > b.x0 + b.w || need > b.need * 1.3) this._bake(m, cx, half, bottom, top, need);
+    ud.flat.uniforms.uShift.value = (LOOK_U.uLookTime.value - ud.bake.time) * drift;
+    if (m.material !== ud.flat) m.material = ud.flat;
   }
 
   setStage(look) {
@@ -328,7 +452,7 @@ export class LookFar {
     this.ridges.forEach((m, i) => {
       const r = shape.ridges[i];
       const t = look.far[i];
-      const u = m.material.uniforms;
+      const u = m.userData.proc.uniforms; // (on Low the plate's own material is its picture)
       u.uShade.value.setHex(t.shade);
       u.uBase.value.setHex(t.base);
       u.uLit.value.setHex(t.lit);
@@ -338,21 +462,27 @@ export class LookFar {
       m.position.z = r.z;
       m.userData.top = r.hi + r.canopy + 2;
     });
-    const cu = this.clouds.material.uniforms;
+    const cu = this.clouds.userData.proc.uniforms;
     cu.uShade.value.setHex(look.cloud.shade);
     cu.uBase.value.setHex(look.cloud.base);
     cu.uLit.value.setHex(look.cloud.lit);
     cu.uHorizon.value.setHex(look.sky.horizon);
     cu.uCloud.value.set(shape.clouds.cover, shape.clouds.lo, shape.clouds.hi, shape.clouds.size);
+    this._stale();
   }
 
-  /** The detail of the paint (a quality level): 2 to 4. */
-  setDetail(octaves) {
+  /** The detail of the paint (a quality level): 2 to 4; ``baked``: draw each plate from a picture. */
+  setDetail(octaves, baked = false) {
     this.octaves.value = octaves;
+    this.baked = Boolean(baked && this.renderer);
+    this._stale();
   }
 
-  /** Each plate covers the view at its depth (the camera's frame w x h at the distance D). */
-  update(cx, cy, w, h, D) {
+  /**
+   * Each plate covers the view at its depth (the camera's frame w x h at the distance D).
+   * ``pxW``: the picture's width in pixels (for the fineness of a plate's own picture).
+   */
+  update(cx, cy, w, h, D, pxW = 1920) {
     const place = (m, bottom, top) => {
       const z = -m.position.z;
       const half = (0.5 * w * (D + z)) / D + 6;
@@ -362,6 +492,8 @@ export class LookFar {
       m.position.x = cx;
       m.position.y = this.floorY + bottom;
       m.scale.set(2 * half, Math.max(1, t - bottom), 1);
+      if (this.baked) this._serve(m, cx, half, bottom, top, pxW);
+      else if (m.material !== m.userData.proc) m.material = m.userData.proc;
     };
     for (const m of this.ridges) place(m, -3, m.userData.top || 40);
     // The clouds' plate holds all three rows (CLOUD_FRAG)
