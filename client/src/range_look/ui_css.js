@@ -135,7 +135,7 @@ background:var(--rg-ink2);border:1px solid rgba(246,185,59,0.5);color:var(--rg-c
 .rg-strip .rm-log.rg-log div[data-big]{color:var(--rg-gold)}
 .rm-log.rg-log div:nth-child(n+2){display:none}
 /* The course map and the distance */
-.rg-map-wrap{pointer-events:none;flex:1 1 340px;min-width:150px;max-width:min(41vw,780px);height:40px;box-sizing:border-box;border-radius:10px;overflow:hidden;
+.rg-map-wrap{pointer-events:none;flex:1 1 340px;min-width:110px;max-width:min(41vw,780px);height:40px;box-sizing:border-box;border-radius:10px;overflow:hidden;
 background:var(--rg-ink-deep);border:1px solid rgba(255,244,220,0.12)}
 .rg-map-cv{display:block;width:100%;height:100%}
 .rg-dist{pointer-events:none;display:flex;align-items:baseline;flex-shrink:0;gap:8px;margin-left:4px;padding:0 6px 0 12px;border-left:1px solid rgba(255,244,220,0.16);
@@ -179,6 +179,17 @@ border:1px solid var(--rg-line);box-shadow:var(--rg-shadow)}
 .rg-drawer .rg-btn:hover{background:var(--rg-paper2)}
 .rg-drawer .rg-btn.on{background:var(--rg-ink);color:var(--rg-chalk)}
 .rg-drawer-sep{height:1px;background:var(--rg-line);margin:5px 6px}
+/* The long stages: a group of their own in the stage list */
+.rg-drawer-head{display:flex;flex-wrap:wrap;align-items:center;gap:3px 8px;padding:6px 12px 5px;color:var(--rg-dim)}
+.rg-drawer-head b{font:800 11px/1.2 var(--rg-font);letter-spacing:0.09em;text-transform:uppercase;color:var(--rg-ink)}
+.rg-drawer-head small{flex:0 0 100%;font:600 12px/1.25 var(--rg-font)}
+/* A first-time cue: a gold dot on a button, with one pulse (the Shop's dot says "something is in reach" the same way) */
+.rg-cue{flex:0 0 auto;width:8px;height:8px;border-radius:50%;background:var(--rg-gold);box-shadow:0 0 0 2px rgba(246,185,59,0.3);animation:rg-cue 0.9s ease-out 2}
+@keyframes rg-cue{0%{box-shadow:0 0 0 0 rgba(246,185,59,0.8)}80%{box-shadow:0 0 0 12px rgba(246,185,59,0)}100%{box-shadow:0 0 0 2px rgba(246,185,59,0.3)}}
+@media (prefers-reduced-motion: reduce){.rg-cue{animation:none}}
+/* The card's line for the long stages, after the last stage is clear */
+.rg-card-note{display:none;margin:0 0 10px;font:600 13px/1.3 var(--rg-font);color:var(--rg-dim)}
+.rg-card[data-long="1"] .rg-card-note{display:block}
 
 .rg-fade{position:fixed;left:0;top:0;width:100vw;height:100vh;z-index:8;pointer-events:none}
 .rg-goal{position:fixed;width:30px;height:30px;z-index:7;pointer-events:none;opacity:0;transition:opacity .25s ease}
