@@ -166,6 +166,36 @@ class Seat:
         win = np.zeros_like(d)
         win[y0:y1, x0:x1] = True
         d &= win
+        # Reject scattered 1-2 px swaying grass/foliage diffs (range_look wind) so only Boop's solid body remains
+        if d.any():
+            p = np.pad(d.astype(np.uint8), 1)
+            nbr = (p[:-2, :-2] + p[:-2, 1:-1] + p[:-2, 2:]
+                   + p[1:-1, :-2] + p[1:-1, 1:-1] + p[1:-1, 2:]
+                   + p[2:, :-2] + p[2:, 1:-1] + p[2:, 2:])
+            solid = d & (nbr >= 5)
+            if int(solid.sum()) >= MIN_PIXELS:
+                sy, sx = np.nonzero(solid)
+                pts = set(zip(sy.tolist(), sx.tolist()))
+                best_comp: list[tuple[int, int]] = []
+                while pts:
+                    seed = pts.pop()
+                    comp = [seed]
+                    stack = [seed]
+                    while stack:
+                        cy0, cx0 = stack.pop()
+                        for dy in (-2, -1, 0, 1, 2):
+                            for dx in (-2, -1, 0, 1, 2):
+                                nb = (cy0 + dy, cx0 + dx)
+                                if nb in pts:
+                                    pts.remove(nb)
+                                    comp.append(nb)
+                                    stack.append(nb)
+                    if len(comp) > len(best_comp):
+                        best_comp = comp
+                if len(best_comp) >= MIN_PIXELS:
+                    d = np.zeros_like(d)
+                    by, bx = zip(*best_comp)
+                    d[np.array(by), np.array(bx)] = True
         ys, xs = np.nonzero(d)
         n = int(len(xs))
         if n < MIN_PIXELS:
