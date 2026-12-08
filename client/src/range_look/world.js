@@ -131,9 +131,9 @@ const BARK = "bark";
  */
 const FLORA = {
   round: { size: 11.5, rows: [-52, -68, -86, -106, -128], hedges: [-60, -92, -120], bush: 5.5, rad: 3.6, tall: 6.5 },
-  cypress: { size: 10.5, rows: [-56, -74, -96, -122], hedges: [-66, -108], bush: 4.5, rad: 1.2, tall: 7, formal: 9 },
+  cypress: { size: 10.5, rows: [-56, -74, -96, -122], hedges: [-66, -108], bush: 4.5, rad: 1.2, tall: 7, formal: 9, dark: 0.2 },
   poplar: { size: 13, rows: [-54, -70, -88, -108, -130], hedges: [-62, -98], bush: 5, rad: 1.8, tall: 9 },
-  pine: { size: 12, rows: [-44, -56, -70, -86, -104, -126], hedges: [], bush: 4, rad: 2.6, tall: 8, thick: 0.25 },
+  pine: { size: 12, rows: [-44, -56, -70, -86, -104, -126], hedges: [], bush: 4, rad: 2.6, tall: 8, thick: 0.25, dark: 0.1 },
   scrub: { size: 2.6, rows: [-10, -15, -22, -31, -43, -58, -78], hedges: [], bush: 2.2, rad: 1.0, tall: 0.8, small: true },
 };
 
@@ -152,7 +152,7 @@ function placeFlora(fl, out, x0, x1) {
       const x = xk + (hash(k, 41 + ri) - 0.5) * period * (lined ? 0.06 : 0.9);
       const z = zr + (hash(k, 51 + ri) - 0.5) * (lined ? 0.5 : 6 + 2 * ri);
       const size = fl.size * (lined ? 0.92 + 0.12 * hash(k, 61 + ri) : 0.76 + 0.46 * hash(k, 61 + ri));
-      out.push([x, z, size, Math.floor(hash(k, 71 + ri) * TREE_CELLS) % TREE_CELLS, hash(k, 73 + ri) < 0.5 ? -1 : 1, (hash(k, 81 + ri) - 0.5) * 0.14, 1]);
+      out.push([x, z, size, Math.floor(hash(k, 71 + ri) * TREE_CELLS) % TREE_CELLS, hash(k, 73 + ri) < 0.5 ? -1 : 1, (hash(k, 81 + ri) - 0.5) * 0.14 - (fl.dark || 0), 1]);
     }
   });
   fl.hedges.forEach((zr, hi) => {
@@ -261,7 +261,7 @@ const PROPS = {
     return [{ geo: merge([block(0.13, 1.15, 0.13, 0, 0, 0, 0.02), block(2.5, 0.1, 0.05, 1.25, 0.82, 0.04, 0.015), block(2.5, 0.1, 0.05, 1.25, 0.42, 0.04, 0.015)]), tone: "wood", bay: 2.5 }];
   },
   hedge() {
-    return [{ geo: merge([block(2.56, 1.15, 0.95, 1.25, 0, 0, 0.09)]), tone: LEAF, bay: 2.5 }];
+    return [{ geo: merge([block(2.9, 1.15, 0.95, 1.25, 0, 0, 0.07)]), tone: LEAF, bay: 2.5 }];
   },
   bale() {
     const g = new THREE.CylinderGeometry(0.62, 0.62, 1.2, 18);
@@ -425,16 +425,18 @@ vec3 objectNormal = normalize(vec3(lookH0 - lookLand(lookXz + vec2(1.0, 0.0)), 1
     this.wallTrim = solid("iron", { bump: 0 });
     const wall = new THREE.Group();
     const H = 5.2;
-    const body = mesh(roundedBox(0.3, H, 2 * LANE_HALF_Z + 0.5, 0.02, 1), this.wallMat);
+    // The wall casts no shadow: it stands out of the launcher view, and its shadow lay over the
+    // grass behind the sling with no cause in the picture (round 4)
+    const body = mesh(roundedBox(0.3, H, 2 * LANE_HALF_Z + 0.5, 0.02, 1), this.wallMat, { cast: false });
     body.position.set(-0.15, H / 2, 0);
     wall.add(body);
     for (const y of [0.12, 1.6, 3.2, H - 0.1]) {
-      const band = mesh(roundedBox(0.36, 0.14, 2 * LANE_HALF_Z + 0.56, 0.015, 1), this.wallTrim);
+      const band = mesh(roundedBox(0.36, 0.14, 2 * LANE_HALF_Z + 0.56, 0.015, 1), this.wallTrim, { cast: false });
       band.position.set(-0.15, y, 0);
       wall.add(band);
     }
     for (const z of [-LANE_HALF_Z - 0.2, LANE_HALF_Z + 0.2]) {
-      const post = mesh(roundedBox(0.22, H + 0.3, 0.22, 0.02, 1), this.wallTrim);
+      const post = mesh(roundedBox(0.22, H + 0.3, 0.22, 0.02, 1), this.wallTrim, { cast: false });
       post.position.set(-0.15, (H + 0.3) / 2, z);
       wall.add(post);
     }
@@ -659,7 +661,7 @@ void main() {
   float lookSun = dot(lookNn, normalize((viewMatrix * vec4(uLookSunDir, 0.0)).xyz));
   float lookUp = dot(lookNn, normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz));
   lookL += 0.34 * lookSun + 0.2 * lookUp + 0.04;
-  lookL += (lookNoise(vLookWp * 3.1) - 0.5) * 0.22 + (lookNoise(vLookWp * 9.0) - 0.5) * 0.14;
+  lookL += (lookNoise(vLookWp * 7.0) - 0.5) * 0.1 + (lookNoise(vLookWp * 19.0) - 0.5) * 0.08;
 }`,
           }
         : null,

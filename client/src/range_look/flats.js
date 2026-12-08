@@ -70,14 +70,14 @@ void clump(float kind, float i, float seed, out vec2 c, out vec2 r) {
     // A cypress: a dark flame
     float t = (i + a) / n;
     float w = 0.1 * pow(sin(3.1416 * clamp(t * 0.9 + 0.07, 0.0, 1.0)), 0.55) * (1.0 - 0.45 * t);
-    c = vec2(0.5 + (b - 0.5) * w * 0.9, mix(0.13, 0.9, t));
-    r = vec2(w * 0.8 + 0.01, w * 1.5 + 0.028);
+    c = vec2(0.5 + (b - 0.5) * w * 0.35, mix(0.13, 0.9, t));
+    r = vec2(w * 1.0 + 0.012, w * 1.6 + 0.03);
   } else if (kind < 2.5) {
     // A poplar: tall and loose
     float t = (i + a) / n;
     float w = 0.15 * pow(sin(3.1416 * clamp(t * 0.88 + 0.09, 0.0, 1.0)), 0.6) * (1.0 - 0.3 * t);
-    c = vec2(0.5 + (b - 0.5) * w * 1.35, mix(0.22, 0.9, t));
-    r = vec2(w * 0.6 + 0.014, w * 0.85 + 0.03);
+    c = vec2(0.5 + (b - 0.5) * w * 0.8, mix(0.22, 0.9, t));
+    r = vec2(w * 0.8 + 0.014, w * 1.0 + 0.03);
   } else if (kind < 3.5) {
     // A fir: boughs in tiers, three to a tier
     float tier = floor(i / 3.0);
@@ -117,11 +117,13 @@ void main() {
   float best = -1e3;
   float layer = 0.0;
   vec3 nb = vec3(0.0, 0.0, 1.0);
+  float loose = kind < 0.5 || kind > 3.5 ? 1.0 : 0.35;
+  vec2 pc = p + (vec2(fbm(p * 7.0 + seed), fbm(p * 7.0 + seed + 31.0)) - 0.47) * 0.055 * loose;
   for (int i = 0; i < CLUMPS; i++) {
     vec2 c;
     vec2 r;
     clump(kind, float(i), seed, c, r);
-    vec2 q = (p - c) / r;
+    vec2 q = (pc - c) / r;
     float l = length(q);
     float di = (l - 1.0) * min(r.x, r.y);
     d = min(d, di);
@@ -132,7 +134,7 @@ void main() {
       if (hgt > best) {
         best = hgt;
         layer = z;
-        nb = normalize(vec3(q * 0.92, sqrt(max(0.06, 1.0 - l * l))));
+        nb = normalize(vec3(q * 0.9, sqrt(max(0.0, 1.0 - l * l)) + 0.4));
       }
     }
   }
@@ -140,13 +142,13 @@ void main() {
   float cov = 1.0 - smoothstep(-uPx, uPx, d);
   // Gaps of sky near the crown's edge
   float gap = smoothstep(0.6, 0.72, vn(p * 17.0 + seed * 3.0)) * smoothstep(-0.05, -0.012, d);
-  cov *= 1.0 - 0.92 * gap;
+  cov *= 1.0 - 0.92 * gap * loose;
   vec2 gq = (p - ec) / er;
   vec3 gn = normalize(vec3(gq, sqrt(max(0.1, 1.0 - dot(gq, gq)))));
-  vec3 n = normalize(mix(gn, nb, 0.5));
+  vec3 n = normalize(mix(gn, nb, 0.42));
   // The painted tone of the foliage: dabs of the brush, and a clump at the back is darker
-  float tone = 0.5 + (fbm(p * 21.0 + seed * 1.3) - 0.47) * 0.34 + (vn(p * 62.0 + seed) - 0.5) * 0.12 - (1.0 - layer) * 0.2 + 0.1;
-  tone += 0.12 * smoothstep(-0.03, 0.0, d) * max(0.0, nb.y);
+  float tone = 0.5 + (fbm(p * 21.0 + seed * 1.3) - 0.47) * 0.34 + (vn(p * 62.0 + seed) - 0.5) * 0.12 - (1.0 - layer) * 0.1 + 0.05;
+  tone += 0.07 * smoothstep(-0.03, 0.0, d) * max(0.0, nb.y);
   // The trunk and two boughs, under the foliage
   float lean = (h11(seed + 3.0) - 0.5) * 0.06;
   float top = kind > 3.5 ? 0.0 : kind > 2.5 ? 0.9 : kind > 1.5 ? 0.5 : kind > 0.5 ? 0.2 : 0.56;

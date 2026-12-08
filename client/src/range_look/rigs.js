@@ -340,9 +340,10 @@ export class LookRigs {
     const g = new THREE.Group();
     for (let k = 0; k < n; k++) {
       const x = n === 1 ? (box.min.x + box.max.x) / 2 : box.min.x + 0.12 + (k / (n - 1)) * (w - 0.24);
-      const post = mesh(roundedBox(0.09, top - floorY + 0.1, 0.09, 0.012, 1), sm);
+      // The frame casts no shadow: a thin post made a dark tuft in the grass with no clear cause (round 5)
+      const post = mesh(roundedBox(0.09, top - floorY + 0.1, 0.09, 0.012, 1), sm, { cast: false });
       post.position.set(x, (top + floorY) / 2 - 0.02, BACK_Z);
-      const arm = mesh(roundedBox(0.08, 0.08, -BACK_Z - DEPTH / 2 + 0.14, 0.012, 1), sm);
+      const arm = mesh(roundedBox(0.08, 0.08, -BACK_Z - DEPTH / 2 + 0.14, 0.012, 1), sm, { cast: false });
       arm.position.set(x, Math.min(top - 0.08, box.min.y + 0.1), (BACK_Z - DEPTH / 2) / 2);
       const foot = mesh(roundedBox(0.34, 0.05, 0.34, 0.01, 1), sm);
       foot.position.set(x, floorY - 0.045, BACK_Z);
@@ -409,7 +410,7 @@ export class LookRigs {
     for (const s of v.straps) {
       s.geometry.dispose();
       s.geometry = roundedBox(1, 0.016, 0.05, 0.006, 1);
-      s.castShadow = true;
+      s.castShadow = false;
     }
     adopt(v.band.material, { rough: 0.48, metal: 0, env: 0.5, tint: true });
     // The pouch: a leather cradle, curved, with a rim

@@ -17,8 +17,10 @@ uniform vec3 uSunCol;
 /** The sky at the height e over the horizon (the sine of the elevation), s: 1 toward the sun, -1 away. */
 vec3 lookSky(float e, float s) {
   float t = clamp(e, 0.0, 1.0);
-  vec3 c = mix(uHorizon, uMid, smoothstep(0.0, 0.075, t));
-  c = mix(c, uZenith, smoothstep(0.05, 0.24, t));
+  // The view shows 11 degrees of sky, and the far range hides the lowest 6: the gradient is
+  // slow, so the sky over the range is still pale and the range has no hard band over it
+  vec3 c = mix(uHorizon, uMid, smoothstep(0.0, 0.15, t));
+  c = mix(c, uZenith, smoothstep(0.11, 0.42, t));
   float g = pow(clamp(0.5 + 0.5 * s, 0.0, 1.0), 3.0) * (1.0 - smoothstep(0.0, 0.16, t));
   c = mix(c, uGlow, 0.55 * g);
   return c;
