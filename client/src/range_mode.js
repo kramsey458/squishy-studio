@@ -1048,7 +1048,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const broke = view.hitGoal(pid, Number(v[2]) || 0, met, s.vel);
       s.lastHitAt = [s.com[0], s.com[1]];
       if (it?.kind === "target") sound.bell(Number(ev.magnitude) || 0.5);
-      else if (broke) sound.breakBarrier(it.mat);
+      else if (broke) {
+        sound.breakBarrier(it.mat);
+        if (isReplay) s.replayBreakSounds = (s.replayBreakSounds || 0) + 1;
+      }
     } else if (ev.a === EV.GAVE) {
       const part = Math.round(v[0]);
       if (v[1] > 0.5) {
@@ -1208,15 +1211,25 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   function startReplay() {
     if (!s.on || !replay.hasClip()) return false;
     if (replay.active) stopReplay(false);
-    const liveMeta = { broken: s.broken.slice(), met: s.met.slice(), damage: { ...s.damage }, cardWasOpen: !card.hidden };
+    const liveSnap = view.snapshotGoals();
+    const liveMeta = {
+      broken: s.broken.slice(),
+      met: s.met.slice(),
+      damage: { ...s.damage },
+      goalBars: liveSnap.goalBars,
+      liveBest: liveSnap.liveBest,
+      breaks: view.breaks || 0,
+      cardWasOpen: !card.hidden,
+    };
     if (!replay.start(performance.now(), cam.frame, liveMeta)) return false;
+    s.replayBreakSounds = 0;
     showCard(false);
     view.clearFx();
     view.look?.post?.clear?.();
     view.look?.hurt?.reset?.();
     view.look?.replay?.(true, replay.durationS); // the replay's frame, and the marks go back
     const first = replay.clip[0];
-    view.restoreBarriers(first.broken, first.met, first.damage);
+    view.restoreBarriers(first.broken, first.met, first.damage, first.goalBars);
     s.replaySample = null;
     return true;
   }
@@ -1228,7 +1241,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     view.look?.post?.clear?.();
     view.look?.replay?.(false, 0);
     if (saved) {
-      view.restoreBarriers(saved.broken, saved.met, saved.damage);
+      if (Number.isFinite(Number(saved.breaks))) view.breaks = Number(saved.breaks);
+      view.restoreBarriers(saved.broken, saved.met, saved.damage, saved.goalBars, saved.liveBest);
       if (restoreCard && s.on && s.phase === "tally" && s.lastRun) showCard(true);
     }
   }
@@ -1892,7 +1906,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const meta = rs.meta;
       s.com = meta.com.slice();
       s.vel = meta.vel.slice();
-      view.restoreBarriers(meta.broken, meta.met, meta.damage);
+      const freshBreaks = view.stepReplayBarriers(meta.broken, meta.met, meta.damage, meta.goalBars, meta.vel, meta.com);
+      for (let i = 0; i < freshBreaks.length; i++) {
+        sound.breakBarrier(freshBreaks[i].mat);
+        s.replayBreakSounds = (s.replayBreakSounds || 0) + 1;
+      }
       for (let i = 0; i < rs.events.length; i++) dispatchRangeEvent(rs.events[i], true);
       updateCamera(nowMs, Math.min(TRACK.maxDtS, real));
       view.holdBoop = false;
@@ -1932,6 +1950,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       slabs: state.interpSlabs,
     });
     if (replay.recording && pos && state.currSnap) {
+      const gSnap = view.snapshotGoals();
+      const brokenSet = new Set([...(s.broken || []), ...gSnap.broken]);
+      const metSet = new Set([...(s.met || []), ...gSnap.met]);
       replay.record(nowMs / 1000, {
         frame: state.drawnFrame,
         pos,
@@ -1946,9 +1967,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         inFlight: s.phase === "flight",
         detachedLimbs: state.interpDetachedLimbs,
         slabs: state.interpSlabs,
-        broken: s.broken,
-        met: s.met,
+        broken: Array.from(brokenSet),
+        met: Array.from(metSet),
         damage: s.damage,
+        goalBars: gSnap.goalBars,
       });
     }
     // The mark on Boop in a wider view, before the launch (BOOP_MARK)
@@ -2179,11 +2201,14 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         money: s.money,
         pill: pill.el.textContent,
         debris: view.debrisLive(),
+        lightDebris: view.debrisLightLive(),
+        dustPuffs: view.look?.fx?.puffs ? view.look.fx.puffs.filter((p) => p.sp.visible).length : 0,
+        goalBars: view.snapshotGoals().goalBars,
         slabs: view.slabs ? view.slabs.liveCount() : 0,
         slabHitBoop: view.slabs ? view.slabs.hasBoopHit() : false,
         cracks: view.slabs ? view.slabs.crackedCount() : 0,
         damage: { ...s.damage },
-        replay: replay.getState(),
+        replay: { ...replay.getState(), breakSounds: s.replayBreakSounds || 0 },
         breaks: view.breaks || 0,
         band: s.bandH,
         cardRect: card.hidden ? null : (({ left, top, right, bottom }) => ({ left, top, right, bottom }))(card.getBoundingClientRect()),

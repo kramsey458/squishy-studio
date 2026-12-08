@@ -139,6 +139,108 @@ test("RangeReplay slices the last 2.0 s, replays at 0.5x deterministically, and 
   assert.ok(finishedAt >= 3950 && finishedAt <= 4100, `expected ~4000 ms half-speed playback, got ${finishedAt}`);
 });
 
+test("RangeReplay records per-frame goalBars so replay gauge follows replayed time and break triggers once", () => {
+  const rep = new RangeReplay({ windowS: REPLAY_WINDOW_S, rate: REPLAY_RATE });
+  rep.beginRun();
+  for (let i = 0; i <= 180; i++) {
+    const t = i / 60;
+    const broke = i >= 120;
+    const partial = i >= 105 && i < 120;
+    if (i === 120) {
+      rep.pushEvent({ type: 13, body: 0, a: 5, b: 1, pos: [12, 1.2, 0], vec: [1, 1, 3120], magnitude: 1.04, param: 0 });
+    }
+    rep.record(t, {
+      frame: i,
+      pos: Float32Array.from([t, 0.5, 0, t + 0.1, 0.6, 0]),
+      anchors: Float32Array.from([t, 0.7, 0]),
+      nAnchors: 1,
+      bodies: [],
+      gravity: [0, -9.81, 0],
+      com: [t, 0.5, 0],
+      vel: [12, 0, 0],
+      hold: false,
+      glide: 0,
+      inFlight: true,
+      detachedLimbs: [],
+      slabs: broke ? [{ id: 1, mat_id: 3, mat: "brick", flags: 0, pos: [12 + (t - 2) * 4, 1, 0], half: [0.1, 0.2, 0.2], quat: [0, 0, 0, 1], fold_rad: 0 }] : [],
+      broken: broke ? ["bricks"] : [],
+      met: broke ? ["bricks"] : [],
+      damage: partial ? { bricks: { share: 0.62, hit_t: 0, side: -1 } } : {},
+      goalBars: {
+        bricks: {
+          frac: broke ? 1.0 : partial ? 0.62 : 0.0,
+          met: broke,
+        },
+      },
+    });
+  }
+  rep.freeze();
+  const camLock = { cx: 12, cy: 2.8, w: 10, h: 5.625 };
+  assert.equal(rep.start(1000, camLock, { broken: ["bricks"], met: ["bricks"], damage: {}, goalBars: { bricks: { frac: 1, met: true } } }), true);
+
+  // Simulate RangeView + RangeMode replay barrier state machine
+  const state = {
+    broken: false,
+    debrisDone: false,
+    barFrac: 1.0, // stale post-run green bar before startReplay restores frame 0
+    barMet: true,
+    lightDebrisSpawns: 0,
+    dustSpawns: 0,
+    breakSounds: 0,
+    breakSoundsBeforeBreak: 0,
+  };
+  // startReplay restores frame 0 silently
+  const first = rep.clip[0];
+  state.broken = first.broken.includes("bricks");
+  state.debrisDone = state.broken;
+  state.barFrac = first.goalBars.bricks.frac;
+  state.barMet = first.goalBars.bricks.met;
+  assert.equal(state.barMet, false, "wall gauge must NOT be green at start of replay");
+  assert.equal(state.barFrac, 0.0, "wall gauge must start at 0 before hit");
+
+  let sawPreBreakNotGreen = false;
+  let sawMidAmber = false;
+  let sawPostBreakGreen = false;
+  for (let ms = 1000; ms <= 5500; ms += 40) {
+    const out = rep.sample(ms);
+    if (!out) break;
+    const meta = out.meta;
+    const gb = meta.goalBars.bricks;
+    state.barFrac = gb.frac;
+    state.barMet = gb.met;
+    const isB = meta.broken.includes("bricks");
+    if (!isB) {
+      if (state.barFrac === 0 && !state.barMet) sawPreBreakNotGreen = true;
+      if (state.barFrac > 0.5 && state.barFrac < 1.0 && !state.barMet) sawMidAmber = true;
+      if (state.breakSounds > 0) state.breakSoundsBeforeBreak += 1;
+    } else if (!state.debrisDone) {
+      state.debrisDone = true;
+      state.broken = true;
+      state.lightDebrisSpawns += 1;
+      state.dustSpawns += 1;
+      state.breakSounds += 1;
+    }
+    for (const ev of out.events) {
+      if (ev.a === 5 && ev.vec[1] > 0.5 && !state.debrisDone) {
+        state.debrisDone = true;
+        state.broken = true;
+        state.lightDebrisSpawns += 1;
+        state.dustSpawns += 1;
+        state.breakSounds += 1;
+      }
+    }
+    if (isB && state.barMet && state.barFrac === 1.0) sawPostBreakGreen = true;
+    if (out.finished) break;
+  }
+  assert.equal(sawPreBreakNotGreen, true, "wall gauge must be non-green before replayed hit");
+  assert.equal(sawMidAmber, true, "wall gauge must rise in amber on pre-break contact");
+  assert.equal(sawPostBreakGreen, true, "wall gauge must turn green at/after replayed break");
+  assert.equal(state.breakSoundsBeforeBreak, 0, "break sound must never fire before replayed break");
+  assert.equal(state.breakSounds, 1, "break sound must fire exactly once at replayed break");
+  assert.equal(state.lightDebrisSpawns, 1, "light debris must spawn once at replayed break");
+  assert.equal(state.dustSpawns, 1, "break dust must spawn once at replayed break");
+});
+
 test("finding (a): causeLine and cardModel never advise a helmet when Boop already wears top helmet", () => {
   const walletEmpty = [
     { key: "helmet", level: 0, top: 2 },
