@@ -30,9 +30,9 @@ from .range_pieces import seg
 
 # Glide Suit tiers: (S_wing m^2, aspect ratio AR, parasitic C_D0, fairing drag cut, label)
 GLIDE_TIERS: tuple[dict[str, Any], ...] = (
-    {"tier": 0, "name": "Bare", "S": 0.14, "AR": 3.2, "cd0": 0.055, "fairing": 0.40},
-    {"tier": 1, "name": "Paper Wings", "S": 0.28, "AR": 5.0, "cd0": 0.040, "fairing": 0.65},
-    {"tier": 2, "name": "Stunt Glider", "S": 0.42, "AR": 6.5, "cd0": 0.032, "fairing": 0.82},
+    {"tier": 0, "name": "Bare", "S": 0.14, "AR": 3.2, "cd0": 0.055, "fairing": 0.38},
+    {"tier": 1, "name": "Paper Wings", "S": 0.28, "AR": 5.0, "cd0": 0.042, "fairing": 0.62},
+    {"tier": 2, "name": "Stunt Glider", "S": 0.42, "AR": 6.5, "cd0": 0.035, "fairing": 0.76},
 )
 
 ALPHA_TRIM_DEG = 8.5  # cruise angle of attack above flight path (near peak L/D)
@@ -47,8 +47,8 @@ GLIDE_STEER_OMEGA = 11.0  # rad/s, critically damped pitch/roll righting reflex
 GLIDE_STEER_COEFF = 0.26 * 0.45 * 0.35  # torque authority q * coeff
 
 # Long-range Sling tier (free-loadout long courses only; keeps paid 3-tier Sling untouched on S1-S6)
-SLING_LONG_MPS = 30.0
-SLING_LONG_STROKE_M = 0.85
+SLING_LONG_MPS = 32.0
+SLING_LONG_STROKE_M = 1.02
 
 # Fast run-end thresholds on long courses (Viaduct & Open Field)
 LONG_REST_SPEED_MPS = 2.2
@@ -232,41 +232,40 @@ VIADUCT_DEFAULT_KIT: dict[str, int] = {
 
 # Repeating section blueprint for the endless Open Field (pure data, shared with client).
 # Each section repeats every FIELD_SECTION_M metres starting at x = FIELD_START_X_M.
-# Layout designed so skilled players chain:
-#   Updraft Fan (hold spread to soar high) -> Bounce Pad (tuck-dive onto it to bounce skyward!)
-#   -> Launch Ramp w/ pad face (skim or bounce for massive height+speed) -> Soft Skip Pillow
-#   (trampoline cushion preserving 99.5% forward speed) -> next Updraft Fan!
-FIELD_SECTION_M = 120.0
+# Layout designed so skilled players chain hundreds to 1000+ metres:
+#   Updraft Fan (hold spread to soar) -> Wide Bounce Pad (tuck-dive to bounce skyward)
+#   -> Forward-Canted Kicker Pad (normal (+0.20, +0.98) restores forward speed AND height!)
+#   -> Soft Skip Cushion (trampoline cushion preserving 99.7% forward speed) -> next Updraft Fan!
+FIELD_SECTION_M = 80.0
 FIELD_START_X_M = 40.0
-FIELD_PAD_SPEED_MAX = 20.0  # crisp high bounce pads for absurd distance chains
+FIELD_PAD_SPEED_MAX = 25.0  # crisp high bounce & forward kicker pads for absurd distance chains
 
 # Two alternating section flavors (even / odd) so the field stays lively and rhythmic forever.
 FIELD_TEMPLATES: tuple[dict[str, Any], ...] = (
     {
         "pieces": [
-            # Wide bounce pad at +36 m inside the section
-            seg("pad", (32.0, 0.035), (39.0, 0.035), key="pad_a", mat="rubber"),
-            # Gentle 15-deg launch ramp with bounce pad top at +74 m (4.4 m long, rises 1.15 m)
-            seg("plank", (71.0, 0.025), (75.2, 1.15), key="ramp_a", mat="wood", w=0.14, side=-1, ramp=True),
-            seg("pad", (72.2, 0.36), (75.2, 1.18), key="ramp_pad_a", mat="rubber"),
+            # Wide flat bounce pad at +25 m inside section
+            seg("pad", (20.0, 0.035), (30.0, 0.035), key="pad_a", mat="rubber"),
+            # Forward-canted speed kicker pad at +47.5 m: slopes down toward +x so normal points UP-RIGHT
+            # (boosts both forward speed +vx and height +vy when Boop dives onto it!)
+            seg("pad", (44.0, 1.45), (51.0, 0.04), key="kicker_a", mat="rubber", ramp=True),
         ],
         "objects": [
-            # Tall updraft fan at section start (+0 m)
-            {"kind": "fan", "x": 0.0, "z": 0.0, "radius": 5.5, "height": 26.0, "w0": 62.0},
-            # Wide soft skip cushion (trampoline bouncer) at +100 m
-            {"kind": "bouncer", "x": 100.0, "z": 0.0, "half_x": 3.5, "top": 0.22, "restitution": 0.94, "slip_keep": 0.996},
+            # Tall smooth updraft fan at section start (+0 m)
+            {"kind": "fan", "x": 0.0, "z": 0.0, "radius": 6.5, "height": 32.0, "w0": 52.0},
+            # Wide soft skip cushion (trampoline bouncer) at +65 m
+            {"kind": "bouncer", "x": 65.0, "z": 0.0, "half_x": 5.0, "top": 0.22, "restitution": 0.97, "slip_keep": 0.998},
         ],
     },
     {
         "pieces": [
-            # Soft skip cushion + angled pad-ramp combo for big chains
-            seg("pad", (38.0, 0.035), (45.0, 0.035), key="pad_b", mat="rubber"),
-            seg("plank", (76.0, 0.025), (80.4, 1.25), key="ramp_b", mat="wood", w=0.14, side=-1, ramp=True),
-            seg("pad", (77.4, 0.42), (80.4, 1.28), key="ramp_pad_b", mat="rubber"),
+            # Forward-canted speed kicker pad first (+25.5 m), then wide flat bounce pad (+49 m)
+            seg("pad", (22.0, 1.45), (29.0, 0.04), key="kicker_b", mat="rubber", ramp=True),
+            seg("pad", (44.0, 0.035), (54.0, 0.035), key="pad_b", mat="rubber"),
         ],
         "objects": [
-            {"kind": "fan", "x": 4.0, "z": 0.0, "radius": 5.5, "height": 26.0, "w0": 62.0},
-            {"kind": "bouncer", "x": 104.0, "z": 0.0, "half_x": 3.5, "top": 0.22, "restitution": 0.94, "slip_keep": 0.996},
+            {"kind": "fan", "x": 2.0, "z": 0.0, "radius": 6.5, "height": 32.0, "w0": 52.0},
+            {"kind": "bouncer", "x": 66.0, "z": 0.0, "half_x": 5.0, "top": 0.22, "restitution": 0.97, "slip_keep": 0.998},
         ],
     },
 )
@@ -341,12 +340,14 @@ LONG_COURSES: dict[str, dict[str, Any]] = {
         "pieces": [
             seg("plank", (-1.6, 4.975), (0.6, 4.975), key="pier", mat="concrete", w=0.3, side=-1),
             seg("plank", (-0.5, 0.0), (-0.5, 4.95), key="pier_post", mat="concrete", w=0.8),
-            seg("barrier", (120.0, 0.0), (120.0, 11.0), key="bricks", need_n=2050.0, mat="brick", slab_mass_kg=3.2),
+            # Mid-viaduct stone pier right past the 62m updraft fan: you must ride the fan over it!
+            seg("plank", (78.0, 0.0), (78.0, 16.2), key="mid_pier", mat="concrete", w=1.4),
+            seg("barrier", (120.0, 0.0), (120.0, 11.0), key="bricks", need_n=1900.0, mat="brick", slab_mass_kg=3.2),
             seg("plank", (120.0, 11.2), (120.0, 24.0), key="cap", mat="concrete", w=0.3),
             seg("plank", (136.0, 0.0), (136.0, 18.0), key="backstop", mat="concrete", w=0.4, side=-1),
         ],
         "objects": [
-            {"kind": "fan", "x": 62.0, "z": 0.0, "radius": 4.5, "height": 20.0, "w0": 55.0},
+            {"kind": "fan", "x": 62.0, "z": 0.0, "radius": 5.5, "height": 26.0, "w0": 58.0},
         ],
         "landmarks": [
             # Tall brick viaduct archway in midground: rolls into the 10 m frame ~30 m before the bricks

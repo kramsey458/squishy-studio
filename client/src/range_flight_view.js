@@ -73,16 +73,35 @@ function makeStreakTexture() {
 }
 
 function makeRibbonTexture() {
-  const c = makeCanvas(32, 128);
+  const c = makeCanvas(64, 256);
   const g = c.getContext("2d");
-  const grd = g.createLinearGradient(0, 128, 0, 0);
-  grd.addColorStop(0.0, "rgba(186,230,253,0.0)");
-  grd.addColorStop(0.15, "rgba(224,242,254,0.65)");
-  grd.addColorStop(0.55, "rgba(255,255,255,0.75)");
-  grd.addColorStop(0.85, "rgba(186,230,253,0.45)");
-  grd.addColorStop(1.0, "rgba(186,230,253,0.0)");
-  g.fillStyle = grd;
-  g.fillRect(6, 0, 20, 128);
+  g.clearRect(0, 0, 64, 256);
+  // Two staggered rising wind wisps + subtle upward chevron per repeat (with clear open gaps)
+  for (const [y0, h, x] of [
+    [24, 72, 22],
+    [146, 68, 42],
+  ]) {
+    const grd = g.createLinearGradient(0, y0 + h, 0, y0);
+    grd.addColorStop(0.0, "rgba(224,242,254,0.0)");
+    grd.addColorStop(0.35, "rgba(224,242,254,0.55)");
+    grd.addColorStop(0.75, "rgba(255,255,255,0.85)");
+    grd.addColorStop(1.0, "rgba(255,255,255,0.0)");
+    g.strokeStyle = grd;
+    g.lineWidth = 6;
+    g.lineCap = "round";
+    g.beginPath();
+    g.moveTo(x, y0 + h);
+    g.bezierCurveTo(x - 7, y0 + h * 0.65, x + 7, y0 + h * 0.35, x, y0);
+    g.stroke();
+    // Tiny soft upward chevron at top of gust
+    g.strokeStyle = "rgba(255,255,255,0.6)";
+    g.lineWidth = 3.5;
+    g.beginPath();
+    g.moveTo(x - 8, y0 + 18);
+    g.lineTo(x, y0 + 8);
+    g.lineTo(x + 8, y0 + 18);
+    g.stroke();
+  }
   const tex = new THREE.CanvasTexture(c);
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -109,8 +128,8 @@ function paintDistanceBoard(canvas, meters) {
 
 function makeArchGroup(width, height) {
   const g = new THREE.Group();
-  const brickMat = new THREE.MeshStandardMaterial({ color: 0x9b4b38, roughness: 0.9, fog: false });
-  const trimMat = new THREE.MeshStandardMaterial({ color: 0xd6cfc2, roughness: 0.85, fog: false });
+  const brickMat = new THREE.MeshStandardMaterial({ color: 0xa45c49, roughness: 0.92, fog: true });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0xd9d2c5, roughness: 0.85, fog: true });
   const pierW = width * 0.22;
   const gap = width * 0.56;
   // Twin piers + top spandrel beam + crown cornice (clear viaduct silhouette behind bricks)
@@ -124,10 +143,10 @@ function makeArchGroup(width, height) {
   beam.position.set(0, height - crownH * 0.5, 0);
   const cap = new THREE.Mesh(new THREE.BoxGeometry(width + 2.4, 1.1, 4.0), trimMat);
   cap.position.set(0, height + 0.5, 0);
-  // Signal stripe near top so the eye picks it up early through haze
+  // Warm limestone-and-terracotta stringcourse band (harmonizes with meadow palette)
   const stripe = new THREE.Mesh(
-    new THREE.BoxGeometry(width + 1.5, 1.4, 3.6),
-    new THREE.MeshBasicMaterial({ color: 0xd9431f, fog: false })
+    new THREE.BoxGeometry(width + 1.5, 1.1, 3.6),
+    new THREE.MeshStandardMaterial({ color: 0xc95a3d, roughness: 0.8, fog: true })
   );
   stripe.position.set(0, height * 0.62, 0.1);
   // Arch soffit ring
@@ -154,38 +173,38 @@ function makeFanGroup(radius, height, ribbonTex) {
   rim.position.set(0, 0.19, 0);
   g.add(housing, rim);
 
-  // Subtle translucent column tint + animated rising vertical wind ribbons
+  // Subtle translucent column tint + animated rising vertical wind wisps
   const col = new THREE.Mesh(
     new THREE.PlaneGeometry(radius * 1.9, height),
     new THREE.MeshBasicMaterial({
       color: 0xbae6fd,
       transparent: true,
-      opacity: 0.11,
+      opacity: 0.06,
       depthWrite: false,
       side: THREE.DoubleSide,
     })
   );
-  col.position.set(0, height * 0.5, -0.35);
+  col.position.set(0, height * 0.5, -0.4);
   g.add(col);
 
   const ribbons = [];
-  const nRib = 9;
+  const nRib = 8;
   for (let i = 0; i < nRib; i++) {
     const f = (i + 0.5) / nRib - 0.5;
     const mat = new THREE.MeshBasicMaterial({
       map: ribbonTex.clone(),
       color: i % 2 === 0 ? 0xf0f9ff : 0x7dd3fc,
       transparent: true,
-      opacity: 0.68,
+      opacity: 0.45,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
     mat.map.needsUpdate = true;
-    mat.map.repeat.set(1, 2.2);
-    const rib = new THREE.Mesh(new THREE.PlaneGeometry(0.24, height * 0.96), mat);
-    rib.position.set(f * radius * 1.75, height * 0.5, (i % 3 - 1) * 0.25);
+    mat.map.repeat.set(1, Math.max(2.0, height / 6.5));
+    const rib = new THREE.Mesh(new THREE.PlaneGeometry(0.46, height * 0.96), mat);
+    rib.position.set(f * radius * 1.75, height * 0.5, -0.35 + (i % 3 - 1) * 0.18);
     g.add(rib);
-    ribbons.push({ mesh: rib, mat, phase: i * 0.37, speed: 0.65 + (i % 3) * 0.18 });
+    ribbons.push({ mesh: rib, mat, phase: i * 0.37, speed: 0.85 + (i % 3) * 0.22 });
   }
   g.userData = { kind: "fan", radius, height, ribbons };
   return g;
@@ -229,11 +248,27 @@ function makeFieldPieceGroup(pc) {
       new THREE.MeshStandardMaterial({ color: 0x2f3542, roughness: 0.7 })
     );
     const top = new THREE.Mesh(
-      new THREE.BoxGeometry(L - 0.08, 0.045, DEPTH * 0.9),
-      new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.35 })
+      new THREE.BoxGeometry(L - 0.08, 0.05, DEPTH * 0.9),
+      new THREE.MeshStandardMaterial({ color: prm.ramp ? 0xf59e0b : 0xf97316, roughness: 0.35 })
     );
     top.position.y = r + 0.015;
     g.add(base, top);
+    if (prm.ramp && Math.abs(ang) > 0.04) {
+      const dx = L * Math.cos(ang);
+      const dy = L * Math.sin(ang);
+      const shape = new THREE.Shape();
+      shape.moveTo(-dx * 0.5, -Number(pc.pos[1]));
+      shape.lineTo(dx * 0.5, -Number(pc.pos[1]));
+      shape.lineTo(dx * 0.5, dy * 0.5 - 0.03);
+      shape.lineTo(-dx * 0.5, -dy * 0.5 - 0.03);
+      shape.closePath();
+      const wedge = new THREE.Mesh(
+        new THREE.ExtrudeGeometry(shape, { depth: DEPTH * 0.88, bevelEnabled: false }).translate(0, 0, -DEPTH * 0.44),
+        new THREE.MeshStandardMaterial({ color: 0x7c5230, roughness: 0.9 })
+      );
+      wedge.rotation.z = -ang;
+      g.add(wedge);
+    }
   } else {
     const w = Math.max(2 * r, Number(prm.w) || 0.14);
     const side = Number(prm.side) || 0;
@@ -355,31 +390,40 @@ export class RangeFlightView {
     this.endlessLane = g;
   }
 
-  // ---- Glide Suit wings on Boop ----
+  // ---- Glide Suit wings on Boop (swept airfoil extending along +/-Z from Boop's back/shoulders) ----
   _buildWings() {
     this.wingsGroup = new THREE.Group();
     this.wingsGroup.visible = false;
-    const shape = new THREE.Shape();
-    shape.moveTo(0, 0.14);
-    shape.lineTo(0.42, 0.09);
-    shape.lineTo(0.34, -0.14);
-    shape.lineTo(0, -0.16);
-    shape.closePath();
-    const geoL = new THREE.ExtrudeGeometry(shape, { depth: 0.018, bevelEnabled: false }).translate(0, 0, -0.009);
-    const geoR = geoL.clone();
-    geoR.scale(-1, 1, 1);
-    this.wingMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.5, side: THREE.DoubleSide });
+    // Local wing frame: +X = forward toward Boop's head, +Y = out from back (up when gliding belly-down),
+    // +/-Z = left/right wingspan out along Boop's outstretched arms!
+    const wingShape = new THREE.Shape();
+    // Shape in (X = chord along body, Y = span -> rotated into +/-Z)
+    wingShape.moveTo(0.14, 0.0);
+    wingShape.lineTo(0.05, 0.54);
+    wingShape.lineTo(-0.18, 0.46);
+    wingShape.lineTo(-0.22, 0.0);
+    wingShape.closePath();
+    const geoBase = new THREE.ExtrudeGeometry(wingShape, { depth: 0.02, bevelEnabled: false }).translate(0, 0, -0.01);
+    geoBase.rotateX(Math.PI * 0.5); // maps shape +Y span onto +Z (toward camera), thickness along Y!
+    const geoL = geoBase;
+    const geoR = geoBase.clone();
+    geoR.scale(1, 1, -1); // -Z (away from camera)
+    this.wingMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.45, side: THREE.DoubleSide });
     this.wingTrimMat = new THREE.MeshStandardMaterial({ color: 0xd9431f, roughness: 0.45 });
     this.wingL = new THREE.Mesh(geoL, this.wingMat);
     this.wingR = new THREE.Mesh(geoR, this.wingMat);
-    const tipGeo = new THREE.BoxGeometry(0.06, 0.22, 0.024);
+    // Sleek wingtip strakes & dorsal fin so the side-view silhouette reads unmistakably as a glider!
+    const tipGeo = new THREE.BoxGeometry(0.24, 0.026, 0.08);
     const tipL = new THREE.Mesh(tipGeo, this.wingTrimMat);
-    tipL.position.set(0.36, -0.02, 0);
+    tipL.position.set(-0.07, 0, 0.48);
     const tipR = new THREE.Mesh(tipGeo, this.wingTrimMat);
-    tipR.position.set(-0.36, -0.02, 0);
+    tipR.position.set(-0.07, 0, -0.48);
     this.wingL.add(tipL);
     this.wingR.add(tipR);
-    this.wingsGroup.add(this.wingL, this.wingR);
+    // Low dorsal keel / backpack spine on Boop's back (+Y)
+    const pack = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.055, 0.14), this.wingTrimMat);
+    pack.position.set(-0.02, 0.025, 0);
+    this.wingsGroup.add(pack, this.wingL, this.wingR);
     this.group.add(this.wingsGroup);
     this._wingDeploy = 0;
   }
@@ -614,11 +658,11 @@ export class RangeFlightView {
       }
     }
 
-    // 4. Glide Suit wings on Boop
-    const showWings = Boolean(glideTier > 0 && com && this.view.parts?.surf?.length > 0);
+    // 4. Glide Suit wings on Boop (mounted along back/shoulders, spanning +/-Z with dihedral)
+    const showWings = Boolean(glideTier > 0 && com && this.view.parts?.surf?.length > 0 && inFlight);
     this.wingsGroup.visible = showWings;
     if (showWings) {
-      const targetDeploy = inFlight && hold ? 1.0 : inFlight ? 0.18 : 0.45;
+      const targetDeploy = hold ? 1.0 : 0.18;
       this._wingDeploy += (targetDeploy - this._wingDeploy) * Math.min(1, dt * 14);
       const cw = this.view._centW;
       const tx = cw[3] || com[0];
@@ -628,16 +672,22 @@ export class RangeFlightView {
       const hy = cw[1] || (com[1] + 0.15);
       const ux = hx - tx;
       const uy = hy - ty;
-      const ang = Math.hypot(ux, uy) > 1e-4 ? Math.atan2(uy, ux) - Math.PI * 0.5 : 0;
-      this.wingsGroup.position.set(tx, ty, tz - 0.08);
-      this.wingsGroup.rotation.set(0, 0, ang);
-      const sc = glideTier >= 2 ? 1.18 : 0.85;
-      const openX = sc * (0.28 + 0.88 * this._wingDeploy);
-      const openY = sc * (0.65 + 0.35 * this._wingDeploy);
-      this.wingL.scale.set(openX, openY, 1);
-      this.wingR.scale.set(openX, openY, 1);
-      this.wingL.rotation.y = (1 - this._wingDeploy) * 0.95;
-      this.wingR.rotation.y = -(1 - this._wingDeploy) * 0.95;
+      // Forward axis (+X of wingsGroup) aligns with torso -> head!
+      const pitch = Math.hypot(ux, uy) > 1e-4 ? Math.atan2(uy, ux) : 0;
+      // Offset gently onto Boop's back (+Y in wing frame = (-sin(pitch), cos(pitch)))
+      const backOff = 0.09;
+      this.wingsGroup.position.set(tx - Math.sin(pitch) * backOff, ty + Math.cos(pitch) * backOff, tz);
+      this.wingsGroup.rotation.set(0, 0, pitch);
+      const sc = glideTier >= 2 ? 1.15 : 0.85;
+      const openSpan = sc * (0.28 + 0.85 * this._wingDeploy);
+      const openChord = sc * (0.72 + 0.36 * this._wingDeploy);
+      this.wingL.scale.set(openChord, 1, openSpan);
+      this.wingR.scale.set(openChord, 1, openSpan);
+      // Slight upward dihedral when deployed (~22 deg) so the wings read cleanly in side view!
+      // When tucked, fold back tightly along torso.
+      const dihedral = 0.22 + 0.24 * this._wingDeploy;
+      this.wingL.rotation.set(-dihedral, -(1 - this._wingDeploy) * 0.85, 0);
+      this.wingR.rotation.set(dihedral, (1 - this._wingDeploy) * 0.85, 0);
       this.wingMat.color.setHex(glideTier >= 2 ? 0x38bdf8 : 0xf5e6c8);
       this.wingTrimMat.color.setHex(glideTier >= 2 ? 0xd9431f : 0xf59e0b);
     }
