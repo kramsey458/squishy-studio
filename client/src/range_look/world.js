@@ -10,7 +10,7 @@
 
 import * as THREE from "../../vendor/three/three.module.min.js";
 import { BUSH_CELLS, LookFlats, TREE_CELLS } from "./flats.js";
-import { LOOK_U, mesh, painted, roundedBox, setTones, solid } from "./materials.js";
+import { LOOK_NOISE_GLSL, LOOK_U, mesh, painted, roundedBox, setTones, solid } from "./materials.js";
 import { sunVector } from "./palette.js";
 
 export const LANE_HALF_Z = 0.8; // the physics lane is 1.6 m deep
@@ -43,12 +43,33 @@ float lookLand(vec2 p) {
 
 const U_LAND = { value: new THREE.Vector3(0.035, 2.0, 3.5) };
 
+/**
+ * Worn earth: bare patches with a clear edge. Most of the ground is bare at the lane's edge, and
+ * the patches end 5 m behind it. The land's paint and the cover's blades share this one shape.
+ */
+const WEAR_GLSL = `
+float lookWear(vec3 wp) {
+  float d = abs(wp.z) - ${LANE_HALF_Z.toFixed(2)};
+  float n = lookNoise(vec3(wp.x * 0.42, 1.0, wp.z * 0.7)) * 0.66 + lookNoise(vec3(wp.x * 1.7, 2.0, wp.z * 2.3)) * 0.34;
+  float thr = mix(0.26, 0.98, smoothstep(0.0, 5.0, d));
+  return smoothstep(thr - 0.07, thr + 0.07, n);
+}`;
+
 /** The broad painted patches of the meadow: the ground and its cover share them. */
 const PATCH_GLSL = `
 uniform vec3 uG2Shade; uniform vec3 uG2Base; uniform vec3 uG2Lit;
 uniform vec3 uSoilShade; uniform vec3 uSoilBase; uniform vec3 uSoilLit;
 float lookPatchAt(vec3 wp) {
   return lookNoise(vec3(wp.x * 0.11, 3.0, wp.z * 0.17)) * 0.6 + lookNoise(vec3(wp.x * 0.027, 7.0, wp.z * 0.045)) * 0.4;
+}
+// The ground's depth (round 11: one even green from the lane to the hedge held the eye). Near the
+// lane the ground is worn to earth, with a ragged edge; behind it the tone lifts and cools with
+// the distance, until the haze takes it. Boop and the goal then stand on the deepest tones.
+${WEAR_GLSL}
+float lookDeep(vec3 wp) {
+  // Two steps: the first metres behind the lane, then the field up to its far hedgerows
+  float d = -wp.z - ${LANE_HALF_Z.toFixed(2)};
+  return 0.42 * smoothstep(0.6, 9.0, d) + 0.58 * smoothstep(7.0, 46.0, d);
 }`;
 
 function patchUniforms() {
@@ -175,6 +196,7 @@ function kitTones(look) {
   return {
     leaf: snow ? { shade: 0x2f4a54, base: 0x4f7470, lit: 0xdfe8ee } : { shade: mixHex(g.grass.shade, 0x1c3a2c, 0.45), base: mixHex(g.grass.base, 0x2f6a3a, 0.4), lit: g.grass.lit },
     bark: { shade: 0x3a2a22, base: 0x6b5140, lit: 0xa98a6c },
+    hedge: snow ? { shade: 0x2f4a54, base: 0x45666a, lit: 0xb9c6d0 } : { shade: mixHex(g.grass.shade, 0x16301f, 0.6), base: mixHex(g.grass.shade, 0x2f6a3a, 0.45), lit: mixHex(g.grass.base, g.grass.lit, 0.25) },
     wood: { shade: 0x5c4630, base: 0x94765a, lit: 0xcbb190 },
     wall: g.trim,
     roof: { shade: 0x2c3038, base: 0x4c525c, lit: 0x8c949c },
@@ -261,7 +283,7 @@ const PROPS = {
     return [{ geo: merge([block(0.13, 1.15, 0.13, 0, 0, 0, 0.02), block(2.5, 0.1, 0.05, 1.25, 0.82, 0.04, 0.015), block(2.5, 0.1, 0.05, 1.25, 0.42, 0.04, 0.015)]), tone: "wood", bay: 2.5 }];
   },
   hedge() {
-    return [{ geo: merge([block(2.9, 1.15, 0.95, 1.25, 0, 0, 0.07)]), tone: LEAF, bay: 2.5 }];
+    return [{ geo: merge([block(2.9, 1.15, 0.95, 1.25, 0, 0, 0.07)]), tone: "hedge", bay: 2.5 }];
   },
   bale() {
     const g = new THREE.CylinderGeometry(0.62, 0.62, 1.2, 18);
@@ -272,7 +294,8 @@ const PROPS = {
     return [{ geo: merge([at(new THREE.CylinderGeometry(0.45, 0.3, 0.8, 12), 0, 0.9, 0), block(0.8, 0.5, 0.8, 0, 0, 0, 0.04), at(blob(0.55, 1, 0.9, 1, 1), 0, 1.6, 0)]), tone: "stone" }];
   },
   bollard() {
-    return [{ geo: merge([at(new THREE.CylinderGeometry(0.22, 0.28, 0.9, 12), 0, 0.45, 0), at(new THREE.CylinderGeometry(0.32, 0.32, 0.14, 12), 0, 0.9, 0)]), tone: "roof" }];
+    // A mooring bollard of pale granite on a plinth (a dark one read as a shape in the air: round 11)
+    return [{ geo: merge([block(1.0, 0.14, 1.0, 0, 0, 0, 0.03), at(new THREE.CylinderGeometry(0.24, 0.32, 0.8, 14), 0, 0.54, 0), at(new THREE.CylinderGeometry(0.38, 0.38, 0.16, 14), 0, 1.0, 0)]), tone: "stone" }];
   },
   crate() {
     return [{ geo: merge([block(1.1, 1.0, 1.1, 0, 0, 0, 0.03), block(0.9, 0.8, 0.9, 0.9, 0, 0.5, 0.03)]), tone: "wood" }];
@@ -374,13 +397,16 @@ export class LookWorld {
         extra: {
           uniforms: this.landU,
           pars: PATCH_GLSL,
-          lum: `float lookPa = lookPatchAt(vLookWp); lookL += (lookPa - 0.5) * 0.4;`,
+          lum: `float lookPa = lookPatchAt(vLookWp); float lookDp = lookDeep(vLookWp); lookL += (lookPa - 0.5) * 0.4 - 0.1 + 0.22 * lookDp;`,
           color: `{
   float lookPb = smoothstep(0.5, 0.64, lookNoise(vec3(vLookWp.x * 0.021, 11.0, vLookWp.z * 0.05)));
   diffuseColor.rgb = mix(diffuseColor.rgb, lookRamp(uG2Shade, uG2Base, uG2Lit, lookL), lookPb * 0.85);
-  // A margin of bare soil along the lane, and worn ground just behind it
+  // A margin of bare soil along the lane, and worn earth behind it with a ragged edge
   float lookEdge = 1.0 - smoothstep(${(LANE_HALF_Z + 0.22).toFixed(2)}, ${(LANE_HALF_Z + 0.5).toFixed(2)}, abs(vLookWp.z));
-  diffuseColor.rgb = mix(diffuseColor.rgb, lookRamp(uSoilShade, uSoilBase, uSoilLit, lookL + 0.08), lookEdge);
+  float lookWr = lookWear(vLookWp);
+  diffuseColor.rgb = mix(diffuseColor.rgb, lookRamp(uSoilShade, uSoilBase, uSoilLit, lookL + 0.12 + 0.1 * lookNoise(vLookWp * 5.0)), max(lookEdge, lookWr * 0.92));
+  // Lighter and cooler with the distance
+  diffuseColor.rgb = mix(diffuseColor.rgb, uLookHazeCol, 0.24 * lookDp);
 }`,
           vertex: (vs) =>
             vs
@@ -516,10 +542,14 @@ vec3 objectNormal = normalize(vec3(lookH0 - lookLand(lookXz + vec2(1.0, 0.0)), 1
             uniforms: this.grassU,
             pars: `${PATCH_GLSL}\nvarying float vTip; varying float vRnd;`,
             // A blade has the land's own tone at its root (no dark gaps) and a lighter tip
-            lum: `float lookPa = lookPatchAt(vLookWp); lookL = 0.49 + 0.2 * vTip * vTip + (lookPa - 0.5) * 0.4 + (vRnd - 0.5) * 0.06;`,
+            lum: `float lookPa = lookPatchAt(vLookWp); float lookDp = lookDeep(vLookWp); lookL = 0.39 + 0.22 * lookDp + 0.2 * vTip * vTip + (lookPa - 0.5) * 0.4 + (vRnd - 0.5) * 0.06;`,
             color: `{
   float lookPb = smoothstep(0.5, 0.64, lookNoise(vec3(vLookWp.x * 0.021, 11.0, vLookWp.z * 0.05)));
   diffuseColor.rgb = mix(diffuseColor.rgb, lookRamp(uG2Shade, uG2Base, uG2Lit, lookL), lookPb * 0.85);
+  // On the worn earth the cover is dry: the tone of the soil, a little lighter
+  float lookWr = lookWear(vLookWp);
+  diffuseColor.rgb = mix(diffuseColor.rgb, lookRamp(uSoilShade, uSoilBase, uSoilLit, lookL + 0.24), lookWr * 0.85);
+  diffuseColor.rgb = mix(diffuseColor.rgb, uLookHazeCol, 0.24 * lookDp);
 }`,
             vertex: (vs) =>
               vs
@@ -537,7 +567,9 @@ uniform float uLookCamX;
 uniform float uLookTime;
 uniform vec4 uLookShock;
 uniform float uLookShockAmp;
-${LAND_GLSL}`
+${LAND_GLSL}
+${LOOK_NOISE_GLSL}
+${WEAR_GLSL}`
                 )
                 .replace("#include <beginnormal_vertex>", `vec3 objectNormal = vec3(0.0, 1.0, 0.0);`)
                 .replace(
@@ -555,8 +587,12 @@ ${LAND_GLSL}`
   // In clumps: between them the land shows, smooth
   float clump = sin(gx * 1.9 + 1.7 * sin(gz * 1.3)) * sin(gz * 2.3 + 1.3 * sin(gx * 0.9));
   size *= mix(0.4, 1.25, smoothstep(-0.25, 0.45, clump));
-  // A taller fringe just behind the lane's edge (it hides the join of the lane and the land)
+  // A taller fringe just behind the lane's edge (it hides the join of the lane and the land), and
+  // short cover on the worn earth behind it
   size *= 1.0 + 0.7 * (1.0 - smoothstep(0.0, 0.07, gd)) * (1.0 - front);
+  size *= mix(1.0, 0.7 + 0.3 * smoothstep(0.07, 0.42, gd), 1.0 - front);
+  // On the bare earth only a few dry blades stand
+  size *= 1.0 - (0.62 + 0.38 * step(0.22, aBlade.w)) * lookWear(vec3(gx, 0.0, gz));
   float yaw = aBlade.w * 6.2832;
   float cy = cos(yaw), sy = sin(yaw);
   vec3 q = vec3(position.x * cy + position.z * sy, position.y, -position.x * sy + position.z * cy) * vec3(size * 3.0, size, size * 3.0);
@@ -648,7 +684,7 @@ void main() {
   }
 
   _toneMat(tones, name, built = false) {
-    const leaf = name === LEAF;
+    const leaf = name === LEAF || name === "hedge";
     // A landmark's walls have boards and its roof has courses (a flat box reads as a toy block)
     const boards = built && (name === "wall" || name === "wood");
     const courses = built && name === "roof";
@@ -730,6 +766,14 @@ void main() {
     look.kit.props.forEach((name, pi) => {
       const parts = (PROPS[name] || PROPS.rock)();
       const bay = parts[0].bay || 0;
+      // Each set piece stands on its own shade (with none it floats over the land)
+      parts[0].geo.computeBoundingBox();
+      const bb = parts[0].geo.boundingBox;
+      const pad = new THREE.CircleGeometry(1, 18);
+      pad.rotateX(-Math.PI / 2);
+      pad.scale(0.62 * (bb.max.x - bb.min.x) + 0.25, 1, 0.62 * (bb.max.z - bb.min.z) + 0.25);
+      pad.translate(0.5 * (bb.min.x + bb.max.x) - sd[0] * 0.3, 0.1, 0.5 * (bb.min.z + bb.max.z) - sd[2] * 0.2);
+      parts.push({ geo: pad, tone: "shadow" });
       if (bay) {
         add(parts, 200, (out, x0, x1) => {
           for (let k = Math.floor(x0 / bay); k <= Math.ceil(x1 / bay); k++) {
