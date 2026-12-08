@@ -243,14 +243,16 @@ async function stage(page, level, kit = {}, launcher = typeof level === "string"
   // The new stage must be there before the wait for its launcher view. Rounds 11 to 14 did not
   // wait for it: on stages 3 to 6 the "launcher" picture was the stage's opening overview.
   await page.waitForFunction((n) => Number(window.__squishyRange.getState().level) === n, level, { timeout: 8000, polling: 50 }).catch(() => {});
-  const home = "() => { const s = window.__squishyRange.getState(); return s.phase === 'room' && s.intro === 'done' && !s.overview && s.seat.mode === 'seat' && s.frames && Math.abs(s.frame.w - s.frames.launcher.w) < 0.05; }";
+  // With main's pan and aim gauge the frame at the launcher has no fixed width: the earlier check of
+  // the width was never true (round t4 showed it, with the first true waits). The opening frame
+  // must be over, then the camera gets a moment to come to the launcher.
   for (let i = 0; i < 40; i++) {
-    if (await page.evaluate(`(${home})()`)) break;
+    if (await page.evaluate(`(${HOME_ANY})()`)) break;
     await page.keyboard.press("Shift"); // a key skips the stage's opening frame
     await sleep(300);
   }
-  await waitFor(page, home, 15000);
-  await sleep(700);
+  await waitFor(page, HOME_ANY, 15000);
+  await sleep(1300);
 }
 
 const shot = (page, name) => page.screenshot({ path: path.join(OUT_DIR, `${TAG ? TAG + "_" : ""}${name}.png`) });
