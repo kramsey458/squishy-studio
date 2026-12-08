@@ -10,14 +10,17 @@ import {
   LAYERS,
   REST_DEG,
   SEAT,
+  BoopTrack,
   ScrollCamera,
   ScrollTarget,
+  TRACK,
   applyMatrix,
   bodyMatrix,
   cameraDistance,
   cannonLift,
   cannonLowest,
   farFor,
+  groundUnder,
   goalSign,
   layerHalfWidth,
   layerSlots,
@@ -36,6 +39,10 @@ import {
   INTRO,
   LAUNCHER_BACK_M,
   LAUNCHER_FRAC,
+  PLAN,
+  PlanView,
+  frameAt,
+  pressAims,
   AIM,
   AIM_ARROW,
   aimArc,
@@ -70,16 +77,21 @@ const S1 = {
 };
 const S6 = { key: "s6", size: [36, 9], launch: [0, 4], pieces: [] };
 
-const VIEW = [6.8, 3.825];
+const VIEW = [10, 5.625]; // server/range_levels.py VIEW_M
 const TOP = 0.14; // the page's top band: 100 px of 720
 
-test("the launcher view is 6.8 m wide at 16:9 with the launcher at its place and the floor at the bottom", () => {
+test("the launcher view is 10 m wide at 16:9 with the launcher at its place and the floor at the bottom", () => {
   const f = stageFrames(S1, 3.2, 0, VIEW, 16 / 9, TOP);
-  assert.equal(f.launcher.w, 6.8);
-  assert.ok(Math.abs(f.launcher.h - 3.825) < 1e-9);
-  // Boop (0.39 m) stands about 74 px tall at 720p
-  const px = (0.39 / f.launcher.h) * 720;
-  assert.ok(px > 70 && px < 85, px);
+  assert.equal(f.launcher.w, 10);
+  assert.ok(Math.abs(f.launcher.h - 5.625) < 1e-9);
+  // Boop (0.39 m) stands about 75 px tall at 1920x1080 (the owner: "camera needs zooming out")
+  const px = (0.39 / f.launcher.h) * 1080;
+  assert.ok(px > 70 && px < 80, px);
+  // Stage 1's door (8 m out, 0.24 m thick) shows from the launcher, 0.2 m or more inside the edge
+  assert.ok(f.launcher.cx + f.launcher.w / 2 >= 3.2 + 8.0 + 0.12 + 0.2, "the door in view");
+  // A full drag straight back from the launcher stays on the page (a window at the screen's edge)
+  assert.ok(LAUNCHER_FRAC >= AIM.fullDragFrac);
+  assert.ok(3.2 - (f.launcher.cx - f.launcher.w / 2) >= dragFullM(0, f.launcher.w) - 1e-9);
   const left = f.launcher.cx - f.launcher.w / 2;
   const back = 3.2 - left;
   assert.ok(back >= LAUNCHER_FRAC * f.launcher.w - 1e-9 && back >= LAUNCHER_BACK_M - 1e-9);
@@ -282,20 +294,20 @@ test("real flights from the server (walls, rebounds, knock-outs): Boop stays in 
       const cam = new ScrollCamera();
       cam.cut(f.launcher);
       const tgt = new ScrollTarget();
+      // The page's path (range_mode updateCamera): each snapshot feeds BoopTrack, one a frame here
+      const track = new BoopTrack();
       const dt = 1 / 60;
-      const velS = [0, 0];
-      let pv = null;
       const rows = [];
-      for (const [x, y] of fl.com) {
-        const raw = pv ? [(x - pv[0]) / dt, (y - pv[1]) / dt] : [0, 0];
-        if (pv) {
-          const ka = 1 - Math.exp(-dt / 0.06);
-          velS[0] += (raw[0] - velS[0]) * ka;
-          velS[1] += (raw[1] - velS[1]) * ka;
-        } else tgt.reset([x, y]);
-        pv = [x, y];
-        const T = tgt.update([x, y], velS, dt, f.launcher, f.box, walls);
-        cam.step(T, dt, { x, y, vx: raw[0], vy: raw[1], ay: y > f.box.y0 + 0.32 ? -FOLLOW.g : 0, floorY: f.box.y0 + 0.08, minCy: f.box.y0 - FOLLOW.floorMarginM + 0.5 * f.launcher.h });
+      fl.com.forEach(([x, y], i) => {
+        if (i === 0) {
+          tgt.reset([x, y]);
+          track.reset([x, y]);
+        }
+        track.snap(i / 60, i / 60, x, y);
+        const air = y > groundUnder(x, y, f.box, walls) + FOLLOW.airM;
+        const e = track.frame(dt, [x, y], air);
+        const T = tgt.update([e.x, e.y], [e.vx, e.vy], dt, f.launcher, f.box, walls, track.gScreen);
+        cam.step(T, dt, { x, y, vx: e.vx, vy: e.vy, ay: air ? -track.gScreen : 0, floorY: f.box.y0 + 0.08, minCy: f.box.y0 - FOLLOW.floorMarginM + 0.5 * f.launcher.h });
         assert.ok(Math.abs(x - cam.cx) <= 0.5 * cam.w - 0.15, `${tag}: x at the edge`);
         assert.ok(y - cam.cy <= 0.5 * cam.h - cam.topM - 0.3, `${tag}: under the top band`);
         assert.ok(y - cam.cy >= -0.5 * cam.h + 0.25, `${tag}: over the bottom`);
@@ -303,7 +315,7 @@ test("real flights from the server (walls, rebounds, knock-outs): Boop stays in 
         assert.ok(cam.cy >= f.box.y0 - FOLLOW.floorMarginM + 0.5 * cam.h - 0.2, `${tag}: a dip under the floor frame`);
         assert.equal(cam.w, f.launcher.w);
         rows.push({ vx: cam.vx, vy: cam.vy, cx: cam.cx, cy: cam.cy });
-      }
+      });
       assert.equal(shakes(rows, "vx"), 0, `${tag}: a shake in x`);
       assert.equal(shakes(rows, "vy"), 0, `${tag}: a shake in y`);
     }
@@ -875,71 +887,388 @@ test("the scroll goes forward only: a target that stops dead does not shake the 
   }
 });
 
-test("real flights at a page's low, uneven frame rate: no shake", () => {
-  // The page steps the camera once a frame, with its own speed of Boop from frame to frame
-  // (range_mode trackCom): at 12 and 25 frames a second (a CPU renderer, a slow machine), each frame
-  // 0.8 to 1.2 of the mean, the turns of the view are counted on its place frame to frame, as proof 2.
-  // (A server behind real time makes his drawn place stall and jump: the view then follows a jerky
-  // Boop. Not covered here: docs/worklog/opus-range.md section 17.7.)
+// ---- The page's timing (docs/worklog/opus-range.md section 21) ------------------------------------
+// How snapshots reach a page and when its frames see them. Seeded: each run is the same.
+function seeded(seed) {
+  let v = seed >>> 0;
+  return () => (v = (Math.imul(v, 1664525) + 1013904223) >>> 0) / 4294967296;
+}
+
+// The server: tick i carries the flight's point i (sim time i / 60). A fixed-rate loop: tick i is due at
+// i / (60 pace); a slow tick (a stall) delays it, and the late ticks then run back to back
+function serverWall(n, pace, stalls, rand) {
+  const w = [];
+  for (let i = 0; i < n; i++) {
+    const due = i / (60 * pace);
+    let work = (3 + 2 * rand()) / 1000;
+    for (const st of stalls) if (st.i === i) work += st.ms / 1000;
+    if (pace < 1) work = Math.max(work, 1 / (60 * pace)); // a server that cannot keep up: each tick this slow
+    w.push(i === 0 ? due : Math.max(due, w[i - 1] + work));
+  }
+  return w;
+}
+
+/**
+ * A flight on a page: frames at ``fps`` (each 0.8 to 1.2 of the mean). The page's main thread is busy
+ * for a share of each frame (0.85 under 55 fps: a CPU renderer), and a snapshot that arrives then is
+ * handled at the end of it. A frame draws Boop between the last two snapshots it has, and a snapshot
+ * with a contact at once (client/src/state.js sampleFrame). Stalls: a slow server tick at each
+ * contact (``contactStallMs``) or every 12 to 42 ticks (``randomStallMs``, 0.5 to 1.5 of it); ``pace``:
+ * a server behind real time. The camera takes the page's path (range_mode updateCamera): each snapshot
+ * feeds BoopTrack as it is handled (a second at the seat before the launch), and the camera steps on
+ * real time. Returns the frames, with ``recordedUntil``: the recorded flight ends there (a knock-out
+ * ends in the air; the page gets more).
+ */
+function pageFlight(fl, f, walls, { fps, pace = 1, contactStallMs = 0, randomStallMs = 0, seed = 1 }) {
+  const rand = seeded(seed);
+  const P = fl.com;
+  const n = P.length;
+  const contact = P.map((p, i) => {
+    if (i === 0 || i === n - 1) return false;
+    const ax = (P[i + 1][0] - 2 * p[0] + P[i - 1][0]) * 3600;
+    const ay = (P[i + 1][1] - 2 * p[1] + P[i - 1][1]) * 3600;
+    return Math.hypot(ax, ay + FOLLOW.g) > 60;
+  });
+  const stalls = [];
+  if (contactStallMs) contact.forEach((c, i) => c && stalls.push({ i, ms: contactStallMs }));
+  if (randomStallMs) for (let i = 5; i < n; i += 12 + Math.floor(30 * rand())) stalls.push({ i, ms: randomStallMs * (0.5 + rand()) });
+  const wall = serverWall(n, pace, stalls, rand);
+  const arrive = wall.map((t) => t + 0.002 + 0.003 * rand());
+  const busy = fps >= 55 ? 0.3 : 0.85;
+  const frames = [];
+  for (let F = arrive[0] + 0.001; F < arrive[n - 1] + 0.2; F += (1 / fps) * (0.8 + 0.4 * rand())) frames.push(F);
+  const handled = arrive.map((a) => {
+    for (let k = 0; k < frames.length; k++) {
+      const f0 = frames[k];
+      const busyEnd = f0 + busy * ((k + 1 < frames.length ? frames[k + 1] : f0 + 1 / fps) - f0);
+      if (a < f0) return a;
+      if (a < busyEnd) return busyEnd;
+    }
+    return a;
+  });
+  const cam = new ScrollCamera();
+  cam.cut(f.launcher);
+  const tgt = new ScrollTarget();
+  const track = new BoopTrack();
+  const minCy = f.box.y0 - FOLLOW.floorMarginM + 0.5 * f.launcher.h;
+  const rows = [];
+  let last = -1;
+  let prevF = null;
+  for (const F of frames) {
+    let cur = -1;
+    for (let i = 0; i < n; i++) if (handled[i] <= F) cur = i;
+    if (cur < 0) continue;
+    const prev = cur > 0 && handled[cur - 1] <= F ? cur - 1 : -1;
+    let u = 1;
+    if (prev >= 0 && !contact[cur]) u = Math.min(1, Math.max(0.05, (F - handled[cur]) / Math.max(0.004, wall[cur] - wall[prev])));
+    const c = prev >= 0 ? [P[prev][0] + (P[cur][0] - P[prev][0]) * u, P[prev][1] + (P[cur][1] - P[prev][1]) * u] : P[cur].slice();
+    if (prevF == null) {
+      for (let i = -60; i < 0; i++) track.snap(i / 60, wall[0] + i / (60 * pace), c[0], c[1]);
+      track.reset(c);
+      tgt.reset(c);
+    }
+    for (let i = last + 1; i <= cur; i++) track.snap(i / 60, wall[i], P[i][0], P[i][1]);
+    last = Math.max(last, cur);
+    const dt = Math.min(TRACK.maxDtS, prevF == null ? 1 / 60 : F - prevF);
+    const air = c[1] > groundUnder(c[0], c[1], f.box, walls) + FOLLOW.airM;
+    const e = track.frame(dt, c, air);
+    const T = tgt.update([e.x, e.y], [e.vx, e.vy], dt, f.launcher, f.box, walls, track.gScreen);
+    cam.step(T, dt, { x: e.x, y: e.y, vx: e.vx, vy: e.vy, ay: air ? -track.gScreen : 0, floorY: f.box.y0 + 0.08, minCy });
+    rows.push({ t: F, x: c[0], y: c[1], cx: cam.cx, cy: cam.cy, ax: cam.ax, ay: cam.ay, w: cam.w, h: cam.h, topM: cam.topM });
+    prevF = F;
+  }
+  rows.recordedUntil = handled[n - 1];
+  return rows;
+}
+
+// The proof's shake (tests/e2e/range_page_proof.py camera_check) by the page's clock: the view turns
+// within 0.4 s of its last turn, 2 cm or more from it. Returns the shakes ([t, metres]).
+function pageShakes(rows, key) {
+  const out = [];
+  let sign = 0;
+  let last = null;
+  for (let i = 1; i < rows.length; i++) {
+    const a = rows[i - 1];
+    const b = rows[i];
+    if (!(b.t > a.t)) continue;
+    const v = (b[key] - a[key]) / (b.t - a.t);
+    if (Math.abs(v) < 0.05) continue;
+    const sg = v > 0 ? 1 : -1;
+    if (sign && sg !== sign) {
+      if (last && b.t - last.t < 0.4 && Math.abs(a[key] - last.p) >= 0.02) out.push([+b.t.toFixed(3), +Math.abs(a[key] - last.p).toFixed(3)]);
+      last = { t: b.t, p: a[key] };
+    }
+    sign = sg;
+  }
+  return out;
+}
+
+test("real flights at a page's frame rates, with late ticks and a slow server: in the frame, no shake", () => {
+  // The owner's camera job (2026-12-07): smooth by design at 60, 30, 16 and 10 frames a second, with
+  // stalls and at half pace. 18 real flights (walls, rebounds, knock-outs), 4 windows, 3 seeds each.
+  // The windows: [aspect, the top band's share] (the band is about 100 px high): 1280x720,
+  // 1920x1080, 1500x1190 and 2000x994 (a wide one: the shortest view, 5 m high)
+  const WINDOWS = [
+    [16 / 9, 0.14],
+    [16 / 9, 0.093],
+    [1500 / 1190, 0.085],
+    [2000 / 994, 0.1],
+  ];
   const data = JSON.parse(fs.readFileSync(new URL("./fixtures/range_flights.json", import.meta.url), "utf8"));
-  let seed = 7;
-  const rand = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
-  for (const fl of data.flights) {
-    for (const fps of [12, 25]) {
-      const tag = `${fl.level.key} ${fl.launcher} ${fl.pull} ${fl.angle_deg} at ${fps} fps`;
-      const f = stageFrames(fl.level, fl.rig[0], fl.rig[1], [6.8, 3.825], 16 / 9, 0.14);
-      const walls = wallBoxes(fl.level, fl.rig[0], fl.rig[1], []);
-      const P = fl.com;
-      const T = (P.length - 1) / 60;
-      const at = (t) => {
-        const k = Math.min(P.length - 1.000001, t * 60);
-        const i = Math.floor(k);
-        const u = k - i;
-        return [P[i][0] + (P[i + 1][0] - P[i][0]) * u, P[i][1] + (P[i + 1][1] - P[i][1]) * u];
-      };
-      const cam = new ScrollCamera();
-      cam.cut(f.launcher);
-      const tgt = new ScrollTarget();
-      let t = 0;
-      let com = at(0);
-      let vel = [0, 0];
-      tgt.reset(com);
-      const minCy = f.box.y0 - FOLLOW.floorMarginM + 0.5 * f.launcher.h;
-      const rows = [];
-      let prev = null;
-      while (t < T) {
-        const dt = (1 / fps) * (0.8 + 0.4 * rand());
-        t += dt;
-        const c = at(Math.min(t, T));
-        const raw = [(c[0] - com[0]) / dt, (c[1] - com[1]) / dt];
-        const a = 1 - Math.exp(-dt / 0.06);
-        vel = [vel[0] + (raw[0] - vel[0]) * a, vel[1] + (raw[1] - vel[1]) * a];
-        com = c;
-        const T2 = tgt.update(c, vel, dt, f.launcher, f.box, walls);
-        cam.step(T2, dt, { x: c[0], y: c[1], vx: raw[0], vy: raw[1], ay: c[1] > f.box.y0 + FOLLOW.airM ? -FOLLOW.g : 0, floorY: f.box.y0 + 0.08, minCy });
-        if (prev) rows.push({ vx: (cam.cx - prev[0]) / dt, vy: (cam.cy - prev[1]) / dt, cx: cam.cx, cy: cam.cy, t });
-        prev = [cam.cx, cam.cy];
-        assert.ok(Math.hypot(cam.ax, cam.ay) <= FOLLOW.accelMax + 1e-6, `${tag}: the acceleration`);
-      }
-      // The turns by the page's clock (rows carry their own time)
-      for (const key of ["vx", "vy"]) {
-        const pk = key === "vx" ? "cx" : "cy";
-        let sign = 0;
-        let last = null;
-        let n = 0;
-        for (let i = 1; i < rows.length; i++) {
-          const r = rows[i];
-          if (Math.abs(r[key]) < 0.05) continue;
-          const sg = Math.sign(r[key]);
-          if (sign && sg !== sign) {
-            const turnAt = rows[i - 1][pk]; // the turning point: the start of the step that turned
-            if (last && r.t - last.t < 0.4 && Math.abs(turnAt - last.p) >= 0.02) n++;
-            last = { t: r.t, p: turnAt };
+  assert.ok(data.flights.length >= 18);
+  const CASES = [
+    { fps: 60 },
+    { fps: 30 },
+    { fps: 16 },
+    { fps: 10 },
+    { fps: 16, contactStallMs: 60 },
+    { fps: 30, contactStallMs: 60 },
+    { fps: 16, randomStallMs: 70 },
+    { fps: 30, randomStallMs: 70 },
+    { fps: 10, randomStallMs: 70 },
+    { fps: 60, pace: 0.5 },
+    { fps: 30, pace: 0.5 },
+    { fps: 16, pace: 0.5 },
+    { fps: 10, pace: 0.5 },
+  ];
+  for (const C of CASES) {
+    for (const fl of data.flights) {
+      for (const [asp, top] of WINDOWS) {
+        for (const seed of [1, 2, 3]) {
+          const tag = `${JSON.stringify(C)} ${fl.level.key} ${fl.launcher} ${fl.pull} ${fl.angle_deg} aspect ${asp.toFixed(2)} top ${top} seed ${seed}`;
+          const f = stageFrames(fl.level, fl.rig[0], fl.rig[1], VIEW, asp, top);
+          const walls = wallBoxes(fl.level, fl.rig[0], fl.rig[1], []);
+          const rows = pageFlight(fl, f, walls, { ...C, seed });
+          assert.deepEqual(pageShakes(rows, "cx"), [], `${tag}: a shake in x`);
+          assert.deepEqual(pageShakes(rows, "cy"), [], `${tag}: a shake in y`);
+          for (const r of rows) {
+            assert.ok(r.w === f.launcher.w && r.h === f.launcher.h, `${tag}: a zoom`);
+            assert.ok(Math.hypot(r.ax, r.ay) <= FOLLOW.accelMax + 1e-6, `${tag}: the acceleration`);
+            if (r.t > rows.recordedUntil) continue;
+            // Boop's centre stays 0.25 m inside the frame (measured: 0.34 m or more)
+            const at = `${tag} at ${r.t.toFixed(3)} s`;
+            assert.ok(0.5 * r.w - Math.abs(r.x - r.cx) >= 0.25, `${at}: at the side`);
+            assert.ok(0.5 * r.h - r.topM - (r.y - r.cy) >= 0.25, `${at}: under the top band`);
+            assert.ok(r.y - r.cy + 0.5 * r.h >= 0.25, `${at}: at the bottom`);
           }
-          sign = sg;
         }
-        assert.equal(n, 0, `${tag}: a shake in ${key === "vx" ? "x" : "y"}`);
       }
     }
   }
+});
+
+// ---- The camera's parts and the planning view (docs/RANGE.md section 8) ------------------------
+test("BoopTrack: his speed from the snapshots' sim times, not his drawn place: a late tick is no spike", () => {
+  // 10 m/s forward. Tick 30 comes 100 ms late, then the late ticks run back to back (4 ms apart).
+  // A frame at 60 fps draws the newest snapshot; a speed from his drawn place would spike to 60 m/s.
+  const track = new BoopTrack();
+  const wall = [];
+  for (let i = 0; i < 90; i++) wall.push(i < 30 ? i / 60 : Math.max(i / 60, (i === 30 ? 29 / 60 + 0.1 : wall[i - 1] + 0.004)));
+  track.reset([0, 1]);
+  let next = 0;
+  let maxV = 0;
+  let minAfter = Infinity;
+  for (let t = 0; t < 1.4; t += 1 / 60) {
+    while (next < 90 && wall[next] <= t) {
+      track.snap(next / 60, wall[next], (10 * next) / 60, 1);
+      next++;
+    }
+    const e = track.frame(1 / 60, [(10 * Math.max(0, next - 1)) / 60, 1], false);
+    maxV = Math.max(maxV, e.vx);
+    if (t > wall[36] + 0.1 && next < 90) minAfter = Math.min(minAfter, e.vx);
+  }
+  assert.ok(maxV <= 10.5, `a spike: ${maxV.toFixed(2)} m/s`);
+  assert.ok(minAfter >= 9.5, `no speed after the catch-up: ${minAfter.toFixed(2)} m/s`);
+});
+
+test("BoopTrack: a server at half pace shows him at half speed and falling at g / 4", () => {
+  const track = new BoopTrack();
+  track.reset([0, 1]);
+  let e = null;
+  for (let i = 0; i < 120; i++) {
+    track.snap(i / 60, i / 30, (10 * i) / 60, 1);
+    e = track.frame(1 / 30, [(10 * i) / 60, 1], false);
+  }
+  assert.ok(Math.abs(track.pace - 0.5) < 0.02, `pace ${track.pace}`);
+  assert.ok(Math.abs(e.vx - 5) < 0.2, `vx ${e.vx}`);
+  assert.ok(Math.abs(track.gScreen - FOLLOW.g / 4) < 0.1, `g ${track.gScreen}`);
+});
+
+test("BoopTrack: a jump of his place (the discontinuity flag, a new rig) is no speed", () => {
+  const track = new BoopTrack();
+  track.reset([0, 1]);
+  for (let i = 0; i < 30; i++) {
+    track.snap(i / 60, i / 60, (4 * i) / 60, 1);
+    track.frame(1 / 60, [(4 * i) / 60, 1], false);
+  }
+  track.forget();
+  track.snap(30 / 60, 30 / 60, 20, 1); // 18 m on in one tick
+  const e = track.frame(1 / 60, [20, 1], false);
+  assert.ok(Math.abs(e.vx - 4) < 0.1, `vx ${e.vx}`);
+  // With no flag, a move faster than TRACK.maxSpeed is a jump too
+  track.snap(31 / 60, 31 / 60, 60, 1);
+  assert.ok(Math.abs(track.frame(1 / 60, [60, 1], false).vx - 4) < 0.1);
+});
+
+test("groundUnder: the floor, or the top of a solid piece right under him", () => {
+  const box = { x0: -2, x1: 20, y0: 0, y1: 6 };
+  const ledge = { x0: 1, x1: 2, y0: 0, y1: 1 };
+  const shelf = { x0: 0, x1: 5, y0: 2, y1: 2.2 };
+  assert.equal(groundUnder(1.5, 1.3, box, [ledge, shelf]), 1); // on the ledge
+  assert.equal(groundUnder(3, 1.3, box, [ledge, shelf]), 0); // beside it
+  assert.equal(groundUnder(1.5, 0.5, box, [ledge]), 0); // in front of its face, not on it
+  assert.equal(groundUnder(4, 1.0, box, [shelf]), 0); // a shelf over him is no ground
+  assert.equal(groundUnder(4, 2.6, box, [shelf]), 2.2);
+});
+
+function planAt(f) {
+  const p = new PlanView();
+  p.setStage(f);
+  return p;
+}
+function settle(p, s = 2) {
+  const out = [];
+  for (let t = 0; t < s; t += 1 / 60) out.push({ ...p.step(1 / 60) });
+  return out;
+}
+
+test("the planning view starts at the play view and moves only when the player moves it", () => {
+  const f = stageFrames(S1, 3.2, 0, VIEW, 16 / 9, TOP);
+  const p = planAt(f);
+  for (const fr of settle(p)) {
+    assert.deepEqual([fr.cx, fr.cy, fr.w, fr.h], [f.launcher.cx, f.launcher.cy, f.launcher.w, f.launcher.h]);
+    assert.ok(Math.abs(fr.topM - f.launcher.topM) < 1e-12);
+  }
+  assert.equal(p.away, false);
+});
+
+test("the wheel zooms round the pointer, from the play view out to the whole stage, with no overshoot", () => {
+  const f = stageFrames(S1, 3.2, 0, VIEW, 16 / 9, TOP);
+  const p = planAt(f);
+  // The point under the pointer (at 20 percent across, at the bottom edge) stays under it (the stage's
+  // left end stops a zoom out round a point further right: the view shows 0.5 m past it at most)
+  const before = frameAt(p.frame, 0.2, 1);
+  p.zoom(1, 0.2, 1);
+  const rows = settle(p);
+  const after = frameAt(p.frame, 0.2, 1);
+  assert.ok(Math.hypot(after[0] - before[0], after[1] - before[1]) < 1e-3, `${before} ${after}`);
+  assert.ok(Math.abs(p.w - f.launcher.w * PLAN.wheelStep) < 1e-3);
+  for (let k = 1; k < rows.length; k++) assert.ok(rows[k].w >= rows[k - 1].w - 1e-12 && rows[k].w <= p.gw + 1e-9, "no overshoot");
+  assert.equal(p.away, true);
+  // Out to the whole stage and no further; in to the play view and no closer
+  p.zoom(40, 0.5, 0.5);
+  settle(p, 3);
+  assert.ok(Math.abs(p.w - Math.max(f.launcher.w, f.overview.w)) < 1e-3);
+  p.zoom(-40, 0.5, 0.5);
+  settle(p, 3);
+  assert.ok(Math.abs(p.w - f.launcher.w) < 1e-3);
+  // Never under the floor frame, at any step of the way
+  p.zoom(3, 0.5, 0);
+  for (const fr of settle(p)) assert.ok(fr.cy - 0.5 * fr.h >= f.box.y0 - FOLLOW.floorMarginM - 1e-9);
+});
+
+test("a drag in open space pans 1 to 1 (the stage stays under the pointer); the view stays over the stage", () => {
+  const f = stageFrames(WIDE, 3.2, 0, VIEW, 16 / 9, TOP);
+  const p = planAt(f);
+  const cx0 = p.cx;
+  p.drag(-384, 0, 1920); // the pointer goes 384 px left: the view goes 2 m right
+  assert.ok(Math.abs(p.cx - (cx0 + 2)) < 1e-9);
+  assert.ok(Math.abs(p.gx - p.cx) < 1e-9, "the goal goes with it: no ease back");
+  p.drag(0, 384, 1920); // down: the view goes up 2 m
+  assert.ok(Math.abs(p.cy - (f.launcher.cy + 2)) < 1e-9);
+  p.drag(0, -5000, 1920); // far up: the view stops at the floor frame
+  assert.ok(Math.abs(p.cy - 0.5 * p.frame.h - (f.box.y0 - FOLLOW.floorMarginM)) < 1e-9);
+  p.drag(50000, 0, 1920); // far right: the view stops at the stage's start
+  assert.ok(p.cx - 0.5 * p.w >= Math.min(f.launcher.cx - 0.5 * f.launcher.w, f.box.x0 - PLAN.edgeM) - 1e-9);
+  p.drag(-500000, 0, 1920); // far left: at its end
+  assert.ok(Math.abs(p.cx + 0.5 * p.w - (f.box.x1 + PLAN.edgeM)) < 1e-9);
+});
+
+test("keys pan with an ease in and out; Space (goHome) brings it back: one way each, no shake", () => {
+  const f = stageFrames(WIDE, 3.2, 0, VIEW, 16 / 9, TOP);
+  const p = planAt(f);
+  const xs = [];
+  for (let t = 0; t < 1; t += 1 / 60) {
+    p.keys(1, 0, 1 / 60);
+    xs.push(p.step(1 / 60).cx);
+  }
+  xs.push(...settle(p, 1.5).map((r) => r.cx));
+  for (let k = 1; k < xs.length; k++) assert.ok(xs[k] >= xs[k - 1] - 1e-12, "the pan turned back");
+  const far = p.cx;
+  assert.ok(far - f.launcher.cx > 0.8 * PLAN.keyPanFrac * f.launcher.w, `${far}`);
+  assert.equal(p.away, true);
+  p.goHome();
+  const back = settle(p, 1.5).map((r) => r.cx);
+  for (let k = 1; k < back.length; k++) assert.ok(back[k] <= back[k - 1] + 1e-12, "the way back turned");
+  assert.ok(Math.abs(p.cx - f.launcher.cx) < PLAN.awayM, "home in 1.5 s");
+  assert.equal(p.away, false);
+});
+
+test("a press on Boop or the launcher aims; a press in open space pans", () => {
+  const f = stageFrames(S1, 3.2, 0, VIEW, 16 / 9, TOP);
+  const boop = [3.0, 0.6];
+  const seat = [3.2, 0.3];
+  const fr = f.launcher;
+  assert.equal(pressAims([3.0, 0.6], [boop, seat], fr, 1920), true);
+  assert.equal(pressAims([3.0 + 0.65, 0.6], [boop, seat], fr, 1920), true);
+  assert.equal(pressAims([3.0, 0.6 + 1.2], [boop, seat], fr, 1920), false);
+  assert.equal(pressAims([8, 2], [boop, seat], fr, 1920), false);
+  // A view zoomed far out keeps the press area at PLAN.hitPx at least
+  const wide = { ...fr, w: 60, h: 33.75 };
+  assert.equal(pressAims([3.0 + 1.5, 0.6], [boop, seat], wide, 1920), true);
+  // The canvas maps to Boop's plane through the view's own frame
+  assert.deepEqual(frameAt(fr, 0.5, 0.5), [fr.cx, fr.cy]);
+  assert.deepEqual(frameAt(fr, 0, 0), [fr.cx - 0.5 * fr.w, fr.cy + 0.5 * fr.h]);
+});
+
+test("a new window size keeps a view that is away (in its new limits); clear cuts back to the play view", () => {
+  const f = stageFrames(WIDE, 3.2, 0, VIEW, 16 / 9, TOP);
+  const p = planAt(f);
+  p.drag(-960, 0, 1920);
+  const x = p.cx;
+  const f2 = stageFrames(WIDE, 3.2, 0, VIEW, 1500 / 1190, 0.085);
+  p.setStage(f2);
+  assert.equal(p.away, true);
+  assert.ok(Math.abs(p.cx - x) < 1e-9);
+  assert.ok(Math.abs(p.frame.h - (p.w * f2.launcher.h) / f2.launcher.w) < 1e-9);
+  p.clear();
+  p.setStage(f2);
+  assert.equal(p.away, false);
+  assert.deepEqual([p.cx, p.cy, p.w], [f2.launcher.cx, f2.launcher.cy, f2.launcher.w]);
+  // A view at the play view stays on it when the window changes
+  p.setStage(f);
+  assert.deepEqual([p.cx, p.cy, p.w], [f.launcher.cx, f.launcher.cy, f.launcher.w]);
+});
+
+test("the height's dead band: a free target that swings back and forth turns the view's target at most once in turnHoldS", () => {
+  // In the air at 3 m, his height wobbles 8 cm at 3 Hz (a tumble): the look-ahead's free target
+  // swings between the floor frame and 2.8 m, past the whole band, six times a second. The held
+  // target turns no sooner than FOLLOW.turnHoldS after its last turn (with no band: 18 turns in 3 s)
+  const f = stageFrames(WIDE, 3.2, 0, VIEW, 16 / 9, TOP);
+  const tgt = new ScrollTarget();
+  tgt.reset([3.2, 3.0]);
+  const w = 2 * Math.PI * 3;
+  let dir = 0;
+  let prevY = null;
+  const turns = [];
+  const swing = [Infinity, -Infinity];
+  for (let i = 0; i < 240; i++) {
+    const t = i / 60;
+    const T = tgt.update([3.2 + 5 * t, 3.0 + 0.08 * Math.sin(w * t)], [5, 0.08 * w * Math.cos(w * t)], 1 / 60, f.launcher, f.box, [], FOLLOW.g);
+    if (t < 1) continue; // it settles on him first
+    swing[0] = Math.min(swing[0], tgt.yFree);
+    swing[1] = Math.max(swing[1], tgt.yFree);
+    if (prevY != null && Math.abs(T.y - prevY) > 1e-9) {
+      const d = Math.sign(T.y - prevY);
+      if (dir && d !== dir) turns.push(t);
+      dir = d;
+    }
+    prevY = T.y;
+  }
+  assert.ok(swing[1] - swing[0] > 0.3, `the free target swings ${(swing[1] - swing[0]).toFixed(3)} m`);
+  // The proof's shake is two turns within 0.4 s (tests/e2e/range_page_proof.py camera_check)
+  for (let k = 1; k < turns.length; k++) {
+    assert.ok(turns[k] - turns[k - 1] >= 0.4, `turns at ${turns.map((x) => x.toFixed(2))}`);
+  }
+  assert.ok(FOLLOW.turnHoldS >= 0.4);
 });

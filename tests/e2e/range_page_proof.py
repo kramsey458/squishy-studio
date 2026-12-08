@@ -36,8 +36,9 @@ Checks (each one PASS or FAIL in the report):
               forward (he lands past the launcher)
   debris      each barrier break throws debris (18 to 24 chunks a break, seen live in flight)
   frame       the grin check: the controls sit on the solid top band, the launcher and Boop under
-              it, the Spring Cannon's breech inside the left edge, Boop about 70 to 85 px tall
-              standing at 720p (its share of the height), and the run card never over Boop
+              it, the Spring Cannon's breech inside the left edge, Boop 0.95 to 1.16 of his
+              standing height at the play view's scale (75 px at 1080p, 50 px at 720p with the 10 m
+              view), and the run card never over Boop
 
 The headless browser renders with SwiftShader on the CPU: its frame rate is not the frame rate
 on a GPU. The report says so. Run on a quiet machine.
@@ -65,8 +66,21 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from server import range_levels as rl  # noqa: E402
 
-MIN_BOOP_PX = 66.0  # his standing height at the camera's scale in flight (about 74 px at 720p)
-BOOP_STAND_PX_720 = (70.0, 85.0)  # standing at the launcher, at 720p (the grin check)
+BOOP_M = 0.39  # Boop's standing height (m)
+# His size as a share of his standing height at the play view's scale (boop_px_at). With the 6.8 m
+# view these were 66 px in flight and 70 to 85 px standing at 720p. The owner asked for a wider view
+# (2026-12-07: "camera needs zooming out"): 10 m, so the same shares are 45 px and 48 to 58 px at
+# 720p, and 67 px and 71 to 87 px at 1080p
+MIN_BOOP_FRAC = 0.9  # in flight, at the camera's scale
+BOOP_STAND_FRAC = (0.95, 1.16)  # standing at the launcher (the grin check)
+
+
+def boop_px_at(w_px: float) -> float:
+    """Boop's standing height in CSS px at the play view's scale in a window ``w_px`` wide (the play
+    view has a fixed width: client/src/range_logic.js stageFrames)."""
+    return float(w_px) * BOOP_M / float(rl.VIEW_M[0])
+
+
 # The leftmost thing behind the launcher: Boop standing at -0.80 m before his hop (0.15 m round); the
 # cannon's breech with its recoil ends about 0.87 m back
 BREECH_BACK_M = -rl.STAND_X_M + 0.15
@@ -147,6 +161,7 @@ class Proof:
         self.pg = page
         self.out = out
         self.tag = tag
+        self.view_w = 1280  # the window's width (run_size sets it)
         self.notes: list[str] = []
         self.text_hits: list[dict[str, Any]] = []
         self.text_checks = 0
@@ -255,9 +270,9 @@ class Proof:
             "standing_px": round(float(s.get("boopScalePx") or 0), 1),
         }
         ok = band > 0 and row["breech_x_px"] >= 0 and row["boop_y_px"] > band and float(pts["launcher"]["y"]) > band
-        if H == 720:
-            lo, hi = BOOP_STAND_PX_720
-            ok = ok and lo <= row["standing_px"] <= hi
+        lo, hi = (f * boop_px_at(W) for f in BOOP_STAND_FRAC)
+        row["standing_band_px"] = [round(lo, 1), round(hi, 1)]
+        ok = ok and lo <= row["standing_px"] <= hi
         row["ok"] = ok
         self.frame_rows.append(row)
 
@@ -418,6 +433,7 @@ def run_size(pw: Any, base: str, size: tuple[int, int], out: Path) -> dict[str, 
     pg.wait_for_function("() => window.__squishyRange && document.getElementById('btn-range')", timeout=10000)
     time.sleep(0.8)
     P = Proof(pg, out, tag)
+    P.view_w = w
     renderer = pg.evaluate("() => window.__squishy.renderer")
 
     # The intro: still overview, cross-fade, still launcher view (sampled from the click)
@@ -579,8 +595,10 @@ def judge(P: Proof, errs: list[str], renderer: Any, standing_px: float) -> dict[
 
     sc = [x for x in P.flight_scale_px if x > 0]
     bx = [x for x in P.flight_box_px if x > 0]
+    min_px = MIN_BOOP_FRAC * boop_px_at(P.view_w)
     checks["boop_size"] = {
-        "ok": bool(sc) and min(sc) >= MIN_BOOP_PX,
+        "ok": bool(sc) and min(sc) >= min_px,
+        "scale_px_floor": round(min_px, 1),
         "scale_px_min": round(min(sc), 1) if sc else None,
         "scale_px_max": round(max(sc), 1) if sc else None,
         "standing_box_px": round(standing_px, 1),

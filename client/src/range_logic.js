@@ -2,17 +2,18 @@
  * The Range's page logic with no three.js and no DOM (docs/RANGE.md section 8), so node tests
  * can run it (tests/e2e/test_range_logic.mjs).
  *
- * - Frames: the still overview of a whole rig, and the still launcher view (6.8 m wide at 16:9,
- *   so that Boop stands about 74 px tall at 720p). A solid band at the top of the screen holds the
+ * - Frames: the still overview of a whole rig, and the still launcher view (10 m wide at 16:9,
+ *   so that Boop stands about 75 px tall at 1920x1080). A solid band at the top of the screen holds the
  *   page's controls: the frames keep the rig and Boop under it (``topFrac``).
  * - The flight camera: it follows Boop in x and y with a critically damped spring. It never
  *   shakes, rolls, zooms or pans on its own: the view keeps its size, only its centre moves.
  * - The stage intro: a still frame of the whole rig for 1.0 s, then a 0.25 s cross-fade to the
  *   still launcher view. A click or a key skips it.
- * - The aim: a drag sets the pull (0 to 1) and the angle. Boop flies along the line of the drag,
- *   always forward: a drag back shoots against it (a sling), a drag forward along it, a drag
- *   straight up or down shoots up. The pouch or the plate follows the pointer 1 to 1 up to its
- *   stroke, and a short arc of dots shows the true first metres of the path (``aimArc``).
+ * - The aim: a drag from Boop or the launcher sets the pull (0 to 1) and the angle. Boop flies
+ *   along the line of the drag, always forward: a drag back shoots against it (a sling), a drag
+ *   forward along it, a drag straight up or down shoots up. A full pull is a drag of
+ *   AIM.fullDragFrac of the page's width, and an arrow shows the true first metres of the path.
+ * - The planning view (PlanView): before a launch the player pans and zooms over the stage.
  * - The run card: one line, the pay, up to two buys, and Again or Next.
  * - The warmth of a part (50 to 100 percent of its limit) and the sparks of gear (75 percent on).
  */
@@ -52,7 +53,40 @@ export const FOLLOW = Object.freeze({
   bandLow: 0.3, // but it keeps Boop between these parts of the playable height while it looks ahead
   bandHigh: 0.75,
   floorMarginM: 0.35, // the floor sits this far above the bottom of the view
+  // The height's dead band (no shake by design): the y target moves only where the free target
+  // pushes past deadM round it, so a turn back needs a move of 2 deadM, and none comes within
+  // turnHoldS of the last turn (the proof's shake: two turns in 0.4 s). Boop's keep in the frame
+  // (ScrollCamera) does not wait for it.
+  deadM: 0.15,
+  turnHoldS: 0.5,
   g: 9.81,
+});
+/**
+ * The camera's own estimate of Boop's motion (BoopTrack). His drawn place is no good for a speed:
+ * the page draws the snapshots as they come, so it holds for a frame or two when a tick is late (a
+ * barrier break) and then jumps, and a speed from frame to frame falls to zero and spikes. The
+ * snapshots' own sim times give his true speed; the server's pace (sim time per wall second)
+ * scales it to the screen's time (a server behind real time shows him slower).
+ */
+export const TRACK = Object.freeze({
+  velTauS: 0.03, // sim s: the smoothing of his speed from snapshot to snapshot
+  maxGapS: 0.1, // sim s: two snapshots further apart than this give no speed
+  // wall s: the server's pace is its sim time over the wall time of the snapshots in this window. A
+  // late tick and the catch-up after it cancel out (a smoothing of each step's rate kept a 100 ms
+  // stall as a pace of 0.82 for a second: the view 8 percent slow, his fall 17 percent)
+  paceWinS: 1.0,
+  paceMinS: 0.1, // wall s: a shorter span gives no pace yet
+  maxDtS: 0.25, // s: the longest step of the estimate and the camera (a stalled page)
+  maxSpeed: 150, // m/s: a faster move from one snapshot to the next is a jump (a reset), no speed
+  // The page draws him between the last two snapshots and holds him at the last one: with no
+  // snapshot for coastS plus coastTicks snapshot gaps (wall), his drawn place stands still, and the
+  // estimate's forward speed fades to zero with fadeS (the scroll comes to rest with him). His
+  // height's speed goes on with g for coastYS (a short stall in a fall: he falls on); a fade there
+  // would read as a rise and turn the height's target
+  coastS: 0.02,
+  coastTicks: 1.5,
+  coastYS: 0.15,
+  fadeS: 0.05,
 });
 export const AIM = Object.freeze({
   // A drag within this angle of the vertical shoots up (a pull straight down or a point straight up)
@@ -89,11 +123,16 @@ export const AIM_ARROW = Object.freeze({
   headW: 0.26,
   rimM: 0.022, // the dark rim round the white arrow (it reads on the sky and on the ground)
 });
-export const LAUNCHER_FRAC = 0.2; // the launcher sits at this part of the view width from the left
-// Behind the launcher's x = 0: Boop stands at -0.80 m before he hops in (0.15 m round), the sling's
-// pouch draws back 0.65 m at most, the cannon's breech ends 0.55 m back with its rim 0.24 m round
-// and a recoil of 0.08 m: the launcher view keeps this much on its left.
-export const LAUNCHER_BACK_M = 1.35;
+// The launcher sits at this part of the view width from the left: 1.6 m of the 10 m view. A full pull
+// is a drag of AIM.fullDragFrac of the page's width, so a full drag straight back from the launcher
+// ends at the page's left edge (a window at the screen's edge: the pointer stops there). At 0.14 a
+// drag back stopped at a pull of 0.88 at 1920 wide. The view shows 8.4 m ahead of the launcher: the
+// goals of stages 1 and 2 (8 m out) show from it
+export const LAUNCHER_FRAC = 0.16;
+// Behind the launcher's x = 0: the sling's pouch draws Boop back 0.65 m at most (he is 0.2 m round),
+// the cannon's breech ends 0.55 m back with its rim 0.24 m round and a recoil of 0.08 m: the launcher
+// view keeps this much on its left at least.
+export const LAUNCHER_BACK_M = 1.0;
 export const WARM = Object.freeze({ from: 0.5, sparkFrom: 0.75 });
 /**
  * A barrier break: 18 to 24 chunks fly on with Boop (client only: they fall and settle, no
@@ -156,7 +195,7 @@ export function stageFrames(level, rigX, rigY, viewM, aspect, topFrac = 0) {
   const bh = box.y1 - box.y0 + 0.9;
   const ow = Math.max(bw, (bh * a) / (1 - tf));
   const overview = view(0.5 * (box.x0 + box.x1), box.y0 - 0.35 + 0.5 * (ow / a), ow, a, tf);
-  const vw = Number(viewM?.[0]) || 6.8;
+  const vw = Number(viewM?.[0]) || 10;
   const vh = vw / a;
   const topM = tf * vh;
   const lx = rigX + Number(level?.launch?.[0] ?? 0);
@@ -206,10 +245,14 @@ export class ScrollTarget {
     this.vxT = 0;
     this.cap = null; // {x, face}: the brace for a wall ahead
     this.fresh = true; // the first update after a reset has no speed yet
+    this.yHeld = NaN; // the dead band's target height
+    this.yDir = 0; // its way: 1 up, -1 down, 0 not yet
+    this.yClock = 0;
+    this.yTurnAt = -Infinity;
   }
 
   /** The face (x) of the first wall his path meets within FOLLOW.braceS, or null. */
-  wallAhead(com, vx, vy, walls, floorY) {
+  wallAhead(com, vx, vy, walls, floorY, g = FOLLOW.g) {
     if (!walls || !(vx > 1)) return null;
     const R = FOLLOW.braceR;
     const T = FOLLOW.braceS;
@@ -219,14 +262,14 @@ export class ScrollTarget {
       if (fx <= com[0]) continue; // only a face ahead of him
       const t = (fx - com[0]) / vx;
       if (t > T) continue;
-      const y = Math.max(floorY, com[1] + vy * t - 0.5 * FOLLOW.g * t * t);
+      const y = Math.max(floorY, com[1] + vy * t - 0.5 * g * t * t);
       if (y < b.y0 - R || y > b.y1 + R) continue;
       if (face == null || b.x0 < face) face = b.x0;
     }
     return face;
   }
 
-  update(com, vel, dt, home, box, walls = null) {
+  update(com, vel, dt, home, box, walls = null, gScreen = FOLLOW.g) {
     if (!this.ready) this.reset(com);
     const k = dt > 0 ? 1 - Math.exp(-dt / FOLLOW.velTauS) : 0;
     const vx = Number(vel?.[0]) || 0;
@@ -257,7 +300,7 @@ export class ScrollTarget {
     const xMax = Math.max(home.cx, box.x1 + 0.5 - 0.5 * w);
     // A wall ahead: the view eases to a stop so that he meets it at FOLLOW.braceFrac of the width (a
     // rebound has room behind him); the brace ends when he gets past the wall (it broke)
-    const face = this.wallAhead(com, Number(vel?.[0]) || 0, vyNow, walls, box.y0 + 0.15);
+    const face = this.wallAhead(com, Number(vel?.[0]) || 0, vyNow, walls, box.y0 + 0.15, gScreen);
     if (face != null) {
       const cx = face - FOLLOW.braceR + (0.5 - FOLLOW.braceFrac) * w;
       if (!this.cap || cx < this.cap.x) this.cap = { x: cx, face };
@@ -284,11 +327,12 @@ export class ScrollTarget {
     // Rising: the top of his path in the next FOLLOW.predictS; falling: where he will be then (not
     // under the floor), so the view comes down before he lands and stops at the floor frame
     const vy = vyNow;
-    const g = FOLLOW.g;
+    // His fall on the screen: g, or less when the server runs behind real time (BoopTrack.gScreen)
+    const g = Number(gScreen) > 0 ? Number(gScreen) : FOLLOW.g;
     const T = FOLLOW.predictS;
     // In the air he falls with g: the look-ahead's own acceleration is the follow's feed-forward too
     // (without it the follow trails a fall by about g / omega^2, then dips under the floor frame)
-    const air = com[1] > box.y0 + FOLLOW.airM;
+    const air = com[1] > groundUnder(com[0], com[1], box, walls) + FOLLOW.airM;
     let yLook;
     let vLook;
     let aLook = 0;
@@ -344,11 +388,145 @@ export class ScrollTarget {
       vyT = 0;
       ayT = 0;
     }
+    // The dead band (FOLLOW.deadM): the height's target is held, and moves only where the free
+    // target pushes past the band round it, so it goes one way at a time. It turns back only when
+    // the free target has crossed the whole band, and not within FOLLOW.turnHoldS of its last turn.
+    // Down to the floor frame it needs no band (else the view rests above it). Held, it gives no
+    // feed-forward: the follow comes to rest on it (critically damped: no turn back).
+    this.yFree = ty; // the free target (a read-out for the tests)
+    this.yClock += dt;
+    if (!Number.isFinite(this.yHeld)) this.yHeld = Number.isFinite(Number(home.cy)) ? Number(home.cy) : ty;
+    const lo = ty - FOLLOW.deadM;
+    const hi = ty <= floorCy + 1e-6 ? ty : ty + FOLLOW.deadM;
+    let want = this.yHeld;
+    if (this.yHeld < lo) want = lo;
+    else if (this.yHeld > hi) want = hi;
+    const way = want > this.yHeld ? 1 : want < this.yHeld ? -1 : 0;
+    const turn = way !== 0 && this.yDir !== 0 && way !== this.yDir;
+    if (way !== 0 && (!turn || this.yClock - this.yTurnAt >= FOLLOW.turnHoldS)) {
+      if (turn) this.yTurnAt = this.yClock;
+      this.yDir = way;
+      this.yHeld = want;
+    }
+    if (this.yHeld !== ty) {
+      // Held (or on the band's edge): it moves with the free target only while that pushes it
+      const pushed = way !== 0 && this.yHeld === want;
+      if (!pushed) {
+        vyT = 0;
+        ayT = 0;
+      }
+      ty = this.yHeld;
+    }
     // While a brace holds, he cannot pass the wall's face: the camera's edge guard takes it as the end
     // of his reach (else it predicts him flying on through the wall and will not let the view brake)
     const wallX = this.cap ? this.cap.face - FOLLOW.braceR : NaN;
     return { x: tx, y: ty, vx: this.vxT, vy: vyT, ay: ayT, wallX };
   }
+}
+
+/**
+ * The flight camera's estimate of Boop's motion (TRACK). His place is his drawn place (the camera
+ * follows what the player sees; it never runs on ahead of him). His speed comes from the snapshots'
+ * sim times (``snap``, each snapshot once, in every phase), scaled by the server's pace: a drawn
+ * place that holds for a late tick and then jumps does not change it. Between two snapshots (a late
+ * tick) he goes on as he went, falling with g in the air.
+ */
+export class BoopTrack {
+  constructor() {
+    this.pace = 1; // sim s per wall s: kept from flight to flight (the server's own rate)
+    this.last = null; // the newest snapshot seen: {sim, wall, x, y}
+    this.times = []; // [sim, wall] of the snapshots in TRACK.paceWinS
+    this.reset([0, 0]);
+  }
+
+  /** A new flight (or a cut): his place, and no speed yet. The pace stays. */
+  reset(com) {
+    this.x = Number(com?.[0]) || 0;
+    this.y = Number(com?.[1]) || 0;
+    this.vsx = 0; // his speed in sim time (m per sim s)
+    this.vsy = 0;
+    this.hasVel = false;
+    this.news = false;
+    this.quiet = 0; // wall s since the last snapshot
+  }
+
+  /** A jump of his place (a snapshot with the discontinuity flag): the next snapshot gives no speed. */
+  forget() {
+    this.last = null;
+  }
+
+  /** A snapshot: its sim time, its server time (wall s) and Boop's centre in it. Older ones are skipped. */
+  snap(sim, wall, x, y) {
+    const L = this.last;
+    if (L && !(sim > L.sim)) {
+      // The server started again (its clock went back): a new start
+      if (sim < L.sim - 1) {
+        this.last = null;
+        this.times = [];
+      } else return;
+    }
+    if (L && this.last) {
+      const ds = sim - L.sim;
+      const vx = (x - L.x) / ds;
+      const vy = (y - L.y) / ds;
+      // A jump of his place (a new rig, a reset) is no speed
+      if (ds <= TRACK.maxGapS && Math.hypot(vx, vy) <= TRACK.maxSpeed) {
+        if (!this.hasVel) {
+          this.vsx = vx;
+          this.vsy = vy;
+          this.hasVel = true;
+        } else {
+          const k = 1 - Math.exp(-ds / TRACK.velTauS);
+          this.vsx += (vx - this.vsx) * k;
+          this.vsy += (vy - this.vsy) * k;
+        }
+      }
+    }
+    // The pace: sim time over wall time across the window (the snapshots' own clocks)
+    const T = this.times;
+    T.push([sim, wall]);
+    while (T.length > 2 && wall - T[1][1] >= TRACK.paceWinS) T.shift();
+    const dw = wall - T[0][1];
+    if (dw >= TRACK.paceMinS) this.pace = clamp((sim - T[0][0]) / dw, 0.1, 2);
+    this.last = { sim, wall, x, y };
+    this.news = true;
+  }
+
+  /**
+   * One frame: ``dt`` real s, his drawn place ``drawn`` ([x, y]), ``air``: he is in the air.
+   * Returns {x, y, vx, vy} (m, and m per real s).
+   */
+  frame(dt, drawn, air) {
+    const h = clamp(Number(dt) || 0, 0, TRACK.maxDtS);
+    this.quiet = this.news ? 0 : this.quiet + h;
+    // A stall: his drawn place stands still, so the scroll comes to rest with it
+    if (this.quiet > TRACK.coastS + TRACK.coastTicks / (60 * this.pace)) this.vsx *= Math.exp(-h / TRACK.fadeS);
+    if (this.quiet > TRACK.coastYS) this.vsy *= Math.exp(-h / TRACK.fadeS);
+    // No snapshot since the last frame (a late tick): in the air he falls on with g
+    else if (!this.news && air && this.hasVel) this.vsy -= FOLLOW.g * this.pace * h;
+    this.news = false;
+    this.x = Number(drawn[0]) || 0;
+    this.y = Number(drawn[1]) || 0;
+    return { x: this.x, y: this.y, vx: this.vsx * this.pace, vy: this.vsy * this.pace };
+  }
+
+  /** His fall on the screen (m/s^2 of real time): g at the server's pace (g / 4 at half pace). */
+  get gScreen() {
+    return FOLLOW.g * this.pace * this.pace;
+  }
+}
+
+/**
+ * The ground under Boop (world y): the stage's floor, or the top of a solid piece under him (the
+ * launch ledge, a shelf). He is in the air (he falls with g) only over FOLLOW.airM above it: in the
+ * launcher on a ledge he sits on it.
+ */
+export function groundUnder(x, y, box, walls = null) {
+  let g = Number(box?.y0) || 0;
+  for (const b of walls || []) {
+    if (x >= b.x0 && x <= b.x1 && b.y1 <= y + 0.05 && b.y1 > g) g = b.y1;
+  }
+  return g;
 }
 
 /**
@@ -427,8 +605,8 @@ export class ScrollCamera {
     this.vy = 0;
     this.ax = 0;
     this.ay = 0;
-    this.w = 6.8;
-    this.h = 3.825;
+    this.w = 10;
+    this.h = 5.625;
     this.topM = 0;
   }
 
@@ -538,6 +716,215 @@ export class ScrollCamera {
   get frame() {
     return { cx: this.cx, cy: this.cy, w: this.w, h: this.h, topM: this.topM };
   }
+}
+
+/**
+ * The planning view (the room phase, before a launch): the player looks over the stage. A press on
+ * Boop or the launcher aims and brings the view back; a drag in open space pans (the stage moves
+ * with the pointer); the wheel zooms round the pointer; A/D, W/S or the arrows pan; Space or the
+ * button "Back to Boop" brings it back. Only the player moves it: the wheel, the keys and the way
+ * back ease in and out (critically damped: no overshoot, no shake), a drag follows the pointer, and
+ * it never rolls. Its zoom goes from the play view out to the whole stage, and it stays over the
+ * stage: never under the floor frame, never past the stage's ends (docs/RANGE.md section 8).
+ */
+export const PLAN = Object.freeze({
+  hitM: 0.7, // m: a press this near Boop's centre or the launcher's seat aims (else it pans)
+  hitPx: 56, // and never nearer than this many CSS px (a view zoomed far out)
+  dragPx: 6, // a press in open space pans only after this move: a click does nothing
+  wheelStep: 1.2, // the zoom of one notch of the wheel (100 px of deltaY): wider down, closer up
+  keyPanFrac: 0.9, // a held key pans this share of the view's width a second
+  omega: 12, // rad/s: the view eases to where the player put it (95 percent in 0.4 s)
+  edgeM: 0.5, // m: the view shows at most this much past the stage's ends and its top
+  awayM: 0.02, // m: further from the play view than this, it is away (the button shows)
+});
+
+export class PlanView {
+  constructor() {
+    this.f = null; // the stage's frames (stageFrames): f.launcher is the play view
+    this.cx = 0; // the view shown: its centre and width (m)
+    this.cy = 0;
+    this.w = 1;
+    this.vx = 0;
+    this.vy = 0;
+    this.vw = 0;
+    this.gx = 0; // where the player put it
+    this.gy = 0;
+    this.gw = 1;
+  }
+
+  /** The play view now (a new stage, Again, the Range on, a launch): the next frames cut to it. */
+  clear() {
+    this.f = null;
+  }
+
+  /**
+   * The stage's frames ({launcher, overview, box}), each frame. New ones after ``clear`` cut to the
+   * play view. New ones for a new window size keep a view that is away (in its new limits), and a
+   * view at the play view stays on it.
+   */
+  setStage(f) {
+    if (!f || f === this.f) return;
+    const atHome = !this.f || !this.away;
+    this.f = f;
+    if (atHome) {
+      this.cut();
+      return;
+    }
+    this.gw = clamp(this.gw, f.launcher.w, this.wMax);
+    this.w = clamp(this.w, f.launcher.w, this.wMax);
+    this.clampGoal();
+    [this.cx, this.cy] = this.clampAt(this.w, this.cx, this.cy);
+  }
+
+  /** At once to the play view, with no speed. */
+  cut() {
+    const H = this.f?.launcher;
+    if (!H) return;
+    this.cx = this.gx = H.cx;
+    this.cy = this.gy = H.cy;
+    this.w = this.gw = H.w;
+    this.vx = this.vy = this.vw = 0;
+  }
+
+  /** Ease back to the play view. */
+  goHome() {
+    const H = this.f?.launcher;
+    if (!H) return;
+    this.gx = H.cx;
+    this.gy = H.cy;
+    this.gw = H.w;
+  }
+
+  /** The view (or where it goes) is not the play view. */
+  get away() {
+    const H = this.f?.launcher;
+    if (!H) return false;
+    const off = (x, y, w) => Math.abs(x - H.cx) > PLAN.awayM || Math.abs(y - H.cy) > PLAN.awayM || Math.abs(w - H.w) > PLAN.awayM;
+    return off(this.cx, this.cy, this.w) || off(this.gx, this.gy, this.gw);
+  }
+
+  /** The widest view: the whole stage (the overview), never narrower than the play view. */
+  get wMax() {
+    return Math.max(this.f.launcher.w, Number(this.f.overview?.w) || 0);
+  }
+
+  /** The lowest edge of any view: the floor frame (a high launch ledge lifts the play view over it). */
+  get floorEdge() {
+    const H = this.f.launcher;
+    return Math.min(H.cy - 0.5 * H.h, this.f.box.y0 - FOLLOW.floorMarginM);
+  }
+
+  /** The limits of the centre of a view ``w`` wide: [x0, x1, y0, y1]. */
+  limits(w) {
+    const H = this.f.launcher;
+    const B = this.f.box;
+    const a = H.w / H.h;
+    const h = w / a;
+    const top = (H.topM / H.h) * h;
+    const L = Math.min(H.cx - 0.5 * H.w, B.x0 - PLAN.edgeM);
+    const R = Math.max(H.cx + 0.5 * H.w, B.x1 + PLAN.edgeM);
+    const T = Math.max(H.cy + 0.5 * H.h - H.topM, B.y1 + PLAN.edgeM); // the highest edge of the play space
+    let x0 = L + 0.5 * w;
+    let x1 = R - 0.5 * w;
+    if (x0 > x1) x0 = x1 = 0.5 * (L + R);
+    const y0 = this.floorEdge + 0.5 * h;
+    const y1 = Math.max(y0, T + top - 0.5 * h); // a view taller than the stage stands on the floor frame
+    return [x0, x1, y0, y1];
+  }
+
+  clampAt(w, x, y) {
+    const [x0, x1, y0, y1] = this.limits(w);
+    return [clamp(x, x0, x1), clamp(y, y0, y1)];
+  }
+
+  clampGoal() {
+    [this.gx, this.gy] = this.clampAt(this.gw, this.gx, this.gy);
+  }
+
+  /** A drag in open space: the pointer moved (dxPx, dyPx) CSS px on a canvas ``pxW`` wide. */
+  drag(dxPx, dyPx, pxW) {
+    if (!this.f) return;
+    const m = this.w / Math.max(1, Number(pxW) || 1);
+    const dx = -dxPx * m;
+    const dy = dyPx * m;
+    // The view shown and its goal move together: the stage stays under the pointer, and a zoom on
+    // its way goes on
+    const [cx, cy] = this.clampAt(this.w, this.cx + dx, this.cy + dy);
+    this.gx += cx - this.cx;
+    this.gy += cy - this.cy;
+    this.cx = cx;
+    this.cy = cy;
+    this.clampGoal();
+  }
+
+  /**
+   * The wheel: ``steps`` notches (more than 0: wider) round the point (u, v) of the canvas (0 to 1
+   * from its top left). The point under the pointer stays under it.
+   */
+  zoom(steps, u = 0.5, v = 0.5) {
+    if (!this.f || !Number.isFinite(steps) || steps === 0) return;
+    const H = this.f.launcher;
+    const a = H.w / H.h;
+    const w1 = clamp(this.gw * Math.pow(PLAN.wheelStep, steps), H.w, this.wMax);
+    const px = this.cx + (u - 0.5) * this.w;
+    const py = this.cy + (0.5 - v) * (this.w / a);
+    this.gw = w1;
+    this.gx = px - (u - 0.5) * w1;
+    this.gy = py - (0.5 - v) * (w1 / a);
+    this.clampGoal();
+  }
+
+  /** Held keys for ``dt`` s: kx and ky each -1, 0 or 1 (1: the view goes right, up). */
+  keys(kx, ky, dt) {
+    if (!this.f || !(dt > 0)) return;
+    const d = PLAN.keyPanFrac * this.gw * Math.min(dt, 0.1);
+    this.gx += kx * d;
+    this.gy += ky * d;
+    this.clampGoal();
+  }
+
+  /** One frame of ``dt`` s: the view eases to the goal. Returns its frame. */
+  step(dt) {
+    if (!this.f) return null;
+    const h = Math.min(Number(dt) || 0, 0.1);
+    [this.cx, this.vx] = stepDamped(this.cx, this.vx, this.gx, PLAN.omega, h);
+    [this.cy, this.vy] = stepDamped(this.cy, this.vy, this.gy, PLAN.omega, h);
+    [this.w, this.vw] = stepDamped(this.w, this.vw, this.gw, PLAN.omega, h);
+    // Never under the floor frame (a zoom out at the floor on its way)
+    const H = this.f.launcher;
+    const lo = this.floorEdge + (0.5 * this.w * H.h) / H.w;
+    if (this.cy < lo) {
+      this.cy = lo;
+      this.vy = Math.max(0, this.vy);
+    }
+    return this.frame;
+  }
+
+  get frame() {
+    const H = this.f?.launcher;
+    if (!H) return null;
+    const h = (this.w * H.h) / H.w;
+    return { cx: this.cx, cy: this.cy, w: this.w, h, topM: (H.topM / H.h) * h };
+  }
+}
+
+/**
+ * A press at ``pt`` (world, Boop's plane) in a view ``frame`` on a canvas ``pxW`` CSS px wide: on
+ * Boop or the launcher (each of ``points``, world [x, y]) it aims, else it pans. The view's own
+ * frame maps the canvas to Boop's plane (the camera looks straight at it).
+ */
+export function pressAims(pt, points, frame, pxW) {
+  if (!pt || !frame) return false;
+  const r = Math.max(PLAN.hitM, (PLAN.hitPx * frame.w) / Math.max(1, Number(pxW) || 1));
+  return (points || []).some((p) => p && Math.hypot(pt[0] - p[0], pt[1] - p[1]) <= r);
+}
+
+/**
+ * The point (u, v) of the canvas (0 to 1 from its top left) on Boop's plane in a view ``frame`` (the
+ * camera looks straight at the frame's centre: range_mode's camera override).
+ */
+export function frameAt(frame, u, v) {
+  return [frame.cx + (u - 0.5) * frame.w, frame.cy + (0.5 - v) * frame.h];
 }
 
 /**

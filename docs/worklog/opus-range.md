@@ -1625,3 +1625,194 @@ preview's slower solver. That guess was wrong.
   passes too.
 - Not proved: a Mac (Metal) and other GPUs. The preview loads Pyodide from
   its pinned CDN, as the published page does.
+
+## 20. The stage 1 door: "impossible to break" (2026-12-07)
+
+The owner on the live build (the Range files of dcab4fe): "its impossible to
+break the cardboard door on stage 1 now".
+
+### 20.1 The physics did not change
+
+The stage 1 grid by command (the server's launch command, no page): 15 pulls
+from 0.30 to 1.00 and 12 angles (0 to 45 deg in steps of 5, then 60 and 85),
+180 launches for each material. 9d8e1eb (part A) and dcab4fe (the owner's
+build) give the same result for each launch. 3b8d064 (the MVP candidate)
+is within 0.05 of a pull of them. Each material clears:
+
+| Material | Clears (of 180) | Band at 20 deg (the test angle) | Band at 0 deg |
+|---|---|---|---|
+| Jelly | 44 | 0.50 to 0.75 | 0.65 to 0.75 |
+| Gummy | 49 | 0.55 to 0.85 | 0.70 to 0.85 |
+| Rubber | 63 | 0.55 to 0.95 | 0.60 to 0.95 |
+| Dough | 34 | 0.60 to 0.90 | none (from 10 deg: 0.75 to 0.90) |
+
+### 20.2 The cause: the length of the drag
+
+- dcab4fe made the pouch follow the pointer 1 to 1. So a full pull was a
+  drag of the launcher's stroke on the screen: 130 px at 1920 wide. At part
+  A a full pull was a drag of 0.22 of the page's width: 422 px.
+- Real drags on dcab4fe's files: a headed Chrome on the real GPU, 1920x1080,
+  the Room entry, each material, 8 directions and 6 lengths (39, 65, 84, 104,
+  130 and 260 px). Clears: Jelly 6 of 48, Gummy 10, Rubber 6, Dough 2. Only
+  84 px (a pull of 0.67) and 104 px (0.82, Gummy only) along a line, and
+  65 px at 45 deg (0.51) cleared. Each drag of 130 px or more knocked Boop
+  out. The band that clears was about 20 px wide on the screen, and it
+  ended where a drag at part A only started to build power. A player who
+  drags as far as before always overshoots.
+
+### 20.3 The remedy (cde1c19)
+
+- A full pull is a drag of 16 percent of the page's width (`AIM.fullDragFrac`,
+  `dragFullM`), or of the launcher's stroke on the screen when that is
+  longer: 307 px at 1920 wide, 240 px at 1500. The pouch and the plate move
+  with the pointer along the drag and travel their whole stroke at a full
+  pull.
+- On the screen, the stage 1 bands at 20 deg are then 77 px (Jelly), 92 px
+  (Gummy), 123 px (Rubber) and 92 px (Dough) at 1920 wide, and 60, 72, 96
+  and 72 px at 1500. The narrowest band (Jelly at 0 deg, 0.10 of a pull) is
+  31 px at 1920.
+- Why 0.16 and not part A's 0.22: the launcher must sit one full drag from
+  the page's left edge, so that a full drag straight back stays on the page
+  (section 21.1). At 0.22 the 10 m view shows only 7.8 m ahead of the
+  launcher, and the stage 1 door (8 m out) does not show. 0.16 meets both.
+- The drag proof (`tests/e2e/range_drag_proof.py`) plays proof 1 by real
+  drags (RANGE.md 9).
+- **Not proved:** the drag proof did not run. The owner plays a game on
+  this PC, and the orchestrator holds every browser and every proof here
+  until "game over". So the clear by real drags on the remedy (1920x1080 and
+  1500x1190), the real-drag comparison on 9d8e1eb and 3b8d064, and the reach
+  measure are open.
+
+## 21. The camera: a wider view, smooth by design, and a planning view (2026-12-07)
+
+The owner: "camera needs zooming out". The orchestrator's job: y shakes
+smooth by design (60, 30, 16 and 10 frames a second, with stalls and at
+half pace), a wider default view by measure, a planning view, and the
+comfort rules.
+
+### 21.1 The wider view
+
+- `VIEW_M` is 10 x 5.625 m (it was 6.8 x 3.825 m). Boop stands about 75 px
+  tall at 1920x1080, 58 px at 1500 wide and 50 px at 720p (it was 110 px at
+  1080p).
+- The measure: the goals of stages 1 and 2 are 8 m out. The launcher sits at
+  16 percent of the width (1.6 m from the left edge), which is the drag of a
+  full pull. So a full drag straight back ends at the page's left edge, and
+  the door shows 0.28 m inside the right edge. A first try at 14 percent
+  (1.4 m) put the launcher at 269 px at 1920 wide: on a window at the
+  screen's edge a drag back stopped at a pull of 0.88 (0.93 at the test
+  angle of 20 deg), so a full pull was out of reach. A test holds the rule
+  now (`LAUNCHER_FRAC >= AIM.fullDragFrac`).
+- Proof 2's size checks are shares of Boop's standing height at the play
+  view's scale, from the window's width: 0.9 of it or more in flight, 0.95 to
+  1.16 of it standing. These are the old 66 px and 70 to 85 px at 720p with
+  the 6.8 m view.
+
+### 21.2 Why the view shook at a low frame rate
+
+- The page took Boop's speed for the camera from his drawn place, frame to
+  frame. A page draws the snapshots as they come, so a late tick holds his
+  drawn place for a frame or two, and then it jumps. That speed falls to
+  zero and spikes. The height's look-ahead turns with it, and the view turns
+  (section 17.7 recorded the limit for a server behind real time).
+- A replay with the page's timing, through the page's own camera code:
+  each recorded tick has a wall time (a fixed-rate loop: a slow tick delays
+  it, and the late ticks then run back to back). The page draws at 60, 30,
+  16 or 10 frames a second (each frame 0.8 to 1.2 of the mean). Under 55
+  frames a second its main thread is busy for 85 percent of a frame, and a
+  snapshot that arrives then waits. A frame draws Boop between its last two
+  snapshots, and one with a contact at once (client/src/state.js). 13 cases:
+  the four rates; a slow tick of 60 ms at each contact (16 and 30 fps);
+  slow ticks of 35 to 105 ms every 12 to 42 ticks (10, 16 and 30 fps); and
+  a server at half pace (the four rates). 18 recorded flights (walls,
+  rebounds, knock-outs; `tests/server/record_range_flights.py`).
+- With his speed from his drawn place, the replay shakes in 5 of the 13
+  cases, and his centre leaves the frame in 3 of them (by up to 0.43 m).
+
+### 21.3 The repair: smooth by design
+
+- **BoopTrack** (range_logic.js): his place for the camera is his drawn
+  place. His speed comes from the snapshots' own sim times, each snapshot
+  once (a hook on `state.applySnapshot` in every phase), at the server's
+  pace. In a stall his forward speed fades, so the scroll comes to rest with
+  his drawn place. In the air his height's speed goes on with g. At half pace
+  he shows at half speed and falls at g/4 on the screen (`gScreen`).
+- **The pace** is sim time over wall time across the last 1 s of snapshots.
+  The first version smoothed each step's rate: a 100 ms stall then read as
+  a pace of 0.82 for about a second (the view 8 percent slow, his fall 17
+  percent slow), because the burst of late ticks after it counted for
+  little. The window has the pace back within two frames after the burst.
+  When the stall leaves the window, the pace reads high for a frame or two
+  (10.65 m/s for 10 m/s with a 0.5 s window, under 10.5 m/s with 1 s).
+- **The dead band on the height** (`FOLLOW.deadM` 0.15 m, `turnHoldS`
+  0.5 s): the height's target moves only where his predicted place pushes
+  past the band, one way at a time. It turns back only after a whole band
+  (0.3 m) and not within 0.5 s of its last turn. The proof's shake is two
+  turns within 0.4 s, so the height's target cannot make one. Only the edge
+  guard (Boop near an edge of the frame) can turn the view sooner.
+- `groundUnder`: he is in the air only over the floor or the top of a solid
+  piece under him (the launch ledge, a shelf), not over a piece beside him.
+- Results: the replay through the repaired path has no shake in x or y in
+  all 13 cases, at 1280x720, 1920x1080, 1500x1190 and 2000x994, three seeds
+  each. The acceleration stays under 600 m/s^2, and Boop's centre is 0.34 m
+  or more inside the frame. This replay is a kept test now
+  (`tests/e2e/test_range_logic.mjs`, "real flights at a page's frame
+  rates", with a floor of 0.25 m). It replaces the test at 12 and 25 frames
+  a second, which used a perfect feed and the 6.8 m view.
+- With BoopTrack, the replay passes also with the dead band off: the true
+  cause was the speed. The dead band stays as the guard by construction.
+- Unit tests: a late tick is no spike of his speed, half pace, a jump (the
+  discontinuity flag, a speed over 150 m/s) is no speed, `groundUnder`, and
+  the dead band: a free target that swings past the whole band six times a
+  second turns the held target no sooner than 0.5 s after its last turn
+  (with the band off: 18 turns in 3 s, and the test fails).
+
+### 21.4 The planning view
+
+- Before a launch, the player looks over the stage. A drag in open space
+  pans, and the stage stays under the pointer. The wheel zooms round the
+  pointer, from the play view out to the whole stage. A/D, W/S or the arrows
+  pan. Space or "Back to Boop" (in the top band, shown only while the view
+  is away) brings the view back, and so does the first press on Boop or the
+  launcher. `PlanView` in range_logic.js, wired in range_mode.js.
+- Comfort: only the player moves it. The wheel, the keys and the way back
+  ease with a critically damped spring (95 percent in 0.4 s, no overshoot);
+  a drag follows the pointer exactly. It never rolls, never goes under the
+  floor frame, and shows at most 0.5 m past the stage's ends and top. A
+  launch before the view is back cuts to the play view under the 0.12 s
+  fade (never a fast scroll back). The flight camera is unchanged.
+- **Decision: "a drag in open space aims" goes.** One gesture has one
+  meaning (the owner's rule: every control plain with no guess, fewer modes
+  over more hints), and a pan needs a free drag. A press aims when it lands
+  within 0.7 m of Boop's centre or of the launcher's seat: 134 px at 1920
+  wide, 1.8 times his height, and never under 56 px when zoomed out. The
+  cursor shows it: a hand over Boop and the launcher, the four arrows in
+  open space. The proofs already press on Boop (proof 2) or on the
+  launcher's seat (the seat and drag proofs), so they need no change.
+- Tests: it starts at the play view and moves only by input; the wheel
+  keeps the point under the pointer and has no overshoot; the zoom limits;
+  a drag pans 1 to 1 and stops at the floor frame and the stage's ends;
+  keys and the way back go one way each; a press on Boop aims and one in
+  open space pans; a new window size keeps a view that is away.
+
+### 21.5 Changed, by file
+
+- client/src/range_logic.js: `TRACK` (the windowed pace), `BoopTrack`,
+  `groundUnder`, the dead band in `ScrollTarget.update`, `LAUNCHER_FRAC`
+  0.16, the 10 m default, `PLAN`, `PlanView`, `pressAims`, `frameAt`.
+- client/src/range_mode.js: the BoopTrack hook and `updateCamera`; the
+  planning view (the press, the pan, the wheel, the keys, the button, the
+  cursor, a launch from a moved view); the hooks give `plan`.
+- server/range_levels.py: `VIEW_M`. docs/PROTOCOL.md: `view_m`.
+- tests/e2e/test_range_logic.mjs, tests/e2e/range_page_proof.py (the size
+  checks), tests/e2e/fixtures/range_flights.json (18 flights),
+  tests/server/record_range_flights.py.
+
+### 21.6 Not proved
+
+- No browser ran for this section: the owner plays a game on this PC, and
+  the orchestrator holds every browser, proof and timing measure here.
+  Open: proof 2 at 1280x720 and 1920x1080, three runs in a row under load;
+  real-GPU screenshots of the wide view and of the planning view; the feel
+  of the pan, the zoom and the press area by hand.
+- The replay is a model of the page's timing, not a measure of a page.

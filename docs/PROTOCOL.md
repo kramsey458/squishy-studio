@@ -884,7 +884,7 @@ physics are exactly as before.
 
 ```json
 "range": {
-  "open_x": 1.2, "rig_gap_m": 2.0, "stand_x_m": -0.8, "view_m": [6.8, 3.825],
+  "open_x": 1.2, "rig_gap_m": 2.0, "stand_x_m": -0.8, "view_m": [10.0, 5.625],
   "measures": ["distance_m", "max_height_m", "top_speed_mps", "air_time_s", "bounces", "peak_force_n"],
   "levels": [{"key": "s1", "name": "Cardboard Door", "goal_text": "Break the door. Stay whole.",
               "size": [12.0, 5.5], "launch": [0.0, 0.0],
