@@ -41,11 +41,11 @@ REST_DEG: dict[str, float] = {"sling": 30.0, "cannon": 10.0}
 # Twin-post 3D Y-fork straddling the play plane in depth (+/- Z) so bands run on both sides of Boop
 # and no central stem sits in the draw corridor at steep angles (up to 85 deg).
 SLING_FORK: dict[str, float] = {
-    "tip_x": 0.16,      # forward of pouch rest x=0 so near prong never hides Boop's face
+    "tip_x": 0.24,      # forward of pouch rest x=0 so near prong never overlaps Boop's face or limbs
     "tip_y": 0.72,      # fork tip height above launch ledge
-    "tip_z": 0.25,      # +/- z half-span in depth (straddles Boop cleanly)
-    "base_x": 0.16,     # foot x on ledge
-    "base_z": 0.27,     # foot +/- z on ledge
+    "tip_z": 0.27,      # +/- z half-span in depth (straddles Boop cleanly)
+    "base_x": 0.24,     # foot x on ledge
+    "base_z": 0.29,     # foot +/- z on ledge
     "crotch_y": 0.26,   # lower brace height on each upright
 }
 
@@ -58,13 +58,13 @@ SLING_POUCH: dict[str, float] = {
     "h_bot": 0.126,       # extent below cup center along -ev (cups seat/pelvis)
     "h_top": 0.088,       # extent above cup center along +ev (cradles back up to shoulders; head clears rim)
     "cz_rest": 0.048,     # depth wrap at rest (m forward at z = +/-w_z)
-    "cz_pull": 0.028,     # extra side wrap as stretched bands cinch cradle tighter around ribs
+    "cz_pull": 0.032,     # extra side wrap as stretched bands cinch cradle tighter around ribs
     "cbot_rest": 0.054,   # bottom seat lip curvature under pelvis/thighs
-    "cbot_pull": 0.018,   # deeper seat cup under pull load
+    "cbot_pull": 0.022,   # deeper seat cup under pull load
     "ctop_rest": 0.010,   # upper back lip (gentle roll under neck)
     "ctop_pull": 0.010,   # tighter upper back wrap at full pull
-    "sag_rest": 0.014,    # center leather pocket bulge backward (-eu) under weight
-    "sag_pull": 0.034,    # extra pocket bulge under full pull tension
+    "sag_rest": 0.016,    # center leather pocket bulge backward (-eu) under weight
+    "sag_pull": 0.042,    # extra pocket bulge under full pull tension
     "thick": 0.014,       # leather wall thickness on outer (-u) side
     "back_rest": 0.096,   # COM-to-cup-origin offset along -eu at rest (upright sit)
     "back_pull": 0.082,   # COM-to-cup-origin offset along -eu when reclined into pull
@@ -77,7 +77,7 @@ SLING_POUCH: dict[str, float] = {
 }
 
 CANNON_RIG: dict[str, float] = {
-    "plate_off": 0.214,   # offset from Boop seat COM back along -u to piston plate rubber face
+    "plate_off": 0.196,   # offset from Boop seat COM back along -u to piston plate rubber face
     "plate_thick": 0.048, # plate thickness behind its rubber contact face
     "plate_r": 0.186,     # plate disc radius (fits cleanly inside barrel radius_m = 0.24)
     "inner_r": 0.228,     # effective inner barrel collider radius (rendered trough is 0.24)
@@ -669,10 +669,10 @@ def _solve_seat_knot(
         stiff_v[m_k] *= np.float32(1.0 + 0.10 * k_lv)
         grav_c[8:10] *= np.float32(1.0 + 0.10 * k_lv)
 
-    # Per-bone angular compliance: trunk stays supportive while free head/limbs drape naturally
-    bone_ang_scale = np.array([0.55, 0.90, 0.90, 0.30, 0.26, 0.30, 0.26, 0.32, 0.32], dtype=np.float32)
+    # Per-bone angular compliance: trunk stays supportive while free head/limbs drape by material weight
+    bone_ang_scale = np.array([0.42, 0.90, 0.90, 0.18, 0.16, 0.18, 0.16, 0.20, 0.20], dtype=np.float32)
     if launcher == "cannon":
-        bone_ang_scale = np.array([0.65, 0.95, 0.95, 0.28, 0.25, 0.28, 0.25, 0.32, 0.32], dtype=np.float32)
+        bone_ang_scale = np.array([0.65, 0.95, 0.95, 0.35, 0.32, 0.35, 0.32, 0.38, 0.38], dtype=np.float32)
 
     eu = frame["eu"].astype(np.float32)
     ev = frame["ev"].astype(np.float32)
@@ -684,16 +684,18 @@ def _solve_seat_knot(
     # Cluster order: 0=head, 1=upper_torso, 2=belly, 3=pelvis, 4=arm_l, 5=hand_l, 6=arm_r, 7=hand_r, 8=leg_l, 9=leg_r
     a_c = np.zeros((n_p, 3), dtype=np.float32)
     if launcher == "sling":
-        g_mult_c = np.array([1.45, 1.00, 1.05, 1.00, 1.65, 1.85, 1.65, 1.85, 1.75, 1.75], dtype=np.float32) * grav_c
+        # Real gravity + pull press: soft Jelly (omega0=56) visibly sinks deeper & droops limbs far more than Rubber (86)
+        g_mult_c = np.array([1.55, 1.05, 1.15, 1.05, 2.05, 2.35, 2.05, 2.35, 2.15, 2.15], dtype=np.float32) * grav_c
         a_c[:, 1] = np.float32(-9.81) * g_mult_c
-        press_mag = float(8.0 + 28.0 * p_load)
-        pw = np.array([0.38, 1.00, 1.15, 1.05, 0.50, 0.45, 0.50, 0.45, 0.55, 0.55], dtype=np.float32)
+        press_mag = float(9.0 + 34.0 * p_load)
+        pw = np.array([0.36, 1.05, 1.25, 1.10, 0.36, 0.30, 0.36, 0.30, 0.42, 0.42], dtype=np.float32)
         a_c += (-eu)[None, :] * (press_mag * pw)[:, None]
     else:
-        g_mult_c = np.array([1.15, 1.00, 1.05, 1.00, 1.10, 1.15, 1.10, 1.15, 0.95, 0.95], dtype=np.float32) * grav_c
+        # Cannon: accordion compression of head/torso/belly onto rubber plate without pre-crushing pelvis
+        g_mult_c = np.array([1.10, 1.00, 1.04, 0.95, 1.05, 1.08, 1.05, 1.08, 0.90, 0.90], dtype=np.float32) * grav_c
         a_c[:, 1] = np.float32(-9.81) * g_mult_c
-        charge_mag = float(5.5 + 27.0 * p_load)
-        cw = np.array([1.10, 1.02, 0.98, 0.85, 0.85, 0.85, 0.85, 0.85, 0.35, 0.35], dtype=np.float32)
+        charge_mag = float(3.8 + 16.5 * p_load)
+        cw = np.array([1.40, 1.18, 1.08, 0.42, 0.92, 0.92, 0.92, 0.92, 0.15, 0.15], dtype=np.float32)
         a_c += (-eu)[None, :] * (charge_mag * cw)[:, None]
     a_ext = asset.W_part @ a_c
 
@@ -750,13 +752,12 @@ def _solve_seat_knot(
         l_cur = np.maximum(np.float32(1e-4), np.sqrt(np.einsum("ij,ij->i", v_cur, v_cur)))
         flex = np.zeros(len(asset.bone_p), dtype=np.float32)
         if launcher == "cannon":
-            flex[7] = flex[8] = np.float32(0.06 + 0.14 * p)
-            flex[1] = flex[2] = np.float32(0.04 + 0.08 * p)
-            flex[3] = flex[5] = np.float32(0.10)
+            flex[1] = flex[2] = np.float32(0.02 + 0.05 * p)
+            flex[3] = flex[5] = np.float32(0.03)
         else:
             brace = max(0.0, (p - 0.45) / 0.55)
-            flex[1] = flex[2] = np.float32(0.04 * p)
-            flex[7] = flex[8] = np.float32(0.04 + 0.08 * brace)
+            flex[1] = flex[2] = np.float32(0.05 * p)
+            flex[7] = flex[8] = np.float32(0.04 + 0.07 * brace)
 
         l_target = asset.bone_l_rest * (np.float32(1.0) - flex)
         d_len = v_cur * (l_target / l_cur - np.float32(1.0))[:, None]
@@ -794,35 +795,36 @@ def _solve_seat_knot(
         c_goal = centers[:n_p] + (asset.bone_scatter @ corr)
 
         # Natural anatomical seated posture offsets (zero net force across clusters):
+        # Kept light so real gravity & material stiffness (Jelly vs Rubber) dominate limb droop and sag.
         dc = np.zeros((n_p, 3), dtype=np.float32)
         if launcher == "sling":
             brace = max(0.0, (p - 0.50) / 0.50)
-            arm_fwd = np.float32(0.042 + 0.018 * brace)
-            arm_dn = np.float32(-0.042 + 0.018 * brace)
-            hand_fwd = np.float32(0.064 + 0.022 * brace)
-            hand_dn = np.float32(-0.056 + 0.022 * brace)
-            dc[4] = arm_fwd * eu + arm_dn * ev + np.float32(-0.014) * ez
-            dc[5] = hand_fwd * eu + hand_dn * ev + np.float32(-0.012) * ez
-            dc[6] = arm_fwd * eu + arm_dn * ev + np.float32(0.014) * ez
-            dc[7] = hand_fwd * eu + hand_dn * ev + np.float32(0.012) * ez
-            leg_fwd = np.float32(0.058 * (1.0 - 0.25 * lean) + 0.046 * lean)
-            leg_dn = np.float32(-0.016)
+            arm_fwd = np.float32(0.018 + 0.008 * brace)
+            arm_dn = np.float32(-0.024)
+            hand_fwd = np.float32(0.024 + 0.010 * brace)
+            hand_dn = np.float32(-0.036)
+            dc[4] = arm_fwd * eu + arm_dn * ev + np.float32(-0.012) * ez
+            dc[5] = hand_fwd * eu + hand_dn * ev + np.float32(-0.010) * ez
+            dc[6] = arm_fwd * eu + arm_dn * ev + np.float32(0.012) * ez
+            dc[7] = hand_fwd * eu + hand_dn * ev + np.float32(0.010) * ez
+            leg_fwd = np.float32(0.034 * (1.0 - 0.30 * lean) + 0.024 * lean)
+            leg_dn = np.float32(-0.022)
             dc[8] = leg_fwd * eu + leg_dn * ev
             dc[9] = leg_fwd * eu + leg_dn * ev
-            head_back = np.float32(-0.008 - 0.016 * p)
-            dc[0] = head_back * eu + np.float32(-0.008 * brace) * ev
-            dc[2] = np.float32(0.012 * p) * eu
+            head_back = np.float32(-0.010 - 0.018 * p)
+            dc[0] = head_back * eu + np.float32(-0.010 * brace) * ev
+            dc[2] = np.float32(0.016 * p) * eu
         else:
-            arm_in = np.float32(0.030)
-            hand_in = np.float32(0.044)
-            arm_back = np.float32(-0.010 - 0.012 * p)
-            dc[4] = arm_back * eu + arm_in * ev + np.float32(0.010) * ez
-            dc[5] = (arm_back - np.float32(0.010)) * eu + hand_in * ev + np.float32(0.014) * ez
-            dc[6] = arm_back * eu - arm_in * ev + np.float32(0.010) * ez
-            dc[7] = (arm_back - np.float32(0.010)) * eu - hand_in * ev + np.float32(0.014) * ez
-            dc[8] = np.float32(0.010 * p) * eu + np.float32(0.014 * p) * ez
-            dc[9] = np.float32(0.010 * p) * eu + np.float32(0.014 * p) * ez
-            dc[0] = np.float32(-0.012 * p) * eu
+            arm_in = np.float32(0.014)
+            hand_in = np.float32(0.020)
+            arm_back = np.float32(-0.004 * p)
+            dc[4] = arm_back * eu + arm_in * ev + np.float32(0.006) * ez
+            dc[5] = arm_back * eu + hand_in * ev + np.float32(0.008) * ez
+            dc[6] = arm_back * eu - arm_in * ev + np.float32(0.006) * ez
+            dc[7] = arm_back * eu - hand_in * ev + np.float32(0.008) * ez
+            dc[8] = np.float32(0.005 * p) * eu + np.float32(0.006 * p) * ez
+            dc[9] = np.float32(0.005 * p) * eu + np.float32(0.006 * p) * ez
+            dc[0] = np.float32(-0.006 * p) * eu
 
         dc -= ((cm @ dc) / cm_sum)[None, :]
         c_goal = c_goal + dc * np.float32(0.38)

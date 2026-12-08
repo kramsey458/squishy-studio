@@ -521,7 +521,7 @@ export class LookRigs {
     // ---- The sling: a 3D twin-post oak fork straddling +/-Z on an iron tie-plate, brass tips,
     // live 3D curved latex bands, and the live parametric 3D leather cradle pouch.
     const rig = v.getLauncherRigData?.()?.sling;
-    const F = rig?.fork || { tip_x: 0.16, tip_y: 0.72, tip_z: 0.25, base_x: 0.16, base_z: 0.27, crotch_y: 0.26 };
+    const F = rig?.fork || { tip_x: 0.24, tip_y: 0.72, tip_z: 0.27, base_x: 0.24, base_z: 0.29, crotch_y: 0.26 };
     const keep = new Set([...v.straps, v.pouch, ...v.slingMarks]);
     for (const ch of v.sling.children) if (!keep.has(ch)) ch.visible = false;
     const sl = new THREE.Group();

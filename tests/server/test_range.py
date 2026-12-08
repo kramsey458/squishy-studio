@@ -98,7 +98,8 @@ def test_a_tuck_has_less_drag_than_a_flat_face_and_shadows_count() -> None:
     r = _Rig()
     rw = r.rw
     rw.bind_asset(r.tb._asset)
-    spos = r.body.pos[rw._surf_ids]
+    # Measure on upright rest Boop facing +Z (in Range room phase, Boop is seated yawed in the sling)
+    spos = r.tb._asset.tet_verts[rw._surf_ids]
     vel = np.zeros_like(r.body.pos)
     vel[:, 2] = 20.0  # air on Boop's face
     _f, face = rw.air_forces(spos, vel)

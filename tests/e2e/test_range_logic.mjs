@@ -1304,8 +1304,9 @@ test("3D sling pouch, twin-post fork, depth bands, and cannon rig frames match c
   assert.ok(f1.lugs[0][2] < -0.1 && f1.lugs[1][2] > 0.1);
   const pts = bandCurvePoints(f1.tips[0], f1.lugs[0], { nSegs: 12, sagM: 0.03, whipAmp: 0.02, whipPhase: 1 });
   assert.equal(pts.length, 13);
-  assert.deepEqual(pts[0], f1.tips[0]);
-  assert.deepEqual(pts[12], f1.lugs[0]);
+  const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  assert.ok(dist3(pts[0], f1.tips[0]) < 1e-12);
+  assert.ok(dist3(pts[12], f1.lugs[0]) < 1e-12);
   // Cannon piston plate sits exactly plate_off behind seatR and coil stays positive length behind plate
   const c0 = cannonRigFrame(SEAT, 10, 0, 0.3);
   const c1 = cannonRigFrame(SEAT, 10, 1, 0.3);

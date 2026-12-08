@@ -976,11 +976,11 @@ export const SEAT = Object.freeze({
 
 /** Shared 3D launcher geometry constants matching server/range_seat.py (single source of truth). */
 export const SLING_FORK = Object.freeze({
-  tip_x: 0.16,
+  tip_x: 0.24,
   tip_y: 0.72,
-  tip_z: 0.25,
-  base_x: 0.16,
-  base_z: 0.27,
+  tip_z: 0.27,
+  base_x: 0.24,
+  base_z: 0.29,
   crotch_y: 0.26,
 });
 
@@ -989,13 +989,13 @@ export const SLING_POUCH = Object.freeze({
   h_bot: 0.126,
   h_top: 0.088,
   cz_rest: 0.048,
-  cz_pull: 0.028,
+  cz_pull: 0.032,
   cbot_rest: 0.054,
-  cbot_pull: 0.018,
+  cbot_pull: 0.022,
   ctop_rest: 0.010,
   ctop_pull: 0.010,
-  sag_rest: 0.014,
-  sag_pull: 0.034,
+  sag_rest: 0.016,
+  sag_pull: 0.042,
   thick: 0.014,
   back_rest: 0.096,
   back_pull: 0.082,
@@ -1008,7 +1008,7 @@ export const SLING_POUCH = Object.freeze({
 });
 
 export const CANNON_RIG = Object.freeze({
-  plate_off: 0.214,
+  plate_off: 0.196,
   plate_thick: 0.048,
   plate_r: 0.186,
   inner_r: 0.228,

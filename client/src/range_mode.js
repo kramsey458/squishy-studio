@@ -748,16 +748,16 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const sa = r.seat_aim || { launcher: s.launcher, angle_deg: s.restAngle, pull: 0 };
       const saAng = Number.isFinite(Number(sa.angle_deg)) ? Number(sa.angle_deg) : s.restAngle;
       const saPull = Number.isFinite(Number(sa.pull)) ? Number(sa.pull) : 0;
-      resetSeatSync(sa.launcher || s.launcher, saAng, saPull);
-      if (Math.abs(saAng - s.restAngle) > 0.25 || saPull > 0.001) {
+      const hasNewer = resetSeatSync(sa.launcher || s.launcher, saAng, saPull);
+      if (!hasNewer && !s.aim && saPull <= 0.001 && Math.abs(saAng - s.restAngle) > 0.25) {
         sendAim(s.launcher, s.restAngle, 0, true);
       }
     } else if (s.phase === "room" && restChanged) {
       const sa = r.seat_aim || { launcher: s.launcher, angle_deg: s.restAngle, pull: 0 };
       const saAng = Number.isFinite(Number(sa.angle_deg)) ? Number(sa.angle_deg) : s.restAngle;
       const saPull = Number.isFinite(Number(sa.pull)) ? Number(sa.pull) : 0;
-      resetSeatSync(sa.launcher || s.launcher, saAng, saPull);
-      if (Math.abs(saAng - s.restAngle) > 0.25) {
+      const hasNewer = resetSeatSync(sa.launcher || s.launcher, saAng, saPull);
+      if (!hasNewer && !s.aim && saPull <= 0.001 && Math.abs(saAng - s.restAngle) > 0.25) {
         sendAim(s.launcher, s.restAngle, 0, true);
       }
     }
@@ -1056,10 +1056,15 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
 
   /** Seed the snapshot-to-pouch aim ring buffer when entering room phase or switching launcher. */
   function resetSeatSync(launcher, angleDeg, pull = 0) {
-    s.aimHistory = [{ seq: 0, launcher, angleDeg, pull }];
-    s.aimQueued = null;
-    s.aimLastSentKey = `${launcher}|${angleDeg.toFixed(2)}|${pull.toFixed(4)}`;
-    view.setSeatSync({ launcher, angleDeg, pull });
+    const curSeq = (state.currSnap?.last_input_seq ?? 0) >>> 0;
+    const keep = (s.aimHistory || []).filter((e) => e.seq > curSeq);
+    s.aimHistory = [{ seq: 0, launcher, angleDeg, pull }, ...keep];
+    if (!keep.length) {
+      s.aimQueued = null;
+      s.aimLastSentKey = `${launcher}|${angleDeg.toFixed(2)}|${pull.toFixed(4)}`;
+      view.setSeatSync({ launcher, angleDeg, pull });
+    }
+    return keep.length > 0;
   }
 
   /** Coalesced range_aim sender (max 1 in-flight, latest pointer always delivered, zero backlog in Pyodide). */
