@@ -1138,6 +1138,56 @@ In a real run on stage 1 the pink foam at the end is the stack of the look's cra
   Python environment of the PC. It failed the same way in each earlier round. On the PC the result
   is the same, for the same cause (the worktree has no environment of its own).
 
+## Two freezes in the look's modules (rounds pg1 to pg3, bk1, perf1)
+
+The performance session found two places where the look held the page (`docs/worklog/opus-perf.md`).
+
+### The trees' sheet
+
+`flats.js` painted the sheet at once in `setStage`. That draw built the paint's shader on the main
+thread: 0.33 s at a first visit. The paint waits now (`prepare`), and the look starts it in its own
+frame. The Range's first frame is a warm-up pass (`shader_warm.js`): the renderer builds the
+program in the background and draws nothing. `_bake` sees that no frame was drawn, and the sheet
+keeps waiting. The next real frame paints it.
+
+The paint's material stays. Before, each paint made a new material and freed it, so a new kind of
+tree built the program again. The look paints a new kind into the same target. A new size (a quality
+level) gets a new target.
+
+Round bk1, a new browser profile on this PC: the warm-up pass took 0.6 ms and the paint 0.7 ms.
+Each of three more stages took 0.1 ms.
+
+### The first break
+
+The first break of each material built its programs in the flight: three for the door (the debris
+chunks, a leaf of a piece, the crease), one for glass, two for timber, four for brick. The door
+break held one frame for 121 ms (round pg1). The quiet face of a goal's board was one more program
+at the first goal that Boop met.
+
+`pieces.warm(parent)` makes one piece of each shape, one crack of each material, one debris chunk
+of each material and one quiet board. The set stays under the view's group, hidden and very small.
+The warm-up pass builds the programs of each mesh in the scene, the hidden ones too. The set also
+shows for three frames at each stage and at each change of quality, as the injury's set does: that
+is for a GPU with no background build, and for a change of the light.
+
+The set uses the real code (`dressSlab`, `dressCrack`, `dressDebris`, `_boardMat`), so its programs
+are the programs of the real pieces. Round pg2: each first break built 0 programs.
+
+The first try put the set under the rig's group. The view empties that group at each stage, so the
+set was not in the scene, and nothing changed. The view's own group is the correct parent.
+
+### Checks
+
+- `tests/e2e/perf_check.py` on this PC (RTX 4080 SUPER, Chrome, 164 Hz), one run: PASS. Stage 1
+  flight with the door's break: the longest frame 18.2 ms, 0 programs linked, 0 long tasks. The
+  Range opens in 0.55 s (0.8 to 1.1 s on the perf branch), and the longest frame of the open is
+  309 ms (594 to 643 ms on the perf branch).
+- The longest frame of the open is 170 ms of the worker's message and 132 ms of the frame's
+  script. They are not a shader build of these two places. Their cause is not found.
+- `tests/e2e/test_range_look_warm.mjs`: the sheet is not painted in `setStage`, a warm-up pass
+  leaves it waiting, one material serves each kind and size, and the warm set has each shape.
+- Pictures of stage 1, stage 5 and stage 5 at Low: the trees are there.
+
 ## Not proved, and not yet good
 
 - **No person judged the replay's frame in motion.** The pictures are stills.

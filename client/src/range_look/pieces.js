@@ -83,6 +83,17 @@ export function crackPath(mat, sev, len, hitT) {
   return { x0, x1, cx, pts };
 }
 
+/** The warm-up's set: each material, and one piece of each shape [material, flags, half sizes]. */
+export const WARM_MATS = Object.freeze(["cardboard", "glass", "wood", "brick"]);
+export const WARM_PIECES = Object.freeze([
+  ["cardboard", 2, [0.02, 0.5, 0.5]],
+  ["glass", 0, [0.02, 0.5, 0.5]],
+  ["glass", FLAG_SHARD, [0.02, 0.2, 0.2]],
+  ["wood", 0, [0.05, 0.9, 0.2]],
+  ["brick", 0, [0.12, 0.4, 0.5]],
+  ["brick", FLAG_SHARD, [0.06, 0.1, 0.1]],
+]);
+
 /** The parts of one piece, for the tests: {kind, bricks}. */
 export function pieceKind(mat, flags, half) {
   const shard = (Number(flags) & FLAG_SHARD) !== 0;
@@ -119,6 +130,8 @@ export class LookPieces {
     this.rigs = rigs;
     this._g = new Map();
     this._m = null;
+    this._warmSet = null;
+    this._warmN = 0;
   }
 
   _mats() {
@@ -148,6 +161,55 @@ export class LookPieces {
       },
     };
     return this._m;
+  }
+
+  // ---- The warm-up ----------------------------------------------------------------
+
+  /**
+   * Build the shader programs of the pieces, the cracks, the debris and the done goal's board
+   * before the first break.
+   * One of each shape stays under ``parent``, hidden and very small. The Range's first frame builds
+   * the programs of each mesh in the scene in the background (shader_warm.js), the hidden ones
+   * too. The set also shows for three frames, for a GPU with no background build and for a new
+   * light. Before 2026-12-08 the first door break built three programs in the flight and held
+   * the page for about 120 ms.
+   */
+  warm(parent) {
+    if (!this._warmSet && parent) this._warmSet = this._buildWarm(parent);
+    this._warmN = 3;
+  }
+
+  /** Each frame: the warm set shows at ``(x, y)`` while it is due. */
+  stepWarm(x, y) {
+    const g = this._warmSet;
+    if (!g) return;
+    const on = this._warmN > 0;
+    if (!on && !g.visible) return;
+    if (on) this._warmN -= 1;
+    g.visible = on;
+    if (on) g.position.set(Number(x) || 0, Number(y) || 0, 0);
+  }
+
+  _buildWarm(parent) {
+    const g = new THREE.Group();
+    g.name = "look-pieces-warm";
+    g.visible = false;
+    g.scale.setScalar(1e-3);
+    WARM_PIECES.forEach(([mat, flags, half], i) => {
+      const root = new THREE.Group();
+      const entry = { root, mat, flags, topWing: new THREE.Group(), botWing: new THREE.Group() };
+      root.add(entry.topWing, entry.botWing);
+      this.dressSlab(entry, { id: i, half, flags });
+      g.add(root);
+    });
+    for (const mat of WARM_MATS) {
+      const mark = new THREE.Group();
+      this.dressCrack(mark, { mat, len: 2 }, 0.9, 0, -1);
+      g.add(mark);
+    }
+    for (const m of this.rigs.warmBreak(WARM_MATS)) g.add(m);
+    parent.add(g);
+    return g;
   }
 
   _geo(key, make) {

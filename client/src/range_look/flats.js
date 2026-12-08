@@ -244,6 +244,8 @@ export class LookFlats {
     this.kind = -1;
     this.cell = 512;
     this.sheet = null;
+    this._dirty = false; // the sheet waits for its paint (prepare)
+    this._paint = null; // the paint's material, quad, scene and camera: made one time
     const geo = new THREE.InstancedBufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute([-0.5, 0, 0, 0.5, 0, 0, 0.5, 1, 0, -0.5, 1, 0], 3));
     geo.setIndex([0, 1, 2, 0, 2, 3]);
@@ -289,7 +291,10 @@ export class LookFlats {
   /** The stage's kind of tree (a name of FLAT_KINDS), its tones and its light. */
   setStage(look, kindName, leaf, bark) {
     const kind = FLAT_KINDS[kindName] ?? 0;
-    if (kind !== this.kind || !this.sheet) this._bake(kind);
+    if (kind !== this.kind || !this.sheet) {
+      this.kind = kind;
+      this._dirty = true;
+    }
     const u = this.uniforms;
     u.uLeafShade.value.setHex(leaf.shade);
     u.uLeafBase.value.setHex(leaf.base);
@@ -306,35 +311,63 @@ export class LookFlats {
   setDetail(cell) {
     if (cell === this.cell) return;
     this.cell = cell;
-    if (this.kind >= 0) this._bake(this.kind);
+    if (this.kind >= 0) this._dirty = true;
   }
 
-  /** Paint the sheet for ``kind`` (one draw, one time). */
+  /**
+   * Paint the sheet when it waits. The look calls this at the start of each of its frames, so the
+   * first open of the Range builds the paint's shader in the background with the other programs
+   * (shader_warm.js). Before 2026-12-08 the paint ran at once in ``setStage`` and held the page
+   * 0.33 s at a first visit.
+   */
+  prepare() {
+    if (this._dirty && this.kind >= 0) this._bake(this.kind);
+  }
+
+  /**
+   * Paint the sheet for ``kind`` (one draw). The paint's material stays, so its program is built one
+   * time for all kinds and sizes. In a warm-up pass the renderer builds the program and draws
+   * nothing: then the sheet keeps waiting, and the next real frame paints it.
+   */
   _bake(kind) {
     this.kind = kind;
     const r = this.renderer;
-    if (this.sheet) this.sheet.dispose();
-    const rt = new THREE.WebGLRenderTarget(this.cell * GRID[0], this.cell * GRID[1], {
-      type: THREE.UnsignedByteType,
-      format: THREE.RGBAFormat,
-      depthBuffer: false,
-      generateMipmaps: true,
-      minFilter: THREE.LinearMipmapLinearFilter,
-      magFilter: THREE.LinearFilter,
-    });
-    rt.texture.colorSpace = THREE.NoColorSpace;
-    const mat = new THREE.ShaderMaterial({
-      uniforms: { uKind: { value: kind }, uGrid: { value: new THREE.Vector2(GRID[0], GRID[1]) }, uPx: { value: 1.2 / this.cell } },
-      vertexShader: PAINT_VERT,
-      fragmentShader: PAINT_FRAG,
-      depthTest: false,
-      depthWrite: false,
-    });
-    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
-    quad.frustumCulled = false;
-    const scene = new THREE.Scene();
-    scene.add(quad);
-    const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    let P = this._paint;
+    if (!P) {
+      const mat = new THREE.ShaderMaterial({
+        uniforms: { uKind: { value: kind }, uGrid: { value: new THREE.Vector2(GRID[0], GRID[1]) }, uPx: { value: 1.2 / this.cell } },
+        vertexShader: PAINT_VERT,
+        fragmentShader: PAINT_FRAG,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
+      quad.frustumCulled = false;
+      const scene = new THREE.Scene();
+      scene.add(quad);
+      P = this._paint = { mat, scene, cam: new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), rt: null };
+    }
+    P.mat.uniforms.uKind.value = kind;
+    P.mat.uniforms.uPx.value = 1.2 / this.cell;
+    const w = this.cell * GRID[0];
+    const h = this.cell * GRID[1];
+    // The sheet in view is painted again in place. A sheet of a new size is a new target
+    if (this.sheet && this.sheet.width === w && this.sheet.height === h) P.rt = this.sheet;
+    else if (!P.rt || P.rt === this.sheet || P.rt.width !== w || P.rt.height !== h) {
+      if (P.rt && P.rt !== this.sheet) P.rt.dispose();
+      P.rt = new THREE.WebGLRenderTarget(w, h, {
+        type: THREE.UnsignedByteType,
+        format: THREE.RGBAFormat,
+        depthBuffer: false,
+        generateMipmaps: true,
+        minFilter: THREE.LinearMipmapLinearFilter,
+        magFilter: THREE.LinearFilter,
+      });
+      P.rt.texture.colorSpace = THREE.NoColorSpace;
+    }
+    const rt = P.rt;
+    const scene = P.scene;
+    const cam = P.cam;
     const prev = r.getRenderTarget();
     const prevAuto = r.autoClear;
     const prevColor = new THREE.Color();
@@ -342,15 +375,17 @@ export class LookFlats {
     const prevAlpha = r.getClearAlpha();
     r.autoClear = true;
     r.setClearColor(0x000000, 0);
+    const drawn = r.info.render.frame;
     r.setRenderTarget(rt);
     r.render(scene, cam);
     r.setRenderTarget(prev);
     r.setClearColor(prevColor, prevAlpha);
     r.autoClear = prevAuto;
-    quad.geometry.dispose();
-    mat.dispose();
+    if (r.info.render.frame === drawn) return; // a warm-up pass: nothing is painted yet
+    if (this.sheet && this.sheet !== rt) this.sheet.dispose();
     this.sheet = rt;
     this.uniforms.uSheet.value = rt.texture;
+    this._dirty = false;
   }
 
   /**

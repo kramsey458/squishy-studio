@@ -916,6 +916,20 @@ export class LookRigs {
     }
   }
 
+  /**
+   * For the warm-up of the programs that a break uses first (pieces.js): one chunk of each material
+   * of ``mats``, dressed as the debris is, and the quiet face of a goal's board (sync).
+   */
+  warmBreak(mats) {
+    const out = mats.map((mat) => {
+      const m = new THREE.Mesh();
+      this.dressDebris({ mat }, [{ m }], 1);
+      return m;
+    });
+    out.push(mesh(roundedCylinder(BOARD_R, 0.05, 0.012, 40).rotateX(Math.PI / 2), this._boardMat(true), { cast: false }));
+    return out;
+  }
+
   /** A chunk of corrugated board: the printed liner outside, the pale one inside, the flutes on each cut face. */
   _debrisCard() {
     return solid("cardboard", {
