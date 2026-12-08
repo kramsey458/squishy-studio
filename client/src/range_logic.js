@@ -238,7 +238,9 @@ export function rigBox(level, rigX, rigY) {
     x1 = Math.max(x1, Number(p.pos[0]) + dx + 0.3);
     y1 = Math.max(y1, Number(p.pos[1]) + dy + 0.3);
   }
-  return { x0: rigX + x0, x1: rigX + x1, y0: rigY, y1: rigY + y1 };
+  const out = { x0: rigX + x0, x1: rigX + x1, y0: rigY, y1: rigY + y1 };
+  if (level?.endless) out.endless = true;
+  return out;
 }
 
 /** A view: centre and size in metres at Boop's plane, and the height under the top band (topM). */
@@ -265,10 +267,11 @@ export function stageFrames(level, rigX, rigY, viewM, aspect, topFrac = 0) {
   const a = aspect > 0.2 ? aspect : 16 / 9;
   const tf = clamp(Number(topFrac) || 0, 0, 0.4);
   const box = rigBox(level, rigX, rigY);
-  const bw = box.x1 - box.x0 + 1.0;
+  const oSpan = level?.endless ? Math.min(box.x1 - box.x0, 180) : box.x1 - box.x0;
+  const bw = oSpan + 1.0;
   const bh = box.y1 - box.y0 + 0.9;
   const ow = Math.max(bw, (bh * a) / (1 - tf));
-  const overview = view(0.5 * (box.x0 + box.x1), box.y0 - 0.35 + 0.5 * (ow / a), ow, a, tf);
+  const overview = view(box.x0 + 0.5 * oSpan, box.y0 - 0.35 + 0.5 * (ow / a), ow, a, tf);
   const vw = Number(viewM?.[0]) || 10;
   const vh = vw / a;
   const topM = tf * vh;
@@ -285,8 +288,14 @@ export function stageFrames(level, rigX, rigY, viewM, aspect, topFrac = 0) {
   return f;
 }
 
-/** The first goal's box (world m: x0, x1, y0, y1), or null: the goal (need_n) with the least x. */
+/** The first goal's (or course's start_target) box (world m: x0, x1, y0, y1), or null. */
 export function firstGoalBox(level, rigX, rigY) {
+  if (Array.isArray(level?.start_target) && level.start_target.length >= 4) {
+    const [x0, x1, y0, y1] = level.start_target.map(Number);
+    if ([x0, x1, y0, y1].every(Number.isFinite)) {
+      return { x0: rigX + x0, x1: rigX + x1, y0: rigY + y0, y1: rigY + y1 };
+    }
+  }
   let best = null;
   for (const p of level?.pieces || []) {
     const x = Number(p?.pos?.[0]);
@@ -435,7 +444,7 @@ export class ScrollTarget {
     // the lead falls (a stop, a stutter of his drawn motion); he catches up with it instead
     if (anchor >= this.maxX && Number.isFinite(this.prevTx)) tx = Math.max(tx, this.prevTx);
     const txFree = tx;
-    const xMax = Math.max(home.cx, box.x1 + 0.5 - 0.5 * w);
+    const xMax = box?.endless ? Infinity : Math.max(home.cx, box.x1 + 0.5 - 0.5 * w);
     // A wall ahead: the view eases to a stop so that he meets it at FOLLOW.braceFrac of the width (a
     // rebound has room behind him); the brace ends when he gets past the wall (it broke)
     const face = this.wallAhead(com, Number(vel?.[0]) || 0, vyNow, walls, box.y0 + 0.15, gScreen);
@@ -1059,7 +1068,7 @@ export class PlanView {
     const top = L.topM * k;
     const H = this.home(w);
     const x0 = Math.min(H.cx, B.x0 - PLAN.edgeM + 0.5 * w);
-    const x1 = Math.max(H.cx, B.x1 + PLAN.edgeM - 0.5 * w);
+    const x1 = B.endless ? Infinity : Math.max(H.cx, B.x1 + PLAN.edgeM - 0.5 * w);
     const y0 = Math.min(H.cy, H.floorCy);
     // A view taller than the stage stands on the floor frame
     const y1 = Math.max(H.cy, B.y1 + PLAN.edgeM + top - 0.5 * h);

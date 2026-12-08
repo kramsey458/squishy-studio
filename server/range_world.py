@@ -85,6 +85,7 @@ from typing import Any
 import numpy as np
 
 from .backend import CommandOutcome
+from . import range_flight as rf
 from . import range_levels as rl
 from . import range_progress as rp
 from .range_pieces import RangeRig, rows_json
@@ -301,9 +302,13 @@ class RangeObject:
     kind: str
     x: float  # world x of the centre
     z: float = 0.0
+    params: dict[str, float] | None = None
 
     def to_json(self) -> dict[str, Any]:
-        return {"id": self.oid, "kind": self.kind, "x": round(self.x, 3), "z": round(self.z, 3)}
+        out: dict[str, Any] = {"id": self.oid, "kind": self.kind, "x": round(self.x, 3), "z": round(self.z, 3)}
+        if self.params:
+            out["params"] = dict(self.params)
+        return out
 
 
 @dataclass(slots=True)
@@ -321,6 +326,7 @@ class RunState:
     peak_force_n: float = 0.0
     airborne_s: float = 0.0
     rest_s: float = 0.0
+    clear_rest_s: float = 0.0
     time_s: float = 0.0
     end: str = ""
     final_x: float = 0.0
@@ -415,6 +421,13 @@ class RangeWorld:
         self.wallet = RangeWallet()  # the one money of the game (server/range_wallet.py)
         self.kit_levels: dict[str, int] = {}  # the test kit (range_kit)
         self.level_idx = 0
+        self.course = ""  # "" for short stages 1..6; "viaduct" or "field" for long courses
+        self.free_kit = False
+        self.glide_tier = 0
+        self.field_best_m = 0.0
+        self._field_sec = -999
+        self._wing_w: np.ndarray | None = None
+        self._bouncer_kick = np.zeros(3)
         self.launcher = "sling"
         self.pieces = RangeRig()  # the rig on the shared piece engine (server/range_pieces.py)
         self.best_goal: dict[str, float] = {}  # "stage/piece" -> the hardest hit (the bar's mark, N)
@@ -554,6 +567,7 @@ class RangeWorld:
             root = next(pa for pa, ch in limb if cl_part[pa] != part)
             end = next(ch for _, ch in limb if ch not in parents)
             self._limb_bones.append((root, end, part, float(np.linalg.norm(rc[end] - rc[root]))))
+        self._wing_w = rf.wing_cluster_weights(asset)
 
     # ------------------------------------------------------------------
     # The level
@@ -564,6 +578,8 @@ class RangeWorld:
         return self.on
 
     def level_row(self) -> dict[str, Any]:
+        if self.course and self.course in rf.LONG_COURSES:
+            return rf.LONG_COURSES[self.course]
         return rl.level(self.level_idx)
 
     def levels_open(self) -> int:
@@ -579,15 +595,68 @@ class RangeWorld:
         lp = self.level_row().get("launch", [0.0, 0.0])
         return np.array([ox + float(lp[0]), oy + float(lp[1])])
 
+    def _build_field_window(self, sec_center: int) -> None:
+        """Build or slide the active repeating-section physics window on the endless Open Field."""
+        ox, oy = self.rig_origin()
+        row = self.level_row()
+        pieces, objs, x_lo, x_hi = rf.field_window(sec_center)
+        self._field_sec = int(sec_center)
+        w = max(300.0, x_hi - x_lo)
+        self.pieces.build(
+            pieces,
+            ox,
+            oy,
+            [w, float(row.get("size", [2000.0, 32.0])[1])],
+            x_lo=x_lo,
+            pad_speed_max=float(row.get("pad_speed_max", rf.FIELD_PAD_SPEED_MAX)),
+            length_max=float(row.get("length_max", 24.0)),
+            width_max=max(600.0, w + 32.0),
+        )
+        # Keep player-placed test toys (oid > 0); replace course-owned objects (oid < 0)
+        self.objects = {k: o for k, o in self.objects.items() if o.oid > 0}
+        for spec in objs:
+            params = {k: float(v) for k, v in spec.items() if k not in ("kind", "x", "z")}
+            self._place(
+                str(spec["kind"]),
+                ox + float(spec["x"]),
+                float(spec.get("z", 0.0)),
+                level=True,
+                params=params or None,
+            )
+
     def _build_level(self) -> None:
         """The rig of the stage, fresh (a broken barrier stands again)."""
         ox, oy = self.rig_origin()
         row = self.level_row()
+        self._field_sec = -999
         if self.on:
-            self.pieces.build(row.get("pieces", []), ox, oy, row.get("size", [20.0, 6.0]))
+            if row.get("endless"):
+                self._build_field_window(0)
+                return
+            if self.course:
+                self.pieces.build(
+                    row.get("pieces", []),
+                    ox,
+                    oy,
+                    row.get("size", [20.0, 6.0]),
+                    pad_speed_max=row.get("pad_speed_max"),
+                    length_max=row.get("length_max"),
+                )
+            else:
+                self.pieces.build(row.get("pieces", []), ox, oy, row.get("size", [20.0, 6.0]))
         else:
             self.pieces = RangeRig()  # no rig while the Range is off: the room keeps its own kinds only
         self.objects = {k: o for k, o in self.objects.items() if o.oid > 0}
+        if self.on and self.course:
+            for spec in row.get("objects", []):
+                params = {k: float(v) for k, v in spec.items() if k not in ("kind", "x", "z")}
+                self._place(
+                    str(spec["kind"]),
+                    ox + float(spec["x"]),
+                    float(spec.get("z", 0.0)),
+                    level=True,
+                    params=params or None,
+                )
 
     def goal_next(self) -> Any:
         """The first goal that is not met (the run card names it)."""
@@ -624,6 +693,10 @@ class RangeWorld:
     def pull_length_m(self) -> float:
         """The sling's stroke (fixed for its tier): longer with a better band."""
         v = self.power_mps("sling")
+        if v > SLING_STROKE_M[-1][0] + 1e-6:
+            xs = [a for a, _ in SLING_STROKE_M] + [rf.SLING_LONG_MPS]
+            ys = [b for _, b in SLING_STROKE_M] + [rf.SLING_LONG_STROKE_M]
+            return float(np.interp(v, xs, ys))
         xs = [a for a, _ in SLING_STROKE_M]
         ys = [b for _, b in SLING_STROKE_M]
         return float(np.interp(v, xs, ys))
@@ -682,9 +755,13 @@ class RangeWorld:
     def kit_json(self) -> dict[str, Any]:
         lim = self.limits()
         tl = self.tear_limits()
+        tiers = self.kit_tiers()
+        sling_lv = 3 if self.power_mps("sling") >= rf.SLING_LONG_MPS - 1e-3 else tiers["sling"]
         return {
             "levels": dict(self.kit_levels),
-            "tiers": self.kit_tiers(),
+            "tiers": tiers,
+            "sling_level": int(sling_lv),
+            "glide": int(self.glide_tier),
             "launch_speed_max_mps": round(self.launch_speed_max(), 2),
             "power_mps": {k: round(self.power_mps(k), 2) for k in LAUNCHERS},
             "pull_length_m": round(self.pull_length_m(), 3),
@@ -737,7 +814,7 @@ class RangeWorld:
             self._v_before = vel.copy()
         else:
             np.copyto(self._v_before, vel)
-        self._kick_before = self.pieces.kick_total()
+        self._kick_before = self.pieces.kick_total() + self._bouncer_kick
 
     def contacts_end(self, body: Any, vel: np.ndarray) -> None:
         """Hook of the solver, once per substep after the contacts (room planes, the rig's pieces, the
@@ -747,7 +824,7 @@ class RangeWorld:
             return
         self._v_before = None
         ring = self._dv_ring
-        kick = self.pieces.kick_total() - self._kick_before
+        kick = (self.pieces.kick_total() + self._bouncer_kick) - self._kick_before
         if not ring and not np.any(kick) and np.array_equal(vel, vb):
             return
         m = self._vmass64
@@ -850,18 +927,26 @@ class RangeWorld:
         if not fans:
             return None
         w = None
+        y0 = float(self.room_min[1])
         for o in fans:
+            p = o.params
+            rad = float(p["radius"]) if p and "radius" in p else FAN["radius"]
             dx = pts[:, 0] - o.x
-            if float(np.min(np.abs(dx))) > FAN["radius"]:
+            if float(np.min(np.abs(dx))) > rad:
                 continue
+            hgt = float(p["height"]) if p and "height" in p else FAN["height"]
+            w0 = float(p["w0"]) if p and "w0" in p else FAN["w0"]
+            base_y = y0 + float(p["y"]) if p and "y" in p else y0
             dz = pts[:, 2] - o.z
-            r2 = (dx * dx + dz * dz) / (FAN["radius"] ** 2)
-            prof = np.clip(1.0 - r2, 0.0, None) * np.clip(1.0 - pts[:, 1] / FAN["height"], 0.0, 1.0)
+            r2 = (dx * dx + dz * dz) / (rad * rad)
+            prof = np.clip(1.0 - r2, 0.0, None) * np.clip(1.0 - (pts[:, 1] - base_y) / hgt, 0.0, 1.0)
+            if base_y != y0:
+                prof = np.where(pts[:, 1] >= base_y, prof, 0.0)
             if not np.any(prof > 0.0):
                 continue
             if w is None:
                 w = np.zeros_like(pts)
-            w[:, 1] += FAN["w0"] * prof
+            w[:, 1] += w0 * prof
         return w
 
     # ------------------------------------------------------------------
@@ -988,7 +1073,14 @@ class RangeWorld:
         if self.tuck < 1e-3:
             self.tuck = 0.0
 
-        # Air force on the surface: computed every AIR_EVERY_TICKS ticks, held in between
+        # Endless Open Field: slide the active repeating-section physics window as Boop advances
+        if self.phase == "flight" and self.course and self.level_row().get("endless"):
+            sec = rf.field_section_for_x(float(self._com[0]) - self.rig_origin()[0])
+            if sec != self._field_sec:
+                self._build_field_window(sec)
+
+        # Air force on the surface: 60 Hz when wings are open or on any long course; 30 Hz on tucked short stages
+        air_every = 1 if (self.spread > 0.05 or bool(self.course)) else AIR_EVERY_TICKS
         moving = float(np.linalg.norm(self._vcom)) > AIR_MIN_SPEED or (
             self.objects and any(o.kind == "fan" for o in self.objects.values())
         )
@@ -998,7 +1090,7 @@ class RangeWorld:
             self.air = AirReport()
         else:
             self._air_tick += 1
-            if self._air_tick >= AIR_EVERY_TICKS or not self._air_fresh:
+            if self._air_tick >= air_every or not self._air_fresh:
                 self._air_tick = 0
                 self._air_fresh = True
                 f_k, rep = self.air_forces(body.pos[self._surf_ids], body.vel)
@@ -1010,7 +1102,19 @@ class RangeWorld:
                     if self.phase == "flight" and self.spread > 0.05 and not body.touching_support:
                         self._add_glide(body, asset)
 
-        # Steering in the air: a spread Boop rights himself belly down, a tucked one darts head first
+        # Grounded low-speed turf brake on long courses so landings settle briskly instead of creeping
+        if (
+            self.course
+            and self.phase == "flight"
+            and self._piston is None
+            and not self.hold
+            and (body.touching_support or float(self._com[1]) - float(self.room_min[1]) < rf.LONG_REST_LOW_M)
+        ):
+            sp_g = float(np.linalg.norm(self._vcom))
+            if 0.05 < sp_g < rf.LONG_TURF_BRAKE_SPEED_MPS:
+                body.vel[:, 0] *= np.float32(math.exp(-rf.LONG_TURF_BRAKE_RATE * dt_tick))
+
+        # Steering in the air: a spread Boop trims belly-down (glide & flare), a tucked one darts head first
         if (
             self.phase == "flight"
             and self._piston is None
@@ -1018,90 +1122,22 @@ class RangeWorld:
             and not body.touching_support
             and self.air.speed_mps > STEER_MIN_SPEED
         ):
-            if self.spread > 0.5:
+            if self.spread > 0.20:
                 self._compute_steer(body, asset, dt_tick)
             elif self.tuck > 0.5:
                 self._compute_steer(body, asset, dt_tick, dart=True)
 
     def _add_glide(self, body: Any, asset: Any) -> None:
-        """Add the glide membrane's lift and drag to the air acceleration (same on every vertex)."""
-        wind = self.wind_at(self._com[None, :])
-        va = self._vcom - (wind[0] if wind is not None else 0.0)
-        sp = float(np.linalg.norm(va))
-        if sp < STEER_MIN_SPEED:
-            return
-        u = va / sp
-        up = np.array([0.0, 1.0, 0.0])
-        front = np.asarray(body.core_rot, dtype=np.float64)[:, 2]  # Boop's front (face and belly)
-        belly_down = min(1.0, max(0.0, -float(front @ up)) / 0.7)  # full lift within 45 deg of belly down
-        ldir = up - float(up @ u) * u  # square to the flight path, in the vertical plane
-        ln = float(np.linalg.norm(ldir))
-        mass = float(np.sum(asset.vert_mass))
-        # Trim: when fast, Boop flattens the skin to the flight path (as gliders do), so the lift
-        # never passes GLIDE_LOAD_MAX x its weight.
-        lift_cap = GLIDE_LOAD_MAX * mass * G_MPS2
-        lift = min(0.5 * RHO_AIR * sp * sp * GLIDE_AREA_M2 * GLIDE_CL, lift_cap)
-        lift *= float(self.spread) * belly_down
-        if ln < 0.2 or lift <= 0.0:  # flying straight up or down: no glide
-            return
-        f = lift * (ldir / ln) - (lift / GLIDE_LD) * u
-        assert self._acc_air is not None
-        self._acc_air += (f / mass).astype(np.float32)[None, :]
-        self.air.glide_n = lift
-        self.air.glide_force = f
+        """Pose-Coupled Airfoil Polar (server/range_flight.py): scales bluff drag and adds lift + wing drag."""
+        assert self._wing_w is not None
+        rf.compute_wing_polar(self, body, asset, RHO_AIR, G_MPS2, self._wing_w)
 
     def _compute_steer(self, body: Any, asset: Any, dt_tick: float, dart: bool = False) -> None:
-        """The righting reflex in the air: a couple on the body, bounded by the air's own moment.
-
-        Spread: belly down, the head along the heading, nose up GLIDE_PITCH_DEG.
-        Dart (a tuck): the head along the flight path (the roll stays free).
-        """
+        """The righting reflex in the air: airflow-trimmed glide/flare when spread, head-first dart when tucked."""
         if dart:
             self._compute_dart(body, asset, dt_tick)
             return
-        pos = body.pos.astype(np.float64)
-        r = pos - self._com[None, :]
-        m = np.asarray(asset.vert_mass, dtype=np.float64)
-        vrel = body.vel.astype(np.float64) - self._vcom[None, :]
-        L = (m[:, None] * np.cross(r, vrel)).sum(axis=0)
-        inertia = float(np.dot(m, np.einsum("ij,ij->i", r, r))) * (2.0 / 3.0) + 1e-4
-        omega = L / inertia
-        wind = self.wind_at(self._com[None, :])
-        va = self._vcom - (wind[0] if wind is not None else 0.0)
-        sp = float(np.linalg.norm(va))
-        if sp < STEER_MIN_SPEED:
-            return
-        up = np.array([0.0, 1.0, 0.0])
-        R = np.asarray(body.core_rot, dtype=np.float64)
-        # The righting reflex of gliders and skydivers: belly down, head along the horizontal
-        # heading, nose up by GLIDE_PITCH_DEG.
-        h = np.array([va[0], 0.0, va[2]])
-        hn = float(np.linalg.norm(h))
-        if hn < 0.3 * sp:  # the air is mostly vertical: keep the head's own heading
-            h = R[:, 1] - float(R[:, 1] @ up) * up
-            hn = float(np.linalg.norm(h))
-            if hn < 1e-3:
-                h = np.array([1.0, 0.0, 0.0])
-                hn = 1.0
-        h = h / hn
-        th = math.radians(GLIDE_PITCH_DEG)
-        e_head = math.cos(th) * h + math.sin(th) * up
-        e_front = math.sin(th) * h - math.cos(th) * up  # Boop's front (face and belly) faces down
-        e_left = np.cross(e_head, e_front)
-        R_t = np.stack([e_left, e_head, e_front], axis=1)
-        R_err = R_t @ R.T
-        theta = _rotvec(R_err)
-        tau = inertia * (STEER_OMEGA * STEER_OMEGA * theta - 2.0 * STEER_OMEGA * omega)
-        q = 0.5 * RHO_AIR * sp * sp
-        tau_max = q * STEER_AREA_M2 * STEER_CHORD_M * STEER_CM_MAX
-        tn = float(np.linalg.norm(tau))
-        if tn > tau_max:
-            tau *= tau_max / tn
-        self.air.steer_nm = float(np.linalg.norm(tau))
-        n_sub = max(1, int(round(dt_tick / (1.0 / 300.0))))
-        d_omega = tau / inertia * (dt_tick / n_sub)
-        self._steer_dv = np.cross(np.broadcast_to(d_omega, r.shape), r).astype(np.float32)
-        self._steer_active = True
+        rf.compute_glide_steer(self, body, asset, dt_tick, RHO_AIR, STEER_MIN_SPEED, _rotvec)
 
     def _compute_dart(self, body: Any, asset: Any, dt_tick: float) -> None:
         pos = body.pos.astype(np.float64)
@@ -1298,12 +1334,18 @@ class RangeWorld:
             for pc in met_now:
                 self._goal_met_now(pc)
         b = BOUNCER
+        y0 = float(self.room_min[1])
         for o in self.objects.values():
             if o.kind != "bouncer":
                 continue
-            x0, x1 = o.x - b["half_x"], o.x + b["half_x"]
-            z0, z1 = o.z - b["half_z"], o.z + b["half_z"]
-            top = b["top"]
+            p = o.params
+            half_x = float(p["half_x"]) if p and "half_x" in p else b["half_x"]
+            half_z = float(p["half_z"]) if p and "half_z" in p else b["half_z"]
+            top = y0 + (float(p["top"]) if p and "top" in p else b["top"])
+            restit = float(p["restitution"]) if p and "restitution" in p else b["restitution"]
+            slip_keep = float(p["slip_keep"]) if p and "slip_keep" in p else b["slip_keep"]
+            x0, x1 = o.x - half_x, o.x + half_x
+            z0, z1 = o.z - half_z, o.z + half_z
             px = pos[:, 0]
             cand = np.nonzero((px > x0) & (px < x1))[0]
             if len(cand) == 0:
@@ -1326,10 +1368,19 @@ class RangeWorld:
                 vn = vel[top_idx, 1]
                 closing = vn < 0.0
                 if np.any(closing):
+                    v_com_pre = (self._w_com32 @ vel).astype(np.float64) if (p is not None and body.body_id == 0 and self._w_com32 is not None) else None
                     c_idx = top_idx[closing]
                     rel_v = -vn[closing]
-                    new_vn = np.where(rel_v > 0.30, rel_v * b["restitution"], 0.0)
+                    new_vn = np.where(rel_v > 0.30, rel_v * restit, 0.0)
                     vel[c_idx, 1] = new_vn
+                    # Soft field cushions give Boop a clean trampoline skip (extra upward lift + crush exemption)
+                    if p is not None and body.body_id == 0:
+                        min_up = float(p.get("min_up_mps", 10.5))
+                        cur_vy = float((self._w_com32 @ vel)[1]) if self._w_com32 is not None else 0.0
+                        if cur_vy < min_up and float(np.max(rel_v)) > 2.0:
+                            vel[:, 1] += np.float32(min_up - cur_vy)
+                        if v_com_pre is not None and self._w_com32 is not None:
+                            self._bouncer_kick += (self._w_com32 @ vel).astype(np.float64) - v_com_pre
                     imp = asset.vert_mass[c_idx] * (rel_v + new_vn)
                     total = float(imp.sum())
                     if total > 1e-6:
@@ -1340,7 +1391,7 @@ class RangeWorld:
                             w_pos.astype(np.float32), np.array([0.0, 1.0, 0.0], dtype=np.float32),
                             v_close, False, peak_force=total / dt,
                         )
-                keep = np.float32(b["slip_keep"])
+                keep = np.float32(slip_keep)
                 vel[top_idx, 0] *= keep
                 vel[top_idx, 2] *= keep
             if len(side_idx):
@@ -1438,11 +1489,13 @@ class RangeWorld:
                 near = float(lo[2]) - float(self.room_min[2]) < reach or float(self.room_max[2]) - float(hi[2]) < reach
         if not near:
             for o in self.objects.values():
-                if o.kind == "bouncer" and float(lo[1]) < BOUNCER["top"] + reach and (
-                    float(lo[0]) < o.x + BOUNCER["half_x"] + reach and float(hi[0]) > o.x - BOUNCER["half_x"] - reach
-                ):
-                    near = True
-                    break
+                if o.kind == "bouncer":
+                    p = o.params
+                    hx = float(p["half_x"]) if p and "half_x" in p else BOUNCER["half_x"]
+                    tp = float(self.room_min[1]) + (float(p["top"]) if p and "top" in p else BOUNCER["top"])
+                    if float(lo[1]) < tp + reach and (float(lo[0]) < o.x + hx + reach and float(hi[0]) > o.x - hx - reach):
+                        near = True
+                        break
         if not near:
             return 1
         n = int(math.ceil(vmax * dt / SPLIT_STEP_M))
@@ -1469,7 +1522,17 @@ class RangeWorld:
         self._com = com
         speed = float(np.linalg.norm(vcom))
         touching = bool(body.touching_support)
-        grounded = touching or float(com[1]) - float(self.room_min[1]) < REST_LOW_M
+        is_long = bool(self.course)
+        row = self.level_row()
+        endless = bool(row.get("endless"))
+        rest_low = rf.LONG_REST_LOW_M if is_long else REST_LOW_M
+        rest_speed = rf.LONG_REST_SPEED_MPS if is_long else REST_SPEED_MPS
+        rest_hold = rf.LONG_REST_HOLD_S if is_long else REST_HOLD_S
+        stall_s = rf.LONG_STALL_S if is_long else STALL_S
+        stall_wall_s = rf.LONG_STALL_WALL_S if is_long else STALL_WALL_S
+        fail_end_s = rf.LONG_FAIL_END_S if is_long else FAIL_END_S
+        run_max_s = rf.FIELD_RUN_MAX_S if endless else RUN_MAX_S
+        grounded = touching or float(com[1]) - float(self.room_min[1]) < rest_low
         run = self.run
         ended = self.pieces.end_tick(self._t_sub)
         if self.phase != "flight" or run is None:
@@ -1500,33 +1563,39 @@ class RangeWorld:
         for fs in tb._last_tick_force_samples:
             if fs.body == 0 and fs.other != "push":
                 run.peak_force_n = max(run.peak_force_n, float(fs.force))
+        if endless and run.distance_m > self.field_best_m:
+            self.field_best_m = run.distance_m
         self._touch_prev = touching
-        if speed < REST_SPEED_MPS and grounded:
+        if speed < rest_speed and grounded:
             run.rest_s += dt_tick
         else:
             run.rest_s = 0.0
+        if is_long and run.goal_met and not run.gave and grounded and speed < rf.LONG_CLEAR_SPEED_MPS:
+            run.clear_rest_s += dt_tick
+        else:
+            run.clear_rest_s = 0.0
         if run.distance_m > run.prog_m + STALL_GAIN_M:
             run.prog_m = run.distance_m
             run.stall_s = 0.0
         else:
             run.stall_s += dt_tick
         nxt = self.goal_next()
-        stalled = (run.stall_s >= STALL_S and speed < STALL_SPEED_MPS and grounded) or (
-            run.stall_s >= STALL_WALL_S and nxt is not None and nxt.hits > 0 and speed < STALL_SPEED_MPS
+        stalled = (run.stall_s >= stall_s and speed < STALL_SPEED_MPS and grounded) or (
+            run.stall_s >= stall_wall_s and nxt is not None and nxt.hits > 0 and speed < STALL_SPEED_MPS
         )
-        size = self.level_row().get("size", [20.0, 6.0])
-        out = float(com[0]) > self.rig_origin()[0] + float(size[0]) + OUT_OF_RIG_M
+        size = row.get("size", [20.0, 6.0])
+        out = (not endless) and (float(com[0]) > self.rig_origin()[0] + float(size[0]) + OUT_OF_RIG_M)
         if run.fail_s >= 0.0:
             run.fail_s += dt_tick
-        if run.fail_s >= FAIL_END_S or (run.fail_s >= 0.0 and run.rest_s >= REST_HOLD_S):
+        if run.fail_s >= fail_end_s or (run.fail_s >= 0.0 and run.rest_s >= rest_hold):
             self._finish_run("gave", com, vcom)
         elif run.launching:
             return
-        elif run.rest_s >= REST_HOLD_S or stalled:
+        elif run.rest_s >= rest_hold or run.clear_rest_s >= rf.LONG_CLEAR_HOLD_S or stalled:
             self._finish_run("rest", com, vcom)
         elif out:
             self._finish_run("out", com, vcom)
-        elif run.time_s >= RUN_MAX_S:
+        elif run.time_s >= run_max_s:
             self._finish_run("time", com, vcom)
 
     def _goal_tick(self, run: RunState, com: np.ndarray, ended: list[Any]) -> None:
@@ -1620,6 +1689,8 @@ class RangeWorld:
             return ("ko" if core else "pop"), rl.PARTS[first], (f"{how}_launch" if when == "launch" else how), ""
         if run.goal_met:
             return "clear", "", "", ""
+        if self.level_row().get("mode") == "field":
+            return "field", "", "", ""
         nxt = self.goal_next()
         if nxt is None:
             return "weak", "", "short", ""
@@ -1706,11 +1777,16 @@ class RangeWorld:
             "goals": goals,
             "point": [float(com[0]), float(com[1]), float(com[2])],
         }
-        # The wallet pays the run (docs/RANGE.md section 7); a cleared stage opens the next and its kit
-        walls_before = self.wallet.walls
-        self.last_run["pay"] = self.wallet.settle(self._record)
-        if self.wallet.walls != walls_before:
-            self.sync_kit()
+        if row.get("no_pay"):
+            if row.get("endless"):
+                self.field_best_m = max(self.field_best_m, float(meas["distance_m"]))
+            self.last_run["pay"] = None
+        else:
+            # The wallet pays the run (docs/RANGE.md section 7); a cleared stage opens the next and its kit
+            walls_before = self.wallet.walls
+            self.last_run["pay"] = self.wallet.settle(self._record)
+            if self.wallet.walls != walls_before:
+                self.sync_kit()
         self.runs_done += 1
         self.phase = "tally"
         self.hold = False
@@ -1746,6 +1822,39 @@ class RangeWorld:
                     "pay": dict(row["pay"]),
                 }
             )
+        courses = []
+        for ckey in rf.COURSE_ORDER:
+            crow = rf.LONG_COURSES[ckey]
+            citem: dict[str, Any] = {
+                "key": crow["key"],
+                "name": crow["name"],
+                "goal_text": crow.get("goal_text", ""),
+                "mode": crow.get("mode", "stage"),
+                "size": list(crow.get("size", [165.0, 26.0])),
+                "launch": list(crow.get("launch", [0.0, 0.0])),
+                "free_kit": bool(crow.get("free_kit")),
+                "no_pay": bool(crow.get("no_pay")),
+                "endless": bool(crow.get("endless")),
+                "course_map": bool(crow.get("course_map")),
+                "board_every_m": float(crow.get("board_every_m", 25.0)),
+                "pieces": rows_json(crow.get("pieces", []), length_max=crow.get("length_max")),
+                "objects": [dict(o) for o in crow.get("objects", [])],
+                "landmarks": [dict(x) for x in crow.get("landmarks", [])],
+                "ground_marks": [dict(x) for x in crow.get("ground_marks", [])],
+            }
+            if crow.get("start_target"):
+                citem["start_target"] = [float(v) for v in crow["start_target"]]
+            if crow.get("endless"):
+                citem["field_section_m"] = float(crow["field_section_m"])
+                citem["field_start_x_m"] = float(crow["field_start_x_m"])
+                citem["field_templates"] = [
+                    {
+                        "pieces": rows_json(t["pieces"], length_max=crow.get("length_max")),
+                        "objects": [dict(o) for o in t["objects"]],
+                    }
+                    for t in crow["field_templates"]
+                ]
+            courses.append(citem)
         surf = self.surf_part_text()
         # Once late, always: another client may connect after the load before the first one has it
         self._parts_late = self._parts_late or not surf
@@ -1766,6 +1875,9 @@ class RangeWorld:
             },
             "air": {"rho": RHO_AIR, "cp_max": CP_MAX},
             "levels": levels,
+            "courses": courses,
+            "glide_tiers": [dict(g) for g in rf.GLIDE_TIERS],
+            "sling_long": {"mps": rf.SLING_LONG_MPS, "stroke_m": rf.SLING_LONG_STROKE_M},
             "launchers": list(LAUNCHERS),
             "cannon": {"stroke_m": CANNON_STROKE_M},
             "seat": seat_hello_spec(self.com_h, self.rest_h),
@@ -1808,6 +1920,10 @@ class RangeWorld:
             "best": dict(self.best),
             "runs": self.runs_done,
             "level": int(self.level_idx),
+            "course": self.course,
+            "free_kit": bool(self.free_kit),
+            "glide": int(self.glide_tier),
+            "field_best_m": round(self.field_best_m, 2),
             "levels_open": int(self.levels_open()),
             "launcher": self.launcher,
             "launchers": self.launchers(),
@@ -2013,6 +2129,7 @@ class RangeWorld:
         self._air_active = False
         self._steer_active = False
         self._t_sub = 0.0
+        self._bouncer_kick[:] = 0.0
         self._reset_loads()
         self._seat_applied_key = None
         if self.on and seat and tb._asset is not None:
@@ -2050,7 +2167,14 @@ class RangeWorld:
             vertex_attr_changed=disc,
         )
 
-    def _place(self, kind: str, x: float, z: float = 0.0, level: bool = False) -> RangeObject | None:
+    def _place(
+        self,
+        kind: str,
+        x: float,
+        z: float = 0.0,
+        level: bool = False,
+        params: dict[str, float] | None = None,
+    ) -> RangeObject | None:
         if kind not in OBJECT_KINDS:
             return None
         if not (math.isfinite(x) and math.isfinite(z)):
@@ -2060,7 +2184,7 @@ class RangeWorld:
         z = max(float(self.room_min[2]), min(float(self.room_max[2]), z))
         oid = self._next_oid
         self._next_oid += 1
-        o = RangeObject(oid=-oid if level else oid, kind=kind, x=float(x), z=float(z))
+        o = RangeObject(oid=-oid if level else oid, kind=kind, x=float(x), z=float(z), params=params)
         self.objects[o.oid] = o
         return o
 
@@ -2174,20 +2298,35 @@ class RangeWorld:
                 self.spread = 0.0
                 self.tuck = 0.0
                 self.limp = False
+                if self.free_kit:
+                    self.course = ""
+                    self.free_kit = False
+                    self.glide_tier = 0
+                    self.kit_levels.clear()
+                    self.sync_kit()
                 return True, None, {"on": False}, True
             self.scene_dirty = True
             return True, None, {"on": self.on}, False
         if cmd == "range_kit":
-            # Test hook: the kit by level ({"sling": 3, "helmet": 1, ...}) and the levels open ("open": n)
+            # Test hook & free-course loadout picker: kit by tier + optional glide (0..2) and open
             for k in rp.KIT:
                 v = args.get(k)
                 if v is None:
                     continue
                 if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(float(v)):
                     return False, "range", {}, False
+                if k == "sling" and round(float(v)) >= 3:
+                    self.kit_levels[k] = 3
+                    self.kit[rp.KIT[k]["boost"]] = rf.SLING_LONG_MPS
+                    continue
                 lv = int(max(0, min(rp.kit_top(k), round(float(v)))))
                 self.kit_levels[k] = lv
                 self.kit[rp.KIT[k]["boost"]] = rp.kit_value(k, lv)
+            gl = args.get("glide")
+            if gl is not None:
+                if not isinstance(gl, (int, float)) or isinstance(gl, bool) or not math.isfinite(float(gl)):
+                    return False, "range", {}, False
+                self.glide_tier = int(max(0, min(len(rf.GLIDE_TIERS) - 1, round(float(gl)))))
             op = args.get("open")
             if isinstance(op, int) and not isinstance(op, bool):
                 self.kit["range_open"] = float(max(1, min(rl.level_count(), op)))
@@ -2263,7 +2402,45 @@ class RangeWorld:
             return self._launch(tb, args)
         if cmd == "range_level":
             lv = args.get("level")
+            course = args.get("course")
             launcher = args.get("launcher")
+            if course is not None:
+                if not isinstance(course, str) or (course != "" and course not in rf.LONG_COURSES):
+                    return False, "range", {}, False
+                was_free = self.free_kit
+                self.course = course
+                if course:
+                    crow = rf.LONG_COURSES[course]
+                    self.free_kit = bool(crow.get("free_kit"))
+                    if self.free_kit:
+                        dkit = crow.get("default_kit", {})
+                        for k, v in dkit.items():
+                            if k == "glide":
+                                self.glide_tier = int(v)
+                            elif k == "sling" and int(v) >= 3:
+                                self.kit_levels[k] = 3
+                                self.kit[rp.KIT[k]["boost"]] = rf.SLING_LONG_MPS
+                            elif k in rp.KIT:
+                                lvk = int(max(0, min(rp.kit_top(k), int(v))))
+                                self.kit_levels[k] = lvk
+                                self.kit[rp.KIT[k]["boost"]] = rp.kit_value(k, lvk)
+                        if launcher is None and crow.get("default_launcher") in self.launchers():
+                            self.launcher = str(crow["default_launcher"])
+                elif was_free:
+                    self.free_kit = False
+                    self.glide_tier = 0
+                    self.kit_levels.clear()
+                    self.sync_kit()
+                if launcher is not None:
+                    if launcher not in self.launchers():
+                        return False, "range", {}, False
+                    self.launcher = str(launcher)
+                self.run = None
+                self.phase = "room" if self.on else "off"
+                self.hold = False
+                self._build_level()
+                self.scene_dirty = True
+                return True, None, {"level": self.level_idx, "course": self.course, "launcher": self.launcher}, self.on
             if launcher is not None:
                 if launcher not in self.launchers():
                     return False, "range", {}, False
@@ -2276,16 +2453,24 @@ class RangeWorld:
                 if self.is_seated_idle() and tb._bodies and tb._asset is not None:
                     self._seat_apply(tb._bodies[0], tb._asset, self._seat_launcher, self._seat_ang, 0.0)
                 self.scene_dirty = True
-                return True, None, {"level": self.level_idx, "launcher": self.launcher}, False
+                return True, None, {"level": self.level_idx, "course": self.course, "launcher": self.launcher}, False
             if not isinstance(lv, int) or isinstance(lv, bool) or not 0 <= lv < self.levels_open():
                 return False, "range", {}, False
+            if self.free_kit:
+                self.course = ""
+                self.free_kit = False
+                self.glide_tier = 0
+                self.kit_levels.clear()
+                self.sync_kit()
+            else:
+                self.course = ""
             self.level_idx = lv
             self.run = None
             self.phase = "room" if self.on else "off"
             self.hold = False
             self._build_level()
             self.scene_dirty = True
-            return True, None, {"level": lv, "launcher": self.launcher}, self.on
+            return True, None, {"level": lv, "course": "", "launcher": self.launcher}, self.on
         if cmd == "range_end":
             if self.phase == "flight" and self.run is not None:
                 body = tb._bodies[0]
@@ -2294,7 +2479,7 @@ class RangeWorld:
             return True, None, {"ended": False}, False
         if cmd == "range_again":
             nxt = bool(args.get("next", False))
-            if nxt and self.level_idx + 1 < self.levels_open():
+            if nxt and not self.course and self.level_idx + 1 < self.levels_open():
                 self.level_idx += 1
             self.run = None
             self.phase = "room"
@@ -2335,8 +2520,11 @@ class RangeWorld:
             applied = False
             if "wallet" in args:  # the saved wallet (server/range_wallet.py), once per server session
                 applied = self.wallet.restore(args.get("wallet"))
-                if applied:
+                if applied and not self.free_kit:
                     self.sync_kit()
+            fb = args.get("field_best_m")
+            if isinstance(fb, (int, float)) and not isinstance(fb, bool) and math.isfinite(float(fb)) and float(fb) >= 0:
+                self.field_best_m = max(self.field_best_m, float(fb))
             for k in MEASURES:
                 v = best.get(k)
                 if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) and v >= 0:

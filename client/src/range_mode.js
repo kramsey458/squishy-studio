@@ -35,10 +35,11 @@
 import { EVENT_TYPE, SNAP_FLAG } from "./protocol.js";
 import { mountMoneyPill, mountMotes, mountSideLog } from "./range_money.js";
 import { RangeView } from "./range_view.js";
+import { FlightTopBar } from "./range_flight_ui.js";
 import { RangeSound } from "./range_sound.js";
 import { LookPan, PAN_TAB, createPanTabs, planEdges } from "./range_pan.js";
 import { createAimGauge } from "./range_gauge.js";
-import { createShop, shopModel } from "./range_shop.js";
+import { createShop, SHOP, shopModel } from "./range_shop.js";
 import {
   BoopTrack,
   FOLLOW,
@@ -133,16 +134,18 @@ box-shadow:0 2px 8px rgba(24,34,52,0.12);cursor:pointer;white-space:nowrap}
 .rg-btn[hidden]{display:none}
 .rg-btn kbd{font:700 11px/1 system-ui,sans-serif;opacity:0.7;margin-left:6px}
 .rg-enter{position:fixed;left:12px;z-index:14}
-.rg-strip{position:fixed;left:12px;right:12px;z-index:14;display:flex;align-items:center;gap:10px;pointer-events:none}
-.rg-strip[hidden],.rg-card[hidden],.rg-drawer[hidden],.rg-fade[hidden],.rg-group[hidden],.rg-band[hidden]{display:none}
+.rg-strip{position:fixed;left:12px;right:12px;z-index:14;display:flex;align-items:center;gap:7px;pointer-events:none}
+.rg-strip[hidden],.rg-card[hidden],.rg-drawer[hidden],.rg-fade[hidden],.rg-group[hidden],.rg-band[hidden],
+.rg-stage[hidden],.rg-stage span[hidden],.rg-map-wrap[hidden],.rg-dist[hidden],.rg-loadout[hidden],.rg-pay[hidden],.rg-buys[hidden],
+#range-money[hidden]{display:none !important}
 .rg-band{position:fixed;left:0;right:0;top:0;z-index:9;pointer-events:none;background:#ece8de;
 border-bottom:1px solid rgba(24,34,52,0.16);box-shadow:0 2px 8px rgba(24,34,52,0.08)}
-.rg-stage{pointer-events:none;display:flex;flex-direction:column;padding:4px 12px;border-radius:12px;background:rgba(255,255,255,0.9);
+.rg-stage{pointer-events:none;display:flex;flex-direction:column;flex-shrink:0;white-space:nowrap;padding:4px 11px;border-radius:12px;background:rgba(255,255,255,0.9);
 box-shadow:0 2px 8px rgba(24,34,52,0.1);color:#182234}
 .rg-stage b{font:800 15px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif}
 .rg-stage span{font:600 12px/1.25 system-ui,sans-serif;color:#4b5563}
-.rg-group{display:flex;gap:6px;pointer-events:auto;padding:3px;border-radius:999px;background:rgba(255,255,255,0.75)}
-.rg-group .rg-btn{min-height:32px;padding:4px 12px;box-shadow:none}
+.rg-group{display:flex;gap:4px;flex-shrink:0;pointer-events:auto;padding:3px;border-radius:999px;background:rgba(255,255,255,0.75)}
+.rg-group .rg-btn{min-height:32px;padding:4px 10px;box-shadow:none}
 .rg-swatch{width:14px;height:14px;border-radius:50%;display:inline-block;margin-right:6px;vertical-align:-2px;border:1px solid rgba(0,0,0,0.2)}
 .rg-spacer{flex:1}
 .rg-card{position:fixed;right:16px;top:120px;z-index:20;width:min(340px,calc(100vw - 32px));
@@ -168,6 +171,23 @@ background:rgba(255,255,255,0.97);box-shadow:0 8px 28px rgba(17,24,39,0.2)}
 .rg-goal{position:fixed;width:30px;height:30px;z-index:7;pointer-events:none;opacity:0;transition:opacity .25s ease}
 .rg-goal.on{opacity:.82}
 .rg-goal svg{width:100%;height:100%;display:block;overflow:visible}
+.rg-map-wrap{pointer-events:none;display:flex;align-items:center;flex-shrink:0;padding:3px 6px;border-radius:10px;
+background:rgba(255,255,255,0.92);box-shadow:0 2px 8px rgba(24,34,52,0.1);border:1px solid rgba(24,34,52,0.12)}
+.rg-map-cv{display:block;width:190px;height:32px}
+.rg-dist{pointer-events:none;display:flex;align-items:baseline;flex-shrink:0;gap:8px;padding:5px 12px;border-radius:999px;
+background:rgba(255,255,255,0.95);box-shadow:0 2px 8px rgba(24,34,52,0.1);border:1px solid rgba(24,34,52,0.14);
+color:#182234;font-variant-numeric:tabular-nums;white-space:nowrap}
+.rg-dist b{font:800 16px/1.1 system-ui,-apple-system,"Segoe UI",sans-serif;color:#1d4ed8}
+.rg-dist span{font:700 12px/1.1 system-ui,sans-serif;color:#4b5563}
+.rg-loadout{display:flex;align-items:center;flex-shrink:0;gap:5px;pointer-events:auto;padding:3px 6px;border-radius:999px;
+background:rgba(255,255,255,0.82);border:1px solid rgba(24,34,52,0.12)}
+.rg-lgrp{display:flex;align-items:center;gap:3px}
+.rg-llbl{font:700 11px/1 system-ui,sans-serif;color:#475569;padding:0 3px 0 5px;text-transform:uppercase;letter-spacing:0.03em}
+.rg-lbtn{min-height:26px;padding:3px 8px;border-radius:999px;border:1px solid rgba(24,34,52,0.14);background:#fff;
+color:#182234;font:600 12px/1.1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;white-space:nowrap}
+.rg-lbtn:hover{background:#f1f5f9}
+.rg-lbtn.on{background:#182234;color:#fff;border-color:#182234}
+.rg-drawer-sep{height:1px;background:rgba(24,34,52,0.12);margin:3px 2px}
 `;
 
 function el(tag, cls, text) {
@@ -203,6 +223,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     on: false,
     phase: "off",
     level: 0,
+    course: "",
+    freeKit: false,
+    glide: 0,
+    fieldBestM: 0,
     levelsOpen: 1,
     launcher: "sling",
     launchers: ["sling"],
@@ -250,6 +274,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     fired: null, // the last launch sent: {pull, angleDeg, launcher}
     cutFade: null, // {t0}: the Again cross-fade
     builtLevel: -1,
+    builtKey: "",
     restH: 0,
     audioRec: null,
     aimSending: false,
@@ -273,10 +298,14 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   backBtn.style.pointerEvents = "auto";
   const stagesBtn = btn("Stages", "rg-btn", "btn-range-stages");
   stagesBtn.style.pointerEvents = "auto";
+  const fieldBtn = btn("Open Field", "rg-btn", "btn-range-field");
+  fieldBtn.style.pointerEvents = "auto";
+  fieldBtn.hidden = true;
   const stageBox = el("div", "rg-stage");
   const stageName = el("b", "", "");
   const stageGoal = el("span", "", "");
   stageBox.append(stageName, stageGoal);
+  const flightUi = new FlightTopBar({ send });
   const launcherGroup = el("div", "rg-group");
   launcherGroup.id = "range-launchers";
   const slingBtn = btn("", "rg-btn", "btn-range-sling");
@@ -301,7 +330,19 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     return b;
   });
   matGroup.append(...matBtns);
-  strip.append(backBtn, stagesBtn, stageBox, el("div", "rg-spacer"), homeBtn, launcherGroup, matGroup);
+  strip.append(
+    backBtn,
+    stagesBtn,
+    fieldBtn,
+    stageBox,
+    flightUi.distPill,
+    flightUi.mapWrap,
+    el("div", "rg-spacer"),
+    homeBtn,
+    launcherGroup,
+    flightUi.loadout,
+    matGroup
+  );
 
   const drawer = el("div", "rg-drawer");
   drawer.hidden = true;
@@ -348,11 +389,48 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   stageBox.after(gauge.readout);
   document.body.append(gauge.el, ...tabs.els);
   // The shop (range_shop.js): its own screen, the Shop button in the top bar, the offer on the run card
-  const shop = createShop(document, { buy: (key) => send({ cmd: "range_buy", key }), wear: (key, level) => send({ cmd: "range_equip", key, level }), use: (name) => pickLauncher(name) });
+  const shop = createShop(document, {
+    buy: (key) => send({ cmd: "range_buy", key }),
+    wear: (key, level) => {
+      if (s.freeKit) {
+        if (key === "glide") send({ cmd: "range_kit", glide: level });
+        else if (key === "sling_long") send({ cmd: "range_kit", sling: level >= 1 ? 3 : 2 });
+        else send({ cmd: "range_kit", [key]: level });
+        return;
+      }
+      send({ cmd: "range_equip", key, level });
+    },
+    use: (name) => pickLauncher(name),
+  });
   stagesBtn.after(shop.button);
   cardActions.before(shop.offer);
   document.body.append(shop.el);
   shop.button.addEventListener("click", () => (drawer.hidden = true));
+
+  /** Flight-gear rows for the shop (SHOP.flight synced with HELLO.range glide_tiers & sling_long). */
+  function flightShopRows() {
+    const gt = Array.isArray(s.hello?.glide_tiers) ? s.hello.glide_tiers : null;
+    const sl = s.hello?.sling_long || null;
+    return SHOP.flight.map((row) => {
+      if (row.key === "glide" && gt && gt.length) {
+        return {
+          ...row,
+          tiers: row.tiers.map((t, i) => ({ ...t, name: gt[i]?.name || t.name })),
+        };
+      }
+      if (row.key === "sling_long" && sl) {
+        const mps = Number(sl.mps) || 32.6;
+        const st = Number(sl.stroke_m) || 1.02;
+        return {
+          ...row,
+          tiers: row.tiers.map((t, i) =>
+            i === 1 ? { ...t, value: mps, line: `${Math.round(mps)} m/s at a full pull over a ${st.toFixed(2)} m draw stroke.` } : t
+          ),
+        };
+      }
+      return row;
+    });
+  }
 
   // The money: the pill in the strip, motes from Boop to it, the log under it (client/src/range_money.js)
   const pill = mountMoneyPill(strip);
@@ -401,7 +479,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   }
 
   // ---- Stage data --------------------------------------------------------------
-  function levelRow(i = s.level) {
+  function levelRow(i = s.level, course = s.course) {
+    if (course) return (s.hello?.courses || []).find((c) => c.key === course) || null;
     return s.hello?.levels?.[i] || null;
   }
   function levelCount() {
@@ -417,7 +496,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   }
   function frames() {
     const row = levelRow();
-    const key = `${s.level}|${s.rigX}|${aspect().toFixed(4)}|${(s.topFrac || 0).toFixed(4)}`;
+    const key = `${s.course || s.level}|${s.rigX}|${aspect().toFixed(4)}|${(s.topFrac || 0).toFixed(4)}`;
     if (!row) return null;
     if (key !== s.framesKey) {
       s.framesKey = key;
@@ -439,7 +518,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   function launcherLevels() {
     const t = s.kit?.tiers || {};
     const marks = (v) => Math.max(0, Math.min(2, Math.round(Number(v) || 0)));
-    return { sling: marks(t.sling), cannon: marks((Number(t.cannon) || 0) - 1) };
+    const slingLv = Math.max(0, Math.min(3, Math.round(Number(s.kit?.sling_level ?? t.sling) || 0)));
+    return { sling: slingLv, cannon: marks((Number(t.cannon) || 0) - 1) };
   }
   function partHasGear(i) {
     const lv = gearLevels();
@@ -707,6 +787,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
           best: save.best && typeof save.best === "object" ? save.best : {},
           best_goal: save.best_goal && typeof save.best_goal === "object" ? save.best_goal : {},
           ...(save.wallet && typeof save.wallet === "object" ? { wallet: save.wallet } : {}),
+          ...(Number.isFinite(Number(save.field_best_m)) ? { field_best_m: Number(save.field_best_m) } : {}),
         });
       }
     }
@@ -721,19 +802,25 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (!card.hidden) renderCard();
       return;
     }
+    const prevBest = s.fieldBestM;
+    if (Number.isFinite(Number(r.field_best_m))) s.fieldBestM = Math.max(0, Number(r.field_best_m));
     if (r.wallet) {
       s.wallet = r.wallet;
       const before = s.money;
       s.money = Number(r.wallet.money_cents) || 0;
       if (s.money < before || !pillPending) pill.set(s.money);
-      writeSave({ wallet: r.wallet.save, best: r.best || {}, best_goal: r.best_goal || {} });
+      writeSave({ wallet: r.wallet.save, best: r.best || {}, best_goal: r.best_goal || {}, field_best_m: s.fieldBestM });
+    } else if (s.fieldBestM > prevBest && s.wallet) {
+      writeSave({ wallet: s.wallet.save, best: r.best || {}, best_goal: r.best_goal || {}, field_best_m: s.fieldBestM });
     }
     const wasOn = s.on;
     const prevPhase = s.phase;
-    const prevLevel = s.level;
     s.on = Boolean(r.on);
     s.phase = r.phase || "off";
     s.level = Number.isInteger(r.level) ? r.level : 0;
+    s.course = typeof r.course === "string" ? r.course : "";
+    s.freeKit = Boolean(r.free_kit);
+    s.glide = Number.isFinite(Number(r.glide)) ? Number(r.glide) : 0;
     s.levelsOpen = Number(r.levels_open) || 1;
     s.launcher = r.launcher || "sling";
     s.launchers = Array.isArray(r.launchers) ? r.launchers : ["sling"];
@@ -750,7 +837,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       audio.airScale = lv.air;
       audio.stretchScale = lv.stretch;
     }
-    const newLevel = s.on && (s.level !== prevLevel || !wasOn || s.builtLevel !== s.level);
+    const stageKey = s.course ? `c:${s.course}` : `l:${s.level}`;
+    const newLevel = s.on && (stageKey !== s.builtKey || !wasOn);
     if (s.on !== wasOn) {
       document.body.classList.toggle("rg-on", s.on);
       if (s.on) roomBuild?.exit?.(); // the Build tray belongs to the room
@@ -776,19 +864,30 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (row) {
         view.setLevel(row, s.rigX, rigY());
         s.builtLevel = s.level;
+        s.builtKey = stageKey;
         s.framesKey = "";
         s.ghost = null;
         view.setGhost(null);
-        plan.open(); // a stage opens at its start zoom: its first goal shows (startZoom)
-        startIntro();
+        plan.open(); // a stage opens at its start zoom: its first goal or target shows (startZoom)
+        if (row.endless) {
+          s.intro = null;
+          fade.hidden = true;
+          const f = frames();
+          if (f) {
+            plan.setStage(f);
+            cam.cut(homeNow(f));
+          }
+        } else {
+          startIntro();
+        }
       }
     }
     view.setLauncher(s.launcher);
-    const restKey = `${s.level}|${s.launcher}`;
+    const restKey = `${s.course || s.level}|${s.launcher}`;
     let restChanged = false;
     if (s.on && restKey !== s.restKey) {
       s.restKey = restKey;
-      s.restAngle = restAngleFor(s.restAngles, s.level, s.launcher);
+      s.restAngle = restAngleFor(s.restAngles, s.course || s.level, s.launcher);
       view.setRestAngle(s.restAngle);
       restChanged = true;
       if (s.ghost && s.ghost.launcher !== s.launcher) {
@@ -838,6 +937,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       s.launchedAt = performance.now();
       const fl = s.fired || { pull: 1, angleDeg: s.restAngle, launcher: s.launcher };
       view.release(fl.angleDeg, fl.pull, fl.launcher);
+      flightUi.onFlightStart();
       camTarget.reset(s.com);
       track.reset(s.com);
       // His launch speed now: the camera moves with him from the release (a late first tick)
@@ -861,6 +961,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         result: r.last_run.result,
       };
       if (r.last_run.result === "clear") sound.clear();
+      flightUi.onRunEnd(r.last_run.result);
       payRun(r.last_run);
       for (const cb of runEndListeners) {
         try {
@@ -1028,6 +1129,30 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (card.hidden) return;
     const m = cardNow();
     card.dataset.tone = m.tone;
+    if (s.freeKit) {
+      const dist = Math.round(Number(s.lastRun?.measures?.distance_m) || 0);
+      const best = Math.round(Math.max(dist, s.fieldBestM || 0));
+      if (s.lastRun?.result === "field") {
+        cardLine.textContent = `Flew ${dist} m! Best: ${best} m.`;
+      } else if (s.course === "field" && (m.tone === "ko" || m.tone === "pop")) {
+        cardLine.textContent = `${m.line} (${dist} m · Best ${best} m)`;
+      } else if (m.tone === "clear") {
+        cardLine.textContent = "Cleared! Boop broke the Brick Viaduct and stayed whole.";
+      } else {
+        cardLine.textContent = m.line;
+      }
+      cardPay.hidden = true;
+      cardBuys.hidden = true;
+      shop.offer.hidden = true;
+      againBtn.textContent = "";
+      againBtn.append("Again", el("kbd", "", "R"));
+      againBtn.className = "rg-btn primary";
+      nextBtn.hidden = true;
+      return;
+    }
+    cardPay.hidden = false;
+    cardBuys.hidden = false;
+    shop.offer.hidden = false;
     cardLine.textContent = m.line;
     payAmt.textContent = `+${dollars(m.payCents)}`;
     payWallet.textContent = `wallet ${dollars(s.money)}`;
@@ -1061,24 +1186,62 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     enterBtn.hidden = s.on || !s.hello;
     strip.hidden = !s.on;
     band.hidden = !s.on;
-    sideLog.show(s.on);
+    pill.el.hidden = s.freeKit;
+    sideLog.show(s.on && !s.freeKit);
+    const courses = Array.isArray(s.hello?.courses) ? s.hello.courses : [];
+    const hasField = courses.some((c) => c.key === "field");
+    fieldBtn.hidden = !hasField;
+    fieldBtn.classList.toggle("on", s.course === "field");
     const row = levelRow();
     if (row) {
-      stageName.textContent = `Stage ${s.level + 1} of ${levelCount()} · ${row.name}`;
-      stageGoal.textContent = row.goal_text || "";
+      if (s.course) {
+        stageBox.hidden = s.course === "field";
+        stageName.textContent = row.name;
+        stageGoal.textContent = "";
+        stageGoal.hidden = true;
+      } else {
+        stageBox.hidden = false;
+        stageGoal.hidden = false;
+        stageName.textContent = `Stage ${s.level + 1} of ${levelCount()} · ${row.name}`;
+        stageGoal.textContent = row.goal_text || "";
+      }
     }
     const pickFrom = Number(s.hello?.launcher_pick_from || 3);
     const matFrom = Number(s.hello?.material_from || 5);
-    launcherGroup.hidden = !(s.level + 1 >= pickFrom && s.launchers.length > 1);
+    launcherGroup.hidden = s.freeKit ? s.phase !== "room" : !(s.level + 1 >= pickFrom && s.launchers.length > 1);
     slingBtn.classList.toggle("on", s.launcher === "sling");
     cannonBtn.classList.toggle("on", s.launcher === "cannon");
     cannonBtn.disabled = !s.launchers.includes("cannon");
-    matGroup.hidden = !(s.level + 1 >= matFrom);
+    matGroup.hidden = s.freeKit ? s.phase !== "room" : !(s.level + 1 >= matFrom);
     matBtns.forEach((b, i) => b.classList.toggle("on", s.preset === i));
-    stagesBtn.hidden = s.levelsOpen <= 1;
+    stagesBtn.hidden = s.levelsOpen <= 1 && courses.length === 0;
     shop.button.hidden = !(s.on && (s.phase === "room" || s.phase === "tally"));
     if (shop.button.hidden && shop.isOpen) shop.close();
-    if (s.wallet) shop.update(shopModel({ wallet: s.wallet, launcher: s.launcher, levelIdx: s.level, phase: s.phase, moneyCents: s.money }));
+    if (s.wallet) {
+      shop.update(
+        shopModel({
+          wallet: s.wallet,
+          launcher: s.launcher,
+          levelIdx: s.level,
+          phase: s.phase,
+          moneyCents: s.money,
+          freeKit: s.freeKit,
+          kit: s.kit,
+          glide: s.glide,
+          flight: flightShopRows(),
+        })
+      );
+    }
+    flightUi.syncState({
+      freeKit: s.freeKit,
+      phase: s.phase,
+      launcher: s.launcher,
+      kit: s.kit,
+      glide: s.glide,
+      courseRow: s.course ? row : null,
+      distM: s.phase === "room" ? 0 : Math.max(0, s.com[0] - s.rigX),
+      bestM: s.fieldBestM,
+    });
     layout();
   }
 
@@ -1086,22 +1249,42 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     drawer.textContent = "";
     const eco = s.wallet?.levels || [];
     for (let i = 0; i < Math.min(levelCount(), s.levelsOpen); i++) {
-      const row = levelRow(i);
+      const row = levelRow(i, "");
       const done = Number(eco[i]?.cleared || 0) > 0;
-      const b = btn(`${i + 1}. ${row?.name || ""}${done ? " ✓" : ""}`, `rg-btn${i === s.level ? " on" : ""}`, `btn-range-stage-${i + 1}`);
+      const on = !s.course && i === s.level;
+      const b = btn(`${i + 1}. ${row?.name || ""}${done ? " ✓" : ""}`, `rg-btn${on ? " on" : ""}`, `btn-range-stage-${i + 1}`);
       b.addEventListener("click", () => {
         drawer.hidden = true;
-        if (i !== s.level) send({ cmd: "range_level", level: i });
+        if (s.course || i !== s.level) send({ cmd: "range_level", level: i });
       });
       drawer.appendChild(b);
+    }
+    const courses = Array.isArray(s.hello?.courses) ? s.hello.courses : [];
+    if (courses.length) {
+      drawer.appendChild(el("div", "rg-drawer-sep"));
+      for (const c of courses) {
+        const on = s.course === c.key;
+        const b = btn(c.name, `rg-btn${on ? " on" : ""}`, `btn-range-course-${c.key}`);
+        b.addEventListener("click", () => {
+          drawer.hidden = true;
+          if (s.course !== c.key) send({ cmd: "range_level", course: c.key });
+        });
+        drawer.appendChild(b);
+      }
     }
   }
 
   enterBtn.addEventListener("click", () => send({ cmd: "range", on: true }));
   backBtn.addEventListener("click", () => send({ cmd: "range", on: false }));
   stagesBtn.addEventListener("click", () => {
+    if (shop.isOpen) shop.close();
     drawer.hidden = !drawer.hidden;
     if (!drawer.hidden) renderDrawer();
+  });
+  fieldBtn.addEventListener("click", () => {
+    if (shop.isOpen) shop.close();
+    drawer.hidden = true;
+    if (s.course !== "field") send({ cmd: "range_level", course: "field" });
   });
   function pickLauncher(name) {
     if (!s.launchers.includes(name) || launcherGroup.hidden || s.phase !== "room") return;
@@ -1285,7 +1468,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     view.seatNow();
     const a = (angleDeg * Math.PI) / 180;
     s.restAngle = angleDeg;
-    s.restAngles[`${s.level}|${s.launcher}`] = angleDeg;
+    s.restAngles[`${s.course || s.level}|${s.launcher}`] = angleDeg;
     view.setRestAngle(angleDeg);
     sound.launch(s.launcher, pull);
     s.fired = { pull, angleDeg, launcher: s.launcher, speed: pull * powerNow() };
@@ -1501,7 +1684,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (ev.repeat) return;
       if (s.intro && code !== "Tab" && skipIntro()) return;
       if (code === "Tab") {
-        s.overview = true;
+        if (!levelRow()?.endless) s.overview = true;
         return;
       }
       if (code === "Escape") {
@@ -1511,9 +1694,14 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       }
       if (code === "Digit1") return pickLauncher("sling");
       if (code === "Digit2") return pickLauncher("cannon");
+      if (code === "KeyR" && (s.phase === "flight" || s.phase === "tally")) {
+        if (s.keyHold) s.keyHold = false;
+        if (s.hold) setHold(false);
+        again();
+        return;
+      }
       if (s.phase === "tally") {
-        if (code === "KeyR") again();
-        else if (code === "Enter") (cardNow().next ? next : again)();
+        if (code === "Enter") (cardNow().next ? next : again)();
         else primary();
         return;
       }
@@ -1608,13 +1796,29 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (s.phase === "room") view.setSeatSync(seatSyncNow(nowMs));
     const pos = state.interpPos && state.nVerts > 0 ? state.interpPos : null;
     view.setFrame(cam.cx, cam.w, cam.h, FOV);
-    view.update(dt, pos, s.com, true, cam.cx);
+    view.update(dt, pos, s.com, true, cam.cx, {
+      vel: s.vel,
+      hold: s.hold,
+      glide: s.glide,
+      inFlight: s.phase === "flight",
+    });
     // The mark on Boop in a wider view, before the launch (BOOP_MARK)
     {
       const show = s.phase === "room" && !s.intro && !s.overview;
       const z = zoomNow();
       const dc = show ? drawnCom() : null;
       view.setBoopMark(show ? boopMarkAlpha(z) : 0, dc ? dc[0] : 0, dc ? dc[1] : 0, z);
+    }
+    if (s.course) {
+      flightUi.drawFrame({
+        courseRow: levelRow(),
+        rigX: s.rigX,
+        rigY: rigY(),
+        com: s.com,
+        phase: s.phase,
+        broken: s.broken,
+        bestM: s.fieldBestM,
+      });
     }
     updateGoalSign();
     keepCardClear();
@@ -1771,6 +1975,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         on: s.on,
         phase: s.phase,
         level: s.level,
+        course: s.course,
+        freeKit: s.freeKit,
+        glide: s.glide,
+        fieldBestM: s.fieldBestM,
+        distM: s.phase === "room" ? 0 : Math.max(0, s.com[0] - s.rigX),
         levelsOpen: s.levelsOpen,
         launcher: s.launcher,
         launchers: s.launchers.slice(),
