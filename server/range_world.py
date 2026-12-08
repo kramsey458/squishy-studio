@@ -172,6 +172,7 @@ REST_HOLD_S = 0.25
 REST_LOW_M = 0.30  # a centre this low is on the floor in any pose (Boop stands at 0.21)
 RUN_MAX_S = 30.0
 FAIL_END_S = 1.2  # time to see the knock-out or the pop before the card
+LIMP_HOLD_S = 0.5  # a knocked-out Boop stays dazed this long past each tick: limp until the next launch
 # A stall ends a run too: no new distance for STALL_S while slower than STALL_SPEED_MPS on the ground,
 # or no new distance for STALL_WALL_S after a hit on the goal that did not break it
 STALL_S = 2.5
@@ -252,6 +253,14 @@ RANGE_EV_HIT = 5  # a hit on a goal ended or met it: vec = [piece id, met 0/1, f
 RANGE_EV_GAVE = 6  # a part gave out: vec = [part index, 1 knock-out / 0 pop, 1 crush / 2 tear], magnitude = strain / limit
 RANGE_EV_LOAD = 7  # a part's strain passed a step of its limit: vec = [part index, strain, limit], magnitude = share
 RANGE_EV_LAUNCHED = 8  # the launcher's plate stopped: vec = Boop's velocity, magnitude = the trunk's crush share
+# Where a part was hit, sent just before the RANGE_EV_LOAD or the RANGE_EV_GAVE of that part (for the
+# page's picture of the injury; it changes no result). The event's place is the contact point on the
+# part. vec = [part index, x, y of the push's direction, from the thing into Boop]. magnitude = 1 with a
+# contact in the last WHERE_WINDOW_S, 0 with none (a tear, the launcher's push): the place is then the
+# part's centre and the direction is 0.
+RANGE_EV_WHERE = 9
+WHERE_WINDOW_S = 0.12
+WHERE_MIN_MPS = 0.05  # a contact that takes less speed from the part is no hit
 
 RANGE_COMMANDS = frozenset({
     "range",
@@ -434,6 +443,10 @@ class RangeWorld:
         self._dv_ring: deque[tuple[float, np.ndarray]] = deque()
         self._dv_tick = np.zeros(len(rl.PARTS))  # the most speed taken through each part in this tick (m/s)
         self._v_before: np.ndarray | None = None
+        # Where the contacts last took speed from each part: the place, the push's direction, the time
+        self._hit_at = np.zeros((len(rl.PARTS), 3))
+        self._hit_dir = np.zeros((len(rl.PARTS), 3))
+        self._hit_t = np.full(len(rl.PARTS), -1.0e9)
         self._kick_before = np.zeros(3)
         self.part_elastic = np.zeros(len(rl.PARTS))
         self.part_dv = np.zeros(len(rl.PARTS))
@@ -745,6 +758,7 @@ class RangeWorld:
         if np.any(kick):
             j -= self._part_mass[:, None] * kick[None, :]
         t = self._t_sub
+        self._note_hits(body, dv, j, t)
         ring.append((t, j))
         while ring and ring[0][0] <= t - CRUSH_WINDOW_S:
             ring.popleft()
@@ -786,7 +800,35 @@ class RangeWorld:
             held = np.minimum(held, s)
         self.part_tear = held if len(self._stretch_ring) >= TEAR_TICKS else np.ones(len(rl.PARTS))
 
+    def _note_hits(self, body: Any, dv: np.ndarray, j: np.ndarray, t: float) -> None:
+        """Where the contacts of this substep took speed from each part (RANGE_EV_WHERE). A measure
+        for the picture only: nothing reads it for a result."""
+        m = self._vmass64
+        n_p = len(rl.PARTS)
+        w = m * np.sqrt(np.einsum("ij,ij->i", dv, dv))
+        den = np.bincount(self._vpart, weights=w, minlength=n_p)
+        hit = den > WHERE_MIN_MPS * self._part_mass
+        if not np.any(hit):
+            return
+        pos = body.pos.astype(np.float64)
+        for k in range(3):
+            num = np.bincount(self._vpart, weights=w * pos[:, k], minlength=n_p)
+            self._hit_at[hit, k] = num[hit] / den[hit]
+        jn = np.sqrt(np.einsum("ij,ij->i", j, j))
+        self._hit_dir[hit] = j[hit] / np.maximum(1e-9, jn[hit])[:, None]
+        self._hit_t[hit] = t
+
+    def _where(self, body: Any, run: RunState, part: int, share: float) -> None:
+        """Send where ``part`` was hit (RANGE_EV_WHERE), or its centre with no contact."""
+        if self._t_sub - float(self._hit_t[part]) <= WHERE_WINDOW_S:
+            d = self._hit_dir[part]
+            self._event(RANGE_EV_WHERE, run.run_id, self._hit_at[part], np.array([float(part), float(d[0]), float(d[1])]), 1.0)
+            return
+        at = body.pos[self._vpart == part].mean(axis=0).astype(np.float64) if self._vpart is not None else self._com
+        self._event(RANGE_EV_WHERE, run.run_id, at, np.array([float(part), 0.0, 0.0]), 0.0)
+
     def _reset_loads(self) -> None:
+        self._hit_t[:] = -1.0e9
         self._u_sum[:] = 0.0
         self._u_n = 0
         self._dv_tick[:] = 0.0
@@ -1416,6 +1458,10 @@ class RangeWorld:
         if not self.on or not tb._bodies or dt_tick <= 0.0:
             return
         body = tb._bodies[0]
+        if self.limp:
+            # Knocked out: he stays limp until the next launch or the seat (no reflex gets him up
+            # while the player looks at what broke). The run's result is already set.
+            body.dazed_timer = max(float(body.dazed_timer), LIMP_HOLD_S)
         x_ref = body.pos[0]
         com = (self._w_com32 @ (body.pos - x_ref[None, :])).astype(np.float64) + x_ref.astype(np.float64)
         vcom = (self._w_com32 @ body.vel).astype(np.float64)
@@ -1520,6 +1566,7 @@ class RangeWorld:
             step = int(sum(1 for x in LOAD_STEPS if share >= x))
             if step > run.load_step[i]:
                 run.load_step[i] = step
+                self._where(body, run, i, share)
                 if c_share[i] >= t_share[i]:
                     self._event(RANGE_EV_LOAD, run.run_id, com, np.array([float(i), float(crush[i]), float(lim[i])]), share)
                 else:
@@ -1541,6 +1588,7 @@ class RangeWorld:
                 self.hold = False
                 body.dazed_timer = max(body.dazed_timer, 4.0)
             self.scene_dirty = True
+            self._where(body, run, i, run.gave_share[i])
             self._event(
                 RANGE_EV_GAVE, run.run_id, com,
                 np.array([float(i), 1.0 if core else 0.0, 1.0 if crushed else 2.0]), run.gave_share[i],

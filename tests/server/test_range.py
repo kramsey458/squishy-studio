@@ -428,6 +428,42 @@ def test_a_knock_out_at_launch_shows_at_once(idx: int) -> None:
     assert r.rw.run is not None and r.rw.run.ko
 
 
+def test_a_part_that_gives_out_says_where_and_boop_stays_limp() -> None:
+    """The too-hard launch of stage 4: just before the give event of a part comes where that part was
+    hit (RANGE_EV_WHERE: a place near Boop, a direction of length 1 or no direction). A knocked-out
+    Boop stays dazed until the next launch. The run's result does not change."""
+    idx = 3
+    r = _Rig()
+    t = rl.LEVELS[idx]["tests"]
+    launcher, pull, ang, _hold, change = t["hard"]
+    assert r.cmd("range_kit", {"open": 6, **t["kit"], **change}).ok
+    assert r.cmd("range_level", {"level": idx, "launcher": launcher}).ok
+    r.step(2)
+    a = math.radians(ang)
+    assert r.cmd("range_launch", {"dir": [math.cos(a), math.sin(a)], "pull": pull, "launcher": launcher}).ok
+    t0, n0 = r.t, len(r.events)
+    pair = None
+    while pair is None and r.t - t0 < 6.0:
+        r.step(1)
+        evs = [ev for ev in r.events[n0:] if getattr(ev, "type", None) == RW.EV_RANGE]
+        for k, ev in enumerate(evs):
+            if ev.a == RW.RANGE_EV_GAVE:
+                assert k > 0 and evs[k - 1].a == RW.RANGE_EV_WHERE, [e.a for e in evs]
+                pair = (evs[k - 1], ev)
+                break
+        n0 = len(r.events)
+    assert pair is not None
+    where, gave = pair
+    assert int(round(where.vec[0])) == int(round(gave.vec[0]))
+    com = np.asarray(r.rw._com, dtype=np.float64)
+    assert float(np.linalg.norm(np.asarray(where.pos) - com)) <= 0.6
+    d = math.hypot(where.vec[1], where.vec[2])
+    assert (where.magnitude == 1.0 and d <= 1.0 + 1e-6) or (where.magnitude == 0.0 and d == 0.0)
+    if r.rw.run is not None and r.rw.run.ko:
+        r.step(120)  # 2 s later, past the stand-in's own stun
+        assert r.rw.limp and r.body.dazed_timer > 0.0
+
+
 def _stretched_s1(width: float) -> dict[str, Any]:
     """Stage 1 at the far end of a stage ``width`` m wide: the same door 8 m from the launcher."""
     from server.range_pieces import seg
