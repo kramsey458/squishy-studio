@@ -118,6 +118,7 @@ export class RangeLook {
     this.post.setGrain(lv.grain);
     this.hurt?.warm();
     this.flight?.warm();
+    if (this.on) this.pieces?.warm(this.view.group);
   }
 
   /** For the cost measure by part (no control of the game): show or hide one part of the look. */
@@ -150,6 +151,7 @@ export class RangeLook {
       if (!this.look) this._setStage(stageLook(0));
       this.hurt.warm();
       this.flight.warm();
+      this.pieces.warm(this.view.group);
     } else {
       if (st.roomGroup) st.roomGroup.visible = this._roomWas !== false;
       if (st.renderHook === this._render) st.renderHook = null;
@@ -194,6 +196,7 @@ export class RangeLook {
     this.hurt.clear();
     this.hurt.warm();
     this.flight.warm();
+    if (this.on) this.pieces.warm(this.view.group);
   }
 
   /** A RANGE event from the server (range_mode.js hands each one on): the injury reads it. */
@@ -256,6 +259,7 @@ export class RangeLook {
     this.lighting.fit(f.cx - 0.5 * f.w - 3, f.cx + 0.5 * f.w + 1, this.floorY - 0.4, Math.max(this.floorY + 4, cy + 0.5 * f.h + 1.5));
     this.rigs.sync();
     this.flight.update();
+    this.pieces.stepWarm(f.cx, this.floorY);
     const rp = this._replay;
     if (rp && (rp.on || rp.k > 0)) {
       // The frame comes in 0.25 s and goes in 0.2 s of real time. The line follows the clip's time
@@ -309,6 +313,7 @@ export class RangeLook {
   /** Draw the frame through the grade (scene.js render calls this while the Range shows). */
   render(scene, camera) {
     const cam = this.closeCam || camera;
+    this.world.flats.prepare(); // the trees' sheet, when it waits for its paint
     if (this.quality.wantsMeasure) {
       // Auto: after some frames of Medium (the shaders are built), take the true cost of a frame
       this._warm += 1;
