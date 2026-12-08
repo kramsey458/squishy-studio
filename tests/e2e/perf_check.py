@@ -1,7 +1,7 @@
 """The web page's speed as a player sees it: real Chrome on this computer's real GPU, at the
 screen's own size and refresh rate (the window maximized on the main screen).
 
-    python tests/e2e/perf_check.py [--out DIR] [--url URL | --dist DIR] [--delay-ms 250] [--size WxH] [--room-only] [--strict]
+    python tests/e2e/perf_check.py [--out DIR] [--url URL | --dist DIR] [--delay-ms 250] [--size WxH] [--room-only] [--toys] [--strict]
 
 It builds the web preview (scripts/build_preview.py) into OUT/dist and serves it over HTTP/2 like
 GitHub Pages (tests/e2e/perf_server.mjs: a delay before each response, gzip, max-age 600), or opens
@@ -371,8 +371,16 @@ class Page:
         return bool(loc.count() and loc.first.is_visible())
 
 
-def scenarios(P: Page, res: dict[str, Any], room_only: bool) -> None:
+def scenarios(P: Page, res: dict[str, Any], room_only: bool, toys: bool = False) -> None:
     pg = P.pg
+    if toys:
+        # The toy box in the room (part 2): a fan and a mattress on the floor, under the throw
+        P.start(True)
+        for c in ({"cmd": "place_piece", "toy": "fan", "pos": [-0.6, 0.0]}, {"cmd": "place_piece", "toy": "mattress", "pos": [0.6, 0.0]}):
+            P.ev("(c) => window.__squishy.sendCommand(c)", c)
+            time.sleep(1.0)
+        res["room_toy_place"] = P.stop("room_toy_place")
+        res["room_toys_placed"] = P.ev("() => (window.__squishyBuild?.getState().toys || {}).used || null")
     res["room_rest"] = P.record("room_rest", 5.0, track=True)
     b = P.ev("() => window.__squishy.getBodyScreenBounds(0)")
     if b:
@@ -408,6 +416,15 @@ def scenarios(P: Page, res: dict[str, Any], room_only: bool) -> None:
         P.wait_state(lambda s: s["phase"] == "room", 10)
         pg.keyboard.press("Escape")
         time.sleep(1.5)
+    if toys:
+        # The toy box (server/toybox.py): a fan on the way and a mattress behind the door, put down
+        # as the tray puts them. Each one builds the stage's space again: no freeze may come of it
+        P.start(True)
+        for c in ({"cmd": "toy_place", "toy": "fan", "x": 3.5}, {"cmd": "toy_place", "toy": "mattress", "x": 10.0}):
+            P.ev("(c) => window.__squishy.sendCommand(c)", c)
+            time.sleep(1.0)
+        res["toy_place"] = P.stop("toy_place")
+        res["toys_placed"] = len(((P.st().get("toybox") or {}).get("build") or {}).get("pieces") or [])
     P.start(True)
     pull(P, 0.95, 12.0)
     res["st1_pull"] = P.stop("st1_pull")
@@ -543,6 +560,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--delay-ms", type=int, default=250, help="the local server's delay before each response")
     ap.add_argument("--size", default="", help="WxH page size; default: the window maximized on the main screen")
     ap.add_argument("--room-only", action="store_true")
+    ap.add_argument("--toys", action="store_true", help="put two toys of the toy box in the room and on stage 1 before the throw and the pull")
     ap.add_argument("--strict", action="store_true", help="a frame over 100 ms also fails")
     args = ap.parse_args(argv)
     if OWNER_FLAG.exists():
@@ -597,7 +615,7 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"not valid: the page draws on the CPU ({env['renderer']})")
                     return 2
                 print(f"{env['renderer']} | page {env['inner'][0]}x{env['inner'][1]} at DPR {env['dpr']} | {env['refresh_hz']} Hz", flush=True)
-                scenarios(P, res, args.room_only)
+                scenarios(P, res, args.room_only, args.toys)
                 res["load_warm"] = P.load(url)
                 res["warm_rest"] = P.record("warm_rest", 3.0)
             finally:

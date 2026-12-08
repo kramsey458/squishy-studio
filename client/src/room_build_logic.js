@@ -444,6 +444,8 @@ export function buildSaveFromScene(scene) {
     // Size and strength only when they are not 1: a save of before reads the same (v 1).
     if (finite(p.size) && Math.abs(p.size - 1) > 1e-6) out.size = p.size;
     if (finite(p.power) && Math.abs(p.power - 1) > 1e-6) out.power = p.power;
+    // A toy of the toy box keeps its name: it stands again on the floor (server/toybox.py)
+    if (typeof p.params?.toy === "string") out.params = { toy: p.params.toy };
     pieces.push(out);
   }
   return { v: 1, room, pieces };
@@ -478,6 +480,7 @@ export function parseSave(raw) {
       };
       if (finite(p.size) && p.size > 0) piece.size = p.size;
       if (finite(p.power) && p.power > 0) piece.power = p.power;
+      if (typeof p.params?.toy === "string" && p.params.toy.length <= 32) piece.params = { toy: p.params.toy };
       out.pieces.push(piece);
     }
   }

@@ -204,3 +204,16 @@ def test_the_goal_ladders_give_a_medal_often_and_do_not_replace_the_pay(persona:
     assert s["medal_pay_track"] <= 0.10 * prices, s
     # The top medals stay as far goals: he does not have all 16 at his last buy
     assert s["medals"] < 16, s
+
+
+@pytest.mark.parametrize("persona", tuple(eco.PERSONAS))
+def test_a_player_who_also_clears_the_greenhouse_keeps_each_rule(persona: str) -> None:
+    # The Greenhouse (the toy box) is a side stage: it opens with the clear of stage 3 and pays as a
+    # stage. A player who clears it on the way keeps the rules of the track
+    j = eco.play(persona, side=True)
+    s = eco.summary(j)
+    assert "greenhouse" in j.cleared_at and j.track_runs > 0, s
+    assert 1.0 / 0.60 <= s["runs_per_buy"] <= 1.0 / 0.35, s
+    assert s["gap_max"] <= 5, s
+    assert all(6 <= g <= 8 for g in s["dream_gaps"].values()), s
+    assert j.all_bought_at > 0, s

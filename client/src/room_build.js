@@ -52,6 +52,11 @@ import {
 } from "./room_build_logic.js";
 import { SideScroll } from "./side_scroll_logic.js";
 import { createIconSvg } from "./tool_icons.js";
+import { TOY_ICONS } from "./toybox.js";
+import { TOY_FALLBACK, roomScale, roomToyAt, roomToyHalf, roomToyLeft, roomToySpec } from "./toybox_logic.js";
+import { ToyboxView } from "./toybox_view.js";
+import { BodyToysView } from "./body_toys_view.js";
+import { RangeSound } from "./range_sound.js";
 
 /** Pixels of pointer slack when the player picks a piece or a handle. */
 const PICK_PX = 9;
@@ -79,6 +84,9 @@ const CSS = `
 .tool-bar .hall-map .hm-view { position: absolute; top: 1px; bottom: 1px; border-radius: 4px;
   background: rgba(37, 99, 235, 0.18); border: 1.5px solid #2563eb; box-sizing: border-box; pointer-events: none; }
 .tool-bar .hall-map .hm-piece { position: absolute; width: 2px; background: #92400e; pointer-events: none; }
+.tool-bar .toy-btn .toy-icon { display: inline-flex; width: 30px; height: 22px; }
+.tool-bar .toy-btn .toy-icon svg { width: 30px; height: 22px; }
+.tool-bar .toy-btn.toy-empty { opacity: 0.55; }
 .tool-bar .hall-map .hm-boop { position: absolute; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%;
   background: #f97316; pointer-events: none; }
 `;
@@ -94,9 +102,21 @@ function safeStorage() {
 /**
  * @param {{connection:any, state:any, scene:any, hud:any, input:any, audio?:any}} deps
  */
+const BODY_TOY_SCALE = 0.8;
+
 export function mountRoomBuild({ connection, state, scene, hud, input, audio }) {
   const canvas = scene.canvas;
   const pieces3d = new RoomPieces(scene.scene);
+  // The toys of the toy box (server/toybox.py): the Range toys' bodies at the room's scale
+  let toyBox = null; // HELLO.range.toybox
+  const toyView = new ToyboxView({ group: pieces3d.group, look: null });
+  pieces3d.toyKit = { view: toyView, scale: roomScale(null), half: (toy) => roomToyHalf(toyBox, toy) };
+  // The balloons and the rocket on Boop in the room (the Range draws its own: client/src/range_mode.js).
+  // A bit smaller than on the Range: the start room is 1.5 m high.
+  const bodyToys = new BodyToysView(scene.scene, BODY_TOY_SCALE);
+  const partSum = new Float64Array(7 * 3);
+  const partN = new Int32Array(7);
+  const toySound = new RangeSound(audio); // the same pop and blast as on the Range
   const scroll = new SideScroll();
   const storage = safeStorage();
   const mySeqs = new Set();
@@ -128,6 +148,7 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
     hallMap: null,
     notice: "",
     hoverHandle: -1,
+    rangeOn: false,
   };
 
   // The aim line of a thrown prop flies past the room's pieces and through its fans' air.
@@ -175,6 +196,62 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
         }
       })
       .catch(() => {});
+  }
+
+  /** Put a toy of the toy box on the floor at x. */
+  function placeToy(toy, x) {
+    const floor = Number(st.room?.min?.[1]) || 0;
+    send({ cmd: "place_piece", toy, pos: [x, floor] })
+      .then((rep) => {
+        if (rep?.ok && typeof rep.result?.id === "number") {
+          if (pieceById(rep.result.id)) select(rep.result.id);
+          else st.selectOnScene = rep.result.id;
+        } else if (rep?.result?.reason === "no_toys") {
+          const name = (toyBox?.toys?.[toy] || TOY_FALLBACK.toys[toy])?.name || "toy";
+          showHint(`All your ${name.toLowerCase()}s are out. Right click one to take it back.`, 3400);
+        }
+      })
+      .catch(() => {});
+  }
+
+  /** The toy key of a tray kind ("toy:fan"), or "". */
+  /** Put a toy on Boop (the balloons, the rocket) or take it off: the Range's toy_pack, in the room. */
+  function wearToy(toy, on) {
+    send({ cmd: "toy_pack", toy, on }).catch(() => {});
+  }
+
+  /** The rocket on Boop burns (the F key in the room, out of the build). */
+  function fireToy() {
+    send({ cmd: "toy_fire" }).catch(() => {});
+  }
+
+  /** The world centre of each surface part of Boop (body 0) from the drawn positions, or null. */
+  function bodyCentres() {
+    const pos = state.interpPos;
+    const n = Math.min(state.nVerts || 0, state.part?.length || 0);
+    if (!pos || n === 0) return null;
+    partSum.fill(0);
+    partN.fill(0);
+    for (let i = 0; i < n; i++) {
+      if (state.body?.[i] !== 0) continue;
+      const p = state.part[i];
+      if (p >= 7) continue;
+      partSum[3 * p] += pos[3 * i];
+      partSum[3 * p + 1] += pos[3 * i + 1];
+      partSum[3 * p + 2] += pos[3 * i + 2];
+      partN[p] += 1;
+    }
+    if (!partN[0] || !partN[1] || !partN[2] || !partN[4]) return null;
+    return (i) => (partN[i] ? [partSum[3 * i] / partN[i], partSum[3 * i + 1] / partN[i], partSum[3 * i + 2] / partN[i]] : null);
+  }
+
+  function toyOfKind(kind) {
+    return typeof kind === "string" && kind.startsWith("toy:") ? kind.slice(4) : "";
+  }
+
+  /** The toy under a room point, or null. */
+  function toyAtQ(q) {
+    return roomToyAt(toyBox, st.pieces, q, st.room);
   }
 
   function movePiece(id, fields) {
@@ -234,6 +311,7 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
 
   function chooseKind(kind) {
     st.kind = kind;
+    pieces3d.setGhost(null);
     select(-1);
     hud._renderTools?.();
     hud._updateToolHint?.();
@@ -286,6 +364,57 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
       g1.appendChild(b);
     });
     bar.appendChild(g1);
+
+    // The toy box: the same toys as on the Range, with the same counts (one inventory)
+    const gt = group("TOYS", "build-group toy-group");
+    for (const key of toyBox?.order || TOY_FALLBACK.order) {
+      const t = toyBox?.toys?.[key] || TOY_FALLBACK.toys[key];
+      if (!t || t.where !== "course") continue;
+      const kind = `toy:${key}`;
+      const left = roomToyLeft(toyBox, st.room?.toys, key);
+      const b = makeBtn(
+        `${t.name} ×${left}`,
+        null,
+        `${t.name}: ${t.does}. Click the floor to put it there. Right click it to take it back.`,
+        () => chooseKind(kind),
+        `toy-btn${left > 0 ? "" : " toy-empty"}`
+      );
+      const icon = document.createElement("span");
+      icon.className = "toy-icon";
+      icon.innerHTML = TOY_ICONS[key] || "";
+      b.insertBefore(icon, b.firstChild);
+      b.id = `btn-room-toy-${key}`;
+      b.dataset.toy = key;
+      if (st.kind === kind) b.classList.add("active");
+      b.setAttribute("aria-pressed", st.kind === kind ? "true" : "false");
+      gt.appendChild(b);
+    }
+    // The toys that Boop wears: a click puts one on him at once (the balloons lift him now, the
+    // rocket waits for the F key), a second click takes it off
+    const worn = st.room?.toys?.body || {};
+    for (const key of toyBox?.order || TOY_FALLBACK.order) {
+      const t = toyBox?.toys?.[key] || TOY_FALLBACK.toys[key];
+      if (!t || t.where !== "body") continue;
+      const owned = Number(st.room?.toys?.owned?.[key] ?? t.count ?? 0);
+      const on = key === "balloons" ? worn.balloons === "lift" : worn.rocket === "ready" || worn.rocket === "burn";
+      const tip =
+        owned <= 0
+          ? `${t.name}: ${t.does}. Buy it in the Shop of the Range.`
+          : key === "rocket"
+            ? "Rocket: click to strap it on his back. F: a short blast."
+            : `${t.name}: ${t.does}. Click to tie them to his hand.`;
+      const b = makeBtn(t.name, null, tip, () => wearToy(key, !on), `toy-btn${owned > 0 ? "" : " toy-empty"}`);
+      const icon = document.createElement("span");
+      icon.className = "toy-icon";
+      icon.innerHTML = TOY_ICONS[key] || "";
+      b.insertBefore(icon, b.firstChild);
+      b.id = `btn-room-toy-${key}`;
+      b.dataset.toy = key;
+      if (on) b.classList.add("active");
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+      gt.appendChild(b);
+    }
+    bar.appendChild(gt);
 
     const room = st.room;
     if (room) {
@@ -435,7 +564,14 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
     const sel = pieceById(st.selected);
     if (sel && st.hoverHandle === HANDLE.SIZE) return SIZE_HINT;
     if (sel && st.hoverHandle >= 0 && isPowerHandle(sel, st.hoverHandle)) return POWER_HINT;
+    const selToy = sel?.params?.toy || pieceById(st.hover)?.params?.toy;
+    if (selToy) return "Drag the toy along the floor. Right click it to take it back.";
     if (st.hover >= 0 || st.selected >= 0) return EDIT_HINT;
+    const toy = toyOfKind(st.kind);
+    if (toy) {
+      const t = toyBox?.toys?.[toy] || TOY_FALLBACK.toys[toy];
+      return `${t?.name || "Toy"}: ${t?.does || ""}. Click the floor to put it there.`;
+    }
     const ui = PIECE_UI.find((u) => u.kind === st.kind);
     if (!ui) return null;
     return scroll.active ? `${ui.hint} Wheel: move along the room.` : ui.hint;
@@ -447,6 +583,7 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
   }
 
   function handleUnder(sel, q, mpp) {
+    if (sel?.params?.toy) return -1; // a toy has no handles
     return sel ? handleAt(sel, q, HANDLE_PX * mpp, st.kinds, st.room?.tune || null, st.room) : -1;
   }
 
@@ -497,7 +634,7 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
         return;
       }
       if (ev.button === 2) {
-        const hit = pieceAt(st.pieces, q, PICK_PX * mpp, st.kinds);
+        const hit = toyAtQ(q) || pieceAt(st.pieces, q, PICK_PX * mpp, st.kinds);
         if (hit) removePiece(hit.id);
         return;
       }
@@ -509,7 +646,7 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
         st.drag = { mode: "handle", pid: sel.id, handle: h, base: { ...sel }, spec: null, sentMs: 0 };
         return;
       }
-      const hit = pieceAt(st.pieces, q, PICK_PX * mpp, st.kinds);
+      const hit = toyAtQ(q) || pieceAt(st.pieces, q, PICK_PX * mpp, st.kinds);
       if (hit) {
         select(hit.id);
         st.drag = {
@@ -526,12 +663,36 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
         return;
       }
       select(-1);
+      const toy = toyOfKind(st.kind);
+      if (toy) {
+        // A toy: its ghost follows the pointer along the floor; the release puts it there
+        st.drag = { mode: "toy", toy, spec: null };
+        updateToy(q);
+        return;
+      }
       const start = clampToRoom(q, st.room);
       st.drag = { mode: "draw", start, end: start, spec: null };
       updateDraw(ev);
     },
     { capture: true }
   );
+
+  /** The ghost of the toy that the pointer holds (red when none is left in the box). */
+  function updateToy(q) {
+    const d = st.drag;
+    d.spec = roomToySpec(toyBox, d.toy, q[0], st.room);
+    pieces3d.setGhost(d.spec, roomToyLeft(toyBox, st.room?.toys, d.toy) > 0);
+  }
+
+  /** The ghost of a toy in the hand (no button down): it shows where a click puts the toy. */
+  function hoverToy(q) {
+    const toy = toyOfKind(st.kind);
+    if (!toy || st.hover >= 0) {
+      if (!st.drag) pieces3d.setGhost(null);
+      return;
+    }
+    pieces3d.setGhost(roomToySpec(toyBox, toy, q[0], st.room), roomToyLeft(toyBox, st.room?.toys, toy) > 0);
+  }
 
   function updateDraw(ev) {
     const d = st.drag;
@@ -548,6 +709,7 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
       if (!st.building) return;
       if (!st.drag && !onCanvas(ev)) {
         setHover(-1);
+        pieces3d.setGhost(null);
         return;
       }
       if (!onCanvas(ev) && !st.drag) return;
@@ -564,8 +726,9 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
           st.hoverHandle = h;
           hud._updateToolHint?.();
         }
-        const hit = pieceAt(st.pieces, q, PICK_PX * mpp, st.kinds);
+        const hit = toyAtQ(q) || pieceAt(st.pieces, q, PICK_PX * mpp, st.kinds);
         setHover(hit ? hit.id : -1);
+        hoverToy(q);
         canvas.style.cursor = h === HANDLE.SIZE ? "nwse-resize" : h >= 0 ? "grab" : hit ? "move" : "crosshair";
         return;
       }
@@ -580,10 +743,21 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
       if (!q) return;
       if (d.mode === "draw") {
         updateDraw(ev);
+      } else if (d.mode === "toy") {
+        updateToy(q);
       } else if (d.mode === "move") {
         const p = clampToRoom([q[0] + d.grab[0], q[1] + d.grab[1]], st.room);
         if (!d.moved && Math.hypot(q[0] - d.start[0], q[1] - d.start[1]) < CLICK_DRAG_M * 0.5) return;
         d.moved = true;
+        const toy = d.base.params?.toy;
+        if (toy) {
+          // A toy slides along the floor (a pad turns to face the room)
+          d.spec = roomToySpec(toyBox, toy, p[0], st.room);
+          if (!d.spec) return;
+          pieces3d.setGhost(d.spec, true);
+          sendMoveSoon(d, { pos: d.spec.pos });
+          return;
+        }
         d.spec = { ...d.base, pos: p };
         pieces3d.setGhost(d.spec, true);
         sendMoveSoon(d, { pos: p });
@@ -631,6 +805,14 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
           ...(Number.isFinite(d.base.power) ? { power: d.base.power } : {}),
         });
       }
+      return;
+    }
+    if (d.mode === "toy") {
+      if (ev) {
+        const q = worldAt(ev.clientX, ev.clientY);
+        if (q) d.spec = roomToySpec(toyBox, d.toy, q[0], st.room);
+      }
+      if (d.spec) placeToy(d.toy, d.spec.pos[0]);
       return;
     }
     if (d.mode === "draw") {
@@ -709,6 +891,14 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
         stop(ev);
         return;
       }
+      if ((k === "f" || k === "F") && !st.rangeOn && !ev.repeat) {
+        const worn = st.room?.toys?.body;
+        if (worn?.rocket === "ready") {
+          fireToy();
+          stop(ev);
+          return;
+        }
+      }
       if (!st.building) return;
       if (k === "Escape") {
         if (hud.helpOpen || hud.settingsOpen) return;
@@ -750,6 +940,9 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
   const origHello = connection.onHello;
   connection.onHello = (hello) => {
     origHello?.(hello);
+    toyBox = hello?.range?.toybox || null;
+    toyView.setBox(toyBox);
+    pieces3d.toyKit.scale = roomScale(toyBox);
     if (hello?.room && Array.isArray(hello.room.min) && Array.isArray(hello.room.max)) {
       st.startW = hello.room.max[0] - hello.room.min[0];
       st.startH = hello.room.max[1] - hello.room.min[1];
@@ -779,6 +972,7 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
   connection.onScene = (sceneMsg) => {
     origScene?.(sceneMsg);
     if (!sceneMsg) return;
+    if (sceneMsg.range && typeof sceneMsg.range.on === "boolean") st.rangeOn = sceneMsg.range.on;
     let changed = false;
     if (sceneMsg.room && Array.isArray(sceneMsg.room.min) && Array.isArray(sceneMsg.room.max)) {
       st.room = sceneMsg.room;
@@ -814,7 +1008,7 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
     if (!r) return "none";
     const w = (r.max[0] - r.min[0]).toFixed(2);
     const h = (r.max[1] - r.min[1]).toFixed(2);
-    return `${st.building}|${w}|${h}|${st.pieces.length > 0}|${scroll.active}`;
+    return `${st.building}|${w}|${h}|${st.pieces.length > 0}|${scroll.active}|${JSON.stringify(r.toys || null)}`;
   }
 
   function saveSoon() {
@@ -908,6 +1102,19 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
     return [scene._comPos[0], scene._comPos[1]];
   }
 
+  function updateBodyToys(dt) {
+    const worn = st.rangeOn ? null : st.room?.toys?.body || null;
+    const ev = bodyToys.setState(worn);
+    if (ev.pop) toySound.toy("pop");
+    if (ev.burn) toySound.toy("burn");
+    const busy = worn && (worn.balloons === "lift" || worn.rocket);
+    if (!busy && !bodyToys.stats().shreds) {
+      bodyToys.hide();
+      return;
+    }
+    bodyToys.update(dt, bodyCentres(), st.room ? Number(st.room.max[1]) : null);
+  }
+
   /** Call once per animation frame. */
   function update(nowMs) {
     const now = Number.isFinite(nowMs) ? nowMs : performance.now();
@@ -934,6 +1141,7 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
     const pos = scroll.step(dt, boopCentre(), !st.building);
     scene.setScroll(pos.x, pos.y);
     pieces3d.update(dt);
+    updateBodyToys(dt);
     if (st.building) updateHallMap();
     if (scroll.active !== st.wheelScrolls) setWheelHint(scroll.active);
   }
@@ -978,6 +1186,11 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
         active: scroll.active,
       },
       saved: storage?.getItem(SAVE_KEY) ?? null,
+      // The toy box in the room: owned and used (SCENE.room.toys), the ghost and the toy bodies
+      toys: st.room?.toys ? JSON.parse(JSON.stringify(st.room.toys)) : null,
+      toyGhost: pieces3d.ghost?.toy || null,
+      bodyToys: bodyToys.stats(),
+      toyBodies: [...pieces3d.entries.values()].filter((e) => e.toy).length,
     }),
     /** World point (front plane) under a screen point, for tests. */
     worldAt,

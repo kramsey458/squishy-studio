@@ -104,6 +104,13 @@ STAGE_RUN: dict[str, tuple[float, float, float]] = {
 }
 # The hardest hit of a whole Field flight: 18 flights gave 3,700 to 16,800 N (the median 9,900 N)
 FIELD_FORCE_N = 9900.0
+# The Greenhouse (the toy box: a stage that needs a build) is a side stage: ``play(side=True)``
+# plays it when it opens, until it clears. The model does not fly a build: a try clears on the try
+# of BUILD_TRIES. The proof (tests/server/toybox_greenhouse_proof.py) gives a spring under the
+# glass a clear at 6 of the 12 pulls that leave him whole: about one try in two once the spring
+# stands right. A new player first tries a pull alone and a wrong place.
+BUILD_TRIES: dict[str, int] = {"new": 4, "average": 2, "no_growth": 3}
+GREENHOUSE_RUN = (14.0, 1.5, 1300.0)  # distance m, airtime s, the hit on the glass N (the proof)
 # The model has no hurt flight on the Field (its rows are means of whole flights). The real sim
 # hurt him in 2 of 18 flights of the lower kits at a full pull, and in none of 40 of the top
 # kits. So the model's row of clean landings on the Field is the longest that a player can have.
@@ -161,8 +168,9 @@ def _has_barrier(row: dict[str, Any]) -> bool:
     return any(p.get("kind") == "barrier" for p in row.get("pieces", []))
 
 
-def play(persona: str = "average", *, end_game: bool = True, runs_max: int = RUNS_MAX) -> Journey:
-    """One player from a new save to the end of the track, then (``end_game``) to the last buy."""
+def play(persona: str = "average", *, end_game: bool = True, runs_max: int = RUNS_MAX, side: bool = False) -> Journey:
+    """One player from a new save to the end of the track, then (``end_game``) to the last buy.
+    ``side``: he also clears the Greenhouse when it opens (BUILD_TRIES)."""
     who = PERSONAS[persona]
     wal = RangeWallet()
     prog = wal.progress
@@ -186,6 +194,9 @@ def play(persona: str = "average", *, end_game: bool = True, runs_max: int = RUN
         field_open = prog.course_open("field")
         detour = goal is not None and field_open and fails >= STUCK and want is not None and want["price"] * 100 > wal.cents
         row = rf.LONG_COURSES["field"] if goal is None or detour else goal
+        gh = rf.LONG_COURSES["greenhouse"]
+        if side and prog.course_open("greenhouse") and prog.cleared.get("greenhouse", 0) <= 0:
+            row = gh
         if row["key"] != stage_key:
             stage_key, soft_cap = row["key"], None
         tries = tries_on.get(row["key"], 0)
@@ -196,6 +207,12 @@ def play(persona: str = "average", *, end_game: bool = True, runs_max: int = RUN
         if row.get("endless"):
             dist, air = FIELD[(prog.level("cannon"), prog.level("glide"))]
             rec.update({"result": "field", "measures": {"distance_m": dist, "air_time_s": air, "peak_force_n": FIELD_FORCE_N}})
+        elif row is gh:
+            won = tries + 1 >= BUILD_TRIES[persona]
+            d, air, force = GREENHOUSE_RUN
+            rec.update({"launcher": "sling", "result": "clear" if won else "weak", "share": 1.0 if won else 0.0,
+                        "measures": {"distance_m": d, "air_time_s": air, "peak_force_n": force if won else 0.0}})
+            tries_on[row["key"]] = tries + 1
         else:
             kit = _stage_kit(row)
             band = row["tests"]["band"][0]

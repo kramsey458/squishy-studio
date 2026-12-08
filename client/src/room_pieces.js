@@ -18,6 +18,10 @@
  * No text and no numbers in the play space (docs/GAME.md). A selected piece
  * gets a blue outline, round handles at its ends, a square size grip at its top
  * corner, and (a fan, a pad) a strength arrow out of its face.
+ *
+ * A toy of the toy box (``params.toy``, server/toybox.py) has the body of the same toy on the
+ * Range at the room's scale (client/src/toybox_view.js roomBody). It stands on the floor and has
+ * no handles: the player moves it along the floor and takes it back.
  */
 import * as THREE from "../vendor/three/three.module.min.js";
 import {
@@ -33,6 +37,8 @@ import {
 const PARTY_PLANE_TAG = 0x10000000;
 const PIECE_PLANE_BASE = 256;
 const STREAKS_PER_FAN = 10;
+const GOOD_AIR = 0x3b82f6; // the ghost colours (this.mats.ghost, ghostBad)
+const BAD_AIR = 0xef4444;
 
 /** 0 at the weakest strength of a kind, 1 at the strongest (a log scale), 0.5-ish at 1. */
 function powerShare(kind, power, tune) {
@@ -128,6 +134,8 @@ export class RoomPieces {
 
     this.ghost = null;
     this.ghostKey = "";
+    /** The toy box's body maker (a ToyboxView with no look) and HELLO.range.toybox: set by room_build.js. */
+    this.toyKit = null;
   }
 
   /** The limits of size and strength (SCENE.room.tune) and the live room (for the handles). */
@@ -162,7 +170,8 @@ export class RoomPieces {
     for (const p of pieces || []) {
       if (!p || typeof p.id !== "number") continue;
       seen.add(p.id);
-      const key = `${p.kind}|${p.pos[0]}|${p.pos[1]}|${p.angle}|${p.length}|${p.on}|${p.size}|${p.power}`;
+      const toyKey = p.params?.toy ? `|${p.params.toy}|${this._roomTop()}` : "";
+      const key = `${p.kind}|${p.pos[0]}|${p.pos[1]}|${p.angle}|${p.length}|${p.on}|${p.size}|${p.power}${toyKey}`;
       const old = this.entries.get(p.id);
       if (old && old.key === key) continue;
       if (old) this._dropEntry(old);
@@ -183,8 +192,98 @@ export class RoomPieces {
     return Math.max(0.1, this.zMax - this.zMin - 0.02);
   }
 
+  /** A faint material for the air of a toy fan's ghost (one of each colour, kept). */
+  _ghostAir(color) {
+    this._ghostAirs = this._ghostAirs || {};
+    if (!this._ghostAirs[color]) {
+      this._ghostAirs[color] = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.08, depthWrite: false, side: THREE.DoubleSide });
+    }
+    return this._ghostAirs[color];
+  }
+
+  /** The ceiling's y (a room fan's air shows up to it). */
+  _roomTop() {
+    return Number(this.room?.max?.[1]) || 1.5;
+  }
+
+  /**
+   * The meshes of a toy: the toy's body at the room scale, on the floor at the piece's x. The
+   * entry's ``body`` is a hidden box round the toy: the outline of the selection and the hover.
+   */
+  _makeToyEntry(p, ghostMat) {
+    const kit = this.toyKit;
+    const toy = p.params.toy;
+    const k = kit.scale;
+    const floor = Number(this.room?.min?.[1]) || 0;
+    const root = new THREE.Group();
+    root.position.set(p.pos[0], floor, (this.zMin + this.zMax) * 0.5);
+    const opts = { ghost: Boolean(ghostMat) };
+    if (toy === "fan") {
+      // The room fan's contact shape stands r over the floor: its grate sits on a plinth of that
+      // height, and its air shows up to the ceiling
+      const r = pieceRadius(p, this.kinds);
+      opts.lift = r / k;
+      opts.shape = { height: Math.max(0.3, (this._roomTop() - floor - r) / k) };
+    } else if (toy === "pad") {
+      opts.range = { length: p.length / k, low: 0.04 / k };
+    } else if (toy === "spring") {
+      // The deck's top is the contact's top (a pad: its line and its radius)
+      // The room spring has no ramps (its plate is low: no gap to slide into)
+      opts.range = { length: p.length / k, height: (Number(p.pos[1]) + pieceRadius(p, this.kinds) - floor) / k, ramp: 0 };
+    } else if (toy === "mattress") {
+      const core = (Number(this.kinds?.foam?.r) || 0.2) * pieceSize(p);
+      opts.shape = { length: p.length / k, top: (core + Number(p.params.soft || 0.26)) / k };
+    }
+    const obj = kit.view.roomBody(toy, opts);
+    const side = toy === "pad" && Number(p.params.side) < 0 ? -1 : 1;
+    obj.scale.set(k * side, k, k);
+    if (ghostMat) {
+      // The ghost's air is faint: the body shows the place, the air only its reach
+      const air = ghostMat === this.mats.ghostBad ? this._ghostAir(BAD_AIR) : this._ghostAir(GOOD_AIR);
+      obj.traverse((o) => {
+        if (!o.isMesh) return;
+        const thin = Boolean(o.material?.transparent);
+        if (o.userData.ownMat) {
+          o.material?.dispose?.();
+          o.userData.ownMat = false;
+        }
+        o.material = thin ? air : ghostMat;
+        o.castShadow = false;
+        o.receiveShadow = false;
+        o.renderOrder = 5;
+      });
+    }
+    root.add(obj);
+    const half = kit.half(toy);
+    const tall = { fan: 0.45, pad: 0.34, mattress: 0.4, spring: 0.25 }[toy] || 0.4;
+    const geo = new THREE.BoxGeometry(2 * half, tall, Math.min(1.2, this._depth()));
+    const body = new THREE.Mesh(geo, this.mats.select);
+    body.visible = false;
+    body.position.y = 0.5 * tall;
+    root.add(body);
+    const e = {
+      id: p.id,
+      piece: p,
+      root,
+      owned: [geo],
+      ownedMats: [],
+      body,
+      squash: 0,
+      rotors: [],
+      spin: 0,
+      streaks: null,
+      outline: null,
+      toy,
+      toyObj: obj,
+    };
+    if (p.on === false && !ghostMat) root.visible = false;
+    this.group.add(root);
+    return e;
+  }
+
   /** Build the meshes of one piece. */
   _makeEntry(p, ghostMat = null) {
+    if (p.params?.toy && this.toyKit) return this._makeToyEntry(p, ghostMat);
     const r = pieceRadius(p, this.kinds);
     const hl = Math.max(0, pieceHalfLength(p));
     const size = pieceSize(p);
@@ -341,6 +440,7 @@ export class RoomPieces {
 
   _dropEntry(e) {
     this.group.remove(e.root);
+    if (e.toyObj) this.toyKit?.view.release(e.toyObj);
     if (e.outline) e.outline.geometry.dispose();
     for (const g of e.owned) g.dispose();
     for (const m of e.ownedMats || []) m.dispose();
@@ -376,6 +476,7 @@ export class RoomPieces {
         const edges = new THREE.EdgesGeometry(e.body.geometry, 30);
         e.outline = new THREE.LineSegments(edges, want === "select" ? this.mats.select : this.mats.hover);
         e.outline.scale.copy(e.body.scale);
+        e.outline.position.copy(e.body.position);
         e.root.add(e.outline);
       }
     }
@@ -388,6 +489,10 @@ export class RoomPieces {
       return;
     }
     const p = sel.piece;
+    if (sel.toy) {
+      this.handles.visible = false; // a toy has no handles: it moves along the floor
+      return;
+    }
     const hp = handlePoints(p, this.kinds, this.tune, this.room);
     const z = this.zMax + 0.01;
     // The strength arrow (a fan: place 1, a pad: place 3): a line out of the face, a head at the tip.
@@ -444,6 +549,13 @@ export class RoomPieces {
       ? `${spec.kind}|${spec.pos[0]}|${spec.pos[1]}|${spec.angle}|${spec.length}|${spec.size}|${spec.power}|${ok}`
       : "";
     if (key === this.ghostKey) return;
+    // A toy's ghost keeps its body while it slides along the floor: only its x changes
+    const toyShapeKey = spec?.params?.toy ? `${spec.params.toy}|${spec.angle}|${spec.length}|${ok}|${this._roomTop()}` : "";
+    if (toyShapeKey && this.ghost?.toyShapeKey === toyShapeKey) {
+      this.ghostKey = key;
+      this.ghost.root.position.x = spec.pos[0];
+      return;
+    }
     this.ghostKey = key;
     if (this.ghost) {
       this._dropEntry(this.ghost);
@@ -452,13 +564,14 @@ export class RoomPieces {
     if (spec) {
       this.ghost = this._makeEntry({ ...spec, id: -1, on: true }, ok ? this.mats.ghost : this.mats.ghostBad);
       this.ghost.root.renderOrder = 5;
+      this.ghost.toyShapeKey = toyShapeKey;
     }
   }
 
   /** A hit on a piece: a pad squashes (bigger hits squash more). */
   onImpact(pid, magnitude) {
     const e = this.entries.get(pid);
-    if (!e || e.piece.kind !== "pad") return;
+    if (!e || e.piece.kind !== "pad" || e.toy) return;
     e.squash = Math.min(1, Math.max(e.squash, 0.25 + Math.min(0.75, (magnitude || 0) * 0.4)));
   }
 
@@ -469,6 +582,7 @@ export class RoomPieces {
   update(dt) {
     const d = Math.min(0.1, Math.max(0, dt || 0));
     this.time += d;
+    this.toyKit?.view.update(d); // the toy fans' air rises
     for (const e of this.entries.values()) {
       if (e.squash > 0 && e.body) {
         e.squash = Math.max(0, e.squash - d * 4.5);

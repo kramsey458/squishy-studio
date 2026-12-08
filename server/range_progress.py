@@ -26,6 +26,7 @@ from . import range_flight as rf
 from . import range_goals as rg
 from . import range_hit as rhit
 from . import range_levels as rl
+from . import toybox as tbx
 
 # ---------------------------------------------------------------------------
 # Data. Change these, not the code.
@@ -125,6 +126,7 @@ FILLS: dict[str, dict[str, Any]] = {
 ANSWER: dict[str, tuple[str, ...]] = {
     "weak": ("sling", "cannon"),
     "weak_viaduct": ("glide", "cannon"),  # a weak run on the Viaduct: wings first (no wings: the pier stops him)
+    "weak_greenhouse": (),  # a weak run on the Greenhouse: its answer is a toy in the right place, not kit
     "far": ("glide", "cannon"),  # a whole flight on the Open Field: what flies farther
     "weak_sling": ("sling",),
     "weak_cannon": ("cannon",),
@@ -426,6 +428,8 @@ class RangeProgress:
     damage: dict[str, dict[str, Any]] = field(default_factory=dict)
     # The goal ladders: the best of each track and the medals paid (server/range_goals.py)
     goals: rg.GoalState = field(default_factory=rg.GoalState)
+    # The Toys shelves: toy key -> the level bought (server/toybox.py TOY_TIERS; 0: the free set)
+    toys: dict[str, int] = field(default_factory=dict)
 
     @property
     def walls(self) -> int:
@@ -443,7 +447,19 @@ class RangeProgress:
         return row is not None and self.walls >= int(row.get("opens_after", 0))
 
     def level(self, key: str) -> int:
+        if key in tbx.TOYS:
+            return max(0, min(tbx.toy_top(key), int(self.toys.get(key, 0))))
         return kit_levels(self.levels, self.walls)[key] if key in KIT else 0
+
+    def toy_counts(self) -> dict[str, int]:
+        """How many of each toy the player owns (the free set and his buys)."""
+        return tbx.owned_counts(self.toys)
+
+    def price_of(self, key: str) -> float | None:
+        """The price of the next step of a kit row or of a toy; None at the top or not for sale."""
+        if key in tbx.TOYS:
+            return tbx.toy_price(key, self.level(key))
+        return kit_price(key, self.level(key)) if key in KIT else None
 
     def worn_level(self, key: str) -> int:
         """The tier that the player wears of a row (its owned tier unless he chose a lower one)."""
@@ -550,13 +566,18 @@ class RangeProgress:
         )
 
     def can_buy(self, key: str) -> bool:
+        if key in tbx.TOYS:
+            return self.price_of(key) is not None  # the Toys shelves: for sale from the start
         if key not in KIT or kit_price(key, self.level(key)) is None:
             return False
         # Flight gear is for sale when a long course is open (it acts there only)
         return KIT[key]["kind"] != "flight" or any(self.course_open(c) for c in rf.COURSE_ORDER)
 
     def buy(self, key: str) -> None:
-        """The next tier, worn at once (a buy is also an equip)."""
+        """The next tier, worn at once (a buy is also an equip). A toy: one more in the box."""
+        if key in tbx.TOYS:
+            self.toys[key] = self.level(key) + 1
+            return
         self.levels[key] = self.level(key) + 1
         self.worn.pop(key, None)
 
@@ -590,6 +611,9 @@ class RangeProgress:
         goals = self.goals.to_json()
         if goals["best"] or goals["medals"]:
             out["goals"] = goals
+        toys = {k: int(v) for k, v in sorted(self.toys.items()) if v > 0}
+        if toys:
+            out["toys"] = toys
         return out
 
     @staticmethod
@@ -619,6 +643,9 @@ class RangeProgress:
                 if row is not None:
                     p.damage[str(k)] = row
         p.goals = rg.GoalState.from_json(obj.get("goals"))
+        toys = obj.get("toys")
+        if isinstance(toys, dict):
+            p.toys = {k: whole(v, tbx.toy_top(k)) for k, v in toys.items() if k in tbx.TOYS}
         return p
 
     @staticmethod
@@ -637,6 +664,8 @@ class RangeProgress:
             rows = [x[k] for x in (a.damage, b.damage) if k in x]
             out.damage[k] = max(rows, key=lambda r: float(r.get("carry", 0.0)))
         out.goals = rg.GoalState.merge(a.goals, b.goals)
+        for k in set(a.toys) | set(b.toys):
+            out.toys[k] = max(int(a.toys.get(k, 0)), int(b.toys.get(k, 0)))
         return out
 
     def payload(self, money: float) -> dict[str, Any]:
@@ -705,6 +734,8 @@ class RangeProgress:
         ]
         return {
             "kit": kit,
+            # The Toys shelves of the Shop (server/toybox.py): rows in the form of a kit row
+            "toys": tbx.shelf_rows(self.toys),
             "levels": levels,
             "courses": courses,
             "open": open_n,

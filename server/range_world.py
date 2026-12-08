@@ -90,6 +90,7 @@ from . import range_hit as rhit
 from . import range_hurt as rh
 from . import range_levels as rl
 from . import range_progress as rp
+from . import toybox as tbx
 from .range_pieces import RangeRig, rows_json
 from .range_seat import (
     CANNON_RIG,
@@ -286,7 +287,7 @@ RANGE_COMMANDS = frozenset({
     "range_restore",
     "range_buy",
     "range_equip",
-})
+}) | tbx.TOY_COMMANDS
 
 # The boosts of the kit in real units (server/range_progress.py boosts, set_kit)
 RANGE_BOOSTS = (*(row["boost"] for row in rp.KIT.values()), *rp.FIXED_BOOSTS, "range_open")
@@ -443,6 +444,9 @@ class RangeWorld:
         self._bouncer_kick = np.zeros(3)
         self.launcher = "sling"
         self.pieces = RangeRig()  # the rig on the shared piece engine (server/range_pieces.py)
+        self.toybox = tbx.ToyBox()  # the player's toys and the build of each stage (server/toybox.py)
+        self.toybox.set_owned(self.wallet.progress.toy_counts())
+        self.body_toys = tbx.BodyToys()  # the balloons and the rocket on Boop now (a run, or the room)
         self.slabs = rhit.RangeSlabWorld()  # real physical barrier slabs (server/range_hit.py)
         self._built_level_key: tuple[Any, ...] | None = None
         self._spread_pre: list[tuple[int, np.ndarray, np.float32]] = []
@@ -658,7 +662,27 @@ class RangeWorld:
 
     def _level_build_key(self) -> tuple[Any, ...]:
         ox, oy = self.rig_origin()
-        return (self.on, self.course, int(self.level_idx), round(ox, 4), round(oy, 4))
+        return (self.on, self.course, int(self.level_idx), round(ox, 4), round(oy, 4), self.toybox.signature(self.stage_key()))
+
+    def stage_key(self) -> str:
+        """The key of the stage that shows: a course's key, or the short stage's key (s1 to s6)."""
+        return self.course or str(self.level_row().get("key", f"s{self.level_idx + 1}"))
+
+    def build_rules(self) -> dict[str, Any]:
+        """Where the player may put toys on this stage, and how many (server/toybox.py)."""
+        return tbx.build_rules(self.stage_key(), self.level_row())
+
+    def _toy_rows(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """The placed toys of this stage: rig rows for the stage's space, and objects (the fans)."""
+        rows: list[dict[str, Any]] = []
+        objs: list[dict[str, Any]] = []
+        if not self.on or self.level_row().get("endless"):
+            return rows, objs
+        for p in self.toybox.pieces(self.stage_key()):
+            r, o = tbx.range_rows(p.toy, p.x, p.tid)
+            rows.extend(r)
+            objs.extend(o)
+        return rows, objs
 
     def _ensure_level_fresh(self) -> None:
         """Reset barriers and slabs without rebuilding the whole PieceSpace when unchanged (eliminates launch hitch)."""
@@ -688,6 +712,7 @@ class RangeWorld:
         row = self.level_row()
         self._field_sec = -999
         self.slabs.reset()
+        toy_rows, toy_objs = self._toy_rows()
         if self.on:
             if row.get("endless"):
                 self._build_field_window(0)
@@ -695,7 +720,7 @@ class RangeWorld:
                 return
             if self.course:
                 self.pieces.build(
-                    row.get("pieces", []),
+                    [*row.get("pieces", []), *toy_rows],
                     ox,
                     oy,
                     row.get("size", [20.0, 6.0]),
@@ -703,14 +728,14 @@ class RangeWorld:
                     length_max=row.get("length_max"),
                 )
             else:
-                self.pieces.build(row.get("pieces", []), ox, oy, row.get("size", [20.0, 6.0]))
+                self.pieces.build([*row.get("pieces", []), *toy_rows], ox, oy, row.get("size", [20.0, 6.0]))
             self._apply_damage()
         else:
             self.pieces = RangeRig()  # no rig while the Range is off: the room keeps its own kinds only
         self._built_level_key = self._level_build_key()
         self.objects = {k: o for k, o in self.objects.items() if o.oid > 0}
-        if self.on and self.course:
-            for spec in row.get("objects", []):
+        if self.on:
+            for spec in [*(row.get("objects", []) if self.course else []), *toy_objs]:
                 params = {k: float(v) for k, v in spec.items() if k not in ("kind", "x", "z")}
                 self._place(
                     str(spec["kind"]),
@@ -787,6 +812,17 @@ class RangeWorld:
     def sync_kit(self) -> None:
         """The wallet's kit (a buy, a restore, a stage cleared). The test hook range_kit sets it in between."""
         self.set_kit(self.wallet.boosts())
+        self._sync_toys()
+
+    def _sync_toys(self) -> None:
+        """The toy counts of the wallet's Toys shelves (server/toybox.py). A save with fewer toys than a
+        build gives the newest ones back, and the stage that shows is built again."""
+        toybox = getattr(self, "toybox", None)
+        if toybox is None:
+            return
+        if toybox.set_owned(self.wallet.progress.toy_counts()) and self.on and self.phase == "room":
+            self._build_level()
+        self.scene_dirty = True
 
     def set_kit(self, boosts: dict[str, float]) -> None:
         """A kit in real units, clamped to the stand-in's limits."""
@@ -1058,7 +1094,13 @@ class RangeWorld:
             base_y = y0 + float(p["y"]) if p and "y" in p else y0
             dz = pts[:, 2] - o.z
             r2 = (dx * dx + dz * dz) / (rad * rad)
-            prof = np.clip(1.0 - r2, 0.0, None) * np.clip(1.0 - (pts[:, 1] - base_y) / hgt, 0.0, 1.0)
+            if p and p.get("flat"):
+                # A toy fan (server/toybox.py): a jet with a full core and a soft edge, as strong up
+                # to half its height, then fading to its top. Small, so it must lift in a short pass.
+                edge = np.clip((1.0 - r2) * 3.0, 0.0, 1.0)
+                prof = edge * np.clip(2.0 * (1.0 - (pts[:, 1] - base_y) / hgt), 0.0, 1.0)
+            else:
+                prof = np.clip(1.0 - r2, 0.0, None) * np.clip(1.0 - (pts[:, 1] - base_y) / hgt, 0.0, 1.0)
             if base_y != y0:
                 prof = np.where(pts[:, 1] >= base_y, prof, 0.0)
             if not np.any(prof > 0.0):
@@ -1379,7 +1421,19 @@ class RangeWorld:
         return 1.0 if self.on else math.exp(-0.14 * dt)
 
     def air_body(self, tb: Any, body: Any, asset: Any, dt: float, force_scale: float) -> None:
-        """Hook of the solver before the substep moves the body: the rig's space keeps the start positions."""
+        """Hook of the solver before the substep moves the body: the rig's space keeps the start positions.
+
+        The body toys (server/toybox.py BodyToys) push Boop here, on the Range and in the room.
+        """
+        if body.body_id == 0 and self.body_toys.active and (self.phase == "flight" or not self.on):
+            if self.body_toys.step(body, asset, dt):
+                self.scene_dirty = True
+                tb._scene_dirty = True
+        sp = self.pieces.space
+        if sp is not None and sp.spent_new:
+            sp.spent_new = False  # a toy spring fired (it shows pressed down until the next launch)
+            self.scene_dirty = True
+            tb._scene_dirty = True
         if self.on and body.body_id == 0:
             self.pieces.air_body(tb, body, asset, dt, force_scale)
 
@@ -2000,6 +2054,7 @@ class RangeWorld:
         self.limp = False
         self.phase = "flight"
         self._touch_prev = False
+        self.body_toys.start(self.toybox.pack(self.stage_key()))  # the strapped toys go on this run
         self.scene_dirty = True
         self._event(RANGE_EV_START, run_id, com, vcom, float(np.linalg.norm(vcom)))
 
@@ -2046,6 +2101,7 @@ class RangeWorld:
         run = self.run
         if run is None:
             return
+        self.body_toys.clear()
         run.end = why
         meas = run.measures()
         if meas["distance_m"] < VOID_RUN_M and not run.gave and not run.goal_met and why != "tap":
@@ -2247,6 +2303,7 @@ class RangeWorld:
             },
             "load": {"crush_ticks": CRUSH_TICKS, "tear_ticks": TEAR_TICKS, "steps": list(LOAD_STEPS)},
             "fail_end_s": FAIL_END_S,
+            "toybox": tbx.hello_json(),
         }
 
     def surf_part_text(self) -> str:
@@ -2288,6 +2345,11 @@ class RangeWorld:
             "damage": self.pieces.damage_json(),
             "best_goal": {k: round(v, 1) for k, v in self.best_goal.items()},
             "wallet": self.wallet.payload(),
+            "toybox": {
+                **self.toybox.stage_json(self.stage_key(), self.build_rules()),
+                "body": self.body_toys.state_json(),
+                "spent": self._spent_springs(),
+            },
         }
         if self.run is not None:
             # hurt: a part gave out in this run (the page: R starts again, no best for the bar)
@@ -2336,6 +2398,7 @@ class RangeWorld:
         self.limp = False
         self._piston = None
         self.phase = "room" if self.on else "off"
+        self.body_toys.clear()
         self._build_level()
         if self.on and tb._bodies:
             self._fresh_body(tb)
@@ -2519,6 +2582,82 @@ class RangeWorld:
             vertex_attr_changed=disc,
         )
 
+    def _spent_springs(self) -> list[int]:
+        """The ids of the toy springs that fired in this run (server/range_pieces.py RangeSpace.spent)."""
+        sp = self.pieces.space
+        if sp is None or not sp.spent:
+            return []
+        out = []
+        for pid in sp.spent:
+            key = self.pieces.keys.get(pid, "")
+            if key.startswith("toy_") and key[4:].isdigit():
+                out.append(int(key[4:]))
+        return sorted(out)
+
+    def _toy_command(self, tb: Any, cmd: str, args: dict[str, Any]) -> tuple[bool, str | None, dict[str, Any], bool]:
+        """The toy box on the Range (server/toybox.py): place, move, take back and strap on toys.
+
+        The build changes only before a launch (the phase "room"): the stage's space is built again
+        with the toys in it, and the same build gives the same run.
+        """
+        stage = self.stage_key()
+        rules = self.build_rules()
+        if cmd == "toy_fire":
+            # The rocket's burn: in a run, or in the room (once for each strap)
+            if (self.on and self.phase != "flight") or not self.body_toys.fire():
+                return True, None, {"fired": False}, False
+            self.scene_dirty = True
+            tb._scene_dirty = True
+            return True, None, {"fired": True}, False
+        if not self.on:
+            # The play room: a body toy goes on Boop at once (the balloons lift now, the rocket waits
+            # for the key). The other toys go in the room through the room builder (place_piece).
+            toy = str(args.get("toy", ""))
+            if cmd != "toy_pack" or toy not in tbx.BODY_TOYS or int(self.toybox.owned.get(toy, 0)) <= 0:
+                return False, "range", {}, False
+            if bool(args.get("on", True)):
+                self.body_toys.strap(toy)
+            elif toy == "balloons":
+                self.body_toys.balloons = 0.0
+            elif self.body_toys.rocket == "ready":
+                self.body_toys.rocket = ""
+            self.scene_dirty = True
+            tb._scene_dirty = True
+            return True, None, {"body": self.body_toys.state_json()}, False
+        if self.phase != "room":
+            return False, "range", {}, False
+        tid = args.get("id")
+        if cmd == "toy_place":
+            x = args.get("x")
+            if not isinstance(x, (int, float)) or isinstance(x, bool):
+                return False, "range", {}, False
+            p = self.toybox.place(stage, str(args.get("toy", "")), float(x), rules)
+            if p is None:
+                return False, "range", {}, False
+            res: dict[str, Any] = {"piece": p.to_json()}
+        elif cmd == "toy_move":
+            x = args.get("x")
+            if not isinstance(tid, int) or isinstance(tid, bool) or not isinstance(x, (int, float)) or isinstance(x, bool):
+                return False, "range", {}, False
+            p = self.toybox.move(stage, tid, float(x), rules)
+            if p is None:
+                return False, "range", {}, False
+            res = {"piece": p.to_json()}
+        elif cmd == "toy_take":
+            if not isinstance(tid, int) or isinstance(tid, bool) or not self.toybox.take(stage, tid):
+                return False, "range", {}, False
+            res = {"taken": tid}
+        elif cmd == "toy_pack":
+            if not self.toybox.set_pack(stage, str(args.get("toy", "")), bool(args.get("on", False))):
+                return False, "range", {}, False
+            res = {"pack": list(self.toybox.pack(stage))}
+        else:
+            return False, "unknown", {}, False
+        if cmd != "toy_pack":
+            self._build_level()
+        self.scene_dirty = True
+        return True, None, res, False
+
     def _place(
         self,
         kind: str,
@@ -2641,6 +2780,7 @@ class RangeWorld:
                 self.phase = "room"
                 self.hold = False
                 self.run = None
+                self.body_toys.clear()  # the room's balloons and rocket stay in the room
                 self._build_level()
                 self.scene_dirty = True
                 return True, None, {"on": True}, True
@@ -2649,6 +2789,7 @@ class RangeWorld:
                 self.phase = "off"
                 self.hold = False
                 self.run = None
+                self.body_toys.clear()
                 self.spread = 0.0
                 self.tuck = 0.0
                 self.limp = False
@@ -2710,7 +2851,7 @@ class RangeWorld:
             if self.is_seated_idle() and tb._bodies and tb._asset is not None:
                 self.step_seat(tb, tb._bodies[0], tb._asset)
             return True, None, res, False
-        if not self.on and cmd not in ("range_restore", "range_place", "range_remove", "range_clear", "range_level"):
+        if not self.on and cmd not in ("range_restore", "range_place", "range_remove", "range_clear", "range_level", "toy_pack", "toy_fire"):
             return False, "range", {}, False
         if cmd == "range_aim":
             if self.phase != "room" or not tb._bodies:
@@ -2855,6 +2996,8 @@ class RangeWorld:
             self._ensure_level_fresh()
             self.scene_dirty = True
             return True, None, {"phase": "room", "level": self.level_idx}, True
+        if cmd in tbx.TOY_COMMANDS:
+            return self._toy_command(tb, cmd, args)
         if cmd == "range_place":
             kind = str(args.get("kind", ""))
             x = args.get("x")
@@ -2887,6 +3030,8 @@ class RangeWorld:
                 applied = self.wallet.restore(args.get("wallet"))
                 if applied and not self.free_kit:
                     self.sync_kit()
+                if applied:
+                    self._sync_toys()  # the toys also on a course with a lent kit (the Field)
                 if applied and self.phase in ("room", "off"):
                     self._apply_damage()  # the saved cracks, before the first launch
             fb = args.get("field_best_m")

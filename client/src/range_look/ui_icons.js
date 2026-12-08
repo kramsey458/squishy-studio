@@ -221,6 +221,38 @@ export function blobArt(colour) {
   );
 }
 
+// The toys' marks in the tray: the same shapes and colours as on the course (blue lifts, orange
+// bounces, the foam's pink is soft)
+export const TOY_ICONS = {
+  fan: `<svg viewBox="0 0 52 38"><rect x="6" y="30" width="40" height="5" rx="2" fill="#343c47"/><rect x="4" y="33" width="44" height="3" rx="1.5" fill="#4aa3ea"/>
+    <g fill="none" stroke="#4aa3ea" stroke-width="3" stroke-linecap="round"><path d="M16 27c-3-5 3-9 0-15"/><path d="M26 27c-3-5 3-9 0-17"/><path d="M36 27c-3-5 3-9 0-15"/></g>
+    <g fill="#4aa3ea"><path d="M12 13l4-6 4 6z"/><path d="M22 11l4-6 4 6z"/><path d="M32 13l4-6 4 6z"/></g></svg>`,
+  pad: `<svg viewBox="0 0 52 38"><path d="M8 34h34V31L8 17z" fill="#7d5230"/><path d="M7 15l37 15v4L7 19z" fill="#f47a1c"/>
+    <g fill="none" stroke="#f47a1c" stroke-width="3" stroke-linecap="round"><path d="M28 18l8-12"/></g><path d="M31 6l8-2-1 8z" fill="#f47a1c"/></svg>`,
+  mattress: `<svg viewBox="0 0 52 38"><rect x="3" y="31" width="46" height="4" rx="2" fill="#2b3038"/><rect x="5" y="17" width="20" height="15" rx="5" fill="#dba9bb"/>
+    <rect x="27" y="17" width="20" height="15" rx="5" fill="#dba9bb"/><path d="M24 6c0 5 0 6 0 9" stroke="#78685a" stroke-width="2.5" stroke-linecap="round"/>
+    <path d="M19 9l5 6 5-6" fill="none" stroke="#78685a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  spring: `<svg viewBox="0 0 52 38"><rect x="6" y="32" width="40" height="4" rx="2" fill="#2b3038"/>
+    <path d="M13 31l8-3-8-3 8-3-8-3 8-3M31 31l8-3-8-3 8-3-8-3 8-3" fill="none" stroke="#596675" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="7" y="11" width="38" height="5" rx="2" fill="#596675"/><rect x="9" y="8" width="34" height="4" rx="2" fill="#f47a1c"/>
+    <path d="M26 6V1M23 3.5l3-3 3 3" fill="none" stroke="#f47a1c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  balloons: `<svg viewBox="0 0 52 38"><g fill="none" stroke="#9a917c" stroke-width="1.4"><path d="M26 37L17 20M26 37V17M26 37l9-17"/></g>
+    <ellipse cx="17" cy="13" rx="7" ry="8.5" fill="#4aa3ea"/><ellipse cx="35" cy="13" rx="7" ry="8.5" fill="#2f6076"/>
+    <ellipse cx="26" cy="9" rx="7.5" ry="9" fill="#7fb1c2"/><ellipse cx="23.5" cy="5.5" rx="2" ry="3" fill="#fff" opacity=".5"/></svg>`,
+  rocket: `<svg viewBox="0 0 52 38"><path d="M14 29l-6 5 2-8z" fill="#596675"/><path d="M14 29l8 1-3 6z" fill="#596675"/>
+    <rect x="13" y="10" width="11" height="26" rx="3" transform="rotate(45 26 19)" fill="#e4dcc6"/>
+    <path d="M36 5l9-3-3 9z" fill="#9c4a36"/><path d="M31 13l5 5" stroke="#9c4a36" stroke-width="3"/>
+    <path d="M12 30l-7 7M15 33l-5 5" stroke="#ffa13a" stroke-width="3" stroke-linecap="round"/></svg>`,
+};
+
+/** A toy's picture on its Toys shelf: ``n`` of its mark, one behind the other (1 to 3). */
+function toyArt(key, n) {
+  const inner = String(TOY_ICONS[key] || "").replace(/^<svg[^>]*>/, "").replace(/<\/svg>\s*$/, "");
+  const k = Math.max(1, Math.min(3, Math.round(Number(n) || 1)));
+  const places = { 1: [[8, 19, 80]], 2: [[2, 8, 62], [32, 40, 62]], 3: [[0, 2, 54], [21, 22, 54], [42, 42, 54]] }[k];
+  return places.map(([x, y, w]) => `<svg x="${x}" y="${y}" width="${w}" height="${(w * 38) / 52}" viewBox="0 0 52 38">${inner}</svg>`).join("");
+}
+
 const ART = Object.freeze({
   sling: (lv) => slingArt(Math.min(lv, 2), lv >= 3), // tier 3: the Long Band
   sling_long: (lv) => slingArt(2, lv >= 1),
@@ -229,6 +261,13 @@ const ART = Object.freeze({
   chestpad: vestArt,
   kneepads: kneeArt,
   glide: glideArt,
+  // The toys (the Toys shelf): the level is the count to draw
+  fan: (n) => toyArt("fan", n),
+  pad: (n) => toyArt("pad", n),
+  mattress: (n) => toyArt("mattress", n),
+  spring: (n) => toyArt("spring", n),
+  balloons: (n) => toyArt("balloons", n),
+  rocket: (n) => toyArt("rocket", n),
 });
 
 /** True when ``key`` has a picture of its own. */

@@ -183,7 +183,7 @@ def play_a(pw: Any, base: str, w: int, h: int, mat: int, out: Path, res: dict[st
             "card_dom": visible(pg, "#range-card"),
         }
         chk["empty"] = {
-            "ok": [c[0] for c in fx["empty"]["classes"]] == ["Launchers", "Body gear", "Flight gear"]
+            "ok": [c[0] for c in fx["empty"]["classes"]] == ["Launchers", "Body gear", "Flight gear", "Toys"]
             and cannon.get("locked") is True and "stage 2" in str(cannon.get("lock"))
             and states(sling)[0] == [0, "on"] and all(st != "on" for _lv, st in states(helmet))
             and visible(pg, "#range-shop .rg-shelf.locked") and visible(pg, "#range-shop .rg-badge.lock")

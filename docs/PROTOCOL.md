@@ -1010,7 +1010,7 @@ open (sky) and the right wall (§2.9 plane 3) is open while the Range is on.
 | `range_end` | none | End the run now (`end` `tap`). `result` `{"ended": bool}`. |
 | `range_again` | `next` (bool, optional) | Back to the launcher (`phase` `room`) with a fresh rig and one exact rest pose: the same launch gives the same run. `next`: the next stage when it is open. |
 | `range_kit` | any of `sling`, `cannon`, `helmet`, `kneepads`, `chestpad`, `glide` (levels), `open` (stages open), `carry` (bool) | A test hook: set the kit with no money. `glide` sets the wings on each stage (the wallet's Glide Suit acts on the long courses only). `open` also opens each long course. `carry: false` makes each try start on whole barriers (the stage proofs); `true` is the game's rule (barriers keep their damage). The wallet sets the kit again after a buy, a restore or a stage cleared (§10.7). `result` `{"kit": {...}}` as in §10.2. Works at any time. |
-| `range_buy` | `key` (a kit key) | Buy the next tier with the wallet's money (§10.7). `result` `{"range": key, "level", "price", "money_cents"}`. Error `range` if the key is not for sale or at its top, `funds` if the wallet is short. |
+| `range_buy` | `key` (a kit key or a toy key) | Buy the next tier with the wallet's money (§10.7). A toy key buys the toy's next step (§10.8). `result` `{"range": key, "level", "price", "money_cents"}`. Error `range` if the key is not for sale or at its top, `funds` if the wallet is short. |
 | `range_equip` | `key` (a kit key), `level` (int) | Wear a tier that the wallet owns (the shop, §10.7): from the row's `wear_min` to its owned level. Gear's level 0 takes it off. No money moves; a buy wears its new tier. The kit and Boop's seat follow at once. `result` `{"range": key, "worn", "level"}`. Error `range` for a tier not owned or under `wear_min`. |
 | `range_restore` | `best`, `best_goal` (the records, as in §10.2), `wallet` (optional: the save blob of §10.7) | Restore a save. Records keep the larger value. The wallet loads once per server session; a later or broken blob changes nothing. `result` `{"restored": true, "wallet": bool, "money_cents"}`. |
 
@@ -1141,12 +1141,18 @@ entries. `last_run.goals[].need_n` is the need of that run.
   as short text (kept for old pages).
 - `courses`: one row for each long course, `{"key", "name", "cleared", "open",
   "opens_after"}`. A course opens when the first `opens_after` stages are
-  cleared (the Open Field 2, the Brick Viaduct 6). `range_level` with a
+  cleared (the Open Field 2, the Greenhouse 3, the Brick Viaduct 6). `range_level` with a
   `course` that is not open gives the error `range` with `{"locked": key}`.
   `SCENE.range.courses_open` lists the keys of the open courses (it also
   follows the test hook `range_kit` `open`). The long courses use the
   wallet's kit and pay like a stage (2026-12-08): `free_kit` and `no_pay` in
   the course rows of `HELLO.range.courses` are false.
+- `toys`: the Toys shelves (§10.8), one row for each toy in the form of a
+  `kit` row: `kind` `"toy"`, `level` (the step that the player owns), `value`
+  (the count of that step), `price` (of the next step, null at the top),
+  `tiers` (each step's `value`, `price`, `line` and `helps_from`: the first
+  stage where it helps). `worn` is the level and `wear_min` is 0: a toy is
+  not worn.
 - The kit row `glide` (kind `flight`) is for sale when a long course is open.
   Its tiers carry a `line` (the plain words of the tier).
 - `last.lines` on a course with no goal (the Open Field): one line for each
@@ -1182,6 +1188,64 @@ The Range's limits stay its own: the room's safety limit (`server/limits.py`,
 the Range's absolute limit (60 m/s), the rollback guard is 80 m/s, the whole
 body's spin keeps 14 rad/s, and `test_launch` / `test_place` cap at
 `HELLO.limits.range_launch_max_mps` (40 m/s).
+
+### 10.8 The toy box (`HELLO.range.toybox`, `SCENE.range.toybox`)
+
+One inventory of toys for the Range and the room (`server/toybox.py`,
+`docs/worklog/toybox.md`). A course toy stands on the floor of the stage that
+shows (rig y = 0), in the middle of the lane, at a rig x that the player picks.
+
+- `HELLO.range.toybox`: `order` (the tray's order), `toys` (by key: `name`,
+  `does`, `where` (`course` or `body`), `count` (the free set of a new save),
+  `half_x` (m on the floor), `range` (the numbers of its physics on the
+  Range), `room` (the numbers of its room piece)), `gap_m` (free floor between
+  two toys), `room_scale` (a room toy is the Range toy at this scale).
+- `SCENE.range.toybox`: the build of the stage that shows: `stage` (its key),
+  `slots` (how many toys it takes, 0 for no build), `no_place` ([[x0, x1], ...]
+  rig x spans where no toy may stand), `x_min`, `x_max`, `pieces`
+  ([{`id`, `toy`, `x`}]), `pack` (the body toys strapped on), `owned` (the
+  count of each toy: the wallet's Toys shelves, §10.7), `body` (the body toys on Boop now: `balloons` `"lift"`
+  or `""`, `rocket` `""`, `"ready"` or `"burn"`, `popped` and `burns`: counts
+  that go up at each pop and each burn, for the sounds), `spent` (the ids of
+  the springs that fired in this run, for the dark deck).
+- A spring is a flat `pad` row with `params.kick` (m/s): it kicks Boop along
+  its face normal (straight up) at that speed, or faster when he comes in
+  fast, up to the pad limit. Two rubber `plank` rows (`range.ramp` m long)
+  go from the floor to the two ends of the plate. On the Range a spring fires
+  one time in each run. After it fires, it is `spent` until the next launch or
+  `range_again`. In the room a spring fires each time.
+- A body toy goes on Boop at the launch and comes off at the run's end. The
+  balloons carry his weight and pull his climb speed to `body.rise` m/s for
+  `body.secs` s, then they pop. The rocket's burn pushes him along his body
+  (pelvis to head) at `body.accel` m/s² for `body.secs` s.
+
+| `cmd` | Arguments | Effect |
+|---|---|---|
+| `toy_place` | `toy`, `x` (rig x) | Only in `room`. The toy goes on the stage's course when it fits (§ above). The stage's space is built again with it. `result` `{"piece": {id, toy, x}}`. Error `range` when it does not fit, no spot or no toy is left. |
+| `toy_move` | `id`, `x` | Only in `room`. Moves a placed toy when it fits there. |
+| `toy_take` | `id` | Only in `room`. The toy goes back to the box. |
+| `toy_pack` | `toy`, `on` (bool) | Only in `room`. Puts a body toy in the pack for the next runs, or takes it out. With the Range off: the toy goes on Boop at once, or comes off (§11.5). |
+| `toy_fire` | none | In `flight` (or with the Range off): starts the burn of a strapped rocket, once for each strap. `result` `{"fired": bool}`. |
+
+The build of each stage stays for `range_again` and for each return to the
+stage. The same build and the same pull give the same run.
+
+The course `greenhouse` (`range_level` with `course: "greenhouse"`) is the
+stage that needs a build. A low roof over the launch keeps each pull flat. The
+glass roof (the `barrier` `glass`, 1100 N) is above the far half of the lane.
+It opens after 3 stages. The wallet's kit and pay apply, as on the other long
+courses. 2 toy spots.
+
+The toys are for sale on the Toys shelves of the Shop (`SCENE.range.wallet.toys`,
+`range_buy` with a toy key). A new save owns the free set: one fan, one bounce
+pad, one mattress and one spring. The wallet's save keeps `progress.toys`
+(`{"<toy>": level}`, levels over 0 only). A restore keeps the larger level of
+each toy. When the owned count of a toy goes down, the newest placed toys of
+that kind go back to the box, and a body toy with none owned leaves the pack.
+
+The same toys go in the play room through the room builder (§11.5): a
+`place_piece` with `toy` in place of `kind`. One inventory: the owned count of
+a toy is the limit on each stage and in the room.
 
 ## 11. Additions for the room builder (additive, version 1)
 
@@ -1255,7 +1319,7 @@ prop is party `a`. The piece is party `b`: `0x10000000 | (256 + id)`.
 | `cmd` | Arguments | Effect |
 |---|---|---|
 | `set_room` | `width`, `height` (m) | Sets the live room, from the start room to `max_width` x `max_height`. Boop and the props move inside the new box. Returns `result` = `SCENE.room`. Out of range: `error: "range"`. |
-| `place_piece` | `kind`, `pos` (`[x, y]`), `angle` (rad), `length` (m), optional `size` and `power` | Adds a piece. The server holds the centre inside the live room and the length in its range. Returns `result: {id}` and a `TOOL` event (`a` = 256 + the kind's index in `kinds`, `b` = 1). At `max_pieces`: `error: "range"`, `result: {reason: "max_pieces"}`. |
+| `place_piece` | `kind`, `pos` (`[x, y]`), `angle` (rad), `length` (m), optional `size` and `power`. A toy: `toy` and `pos` | Adds a piece. The server holds the centre inside the live room and the length in its range. Returns `result: {id}` and a `TOOL` event (`a` = 256 + the kind's index in `kinds`, `b` = 1). At `max_pieces`: `error: "range"`, `result: {reason: "max_pieces"}`. With `toy` (§11.5): the toy stands on the floor at `pos[0]`. When the room holds the owned count of it: `error: "range"`, `result: {reason: "no_toys"}`. |
 | `move_piece` | `id`, and any of `pos`, `angle`, `length`, `size`, `power` | Moves or changes a piece. What it does not name stays. It lets go of what its spikes hold. The client sends it a few times a second while the player drags a piece, so Boop feels the piece move. |
 | `remove_piece` | `id` | Removes a piece. A `TOOL` event with `b` = 2. |
 | `clear_pieces` | none | Removes all pieces. `result: {removed}`. |
@@ -1280,3 +1344,25 @@ The server holds `size` and `power` inside `SCENE.room.tune` (safety limits of
 the stand-in, not felt caps: docs/MVP.md). A value that is not a positive
 number gives `error: "range"`. A stage piece of the Range has neither: the
 Range does not change.
+
+### 11.5 The toys of the toy box in the room
+
+A toy of the toy box (§10.8) in the room is a room piece with `params.toy`
+(the toy's key): the fan is a room `fan` (its jet), the bounce pad is a room
+`pad` that throws along its face, the mattress is a `foam` piece (a core under
+a soft shell of `params.soft` m). Each toy is the Range toy at `room_scale`. It
+stands on the floor, inside the room. A pad throws toward the middle of the
+room (`params.side`: 1 to +x, -1 to -x).
+
+- `move_piece` on a toy reads `pos[0]` only: the toy stays on the floor with
+  its shape.
+- `restore_build` stands each saved toy (an item with `params.toy`) on the
+  floor again, up to the owned count.
+- `SCENE.room.toys`: `owned` (the count of each toy, the same as
+  `SCENE.range.toybox.owned`) and `used` (the toys in the room, by key).
+  `SCENE.room.kinds` lists `foam` while a mattress stands in the room.
+  `SCENE.room.toys.body`: the body toys on Boop in the room (the same fields
+  as `SCENE.range.toybox.body`). It is empty while the Range is on.
+- The spring is a flat room `pad` with `params.kick` (m/s).
+- The balloons and the rocket: `toy_pack` and `toy_fire` (§10.8) with the
+  Range off. The balloons lift him at once. The rocket waits for `toy_fire`.

@@ -141,12 +141,31 @@ class RangeSpace(PieceSpace):
             self.width_max = float(width_max)
         super().__init__(*args, **kwargs)
         self.kick_total = np.zeros(3)
+        # A toy spring (server/toybox.py) fires once in each run: after its kick it is a plain plate
+        # until the next launch. Under a low ceiling a spring that fired each touch threw Boop up
+        # and down between them until the run's time ran out.
+        self.spent: set[int] = set()  # the pids of the springs that fired in this run
+        self.spent_new = False  # the set changed (the scene shows it)
 
     def _pad_kick(self, tb: Any, body: Any, asset: Any, *args: Any) -> None:
+        pc = args[0]
+        spring = bool(pc.params) and pc.params.get("toy") == "spring"
+        if spring and pc.pid in self.spent:
+            return
         before = asset.Wm_norm_T[-1] @ body.vel
         super()._pad_kick(tb, body, asset, *args)
+        dv = (asset.Wm_norm_T[-1] @ body.vel - before).astype(np.float64)
         if body.body_id == 0:
-            self.kick_total += (asset.Wm_norm_T[-1] @ body.vel - before).astype(np.float64)
+            self.kick_total += dv
+        if spring and float(np.abs(dv).max()) > 1e-6:
+            self.spent.add(pc.pid)
+            self.spent_new = True
+
+    def reset_state(self) -> None:
+        super().reset_state()
+        if self.spent:
+            self.spent.clear()
+            self.spent_new = True
 
 
 class RangeRig:
@@ -477,83 +496,91 @@ class RangeRig:
         """The soft shell of each foam piece (the shared engine holds its rigid core)."""
         if not self._foam or self.space is None:
             return 0
-        pos = body.pos
-        vel = body.vel
-        mass = asset.vert_mass
-        px = pos[:, 0]
-        xlo = float(px.min())
-        xhi = float(px.max())
-        ylo: float | None = None
-        yhi = 0.0
-        pairs = 0
-        for pid in self._foam:
-            pc = self.space.pieces.get(pid)
-            if pc is None or not pc.on:
-                continue
-            soft = float((pc.params or {}).get("soft", FOAM_SOFT_M))
-            reach = pc.r + soft
-            ex = abs(pc.ux) * pc.hl + reach
-            if xhi < pc.x - ex or xlo > pc.x + ex:
-                continue
-            ey = abs(pc.uy) * pc.hl + reach
-            if ylo is None:
-                py = pos[:, 1]
-                ylo = float(py.min())
-                yhi = float(py.max())
-            if yhi < pc.y - ey - 1e-3 or ylo > pc.y + ey + 1e-3:
-                continue  # no vertex passes the filter below (1 mm for float32 rounding)
-            cand = np.nonzero((np.abs(px - pc.x) < ex) & (np.abs(pos[:, 1] - pc.y) < ey))[0]
-            if len(cand) == 0:
-                continue
-            p = pos[cand, :2].astype(np.float64)
-            rx = p[:, 0] - pc.x
-            ry = p[:, 1] - pc.y
-            t = np.clip(rx * pc.ux + ry * pc.uy, -pc.hl, pc.hl)
-            dx = rx - t * pc.ux
-            dy = ry - t * pc.uy
-            dist = np.sqrt(dx * dx + dy * dy)
-            inside = (dist < reach) & (dist > 1e-6)
-            if not np.any(inside):
-                continue
-            idx = cand[inside]
-            dist = dist[inside]
-            nxv = dx[inside] / dist
-            nyv = dy[inside] / dist
-            v2 = vel[idx, :2].astype(np.float64)
-            vn = v2[:, 0] * nxv + v2[:, 1] * nyv  # < 0: moving in
-            depth = reach - dist
-            dvn = np.maximum(0.0, FOAM_K * depth - FOAM_C * vn) * dt
-            vel[idx, 0] += (dvn * nxv).astype(vel.dtype)
-            vel[idx, 1] += (dvn * nyv).astype(vel.dtype)
-            keep = 1.0 - (1.0 - FOAM_SLIP_KEEP) * min(1.0, dt * 300.0)
-            vn2 = vel[idx, 0].astype(np.float64) * nxv + vel[idx, 1].astype(np.float64) * nyv
-            vel[idx, 0] = (vn2 * nxv + (vel[idx, 0] - vn2 * nxv) * keep).astype(vel.dtype)
-            vel[idx, 1] = (vn2 * nyv + (vel[idx, 1] - vn2 * nyv) * keep).astype(vel.dtype)
-            vel[idx, 2] *= np.float32(keep)
-            pairs += len(idx)
-            imp = mass[idx].astype(np.float64) * dvn
-            total = float(imp.sum())
-            if total <= 1e-6:
-                continue
-            w = imp / total
-            point = np.array([float((pos[idx, 0] * w).sum()), float((pos[idx, 1] * w).sum()), float((pos[idx, 2] * w).sum())])
-            normal = np.array([float((nxv * w).sum()), float((nyv * w).sum()), 0.0])
-            nn = float(np.linalg.norm(normal))
-            normal = normal / nn if nn > 1e-9 else np.array([pc.nx, pc.ny, 0.0])
-            v_close = float((np.maximum(0.0, -vn) * w).sum())
-            tb._add_impact(
-                impact_acc,
-                (0x30000000) | ((body.body_id & 0xFFFF) << 16) | (body.piece_id & 0xFFFF),
-                plane_party(PIECE_PLANE_BASE + pid),
-                body.body_id,
-                total,
-                point.astype(np.float32),
-                normal.astype(np.float32),
-                v_close,
-                False,
-                peak_force=total / dt,
-            )
-        return pairs
+        return foam_shell(tb, body, asset, dt, impact_acc, self.space, self._foam)
+
+
+def foam_shell(tb: Any, body: Any, asset: Any, dt: float, impact_acc: Any, space: Any, foam: list[int]) -> int:
+    """The soft shell of each foam piece ``foam`` (ids in ``space``) on one body, for one substep.
+
+    The shared engine holds the rigid core. The Range's stage foam and the room's mattress use it.
+    """
+    pos = body.pos
+    vel = body.vel
+    mass = asset.vert_mass
+    px = pos[:, 0]
+    xlo = float(px.min())
+    xhi = float(px.max())
+    ylo: float | None = None
+    yhi = 0.0
+    pairs = 0
+    for pid in foam:
+        pc = space.pieces.get(pid)
+        if pc is None or not pc.on:
+            continue
+        soft = float((pc.params or {}).get("soft", FOAM_SOFT_M))
+        reach = pc.r + soft
+        ex = abs(pc.ux) * pc.hl + reach
+        if xhi < pc.x - ex or xlo > pc.x + ex:
+            continue
+        ey = abs(pc.uy) * pc.hl + reach
+        if ylo is None:
+            py = pos[:, 1]
+            ylo = float(py.min())
+            yhi = float(py.max())
+        if yhi < pc.y - ey - 1e-3 or ylo > pc.y + ey + 1e-3:
+            continue  # no vertex passes the filter below (1 mm for float32 rounding)
+        cand = np.nonzero((np.abs(px - pc.x) < ex) & (np.abs(pos[:, 1] - pc.y) < ey))[0]
+        if len(cand) == 0:
+            continue
+        p = pos[cand, :2].astype(np.float64)
+        rx = p[:, 0] - pc.x
+        ry = p[:, 1] - pc.y
+        t = np.clip(rx * pc.ux + ry * pc.uy, -pc.hl, pc.hl)
+        dx = rx - t * pc.ux
+        dy = ry - t * pc.uy
+        dist = np.sqrt(dx * dx + dy * dy)
+        inside = (dist < reach) & (dist > 1e-6)
+        if not np.any(inside):
+            continue
+        idx = cand[inside]
+        dist = dist[inside]
+        nxv = dx[inside] / dist
+        nyv = dy[inside] / dist
+        v2 = vel[idx, :2].astype(np.float64)
+        vn = v2[:, 0] * nxv + v2[:, 1] * nyv  # < 0: moving in
+        depth = reach - dist
+        dvn = np.maximum(0.0, FOAM_K * depth - FOAM_C * vn) * dt
+        vel[idx, 0] += (dvn * nxv).astype(vel.dtype)
+        vel[idx, 1] += (dvn * nyv).astype(vel.dtype)
+        keep = 1.0 - (1.0 - FOAM_SLIP_KEEP) * min(1.0, dt * 300.0)
+        vn2 = vel[idx, 0].astype(np.float64) * nxv + vel[idx, 1].astype(np.float64) * nyv
+        vel[idx, 0] = (vn2 * nxv + (vel[idx, 0] - vn2 * nxv) * keep).astype(vel.dtype)
+        vel[idx, 1] = (vn2 * nyv + (vel[idx, 1] - vn2 * nyv) * keep).astype(vel.dtype)
+        vel[idx, 2] *= np.float32(keep)
+        pairs += len(idx)
+        imp = mass[idx].astype(np.float64) * dvn
+        total = float(imp.sum())
+        if total <= 1e-6:
+            continue
+        w = imp / total
+        point = np.array([float((pos[idx, 0] * w).sum()), float((pos[idx, 1] * w).sum()), float((pos[idx, 2] * w).sum())])
+        normal = np.array([float((nxv * w).sum()), float((nyv * w).sum()), 0.0])
+        nn = float(np.linalg.norm(normal))
+        normal = normal / nn if nn > 1e-9 else np.array([pc.nx, pc.ny, 0.0])
+        v_close = float((np.maximum(0.0, -vn) * w).sum())
+        tb._add_impact(
+            impact_acc,
+            (0x30000000) | ((body.body_id & 0xFFFF) << 16) | (body.piece_id & 0xFFFF),
+            plane_party(PIECE_PLANE_BASE + pid),
+            body.body_id,
+            total,
+            point.astype(np.float32),
+            normal.astype(np.float32),
+            v_close,
+            False,
+            peak_force=total / dt,
+        )
+    return pairs
 
 
 def rows_json(rows: list[dict[str, Any]], *, length_max: float | None = None) -> list[dict[str, Any]]:

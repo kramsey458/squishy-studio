@@ -45,6 +45,9 @@ import { createAimGauge } from "./range_gauge.js";
 import { createShop, shopModel } from "./range_shop.js";
 import { createGoals, goalsModel, medalArt, newMedals } from "./range_goals.js";
 import { RANGE_CSS, dressRangeUi } from "./range_look/ui.js";
+import { ToyBox } from "./toybox.js";
+import { ToyboxView } from "./toybox_view.js";
+import { BodyToysView } from "./body_toys_view.js";
 import {
   BoopTrack,
   FOLLOW,
@@ -165,6 +168,23 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const replay = new RangeReplay(); // KeyV deterministic half-speed still-camera replay
   const sound = new RangeSound(audio);
   const contactGate = new RangeContactGate(); // Boop's contact sounds on the Range (RANGE_SOUND)
+  // The toy box: the Build step at the launcher (client/src/toybox.js, server/toybox.py)
+  const toyView = new ToyboxView(view);
+  const toys = new ToyBox({
+    send: (c) => send(c),
+    world: (ev) => pointerWorld(ev),
+    rigX: () => s.rigX,
+    rigY: () => rigY(),
+    view: toyView,
+    sound: (kind) => sound.toy(kind),
+    // A toy that he owns none of: its shelf in the Shop (client/src/range_shop.js)
+    openShop: (key) => {
+      drawer.hidden = true;
+      shop.open(key);
+    },
+  });
+  // The balloons and the rocket on Boop (client/src/body_toys_view.js), from the view's part centres
+  const bodyToys = new BodyToysView(view.group, 1);
   const runEndListeners = new Set();
 
   const s = {
@@ -794,6 +814,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (!hello?.range) return;
     s.hello = hello.range;
     view.configure(hello);
+    toys.setHello(hello.range.toybox);
     s.framesKey = "";
     // The save of this browser, once per page load (a reconnect keeps the server's wallet)
     if (!s.restoreChecked) {
@@ -964,6 +985,17 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       view.setGear(gearLevels());
       view.setLauncherTiers(launcherLevels());
     }
+    toys.sync(s.on ? r.toybox : null, s.on ? s.phase : "off");
+    // Before the pull, the toys in the pack already show on him (the run straps them at the launch)
+    const worn = s.on ? { ...(r.toybox?.body || {}) } : null;
+    if (worn && s.phase === "room") {
+      const pack = r.toybox?.pack || [];
+      worn.balloons = pack.includes("balloons") ? "lift" : "";
+      worn.rocket = pack.includes("rocket") ? "ready" : "";
+    }
+    const tev = bodyToys.setState(worn);
+    if (tev.pop) sound.toy("pop");
+    if (tev.burn) sound.toy("burn");
     if (s.phase === "flight" && prevPhase !== "flight") {
       s.apex = null;
       replay.beginRun();
@@ -1698,6 +1730,15 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     return pressAims(frameAt(fr, u, v), [[c[0], c[1]], [lp[0], lp[1] + 0.3]], fr, r.width);
   }
 
+  /** The world point (x, y on the lane's plane) under the pointer, in the view the player sees. */
+  function pointerWorld(ev) {
+    const f = frames();
+    if (!f) return null;
+    const fr = s.intro ? homeNow(f) : plan.frame || homeNow(f);
+    const r = canvas.getBoundingClientRect();
+    return frameAt(fr, (ev.clientX - r.left) / Math.max(1, r.width), (ev.clientY - r.top) / Math.max(1, r.height));
+  }
+
   function setCursor(c) {
     if (canvas.style.cursor !== c) canvas.style.cursor = c;
   }
@@ -1705,6 +1746,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   /** The cursor says what a press does: grab Boop (aim), or move the view (pan). */
   function hoverCursor(ev) {
     if ((s.phase !== "room" && s.phase !== "tally") || s.intro) return setCursor("");
+    const toyCur = s.phase === "room" ? toys.cursor(ev) : "";
+    if (toyCur && (toys.held || !pressOnLauncher(ev))) return setCursor(toyCur);
     setCursor(s.phase === "room" && pressOnLauncher(ev) ? "grab" : "all-scroll");
   }
 
@@ -1725,14 +1768,25 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (!drawer.hidden) drawer.hidden = true;
       lookUi.closePanels();
       if (ev.button === 2) {
+        if (!s.aim && s.phase === "room" && toys.onDown(ev)) {
+          hoverCursor(ev);
+          return;
+        }
         cancelAim();
         return;
       }
       if (ev.button !== 0) return;
+      // The toy box first: a held toy goes down where the player clicks, a placed toy is grabbed.
+      // A press on Boop or the launcher still aims when no toy is held
+      if (s.phase === "room" && !s.intro && !s.aim && !s.pan && !toys.held && !pressOnLauncher(ev) && toys.onDown(ev)) {
+        capture(ev.pointerId);
+        hoverCursor(ev);
+        return;
+      }
       // The stage intro: a press skips it. On Boop or the launcher it aims at once (the drag is
       // relative: the cut to the launcher view under the pointer does not move the aim), and the
       // view comes back to him; in open space it pans
-      const aims = s.phase === "room" && pressOnLauncher(ev);
+      const aims = s.phase === "room" && !toys.held && pressOnLauncher(ev);
       if (s.intro) skipIntro();
       if (s.phase === "room" && !s.aim && !s.pan && aims) {
         plan.goHome();
@@ -1763,6 +1817,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
           return;
         }
         aimUpdate(ev);
+      } else if (toys.held && toys.onMove(ev)) {
+        ev.stopPropagation();
+        hoverCursor(ev);
       } else if (s.pan && ev.pointerId === s.pan.id) {
         ev.stopPropagation();
         // The view pans once the pointer has moved PLAN.dragPx (a click in open space does nothing),
@@ -1777,6 +1834,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         p.y = ev.clientY;
       } else if (onCanvas(ev)) {
         ev.stopPropagation();
+        if (toys.held) toys.onMove(ev);
         hoverCursor(ev);
       }
     },
@@ -1784,6 +1842,16 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   );
   const up = (ev) => {
     if (!s.on) return;
+    if (toys.held && toys.onUp(ev)) {
+      ev.stopPropagation();
+      try {
+        canvas.releasePointerCapture?.(ev.pointerId);
+      } catch {
+        // not captured
+      }
+      hoverCursor(ev);
+      return;
+    }
     if (s.aim && ev.pointerId === s.aim.id) {
       ev.stopPropagation();
       const a = s.aim;
@@ -1800,6 +1868,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       } catch {
         // not captured
       }
+      // A click with a toy from the tray: the toy goes down there (a drag panned the view)
+      if (!s.pan.moved && ev.type === "pointerup" && s.phase === "room" && toys.held) toys.clickPlace(ev);
       s.pan = null;
       hoverCursor(ev);
       return;
@@ -1884,7 +1954,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         return;
       }
       const pan = Boolean(PAN_KEYS[code]) && (s.phase === "room" || s.phase === "tally") && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
-      const mine = pan || ["Space", "Enter", "KeyR", "KeyV", "Tab", "Digit1", "Digit2", "Escape"].includes(code);
+      const fireKey = code === "KeyF" && s.phase === "flight" && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
+      const mine = pan || fireKey || ["Space", "Enter", "KeyR", "KeyV", "Tab", "Digit1", "Digit2", "Escape"].includes(code);
       if (!mine) return;
       ev.preventDefault();
       ev.stopPropagation();
@@ -1902,6 +1973,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       }
       if (code === "Escape") {
         if (replay.active) stopReplay(true);
+        else if (toys.held) toys.cancel();
         else if (s.aim) cancelAim();
         else drawer.hidden = true;
         lookUi.closePanels();
@@ -1928,6 +2000,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       }
       if (s.phase === "room" && code === "Space") {
         plan.goHome();
+        return;
+      }
+      if (fireKey) {
+        // The rocket on his back burns (once for each strap; the server says no with no rocket)
+        send({ cmd: "toy_fire" });
         return;
       }
       if (s.phase === "flight" && code === "Space") {
@@ -2046,6 +2123,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (s.phase === "room") view.setSeatSync(seatSyncNow(nowMs));
     const pos = state.interpPos && state.nVerts > 0 ? state.interpPos : null;
     view.setFrame(cam.cx, cam.w, cam.h, FOV);
+    toys.setShown(s.phase === "room" && !s.intro && !s.overview && !s.aim && !shop.isOpen);
+    toyView.update(dt);
+    bodyToys.update(dt, s.on && pos ? (i) => view.partCentre(i) : null);
     view.update(dt, pos, s.com, true, cam.cx, {
       vel: s.vel,
       hold: s.hold,
@@ -2263,6 +2343,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     getState() {
       const now = performance.now();
       return {
+        toybox: toys.state(),
+        bodyToys: bodyToys.stats(),
+        rigX: s.rigX,
+        rigY: rigY(),
         on: s.on,
         phase: s.phase,
         level: s.level,

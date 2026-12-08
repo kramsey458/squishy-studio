@@ -72,7 +72,7 @@ function makeStreakTexture() {
   return new THREE.CanvasTexture(c);
 }
 
-function makeRibbonTexture() {
+export function makeRibbonTexture() {
   const c = makeCanvas(64, 256);
   const g = c.getContext("2d");
   g.clearRect(0, 0, 64, 256);
@@ -160,7 +160,7 @@ function makeArchGroup(width, height) {
   return g;
 }
 
-function makeFanGroup(radius, height, ribbonTex) {
+export function makeFanGroup(radius, height, ribbonTex) {
   const g = new THREE.Group();
   // A grate flush with the lane: the fan has no collider (the server's air only), so a body lies on
   // the lane over it. A box 0.22 m tall across the lane hid a limp Boop at 595 m on the Open Field

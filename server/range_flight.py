@@ -440,4 +440,43 @@ LONG_COURSES: dict[str, dict[str, Any]] = {
     },
 }
 
-COURSE_ORDER: tuple[str, ...] = ("viaduct", "field")
+# The Greenhouse (the toy box, part 4: docs/worklog/toybox.md): a stage that needs a build. A low
+# concrete roof over the launcher keeps each pull flat (no pull goes over 3.2 m), and the goal is the
+# glass roof of a greenhouse 5.4 m up beyond the roof's end: no pull alone touches it. A spring under
+# the glass kicks Boop up through it. A spring under the roof, a fan, a pad or a mattress fail.
+# It is a stage of the track's economy (the progression, 2026-12-08): the player's own kit, the pay
+# of a stage, and it opens with the clear of stage 3 (the stage after the Open Field opens, so each
+# clear names one new course). The free set of the Toys shelf has a spring: it needs no buy.
+# Proof: tests/server/toybox_greenhouse_proof.py (the kits from the stage's own to the top kit).
+GREENHOUSE_ROOF_Y_M = 3.2
+GREENHOUSE_GLASS_Y_M = 5.4
+GREENHOUSE_NEED_N = 1100.0
+LONG_COURSES["greenhouse"] = {
+    "key": "greenhouse",
+    "name": "Greenhouse",
+    "goal_text": "Break the glass roof from below with a toy. Land whole.",
+    "mode": "stage",
+    "size": [23.0, 9.0],
+    "launch": [0.0, 0.0],
+    "free_kit": False,
+    "no_pay": False,
+    "endless": False,
+    "course_map": False,
+    "opens_after": 3,
+    "default_launcher": "sling",
+    "pieces": [
+        seg("plank", (-2.0, GREENHOUSE_ROOF_Y_M), (9.5, GREENHOUSE_ROOF_Y_M), key="roof", mat="concrete", w=0.3, side=1),
+        seg("barrier", (11.5, GREENHOUSE_GLASS_Y_M), (19.0, GREENHOUSE_GLASS_Y_M), key="glass", need_n=GREENHOUSE_NEED_N, mat="glass"),
+        seg("plank", (23.2, 0.0), (23.2, 9.0), key="backstop", mat="concrete", w=0.4, side=-1),
+    ],
+    "objects": [],
+    # The pay ($, dv; first = 5 x rate, as the stages): it lies between stage 3 and stage 4, the
+    # stages round it. The simulated player who also clears it (tests/server/range_economy.py
+    # play(side=True)) keeps each rule of the economy at a rate of 34 only: 32 leaves a dream item
+    # 5 runs away, 36 pays the average player too much (a buy each 1.58 runs).
+    "pay": {"rate": 34.0, "first": 170.0, "repeat": 18.0},
+    # The kit that it was built for (the proof's kit "stage"): the card offers these rows first
+    "tests": {"kit": {"helmet": 1, "kneepads": 1}, "band": ["sling", 15.0, ""]},
+}
+
+COURSE_ORDER: tuple[str, ...] = ("viaduct", "field", "greenhouse")
