@@ -342,4 +342,32 @@ test("ClientState handles epoch mismatch resync-once, undrawn events, TOPO_DIFF 
   assert.equal(f4.alpha, 1.0, "impact snapshot must render at exact contact pose without pre-impact air-gap");
   assert.ok(Math.abs(f4.pos[7] - 0.4) < 1e-5);
   assert.ok(Math.abs(f4.anchors[1] - 0.15) < 1e-5);
+
+  // A light contact (Boop lies or rolls on the floor: an event in most ticks) blends like any
+  // snapshot, so the body moves in each frame of a screen faster than 60 Hz
+  st.applySnapshot(
+    {
+      flags: 0,
+      frame: 16,
+      topo_epoch: 2,
+      last_input_seq: 1,
+      sim_time: 0.2767,
+      server_time: 10.0767,
+      time_scale: 1.0,
+      frame_ms: 4.0,
+      gravity: [0, -9.81, 0],
+      n_verts: 4,
+      substeps: 5,
+      bodies: [],
+      pos: new Float32Array([0, 0, 0, 5, 0, 0, 0, 0.5, 0, 6, 0, 0]),
+      anchors: new Float32Array([0, 0.15, 0]),
+      props: [],
+      markers: [],
+      events: [{ type: 1, body: 0, magnitude: 0.3, param: 0.2, pos: [0, 0, 0], vec: [0, 1, 0] }],
+    },
+    207
+  );
+  const f5 = st.sampleFrame(212);
+  assert.ok(f5.alpha > 0.2 && f5.alpha < 0.4, `a light contact must blend between ticks (alpha ${f5.alpha})`);
+  assert.ok(Math.abs(f5.pos[7] - (0.4 + 0.1 * f5.alpha)) < 1e-5);
 });

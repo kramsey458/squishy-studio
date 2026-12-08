@@ -152,12 +152,38 @@ async function fetchBytes(url, attempts = 3) {
   }
 }
 
-async function boot() {
-  postProgress(true);
+/** Map `fn` over `items` with at most `limit` calls in flight; the results keep the order of `items`. */
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const lane = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane));
+  return out;
+}
+
+/**
+ * The manifest and the server's files, fetched beside the runtime's download. One file at a time
+ * after the runtime cost about 0.25 s a file on GitHub Pages (5.6 s for 22 small files, 0.4 MB, on a
+ * cold visit): now they come during the runtime's download and start.
+ */
+async function fetchServerFiles() {
   const manifestResp = await nativeFetch(MANIFEST_URL);
   if (!manifestResp.ok) throw new Error(`HTTP ${manifestResp.status} for py/manifest.json`);
   const manifest = await manifestResp.json();
   expectedBytes = RUNTIME_BYTES + manifest.files.reduce((a, f) => a + f.size, 0);
+  const datas = await mapLimit(manifest.files, 8, (f) => fetchBytes(new URL(f.path, PY_ROOT_URL)));
+  return { manifest, datas };
+}
+
+async function boot() {
+  postProgress(true);
+  const serverFiles = fetchServerFiles();
+  serverFiles.catch(() => {}); // a failure is thrown below, where boot waits for the files
 
   const mod = await import(`${PYODIDE_BASE}pyodide.mjs`);
   pyodide = await mod.loadPyodide({ indexURL: PYODIDE_BASE, stdout: () => {}, stderr: (s) => console.warn(s) });
@@ -167,13 +193,12 @@ async function boot() {
 
   stageDetail = "Loading Boop's mesh and the server code";
   postProgress(true);
-  // One file at a time: a few small files, and small static servers like it better.
-  for (const f of manifest.files) {
-    const data = await fetchBytes(new URL(f.path, PY_ROOT_URL));
+  const { manifest, datas } = await serverFiles;
+  manifest.files.forEach((f, i) => {
     const full = `${FS_ROOT}/${f.path}`;
     pyodide.FS.mkdirTree(full.slice(0, full.lastIndexOf("/")));
-    pyodide.FS.writeFile(full, data);
-  }
+    pyodide.FS.writeFile(full, datas[i]);
+  });
   countingFetch = false;
 
   // Import server/web_entry.py without server/__init__.py: that file imports
