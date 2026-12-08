@@ -49,6 +49,7 @@ import {
 } from "./phong_skin.js";
 import { BODY_FLAG, EVENT_TYPE } from "./protocol.js";
 import { SKIN_WAVES_GLSL, SKIN_WAVES_GLSL_MAX, SkinWaves } from "./skin_waves.js";
+import { warmFrame } from "./shader_warm.js";
 import { PrincipalStrainField } from "./strain_wrinkles.js";
 import { StudioVfx } from "./vfx.js";
 import { ViewFraming } from "./view_framing.js";
@@ -3157,6 +3158,20 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
   }
 
   render() {
+    // When the look comes on (the Range opens), its new shader programs build on the GPU's own
+    // threads first (shader_warm.js): the screen keeps the last frame, and the page does not stop.
+    if (this._warming && this.renderHook === this._warmHook) return;
+    this._warming = null;
+    if (this.renderHook !== this._warmHook) {
+      const hook = (this._warmHook = this.renderHook);
+      const wait = hook ? warmFrame(this.renderer, () => hook(this.renderer, this.scene, this.camera)) : null;
+      if (wait) {
+        const w = (this._warming = wait.then(() => {
+          if (this._warming === w) this._warming = null;
+        }));
+        return;
+      }
+    }
     // The Range's look draws the frame through its grade while the Range shows (range_look/index.js)
     if (this.renderHook) this.renderHook(this.renderer, this.scene, this.camera);
     else this.renderer.render(this.scene, this.camera);

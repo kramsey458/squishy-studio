@@ -247,6 +247,19 @@ export class RangeReplay {
     const rec = this.clip[this.cursor];
     const progress = this.durationS > 1e-6 ? Math.min(1, clampedT / this.durationS) : 1;
 
+    // Boop's vertices and face anchors blend to the next recorded frame by the play time: at half
+    // speed each recorded pose held for 2 or more frames of a fast screen, then jumped. Slabs,
+    // limbs and events stay frame for frame.
+    let pos = rec.pos;
+    let anchors = rec.anchors;
+    const next = this.clip[this.cursor + 1];
+    const span = next ? next.relT - rec.relT : 0;
+    const w = span > 1e-6 ? Math.min(1, Math.max(0, (clampedT - rec.relT) / span)) : 0;
+    if (w > 0 && next.pos.length === rec.pos.length) {
+      pos = this._blend("pos", rec.pos, next.pos, w);
+      if (next.anchors.length === rec.anchors.length) anchors = this._blend("anchors", rec.anchors, next.anchors, w);
+    }
+
     return {
       frame: {
         frame: rec.frame,
@@ -254,8 +267,8 @@ export class RangeReplay {
         dtSec: simDt > 0 ? simDt : (1 / 60) * this.rate,
         discontinuity: isFirst,
         bodies: rec.bodies,
-        pos: rec.pos,
-        anchors: rec.anchors,
+        pos,
+        anchors,
         nAnchors: rec.nAnchors,
         props: [],
         markers: [],
@@ -271,6 +284,15 @@ export class RangeReplay {
       progress,
       simDt,
     };
+  }
+
+  /** ``a`` + (``b`` - ``a``) * ``w`` into a buffer kept for ``key`` (no allocation per frame). */
+  _blend(key, a, b, w) {
+    if (!this._scratch) this._scratch = {};
+    let out = this._scratch[key];
+    if (!out || out.length !== a.length) out = this._scratch[key] = new Float32Array(a.length);
+    for (let i = 0; i < a.length; i++) out[i] = a[i] + (b[i] - a[i]) * w;
+    return out;
   }
 
   getState() {

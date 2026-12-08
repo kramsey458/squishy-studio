@@ -29,6 +29,7 @@ import ast
 import hashlib
 import importlib.util
 import json
+import posixpath
 import re
 import shutil
 import sys
@@ -60,6 +61,40 @@ TOUCH_HINT = "One finger: grab and throw. Two fingers: turn the camera, pinch to
 
 class BuildError(RuntimeError):
     pass
+
+
+# The page's module scripts, in the order of index.html (the boot module first).
+MODULE_ENTRIES = ("src/preview_boot.js", "src/main.js")
+# A static import or re-export at the start of a line: `import x from "./a.js"`, `import "./a.js"`,
+# `export { y } from "./a.js"`, an import list over several lines, and the minified form
+# (`import{a as b}from"./c.js"`). A dynamic `import(...)` is not one.
+STATIC_IMPORT_RE = re.compile(r"""^[ \t]*(?:import|export)\s*(?:[\w*{}\s,$]*?\s*from\s*)?["']([^"']+)["']""", re.M)
+
+
+def module_graph(entries: tuple[str, ...] = MODULE_ENTRIES) -> list[str]:
+    """The JS modules that the page imports statically (paths relative to client/, in the order
+    found from the entries). index.html lists them as modulepreload links: the browser then fetches
+    all of them at once, and not one import level after the next (71 files, about 12 levels: 2.2 s
+    on a cold visit of GitHub Pages before the worker could start)."""
+    seen: set[str] = set()
+    order: list[str] = []
+    queue = list(entries)
+    while queue:
+        rel = queue.pop(0)
+        if rel in seen:
+            continue
+        path = CLIENT_DIR / rel
+        if not path.is_file():
+            raise BuildError(f"module not found: client/{rel}")
+        seen.add(rel)
+        order.append(rel)
+        for spec in STATIC_IMPORT_RE.findall(path.read_text(encoding="utf-8")):
+            if not spec.startswith("."):
+                raise BuildError(f"client/{rel}: an import that is not relative: {spec!r}")
+            dep = posixpath.normpath(posixpath.join(posixpath.dirname(rel), spec))
+            if dep not in seen:
+                queue.append(dep)
+    return order
 
 
 def standin_notice() -> str:
@@ -117,14 +152,16 @@ def server_closure(entry: str = ENTRY_MODULE) -> list[str]:
     return sorted(seen)
 
 
-def make_index_html(source: str, notice: str) -> str:
-    """client/index.html -> preview index.html (three insertions, each checked)."""
+def make_index_html(source: str, notice: str, preloads: list[str] | tuple[str, ...] = ()) -> str:
+    """client/index.html -> preview index.html (three insertions, each checked), with a
+    modulepreload link for each module in ``preloads`` (paths relative to client/)."""
     for needle in (MAIN_SCRIPT_TAG, STYLES_LINK, CONTROLS_HINT_OPEN):
         if source.count(needle) != 1:
             raise BuildError(f"client/index.html: expected exactly one {needle!r}")
+    links = "".join(f'\n    <link rel="modulepreload" href="./{m}" />' for m in preloads)
     html = source.replace(
         STYLES_LINK,
-        STYLES_LINK + '\n    <link rel="stylesheet" href="./preview.css" />',
+        STYLES_LINK + '\n    <link rel="stylesheet" href="./preview.css" />' + links,
     )
     html = html.replace(
         CONTROLS_HINT_OPEN,
@@ -197,7 +234,9 @@ def build(out_dir: Path) -> dict[str, object]:
     for src in _client_files():
         _copy(src, out_dir / src.relative_to(CLIENT_DIR))
     index_src = (CLIENT_DIR / "index.html").read_text(encoding="utf-8")
-    (out_dir / "index.html").write_text(make_index_html(index_src, notice), encoding="utf-8", newline="\n")
+    (out_dir / "index.html").write_text(
+        make_index_html(index_src, notice, module_graph()), encoding="utf-8", newline="\n"
+    )
     for needed in (
         "src/preview_boot.js",
         "src/preview_worker.js",

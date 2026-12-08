@@ -4,6 +4,16 @@
  */
 
 import { PROP_FLAG, SNAP_FLAG, TOPO_FLAG } from "./protocol.js";
+import { classifyImpactStrength } from "./feel_logic.js";
+
+/**
+ * A snapshot with an impact at least this strong (feel_logic.js classifyImpactStrength; the
+ * hit-stop arms from the same strength) shows at once, with no blend from the snapshot before, so
+ * the contact pose lands with the hit's effects. Lighter contacts come in most ticks while Boop
+ * lies, rolls or slides: those snapshots blend, so that the body moves in each frame of a screen
+ * faster than the sim's 60 Hz (on a 164 Hz screen it held for 2 or 3 frames, then jumped).
+ */
+export const IMPACT_SNAP_STRENGTH = 0.5;
 
 /**
  * Compute percentile p in [0, 1] from an array of numbers.
@@ -363,7 +373,12 @@ export class ClientState {
     }
 
     const hasImpactEvent = Boolean(
-      snap.events && snap.events.some((ev) => ev.type === 1 || ev.type === 11)
+      snap.events &&
+        snap.events.some(
+          (ev) =>
+            (ev.type === 1 || ev.type === 11) &&
+            classifyImpactStrength(ev.magnitude, ev.param) >= IMPACT_SNAP_STRENGTH
+        )
     );
     // Copy pos, anchors, and any detached soft-body limb streams out of the WebSocket buffer
     let copiedLimbs = null;
