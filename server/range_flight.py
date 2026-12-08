@@ -365,9 +365,12 @@ LONG_COURSES: dict[str, dict[str, Any]] = {
             seg("plank", (-0.5, 0.0), (-0.5, 4.95), key="pier_post", mat="concrete", w=0.8),
             # Mid-viaduct stone pier right past the 62m updraft fan: you must ride the fan over it!
             seg("plank", (78.0, 0.0), (78.0, 17.5), key="mid_pier", mat="concrete", w=1.4),
-            seg("barrier", (120.0, 0.0), (120.0, 12.2), key="bricks", need_n=1450.0, mat="brick", slab_mass_kg=3.2),
-            seg("plank", (120.0, 12.4), (120.0, 24.0), key="cap", mat="concrete", w=0.3),
-            seg("foam", (119.8, -0.02), (143.5, -0.02), key="catch_pad", soft=0.32, mat="foam"),
+            # Brick wall at 117.0 m (0..16.0 m, 1450 N) under the concrete cap (16.2..27.5 m): clears cleanly on a
+            # wide, hole-free dive window (cannon, sling, Gummy & Rubber 0.75..0.95) with zero floor-splash
+            # dead zone, while no-dive still hits the cap and no-fan hits the pier.
+            seg("barrier", (117.0, 0.0), (117.0, 16.0), key="bricks", need_n=1450.0, mat="brick", slab_mass_kg=3.2),
+            seg("plank", (117.0, 16.2), (117.0, 27.5), key="cap", mat="concrete", w=0.3),
+            seg("foam", (116.8, -0.02), (143.5, -0.02), key="catch_pad", soft=0.32, mat="foam"),
             seg("foam", (144.0, 0.0), (144.0, 18.0), key="foam", soft=0.75, mat="foam"),
             seg("plank", (145.0, 0.0), (145.0, 18.0), key="backstop", mat="concrete", w=0.4, side=-1),
         ],
@@ -376,13 +379,13 @@ LONG_COURSES: dict[str, dict[str, Any]] = {
         ],
         "landmarks": [
             # Tall brick viaduct archway in midground: rolls into the 10 m frame ~30 m before the bricks
-            {"kind": "viaduct_arch", "x": 120.0, "z": -58.0, "width": 16.0, "height": 24.0, "mat": "brick"},
+            {"kind": "viaduct_arch", "x": 117.0, "z": -58.0, "width": 16.0, "height": 24.0, "mat": "brick"},
             {"kind": "fan_beacon", "x": 62.0, "z": -22.0, "height": 18.0},
         ],
         "ground_marks": [
-            {"kind": "dive_chevron", "x": 85.0},
-            {"kind": "dive_chevron", "x": 95.0},
-            {"kind": "dive_chevron", "x": 105.0},
+            {"kind": "dive_chevron", "x": 82.0},
+            {"kind": "dive_chevron", "x": 90.0},
+            {"kind": "dive_chevron", "x": 98.0},
         ],
         "board_every_m": 25.0,
         "pay": {"rate": 0.0, "first": 0.0, "repeat": 0.0},

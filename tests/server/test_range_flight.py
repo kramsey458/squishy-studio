@@ -200,3 +200,14 @@ def test_open_field_hurt_run_ends_at_rest_sets_no_best_and_the_window_follows_in
     last = rw.last_run
     assert last["result"] == "field", last["result"]
     assert abs(rw.field_best_m - float(last["measures"]["distance_m"])) < 2e-3
+
+
+def test_brick_viaduct_full_proof_both_launchers() -> None:
+    """Job 1: Run the Brick Viaduct proof inside pytest for both launchers (cannon & sling) plus Rubber recipe."""
+    import range_flight_proof as rfp  # noqa: E402
+
+    rep = rfp.prove_viaduct_full(fast=True)
+    assert rep["viaduct_cannon"]["ok"], rep["viaduct_cannon"]
+    assert rep["viaduct_sling_long"]["ok"], rep["viaduct_sling_long"]
+    assert rep["viaduct_rubber_recipe"]["ok"], rep["viaduct_rubber_recipe"]
+    assert rep["ok"]
