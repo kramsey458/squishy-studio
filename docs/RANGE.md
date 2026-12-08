@@ -349,11 +349,54 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   free drag. A press aims when it lands within 0.7 m of Boop's centre or of
   the launcher's seat (134 px at 1920 wide, 1.8 times his height), and
   never under 56 px when the view is zoomed out.
+- **The pan left and right** (2026-12-08, the owner: "camera needs to be
+  able to pan left and right in circumstances where its appropriate"). He
+  did not find the pan, or it did nothing when he wanted it: the keys
+  panned only before the aim, nothing panned after the run (where a player
+  looks back at the launcher or on to the goal), at stage 1's start view
+  the left end of the stage already held the view, and nothing on the
+  page said that there was a pan. Now the player pans in each state where
+  he wants to look (client/src/range_pan.js):
+  - before the aim: as above (a drag in open space, the keys, the wheel);
+  - during the aim: A/D, W/S or the arrows. The pull is a drag in page
+    pixels from the press, so a pan does not change the pull or the
+    angle, and the launch is the aim that he holds;
+  - after the run (Boop has stopped and the run card shows): the keys and
+    a drag in open space move a look over the flight camera's last view
+    (`LookPan`), in the same limits and with the same spring. The card
+    keeps its side while he looks;
+  - in flight the camera follows Boop: no pan.
+  A soft tab with a chevron (no text) stands at the left and the right
+  page edge while there is more stage to see that way (more than 1 percent
+  of the view's width). A press and hold pans that way, as a held key.
+  During the aim the tabs show dim and the keys pan. "Back to Boop" in
+  the top band shows while the view is away, before the launch and after
+  the run. It is the one way back (Space too, before the launch: after the
+  run Space is the card's). The pan is the player's hand only: it eases,
+  it never rolls or zooms, and it stays 0.5 m past the stage's ends.
+- **The aim gauge** (2026-12-08, the owner: "add a UI mechanic to indicate
+  the relative angle and power generated for the launch device so its
+  visual"; client/src/range_gauge.js). While he pulls, two marks stand at
+  the launcher, the same size on the page at every zoom (a radius of 0.11
+  of the page's 16:9 height: 119 px at 1080): a dial (an arc from flat to
+  straight up, under flat for the cannon, a tick each 15 deg, the
+  launcher's own aim range solid) with a needle at the aim's angle, and a
+  meter behind Boop (over the hand's path) that fills with the pull. The
+  share under the least pull that fires is shaded, a cap marks the top (a
+  full pull: the launcher's own limit), and the fill warms over the last
+  fifth, as the cannon's coil and the sling's bands do. The last shot's
+  angle and pull stay as a ghost mark on both, in its result's colour,
+  until the stage or the launcher changes. The marks have no numbers: the
+  top band shows the angle and the pull in percent, and the last shot's,
+  small. The gauge reads the aim that the arrow draws and that the server
+  launches: it computes no second value.
 - **Controls:** press on Boop or the launcher, drag, and release to fire
   (the aim above). A press in the stage intro skips it. A right click
-  cancels. Before a launch: drag in open space, the wheel, A/D, W/S or the
-  arrows move the view, and Space or "Back to Boop" brings it back (the
-  planning view above). In the air: hold the left mouse button or Space to
+  cancels. Before a launch: drag in open space, the wheel, A/D, W/S, the
+  arrows or an edge tab move the view, and Space or "Back to Boop" brings
+  it back (the planning view above). During the aim the keys pan. After
+  the run the keys, a drag or an edge tab move the look, and "Back to
+  Boop" brings it back. In the air: hold the left mouse button or Space to
   spread, release to tuck.
   Keys 1 and 2 or a small icon pick the launcher, from stage 3. Four colour
   swatches pick the material, from stage 5. Space, Enter or R is "Again" or

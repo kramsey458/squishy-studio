@@ -8,6 +8,9 @@ Steps, in the order given:
   shots        tests/e2e/range_view_shots.py at 1920x1080, material 2 (rubber)
   pulls        tests/e2e/range_pull_shots.py at 1920x1080 and 1500x1190: the six stages' start views, full pulls with their margins,
                the pointer off the page, the aim at three zoom levels, the release at the widest view
+  pan          tests/e2e/range_pan_shots.py at 1920x1080: the pan left and right before the aim, during it,
+               after the run and in flight, the edge tabs, "Back to Boop", and the aim gauge (out/pan/)
+  panbase      the same with --baseline: the measures only (a page before the pan; out/panbase/)
   seat         tests/e2e/range_seat_proof.py, server target, 1920x1080, the four materials
   seatpreview  the same on the web preview (the owner's page: Pyodide in the page; it loads Pyodide
                from its CDN, as the published page does)
@@ -197,6 +200,10 @@ def main() -> int:
         elif step == "pulls":
             rows = [run("pulls", [PY, str(e2e / "range_pull_shots.py"), "--sizes", "1920x1080,1500x1190",
                                   "--out", str(OUT / "pulls"), "--json", str(OUT / "pulls.json")], 20)]
+        elif step in ("pan", "panbase"):
+            rows = [run(step, [PY, str(e2e / "range_pan_shots.py"), "--size", "1920x1080", "--material", "2",
+                               *(["--baseline"] if step == "panbase" else []),
+                               "--out", str(OUT / step), "--json", str(OUT / f"{step}.json")], 20)]
         elif step == "seat":
             rows = [run("seat", [PY, str(e2e / "range_seat_proof.py"), "--target", "server", "--size", "1920x1080",
                                  "--out", str(OUT / "seat"), "--json", str(OUT / "seat.json")], 45)]

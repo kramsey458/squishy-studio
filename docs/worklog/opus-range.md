@@ -2215,3 +2215,146 @@ Blocked 6 min before job rng-start1 (other sessions' seat-all-1, fly-all1
 and orch-live-i24b), 2 min before rng-start2 (seat-all-2), 6 min before
 rng-seatbase (seat-all-3) and 2 min before rng-start3 (fly-gpu2). Jobs ran
 14.3, 14.5, 1.8 and 2.4 min.
+
+## 25. The pan left and right, and the aim gauge (2026-12-08)
+
+The owner played the live build: "much better but camera needs to be able
+to pan left and right in circumstances where its appropriate", and "add a
+UI mechanic to indicate the relative angle and power generated for the
+launch device so its visual". Job 1 of the orchestrator's order of
+2026-12-08 (job 2, the shop, follows).
+
+### 25.1 Why he did not find the pan
+
+`tests/e2e/range_pan_shots.py --baseline` on main (cee52aa), job
+rng-panbase, 1920x1080, stage 1 with the sling:
+
+- Before the aim the pan worked: D held 1 s moved the view 4.49 m, a
+  300 px drag in open space 1.99 m, and "Back to Boop" came back. But
+  nothing on the page said so (no sign at the edges; only the cursor in
+  open space).
+- During the aim: D held 1 s moved the view 0.00 m (the keys panned only
+  while no aim was live).
+- After the run (Boop at rest, the run card up): A, D and a drag moved
+  the view 0.00 m, and "Back to Boop" did not show. That is where a
+  player looks back at the launcher or on to the goal.
+- At stage 1's start view the left end of the stage already holds the
+  view: A does nothing there, on main and now (now no left tab shows).
+
+### 25.2 The pan (client/src/range_pan.js)
+
+- During the aim the keys pan the planning view (the room's key gate
+  `!s.aim` is gone). The pull is a drag in page pixels from the press, so
+  the pull and the angle do not change, and the launch is the held aim.
+- After the run, `LookPan`: an offset over the flight camera's frame at
+  the first pan (its base). The keys, a drag in open space and the edge
+  tabs move its goal; a critically damped spring (PLAN.omega) moves the
+  offset. Its limits are the planning view's (0.5 m past the stage's
+  ends and top, never under the floor frame). While it is away or on its
+  way, the camera shows base + offset (`cam.cut`); at home the follow goes
+  on from the base with no jump. The run card keeps its side while the
+  look is away (`keepCardClear` waits).
+- In flight the follow camera only: the keys do nothing.
+- The edge tabs: a soft white tab (38 x 84 px, a dark chevron, no text)
+  at each page edge, 62 percent down, while there is more stage that way
+  (`planEdges`, `LookPan.edges`: more than 1 percent of the view's width).
+  A press and hold pans as a held key. During the aim they show dim and
+  take no press.
+- "Back to Boop" shows before the launch and after the run while the view
+  is away. Its Space key shows only before the launch (after the run
+  Space is the card's).
+
+### 25.3 The aim gauge (client/src/range_gauge.js)
+
+- `gaugeGeom` (plain geometry, node tests) and `createAimGauge` (an SVG
+  over the play with no pointer events, and a small box in the top bar).
+- The dial: centre at Boop's seat at rest (`view.seatAt(restAngle, 0)`,
+  it holds while he is drawn back), radius 0.11 of the page's 16:9 height
+  (119 px at 1080, 84 to 132 px), the same at every zoom. An arc from
+  flat (from -30 deg for the cannon) to straight up, the launcher's own
+  range solid, a tick each 15 deg (long at 0, 45 and 90). The needle
+  (0.72 to 1.2 radii) is dark on a light rim: the aim's white arrow runs
+  along it.
+- The meter: 1.1 radii behind Boop (the hand drags down and back, so the
+  meter stands over its path), from 0.08 under the centre to 1.12 over
+  it. A dark track, a light fill that warms from a pull of 0.8 (as the
+  launchers' strain), the share under `pull_min` lighter, a cap at the
+  top (a full pull: the launcher's own limit).
+- The ghost: `s.ghost` (the server's last run: its launch angle and pull)
+  when it is the same launcher, as a notch outside the arc and a notch
+  and a line on the meter, in its result's colour (`view.ghostColour`).
+  The ghost now also clears when the launcher changes.
+- The top bar: "45° · 70%" and "last 35° · 70%" with the result's dot,
+  during the aim only. No numbers over the play.
+- When the player pans the launcher off the page during the aim, the
+  gauge stays whole in the page (46 px from the sides: clear of the
+  tabs; under the top band).
+- It reads `s.aim` (or the test aim): the same angle and pull that the
+  arrow draws and `fire` sends.
+
+### 25.4 The hook lines in range_mode.js
+
+The pan and the gauge live in their own modules. range_mode.js has only
+hooks (another session's branch `fly` edits `renderCard`, `renderDrawer`
+and the loadout; none of them changed here). On the branch after this
+change: the module comment (13 to 20), the imports (39, 40), `look` (195),
+`tabDir` (229, 230), the home button's key and click (288, 289, 291), the
+tabs and the gauge on the page (344 to 348), the follow branch with the
+look (623 to 630), the room's keys during the aim (642 to 644), `panDir`
+(651 to 661), the look's reset at the room and at the flight (787 to 790:
+the ghost clears on a new launcher; 801; 828), `keepCardClear` (993),
+`aimRange` (1238 to 1242, used in `aimUpdate` 1249), the cursor (1324,
+1325), the press and the drag after the run (1359, 1391), the pan keys
+after the run (1484), the per-frame call (1616), `updatePanUi` and
+`lookDrag` (1620 to 1665), and `getState` (1776 to 1778).
+
+### 25.5 The proofs
+
+- `tests/e2e/range_pan_shots.py` (Mac step `pan`; `panbase` runs it with
+  `--baseline`): 1920x1080, rubber, the Room entry. Stage 1 with the
+  sling: before the aim D, A, a 300 px drag, the right tab, "Back to Boop";
+  during the aim (0.8 at 35 deg) D, then the release; after the run a key
+  toward the side with a tab and back, a drag, a tab, "Back to Boop" (its
+  text has no Space then); in flight D (no look); stage 6: the tab at the
+  start view and half way; the gauge: a last shot, Again, then 0.35, 0.7
+  and 1.0 at three angles for the sling (stage 1) and the cannon (stage 3)
+  at the start zoom and the widest. Each pan is sampled: the camera's
+  distance, fov and roll stay, and it moves one way with no turn back.
+- Logic tests (61): the edge tabs on stages 1 and 6, `LookPan` (no input
+  no move, one way while held, no overshoot, the stage's end holds it, a
+  drag keeps the stage under the pointer, back home with no overshoot,
+  the base holds while away), and the gauge (its radius from the page
+  only, the needle at the angle, the meter at the pull, the ghost, the
+  gauge kept in the page, the same angle and pull as `aimFromDrag`).
+
+### 25.6 Results on the M6 (Metal, Apple M6)
+
+- Job rng-pan3 (the final page): the pan shots PASS, 16 checks. Before the
+  aim D 1 s: +4.49 m, A: -4.49 m, a drag: +1.99 m, the right tab: +4.49 m.
+  During the aim D 1 s: +4.49 m with the pull 0.80 and the angle 35.0 deg
+  the same, and the server launched 0.8 at 35 deg. After the run (Boop
+  knocked out near the launcher): D +3.85 m, A back -3.85 m, a drag
+  +1.99 m, the tab +3.85 m, "Back to Boop" home, the card up all the time.
+  Flight: no look. Stage 6: the right tab at the start, both half way
+  (+12.8 m). The gauge: 12 of 12 read the aim; its radius 118.8 px at
+  zooms 1.27, 2.45, 2.54 and 3.28. No turn back, no zoom, no roll in any
+  pan. No console errors. Logic tests on the Mac: pass.
+- Job rng-pan2 (the same page before the Space fix): proof 2 with the
+  camera check, 1280x720 and 1920x1080, three runs: PASS, PASS, PASS (no
+  shake, no roll, the distance the same within each launch, the
+  acceleration 150.7 m/s^2 at most, zero console errors). The pull shots at
+  1920x1080 and 1500x1190: PASS (the aim at three zooms, full pulls, the
+  pointer off the page, the release keeps the zoom).
+- Not run: the seat proof (it fails on main too, 24.5) and the drag proof.
+- I read the pictures of rng-pan2 (pan states, s6 tabs, the 12 gauge
+  pictures as crops at full size) and rng-pan3's top bar after the run.
+  The first gauge (rng-pan1) had a white needle that vanished on the
+  white arrow, a pale fill on a pale track and a grey ghost that hardly
+  showed; it went off the page when the player panned during the aim.
+  The restyle (25.3) fixed each one.
+
+### 25.7 Time on the lab
+
+Blocked 6.1 min before rng-panbase (other sessions' fly-final3 and
+look-h1), 0 before rng-pan1, 7.1 min before rng-pan2 (look-h2) and 3.4
+min before rng-pan3 (look-h3). Jobs ran 0.6, 1.7, 9.1 and 1.6 min.

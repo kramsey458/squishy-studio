@@ -10,11 +10,14 @@
  *   him in the launcher at once (also in the stage intro, which it skips) and brings the view back to
  *   him at the same zoom. A full pull is a drag of 37 percent of the page's 16:9 height (page pixels,
  *   the same at every zoom), and an arrow shows his true first metres. The pointer may leave the page
- *   while the button is down. A right click cancels.
+ *   while the button is down. A right click cancels. The aim gauge (range_gauge.js) shows the angle
+ *   on a dial and the pull on a meter, with the last shot's marks.
  * - The planning view (before a launch): a drag in open space pans, the wheel zooms round the
- *   pointer (during the aim round the launcher), A/D, W/S or the arrows pan, and Space or "Back to
- *   Boop" brings the view back. Only the player moves it (range_logic PlanView). The flight keeps the
- *   width that he chose.
+ *   pointer (during the aim round the launcher), A/D, W/S or the arrows pan (during the aim too),
+ *   and Space or "Back to Boop" brings the view back. Only the player moves it (range_logic
+ *   PlanView). The flight keeps the width that he chose. After the run the keys and a drag pan the
+ *   look (range_pan.js); "Back to Boop" brings it back. A tab at each page edge with more stage to
+ *   see pans that way while it is held.
  * - In the air: hold the left button or Space to spread, let go to tuck.
  * - The run card: one line, the pay with up to two one-click buys, Again (Space or R) or Next
  *   (Space or Enter after a clear).
@@ -33,6 +36,8 @@ import { EVENT_TYPE, SNAP_FLAG } from "./protocol.js";
 import { mountMoneyPill, mountMotes, mountSideLog } from "./range_money.js";
 import { RangeView } from "./range_view.js";
 import { RangeSound } from "./range_sound.js";
+import { LookPan, PAN_TAB, createPanTabs, planEdges } from "./range_pan.js";
+import { createAimGauge } from "./range_gauge.js";
 import {
   BoopTrack,
   FOLLOW,
@@ -187,6 +192,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const camTarget = new ScrollTarget();
   const track = new BoopTrack(); // the flight camera's estimate of Boop's motion (fed with each snapshot)
   const plan = new PlanView(); // the planning view before a launch (only the player moves it)
+  const look = new LookPan(); // the look after the run (range_pan.js; only the player moves it)
   const sound = new RangeSound(audio);
   const contactGate = new RangeContactGate(); // Boop's contact sounds on the Range (RANGE_SOUND)
   const runEndListeners = new Set();
@@ -220,7 +226,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     lastHitAt: null,
     aim: null,
     pan: null, // {id, x0, y0, x, y, moved}: a drag in open space (the planning view)
-    panKeys: new Set(), // the planning view's keys held now
+    panKeys: new Set(), // the pan keys held now (the planning view, and the look after the run)
+    tabDir: 0, // an edge tab held now: -1 left, 1 right (range_pan.js)
     restAngle: 30,
     restAngles: {}, // "level|launcher" -> the last aim there (a stage never takes over another's angle)
     restKey: "",
@@ -278,9 +285,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   launcherGroup.append(slingBtn, cannonBtn);
   // The planning view's way back: shows only while the view is away from Boop
   const homeBtn = btn("", "rg-btn", "btn-range-home");
-  homeBtn.append("Back to Boop", el("kbd", "", "Space"));
+  const homeKbd = el("kbd", "", "Space");
+  homeBtn.append("Back to Boop", homeKbd);
   homeBtn.hidden = true;
-  homeBtn.addEventListener("click", () => plan.goHome());
+  homeBtn.addEventListener("click", () => (s.phase === "tally" ? look.home() : plan.goHome()));
   const matGroup = el("div", "rg-group");
   matGroup.id = "range-materials";
   const matBtns = MATERIALS.map((m) => {
@@ -333,6 +341,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const band = el("div", "rg-band");
   band.hidden = true;
   document.body.append(fade, goalEl, band, enterBtn, strip, drawer, card);
+  // The pan's edge tabs and the aim gauge (range_pan.js, range_gauge.js); the gauge's numbers go in the top bar
+  const tabs = createPanTabs(document, (d) => (s.tabDir = d));
+  const gauge = createAimGauge(document);
+  stageBox.after(gauge.readout);
+  document.body.append(gauge.el, ...tabs.els);
 
   // The money: the pill in the strip, motes from Boop to it, the log under it (client/src/range_money.js)
   const pill = mountMoneyPill(strip);
@@ -607,7 +620,14 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const e = track.frame(dt, s.com, air);
       const g = track.gScreen;
       const t = camTarget.update([e.x, e.y], [e.vx, e.vy], dt, home, f.box, walls, g);
-      cam.step(t, dt, {
+      // After the run the player's own look holds the follow (range_pan.js) until it is back
+      const [lx, ly] = s.phase === "tally" ? panDir() : [0, 0];
+      if (lx || ly) {
+        look.setBase(cam.frame);
+        look.keys(lx, ly, dt, f.box, home.floorCy);
+      }
+      if (look.active) cam.cut(look.step(dt));
+      else cam.step(t, dt, {
         x: e.x,
         y: e.y,
         vx: e.vx,
@@ -619,19 +639,24 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     } else if (s.phase === "room") {
       // The planning view: where the player put it (the play view until they move it)
       plan.setStage(f);
-      if (s.panKeys.size && !s.aim) {
-        let kx = 0;
-        let ky = 0;
-        for (const c of s.panKeys) {
-          kx += PAN_KEYS[c][0];
-          ky += PAN_KEYS[c][1];
-        }
-        plan.keys(Math.sign(kx), Math.sign(ky), dt);
-      }
+      // The keys and the edge tabs pan during the aim too: the pull is a drag on the page, it stays
+      const [kx, ky] = panDir();
+      if (kx || ky) plan.keys(kx, ky, dt);
       cam.cut(plan.step(dt) || homeNow(f));
     } else {
       cam.cut(homeNow(f));
     }
+  }
+
+  /** The pan that the player holds now (the keys and an edge tab): [kx, ky], each -1, 0 or 1 (1: right, up). */
+  function panDir() {
+    let kx = s.tabDir;
+    let ky = 0;
+    for (const c of s.panKeys) {
+      kx += PAN_KEYS[c][0];
+      ky += PAN_KEYS[c][1];
+    }
+    return [Math.sign(kx), Math.sign(ky)];
   }
 
   /** The sign of the next goal at the edge of the view (in the room and in flight; hidden when it shows). */
@@ -759,6 +784,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       s.restAngle = restAngleFor(s.restAngles, s.level, s.launcher);
       view.setRestAngle(s.restAngle);
       restChanged = true;
+      if (s.ghost && s.ghost.launcher !== s.launcher) {
+        s.ghost = null; // the last shot's ghost is the launcher's own (range_gauge.js)
+        view.setGhost(null);
+      }
     }
     if (s.phase === "room" && prevPhase !== "room") {
       // Again, a new stage, or the Range on: a fresh rig and the gear of the kit now. The camera cuts
@@ -769,6 +798,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         s.cutFade = { t0: performance.now() };
       }
       plan.clear();
+      look.reset();
       s.testAim = null;
       view.seatNow(true);
       view.resetRun();
@@ -795,6 +825,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       view.setLauncherTiers(launcherLevels());
     }
     if (s.phase === "flight" && prevPhase !== "flight") {
+      look.reset();
       view.setGhost(null);
       view.clearLoads();
       s.launchedAt = performance.now();
@@ -959,7 +990,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
    * while it shows.
    */
   function keepCardClear() {
-    if (card.hidden) return;
+    if (card.hidden || look.active) return; // while the player looks away the card holds its side
     const W = window.innerWidth;
     const cw = Math.min(340, W - 32);
     const dc = drawnCom();
@@ -1204,15 +1235,18 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     };
   }
 
+  /** The launcher's own aim range (deg): the sling lobs from 0 to 85, the cannon fires from -30 to 45. */
+  function aimRange() {
+    return s.hello?.angle_deg_by_launcher?.[s.launcher] || s.hello?.angle_deg || [-30, 85];
+  }
+
   function aimUpdate(ev) {
     const f = frames();
     if (!f || !s.aim) return;
     // The drag in CSS px (y up): a full pull is the same drag on the page at every zoom
     const dx = ev.clientX - s.aim.x0;
     const dy = -(ev.clientY - s.aim.y0);
-    // Each launcher's own aim range (the sling lobs from 0 to 85 deg, the cannon fires from -30 to 45)
-    const rng = s.hello?.angle_deg_by_launcher?.[s.launcher] || s.hello?.angle_deg || [-30, 85];
-    const a = aimFromDrag(dx, dy, fullDragPx(), rng, Number(s.hello?.pull_min) || 0.08);
+    const a = aimFromDrag(dx, dy, fullDragPx(), aimRange(), Number(s.hello?.pull_min) || 0.08);
     s.aim.pull = a.pull;
     s.aim.angleDeg = a.angleDeg;
     s.aim.ok = a.ok;
@@ -1287,8 +1321,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
 
   /** The cursor says what a press does: grab Boop (aim), or move the view (pan). */
   function hoverCursor(ev) {
-    if (s.phase !== "room" || s.intro) return setCursor("");
-    setCursor(pressOnLauncher(ev) ? "grab" : "all-scroll");
+    if ((s.phase !== "room" && s.phase !== "tally") || s.intro) return setCursor("");
+    setCursor(s.phase === "room" && pressOnLauncher(ev) ? "grab" : "all-scroll");
   }
 
   function capture(id) {
@@ -1322,7 +1356,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         capture(ev.pointerId);
         setCursor("grabbing");
         view.setAim({ pull: 0, angleDeg: s.restAngle, back: false, ok: false, speed: 0 });
-      } else if (s.phase === "room" && !s.aim && !s.pan) {
+      } else if ((s.phase === "room" || s.phase === "tally") && !s.aim && !s.pan) {
         s.pan = { id: ev.pointerId, x0: ev.clientX, y0: ev.clientY, x: ev.clientX, y: ev.clientY, moved: false };
         capture(ev.pointerId);
       } else if (s.phase === "flight") {
@@ -1354,6 +1388,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         if (!p.moved) setCursor("grabbing");
         p.moved = true;
         if (s.phase === "room") plan.drag(ev.clientX - p.x, ev.clientY - p.y, canvas.clientWidth || window.innerWidth);
+        else if (s.phase === "tally") lookDrag(ev.clientX - p.x, ev.clientY - p.y);
         p.x = ev.clientX;
         p.y = ev.clientY;
       } else if (onCanvas(ev)) {
@@ -1446,7 +1481,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     (ev) => {
       if (!s.on || typing(ev.target)) return;
       const code = ev.code;
-      const pan = Boolean(PAN_KEYS[code]) && s.phase === "room" && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
+      const pan = Boolean(PAN_KEYS[code]) && (s.phase === "room" || s.phase === "tally") && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
       const mine = pan || ["Space", "Enter", "KeyR", "Tab", "Digit1", "Digit2", "Escape"].includes(code);
       if (!mine) return;
       ev.preventDefault();
@@ -1556,8 +1591,6 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (!s.on) return;
     trackCom(dt);
     updateCamera(nowMs, Math.min(TRACK.maxDtS, real)); // the camera on real time (a slow page too)
-    const away = s.phase === "room" && !s.intro && !s.overview && plan.away;
-    if (homeBtn.hidden === away) homeBtn.hidden = !away;
     // The aim's arrow keeps its size on the page while the zoom eases (the wheel during the aim)
     const liveAim = s.aim || s.testAim;
     if (!liveAim) view.setAim(null);
@@ -1580,7 +1613,54 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     updateGoalSign();
     keepCardClear();
     scene._applyCamera();
+    updatePanUi();
     if (s.sampling) sample(nowMs);
+  }
+
+  /**
+   * The way back, the edge tabs and the aim gauge, each frame (range_pan.js, range_gauge.js): "Back
+   * to Boop" shows while the view is away from him (before the launch and after the run), a tab at
+   * each side with more stage to see (dim during the aim: the keys pan then), the gauge during the aim.
+   */
+  function updatePanUi() {
+    const f = frames();
+    const [pw, ph] = pageSize();
+    const open = Boolean(f) && !s.intro && !s.overview;
+    const room = open && s.phase === "room";
+    const tally = open && s.phase === "tally";
+    if (tally) look.setBase(cam.frame); // the follow's frame until the player looks away
+    const away = (room && plan.away) || (tally && look.away(f.launcher.w));
+    if (homeBtn.hidden === away) homeBtn.hidden = !away;
+    homeKbd.style.display = room ? "" : "none"; // the page's kbd style beats the hidden attribute
+    const edges = room ? planEdges(plan) : tally ? look.edges(f.box, homeNow(f).floorCy) : { left: false, right: false };
+    tabs.update({ ...edges, hint: Boolean(s.aim) }, PAN_TAB.topFrac * ph);
+    const a = room ? s.aim || s.testAim : null;
+    if (!a) return gauge.update(null);
+    // The dial at Boop's seat at rest (it holds while he is drawn back); the ghost is the launcher's own
+    const [lx, ly] = view._launchWorld();
+    const seat = view.seatAt(s.restAngle, 0);
+    const c = screenOf(lx + seat.x, ly + seat.y);
+    const gh = s.ghost && s.ghost.launcher === s.launcher ? s.ghost : null;
+    gauge.update({
+      cx: c.x,
+      cy: c.y,
+      pageW: pw,
+      pageH: ph,
+      topPx: s.bandH,
+      range: aimRange(),
+      angleDeg: a.angleDeg,
+      pull: a.pull,
+      pullMin: Number(s.hello?.pull_min) || 0.08,
+      ghost: gh ? { angleDeg: gh.angleDeg, pull: gh.pull, colour: `#${view.ghostColour().toString(16).padStart(6, "0")}` } : null,
+    });
+  }
+
+  /** A drag in open space after the run: the look (range_pan.js) keeps the stage under the pointer. */
+  function lookDrag(dx, dy) {
+    const f = frames();
+    if (!f) return;
+    look.setBase(cam.frame);
+    look.drag(dx, dy, canvas.clientWidth || window.innerWidth, f.box, homeNow(f).floorCy);
   }
 
   /** The seat of the current aim and pull (world x, y), as the server will start the launch there. */
@@ -1693,6 +1773,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         frame: { ...cam.frame },
         plan: { away: plan.away, frame: plan.frame ? { ...plan.frame } : null, goal: [plan.gx, plan.gy, plan.gw], zoom: plan.zr ?? s.frames?.start ?? 1 },
         start: s.frames ? { zoom: s.frames.start, goal: s.frames.goal } : null, // the zoom the stage opens at, and its first goal's box
+        look: { active: look.active, base: look.base ? { ...look.base } : null, off: [look.ox, look.oy], goal: [look.gx, look.gy] }, // the look after the run
+        tabs: { ...tabs.shown, held: s.tabDir, home: !homeBtn.hidden }, // the edge tabs shown, the one held, and the way back
+        gauge: gauge.last ? JSON.parse(JSON.stringify(gauge.last)) : null, // the aim gauge shown (CSS px)
         home: s.frames ? homeNow(s.frames) : null, // the play view at the player's zoom
         frames: s.frames ? JSON.parse(JSON.stringify(s.frames)) : null,
         com: s.com.slice(),
