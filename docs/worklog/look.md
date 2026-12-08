@@ -836,13 +836,93 @@ break the game or kill the feel. The rounds ran on the Apple M6, and main's own 
 The picture job has the new mode `limbcheck`. It takes its frames from the page's screencast,
 because a screenshot takes 0.3 s and the tear is faster.
 
+## The interface of the Range (rounds u0 to u5, h5 to h7)
+
+The world looked finished and the interface on it looked like a developer tool. This job gives the
+bar, the Shop, the card, the gauge, the ring on Boop, the edge tabs and "Back to Boop" one family.
+The family is "chalk on ink", from the marks of the world (`MARKS` in `palette.js`): an ink band,
+chalk paper panels, gold for go and money, green for done and worn, red for hurt. The flight pieces
+keep their play colours on the map (blue lift, teal skip, orange bounce). No outside font, picture
+or texture is in it.
+
+### What a player sees now
+
+- **One calm bar.** The band is 52 px. During a run it holds Room, Stages, the name or the
+  distance, the map and "Back to Boop". Before a launch it also holds Shop, the launcher, Loadout
+  and the money. The page's sound, settings and help buttons are three marks at the right end of
+  the same band.
+- **What left the bar.** Power, wings, armor and the four materials are in the Loadout panel (one
+  button, `#btn-range-loadout`). Open Field is in the stage list with the Viaduct. The volume
+  slider and the frame-rate switch are in Settings. The keys M and F3 still work. Each button
+  keeps its id and its action.
+- **The map is a strip.** It shows the ground with a mark each 25 m (50 m on the Field), the
+  launcher, the fans as blue columns, the pads and bouncers in their colours, the goal, his last
+  flight as a dashed line and this flight as a chalk line with a gold dot. Main's logic for the
+  short stages and their goals is the same.
+- **The Shop.** A rail at the left has one button for each class with a count and a gold dot when
+  a buy is possible. A new class of items adds a button and a group, and the panel scrolls. Each
+  item has a picture drawn in code for each tier (`itemArt` in `ui_icons.js`). The states are:
+  worn (green row with a tick), owned (a Wear or Fit button), can buy (gold button), cannot afford
+  yet (faint button, "$X more" and a bar of the progress), locked or later (a lock and the price).
+  The money pill is the bar's pill.
+- **The card** has a stripe in the colour of its result, the pay with a coin, the Shop's offer
+  with the item's picture, and the same buttons and keys.
+- **The gauge** is chalk with an ink edge, so it reads on each of the eight backgrounds. The ring
+  on Boop and the edge tabs have the same two colours. The tab's pulse from main is the same, in
+  gold.
+
+### The hold of a tear (point 1)
+
+The hold fell on the cannon's squash: his body pale and flat, the limb a pale shape beside it. The
+pale colour is the flash, which goes with a time of 0.11 s. The head-to-hips measure of round h6
+did not catch the squash (0.93 at the hold). The rule now waits for the launcher: a tear holds the
+picture when the limb is apart, 0.1 s or more after the break, and 0.3 s or more after the
+launcher let him go (`TEAR_HOLD` and `tearReads` in `hurt.js`, from the events START and
+LAUNCHED). Round h7 on the M6: a leg tear at the cannon holds 0.25 to 0.27 s after the break, with
+his body in its colour and shape, the raw faces at the hips and the legs behind him. An arm tear
+at a barrier holds 0.10 to 0.12 s after the break, as before.
+
+### Where the code is
+
+- `client/src/range_look/ui_css.js`: the colours and all CSS of the bar, the card, the stage list
+  and the Loadout panel. `ui_icons.js`: the line marks and the item pictures. `ui.js`:
+  `dressRangeUi` puts the marks on the controls and makes the Loadout panel.
+- `client/src/range_mode.js` (existing): the CSS block is now `RANGE_CSS` from `ui.js`. In
+  `mountRange` one call of `dressRangeUi`. In `refreshUi` one call of `lookUi.sync()`. In the
+  press on the canvas and in the Escape branch one call of `lookUi.closePanels()`. A constant
+  `MATERIAL_COLOURS` for the material buttons.
+- `client/src/range_flight_ui.js` (existing): the map's drawing (`_drawViaductMap`,
+  `_drawFieldScanner`, `_fit`, `_ground`, `_fan`, `_dot`, `_line`) and the loadout's words (Low,
+  Mid, High and None, Light, Heavy).
+- `client/src/range_shop.js` (existing): the CSS and `createShop`. New: `heroLevel`. `SHOP`,
+  `tierLine` and `shopModel` are the same.
+- `client/src/range_gauge.js`, `range_pan.js` (existing): colours only. `range_look/marks.js`: the
+  ring on Boop in chalk and ink.
+- `tests/e2e/range_fly_proof_mac.cjs`: the material is now in the Loadout panel and Open Field is
+  in the stage list, so the proof opens them first. `tests/e2e/test_range_logic.mjs`: the two
+  colour values of the gauge.
+
+### Checks of the interface
+
+- Round u5 on the Apple M6 at 1920x1080 and 1366x768, through the Room entry: the bar on stages
+  1, 3 and 6, on the Viaduct and on the Field (before a launch and in flight), the Shop in four
+  states (new game, some bought, after buys, free loadout), the card for a clear and for a failed
+  run and on both long courses, and the gauge on the eight backgrounds. No console error. No part
+  of the bar goes over its end or under the page's marks.
+- The Range client tests pass (102). All client tests on the Mac: 297 of 298 pass. The one failure
+  is the Python reference codec test, which fails on `main` on that Mac too. The picture job has
+  the new mode `uilook`.
+
 ## Not proved, and not yet good
 
 Said plainly:
 
-- **The frozen frame of a tear at the cannon shows the squash.** About 0.13 s after a cannon
-  launch his body is pale and flat. That is the plain squash of the cannon, with and without a
-  tear. The beat holds the picture near that moment. At the game's frame it reads as a hard hit.
+- **The Shop writes "$0" and the bar writes "$0.00".** The two pills have the same look. The Shop's
+  own proof (`tests/e2e/range_shop_shots.py`) reads the short form, so the number format stays.
+- **The interface is not judged by a person in motion.** The pictures are stills on the Apple M6
+  at 1920x1080 and 1366x768, and the same pages on the PC's GPU.
+- **The hold of a launcher tear comes 0.25 s after the break.** The frame reads as a tear in the
+  pictures. A person did not feel the timing yet.
 - **The broken-leg launch of main's tool gave "Short" with no break on the Mac**, in ten launches.
   On the PC the same launch broke the leg. The cause is not found.
 - **Two of five clean Viaduct flights with all the kit ended in a knock-out at the far wall**, at

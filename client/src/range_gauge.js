@@ -43,8 +43,14 @@ export const GAUGE = Object.freeze({
   extent: Object.freeze({ left: 1.1, right: 1.3, up: 1.3, down: 0.66 }),
 });
 
-const INK = "#1f2937"; // the arrow's rim (range_view: aimRim)
-const WARM = [251, 146, 60]; // a full pull's warm colour
+import { UI } from "./range_look/ui_css.js";
+
+// The family's ink and chalk (client/src/range_look/ui_css.js): a dark edge under a light face reads
+// on a light sky, on dark trees and on the sunset alike
+const INK = UI.ink; // the arrow's rim (range_look/marks.js)
+const FACE = UI.chalk;
+const WARM = [246, 150, 46]; // a full pull's warm colour
+const COOL = [255, 244, 220]; // the fill under it: chalk
 
 const clamp01 = (v) => Math.min(1, Math.max(0, Number(v) || 0));
 
@@ -140,7 +146,7 @@ export function ghostNotch(cx, cy, R, deg) {
 /** The fill's colour at ``pull``: white, warming over the last part (GAUGE.warmFrom to a full pull). */
 export function fillColour(pull) {
   const t = clamp01((clamp01(pull) - GAUGE.warmFrom) / (1 - GAUGE.warmFrom));
-  const c = [255, 255, 255].map((v, i) => Math.round(v + (WARM[i] - v) * t));
+  const c = COOL.map((v, i) => Math.round(v + (WARM[i] - v) * t));
   return `rgb(${c[0]},${c[1]},${c[2]})`;
 }
 
@@ -154,12 +160,12 @@ const SVGNS = "http://www.w3.org/2000/svg";
 const GAUGE_CSS = `
 .rg-gauge{position:fixed;left:0;top:0;width:100vw;height:100vh;z-index:6;pointer-events:none;opacity:0;transition:opacity .12s ease;overflow:visible}
 .rg-gauge.on{opacity:1}
-.rg-aimread{pointer-events:none;display:flex;align-items:baseline;gap:8px;padding:4px 12px;border-radius:12px;background:rgba(255,255,255,0.9);
-  box-shadow:0 2px 10px rgba(17,24,39,0.12);color:#182234;font:700 14px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+.rg-aimread{pointer-events:none;display:flex;align-items:center;gap:10px;flex-shrink:0;height:32px;box-sizing:border-box;padding:0 12px;border-radius:10px;background:var(--rg-ink2);
+  color:var(--rg-chalk);font:800 14px/1.2 var(--rg-font);font-variant-numeric:tabular-nums;white-space:nowrap}
 .rg-aimread[hidden]{display:none}
-.rg-aimread small{font:600 12px/1.2 system-ui,sans-serif;color:#6b7280;display:flex;align-items:center;gap:5px}
+.rg-aimread small{font:600 12px/1.2 var(--rg-font);color:var(--rg-mute);display:flex;align-items:center;gap:5px}
 .rg-aimread small[hidden]{display:none}
-.rg-aimread i{display:inline-block;width:8px;height:8px;border-radius:50%;border:1px solid ${INK}}
+.rg-aimread i{display:inline-block;width:8px;height:8px;border-radius:50%;border:1px solid var(--rg-chalk)}
 `;
 
 function svgEl(doc, tag, attrs = {}) {
@@ -194,7 +200,7 @@ export function createAimGauge(doc) {
   const root = svgEl(doc, "svg", { class: "rg-gauge", id: "range-gauge", "aria-hidden": "true" });
   const round = { "stroke-linecap": "round", fill: "none" };
   // Each mark: a dark rim under a light face (as the aim's arrow)
-  const pair = (tag, rimAttrs, faceAttrs, rim = INK, face = "#ffffff") => {
+  const pair = (tag, rimAttrs, faceAttrs, rim = INK, face = FACE) => {
     const a = svgEl(doc, tag, { ...round, stroke: rim, ...rimAttrs });
     const b = svgEl(doc, tag, { ...round, stroke: face, ...faceAttrs });
     return [a, b];
@@ -204,14 +210,14 @@ export function createAimGauge(doc) {
   const nTicks = Math.floor((GAUGE.topDeg + 90) / GAUGE.tickDeg) + 1;
   const ticks = Array.from({ length: nTicks }, () => pair("line", { "stroke-width": 6, "stroke-opacity": 0.9 }, { "stroke-width": 3 }));
   // The needle: dark on a light rim (the aim's white arrow runs along it)
-  const needle = pair("line", { "stroke-width": 10 }, { "stroke-width": 5 }, "#ffffff", INK);
-  const knob = svgEl(doc, "circle", { r: 6, fill: INK, stroke: "#ffffff", "stroke-width": 2.5 });
+  const needle = pair("line", { "stroke-width": 10 }, { "stroke-width": 5 }, FACE, INK);
+  const knob = svgEl(doc, "circle", { r: 6, fill: INK, stroke: FACE, "stroke-width": 2.5 });
   const notch = svgEl(doc, "polygon", { stroke: INK, "stroke-width": 2.2, "stroke-linejoin": "round" });
   // The meter: a dark track, a light fill that warms at the top, the weak share and the top's cap
-  const track = svgEl(doc, "rect", { rx: GAUGE.meterWPx / 2, fill: "rgba(24,34,52,0.55)", stroke: "#ffffff", "stroke-width": 2.5 });
-  const weak = svgEl(doc, "rect", { fill: "#ffffff", "fill-opacity": 0.22 });
+  const track = svgEl(doc, "rect", { rx: GAUGE.meterWPx / 2, fill: INK, "fill-opacity": 0.72, stroke: FACE, "stroke-width": 2.5 });
+  const weak = svgEl(doc, "rect", { fill: FACE, "fill-opacity": 0.22 });
   const fill = svgEl(doc, "rect", { rx: 2 });
-  const full = pair("line", { "stroke-width": 7 }, { "stroke-width": 3 }, "#ffffff", INK);
+  const full = pair("line", { "stroke-width": 7 }, { "stroke-width": 3 }, FACE, INK);
   const ghostBar = svgEl(doc, "line", { "stroke-width": 3, "stroke-linecap": "round" });
   const ghostTri = svgEl(doc, "polygon", { stroke: INK, "stroke-width": 2.2, "stroke-linejoin": "round" });
   const g0 = svgEl(doc, "g");
@@ -280,7 +286,7 @@ export function createAimGauge(doc) {
       fill.setAttribute("y", m.fillY.toFixed(1));
       fill.setAttribute("width", m.w - 4);
       fill.setAttribute("height", Math.max(0, m.yBot - m.fillY - 2).toFixed(1));
-      fill.setAttribute("fill", G.ok ? fillColour(G.pull) : "rgba(255,255,255,0.6)");
+      fill.setAttribute("fill", G.ok ? fillColour(G.pull) : "rgba(255,244,220,0.6)");
       for (const e of full)
         line(e, [
           [x0 - 4, m.fullY],

@@ -40,6 +40,7 @@ import { RangeSound } from "./range_sound.js";
 import { LookPan, PAN_TAB, createPanTabs, planEdges } from "./range_pan.js";
 import { createAimGauge } from "./range_gauge.js";
 import { createShop, SHOP, shopModel } from "./range_shop.js";
+import { RANGE_CSS, dressRangeUi } from "./range_look/ui.js";
 import {
   BoopTrack,
   FOLLOW,
@@ -98,6 +99,7 @@ const MATERIALS = Object.freeze([
   { id: 2, name: "Rubber" },
   { id: 3, name: "Dough" },
 ]);
+const MATERIAL_COLOURS = Object.freeze(["#7dd3fc", "#f472b6", "#fb923c", "#e7d3a8"]);
 const SAVE_KEY = "squishy_range_v1"; // the wallet's save blob and the records (docs/PROTOCOL.md section 10.7)
 
 function storage() {
@@ -125,75 +127,8 @@ function writeSave(v) {
   }
 }
 
-const CSS = `
-body.rg-on .ramp-strip,body.rg-on #first-play-guide,body.rg-on #tool-hint-pill,body.rg-on .econ-pops,
-body.rg-on #cam-controls,body.rg-on .hud-bottom,body.rg-on .preset-card,body.rg-on #world-state-bar,
-body.rg-on #btn-reset,body.rg-on #btn-clear-pins,body.rg-on #btn-sandbox{display:none !important}
-.rg-btn{pointer-events:auto;min-height:36px;padding:6px 14px;border-radius:999px;border:1px solid rgba(24,34,52,0.16);
-background:rgba(255,255,255,0.95);color:#182234;font:600 14px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;
-box-shadow:0 2px 8px rgba(24,34,52,0.12);cursor:pointer;white-space:nowrap}
-.rg-btn:hover{background:#fff}
-.rg-btn.primary{background:#1d4ed8;color:#fff;border-color:#1d4ed8}
-.rg-btn.on{background:#182234;color:#fff;border-color:#182234}
-.rg-btn:disabled{opacity:0.45;cursor:default}
-.rg-btn[hidden]{display:none}
-.rg-btn kbd{font:700 11px/1 system-ui,sans-serif;opacity:0.7;margin-left:6px}
-.rg-enter{position:fixed;left:12px;z-index:14}
-.rg-strip{position:fixed;left:12px;right:12px;z-index:14;display:flex;align-items:center;gap:7px;pointer-events:none}
-.rg-strip[hidden],.rg-card[hidden],.rg-drawer[hidden],.rg-fade[hidden],.rg-group[hidden],.rg-band[hidden],
-.rg-stage[hidden],.rg-stage span[hidden],.rg-map-wrap[hidden],.rg-dist[hidden],.rg-loadout[hidden],.rg-pay[hidden],.rg-buys[hidden],
-#range-money[hidden]{display:none !important}
-.rg-band{position:fixed;left:0;right:0;top:0;z-index:9;pointer-events:none;background:#ece8de;
-border-bottom:1px solid rgba(24,34,52,0.16);box-shadow:0 2px 8px rgba(24,34,52,0.08)}
-.rg-stage{pointer-events:none;display:flex;flex-direction:column;flex-shrink:0;white-space:nowrap;padding:4px 11px;border-radius:12px;background:rgba(255,255,255,0.9);
-box-shadow:0 2px 8px rgba(24,34,52,0.1);color:#182234}
-.rg-stage b{font:800 15px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif}
-.rg-stage span{font:600 12px/1.25 system-ui,sans-serif;color:#4b5563}
-.rg-group{display:flex;gap:4px;flex-shrink:0;pointer-events:auto;padding:3px;border-radius:999px;background:rgba(255,255,255,0.75)}
-.rg-group .rg-btn{min-height:32px;padding:4px 10px;box-shadow:none}
-.rg-swatch{width:14px;height:14px;border-radius:50%;display:inline-block;margin-right:6px;vertical-align:-2px;border:1px solid rgba(0,0,0,0.2)}
-.rg-spacer{flex:1}
-.rg-card{position:fixed;right:16px;top:120px;z-index:20;width:min(340px,calc(100vw - 32px));
-box-sizing:border-box;padding:16px 18px;border-radius:16px;background:rgba(255,255,255,0.97);color:#111827;
-box-shadow:0 12px 40px rgba(17,24,39,0.25);font:500 14px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif}
-.rg-line{font:700 17px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif;margin:0 0 10px}
-.rg-card[data-tone="clear"] .rg-line{color:#15803d}
-.rg-card[data-tone="ko"] .rg-line,.rg-card[data-tone="pop"] .rg-line{color:#b91c1c}
-.rg-pay{display:flex;align-items:baseline;gap:10px;margin:0 0 10px}
-.rg-pay b{font:800 22px/1 system-ui,sans-serif;color:#065f46;font-variant-numeric:tabular-nums}
-.rg-pay span{color:#6b7280;font-size:13px;font-variant-numeric:tabular-nums}
-.rg-buys{display:flex;flex-direction:column;gap:6px;margin:0 0 12px}
-.rg-buy{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;text-align:left;border-radius:12px;padding:8px 12px}
-.rg-buy small{display:block;font-weight:600;font-size:12px;opacity:0.75}
-.rg-buy .price{font:800 15px/1 system-ui,sans-serif;font-variant-numeric:tabular-nums}
-.rg-actions{display:flex;gap:8px}
-.rg-actions .rg-btn{flex:1;min-height:44px;font-size:16px}
-.rg-drawer{position:fixed;left:12px;z-index:21;display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:14px;
-background:rgba(255,255,255,0.97);box-shadow:0 8px 28px rgba(17,24,39,0.2)}
-.rm-log.rg-log{z-index:16}
-.rm-log.rg-log div:nth-child(n+2){display:none}
-.rg-fade{position:fixed;left:0;top:0;width:100vw;height:100vh;z-index:8;pointer-events:none}
-.rg-goal{position:fixed;width:30px;height:30px;z-index:7;pointer-events:none;opacity:0;transition:opacity .25s ease}
-.rg-goal.on{opacity:.82}
-.rg-goal svg{width:100%;height:100%;display:block;overflow:visible}
-.rg-map-wrap{pointer-events:none;display:flex;align-items:center;flex-shrink:0;padding:3px 6px;border-radius:10px;
-background:rgba(255,255,255,0.92);box-shadow:0 2px 8px rgba(24,34,52,0.1);border:1px solid rgba(24,34,52,0.12)}
-.rg-map-cv{display:block;width:190px;height:32px}
-.rg-dist{pointer-events:none;display:flex;align-items:baseline;flex-shrink:0;gap:8px;padding:5px 12px;border-radius:999px;
-background:rgba(255,255,255,0.95);box-shadow:0 2px 8px rgba(24,34,52,0.1);border:1px solid rgba(24,34,52,0.14);
-color:#182234;font-variant-numeric:tabular-nums;white-space:nowrap}
-.rg-dist b{font:800 16px/1.1 system-ui,-apple-system,"Segoe UI",sans-serif;color:#1d4ed8}
-.rg-dist span{font:700 12px/1.1 system-ui,sans-serif;color:#4b5563}
-.rg-loadout{display:flex;align-items:center;flex-shrink:0;gap:5px;pointer-events:auto;padding:3px 6px;border-radius:999px;
-background:rgba(255,255,255,0.82);border:1px solid rgba(24,34,52,0.12)}
-.rg-lgrp{display:flex;align-items:center;gap:3px}
-.rg-llbl{font:700 11px/1 system-ui,sans-serif;color:#475569;padding:0 3px 0 5px;text-transform:uppercase;letter-spacing:0.03em}
-.rg-lbtn{min-height:26px;padding:3px 8px;border-radius:999px;border:1px solid rgba(24,34,52,0.14);background:#fff;
-color:#182234;font:600 12px/1.1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;white-space:nowrap}
-.rg-lbtn:hover{background:#f1f5f9}
-.rg-lbtn.on{background:#182234;color:#fff;border-color:#182234}
-.rg-drawer-sep{height:1px;background:rgba(24,34,52,0.12);margin:3px 2px}
-`;
+// The look of the bar, the card, the stage list and the loadout panel: client/src/range_look/ui_css.js
+const CSS = RANGE_CSS;
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -332,7 +267,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const matBtns = MATERIALS.map((m) => {
     const b = btn("", "rg-btn", `btn-range-mat-${m.name.toLowerCase()}`);
     const sw = el("span", "rg-swatch");
-    sw.style.background = ["#7dd3fc", "#f472b6", "#fb923c", "#e7d3a8"][m.id];
+    sw.style.background = MATERIAL_COLOURS[m.id];
     b.append(sw, m.name);
     b.addEventListener("click", () => send({ cmd: "set_preset", preset: m.id }));
     return b;
@@ -458,6 +393,24 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   });
   sideLog.el.classList.add("rg-log");
   sideLog.show(false);
+  // The bar's look and places, and the loadout panel (range_look/ui.js): no control changes what it does
+  const lookUi = dressRangeUi({
+    strip,
+    drawer,
+    backBtn,
+    stagesBtn,
+    shopBtn: shop.button,
+    slingBtn,
+    cannonBtn,
+    homeBtn,
+    launcherGroup,
+    matGroup,
+    matBtns,
+    matColours: MATERIAL_COLOURS,
+    loadout: flightUi.loadout,
+    log: sideLog.el,
+    pill,
+  });
   let pillPending = false;
   function landPay(big) {
     if (pillPending) {
@@ -1281,6 +1234,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       bestM: s.fieldBestM,
       ...barTruth(),
     });
+    lookUi.sync();
     layout();
   }
 
@@ -1576,6 +1530,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       ev.stopPropagation();
       ev.preventDefault();
       if (!drawer.hidden) drawer.hidden = true;
+      lookUi.closePanels();
       if (ev.button === 2) {
         cancelAim();
         return;
@@ -1746,6 +1701,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (code === "Escape") {
         if (s.aim) cancelAim();
         else drawer.hidden = true;
+        lookUi.closePanels();
         return;
       }
       if (code === "Digit1") return pickLauncher("sling");

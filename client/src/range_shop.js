@@ -12,9 +12,17 @@
  * The prices, the values and the ladders come from the server (SCENE.range.wallet.kit: one home,
  * server/range_progress.py KIT). The layout is data (SHOP): the classes, their order, their rows and
  * the words. shopModel is plain logic (node tests: tests/e2e/test_range_logic.mjs); createShop draws it.
+ *
+ * The screen's look (2026-12-08) is the Range's family (client/src/range_look/ui_css.js): an ink head
+ * with the bar's money pill, chalk paper, and one picture for each tier of each item, drawn in code
+ * (client/src/range_look/ui_icons.js itemArt). A rail at the left names the classes and jumps to
+ * one, so the screen still works with many more items. Each tier's row says its state with a shape
+ * as well as a colour: worn (a green tick), owned (a "Wear" button), can buy (a gold button), not
+ * the money yet (a faint button, what is missing and a bar of how far he is), locked (a lock).
  */
 
 import { buyLine, dollars } from "./range_logic.js";
+import { glyph, itemArt } from "./range_look/ui_icons.js";
 
 /** The layout. Change these, not the code. A kit row of a kind with no class does not show. */
 export const SHOP = Object.freeze({
@@ -205,56 +213,99 @@ export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "r
 }
 
 const CSS = `
-.rg-shopwrap{position:fixed;inset:0;z-index:30;background:rgba(20,24,32,0.38);display:flex;align-items:flex-start;justify-content:center;
-  padding:64px 24px 24px;box-sizing:border-box}
+.rg-shopwrap{position:fixed;inset:0;z-index:30;background:rgba(27,18,12,0.58);display:flex;align-items:flex-start;justify-content:center;
+  padding:60px 24px 24px;box-sizing:border-box;font-family:var(--rg-font)}
 .rg-shopwrap[hidden]{display:none}
-.rg-shop{width:min(1080px,100%);max-height:calc(100vh - 88px);display:flex;flex-direction:column;border-radius:20px;background:#f8f6f1;
-  box-shadow:0 18px 60px rgba(17,24,39,0.35);color:#182234;font:500 14px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
-.rg-shop-head{display:flex;align-items:center;gap:12px;padding:16px 20px;border-bottom:1px solid rgba(24,34,52,0.1);background:#fff}
-.rg-shop-head h2{margin:0;font:800 22px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;flex:1}
-.rg-shop-money{padding:6px 14px;border-radius:999px;background:#ecfdf5;border:1px solid rgba(6,95,70,0.25);color:#065f46;
-  font:800 17px/1.2 system-ui,sans-serif;font-variant-numeric:tabular-nums}
-.rg-shop-body{overflow:auto;padding:8px 20px 20px}
-.rg-shop-class h3{margin:16px 0 8px;font:800 13px/1.2 system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#6b7280}
-.rg-shop-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
-.rg-shop-empty{padding:14px 16px;border-radius:14px;border:1px dashed rgba(24,34,52,0.2);color:#6b7280}
-.rg-item{border-radius:16px;background:#fff;border:1px solid rgba(24,34,52,0.12);padding:14px;display:flex;flex-direction:column;gap:8px;
-  transition:box-shadow .2s ease,border-color .2s ease}
-.rg-item.focus{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,0.25)}
-.rg-item.locked{background:#f3f2ee}
-.rg-item-head{display:flex;align-items:center;gap:8px}
-.rg-item-head b{font:800 17px/1.2 system-ui,sans-serif;flex:1}
-.rg-badge{font:700 12px/1 system-ui,sans-serif;padding:5px 9px;border-radius:999px;background:#e5e7eb;color:#374151;white-space:nowrap}
-.rg-badge.use{background:#dbeafe;color:#1e40af}
-.rg-badge.lock{background:#fef3c7;color:#92400e;display:flex;align-items:center;gap:5px}
-.rg-item p{margin:0;color:#4b5563;font-size:13px}
-.rg-item .why{color:#92400e;font-weight:600}
-.rg-tiers{display:flex;flex-direction:column;gap:6px;margin-top:2px}
-.rg-tier{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:12px;background:#f8f6f1}
-.rg-tier.on{background:#ecfdf5;box-shadow:inset 0 0 0 2px rgba(6,95,70,0.35)}
-.rg-tier.later,.rg-tier.free{opacity:.72}
-.rg-tier > div:first-child{flex:1;min-width:0}
-.rg-tier div b{display:block;font:700 14px/1.25 system-ui,sans-serif}
-.rg-tier div small{display:block;color:#6b7280;font-size:12px}
-.rg-tier .act{flex:0 0 auto;min-width:92px;text-align:right;font:700 13px/1.2 system-ui,sans-serif;white-space:nowrap}
-.rg-tier .act .rg-btn{min-height:32px;padding:4px 12px;font-size:13px}
-.rg-tier .act .rg-btn.primary{background:#2563eb;color:#fff;border-color:#1d4ed8}
-.rg-tier .act .rg-btn:disabled{opacity:.55;cursor:default}
-.rg-tier .act.on{color:#065f46}
-.rg-tier .act.muted{color:#6b7280;font-weight:600}
-.rg-shopoffer{display:flex;align-items:center;gap:10px;width:100%;margin:0 0 10px;min-height:48px;text-align:left;border-radius:14px;padding:8px 14px}
-.rg-shopoffer b{font:800 16px/1.2 system-ui,sans-serif}
-.rg-shopoffer span{flex:1;display:flex;flex-direction:column;font:600 13px/1.25 system-ui,sans-serif;color:#374151}
-.rg-shopoffer span small{font-weight:600;font-size:12px;color:#6b7280}
-.rg-shopoffer.ok span small{color:#065f46}
-.rg-shopoffer i{width:9px;height:9px;border-radius:50%;background:#16a34a;display:none}
+.rg-shop{width:min(1120px,100%);max-height:calc(100vh - 84px);display:flex;flex-direction:column;border-radius:22px;background:var(--rg-paper);
+  box-shadow:var(--rg-shadow);color:var(--rg-ink);font:500 14px/1.35 var(--rg-font);overflow:hidden}
+.rg-shop-head{display:flex;align-items:center;gap:12px;padding:12px 14px 12px 20px;background:var(--rg-ink);color:var(--rg-chalk)}
+.rg-shop-head h2{margin:0;flex:1;display:flex;align-items:center;gap:10px;font:800 20px/1.2 var(--rg-font)}
+.rg-shop-head h2 .rg-ic{width:22px;height:22px}
+.rg-shop-money.free::before{display:none}
+.rg-shop-money.free{padding-left:13px;border-color:rgba(255,244,220,0.3);font-size:13.5px}
+.rg-shop-head .rg-btn{background:transparent;color:var(--rg-chalk);border:0;height:34px;min-height:0}
+.rg-shop-head .rg-btn:hover{background:var(--rg-ink2)}
+.rg-shop-main{display:flex;flex:1;min-height:0}
+.rg-shop-rail{flex:0 0 184px;display:flex;flex-direction:column;gap:4px;padding:14px 10px;background:var(--rg-paper2);border-right:1px solid var(--rg-line);overflow:auto}
+.rg-rail{display:flex;align-items:center;gap:8px;width:100%;height:42px;padding:0 10px 0 12px;border:0;border-radius:11px;background:transparent;color:var(--rg-ink);
+  font:700 14px/1.2 var(--rg-font);text-align:left;cursor:pointer;transition:background-color .12s ease}
+.rg-rail:hover{background:var(--rg-paper3)}
+.rg-rail.on{background:var(--rg-ink);color:var(--rg-chalk)}
+.rg-rail span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rg-rail small{font:700 12px/1 var(--rg-font);opacity:0.6;font-variant-numeric:tabular-nums}
+.rg-rail i,.rg-shopbtn i,.rg-shopoffer i{flex:0 0 auto;width:8px;height:8px;border-radius:50%;background:var(--rg-gold);box-shadow:0 0 0 2px rgba(246,185,59,0.3)}
+.rg-rail i[hidden],.rg-shopbtn i[hidden]{display:none}
+.rg-shop-body{flex:1;min-width:0;overflow:auto;padding:2px 20px 22px;scroll-behavior:smooth}
+.rg-shop-class h3{margin:18px 2px 10px;font:800 12px/1.2 var(--rg-font);letter-spacing:.09em;text-transform:uppercase;color:var(--rg-dim)}
+.rg-shop-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:14px;align-items:start}
+.rg-shop-empty{padding:14px 16px;border-radius:14px;border:1.5px dashed rgba(43,33,28,0.24);color:var(--rg-dim)}
+.rg-item{border-radius:18px;background:#fffaf0;border:1px solid var(--rg-line);padding:12px;display:flex;flex-direction:column;gap:10px;
+  box-shadow:0 1px 0 rgba(43,33,28,0.08);transition:box-shadow .2s ease,border-color .2s ease}
+.rg-item.focus{border-color:var(--rg-gold2);box-shadow:0 0 0 3px rgba(246,185,59,0.45)}
+.rg-item.locked{background:var(--rg-paper)}
+.rg-item-head{display:grid;grid-template-columns:78px 1fr;gap:12px;align-items:center}
+.rg-plate{width:78px;height:78px;border-radius:16px;background:radial-gradient(circle at 50% 38%,#fff8e6 0,var(--rg-paper2) 78%);border:1px solid var(--rg-line);
+  display:flex;align-items:center;justify-content:center}
+.rg-art{display:block;width:100%;height:100%}
+.rg-plate .rg-art{width:86%;height:86%}
+.rg-item.locked .rg-plate .rg-art,.rg-tier.later .rg-tier-art .rg-art{filter:grayscale(0.85);opacity:0.5}
+.rg-item-title{display:flex;align-items:center;gap:8px;margin:0 0 3px}
+.rg-item-title b{font:800 17px/1.2 var(--rg-font);flex:1;min-width:0}
+.rg-badge{display:inline-flex;align-items:center;gap:5px;font:700 12px/1 var(--rg-font);padding:5px 9px;border-radius:999px;background:var(--rg-paper2);color:var(--rg-dim);white-space:nowrap}
+.rg-badge .rg-ic{width:12px;height:12px}
+.rg-badge.use{background:var(--rg-ink);color:var(--rg-chalk)}
+.rg-badge.lock{background:var(--rg-paper3);color:var(--rg-ink)}
+.rg-item-title .rg-btn{min-height:30px;padding:0 12px;font-size:13px}
+.rg-item p{margin:0;color:var(--rg-dim);font-size:13px}
+.rg-item p.why{color:var(--rg-ink);font-weight:700;display:flex;align-items:center;gap:6px;padding:7px 10px;border-radius:10px;background:var(--rg-paper2)}
+.rg-item p.why .rg-ic{width:14px;height:14px}
+.rg-tiers{display:flex;flex-direction:column;gap:5px}
+.rg-tier{position:relative;display:grid;grid-template-columns:40px 1fr auto;align-items:center;gap:10px;padding:6px 10px 6px 6px;border-radius:13px;background:var(--rg-paper);overflow:hidden}
+.rg-tier-art{width:40px;height:40px;border-radius:10px;background:var(--rg-paper2);display:flex;align-items:center;justify-content:center}
+.rg-tier-art .rg-art{width:90%;height:90%}
+.rg-tier.on{background:rgba(63,157,98,0.15);box-shadow:inset 0 0 0 1.5px var(--rg-go)}
+.rg-tier.on .rg-tier-art{background:#fffaf0}
+.rg-tier.later .rg-tier-text{opacity:0.62}
+.rg-tier-text{min-width:0}
+.rg-tier-text b{display:block;font:700 14px/1.25 var(--rg-font)}
+.rg-tier-text small{display:block;color:var(--rg-dim);font-size:12px;line-height:1.3}
+.rg-tier .act{flex:0 0 auto;min-width:84px;display:flex;flex-direction:column;align-items:flex-end;gap:3px;font:700 13px/1.2 var(--rg-font);white-space:nowrap;font-variant-numeric:tabular-nums}
+.rg-tier .act .rg-btn{min-height:32px;padding:0 12px;font-size:13px;border-radius:10px}
+.rg-tier .act .rg-btn.primary::before{content:"";width:13px;height:13px;border-radius:50%;background:#ffe7a3;box-shadow:inset 0 0 0 2px var(--rg-gold2)}
+.rg-tier .act .rg-btn:disabled{opacity:1;background:var(--rg-paper2);border-color:transparent;color:var(--rg-dim)}
+.rg-tier .act small{font:700 11.5px/1 var(--rg-font);color:var(--rg-dim)}
+.rg-tier .act.on{flex-direction:row;align-items:center;gap:5px;color:var(--rg-go2)}
+.rg-tier .act.on .rg-ic{width:16px;height:16px}
+.rg-tier .act.muted{flex-direction:row;align-items:center;gap:5px;color:var(--rg-dim);font-weight:700}
+.rg-tier .act.muted .rg-ic{width:13px;height:13px}
+.rg-tier-bar{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(43,33,28,0.08)}
+.rg-tier-bar i{display:block;height:100%;background:var(--rg-gold);border-radius:0 2px 2px 0}
+.rg-shopoffer{display:flex;align-items:center;justify-content:flex-start;gap:10px;width:100%;margin:0 0 10px;min-height:54px;text-align:left;border-radius:13px;padding:6px 12px 6px 6px;
+  background:transparent;border:1.5px dashed rgba(43,33,28,0.26)}
+.rg-shopoffer:hover{background:var(--rg-paper2)}
+.rg-shopoffer.ok{border:1.5px solid var(--rg-gold2);background:rgba(246,185,59,0.18)}
+.rg-shopoffer.ok:hover{background:rgba(246,185,59,0.3)}
+.rg-shopoffer .rg-tier-art{flex:0 0 auto;background:var(--rg-paper2)}
+.rg-shopoffer b{font:800 12px/1.2 var(--rg-font);letter-spacing:.08em;text-transform:uppercase;color:var(--rg-dim)}
+.rg-shopoffer span{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px;font:700 14px/1.25 var(--rg-font);color:var(--rg-ink);white-space:normal}
+.rg-shopoffer span small{font:600 12px/1.25 var(--rg-font);color:var(--rg-dim)}
+.rg-shopoffer.ok span small{color:var(--rg-go2)}
+.rg-shopoffer i{display:none}
 .rg-shopoffer.ok i{display:block}
-.rg-shopoffer em{font-style:normal;font:700 18px/1 system-ui,sans-serif;color:#6b7280}
-.rg-shopbtn i{display:inline-block;width:8px;height:8px;border-radius:50%;background:#16a34a;margin-left:6px;vertical-align:middle}
-.rg-shopbtn i[hidden]{display:none}
+.rg-shopoffer em{font-style:normal;display:flex;color:var(--rg-dim)}
+@media (max-width: 820px){.rg-shop-rail{display:none}}
 `;
 
-const LOCK_SVG = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="5" width="8" height="6" rx="1.5" fill="currentColor"/><path d="M4 5V3.6a2 2 0 0 1 4 0V5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>';
+/** The level of the tier whose picture stands for the item: what he has on, or what comes next. */
+export function heroLevel(it) {
+  const tiers = it?.tiers || [];
+  if (it?.have) {
+    const lv = it.kind === "gear" && it.worn === 0 ? it.owned : it.worn;
+    if (tiers.some((t) => t.level === lv)) return lv;
+  }
+  const nextTier = tiers.find((t) => t.state === "buy" || t.state === "short" || t.state === "free") || tiers.find((t) => t.level > 0) || tiers[0];
+  return nextTier ? nextTier.level : 0;
+}
 
 /**
  * The shop on the page: ``button`` (the top bar's), ``offer`` (the run card's), and the screen.
@@ -270,6 +321,18 @@ export function createShop(doc, hooks) {
     if (cls) e.className = cls;
     if (text != null) e.textContent = text;
     return e;
+  };
+  /** A line mark as an element. */
+  const mark = (name) => {
+    const h = el("span");
+    h.innerHTML = glyph(name);
+    return h.firstChild;
+  };
+  /** The picture of a tier in a small plate. */
+  const plate = (key, level, cls = "rg-tier-art") => {
+    const d = el("div", cls);
+    d.innerHTML = itemArt(key, level);
+    return d;
   };
   const button = el("button", "rg-btn rg-shopbtn", "Shop");
   button.type = "button";
@@ -288,7 +351,8 @@ export function createShop(doc, hooks) {
   wrap.setAttribute("aria-label", SHOP.title);
   const panel = el("div", "rg-shop");
   const head = el("div", "rg-shop-head");
-  const title = el("h2", "", SHOP.title);
+  const title = el("h2");
+  title.append(mark("shop"), SHOP.title);
   const money = el("div", "rg-shop-money", "$0");
   money.id = "range-shop-money";
   const close = el("button", "rg-btn", "Close");
@@ -296,14 +360,19 @@ export function createShop(doc, hooks) {
   close.id = "btn-shop-close";
   close.appendChild(el("kbd", "", "Esc"));
   head.append(title, money, close);
+  const main = el("div", "rg-shop-main");
+  const rail = el("nav", "rg-shop-rail");
+  rail.setAttribute("aria-label", "Item classes");
   const body = el("div", "rg-shop-body");
-  panel.append(head, body);
+  main.append(rail, body);
+  panel.append(head, main);
   wrap.appendChild(panel);
 
   let model = null;
   let drawn = "";
   let focusKey = "";
   let focusUntil = 0;
+  let railOn = "";
   const api = {
     button,
     offer,
@@ -322,6 +391,7 @@ export function createShop(doc, hooks) {
       draw();
       const it = focusKey ? body.querySelector(`[data-item="${focusKey}"]`) : null;
       if (it?.scrollIntoView) it.scrollIntoView({ block: "nearest" });
+      markRail();
     },
     close() {
       wrap.hidden = true;
@@ -346,6 +416,29 @@ export function createShop(doc, hooks) {
   wrap.addEventListener("pointerdown", (ev) => {
     if (ev.target === wrap) api.close();
   });
+  body.addEventListener("scroll", () => markRail(), { passive: true });
+
+  /** The rail's entry of the class at the top of the list is on. */
+  function markRail() {
+    const top = body.getBoundingClientRect().top;
+    let on = "";
+    for (const sec of body.querySelectorAll(".rg-shop-class")) {
+      if (!on || sec.getBoundingClientRect().top - top < 60) on = sec.dataset.class || "";
+    }
+    if (on === railOn) return;
+    railOn = on;
+    for (const b of rail.children) b.classList.toggle("on", b.dataset.class === on);
+  }
+
+  /** The tier that the card's offer names: the next one of that item. */
+  function offerTier(o) {
+    for (const c of model?.classes || []) {
+      const it = c.items.find((i) => i.key === o.key);
+      const t = it?.tiers.find((x) => x.state === "buy" || x.state === "short");
+      if (t) return t.level;
+    }
+    return 1;
+  }
 
   function drawOffer() {
     const o = model?.offer;
@@ -355,25 +448,42 @@ export function createShop(doc, hooks) {
     offer.textContent = "";
     offer.classList.toggle("ok", Boolean(o?.ok));
     const txt = el("span");
+    txt.appendChild(el("b", "", SHOP.title));
     if (o) {
       txt.append(`${o.label} · ${dollars(o.price * 100)}`);
       txt.appendChild(el("small", "", o.ok ? SHOP.words.offerOk : fill(SHOP.words.offerShort, { price: dollars(o.short) })));
+      offer.appendChild(plate(o.key, offerTier(o)));
     } else txt.append(SHOP.words.allBought);
-    offer.append(el("b", "", SHOP.title), el("i"), txt, el("em", "", "›"));
+    const go = el("em");
+    go.appendChild(mark("next"));
+    offer.append(txt, el("i"), go);
   }
 
   function draw() {
     if (!model) return;
     money.textContent = model.freeLoadout ? SHOP.words.freeLoadout : dollars(model.money);
+    money.classList.toggle("free", Boolean(model.freeLoadout));
     const key = JSON.stringify(model.classes) + String(model.freeLoadout) + focusKey;
     if (key === drawn) return;
     drawn = key;
     const top = body.scrollTop;
     body.textContent = "";
+    rail.textContent = "";
+    railOn = "";
     for (const c of model.classes) {
       const sec = el("section", "rg-shop-class");
       sec.dataset.class = c.key;
       sec.appendChild(el("h3", "", c.title));
+      // The rail: the class, how many items it has, and a dot when he can buy one of them
+      const r = el("button", "rg-rail");
+      r.type = "button";
+      r.dataset.class = c.key;
+      r.id = `shop-class-${c.key}`;
+      const can = c.items.some((it) => it.tiers.some((t) => t.state === "buy"));
+      r.append(el("span", "", c.title), el("small", "", String(c.items.length)));
+      if (can) r.appendChild(el("i"));
+      r.addEventListener("click", () => sec.scrollIntoView({ block: "start" }));
+      rail.appendChild(r);
       if (!c.items.length) {
         sec.appendChild(el("div", "rg-shop-empty", c.empty || SHOP.words.locked));
         body.appendChild(sec);
@@ -385,6 +495,7 @@ export function createShop(doc, hooks) {
       body.appendChild(sec);
     }
     body.scrollTop = top;
+    markRail();
   }
 
   function itemCard(it) {
@@ -392,35 +503,43 @@ export function createShop(doc, hooks) {
     const card = el("div", `rg-item${it.locked ? " locked" : ""}${it.key === focusKey ? " focus" : ""}`);
     card.dataset.item = it.key;
     const hd = el("div", "rg-item-head");
-    hd.appendChild(el("b", "", it.name));
+    hd.appendChild(plate(it.key, heroLevel(it), "rg-plate"));
+    const info = el("div");
+    const ttl = el("div", "rg-item-title");
+    ttl.appendChild(el("b", "", it.name));
     if (it.locked) {
       const b = el("span", "rg-badge lock");
-      b.innerHTML = LOCK_SVG;
-      b.append(it.lockBadge || W.locked);
-      hd.appendChild(b);
-    } else if (it.inUse) hd.appendChild(el("span", "rg-badge use", W.inUse));
+      b.append(mark("lock"), it.lockBadge || W.locked);
+      ttl.appendChild(b);
+    } else if (it.inUse) ttl.appendChild(el("span", "rg-badge use", W.inUse));
     else if (it.canUse) {
       const u = el("button", "rg-btn", W.use);
       u.type = "button";
       u.id = `shop-use-${it.key}`;
       u.addEventListener("click", () => hooks.use?.(it.key));
-      hd.appendChild(u);
+      ttl.appendChild(u);
     }
+    info.append(ttl, el("p", "", it.text));
+    hd.appendChild(info);
     card.appendChild(hd);
-    card.appendChild(el("p", "", it.text));
-    if (it.lock) card.appendChild(el("p", "why", it.lock));
-    else if (it.useNote) card.appendChild(el("p", "why", it.useNote));
+    const why = it.lock || it.useNote;
+    if (why) {
+      const p = el("p", "why");
+      if (it.lock) p.appendChild(mark("lock"));
+      p.append(why);
+      card.appendChild(p);
+    }
     const list = el("div", "rg-tiers");
     for (const t of it.tiers) {
       const row = el("div", `rg-tier ${t.state}`);
       row.dataset.level = String(t.level);
-      const left = el("div");
+      const left = el("div", "rg-tier-text");
       left.append(el("b", "", t.name), el("small", "", t.line));
       const act = el("div", "act");
       const kind = it.kind === "launcher" || it.key === "sling_long" ? "launcher" : it.kind === "flight" ? "flight" : "gear";
       if (t.state === "on") {
         act.classList.add("on");
-        act.textContent = W.on[kind];
+        act.append(mark("check"), W.on[kind]);
       } else if (t.state === "owned") {
         const b = el("button", "rg-btn", W.put[kind]);
         b.type = "button";
@@ -434,16 +553,27 @@ export function createShop(doc, hooks) {
         b.disabled = t.state !== "buy";
         b.addEventListener("click", () => hooks.buy?.(it.key));
         act.appendChild(b);
-        if (t.state === "short") act.appendChild(el("small", "", fill(W.short, { price: dollars(t.short) })));
+        if (t.state === "short") {
+          act.appendChild(el("small", "", fill(W.short, { price: dollars(t.short) })));
+          // How far he is: the share of the price that he has
+          const price = Math.max(1, cents(t.price));
+          const bar = el("div", "rg-tier-bar");
+          const barFill = el("i");
+          barFill.style.width = `${Math.round(100 * Math.max(0, Math.min(1, 1 - t.short / price)))}%`;
+          bar.appendChild(barFill);
+          row.appendChild(bar);
+        }
       } else if (t.state === "free") {
         act.classList.add("muted");
-        act.textContent = W.free;
+        if (it.locked) act.appendChild(mark("lock"));
+        act.append(W.free);
       } else {
         act.classList.add("muted");
-        act.textContent = t.price != null ? dollars(t.price * 100) : "";
+        act.appendChild(mark("lock"));
+        act.append(t.price != null ? dollars(t.price * 100) : "");
         if (t.after) left.appendChild(el("small", "", fill(W.after, { name: t.after })));
       }
-      row.append(left, act);
+      row.prepend(plate(it.key, t.level), left, act);
       list.appendChild(row);
     }
     card.appendChild(list);

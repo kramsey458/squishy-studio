@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { HURT, beatOf, cardMayShow, fineHurt, hurtWeights, nearestVert, partLocalTriangles, partTriangles, partVerts, ringOf, seamVerts } from "../../client/src/range_look/hurt.js";
+import { HURT, beatOf, cardMayShow, fineHurt, hurtWeights, nearestVert, partLocalTriangles, partTriangles, partVerts, ringOf, seamVerts, TEAR_HOLD, tearReads } from "../../client/src/range_look/hurt.js";
 import { EXT_ID, decodeDetachedLimbsExt } from "../../client/src/protocol.js";
 import { ClientState } from "../../client/src/state.js";
 
@@ -128,4 +128,23 @@ test("EXT_DETACHED_LIMBS decodes and ClientState interpolates real soft-body det
   assert.equal(sampled.detachedLimbs.length, 1);
   assert.ok(Math.abs(sampled.detachedLimbs[0].pos[0] - 2.0) < 1e-5);
   assert.ok(Math.abs(sampled.detachedLimbs[0].seam_end[0] - 2.0) < 1e-5);
+});
+
+test("the hold of a tear waits for a frame that reads as a tear", () => {
+  const T = TEAR_HOLD;
+  // The limb is not its own body yet, or it is still at the stump: wait
+  assert.equal(tearReads({ age: 0.07, pending: 1, gaps: [] }), "wait");
+  assert.equal(tearReads({ age: 0.15, pending: 0, gaps: [0.03] }), "wait");
+  // Apart, but too soon after the break: wait
+  assert.equal(tearReads({ age: 0.5 * T.minS, pending: 0, gaps: [0.3] }), "wait");
+  // Apart at a barrier, long after the launcher let him go: hold
+  assert.equal(tearReads({ age: 0.15, pending: 0, gaps: [0.02, T.gapM + 0.01], free: 0.5 }), "hold");
+  // Apart at the launcher: he is still flat and pale from its push: wait, then hold
+  assert.equal(tearReads({ age: 0.15, pending: 0, gaps: [0.3], free: 0.2 }), "wait");
+  assert.equal(tearReads({ age: 0.3, pending: 0, gaps: [0.3], free: T.freeS + 0.01 }), "hold");
+  // The hold at a launcher has its time before the last moment
+  assert.ok(T.freeS < T.lastS - 0.1);
+  // Too late: no hold far from its hit
+  assert.equal(tearReads({ age: T.lastS + 0.01, pending: 0, gaps: [0.3], free: 1 }), "skip");
+  assert.equal(tearReads({ age: T.lastS + 0.01, pending: 1, gaps: [] }), "skip");
 });

@@ -1,0 +1,219 @@
+/**
+ * The Range's interface: its pictures. Each one is an SVG that this file draws (no outside art).
+ *
+ * - ``glyph(name)``: a line mark for a control (one colour: the control's own text colour).
+ * - ``itemArt(key, level)``: the picture of one tier of a shop item, in the colours that the item
+ *   has in the play (range_view.js TIER_COL and LAUNCHER_TIER_COL, the wings of range_look/flight.js).
+ * - ``blobArt(colour)``: one of Boop's materials.
+ * - ``maskUrl(svg)``: a picture as a CSS mask (for a control of the page that keeps its own markup).
+ */
+
+import { UI } from "./ui_css.js";
+
+const INK = UI.ink;
+const svg = (box, body, cls = "") => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${box}"${cls ? ` class="${cls}"` : ""} aria-hidden="true">${body}</svg>`;
+
+// ---------------------------------------------------------------------------
+// Line marks (a 24 grid, round ends)
+// ---------------------------------------------------------------------------
+
+const GLYPHS = Object.freeze({
+  back: '<path d="M14.5 5.5L8 12l6.5 6.5"/>',
+  next: '<path d="M9.5 5.5L16 12l-6.5 6.5"/>',
+  stages: '<path d="M6 21V4"/><path d="M6 5h12l-3 3.6 3 3.6H6"/>',
+  shop: '<path d="M3.5 12.2V5.2a1.7 1.7 0 0 1 1.7-1.7h7l8.3 8.3a1.5 1.5 0 0 1 0 2.1l-6.4 6.4a1.5 1.5 0 0 1-2.1 0z"/><circle cx="8.2" cy="8.2" r="1.5"/>',
+  kit: '<path d="M4 7h8M18.5 7H20M4 17h2.5M13 17h7"/><circle cx="15.2" cy="7" r="2.6"/><circle cx="9.8" cy="17" r="2.6"/>',
+  sound: '<path d="M3.5 9.8v4.4h3.4l4.6 3.9V5.9L6.9 9.8z"/><path d="M15.2 9.3a3.8 3.8 0 0 1 0 5.4"/><path d="M17.9 6.6a7.6 7.6 0 0 1 0 10.8"/>',
+  mute: '<path d="M3.5 9.8v4.4h3.4l4.6 3.9V5.9L6.9 9.8z"/><path d="M15.8 9.6l5 4.8M20.8 9.6l-5 4.8"/>',
+  gear:
+    '<circle cx="12" cy="12" r="6.1"/><circle cx="12" cy="12" r="2.1"/><path d="M12 2.6v3.3M12 18.1v3.3M2.6 12h3.3M18.1 12h3.3M5.4 5.4l2.3 2.3M16.3 16.3l2.3 2.3M5.4 18.6l2.3-2.3M16.3 7.7l2.3-2.3"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.3 9.4a2.8 2.8 0 1 1 4.2 2.4c-1 .6-1.5 1.2-1.5 2.3"/><path d="M12 17.3v.1"/>',
+  lock: '<rect x="5" y="10.5" width="14" height="10" rx="2.4"/><path d="M8.2 10.5V7.6a3.8 3.8 0 0 1 7.6 0v2.9"/>',
+  check: '<path d="M4.8 12.6l4.6 4.6L19.4 7"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  boop: '<circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3.4M12 17.8v3.4M2.8 12h3.4M17.8 12h3.4"/>',
+  power: '<path d="M13.2 2.8L5.6 13.4h5.2l-1 7.8 7.6-10.6h-5.2z"/>',
+  wing: '<path d="M3 15.5c5.5-.4 9-3.4 11-9.5 3.4 1 5.6 3.4 7 7-3 .2-4.2 1.4-5 3.2-2.4-.8-4 .2-5 1.6-2.2-1.4-4.8-1.6-8-2.3z"/>',
+  armor: '<path d="M12 3l7.5 2.6v5.6c0 4.6-3 8-7.5 9.8-4.5-1.8-7.5-5.2-7.5-9.8V5.6z"/>',
+  body: '<path d="M12 3.2c4.9 0 8.3 3.7 8.3 8.5 0 5.1-3.5 9.1-8.3 9.1s-8.3-4-8.3-9.1c0-4.8 3.4-8.5 8.3-8.5z"/><path d="M9 10.5v.1M15 10.5v.1M9.5 14.2c1.6 1.2 3.4 1.2 5 0"/>',
+});
+
+/** A line mark as an SVG string. It takes the colour of the text round it. */
+export function glyph(name, cls = "rg-ic") {
+  const g = GLYPHS[name] || GLYPHS.next;
+  return svg("0 0 24 24", `<g fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">${g}</g>`, cls);
+}
+
+/** An SVG string as a CSS ``url(...)`` (a mask or a background). */
+export function maskUrl(svgText) {
+  return `url("data:image/svg+xml,${encodeURIComponent(svgText)}")`;
+}
+
+/** A line mark as a CSS mask. The element's colour fills it. */
+export function glyphMask(name) {
+  const g = GLYPHS[name] || GLYPHS.next;
+  return maskUrl(svg("0 0 24 24", `<g fill="none" stroke="#000" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">${g}</g>`));
+}
+
+// ---------------------------------------------------------------------------
+// Item pictures (a 96 grid: flat paint with an ink line)
+// ---------------------------------------------------------------------------
+
+const C = Object.freeze({
+  oak: "#9a6a3c",
+  oakDark: "#6f4a28",
+  leather: "#6b4226",
+  steel: "#8d99a6",
+  steelLit: "#c3ccd4",
+  enamel: "#2f6076",
+  enamelLit: "#7fb1c2",
+  brass: "#c99a35",
+  canvas: "#f5e6c8",
+  sail: "#38bdf8",
+  skin: "#ff8a66",
+  white: "#fff8ea",
+  // range_view.js: the gear's tiers, and the launchers' bands and rings
+  gear: ["#bfae90", "#f59e0b", "#2f6fd6"],
+  band: ["#dc2626", "#f59e0b", "#2f6fd6"],
+});
+
+const shape = (d, fill, w = 3) => `<path d="${d}" fill="${fill}" stroke="${INK}" stroke-width="${w}" stroke-linejoin="round" stroke-linecap="round"/>`;
+const stroke = (d, col, w, extra = "") => `<path d="${d}" fill="none" stroke="${col}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"${extra}/>`;
+/** A thick line with an ink edge (a fork's arm, a band, a batten). */
+const rod = (d, col, w) => stroke(d, INK, w + 5) + stroke(d, col, w);
+const shine = (d) => stroke(d, "#ffffff", 3, ' stroke-opacity="0.55"');
+
+function slingArt(tier, long = false) {
+  const t = Math.max(0, Math.min(2, tier));
+  const band = C.band[t];
+  const bw = [4, 6, 8][t];
+  const py = long ? 66 : 48;
+  return (
+    rod("M48 90V60", C.oak, 10) +
+    rod("M48 62C42 50 28 46 26 20", C.oak, 9) +
+    rod("M48 62C54 50 68 46 70 20", C.oak, 9) +
+    stroke("M48 86V70", C.oakDark, 10, ' stroke-dasharray="3 4" stroke-linecap="butt"') +
+    rod(`M26 22L48 ${py}L70 22`, band, bw) +
+    (t >= 2 ? stroke(`M26 22L48 ${py}L70 22`, "#ffffff", 1.6, ' stroke-opacity="0.6"') : "") +
+    `<ellipse cx="48" cy="${py}" rx="10" ry="6.5" fill="${C.leather}" stroke="${INK}" stroke-width="3"/>`
+  );
+}
+
+function cannonArt(tier) {
+  const t = Math.max(1, Math.min(3, tier));
+  const hoops = [];
+  for (let i = 0; i < t; i++) hoops.push(`<rect x="${34 + 11 * i}" y="38" width="6" height="32" rx="2.5" fill="${C.band[t - 1]}" stroke="${INK}" stroke-width="2.4"/>`);
+  return (
+    // The base: an oak block and an iron wheel
+    shape("M20 84h50l-6-16H28z", C.oak) +
+    `<g transform="rotate(-24 46 56)">` +
+    // The spring at the breech
+    stroke("M8 46l6 16 6-16 6 16", C.steelLit, 4) +
+    shape("M26 40h44a8 8 0 0 1 8 8v12a8 8 0 0 1-8 8H26z", C.enamel) +
+    shine("M32 46h34") +
+    hoops.join("") +
+    `<rect x="74" y="35" width="9" height="38" rx="3.5" fill="${C.enamelLit}" stroke="${INK}" stroke-width="3"/>` +
+    `</g>` +
+    `<circle cx="40" cy="78" r="12" fill="${C.steel}" stroke="${INK}" stroke-width="3"/><circle cx="40" cy="78" r="3.4" fill="${INK}"/>`
+  );
+}
+
+/** A slot with nothing in it (gear's "None"). */
+function noneArt() {
+  return `<circle cx="48" cy="48" r="27" fill="none" stroke="${INK}" stroke-opacity="0.38" stroke-width="3.4" stroke-dasharray="7 8" stroke-linecap="round"/>` + stroke("M33 63L63 33", INK, 3.4, ' stroke-opacity="0.38"');
+}
+
+function helmetArt(tier) {
+  if (tier <= 0) return noneArt();
+  const col = C.gear[Math.min(2, tier)];
+  if (tier === 1) {
+    // A hard hat: a dome, a ridge and a brim
+    return shape("M20 62a28 30 0 0 1 56 0z", col) + shape("M43 31h10v31H43z", C.white, 2.6) + shine("M27 52a21 21 0 0 1 9-15") + shape("M12 62h72v6a5 5 0 0 1-5 5H17a5 5 0 0 1-5-5z", col);
+  }
+  // A crash helmet: a full shell, a stripe and a visor's edge
+  return (
+    shape("M16 66a32 34 0 0 1 64 0v6a7 7 0 0 1-7 7H23a7 7 0 0 1-7-7z", col) +
+    shape("M41 29.5a34 34 0 0 1 14 0V79H41z", C.gear[1], 2.6) +
+    shine("M23 56a25 26 0 0 1 9-18") +
+    shape("M56 58h24v9a4 4 0 0 1-4 4H56z", "#22303f", 2.6)
+  );
+}
+
+function vestArt(tier) {
+  if (tier <= 0) return noneArt();
+  const col = C.gear[Math.min(2, tier)];
+  const body = "M33 16l7 8h16l7-8 15 12-8 12v40H26V40l-8-12z";
+  if (tier === 1) {
+    return shape(body, col) + stroke("M26 50h44M26 62h44M48 26v54", INK, 2, ' stroke-opacity="0.45"') + shine("M31 30l4 6");
+  }
+  return (
+    shape(body, col) +
+    shape("M34 40h28v24a14 14 0 0 1-28 0z", C.steelLit, 2.6) +
+    stroke("M26 70h44", INK, 2.4, ' stroke-opacity="0.5"') +
+    `<rect x="43" y="66" width="10" height="8" rx="2" fill="${C.gear[1]}" stroke="${INK}" stroke-width="2.4"/>` +
+    shine("M40 46h10")
+  );
+}
+
+function kneeArt(tier) {
+  if (tier <= 0) return noneArt();
+  const col = C.gear[Math.min(2, tier)];
+  const pad = (x) =>
+    stroke(`M${x - 17} 38h34M${x - 17} 62h34`, INK, 9) +
+    stroke(`M${x - 17} 38h34M${x - 17} 62h34`, C.leather, 4.5) +
+    `<rect x="${x - 13}" y="27" width="26" height="46" rx="12" fill="${col}" stroke="${INK}" stroke-width="3"/>` +
+    (tier >= 2
+      ? stroke(`M${x - 6} 40l12 5-12 5 12 5-12 5`, C.steelLit, 3)
+      : stroke(`M${x - 5} 40v20M${x + 5} 40v20`, INK, 2, ' stroke-opacity="0.4"'));
+  return pad(28) + pad(68);
+}
+
+function glideArt(tier) {
+  const boop = `<ellipse cx="48" cy="58" rx="9" ry="13" fill="${C.skin}" stroke="${INK}" stroke-width="3"/><circle cx="48" cy="38" r="11" fill="${C.skin}" stroke="${INK}" stroke-width="3"/>`;
+  if (tier <= 0) {
+    // Bare: his arms and legs spread
+    return rod("M40 54L20 44M56 54L76 44M43 68L34 84M53 68L62 84", C.skin, 6) + boop;
+  }
+  const paper = tier === 1;
+  const sail = paper ? C.canvas : C.sail;
+  const frame = paper ? C.oak : C.brass;
+  const span = paper ? 36 : 43;
+  const wing = (s) => {
+    const x = (v) => 48 + s * v;
+    const d = `M${x(5)} 40C${x(0.5 * span)} 32 ${x(0.9 * span)} 34 ${x(span)} 42L${x(span - 4)} 50Q${x(0.75 * span)} 50 ${x(0.7 * span)} 58Q${x(0.5 * span)} 56 ${x(0.42 * span)} 66Q${x(0.22 * span)} 62 ${x(5)} 70Z`;
+    return shape(d, sail) + stroke(`M${x(0.42 * span)} 40L${x(0.42 * span)} 64M${x(0.7 * span)} 38L${x(0.7 * span)} 56`, frame, 2.6) + stroke(`M${x(5)} 40C${x(0.5 * span)} 32 ${x(0.9 * span)} 34 ${x(span)} 42`, frame, 3.4);
+  };
+  return wing(-1) + wing(1) + boop;
+}
+
+/** One of Boop's materials: a soft lump of ``colour``. */
+export function blobArt(colour) {
+  return svg(
+    "0 0 24 24",
+    `<path d="M12 2.8c5.2 0 9 3.6 9 8.7 0 5.4-3.7 9.7-9 9.7s-9-4.3-9-9.7c0-5.1 3.8-8.7 9-8.7z" fill="${colour}" stroke="${INK}" stroke-width="1.8"/><path d="M7.2 9.2c.7-1.8 2-2.9 3.8-3.3" fill="none" stroke="#fff" stroke-opacity="0.7" stroke-width="1.8" stroke-linecap="round"/>`,
+    "rg-ic rg-blob"
+  );
+}
+
+const ART = Object.freeze({
+  sling: (lv) => slingArt(lv),
+  sling_long: (lv) => slingArt(2, lv >= 1),
+  cannon: (lv) => cannonArt(lv),
+  helmet: helmetArt,
+  chestpad: vestArt,
+  kneepads: kneeArt,
+  glide: glideArt,
+});
+
+/** True when ``key`` has a picture of its own. */
+export function hasArt(key) {
+  return Boolean(ART[key]);
+}
+
+/** The picture of tier ``level`` of the shop item ``key`` (an SVG string). An item with no picture gets a plain crate. */
+export function itemArt(key, level = 0) {
+  const lv = Math.max(0, Math.round(Number(level) || 0));
+  const draw = ART[key];
+  const body = draw ? draw(lv) : shape("M20 34l28-12 28 12v34L48 80 20 68z", C.oak) + stroke("M20 34l28 12 28-12M48 46v34", INK, 3);
+  return svg("0 0 96 96", body, "rg-art");
+}
