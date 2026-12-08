@@ -307,6 +307,7 @@ export class LookFar {
     this.floorY = floorY;
     this.renderer = renderer;
     this.baked = false;
+    this.bakePx = BAKE_PX;
     this.bakes = 0;
     this.group = new THREE.Group();
     this.group.name = "look-far";
@@ -384,7 +385,7 @@ export class LookFar {
   _bake(m, cx, half, bottom, top, need) {
     const r = this.renderer;
     const ud = m.userData;
-    const pw = Math.min(BAKE_PX, r.capabilities.maxTextureSize);
+    const pw = Math.min(this.bakePx, r.capabilities.maxTextureSize);
     const density = Math.min(need, pw / (2 * half + BAKE_SLACK_M));
     const wM = pw / density;
     const hM = top - bottom;
@@ -472,9 +473,10 @@ export class LookFar {
   }
 
   /** The detail of the paint (a quality level): 2 to 4; ``baked``: draw each plate from a picture. */
-  setDetail(octaves, baked = false) {
+  setDetail(octaves, baked = false, bakePx = BAKE_PX) {
     this.octaves.value = octaves;
     this.baked = Boolean(baked && this.renderer);
+    this.bakePx = Math.max(256, Number(bakePx) || BAKE_PX);
     this._stale();
   }
 

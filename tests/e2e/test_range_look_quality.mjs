@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { LEVELS, LookQuality, askedLevel, softRenderer } from "../../client/src/range_look/quality.js";
+import { CHOICES, LEVELS, LookQuality, askedLevel, levelFor, softRenderer, storedChoice } from "../../client/src/range_look/quality.js";
 
 function run(q, dt, frames, t0 = 1e6) {
   let t = t0;
@@ -66,4 +66,83 @@ test("a level from the address stays, and a CPU renderer is known by its name", 
   assert.equal(softRenderer(gl("ANGLE (Apple, ANGLE Metal Renderer: Apple M6, Unspecified Version)")), false);
   assert.equal(softRenderer({ getExtension: () => null }), false);
   assert.ok(LEVELS.low.shadow < LEVELS.medium.shadow);
+});
+
+function fakeStore(init = {}) {
+  const m = new Map(Object.entries(init));
+  return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), map: m };
+}
+
+test("the start's measure picks the level of Auto", () => {
+  assert.equal(levelFor(3.3), "high");
+  assert.equal(levelFor(4.0), "high");
+  assert.equal(levelFor(7), "medium");
+  assert.equal(levelFor(12), "medium");
+  assert.equal(levelFor(12.1), "low");
+  assert.equal(levelFor(0), "medium");
+  const q = new LookQuality(() => {}, null, null);
+  assert.equal(q.choice, "auto");
+  assert.equal(q.wantsMeasure, true);
+  q.measured(20);
+  assert.equal(q.name, "low");
+  assert.equal(q.fixed, false);
+  assert.equal(q.wantsMeasure, false);
+});
+
+test("a level from Settings stays, is kept, and Auto comes back to the measured level", () => {
+  const store = fakeStore();
+  const seen = [];
+  const q = new LookQuality(() => {}, null, null);
+  q.onChange = () => seen.push(q.name);
+  q.measured(3);
+  assert.equal(q.name, "high");
+  assert.equal(q.choose("low", store), true);
+  assert.equal(q.name, "low");
+  assert.equal(q.fixed, true);
+  assert.equal(storedChoice(store), "low");
+  run(q, 2, 1000);
+  assert.equal(q.name, "low");
+  assert.equal(q.choose("auto", store), true);
+  assert.equal(q.name, "high");
+  assert.equal(q.fixed, false);
+  assert.equal(storedChoice(store), "auto");
+  assert.equal(q.choose("best", store), false);
+  assert.deepEqual(seen, ["high", "low", "high"]);
+  assert.deepEqual([...CHOICES], ["auto", "low", "medium", "high"]);
+});
+
+test("the kept choice is the start, and the address goes before it", () => {
+  const kept = new LookQuality(() => {}, null, "high");
+  assert.equal(kept.name, "high");
+  assert.equal(kept.fixed, true);
+  assert.equal(kept.wantsMeasure, false);
+  const asked = new LookQuality(() => {}, "low", "high");
+  assert.equal(asked.name, "low");
+  const auto = new LookQuality(() => {}, null, "auto");
+  assert.equal(auto.name, "medium");
+  assert.equal(auto.wantsMeasure, true);
+  assert.equal(storedChoice(fakeStore({ "squishy.range.look": "nonsense" })), null);
+  assert.equal(storedChoice(null), null);
+});
+
+test("a CPU renderer has its own level: Auto gives it with no measure, and a choice still holds", () => {
+  const seen = [];
+  const q = new LookQuality((name, lv) => seen.push([name, lv.shadow, lv.samples]), null, null, true);
+  assert.equal(q.name, "soft");
+  assert.equal(q.choice, "auto");
+  assert.equal(q.wantsMeasure, false);
+  assert.deepEqual(seen, [["soft", 0, 0]]);
+  run(q, 200, 400); // slow frames: no level under it
+  assert.equal(q.name, "soft");
+  const store = fakeStore();
+  assert.equal(q.choose("low", store), true);
+  assert.equal(q.name, "low");
+  assert.equal(q.choose("auto", store), true);
+  assert.equal(q.name, "soft");
+  assert.equal(askedLevel("?look=soft"), "soft");
+  const asked = new LookQuality(() => {}, "soft", "high", false);
+  assert.equal(asked.name, "soft");
+  assert.equal(asked.choice, "auto");
+  assert.ok(!CHOICES.includes("soft"));
+  assert.ok(LEVELS.soft.scale < 1 && LEVELS.soft.bake);
 });

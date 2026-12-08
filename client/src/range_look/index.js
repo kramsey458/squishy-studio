@@ -20,13 +20,18 @@ import { LookBoop } from "./boop.js";
 import { LookFar } from "./far.js";
 import { LookFx } from "./fx.js";
 import { LookLighting } from "./lighting.js";
+import { dressMarks } from "./marks.js";
 import { LOOK_U } from "./materials.js";
 import { stageIndexOf, stageLook } from "./palette.js";
 import { LookPost } from "./post.js";
 import { LEVELS, LookQuality, askedLevel, softRenderer } from "./quality.js";
+import { mountLookSetting } from "./settings.js";
 import { LookRigs, setRigEnv } from "./rigs.js";
 import { LookSky } from "./sky.js";
 import { LookWorld } from "./world.js";
+
+const MEASURE_AFTER = 24; // frames of Medium before the start's measure
+const MEASURE_FRAMES = 4; // frames in the measure
 
 /** The look for ``view``, or null when the page's address or a CPU renderer turns it off. */
 export function createRangeLook(view) {
@@ -67,14 +72,19 @@ export class RangeLook {
     }
     view.group.add(this.sky.mesh, this.world.group, this.far.group, this.fx.group);
     this.rigs = new LookRigs(view);
+    dressMarks(view);
     this.closeCam = null;
-    this.quality = new LookQuality((name, lv) => this._applyQuality(name, lv));
+    this.cpu = softRenderer(studio.renderer.getContext());
+    this.quality = new LookQuality((name, lv) => this._applyQuality(name, lv), undefined, undefined, this.cpu);
+    this._warm = 0;
+    mountLookSetting(this.quality);
     this._render = (renderer, scene, camera) => this.render(scene, camera);
     if (typeof window !== "undefined") {
       // For the checks and the pictures (no control of the game)
       window.__squishyLook = {
         stats: () => this.stats(),
         setQuality: (name) => this.quality.set(String(name)),
+        choose: (choice) => this.quality.choose(String(choice)),
         get quality() {
           return this.stats().quality;
         },
@@ -87,21 +97,27 @@ export class RangeLook {
 
   _applyQuality(name, lv) {
     this.level = lv;
-    this.lighting.setShadowSize(lv.shadow);
+    this.lighting.sun.castShadow = lv.shadow > 0;
+    if (lv.shadow > 0) this.lighting.setShadowSize(lv.shadow);
     this.world.setDetail(lv.grass, lv.density, lv.tree);
-    this.far.setDetail(lv.paint, lv.bake);
+    this.far.setDetail(lv.paint, lv.bake, lv.bakePx);
     const ratio = this.studio.renderer.getPixelRatio();
-    this.post.configure({ scale: Math.min(1, lv.maxRatio / Math.max(1, ratio)), samples: lv.samples, bloom: lv.bloom });
+    this.post.configure({ scale: Math.min(1, lv.maxRatio / Math.max(1, ratio)) * (lv.scale || 1), samples: lv.samples, bloom: lv.bloom });
     this.post.setGrain(lv.grain);
   }
 
   /** For the cost measure by part (no control of the game): show or hide one part of the look. */
   _part(name, on) {
     if (name === "shadow") {
-      this.lighting.sun.castShadow = on;
+      this.lighting.sun.castShadow = on && this.level.shadow > 0;
       return true;
     }
-    const parts = { sky: this.sky.mesh, far: this.far.group, clouds: this.far.clouds, world: this.world.group, grass: this.world.grass, flats: this.world.flats.mesh };
+    if (name === "post") {
+      // The frame with no grade pass: straight to the screen (a measure only, the picture is wrong)
+      this.studio.renderHook = on ? this._render : null;
+      return true;
+    }
+    const parts = { sky: this.sky.mesh, far: this.far.group, clouds: this.far.clouds, world: this.world.group, grass: this.world.grass, flats: this.world.flats.mesh, rig: this.view.rigGroup, boop: this.studio.softGroup || null };
     if (!parts[name]) return false;
     parts[name].visible = on;
     return true;
@@ -211,8 +227,36 @@ export class RangeLook {
 
   /** Draw the frame through the grade (scene.js render calls this while the Range shows). */
   render(scene, camera) {
+    const cam = this.closeCam || camera;
+    if (this.quality.wantsMeasure) {
+      // Auto: after some frames of Medium (the shaders are built), take the true cost of a frame
+      this._warm += 1;
+      if (this._warm >= MEASURE_AFTER) {
+        this._warm = 0;
+        this.quality.measured(this._measure(scene, cam));
+      }
+    } else this._warm = 0;
     this.quality.tick(performance.now());
-    this.post.render(scene, this.closeCam || camera);
+    this.post.render(scene, cam);
+  }
+
+  /**
+   * The cost of one frame at the level of now (ms): some frames drawn one after the other, and a
+   * read of one pixel that waits until the GPU has ended them (no wait for the screen in it).
+   */
+  _measure(scene, cam) {
+    const gl = this.studio.renderer.getContext();
+    const px = new Uint8Array(4);
+    try {
+      this.post.render(scene, cam);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      const t0 = performance.now();
+      for (let k = 0; k < MEASURE_FRAMES; k++) this.post.render(scene, cam);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      return (performance.now() - t0) / MEASURE_FRAMES;
+    } catch {
+      return 0;
+    }
   }
 
   /** A second camera close to Boop, for a picture of his material (the page's camera stays as it is). */
@@ -231,10 +275,13 @@ export class RangeLook {
       quality: this.quality.name,
       fixed: this.quality.fixed,
       steps: this.quality.steps,
+      choice: this.quality.choice,
+      cpu: this.cpu,
+      startMs: this.quality.startMs,
       stage: this.look?.key || null,
       lights: this.lighting.activeLights(),
       lightNames: this.lighting.activeLightNames(),
-      shadow: this.lighting.sun.shadow.mapSize.x,
+      shadow: this.lighting.sun.castShadow ? this.lighting.sun.shadow.mapSize.x : 0,
       grass: this.world.grassCount,
       flats: this.world.flats.count || 0,
       farBakes: this.far.bakes,

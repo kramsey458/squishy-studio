@@ -9,18 +9,56 @@
  * - Medium: the default.
  * - High: a finer shadow map, the full ground cover, up to 2 pixels a point.
  *
- * A guard steps one level down when the frames come too slowly for a time. It never steps up by
- * itself. ``?look=low|medium|high`` in the page's address picks a level and stops the guard.
+ * The player's choice is in Settings ("Range Graphics": Auto, Low, Medium, High) and is kept in
+ * the browser. Auto is the default: the look draws a few frames of Medium when the Range first
+ * shows, takes their true cost (with no wait for the screen) and picks the level from it
+ * (``levelFor``). After that a guard steps one level down when the frames come too slowly for a
+ * time. It never steps up by itself. A level from Settings stays as it is (no guard).
+ * ``?look=low|medium|high`` in the page's address picks a level for that visit.
  * A page that draws on the CPU (no graphics driver) gets no look at all: see index.js.
  */
 
 export const LEVELS = Object.freeze({
+  // A CPU renderer (no graphics driver): each pixel costs much, so fewer of them, no shadow map, no
+  // multisampling. Not in Settings: Auto gives it on such a page.
+  soft: { shadow: 0, grass: 1200, density: 0.35, maxRatio: 1.0, scale: 0.6, samples: 0, bloom: false, paint: 2, bake: true, bakePx: 2048, tree: 256, grain: 0 },
   low: { shadow: 1024, grass: 3500, density: 0.55, maxRatio: 1.0, samples: 2, bloom: false, paint: 2, bake: true, tree: 256, grain: 0.014 },
   medium: { shadow: 2048, grass: 12000, density: 1, maxRatio: 1.5, samples: 4, bloom: true, paint: 4, tree: 512, grain: 0.018 },
   high: { shadow: 4096, grass: 30000, density: 1, maxRatio: 2.0, samples: 4, bloom: true, paint: 4, tree: 512, grain: 0.018 },
 });
 
 const ORDER = ["low", "medium", "high"];
+export const CHOICES = Object.freeze(["auto", "low", "medium", "high"]);
+const STORE_KEY = "squishy.range.look";
+// The start's measure: the cost of one frame of Medium (ms) that still gives High, and the cost
+// from which Low is the level. A screen shows a frame each 16.7 ms: Medium over 12 ms has no room,
+// and High draws up to 1.8 times the pixels of Medium.
+const HIGH_MS = 4;
+const LOW_MS = 12;
+
+/** The level for the measured cost of a frame of Medium (ms). */
+export function levelFor(mediumMs) {
+  if (!(mediumMs > 0)) return "medium";
+  return mediumMs > LOW_MS ? "low" : mediumMs <= HIGH_MS ? "high" : "medium";
+}
+
+/** The player's choice kept in the browser ("auto" or a level), or null. */
+export function storedChoice(store = globalThis.localStorage) {
+  try {
+    const v = store ? store.getItem(STORE_KEY) : null;
+    return CHOICES.includes(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeChoice(v, store = globalThis.localStorage) {
+  try {
+    store?.setItem(STORE_KEY, v);
+  } catch {
+    // no storage (a private window): the choice lasts for the visit
+  }
+}
 const SLOW_MS = 24; // a p95 frame over this for the whole window: one level down
 const WINDOW = 240; // frames
 const WINDOW_MS = 5000; // or this much time with MIN_FRAMES frames: a slow machine does not wait for 240
@@ -48,10 +86,15 @@ export function askedLevel(search = globalThis.location?.search || "") {
 
 export class LookQuality {
   /** @param {(name: string, level: object) => void} apply */
-  constructor(apply, asked = askedLevel()) {
+  constructor(apply, asked = askedLevel(), stored = storedChoice(), cpu = false) {
     this.apply = apply;
-    this.fixed = Boolean(asked && asked !== "off");
-    this.name = this.fixed ? asked : "medium";
+    this.cpu = Boolean(cpu); // a CPU renderer: Auto is the level "soft", with no measure
+    const level = LEVELS[asked] ? asked : LEVELS[stored] ? stored : null;
+    this.choice = CHOICES.includes(asked) ? asked : LEVELS[asked] ? "auto" : stored || "auto"; // what Settings shows
+    this.fixed = Boolean(level);
+    this.name = level || (this.cpu ? "soft" : "medium");
+    this.startMs = null; // the start's measure: the cost of a frame of Medium (ms)
+    this.onChange = null;
     this._dts = new Float32Array(WINDOW);
     this._n = 0;
     this._sum = 0;
@@ -69,7 +112,31 @@ export class LookQuality {
     this._sum = 0;
     this._gaps = 0;
     this.apply(name, LEVELS[name]);
+    this.onChange?.();
     return true;
+  }
+
+  /** The player's choice from Settings: "auto" or a level. It is kept in the browser. */
+  choose(choice, store = globalThis.localStorage) {
+    if (!CHOICES.includes(choice)) return false;
+    this.choice = choice;
+    storeChoice(choice, store);
+    if (choice === "auto") {
+      this.steps = 0;
+      this.set(this.cpu ? "soft" : this.startMs != null ? levelFor(this.startMs) : "medium", false);
+    } else this.set(choice, true);
+    return true;
+  }
+
+  /** Auto has no measure yet: the look draws Medium and measures it (``measured``). */
+  get wantsMeasure() {
+    return !this.cpu && this.choice === "auto" && !this.fixed && this.startMs == null;
+  }
+
+  /** The start's measure: one frame of Medium costs ``ms``. Auto takes its level from it. */
+  measured(ms) {
+    this.startMs = Number(ms) || 0;
+    if (this.choice === "auto" && !this.fixed) this.set(levelFor(this.startMs), false);
   }
 
   _down() {
