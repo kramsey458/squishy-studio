@@ -16,14 +16,14 @@ sim, so they did not see it.
 - The check: `python tests/e2e/perf_check.py` (`--dist DIR` serves an older build, `--url` a
   deployed page). It holds when `runs/OWNER_ACTIVE` exists and fails on a software renderer.
 
-## Before and after (the check, the same PC, the same server)
+## Before and after (the check, the same PC, the same server; perf: 2 runs)
 
 | | main (= live) | perf |
 |---|---:|---:|
-| Cold load, navigation to the first frame | 10.4 s | **4.8 s** |
-| Warm load | 9.0 s | **3.7 s** |
-| Range button to the stage at rest | 3.7 s | **0.8 s** |
-| Longest frame when the Range opens | 3566 ms | **594 ms** |
+| Cold load, navigation to the first frame | 10.4 s | **4.8 to 5.2 s** |
+| Warm load | 9.0 s | **3.7 to 4.1 s** |
+| Range button to the stage at rest | 3.7 s | **0.8 to 1.1 s** |
+| Longest frame when the Range opens | 3566 ms | **594 to 643 ms** |
 | Boop held still while he moves: Room throw | 56% | **2%** |
 | the same: stage 1 flight | 28% | **8%** |
 | the same: the card after the run | 98% | **0%** |
@@ -58,7 +58,7 @@ The draw was never the fault: 164 fps, p95 6.2 ms, 1.5 to 3 ms of script a frame
 - **The sim**: a long flight costs 25 to 57 ms a tick in parts (the launch, the middle of the
   flight), so the worker gives 0.55 to 0.9 of real time there. A fixed step cannot catch up
   without a physics change.
-- **The warm load** (3.7 s) is CPU time: the Python runtime starts in 1.25 s, the import takes
+- **The warm load** (3.7 to 4.1 s) is CPU time: the Python runtime starts in 1.25 s, the import takes
   0.6 s, and the cluster build takes 0.4 s.
 
 ## Not proved
