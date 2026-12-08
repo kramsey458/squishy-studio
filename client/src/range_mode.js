@@ -8,11 +8,13 @@
  * - Aim: press on Boop or the launcher and drag; let go to fire. Boop flies along the line of the
  *   drag, always forward: drag back as a sling, or drag toward where he should go. The press seats
  *   him in the launcher at once (also in the stage intro, which it skips) and brings the view back to
- *   him. A full pull is a drag of 16 percent of the page's width, and an arc of dots shows his true
- *   first metres. A right click cancels.
+ *   him at the same zoom. A full pull is a drag of 37 percent of the page's 16:9 height (page pixels,
+ *   the same at every zoom), and an arrow shows his true first metres. The pointer may leave the page
+ *   while the button is down. A right click cancels.
  * - The planning view (before a launch): a drag in open space pans, the wheel zooms round the
- *   pointer, A/D, W/S or the arrows pan, and Space or "Back to Boop" brings the view back. Only the
- *   player moves it (range_logic PlanView).
+ *   pointer (during the aim round the launcher), A/D, W/S or the arrows pan, and Space or "Back to
+ *   Boop" brings the view back. Only the player moves it (range_logic PlanView). The flight keeps the
+ *   width that he chose.
  * - In the air: hold the left button or Space to spread, let go to tuck.
  * - The run card: one line, the pay with up to two one-click buys, Again (Space or R) or Next
  *   (Space or Enter after a clear).
@@ -47,7 +49,10 @@ import {
   rangeLoopLevels,
   restAngleFor,
   aimFromDrag,
-  dragFullM,
+  boopMarkAlpha,
+  dragFullPx,
+  homeFrame,
+  LENS,
   cameraDistance,
   cardModel,
   dollars,
@@ -395,6 +400,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     }
     return s.frames;
   }
+  /** The play view at the player's zoom (range_logic homeFrame and PlanView.widthFor). */
+  function homeNow(f) {
+    return homeFrame(f, plan.widthFor(f));
+  }
   /** Each gear row's tier, from the server (SCENE.range.kit.tiers: one home for the tier values). */
   function gearLevels() {
     const t = s.kit?.tiers || {};
@@ -432,9 +441,19 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (!s.overrideOn) return false;
       const f = cam.frame;
       const D = cameraDistance(f.h, FOV);
+      // The camera sits LENS.liftFrac of the view's height over its centre and looks level; the lens
+      // shift (a view offset of the same share of the page's height) keeps the frame on Boop's plane
+      const lift = LENS.liftFrac * f.h;
       camera.up.set(0, 1, 0);
-      camera.position.set(f.cx, f.cy, D);
-      camera.lookAt(f.cx, f.cy, 0);
+      camera.position.set(f.cx, f.cy + lift, D);
+      camera.lookAt(f.cx, f.cy + lift, 0);
+      const pw = Math.max(1, canvas.clientWidth || window.innerWidth);
+      const ph = Math.max(1, canvas.clientHeight || window.innerHeight);
+      const oy = LENS.liftFrac * ph;
+      const v = camera.view;
+      if (!v || !v.enabled || v.fullWidth !== pw || v.fullHeight !== ph || v.offsetX !== 0 || Math.abs(v.offsetY - oy) > 1e-6 || v.width !== pw || v.height !== ph) {
+        camera.setViewOffset(pw, ph, 0, oy, pw, ph);
+      }
       // The far plane takes in the far layers from any frame (an overview of a 300 m stage too)
       const far = farFor(f.h, FOV);
       const near = Math.max(0.05, NEAR_FRAC * D);
@@ -452,7 +471,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (on === s.overrideOn) return;
     s.overrideOn = on;
     if (on) {
-      s.saved = { fov: scene.camera.fov, far: scene.camera.far, near: scene.camera.near };
+      const v = scene.camera.view;
+      s.saved = { fov: scene.camera.fov, far: scene.camera.far, near: scene.camera.near, view: v && v.enabled ? { ...v } : null };
       scene.cameraOverride = override;
       scene.framing?._setArrow?.(null);
       scene.framing?._setFind?.(false);
@@ -462,6 +482,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         scene.camera.fov = s.saved.fov;
         scene.camera.far = s.saved.far;
         scene.camera.near = s.saved.near;
+        // The room's own lens shift (camera_fit), or none
+        const v = s.saved.view;
+        if (v) scene.camera.setViewOffset(v.fullWidth, v.fullHeight, v.offsetX, v.offsetY, v.width, v.height);
+        else scene.camera.clearViewOffset();
         scene.camera.updateProjectionMatrix();
       }
       scene.camera.up.set(0, 1, 0);
@@ -531,12 +555,12 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         }
         const t = introAt((nowMs - s.intro.t0) / 1000, false);
         fade.style.opacity = String(Math.max(0, t.fade));
-        cam.cut(f.launcher);
+        cam.cut(homeNow(f));
         return;
       }
       s.intro = null;
       fade.hidden = true;
-      cam.cut(f.launcher);
+      cam.cut(homeNow(f));
     }
     if (s.overview) {
       cam.cut(f.overview);
@@ -550,7 +574,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       } else fade.style.opacity = String(1 - k);
     }
     if (s.phase === "flight" || s.phase === "tally") {
-      if (cam.w !== f.launcher.w || cam.h !== f.launcher.h) cam.cut(f.launcher);
+      // The flight keeps the width that the player chose (the release does not change the scale)
+      const home = homeNow(f);
+      if (Math.abs(cam.w - home.w) > 1e-6 || Math.abs(cam.h - home.h) > 1e-6) cam.cut(home);
       // The side scroll (docs/RANGE.md section 8): Boop at about a third of the width with a lead,
       // the height followed only when he would leave the frame; never a shake, roll or zoom
       // The solid pieces ahead brace the scroll (he meets a wall with room behind him for a rebound)
@@ -560,7 +586,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const air = s.com[1] > groundUnder(s.com[0], s.com[1], f.box, walls) + FOLLOW.airM;
       const e = track.frame(dt, s.com, air);
       const g = track.gScreen;
-      const t = camTarget.update([e.x, e.y], [e.vx, e.vy], dt, f.launcher, f.box, walls, g);
+      const t = camTarget.update([e.x, e.y], [e.vx, e.vy], dt, home, f.box, walls, g);
       cam.step(t, dt, {
         x: e.x,
         y: e.y,
@@ -568,7 +594,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         vy: e.vy,
         ay: air ? -g : 0,
         floorY: f.box.y0 + 0.08,
-        minCy: f.box.y0 - FOLLOW.floorMarginM + 0.5 * f.launcher.h, // the floor frame: the lowest the view goes
+        minCy: home.floorCy, // the floor frame: the lowest the view goes
       });
     } else if (s.phase === "room") {
       // The planning view: where the player put it (the play view until they move it)
@@ -582,9 +608,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         }
         plan.keys(Math.sign(kx), Math.sign(ky), dt);
       }
-      cam.cut(plan.step(dt) || f.launcher);
+      cam.cut(plan.step(dt) || homeNow(f));
     } else {
-      cam.cut(f.launcher);
+      cam.cut(homeNow(f));
     }
   }
 
@@ -737,6 +763,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       view.release(fl.angleDeg, fl.pull, fl.launcher);
       camTarget.reset(s.com);
       track.reset(s.com);
+      // His launch speed now: the camera moves with him from the release (a late first tick)
+      if (s.fired && s.fired.speed > 0) {
+        const a = (fl.angleDeg * Math.PI) / 180;
+        track.kick(s.fired.speed * Math.cos(a), s.fired.speed * Math.sin(a));
+      }
     }
     if (s.phase !== "flight" && s.hold) s.hold = false;
     // A barrier breaks once, from the SCENE or the hit event, whichever comes first
@@ -882,6 +913,26 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     card.dataset.side = left ? "left" : "right";
   }
 
+  /**
+   * The card never covers Boop. It is placed when the run ends, and a knocked-out Boop can still
+   * roll back under it (at 1280 wide the card covers the left 28 percent of the page and he comes
+   * to rest near 30 percent): then it goes to the other side, when that side is clear. Each frame
+   * while it shows.
+   */
+  function keepCardClear() {
+    if (card.hidden) return;
+    const W = window.innerWidth;
+    const cw = Math.min(340, W - 32);
+    const dc = drawnCom();
+    const p = screenOf(dc[0], dc[1]);
+    const near = (x0) => p.x > x0 - 40 && p.x < x0 + cw + 40;
+    const onLeft = card.dataset.side === "left";
+    if (!near(onLeft ? 16 : W - 16 - cw) || near(onLeft ? W - 16 - cw : 16)) return;
+    card.style.left = onLeft ? "auto" : "16px";
+    card.style.right = onLeft ? "16px" : "auto";
+    card.dataset.side = onLeft ? "right" : "left";
+  }
+
   function cardNow() {
     return cardModel({
       run: s.lastRun,
@@ -1013,22 +1064,37 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     return Number(s.kit?.power_mps?.[s.launcher]) || 18;
   }
 
-  /** The live aim for the view: the pull, the angle, the drag's side and the launch speed. */
+  /** The view's width over the play view's (1 or more): the arrow and the mark keep their size on the page. */
+  function zoomNow() {
+    const f = frames();
+    return f ? Math.max(1, cam.w / f.launcher.w) : 1;
+  }
+
+  /** The live aim for the view: the pull, the angle, the drag's side, the launch speed and the zoom. */
   function aimForView(a) {
-    return { pull: a.pull, angleDeg: a.angleDeg, back: a.back, ok: a.ok, speed: a.pull * powerNow() };
+    return { pull: a.pull, angleDeg: a.angleDeg, back: a.back, ok: a.ok, speed: a.pull * powerNow(), scale: zoomNow() };
+  }
+
+  /** The page's size in CSS px. */
+  function pageSize() {
+    return [Math.max(1, canvas.clientWidth || window.innerWidth), Math.max(1, canvas.clientHeight || window.innerHeight)];
+  }
+
+  /** The drag of a full pull in CSS px (dragFullPx): page pixels, the same at every zoom. */
+  function fullDragPx() {
+    const [pw, ph] = pageSize();
+    return dragFullPx(pw, ph, view.drawM(s.launcher) * (pw / Math.max(1e-6, cam.w)));
   }
 
   function aimUpdate(ev) {
     const f = frames();
     if (!f || !s.aim) return;
-    // Metres per CSS px at Boop's plane: the launcher view's width over the canvas
-    const mPerPx = f.launcher.w / Math.max(1, canvas.clientWidth || window.innerWidth);
-    const dx = (ev.clientX - s.aim.x0) * mPerPx;
-    const dy = -(ev.clientY - s.aim.y0) * mPerPx;
+    // The drag in CSS px (y up): a full pull is the same drag on the page at every zoom
+    const dx = ev.clientX - s.aim.x0;
+    const dy = -(ev.clientY - s.aim.y0);
     // Each launcher's own aim range (the sling lobs from 0 to 85 deg, the cannon fires from -30 to 45)
     const rng = s.hello?.angle_deg_by_launcher?.[s.launcher] || s.hello?.angle_deg || [-30, 85];
-    // 1 to 1: a drag of the launcher's whole stroke is a full pull (the pouch or the plate follows the pointer)
-    const a = aimFromDrag(dx, dy, dragFullM(view.drawM(s.launcher), f.launcher.w), rng, Number(s.hello?.pull_min) || 0.08);
+    const a = aimFromDrag(dx, dy, fullDragPx(), rng, Number(s.hello?.pull_min) || 0.08);
     s.aim.pull = a.pull;
     s.aim.angleDeg = a.angleDeg;
     s.aim.ok = a.ok;
@@ -1038,26 +1104,29 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
 
   function cancelAim() {
     if (!s.aim) return;
+    const id = s.aim.id;
+    s.aim = null; // first: the capture's loss is no lost aim (lostpointercapture)
     try {
-      canvas.releasePointerCapture?.(s.aim.id);
+      canvas.releasePointerCapture?.(id);
     } catch {
       // not captured
     }
-    s.aim = null;
     view.setAim(null);
   }
 
   function fire(pull, angleDeg) {
     // A launch before the view is back (a quick drag from a planning view): the camera cuts to the
     // play view under the short cross-fade, as Again does (never a fast scroll back)
+    // The zoom stays at the width shown now (a zoom on its way stops: no jump of the scale)
     const f = frames();
+    plan.hold();
     if (f && plan.away) {
       if (s.overrideOn) {
         capturePicture();
         s.cutFade = { t0: performance.now() };
       }
       plan.cut();
-      cam.cut(f.launcher);
+      cam.cut(homeNow(f));
     }
     // He leaves from the seat that the server starts the launch from
     view.seatNow();
@@ -1066,7 +1135,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.restAngles[`${s.level}|${s.launcher}`] = angleDeg;
     view.setRestAngle(angleDeg);
     sound.launch(s.launcher, pull);
-    s.fired = { pull, angleDeg, launcher: s.launcher };
+    s.fired = { pull, angleDeg, launcher: s.launcher, speed: pull * powerNow() };
     return send({ cmd: "range_launch", dir: [Math.cos(a), Math.sin(a)], pull, launcher: s.launcher });
   }
 
@@ -1081,7 +1150,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   function pressOnLauncher(ev) {
     const f = frames();
     if (!f) return true;
-    const fr = s.intro ? f.launcher : plan.frame || f.launcher;
+    const fr = s.intro ? homeNow(f) : plan.frame || homeNow(f);
     const r = canvas.getBoundingClientRect();
     const u = (ev.clientX - r.left) / Math.max(1, r.width);
     const v = (ev.clientY - r.top) / Math.max(1, r.height);
@@ -1146,6 +1215,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (!s.on) return;
       if (s.aim && ev.pointerId === s.aim.id) {
         ev.stopPropagation();
+        // A mouse button let go where the page did not see it (another window took the input): no
+        // launch, the aim ends
+        if (ev.pointerType === "mouse" && (ev.buttons & 1) === 0) {
+          cancelAim();
+          hoverCursor(ev);
+          return;
+        }
         aimUpdate(ev);
       } else if (s.pan && ev.pointerId === s.pan.id) {
         ev.stopPropagation();
@@ -1193,19 +1269,30 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   };
   window.addEventListener("pointerup", up, { capture: true });
   window.addEventListener("pointercancel", up, { capture: true });
+  // The aim keeps its pointer off the page: the canvas holds the capture while the button is down
+  // (a lost capture comes back; the pointer's own up or cancel ends the aim)
+  canvas.addEventListener("lostpointercapture", (ev) => {
+    if (s.on && s.aim && ev.pointerId === s.aim.id) capture(ev.pointerId);
+  });
   window.addEventListener(
     "wheel",
     (ev) => {
       if (s.on && onCanvas(ev)) {
         ev.stopPropagation();
         ev.preventDefault();
-        if (s.phase !== "room" || s.intro || s.overview || s.aim) return;
+        if (s.phase !== "room" || s.intro || s.overview) return;
         // One notch (100 px, 3 lines) is one PLAN.wheelStep: down goes wider, up closer
         const px = ev.deltaMode === 1 ? ev.deltaY * 33 : ev.deltaMode === 2 ? ev.deltaY * 600 : ev.deltaY;
+        const steps = Math.max(-3, Math.min(3, px / 100));
+        // During the aim: round the launcher (Boop keeps his place on the page and the pull its room)
+        if (s.aim) {
+          plan.zoomHome(steps);
+          return;
+        }
         const r = canvas.getBoundingClientRect();
         const u = (ev.clientX - r.left) / Math.max(1, r.width);
         const v = (ev.clientY - r.top) / Math.max(1, r.height);
-        plan.zoom(Math.max(-3, Math.min(3, px / 100)), u, v);
+        plan.zoom(steps, u, v);
       }
     },
     { capture: true, passive: false }
@@ -1348,12 +1435,25 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     updateCamera(nowMs, Math.min(TRACK.maxDtS, real)); // the camera on real time (a slow page too)
     const away = s.phase === "room" && !s.intro && !s.overview && plan.away;
     if (homeBtn.hidden === away) homeBtn.hidden = !away;
+    // The aim's arrow keeps its size on the page while the zoom eases (the wheel during the aim)
     if (!s.aim) view.setAim(null);
+    else if (Math.abs(zoomNow() - (s.aim.zoom || 0)) > 1e-4) {
+      s.aim.zoom = zoomNow();
+      view.setAim(aimForView(s.aim));
+    }
     view.holdBoop = s.phase === "room";
     const pos = state.interpPos && state.nVerts > 0 ? state.interpPos : null;
     view.setFrame(cam.cx, cam.w, cam.h, FOV);
     view.update(dt, pos, s.com, true, cam.cx);
+    // The mark on Boop in a wider view, before the launch (BOOP_MARK)
+    {
+      const show = s.phase === "room" && !s.intro && !s.overview;
+      const z = zoomNow();
+      const dc = show ? drawnCom() : null;
+      view.setBoopMark(show ? boopMarkAlpha(z) : 0, dc ? dc[0] : 0, dc ? dc[1] : 0, z);
+    }
     updateGoalSign();
+    keepCardClear();
     scene._applyCamera();
     if (s.sampling) sample(nowMs);
   }
@@ -1465,7 +1565,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         intro: introPhase(now),
         overview: s.overview,
         frame: { ...cam.frame },
-        plan: { away: plan.away, frame: plan.frame ? { ...plan.frame } : null, goal: [plan.gx, plan.gy, plan.gw] },
+        plan: { away: plan.away, frame: plan.frame ? { ...plan.frame } : null, goal: [plan.gx, plan.gy, plan.gw], zoom: plan.zr },
+        home: s.frames ? homeNow(s.frames) : null, // the play view at the player's zoom
         frames: s.frames ? JSON.parse(JSON.stringify(s.frames)) : null,
         com: s.com.slice(),
         hold: s.hold,
@@ -1533,14 +1634,15 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     screenPoints() {
       const lp = view.launchAt || [s.rigX, rigY()];
       const dc = drawnCom();
-      const f = frames();
-      const pxPerM = f ? (canvas.clientWidth || window.innerWidth) / f.launcher.w : 0;
-      // fullPx: the pouch's (the plate's) whole travel on the screen; dragPx: the drag of a full pull
+      const [pw] = pageSize();
+      // fullPx: the pouch's (the plate's) whole travel on the screen; dragPx: the drag of a full pull;
+      // zoom: the view's width over the play view's
       return {
         launcher: screenOf(lp[0], lp[1] + 0.3),
         boop: screenOf(dc[0], dc[1]),
-        fullPx: view.drawM(s.launcher) * pxPerM,
-        dragPx: f ? dragFullM(view.drawM(s.launcher), f.launcher.w) * pxPerM : 0,
+        fullPx: view.drawM(s.launcher) * (pw / Math.max(1e-6, cam.w)),
+        dragPx: fullDragPx(),
+        zoom: zoomNow(),
       };
     },
     startSampling() {

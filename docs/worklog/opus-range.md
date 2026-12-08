@@ -1918,3 +1918,151 @@ page connects. The repair is b2709e5 (section 19.1): SCENE.range carries
 Blocked 23.5 min before job 1 (other sessions' jobs held the M6's one
 slot for this project; Mac 1 refused: load 16 to 22, swap 61 to 67 %), and
 13.8 min before job 2 (two refusals). Job 1 ran 12.2 min, job 2 3.7 min.
+
+## 23. Room to pull, and the player's zoom while he launches (2026-12-07)
+
+The owner played the repair with the new look (main 910393c). His words:
+"need to be able to zoom out more when im launching, also it just feels
+"tight" when launching like not enough space to pull it back for power".
+
+### 23.1 Room to pull
+
+- The cause: the launcher sat at 16 percent of the width and a full pull
+  was a drag of 16 percent of the width, so a full pull back ended at the
+  page's left edge, and a pull down ended off the bottom (the floor was at
+  the bottom of the view).
+- The launcher now sits at 30 percent of the width (`LAUNCHER_FRAC`) and
+  its launch point at 43 percent of the height over the bottom
+  (`LAUNCHER_UP`). The floor frame of the flight is at the same height
+  (`FOLLOW.floorFrac`), so the release does not move the view up or down.
+- A full pull is a drag of 37 percent of the page's height at 16:9
+  (`AIM.fullDragFrac`, `dragFullPx`), in page pixels: 400 px at 1920x1080,
+  312 px at 1500x1190. A light (0.3), a middle (0.6) and a full pull lie
+  120 px apart at 1080 (before: 92 px).
+- The margins of a full pull's end from Boop's seat, computed for both
+  launchers (the sling's seat 0.67 m over the launch point, the cannon's
+  0.37 m) at every zoom: at 1920x1080 back 176 px from the left edge, down
+  135 px or more over the bottom; at 1500x1190 138 px and 256 px. The logic
+  test "room to pull" asserts them at 1920x1080, 1500x1190 and 1280x720 for
+  zoom steps 0 to 8.
+- The pointer may leave the page during a drag: the canvas holds the
+  pointer capture, a lost capture comes back while the aim is live, and a
+  mouse move with no button down ends the aim (a release outside the
+  window that the page did not see).
+- The cost: the view shows 7 m ahead of the launcher, so the stage 1 and
+  2 goals (8 m out) show one wheel notch wider. The goal's chevron shows
+  where they are.
+
+### 23.2 The zoom while he launches
+
+- The wheel zooms during the aim too (the button held). Then it zooms
+  round Boop's seat (`PlanView.zoomHome`, `homeFrame`): Boop and the
+  launcher keep their place on the page, so a full pull keeps its room, and
+  the aim does not change (the drag is in page pixels).
+- The widest view is 1.6 times the whole stage (`PLAN.outFrac`,
+  `planWMax`), and wider for a tall stage: the play view scales round
+  Boop's seat, so the widest view must also show the stage's top and 1 m
+  of air over it under the page's band (`PLAN.airM`). The first Mac
+  pictures (job rng-pull-1) showed the fault: at 1920x1080 the widest
+  view of stage 1 was 2.46 times the play view, and the top of its 6.3 m
+  post was under the band (the check did not count the band). Now it is
+  3.05 times.
+- The zoom is the player's (`PlanView.zr`): "Back to Boop", the release,
+  the flight, Again, the next stage and a new window keep it. The release
+  holds the zoom where it is (`PlanView.hold`), so no zoom goes on after it
+  and the scale does not jump. The camera never zooms by itself.
+- Readable far out: the arrow, its head and its rim grow with the zoom
+  (`aimArrow(..., scale)`), so the arrow keeps its size on the page. From
+  1.3 times the play view's width a white ring with a dark rim marks Boop
+  (full at 1.7 times, `BOOP_MARK`).
+- The lens: with the floor at 43 percent of the height, a camera at the
+  view's centre saw the lane edge on. The camera now stands 20 percent of
+  the view's height higher and looks level through a shifted lens
+  (`LENS`, `setViewOffset`), so the frame on Boop's plane is the same and
+  the lane shows from about 1.5 m up. The room's own lens comes back when
+  the Range turns off.
+
+### 23.3 The flight at his zoom
+
+A zoomed-out flight showed two faults of the flight camera in the logic
+test's recorded flights and in a probe of 520 cases (stages, launchers,
+pulls, angles, frame rates, page sizes):
+
+- Steep sling shots that stall at a contact left the top band by up to
+  0.73 m: at the start of a flight the camera had no speed for Boop. The
+  launch now gives the camera's track his launch speed (`BoopTrack.kick`),
+  blended in over 0.3 s (`TRACK.kickS`, `kickTauS`). The worst top margin
+  is now 0.25 m.
+- A cannon shot at 5 deg from the stage 6 ledge turned the height's target
+  up while he fell. The target no longer moves up while he falls faster
+  than 1 m/s (`FOLLOW.fallNoRiseMps`).
+- The probe after both: 0 of 520 cases under 0.25 m at the top, no shake,
+  no side or bottom fault.
+
+### 23.4 Tests
+
+`node tests/e2e/test_range_logic.mjs`: 55 tests, all pass. New: room to
+pull (both launchers, three sizes, zoom steps 0 to 8), the zoom keeps
+Boop's seat and the widest view covers the stage with air, the zoom stays
+the player's, the wheel during the aim, the release holds the zoom, the
+arrow keeps its size and the mark. The drag proof now also asserts that
+every drag ends inside the page. New picture proof:
+`tests/e2e/range_pull_shots.py` (Mac job step `pulls`).
+
+### 23.5 Faults that the Mac proofs found
+
+- The run card covered a knocked-out Boop at 1280x720 (proof 2, job
+  rng-pull-2, run 2, stage 4 hard: the card at 16 to 356 px, Boop at
+  347 px). The card is placed when the run ends, and Boop can still roll
+  back under it: at 1280 wide the card covers the left 28 percent of the
+  page, and a stopped Boop rests near 30 percent (the follow's place).
+  Now, while the card shows, a Boop that comes within 40 px of it sends
+  it to the other side when that side is clear (`keepCardClear`).
+- Proof 2's camera check counted a "shake" in run 3 at 1280x720 that was
+  a cut: no room sample came between the end of one run (tally, the view
+  at 14.7 m) and the next launch (flight, the view at the launcher, 5.2 m,
+  3.4 s later), so the cut back to the launcher counted as a turn. The
+  follow's own path was smooth. Job rng-pull-3 showed the same in run 1
+  at 1280x720 after a run that the proof left in flight: 3.1 s with no
+  sample, then the next flight from the launcher. A launch after a card,
+  and a pause of more than 0.5 s in the sampling (`SAMPLE_GAP_S`), now
+  start a new follow in the check, as a room sample did. With the check
+  so changed, the recorded samples of the six runs of jobs rng-pull-2 and
+  rng-pull-3 give no shake.
+- The drag proof's new check (every drag inside the page) read its own
+  result before it was set (a KeyError): a fault of the script. The drags
+  themselves: every material cleared stage 1 at both sizes.
+
+### 23.6 Results on the M6 (Metal, Apple M6)
+
+- Pictures and checks (`range_pull_shots.py`, job rng-pull-3), 1920x1080
+  and 1500x1190, the look on: PASS. Full pulls back, back and down, and
+  down from Boop, sling (stage 1) and cannon (stage 3): pull 1.00 at the
+  end of each, the pointer 136 px or more from every edge at 1080 and
+  138 px or more at 1500x1190. The pointer off the page: the aim stays
+  (pull 1.00), and back on the page it follows (0.50). The wheel during
+  the aim: zoom 1.00, 2.07 and 3.05 at 1080 (2.46 at 1500x1190: the
+  overview's width counts there), the pull and the angle the same at each
+  (0.60, 20.0 deg), the arrow 306 px long on the page at each (239 px at
+  1500x1190), the whole stage with 1.0 m of air over it under the band. A
+  full pull at the widest view is the same drag (400 px). The release:
+  the view's width the same in the flight (30.54 m), no zoom.
+- I read every picture: the pointer's margins, Boop pulled back along
+  the drag in the pouch and in the cannon, the arrow forward, the ring on
+  Boop in the wider views, the whole stage at the widest view.
+- Drag proof (job rng-pull-3), stage 1, every material: PASS at both
+  sizes, every drag inside the page. Clear windows at 1920x1080 (a full
+  pull 400 px): jelly 0.50 to 0.75 (120 px), gummy 0.55 to 0.85 (140 px),
+  rubber 0.55 to 0.80 (120 px), dough 0.60 to 0.90 (140 px). At 1500x1190
+  (312 px): 94 to 109 px. Before (307 px at 1920): 92 px.
+- Proof 2 with the camera check, 1280x720 and 1920x1080, three runs (job
+  rng-pull-4): PASS, PASS, PASS. No shake, no roll, no zoom, the
+  acceleration 150.1 m/s^2 at most. Jobs rng-pull-2 and rng-pull-3 failed
+  runs as in 23.5.
+- Logic tests on the Mac: 55 pass.
+
+### 23.7 Time on the lab
+
+Blocked 7.4 min before job 1 and 3.1 min before each of jobs 3 and 4
+(other sessions' jobs held this project's slot on the M6). Jobs ran 1.6,
+11.8, 11.8 and 5.8 min.

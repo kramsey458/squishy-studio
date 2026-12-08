@@ -11,7 +11,8 @@ default), enters the Range (stage 1) and takes these screenshots:
   - ``plan_home.png``: after Space ("Back to Boop").
 
 Checks: a real GPU (no software renderer), the pan moves the view and does not aim, the wheel makes
-the view wider, "Back to Boop" shows only while the view is away, and Space brings the view back.
+the view wider, "Back to Boop" shows only while the view is away, and Space brings the view back to
+Boop at the zoom the player chose.
 Exit code 0 when every check passes. For a real GPU with no window (the Mac lab), run it with the
 Playwright stand-in (tests/tools_mac/pwbridge) first on PYTHONPATH.
 """
@@ -138,9 +139,13 @@ def run(pw: Any, base: str, w: int, h: int, mat: int, out: Path) -> dict[str, An
         pg.keyboard.press("Space")
         time.sleep(1.2)
         s3 = pg.evaluate("() => window.__squishyRange.getState()")
+        # The play view again, at the zoom he chose (the wheel's width stays: it is his own hand)
+        hm = s3.get("home") or {}
         chk["home"] = {"ok": not s3["plan"]["away"] and not home_shown(pg) and s3["phase"] == "room"
-                       and abs(s3["frame"]["w"] - s0["frame"]["w"]) < 0.05 and abs(s3["frame"]["cx"] - s0["frame"]["cx"]) < 0.05,
-                       "away": s3["plan"]["away"], "frame": s3["frame"]}
+                       and abs(s3["frame"]["w"] - f2["w"]) < 0.05 and abs(s3["frame"]["w"] - float(hm.get("w", -1))) < 0.05
+                       and abs(s3["frame"]["cx"] - float(hm.get("cx", -1e9))) < 0.05
+                       and abs(s3["frame"]["cy"] - float(hm.get("cy", -1e9))) < 0.05,
+                       "away": s3["plan"]["away"], "frame": s3["frame"], "home": hm}
         shot("plan_home")
     except Exception as exc:  # a step that never came is a failure with its reason
         res["why"] = f"{type(exc).__name__}: {exc}"
