@@ -86,6 +86,7 @@ import numpy as np
 
 from .backend import CommandOutcome
 from . import range_flight as rf
+from . import range_hurt as rh
 from . import range_levels as rl
 from . import range_progress as rp
 from .range_pieces import RangeRig, rows_json
@@ -456,6 +457,8 @@ class RangeWorld:
         # (time, contact impulse on each part) of each substep in the last CRUSH_WINDOW_S (N s)
         self._dv_ring: deque[tuple[float, np.ndarray]] = deque()
         self._dv_tick = np.zeros(len(rl.PARTS))  # the most speed taken through each part in this tick (m/s)
+        self._local_dv_tick = np.zeros(len(rl.PARTS))  # local |J_p| / m_p in post-launch flight (m/s)
+        self.part_local_dv = np.zeros(len(rl.PARTS))
         self._v_before: np.ndarray | None = None
         # Where the contacts last took speed from each part: the place, the push's direction, the time
         self._hit_at = np.zeros((len(rl.PARTS), 3))
@@ -830,6 +833,9 @@ class RangeWorld:
         m = self._vmass64
         n_p = len(rl.PARTS)
         dv = (vel - vb).astype(np.float64)
+        hurt = body.hurt
+        if hurt is not None and hurt.detached_parts:
+            dv[~hurt.alive_mask] = 0.0
         j = np.empty((n_p, 3))
         for k in range(3):
             j[:, k] = np.bincount(self._vpart, weights=m * dv[:, k], minlength=n_p)
@@ -843,8 +849,13 @@ class RangeWorld:
         tot = np.zeros((n_p, 3))
         for _, jj in ring:
             tot += jj
-        took = np.sqrt(np.einsum("ij,ij->i", tot, tot)) / max(1e-6, self._mass_kg)
+        tot_mag = np.sqrt(np.einsum("ij,ij->i", tot, tot))
+        mass_eff = hurt.alive_mass if (hurt is not None and hurt.detached_parts) else self._mass_kg
+        took = tot_mag / max(1e-6, mass_eff)
         np.maximum(self._dv_tick, took, out=self._dv_tick)
+        if self._piston is None:
+            local_took = tot_mag / self._part_mass
+            np.maximum(self._local_dv_tick, local_took, out=self._local_dv_tick)
 
     def _strain_tick(self, body: Any) -> None:
         """The crush (moving mean over CRUSH_TICKS ticks) and the held tear of each part now."""
@@ -859,10 +870,12 @@ class RangeWorld:
         # Elastic energy per kg (moving mean) plus half the square of the hardest speed change in the window
         self.part_elastic = tot / max(1, n)
         self.part_dv = self._dv_tick.copy()
+        self.part_local_dv = self._local_dv_tick.copy()
         self.part_crush = self.part_elastic + 0.5 * self.part_dv * self.part_dv
         self._u_sum[:] = 0.0
         self._u_n = 0
         self._dv_tick[:] = 0.0
+        self._local_dv_tick[:] = 0.0
         # Tear: the stretch of each limb's chain from the cluster centres (relative to one vertex: exact far away)
         x_ref = body.pos[0]
         c = (self._wc32 @ (body.pos - x_ref[None, :])).astype(np.float64)
@@ -910,6 +923,8 @@ class RangeWorld:
         self._u_sum[:] = 0.0
         self._u_n = 0
         self._dv_tick[:] = 0.0
+        self._local_dv_tick[:] = 0.0
+        self.part_local_dv = np.zeros(len(rl.PARTS))
         self._dv_ring.clear()
         self._v_before = None
         self._u_ring.clear()
@@ -957,7 +972,9 @@ class RangeWorld:
         """Velocity of each part cluster (P, 3) from the vertex velocities (N, 3)."""
         return self._wn32 @ np.asarray(vel, dtype=np.float32)
 
-    def air_forces(self, spos: np.ndarray, vel: np.ndarray) -> tuple[np.ndarray, AirReport]:
+    def air_forces(
+        self, spos: np.ndarray, vel: np.ndarray, *, tri_mask: np.ndarray | None = None
+    ) -> tuple[np.ndarray, AirReport]:
         """Air force (N) on each part cluster (P, 3) for the surface positions and the vertex velocities.
 
         Positions may be far from the origin: the sums use positions relative to the first
@@ -971,6 +988,8 @@ class RangeWorld:
         e2 = P[:, 2] - p0
         c = np.cross(e1, e2)
         c *= np.float32(0.5)  # outward vector area
+        if tri_mask is not None:
+            c[~tri_mask] = np.float32(0.0)
         v = self._A_tri @ self.cluster_vel(vel)  # (T, 3) face velocity
         cent = p0 + (e1 + e2) * np.float32(1.0 / 3.0)
         if self.objects:
@@ -1047,10 +1066,16 @@ class RangeWorld:
             return
         self.bind_asset(asset)
         body = tb._bodies[0]
+        hurt = body.hurt
         # Centre and its velocity, summed relative to one vertex (exact far from the origin)
-        x_ref = body.pos[0]
-        self._com = (self._w_com32 @ (body.pos - x_ref[None, :])).astype(np.float64) + x_ref.astype(np.float64)
-        self._vcom = (self._w_com32 @ body.vel).astype(np.float64)
+        if hurt is not None and hurt.detached_parts:
+            x_ref = body.pos[hurt.cache.ref_vert]
+            self._com = (hurt.w_com_alive @ (body.pos - x_ref[None, :])).astype(np.float64) + x_ref.astype(np.float64)
+            self._vcom = (hurt.w_com_alive @ body.vel).astype(np.float64)
+        else:
+            x_ref = body.pos[0]
+            self._com = (self._w_com32 @ (body.pos - x_ref[None, :])).astype(np.float64) + x_ref.astype(np.float64)
+            self._vcom = (self._w_com32 @ body.vel).astype(np.float64)
 
         # Pose levels: during a run the player picks the pose (not while the launcher pushes);
         # otherwise the pose fades out
@@ -1093,12 +1118,15 @@ class RangeWorld:
             if self._air_tick >= air_every or not self._air_fresh:
                 self._air_tick = 0
                 self._air_fresh = True
-                f_k, rep = self.air_forces(body.pos[self._surf_ids], body.vel)
+                tri_mask = hurt.tri_alive_mask if (hurt is not None and hurt.detached_parts) else None
+                f_k, rep = self.air_forces(body.pos[self._surf_ids], body.vel, tri_mask=tri_mask)
                 self.air = rep
                 self._air_active = rep.speed_mps > AIR_MIN_SPEED or float(np.abs(rep.force).max()) > 0.02
                 if self._air_active:
                     assert self._acc_air is not None
                     np.matmul(self._G, f_k.astype(np.float32), out=self._acc_air)
+                    if hurt is not None and hurt.detached_parts:
+                        self._acc_air[~hurt.alive_mask] = np.float32(0.0)
                     if self.phase == "flight" and self.spread > 0.05 and not body.touching_support:
                         self._add_glide(body, asset)
 
@@ -1228,10 +1256,17 @@ class RangeWorld:
         on_ground = body.touching_support and self.phase != "flight"
         if not self.on or body.body_id != 0 or on_ground or grabbed or self._w_com32 is None:
             return None
-        return self._w_com32 @ vel
+        hurt = body.hurt
+        w_com = hurt.w_com_alive if (hurt is not None and hurt.detached_parts) else self._w_com32
+        return w_com @ vel
 
-    def internal_end(self, vel: np.ndarray, v_mark: np.ndarray | None) -> None:
+    def internal_end(self, body: Any, vel: np.ndarray, v_mark: np.ndarray | None) -> None:
         if v_mark is None or self._w_com32 is None:
+            return
+        hurt = body.hurt
+        if hurt is not None and hurt.detached_parts:
+            dv_err = hurt.w_com_alive @ vel - v_mark
+            vel[hurt.alive_mask] -= dv_err[None, :]
             return
         vel -= (self._w_com32 @ vel - v_mark)[None, :]
 
@@ -1277,6 +1312,10 @@ class RangeWorld:
             d_ang = np.einsum("bij,bj->bi", r_mid, asset.bone_d_rest) - v_cur
             corr = d_len * np.float32(params["joint_len"]) - d_ang * np.float32(params["joint_ang"] * 0.85) * s
             dc += asset.bone_scatter @ corr
+        hurt = body.hurt
+        if hurt is not None:
+            for k in hurt.disabled_clusters():
+                dc[k] = np.float32(0.0)
         # Zero net force on the vertices: internal muscles only (see bind_asset)
         colw = self._colw.get(int(body.preset))
         if colw is None:
@@ -1322,7 +1361,7 @@ class RangeWorld:
         if body.body_id == 0:
             self._t_sub += dt
             if self._piston is not None:
-                pairs += self._piston_step(pos, vel, dt)
+                pairs += self._piston_step(body, pos, vel, dt)
             # A run that ended in a knock-out or a pop hits no goal: the barriers stay whole and rigid,
             # the bell stays quiet (a failed shot reads at once)
             counting = self.phase == "flight" and self.run is not None and not self.run.gave
@@ -1406,7 +1445,7 @@ class RangeWorld:
                     vel[ri, 0] = np.maximum(vel[ri, 0], 0.0) * np.float32(-0.5) * -1.0
         return pairs, support
 
-    def _piston_step(self, pos: np.ndarray, vel: np.ndarray, dt: float) -> int:
+    def _piston_step(self, body: Any, pos: np.ndarray, vel: np.ndarray, dt: float) -> int:
         """One substep of the launcher's plate: it moves like a released spring and pushes the trunk."""
         pst = self._piston
         assert pst is not None
@@ -1426,7 +1465,10 @@ class RangeWorld:
         behind = proj < plane
         n = int(np.count_nonzero(behind))
         m = self._vmass64
-        vc = self._w_com32 @ vel if self._w_com32 is not None else np.zeros(3)
+        hurt = body.hurt
+        w_com = hurt.w_com_alive if (hurt is not None and hurt.detached_parts) else self._w_com32
+        mass_eff = hurt.alive_mass if (hurt is not None and hurt.detached_parts) else self._mass_kg
+        vc = w_com @ vel if w_com is not None else np.zeros(3)
         v_com = float(vc[0]) * d[0] + float(vc[1]) * d[1]
         if n:
             bi = idx[behind]
@@ -1439,7 +1481,7 @@ class RangeWorld:
             # that springs back against it is not pushed on past that speed (a pouch lets go)
             if m is not None:
                 p_add = float(np.dot(m[bi], dv))
-                room = (pst["v_end"] - v_com) * self._mass_kg
+                room = (pst["v_end"] - v_com) * mass_eff
                 if p_add > 1e-9 and p_add > room:
                     dv *= max(0.0, room) / p_add
             vel[bi, 0] += (dv * d[0]).astype(vel.dtype)
@@ -1449,8 +1491,8 @@ class RangeWorld:
                 self._v_before[bi, 1] += (dv * d[1]).astype(vel.dtype)
         # Follow-through: past its stroke the plate keeps its speed until Boop's centre moves as fast
         # (the head and the limbs catch up through the body), as a pouch that Boop leaves
-        if pst["s"] >= L - 1e-9 and self._w_com32 is not None:
-            vc = self._w_com32 @ vel
+        if pst["s"] >= L - 1e-9 and w_com is not None:
+            vc = w_com @ vel
             if float(vc[0]) * d[0] + float(vc[1]) * d[1] >= FOLLOW_SHARE * pst["v_end"] or pst["t"] >= pst["t_max"]:
                 pst["done"] = True
         return n
@@ -1516,9 +1558,15 @@ class RangeWorld:
             # Knocked out: he stays limp until the next launch or the seat (no reflex gets him up
             # while the player looks at what broke). The run's result is already set.
             body.dazed_timer = max(float(body.dazed_timer), LIMP_HOLD_S)
-        x_ref = body.pos[0]
-        com = (self._w_com32 @ (body.pos - x_ref[None, :])).astype(np.float64) + x_ref.astype(np.float64)
-        vcom = (self._w_com32 @ body.vel).astype(np.float64)
+        hurt = body.hurt
+        if hurt is not None and hurt.detached_parts:
+            x_ref = body.pos[hurt.cache.ref_vert]
+            com = (hurt.w_com_alive @ (body.pos - x_ref[None, :])).astype(np.float64) + x_ref.astype(np.float64)
+            vcom = (hurt.w_com_alive @ body.vel).astype(np.float64)
+        else:
+            x_ref = body.pos[0]
+            com = (self._w_com32 @ (body.pos - x_ref[None, :])).astype(np.float64) + x_ref.astype(np.float64)
+            vcom = (self._w_com32 @ body.vel).astype(np.float64)
         self._com = com
         speed = float(np.linalg.norm(vcom))
         touching = bool(body.touching_support)
@@ -1643,13 +1691,40 @@ class RangeWorld:
                     self._event(RANGE_EV_LOAD, run.run_id, com, np.array([float(i), float(tear[i]), float(tlim[i])]), share)
             crushed = crush[i] > lim[i]
             torn = tear[i] > tlim[i]
-            if not (crushed or torn):
+            f_hit = False
+            f_tear = False
+            f_share = 0.0
+            if not (crushed or torn) and (not in_launch) and self._piston is None and i in rh.LIMB_PARTS:
+                f_hit, f_tear, f_share = rh.eval_flight_limb_impact(
+                    i, self.part_local_dv, self.gear(rl.PARTS[i])
+                )
+            if not (crushed or torn or f_hit):
                 continue
-            run.gave.append(i)
-            run.gave_how[i] = "crush" if crushed else "tear"
-            run.gave_share[i] = float(c_share[i] if crushed else tear[i] / tlim[i])
-            run.gave_when[i] = "launch" if in_launch else "flight"
             core = rl.PARTS[i] in rl.CORE_PARTS
+            if (not core) and run.ko and (not f_hit):
+                # Once knocked out, limp joint softening should not trigger secondary stretch/elastic limb failures
+                continue
+            if core:
+                is_detach = False
+                how = "crush"
+            elif in_launch:
+                is_detach = True
+                how = "tear"
+            elif torn or f_tear:
+                is_detach = True
+                how = "tear"
+            else:
+                is_detach = False
+                how = "crush"
+            share_val = (
+                float(c_share[i])
+                if crushed
+                else (float(tear[i] / tlim[i]) if torn else float(f_share))
+            )
+            run.gave.append(i)
+            run.gave_how[i] = how
+            run.gave_share[i] = share_val
+            run.gave_when[i] = "launch" if in_launch else "flight"
             if run.fail_s < 0.0:
                 run.fail_s = 0.0
             if core and not run.ko:
@@ -1657,11 +1732,30 @@ class RangeWorld:
                 self.limp = True
                 self.hold = False
                 body.dazed_timer = max(body.dazed_timer, 4.0)
+            # Engage real soft-body injury physics on the body (lazy init: zero overhead on clean runs)
+            if self._asset is not None:
+                if body.hurt is None:
+                    if self._preset_params is None:
+                        from .toy_backend import _PRESET_PARAMS
+                        self._preset_params = _PRESET_PARAMS
+                    body.hurt = rh.BodyHurtState(body, self._asset, self._preset_params)
+                has_hit = (self._t_sub - float(self._hit_t[i])) <= WHERE_WINDOW_S
+                hdir = self._hit_dir[i] if has_hit else None
+                if is_detach:
+                    pull_d = None
+                    if in_launch and self._piston is not None:
+                        d2 = self._piston["d"]
+                        pull_d = np.array([-float(d2[0]), -float(d2[1]), 0.0], dtype=np.float32)
+                    elif hdir is not None:
+                        pull_d = hdir.astype(np.float32)
+                    body.hurt.start_tear(body, i, pull_d)
+                else:
+                    body.hurt.mark_hurt(body, i, hdir, severity=share_val, is_ko=core)
             self.scene_dirty = True
             self._where(body, run, i, run.gave_share[i])
             self._event(
                 RANGE_EV_GAVE, run.run_id, com,
-                np.array([float(i), 1.0 if core else 0.0, 1.0 if crushed else 2.0]), run.gave_share[i],
+                np.array([float(i), 1.0 if core else 0.0, 2.0 if is_detach else 1.0]), run.gave_share[i],
             )
 
     def _start_run(self, com: np.ndarray, vcom: np.ndarray, sim_time: float, launcher: str) -> None:

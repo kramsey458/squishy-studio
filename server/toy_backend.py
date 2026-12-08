@@ -62,6 +62,7 @@ from .prop_throw import (
     launch_speed,
     prop_scale_for_room,
 )
+from .range_hurt import pack_detached_limbs_ext
 from .range_world import (
     BODY_SPEED_MAX_MPS,
     RANGE_COMMANDS,
@@ -76,6 +77,7 @@ from .protocol import (
     BODY_FLAG_GRABBED,
     BODY_FLAG_POSE_ACTIVE,
     BODY_FLAG_SUPPORT,
+    BODY_FLAG_TORN,
     DEFAULT_ROOM_MAX,
     DEFAULT_ROOM_MIN,
     EV_IMPACT,
@@ -932,6 +934,7 @@ class _SoftBody:
     prev_contact_pairs: int = 0
     sleep_vel_end: np.ndarray | None = None
     prev_grav: np.ndarray | None = None
+    hurt: Any = None
 
 
 @dataclass(slots=True)
@@ -2757,6 +2760,8 @@ class ToyBackend(PhysicsBackend):
                 self._bodies[bid].plastic_F[:] = asset.eye_parts
                 self._bodies[bid].plastic_active = False
                 self._bodies[bid].plastic_engage = 0.0
+                if self._bodies[bid].hurt is not None:
+                    self._bodies[bid].hurt.dirty = True
                 if bid == 0:
                     self._preset = pid
             else:
@@ -2766,6 +2771,8 @@ class ToyBackend(PhysicsBackend):
                     b.plastic_F[:] = asset.eye_parts
                     b.plastic_active = False
                     b.plastic_engage = 0.0
+                    if b.hurt is not None:
+                        b.hurt.dirty = True
             self._range.on_preset_changed(self)
             self._scene_dirty = True
             return CommandOutcome(ok=True, scene_changed=True)
@@ -3334,7 +3341,14 @@ class ToyBackend(PhysicsBackend):
             and self._dragging_pin_slot in self._pins
             and self._pins[self._dragging_pin_slot].body_id == body.body_id
         )
-        if (not self._reflexes_on) or (not self._pose_on) or grabbed or drag_nailed or body.state == STATE_FROZEN:
+        if (
+            (not self._reflexes_on)
+            or (not self._pose_on)
+            or grabbed
+            or drag_nailed
+            or body.state == STATE_FROZEN
+            or (body.hurt is not None and (body.hurt.ko or body.hurt.has_broken_leg))
+        ):
             m.brace_level = 0.0
             m.cower_level = 0.0
             m.curl_level = 0.0
@@ -3608,7 +3622,14 @@ class ToyBackend(PhysicsBackend):
             and self._dragging_pin_slot in self._pins
             and self._pins[self._dragging_pin_slot].body_id == body.body_id
         )
-        if (not self._reflexes_on) or (not self._pose_on) or grabbed or drag_nailed or body.state == STATE_FROZEN:
+        if (
+            (not self._reflexes_on)
+            or (not self._pose_on)
+            or grabbed
+            or drag_nailed
+            or body.state == STATE_FROZEN
+            or (body.hurt is not None and (body.hurt.ko or body.hurt.has_broken_leg))
+        ):
             return c_goal, 1.0, 0.0
         if m.post_stun_wait > 0.0:
             # Post-stun pause on the floor before effortful scramble begins: exact 0.0 J active work
@@ -4011,6 +4032,18 @@ class ToyBackend(PhysicsBackend):
                     )
                     contact_pairs += cp
 
+            # 2b. Advance any detached soft-body limbs independently in the world
+            for body in self._bodies:
+                if body.hurt is not None and body.hurt.detached and not (seated_idle and body.body_id == 0):
+                    body.hurt.step_detached(
+                        dt,
+                        grav,
+                        self._room_min,
+                        self._room_max,
+                        self._range.pieces.space if self._range.on else None,
+                        self._range.objects if self._range.on else None,
+                    )
+
             # 3. Soft-body to soft-body cluster separation when 2nd body is active
             if len(self._bodies) >= 2:
                 contact_pairs += self._step_body_pair(
@@ -4158,6 +4191,8 @@ class ToyBackend(PhysicsBackend):
             b.tear_progress = max(edge_tp, nail_tp)
 
             grabbed = self._grab is not None and self._grab.body_id == b.body_id
+            bhurt = b.hurt
+            n_detached = len(bhurt.detached) if bhurt is not None else 0
             pose_active = (
                 self._pose_on
                 and b.touching_support
@@ -4165,11 +4200,13 @@ class ToyBackend(PhysicsBackend):
                 and b.dazed_timer <= 0.0
                 and b.state != STATE_FROZEN
                 and not grabbed
+                and (bhurt is None or (not bhurt.ko and not bhurt.has_broken_leg))
             )
             bflags = (
                 (BODY_FLAG_GRABBED if grabbed else 0)
                 | (BODY_FLAG_SUPPORT if b.touching_support else 0)
                 | (BODY_FLAG_POSE_ACTIVE if pose_active else 0)
+                | (BODY_FLAG_TORN if n_detached > 0 else 0)
             )
             body_records.append(
                 BodyRecord(
@@ -4179,7 +4216,7 @@ class ToyBackend(PhysicsBackend):
                     flags=bflags,
                     tear_progress=float(b.tear_progress),
                     core_speed=float(b.core_speed),
-                    n_pieces=1,
+                    n_pieces=1 + n_detached,
                     core_piece=b.piece_id,
                 )
             )
@@ -4284,6 +4321,12 @@ class ToyBackend(PhysicsBackend):
         events = self._pending_events
         self._pending_events = []
 
+        all_detached = [
+            dl for b in self._bodies if b.hurt is not None and b.hurt.detached for dl in b.hurt.detached.values()
+        ]
+        ext_limbs = pack_detached_limbs_ext(all_detached) if all_detached else None
+        snap_exts = [ext_limbs] if ext_limbs is not None else []
+
         return TickOutput(
             topo_epoch=self._topo_epoch,
             pos=all_surf,
@@ -4292,6 +4335,7 @@ class ToyBackend(PhysicsBackend):
             props=prop_records,
             markers=marker_records,
             events=events,
+            extensions=snap_exts,
             topology=topo_msg,
             topo_diff=None,
             vertex_attr=vattr_msg,
@@ -4356,6 +4400,7 @@ class ToyBackend(PhysicsBackend):
         if (
             is_grabbed
             or has_pin
+            or body.hurt is not None
             or body.mood.curl_level > 0.25
             or (self._range.on and self._range.tuck > 0.25)
         ):
@@ -4630,6 +4675,7 @@ class ToyBackend(PhysicsBackend):
         params = _PRESET_PARAMS[body.preset]
         pos = body.pos
         vel = body.vel
+        hurt = body.hurt
         n_p = asset.n_part_clusters
         dt_ratio = dt / self._caps.dt
         is_nom_dt = abs(dt_ratio - 1.0) < 1e-4
@@ -4779,24 +4825,40 @@ class ToyBackend(PhysicsBackend):
                 denom_p = 1.0 + c_pin * dt + k_pin * dt * dt
                 vel[ids] += ((delta[None, :] * k_pin - vel[ids] * c_pin) * dt) / denom_p
 
+        if hurt is not None:
+            hurt.apply_pre_shape(body, dt)
         v_mark = self._range.internal_begin(body, vel, grabbed)  # the Range: internal forces sum to zero
         # 4. Second-order 11-cluster viscoelastic shape matching + volume-preserving bulge + joint skeleton
         prev_centers = body.cluster_centers
-        use_rel = self._range.on and abs(float(pos[0, 0])) > RANGE_RELATIVE_FROM_M
+        if hurt is not None:
+            if hurt.dirty or hurt.preset != int(body.preset):
+                hurt.rebuild_ops(body)
+            Wm_norm_T_use = hurt.Wm_norm_T_alive
+            WQ_flat_use = hurt.WQ_flat_alive
+            A_qq_inv_use = hurt.A_qq_inv_alive
+            W_fused_use = hurt.W_fused_alive
+            ref_idx = hurt.cache.ref_vert
+        else:
+            Wm_norm_T_use = asset.Wm_norm_T
+            WQ_flat_use = asset.WQ_flat
+            A_qq_inv_use = asset.A_qq_inv
+            W_fused_use = asset.W_fused_presets[body.preset]
+            ref_idx = 0
+        use_rel = self._range.on and abs(float(pos[ref_idx, 0])) > RANGE_RELATIVE_FROM_M
         x_shift: np.ndarray | None = None
         if use_rel:
             # Sums relative to one point of the body, so that float32 stays exact far from the origin
             # (the Range). Identical maths: each column block of WQ_flat sums to zero.
-            x_ref = pos[0].copy()
+            x_ref = pos[ref_idx].copy()
             pos_rel = pos - x_ref[None, :]
-            centers = asset.Wm_norm_T @ pos_rel + x_ref[None, :]  # (11, 3)
+            centers = Wm_norm_T_use @ pos_rel + x_ref[None, :]  # (11, 3)
             x_shift = np.array([x_ref[0], np.float32(0.0), np.float32(0.0)], dtype=np.float32)
         else:
             pos_rel = pos
-            centers = asset.Wm_norm_T @ pos  # (11, 3)
+            centers = Wm_norm_T_use @ pos  # (11, 3)
         body.cluster_centers = centers[:n_p].copy()
-        A_all = (pos_rel.T @ asset.WQ_flat).reshape(3, asset.n_clusters, 3).transpose(1, 0, 2)
-        F_all = A_all @ asset.A_qq_inv  # (11, 3, 3) deformation gradients
+        A_all = (pos_rel.T @ WQ_flat_use).reshape(3, asset.n_clusters, 3).transpose(1, 0, 2)
+        F_all = A_all @ A_qq_inv_use  # (11, 3, 3) deformation gradients
         U, S, Vt = np.linalg.svd(F_all)
         R = U @ Vt  # (11, 3, 3)
         dets = (
@@ -4935,6 +4997,8 @@ class ToyBackend(PhysicsBackend):
             d_len * np.float32(params["joint_len"])
             + d_ang * np.float32(params["joint_ang"] * (1.0 - 0.85 * curl_flex))
         )
+        if hurt is not None:
+            hurt.apply_deformation_and_bones(body, dt, centers, R, S, M, v_cur, l_cur, corr, params)
         # Anatomical bone angle cones in Play Room (prevent limbs/head from folding inside-out;
         # disabled in Range so stage bands, launch loads, and barrier forces stay bit-exact with main)
         if pin_cluster_w is None and not self._range.on:
@@ -5009,7 +5073,7 @@ class ToyBackend(PhysicsBackend):
             goal_rhs[4 * n_p] = centers[n_p]
         goal_rhs[n_p : 4 * n_p] = M[:n_p].transpose(0, 2, 1).reshape(3 * n_p, 3)
         goal_rhs[4 * n_p + 1 :] = M[n_p].T
-        goal = asset.W_fused_presets[body.preset] @ goal_rhs
+        goal = W_fused_use @ goal_rhs
         if pin_cluster_w is not None and not grabbed:
             # Attenuate whole-body global rest-pose pull on nailed part clusters so pulled limbs
             # keep their full local 3D shape at the nail instead of snapping back toward the torso.
@@ -5031,6 +5095,7 @@ class ToyBackend(PhysicsBackend):
             and not pinned_core
             and body.core_speed < 0.85
             and pose_suppress < 0.99
+            and (hurt is None or (not hurt.ko and not hurt.has_broken_leg))
         )
         if pose_want:
             body.pose_blend = min(1.0, body.pose_blend + 3.0 * dt)
@@ -5140,6 +5205,8 @@ class ToyBackend(PhysicsBackend):
                                     0.98 * grav_mag,
                                     max(0.0, (3200.0 * pen_fl - 115.0 * vy_com) * calm_fall * force_scale),
                                 )
+                                if hurt is not None and (hurt.ko or hurt.has_broken_leg):
+                                    a_fl *= 0.80
                                 if a_fl > stand_a_applied:
                                     vel[:, 1] += np.float32((a_fl - stand_a_applied) * dt)
             elif up_vec[1] < -0.5:
@@ -5282,7 +5349,7 @@ class ToyBackend(PhysicsBackend):
         # Fast 1-pass deformation-field cohesion ONLY during heavy slams/stretches (> 5.5 cm):
         # keeps skin plump and fold-free with no blur at rest. Skipped on a nailed body, so that
         # pinned limbs never jitter against the nail constraint.
-        if err_max > 0.055 and not surviving_nails and (err_max > 0.12 or body.core_speed > 0.8 or grabbed):
+        if err_max > 0.055 and not surviving_nails and (hurt is None or not hurt.tearing) and (err_max > 0.12 or body.core_speed > 0.8 or grabbed):
             nbr = asset.nbr4
             err_avg = err[nbr[:, 0]]
             err_avg += err[nbr[:, 1]]
@@ -5299,7 +5366,23 @@ class ToyBackend(PhysicsBackend):
             body.strain_energy = float(0.5 * (omega0 * omega0) * float(np.dot(asset.vert_mass, err2_cached)))
         if self._range.on:  # the crush of each part (server/range_world.py, "The measures of the body")
             self._range.strain_sample(body, err, omega0)
-        if has_vattr_mod:
+        if hurt is not None:
+            k_base = float(omega0 * omega0 * force_scale * reflex_stiff_mul)
+            err2 = err2_cached if err2_cached is not None else np.einsum("ij,ij->i", err, err)
+            inv_r2 = np.float32(1.0 / (0.085 * 0.085))
+            h_mul = np.float32(1.0) + np.float32(params["hardening"]) * np.minimum(
+                np.float32(3.5), err2 * inv_r2
+            )
+            k_eff = np.float32(k_base) * h_mul * hurt.vert_stiff_mul
+            if float(k_eff.max()) * (dt * dt) > 0.16:
+                safe_inv = np.float32(1.0) / (
+                    np.float32(1.0)
+                    + np.maximum(np.float32(0.0), k_eff * np.float32(dt * dt) - np.float32(0.14))
+                )
+                vel += err * (k_eff * dt32 * safe_inv)[:, None]
+            else:
+                vel += err * (k_eff * dt32)[:, None]
+        elif has_vattr_mod:
             frost_f = body.vattr[:, 0].astype(np.float32) * np.float32(1.0 / 255.0)
             soft_f = body.vattr[:, 1].astype(np.float32) * np.float32(1.0 / 255.0)
             om_v = np.full(len(pos), omega0, dtype=np.float32)
@@ -5341,7 +5424,7 @@ class ToyBackend(PhysicsBackend):
 
         # Designed exponential ring-time damping on ONLY non-rigid velocity (100% passive, fast!)
         inv_dt = 1.0 / dt
-        v_g = asset.Wm_norm_T[n_p] @ vel  # (3,)
+        v_g = Wm_norm_T_use[n_p] @ vel  # (3,)
         rc = centers[:n_p] - centers[n_p][None, :]  # (10, 3)
         vc_rel = (centers[:n_p] - prev_centers) * np.float32(inv_dt) - v_g[None, :]
         # Inline 10-element cross product (avoids np.cross dispatch overhead!)
@@ -5400,7 +5483,7 @@ class ToyBackend(PhysicsBackend):
         if not self._range.on:
             _clamp_shape_speed(vel, asset.vert_mass, asset.total_mass, BODY_SHAPE_SPEED_MS)
 
-        self._range.internal_end(vel, v_mark)
+        self._range.internal_end(body, vel, v_mark)
         # Symplectic position advance
         pos_before_pin = pos.copy() if surviving_nails else None
         pos += vel * dt32
@@ -5458,6 +5541,8 @@ class ToyBackend(PhysicsBackend):
             )
             if self._range.on:
                 hit_idx = self._range.room_plane_hits(plane_id, pos, hit_idx)
+            if hurt is not None and hurt.detached_parts and len(hit_idx):
+                hit_idx = hit_idx[hurt.alive_mask[hit_idx]]
             if len(hit_idx) == 0:
                 continue
             contact_pairs += len(hit_idx)
@@ -5589,6 +5674,9 @@ class ToyBackend(PhysicsBackend):
                 np.clip(pos, box_lo[None, :], box_hi[None, :], out=pos)
                 if self._throw.fast_caps:
                     PropThrow.clamp_body_speed(vel, v_lim)
+
+        if hurt is not None:
+            hurt.apply_post_contacts(body, dt, self._room_min)
 
         body.touching_support = touching_support
         core_vel = asset.Wm_norm_T[1] @ vel

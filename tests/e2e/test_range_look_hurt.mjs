@@ -2,7 +2,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { HURT, beatOf, cardMayShow, fineHurt, hurtWeights, nearestVert, partTriangles, ringOf, seamVerts } from "../../client/src/range_look/hurt.js";
+import { HURT, beatOf, cardMayShow, fineHurt, hurtWeights, nearestVert, partLocalTriangles, partTriangles, partVerts, ringOf, seamVerts } from "../../client/src/range_look/hurt.js";
+import { EXT_ID, decodeDetachedLimbsExt } from "../../client/src/protocol.js";
+import { ClientState } from "../../client/src/state.js";
 
 // A strip of 6 vertices along x: 0, 1, 2 are the trunk (part 1) and 3, 4, 5 a leg (part 5)
 const pos = Float32Array.from([0, 0, 0, 0.1, 0, 0, 0.2, 0, 0, 0.3, 0, 0, 0.4, 0, 0, 0.5, 0, 0]);
@@ -72,4 +74,58 @@ test("the card waits until Boop rests, but not for ever", () => {
   assert.equal(cardMayShow(HURT.cardMaxS, 0, 1), true); // he only slides
   assert.equal(cardMayShow(HURT.cardMaxS + 3, 0, 20), false); // a limp body that still flies: no card over it
   assert.equal(cardMayShow(HURT.cardLastS, 0, 20), true); // but not for ever
+});
+
+test("partVerts and partLocalTriangles align 1-to-1 with ascending surface vertex order", () => {
+  assert.deepEqual([...partVerts(surf, 5)], [3, 4, 5]);
+  const { verts, tris } = partLocalTriangles(idx, idx.length, surf, 5);
+  assert.deepEqual([...verts], [3, 4, 5]);
+  assert.deepEqual([...tris], [0, 1, 2]);
+});
+
+test("EXT_DETACHED_LIMBS decodes and ClientState interpolates real soft-body detached limbs", () => {
+  // Build a binary EXT_DETACHED_LIMBS payload for 1 limb (body=0, part=5, n_surf=2)
+  const buf = new ArrayBuffer(4 + 32 + 2 * 12);
+  const dv = new DataView(buf);
+  dv.setUint16(0, 1, true); // n_limbs=1
+  dv.setUint16(2, 0, true);
+  dv.setUint8(4, 0); // body
+  dv.setUint8(5, 5); // part=leg_l
+  dv.setUint16(6, 2, true); // n_surf=2
+  // seam_end, seam_axis, seam_radius
+  dv.setFloat32(8, 1.0, true); dv.setFloat32(12, 2.0, true); dv.setFloat32(16, 0.0, true);
+  dv.setFloat32(20, 0.0, true); dv.setFloat32(24, 1.0, true); dv.setFloat32(28, 0.0, true);
+  dv.setFloat32(32, 0.045, true);
+  // 2 vertex positions: (1, 2, 3) and (4, 5, 6)
+  [1, 2, 3, 4, 5, 6].forEach((v, k) => dv.setFloat32(36 + k * 4, v, true));
+
+  const decoded = decodeDetachedLimbsExt(new Uint8Array(buf));
+  assert.equal(EXT_ID.DETACHED_LIMBS, 0x0101);
+  assert.equal(decoded.length, 1);
+  assert.equal(decoded[0].part, 5);
+  assert.equal(decoded[0].n_surf, 2);
+  assert.ok(Math.abs(decoded[0].seam_radius - 0.045) < 1e-6);
+  assert.deepEqual([...decoded[0].pos], [1, 2, 3, 4, 5, 6]);
+
+  // Verify ClientState copies and interpolates detachedLimbs smoothly across snapshots
+  const st = new ClientState();
+  st.applyHello({ limits: { max_verts: 64, max_tris: 64, max_bodies: 2 }, anchors: [] });
+  st.applyTopology({
+    flags: 0, topo_epoch: 1, n_verts: 2, n_tris: 0, n_bodies: 1,
+    tri: new Uint32Array(0), rest_pos: new Float32Array(6), weld: new Uint32Array(2),
+    piece: new Uint16Array(2), body: new Uint8Array(2), part: new Uint8Array(2), tri_material: new Uint8Array(0),
+  });
+  const baseSnap = {
+    flags: 0, frame: 1, topo_epoch: 1, last_input_seq: 0, sim_time: 0.0, server_time: 0.0,
+    time_scale: 1, frame_ms: 1, gravity: [0, -9.81, 0], n_verts: 2, substeps: 5,
+    bodies: [], pos: new Float32Array(6), anchors: new Float32Array(0), props: [], markers: [], events: [],
+    detached_limbs: decoded,
+  };
+  st.applySnapshot(baseSnap, 100);
+  const nextLimb = [{ ...decoded[0], seam_end: [3, 4, 0], pos: Float32Array.from([3, 4, 5, 6, 7, 8]) }];
+  st.applySnapshot({ ...baseSnap, frame: 2, sim_time: 0.02, server_time: 0.02, detached_limbs: nextLimb }, 120);
+  const sampled = st.sampleFrame(130); // alpha = 0.5
+  assert.equal(sampled.detachedLimbs.length, 1);
+  assert.ok(Math.abs(sampled.detachedLimbs[0].pos[0] - 2.0) < 1e-5);
+  assert.ok(Math.abs(sampled.detachedLimbs[0].seam_end[0] - 2.0) < 1e-5);
 });

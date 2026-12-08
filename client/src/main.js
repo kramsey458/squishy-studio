@@ -496,6 +496,8 @@ window.__squishy = {
       connectionState: connection.connectionState,
       currentFrame: state.drawnFrame,
       serverStats: state.stats,
+      lastFrameMs: state.currSnap ? state.currSnap.frame_ms : 0,
+      detachedLimbsCount: state.interpDetachedLimbs.length,
       bodies: state.currSnap ? state.currSnap.bodies : [],
       propsCount: state.interpProps.length,
       markersCount: state.interpMarkers.length,
