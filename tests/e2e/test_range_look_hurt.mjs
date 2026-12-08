@@ -71,6 +71,9 @@ test("the card waits until Boop rests, but not for ever", () => {
   assert.equal(cardMayShow(HURT.cardMinS + 0.1, 0), false); // he still moves
   assert.equal(cardMayShow(HURT.cardMinS + 0.1, HURT.cardRestS), true);
   assert.equal(cardMayShow(HURT.cardMaxS, 0), true);
+  assert.equal(cardMayShow(HURT.cardMaxS, 0, 1), true); // he only slides
+  assert.equal(cardMayShow(HURT.cardMaxS + 3, 0, 20), false); // a limp body that still flies: no card over it
+  assert.equal(cardMayShow(HURT.cardLastS, 0, 20), true); // but not for ever
 });
 
 test("partVerts and partLocalTriangles align 1-to-1 with ascending surface vertex order", () => {
