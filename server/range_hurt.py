@@ -208,6 +208,7 @@ LIMB_SPEED_CAP_MPS = 60.0
 LIMB_AIR_DRAG_K = 0.045  # light quadratic drag acceleration scale (1/m)
 LIMB_SPLIT_STEP_M = 0.03
 LIMB_SPLIT_MAX = 6
+LIMB_SLEEP_S = 0.5  # a limb at rest on the floor this long stops its steps (it is drawn only)
 
 # Cache keyed by id(asset) -> HurtAssetCache (assets live for the whole backend lifetime)
 _ASSET_CACHE: dict[int, HurtAssetCache] = {}
@@ -520,6 +521,8 @@ class DetachedLimb:
     bounces: int = 0
     piece_hits: int = 0
     _prev_touch: bool = False
+    _sleep_key: tuple[float, float, float, float] | None = None  # the room bounds when it fell asleep
+    _held_s: float = 0.0  # a substep held to step with the next one (a calm limb)
 
     def com(self) -> np.ndarray:
         x_ref = self.pos[0]
@@ -550,16 +553,87 @@ class DetachedLimb:
         room_max: np.ndarray,
         pieces_space: Any,
         objects: dict[int, Any] | None,
+        hold_ok: bool = False,
     ) -> None:
-        """Advance this detached limb by ``dt`` with internal split if fast near a surface."""
+        """Advance this detached limb by ``dt``, with an internal split when it is fast near a surface
+        or rings fast about its own mean motion (see ``_split_speed``). A limb at rest on the floor
+        sleeps (no steps) until the room's bounds change.
+
+        ``hold_ok`` (not on the tick's last substep): a calm limb (no split even for two substeps
+        at once) holds this substep and steps it with the next one, so it takes 3 steps a tick, not
+        5. The limb is drawn only, and it is always current at the end of a tick.
+        """
+        if self.rest_s >= LIMB_SLEEP_S and self.speed < 0.10:
+            key = (float(room_min[0]), float(room_min[1]), float(room_min[2]), float(room_max[2]))
+            if self._sleep_key is None and float(self.pos[:, 1].min()) <= key[1] + 0.002:
+                self._sleep_key = key
+            if self._sleep_key is not None:
+                if self._sleep_key == key:
+                    self.age += dt + self._held_s
+                    self._held_s = 0.0
+                    return
+                self._sleep_key = None
+                self.rest_s = 0.0
         sp2 = np.einsum("ij,ij->i", self.vel, self.vel)
         vmax = math.sqrt(float(sp2.max()))
+        if hold_ok and self._held_s == 0.0:
+            h2 = 2.0 * dt
+            if vmax * h2 <= LIMB_SPLIT_STEP_M or (
+                self._split_speed(h2, vmax, room_min, room_max, pieces_space, objects) * h2 <= LIMB_SPLIT_STEP_M
+            ):
+                self._held_s = dt
+                return
+        dt = dt + self._held_s
+        self._held_s = 0.0
         n_split = 1
         if vmax * dt > LIMB_SPLIT_STEP_M:
-            n_split = max(1, min(LIMB_SPLIT_MAX, int(math.ceil(vmax * dt / LIMB_SPLIT_STEP_M))))
+            v_split = self._split_speed(dt, vmax, room_min, room_max, pieces_space, objects)
+            n_split = max(1, min(LIMB_SPLIT_MAX, int(math.ceil(v_split * dt / LIMB_SPLIT_STEP_M))))
         h = dt / n_split
         for _ in range(n_split):
             self._step_once(h, grav, room_min, room_max, pieces_space, objects)
+
+    def _split_speed(
+        self,
+        dt: float,
+        vmax: float,
+        room_min: np.ndarray,
+        room_max: np.ndarray,
+        pieces_space: Any,
+        objects: dict[int, Any] | None,
+    ) -> float:
+        """The speed that sets the internal split. A rigid flight in open air needs no split: only
+        the speed about the limb's mean motion (spin, squash) counts there. Near a room plane the
+        speed toward that plane counts too (a half space stops a vertex at any depth). Near a piece
+        or a bouncer, the full speed counts, so no vertex passes through a thin piece."""
+        pos = self.pos
+        vel = self.vel
+        reach = vmax * dt + 0.05
+        if pieces_space is not None and pieces_space.near_body(pos, vel, dt, margin=0.05):
+            return vmax
+        lo = pos.min(axis=0)
+        hi = pos.max(axis=0)
+        if objects:
+            y0 = float(room_min[1])
+            for o in objects.values():
+                if o.kind != "bouncer":
+                    continue
+                op = o.params
+                hx = float(op["half_x"]) if op and "half_x" in op else 0.7
+                top = y0 + (float(op["top"]) if op and "top" in op else 0.14)
+                if float(lo[1]) < top + reach and float(lo[0]) < o.x + hx + reach and float(hi[0]) > o.x - hx - reach:
+                    return vmax
+        d = vel - (self.asset.Wm_norm_T[2] @ vel)[None, :]
+        v = math.sqrt(float(np.einsum("ij,ij->i", d, d).max()))
+        if float(lo[1]) - float(room_min[1]) < reach:
+            v = max(v, -float(vel[:, 1].min()))
+        if float(lo[0]) - float(room_min[0]) < reach:
+            v = max(v, -float(vel[:, 0].min()))
+        if float(lo[2]) - float(room_min[2]) < reach:
+            v = max(v, -float(vel[:, 2].min()))
+        if float(room_max[2]) - float(hi[2]) < reach:
+            v = max(v, float(vel[:, 2].max()))
+        return min(v, vmax)
 
     def _step_once(
         self,
@@ -1472,10 +1546,12 @@ class BodyHurtState:
         room_max: np.ndarray,
         pieces_space: Any,
         objects: dict[int, Any] | None,
+        hold_ok: bool = False,
     ) -> None:
-        """Advance all independent DetachedLimb soft bodies by ``dt``."""
+        """Advance all independent DetachedLimb soft bodies by ``dt`` (``hold_ok``: see
+        ``DetachedLimb.step_substep``)."""
         for dl in self.detached.values():
-            dl.step_substep(dt, grav, room_min, room_max, pieces_space, objects)
+            dl.step_substep(dt, grav, room_min, room_max, pieces_space, objects, hold_ok)
 
 
 # ---------------------------------------------------------------------------

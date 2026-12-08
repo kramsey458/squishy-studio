@@ -427,6 +427,8 @@ class RangeRig:
         px = pos[:, 0]
         xlo = float(px.min())
         xhi = float(px.max())
+        ylo: float | None = None
+        yhi = 0.0
         pairs = 0
         for pid in self._foam:
             pc = self.space.pieces.get(pid)
@@ -438,6 +440,12 @@ class RangeRig:
             if xhi < pc.x - ex or xlo > pc.x + ex:
                 continue
             ey = abs(pc.uy) * pc.hl + reach
+            if ylo is None:
+                py = pos[:, 1]
+                ylo = float(py.min())
+                yhi = float(py.max())
+            if yhi < pc.y - ey - 1e-3 or ylo > pc.y + ey + 1e-3:
+                continue  # no vertex passes the filter below (1 mm for float32 rounding)
             cand = np.nonzero((np.abs(px - pc.x) < ex) & (np.abs(pos[:, 1] - pc.y) < ey))[0]
             if len(cand) == 0:
                 continue

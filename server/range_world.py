@@ -130,6 +130,10 @@ SPIN_KEEP_RADS = 14.0  # the spin of the whole body that the damping keeps (the 
 SPLIT_STEP_M = 0.03  # a fast body near a surface moves at most this far per substep
 SPLIT_FROM_MPS = 21.0  # below this speed (15 m/s x 1.4, the old vertex clamp) nothing changes
 SPLIT_MAX = 8
+# A long flight often grazes a side wall of the lane (z = +-0.8 m) at 0.5 to 2 m/s, and a low shot
+# skids along the floor at 25 m/s: with a split from the flight speed each took 3 to 4 steps of the
+# soft body for each substep. Below this speed toward the plane he slides along it (worklog perf2).
+PLANE_SLIDE_MPS = 6.0
 
 # Steering of a spread Boop (a flying squirrel's reflex): a couple from the air, bounded by
 # q * S * c * Cm_max. Boop steers with its spread limbs; the panels above give the forces.
@@ -1700,14 +1704,16 @@ class RangeWorld:
             if vmax >= SPLIT_FROM_MPS:
                 # Directional plane reach: a high-speed X flight in open sky must not trigger
                 # phantom Z-wall or floor splits when velocity toward those walls is near zero.
+                # The floor or a side wall that he closes on slower than PLANE_SLIDE_MPS gives no
+                # split: he slides along it, and a half space stops a vertex at any depth.
                 vx_left = max(0.0, -float(vx.min()))
                 vz_lo = max(0.0, -float(vz.min()))
                 vz_hi = max(0.0, float(vz.max()))
                 near = (
-                    (float(lo[1]) - float(self.room_min[1]) < vy_down * dt_reach + 0.06)
+                    (vy_down >= PLANE_SLIDE_MPS and float(lo[1]) - float(self.room_min[1]) < vy_down * dt_reach + 0.06)
                     or (float(lo[0]) - float(self.room_min[0]) < vx_left * dt_reach + 0.06)
-                    or (float(lo[2]) - float(self.room_min[2]) < vz_lo * dt_reach + 0.05)
-                    or (float(self.room_max[2]) - float(hi[2]) < vz_hi * dt_reach + 0.05)
+                    or (vz_lo >= PLANE_SLIDE_MPS and float(lo[2]) - float(self.room_min[2]) < vz_lo * dt_reach + 0.05)
+                    or (vz_hi >= PLANE_SLIDE_MPS and float(self.room_max[2]) - float(hi[2]) < vz_hi * dt_reach + 0.05)
                 )
             if not near and self.objects:
                 reach_x = vmax * dt_reach + 0.05
