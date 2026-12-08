@@ -1155,18 +1155,27 @@ shows (rig y = 0), in the middle of the lane, at a rig x that the player picks.
   Range), `room` (the numbers of its room piece)), `gap_m` (free floor between
   two toys), `room_scale` (a room toy is the Range toy at this scale).
 - `SCENE.range.toybox`: the build of the stage that shows: `stage` (its key),
-  `slots` (how many toys it takes; 0: no build), `no_place` ([[x0, x1], ...]
+  `slots` (how many toys it takes, 0 for no build), `no_place` ([[x0, x1], ...]
   rig x spans where no toy may stand), `x_min`, `x_max`, `pieces`
   ([{`id`, `toy`, `x`}]), `pack` (the body toys strapped on), `owned` (the
-  count of each toy).
+  count of each toy), `body` (the body toys on Boop now: `balloons` `"lift"`
+  or `""`, `rocket` `""`, `"ready"` or `"burn"`, `popped` and `burns`: counts
+  that go up at each pop and each burn, for the sounds).
+- A spring is a flat `pad` row with `params.kick` (m/s): it kicks Boop along
+  its face normal (straight up) at that speed, or faster when he comes in
+  fast, up to the pad limit.
+- A body toy goes on Boop at the launch and comes off at the run's end. The
+  balloons carry his weight and pull his climb speed to `body.rise` m/s for
+  `body.secs` s, then they pop. The rocket's burn pushes him along his body
+  (pelvis to head) at `body.accel` m/s² for `body.secs` s.
 
 | `cmd` | Arguments | Effect |
 |---|---|---|
 | `toy_place` | `toy`, `x` (rig x) | Only in `room`. The toy goes on the stage's course when it fits (§ above). The stage's space is built again with it. `result` `{"piece": {id, toy, x}}`. Error `range` when it does not fit, no spot or no toy is left. |
 | `toy_move` | `id`, `x` | Only in `room`. Moves a placed toy when it fits there. |
 | `toy_take` | `id` | Only in `room`. The toy goes back to the box. |
-| `toy_pack` | `toy`, `on` (bool) | Only in `room`. Straps a body toy on Boop for the next runs, or takes it off. |
-| `toy_fire` | none | In `flight`: starts the burn of a strapped rocket (once in a run). |
+| `toy_pack` | `toy`, `on` (bool) | Only in `room`. Puts a body toy in the pack for the next runs, or takes it out. With the Range off: the toy goes on Boop at once, or comes off (§11.5). |
+| `toy_fire` | none | In `flight` (or with the Range off): starts the burn of a strapped rocket, once for each strap. `result` `{"fired": bool}`. |
 
 The build of each stage stays for `range_again` and for each return to the
 stage. The same build and the same pull give the same run.
@@ -1289,3 +1298,8 @@ room (`params.side`: 1 to +x, -1 to -x).
 - `SCENE.room.toys`: `owned` (the count of each toy, the same as
   `SCENE.range.toybox.owned`) and `used` (the toys in the room, by key).
   `SCENE.room.kinds` lists `foam` while a mattress stands in the room.
+  `SCENE.room.toys.body`: the body toys on Boop in the room (the same fields
+  as `SCENE.range.toybox.body`). It is empty while the Range is on.
+- The spring is a flat room `pad` with `params.kick` (m/s).
+- The balloons and the rocket: `toy_pack` and `toy_fire` (§10.8) with the
+  Range off. The balloons lift him at once. The rocket waits for `toy_fire`.

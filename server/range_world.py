@@ -439,6 +439,7 @@ class RangeWorld:
         self.launcher = "sling"
         self.pieces = RangeRig()  # the rig on the shared piece engine (server/range_pieces.py)
         self.toybox = tbx.ToyBox()  # the player's toys and the build of each stage (server/toybox.py)
+        self.body_toys = tbx.BodyToys()  # the balloons and the rocket on Boop now (a run, or the room)
         self.slabs = rhit.RangeSlabWorld()  # real physical barrier slabs (server/range_hit.py)
         self._built_level_key: tuple[Any, ...] | None = None
         self._spread_pre: list[tuple[int, np.ndarray, np.float32]] = []
@@ -1376,7 +1377,14 @@ class RangeWorld:
         return 1.0 if self.on else math.exp(-0.14 * dt)
 
     def air_body(self, tb: Any, body: Any, asset: Any, dt: float, force_scale: float) -> None:
-        """Hook of the solver before the substep moves the body: the rig's space keeps the start positions."""
+        """Hook of the solver before the substep moves the body: the rig's space keeps the start positions.
+
+        The body toys (server/toybox.py BodyToys) push Boop here, on the Range and in the room.
+        """
+        if body.body_id == 0 and self.body_toys.active and (self.phase == "flight" or not self.on):
+            if self.body_toys.step(body, asset, dt):
+                self.scene_dirty = True
+                tb._scene_dirty = True
         if self.on and body.body_id == 0:
             self.pieces.air_body(tb, body, asset, dt, force_scale)
 
@@ -1995,6 +2003,7 @@ class RangeWorld:
         self.limp = False
         self.phase = "flight"
         self._touch_prev = False
+        self.body_toys.start(self.toybox.pack(self.stage_key()))  # the strapped toys go on this run
         self.scene_dirty = True
         self._event(RANGE_EV_START, run_id, com, vcom, float(np.linalg.norm(vcom)))
 
@@ -2041,6 +2050,7 @@ class RangeWorld:
         run = self.run
         if run is None:
             return
+        self.body_toys.clear()
         run.end = why
         meas = run.measures()
         if meas["distance_m"] < VOID_RUN_M and not run.gave and not run.goal_met and why != "tap":
@@ -2277,7 +2287,7 @@ class RangeWorld:
             "damage": self.pieces.damage_json(),
             "best_goal": {k: round(v, 1) for k, v in self.best_goal.items()},
             "wallet": self.wallet.payload(),
-            "toybox": self.toybox.stage_json(self.stage_key(), self.build_rules()),
+            "toybox": {**self.toybox.stage_json(self.stage_key(), self.build_rules()), "body": self.body_toys.state_json()},
         }
         if self.run is not None:
             # hurt: a part gave out in this run (the page: R starts again, no best for the bar)
@@ -2326,6 +2336,7 @@ class RangeWorld:
         self.limp = False
         self._piston = None
         self.phase = "room" if self.on else "off"
+        self.body_toys.clear()
         self._build_level()
         if self.on and tb._bodies:
             self._fresh_body(tb)
@@ -2518,7 +2529,27 @@ class RangeWorld:
         stage = self.stage_key()
         rules = self.build_rules()
         if cmd == "toy_fire":
-            return True, None, {"fired": False}, False
+            # The rocket's burn: in a run, or in the room (once for each strap)
+            if (self.on and self.phase != "flight") or not self.body_toys.fire():
+                return True, None, {"fired": False}, False
+            self.scene_dirty = True
+            tb._scene_dirty = True
+            return True, None, {"fired": True}, False
+        if not self.on:
+            # The play room: a body toy goes on Boop at once (the balloons lift now, the rocket waits
+            # for the key). The other toys go in the room through the room builder (place_piece).
+            toy = str(args.get("toy", ""))
+            if cmd != "toy_pack" or toy not in tbx.BODY_TOYS or int(self.toybox.owned.get(toy, 0)) <= 0:
+                return False, "range", {}, False
+            if bool(args.get("on", True)):
+                self.body_toys.strap(toy)
+            elif toy == "balloons":
+                self.body_toys.balloons = 0.0
+            elif self.body_toys.rocket == "ready":
+                self.body_toys.rocket = ""
+            self.scene_dirty = True
+            tb._scene_dirty = True
+            return True, None, {"body": self.body_toys.state_json()}, False
         if self.phase != "room":
             return False, "range", {}, False
         tid = args.get("id")
@@ -2675,6 +2706,7 @@ class RangeWorld:
                 self.phase = "room"
                 self.hold = False
                 self.run = None
+                self.body_toys.clear()  # the room's balloons and rocket stay in the room
                 self._build_level()
                 self.scene_dirty = True
                 return True, None, {"on": True}, True
@@ -2683,6 +2715,7 @@ class RangeWorld:
                 self.phase = "off"
                 self.hold = False
                 self.run = None
+                self.body_toys.clear()
                 self.spread = 0.0
                 self.tuck = 0.0
                 self.limp = False
@@ -2740,7 +2773,7 @@ class RangeWorld:
             if self.is_seated_idle() and tb._bodies and tb._asset is not None:
                 self.step_seat(tb, tb._bodies[0], tb._asset)
             return True, None, res, False
-        if not self.on and cmd not in ("range_restore", "range_place", "range_remove", "range_clear", "range_level"):
+        if not self.on and cmd not in ("range_restore", "range_place", "range_remove", "range_clear", "range_level", "toy_pack", "toy_fire"):
             return False, "range", {}, False
         if cmd == "range_aim":
             if self.phase != "room" or not tb._bodies:

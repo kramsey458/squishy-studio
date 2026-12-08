@@ -8,7 +8,9 @@
  * - clicks the course: the toy stands there (a click where it may not stand does nothing; a press
  *   and a drag pan the view, as with no toy held);
  * - drags a placed toy: it moves; a drop on the tray (or a right click on it) takes it back;
- * - presses Escape or right-clicks: the held toy goes back to the tray.
+ * - presses Escape or right-clicks: the held toy goes back to the tray;
+ * - clicks a toy that Boop wears (the balloons, the rocket): it goes on him for the run (a green
+ *   ring on its tile), and a second click takes it off. These toys take no spot on the course.
  *
  * The pan of the planning view works while a toy is held (a drag in open space pans, the keys and
  * the wheel too). The pull is as before: a press on Boop or the launcher aims, also with toys out.
@@ -57,6 +59,17 @@ export const TOY_ICONS = {
   mattress: `<svg viewBox="0 0 52 38"><rect x="3" y="31" width="46" height="4" rx="2" fill="#2b3038"/><rect x="5" y="17" width="20" height="15" rx="5" fill="#dba9bb"/>
     <rect x="27" y="17" width="20" height="15" rx="5" fill="#dba9bb"/><path d="M24 6c0 5 0 6 0 9" stroke="#78685a" stroke-width="2.5" stroke-linecap="round"/>
     <path d="M19 9l5 6 5-6" fill="none" stroke="#78685a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  spring: `<svg viewBox="0 0 52 38"><rect x="6" y="32" width="40" height="4" rx="2" fill="#2b3038"/>
+    <path d="M13 31l8-3-8-3 8-3-8-3 8-3M31 31l8-3-8-3 8-3-8-3 8-3" fill="none" stroke="#596675" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="7" y="11" width="38" height="5" rx="2" fill="#596675"/><rect x="9" y="8" width="34" height="4" rx="2" fill="#f47a1c"/>
+    <path d="M26 6V1M23 3.5l3-3 3 3" fill="none" stroke="#f47a1c" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  balloons: `<svg viewBox="0 0 52 38"><g fill="none" stroke="#9a917c" stroke-width="1.4"><path d="M26 37L17 20M26 37V17M26 37l9-17"/></g>
+    <ellipse cx="17" cy="13" rx="7" ry="8.5" fill="#4aa3ea"/><ellipse cx="35" cy="13" rx="7" ry="8.5" fill="#2f6076"/>
+    <ellipse cx="26" cy="9" rx="7.5" ry="9" fill="#7fb1c2"/><ellipse cx="23.5" cy="5.5" rx="2" ry="3" fill="#fff" opacity=".5"/></svg>`,
+  rocket: `<svg viewBox="0 0 52 38"><path d="M14 29l-6 5 2-8z" fill="#596675"/><path d="M14 29l8 1-3 6z" fill="#596675"/>
+    <rect x="13" y="10" width="11" height="26" rx="3" transform="rotate(45 26 19)" fill="#e4dcc6"/>
+    <path d="M36 5l9-3-3 9z" fill="#9c4a36"/><path d="M31 13l5 5" stroke="#9c4a36" stroke-width="3"/>
+    <path d="M12 30l-7 7M15 33l-5 5" stroke="#ffa13a" stroke-width="3" stroke-linecap="round"/></svg>`,
 };
 
 function el(tag, cls, text) {
@@ -186,6 +199,13 @@ export class ToyBox {
     }
     const t = this.model().tiles.find((q) => q.key === toy);
     if (!t || !t.ok) return;
+    if (t.where === "body") {
+      // A toy on Boop: on for the run, or off again (no spot on the course)
+      if (this.held) this.cancel();
+      this.ctx.send({ cmd: "toy_pack", toy, on: !t.packed });
+      this.ctx.sound?.("place");
+      return;
+    }
     this.held = { toy };
     this.spot = null;
     this.render();

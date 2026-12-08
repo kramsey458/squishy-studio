@@ -226,6 +226,9 @@ export class RoomPieces {
       opts.shape = { height: Math.max(0.3, (this._roomTop() - floor - r) / k) };
     } else if (toy === "pad") {
       opts.range = { length: p.length / k, low: 0.04 / k };
+    } else if (toy === "spring") {
+      // The deck's top is the contact's top (a pad: its line and its radius)
+      opts.range = { length: p.length / k, height: (Number(p.pos[1]) + pieceRadius(p, this.kinds) - floor) / k };
     } else if (toy === "mattress") {
       const core = (Number(this.kinds?.foam?.r) || 0.2) * pieceSize(p);
       opts.shape = { length: p.length / k, top: (core + Number(p.params.soft || 0.26)) / k };
@@ -251,7 +254,7 @@ export class RoomPieces {
     }
     root.add(obj);
     const half = kit.half(toy);
-    const tall = { fan: 0.45, pad: 0.34, mattress: 0.4 }[toy] || 0.4;
+    const tall = { fan: 0.45, pad: 0.34, mattress: 0.4, spring: 0.25 }[toy] || 0.4;
     const geo = new THREE.BoxGeometry(2 * half, tall, Math.min(1.2, this._depth()));
     const body = new THREE.Mesh(geo, this.mats.select);
     body.visible = false;

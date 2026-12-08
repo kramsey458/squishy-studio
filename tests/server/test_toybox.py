@@ -306,3 +306,87 @@ def test_the_room_fan_floats_boop_the_pad_throws_him_into_the_room_the_mattress_
             low = min(low, _room_com(r)[1])
         lows[mat] = low
     assert lows[False] < 0.12 and lows[True] > 0.2, lows
+
+
+# ---------------------------------------------------------------------------
+# Part 3: the spring, the balloons and the rocket, on the Range and in the room
+# ---------------------------------------------------------------------------
+
+
+def test_part_3_toys_are_in_the_box_with_a_use_and_a_place() -> None:
+    hello = tbx.hello_json()
+    assert hello["order"][-3:] == ["spring", "balloons", "rocket"]
+    assert hello["toys"]["spring"]["where"] == "course"
+    assert hello["toys"]["balloons"]["where"] == hello["toys"]["rocket"]["where"] == "body"
+    rows, _objs = tbx.range_rows("spring", 5.0, 4)
+    assert rows and rows[0]["kind"] == "pad" and rows[0]["params"]["kick"] == pytest.approx(tbx.SPRING_KICK_MPS)
+
+
+def test_the_room_spring_kicks_him_straight_up_higher_than_a_pad() -> None:
+    peaks = {}
+    for toy in ("pad", "spring"):
+        r = _room(4.8, 4.5)
+        r.cmd("place_piece", toy=toy, pos=[0.0, 0.0])
+        r.place_boop(0.0, 1.0)
+        pts = []
+        for _ in range(150):
+            r.step()
+            pts.append(_room_com(r))
+        peaks[toy] = (max(y for _x, y in pts), max(abs(x) for x, _y in pts))
+    assert peaks["spring"][0] > 2.2 and peaks["spring"][0] > peaks["pad"][0], peaks
+    assert peaks["spring"][1] < 0.6, "the spring kicks straight up"
+
+
+def test_the_room_balloons_lift_him_then_pop_and_he_falls() -> None:
+    r = _room(2.4, 4.5)
+    r.place_boop(0.0, 0.3)
+    r.step(30)
+    res = r.cmd("toy_pack", toy="balloons", on=True)
+    assert res["body"]["balloons"] == "lift"
+    ys = []
+    for _ in range(int(tbx.BALLOON_SECS * 60) + 120):
+        r.step()
+        ys.append(_room_com(r)[1])
+    top = int(tbx.BALLOON_SECS * 60) - 1
+    assert ys[top] > 2.5, "the bundle lifts him up"
+    assert ys[-1] < 0.6, "it pops, and he falls"
+    assert r.tb._range.body_toys.popped == 1 and not r.tb._range.body_toys.active
+
+
+def test_the_room_rocket_fires_once_for_each_strap() -> None:
+    r = _room(4.8, 4.5)
+    r.place_boop(0.0, 0.3)
+    r.step(30)
+    assert not r.cmd("toy_fire")["fired"], "no rocket on him"
+    r.cmd("toy_pack", toy="rocket", on=True)
+    y0 = _room_com(r)[1]
+    assert r.cmd("toy_fire")["fired"]
+    assert not r.cmd("toy_fire")["fired"], "one burn for each strap"
+    top = y0
+    for _ in range(90):
+        r.step()
+        top = max(top, _room_com(r)[1])
+    assert top > y0 + 1.5, "the burn throws him up along his body"
+
+
+def test_on_the_range_the_rocket_clears_the_bricks_only_with_a_good_time() -> None:
+    r = StageRig()
+    r.stage(3, S4_KIT)
+    _build(r, "s4", [])
+    assert r.p.command({"cmd": "toy_pack", "toy": "rocket", "on": True})["ok"]
+    out = {}
+    for fire_t in (None, 0.3, 0.8):
+        rw = r.rw
+        if rw.phase == "tally":
+            r.again()
+        a = math.radians(40.0)
+        r.p.command({"cmd": "range_launch", "dir": [math.cos(a), math.sin(a)], "pull": 0.35, "launcher": "sling"})
+        t = 0.0
+        while rw.phase == "flight" and t < 12.0:
+            if fire_t is not None and abs(t - fire_t) < 0.5 / 60.0:
+                assert r.p.command({"cmd": "toy_fire"})["result"]["fired"]
+            r.p.tick(1)
+            t += 1.0 / 60.0
+        out[fire_t] = (rw.last_run or {}).get("result")
+    assert out[None] == "weak" and out[0.3] == "weak", out
+    assert out[0.8] == "clear", out

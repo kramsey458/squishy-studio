@@ -8,11 +8,14 @@
 
 /** The tray's order, and what each toy shows when the server sent no names (an old server). */
 export const TOY_FALLBACK = Object.freeze({
-  order: ["fan", "pad", "mattress"],
+  order: ["fan", "pad", "mattress", "spring", "balloons", "rocket"],
   toys: {
     fan: { name: "Fan", does: "Lifts him", where: "course", count: 2, half_x: 1.4 },
     pad: { name: "Bounce pad", does: "Throws him up and on", where: "course", count: 2, half_x: 0.62 },
     mattress: { name: "Mattress", does: "Soft landing", where: "course", count: 2, half_x: 1.4 },
+    spring: { name: "Spring", does: "Kicks him straight up", where: "course", count: 2, half_x: 0.55 },
+    balloons: { name: "Balloons", does: "Float him, then pop", where: "body", count: 1, half_x: 0 },
+    rocket: { name: "Rocket", does: "F in the air: a blast", where: "body", count: 1, half_x: 0 },
   },
   gap_m: 0.1,
 });
@@ -108,7 +111,9 @@ const ROOM_FALLBACK = Object.freeze({
   fan: { kind: "fan", size: 1.4, power: 0.45 },
   pad: { kind: "pad", length: 0.65, power: 1.6 },
   mattress: { kind: "foam", length: 1.2, size: 0.5, soft: 0.26 },
+  spring: { kind: "pad", length: 0.45, kick: 8 },
 });
+const SPRING_HEIGHT = 0.32; // server/toybox.py SPRING_HEIGHT_M (the plate's top on the Range)
 const PAD_ANGLE = -0.5;
 const PAD_LOW = 0.04;
 
@@ -147,6 +152,11 @@ export function roomToySpec(box, toy, x, room) {
     params.side = side;
     return { kind: "pad", pos: [cx, Math.round((fy + PAD_LOW + dy) * 10000) / 10000], angle: a, length: L, size: 1, power: rm.power, params };
   }
+  if (toy === "spring") {
+    params.kick = Number(rm.kick);
+    const y = Math.max(fy + 0.02, fy + SPRING_HEIGHT * roomScale(box) - 0.035);
+    return { kind: "pad", pos: [cx, Math.round(y * 10000) / 10000], angle: 0, length: Number(rm.length), size: 1, power: 1, params };
+  }
   if (toy === "mattress") {
     params.soft = Number(rm.soft);
     return { kind: "foam", pos: [cx, fy], angle: 0, length: Number(rm.length), size: rm.size, power: 1, params };
@@ -162,7 +172,7 @@ export function roomToyLeft(box, roomToys, toy) {
 }
 
 /** The room toy under a room point q (its box on the floor), or null. ``pieces``: SCENE.pieces. */
-export function roomToyAt(box, pieces, q, room, tall = { fan: 0.5, pad: 0.4, mattress: 0.45 }) {
+export function roomToyAt(box, pieces, q, room, tall = { fan: 0.5, pad: 0.4, mattress: 0.45, spring: 0.3 }) {
   if (!q || !room?.min) return null;
   const fy = Number(room.min[1]);
   let best = null;

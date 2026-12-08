@@ -126,3 +126,59 @@ freeze. The worker's tiers belong to branch `perf2`: recorded for it, not change
 
 Not proved in part 2: a toy in a room smaller than the toy (the server refuses it), the sound of a
 mattress hit (its kind is not in the room's sound table: it sounds as a wall).
+
+## Part 3: the spring, the balloons and the rocket
+
+Three more toys, in the Range and in the room, from the same box and the same counts.
+
+- **The spring** (a course toy, 2 in the box). A flat steel plate with an orange deck on two fat
+  coils. It is a flat `pad` row with `params.kick` 13 m/s (room: 8 m/s): it kicks Boop straight up
+  at that speed, or faster when he comes in fast. Use: it throws him up and over a high wall. Its
+  failure: he goes up 8 m or more and comes down hard (on stage 4 his head crush was 0.69 at the
+  landing). A mattress where he lands is the answer.
+- **The balloons** (a body toy, 1 in the box). Five balloons in the blue of lift, on strings from
+  his right hand. For 3 s they carry his weight and pull his climb speed to 1.6 m/s, then they pop
+  into shreds and he falls. 40 % of the pull is on his arm: the arm stretches up and he hangs
+  from it. Use: a fast throw goes flat, slow and far. Its failure: a long float puts him high when
+  they pop, or they pop over the wrong place.
+- **The rocket** (a body toy, 1 in the box). A cream tube with oxide bands and steel fins on his
+  back. The player lights it with the F key in the air: a burn of 0.7 s at 32 m/s², along his body
+  from the pelvis to the head. Use: a late push through a wall. Its failure: fired while his head
+  points down or forward and low, it drives him into the floor.
+
+Decisions:
+
+- **The balloons pull a climb speed, not a fixed lift.** The first rule (a lift of 1.12 times his
+  weight, with drag) took him to 14 m on stage 4 and knocked him out at the pop. With a lift equal
+  to his weight, he rose without end. The new rule holds a slow climb: a fast throw goes flat, and
+  the time of the pop is the risk.
+- **F fires the rocket, not Space.** Space already spreads him in the air (the glide). One key does
+  one thing.
+- **A body toy takes no spot on the course.** A click on its tile puts it in the pack (a green
+  ring), and a second click takes it out. Before the pull, the packed toys show on Boop.
+- **In the room, a body toy goes on him at once.** The balloons lift him now. The rocket waits for
+  F. `toy_pack` and `toy_fire` work with the Range off for this.
+- **The flame has plain blending.** An added flame went white on the room's pale wall.
+- **In the room, the balloon strings are shorter, and the bundle stays 0.4 m under the ceiling.**
+  In the first pictures the bundle went out of the top of the view.
+- **Sounds.** A pop is one short, dry snap. The burn is one low, soft rush. Each plays once per
+  event.
+
+Measured (stage 4, sling, pull 0.35 at 40°, tests/server/test_toybox.py):
+
+| Build | Result |
+|---|---|
+| Nothing | short of the bricks (10.7 m) |
+| Spring at 6.5 m | over the bricks, up to 8.9 m, lands at 17 m |
+| Balloons | up to 6.8 m, against the bricks with no force (soft) |
+| Rocket fired at 0.3 s | short (it drives him low) |
+| Rocket fired at 0.8 s | clear |
+
+In the room: the spring throws him up 2.2 m or more, straight up. The balloons lift him 2.5 m or
+more, then pop, and he falls. The rocket's burn throws him up 1.5 m or more.
+
+Pictures (real GPU, real mouse and keys, 1920x1080): `python tests/e2e/toybox_p3_shots.py`.
+
+Speed (`perf_check.py --toys`, built preview, RTX 4080 SUPER): PASS. A toy put down in the room
+costs no frame over 25 ms. The room throw held still in 7.3 % of its moving frames (the gate is
+10 %). The Range windows are the same as before part 3.

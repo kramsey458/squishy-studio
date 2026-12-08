@@ -1206,7 +1206,11 @@ class PieceSpace:
             return  # already leaving
         # The cap: the space's pad limit, and never over the vertex speed limit of the host. A room
         # pad's power scales the kick, its gain and its cap (an untuned pad: the code of before).
-        if pc.tuned:
+        kick = pc.params.get("kick") if pc.params else None
+        if isinstance(kick, float) and kick > 0.0:
+            # A toy spring (server/toybox.py): its own kick, over the space's pad limit
+            want = min(v_lim, max(kick, PAD_GAIN * max(0.0, -v_n)))
+        elif pc.tuned:
             p = pc.power
             want = min(
                 self.pad_speed_max * p,
@@ -1637,9 +1641,13 @@ class RoomBuild:
     def _toys_json(self, tb: ToyBackend) -> dict[str, Any]:
         from . import toybox as tbx
 
+        rng = getattr(tb, "_range", None)
+        body = rng.body_toys.state_json() if rng is not None and not rng.on else {}
         return {
             "owned": {k: self._toy_owned(tb, k) for k in tbx.TOY_ORDER},
             "used": self.toys_used(),
+            # The balloons and the rocket on Boop in the room (server/toybox.py BodyToys)
+            "body": body,
         }
 
     def pieces_json(self) -> list[dict[str, Any]]:

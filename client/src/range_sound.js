@@ -144,6 +144,14 @@ export class RangeSound {
     if (kind === "place") {
       this._tone(b, t, 150, 85, 0.07, LEVEL * 0.32, "triangle");
       this._noiseHit(b, t, 700, 1.5, 0.03, LEVEL * 0.18);
+    } else if (kind === "pop") {
+      // The balloons pop: one short, dry snap (not a bang)
+      this._noiseHit(b, t, 1800, 2.2, 0.04, LEVEL * 0.3);
+      this._tone(b, t, 240, 120, 0.05, LEVEL * 0.12, "triangle");
+    } else if (kind === "burn") {
+      // The rocket lights: a low, soft rush that fades with the burn
+      this._noiseHit(b, t, 320, 0.8, 0.5, LEVEL * 0.26);
+      this._tone(b, t, 70, 55, 0.35, LEVEL * 0.16);
     }
   }
 

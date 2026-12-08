@@ -67,11 +67,14 @@ test("the tray counts each toy and the free spots", () => {
       ["fan", 1, true],
       ["pad", 2, true],
       ["mattress", 2, true],
+      ["spring", 2, true],
+      ["balloons", 1, true],
+      ["rocket", 1, true],
     ]
   );
   const full = trayModel(BOX, { ...S1, pieces: [{ id: 1, toy: "fan", x: 4 }, { id: 2, toy: "pad", x: 6.5 }] });
   assert.equal(full.free, 0);
-  assert.ok(full.tiles.every((t) => !t.ok)); // no spot left: each tile waits
+  assert.ok(full.tiles.every((t) => !t.ok || t.where === "body")); // no spot left: each course tile waits
   assert.equal(trayModel(BOX, { ...S1, slots: 0 }).on, false); // the Field: no tray
 });
 
@@ -132,4 +135,44 @@ test("a click on a room toy picks it, and a save keeps the toy's name", () => {
   const back = parseSave(JSON.stringify(save));
   assert.deepEqual(back.pieces[0].params, { toy: "fan" });
   assert.equal(back.pieces[1].params, undefined);
+});
+
+test("part 3: a room spring is a flat plate that kicks with its own speed", () => {
+  const room = { min: [-2.4, 0, -0.8], max: [2.4, 1.5, 0.8] };
+  const sp = roomToySpec(HELLO, "spring", 0.4, room);
+  assert.equal(sp.kind, "pad");
+  assert.equal(sp.angle, 0, "a spring kicks straight up");
+  assert.equal(sp.params.kick, 8);
+  assert.ok(sp.pos[1] > 0.1 && sp.pos[1] < 0.15, "its plate stands over the floor");
+  assert.equal(toyShape("spring", { range: { length: 0.9, height: 0.32 } }).height, 0.32);
+});
+
+test("part 3: the balloons and the rocket go on Boop with no spot on the course", () => {
+  const build = { slots: 1, pieces: [{ id: 1, toy: "fan", x: 4 }], pack: ["rocket"], left: {} };
+  const m = trayModel(BOX, build);
+  const by = Object.fromEntries(m.tiles.map((t) => [t.key, t]));
+  assert.equal(m.free, 0);
+  assert.equal(by.spring.ok, false, "a course toy needs a free spot");
+  assert.equal(by.balloons.ok, true, "a body toy takes no spot");
+  assert.equal(by.rocket.packed, true);
+  assert.equal(toyFits(BOX, { x_min: 2, x_max: 30, no_place: [] }, "balloons", 6, []), false, "never on the course");
+});
+
+test("part 3: the body toys' view says when the balloons pop and the rocket burns", async () => {
+  const THREE = await import("../../client/vendor/three/three.module.min.js");
+  const { BodyToysView } = await import("../../client/src/body_toys_view.js");
+  const v = new BodyToysView(new THREE.Group(), 1);
+  const parts = [[0, 1.2, 0], [0, 0.9, 0], [0, 0.6, 0], [-0.3, 0.9, 0], [0.3, 0.9, 0]];
+  const at = (i) => parts[i];
+  assert.deepEqual(v.setState({ balloons: "lift", rocket: "ready", popped: 0, burns: 0 }), { pop: false, burn: false });
+  v.update(1 / 60, at);
+  assert.deepEqual(v.stats(), { balloons: true, rocket: true, flame: false, shreds: false });
+  assert.deepEqual(v.setState({ balloons: "", rocket: "burn", popped: 1, burns: 1 }), { pop: true, burn: true });
+  v.update(1 / 60, at);
+  assert.deepEqual(v.stats(), { balloons: false, rocket: true, flame: true, shreds: true });
+  for (let i = 0; i < 70; i++) v.update(1 / 60, at);
+  assert.equal(v.stats().shreds, false, "the shreds fall and go");
+  v.setState({ balloons: "lift", rocket: "", popped: 1, burns: 1 });
+  v.update(1 / 60, at, 1.5);
+  assert.ok(v.balloonMeshes.every((b) => b.position.y <= 1.5), "under the ceiling");
 });

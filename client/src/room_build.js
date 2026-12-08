@@ -55,6 +55,8 @@ import { createIconSvg } from "./tool_icons.js";
 import { TOY_ICONS } from "./toybox.js";
 import { TOY_FALLBACK, roomScale, roomToyAt, roomToyHalf, roomToyLeft, roomToySpec } from "./toybox_logic.js";
 import { ToyboxView } from "./toybox_view.js";
+import { BodyToysView } from "./body_toys_view.js";
+import { RangeSound } from "./range_sound.js";
 
 /** Pixels of pointer slack when the player picks a piece or a handle. */
 const PICK_PX = 9;
@@ -100,6 +102,8 @@ function safeStorage() {
 /**
  * @param {{connection:any, state:any, scene:any, hud:any, input:any, audio?:any}} deps
  */
+const BODY_TOY_SCALE = 0.8;
+
 export function mountRoomBuild({ connection, state, scene, hud, input, audio }) {
   const canvas = scene.canvas;
   const pieces3d = new RoomPieces(scene.scene);
@@ -107,6 +111,12 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
   let toyBox = null; // HELLO.range.toybox
   const toyView = new ToyboxView({ group: pieces3d.group, look: null });
   pieces3d.toyKit = { view: toyView, scale: roomScale(null), half: (toy) => roomToyHalf(toyBox, toy) };
+  // The balloons and the rocket on Boop in the room (the Range draws its own: client/src/range_mode.js).
+  // A bit smaller than on the Range: the start room is 1.5 m high.
+  const bodyToys = new BodyToysView(scene.scene, BODY_TOY_SCALE);
+  const partSum = new Float64Array(7 * 3);
+  const partN = new Int32Array(7);
+  const toySound = new RangeSound(audio); // the same pop and blast as on the Range
   const scroll = new SideScroll();
   const storage = safeStorage();
   const mySeqs = new Set();
@@ -138,6 +148,7 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
     hallMap: null,
     notice: "",
     hoverHandle: -1,
+    rangeOn: false,
   };
 
   // The aim line of a thrown prop flies past the room's pieces and through its fans' air.
@@ -204,6 +215,36 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
   }
 
   /** The toy key of a tray kind ("toy:fan"), or "". */
+  /** Put a toy on Boop (the balloons, the rocket) or take it off: the Range's toy_pack, in the room. */
+  function wearToy(toy, on) {
+    send({ cmd: "toy_pack", toy, on }).catch(() => {});
+  }
+
+  /** The rocket on Boop burns (the F key in the room, out of the build). */
+  function fireToy() {
+    send({ cmd: "toy_fire" }).catch(() => {});
+  }
+
+  /** The world centre of each surface part of Boop (body 0) from the drawn positions, or null. */
+  function bodyCentres() {
+    const pos = state.interpPos;
+    const n = Math.min(state.nVerts || 0, state.part?.length || 0);
+    if (!pos || n === 0) return null;
+    partSum.fill(0);
+    partN.fill(0);
+    for (let i = 0; i < n; i++) {
+      if (state.body?.[i] !== 0) continue;
+      const p = state.part[i];
+      if (p >= 7) continue;
+      partSum[3 * p] += pos[3 * i];
+      partSum[3 * p + 1] += pos[3 * i + 1];
+      partSum[3 * p + 2] += pos[3 * i + 2];
+      partN[p] += 1;
+    }
+    if (!partN[0] || !partN[1] || !partN[2] || !partN[4]) return null;
+    return (i) => (partN[i] ? [partSum[3 * i] / partN[i], partSum[3 * i + 1] / partN[i], partSum[3 * i + 2] / partN[i]] : null);
+  }
+
   function toyOfKind(kind) {
     return typeof kind === "string" && kind.startsWith("toy:") ? kind.slice(4) : "";
   }
@@ -346,6 +387,26 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
       b.dataset.toy = key;
       if (st.kind === kind) b.classList.add("active");
       b.setAttribute("aria-pressed", st.kind === kind ? "true" : "false");
+      gt.appendChild(b);
+    }
+    // The toys that Boop wears: a click puts one on him at once (the balloons lift him now, the
+    // rocket waits for the F key), a second click takes it off
+    const worn = st.room?.toys?.body || {};
+    for (const key of toyBox?.order || TOY_FALLBACK.order) {
+      const t = toyBox?.toys?.[key] || TOY_FALLBACK.toys[key];
+      if (!t || t.where !== "body") continue;
+      const owned = Number(st.room?.toys?.owned?.[key] ?? t.count ?? 0);
+      const on = key === "balloons" ? worn.balloons === "lift" : worn.rocket === "ready" || worn.rocket === "burn";
+      const tip = key === "rocket" ? "Rocket: click to strap it on his back. F: a short blast." : `${t.name}: ${t.does}. Click to tie them to his hand.`;
+      const b = makeBtn(t.name, null, tip, () => wearToy(key, !on), `toy-btn${owned > 0 ? "" : " toy-empty"}`);
+      const icon = document.createElement("span");
+      icon.className = "toy-icon";
+      icon.innerHTML = TOY_ICONS[key] || "";
+      b.insertBefore(icon, b.firstChild);
+      b.id = `btn-room-toy-${key}`;
+      b.dataset.toy = key;
+      if (on) b.classList.add("active");
+      b.setAttribute("aria-pressed", on ? "true" : "false");
       gt.appendChild(b);
     }
     bar.appendChild(gt);
@@ -825,6 +886,14 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
         stop(ev);
         return;
       }
+      if ((k === "f" || k === "F") && !st.rangeOn && !ev.repeat) {
+        const worn = st.room?.toys?.body;
+        if (worn?.rocket === "ready") {
+          fireToy();
+          stop(ev);
+          return;
+        }
+      }
       if (!st.building) return;
       if (k === "Escape") {
         if (hud.helpOpen || hud.settingsOpen) return;
@@ -898,6 +967,7 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
   connection.onScene = (sceneMsg) => {
     origScene?.(sceneMsg);
     if (!sceneMsg) return;
+    if (sceneMsg.range && typeof sceneMsg.range.on === "boolean") st.rangeOn = sceneMsg.range.on;
     let changed = false;
     if (sceneMsg.room && Array.isArray(sceneMsg.room.min) && Array.isArray(sceneMsg.room.max)) {
       st.room = sceneMsg.room;
@@ -1027,6 +1097,19 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
     return [scene._comPos[0], scene._comPos[1]];
   }
 
+  function updateBodyToys(dt) {
+    const worn = st.rangeOn ? null : st.room?.toys?.body || null;
+    const ev = bodyToys.setState(worn);
+    if (ev.pop) toySound.toy("pop");
+    if (ev.burn) toySound.toy("burn");
+    const busy = worn && (worn.balloons === "lift" || worn.rocket);
+    if (!busy && !bodyToys.stats().shreds) {
+      bodyToys.hide();
+      return;
+    }
+    bodyToys.update(dt, bodyCentres(), st.room ? Number(st.room.max[1]) : null);
+  }
+
   /** Call once per animation frame. */
   function update(nowMs) {
     const now = Number.isFinite(nowMs) ? nowMs : performance.now();
@@ -1053,6 +1136,7 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
     const pos = scroll.step(dt, boopCentre(), !st.building);
     scene.setScroll(pos.x, pos.y);
     pieces3d.update(dt);
+    updateBodyToys(dt);
     if (st.building) updateHallMap();
     if (scroll.active !== st.wheelScrolls) setWheelHint(scroll.active);
   }
@@ -1100,6 +1184,7 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
       // The toy box in the room: owned and used (SCENE.room.toys), the ghost and the toy bodies
       toys: st.room?.toys ? JSON.parse(JSON.stringify(st.room.toys)) : null,
       toyGhost: pieces3d.ghost?.toy || null,
+      bodyToys: bodyToys.stats(),
       toyBodies: [...pieces3d.entries.values()].filter((e) => e.toy).length,
     }),
     /** World point (front plane) under a screen point, for tests. */

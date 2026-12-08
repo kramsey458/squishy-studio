@@ -45,6 +45,7 @@ import { createShop, SHOP, shopModel } from "./range_shop.js";
 import { RANGE_CSS, dressRangeUi } from "./range_look/ui.js";
 import { ToyBox } from "./toybox.js";
 import { ToyboxView } from "./toybox_view.js";
+import { BodyToysView } from "./body_toys_view.js";
 import {
   BoopTrack,
   FOLLOW,
@@ -175,6 +176,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     view: toyView,
     sound: (kind) => sound.toy(kind),
   });
+  // The balloons and the rocket on Boop (client/src/body_toys_view.js), from the view's part centres
+  const bodyToys = new BodyToysView(view.group, 1);
   const runEndListeners = new Set();
 
   const s = {
@@ -961,6 +964,16 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       view.setLauncherTiers(launcherLevels());
     }
     toys.sync(s.on ? r.toybox : null, s.on ? s.phase : "off");
+    // Before the pull, the toys in the pack already show on him (the run straps them at the launch)
+    const worn = s.on ? { ...(r.toybox?.body || {}) } : null;
+    if (worn && s.phase === "room") {
+      const pack = r.toybox?.pack || [];
+      worn.balloons = pack.includes("balloons") ? "lift" : "";
+      worn.rocket = pack.includes("rocket") ? "ready" : "";
+    }
+    const tev = bodyToys.setState(worn);
+    if (tev.pop) sound.toy("pop");
+    if (tev.burn) sound.toy("burn");
     if (s.phase === "flight" && prevPhase !== "flight") {
       replay.beginRun();
       look.reset();
@@ -1833,7 +1846,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         return;
       }
       const pan = Boolean(PAN_KEYS[code]) && (s.phase === "room" || s.phase === "tally") && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
-      const mine = pan || ["Space", "Enter", "KeyR", "KeyV", "Tab", "Digit1", "Digit2", "Escape"].includes(code);
+      const fireKey = code === "KeyF" && s.phase === "flight" && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
+      const mine = pan || fireKey || ["Space", "Enter", "KeyR", "KeyV", "Tab", "Digit1", "Digit2", "Escape"].includes(code);
       if (!mine) return;
       ev.preventDefault();
       ev.stopPropagation();
@@ -1878,6 +1892,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       }
       if (s.phase === "room" && code === "Space") {
         plan.goHome();
+        return;
+      }
+      if (fireKey) {
+        // The rocket on his back burns (once for each strap; the server says no with no rocket)
+        send({ cmd: "toy_fire" });
         return;
       }
       if (s.phase === "flight" && code === "Space") {
@@ -1996,6 +2015,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     view.setFrame(cam.cx, cam.w, cam.h, FOV);
     toys.setShown(s.phase === "room" && !s.intro && !s.overview && !s.aim && !shop.isOpen);
     toyView.update(dt);
+    bodyToys.update(dt, s.on && pos ? (i) => view.partCentre(i) : null);
     view.update(dt, pos, s.com, true, cam.cx, {
       vel: s.vel,
       hold: s.hold,
@@ -2214,6 +2234,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const now = performance.now();
       return {
         toybox: toys.state(),
+        bodyToys: bodyToys.stats(),
         rigX: s.rigX,
         rigY: rigY(),
         on: s.on,

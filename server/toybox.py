@@ -28,6 +28,8 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
+
 from .range_pieces import seg
 
 # ---------------------------------------------------------------------------
@@ -58,6 +60,32 @@ ROOM_FAN_SIZE = 1.4  # the room fan's size: its jet is 0.22 m wide at the mouth,
 ROOM_FAN_POWER = 0.45  # Boop floats about 1 m over it (tests/server/test_toybox.py)
 ROOM_PAD_POWER = 1.6  # the room pad's kick: 5.8 m/s at the least
 ROOM_MATTRESS_SOFT_M = 0.26
+
+# Part 3. A spring on the Range: a steel plate on a coil. It kicks Boop straight up at SPRING_KICK_MPS,
+# over the stage's pad limit (a spring is stronger than a pad). Its failure: he goes up 8 m and comes
+# down hard, or hits a ceiling. A mattress where he lands is the answer.
+SPRING_LENGTH_M = 0.9
+SPRING_HEIGHT_M = 0.32  # the plate's top over the floor
+SPRING_KICK_MPS = 13.0
+ROOM_SPRING_KICK_MPS = 8.0
+# The balloon bundle: tied to his right hand for the next run (the room: at once). For BALLOON_SECS
+# it carries his weight and pulls his climb speed to BALLOON_RISE_MPS: a fast throw goes flat and
+# slow, up a little, far over a gap. Then it pops, and he falls from where he is. Its failure: a
+# long float puts him high when it pops, or it pops over the wrong place. Part of its pull is on
+# his arm: the arm stretches up and he hangs from it.
+BALLOON_ARM_SHARE = 0.4  # this share of the pull is on the arm, the rest on the whole body
+BALLOON_SECS = 3.0
+BALLOON_RISE_MPS = 1.6  # the climb speed that the bundle pulls him to
+BALLOON_GRIP = 2.5  # 1/s: how fast his climb speed goes to BALLOON_RISE_MPS
+BALLOON_DRAG = 0.12  # 1/s on his speed along the ground
+BALLOON_MAX_G = 2.2  # the largest pull, up or down, as a share of his weight
+# The small rocket: strapped to his back. The player starts its burn with the F key in flight (the
+# room: at any time; Space spreads him in the air). It pushes along his body, from the bottom to the head: fired head-down, it drives him
+# into the floor. Most of the push is on his trunk: the arms and the legs trail.
+ROCKET_ACCEL = 32.0  # m/s^2 on Boop as a whole during the burn
+ROCKET_TRUNK_SHARE = 0.7
+ROCKET_SECS = 0.7
+G_MPS2 = 9.81
 
 TOYS: dict[str, dict[str, Any]] = {
     "fan": {
@@ -92,6 +120,37 @@ TOYS: dict[str, dict[str, Any]] = {
         "half_x": 0.5 * MATTRESS_LENGTH_M + 0.2,
         "range": {"length": MATTRESS_LENGTH_M, "core_y": MATTRESS_CORE_Y_M, "soft": MATTRESS_SOFT_M},
         "room": {"kind": "foam", "length": MATTRESS_LENGTH_M * ROOM_SCALE, "size": ROOM_SCALE, "soft": ROOM_MATTRESS_SOFT_M},
+    },
+    "spring": {
+        "key": "spring",
+        "name": "Spring",
+        "does": "Kicks him straight up",
+        "where": "course",
+        "count": 2,
+        "price_cents": None,
+        "half_x": 0.5 * SPRING_LENGTH_M + 0.1,
+        "range": {"length": SPRING_LENGTH_M, "height": SPRING_HEIGHT_M, "kick": SPRING_KICK_MPS},
+        "room": {"kind": "pad", "length": SPRING_LENGTH_M * ROOM_SCALE, "kick": ROOM_SPRING_KICK_MPS},
+    },
+    "balloons": {
+        "key": "balloons",
+        "name": "Balloons",
+        "does": "Float him, then pop",
+        "where": "body",
+        "count": 1,
+        "price_cents": None,
+        "half_x": 0.0,
+        "body": {"rise": BALLOON_RISE_MPS, "secs": BALLOON_SECS},
+    },
+    "rocket": {
+        "key": "rocket",
+        "name": "Rocket",
+        "does": "F in the air: a blast",
+        "where": "body",
+        "count": 1,
+        "price_cents": None,
+        "half_x": 0.0,
+        "body": {"accel": ROCKET_ACCEL, "secs": ROCKET_SECS},
     },
 }
 TOY_ORDER: tuple[str, ...] = tuple(TOYS)
@@ -209,6 +268,10 @@ def range_rows(toy: str, x: float, tid: int) -> tuple[list[dict[str, Any]], list
         dy = 0.5 * L * math.sin(a)
         yc = float(spec["low"]) - dy  # the low end (toward the goal) stands at ``low``
         return [seg("pad", (x - dx, yc - dy), (x + dx, yc + dy), key=key, mat="rubber", toy="pad")], []
+    if toy == "spring":
+        L = float(spec["length"])
+        y = float(spec["height"]) - 0.035  # the plate (a pad of r 0.035) has its top at ``height``
+        return [seg("pad", (x - 0.5 * L, y), (x + 0.5 * L, y), key=key, mat="steel", toy="spring", kick=float(spec["kick"]))], []
     if toy == "mattress":
         L = float(spec["length"])
         y = float(spec["core_y"])
@@ -249,6 +312,11 @@ def room_piece(toy: str, x: float, floor_y: float, room_x: tuple[float, float]) 
         yc = fy + PAD_LOW_M + dy  # the low end stands at ``low``, as on the Range
         params["side"] = side
         return {"kind": "pad", "pos": [x, round(yc, 4)], "angle": a, "length": L, "size": 1.0, "power": room["power"], "params": params}
+    if toy == "spring":
+        L = float(room["length"])
+        params["kick"] = float(room["kick"])
+        y = fy + SPRING_HEIGHT_M * ROOM_SCALE - 0.035
+        return {"kind": "pad", "pos": [x, round(max(fy + 0.02, y), 4)], "angle": 0.0, "length": L, "size": 1.0, "power": 1.0, "params": params}
     if toy == "mattress":
         params["soft"] = float(room["soft"])
         return {"kind": "foam", "pos": [x, fy], "angle": 0.0, "length": float(room["length"]), "size": room["size"], "power": 1.0, "params": params}
@@ -348,6 +416,141 @@ class ToyBox:
         }
 
 
+# ---------------------------------------------------------------------------
+# The body toys on Boop: the balloons and the rocket (part 3)
+# ---------------------------------------------------------------------------
+
+# The anatomical part clusters of the stand-in (server/toy_backend.py, W_part): 0 head, 1 upper torso,
+# 2 belly, 3 pelvis, 4 upper arm l, 5 hand l, 6 upper arm r, 7 hand r, 8 leg l, 9 leg r.
+_ARM_R = (6, 7)
+_TRUNK = (1, 2)
+_HEAD = (0,)
+_PELVIS = (3,)
+
+
+def _groups(asset: Any) -> dict[str, np.ndarray]:
+    """The vertex indices of the parts that the body toys push (each vertex in its main cluster)."""
+    main = np.asarray(asset.W_part).argmax(axis=1)
+    out = {}
+    for name, ids in (("arm", _ARM_R), ("trunk", _TRUNK), ("head", _HEAD), ("pelvis", _PELVIS)):
+        idx = np.nonzero(np.isin(main, ids))[0].astype(np.int64)
+        out[name] = idx if len(idx) else np.arange(len(main), dtype=np.int64)
+    return out
+
+
+@dataclass
+class BodyToys:
+    """The body toys that Boop wears now: in one run of the Range, or in the room.
+
+    ``start`` straps the toys of a pack at a launch, ``strap`` one toy at once (the room). The
+    balloons lift from the strap; the rocket waits for ``fire``. ``step`` pushes the body in one
+    substep and returns True when a toy changed its state (a pop, a burn's start or end): the scene
+    shows it. Deterministic: only the sim's dt counts.
+    """
+
+    balloons: float = 0.0  # seconds of lift left; 0: none
+    rocket: str = ""  # "" | "ready" | "burn"
+    burn: float = 0.0  # seconds of burn left
+    popped: int = 0  # balloon bundles that popped (the page plays the pop)
+    burns: int = 0  # burns started (the page plays the blast)
+    _cache: tuple[int, dict[str, np.ndarray]] | None = None
+
+    @property
+    def active(self) -> bool:
+        return self.balloons > 0.0 or self.rocket != ""
+
+    def start(self, pack: list[str]) -> None:
+        self.clear()
+        for toy in pack:
+            self.strap(toy)
+
+    def strap(self, toy: str) -> bool:
+        if toy == "balloons":
+            self.balloons = BALLOON_SECS
+            return True
+        if toy == "rocket":
+            self.rocket = "ready"
+            self.burn = 0.0
+            return True
+        return False
+
+    def fire(self) -> bool:
+        if self.rocket != "ready":
+            return False
+        self.rocket = "burn"
+        self.burn = ROCKET_SECS
+        self.burns += 1
+        return True
+
+    def clear(self) -> None:
+        self.balloons = 0.0
+        self.rocket = ""
+        self.burn = 0.0
+
+    def state_json(self) -> dict[str, Any]:
+        return {
+            "balloons": "lift" if self.balloons > 0.0 else "",
+            "rocket": self.rocket,
+            "popped": self.popped,
+            "burns": self.burns,
+        }
+
+    def _groups(self, asset: Any) -> dict[str, np.ndarray]:
+        if self._cache is None or self._cache[0] != id(asset):
+            self._cache = (id(asset), _groups(asset))
+        return self._cache[1]
+
+    def step(self, body: Any, asset: Any, dt: float) -> bool:
+        """Push Boop for one substep. True when a toy changed its state."""
+        if not self.active or dt <= 0.0:
+            return False
+        g = self._groups(asset)
+        vel = body.vel
+        mass = asset.vert_mass
+        m_all = float(asset.total_mass)
+        changed = False
+        if self.balloons > 0.0:
+            # The pull: his weight, and his climb speed to BALLOON_RISE_MPS (it also holds a fast
+            # climb back). A share is on the arm (it stretches up: he hangs from it).
+            v_com = asset.Wm_norm_T[-1] @ vel
+            a_up = G_MPS2 + BALLOON_GRIP * (BALLOON_RISE_MPS - float(v_com[1]))
+            cap = BALLOON_MAX_G * G_MPS2
+            a_up = min(cap, max(-cap, a_up))
+            arm = g["arm"]
+            m_arm = float(mass[arm].sum())
+            vel[arm, 1] += np.float32(BALLOON_ARM_SHARE * a_up * m_all / max(1e-6, m_arm) * dt)
+            vel[:, 1] += np.float32((1.0 - BALLOON_ARM_SHARE) * a_up * dt)
+            vel[:, 0] -= np.float32(BALLOON_DRAG * dt * float(v_com[0]))
+            self.balloons -= dt
+            if self.balloons <= 1e-9:
+                self.balloons = 0.0
+                self.popped += 1
+                changed = True
+        if self.rocket == "burn":
+            pos = body.pos
+            head = pos[g["head"]].mean(axis=0)
+            pelvis = pos[g["pelvis"]].mean(axis=0)
+            ax = float(head[0] - pelvis[0])
+            ay = float(head[1] - pelvis[1])
+            n = math.hypot(ax, ay)
+            ax, ay = (ax / n, ay / n) if n > 1e-6 else (0.0, 1.0)
+            push = ROCKET_ACCEL * m_all
+            trunk = g["trunk"]
+            m_trunk = float(mass[trunk].sum())
+            a_t = ROCKET_TRUNK_SHARE * push / max(1e-6, m_trunk) * dt
+            a_a = (1.0 - ROCKET_TRUNK_SHARE) * push / m_all * dt
+            vel[trunk, 0] += np.float32(a_t * ax)
+            vel[trunk, 1] += np.float32(a_t * ay)
+            vel[:, 0] += np.float32(a_a * ax)
+            vel[:, 1] += np.float32(a_a * ay)
+            self.burn -= dt
+            if self.burn <= 1e-9:
+                self.burn = 0.0
+                self.rocket = ""
+                changed = True
+        return changed
+
+
 def hello_json() -> dict[str, Any]:
     """The toys for HELLO.range.toybox: the page's tray and its pictures read these numbers."""
     return {
@@ -362,6 +565,7 @@ def hello_json() -> dict[str, Any]:
                 "half_x": round(float(t["half_x"]), 4),
                 "range": dict(t.get("range", {})),
                 "room": dict(t.get("room", {})),
+                "body": dict(t.get("body", {})),
             }
             for k, t in TOYS.items()
         },

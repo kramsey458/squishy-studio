@@ -5,7 +5,8 @@
  *   is a steel grate with the blue frame of lift and a low blower, and its rising ribbons show the
  *   reach of its air; a bounce pad is a kicker on an oak trestle, its orange deck slopes down to
  *   the goal: the slope shows where it throws; a mattress is a thick quilted foam mat on a rubber
- *   skirt. With no look (``?look=off``) each toy keeps the same shape in plain colours.
+ *   skirt; a spring is a steel plate with an orange deck on two fat coils: it kicks straight up.
+ *   With no look (``?look=off``) each toy keeps the same shape in plain colours.
  * - The ghost: the toy that the pointer holds, in chalk where it may stand and in red where it may
  *   not. While the pointer holds a toy, red strips on the lane show where no toy may stand.
  *
@@ -37,7 +38,23 @@ export function toyShape(toy, spec) {
     const top = (Number(r.core_y) || -0.1) + 0.2 + (Number(r.soft) || 0.38);
     return { length: L, top };
   }
+  if (toy === "spring") return { length: Number(r.length) || 0.9, height: Number(r.height) || 0.32 };
   return {};
+}
+
+/** A coil spring's centre line: ``turns`` turns of radius ``rad`` from y 0 to y ``h``. */
+class Helix extends THREE.Curve {
+  constructor(rad, h, turns) {
+    super();
+    this.rad = rad;
+    this.h = h;
+    this.turns = turns;
+  }
+
+  getPoint(t, out = new THREE.Vector3()) {
+    const a = 2 * Math.PI * this.turns * t;
+    return out.set(this.rad * Math.cos(a), this.h * t, this.rad * Math.sin(a));
+  }
 }
 
 export class ToyboxView {
@@ -214,12 +231,40 @@ export class ToyboxView {
     return g;
   }
 
+  /**
+   * A spring: a rubber foot on the lane, two fat steel coils and a steel plate with the orange deck
+   * of a bounce on top (orange throws). The deck's top is the contact's top.
+   */
+  _spring(shape) {
+    const g = new THREE.Group();
+    const m = this._mats();
+    const L = shape.length;
+    const h = shape.height;
+    const foot = mesh(roundedBox(L + 0.06, 0.04, 0.9, 0.012, 1), m.rubber);
+    foot.position.y = 0.02;
+    g.add(foot);
+    const plateY = h - 0.05;
+    for (const x of [-0.25 * L, 0.25 * L]) {
+      const coil = mesh(new THREE.TubeGeometry(new Helix(0.13, plateY - 0.04, 4.5), 90, 0.022, 8, false), m.steel);
+      coil.position.set(x, 0.04, 0);
+      g.add(coil);
+    }
+    const plate = mesh(roundedBox(L, 0.05, 0.86, 0.012, 1), m.steel);
+    plate.position.y = plateY;
+    g.add(plate);
+    const deck = mesh(roundedBox(L - 0.08, 0.025, 0.78, 0.01, 1), m.pad);
+    deck.position.y = h - 0.0125;
+    g.add(deck);
+    return g;
+  }
+
   _body(toy, ghost = false) {
     const spec = this.box?.toys?.[toy];
     const shape = toyShape(toy, spec);
     if (toy === "fan") return this._fan(shape, ghost);
     if (toy === "pad") return ghost ? this._ghostPad(shape) : this._pad(shape);
     if (toy === "mattress") return this._mattress(shape);
+    if (toy === "spring") return this._spring(shape);
     return new THREE.Group();
   }
 
@@ -246,6 +291,7 @@ export class ToyboxView {
     }
     if (toy === "pad") return ghost ? this._ghostPad(shape) : this._pad(shape);
     if (toy === "mattress") return this._mattress(shape);
+    if (toy === "spring") return this._spring(shape);
     return new THREE.Group();
   }
 
