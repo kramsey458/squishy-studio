@@ -199,7 +199,7 @@ export function blobArt(colour) {
 }
 
 const ART = Object.freeze({
-  sling: (lv) => slingArt(lv),
+  sling: (lv) => slingArt(Math.min(lv, 2), lv >= 3), // tier 3: the Long Band
   sling_long: (lv) => slingArt(2, lv >= 1),
   cannon: (lv) => cannonArt(lv),
   helmet: helmetArt,

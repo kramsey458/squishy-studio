@@ -41,7 +41,7 @@ import { RangeSound } from "./range_sound.js";
 import { RangeReplay } from "./range_replay.js";
 import { LookPan, PAN_TAB, createPanTabs, planEdges } from "./range_pan.js";
 import { createAimGauge } from "./range_gauge.js";
-import { createShop, SHOP, shopModel } from "./range_shop.js";
+import { createShop, shopModel } from "./range_shop.js";
 import { RANGE_CSS, dressRangeUi } from "./range_look/ui.js";
 import {
   BoopTrack,
@@ -171,6 +171,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     phase: "off",
     level: 0,
     course: "",
+    coursesOpen: [], // the long courses that his clears opened (SCENE.range.courses_open)
     freeKit: false,
     glide: 0,
     fieldBestM: 0,
@@ -358,31 +359,6 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   cardActions.before(shop.offer);
   document.body.append(shop.el);
   shop.button.addEventListener("click", () => (drawer.hidden = true));
-
-  /** Flight-gear rows for the shop (SHOP.flight synced with HELLO.range glide_tiers & sling_long). */
-  function flightShopRows() {
-    const gt = Array.isArray(s.hello?.glide_tiers) ? s.hello.glide_tiers : null;
-    const sl = s.hello?.sling_long || null;
-    return SHOP.flight.map((row) => {
-      if (row.key === "glide" && gt && gt.length) {
-        return {
-          ...row,
-          tiers: row.tiers.map((t, i) => ({ ...t, name: gt[i]?.name || t.name })),
-        };
-      }
-      if (row.key === "sling_long" && sl) {
-        const mps = Number(sl.mps) || 32.6;
-        const st = Number(sl.stroke_m) || 1.02;
-        return {
-          ...row,
-          tiers: row.tiers.map((t, i) =>
-            i === 1 ? { ...t, value: mps, line: `${Math.round(mps)} m/s at a full pull over a ${st.toFixed(2)} m draw stroke.` } : t
-          ),
-        };
-      }
-      return row;
-    });
-  }
 
   // The money: the pill in the strip, motes from Boop to it, the log under it (client/src/range_money.js)
   const pill = mountMoneyPill(strip);
@@ -823,6 +799,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.phase = r.phase || "off";
     s.level = Number.isInteger(r.level) ? r.level : 0;
     s.course = typeof r.course === "string" ? r.course : "";
+    s.coursesOpen = Array.isArray(r.courses_open) ? r.courses_open : [];
     s.freeKit = Boolean(r.free_kit);
     s.glide = Number.isFinite(Number(r.glide)) ? Number(r.glide) : 0;
     s.levelsOpen = Number(r.levels_open) || 1;
@@ -1093,7 +1070,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const cents = Number(pay.total_cents) || 0;
     if (cents <= 0) return;
     const first = (pay.lines || []).some((x) => x.kind === "first");
-    sideLog.add({ cents, word: payWord((pay.lines || [])[0]), tag: `Stage ${Number(run.level_index) + 1}` });
+    const tag = s.course ? levelRow()?.name || "" : `Stage ${Number(run.level_index) + 1}`;
+    sideLog.add({ cents, word: payWord((pay.lines || [])[0]), tag });
     const from = screenOf(s.com[0], s.com[1]);
     pillPending = true;
     // The pill counts up as the first mote lands (or now, when there is no mote)
@@ -1168,33 +1146,27 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (card.hidden) return;
     const m = cardNow();
     card.dataset.tone = m.tone;
-    if (s.freeKit) {
-      // One truth: the run's distance is where he came to rest, and a hurt run sets no best
+    // A long course: its own line. One truth: the run's distance is where he came to rest, and a
+    // hurt run sets no best
+    let courseLine = null;
+    if (s.course) {
       const dist = Math.round(Number(s.lastRun?.measures?.distance_m) || 0);
       const hurt = m.tone === "ko" || m.tone === "pop";
       const best = Math.round(hurt ? s.fieldBestM || 0 : Math.max(dist, s.fieldBestM || 0));
-      if (s.lastRun?.result === "field") {
-        cardLine.textContent = `Flew ${dist} m! Best: ${best} m.`;
-      } else if (s.course === "field" && (m.tone === "ko" || m.tone === "pop")) {
-        cardLine.textContent = `${m.line} (${dist} m · Best ${best} m)`;
-      } else if (m.tone === "clear") {
-        cardLine.textContent = "Cleared! Boop broke the Brick Viaduct and stayed whole.";
-      } else {
-        cardLine.textContent = m.line;
-      }
-      cardPay.hidden = true;
-      cardBuys.hidden = true;
-      shop.offer.hidden = true;
-      againBtn.textContent = "";
-      againBtn.append("Again", el("kbd", "", "R"));
-      againBtn.className = "rg-btn primary";
-      nextBtn.hidden = true;
-      return;
+      if (s.lastRun?.result === "field") courseLine = `Flew ${dist} m! Best: ${best} m.`;
+      else if (s.course === "field" && hurt) courseLine = `${m.line} (${dist} m · Best ${best} m)`;
+      else if (m.tone === "clear") courseLine = `Cleared! Boop broke the ${levelRow()?.name || "wall"} and stayed whole.`;
     }
     cardPay.hidden = false;
     cardBuys.hidden = false;
     shop.offer.hidden = false;
-    cardLine.textContent = m.line;
+    // The clear that opens a long course names it (its row is new in the Stages list)
+    const opened =
+      m.tone === "clear" && !s.course
+        ? (s.wallet?.courses || []).find((c) => c.open && Number(s.wallet?.last?.walls_before) + 1 === Number(c.opens_after))
+        : null;
+    const news = opened && opened.key !== longOffer(m)?.key ? ` New in Stages: the ${opened.name}.` : "";
+    cardLine.textContent = (courseLine ?? m.line) + news;
     payAmt.textContent = `+${dollars(m.payCents)}`;
     payWallet.textContent = `wallet ${dollars(s.money)}`;
     const keys = cardKeys(m.primary, s.lookAway);
@@ -1257,7 +1229,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   /** After the last stage is cleared the card offers the first long stage (playtest of 2026-12-08). */
   function longOffer(m) {
     const c = (Array.isArray(s.hello?.courses) ? s.hello.courses : [])[0];
-    return c && !s.freeKit && !m.next && m.tone === "clear" && s.level + 1 >= levelCount() ? c : null;
+    const open = c && s.coursesOpen.includes(c.key);
+    return open && !s.course && !m.next && m.tone === "clear" && s.level + 1 >= levelCount() ? c : null;
   }
   function next() {
     const long = longOffer(cardNow());
@@ -1279,9 +1252,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     band.hidden = !s.on;
     pill.el.hidden = s.freeKit;
     sideLog.show(s.on && !s.freeKit);
-    const courses = Array.isArray(s.hello?.courses) ? s.hello.courses : [];
-    const hasField = courses.some((c) => c.key === "field");
-    fieldBtn.hidden = !hasField;
+    // The Field's control comes with the clear that opens it (a locked control would only confuse).
+    // The look shows it in the Stages list (range_look/ui_css.js: the bar does not name a course twice)
+    fieldBtn.hidden = !s.coursesOpen.includes("field");
     fieldBtn.classList.toggle("on", s.course === "field");
     const row = levelRow();
     if (row) {
@@ -1305,7 +1278,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     cannonBtn.disabled = !s.launchers.includes("cannon");
     matGroup.hidden = s.freeKit ? s.phase !== "room" : !(s.level + 1 >= matFrom);
     matBtns.forEach((b, i) => b.classList.toggle("on", s.preset === i));
-    stagesBtn.hidden = s.levelsOpen <= 1 && courses.length === 0;
+    stagesBtn.hidden = s.levelsOpen <= 1 && s.coursesOpen.length === 0;
     shop.button.hidden = !(s.on && (s.phase === "room" || s.phase === "tally"));
     if (shop.button.hidden && shop.isOpen) shop.close();
     if (s.wallet) {
@@ -1319,7 +1292,6 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
           freeKit: s.freeKit,
           kit: s.kit,
           glide: s.glide,
-          flight: flightShopRows(),
         })
       );
     }
@@ -1369,7 +1341,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       });
       drawer.appendChild(b);
     }
-    const courses = Array.isArray(s.hello?.courses) ? s.hello.courses : [];
+    const courses = (Array.isArray(s.hello?.courses) ? s.hello.courses : []).filter((c) => s.coursesOpen.includes(c.key));
     if (courses.length) {
       drawer.appendChild(el("div", "rg-drawer-sep"));
       for (const c of courses) {
@@ -2163,6 +2135,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         phase: s.phase,
         level: s.level,
         course: s.course,
+        coursesOpen: s.coursesOpen.slice(),
         freeKit: s.freeKit,
         glide: s.glide,
         fieldBestM: s.fieldBestM,

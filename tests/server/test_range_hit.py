@@ -86,9 +86,10 @@ class _Rig:
         if preset is not None:
             self.cmd("set_preset", {"preset": preset})
         if isinstance(level, str):
+            # A long course: the full kit of the flight proofs, and the course open by the test hook
+            # (a player's courses use his own kit and open by his clears)
+            self.cmd("range_kit", {**rf.VIADUCT_DEFAULT_KIT, **kit, "open": 6})
             self.cmd("range_level", {"course": level, "launcher": launcher})
-            if kit:
-                self.cmd("range_kit", kit)
         else:
             self.cmd("range_kit", {**ZERO_KIT, **kit, "open": 6})
             self.cmd("range_level", {"level": level, "launcher": launcher})

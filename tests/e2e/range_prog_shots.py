@@ -9,10 +9,18 @@ Modes (``--mode``, one or more, comma separated):
   records the barrier's damage from the page's state. It checks: each failed try adds a crack,
   the need goes down, the equal launch breaks the barrier in the end, and a clear makes it whole.
 
+``econ``: the long courses in the economy. A new save: no long course in the Stages list, and
+  the shop shows the Glide Suit locked with what opens it (``econ_new_bar.png``,
+  ``econ_new_shop.png``). Then a save with stages 1 and 2 cleared and $400: the Open Field is in
+  the Stages list and the wings are a buy (``econ_open_stages.png``, ``econ_open_shop.png``). A flight on the Field with the player's own
+  kit ends on a card with its pay (``econ_field_card.png``), then one more with Paper Wings bought
+  (``econ_field_wings_card.png``). It checks: the Field pays, the wallet grows by the card's pay,
+  the wings act on the Field, and the courses are shut for a new save.
+
 Each mode also checks: no console error, and no text over the play space.
 
 Usage:
-  python tests/e2e/range_prog_shots.py --mode carry [--out DIR]
+  python tests/e2e/range_prog_shots.py --mode carry,econ [--out DIR]
 """
 from __future__ import annotations
 
@@ -44,6 +52,19 @@ def fly(page: Any, pull: float, angle: float, timeout_ms: int = 20000) -> dict[s
     """One launch, to the run card. Returns the page's state at the card."""
     page.evaluate("([p, a]) => window.__squishyRange.launch(p, a)", [pull, angle])
     page.wait_for_function("() => window.__squishyRange.getState().phase === 'tally'", timeout=timeout_ms, polling=80)
+    time.sleep(0.9)
+    return state(page)
+
+
+def fly_spread(page: Any, pull: float, angle: float, timeout_ms: int = 400000) -> dict[str, Any]:
+    """One launch with the spread held from 1.2 s to the end (a player who holds one key)."""
+    page.evaluate("([p, a]) => window.__squishyRange.launch(p, a)", [pull, angle])
+    time.sleep(1.2)
+    page.keyboard.down("Space")
+    try:
+        page.wait_for_function("() => window.__squishyRange.getState().phase === 'tally'", timeout=timeout_ms, polling=80)
+    finally:
+        page.keyboard.up("Space")
     time.sleep(0.9)
     return state(page)
 
@@ -93,7 +114,87 @@ def mode_carry(page: Any, out: Path, report: dict[str, Any]) -> None:
         report["carry_" + c["name"]] = {"cleared_at_try": cleared_at, "rows": rows}
 
 
-MODES = {"carry": mode_carry}
+def mode_econ(page: Any, out: Path, report: dict[str, Any]) -> None:
+    vis = lambda sel: bool(page.evaluate("(q) => { const e = document.querySelector(q); return !!e && !e.hidden && e.offsetParent !== null; }", sel))
+    rows: dict[str, Any] = {}
+    # A new save: the Field is shut, the wings are locked in the shop
+    st = state(page)
+    assert st.get("coursesOpen") == [], st.get("coursesOpen")
+    assert not vis("#btn-range-stages"), "a new save has one stage and no course: no Stages list"
+    page.screenshot(path=str(out / "econ_new_bar.png"))
+    page.click("#btn-range-shop")
+    time.sleep(0.5)
+    page.click("#shop-class-flight")  # the rail jumps to the class
+    time.sleep(0.4)
+    page.screenshot(path=str(out / "econ_new_shop.png"))
+    assert not vis("#shop-buy-glide"), "the wings are no buy before a long course is open"
+    page.click("#btn-shop-close")
+    send(page, {"cmd": "range_level", "course": "field"})
+    time.sleep(0.5)
+    assert state(page).get("course") == "", "a shut course does not open"
+    # A save with stages 1 and 2 cleared: the Field opens, the wings are a buy
+    save = {"format": "squishy-range-wallet", "version": 1, "cents": 40000,
+            "progress": {"kit": {"helmet": 1}, "cleared": {"s1": 1, "s2": 1}, "runs": 5}}
+    send(page, {"cmd": "range_restore", "wallet": save, "best": {}, "best_goal": {}})
+    page.wait_for_function("() => (window.__squishyRange.getState().coursesOpen || []).includes('field')", timeout=8000)
+    time.sleep(0.8)
+    st = state(page)
+    assert st.get("coursesOpen") == ["field"], st.get("coursesOpen")
+    page.click("#btn-range-stages")
+    time.sleep(0.4)
+    assert vis("#btn-range-course-field") and not vis("#btn-range-course-viaduct"), "the Field is in the Stages list, the Viaduct is not yet"
+    page.screenshot(path=str(out / "econ_open_stages.png"))
+    page.click("#btn-range-stages")
+    time.sleep(0.3)
+    page.click("#btn-range-shop")
+    time.sleep(0.5)
+    page.click("#shop-class-flight")  # the rail jumps to the class
+    time.sleep(0.4)
+    page.screenshot(path=str(out / "econ_open_shop.png"))
+    assert vis("#shop-buy-glide"), "the wings are a buy when the Field is open"
+    page.click("#btn-shop-close")
+    # A flight on the Field with his own kit (the free Spring Cannon, a Hard Hat, no wings)
+    page.click("#btn-range-stages")
+    time.sleep(0.3)
+    page.click("#btn-range-course-field")
+    page.wait_for_function("() => { const s = window.__squishyRange.getState(); return s.course === 'field' && s.phase === 'room'; }", timeout=20000)
+    time.sleep(2.0)
+    st = state(page)
+    assert st["launcher"] == "cannon" and int(st.get("glide") or 0) == 0, (st["launcher"], st.get("glide"))
+    for name, buy in (("field", None), ("field_wings", "glide")):
+        if buy:
+            again(page)
+            page.click("#btn-range-shop")
+            time.sleep(0.5)
+            page.click(f"#shop-buy-{buy}")
+            time.sleep(0.6)
+            page.click("#btn-shop-close")
+            page.wait_for_function("() => Number(window.__squishyRange.getState().glide) === 1", timeout=8000)
+            time.sleep(0.6)
+        money0 = int(state(page)["money"])
+        st = fly_spread(page, 0.85, 28.0)
+        time.sleep(1.6)
+        st = state(page)
+        last = st.get("lastRun") or {}
+        pay = last.get("pay") or {}
+        page.screenshot(path=str(out / f"econ_{name}_card.png"))
+        text = check_no_play_space_text(page)
+        rows[name] = {
+            "result": last.get("result"), "distance_m": (last.get("measures") or {}).get("distance_m"),
+            "air_s": (last.get("measures") or {}).get("air_time_s"), "glide": st.get("glide"),
+            "lines": [[x.get("kind"), x.get("cents")] for x in pay.get("lines", [])], "total_cents": pay.get("total_cents"),
+            "money_before": money0, "money_after": int(st["money"]), "play_text": text,
+        }
+        print(f"[econ] {name}: {rows[name]}", flush=True)
+        assert not text, f"text over the play space: {text}"
+        assert int(pay.get("total_cents") or 0) > 0, "the Field pays"
+        assert int(st["money"]) - money0 == int(pay["total_cents"]), "the wallet grows by the card's pay"
+    assert rows["field_wings"]["glide"] == 1 and rows["field"]["glide"] == 0
+    assert rows["field_wings"]["distance_m"] != rows["field"]["distance_m"], "the wings change the flight on the Field"
+    report["econ"] = rows
+
+
+MODES = {"carry": mode_carry, "econ": mode_econ}
 
 
 def main() -> int:

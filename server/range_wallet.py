@@ -64,7 +64,9 @@ class RangeWallet:
         self.last = {
             "run": self.progress.runs,
             "lines": [
-                {"kind": x.kind, "key": x.key, "text": x.text, "cents": int(round(x.dollars * 100))} for x in pay.lines
+                # value: the share of the goal (test pay) or the measure that paid (the side log's word)
+                {"kind": x.kind, "key": x.key, "text": x.text, "cents": int(round(x.dollars * 100)), "value": round(float(x.value), 4)}
+                for x in pay.lines
             ],
             "total_cents": cents,
             "walls_before": walls_before,

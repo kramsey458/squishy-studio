@@ -22,6 +22,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import range_flight as rf
 from . import range_hit as rhit
 from . import range_levels as rl
 
@@ -45,35 +46,54 @@ from . import range_levels as rl
 KIT: dict[str, dict[str, Any]] = {
     "sling": {
         "name": "Sling", "unit": "m/s", "boost": "range_sling_mps", "kind": "launcher",
-        "tiers": ((18.0, 0.0), (22.0, 60.0), (26.0, 210.0)),
-        "tier_names": ("Sling", "Thick Band", "Giant Band"),
+        "tiers": ((18.0, 0.0), (22.0, 45.0), (26.0, 170.0), (rf.SLING_LONG_MPS, 450.0)),
+        "tier_names": ("Sling", "Thick Band", "Giant Band", "Long Band"),
         "text": "A band and a pouch at his chest: high lobs. Pull too far and it hurts his chest.",
     },
     "cannon": {
         "name": "Spring Cannon", "unit": "m/s", "boost": "range_cannon_mps", "kind": "launcher",
-        "tiers": ((0.0, 0.0), (18.0, None), (26.0, 115.0), (34.0, 290.0)),
+        "tiers": ((0.0, 0.0), (18.0, None), (26.0, 110.0), (34.0, 360.0)),
         "tier_names": ("", "Spring Cannon", "Heavy Coil", "Super Coil"),
         "text": "A short hard stroke, head first and flat: fast, and hard on the hips.",
     },
     "helmet": {
+        "dream": 3,
         "name": "Helmet", "unit": "x", "boost": "range_gear_head", "kind": "gear", "parts": ("head",),
-        "tiers": ((1.0, 0.0), (1.6, 15.0), (2.4, 150.0)),
-        "tier_names": ("", "Hard Hat", "Crash Helmet"),
+        "tiers": ((1.0, 0.0), (1.6, 12.0), (2.4, 240.0), (3.2, 1000.0)),
+        "tier_names": ("", "Hard Hat", "Crash Helmet", "Dome Helmet"),
         "text": "The head takes a harder hit.",
     },
     "kneepads": {
+        "dream": 3,
         "name": "Kneepads", "unit": "x", "boost": "range_gear_legs", "kind": "gear", "parts": ("leg_l", "leg_r"),
-        "tiers": ((1.0, 0.0), (1.45, 55.0), (2.1, 145.0)),
-        "tier_names": ("", "Foam Pads", "Spring Guards"),
+        "tiers": ((1.0, 0.0), (1.45, 60.0), (2.1, 280.0), (2.8, 1050.0)),
+        "tier_names": ("", "Foam Pads", "Spring Guards", "Piston Guards"),
         "text": "The legs take a harder landing and a harder stretch.",
     },
     "chestpad": {
+        "dream": 3,
         "name": "Chest Pad", "unit": "x", "boost": "range_gear_body", "kind": "gear", "parts": ("torso", "pelvis"),
-        "tiers": ((1.0, 0.0), (1.43, 80.0), (2.4, 240.0)),
-        "tier_names": ("", "Puffy Vest", "Stunt Armor"),
+        "tiers": ((1.0, 0.0), (1.43, 120.0), (2.4, 330.0), (3.2, 1100.0)),
+        "tier_names": ("", "Puffy Vest", "Stunt Armor", "Shell Armor"),
         "text": "The chest takes a harder hit and a harder launch.",
     },
+    # Flight gear (2026-12-08): the wings of server/range_flight.py GLIDE_TIERS, by their tier. They
+    # open on the long courses only (the Brick Viaduct and the Open Field): the six short stages
+    # keep the flight that their windows were measured with (server/range_world.py set_kit).
+    "glide": {
+        "name": "Glide Suit", "unit": "", "boost": "range_glide", "kind": "flight",
+        "tiers": ((0.0, 0.0), (1.0, 340.0), (2.0, 760.0)),
+        "tier_names": tuple(str(g["name"]) for g in rf.GLIDE_TIERS),
+        "text": "Hold in flight to spread: wings carry him far on the Brick Viaduct and the Open Field.",
+        "lines": (
+            "Arms and legs only: a short glide.",
+            "Paper wings: twice the wing. He glides about twice as far.",
+            "A full wing: three times the wing. Long swoops, and climbs on each fan.",
+        ),
+    },
 }
+# "dream": the tier of a row that is a dream item. A dream item is a far goal: 6 to 8 runs of
+# saving at the end of the track. Each other tier takes 5 runs or less (tests/server/test_range_economy.py).
 # Boosts that no row sets yet stay at these values (a later row: elbow pads, range_gear_arms).
 FIXED_BOOSTS: dict[str, float] = {"range_gear_arms": 1.0}
 # The clear of this stage (1-based) gives the Spring Cannon's first tier.
@@ -99,6 +119,8 @@ FILLS: dict[str, dict[str, Any]] = {
 # answer is the launcher that it used ("weak_sling", "weak_cannon").
 ANSWER: dict[str, tuple[str, ...]] = {
     "weak": ("sling", "cannon"),
+    "weak_viaduct": ("glide", "cannon"),  # a weak run on the Viaduct: wings first (no wings: the pier stops him)
+    "far": ("glide", "cannon"),  # a whole flight on the Open Field: what flies farther
     "weak_sling": ("sling",),
     "weak_cannon": ("cannon",),
     "head": ("helmet",),
@@ -184,6 +206,9 @@ def boosts(levels: Mapping[str, int], cleared: int) -> dict[str, float]:
 
 def format_value(key: str, v: float) -> str:
     row = KIT[key]
+    if row["kind"] == "flight":
+        names = row.get("tier_names", ())
+        return str(names[int(round(v))]) if 0 <= int(round(v)) < len(names) else "none"
     if row["kind"] == "gear":
         return "none" if v <= 1.0 else f"x{v:g}"
     if v <= 0.0:
@@ -199,6 +224,9 @@ def next_buys(
     *,
     answer: tuple[str, ...] = (),
     used: str = "",
+    flight: bool = True,
+    need: Mapping[str, int] | None = None,
+    skip: tuple[str, ...] = (),
 ) -> list[dict[str, Any]]:
     """The next ``n`` buys: what the card offers (the first one is its one click).
 
@@ -207,13 +235,17 @@ def next_buys(
     not hold its price yet: the card's line names it ("Pull less, or wear a chest pad."), so the
     offer names it too, with the money still to go (not a hat for a hurt chest). ``used``: the
     launcher of the last run; the other launcher comes after the gear and this launcher (a Sling
-    buy does not help a cannon stage).
+    buy does not help a cannon stage). ``flight``: False drops the flight gear (the last run was on
+    a short stage: wings do not act there, so the card does not offer them). ``need``: the kit
+    that the stage to play was built for (its ``tests["kit"]``): a row under it comes before the
+    rows that the stage does not need, so the card names a buy that the next run shows. ``skip``:
+    rows that the card does not offer on this stage (the stage's ``offer_skip``).
     """
     rows = []
     for key, row in KIT.items():
         lv = int(levels.get(key, 0))
         price = kit_price(key, lv)
-        if price is None:
+        if price is None or (row["kind"] == "flight" and not flight) or key in skip:
             continue
         runs = 0 if money >= price else int(math.ceil((price - money) / max(0.01, pay_per_run)))
         rows.append(
@@ -236,10 +268,11 @@ def next_buys(
         )
     rank = {k: i for i, k in enumerate(answer)}
 
-    def order(r: dict[str, Any]) -> tuple[int, int, float, str]:
+    def order(r: dict[str, Any]) -> tuple[int, int, int, float, str]:
         first = rank.get(r["key"], len(rank)) if r["price"] <= money or r["kind"] == "gear" else len(rank)
         other = 1 if used and r["kind"] == "launcher" and r["key"] != used else 0
-        return first, other, r["price"], r["key"]
+        later = 0 if need and r["level"] <= int(need.get(r["key"], 0)) else 1
+        return first, later, other, r["price"], r["key"]
 
     rows.sort(key=order)
     return rows[:n]
@@ -252,11 +285,12 @@ def next_buys(
 
 @dataclass(slots=True)
 class PayLine:
-    kind: str  # "test" | "first" | "clear"
+    # "test" | "first" | "clear" (the goal's pay), or the key of a measure's term ("distance", "air")
+    kind: str
     key: str  # the stage key
     text: str
     dollars: float
-    value: float = 0.0  # the share of the goal (test pay)
+    value: float = 0.0  # the share of the goal (test pay), or the measure of a term
 
 
 @dataclass(slots=True)
@@ -269,10 +303,23 @@ class RunPay:
 
 
 def _level_row(key: str) -> dict[str, Any] | None:
+    """The row of a stage or of a long course."""
     for row in rl.LEVELS:
         if row["key"] == key:
             return row
-    return None
+    return rf.LONG_COURSES.get(key)
+
+
+def band_pay(value: float, bands: Any) -> float:
+    """The pay of a measure in bands [[up to, $ for each unit], ...]: each band pays its own part."""
+    paid = 0.0
+    lo = 0.0
+    for hi, rate in bands:
+        if value <= lo:
+            break
+        paid += (min(float(value), float(hi)) - lo) * float(rate)
+        lo = float(hi)
+    return paid
 
 
 def run_pay(record: Mapping[str, Any], clears_before: int) -> RunPay:
@@ -285,6 +332,9 @@ def run_pay(record: Mapping[str, Any], clears_before: int) -> RunPay:
     - A fail on a stage that is not cleared pays rate x share (share in [SHARE_MIN, 1]).
     - A fail on a cleared stage pays half of the repeat prize x share.
     - A run shorter than VOID_RUN_M pays nothing.
+    - A course with no goal (the Open Field) pays for what the flight measured: each term of its
+      ``pay["terms"]`` pays a measure in bands. A flight that ends in a knock-out or a lost limb
+      pays ``hurt_share`` of it.
     """
     out = RunPay()
     key = str(record.get("level", ""))
@@ -293,6 +343,17 @@ def run_pay(record: Mapping[str, Any], clears_before: int) -> RunPay:
         return out
     pay = row["pay"]
     res = str(record.get("result", ""))
+    if pay.get("terms"):
+        meas = record.get("measures", {})
+        if float(meas.get("distance_m", 0.0) or 0.0) < VOID_RUN_M:
+            return out
+        k = float(pay.get("hurt_share", 1.0)) if res in ("ko", "pop") else 1.0
+        for term in pay["terms"]:
+            v = float(meas.get(term["measure"], 0.0) or 0.0)
+            dollars = float(round(k * band_pay(v, term["bands"])))
+            if dollars > 0.0:
+                out.lines.append(PayLine(str(term["key"]), key, f"{row['name']}: {term['key']}", dollars, v))
+        return out
     if res == "clear":
         if clears_before <= 0:
             out.lines.append(PayLine("first", key, f"{row['name']}: first clear", float(pay["first"])))
@@ -319,8 +380,6 @@ def run_pay(record: Mapping[str, Any], clears_before: int) -> RunPay:
 
 def stage_keys() -> set[str]:
     """The key of each stage and each long course."""
-    from . import range_flight as rf  # here: range_flight reads no progress
-
     return {row["key"] for row in rl.LEVELS} | set(rf.LONG_COURSES)
 
 
@@ -353,6 +412,7 @@ class RangeProgress:
     last_pay: float = 0.0  # the pay of the last run
     last_fail: str = ""  # why the last run failed ("weak_<launcher>" or the part that gave out); not saved
     last_launcher: str = ""  # the launcher of the last run; not saved
+    last_level: str = ""  # the stage or course of the last run; not saved
     fill: str = "air"
     worn: dict[str, int] = field(default_factory=dict)  # kit key -> the tier worn, when under the owned one
     # Barriers keep their damage: "stage/piece" -> {"carry": share of the whole need (0 to
@@ -368,6 +428,11 @@ class RangeProgress:
                 break
             n += 1
         return n
+
+    def course_open(self, key: str) -> bool:
+        """A long course opens when the stages of its ``opens_after`` are cleared."""
+        row = rf.LONG_COURSES.get(key)
+        return row is not None and self.walls >= int(row.get("opens_after", 0))
 
     def level(self, key: str) -> int:
         return kit_levels(self.levels, self.walls)[key] if key in KIT else 0
@@ -387,15 +452,19 @@ class RangeProgress:
         pay = run_pay(record, before)
         self.runs += 1
         self.last_launcher = str(record.get("launcher", ""))
+        self.last_level = key
         res = str(record.get("result", ""))
         if res == "clear" and _level_row(key) is not None:
             self.cleared[key] = before + 1
             self.last_fail = ""
         elif res in ("ko", "pop"):
             self.last_fail = str(record.get("part", "")) or "weak"
+        elif res == "field":
+            self.last_fail = "far"  # a whole flight on the Field: no failure. The card offers what flies farther
         else:
             launcher = str(record.get("launcher", ""))
-            self.last_fail = f"weak_{launcher}" if f"weak_{launcher}" in ANSWER else "weak"
+            keys = (f"weak_{key}", f"weak_{launcher}")
+            self.last_fail = next((k for k in keys if k in ANSWER), "weak")
         self.last_pay = pay.total
         return pay
 
@@ -437,15 +506,41 @@ class RangeProgress:
         row = rl.LEVELS[idx]
         return max(1.0, 0.5 * float(row["pay"]["rate"]))
 
+    def goal_row(self) -> dict[str, Any] | None:
+        """The row of the stage that the player works on: the newest open stage of the track,
+        then the first long course with a goal that is open and not cleared. None: all cleared."""
+        if self.walls < rl.level_count():
+            return rl.LEVELS[self.walls]
+        for key in rf.COURSE_ORDER:
+            if not rf.LONG_COURSES[key].get("endless") and self.cleared.get(key, 0) <= 0 and self.course_open(key):
+                return rf.LONG_COURSES[key]
+        return None
+
     def next_buys(self, money: float, n: int = 2) -> list[dict[str, Any]]:
         """The card's next buys for the wallet now (the first one is its one click)."""
         answer = ANSWER.get(self.last_fail, ())
+        goal = self.goal_row() or {}
+        tests = goal.get("tests", {})
+        band = str((tests.get("band") or [""])[0])
+        # The kit that the stage was built for, less the launcher that its window does not use
+        need = {k: v for k, v in tests.get("kit", {}).items() if k in KIT and (KIT[k]["kind"] != "launcher" or k == band)}
         return next_buys(
-            kit_levels(self.levels, self.walls), money, self.pay_per_run(), n, answer=answer, used=self.last_launcher
+            kit_levels(self.levels, self.walls),
+            money,
+            self.pay_per_run(),
+            n,
+            answer=answer,
+            used=self.last_launcher,
+            flight=self.last_level in rf.LONG_COURSES or goal.get("key") in rf.LONG_COURSES,
+            need=need,
+            skip=tuple(goal.get("offer_skip", ())),
         )
 
     def can_buy(self, key: str) -> bool:
-        return key in KIT and kit_price(key, self.level(key)) is not None
+        if key not in KIT or kit_price(key, self.level(key)) is None:
+            return False
+        # Flight gear is for sale when a long course is open (it acts there only)
+        return KIT[key]["kind"] != "flight" or any(self.course_open(c) for c in rf.COURSE_ORDER)
 
     def buy(self, key: str) -> None:
         """The next tier, worn at once (a buy is also an equip)."""
@@ -493,7 +588,7 @@ class RangeProgress:
         kit = obj.get("kit")
         if isinstance(kit, dict):
             p.levels = {k: whole(v, kit_top(k)) for k, v in kit.items() if k in KIT}
-        keys = {row["key"] for row in rl.LEVELS}
+        keys = stage_keys()
         cl = obj.get("cleared")
         if isinstance(cl, dict):
             p.cleared = {k: whole(v, 10**9) for k, v in cl.items() if k in keys}
@@ -559,6 +654,8 @@ class RangeProgress:
                             "now": format_value(key, float(v)),
                             "price": None if p is None or i == 0 else float(p),
                             "free_at": FREE_CANNON_AT if key == "cannon" and i == 1 else None,
+                            # The tier's own plain line, when the row gives one (else the page writes it)
+                            "line": str(row["lines"][i]) if i < len(row.get("lines", ())) else "",
                         }
                         for i, (v, p) in enumerate(row["tiers"])
                     ],
@@ -577,9 +674,20 @@ class RangeProgress:
             }
             for i, row in enumerate(rl.LEVELS)
         ]
+        courses = [
+            {
+                "key": ckey,
+                "name": rf.LONG_COURSES[ckey]["name"],
+                "cleared": int(self.cleared.get(ckey, 0)),
+                "open": self.course_open(ckey),
+                "opens_after": int(rf.LONG_COURSES[ckey].get("opens_after", 0)),
+            }
+            for ckey in rf.COURSE_ORDER
+        ]
         return {
             "kit": kit,
             "levels": levels,
+            "courses": courses,
             "open": open_n,
             "walls_broken": self.walls,
             "runs": self.runs,

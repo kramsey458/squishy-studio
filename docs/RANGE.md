@@ -152,12 +152,20 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
 
 | Stage | Test Pay rate | First clear | Repeat clear |
 |---|---|---|---|
-| 1 | $10 | $50 | $5 |
+| 1 | $12 | $50 | $5 |
 | 2 | $16 | $80 | $8 |
 | 3 | $26 | $130 | $14 |
 | 4 | $42 | $210 | $22 |
 | 5 | $66 | $330 | $35 |
 | 6 | $100 | $500 | $55 |
+| 7, the Brick Viaduct | $140 | $600 | $70 |
+
+The Open Field has no goal. It pays for what the flight measured
+(`server/range_flight.py`, the Field's `pay`): the distance in bands ($0.28
+for each metre to 100 m, $0.15 to 300 m, $0.12 to 700 m, then $0.08) and the
+airtime in bands ($0.50 for each second to 30 s, then $0.25). The first metres
+pay most: a short hop pays, and a long chain does not flood the shop. A flight
+that ends in a knock-out or a lost limb pays half.
 
 - A failed run on a stage that is not cleared pays the rate times the share
   of the goal reached (0.25 to 1.0). A knock-out and a limb pop pay the same.
@@ -174,15 +182,39 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   shows the money still to go, not a cheaper buy for another part. A weak
   run's launcher comes first only when the wallet holds its price (else the
   next buy would be more than 3 runs away).
-- Two rules that a script checks: the next buy is never more than 3 runs
-  away, and a failed try on the newest stage always pays more than a repeat
-  of an old one.
-- The ten buys, in price order: Helmet 1 $15, Kneepads 1 $55, Sling 2
-  $60, Chest pad 1 $80, Cannon 2 $115, Kneepads 2 $145, Helmet 2 $150,
-  Sling 3 $210, Chest pad 2 $240, Cannon 3 $290. (The draft had Helmet 1
-  $30, Kneepads 1 $45 and Kneepads 2 $190: two gaps of 4 runs to a buy.
-  Kneepads 2 went from $180 to $145 with the launcher decision: the player
-  clears stage 1 sooner and reached stage 5 $5 short of it.)
+- The long courses are in the economy (2026-12-08). They use the player's
+  own kit and they pay. The Open Field opens with the clear of stage 2 (the
+  free Spring Cannon comes then): its row comes to the Stages list, and the
+  card of that clear names it ("New in Stages: the Open Field."). The Brick
+  Viaduct is stage 7: it opens with the clear of stage 6. Before that the
+  server refuses them. The Glide Suit acts on the long courses only: the six
+  short stages keep the flight that their windows were measured with.
+- The card's offer names a buy that the next run shows: the answer to the
+  failure, then the kit that the stage to play was built for (its
+  `tests["kit"]`), then the cheapest. After a run on a short stage the card
+  does not offer wings. A stage can name rows that the card does not offer
+  while it is the stage to play (`offer_skip`): stage 2 names the Sling,
+  because a stronger band flies over its skylight at the pull that cleared
+  before. The Shop still sells it.
+- The price ladder (16 buys, `server/range_progress.py` `KIT`): Hard Hat $12,
+  Thick Band $45, Foam Pads $60, Heavy Coil $110, Puffy Vest $120, Giant Band
+  $170, Crash Helmet $240, Spring Guards $280, Stunt Armor $330, Paper Wings
+  $340, Super Coil $360, Long Band $450, Stunt Glider $760, and three dream
+  items: Dome Helmet $1000, Piston Guards $1050, Shell Armor $1100.
+- Four rules that a simulated player proves
+  (`tests/server/test_range_economy.py`, the model is
+  `tests/server/range_economy.py`): a first-time player buys the first item
+  after 1 or 2 runs. On the track a player buys an item each 1.7 to 2.9 runs
+  (a run pays 35 % to 60 % of the next useful item). No item needs more than
+  5 runs of saving, except the three dream items at 6 to 8 runs. A player
+  with no skill growth clears all seven stages by buying. One more rule from
+  before: a failed try on the newest stage always pays more than a repeat of
+  an old one.
+- The simulated player's table for the average player, 2026-12-08: 19 runs to
+  the clear of the Viaduct with 10 buys, then the Field to the last buy at
+  run 46. The scripted new player on the real sim
+  (`tests/server/range_proof.py --part player`): six stages in 17 runs with
+  8 buys, the first one after run 1. `python tests/server/range_economy.py --persona average` prints it.
 
 ### The shop (2026-12-08)
 
@@ -194,8 +226,8 @@ popup ater every level". One screen that the player opens himself
   run; a green dot when a buy is in reach), and the Shop offer on the run
   card (it opens the shop on the offered item). Escape, "Close" or a press
   outside the panel closes it. The run card stays under it.
-- All items in view by class: Launchers, Body gear, Flight gear (empty until
-  a flight item exists). Each item shows its tiers, each tier with its name,
+- All items in view by class: Launchers, Body gear, Flight gear (the Glide
+  Suit: locked until a long course is open, with what opens it). Each item shows its tiers, each tier with its name,
   what it changes in plain words ("22 m/s at a full pull: 22% faster than the
   Sling.", "His head gets 60% tougher."), its price, and its state: worn or
   fitted, "Wear" or "Fit" (an owned tier), "Buy $X" (or the money still to

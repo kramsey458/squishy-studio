@@ -2082,42 +2082,47 @@ test("the shop: every item by class with its tiers, prices, plain lines, owned a
   assert.equal(shopModel({ wallet: null }).classes[0].items.length, 0);
 });
 
-test("flight gear populates SHOP class 'flight', works free on Viaduct/Field, and LookPan handles endless courses", async () => {
+test("flight gear is a wallet row that a long course opens, and LookPan handles endless courses", async () => {
   const { SHOP, shopModel } = await import("../../client/src/range_shop.js");
-  assert.deepEqual(SHOP.classes[2].order, ["glide", "sling_long"]);
-  assert.deepEqual(SHOP.flight.map((x) => x.key), ["glide", "sling_long"]);
-  // On paid stage S1: Flight gear class is non-empty, marked Long courses, never changes canBuy or offer
-  const paid = shopModel({
-    wallet: shopWallet({}, {}, [{ key: "helmet", tier: "Hard Hat", price: 15 }]),
-    moneyCents: 2000,
-    flight: SHOP.flight,
+  assert.deepEqual(SHOP.classes[2].order, ["glide"]);
+  // The Glide Suit as the server sends it (server/range_progress.py KIT "glide")
+  const glideRow = (level) => ({
+    key: "glide",
+    name: "Glide Suit",
+    kind: "flight",
+    level,
+    worn: level,
+    wear_min: 0,
+    text: "Wings",
+    tiers: [
+      { level: 0, name: "Bare", value: 0, price: null, line: "Arms and legs only: a short glide." },
+      { level: 1, name: "Paper Wings", value: 1, price: 260, line: "Paper wings: twice the wing." },
+      { level: 2, name: "Stunt Glider", value: 2, price: 700, line: "A full wing: three times the wing." },
+    ],
   });
-  assert.deepEqual(paid.classes[2].items.map((i) => i.key), ["glide", "sling_long"]);
-  assert.equal(paid.classes[2].items[0].locked, true);
-  assert.equal(paid.classes[2].items[0].lockBadge, SHOP.words.longCourses);
-  assert.equal(paid.canBuy, 1);
-  assert.equal(paid.offer?.key, "helmet");
-  // On free-loadout long course (Viaduct / Open Field): every class unlocked, Glide & Long Band wearable, no offer
-  const free = shopModel({
-    wallet: shopWallet({}, {}, [{ key: "helmet", tier: "Hard Hat", price: 15 }]),
-    launcher: "cannon",
-    levelIdx: 0,
-    phase: "room",
-    moneyCents: 0,
-    freeKit: true,
-    kit: { tiers: { sling: 2, cannon: 3, helmet: 2, chestpad: 2, kneepads: 2 }, sling_level: 3 },
-    glide: 2,
-    flight: SHOP.flight,
-  });
-  assert.equal(free.freeLoadout, true);
-  assert.equal(free.canBuy, 0);
-  assert.equal(free.offer, null);
-  const by = (k) => free.classes.flatMap((c) => c.items).find((i) => i.key === k);
-  assert.equal(by("cannon").inUse, true);
-  assert.equal(by("sling").canUse, true);
-  assert.equal(by("glide").locked, false);
-  assert.deepEqual(by("glide").tiers.map((t) => [t.name, t.state]), [["Bare", "owned"], ["Paper Wings", "owned"], ["Stunt Glider", "on"]]);
-  assert.deepEqual(by("sling_long").tiers.map((t) => [t.name, t.state]), [["Standard Sling", "owned"], ["Long Band", "on"]]);
+  const wal = (level, open) => {
+    const w = shopWallet({}, {}, [{ key: "helmet", tier: "Hard Hat", price: 15 }]);
+    w.kit.push(glideRow(level));
+    w.courses = [{ key: "viaduct", open: false, opens_after: 6 }, { key: "field", open, opens_after: 2 }];
+    return w;
+  };
+  const glide = (m) => m.classes[2].items.find((i) => i.key === "glide");
+  // No long course is open: the suit shows, locked, with what opens it. It is no buy.
+  const shut = shopModel({ wallet: wal(0, false), moneyCents: 99900 });
+  assert.equal(glide(shut).locked, true);
+  assert.equal(glide(shut).lockBadge, SHOP.words.longCourses);
+  assert.equal(glide(shut).lock, "For the Open Field: clear stage 2 to open it.");
+  assert.deepEqual(glide(shut).tiers.map((t) => t.state), ["later", "later"]);
+  assert.equal(shut.offer?.key, "helmet");
+  // The Field is open: the next tier is a buy with the money, short with less
+  const open = shopModel({ wallet: wal(0, true), moneyCents: 26000 });
+  assert.equal(glide(open).locked, false);
+  assert.deepEqual(glide(open).tiers.map((t) => [t.name, t.state, t.price]), [["Paper Wings", "buy", 260], ["Stunt Glider", "later", 700]]);
+  assert.equal(glide(open).tiers[0].line, "Paper wings: twice the wing.");
+  assert.equal(glide(shopModel({ wallet: wal(0, true), moneyCents: 100 })).tiers[0].state, "short");
+  // Owned: worn, and he can take the wings off
+  const own = shopModel({ wallet: wal(1, true), moneyCents: 0 });
+  assert.deepEqual(glide(own).tiers.map((t) => t.state), ["owned", "on", "short"]);
   // Endless LookPan after a >2000m run: right tab stays on, pans freely past 2500m, and returns home
   const fieldLv = { key: "field", size: [2000, 32], launch: [0, 5], start_target: [39, 46.5, 0, 12], endless: true, pieces: [] };
   const ff = stageFrames(fieldLv, 3.2, 0, VIEW, 16 / 9, 105 / 1080);
@@ -2147,6 +2152,9 @@ test("the playtest's flow fixes: one meaning for Space, a player's pay word, a r
   assert.equal(payWord({ kind: "clear" }), "clear");
   assert.equal(payWord({ kind: "test", value: 0.64 }), "64% force");
   assert.equal(payWord({ kind: "test", value: 1.4 }), "100% force");
+  // The Open Field pays for what the flight measured
+  assert.equal(payWord({ kind: "distance", value: 412.4 }), "412 m");
+  assert.equal(payWord({ kind: "air", value: 37.6 }), "38 s in the air");
   assert.equal(payWord({ kind: "test" }), "force");
   assert.equal(payWord(undefined), "force");
   for (const k of ["first", "clear", "test"]) assert.ok(!/test/.test(payWord({ kind: k, value: 0.5 })));

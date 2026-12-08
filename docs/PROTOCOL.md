@@ -1009,7 +1009,7 @@ open (sky) and the right wall (§2.9 plane 3) is open while the Range is on.
 | `range_hold` | `on` (bool) | Spread while true, tuck (a head-first dart along the flight) while false. Only in `flight`, and not after a knock-out. |
 | `range_end` | none | End the run now (`end` `tap`). `result` `{"ended": bool}`. |
 | `range_again` | `next` (bool, optional) | Back to the launcher (`phase` `room`) with a fresh rig and one exact rest pose: the same launch gives the same run. `next`: the next stage when it is open. |
-| `range_kit` | any of `sling`, `cannon`, `helmet`, `kneepads`, `chestpad` (levels), `open` (stages open), `carry` (bool) | A test hook: set the kit with no money. `carry: false` makes each try start on whole barriers (the stage proofs); `true` is the game's rule (barriers keep their damage). The wallet sets the kit again after a buy, a restore or a stage cleared (§10.7). `result` `{"kit": {...}}` as in §10.2. Works at any time. |
+| `range_kit` | any of `sling`, `cannon`, `helmet`, `kneepads`, `chestpad`, `glide` (levels), `open` (stages open), `carry` (bool) | A test hook: set the kit with no money. `glide` sets the wings on each stage (the wallet's Glide Suit acts on the long courses only). `open` also opens each long course. `carry: false` makes each try start on whole barriers (the stage proofs); `true` is the game's rule (barriers keep their damage). The wallet sets the kit again after a buy, a restore or a stage cleared (§10.7). `result` `{"kit": {...}}` as in §10.2. Works at any time. |
 | `range_buy` | `key` (a kit key) | Buy the next tier with the wallet's money (§10.7). `result` `{"range": key, "level", "price", "money_cents"}`. Error `range` if the key is not for sale or at its top, `funds` if the wallet is short. |
 | `range_equip` | `key` (a kit key), `level` (int) | Wear a tier that the wallet owns (the shop, §10.7): from the row's `wear_min` to its owned level. Gear's level 0 takes it off. No money moves; a buy wears its new tier. The kit and Boop's seat follow at once. `result` `{"range": key, "worn", "level"}`. Error `range` for a tier not owned or under `wear_min`. |
 | `range_restore` | `best`, `best_goal` (the records, as in §10.2), `wallet` (optional: the save blob of §10.7) | Restore a save. Records keep the larger value. The wallet loads once per server session; a later or broken blob changes nothing. `result` `{"restored": true, "wallet": bool, "money_cents"}`. |
@@ -1132,6 +1132,18 @@ entries. `last_run.goals[].need_n` is the need of that run.
   launcher: its top speed in m/s), for the card's plain line ("His legs get 45%
   tougher.", "Launches him 22% faster."). `now` and `next` are the same values
   as short text (kept for old pages).
+- `courses`: one row for each long course, `{"key", "name", "cleared", "open",
+  "opens_after"}`. A course opens when the first `opens_after` stages are
+  cleared (the Open Field 2, the Brick Viaduct 6). `range_level` with a
+  `course` that is not open gives the error `range` with `{"locked": key}`.
+  `SCENE.range.courses_open` lists the keys of the open courses (it also
+  follows the test hook `range_kit` `open`). The long courses use the
+  wallet's kit and pay like a stage (2026-12-08): `free_kit` and `no_pay` in
+  the course rows of `HELLO.range.courses` are false.
+- The kit row `glide` (kind `flight`) is for sale when a long course is open.
+  Its tiers carry a `line` (the plain words of the tier).
+- `last.lines` on a course with no goal (the Open Field): one line for each
+  measure that paid, `kind` `distance` or `air`, with the measure in `value`.
 - `last.lines`: the pay of the last run (`kind` `first`, `clear` or `test`), in
   cents. `total_cents` is the wallet's gain.
 - Pay: a clear pays the first-clear prize, then the repeat prize. A fail on a
