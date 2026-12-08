@@ -212,3 +212,34 @@ The count of lights is 2 at the launcher. After a hit the read-out showed 3 for 
 third is the scene's own impact pulse (a point light of 2.2 m that fades in a part of a second,
 `StudioScene.impactLight`). The look keeps it, because it is a part of the hit's feel and not a
 light of the place. `stats().lightNames` gives the names.
+
+### Round 7 (Apple M6, Metal): the play room after the Range
+
+The job now takes a picture of the play room before the Range and after it. After the Range the
+room has its own four lights again, its walls and floor are the same, and Boop has his room
+material. The look's two lights are off. No page error.
+
+## Checks
+
+- `node --test tests/e2e/*.mjs` on the Apple M6 (a Mac lab job): 239 tests, 238 pass, 1 fail. The
+  one failure is the known codec fault ("Python reference codec unpacks JS-encoded INPUT and
+  COMMAND").
+- `python scripts/prepush_scan.py --all`: clean.
+
+## Not proved, and not yet good
+
+Said plainly:
+
+- **`python -m pytest` and the Range proofs of docs/RANGE.md section 9 did not run.** The owner
+  played on the PC, so the orchestrator put a hold on each test run there. The Mac lab has no
+  `pytest` and no Python browser driver. The look changes no server file and no physics file.
+- **A laptop with no graphics card is not measured.** No such machine was in reach.
+- **High at two pixels for each screen point is not timed** (the job's screen has one).
+- **Stages 3 to 6 are judged at the launcher and in the whole-rig view only**, not in a hit.
+- **The landmarks are plain** (a barn of flat painted boxes). The lintel and the foam pad are plain
+  blocks. A tree comes from six painted shapes for each kind, so a long pan repeats them.
+- **A shadow on the grass has a spiky edge** (each blade takes the shadow by itself).
+- **No control in the page for the quality level.** The level comes from the guard, from
+  `?look=low|medium|high` or from `window.__squishyLook.setQuality`.
+- **No hit-stop** and no ambient occlusion in screen space (see "Decisions").
+- **No phone work**, by the owner's order.
