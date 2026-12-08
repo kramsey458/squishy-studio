@@ -65,6 +65,14 @@ const MIME = {
   ".svg": "image/svg+xml",
 };
 
+/** His material is in the loadout panel (client/src/range_look/ui.js): open it, pick, close it. */
+async function pickMaterial(page) {
+  const closed = await page.evaluate(() => Boolean(document.getElementById("range-loadout")?.hidden));
+  if (closed) await page.click("#btn-range-loadout");
+  await page.click(PARAMS.matBtn);
+  await page.click("#btn-range-loadout");
+}
+
 function checkPlaySpaceText() {
   const W = innerWidth, H = innerHeight;
   const tops = [document.querySelector("header.hud-top"), document.querySelector(".rg-strip"), document.querySelector(".rg-band")]
@@ -409,7 +417,7 @@ async function runViaductCapture(browser, port) {
     15000
   );
   // Pick non-default material (Rubber by default)
-  await page.click(PARAMS.matBtn);
+  await pickMaterial(page);
   await waitFor(page, (sel) => Boolean(document.querySelector(sel)?.classList.contains("on")), 5000, PARAMS.matBtn);
   await sleep(350);
 
@@ -646,7 +654,9 @@ async function runFieldCapture(browser, port) {
   if (!alreadyOn) await page.click("#btn-range");
   await waitFor(page, () => window.__squishyRange.getState().on === true, 10000);
   // Enter Open Field via its dedicated top-bar button beside Stages
-  await page.click("#btn-range-field");
+  // The Open Field is in the stage list (the bar names each course one time)
+  await page.click("#btn-range-stages");
+  await page.click("#btn-range-course-field");
   await waitFor(
     page,
     () => {
@@ -656,7 +666,7 @@ async function runFieldCapture(browser, port) {
     10000
   );
   // Non-default material (Rubber by default)
-  await page.click(PARAMS.matBtn);
+  await pickMaterial(page);
   await waitFor(page, (sel) => Boolean(document.querySelector(sel)?.classList.contains("on")), 5000, PARAMS.matBtn);
   await sleep(350);
 
