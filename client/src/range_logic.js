@@ -1973,16 +1973,6 @@ export function ghostKind(result) {
   return "soft";
 }
 
-const PART_WORDS = Object.freeze({
-  head: "head",
-  torso: "chest",
-  pelvis: "hips",
-  arm_l: "left arm",
-  arm_r: "right arm",
-  leg_l: "left leg",
-  leg_r: "right leg",
-});
-
 // The gear that covers each part (server/range_levels.py PART_GEAR); the arms have none yet
 const PART_GEAR = Object.freeze({ head: "helmet", torso: "chestpad", pelvis: "chestpad", leg_l: "kneepads", leg_r: "kneepads" });
 // The advice: [none owned yet, a tier owned and a better one for sale]
@@ -2012,7 +2002,6 @@ function goalWord(key) {
  */
 export function causeLine(run, kit = null) {
   if (!run) return "";
-  const part = PART_WORDS[run.part] || run.part || "";
   const why = String(run.why || "");
   if (run.result === "clear") {
     const goals = run.goals || [];
@@ -2021,17 +2010,14 @@ export function causeLine(run, kit = null) {
     return "Cleared! Boop broke through and stayed whole.";
   }
   if (run.result === "ko" || run.result === "pop") {
-    // Too hard: say it plainly, say what took it, and say what to do (pull less, or the gear).
-    // The sling's pouch holds his chest: its over-pull snaps the chest.
-    const sling = why.endsWith("_launch") && !why.startsWith("tear") && run.launcher === "sling";
-    const took = why.startsWith("tear") ? "stretched too far" : why.endsWith("_launch") ? "took the launcher's push" : "took the hit";
-    const end = run.result === "ko" ? "and knocked him out" : sling ? "and it popped off" : "and popped off";
+    // Too hard. The picture shows what broke, where and why (range_look/hurt.js): the card names
+    // none of it. It says only what to do: pull less, or the gear for that part.
     const key = PART_GEAR[run.part];
     const row = key && Array.isArray(kit) ? kit.find((k) => k?.key === key) : null;
     const level = Number(row?.level) || 0;
     const more = !row || !(Number(row.level) >= Number(row.top));
     const fix = key && more ? `Pull less, or wear ${GEAR_WORDS[key][level > 0 ? 1 : 0]}.` : "Pull less.";
-    return sling ? `Too hard: the sling snapped his ${part} ${end}. ${fix}` : `Too hard: his ${part} ${took} ${end}. ${fix}`;
+    return fix;
   }
   const goals = run.goals || [];
   const next = goals.find((g) => !g.met) || goals[goals.length - 1];
