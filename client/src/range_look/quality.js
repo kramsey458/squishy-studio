@@ -15,13 +15,14 @@
  * (``levelFor``). After that a guard steps one level down when the frames come too slowly for a
  * time. It never steps up by itself. A level from Settings stays as it is (no guard).
  * ``?look=low|medium|high`` in the page's address picks a level for that visit.
- * A page that draws on the CPU (no graphics driver) gets no look at all: see index.js.
+ * A page that draws on the CPU (no graphics driver) gets the level "soft" when the computer has
+ * ``SOFT_CORES`` processor cores or more, and the old look when it has fewer: see index.js.
  */
 
 export const LEVELS = Object.freeze({
   // A CPU renderer (no graphics driver): each pixel costs much, so fewer of them, no shadow map, no
-  // multisampling. Not in Settings: Auto gives it on such a page.
-  soft: { shadow: 0, grass: 1200, density: 0.35, maxRatio: 1.0, scale: 0.6, samples: 0, bloom: false, paint: 2, bake: true, bakePx: 2048, tree: 256, grain: 0 },
+  // multisampling, no ground cover. Not in Settings: Auto gives it on such a page.
+  soft: { shadow: 0, grass: 0, density: 0.35, maxRatio: 1.0, scale: 0.6, samples: 0, bloom: false, paint: 2, bake: true, bakePx: 2048, tree: 256, grain: 0 },
   low: { shadow: 1024, grass: 3500, density: 0.55, maxRatio: 1.0, samples: 2, bloom: false, paint: 2, bake: true, tree: 256, grain: 0.014 },
   medium: { shadow: 2048, grass: 12000, density: 1, maxRatio: 1.5, samples: 4, bloom: true, paint: 4, tree: 512, grain: 0.018 },
   high: { shadow: 4096, grass: 30000, density: 1, maxRatio: 2.0, samples: 4, bloom: true, paint: 4, tree: 512, grain: 0.018 },
@@ -66,7 +67,17 @@ const MIN_FRAMES = 10;
 const GAP_MS = 1500; // a longer interval: the page was hidden or stopped, no measure
 const GAPS = 3; // but this many such intervals one after the other: the frames are that slow
 
-/** True when the page draws on the CPU (a software renderer): the look stays off there. */
+// A CPU renderer draws on all the processor's cores. The lab's measure of the level "soft" is for
+// 12 cores (see index.js). Under 8 cores the look's stops at a stage change can come near the 5 s
+// after which the server closes a page that does not read, so the old look stays there.
+export const SOFT_CORES = 8;
+
+/** True when a CPU renderer on this computer can hold the level "soft". */
+export function softCapable(cores = globalThis.navigator?.hardwareConcurrency) {
+  return Number(cores) >= SOFT_CORES;
+}
+
+/** True when the page draws on the CPU (a software renderer). */
 export function softRenderer(gl) {
   try {
     const ext = gl.getExtension("WEBGL_debug_renderer_info");

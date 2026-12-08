@@ -880,7 +880,9 @@ void main() {
   /** The quality's share of the ground cover and of the set pieces. */
   setDetail(grassCount, density, treeCell = 512) {
     this.flats.setDetail(treeCell);
-    if (grassCount !== this.grassCount) this._buildGrass(grassCount);
+    // No cover at all on the level of a CPU renderer: the worn earth and the land stay
+    if (grassCount > 0 && grassCount !== this.grassCount) this._buildGrass(grassCount);
+    this.grass.visible = grassCount > 0;
     if (density !== this.density) {
       this.density = density;
       this._scatterKey = "";

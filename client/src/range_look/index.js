@@ -9,10 +9,12 @@
  * The page's address: ``?look=off`` keeps the old look (for a comparison), ``?look=low``,
  * ``?look=medium`` or ``?look=high`` picks a quality level.
  *
- * A page that draws on the CPU (a software renderer, no graphics driver) keeps the old look: the
- * look needs a GPU. Measured on the lab's CPU renderer at 1280x720: 8 frames a second on Low,
- * against 43 with the old look, and the page stalls so long that the server's connection closes.
- * A level in the page's address turns the look on there all the same.
+ * A page that draws on the CPU (a software renderer, no graphics driver) gets the level "soft"
+ * (quality.js): 60 % of the pixels' side, no shadow map, no multisampling, no ground cover, the far
+ * plates from pictures. Measured on the lab's CPU renderer (12 cores) at 1280x720 with no frame
+ * limit: see docs/worklog/look.md, "A CPU renderer". The levels of Settings are too slow there
+ * (Low: the server closes the connection). On a computer with fewer than 8 cores the old look
+ * stays. ``?look=soft`` turns the level on anywhere, ``?look=off`` gives the old look.
  */
 
 import * as THREE from "../../vendor/three/three.module.min.js";
@@ -24,7 +26,7 @@ import { dressMarks } from "./marks.js";
 import { LOOK_U } from "./materials.js";
 import { stageIndexOf, stageLook } from "./palette.js";
 import { LookPost } from "./post.js";
-import { LEVELS, LookQuality, askedLevel, softRenderer } from "./quality.js";
+import { LEVELS, LookQuality, askedLevel, softCapable, softRenderer } from "./quality.js";
 import { mountLookSetting } from "./settings.js";
 import { LookRigs, setRigEnv } from "./rigs.js";
 import { LookSky } from "./sky.js";
@@ -33,13 +35,13 @@ import { LookWorld } from "./world.js";
 const MEASURE_AFTER = 24; // frames of Medium before the start's measure
 const MEASURE_FRAMES = 4; // frames in the measure
 
-/** The look for ``view``, or null when the page's address or a CPU renderer turns it off. */
+/** The look for ``view``, or null when the page's address or a CPU renderer with few cores turns it off. */
 export function createRangeLook(view) {
   const asked = askedLevel();
   if (asked === "off") return null;
   try {
-    if (!asked && softRenderer(view.studio.renderer.getContext())) {
-      if (typeof window !== "undefined") window.__squishyLookOff = "cpu renderer";
+    if (!asked && softRenderer(view.studio.renderer.getContext()) && !softCapable()) {
+      if (typeof window !== "undefined") window.__squishyLookOff = "cpu renderer, few cores";
       return null;
     }
     return new RangeLook(view);

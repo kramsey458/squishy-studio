@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { CHOICES, LEVELS, LookQuality, askedLevel, levelFor, softRenderer, storedChoice } from "../../client/src/range_look/quality.js";
+import { CHOICES, LEVELS, LookQuality, SOFT_CORES, askedLevel, levelFor, softCapable, softRenderer, storedChoice } from "../../client/src/range_look/quality.js";
 
 function run(q, dt, frames, t0 = 1e6) {
   let t = t0;
@@ -145,4 +145,7 @@ test("a CPU renderer has its own level: Auto gives it with no measure, and a cho
   assert.equal(asked.choice, "auto");
   assert.ok(!CHOICES.includes("soft"));
   assert.ok(LEVELS.soft.scale < 1 && LEVELS.soft.bake);
+  assert.equal(softCapable(SOFT_CORES), true);
+  assert.equal(softCapable(SOFT_CORES - 1), false);
+  assert.equal(softCapable(null), false); // no count known: the old look
 });
