@@ -1132,6 +1132,11 @@ In a real run on stage 1 the pink foam at the end is the stack of the look's cra
   on its barrier, the shape of each piece, the replay control's words and mark).
 - A short run gives a short replay: the Jelly tear at the cannon ends in 1.3 s, and its replay is
   2.4 s long.
+- **Round x2 on the M6, with the guard:** the brick replay shows no debris before the hit at both
+  sizes. The wall's gauge is green from the start (see the fault above).
+- **Node tests on the M6:** 309 of 310 pass. The one failure is the protocol test that needs the
+  Python environment of the PC. It failed the same way in each earlier round. On the PC the result
+  is the same, for the same cause (the worktree has no environment of its own).
 
 ## Not proved, and not yet good
 
