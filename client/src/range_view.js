@@ -44,6 +44,7 @@ import {
   whipAt,
 } from "./range_logic.js";
 import { createRangeLook } from "./range_look/index.js";
+import { RangeFlightView } from "./range_flight_view.js";
 
 const DEPTH = 1.0; // m: the depth of the rig's pieces across the lane
 const GROUND_BACK = 120;
@@ -199,6 +200,7 @@ export class RangeView {
     this._buildLaunchers();
     this._buildGear();
     this._buildFx();
+    this.flight = new RangeFlightView(this);
     // The look (client/src/range_look/): it dresses what this view builds and draws the world round it
     this.look = createRangeLook(this);
   }
@@ -395,7 +397,12 @@ export class RangeView {
       };
     }
     const ss = r.sling_stroke_m;
-    if (Array.isArray(ss) && ss.length) this.strokes.sling = ss.map((x) => Number(Array.isArray(x) ? x[1] : x)); // [top speed, stroke] each tier
+    if (Array.isArray(ss) && ss.length) {
+      this.strokes.sling = ss.map((x) => Number(Array.isArray(x) ? x[1] : x)); // [top speed, stroke] each tier
+      if (r.sling_long && Number.isFinite(Number(r.sling_long.stroke_m))) {
+        this.strokes.sling.push(Number(r.sling_long.stroke_m));
+      }
+    }
     if (Number.isFinite(Number(r.cannon?.stroke_m))) this.strokes.cannon = Number(r.cannon.stroke_m);
     const p = r.parts || {};
     this.parts = {
@@ -448,6 +455,7 @@ export class RangeView {
     this.sun.target.position.set(lx + 8, rigY, 0);
     this.clearFx();
     this.setGhost(null);
+    this.flight?.setLevel(level, rigX, rigY);
     this.look?.setLevel(level);
   }
 
@@ -1559,6 +1567,7 @@ export class RangeView {
     this.koT = -1;
     this.popT = -1;
     for (const st of this.stars || []) st.visible = false;
+    this.flight?.clearFx();
   }
 
   // ---------------------------------------------------------------------------
@@ -1571,7 +1580,7 @@ export class RangeView {
    * @param {number[]} com  Boop's centre
    * @param {boolean} wearGear  show the gear (on the Range, with Boop at the launcher or in a run)
    */
-  update(dt, pos, com, wearGear, camX = 0) {
+  update(dt, pos, com, wearGear, camX = 0, flightState = null) {
     if (!this.group.visible) return;
     this._com = com;
     if (camX !== this.frame.cx) this.frame.cx = camX;
@@ -1682,6 +1691,15 @@ export class RangeView {
       }
       if (!on) this.koT = -1;
     }
+    this.flight?.update(
+      dt,
+      com,
+      flightState?.vel || null,
+      camX,
+      Boolean(flightState?.hold),
+      Number(flightState?.glide || 0),
+      Boolean(flightState?.inFlight)
+    );
     this.look?.update(dt, com);
   }
 
