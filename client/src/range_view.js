@@ -19,18 +19,20 @@
 import * as THREE from "../vendor/three/three.module.min.js";
 import {
   AIM,
+  AIM_ARROW,
   BEATS,
   CANNON,
   DEBRIS,
   LAYERS,
   SEAT,
   aimArc,
+  aimArrow,
   applyMatrix,
+  arrowShape,
   bodyMatrix,
   cannonLift,
   debrisChunks,
   ghostKind,
-  hopAt,
   layerHalfWidth,
   layerSlots,
   partCentroids,
@@ -66,14 +68,15 @@ const MAT_COL = Object.freeze({
 const TIER_COL = [0x000000, 0xf59e0b, 0x2f6fd6]; // tier 2 a clear blue: dark gear hid Boop
 const LAUNCHER_TIER_COL = [0xdc2626, 0xf59e0b, 0x2f6fd6]; // the band: red, then amber, then blue
 const GHOST_COL = Object.freeze({ soft: 0x8b93a1, hurt: 0xdc2626, clear: 0x16a34a });
-// The live aim: white dots with a dark rim, large near the seat; the ghost of the last pull: small
-// plain dots in its result's colour, faint (fainter still while a live aim shows)
-const AIM_DOTS = Object.freeze({ n: 14, r0: 0.042, r1: 0.024, rim: 1.45, alpha0: 0.98, alpha1: 0.5 });
-const GHOST_DOTS = Object.freeze({ n: 14, r: 0.017, alpha: 0.5, alphaAiming: 0.18 });
+// The live aim: one white arrow with a dark rim (AIM_ARROW); the ghost of the last pull: small plain
+// dots in its result's colour, faint, and hidden while a live drag shows the arrow
+const GHOST_DOTS = Object.freeze({ n: 14, r: 0.017, alpha: 0.5 });
+const ARROW_MAX_V = 2 * (AIM_ARROW.maxPts + 1) + 3;
 // The bands' strain: from STRAIN.from of a full pull they warm toward a hot colour and tremble
 // (the bands only: never Boop, the launcher's frame or the camera)
-// (white-hot: no band tier is that colour, so the strain reads on the red, amber and blue bands)
-const STRAIN = Object.freeze({ from: 0.8, hot: 0xfff4d6, warmMax: 0.7, trembleM: 0.004, hz: 23, thinMin: 0.4 });
+// (toward white-hot: no band tier is that colour; at most warmMax of the way and thinMin of the
+// width, so the stretched bands still read on the light ground at a full pull)
+const STRAIN = Object.freeze({ from: 0.8, hot: 0xfff4d6, warmMax: 0.15, trembleM: 0.004, hz: 23, thinMin: 0.75 });
 
 function makeCanvas(w, h) {
   const c = document.createElement("canvas");
@@ -399,10 +402,22 @@ export class RangeView {
       names: Array.isArray(p.names) ? p.names : [],
       core: Array.isArray(p.core) ? p.core : [],
       gear: p.gear || {},
-      surf: new Uint8Array(String(p.surf_part || "").length),
+      surf: new Uint8Array(0),
     };
-    const s = String(p.surf_part || "");
-    for (let i = 0; i < s.length; i++) this.parts.surf[i] = s.charCodeAt(i) - 48;
+    this.setSurfParts(p.surf_part);
+  }
+
+  /**
+   * The part of each surface vertex (one digit each): HELLO.range.parts.surf_part, or SCENE.range.surf_part
+   * when the HELLO went out before the server had loaded Boop (the web preview). Only the gear and the
+   * warmth use it: Boop's seat never waits for it.
+   */
+  setSurfParts(text) {
+    const s = String(text || "");
+    if (s.length === this.parts.surf.length && s.length > 0) return;
+    const surf = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) surf[i] = s.charCodeAt(i) - 48;
+    this.parts.surf = surf;
     this._radiusReady = false;
   }
 
@@ -774,7 +789,7 @@ export class RangeView {
     const bandMat = new THREE.MeshStandardMaterial({ color: LAUNCHER_TIER_COL[0], roughness: 0.6 });
     this.band = { material: bandMat };
     this.straps = [-1, 1].map(() => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(1, 0.03, 0.03), bandMat);
+      const m = new THREE.Mesh(new THREE.BoxGeometry(1, 0.04, 0.04), bandMat);
       sling.add(m);
       return m;
     });
@@ -783,7 +798,7 @@ export class RangeView {
     this._tmpA = new THREE.Vector3();
     this._tmpB = new THREE.Vector3();
     this._xAxis = new THREE.Vector3(1, 0, 0);
-    this.holdBoop = false; // the page's phase is "room": Boop is in the launcher (or hops into it)
+    this.holdBoop = false; // the page's phase is "room": Boop sits in the launcher
     this._aimNow = { angleDeg: 30, pull: 0 };
     // Tier marks: a ring on the stem for each tier past the first (a buy shows at the next launch)
     this.slingMarks = [0.1, 0.2].map((y) => {
@@ -871,9 +886,9 @@ export class RangeView {
     });
     this._setCharge(0);
     this.launchers.add(sling, cannon);
-    // The live aim: an arc of dots along the true first metres of the path (aimArc); the ghost of
-    // the last pull: its own arc, small and faint. Both in the world (they start at Boop's seat).
-    const dots = (n, col, rim) => {
+    // The live aim: one arrow along the true first metres of the path (aimArrow); the ghost of the
+    // last pull: its own arc of small faint dots. Both in the world (they start at Boop's seat).
+    const dots = (n, col) => {
       const g = new THREE.Group();
       const disc = new THREE.CircleGeometry(1, 16);
       g.userData.dots = Array.from({ length: n }, () => {
@@ -882,16 +897,9 @@ export class RangeView {
           disc,
           new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 1, depthWrite: false, depthTest: false, toneMapped: false })
         );
-        face.renderOrder = 7;
+        face.renderOrder = 5;
         d.add(face);
-        let edge = null;
-        if (rim) {
-          edge = new THREE.Mesh(disc, new THREE.MeshBasicMaterial({ color: 0x1f2937, transparent: true, opacity: 0.85, depthWrite: false, depthTest: false }));
-          edge.renderOrder = 6;
-          edge.position.z = -0.001;
-          d.add(edge);
-        }
-        d.userData = { face, edge };
+        d.userData = { face };
         d.visible = false;
         g.add(d);
         return d;
@@ -899,13 +907,29 @@ export class RangeView {
       g.visible = false;
       return g;
     };
-    this.aim = dots(AIM_DOTS.n, 0xffffff, true);
-    this.ghost = dots(GHOST_DOTS.n, GHOST_COL.soft, false);
+    const arrowMesh = (col, opacity, order) => {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(ARROW_MAX_V * 3), 3));
+      geo.setIndex(new THREE.BufferAttribute(new Uint16Array(ARROW_MAX_V * 3), 1));
+      geo.setDrawRange(0, 0);
+      const mat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity, depthWrite: false, depthTest: false, toneMapped: false, side: THREE.DoubleSide });
+      const m = new THREE.Mesh(geo, mat);
+      m.renderOrder = order;
+      m.frustumCulled = false;
+      return m;
+    };
+    this.aim = new THREE.Group();
+    this.aimRim = arrowMesh(0x1f2937, 0.9, 6);
+    this.aimFill = arrowMesh(0xffffff, 1, 7);
+    this.aim.add(this.aimRim, this.aimFill);
+    this.aim.visible = false;
+    this._arrow = null;
+    this.ghost = dots(GHOST_DOTS.n, GHOST_COL.soft);
     this._ghost = null;
     this.group.add(this.aim, this.ghost);
-    // The seat's state: "stand" (where the server's body stands), "hop", "seat", "release" (the
+    // The seat's state: "seat" (from the first frame of a stage: no stand, no hop), "release" (the
     // push has begun: the seat holds until the server's body leaves its standing place), "free"
-    this.beat = { mode: "free", t: 0, dur: BEATS.hopS, rel: null, whipT: -1, whipDraw: 0, recoilT: -1, bobT: 0 };
+    this.beat = { mode: "free", rel: null, whipT: -1, whipDraw: 0, recoilT: -1, bobT: 0 };
     this.bodyM = null; // the body's render transform now (column-major), or null
     this._bodyMat = new THREE.Matrix4();
     this.setLauncher("sling");
@@ -958,29 +982,77 @@ export class RangeView {
     return aimArc([lx + st.x, ly + st.y], angleDeg, speed, this.drawM(launcher), ly + AIM.floorM);
   }
 
-  /** Places an arc's dots (``look``: AIM_DOTS or GHOST_DOTS) on the points; the rest hide. */
+  /** Places the ghost's dots (``look``: GHOST_DOTS) on the points; the rest hide. */
   _setDots(group, pts, look, alpha = null) {
-    const n = group.userData.dots.length;
     group.userData.dots.forEach((d, i) => {
       const p = pts[i];
       d.visible = Boolean(p);
       if (!p) return;
-      const k = n > 1 ? i / (n - 1) : 0;
-      const r = look.r0 != null ? look.r0 + (look.r1 - look.r0) * k : look.r;
       d.position.set(p[0], p[1], 0.32);
-      d.userData.face.scale.set(r, r, 1);
-      d.userData.face.material.opacity = alpha != null ? alpha : look.alpha0 + (look.alpha1 - look.alpha0) * k;
-      if (d.userData.edge) {
-        d.userData.edge.scale.set(r * look.rim, r * look.rim, 1);
-        d.userData.edge.material.opacity = 0.85 * d.userData.face.material.opacity;
-      }
+      d.userData.face.scale.set(look.r, look.r, 1);
+      d.userData.face.material.opacity = alpha != null ? alpha : look.alpha;
     });
   }
 
-  /** The live aim's dots (world x, y), [] when no aim shows (a test hook reads it). */
-  aimDotsWorld() {
-    if (!this.aim.visible) return [];
-    return this.aim.userData.dots.filter((d) => d.visible).map((d) => [d.position.x, d.position.y]);
+  /** The arrow of this aim (aimArrow, world points from the seat), as arcAt. */
+  arrowAt(angleDeg, pull, speed, launcher = this.launcherName) {
+    const st = seatPose(this.seat, launcher, angleDeg, pull, this.drawM(launcher));
+    const [lx, ly] = this._launchWorld();
+    return aimArrow([lx + st.x, ly + st.y], angleDeg, pull, speed, this.drawM(launcher), ly + AIM.floorM);
+  }
+
+  /** Fills one of the arrow's meshes (the white face or its dark rim, ``grow`` m wider). */
+  _fillArrow(mesh, arrow, grow) {
+    const { xy, tris } = arrowShape(arrow, grow);
+    const geo = mesh.geometry;
+    const P = geo.attributes.position.array;
+    const nv = Math.min(ARROW_MAX_V, xy.length / 2);
+    for (let i = 0; i < nv; i++) {
+      P[3 * i] = xy[2 * i];
+      P[3 * i + 1] = xy[2 * i + 1];
+      P[3 * i + 2] = 0.32;
+    }
+    const I = geo.index.array;
+    let ni = 0;
+    for (let i = 0; i + 2 < tris.length && ni + 3 <= I.length; i += 3) {
+      if (tris[i] >= nv || tris[i + 1] >= nv || tris[i + 2] >= nv) continue;
+      I[ni++] = tris[i];
+      I[ni++] = tris[i + 1];
+      I[ni++] = tris[i + 2];
+    }
+    geo.attributes.position.needsUpdate = true;
+    geo.index.needsUpdate = true;
+    geo.setDrawRange(0, ni);
+  }
+
+  /** The live aim's arrow (world x, y: its centre line from the start to the tip), null when no aim shows (a test hook). */
+  aimArrowWorld() {
+    if (!this.aim.visible || !this._arrow) return null;
+    const a = this._arrow;
+    return { pts: [...a.pts.map((p) => [p[0], p[1]]), [a.tip[0], a.tip[1]]], tip: [a.tip[0], a.tip[1]], dir: [a.dir[0], a.dir[1]], lengthM: a.lengthM };
+  }
+
+  /** Test hook (the seat proof): world points of the drawn pouch, the fork tips, the straps' ends and the cannon's plate. */
+  launcherPoints() {
+    const w = (o) => {
+      const v = new THREE.Vector3();
+      o.getWorldPosition(v);
+      return [v.x, v.y, v.z];
+    };
+    this.sling.updateWorldMatrix(true, false);
+    const tips = this.slingTips.map((b) => {
+      const v = this.sling.localToWorld(b.clone());
+      return [v.x, v.y, v.z];
+    });
+    // Each strap's two drawn ends (its box runs along its own x from -0.5 to 0.5)
+    const straps = this.straps.map((m) => {
+      m.updateWorldMatrix(true, false);
+      return [-0.5, 0.5].map((x) => {
+        const v = new THREE.Vector3(x, 0, 0).applyMatrix4(m.matrixWorld);
+        return [v.x, v.y, v.z];
+      });
+    });
+    return { pouch: w(this.pouch), tips, straps, plate: w(this.cannonPlate) };
   }
 
   /** The ghost's colour (hex). */
@@ -1007,18 +1079,23 @@ export class RangeView {
   }
 
   /**
-   * The live aim (null hides it): the arc of dots (once the pull counts), the sling's pouch drawn
-   * back on the aim line, the cannon turned and charged. ``aim``: {pull, angleDeg, ok, speed}.
+   * The live aim (null hides it): the arrow (once the pull counts), the sling's pouch drawn back on
+   * the aim line, the cannon turned and charged. ``aim``: {pull, angleDeg, ok, speed}. The ghost of
+   * the last pull hides while a drag is live.
    */
   setAim(aim) {
     const angle = aim ? aim.angleDeg : this._restAngle ?? 30;
     const pull = aim ? Math.max(0, Math.min(1, aim.pull)) : 0;
     const show = Boolean(aim && aim.ok);
     this.aim.visible = show;
-    if (show) this._setDots(this.aim, this.arcAt(angle, pull, Number(aim.speed) || 0), AIM_DOTS);
+    this._arrow = show ? this.arrowAt(angle, pull, Number(aim.speed) || 0) : null;
+    if (this._arrow) {
+      this._fillArrow(this.aimRim, this._arrow, AIM_ARROW.rimM);
+      this._fillArrow(this.aimFill, this._arrow, 0);
+    }
     this._aiming = Boolean(aim);
     this._aimNow = { angleDeg: angle, pull };
-    if (this._ghost) this._setDots(this.ghost, this._ghost.pts, GHOST_DOTS, this._aiming ? GHOST_DOTS.alphaAiming : GHOST_DOTS.alpha);
+    this.ghost.visible = Boolean(this._ghost) && !this._aiming;
   }
 
   /** The launcher's place in the world (the launch point). */
@@ -1028,41 +1105,14 @@ export class RangeView {
   }
 
   /**
-   * The launch beats (docs/RANGE.md section 5), render only. ``startHop``: Boop stands where the
-   * server's body is and hops into the seat; ``quick``: the short hop after Again.
+   * The launch beats (docs/RANGE.md section 5), render only. Boop sits in the launcher's seat from
+   * the first frame of a stage and after Again: he never stands beside it and never hops in.
    */
-  startHop(quick = false) {
-    this.beat.mode = "stand";
-    this.beat.t = 0;
-    this.beat.dur = quick ? BEATS.hopQuickS : BEATS.hopS;
-    this.beat.rel = null;
-    this.beat.go = true;
-  }
-
-  /** Hold Boop where the server's body stands (before the hop: the stage intro). */
-  standStill() {
-    this.beat.mode = "stand";
-    this.beat.t = 0;
-    this.beat.go = false;
-  }
-
-  /** A grab: a hop under way, or one not begun (he still stands), ends in the next 0.1 s. */
-  hurryHop() {
-    const b = this.beat;
-    if (b.mode === "hop" || b.mode === "stand") {
-      b.mode = "hop";
-      b.go = true;
-      b.t = Math.max(b.t, b.dur - 0.1);
-    }
-  }
-
-  /** The fire: he sits in the seat now (the server starts the launch there). */
   seatNow() {
     const b = this.beat;
-    if (b.mode === "stand" || b.mode === "hop") {
+    if (b.mode !== "seat" && b.mode !== "release") {
       b.mode = "seat";
-      b.go = false;
-      b.t = b.dur;
+      b.bobT = 0;
     }
   }
 
@@ -1129,11 +1179,11 @@ export class RangeView {
     const cannon = this.launcherName === "cannon";
     const hold = this.holdBoop && has;
     if (this.holdBoop && !has && b.mode !== "release") {
-      // No body this frame (a reset, a snapshot to come): the beat waits, a pending hop is kept
+      // No body this frame (a reset, a snapshot to come): the seat waits
       this._stepSmoke(dt);
       return;
     }
-    // The server's body stands here in the room (the hop starts from it)
+    // The server's body stands here in the room (the release's hand-off waits until it leaves)
     if (hold && b.mode !== "release") this._standAt = [com[0], com[1], com[2]];
     if (!hold && b.mode !== "release") {
       if (b.mode !== "free") this.freeBody();
@@ -1147,54 +1197,32 @@ export class RangeView {
         this.freeBody();
       } else pose = { angleDeg: b.rel.angleDeg, pull: b.rel.pull, launcher: b.rel.launcher };
     } else if (hold) {
-      if (b.mode === "free") this.standStill();
-      if (b.mode === "stand" && b.go) b.mode = "hop";
-      if (b.mode === "hop") {
-        b.t += dt;
-        if (b.t >= b.dur) b.mode = "seat";
-      }
-      if (b.mode === "seat") b.bobT += dt;
+      this.seatNow();
+      b.bobT += dt;
       pose = { angleDeg: this._aimNow.angleDeg, pull: this._aimNow.pull, launcher: this.launcherName };
     }
     // The cannon turns with the aim (or holds its pose through the release) and rises on its post
     const cAngle = pose && pose.launcher === "cannon" ? pose.angleDeg : this._aimNow.angleDeg;
     const cPull = pose && pose.launcher === "cannon" && b.mode !== "release" ? pose.pull : b.mode === "release" ? b.rel.pull : 0;
     this._placeCannon(cAngle, b.mode === "release" ? 0 : cPull, dt);
-    if (pose && b.mode !== "stand") {
+    if (pose) {
       const seat = seatPose(this.seat, pose.launcher, pose.angleDeg, pose.pull, this.drawM(pose.launcher));
       const a = (pose.angleDeg * Math.PI) / 180;
       const u = [Math.cos(a), Math.sin(a)];
-      let sx = lx + seat.x;
+      const sx = lx + seat.x;
       let sy = ly + seat.y;
-      let rot = seat.rot;
-      let axial = 1;
-      let lateral = 1;
-      let squashU = u;
-      let back = pose.launcher === "cannon" ? 0.2 : 0.12;
-      let brace = null;
-      if (b.mode === "hop") {
-        const hp = hopAt(b.t, b.dur);
-        const c0 = this._standAt || com;
-        const rise = BEATS.hopRiseM + Math.max(0, sy - c0[1]) * 0.3;
-        sx = c0[0] + (sx - c0[0]) * hp.k;
-        sy = c0[1] + (sy - c0[1]) * hp.k + rise * hp.lift;
-        rot = rot * hp.k;
-        axial = hp.squash;
-        lateral = 1 / Math.sqrt(hp.squash);
-        squashU = [-Math.sin(rot), Math.cos(rot)]; // along his up axis
-        back = 0.2;
-      } else {
-        [axial, lateral] = pullSquash(pose.launcher, pose.pull);
-        if (b.mode === "seat" && pose.launcher === "sling") sy += BEATS.bobM * Math.sin(2 * Math.PI * BEATS.bobHz * b.bobT);
-        brace = { level: 0.85 * Math.min(1, pose.pull * 1.25), nx: u[0], ny: u[1] };
-      }
+      const rot = seat.rot;
+      const squashU = u;
+      const back = pose.launcher === "cannon" ? 0.2 : 0.12;
+      const [axial, lateral] = pullSquash(pose.launcher, pose.pull);
+      if (b.mode === "seat" && pose.launcher === "sling") sy += BEATS.bobM * Math.sin(2 * Math.PI * BEATS.bobHz * b.bobT);
+      const brace = { level: 0.85 * Math.min(1, pose.pull * 1.25), nx: u[0], ny: u[1] };
       const pz = com[2];
       const sPt = [sx, sy, pz];
       const pivot = [sx - squashU[0] * back, sy - squashU[1] * back];
       this._applyBody(bodyMatrix(com, sPt, rot, squashU, axial, lateral, pivot));
       this.studio.bodyBrace = brace;
     } else {
-      if (b.mode === "stand" && hold) this._applyBody(null);
       this.studio.bodyBrace = null;
     }
     this._placePouch(pose, dt, has ? com : null);
@@ -1329,7 +1357,7 @@ export class RangeView {
    * launch, small, faint and in its result's colour (grey weak, red hurt, green clear).
    */
   setGhost(g) {
-    this.ghost.visible = Boolean(g);
+    this.ghost.visible = Boolean(g) && !this._aiming;
     if (!g) {
       this._ghost = null;
       return;
@@ -1339,7 +1367,7 @@ export class RangeView {
     this._ghost = { pts };
     const col = GHOST_COL[ghostKind(g.result)];
     for (const d of this.ghost.userData.dots) d.userData.face.material.color.setHex(col);
-    this._setDots(this.ghost, pts, GHOST_DOTS, this._aiming ? GHOST_DOTS.alphaAiming : GHOST_DOTS.alpha);
+    this._setDots(this.ghost, pts, GHOST_DOTS, GHOST_DOTS.alpha);
   }
 
   // ---------------------------------------------------------------------------
@@ -1610,15 +1638,17 @@ export class RangeView {
     this.sparkPts.geometry.attributes.color.needsUpdate = true;
     // Parts: centres, gear, warmth, stars
     const surf = this.parts.surf;
-    const has = pos && surf.length > 0 && pos.length >= surf.length * 3;
+    // Boop is there (the seat moves his picture); his parts are known (the gear and the warmth)
+    const body = Boolean(pos && pos.length >= 3 && com);
+    const has = body && surf.length > 0 && pos.length >= surf.length * 3;
     this.gearGroup.visible = Boolean(has && wearGear);
     if (has) {
       partCentroids(pos, surf, 7, this._cent, this._counts);
       if (!this._radiusReady) this._measureRadius(pos, surf);
       if (wearGear) this._placeGear(); // in the body's own frame: the gear group carries the seat's transform
     }
-    // The seat's render transform this frame (the hop, the seat, the release's hand-off)
-    this._seatBeats(Boolean(has), dt, com);
+    // The seat's render transform this frame (the seat and the release's hand-off)
+    this._seatBeats(body, dt, com);
     const cw = this._centW;
     for (let i = 0; i < 7; i++) {
       const q = [this._cent[3 * i], this._cent[3 * i + 1], this._cent[3 * i + 2]];

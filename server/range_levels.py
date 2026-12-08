@@ -82,8 +82,11 @@ PART_LIMIT_JKG: dict[str, float] = {
 TEAR_LIMIT: dict[str, float] = {"arm_l": 3.4, "arm_r": 3.4, "leg_l": 3.0, "leg_r": 3.0}
 
 RIG_GAP_M = 2.0  # from the room's open wall to the rig's x = 0
-VIEW_M = (6.8, 3.825)  # the play view at 16:9: Boop 0.39 m stands about 74 px tall at 720p (the grin check)
-STAND_X_M = -0.80  # Boop stands this far behind the launcher's x = 0 before he hops into it (the page shows the hop)
+# The play view at 16:9 (the owner, 2026-12-07: "camera needs zooming out"). 10 m wide, with the launcher
+# 1.6 m from the left edge, shows the goal of stages 1 and 2 (8 m out) from the launcher. Boop (0.39 m)
+# stands about 75 px tall at 1920x1080, 58 px in a window 1500 px wide (it was 6.8 m: 110 px)
+VIEW_M = (10.0, 5.625)
+STAND_X_M = -0.80  # the server keeps Boop's rest body this far behind the launcher's x = 0; the page draws him in the seat
 
 LEVELS: tuple[dict[str, Any], ...] = (
     {

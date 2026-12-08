@@ -905,7 +905,7 @@ physics are exactly as before.
 
 ```json
 "range": {
-  "open_x": 1.2, "rig_gap_m": 2.0, "stand_x_m": -0.8, "view_m": [6.8, 3.825],
+  "open_x": 1.2, "rig_gap_m": 2.0, "stand_x_m": -0.8, "view_m": [10.0, 5.625],
   "measures": ["distance_m", "max_height_m", "top_speed_mps", "air_time_s", "bounces", "peak_force_n"],
   "levels": [{"key": "s1", "name": "Cardboard Door", "goal_text": "Break the door. Stay whole.",
               "size": [12.0, 5.5], "launch": [0.0, 0.0],
@@ -937,7 +937,7 @@ physics are exactly as before.
 |---|---|
 | `open_x` | x of the open wall (m) |
 | `rig_gap_m` | from the open wall to a rig's x = 0 (m). A rig's y = 0 is the floor. |
-| `stand_x_m` | where Boop stands from the launcher's x = 0 (m) in the room phase, before the page shows his hop into the launcher |
+| `stand_x_m` | where the server keeps Boop's rest body from the launcher's x = 0 (m) in the room phase. The page draws him in the launcher's seat from the first frame (a render transform), and the launch starts from the seat. |
 | `view_m` | the play view, width and height at Boop's plane (m) |
 | `levels` | the six stages in order: the still overview's `size` (m), where Boop stands (`launch`, rig coordinates: y is the top of a ledge), the pieces in the room builder's schema (`pos` is the centre, `angle` in radians, `r` the kind's radius; barriers and targets are goals with `params.need_n`, in N: the impulse need is `need_n` × 1/30 s), and the pay ($) |
 | `launchers` | the launcher keys. The Spring Cannon comes free with the clear of stage 2. |
@@ -948,7 +948,7 @@ physics are exactly as before.
 | `angle_deg_by_launcher` | each launcher's aim range (deg); `angle_deg` is the range of both |
 | `pull_min`, `angle_deg` | the shortest pull that launches, the aim's range (degrees, + is up) |
 | `launcher_pick_from`, `material_from` | the stage (1-based) from which the page shows the launcher pick and the material swatches |
-| `parts` | Boop's parts, the core parts (a knock-out), each part's bare crush limit (J/kg) and each limb's tear limit (stretch ratio), the boost of each part's gear, and the part of each surface vertex (one digit for each vertex of `SNAPSHOT` body 0) |
+| `parts` | Boop's parts, the core parts (a knock-out), each part's bare crush limit (J/kg) and each limb's tear limit (stretch ratio), the boost of each part's gear, and the part of each surface vertex (one digit for each vertex of `SNAPSHOT` body 0). `surf_part` is `""` when the `HELLO` went out before the server had loaded Boop (the web preview's worker: the page connects during the load). Then the next `SCENE.range` carries `surf_part` (§10.2). |
 | `load` | the crush mean (ticks), the tear hold (ticks), the shares of a limit at which event 7 comes |
 | `fail_end_s` | the time between a knock-out or a pop and the card (s) |
 
@@ -985,6 +985,11 @@ open (sky) and the right wall (§2.9 plane 3) is open while the Range is on.
   the tier marks from it. `kit.levels` is set only by the test hook `range_kit`.
 - `broken`, `met`: this run's goals (piece keys). `best_goal`: the best hit on
   each goal of each stage, `"<stage>/<piece>"`, in N.
+- `surf_part`: only when the `HELLO` went out with an empty
+  `range.parts.surf_part` (§10.1), and only after Boop is loaded: the part of
+  each surface vertex, as in §10.1. The client uses it in place of the
+  `HELLO`'s. A `HELLO` after the load has it. Once a `HELLO` went out without
+  it, each later `SCENE.range` of that server carries it (about 1.5 kB).
 - A `SCENE` comes when the Range turns on or off, when a run starts or ends, and
   after each command of §10.3 that changes something.
 

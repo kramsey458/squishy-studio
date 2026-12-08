@@ -248,6 +248,27 @@ def test_reconnect_after_ready_sends_hello_and_burst() -> None:
     assert _types(again) == [MSG_HELLO, MSG_STATUS, MSG_SCENE, MSG_TOPOLOGY, MSG_VERTEX_ATTR]
 
 
+def test_range_parts_reach_a_client_that_connected_while_loading() -> None:
+    """The web preview connects before the backend has loaded Boop: its HELLO has no part map, so
+    the ready burst's SCENE carries it (the owner's fault of 2026-12-07: Boop never sat in the sling)."""
+    s = WebSession(REPO_ROOT)
+    first = s.connect()
+    hello = _payload(first[0])
+    assert hello["range"]["parts"]["surf_part"] == ""
+    emitted: list[bytes] = []
+    s.initialize(emit=emitted.append)
+    scene = _payload([f for f in emitted if unpack_header(f)[1] == MSG_SCENE][-1])
+    surf = scene["range"]["surf_part"]
+    n_surf = len(s.core.backend._asset.surf_vert_ids)
+    assert len(surf) == n_surf and set(surf) <= set("0123456")
+    # A client that connects after the load has it in HELLO; SCENE goes on carrying it (another
+    # client of the same server may still be without it)
+    s.disconnect()
+    again = s.connect()
+    assert _payload(again[0])["range"]["parts"]["surf_part"] == surf
+    assert _payload([f for f in again if unpack_header(f)[1] == MSG_SCENE][-1])["range"]["surf_part"] == surf
+
+
 def test_close_codes() -> None:
     s = WebSession(REPO_ROOT)
     s.connect()
@@ -297,6 +318,35 @@ def test_packed_round_trip() -> None:
     assert unpack_frames(s.connect_packed())[0] == s.connect()[0]
     blob, code = s.receive_packed(bytearray(_inp(1)))
     assert code == 0 and blob == b""
+
+
+def test_jsnull_tick_across_range_exit_and_reset() -> None:
+    """Pyodide maps JS null to JsNull (not None, raises TypeError on float())."""
+    class _JsNull:
+        def __bool__(self) -> bool:
+            return False
+
+    js_null = _JsNull()
+    s = WebSession(REPO_ROOT, seed=1)
+    s.connect()
+    s.initialize()
+    seq = 1
+    for cmd_payload in (
+        {"cmd": "range", "on": True},
+        {"cmd": "range", "on": False},
+        {"cmd": "range", "on": True},
+        {"cmd": "reset"},
+    ):
+        seq += 1
+        frames, code = s.receive(pack_command(CommandMsg(seq=seq, payload=cmd_payload)))
+        assert code is None, (cmd_payload, code)
+        for _ in range(3):
+            blob = s.tick_packed(js_null, js_null)  # type: ignore[arg-type]
+            assert isinstance(blob, bytes)
+            assert s.phase == "ready"
+            assert s.can_tick()
+    assert isinstance(s.tick(js_null, js_null), list)  # type: ignore[arg-type]
+    assert s.phase == "ready"
 
 
 # ---------------------------------------------------------------------------

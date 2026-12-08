@@ -404,6 +404,11 @@ class RangeWorld:
         self.room_max = np.asarray(room_max, dtype=np.float32).copy()
         self.open_x = float(self.room_max[0])
         self.on = False
+        # The part of each surface vertex as text (the client draws the gear and the warmth on it), and
+        # whether a HELLO went out without it: a client that connects before the backend has loaded
+        # Boop (the web preview always does) gets it in SCENE.range (docs/PROTOCOL.md 10.1)
+        self._surf_text: str | None = None
+        self._parts_late = False
         self.objects: dict[int, RangeObject] = {}  # the level's fans and bouncers, and test objects
         self._next_oid = 1
         self.hold = False
@@ -743,17 +748,19 @@ class RangeWorld:
         if vb is None or body.body_id != 0 or self._vpart is None or self._vmass64 is None:
             return
         self._v_before = None
+        ring = self._dv_ring
+        kick = self.pieces.kick_total() - self._kick_before
+        if not ring and not np.any(kick) and np.array_equal(vel, vb):
+            return
         m = self._vmass64
         n_p = len(rl.PARTS)
         dv = (vel - vb).astype(np.float64)
         j = np.empty((n_p, 3))
         for k in range(3):
             j[:, k] = np.bincount(self._vpart, weights=m * dv[:, k], minlength=n_p)
-        kick = self.pieces.kick_total() - self._kick_before
         if np.any(kick):
             j -= self._part_mass[:, None] * kick[None, :]
         t = self._t_sub
-        ring = self._dv_ring
         ring.append((t, j))
         while ring and ring[0][0] <= t - CRUSH_WINDOW_S:
             ring.popleft()
@@ -1706,7 +1713,9 @@ class RangeWorld:
                     "pay": dict(row["pay"]),
                 }
             )
-        surf = "".join(str(int(x)) for x in getattr(self, "surf_part", np.zeros(0, dtype=np.int64)))
+        surf = self.surf_part_text()
+        # Once late, always: another client may connect after the load before the first one has it
+        self._parts_late = self._parts_late or not surf
         return {
             "open_x": round(self.open_x, 4),
             "rig_gap_m": rl.RIG_GAP_M,
@@ -1751,6 +1760,15 @@ class RangeWorld:
             "fail_end_s": FAIL_END_S,
         }
 
+    def surf_part_text(self) -> str:
+        """The part of each surface vertex, one digit each, or "" before Boop's asset is bound."""
+        sp = getattr(self, "surf_part", None)
+        if sp is None:
+            return ""
+        if self._surf_text is None or len(self._surf_text) != len(sp):
+            self._surf_text = "".join(str(int(x)) for x in sp)
+        return self._surf_text
+
     def scene(self) -> dict[str, Any]:
         out: dict[str, Any] = {
             "on": self.on,
@@ -1775,6 +1793,10 @@ class RangeWorld:
             out["run"] = {"id": self.run.run_id, "launcher": self.run.launcher}
         if self.last_run is not None:
             out["last_run"] = self.last_run
+        if self._parts_late:
+            surf = self.surf_part_text()
+            if surf:
+                out["surf_part"] = surf  # HELLO.range.parts.surf_part was empty (an early connect)
         return out
 
     def set_room(self, room_min: np.ndarray, room_max: np.ndarray) -> None:
@@ -1841,6 +1863,8 @@ class RangeWorld:
         for slot in [s for s, p in tb._pins.items() if p.body_id == 0]:
             tb._pins.pop(slot, None)
         tb._healthy_ring.clear()
+        tb._tet_stuck.pop(0, None)
+        tb._heal_clock = 0.0
         tb._vattr_dirty = True
         tb._scene_dirty = True
         self.spread = 0.0
