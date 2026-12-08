@@ -61,29 +61,39 @@ def find_nondefault_params(out_path: Path) -> dict[str, object]:
     kit = dict(rf.VIADUCT_DEFAULT_KIT)
 
     def fpol(t: float, x: float, y: float, vx: float, vy: float, sup: bool, tb: float) -> bool:
-        if t < 0.35 or sup:
+        if x < 12.0 or sup:
             return False
         if x < 30.0:
-            return t >= 1.4
+            return x >= 22.0
         sec = rf.field_section_for_x(x)
         loc = x - (rf.FIELD_START_X_M + sec * rf.FIELD_SECTION_M)
         odd = sec % 2 == 1
         fan_x = 2.0 if odd else 0.0
-        targets = (25.5, 49.0, 66.0) if odd else (25.0, 47.5, 65.0)
+        targets = (26.5, 49.0, 66.0) if odd else (25.0, 48.5, 65.0)
         if (abs(loc - fan_x) <= 10.0 or loc >= 66.0) and y < 23.0:
             return True
         if y > 14.0 and vx < 16.0 and vy < 2.0:
             return False
         for tx in targets:
-            if -1.0 <= tx - loc <= 7.0 and y < 6.5 and vy < 1.5:
+            if -1.5 <= tx - loc <= 4.5 and y < 6.5 and vy < 1.5:
                 return False
         return not (vy > 3.5)
+
+    def delayed_fpol(delay_ticks: int):
+        q: list[bool] = [False] * max(0, delay_ticks)
+        def _p(t: float, x: float, y: float, vx: float, vy: float, sup: bool, tb: float) -> bool:
+            w = fpol(t, x, y, vx, vy, sup, tb)
+            if not q:
+                return w
+            q.append(w)
+            return q.pop(0)
+        return _p
 
     for preset, btn in ((2, "#btn-range-mat-rubber"), (0, "#btn-range-mat-jelly")):
         dr = DirectRunner(seed=7, preset=preset)
         v_pick = None
         for pull in (0.78, 0.80, 0.82, 0.75, 0.85):
-            for rd in (80.0, 84.0, 76.0, 88.0):
+            for rd in (84.0, 80.0, 76.0, 88.0):
                 r = dr.fly(
                     "viaduct",
                     "cannon",
@@ -100,16 +110,33 @@ def find_nondefault_params(out_path: Path) -> dict[str, object]:
             if v_pick:
                 break
         f_pick = None
-        best_fd = 0.0
-        for pull, ang in ((0.82, 26.0), (0.85, 26.0), (0.80, 26.0), (0.84, 24.0), (0.82, 28.0), (0.80, 28.0)):
-            r = dr.fly("field", "cannon", pull, ang, fpol, kit=kit, max_s=85.0)
-            print(f"  probe preset={preset} field p={pull:.2f} a={ang:.0f} -> {r['res']} d={r['d']:.1f} bnc={r['bounces']}", flush=True)
-            if r["res"] == "field" and r["d"] > best_fd:
-                best_fd = r["d"]
+        best_robust = 0.0
+        for pull, ang in (
+            (0.80, 26.0),
+            (0.80, 28.0),
+            (0.81, 24.0),
+            (0.82, 26.0),
+            (0.81, 26.0),
+            (0.79, 27.0),
+            (0.78, 26.0),
+            (0.78, 28.0),
+            (0.83, 25.0),
+            (0.77, 27.0),
+        ):
+            r0 = dr.fly("field", "cannon", pull, ang, fpol, kit=kit, max_s=80.0)
+            if r0["res"] != "field" or r0["d"] < 550.0:
+                print(f"  probe preset={preset} field p={pull:.2f} a={ang:.0f} -> {r0['res']} d0={r0['d']:.1f}", flush=True)
+                continue
+            r2 = dr.fly("field", "cannon", pull, ang, delayed_fpol(2), kit=kit, max_s=80.0)
+            r3 = dr.fly("field", "cannon", pull, ang, delayed_fpol(3), kit=kit, max_s=80.0)
+            rob = min(r0["d"], r2["d"], r3["d"]) if (r2["res"] == "field" and r3["res"] == "field") else 0.0
+            print(f"  probe preset={preset} field p={pull:.2f} a={ang:.0f} -> d0={r0['d']:.1f} d2={r2['d']:.1f} d3={r3['d']:.1f} rob={rob:.1f}", flush=True)
+            if rob > best_robust:
+                best_robust = rob
                 f_pick = (pull, ang)
-                if best_fd >= 560.0:
+                if best_robust >= 600.0:
                     break
-        if v_pick and f_pick and best_fd >= 520.0:
+        if v_pick and f_pick and best_robust >= 520.0:
             params = {
                 "preset": preset,
                 "matBtn": btn,
@@ -118,7 +145,7 @@ def find_nondefault_params(out_path: Path) -> dict[str, object]:
                 "viaductRelD": v_pick[2],
                 "fieldPull": f_pick[0],
                 "fieldAng": f_pick[1],
-                "probeFieldDistM": round(best_fd, 1),
+                "probeFieldRobustM": round(best_robust, 1),
             }
             out_path.write_text(json.dumps(params, indent=2) + "\n", encoding="utf-8")
             print("  SELECTED PARAMS:", json.dumps(params), flush=True)
@@ -140,6 +167,7 @@ def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     py = sys.executable
     gpu_only = "--gpu-only" in sys.argv
+    skip_proof2 = "--skip-proof2" in sys.argv
     summary: dict[str, int] = {}
 
     if not gpu_only:
@@ -156,23 +184,24 @@ def main() -> int:
         else:
             summary["compare_132"] = -1
 
-        summary["proof2"] = run_step(
-            "3. range_page_proof.py (Proof 2 + camera check, 720p & 1080p)",
-            [
-                py,
-                "tests/e2e/range_page_proof.py",
-                "--sizes",
-                "1280x720,1920x1080",
-                "--port",
-                str(free_port()),
-                "--out",
-                str(OUT / "proof2"),
-                "--json",
-                str(OUT / "proof2.json"),
-            ],
-            env=bridge_env(),
-            log_file=OUT / "proof2.log",
-        )
+        if not skip_proof2:
+            summary["proof2"] = run_step(
+                "3. range_page_proof.py (Proof 2 + camera check, 720p & 1080p)",
+                [
+                    py,
+                    "tests/e2e/range_page_proof.py",
+                    "--sizes",
+                    "1280x720,1920x1080",
+                    "--port",
+                    str(free_port()),
+                    "--out",
+                    str(OUT / "proof2"),
+                    "--json",
+                    str(OUT / "proof2.json"),
+                ],
+                env=bridge_env(),
+                log_file=OUT / "proof2.log",
+            )
 
     print("\n================ Non-default material parameter probe ================", flush=True)
     params_path = OUT / "mat_params.json"

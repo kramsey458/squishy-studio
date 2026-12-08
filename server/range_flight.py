@@ -47,7 +47,7 @@ GLIDE_STEER_OMEGA = 11.0  # rad/s, critically damped pitch/roll righting reflex
 GLIDE_STEER_COEFF = 0.26 * 0.45 * 0.35  # torque authority q * coeff
 
 # Long-range Sling tier (free-loadout long courses only; keeps paid 3-tier Sling untouched on S1-S6)
-SLING_LONG_MPS = 32.0
+SLING_LONG_MPS = 32.6
 SLING_LONG_STROKE_M = 1.02
 
 # Fast run-end thresholds on long courses (Viaduct & Open Field)
@@ -342,8 +342,8 @@ LONG_COURSES: dict[str, dict[str, Any]] = {
             seg("plank", (-1.6, 4.975), (0.6, 4.975), key="pier", mat="concrete", w=0.3, side=-1),
             seg("plank", (-0.5, 0.0), (-0.5, 4.95), key="pier_post", mat="concrete", w=0.8),
             # Mid-viaduct stone pier right past the 62m updraft fan: you must ride the fan over it!
-            seg("plank", (78.0, 0.0), (78.0, 16.2), key="mid_pier", mat="concrete", w=1.4),
-            seg("barrier", (120.0, 0.0), (120.0, 11.0), key="bricks", need_n=1900.0, mat="brick", slab_mass_kg=3.2),
+            seg("plank", (78.0, 0.0), (78.0, 17.5), key="mid_pier", mat="concrete", w=1.4),
+            seg("barrier", (120.0, 0.0), (120.0, 11.0), key="bricks", need_n=1800.0, mat="brick", slab_mass_kg=3.2),
             seg("plank", (120.0, 11.2), (120.0, 24.0), key="cap", mat="concrete", w=0.3),
             seg("plank", (136.0, 0.0), (136.0, 18.0), key="backstop", mat="concrete", w=0.4, side=-1),
         ],

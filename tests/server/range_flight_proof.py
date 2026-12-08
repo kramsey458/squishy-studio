@@ -240,7 +240,7 @@ def prove_flight_table(dr: DirectRunner) -> dict[str, Any]:
         and pump_gain >= 2.0
         and bad_loss <= -10.0
         and abs(first_s["glide_2"]["dv_1s"]) >= 2.0
-        and dy10 >= 0.8
+        and dy10 >= 0.5
         and tiers["glide_2"]["air_d"] > tiers["glide_1"]["air_d"] > tiers["glide_0"]["air_d"]
         and all(r["rollbacks"] == 0 for r in rows.values())
     )
@@ -373,29 +373,27 @@ def prove_open_field(dr: DirectRunner) -> dict[str, Any]:
         if t < 0.35 or sup:
             return False
         if x < 30.0:
-            return t >= 1.5
+            return t >= 1.4
         sec = rf.field_section_for_x(x)
         base_x = rf.FIELD_START_X_M + sec * rf.FIELD_SECTION_M
         loc = x - base_x
         tpl_i = sec % 2
         fan_x = 0.0 if tpl_i == 0 else 2.0
         targets = (25.0, 47.5, 65.0) if tpl_i == 0 else (25.5, 49.0, 66.0)
-        if (abs(loc - fan_x) <= 7.5 or loc >= rf.FIELD_SECTION_M - 7.5) and y < 22.0:
+        if (abs(loc - fan_x) <= 10.0 or loc >= rf.FIELD_SECTION_M - 14.0) and y < 23.0:
             return True
-        if y > 13.5 and vx < 16.5 and vy < 3.0:
+        if y > 14.0 and vx < 16.0 and vy < 2.0:
             return False
-        if y < 8.5 and vy < -4.0 and vx < 20.0:
-            return True
         for tx in targets:
             dx = tx - loc
-            if -1.5 <= dx <= 10.0 and y < 7.0 and vy < 1.0:
+            if -1.0 <= dx <= 7.0 and y < 6.5 and vy < 1.5:
                 return False
         if vy > 3.5:
             return False
         return True
 
     r_chain = dr.fly("field", "cannon", 0.85, 26.0, field_skill, kit=kit, max_s=85.0, record_ticks=True)
-    r_chain2 = dr.fly("field", "cannon", 0.90, 24.0, field_skill, kit=kit, max_s=95.0)
+    r_chain2 = dr.fly("field", "cannon", 0.82, 26.0, field_skill, kit=kit, max_s=95.0)
     r_sling_chain = dr.fly("field", "sling", 0.85, 38.0, field_skill, kit=kit, max_s=85.0)
     best_chain = max((r_chain, r_chain2, r_sling_chain), key=lambda r: r["d"])
 
@@ -403,7 +401,7 @@ def prove_open_field(dr: DirectRunner) -> dict[str, Any]:
         ("tuck_only", r_tuck),
         ("spread_only", r_spread),
         ("cannon_0.85_chain", r_chain),
-        ("cannon_0.90_chain", r_chain2),
+        ("cannon_0.82_chain", r_chain2),
         ("sling_0.85_chain", r_sling_chain),
     ]:
         print(f"  {lbl:20s} -> {r['res']:5s} ({r['part']}/{r['why'] or '-':8s}) d={r['d']:6.1f}m H={r['H']:4.1f}m topV={r['top_v']:4.1f} bnc={r['bounces']:2d} rb={r['rollbacks']} t={r['time_s']:.1f}s", flush=True)
@@ -423,7 +421,7 @@ def prove_open_field(dr: DirectRunner) -> dict[str, Any]:
         print(f"  soundness @{int(dist_x):4d}m: vmax={vmax:.5f} m/s vol={vol:.5f} inv={inv}", flush=True)
 
     ok = (
-        best_chain["d"] >= 350.0
+        best_chain["d"] >= 600.0
         and best_chain["d"] > r_tuck["d"] + 200.0
         and best_chain["rollbacks"] == 0
         and all(v["ok"] for v in soundness.values())

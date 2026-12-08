@@ -1619,6 +1619,6 @@ test("3D sling pouch, twin-post fork, depth bands, and cannon rig frames match c
   const c0 = cannonRigFrame(SEAT, 10, 0, 0.3);
   const c1 = cannonRigFrame(SEAT, 10, 1, 0.3);
   assert.ok(Math.abs(c0.plateX - (c0.seatR - CANNON_RIG.plate_off)) < 1e-9);
-  assert.ok(Math.abs(c1.plateX - (c1.plateX - 0.3)) < 1e-9);
+  assert.ok(Math.abs(c1.plateX - (c0.plateX - 0.3)) < 1e-9);
   assert.ok(c1.coilEnd > c1.coilStart);
 });

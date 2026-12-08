@@ -596,7 +596,7 @@ async function runFieldCapture(browser, port) {
   let flightText = null;
   const tStart = Date.now();
 
-  while (Date.now() - tStart < 72000) {
+  while (Date.now() - tStart < 85000) {
     const st = await page.evaluate(() => window.__squishyRange.getState());
     if (st.phase !== "flight") break;
     const now = Date.now();
@@ -612,20 +612,19 @@ async function runFieldCapture(browser, port) {
     prevT = now;
     if (d > maxDist) maxDist = d;
 
-    // Forgiving swoop-chain Space-hold policy on 80 m repeating sections starting at x=40
+    // Forgiving position-anchored swoop-chain Space-hold policy on 80 m repeating sections starting at x=40
     let wantHold = false;
-    const elapsed = (now - tStart) / 1000;
     const nearFloor = y < 0.75;
     let loc = 0;
-    if (elapsed >= 0.35 && !nearFloor) {
+    if (d >= 12.0 && !nearFloor) {
       if (d < 30) {
-        wantHold = elapsed >= 1.4;
+        wantHold = d >= 22.0;
       } else {
         const sec = Math.max(0, Math.floor((d - 40) / 80));
         loc = d - (40 + sec * 80);
         const odd = sec % 2 === 1;
         const fanX = odd ? 2 : 0;
-        const targets = odd ? [25.5, 49.0, 66.0] : [25.0, 47.5, 65.0];
+        const targets = odd ? [26.5, 49.0, 66.0] : [25.0, 48.5, 65.0];
         if ((Math.abs(loc - fanX) <= 10.0 || loc >= 66.0) && y < 23.0) {
           wantHold = true;
         } else if (y > 14.0 && vx < 16.0 && vy < 2.0) {
@@ -634,7 +633,7 @@ async function runFieldCapture(browser, port) {
           let diving = false;
           for (const tx of targets) {
             const dx = tx - loc;
-            if (dx >= -1.0 && dx <= 7.0 && y < 6.5 && vy < 1.5) diving = true;
+            if (dx >= -1.5 && dx <= 4.5 && y < 6.5 && vy < 1.5) diving = true;
           }
           if (diving) wantHold = false;
           else if (vy > 3.5) wantHold = false;
@@ -652,8 +651,8 @@ async function runFieldCapture(browser, port) {
     if (!flightText && d >= 60) {
       flightText = await page.evaluate(checkPlaySpaceText);
     }
-    // Take pad-chain still when low enough that the pads/kickers/cushions & lane show clearly in frame!
-    if (!stills.chain && d >= 95 && y >= 1.2 && y <= 5.8 && loc >= 18 && loc <= 70) {
+    // Take pad-chain still safely while climbing right off a pad/kicker/cushion so screenshot never interrupts descent!
+    if (!stills.chain && d >= 95 && y >= 1.8 && y <= 6.8 && vy > 0.5 && loc >= 18 && loc <= 72) {
       stills.chain = path.join(OUT_DIR, "field_01_pad_chain.png");
       await page.screenshot({ path: stills.chain });
     }
@@ -662,10 +661,11 @@ async function runFieldCapture(browser, port) {
       stills.far = path.join(OUT_DIR, "field_02_far_run.png");
       await page.screenshot({ path: stills.far });
     }
-    if (d >= 540 && y <= 8.5 && stills.far && !stills.far2) {
+    if (d >= 540 && y <= 9.0 && stills.far && !stills.far2) {
       await page.screenshot({ path: stills.far });
       stills.far2 = true;
     }
+    if (d >= 700 && stills.far) break;
     await sleep(18);
   }
   if (holding) {
