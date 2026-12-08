@@ -9,7 +9,11 @@
  * - Light through the body: the side away from the sun takes a deep, saturated tone of his own
  *   colour, strongest where he is thin (his limbs, his ears). The thickness comes from his rest
  *   mesh, measured one time on the client and held in a small 3D texture.
- * - A rim of sky light at a grazing angle, from above.
+ * - A rim of sky light at a grazing angle, from above, and a warm rim on the sun's side.
+ *
+ * Boop is the star and he is small in the play view (0.4 m of a 10 m frame). So his key light is a
+ * little stronger than the world's (``KEY``) and his rim is strong: his outline is the lightest
+ * line in the frame. ``BoopShade`` is the soft shade on what is under him.
  */
 
 import * as THREE from "../../vendor/three/three.module.min.js";
@@ -17,16 +21,19 @@ import { LOOK_U } from "./materials.js";
 
 /** The family: scene.js PRESET_STYLES gives the colour, this table the surface (0 Jelly, 1 Gummy, 2 Rubber, 3 Dough). */
 export const BOOP_FAMILY = Object.freeze({
-  0: { name: "gel", roughness: 0.1, clearcoat: 1.0, clearcoatRoughness: 0.06, env: 1.2, through: 1.0, rim: 0.5, wrap: 0.5 },
-  1: { name: "silicone", roughness: 0.4, clearcoat: 0.35, clearcoatRoughness: 0.42, env: 0.7, through: 0.65, rim: 0.42, wrap: 0.45 },
-  2: { name: "rubber", roughness: 0.62, clearcoat: 0.12, clearcoatRoughness: 0.5, env: 0.5, through: 0.3, rim: 0.34, wrap: 0.4 },
-  3: { name: "clay", roughness: 0.9, clearcoat: 0.03, clearcoatRoughness: 0.6, env: 0.25, through: 0.22, rim: 0.3, wrap: 0.45 },
+  0: { name: "gel", roughness: 0.1, clearcoat: 1.0, clearcoatRoughness: 0.06, env: 1.2, through: 1.0, rim: 0.85, wrap: 0.5 },
+  1: { name: "silicone", roughness: 0.4, clearcoat: 0.35, clearcoatRoughness: 0.42, env: 0.7, through: 0.65, rim: 0.75, wrap: 0.45 },
+  2: { name: "rubber", roughness: 0.62, clearcoat: 0.12, clearcoatRoughness: 0.5, env: 0.5, through: 0.3, rim: 0.65, wrap: 0.4 },
+  3: { name: "clay", roughness: 0.9, clearcoat: 0.03, clearcoatRoughness: 0.6, env: 0.25, through: 0.22, rim: 0.6, wrap: 0.45 },
 });
+
+const KEY = 1.22; // his share of the sun, against 1 for the world
+const RIM_SUN = 0.75; // the warm rim on the sun's side, as a share of the sky's rim
 
 // The wrap goes on the diffuse term only: the gloss keeps the true angle (materials.js has the reason)
 const WRAP_FROM = "reflectedLight.directDiffuse += irradiance * BRDF_Lambert( material.diffuseColor );";
 const WRAP_TO =
-  "reflectedLight.directDiffuse += ( saturate( ( dot( geometryNormal, directLight.direction ) + uBoopWrap ) / ( 1.0 + uBoopWrap ) ) * directLight.color ) * BRDF_Lambert( material.diffuseColor );";
+  "reflectedLight.directDiffuse += ( saturate( ( dot( geometryNormal, directLight.direction ) + uBoopWrap ) / ( 1.0 + uBoopWrap ) ) * directLight.color * uBoopKey ) * BRDF_Lambert( material.diffuseColor );";
 const IBL_FROM = "iblIrradiance += getIBLIrradiance( geometryNormal );";
 const IBL_TO = "iblIrradiance += getIBLIrradiance( geometryNormal ) * uBoopIbl;";
 
@@ -39,6 +46,8 @@ uniform float uBoopThrough;
 uniform float uBoopRim;
 uniform float uBoopIbl;
 uniform float uBoopSun;
+uniform float uBoopKey;
+uniform float uBoopRimSun;
 uniform highp sampler3D uBoopThin;
 uniform vec3 uBoopMin;
 uniform vec3 uBoopInv;`;
@@ -55,6 +64,9 @@ if (uBoopThrough > 0.0 || uBoopRim > 0.0) {
   float boopF = pow(1.0 - saturate(dot(geometryNormal, geometryViewDir)), 3.0);
   vec3 boopNw = inverseTransformDirection(geometryNormal, viewMatrix);
   totalEmissiveRadiance += uLookSkyCol * uBoopRim * boopF * (0.3 + 0.7 * saturate(boopNw.y * 0.5 + 0.5));
+  // The sun's side: a warm line of light along his outline
+  float boopF2 = pow(1.0 - saturate(dot(geometryNormal, geometryViewDir)), 2.2);
+  totalEmissiveRadiance += uLookSunCol * uBoopRim * uBoopRimSun * boopF2 * saturate(dot(geometryNormal, boopL) * 0.7 + 0.3);
 }`;
 
 /**
@@ -215,6 +227,8 @@ export class LookBoop {
       uBoopRim: { value: 0 },
       uBoopIbl: { value: 1 },
       uBoopSun: { value: 0 },
+      uBoopKey: { value: 1 },
+      uBoopRimSun: { value: 0 },
       uBoopThin: { value: thinTexture(null) },
       uBoopMin: { value: new THREE.Vector3(-0.3, 0, -0.3) },
       uBoopInv: { value: new THREE.Vector3(1.6, 1.6, 1.6) },
@@ -236,7 +250,7 @@ export class LookBoop {
     const before = mat.onBeforeCompile;
     const key = typeof mat.customProgramCacheKey === "function" ? mat.customProgramCacheKey.bind(mat) : () => "";
     const U = this.U;
-    mat.customProgramCacheKey = () => `${key()}|look_boop_v1`;
+    mat.customProgramCacheKey = () => `${key()}|look_boop_v2`;
     mat.onBeforeCompile = (shader, renderer) => {
       before?.call(mat, shader, renderer);
       for (const k of Object.keys(U)) shader.uniforms[k] = U[k];
@@ -270,6 +284,8 @@ export class LookBoop {
       U.uBoopThrough.value = 0;
       U.uBoopRim.value = 0;
       U.uBoopIbl.value = 1;
+      U.uBoopKey.value = 1;
+      U.uBoopRimSun.value = 0;
       for (const m of this._mats()) {
         if (m.envMap) {
           m.envMap = null;
@@ -321,6 +337,8 @@ export class LookBoop {
     U.uBoopRim.value = f.rim;
     U.uBoopIbl.value = 0.3;
     U.uBoopSun.value = this.sunPower;
+    U.uBoopKey.value = KEY;
+    U.uBoopRimSun.value = RIM_SUN;
     for (const m of mats) {
       m.roughness = f.roughness;
       m.clearcoat = f.clearcoat;
@@ -331,5 +349,75 @@ export class LookBoop {
         m.needsUpdate = true;
       }
     }
+  }
+}
+
+function shadeTexture() {
+  const c = document.createElement("canvas");
+  c.width = 64;
+  c.height = 64;
+  const g = c.getContext("2d");
+  const grd = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  grd.addColorStop(0, "rgba(255,255,255,1)");
+  grd.addColorStop(0.35, "rgba(255,255,255,0.62)");
+  grd.addColorStop(0.7, "rgba(255,255,255,0.18)");
+  grd.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+
+const SHADE = Object.freeze({ nearA: 0.5, fadeM: 2.6, r0: 0.3, r1: 0.62, depth: 0.74 });
+
+/** How dark and how wide the shade is for a body ``h`` metres over what is under it: {a, r}. */
+export function shadeFor(h) {
+  const u = Math.max(0, Math.min(1, (Number(h) || 0) / SHADE.fadeM));
+  return { a: SHADE.nearA * (1 - u) * (1 - u), r: SHADE.r0 + (SHADE.r1 - SHADE.r0) * u };
+}
+
+/**
+ * The top of what is under the point (x, y): the highest of ``tops`` ([{x0, x1, y}]) that spans x
+ * and is not over y, or ``floorY``.
+ */
+export function supportUnder(tops, x, y, floorY) {
+  let best = floorY;
+  for (const t of tops || []) {
+    if (x < t.x0 - 0.05 || x > t.x1 + 0.05) continue;
+    if (t.y <= y + 0.12 && t.y > best) best = t.y;
+  }
+  return best;
+}
+
+/**
+ * The soft shade under Boop: a dark pool on the floor, the ledge or the pad under him. It is at
+ * its darkest where he touches and goes as he rises (the sun's own shadow of him is the hard one).
+ * It ties him to the ground, which a figure of 75 pixels needs.
+ */
+export class BoopShade {
+  constructor() {
+    const mat = new THREE.MeshBasicMaterial({ map: shadeTexture(), color: 0x0d1424, transparent: true, opacity: 0, depthWrite: false, toneMapped: false });
+    mat.polygonOffset = true;
+    mat.polygonOffsetFactor = -3;
+    mat.polygonOffsetUnits = -3;
+    const geo = new THREE.PlaneGeometry(2, 2);
+    geo.rotateX(-Math.PI / 2);
+    this.mesh = new THREE.Mesh(geo, mat);
+    this.mesh.name = "look-boop-shade";
+    this.mesh.renderOrder = 2;
+    this.mesh.visible = false;
+  }
+
+  /** Boop's drawn middle x, his lowest point ``yMin``, the tops under the lane, the floor. */
+  update(x, yMin, tops, floorY) {
+    if (!Number.isFinite(x) || !Number.isFinite(yMin)) {
+      this.mesh.visible = false;
+      return;
+    }
+    const top = supportUnder(tops, x, yMin, floorY);
+    const { a, r } = shadeFor(yMin - top);
+    this.mesh.visible = a > 0.01;
+    this.mesh.material.opacity = a;
+    this.mesh.position.set(x, top + 0.008, 0);
+    this.mesh.scale.set(r, 1, SHADE.depth);
   }
 }
