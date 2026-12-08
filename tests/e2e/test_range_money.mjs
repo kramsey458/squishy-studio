@@ -21,8 +21,12 @@ test("money and force read as plain words", () => {
   assert.equal(formatMoney(42), "$0.42");
   assert.equal(formatMoney(123400), "$1,234");
   assert.equal(formatMoney(1_250_000), "$13k");
-  assert.equal(formatMoney(-5), "$0.00");
-  assert.equal(formatMoney(Number.NaN), "$0.00");
+  assert.equal(formatMoney(-5), "$0");
+  assert.equal(formatMoney(Number.NaN), "$0");
+  // A whole amount has no cents: one form on the bar, the card and in the Shop
+  assert.equal(formatMoney(6500), "$65");
+  assert.equal(formatMoney(1240), "$12.40");
+  assert.equal(formatMoney(95000), "$950");
   assert.equal(formatForce(840), "840 N");
   assert.equal(formatForce(3400), "3.4 kN");
   assert.equal(formatForce(1.2e6), "1.2 MN");
@@ -92,7 +96,7 @@ test("the side log merges acts of one group close together, and keeps the others
   addToLog(log, { cents: 500, word: "Wall 2" }, 1300);
   addToLog(log, { cents: 500, word: "Wall 3" }, 1400);
   assert.equal(log.length, 3);
-  assert.equal(logLineText(log[0]), "+$5.00 · Wall 3");
+  assert.equal(logLineText(log[0]), "+$5 · Wall 3");
   addToLog(log, { cents: 50, group: "hit", forceN: 900, word: "Hit" }, 1400 + LOG.mergeMs + 1);
   assert.equal(log.length, 4);
   assert.equal(logLineText(log[0]), "+$0.50 · 900 N · Hit");
