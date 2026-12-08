@@ -466,13 +466,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   /** Each gear row's tier, from the server (SCENE.range.kit.tiers: one home for the tier values). */
   function gearLevels() {
     const t = s.kit?.tiers || {};
-    const tier = (v) => Math.max(0, Math.min(2, Math.round(Number(v) || 0)));
+    const tier = (v) => Math.max(0, Math.min(3, Math.round(Number(v) || 0)));
     return { helmet: tier(t.helmet), kneepads: tier(t.kneepads), chestpad: tier(t.chestpad) };
   }
-  /** Each launcher's tier marks (0 to 2) from the server's tiers (the cannon's first tier is its level 1). */
+  /** Each launcher's tier marks (0 to 3) from the server's tiers (the cannon's first tier is its level 1). */
   function launcherLevels() {
     const t = s.kit?.tiers || {};
-    const marks = (v) => Math.max(0, Math.min(2, Math.round(Number(v) || 0)));
+    const marks = (v) => Math.max(0, Math.min(3, Math.round(Number(v) || 0)));
     const slingLv = Math.max(0, Math.min(3, Math.round(Number(s.kit?.sling_level ?? t.sling) || 0)));
     return { sling: slingLv, cannon: marks((Number(t.cannon) || 0) - 1) };
   }

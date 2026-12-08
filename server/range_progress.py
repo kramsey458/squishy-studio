@@ -52,28 +52,28 @@ KIT: dict[str, dict[str, Any]] = {
     },
     "cannon": {
         "name": "Spring Cannon", "unit": "m/s", "boost": "range_cannon_mps", "kind": "launcher",
-        "tiers": ((0.0, 0.0), (18.0, None), (26.0, 110.0), (34.0, 360.0)),
-        "tier_names": ("", "Spring Cannon", "Heavy Coil", "Super Coil"),
+        "tiers": ((0.0, 0.0), (18.0, None), (26.0, 110.0), (34.0, 360.0), (37.0, 520.0)),
+        "tier_names": ("", "Spring Cannon", "Heavy Coil", "Super Coil", "Comet Coil"),
         "text": "A short hard stroke, head first and flat: fast, and hard on the hips.",
     },
     "helmet": {
         "dream": 3,
         "name": "Helmet", "unit": "x", "boost": "range_gear_head", "kind": "gear", "parts": ("head",),
-        "tiers": ((1.0, 0.0), (1.6, 12.0), (2.4, 240.0), (3.2, 1000.0)),
+        "tiers": ((1.0, 0.0), (1.6, 12.0), (2.4, 240.0), (3.2, 850.0)),
         "tier_names": ("", "Hard Hat", "Crash Helmet", "Dome Helmet"),
         "text": "The head takes a harder hit.",
     },
     "kneepads": {
         "dream": 3,
         "name": "Kneepads", "unit": "x", "boost": "range_gear_legs", "kind": "gear", "parts": ("leg_l", "leg_r"),
-        "tiers": ((1.0, 0.0), (1.45, 60.0), (2.1, 280.0), (2.8, 1050.0)),
+        "tiers": ((1.0, 0.0), (1.45, 60.0), (2.1, 280.0), (2.8, 900.0)),
         "tier_names": ("", "Foam Pads", "Spring Guards", "Piston Guards"),
         "text": "The legs take a harder landing and a harder stretch.",
     },
     "chestpad": {
         "dream": 3,
         "name": "Chest Pad", "unit": "x", "boost": "range_gear_body", "kind": "gear", "parts": ("torso", "pelvis"),
-        "tiers": ((1.0, 0.0), (1.43, 120.0), (2.4, 330.0), (3.2, 1100.0)),
+        "tiers": ((1.0, 0.0), (1.43, 120.0), (2.4, 330.0), (3.2, 950.0)),
         "tier_names": ("", "Puffy Vest", "Stunt Armor", "Shell Armor"),
         "text": "The chest takes a harder hit and a harder launch.",
     },
@@ -82,18 +82,22 @@ KIT: dict[str, dict[str, Any]] = {
     # keep the flight that their windows were measured with (server/range_world.py set_kit).
     "glide": {
         "name": "Glide Suit", "unit": "", "boost": "range_glide", "kind": "flight",
-        "tiers": ((0.0, 0.0), (1.0, 340.0), (2.0, 760.0)),
+        "tiers": ((0.0, 0.0), (1.0, 340.0), (2.0, 480.0), (3.0, 620.0)),
         "tier_names": tuple(str(g["name"]) for g in rf.GLIDE_TIERS),
         "text": "Hold in flight to spread: wings carry him far on the Brick Viaduct and the Open Field.",
         "lines": (
             "Arms and legs only: a short glide.",
             "Paper wings: twice the wing. He glides about twice as far.",
             "A full wing: three times the wing. Long swoops, and climbs on each fan.",
+            "A long thin wing. It holds its height the longest: about a quarter more glide.",
         ),
     },
 }
-# "dream": the tier of a row that is a dream item. A dream item is a far goal: 6 to 8 runs of
-# saving at the end of the track. Each other tier takes 5 runs or less (tests/server/test_range_economy.py).
+# "dream": the first tier of a row that is a dream item (each tier above it is one too). A dream
+# item is a far goal: 6 to 8 runs of saving at the end of the track. The Comet Coil and the Comet
+# Wing (2026-12-08) are the top of the launch and of the glide: the kit for the far end of the
+# Open Field. The body gear stops at its third tier: that tier takes the hardest launch that the
+# body can take (docs/worklog/prog.md, part 3), so a fourth would show nothing in the next run. Each other tier takes 5 runs or less (tests/server/test_range_economy.py).
 # Boosts that no row sets yet stay at these values (a later row: elbow pads, range_gear_arms).
 FIXED_BOOSTS: dict[str, float] = {"range_gear_arms": 1.0}
 # The clear of this stage (1-based) gives the Spring Cannon's first tier.
@@ -656,6 +660,7 @@ class RangeProgress:
                             "free_at": FREE_CANNON_AT if key == "cannon" and i == 1 else None,
                             # The tier's own plain line, when the row gives one (else the page writes it)
                             "line": str(row["lines"][i]) if i < len(row.get("lines", ())) else "",
+                            "dream": 0 < int(row.get("dream", 0)) <= i,  # a far goal (the shop marks it)
                         }
                         for i, (v, p) in enumerate(row["tiers"])
                     ],

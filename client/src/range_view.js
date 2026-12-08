@@ -81,8 +81,10 @@ const MAT_COL = Object.freeze({
   foam: 0xf3b3c9,
   rubber: 0x2f3542,
 });
-const TIER_COL = [0x000000, 0xf59e0b, 0x2f6fd6]; // tier 2 a clear blue: dark gear hid Boop
-const LAUNCHER_TIER_COL = [0xdc2626, 0xf59e0b, 0x2f6fd6]; // the band: red, then amber, then blue
+// Each tier has its own colour on Boop, so that a buy shows on the next run: amber, a clear blue
+// (dark gear hid Boop), then steel.
+const TIER_COL = [0x000000, 0xf59e0b, 0x2f6fd6, 0xdfe6ee];
+const LAUNCHER_TIER_COL = [0xdc2626, 0xf59e0b, 0x2f6fd6, 0xdfe6ee, 0x7c3aed]; // the band: red, amber, blue, steel, violet
 const GHOST_COL = Object.freeze({ soft: 0x8b93a1, hurt: 0xdc2626, clear: 0x16a34a });
 // The live aim: one white arrow with a dark rim (AIM_ARROW); the ghost of the last pull: small plain
 // dots in its result's colour, faint, and hidden while a live drag shows the arrow
@@ -1342,18 +1344,19 @@ export class RangeView {
     this.setLauncher("sling");
   }
 
-  /** Each launcher's tier (0, 1, 2): the band's colour and the marks on the stem and the barrel. */
+  /** Each launcher's tier (0 and up): the band's colour and the marks on the stem and the barrel. */
   setLauncherTiers(tiers) {
     const t = { sling: 0, cannon: 0, ...(tiers || {}) };
     this.launcherTier = t;
-    const col = LAUNCHER_TIER_COL[Math.max(0, Math.min(2, t.sling))];
+    const col = LAUNCHER_TIER_COL[Math.max(0, Math.min(LAUNCHER_TIER_COL.length - 1, t.sling))];
     this._bandCol = col;
     this.band.material.color.setHex(col);
     this.slingMarks.forEach((m, i) => {
       m.visible = t.sling > i;
       m.material.color.setHex(col);
     });
-    const ccol = LAUNCHER_TIER_COL[Math.max(0, Math.min(2, t.cannon))];
+    // The cannon's marks count from its second tier: amber, blue, and violet for the Comet Coil
+    const ccol = t.cannon >= 3 ? LAUNCHER_TIER_COL[4] : LAUNCHER_TIER_COL[Math.max(0, Math.min(2, t.cannon))];
     this.cannonRim.material.color.setHex(t.cannon > 0 ? ccol : 0xf59e0b);
     this.cannonMarks.forEach((m, i) => {
       m.visible = t.cannon > i;
@@ -1946,10 +1949,10 @@ export class RangeView {
     }
   }
 
-  /** The gear levels {helmet, kneepads, chestpad} (0 none, 1, 2): shown on Boop at the next launch. */
+  /** The gear levels {helmet, kneepads, chestpad} (0 none, 1 and up): shown on Boop at the next launch. */
   setGear(levels) {
     this.gearLv = { helmet: 0, kneepads: 0, chestpad: 0, ...(levels || {}) };
-    const col = (lv) => TIER_COL[Math.max(0, Math.min(2, lv))];
+    const col = (lv) => TIER_COL[Math.max(0, Math.min(TIER_COL.length - 1, lv))];
     this.helmet.visible = this.gearLv.helmet > 0;
     this.helmet.material.color.setHex(col(this.gearLv.helmet));
     this.helmetStripe.material.color.setHex(this.gearLv.helmet >= 2 ? 0xf59e0b : 0xffffff);

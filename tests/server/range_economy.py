@@ -57,11 +57,14 @@ STUCK = 3  # failed tries in a row before he flies the Field for money
 RUNS_MAX = 400
 
 # A flight on the Open Field for each kit: (cannon tier, wings tier) -> (distance m, airtime s).
-# Each row is the mean of three whole flights of the real sim, 2026-12-08
-# (tests/server/measure_field_kits.py: the casual policy at pulls 0.70 and 0.85, and the skilled
-# policy at 0.85). The distances of the three are in the comment. The Field's chain of fans and
-# pads makes one flight differ much from the next, so the model uses the mean. A full pull of the
-# cannon (1.00) knocks him out at the launch with each of these kits: the model does not pull so far.
+# The rows up to the Super Coil with Paper Wings are the mean of three whole flights of the real
+# sim, 2026-12-08 (tests/server/measure_field_kits.py: the casual policy at pulls 0.70 and 0.85,
+# and the skilled policy at 0.85). The distances of the three are in the comment. The Field's chain
+# of fans and pads makes one flight differ much from the next, so the model uses the mean.
+# The rows of the top kits (part 3) are the mean of 10 whole flights of the casual policy, at
+# pulls from 0.60 to 1.00, with the third gear tiers (docs/worklog/prog.md, part 3). They replace
+# the row of the Super Coil with the Stunt Glider, which was 897 m from three flights: the larger
+# sample gives 464 m.
 FIELD: dict[tuple[int, int], tuple[float, float]] = {
     (0, 0): (36.0, 4.0),  # no cannon: the Sling (36, 35)
     (1, 0): (68.0, 6.5),  # 29, 88, 88
@@ -72,7 +75,16 @@ FIELD: dict[tuple[int, int], tuple[float, float]] = {
     (2, 2): (497.0, 48.0),  # 341, 740, 410
     (3, 0): (256.0, 21.0),  # 246, 246, 276
     (3, 1): (409.0, 34.0),  # 322, 339, 567
-    (3, 2): (897.0, 88.0),  # 594, 887, 1210
+    (3, 2): (464.0, 47.0),  # 10 flights: 181 to 900, median 433
+    (3, 3): (479.0, 47.0),  # 10 flights: 201 to 821, median 501
+    (4, 2): (660.0, 74.0),  # 10 flights: 278 to 1139, median 664
+    (4, 3): (753.0, 76.0),  # 10 flights: 272 to 1216, median 661
+    # No flights of these kits (a player who buys in the card's order does not own them): the
+    # row of the kit under them
+    (1, 3): (199.0, 23.0),
+    (2, 3): (497.0, 48.0),
+    (4, 0): (256.0, 21.0),
+    (4, 1): (409.0, 34.0),
 }
 # The Viaduct's wall: under this kit he does not reach it (measure_field_kits.py --course viaduct)
 VIADUCT_REACH = {"cannon": 2, "glide": 1}

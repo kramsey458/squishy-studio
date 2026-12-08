@@ -683,7 +683,7 @@ export class RangeFlightView {
       const backOff = 0.09;
       this.wingsGroup.position.set(tx - Math.sin(pitch) * backOff, ty + Math.cos(pitch) * backOff, tz);
       this.wingsGroup.rotation.set(0, 0, pitch);
-      const sc = glideTier >= 2 ? 1.15 : 0.85;
+      const sc = glideTier >= 3 ? 1.38 : glideTier >= 2 ? 1.15 : 0.85;
       const openSpan = sc * (0.28 + 0.85 * this._wingDeploy);
       const openChord = sc * (0.72 + 0.36 * this._wingDeploy);
       this.wingL.scale.set(openChord, 1, openSpan);
@@ -693,8 +693,9 @@ export class RangeFlightView {
       const dihedral = 0.22 + 0.24 * this._wingDeploy;
       this.wingL.rotation.set(-dihedral, -(1 - this._wingDeploy) * 0.85, 0);
       this.wingR.rotation.set(dihedral, (1 - this._wingDeploy) * 0.85, 0);
-      this.wingMat.color.setHex(glideTier >= 2 ? 0x38bdf8 : 0xf5e6c8);
-      this.wingTrimMat.color.setHex(glideTier >= 2 ? 0xd9431f : 0xf59e0b);
+      this.wingTier = glideTier; // the look reads it (range_look/flight.js)
+      this.wingMat.color.setHex(glideTier >= 3 ? 0x8b5cf6 : glideTier >= 2 ? 0x38bdf8 : 0xf5e6c8);
+      this.wingTrimMat.color.setHex(glideTier >= 3 ? 0xfacc15 : glideTier >= 2 ? 0xd9431f : 0xf59e0b);
     }
 
     // 5. 3-band slipstream air streaks around Boop (pure world speed feel, zero camera motion)

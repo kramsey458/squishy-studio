@@ -1120,7 +1120,8 @@ entries. `last_run.goals[].need_n` is the need of that run.
   `wear_min`: the lowest tier he can wear (a launcher's first real tier, gear's
   0: none). `tiers`: the whole ladder for the shop, each tier's name, value and
   price (null: tier 0, or not for sale; `free_at`: the stage whose clear gives
-  it).
+  it). `line`: the tier's own plain line, when the row has one. `dream`: true
+  for a dream item (a far goal; the shop's shelf marks it).
 - `levels`: the stages, their clears and pay. `walls_broken`: the stages
   cleared in order from the first.
 - `next`: the run card's two buys. The buy that answers the last failure comes

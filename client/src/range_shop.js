@@ -16,9 +16,14 @@
  * The screen's look (2026-12-08) is the Range's family (client/src/range_look/ui_css.js): an ink head
  * with the bar's money pill, chalk paper, and one picture for each tier of each item, drawn in code
  * (client/src/range_look/ui_icons.js itemArt). A rail at the left names the classes and jumps to
- * one, so the screen still works with many more items. Each tier's row says its state with a shape
- * as well as a colour: worn (a green tick), owned (a "Wear" button), can buy (a gold button), not
- * the money yet (a faint button, what is missing and a bar of how far he is), locked (a lock).
+ * one, so the screen still works with many more items.
+ *
+ * Shelves (2026-12-08, the progression brief): each item is one shelf with three places. "Yours":
+ * the tier that he has on. "Next": the next tier with its picture, what the next run shows, and
+ * its price on the button (gold when the wallet holds it; else what is missing and a bar of how
+ * far he is). "Later": the tier after it as a dark outline. The player sees one step to take and
+ * one step to want, not a list of all tiers. An owned tier that he does not wear is a small
+ * button under "Yours" (gear's "None" takes it off). shopModel gives the places (``item.shelf``).
  */
 
 import { buyLine, dollars } from "./range_logic.js";
@@ -55,6 +60,16 @@ export const SHOP = Object.freeze({
     offerOk: "You can buy it",
     offerShort: "{price} more to go",
     allBought: "All the kit is yours",
+    // The shelf's three places
+    yours: "Yours",
+    next: "Next",
+    later: "Later",
+    nothing: Object.freeze({ gear: "Nothing on", launcher: "Not yours yet", flight: "No wings" }),
+    top: "Top tier",
+    topLine: "The best there is.",
+    dream: "Dream item",
+    wearAlso: "Also yours:",
+    takeOff: "Take off",
   }),
 });
 
@@ -82,6 +97,8 @@ export function tierLine(row, tier, prev) {
  * tiers}. A tier: {level, name, line, price, state, short, after}; its state is "on" (worn or fitted),
  * "owned" (put it on), "buy", "short" (not the money yet), "free" (it comes with a clear) or "later"
  * (after the tier before it). Gear's "None" (take it off) shows only when he has a tier of it.
+ * ``item.shelf``: {own (the tier on, or null), next (the one step to take: a buy, a free tier, or a
+ * locked one; null at the top), later (the tier after it, or null), others (owned, not on), top}.
  */
 export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "room", moneyCents = 0, freeKit = false, kit = null, glide = 0 }) {
   const money = Math.max(0, Math.round(Number(moneyCents) || 0));
@@ -137,12 +154,26 @@ export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "r
         price,
         state,
         freeAt: t.free_at ?? null,
+        dream: Boolean(t.dream),
         short: state === "short" ? cents(price) - money : 0,
         after: state === "later" && prev && !shut ? prev.name : "",
       });
     }
     const free = out.find((t) => t.state === "free");
     const locked = (isLauncher && !have) || shut;
+    // The shelf: what he has on, the one step to take, the one step to want (a dark outline)
+    const own = out.find((t) => t.state === "on") || null;
+    const step =
+      out.find((t) => t.state === "buy" || t.state === "short" || t.state === "free") ||
+      out.find((t) => t.state === "later" && t.level > (have ? owned : -1)) ||
+      null;
+    const shelf = {
+      own,
+      next: step,
+      later: step ? out.find((t) => t.level === step.level + 1) || null : null,
+      others: out.filter((t) => t.state === "owned"),
+      top: !step,
+    };
     const inUse = isLauncher && have && row.key === launcher;
     const pickOpen = freeKit || stageNo >= pickFrom;
     let useNote = "";
@@ -162,6 +193,7 @@ export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "r
       canUse: isLauncher && have && !inUse && pickOpen && phase === "room",
       useNote,
       tiers: out,
+      shelf,
     };
   };
   const classes = SHOP.classes.map((c) => {
@@ -210,18 +242,7 @@ const CSS = `
 .rg-rail i[hidden],.rg-shopbtn i[hidden]{display:none}
 .rg-shop-body{flex:1;min-width:0;overflow:auto;padding:2px 20px 22px;scroll-behavior:smooth}
 .rg-shop-class h3{margin:18px 2px 10px;font:800 12px/1.2 var(--rg-font);letter-spacing:.09em;text-transform:uppercase;color:var(--rg-dim)}
-.rg-shop-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:14px;align-items:start}
 .rg-shop-empty{padding:14px 16px;border-radius:14px;border:1.5px dashed rgba(43,33,28,0.24);color:var(--rg-dim)}
-.rg-item{border-radius:18px;background:#fffaf0;border:1px solid var(--rg-line);padding:12px;display:flex;flex-direction:column;gap:10px;
-  box-shadow:0 1px 0 rgba(43,33,28,0.08);transition:box-shadow .2s ease,border-color .2s ease}
-.rg-item.focus{border-color:var(--rg-gold2);box-shadow:0 0 0 3px rgba(246,185,59,0.45)}
-.rg-item.locked{background:var(--rg-paper)}
-.rg-item-head{display:grid;grid-template-columns:78px 1fr;gap:12px;align-items:center}
-.rg-plate{width:78px;height:78px;border-radius:16px;background:radial-gradient(circle at 50% 38%,#fff8e6 0,var(--rg-paper2) 78%);border:1px solid var(--rg-line);
-  display:flex;align-items:center;justify-content:center}
-.rg-art{display:block;width:100%;height:100%}
-.rg-plate .rg-art{width:86%;height:86%}
-.rg-item.locked .rg-plate .rg-art,.rg-tier.later .rg-tier-art .rg-art{filter:grayscale(0.85);opacity:0.5}
 .rg-item-title{display:flex;align-items:center;gap:8px;margin:0 0 3px}
 .rg-item-title b{font:800 17px/1.2 var(--rg-font);flex:1;min-width:0}
 .rg-badge{display:inline-flex;align-items:center;gap:5px;font:700 12px/1 var(--rg-font);padding:5px 9px;border-radius:999px;background:var(--rg-paper2);color:var(--rg-dim);white-space:nowrap}
@@ -229,28 +250,8 @@ const CSS = `
 .rg-badge.use{background:var(--rg-ink);color:var(--rg-chalk)}
 .rg-badge.lock{background:var(--rg-paper3);color:var(--rg-ink)}
 .rg-item-title .rg-btn{min-height:30px;padding:0 12px;font-size:13px}
-.rg-item p{margin:0;color:var(--rg-dim);font-size:13px}
-.rg-item p.why{color:var(--rg-ink);font-weight:700;display:flex;align-items:center;gap:6px;padding:7px 10px;border-radius:10px;background:var(--rg-paper2)}
-.rg-item p.why .rg-ic{width:14px;height:14px}
-.rg-tiers{display:flex;flex-direction:column;gap:5px}
-.rg-tier{position:relative;display:grid;grid-template-columns:40px 1fr auto;align-items:center;gap:10px;padding:6px 10px 6px 6px;border-radius:13px;background:var(--rg-paper);overflow:hidden}
 .rg-tier-art{width:40px;height:40px;border-radius:10px;background:var(--rg-paper2);display:flex;align-items:center;justify-content:center}
 .rg-tier-art .rg-art{width:90%;height:90%}
-.rg-tier.on{background:rgba(63,157,98,0.15);box-shadow:inset 0 0 0 1.5px var(--rg-go)}
-.rg-tier.on .rg-tier-art{background:#fffaf0}
-.rg-tier.later .rg-tier-text{opacity:0.62}
-.rg-tier-text{min-width:0}
-.rg-tier-text b{display:block;font:700 14px/1.25 var(--rg-font)}
-.rg-tier-text small{display:block;color:var(--rg-dim);font-size:12px;line-height:1.3}
-.rg-tier .act{flex:0 0 auto;min-width:84px;display:flex;flex-direction:column;align-items:flex-end;gap:3px;font:700 13px/1.2 var(--rg-font);white-space:nowrap;font-variant-numeric:tabular-nums}
-.rg-tier .act .rg-btn{min-height:32px;padding:0 12px;font-size:13px;border-radius:10px}
-.rg-tier .act .rg-btn.primary::before{content:"";width:13px;height:13px;border-radius:50%;background:#ffe7a3;box-shadow:inset 0 0 0 2px var(--rg-gold2)}
-.rg-tier .act .rg-btn:disabled{opacity:1;background:var(--rg-paper2);border-color:transparent;color:var(--rg-dim)}
-.rg-tier .act small{font:700 11.5px/1 var(--rg-font);color:var(--rg-dim)}
-.rg-tier .act.on{flex-direction:row;align-items:center;gap:5px;color:var(--rg-go2)}
-.rg-tier .act.on .rg-ic{width:16px;height:16px}
-.rg-tier .act.muted{flex-direction:row;align-items:center;gap:5px;color:var(--rg-dim);font-weight:700}
-.rg-tier .act.muted .rg-ic{width:13px;height:13px}
 .rg-tier-bar{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(43,33,28,0.08)}
 .rg-tier-bar i{display:block;height:100%;background:var(--rg-gold);border-radius:0 2px 2px 0}
 .rg-shopoffer{display:flex;align-items:center;justify-content:flex-start;gap:10px;width:100%;margin:0 0 10px;min-height:54px;text-align:left;border-radius:13px;padding:6px 12px 6px 6px;
@@ -266,19 +267,62 @@ const CSS = `
 .rg-shopoffer i{display:none}
 .rg-shopoffer.ok i{display:block}
 .rg-shopoffer em{font-style:normal;display:flex;color:var(--rg-dim)}
+.rg-art{display:block;width:100%;height:100%}
+.rg-shelves{display:flex;flex-direction:column;gap:12px}
+.rg-shelf{display:grid;grid-template-columns:minmax(190px,0.82fr) 3fr;gap:14px;align-items:stretch;padding:12px 12px 0;border-radius:18px;background:#fffaf0;
+  border:1px solid var(--rg-line);box-shadow:0 1px 0 rgba(43,33,28,0.08);transition:box-shadow .2s ease,border-color .2s ease}
+.rg-shelf.focus{border-color:var(--rg-gold2);box-shadow:0 0 0 3px rgba(246,185,59,0.45)}
+.rg-shelf.locked{background:var(--rg-paper)}
+.rg-shelf-head{display:flex;flex-direction:column;gap:6px;padding:4px 0 14px 4px;min-width:0}
+.rg-shelf-head p{margin:0;color:var(--rg-dim);font-size:13px}
+.rg-shelf-head p.why{color:var(--rg-ink);font-weight:700;display:flex;align-items:center;gap:6px;padding:7px 10px;border-radius:10px;background:var(--rg-paper2)}
+.rg-shelf-head p.why .rg-ic{width:14px;height:14px;flex:0 0 auto}
+.rg-shelf-head .rg-item-title{flex-wrap:wrap}
+/* The three places stand on a plank */
+.rg-slots{display:grid;grid-template-columns:1fr 1.3fr 0.52fr;gap:10px;align-items:stretch;padding:0 4px 10px;
+  border-bottom:7px solid #9a6a3c;border-radius:0 0 6px 6px;box-shadow:0 3px 0 rgba(43,33,28,0.22)}
+.rg-slot{position:relative;display:grid;grid-template-columns:64px 1fr;grid-template-rows:auto 1fr;column-gap:10px;row-gap:4px;align-items:center;align-content:start;
+  padding:8px 10px 9px 8px;border-radius:13px;background:var(--rg-paper);min-width:0;overflow:hidden}
+.rg-slot>em{grid-column:1 / -1;font:800 10.5px/1 var(--rg-font);letter-spacing:.1em;text-transform:uppercase;font-style:normal;color:var(--rg-dim)}
+.rg-slot .rg-slot-art{width:64px;height:64px;border-radius:13px;background:radial-gradient(circle at 50% 38%,#fff8e6 0,var(--rg-paper2) 78%);
+  border:1px solid var(--rg-line);display:flex;align-items:center;justify-content:center}
+.rg-slot .rg-slot-art .rg-art{width:88%;height:88%}
+.rg-slot-text{min-width:0;display:flex;flex-direction:column;gap:2px}
+.rg-slot-text b{font:800 14.5px/1.2 var(--rg-font)}
+.rg-slot-text small{color:var(--rg-dim);font-size:12px;line-height:1.3}
+.rg-slot-text .state{display:inline-flex;align-items:center;gap:5px;font:700 12.5px/1.2 var(--rg-font);color:var(--rg-go2)}
+.rg-slot-text .state .rg-ic{width:15px;height:15px}
+.rg-slot.own{background:rgba(63,157,98,0.13);box-shadow:inset 0 0 0 1.5px var(--rg-go)}
+.rg-slot.own.none{background:var(--rg-paper);box-shadow:inset 0 0 0 1.5px rgba(43,33,28,0.14)}
+.rg-slot.own.none .rg-slot-art{background:transparent;border-style:dashed}
+.rg-slot.own.none .rg-slot-art .rg-art{filter:grayscale(1);opacity:0.22}
+.rg-slot-more{grid-column:1 / -1;display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-top:4px;font:600 11.5px/1 var(--rg-font);color:var(--rg-dim)}
+.rg-slot-more .rg-btn{min-height:24px;height:24px;padding:0 9px;font-size:11.5px;border-radius:8px}
+.rg-slot.next{background:#fff3d6;box-shadow:inset 0 0 0 1.5px rgba(246,185,59,0.75)}
+.rg-slot.next.short,.rg-slot.next.wait{background:var(--rg-paper);box-shadow:inset 0 0 0 1.5px rgba(43,33,28,0.14)}
+.rg-slot.next.wait .rg-slot-art .rg-art{filter:grayscale(0.85);opacity:0.55}
+.rg-slot.next .act{grid-column:1 / -1;display:flex;align-items:center;gap:10px;margin-top:5px;font:700 13px/1.2 var(--rg-font);font-variant-numeric:tabular-nums}
+.rg-slot.next .act .rg-btn{min-height:34px;padding:0 14px;font-size:14px;border-radius:10px}
+.rg-slot.next .act .rg-btn.primary::before{content:"";width:13px;height:13px;border-radius:50%;background:#ffe7a3;box-shadow:inset 0 0 0 2px var(--rg-gold2)}
+.rg-slot.next .act .rg-btn:disabled{opacity:1;background:var(--rg-paper2);border-color:transparent;color:var(--rg-dim)}
+.rg-slot.next .act small{font:700 12px/1.2 var(--rg-font);color:var(--rg-dim)}
+.rg-slot.next .act .muted{display:inline-flex;align-items:center;gap:5px;color:var(--rg-dim)}
+.rg-slot.next .act .muted .rg-ic{width:13px;height:13px}
+.rg-slot.next .rg-tier-bar{height:4px}
+.rg-slot.top{background:var(--rg-paper);box-shadow:inset 0 0 0 1.5px rgba(43,33,28,0.14)}
+.rg-slot.top .rg-slot-art{background:transparent;border:0;color:var(--rg-gold2)}
+.rg-slot.top .rg-slot-art .rg-ic{width:34px;height:34px}
+.rg-dream{position:absolute;top:6px;right:7px;font:800 10px/1 var(--rg-font);letter-spacing:.06em;text-transform:uppercase;padding:4px 7px;border-radius:999px;
+  background:var(--rg-ink);color:var(--rg-gold)}
+/* Later: a dark outline of the tier after the next one */
+.rg-slot.later{grid-template-columns:1fr;justify-items:center;background:transparent;box-shadow:inset 0 0 0 1.5px rgba(43,33,28,0.1);padding:8px 6px 9px}
+.rg-slot.later>em{justify-self:start;padding-left:2px}
+.rg-slot.later .rg-slot-art{background:transparent;border:0}
+.rg-slot.later .rg-slot-art .rg-art{filter:brightness(0);opacity:0.62}
+.rg-slot.last{grid-column:2 / -1}
 @media (max-width: 820px){.rg-shop-rail{display:none}}
+@media (max-width: 980px){.rg-shelf{grid-template-columns:1fr}.rg-shelf-head{padding-bottom:0}}
 `;
-
-/** The level of the tier whose picture stands for the item: what he has on, or what comes next. */
-export function heroLevel(it) {
-  const tiers = it?.tiers || [];
-  if (it?.have) {
-    const lv = it.kind === "gear" && it.worn === 0 ? it.owned : it.worn;
-    if (tiers.some((t) => t.level === lv)) return lv;
-  }
-  const nextTier = tiers.find((t) => t.state === "buy" || t.state === "short" || t.state === "free") || tiers.find((t) => t.level > 0) || tiers[0];
-  return nextTier ? nextTier.level : 0;
-}
 
 /**
  * The shop on the page: ``button`` (the top bar's), ``offer`` (the run card's), and the screen.
@@ -462,22 +506,22 @@ export function createShop(doc, hooks) {
         body.appendChild(sec);
         continue;
       }
-      const grid = el("div", "rg-shop-grid");
-      for (const it of c.items) grid.appendChild(itemCard(it));
-      sec.appendChild(grid);
+      const shelves = el("div", "rg-shelves");
+      for (const it of c.items) shelves.appendChild(shelfOf(it));
+      sec.appendChild(shelves);
       body.appendChild(sec);
     }
     body.scrollTop = top;
     markRail();
   }
 
-  function itemCard(it) {
+  /** One item as a shelf: its name and words, then "Yours", "Next" and "Later" on a plank. */
+  function shelfOf(it) {
     const W = SHOP.words;
-    const card = el("div", `rg-item${it.locked ? " locked" : ""}${it.key === focusKey ? " focus" : ""}`);
-    card.dataset.item = it.key;
-    const hd = el("div", "rg-item-head");
-    hd.appendChild(plate(it.key, heroLevel(it), "rg-plate"));
-    const info = el("div");
+    const kind = it.kind === "launcher" ? "launcher" : it.kind === "flight" ? "flight" : "gear";
+    const shelf = el("div", `rg-shelf${it.locked ? " locked" : ""}${it.key === focusKey ? " focus" : ""}`);
+    shelf.dataset.item = it.key;
+    const hd = el("div", "rg-shelf-head");
     const ttl = el("div", "rg-item-title");
     ttl.appendChild(el("b", "", it.name));
     if (it.locked) {
@@ -492,65 +536,112 @@ export function createShop(doc, hooks) {
       u.addEventListener("click", () => hooks.use?.(it.key));
       ttl.appendChild(u);
     }
-    info.append(ttl, el("p", "", it.text));
-    hd.appendChild(info);
-    card.appendChild(hd);
+    hd.append(ttl, el("p", "", it.text));
     const why = it.lock || it.useNote;
     if (why) {
       const p = el("p", "why");
       if (it.lock) p.appendChild(mark("lock"));
       p.append(why);
-      card.appendChild(p);
+      hd.appendChild(p);
     }
-    const list = el("div", "rg-tiers");
-    for (const t of it.tiers) {
-      const row = el("div", `rg-tier ${t.state}`);
-      row.dataset.level = String(t.level);
-      const left = el("div", "rg-tier-text");
-      left.append(el("b", "", t.name), el("small", "", t.line));
-      const act = el("div", "act");
-      const kind = it.kind === "launcher" || it.key === "sling_long" ? "launcher" : it.kind === "flight" ? "flight" : "gear";
-      if (t.state === "on") {
-        act.classList.add("on");
-        act.append(mark("check"), W.on[kind]);
-      } else if (t.state === "owned") {
-        const b = el("button", "rg-btn", W.put[kind]);
+    const slots = el("div", "rg-slots");
+    const S = it.shelf || {};
+    const text = (name, line) => {
+      const d = el("div", "rg-slot-text");
+      d.appendChild(el("b", "", name));
+      if (line) d.appendChild(el("small", "", line));
+      return d;
+    };
+    // Yours: the tier that he has on, and the other owned tiers as small buttons
+    const bare = !S.own || (kind === "gear" && S.own.level === 0); // nothing on: a faint picture of the first tier
+    const own = el("div", `rg-slot own${bare ? " none" : ""}`);
+    own.dataset.slot = "own";
+    own.appendChild(el("em", "", W.yours));
+    if (!bare) {
+      own.dataset.level = String(S.own.level);
+      const t = text(S.own.name, S.own.line);
+      const st = el("span", "state");
+      st.append(mark("check"), W.on[kind]);
+      t.appendChild(st);
+      own.append(plate(it.key, S.own.level, "rg-slot-art"), t);
+    } else {
+      const first = it.tiers.find((t) => t.level > 0) || it.tiers[0];
+      own.append(plate(it.key, first ? first.level : 0, "rg-slot-art"), text(W.nothing[kind], ""));
+    }
+    if (S.others?.length) {
+      const more = el("div", "rg-slot-more");
+      more.append(W.wearAlso);
+      for (const t of S.others) {
+        const off = kind === "gear" && t.level === 0; // gear's "None": the button says what it does
+        const b = el("button", "rg-btn", off ? W.takeOff : t.name);
         b.type = "button";
         b.id = `shop-wear-${it.key}-${t.level}`;
+        b.title = off ? W.takeOff : `${W.put[kind]}: ${t.name}`;
         b.addEventListener("click", () => hooks.wear?.(it.key, t.level));
-        act.appendChild(b);
-      } else if (t.state === "buy" || t.state === "short") {
-        const b = el("button", `rg-btn${t.state === "buy" ? " primary" : ""}`, `${W.buy} ${dollars(t.price * 100)}`);
+        more.appendChild(b);
+      }
+      own.appendChild(more);
+    }
+    slots.appendChild(own);
+    // Next: the one step to take, with its price on the button
+    const n = S.next;
+    if (n) {
+      const wait = n.state === "later" || n.state === "free";
+      const next = el("div", `rg-slot next${n.state === "short" ? " short" : ""}${wait ? " wait" : ""}`);
+      next.dataset.slot = "next";
+      next.dataset.level = String(n.level);
+      next.dataset.state = n.state;
+      next.appendChild(el("em", "", W.next));
+      if (n.dream) next.appendChild(el("span", "rg-dream", W.dream));
+      next.append(plate(it.key, n.level, "rg-slot-art"), text(n.name, n.line));
+      const act = el("div", "act");
+      if (n.state === "buy" || n.state === "short") {
+        const b = el("button", `rg-btn${n.state === "buy" ? " primary" : ""}`, `${W.buy} ${dollars(n.price * 100)}`);
         b.type = "button";
         b.id = `shop-buy-${it.key}`;
-        b.disabled = t.state !== "buy";
+        b.disabled = n.state !== "buy";
         b.addEventListener("click", () => hooks.buy?.(it.key));
         act.appendChild(b);
-        if (t.state === "short") {
-          act.appendChild(el("small", "", fill(W.short, { price: dollars(t.short) })));
+        if (n.state === "short") {
+          act.appendChild(el("small", "", fill(W.short, { price: dollars(n.short) })));
           // How far he is: the share of the price that he has
-          const price = Math.max(1, cents(t.price));
+          const price = Math.max(1, cents(n.price));
           const bar = el("div", "rg-tier-bar");
           const barFill = el("i");
-          barFill.style.width = `${Math.round(100 * Math.max(0, Math.min(1, 1 - t.short / price)))}%`;
+          barFill.style.width = `${Math.round(100 * Math.max(0, Math.min(1, 1 - n.short / price)))}%`;
           bar.appendChild(barFill);
-          row.appendChild(bar);
+          next.appendChild(bar);
         }
-      } else if (t.state === "free") {
-        act.classList.add("muted");
-        if (it.locked) act.appendChild(mark("lock"));
-        act.append(W.free);
       } else {
-        act.classList.add("muted");
-        act.appendChild(mark("lock"));
-        act.append(t.price != null ? dollars(t.price * 100) : "");
-        if (t.after) left.appendChild(el("small", "", fill(W.after, { name: t.after })));
+        const m = el("span", "muted");
+        m.appendChild(mark("lock"));
+        m.append(n.state === "free" ? W.free : n.price != null ? dollars(n.price * 100) : "");
+        act.appendChild(m);
       }
-      row.prepend(plate(it.key, t.level), left, act);
-      list.appendChild(row);
+      next.appendChild(act);
+      slots.appendChild(next);
+    } else {
+      const top = el("div", "rg-slot top");
+      top.dataset.slot = "next";
+      top.dataset.state = "top";
+      top.appendChild(el("em", "", W.next));
+      const art = el("div", "rg-slot-art");
+      art.appendChild(mark("check"));
+      top.append(art, text(W.top, W.topLine));
+      slots.appendChild(top);
     }
-    card.appendChild(list);
-    return card;
+    // Later: the tier after it, as a dark outline (a thing to want, with no words). With no tier
+    // after it, the place before it takes the room: the shelf ends there.
+    if (S.later) {
+      const later = el("div", "rg-slot later");
+      later.dataset.slot = "later";
+      later.dataset.level = String(S.later.level);
+      later.appendChild(el("em", "", W.later));
+      later.appendChild(plate(it.key, S.later.level, "rg-slot-art"));
+      slots.appendChild(later);
+    } else slots.lastChild.classList.add("last");
+    shelf.append(hd, slots);
+    return shelf;
   }
 
   return api;

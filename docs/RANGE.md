@@ -104,8 +104,8 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   Its pouch holds Boop upright by his chest (the torso only), and the band
   lets go like a spring, so the load on his chest grows with the square of
   the pull. An over-pull knocks him out through his chest.
-- **Spring Cannon, the flat breacher** (free after stage 2): 18, 26, 34 m/s
-  over a stroke of 0.30 m, head first along the barrel. Aimed from -30 to
+- **Spring Cannon, the flat breacher** (free after stage 2): 18, 26, 34, and
+  37 m/s for the Comet Coil (2026-12-08), over a stroke of 0.30 m, head first along the barrel. Aimed from -30 to
   45 deg. Its piston pushes his trunk (the chest and the hips). An
   overcharge crushes his hips or his legs.
 - Neither one is the better one: only the sling lobs above 45 deg (over
@@ -113,12 +113,16 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   head first (stages 4 to 6).
 - Both push Boop with a real moving surface. The launch load comes from the
   simulation.
-- **Gear, worn on Boop's body, two tiers each (`server/range_progress.py`
+- **Gear, worn on Boop's body, three tiers each (`server/range_progress.py`
   KIT holds the numbers):**
-  - Helmet: the head takes 1.6 times, then 2.4 times the load. It adds mass,
-    so a tuck hits harder.
-  - Kneepads: the legs take 1.45 times, then 2.1 times.
-  - Chest pad: the torso and the pelvis take 1.43 times, then 2.4 times.
+  - Helmet: the head takes 1.6 times, then 2.4 times, then 3.2 times the
+    load. It adds mass, so a tuck hits harder.
+  - Kneepads: the legs take 1.45 times, then 2.1 times, then 2.8 times.
+  - Chest pad: the torso and the pelvis take 1.43 times, then 2.4 times,
+    then 3.2 times.
+  - There is no fourth gear tier (2026-12-08). The third tier takes the
+    hardest launch that his body can take: above 39 m/s an arm tears, and
+    no gear is on his arms. A fourth tier would show nothing in the next run.
 - **A full pull is always too hard (2026-12-07).** The gear that a player
   owns on a stage holds the launch that the stage needs, not a full pull:
   the launcher's own push knocks Boop out or pops a leg at a full pull of
@@ -196,11 +200,15 @@ that ends in a knock-out or a lost limb pays half.
   while it is the stage to play (`offer_skip`): stage 2 names the Sling,
   because a stronger band flies over its skylight at the pull that cleared
   before. The Shop still sells it.
-- The price ladder (16 buys, `server/range_progress.py` `KIT`): Hard Hat $12,
+- The price ladder (18 buys, `server/range_progress.py` `KIT`): Hard Hat $12,
   Thick Band $45, Foam Pads $60, Heavy Coil $110, Puffy Vest $120, Giant Band
   $170, Crash Helmet $240, Spring Guards $280, Stunt Armor $330, Paper Wings
-  $340, Super Coil $360, Long Band $450, Stunt Glider $760, and three dream
-  items: Dome Helmet $1000, Piston Guards $1050, Shell Armor $1100.
+  $340, Super Coil $360, Long Band $450, Stunt Glider $480, Comet Coil $520,
+  Comet Wing $620, and three dream items: Dome Helmet $850, Piston Guards
+  $900, Shell Armor $950. (2026-12-08, part 3: the Comet Coil and the Comet
+  Wing are new. The Stunt Glider was $760 and the dream items were $1000 to
+  $1100: a larger sample of Field flights gave a lower pay for each run at
+  the end of the track, so these prices came down to keep the rules below.)
 - Four rules that a simulated player proves
   (`tests/server/test_range_economy.py`, the model is
   `tests/server/range_economy.py`): a first-time player buys the first item
@@ -211,8 +219,8 @@ that ends in a knock-out or a lost limb pays half.
   before: a failed try on the newest stage always pays more than a repeat of
   an old one.
 - The simulated player's table for the average player, 2026-12-08: 19 runs to
-  the clear of the Viaduct with 10 buys, then the Field to the last buy at
-  run 46. The scripted new player on the real sim
+  the clear of the Viaduct with 11 buys, then the Field to the last buy at
+  run 53. The scripted new player on the real sim
   (`tests/server/range_proof.py --part player`): six stages in 17 runs with
   8 buys, the first one after run 1. `python tests/server/range_economy.py --persona average` prints it.
 
@@ -223,15 +231,32 @@ popup ater every level". One screen that the player opens himself
 (`client/src/range_shop.js`):
 
 - Two ways in: the "Shop" button in the top bar (before a launch and after a
-  run; a green dot when a buy is in reach), and the Shop offer on the run
+  run; a gold dot when the wallet holds the price of an item), and the Shop offer on the run
   card (it opens the shop on the offered item). Escape, "Close" or a press
   outside the panel closes it. The run card stays under it.
 - All items in view by class: Launchers, Body gear, Flight gear (the Glide
-  Suit: locked until a long course is open, with what opens it). Each item shows its tiers, each tier with its name,
-  what it changes in plain words ("22 m/s at a full pull: 22% faster than the
-  Sling.", "His head gets 60% tougher."), its price, and its state: worn or
-  fitted, "Wear" or "Fit" (an owned tier), "Buy $X" (or the money still to
-  go), "Free" (the Spring Cannon's first tier), or after the tier before it.
+  Suit: locked until a long course is open, with what opens it).
+- **Each item is one shelf with three places (2026-12-08, the progression
+  brief).** "Yours": the tier that he has on, with its picture and what it
+  does. "Next": the one step to take, with its picture, what the next run
+  shows in plain words ("22 m/s at a full pull: 22% faster than the Sling.",
+  "His head gets 60% tougher."), and its price on the button. The button is
+  gold when the wallet holds the price. Else the place shows the money still
+  to go and a bar of how far he is. "Later": the tier after it as a dark
+  outline with no name. The player sees one step to take and one step to
+  want, never a list of all tiers. The last tier of a row has no "Later"
+  place, and a row with its top tier on says "Top tier".
+- An owned tier that he does not wear is a small button under "Yours"
+  ("Also yours: Hard Hat"). Gear's "Take off" is there too. The Spring
+  Cannon's first tier shows "Free" behind a lock. A dream item has a "Dream
+  item" mark.
+- Each row has four tiers on its shelf: the Sling (Sling, Thick Band, Giant
+  Band, Long Band), the Spring Cannon (Spring Cannon, Heavy Coil, Super Coil,
+  Comet Coil), the Glide Suit (Bare, Paper Wings, Stunt Glider, Comet Wing),
+  and each body gear (nothing, then three tiers). Each tier has its own
+  colour on Boop or on the launcher in the play (amber, blue, steel, and
+  violet for the two Comet tiers), and its picture in the shop has the same
+  colour: a buy shows on the next run.
 - A locked item shows a lock and what opens it: the Spring Cannon, "Free
   when you clear stage 2.". A launcher that the player owns shows "Use" from
   stage 3 (before a launch), or when he can pick it.

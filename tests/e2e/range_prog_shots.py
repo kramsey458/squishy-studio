@@ -17,10 +17,19 @@ Modes (``--mode``, one or more, comma separated):
   (``econ_field_wings_card.png``). It checks: the Field pays, the wallet grows by the card's pay,
   the wings act on the Field, and the courses are shut for a new save.
 
+``shop``: the shop's shelves. Each item is one shelf: "Yours", "Next" with its price, and "Later"
+  as a dark outline. A new save with no money (``shop_new.png``): no mark on the Shop control. A
+  save in the middle with money (``shop_mid_bar.png``, ``shop_mid.png``, ``shop_mid_flight.png``):
+  the Shop control has its mark, a buy from the shelf moves the item to "Yours"
+  (``shop_mid_bought.png``), and an owned tier goes on again with its small button. A save with
+  each top tier (``shop_top.png``): each shelf says "Top tier". It checks the shelf's places in
+  the page against the server's kit. Each save has a server of its own (a server loads a save one
+  time only): ``shop`` stands for ``shop_new,shop_mid,shop_top``.
+
 Each mode also checks: no console error, and no text over the play space.
 
 Usage:
-  python tests/e2e/range_prog_shots.py --mode carry,econ [--out DIR]
+  python tests/e2e/range_prog_shots.py --mode carry,econ,shop [--out DIR]
 """
 from __future__ import annotations
 
@@ -194,21 +203,121 @@ def mode_econ(page: Any, out: Path, report: dict[str, Any]) -> None:
     report["econ"] = rows
 
 
-MODES = {"carry": mode_carry, "econ": mode_econ}
+SHELVES_JS = """() => [...document.querySelectorAll('#range-shop .rg-shelf')].map((sh) => {
+  const slot = (n) => sh.querySelector(`[data-slot="${n}"]`);
+  const lv = (e) => (e && e.dataset.level != null ? Number(e.dataset.level) : null);
+  const box = (e) => { const r = e.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; };
+  return { key: sh.dataset.item, own: lv(slot('own')), next: lv(slot('next')), nextState: slot('next')?.dataset.state || '',
+    later: lv(slot('later')), buy: sh.querySelector('[id^="shop-buy-"]')?.textContent || '', buyOff: !!sh.querySelector('[id^="shop-buy-"]')?.disabled,
+    wear: [...sh.querySelectorAll('[id^="shop-wear-"]')].map((b) => b.textContent), slots: sh.querySelectorAll('.rg-slot').length,
+    size: box(sh), clipped: [...sh.querySelectorAll('.rg-slot-text b, .rg-slot-text small, .rg-shelf-head p')].filter((e) => e.scrollWidth > e.clientWidth + 1).length };
+})"""
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", default="carry")
-    ap.add_argument("--out", default=str(REPO_ROOT / "tests" / "e2e" / "out" / "prog_shots"))
-    ap.add_argument("--width", type=int, default=1920)
-    ap.add_argument("--height", type=int, default=1080)
-    args = ap.parse_args()
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
-    report: dict[str, Any] = {"size": f"{args.width}x{args.height}"}
+class _Shop:
+    """The shop of one page: its mark, a restore of a save, and the shelves as the page has them."""
+
+    def __init__(self, page: Any, out: Path) -> None:
+        self.page, self.out = page, out
+
+    def dot(self) -> bool:
+        return bool(self.page.evaluate(
+            "() => { const i = document.querySelector('#btn-range-shop i'); return !!i && !i.hidden && getComputedStyle(i).display !== 'none' && i.getBoundingClientRect().width > 0; }"))
+
+    def restore(self, save: dict[str, Any]) -> None:
+        """A server loads a save one time only (server/range_wallet.py restore): one save for each session."""
+        send(self.page, {"cmd": "range_restore", "wallet": save, "best": {}, "best_goal": {}})
+        self.page.wait_for_function("(c) => Number(window.__squishyRange.getState().money) === c", arg=int(save["cents"]), timeout=30000)
+        time.sleep(1.0)
+
+    def shelves(self) -> dict[str, Any]:
+        return {r["key"]: r for r in self.page.evaluate(SHELVES_JS)}
+
+    def open(self, name: str, rail: str = "") -> dict[str, Any]:
+        self.page.click("#btn-range-shop")
+        time.sleep(0.5)
+        if rail:
+            self.page.click(f"#shop-class-{rail}")
+            time.sleep(0.5)
+        self.page.screenshot(path=str(self.out / f"{name}.png"))
+        rows = self.shelves()
+        for r in rows.values():
+            assert r["slots"] == (3 if r["later"] is not None else 2), f"{name}: a shelf has its places: {r}"
+            assert r["clipped"] == 0, f"{name}: text is cut on the shelf: {r}"
+        return rows
+
+    def close(self) -> None:
+        self.page.click("#btn-shop-close")
+        time.sleep(0.3)
+
+
+def mode_shop_new(page: Any, out: Path, report: dict[str, Any]) -> None:
+    """A new save with no money: the Sling is his, each other shelf shows its first step. No mark."""
+    shop = _Shop(page, out)
+    assert not shop.dot(), "no mark on the Shop control with an empty wallet"
+    sh = shop.open("shop_new")
+    assert (sh["sling"]["own"], sh["sling"]["next"], sh["sling"]["later"]) == (0, 1, 2), sh["sling"]
+    assert sh["cannon"]["own"] is None and sh["cannon"]["nextState"] == "free", sh["cannon"]
+    assert sh["helmet"]["own"] is None and sh["helmet"]["next"] == 1 and sh["helmet"]["buyOff"], sh["helmet"]
+    shop.close()
+    report["shop_new"] = sh
+
+
+def mode_shop_mid(page: Any, out: Path, report: dict[str, Any]) -> None:
+    """In the middle, with $260: the Shop control has its mark, and the shelf sells the next tier."""
+    shop = _Shop(page, out)
+    shop.restore({"format": "squishy-range-wallet", "version": 1, "cents": 26000,
+                  "progress": {"kit": {"sling": 1, "cannon": 2, "helmet": 1, "kneepads": 1}, "cleared": {"s1": 1, "s2": 1, "s3": 1}, "runs": 9}})
+    st = state(page)
+    assert shop.dot(), f"the Shop control has its mark when the wallet holds a price: canBuy {((st.get('shop') or {}).get('model') or {}).get('canBuy')}"
+    page.screenshot(path=str(out / "shop_mid_bar.png"))
+    sh = shop.open("shop_mid")
+    res = {"mid": sh}
+    assert (sh["helmet"]["own"], sh["helmet"]["next"], sh["helmet"]["later"]) == (1, 2, 3), sh["helmet"]
+    assert sh["helmet"]["nextState"] == "buy" and not sh["helmet"]["buyOff"], sh["helmet"]
+    money0 = int(st["money"])
+    page.click("#shop-buy-helmet")
+    time.sleep(0.9)
+    page.screenshot(path=str(out / "shop_mid_bought.png"))
+    sh = shop.shelves()
+    assert (sh["helmet"]["own"], sh["helmet"]["next"]) == (2, 3), f"the buy moves to Yours: {sh['helmet']}"
+    assert int(state(page)["money"]) < money0, "the buy takes its price"
+    assert sh["helmet"]["wear"] == ["Take off", "Hard Hat"], sh["helmet"]
+    page.click("#shop-wear-helmet-1")  # the tier that he had goes on again
+    time.sleep(0.7)
+    sh = shop.shelves()
+    assert sh["helmet"]["own"] == 1 and "Crash Helmet" in sh["helmet"]["wear"], sh["helmet"]
+    res["bought"] = sh
+    shop.close()
+    res["flight"] = shop.open("shop_mid_flight", "flight")
+    shop.close()
+    report["shop_mid"] = res
+
+
+def mode_shop_top(page: Any, out: Path, report: dict[str, Any]) -> None:
+    """Each top tier is his: no next step on a shelf, and no mark."""
+    shop = _Shop(page, out)
+    model = (state(page).get("shop") or {}).get("model") or {}
+    kit_top = {it["key"]: max(int(t["level"]) for t in it["tiers"]) for c in model.get("classes", []) for it in c["items"]}
+    assert len(kit_top) >= 6, f"the page has the wallet's kit: {kit_top}"
+    shop.restore({"format": "squishy-range-wallet", "version": 1, "cents": 123400,
+                  "progress": {"kit": kit_top, "cleared": {f"s{i}": 1 for i in range(1, 7)} | {"viaduct": 1}, "runs": 90}})
+    assert not shop.dot(), "no mark when all the kit is his"
+    sh = shop.open("shop_top")
+    for k, r in sh.items():
+        assert r["nextState"] == "top" and r["later"] is None and r["own"] == kit_top[k], f"{k}: {r}"
+    shop.close()
+    page.screenshot(path=str(out / "shop_top_play.png"))  # the top kit on Boop and the launcher
+    report["shop_top"] = sh
+
+
+MODES = {"carry": mode_carry, "econ": mode_econ, "shop_new": mode_shop_new, "shop_mid": mode_shop_mid, "shop_top": mode_shop_top}
+GROUPS = {"shop": ("shop_new", "shop_mid", "shop_top")}
+
+
+def run_mode(mode: str, args: Any, out: Path, report: dict[str, Any], errors: list[str]) -> None:
+    """One mode in a server and a page of its own (a server loads a save one time only)."""
     proc, port = start_server(out)
-    errors: list[str] = []
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=True, args=gpu_launch_args())
@@ -228,8 +337,7 @@ def main() -> int:
             page.click("#btn-range")
             page.wait_for_function("() => window.__squishyRange.getState().on === true", timeout=10000)
             time.sleep(0.6)
-            for m in [x.strip() for x in args.mode.split(",") if x.strip()]:
-                MODES[m](page, out, report)
+            MODES[mode](page, out, report)
             browser.close()
     finally:
         proc.terminate()
@@ -237,8 +345,26 @@ def main() -> int:
             proc.wait(timeout=8)
         except Exception:
             proc.kill()
-    report["errors"] = errors
-    (out / "summary.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mode", default="carry")
+    ap.add_argument("--out", default=str(REPO_ROOT / "tests" / "e2e" / "out" / "prog_shots"))
+    ap.add_argument("--width", type=int, default=1920)
+    ap.add_argument("--height", type=int, default=1080)
+    args = ap.parse_args()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    report: dict[str, Any] = {"size": f"{args.width}x{args.height}"}
+    errors: list[str] = []
+    try:
+        for m in [x.strip() for x in args.mode.split(",") if x.strip()]:
+            for one in GROUPS.get(m, (m,)):
+                run_mode(one, args, out, report, errors)
+    finally:
+        report["errors"] = errors
+        (out / "summary.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps({"renderer": report.get("renderer"), "errors": errors}, indent=1))
     assert not errors, f"console or page errors: {errors}"
     return 0

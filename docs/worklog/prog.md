@@ -171,3 +171,99 @@ Not proved:
   body with no gear. That fits "gear for durability", but nobody has judged
   the feel.
 - No person has played the new prices.
+
+## Part 3: shop shelves (2026-12-08)
+
+Decisions:
+
+- **Each item is one shelf with three places: "Yours", "Next", "Later".**
+  The shop showed each item as a card with a list of all its tiers. A list
+  gives the player 18 prices to read. A shelf gives him one step to take and
+  one step to want. "Next" has the picture, what the next run shows, and the
+  price on the button (gold when the wallet holds it, else the money still to
+  go and a bar). "Later" is the tier after it as a dark outline with no name.
+- **An owned tier that he does not wear is a small button under "Yours".**
+  The old list had a "Wear" button on each owned row. The shelf keeps the
+  function ("Also yours: Hard Hat") and gear's "Take off".
+- **The last tier of a row has no "Later" place.** The place before it takes
+  the room: the shelf ends there, and no empty box asks a question. A row
+  with its top tier on says "Top tier".
+- **The mark on the Shop control was there before** (a gold dot when the
+  wallet holds the price of an item). The picture tool now checks it: no dot
+  with an empty wallet, a dot with $260 in the middle of the track, no dot
+  when all the kit is his.
+- **Four tiers on each shelf.** The Sling had four. The cannon gets a fourth:
+  the Comet Coil, 37 m/s. The Glide Suit gets a fourth: the Comet Wing. Each
+  body gear has nothing and three tiers.
+- **No fourth tier for the body gear.** A tier must show its effect in the
+  next run. The third gear tier already takes the hardest launch that the
+  body can take: a full pull of the Comet Coil is 0.82 of his limit with the
+  three third tiers on. A first try gave the cannon 40 m/s and the gear a
+  fourth tier: at 40 m/s an arm tears with each gear, because no gear is on
+  his arms. So 37 m/s is the cannon's top, and a fourth gear tier would show
+  nothing. A later row for his arms would make room for both.
+- **The Comet Wing has no more parasitic drag than the Stunt Glider.** A
+  first try (a larger wing, S 0.56, cd0 0.030) flew less far than the Stunt
+  Glider at a fast launch: more wing area gave more drag when the lift is at
+  its limit. The wing is now long and thin (S 0.50, AR 8.5, cd0 0.028): the
+  product S x cd0 is under the Stunt Glider's, so it is no worse at any
+  speed. A test holds that rule.
+- **Each tier has its own colour in the play and in its picture.** The third
+  gear tier had the colour of the second one on Boop (the page cut the tier
+  at 2). Now: amber, blue, steel for the gear. The Long Band is steel. The
+  Comet Coil and the Comet Wing are violet, and the Comet Coil's picture has
+  a gold star. A buy shows on Boop or on the launcher at the next launch.
+- **The Stunt Glider costs $480 (it was $760), the Comet Coil $520, the
+  Comet Wing $620, and the dream items $850, $900 and $950 (they were $1000,
+  $1050 and $1100).** The reason is a larger sample of Field flights. Part 2
+  had 897 m for the Super Coil with the Stunt Glider, from three flights.
+  Ten flights give 464 m. So a run at the end of the track pays about $97,
+  not $150, and the old prices would need 8 runs for one item. The new
+  prices keep the rules: 5 runs or less for each item, 6 to 8 for a dream
+  item.
+
+Measures in the real sim (2026-12-08):
+
+- Clean air (no fans and no pads: the first glide only), the Comet Coil with the
+  third gear tiers, pulls 0.70, 0.85 and 1.00: the Stunt Glider flies 147,
+  184 and 193 m. The Comet Wing flies 146, 224 and 246 m, and stays in the
+  air 10, 15 and 16 s against 9, 12 and 12 s.
+- The Open Field, the casual policy (spread held from 1.2 s), the same 10
+  pulls from 0.60 to 1.00 for each kit. The mean distance, the median and
+  the mean airtime:
+
+  | Kit | Flights | Mean | Median | Airtime |
+  | --- | --- | --- | --- | --- |
+  | Super Coil, Stunt Glider | 10 | 464 m | 433 m | 47 s |
+  | Super Coil, Comet Wing | 10 | 479 m | 501 m | 47 s |
+  | Comet Coil, Stunt Glider | 10 | 660 m | 664 m | 74 s |
+  | Comet Coil, Comet Wing | 10 | 753 m | 661 m | 76 s |
+
+  No flight hurt him, also at a full pull of the Comet Coil. A first sample
+  of 8 other pulls gave 343 m for the Super Coil with the Stunt Glider: one
+  kit's mean moves by about 100 m between two samples of this size.
+- The simulated player with the new rows and prices (new / average / no
+  growth): first buy after run 2 / 2 / 2. The Viaduct cleared at run 24 / 19
+  / 22 with 11 buys. The longest saving for one item: 5 runs (the Comet
+  Wing or the Comet Coil). Dream items: 6 to 7 runs each. All 18 items
+  bought at run 58 / 53 / 56.
+
+Pictures (real GPU, 1920x1080, `tests/e2e/range_prog_shots.py --mode shop`):
+a new save (`shop_new.png`), a save in the middle with $260
+(`shop_mid_bar.png`, `shop_mid.png`, `shop_mid_bought.png`,
+`shop_mid_flight.png`), all the kit (`shop_top.png`, `shop_top_play.png`).
+The tool also checks the places of each shelf against the page's model, a
+buy from the shelf, and an owned tier put on again.
+
+Not proved:
+
+- No person used the shelves yet.
+- The Comet Wing's gain on the Field is small against the spread of the
+  Field (753 m against 660 m, each from 10 flights that go from 270 m to
+  1200 m, and 479 m against 464 m with the Super Coil). In clean air the
+  gain is plain.
+- The Field rows of the lower kits still come from three flights each. The
+  larger sample moved the one row that it covers from 897 m to 464 m. The
+  other rows can be as far off.
+- The Comet Coil is not tried on the six stages or on the Viaduct. A player
+  pulls less there. The model says that a stronger launcher always helps.

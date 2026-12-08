@@ -62,7 +62,7 @@ def test_hello_exposes_courses_and_glide_tiers_without_changing_six_stages() -> 
     assert len(h["levels"]) == 6
     keys = [c["key"] for c in h["courses"]]
     assert keys == ["viaduct", "field"]
-    assert len(h["glide_tiers"]) == 3
+    assert [g["name"] for g in h["glide_tiers"]] == ["Bare", "Paper Wings", "Stunt Glider", "Comet Wing"]
     v = h["courses"][0]
     # The courses use the player's own kit and pay (2026-12-08): no free loadout
     assert v["free_kit"] is False and v["no_pay"] is False and v["endless"] is False

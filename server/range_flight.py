@@ -33,6 +33,7 @@ GLIDE_TIERS: tuple[dict[str, Any], ...] = (
     {"tier": 0, "name": "Bare", "S": 0.14, "AR": 3.2, "cd0": 0.055, "fairing": 0.38},
     {"tier": 1, "name": "Paper Wings", "S": 0.28, "AR": 5.0, "cd0": 0.042, "fairing": 0.62},
     {"tier": 2, "name": "Stunt Glider", "S": 0.42, "AR": 6.5, "cd0": 0.035, "fairing": 0.76},
+    {"tier": 3, "name": "Comet Wing", "S": 0.50, "AR": 8.5, "cd0": 0.028, "fairing": 0.86},
 )
 
 ALPHA_TRIM_DEG = 8.5  # cruise angle of attack above flight path (near peak L/D)

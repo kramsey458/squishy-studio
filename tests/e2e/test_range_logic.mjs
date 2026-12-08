@@ -2082,6 +2082,47 @@ test("the shop: every item by class with its tiers, prices, plain lines, owned a
   assert.equal(shopModel({ wallet: null }).classes[0].items.length, 0);
 });
 
+test("the shop's shelves: yours, the next step with its price, and the one after it", async () => {
+  const { shopModel } = await import("../../client/src/range_shop.js");
+  const by = (m, k) => m.classes.flatMap((c) => c.items).find((i) => i.key === k);
+  const lvl = (t) => (t ? t.level : null);
+  const places = (it) => [lvl(it.shelf.own), lvl(it.shelf.next), lvl(it.shelf.later)];
+  // A new player with $20: the Sling is his, the Thick Band is next, the Giant Band is the outline
+  const fresh = shopModel({ wallet: shopWallet(), moneyCents: 2000 });
+  assert.deepEqual(places(by(fresh, "sling")), [0, 1, 2]);
+  assert.equal(by(fresh, "sling").shelf.next.state, "short");
+  // The locked cannon: nothing is his, the free first tier is next, the Heavy Coil is the outline
+  assert.deepEqual(places(by(fresh, "cannon")), [null, 1, 2]);
+  assert.equal(by(fresh, "cannon").shelf.next.state, "free");
+  // Gear with nothing on: the Hard Hat is a buy, the Crash Helmet is the outline
+  assert.deepEqual(places(by(fresh, "helmet")), [null, 1, 2]);
+  assert.equal(by(fresh, "helmet").shelf.next.state, "buy");
+  assert.deepEqual(by(fresh, "helmet").shelf.others, []);
+  assert.equal(by(fresh, "helmet").shelf.top, false);
+  // Each shelf has one step only: one buy button for each item at most
+  for (const it of fresh.classes.flatMap((c) => c.items)) {
+    assert.ok(!it.shelf.next || it.shelf.next.level > (it.shelf.own?.level ?? -1), `${it.key}: the next step is above his tier`);
+    assert.ok(!it.shelf.later || it.shelf.later.level === it.shelf.next.level + 1, `${it.key}: the outline is the tier after the next`);
+  }
+  // He owns the Thick Band and wears the Sling: the Sling is on, the Thick Band is a small button
+  const some = shopModel({ wallet: shopWallet({ sling: 1, cannon: 1, helmet: 1 }, { sling: 0 }), levelIdx: 2, moneyCents: 7000 });
+  assert.deepEqual(places(by(some, "sling")), [0, 2, null]);
+  assert.deepEqual(by(some, "sling").shelf.others.map((t) => t.name), ["Thick Band"]);
+  // The Hard Hat is on: "None" is the other choice, the Crash Helmet is next, and no tier is after it
+  assert.deepEqual(places(by(some, "helmet")), [1, 2, null]);
+  assert.deepEqual(by(some, "helmet").shelf.others.map((t) => t.name), ["None"]);
+  // The top tier is his: no next step, no outline
+  const top = shopModel({ wallet: shopWallet({ sling: 2, cannon: 3, helmet: 2 }), levelIdx: 5, moneyCents: 0 });
+  assert.deepEqual(places(by(top, "helmet")), [2, null, null]);
+  assert.equal(by(top, "helmet").shelf.top, true);
+  assert.deepEqual(places(by(top, "cannon")), [3, null, null]);
+  // A dream tier keeps its mark from the server
+  const w = shopWallet({ helmet: 1 });
+  w.kit.find((r) => r.key === "helmet").tiers[2].dream = true;
+  assert.equal(by(shopModel({ wallet: w, moneyCents: 0 }), "helmet").shelf.next.dream, true);
+  assert.equal(by(fresh, "helmet").shelf.next.dream, false);
+});
+
 test("flight gear is a wallet row that a long course opens, and LookPan handles endless courses", async () => {
   const { SHOP, shopModel } = await import("../../client/src/range_shop.js");
   assert.deepEqual(SHOP.classes[2].order, ["glide"]);
@@ -2113,6 +2154,8 @@ test("flight gear is a wallet row that a long course opens, and LookPan handles 
   assert.equal(glide(shut).lockBadge, SHOP.words.longCourses);
   assert.equal(glide(shut).lock, "For the Open Field: clear stage 2 to open it.");
   assert.deepEqual(glide(shut).tiers.map((t) => t.state), ["later", "later"]);
+  // Its shelf: nothing is his, the Paper Wings wait behind the lock, the Stunt Glider is the outline
+  assert.deepEqual([glide(shut).shelf.own, glide(shut).shelf.next.name, glide(shut).shelf.next.state, glide(shut).shelf.later.name], [null, "Paper Wings", "later", "Stunt Glider"]);
   assert.equal(shut.offer?.key, "helmet");
   // The Field is open: the next tier is a buy with the money, short with less
   const open = shopModel({ wallet: wal(0, true), moneyCents: 26000 });

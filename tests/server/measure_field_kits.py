@@ -45,6 +45,11 @@ KITS: tuple[tuple[str, str, float, float, dict[str, int]], ...] = (
     ("cannon3 wings2", "cannon", 0.85, 28.0, {"sling": 2, "cannon": 3, "helmet": 2, "kneepads": 2, "chestpad": 2, "glide": 2}),
     ("sling2 wings2", "sling", 0.85, 36.0, {"sling": 2, "cannon": 3, "helmet": 2, "kneepads": 2, "chestpad": 2, "glide": 2}),
     ("sling3 wings2", "sling", 0.85, 36.0, {"sling": 3, "cannon": 3, "helmet": 2, "kneepads": 2, "chestpad": 2, "glide": 2}),
+    # The far end (2026-12-08): the dream gear, the Comet Coil and the Comet Wing
+    ("cannon3 wings2 g3", "cannon", 0.85, 28.0, {"sling": 3, "cannon": 3, "helmet": 3, "kneepads": 3, "chestpad": 3, "glide": 2}),
+    ("cannon3 wings3 g3", "cannon", 0.85, 28.0, {"sling": 3, "cannon": 3, "helmet": 3, "kneepads": 3, "chestpad": 3, "glide": 3}),
+    ("cannon4 wings2 g3", "cannon", 0.85, 28.0, {"sling": 3, "cannon": 4, "helmet": 3, "kneepads": 3, "chestpad": 3, "glide": 2}),
+    ("cannon4 wings3 g3", "cannon", 0.85, 28.0, {"sling": 3, "cannon": 4, "helmet": 3, "kneepads": 3, "chestpad": 3, "glide": 3}),
 )
 
 
@@ -90,6 +95,7 @@ def main() -> int:
     ap.add_argument("--course", default="field", choices=("field", "viaduct"))
     ap.add_argument("--json", default="")
     ap.add_argument("--spread", action="store_true", help="the casual policy at SPREAD_PULLS for each cannon kit")
+    ap.add_argument("--only", default="", help="fly only the kits with this text in their name")
     args = ap.parse_args()
     dr = DirectRunner(seed=7, preset=1)
     rows: list[dict[str, Any]] = []
@@ -99,6 +105,8 @@ def main() -> int:
         policies = (("casual", casual),)
         kits = tuple((f"{n} p{pl:.2f}", la, pl, an, k) for n, la, _pl, an, k in KITS if la == "cannon" for pl in SPREAD_PULLS)
     for name, launcher, pull, ang, kit in kits:
+        if args.only and args.only not in name:
+            continue
         for pname, pol in policies:
             # The Field ends a flight at rf.FIELD_RUN_MAX_S: fly to that end (a flight that this
             # loop cut short would read the row of the flight before it)
@@ -110,7 +118,7 @@ def main() -> int:
             row = {"kit": name, "policy": pname, "res": r["res"], "part": r["part"], "d": r["d"], "H": r["H"], "air_s": round(air, 2),
                    "peak_n": round(peak, 0), "top_v": r["top_v"], "wall": r["wall"], "need": r["need"], "t": r["time_s"]}
             rows.append(row)
-            print(f"{name:16s} {pname:8s} {row['res']:6s} {row['part']:6s} d {row['d']:7.1f} m  H {row['H']:5.1f}  air {row['air_s']:5.1f} s  "
+            print(f"{name:22s} {pname:8s} {row['res']:6s} {row['part']:6s} d {row['d']:7.1f} m  H {row['H']:5.1f}  air {row['air_s']:5.1f} s  "
                   f"peak {row['peak_n']:6.0f} N  wall {row['wall']:6.0f}/{row['need']:.0f}  t {row['t']:5.1f} s", flush=True)
             dr.cmd("range_again", {})
             dr.step(2)

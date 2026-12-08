@@ -173,10 +173,11 @@ def test_the_buys_in_price_order() -> None:
         ("helmet", 1), ("sling", 1), ("kneepads", 1), ("cannon", 2), ("chestpad", 1),
         ("sling", 2), ("helmet", 2), ("kneepads", 2), ("chestpad", 2), ("glide", 1),
         ("cannon", 3), ("sling", 3), ("glide", 2),
+        ("cannon", 4), ("glide", 3),  # the Comet Coil and the Comet Wing
         ("helmet", 3), ("kneepads", 3), ("chestpad", 3),  # the dream items
     ]
     # Each class has at least 4 tiers where a tier is a real step (the wings have 3: GLIDE_TIERS)
-    assert {k: len(r["tiers"]) for k, r in rp.KIT.items()} == {"sling": 4, "cannon": 4, "helmet": 4, "kneepads": 4, "chestpad": 4, "glide": 3}
+    assert {k: len(r["tiers"]) for k, r in rp.KIT.items()} == {"sling": 4, "cannon": 5, "helmet": 4, "kneepads": 4, "chestpad": 4, "glide": 4}
 
 
 def test_run_pay_rules() -> None:

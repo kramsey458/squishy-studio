@@ -25,6 +25,7 @@ import range_economy as eco  # noqa: E402
 from server import range_flight as rf  # noqa: E402
 from server import range_levels as rl  # noqa: E402
 from server import range_progress as rp  # noqa: E402
+from server.range_wallet import RangeWallet  # noqa: E402
 
 TRACK = [*(row["key"] for row in rl.LEVELS), "viaduct"]
 
@@ -145,7 +146,6 @@ def test_the_card_does_not_offer_a_stronger_band_on_the_skylight_stage() -> None
 
 
 def test_the_wallet_sends_each_pay_line_with_its_measure() -> None:
-    from server.range_wallet import RangeWallet
 
     w = RangeWallet()
     w.progress.cleared.update({"s1": 1, "s2": 1})
@@ -154,6 +154,28 @@ def test_the_wallet_sends_each_pay_line_with_its_measure() -> None:
     assert last["total_cents"] == sum(x["cents"] for x in last["lines"]) == w.cents
     fail = w.settle({"level": "s3", "launcher": "cannon", "result": "weak", "share": 0.64, "measures": {"distance_m": 9.0}})
     assert fail["lines"][0]["kind"] == "test" and fail["lines"][0]["value"] == 0.64
+
+
+def test_each_shelf_of_the_shop_has_four_tiers_in_rising_price_and_value() -> None:
+    """The shop shows one shelf for each row (client/src/range_shop.js): yours, next, later."""
+    for key, row in rp.KIT.items():
+        # A launcher and the wings have four tiers. Body gear has nothing and three tiers.
+        assert len(row["tiers"]) - rp.wear_min(key) == 4, key
+        prices = [p for _v, p in row["tiers"][1:] if p]
+        assert prices == sorted(prices) and len(set(prices)) == len(prices), f"{key}: the prices rise: {prices}"
+        values = [v for v, _p in row["tiers"]]
+        assert values == sorted(values) and len(set(values)) == len(values), f"{key}: each tier is more than the one before: {values}"
+        assert len(row["tier_names"]) == len(row["tiers"]), key
+    by = {r["key"]: r for r in RangeWallet().payload()["kit"]}
+    # The payload marks the dream items for the shelf: the third tier of each body gear
+    for key in ("helmet", "kneepads", "chestpad"):
+        assert [t["dream"] for t in by[key]["tiers"]] == [False, False, False, True], key
+    assert not any(t["dream"] for t in by["sling"]["tiers"] + by["cannon"]["tiers"] + by["glide"]["tiers"])
+    assert by["cannon"]["tiers"][4]["name"] == "Comet Coil" and rp.kit_value("cannon", 4) == 37.0
+    assert by["glide"]["tiers"][3]["name"] == "Comet Wing" and rf.glide_spec(3)["name"] == "Comet Wing"
+    # The Comet Wing has no more parasitic drag than the Stunt Glider, and a longer wing
+    g2, g3 = rf.glide_spec(2), rf.glide_spec(3)
+    assert g3["S"] * g3["cd0"] <= g2["S"] * g2["cd0"] and g3["AR"] > g2["AR"] and g3["S"] > g2["S"]
 
 
 def test_the_table_of_the_report_prints() -> None:
