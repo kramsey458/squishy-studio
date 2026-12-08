@@ -1092,6 +1092,12 @@ as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
   "levels": [{"key": "s1", "name": "Cardboard Door", "cleared": 1, "open": true,
               "pay_rate": 10, "pay_first": 50, "pay_repeat": 5}, ...],
   "open": 2, "walls_broken": 1, "runs": 4, "last_fail": "weak_sling",
+  "goals": {"tracks": [{"key": "distance", "name": "Distance", "unit": "m", "text": "...", "count": false,
+                        "streak": false, "now": 0, "best": 17.97, "medals": 1,
+                        "tiers": [{"tier": 1, "medal": "bronze", "at": 15.0, "dollars": 3.0, "got": true}, ...],
+                        "next": {"medal": "silver", "at": 30.0, "more": 12.03, "share": 0.198,
+                                 "text": "13 m more for the silver distance medal"}}, ...],
+            "nearest": {"track": "distance", "medal": "silver", ...}, "medals": 3, "medals_max": 16},
   "next": [{"key": "kneepads", "name": "Kneepads", "tier": "Foam Pads", "kind": "gear", "level": 1,
             "now": "none", "next": "x1.45", "now_v": 1.0, "next_v": 1.45, "parts": ["leg_l", "leg_r"],
             "price": 55.0, "runs": 2, "text": "..."}, ...],
@@ -1147,6 +1153,18 @@ entries. `last_run.goals[].need_n` is the need of that run.
   measure that paid, `kind` `distance` or `air`, with the measure in `value`.
 - `last.lines`: the pay of the last run (`kind` `first`, `clear` or `test`), in
   cents. `total_cents` is the wallet's gain.
+- `goals` (the goal ladders, 2026-12-08, `server/range_goals.py`): four
+  tracks (`distance`, `force`, `air`, `landing`), each with four medals. A
+  track has its `best`, the `medals` paid, its `tiers` and its `next` medal
+  (null at the top). `landing` counts clean landings in a row (`streak`
+  true): `best` is the longest row, `now` is the row at this time, and its
+  `next` counts from `now`. `nearest` is the next medal with the largest
+  share of its step done (null before a track has a value): the card's one
+  line. A new medal pays one time, with its run: one
+  line in `last.lines` of the `kind` `medal`, with the track in `key`, the
+  tier (1 to 4) in `value` and the medal's name in `text`. The save keeps
+  `progress.goals`: `{"best": {track: value}, "medals": {track: count},
+  "streak": {"landing": row}}`.
 - Pay: a clear pays the first-clear prize, then the repeat prize. A fail on a
   stage not cleared pays the rate × the share (at least 0.4); on a cleared
   stage half the repeat prize × the share. A knock-out and a pop pay the same

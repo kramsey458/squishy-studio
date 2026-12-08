@@ -107,7 +107,8 @@ def test_the_viaduct_is_stage_seven_with_a_wall_prize() -> None:
         p.cleared[row["key"]] = 1
     assert p.course_open("viaduct")
     pay = p.settle({"level": "viaduct", "launcher": "cannon", "result": "clear", "share": 1.0, "measures": {"distance_m": 120.0}})
-    assert pay.total == rf.LONG_COURSES["viaduct"]["pay"]["first"] and p.cleared["viaduct"] == 1
+    prize = sum(x.dollars for x in pay.lines if x.kind != "medal")  # the medals of the run pay apart
+    assert prize == rf.LONG_COURSES["viaduct"]["pay"]["first"] and p.cleared["viaduct"] == 1
     assert p.walls == rl.level_count()  # the six stages still count the open stages
     # A failed try on the Viaduct pays more than a repeat of the Big Wall
     v = rf.LONG_COURSES["viaduct"]["pay"]
@@ -150,7 +151,10 @@ def test_the_wallet_sends_each_pay_line_with_its_measure() -> None:
     w = RangeWallet()
     w.progress.cleared.update({"s1": 1, "s2": 1})
     last = w.settle({"level": "field", "launcher": "cannon", "result": "field", "measures": {"distance_m": 245.0, "air_time_s": 20.0}})
-    assert [(x["kind"], x["value"]) for x in last["lines"]] == [("distance", 245.0), ("air", 20.0)]
+    # The run's own lines first, then the new medals (kind "medal": the key is the track, the value the tier)
+    assert [(x["kind"], x["value"]) for x in last["lines"] if x["kind"] != "medal"] == [("distance", 245.0), ("air", 20.0)]
+    assert [(x["kind"], x["key"], x["value"]) for x in last["lines"][2:]] == [
+        ("medal", "distance", 1.0), ("medal", "distance", 2.0), ("medal", "air", 1.0), ("medal", "air", 2.0), ("medal", "landing", 1.0)]
     assert last["total_cents"] == sum(x["cents"] for x in last["lines"]) == w.cents
     fail = w.settle({"level": "s3", "launcher": "cannon", "result": "weak", "share": 0.64, "measures": {"distance_m": 9.0}})
     assert fail["lines"][0]["kind"] == "test" and fail["lines"][0]["value"] == 0.64
@@ -182,3 +186,21 @@ def test_the_table_of_the_report_prints() -> None:
     text = eco.table(eco.play("average"))
     assert text.splitlines()[0].split()[:3] == ["run", "where", "result"]
     assert "Hard Hat" in text and "viaduct" in text and "field" in text
+
+
+@pytest.mark.parametrize("persona", sorted(eco.PERSONAS))
+def test_the_goal_ladders_give_a_medal_often_and_do_not_replace_the_pay(persona: str) -> None:
+    """The medals of the simulated player (server/range_goals.py). A medal is news, not income: the
+    first one comes in the first three runs, no long row of runs is without one on the track, and
+    all the medals of the track pay less than a tenth of what the track's kit costs."""
+    j = eco.play(persona)
+    s = eco.summary(j)
+    assert 1 <= s["first_medal_run"] <= 3, s
+    assert s["medals_track"] >= 8, s
+    track_medals = [r.run for r in j.rows if r.medals and r.run <= j.track_runs]
+    gaps = [b - a for a, b in zip([0, *track_medals], track_medals)]
+    assert max(gaps) <= 8, f"{persona}: {max(gaps)} runs on the track with no medal"
+    prices = sum(b["price"] for b in j.buys if b["run"] <= j.track_runs)
+    assert s["medal_pay_track"] <= 0.10 * prices, s
+    # The top medals stay as far goals: he does not have all 16 at his last buy
+    assert s["medals"] < 16, s

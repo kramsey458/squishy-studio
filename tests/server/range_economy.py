@@ -89,6 +89,25 @@ FIELD: dict[tuple[int, int], tuple[float, float]] = {
 # The Viaduct's wall: under this kit he does not reach it (measure_field_kits.py --course viaduct)
 VIADUCT_REACH = {"cannon": 2, "glide": 1}
 
+# What a whole run on a stage measures, for the goal ladders (server/range_goals.py): the distance
+# (m), the time in the air (s) and the hardest hit (N). The median of the whole runs of the
+# scripted players on the real sim, 2026-12-08 (41 stage runs, 3 Viaduct flights; docs/worklog/
+# prog.md, part 4). Stage 1 has the first careful launch (the hard launches there gave 5,300 N).
+STAGE_RUN: dict[str, tuple[float, float, float]] = {
+    "s1": (8.0, 1.3, 1600.0),
+    "s2": (13.0, 2.1, 3300.0),
+    "s3": (15.0, 1.6, 1100.0),
+    "s4": (12.0, 1.6, 8300.0),
+    "s5": (22.0, 1.8, 11000.0),
+    "s6": (32.0, 3.5, 6200.0),
+    "viaduct": (117.0, 10.0, 12800.0),
+}
+# The hardest hit of a whole Field flight: 18 flights gave 3,700 to 16,800 N (the median 9,900 N)
+FIELD_FORCE_N = 9900.0
+# The model has no hurt flight on the Field (its rows are means of whole flights). The real sim
+# hurt him in 2 of 18 flights of the lower kits at a full pull, and in none of 40 of the top
+# kits. So the model's row of clean landings on the Field is the longest that a player can have.
+
 
 @dataclass(slots=True)
 class Row:
@@ -101,6 +120,8 @@ class Row:
     want: str
     want_price: float
     bought: list[str] = field(default_factory=list)
+    medals: list[str] = field(default_factory=list)  # the medals of the run
+    medal_pay: float = 0.0
 
 
 @dataclass(slots=True)
@@ -174,7 +195,7 @@ def play(persona: str = "average", *, end_game: bool = True, runs_max: int = RUN
         f = 0.0
         if row.get("endless"):
             dist, air = FIELD[(prog.level("cannon"), prog.level("glide"))]
-            rec.update({"result": "field", "measures": {"distance_m": dist, "air_time_s": air}})
+            rec.update({"result": "field", "measures": {"distance_m": dist, "air_time_s": air, "peak_force_n": FIELD_FORCE_N}})
         else:
             kit = _stage_kit(row)
             band = row["tests"]["band"][0]
@@ -205,8 +226,14 @@ def play(persona: str = "average", *, end_game: bool = True, runs_max: int = RUN
             if _has_barrier(row):
                 prog.note_damage(row["key"], [{"key": "wall", "force_n": f, "need_base": 1.0, "mark": mark}], rec["result"] == "clear")
             tries_on[row["key"]] = tries + 1
+            # What the run measured: a weak run goes less far and hits less hard
+            d, air, force = STAGE_RUN[row["key"]]
+            k = 1.0 if rec["result"] != "weak" else max(0.3, float(rec["share"]))
+            rec["measures"] = {"distance_m": d * (0.8 + 0.2 * k), "air_time_s": air, "peak_force_n": force * k}
+        rec["gave"] = [] if rec["result"] not in ("ko", "pop") else [rec["part"] or "head"]
         money0 = wal.cents
-        wal.settle(rec)
+        last = wal.settle(rec)
+        medal_lines = [x for x in last["lines"] if x["kind"] == "medal"]
         n_run = len(out.rows) + 1
         if rec["result"] == "clear":
             out.cleared_at.setdefault(row["key"], n_run)
@@ -219,6 +246,8 @@ def play(persona: str = "average", *, end_game: bool = True, runs_max: int = RUN
         first = prog.next_buys(wal.cents / 100.0, n=1)
         entry = Row(n_run, row["key"], rec["result"], round(f, 2), (wal.cents - money0) / 100.0, 0.0,
                     f"{first[0]['key']} {first[0]['level']}" if first else "", float(first[0]["price"]) if first else 0.0)
+        entry.medals = [str(x["text"]) for x in medal_lines]
+        entry.medal_pay = sum(x["cents"] for x in medal_lines) / 100.0
         while True:
             offers = prog.next_buys(wal.cents / 100.0, n=1)
             if not offers or offers[0]["price"] * 100 > wal.cents:
@@ -263,13 +292,28 @@ def summary(j: Journey) -> dict[str, Any]:
         "cleared_at": dict(j.cleared_at),
         "all_bought_at": j.all_bought_at,
         "runs": len(j.rows),
+        # The goal ladders: the run of the first medal, the medals on the track and in all, their pay
+        "first_medal_run": next((r.run for r in j.rows if r.medals), 0),
+        "medals_track": sum(len(r.medals) for r in track),
+        "medals": sum(len(r.medals) for r in j.rows),
+        "medal_pay_track": sum(r.medal_pay for r in track),
+        "medal_pay": sum(r.medal_pay for r in j.rows),
+        "medal_gap_max": _medal_gap(j),
     }
+
+
+def _medal_gap(j: Journey) -> int:
+    """The longest row of runs with no new medal, up to the last medal of the journey."""
+    runs = [r.run for r in j.rows if r.medals]
+    return max((b - a for a, b in zip([0, *runs], runs)), default=0)
 
 
 def table(j: Journey) -> str:
     lines = [f"{'run':>3s}  {'where':8s} {'result':6s} {'force':>5s} {'pay':>6s} {'wallet':>7s}  bought / next"]
     for r in j.rows:
         what = "; ".join(r.bought) if r.bought else (f"(saves for {r.want} ${r.want_price:g})" if r.want else "")
+        if r.medals:
+            what += "  + " + ", ".join(r.medals)
         lines.append(f"{r.run:3d}  {r.where:8s} {r.result:6s} {r.f:5.2f} {r.pay:6.0f} {r.money:7.0f}  {what}")
     return "\n".join(lines)
 

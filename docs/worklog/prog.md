@@ -267,3 +267,118 @@ Not proved:
   other rows can be as far off.
 - The Comet Coil is not tried on the six stages or on the Viaduct. A player
   pulls less there. The model says that a stronger launcher always helps.
+
+## Part 4: a ladder of goals for each skill (2026-12-08)
+
+What a player sees. A Goals control in the bar opens a Goals page with four
+ladders: Distance, Top force, Airtime and Clean landing. Each ladder has four
+medals: bronze, silver, gold and platinum. A medal pays one time, with the
+run that earned it. The run card shows each new medal with its pay and one
+line for the nearest next medal. The Stages list ends with a strip of the top
+medal of each ladder. A new medal puts a gold dot on the Goals control and
+plays one short two-note cue. The play space gets no text.
+
+Decisions:
+
+- **The data is one table** (`server/range_goals.py` GOALS): the measure, the
+  four values and the pay of each ladder, and the text of the card line. The
+  page reads the table from the wallet's payload. It keeps no copy.
+- **The values come from measured runs**, not from a guess. The scripted
+  players of `range_proof` ran each stage, and the Field sample of part 3
+  gave the flights.
+
+  | Course | Distance | Airtime | Top force, whole |
+  | --- | --- | --- | --- |
+  | Stage 1 | 7.9 m | 1.3 s | 1,571 N careful, 5,268 N median |
+  | Stage 2 | 13.1 m | 2.1 s | 3,251 N |
+  | Stage 3 | 15.2 m | 1.6 s | 1,097 N |
+  | Stage 4 | 12.4 m | 1.6 s | 8,303 N |
+  | Stage 5 | 22.0 m | 1.8 s | 11,160 N |
+  | Stage 6 | 32.1 m | 3.5 s | 6,215 N |
+  | Viaduct | 117 m | 9.9 s | 12,836 N |
+  | Field, no wings | 25 to 90 m | 3 to 9 s | 3,700 to 16,800 N |
+  | Field, Paper Wings | 249 to 409 m | 23 to 36 s | (median 9,900 N) |
+  | Field, top kit | to 1,213 m | to 120 s | |
+
+  So bronze is a thing of the first runs (15 m, 1,500 N, 2 s). Silver is a
+  thing of the middle stages (30 m, 5,000 N, 8 s). Gold needs wings or a hard
+  stage (300 m, 10,000 N, 30 s). Platinum needs the top kit and a good flight
+  (800 m, 20,000 N, 70 s).
+- **Top force counts only when he stays whole.** The Range's core is "enough
+  force without a knock-out or a torn limb". A record for the hit that broke
+  him would pay the wrong thing.
+- **Clean landing is a row of clean runs. This is different from the brief.**
+  The brief said "whole and on his feet or on the mat". I built that first
+  and measured it. His soft body does not stand after a flight. A measure of
+  "he sits up" was true in 8 of 41 stage runs and in 0 of 18 Field flights,
+  and his head was never more than 0.18 m above his hips. In the first
+  picture the measure said "on his feet" and Boop lay flat on the floor: a
+  medal for that reads as a lie. A mat is at three places only. A rule of "no
+  warm part" also failed: the launch push sets the top load in almost each
+  run, so it is a rule about the pull. The rule that a player can see: he
+  ended the run whole and it got somewhere (a clear, or a Field flight of 50
+  m or more). The ladder counts these in a row: 1, 3, 6, 12. A knock-out or a
+  torn limb starts the row again. A whole run that did not clear changes
+  nothing, so a learning player loses no row for a short throw. The ladder
+  pulls against Top force, which is the tension of the Range.
+- **The pay is $3, $8, $20 and $100.** A medal is news, not income. The first
+  values ($4, $10, $30, $100) broke the rules of the simulated player: the
+  average player bought after each 1.55 runs and one dream item came after 5
+  runs. A grid over the pay showed that the rules are close to their limits:
+  a few dollars move a buy by one run. So the medals pay a little less, and
+  eight items of the track cost about 4 % more (Heavy Coil $115, Puffy Vest
+  $125, Giant Band $175, Crash Helmet $250, Spring Guards $290, Stunt Armor
+  $345, Paper Wings $355, Super Coil $375). The pace of part 2 stays.
+- **A medal is not part of "a run's pay".** The card's count of runs to the
+  next buy uses the run's own pay. A medal comes one time and would make the
+  count too good.
+- **The card names one next medal:** the ladder with the largest share of its
+  step done. A ladder with no value yet is not named, so the first card does
+  not tell a new player about a ladder that he did not touch.
+- **The cue** is two short triangle notes (0.07 s and 0.11 s), softer than
+  the clear's notes, one time for a run with a new medal, after the clear's
+  notes.
+- **The play room pays nothing and gives no medal.** Only runs of the Range
+  reach the ladders.
+- The save keeps the best values, the row now and the medals paid. A save
+  with a best value and no medal (an older save, or a changed one) gets the
+  medal's pay one time at the next run that reaches the value, not at load.
+
+The simulated player with the medals and the new prices (new / average / no
+growth):
+
+- First buy after run 2 / 2 / 2. The Viaduct cleared at run 23 / 19 / 23 with
+  11 buys. Runs for each buy on the track: 2.09 / 1.73 / 2.09. The longest
+  saving for one item: 4 / 4 / 3 runs. Dream items: 6 to 7 runs each. All 18
+  items at run 55 / 51 / 54.
+- First medal at run 3 / 2 / 3. Medals on the track: 9 / 9 / 10. 14 of 16
+  medals at the last buy. The longest row of track runs with no medal: 6 / 5
+  / 6. Medal pay on the track: $64 / $64 / $84, and $324 in all.
+- The real sim agrees for the start: the steady scripted player got medals at
+  runs 1, 2, 4, 4, 10, 11 and 14 of its 17 runs with the first values.
+- The rules are tests (`tests/server/test_range_economy.py`): a first medal
+  by run 3, eight or more medals on the track, no row of more than 8 track
+  runs without one, medal pay on the track less than a tenth of the track's
+  prices, and medals left to earn at the last buy.
+
+Pictures (real GPU, 1920x1080, `tests/e2e/range_prog_shots.py --mode goals`):
+a new save's Goals page (`goals_new.png`), the card of a first run with its
+medals and the next-medal line (`goals_card.png`, `goals_card_bar.png`), the
+bar after the player read the page (`goals_after.png`), a save in the middle with 9
+of 16 medals (`goals_mid.png`) and its Stages list with the strip
+(`goals_stages.png`). The tool also checks that the card's medals are the
+medal lines of the pay, and that the dot goes when the page closes.
+
+Not proved:
+
+- No person played with the goals yet.
+- The owner asked for "on his feet or on the mat". The ladder does not do
+  that, for the reasons above. If Boop gets a way to land on his feet (a
+  reflex, or a piece of kit), the measure can come back as data.
+- The simulated player has no hurt Field flight, so its platinum landing
+  medal (run 27) is the soonest possible. A real player breaks rows.
+- The platinum force medal (20,000 N, whole) and the platinum distance medal
+  (800 m) are far goals. The sample had whole hits to 16,800 N on the Field
+  and one of 35,522 N on stage 5, and flights to 1,213 m. The simulated
+  player's mean flights do not reach them.
+- The cue was not heard by a person in the mix of a real session.

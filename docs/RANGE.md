@@ -201,14 +201,16 @@ that ends in a knock-out or a lost limb pays half.
   because a stronger band flies over its skylight at the pull that cleared
   before. The Shop still sells it.
 - The price ladder (18 buys, `server/range_progress.py` `KIT`): Hard Hat $12,
-  Thick Band $45, Foam Pads $60, Heavy Coil $110, Puffy Vest $120, Giant Band
-  $170, Crash Helmet $240, Spring Guards $280, Stunt Armor $330, Paper Wings
-  $340, Super Coil $360, Long Band $450, Stunt Glider $480, Comet Coil $520,
+  Thick Band $45, Foam Pads $60, Heavy Coil $115, Puffy Vest $125, Giant Band
+  $175, Crash Helmet $250, Spring Guards $290, Stunt Armor $345, Paper Wings
+  $355, Super Coil $375, Long Band $450, Stunt Glider $480, Comet Coil $520,
   Comet Wing $620, and three dream items: Dome Helmet $850, Piston Guards
   $900, Shell Armor $950. (2026-12-08, part 3: the Comet Coil and the Comet
   Wing are new. The Stunt Glider was $760 and the dream items were $1000 to
   $1100: a larger sample of Field flights gave a lower pay for each run at
-  the end of the track, so these prices came down to keep the rules below.)
+  the end of the track, so these prices came down to keep the rules below.
+  Part 4: eight items of the track cost 4 % more, because the medals of the
+  goal ladders now pay a part of the track.)
 - Four rules that a simulated player proves
   (`tests/server/test_range_economy.py`, the model is
   `tests/server/range_economy.py`): a first-time player buys the first item
@@ -220,7 +222,7 @@ that ends in a knock-out or a lost limb pays half.
   an old one.
 - The simulated player's table for the average player, 2026-12-08: 19 runs to
   the clear of the Viaduct with 11 buys, then the Field to the last buy at
-  run 53. The scripted new player on the real sim
+  run 51. The scripted new player on the real sim
   (`tests/server/range_proof.py --part player`): six stages in 17 runs with
   8 buys, the first one after run 1. `python tests/server/range_economy.py --persona average` prints it.
 
@@ -269,6 +271,57 @@ popup ater every level". One screen that the player opens himself
   (`server/range_progress.py` KIT, one home). The layout is data
   (`range_shop.js` SHOP: the classes, their order, their rows and the
   words): a later study can change it with no change to the code.
+
+### The goals (2026-12-08)
+
+Four ladders of goals, each with four medals: bronze, silver, gold and
+platinum. A medal pays money one time, with the run that earned it. All of it
+is data (`server/range_goals.py` GOALS).
+
+| Ladder | It reads | Bronze | Silver | Gold | Platinum |
+| --- | --- | --- | --- | --- | --- |
+| Distance | the distance of a run | 15 m | 30 m | 300 m | 800 m |
+| Top force | the hardest hit of a run that he ended whole | 1,500 N | 5,000 N | 10,000 N | 20,000 N |
+| Airtime | the time in the air of a run | 2 s | 8 s | 30 s | 70 s |
+| Clean landing | clean landings in a row | 1 | 3 | 6 | 12 |
+| Pay | | $3 | $8 | $20 | $100 |
+
+- **Top force counts only when he stays whole.** A hit that knocks him out or
+  tears a limb sets no record. The distance and the airtime of a hurt run
+  count: he flew that far.
+- **A clean landing** is a run that he ended whole and that got somewhere: a
+  clear, or a flight of 50 m or more on a course with no goal (the Open
+  Field). The ladder counts them in a row. A knock-out or a torn limb starts
+  the row again. A whole run that is not a clear changes nothing. The best
+  row and its medals stay. So this ladder pulls against Top force: a hard
+  launch can set a force record, and it can end the row.
+- **Why not "on his feet or on a mat".** That was the first plan. His soft
+  body does not stand after a flight. A measure of "he sits up" (his up axis
+  and his head over his hips) was true in 8 of 41 stage runs and in none of
+  18 Field flights, and in the picture a Boop that it called clean looked
+  flat on the floor. A mat is at three places only. A rule of "no warm part"
+  was also tried: the launch push sets the load, so it is a rule about the
+  pull, not about the landing. The row of clean runs is what a player can
+  see: he is whole, the card says "Cleared" or gives the flight's distance.
+- **Where a player sees them.** The Goals control in the bar opens the Goals
+  page: each ladder with its four medals (his are in colour, the next one is
+  pale with its value and its pay, the later ones are dark), his best, and a
+  bar to the next medal. The landing ladder also shows the row that he has
+  now. The Stages list ends with a strip of the top medal of each ladder. A
+  press on it opens the Goals page.
+- **The run card** shows each new medal of the run with its pay, and one line
+  for the nearest next medal ("12 m more for the silver distance medal").
+  The nearest is the ladder with the largest share of its step done. A
+  ladder with no value yet is not named.
+- **A new medal** puts a gold dot on the Goals control until he opens the
+  page, and plays one short two-note cue (one cue for a run, after the
+  clear's notes). The play space gets no text.
+- **The pay is small on purpose.** A medal is news, not income. All medals of
+  the track pay less than a tenth of the track's kit, so the rules of the
+  simulated player hold (`tests/server/test_range_economy.py`). A medal is
+  not part of "a run's pay" in the card's count of runs to the next buy.
+- The save keeps the best of each ladder, the row now and the medals paid
+  (`progress.goals`). A medal that the wallet paid never pays again.
 
 ## 8. The screen, the camera and the controls
 

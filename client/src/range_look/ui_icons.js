@@ -31,6 +31,7 @@ const GLYPHS = Object.freeze({
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.3 9.4a2.8 2.8 0 1 1 4.2 2.4c-1 .6-1.5 1.2-1.5 2.3"/><path d="M12 17.3v.1"/>',
   lock: '<rect x="5" y="10.5" width="14" height="10" rx="2.4"/><path d="M8.2 10.5V7.6a3.8 3.8 0 0 1 7.6 0v2.9"/>',
   check: '<path d="M4.8 12.6l4.6 4.6L19.4 7"/>',
+  medal: '<path d="M8.2 3l2.6 5.4M15.8 3l-2.6 5.4M8.2 3h7.6"/><circle cx="12" cy="14.6" r="6.2"/><path d="M12 12v5.2"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   boop: '<circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3.4M12 17.8v3.4M2.8 12h3.4M17.8 12h3.4"/>',
   power: '<path d="M13.2 2.8L5.6 13.4h5.2l-1 7.8 7.6-10.6h-5.2z"/>',

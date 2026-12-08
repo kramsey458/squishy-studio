@@ -26,10 +26,19 @@ Modes (``--mode``, one or more, comma separated):
   the page against the server's kit. Each save has a server of its own (a server loads a save one
   time only): ``shop`` stands for ``shop_new,shop_mid,shop_top``.
 
+``goals``: the goal ladders. A new save (``goals_new``): the Goals control has no mark, and the
+  Goals page shows four ladders of four dark medals (``goals_new.png``). One launch on stage 1:
+  the card shows each new medal of the run and one line for the nearest next medal
+  (``goals_card.png``), the Goals control has its mark (``goals_card_bar.png``), R starts the
+  next try at once, and the page marks the ladder with the new medal (``goals_after.png``). A
+  save in the middle (``goals_mid``): the Stages list ends with the strip of the top medals
+  (``goals_stages.png``), a press on it opens the Goals page (``goals_mid.png``), and Escape
+  closes it. ``goals`` stands for ``goals_new,goals_mid``.
+
 Each mode also checks: no console error, and no text over the play space.
 
 Usage:
-  python tests/e2e/range_prog_shots.py --mode carry,econ,shop [--out DIR]
+  python tests/e2e/range_prog_shots.py --mode carry,econ,shop,goals [--out DIR]
 """
 from __future__ import annotations
 
@@ -311,8 +320,96 @@ def mode_shop_top(page: Any, out: Path, report: dict[str, Any]) -> None:
     report["shop_top"] = sh
 
 
-MODES = {"carry": mode_carry, "econ": mode_econ, "shop_new": mode_shop_new, "shop_mid": mode_shop_mid, "shop_top": mode_shop_top}
-GROUPS = {"shop": ("shop_new", "shop_mid", "shop_top")}
+GOALS_JS = """() => ({
+  dot: (() => { const i = document.querySelector('#btn-range-goals i'); return !!i && !i.hidden && getComputedStyle(i).display !== 'none'; })(),
+  open: !document.getElementById('range-goals').hidden,
+  count: document.getElementById('range-goals-count').textContent,
+  rows: [...document.querySelectorAll('#range-goals .rg-ladder')].map((r) => ({
+    track: r.dataset.track, fresh: r.classList.contains('fresh'),
+    states: [...r.querySelectorAll('.rg-medal')].map((m) => m.dataset.state),
+    line: r.querySelector('.rg-ladder-bar').textContent,
+    clipped: [...r.querySelectorAll('b, small, p, .rg-ladder-bar')].filter((e) => e.scrollWidth > e.clientWidth + 1).length,
+  })),
+  strip: [...document.querySelectorAll('#btn-range-medals .m')].map((m) => m.dataset.medal || ''),
+})"""
+
+
+def mode_goals_new(page: Any, out: Path, report: dict[str, Any]) -> None:
+    """A new save: 16 dark medals. One launch: the card shows the run's new medals and the next goal."""
+    g = page.evaluate(GOALS_JS)
+    assert not g["dot"] and not g["open"], f"no mark on the Goals control before a medal: {g}"
+    page.click("#btn-range-goals")
+    time.sleep(0.5)
+    page.screenshot(path=str(out / "goals_new.png"))
+    g = page.evaluate(GOALS_JS)
+    assert g["open"] and g["count"] == "0 / 16" and [r["track"] for r in g["rows"]] == ["distance", "force", "air", "landing"], g
+    for r in g["rows"]:
+        assert r["states"] == ["next", "later", "later", "later"] and r["clipped"] == 0, r
+    page.keyboard.press("Escape")
+    time.sleep(0.3)
+    assert not page.evaluate(GOALS_JS)["open"], "Escape closes the Goals page"
+    st = fly(page, 0.6, 20.0)
+    last = st.get("lastRun") or {}
+    medals = [x for x in (last.get("pay") or {}).get("lines", []) if x.get("kind") == "medal"]
+    card = st.get("card") or {}
+    page.screenshot(path=str(out / "goals_card.png"))
+    text = check_no_play_space_text(page)
+    assert not text, f"text over the play space: {text}"
+    assert medals, f"the first launch earns a medal: {last.get('measures')} {last.get('landing')}"
+    assert [(m["track"], m["tier"]) for m in card.get("medals", [])] == [(x["key"], int(x["value"])) for x in medals], card
+    assert card.get("goal"), f"the card names the nearest next medal: {card}"
+    g = page.evaluate(GOALS_JS)
+    assert g["dot"], "the Goals control has its mark after a new medal"
+    assert sorted((st.get("goals") or {}).get("fresh", [])) == sorted({x["key"] for x in medals}), st.get("goals")
+    page.screenshot(path=str(out / "goals_card_bar.png"), clip={"x": 0, "y": 0, "width": 1920, "height": 120})
+    again(page)  # R works at once, with the card and its medals up
+    page.click("#btn-range-goals")
+    time.sleep(0.5)
+    page.screenshot(path=str(out / "goals_after.png"))
+    g = page.evaluate(GOALS_JS)
+    assert g["count"] == f"{len(medals)} / 16", g
+    assert sorted(r["track"] for r in g["rows"] if r["fresh"]) == sorted({x["key"] for x in medals}), g
+    page.click("#btn-goals-close")
+    time.sleep(0.3)
+    g = page.evaluate(GOALS_JS)
+    assert not g["open"] and not g["dot"], "he saw the medals: the mark goes"
+    report["goals_new"] = {"measures": last.get("measures"), "landing": last.get("landing"), "medals": medals, "card": card, "page": g}
+
+
+def mode_goals_mid(page: Any, out: Path, report: dict[str, Any]) -> None:
+    """A save in the middle: the Stages list ends with the medal strip, and it opens the Goals page."""
+    save = {"format": "squishy-range-wallet", "version": 1, "cents": 18000,
+            "progress": {"kit": {"sling": 2, "cannon": 2, "helmet": 2, "kneepads": 1, "chestpad": 1, "glide": 1},
+                         "cleared": {f"s{i}": 1 for i in range(1, 6)}, "runs": 21,
+                         "goals": {"best": {"distance": 262.0, "force": 13150.0, "air": 26.4, "landing": 4},
+                                   "medals": {"distance": 2, "force": 3, "air": 2, "landing": 2}, "streak": {"landing": 2}}}}
+    _Shop(page, out).restore(save)
+    page.click("#btn-range-stages")
+    time.sleep(0.5)
+    page.screenshot(path=str(out / "goals_stages.png"))
+    g = page.evaluate(GOALS_JS)
+    assert g["strip"] == ["silver", "gold", "silver", "silver"], f"the strip shows the top medal of each ladder: {g['strip']}"
+    page.click("#btn-range-medals")
+    time.sleep(0.5)
+    page.screenshot(path=str(out / "goals_mid.png"))
+    g = page.evaluate(GOALS_JS)
+    assert g["open"] and g["count"] == "9 / 16", g
+    want = {"distance": ["got", "got", "next", "later"], "force": ["got", "got", "got", "next"],
+            "air": ["got", "got", "next", "later"], "landing": ["got", "got", "next", "later"]}
+    for r in g["rows"]:
+        assert r["states"] == want[r["track"]] and r["clipped"] == 0 and r["line"], r
+    assert page.evaluate("() => document.getElementById('range-drawer').hidden"), "the Stages list closes under the Goals page"
+    page.keyboard.press("Escape")
+    time.sleep(0.3)
+    assert not page.evaluate(GOALS_JS)["open"]
+    text = check_no_play_space_text(page)
+    assert not text, f"text over the play space: {text}"
+    report["goals_mid"] = g
+
+
+MODES = {"carry": mode_carry, "econ": mode_econ, "shop_new": mode_shop_new, "shop_mid": mode_shop_mid, "shop_top": mode_shop_top,
+         "goals_new": mode_goals_new, "goals_mid": mode_goals_mid}
+GROUPS = {"shop": ("shop_new", "shop_mid", "shop_top"), "goals": ("goals_new", "goals_mid")}
 
 
 def run_mode(mode: str, args: Any, out: Path, report: dict[str, Any], errors: list[str]) -> None:

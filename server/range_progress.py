@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import range_flight as rf
+from . import range_goals as rg
 from . import range_hit as rhit
 from . import range_levels as rl
 
@@ -46,34 +47,34 @@ from . import range_levels as rl
 KIT: dict[str, dict[str, Any]] = {
     "sling": {
         "name": "Sling", "unit": "m/s", "boost": "range_sling_mps", "kind": "launcher",
-        "tiers": ((18.0, 0.0), (22.0, 45.0), (26.0, 170.0), (rf.SLING_LONG_MPS, 450.0)),
+        "tiers": ((18.0, 0.0), (22.0, 45.0), (26.0, 175.0), (rf.SLING_LONG_MPS, 450.0)),
         "tier_names": ("Sling", "Thick Band", "Giant Band", "Long Band"),
         "text": "A band and a pouch at his chest: high lobs. Pull too far and it hurts his chest.",
     },
     "cannon": {
         "name": "Spring Cannon", "unit": "m/s", "boost": "range_cannon_mps", "kind": "launcher",
-        "tiers": ((0.0, 0.0), (18.0, None), (26.0, 110.0), (34.0, 360.0), (37.0, 520.0)),
+        "tiers": ((0.0, 0.0), (18.0, None), (26.0, 115.0), (34.0, 375.0), (37.0, 520.0)),
         "tier_names": ("", "Spring Cannon", "Heavy Coil", "Super Coil", "Comet Coil"),
         "text": "A short hard stroke, head first and flat: fast, and hard on the hips.",
     },
     "helmet": {
         "dream": 3,
         "name": "Helmet", "unit": "x", "boost": "range_gear_head", "kind": "gear", "parts": ("head",),
-        "tiers": ((1.0, 0.0), (1.6, 12.0), (2.4, 240.0), (3.2, 850.0)),
+        "tiers": ((1.0, 0.0), (1.6, 12.0), (2.4, 250.0), (3.2, 850.0)),
         "tier_names": ("", "Hard Hat", "Crash Helmet", "Dome Helmet"),
         "text": "The head takes a harder hit.",
     },
     "kneepads": {
         "dream": 3,
         "name": "Kneepads", "unit": "x", "boost": "range_gear_legs", "kind": "gear", "parts": ("leg_l", "leg_r"),
-        "tiers": ((1.0, 0.0), (1.45, 60.0), (2.1, 280.0), (2.8, 900.0)),
+        "tiers": ((1.0, 0.0), (1.45, 60.0), (2.1, 290.0), (2.8, 900.0)),
         "tier_names": ("", "Foam Pads", "Spring Guards", "Piston Guards"),
         "text": "The legs take a harder landing and a harder stretch.",
     },
     "chestpad": {
         "dream": 3,
         "name": "Chest Pad", "unit": "x", "boost": "range_gear_body", "kind": "gear", "parts": ("torso", "pelvis"),
-        "tiers": ((1.0, 0.0), (1.43, 120.0), (2.4, 330.0), (3.2, 950.0)),
+        "tiers": ((1.0, 0.0), (1.43, 125.0), (2.4, 345.0), (3.2, 950.0)),
         "tier_names": ("", "Puffy Vest", "Stunt Armor", "Shell Armor"),
         "text": "The chest takes a harder hit and a harder launch.",
     },
@@ -82,7 +83,7 @@ KIT: dict[str, dict[str, Any]] = {
     # keep the flight that their windows were measured with (server/range_world.py set_kit).
     "glide": {
         "name": "Glide Suit", "unit": "", "boost": "range_glide", "kind": "flight",
-        "tiers": ((0.0, 0.0), (1.0, 340.0), (2.0, 480.0), (3.0, 620.0)),
+        "tiers": ((0.0, 0.0), (1.0, 355.0), (2.0, 480.0), (3.0, 620.0)),
         "tier_names": tuple(str(g["name"]) for g in rf.GLIDE_TIERS),
         "text": "Hold in flight to spread: wings carry him far on the Brick Viaduct and the Open Field.",
         "lines": (
@@ -289,12 +290,13 @@ def next_buys(
 
 @dataclass(slots=True)
 class PayLine:
-    # "test" | "first" | "clear" (the goal's pay), or the key of a measure's term ("distance", "air")
+    # "test" | "first" | "clear" (the goal's pay), the key of a measure's term ("distance", "air"),
+    # or "medal" (a new medal of a goal ladder, server/range_goals.py)
     kind: str
-    key: str  # the stage key
+    key: str  # the stage key; a medal: the key of its track
     text: str
     dollars: float
-    value: float = 0.0  # the share of the goal (test pay), or the measure of a term
+    value: float = 0.0  # the share of the goal (test pay), the measure of a term, or a medal's tier (1 to 4)
 
 
 @dataclass(slots=True)
@@ -422,6 +424,8 @@ class RangeProgress:
     # Barriers keep their damage: "stage/piece" -> {"carry": share of the whole need (0 to
     # rhit.CARRY_MAX), "marks": [[t (m), share, side], ...]} (server/range_hit.py)
     damage: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # The goal ladders: the best of each track and the medals paid (server/range_goals.py)
+    goals: rg.GoalState = field(default_factory=rg.GoalState)
 
     @property
     def walls(self) -> int:
@@ -450,10 +454,15 @@ class RangeProgress:
         return boosts(worn_levels(self.levels, self.worn, self.walls), self.walls)
 
     def settle(self, record: Mapping[str, Any]) -> RunPay:
-        """Pay one run and keep what it changed (clears)."""
+        """Pay one run and keep what it changed (clears, and the goal ladders). A new medal pays
+        one time, with the run that earned it: one line of the kind "medal" for each."""
         key = str(record.get("level", ""))
         before = int(self.cleared.get(key, 0))
         pay = run_pay(record, before)
+        run_dollars = pay.total  # without the medals: a medal comes one time, so it is not "a run's pay"
+        if _level_row(key) is not None:
+            for m in self.goals.note(record):
+                pay.lines.append(PayLine("medal", str(m["track"]), str(m["text"]), float(m["dollars"]), float(m["tier"])))
         self.runs += 1
         self.last_launcher = str(record.get("launcher", ""))
         self.last_level = key
@@ -469,7 +478,7 @@ class RangeProgress:
             launcher = str(record.get("launcher", ""))
             keys = (f"weak_{key}", f"weak_{launcher}")
             self.last_fail = next((k for k in keys if k in ANSWER), "weak")
-        self.last_pay = pay.total
+        self.last_pay = run_dollars
         return pay
 
     def damage_of(self, stage: str) -> dict[str, dict[str, Any]]:
@@ -578,6 +587,9 @@ class RangeProgress:
                 k: {"carry": float(v["carry"]), "marks": [list(m) for m in v.get("marks", [])]}
                 for k, v in sorted(self.damage.items())
             }
+        goals = self.goals.to_json()
+        if goals["best"] or goals["medals"]:
+            out["goals"] = goals
         return out
 
     @staticmethod
@@ -606,6 +618,7 @@ class RangeProgress:
                 row = _damage_row(k, v, stage_keys())
                 if row is not None:
                     p.damage[str(k)] = row
+        p.goals = rg.GoalState.from_json(obj.get("goals"))
         return p
 
     @staticmethod
@@ -623,6 +636,7 @@ class RangeProgress:
         for k in set(a.damage) | set(b.damage):
             rows = [x[k] for x in (a.damage, b.damage) if k in x]
             out.damage[k] = max(rows, key=lambda r: float(r.get("carry", 0.0)))
+        out.goals = rg.GoalState.merge(a.goals, b.goals)
         return out
 
     def payload(self, money: float) -> dict[str, Any]:
@@ -696,6 +710,7 @@ class RangeProgress:
             "open": open_n,
             "walls_broken": self.walls,
             "runs": self.runs,
+            "goals": self.goals.payload(),
             "last_fail": self.last_fail,
             "next": self.next_buys(money),
             "launcher_pick_from": LAUNCHER_PICK_FROM,

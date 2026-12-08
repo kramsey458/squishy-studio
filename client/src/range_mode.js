@@ -42,6 +42,7 @@ import { RangeReplay } from "./range_replay.js";
 import { LookPan, PAN_TAB, createPanTabs, planEdges } from "./range_pan.js";
 import { createAimGauge } from "./range_gauge.js";
 import { createShop, shopModel } from "./range_shop.js";
+import { createGoals, goalsModel, medalArt, newMedals } from "./range_goals.js";
 import { RANGE_CSS, dressRangeUi } from "./range_look/ui.js";
 import {
   BoopTrack,
@@ -189,6 +190,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     wallet: null, // SCENE.range.wallet
     money: 0,
     paidFor: -1, // the run whose pay went to the pill
+    medalsFor: -1, // the run whose new medals had their cue
+    cardGoalsKey: "", // what the card's goal part shows (it draws again only on a change)
     restoreChecked: false,
     preset: 1,
     rigX: 0,
@@ -311,12 +314,19 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const payAmt = el("b", "", "");
   const payWallet = el("span", "", "");
   cardPay.append(payAmt, payWallet);
+  // The goal ladders on the card: the new medals of the run, and one line for the nearest next medal
+  const cardMedals = el("div", "rg-card-medals");
+  cardMedals.id = "range-card-medals";
+  cardMedals.hidden = true;
+  const cardGoal = el("div", "rg-card-goal");
+  cardGoal.id = "range-card-goal";
+  cardGoal.hidden = true;
   const cardBuys = el("div", "rg-buys");
   const cardActions = el("div", "rg-actions");
   const againBtn = btn("", "rg-btn", "btn-range-again");
   const nextBtn = btn("", "rg-btn", "btn-range-next");
   cardActions.append(againBtn, nextBtn);
-  card.append(cardLine, cardPay, cardActions);
+  card.append(cardLine, cardPay, cardMedals, cardGoal, cardActions);
 
   const fade = el("canvas", "rg-fade");
   fade.hidden = true;
@@ -359,6 +369,16 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   cardActions.before(shop.offer);
   document.body.append(shop.el);
   shop.button.addEventListener("click", () => (drawer.hidden = true));
+  // The goal ladders (range_goals.js): the Goals control in the bar, the medals in the Stages list, the page
+  const goals = createGoals(document);
+  shop.button.after(goals.button);
+  document.body.append(goals.el);
+  goals.button.addEventListener("click", () => {
+    drawer.hidden = true;
+    if (shop.isOpen) shop.close();
+  });
+  goals.strip.addEventListener("click", () => (drawer.hidden = true));
+  shop.button.addEventListener("click", () => goals.isOpen && goals.close());
 
   // The money: the pill in the strip, motes from Boop to it, the log under it (client/src/range_money.js)
   const pill = mountMoneyPill(strip);
@@ -968,6 +988,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (r.last_run.result === "clear") sound.clear();
       flightUi.onRunEnd(r.last_run.result);
       payRun(r.last_run);
+      // The new medals of the run: the Goals control shows a dot, and one short cue sounds
+      const got = newMedals(r.last_run.pay);
+      if (got.length && r.last_run.id !== s.medalsFor) {
+        s.medalsFor = r.last_run.id;
+        goals.update(goalsModel(s.wallet?.goals), got.map((m) => m.track));
+        sound.medal(r.last_run.result === "clear" ? 0.4 : 0);
+      }
       for (const cb of runEndListeners) {
         try {
           cb(JSON.parse(JSON.stringify(r.last_run)));
@@ -1071,7 +1098,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (cents <= 0) return;
     const first = (pay.lines || []).some((x) => x.kind === "first");
     const tag = s.course ? levelRow()?.name || "" : `Stage ${Number(run.level_index) + 1}`;
-    sideLog.add({ cents, word: payWord((pay.lines || [])[0]), tag });
+    // The log: the run's own pay, then each new medal (a medal pays one time)
+    const medals = newMedals(pay);
+    const own = cents - medals.reduce((a, m) => a + m.cents, 0);
+    sideLog.add({ cents: own, word: payWord((pay.lines || []).find((x) => x.kind !== "medal")), tag });
+    for (const m of medals) sideLog.add({ cents: m.cents, word: payWord({ kind: "medal", text: m.text }) });
     const from = screenOf(s.com[0], s.com[1]);
     pillPending = true;
     // The pill counts up as the first mote lands (or now, when there is no mote)
@@ -1169,6 +1200,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     cardLine.textContent = (courseLine ?? m.line) + news;
     payAmt.textContent = `+${dollars(m.payCents)}`;
     payWallet.textContent = `wallet ${dollars(s.money)}`;
+    renderCardGoals();
     const keys = cardKeys(m.primary, s.lookAway);
     againBtn.textContent = "";
     againBtn.append("Again", el("kbd", "", keys.again));
@@ -1179,6 +1211,28 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     nextBtn.textContent = "";
     nextBtn.append(long ? long.name : "Next stage", el("kbd", "", keys.next));
     nextBtn.className = `rg-btn${m.primary === "next" ? " primary" : ""}`;
+  }
+
+  /** The card's goal part: the new medals of its run, and one line that names the nearest next medal. */
+  function renderCardGoals() {
+    const got = newMedals(s.lastRun?.pay);
+    const near = goalsModel(s.wallet?.goals).nearest;
+    const key = JSON.stringify([s.lastRun?.id, got.map((x) => [x.track, x.tier]), near?.text || ""]);
+    if (key === s.cardGoalsKey) return;
+    s.cardGoalsKey = key;
+    cardMedals.textContent = "";
+    for (const x of got) {
+      const row = el("div", "rg-card-medal");
+      row.dataset.track = x.track;
+      row.dataset.tier = String(x.tier);
+      const art = el("span", "art");
+      art.innerHTML = medalArt(["bronze", "silver", "gold", "platinum"][x.tier - 1] || "bronze", x.track);
+      row.append(art, el("b", "", x.text), el("span", "pay", `+${dollars(x.cents)}`));
+      cardMedals.appendChild(row);
+    }
+    cardMedals.hidden = got.length === 0;
+    cardGoal.textContent = near ? near.text : "";
+    cardGoal.hidden = !near;
   }
 
   function startReplay() {
@@ -1281,7 +1335,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     stagesBtn.hidden = s.levelsOpen <= 1 && s.coursesOpen.length === 0;
     shop.button.hidden = !(s.on && (s.phase === "room" || s.phase === "tally"));
     if (shop.button.hidden && shop.isOpen) shop.close();
+    goals.button.hidden = shop.button.hidden;
+    if (goals.button.hidden && goals.isOpen) goals.close();
     if (s.wallet) {
+      goals.update(goalsModel(s.wallet.goals));
       shop.update(
         shopModel({
           wallet: s.wallet,
@@ -1354,17 +1411,22 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         drawer.appendChild(b);
       }
     }
+    // The medals: the top medal of each goal ladder. A press opens the Goals page
+    drawer.appendChild(el("div", "rg-drawer-sep"));
+    drawer.appendChild(goals.strip);
   }
 
   enterBtn.addEventListener("click", () => send({ cmd: "range", on: true }));
   backBtn.addEventListener("click", () => send({ cmd: "range", on: false }));
   stagesBtn.addEventListener("click", () => {
     if (shop.isOpen) shop.close();
+    if (goals.isOpen) goals.close();
     drawer.hidden = !drawer.hidden;
     if (!drawer.hidden) renderDrawer();
   });
   fieldBtn.addEventListener("click", () => {
     if (shop.isOpen) shop.close();
+    if (goals.isOpen) goals.close();
     drawer.hidden = true;
     if (s.course !== "field") send({ cmd: "range_level", course: "field" });
   });
@@ -1750,6 +1812,15 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         if (code === "Escape") {
           ev.preventDefault();
           shop.close();
+        }
+        return;
+      }
+      if (goals.isOpen) {
+        // The Goals page has the keys, as the shop: Escape closes it
+        ev.stopPropagation();
+        if (code === "Escape") {
+          ev.preventDefault();
+          goals.close();
         }
         return;
       }
@@ -2169,7 +2240,20 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         },
         card: card.hidden
           ? null
-          : { line: cardLine.textContent, pay: payAmt.textContent, offer: shop.offer.textContent, next: !nextBtn.hidden },
+          : {
+              line: cardLine.textContent,
+              pay: payAmt.textContent,
+              offer: shop.offer.textContent,
+              next: !nextBtn.hidden,
+              medals: [...cardMedals.children].map((d) => ({ track: d.dataset.track, tier: Number(d.dataset.tier), text: d.textContent })),
+              goal: cardGoal.hidden ? "" : cardGoal.textContent,
+            },
+        goals: {
+          open: goals.isOpen,
+          button: !goals.button.hidden,
+          fresh: goals.fresh,
+          model: goals.model ? JSON.parse(JSON.stringify(goals.model)) : null,
+        },
         shop: { open: shop.isOpen, button: !shop.button.hidden, model: shop.model ? JSON.parse(JSON.stringify(shop.model)) : null },
         lastRun: s.lastRun ? JSON.parse(JSON.stringify(s.lastRun)) : null,
         money: s.money,

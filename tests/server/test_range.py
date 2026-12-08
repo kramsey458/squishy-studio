@@ -19,6 +19,7 @@ for _p in (str(REPO_ROOT), str(Path(__file__).resolve().parent)):
 
 from range_rig import StageRig  # noqa: E402
 from server import range_levels as rl  # noqa: E402
+from server import range_goals as rg  # noqa: E402
 from server import range_progress as rp  # noqa: E402
 from server import range_world as RW  # noqa: E402
 from server.range_wallet import RangeWallet  # noqa: E402
@@ -314,9 +315,12 @@ def test_the_wallet_pays_a_run_and_sells_the_kit() -> None:
     assert hat == 1200
     assert w.buy("helmet") == (False, "funds", {"range": "helmet", "level": 0, "price": hat / 100.0, "money_cents": 600})
     w.settle(_rec("s1", "clear", 1.0))
-    assert w.cents == 5600 and w.walls == 1 and w.last["lines"][0]["kind"] == "first"
+    # The first clear is also the first clean landing: its bronze medal pays one time (server/range_goals.py)
+    medal = int(round(rg.GOALS["landing"]["tiers"][0][1] * 100))
+    assert [(x["kind"], x["key"]) for x in w.last["lines"]] == [("first", "s1"), ("medal", "landing")]
+    assert w.cents == 5600 + medal and w.walls == 1
     ok, err, res = w.buy("helmet")
-    assert ok and err is None and res["level"] == 1 and w.cents == 5600 - hat
+    assert ok and err is None and res["level"] == 1 and w.cents == 5600 + medal - hat
     assert w.boosts()["range_gear_head"] == pytest.approx(1.6)
     assert not w.buy("nothing")[0]
     assert w.settle(_rec("s1", "weak", 0.5, dist=1.0))["total_cents"] == 0  # under 2 m: no pay
@@ -399,14 +403,27 @@ def test_the_room_pays_nothing_and_the_range_wallet_pays_its_runs() -> None:
     t = rl.LEVELS[0]["tests"]
     rig.stage(0, t["kit"])
     run = rig.launch(*t["clear"])
-    assert run["result"] == "clear" and run["pay"]["total_cents"] == 5000
+    lines = run["pay"]["lines"]
+    medals = [x for x in lines if x["kind"] == "medal"]
+    assert run["result"] == "clear" and sum(x["cents"] for x in lines if x["kind"] != "medal") == 5000
+    # The goal ladders (server/range_goals.py): a new medal pays with its run. A clear is a clean landing
+    assert ("landing", 1.0) in [(x["key"], x["value"]) for x in medals]
+    money = 5000 + sum(x["cents"] for x in medals)
+    assert run["pay"]["total_cents"] == money
     wallet = rig.p.core.scene_payload()["range"]["wallet"]
-    assert wallet["money_cents"] == 5000 and wallet["walls_broken"] == 1
+    assert wallet["money_cents"] == money and wallet["walls_broken"] == 1
+    goals = wallet["goals"]
+    assert [t["key"] for t in goals["tracks"]] == ["distance", "force", "air", "landing"]
+    assert goals["medals"] == len(medals) and sorted(x["key"] for x in medals) == sorted(
+        t["key"] for t in goals["tracks"] for _ in range(t["medals"]))
+    force = next(t for t in goals["tracks"] if t["key"] == "force")
+    assert force["best"] == pytest.approx(run["measures"]["peak_force_n"], abs=0.01), "a whole run sets the force record"
+    assert wallet["save"]["progress"]["goals"]["medals"] == {t["key"]: t["medals"] for t in goals["tracks"] if t["medals"]}
     r = rig.p.command({"cmd": "range_buy", "key": "helmet"})
-    assert r.get("ok", True) is not False and r["result"]["money_cents"] == 3800  # the Hard Hat: $12
+    assert r.get("ok", True) is not False and r["result"]["money_cents"] == money - 1200  # the Hard Hat: $12
     assert rig.rw.kit["range_gear_head"] == pytest.approx(1.6)
     r = rig.p.command({"cmd": "range_restore", "best": {}, "best_goal": {}, "wallet": {"format": "squishy-range-wallet", "version": 1, "cents": 99}})
-    assert r["result"]["wallet"] is True and r["result"]["money_cents"] == 3899
+    assert r["result"]["wallet"] is True and r["result"]["money_cents"] == money - 1200 + 99
 
 
 def test_the_room_limits_never_change_a_range_launch() -> None:

@@ -2074,6 +2074,7 @@ class RangeWorld:
             )
         share = 1.0 if run.goal_met else self.goal_share()
         pi = rl.PARTS.index(part) if part else -1
+        gave = [rl.PARTS[i] for i in run.gave]
         self.last_run = {
             "id": run.run_id,
             "end": why,
@@ -2087,7 +2088,7 @@ class RangeWorld:
             "piece": piece,
             "share": round(share, 4),
             "part_share": round(float(run.gave_share.get(pi, 0.0)), 3) if part else 0.0,
-            "gave": [rl.PARTS[i] for i in run.gave],
+            "gave": gave,
             "goals": goals,
             "crush": {p: round(float(run.crush[i]), 2) for i, p in enumerate(rl.PARTS)},
             "crush_share": {p: round(float(run.crush_share[i]), 3) for i, p in enumerate(rl.PARTS)},
@@ -2108,6 +2109,7 @@ class RangeWorld:
             "result": result,
             "part": part,
             "share": share,
+            "gave": gave,  # the goal ladders read it (server/range_goals.py): a hurt run sets no force record
             "measures": meas,
             "goals": goals,
             "point": [float(com[0]), float(com[1]), float(com[2])],
