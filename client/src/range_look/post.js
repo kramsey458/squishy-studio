@@ -137,12 +137,14 @@ void main() {
         uVignette: { value: 0.1 },
         uSeed: { value: 0 },
         uAspect: { value: 1.78 },
+        uSpot: { value: new THREE.Vector4(0.5, 0.5, 0.16, 0) },
       },
       vertexShader: TRI_VERT,
       fragmentShader: `precision highp sampler3D;
 varying vec2 vUv;
 uniform sampler2D tScene; uniform sampler2D tBloom; uniform sampler3D tLut;
 uniform float uBloom; uniform float uExposure; uniform float uGrain; uniform float uVignette; uniform float uSeed; uniform float uAspect;
+uniform vec4 uSpot;
 // The neutral tone curve (Khronos PBR Neutral): colours under 0.76 stay as they are
 vec3 lookNeutral(vec3 color) {
   const float startCompression = 0.8 - 0.04;
@@ -177,6 +179,12 @@ void main() {
   // A gentle still vignette
   vec2 q = (vUv - 0.5) * vec2(1.0, 1.0 / uAspect) * 1.9;
   c *= 1.0 - uVignette * smoothstep(0.35, 1.05, length(q));
+  // The spotlight on a hurt Boop at rest (spot): the picture round him goes down, his place comes up a little
+  if (uSpot.w > 0.0) {
+    float sd = length((vUv - uSpot.xy) * vec2(uAspect, 1.0));
+    c *= 1.0 - uSpot.w * smoothstep(uSpot.z, uSpot.z * 2.1, sd);
+    c += c * (uSpot.w * 0.6 * (1.0 - smoothstep(uSpot.z * 0.6, uSpot.z * 1.05, sd)));
+  }
   // The grain: fixed to the screen, strongest in the middle tones, none on white or black
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
   float g1 = lookGrainHash(gl_FragCoord.xy + uSeed * 37.0);
@@ -256,6 +264,15 @@ void main() {
   hold(seconds) {
     const ms = 1000 * Math.max(0, Math.min(0.2, Number(seconds) || 0));
     this._holdUntil = Math.max(this._holdUntil || 0, performance.now() + ms);
+  }
+
+  /**
+   * A still spotlight at a place of the picture (a hurt Boop at rest, hurt.js HURT_FIND): the rest
+   * of the picture goes down by ``strength`` (0: no spotlight). ``u``, ``v``: the place (0 to 1,
+   * from the left and from the bottom); ``radius``: the lit place's radius over the picture's height.
+   */
+  spot(u, v, radius, strength) {
+    this.finalMat.uniforms.uSpot.value.set(u, v, Math.max(0.02, radius), Math.max(0, Math.min(0.7, Number(strength) || 0)));
   }
 
   /** True while the picture holds. */

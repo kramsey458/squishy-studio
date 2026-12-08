@@ -913,7 +913,113 @@ at a barrier holds 0.10 to 0.12 s after the break, as before.
   is the Python reference codec test, which fails on `main` on that Mac too. The picture job has
   the new mode `uilook`.
 
+## The playtest list (rounds r1 to r3, u6 to u8)
+
+The Range session played the live build from $0 through all stages as a new player. Its list had
+five points. This section records the answer to each point.
+
+### A hurt Boop at rest (point 1)
+
+A hurt Boop at rest was small, and red or orange on orange boards. Four parts now find him
+(`HURT_FIND` in `hurt.js`). They come when he is slower than 0.9 m/s for 0.3 s, in 0.55 s. They
+go when he moves or a new run starts.
+
+- **A spotlight, as the iris of an old film.** The grade pass (`post.js`, `spot`) makes the
+  picture round him 40 percent darker and his place 24 percent lighter. The lit place ends just
+  outside the ring (`spotRadius`). It does not move the camera. When the player pans away from
+  him, the picture gets its full light again (`spotStrength`).
+- **The ring on Boop.** The aim's ring (ink and chalk) closes on him one time and stays. It is
+  full when the view is 1.45 times the play view's width or wider, and it is off in a close view.
+- **A light rim** on his body (`uHurtRim` in `boop.js`), in a warm white.
+- **A dark soft patch on the ground under him**, 1.7 m wide. It is the value break between him
+  and a light board.
+- **The pool's colour** is the inner colour with 30 percent of the skin colour, at 55 percent
+  light. It was the inner colour only, which is orange on the orange boards for Gummy and Dough.
+
+The picture job has the mode `restfind`: eight backgrounds, four materials, two page sizes (a
+broken leg at 1920x1080, a knock-out at 1366x768). The page hook `injure` of
+`window.__squishyLook` gives the look an injury for these pictures. It does not change the sim.
+
+The squint check on the Apple M6, 64 pictures for each round. The card and the edge tabs are
+interface, so this count is of the world's places only:
+
+| Round | What finds him | Boop is the first place | First or second | In the first three |
+|-------|----------------|-------------------------|-----------------|--------------------|
+| r1 | ring, rim, patch, pool colour | 1 | 11 | 16 |
+| r2 | and a wide, soft spotlight | 7 | 22 | 26 |
+| r3 | and the iris at the ring | 34 | 45 | 54 |
+
+- With the interface in the count, the card and the edge tabs are the first places in most
+  pictures. They are chalk paper on a darker picture. The card is the run's result, and it is at
+  the page's corner.
+- Where Boop is not first in round r3, the first place is the red frame of the skylight (stage
+  2), a goal's signal paint, or the flag of the Field. I read the 64 crops of round r3: the eye
+  finds him at once in each.
+- A first, wide spotlight (round r2) did little for the measure. A soft change of light over a
+  large place is no shape. The iris has an edge of his size.
+
+### The pink block (point 2)
+
+The pink block was the foam backstop (`foam` in `range_world.py`) at the end of stages 1 and 2. It
+was a plain box. `_foam` in `rigs.js` now draws it as crash mats of 1 m in two tones, each with a
+grip, and two straps over them. `_foamFrame` puts a steel cap and two columns behind the lane.
+The sim's box stays for the measures and is not drawn. Read in full pictures of stage 1 on this
+PC's GPU.
+
+### The launcher switch (point 3)
+
+"Sling 1 / Cannon 2" read like tiers. Each button now has a mark of its device and its name, and
+no number. The keys 1 and 2 still pick them, and each button's tip names its key.
+
+### The cues (point 4)
+
+- A gold dot with two pulses shows on Loadout when the button first shows. It goes when the player
+  opens the panel.
+- The same dot shows on Stages when the six stages are clear. It goes when the player is on a long
+  stage. The stage list has a group "Long stages" with the line "All gear is free here."
+- The card of the last stage's clear has the line "Next: the long stages. All gear is free there."
+  and its second button opens the first long stage (Enter).
+- The browser keeps the seen cues under `squishy_range_look_cues_v1`, apart from the game's save.
+
+Behaviour lines in `range_mode.js` (few, for the card's offer): `longOffer`, the branch for it in
+`next()` and in the Enter key, `card.dataset.long` and the second button's label in `renderCard`,
+and the argument of `lookUi.sync` (`allClear`, `course`). `dressRangeUi` gets `card` and `stageBox`.
+
+### The small ones (point 5)
+
+- **One money form.** `formatMoney` in `range_money.js` gives a whole amount with no cents ("$0",
+  "$65", "$12.40"). The bar, the Shop, the card and the log use it (`dollars` in `range_logic.js`
+  calls it). The pill counts in whole dollars when the target is whole. The money test has the
+  new form.
+- **The stage name stays whole.** The stage box is never narrower than its name and its own
+  edges (`keepName` in `ui.js`). The goal's line gives way. Round u7 still cut 2 px of the name
+  on stage 6 at 1366x768 during the aim, because the box's width has its padding in it.
+- **The Loadout's material swatches have the body colours** (`MATERIAL_COLOURS` in
+  `range_mode.js`). They had four colours that no body has.
+
+### Checks of the playtest list
+
+- Round u7 on the Apple M6 at 1920x1080 and 1366x768, through the Room entry: the cue on Loadout
+  on stage 6, the card of the last stage's clear with its offer, the stage list with the long
+  group and its cue, and the bar on the Viaduct after Enter. No console error. No part of the bar
+  goes over its end. The money reads "$0", "$65", "$87" and "$587".
+- Round u8 after the fix of the stage box: no name is cut, at both sizes, at rest and in the aim.
+- Round r3 on the Apple M6: 64 pictures, no console error.
+- The Range client tests pass (107). All client tests on the Mac: 302 of 303 pass. The one
+  failure is the Python reference codec test, which fails on `main` on that Mac too.
+
 ## Not proved, and not yet good
+
+- **The injury of the rest matrix is the look's only** (the page hook). The sim's own tears at
+  rest are in two pictures of stage 1 and 2 on this PC's GPU, and they read the same way.
+- **No person judged the spotlight in motion.** It comes in 0.55 s and goes in 0.15 s. The
+  pictures show its end state.
+- **A Boop that walks faster than 0.9 m/s after the break gets no rest read** until he slows
+  (one Dough on stage 4 in round r3).
+- **The Loadout cue and the Shop's dot can show at the same time**, and the Stages cue with them
+  after the last clear. Each has its own meaning, but three gold dots are many.
+- **On the last stage's card the gold button is still "Again".** The offer of the long stage is
+  the second button (Enter). A swap changes which key does what, and that is the Range session's.
 
 Said plainly:
 

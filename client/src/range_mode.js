@@ -103,7 +103,7 @@ const MATERIALS = Object.freeze([
   { id: 2, name: "Rubber" },
   { id: 3, name: "Dough" },
 ]);
-const MATERIAL_COLOURS = Object.freeze(["#7dd3fc", "#f472b6", "#fb923c", "#e7d3a8"]);
+const MATERIAL_COLOURS = Object.freeze(["#38d9a9", "#ff7f5c", "#4f86f7", "#f0be67"]);
 const SAVE_KEY = "squishy_range_v1"; // the wallet's save blob and the records (docs/PROTOCOL.md section 10.7)
 
 function storage() {
@@ -414,6 +414,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     matBtns,
     matColours: MATERIAL_COLOURS,
     loadout: flightUi.loadout,
+    card,
+    stageBox,
     log: sideLog.el,
     pill,
   });
@@ -1164,9 +1166,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     againBtn.textContent = "";
     againBtn.append("Again", el("kbd", "", keys.again));
     againBtn.className = `rg-btn${m.primary === "again" ? " primary" : ""}`;
-    nextBtn.hidden = !m.next;
+    const long = longOffer(m);
+    card.dataset.long = long ? "1" : "";
+    nextBtn.hidden = !m.next && !long;
     nextBtn.textContent = "";
-    nextBtn.append("Next stage", el("kbd", "", keys.next));
+    nextBtn.append(long ? long.name : "Next stage", el("kbd", "", keys.next));
     nextBtn.className = `rg-btn${m.primary === "next" ? " primary" : ""}`;
   }
 
@@ -1174,9 +1178,15 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     showCard(false);
     send({ cmd: "range_again" });
   }
+  /** After the last stage is cleared the card offers the first long stage (playtest of 2026-12-08). */
+  function longOffer(m) {
+    const c = (Array.isArray(s.hello?.courses) ? s.hello.courses : [])[0];
+    return c && !s.freeKit && !m.next && m.tone === "clear" && s.level + 1 >= levelCount() ? c : null;
+  }
   function next() {
+    const long = longOffer(cardNow());
     showCard(false);
-    send({ cmd: "range_again", next: true });
+    send(long ? { cmd: "range_level", course: long.key } : { cmd: "range_again", next: true });
   }
   function primary() {
     const m = cardNow();
@@ -1248,7 +1258,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       bestM: s.fieldBestM,
       ...barTruth(),
     });
-    lookUi.sync();
+    lookUi.sync({ allClear: Number(s.wallet?.levels?.[levelCount() - 1]?.cleared || 0) > 0, course: s.course });
     layout();
   }
 
@@ -1729,7 +1739,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (s.phase === "tally") {
         // Space after a look away first brings the view back to Boop, as before the launch
         if (code === "Space" && s.lookAway) look.home();
-        else if (code === "Enter") (cardNow().next ? next : again)();
+        else if (code === "Enter") (cardNow().next || longOffer(cardNow()) ? next : again)();
         else primary();
         return;
       }

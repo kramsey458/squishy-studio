@@ -26,6 +26,8 @@
  * - The warmth of a part (50 to 100 percent of its limit) and the sparks of gear (75 percent on).
  */
 
+import { formatMoney } from "./range_money.js";
+
 export const INTRO = Object.freeze({ stillS: 1.0, fadeS: 0.25 });
 export const FOLLOW = Object.freeze({
   aimFracX: 0.3, // Boop sits at this part of the view width from the left as he flies right
@@ -2276,10 +2278,9 @@ export function resumeLevel(levelsOpen, level, course = "") {
   return !course && target > 0 && level !== target ? target : -1;
 }
 
-/** Money in whole dollars from cents, as the card shows it. */
+/** Money from cents, as the card and the Shop show it: the bar's form (range_money.js formatMoney). */
 export function dollars(cents) {
-  const v = Math.round(Number(cents) || 0) / 100;
-  return `$${Number.isInteger(v) ? v : v.toFixed(2)}`;
+  return formatMoney(cents);
 }
 
 /**

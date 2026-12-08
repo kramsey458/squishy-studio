@@ -42,11 +42,14 @@ export function shortNumber(v) {
   return x.toExponential(1).replace("e+", "e");
 }
 
-/** Money: $0.42, $12.40, $950.00, $1,234, then short: $12k, $5.6M, $1.2B. */
+/**
+ * Money, in one form on the bar, the card and in the Shop: $0, $65, $0.42, $12.40, $1,234, then
+ * short: $12k, $5.6M, $1.2B. A whole amount has no cents (the Range pays whole dollars).
+ */
 export function formatMoney(cents, currency = "$") {
   const c = Math.max(0, Math.round(Number(cents) || 0));
   const dollars = c / 100;
-  if (dollars < 1000) return `${currency}${dollars.toFixed(2)}`;
+  if (dollars < 1000) return `${currency}${c % 100 === 0 ? dollars : dollars.toFixed(2)}`;
   if (dollars < 10000) return `${currency}${Math.floor(dollars).toLocaleString("en-US")}`;
   return `${currency}${shortNumber(dollars)}`;
 }
@@ -292,7 +295,8 @@ export function mountMoneyPill(host, opts = {}) {
   let raf = 0;
   let pulseTimer = 0;
   const text = (c) => {
-    const t = formatMoney(c, currency);
+    // On the way to a whole amount the count shows whole dollars (no flicker of cents)
+    const t = formatMoney(to % 100 === 0 ? Math.round(c / 100) * 100 : c, currency);
     if (el.textContent !== t) el.textContent = t;
   };
   const step = (now) => {

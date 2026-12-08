@@ -19,6 +19,9 @@ import { MATERIALS } from "./palette.js";
 import { LANE_HALF_Z } from "./world.js";
 
 const DEPTH = 1.0; // the pieces' depth across the lane (range_view.js)
+// The second tone of the crash mats and their webbing (never near black: the mast's lesson)
+const FOAM_DEEP = { shade: 0x7c5670, base: 0xc08aa2, lit: 0xe6bcc8 };
+const FOAM_STRAP = { shade: 0x4a4458, base: 0x6e6880, lit: 0xa29cb2 };
 const BACK_Z = -(LANE_HALF_Z + 0.22); // behind the lane's back edge
 const MAST_Z = BACK_Z - 0.08; // the masts that hold a floating piece
 const BOARD_Z = BACK_Z - 0.3; // the goals' target boards
@@ -182,7 +185,10 @@ export class LookRigs {
       if (it.kind === "plank" || it.kind === "barrier") {
         if (box.min.y <= floorY + 0.25) this._contact(it, box, floorY);
         else if (!this._rests(it, box, list)) this._mast(it, box, floorY);
-      } else if (it.kind === "foam" || it.kind === "pad") this._contact(it, box, floorY);
+      } else if (it.kind === "foam" || it.kind === "pad") {
+        this._contact(it, box, floorY);
+        if (it.kind === "foam") this._foamFrame(box, floorY);
+      }
       if (goal) this._board(it, box, floorY);
     }
   }
@@ -321,17 +327,57 @@ export class LookRigs {
     return m;
   }
 
+  /**
+   * The backstop: a stack of crash mats in two tones, with two straps and a handle on each mat.
+   * As one rounded box it was a large plain pink block and read as a fault (playtest of
+   * 2026-12-08). A short foam piece stays one pad.
+   */
   _foam(it) {
     const box = it.mesh;
     const p = box.geometry.parameters || {};
+    const L = p.width;
+    const t = p.height;
+    const d = p.depth || DEPTH;
     box.geometry.dispose();
     box.material.dispose();
-    box.geometry = roundedBox(p.width, p.height, p.depth || DEPTH, 0.09, 3);
+    box.geometry = roundedBox(L, t, d, 0.09, 3);
     box.material = this.mat("foam");
     box.castShadow = true;
     box.receiveShadow = true;
     // The old dotted plane goes: the foam's own picture carries its quilt
     for (const ch of it.group.children) if (ch !== box && ch.isMesh && ch.material?.isMeshBasicMaterial) ch.visible = false;
+    if (!(L >= 2)) return;
+    // The box stays for the measures (what he can stand on, the contact shade). The mats draw.
+    box.visible = false;
+    const n = Math.max(2, Math.round(L / 1.0));
+    const h = L / n;
+    const y = box.position.y;
+    const deep = this.mat("foam", { key: "deep", tones: FOAM_DEEP });
+    const web = this.mat("rubber", { key: "strap", bump: 0, tones: FOAM_STRAP });
+    for (let i = 0; i < n; i++) {
+      const m = mesh(roundedBox(h - 0.035, t, d, 0.075, 3), i % 2 ? deep : box.material);
+      m.position.set(-L / 2 + (i + 0.5) * h, y, 0);
+      m.receiveShadow = true;
+      const grip = mesh(roundedBox(0.045, 0.26, 0.024, 0.008, 1), web, { cast: false });
+      grip.position.set(m.position.x, y, d / 2 + 0.008);
+      it.group.add(m, grip);
+    }
+    for (const k of [-0.29, 0.29]) {
+      const strap = mesh(roundedBox(L + 0.02, 0.07, 0.016, 0.005, 1), web, { cast: false });
+      strap.position.set(0, y + k * t, d / 2 + 0.004);
+      it.group.add(strap);
+    }
+  }
+
+  /** What holds the backstop: two iron columns behind the lane and a steel cap on the mats. */
+  _foamFrame(box, floorY) {
+    if (box.max.y - box.min.y < 2) return;
+    const g = new THREE.Group();
+    const cap = mesh(roundedBox(box.max.x - box.min.x + 0.14, 0.09, DEPTH + 0.14, 0.014, 1), this._collarMat());
+    cap.position.set((box.min.x + box.max.x) / 2, box.max.y + 0.035, 0);
+    g.add(cap);
+    for (const x of [box.min.x + 0.2, box.max.x - 0.2]) this._column(g, x, box.max.y + 0.03, floorY);
+    this.view.rigGroup.add(g);
   }
 
   _pad(it) {
