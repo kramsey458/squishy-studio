@@ -29,7 +29,7 @@ import * as THREE from "../../vendor/three/three.module.min.js";
 import { BOOP_FAMILY, supportUnder } from "./boop.js";
 
 /** RANGE event kinds (server/range_world.py RANGE_EV_*). */
-export const HURT_EV = Object.freeze({ START: 1, END: 2, GAVE: 6, LOAD: 7, WHERE: 9 });
+export const HURT_EV = Object.freeze({ START: 1, END: 2, GAVE: 6, LOAD: 7, LAUNCHED: 8, WHERE: 9 });
 
 export const HURT = Object.freeze({
   nearFrom: 0.75, // a survived hit from this share of the limit gives the small beat
@@ -70,6 +70,30 @@ export function beatOf(kind, share) {
   // A survived hit: from the first sign at nearFrom to nearly the full beat at the limit
   const k = Math.max(0, Math.min(1, (s - HURT.nearFrom) / (1 - HURT.nearFrom)));
   return { globs: Math.round(4 + 8 * k), lumps: 0, size: 0.9, flash: 0.45 + 0.3 * k, gain: 0.3 + 0.3 * k, radius: 0.7, hold: 0, after: 0, smear: 0.14 + 0.1 * k };
+}
+
+/**
+ * The hold of a tear waits for a frame that reads as a tear. At a launcher the frames of the first
+ * 0.2 s after the break show only the launcher's squash, pale from the flash: his body is flat and
+ * the limb is a pale shape beside it. The raw faces and his own shape show later.
+ * ``gapM``: the limb's raw end is this far from the stump (the strands are long then);
+ * ``minS``: the limb is apart and the flash at a hit is local by then; ``freeS``: this long after
+ * the launcher let him go, the squash is over and the flash is low; ``lastS``: after this the hold
+ * does not come (a hold far from its hit reads as a fault).
+ */
+export const TEAR_HOLD = Object.freeze({ gapM: 0.12, minS: 0.1, freeS: 0.3, lastS: 0.5 });
+
+/**
+ * Does this frame read as a tear? ``age``: seconds after the break; ``pending``: torn parts with no
+ * limb of their own yet; ``gaps``: for each torn limb, the distance (m) from its raw end to its
+ * stump; ``free``: seconds after the launcher let him go. Returns "wait", "hold" or "skip".
+ */
+export function tearReads({ age, pending = 0, gaps = [], free = Infinity }) {
+  const T = TEAR_HOLD;
+  if (!(age <= T.lastS)) return "skip";
+  if (pending > 0 || !gaps.length || age < T.minS) return "wait";
+  if (!(Math.max(...gaps) >= T.gapM)) return "wait";
+  return free >= T.freeS ? "hold" : "wait";
 }
 
 /**
@@ -299,6 +323,9 @@ export class HurtLook {
     this.nearAt = new Float64Array(7).fill(-1);
     this._holdAt = -1;
     this._holdN = 0;
+    this._holdTear = null; // {t0, n}: the hold of a tear waits for its frame (tearReads)
+    this._freeT = -Infinity; // the time when the launcher let him go (the start, then the stop of its plate)
+    this.heldAt = -1; // the hold of this run came this long after the break (s), or -1
     this._vel = [0, 0];
     this._com = null;
     this._face = null; // {state, bias, until}
@@ -468,6 +495,9 @@ export class HurtLook {
     const a = Number(ev?.a);
     if (a === HURT_EV.START) {
       this.clear();
+      this._freeT = this.t;
+    } else if (a === HURT_EV.LAUNCHED) {
+      this._freeT = this.t;
     } else if (a === HURT_EV.WHERE) {
       const p = Array.isArray(ev.pos) ? ev.pos : [0, 0, 0];
       this.where.set(Math.round(v[0]), { at: [Number(p[0]), Number(p[1]), Number(p[2])], dir: [Number(v[1]) || 0, Number(v[2]) || 0], hit: Number(ev.magnitude) > 0.5, t: this.t });
@@ -502,6 +532,11 @@ export class HurtLook {
     this.gave.push([part, kind]);
     this._beat(part, kind, share);
     if (kind === "pop") {
+      if (how === "tear" && this._holdAt >= 0) {
+        // The hold of a tear comes when the limb is apart, not at a fixed time (tearReads)
+        if (!this._holdTear) this._holdTear = { t0: this.t, n: this._holdN };
+        this._holdAt = -1;
+      }
       if (how === "tear") {
         // Keep the limb attached on Main Boop while server pre-snap stretch runs; _syncSimLimbs
         // hides Main Boop's limb and spawns the real soft-body limb mesh the instant it severs!
@@ -801,6 +836,24 @@ export class HurtLook {
     return limb;
   }
 
+  /** The hold of a tear: on the first frame that reads as a tear (tearReads). */
+  _stepTearHold(post) {
+    const h = this._holdTear;
+    if (!h) return;
+    const gaps = [];
+    for (const st of this.stumps) {
+      const limb = this.limbs.find((l) => l.sim && l.part === st.part);
+      if (limb && st.at) gaps.push(limb.endWorld.distanceTo(st.at));
+    }
+    const r = tearReads({ age: this.t - h.t0, pending: this._pendingTears.size, gaps, free: this.t - this._freeT });
+    if (r === "wait") return;
+    if (r === "hold") {
+      post.hold(h.n);
+      this.heldAt = this.t - h.t0;
+    }
+    this._holdTear = null;
+  }
+
   /** Sync all detached soft-body limbs from the latest interpolated server snapshot stream. */
   _syncSimLimbs(detachedLimbs, dt) {
     if (!Array.isArray(detachedLimbs) || !detachedLimbs.length) return;
@@ -1021,6 +1074,7 @@ export class HurtLook {
     this._com = com ? [com[0], com[1]] : null;
     if (this._holdAt >= 0 && this.t >= this._holdAt) {
       post.hold(this._holdN);
+      this.heldAt = this.hurtT >= 0 ? this.t - this.hurtT : 0;
       this._holdAt = -1;
     }
     // The flash goes fast, the bruise stays
@@ -1029,6 +1083,7 @@ export class HurtLook {
     const U = this.look.boop.U;
     if (U.uHurtFlash) U.uHurtFlash.value = this.flash;
     this._syncSimLimbs(detachedLimbs, step);
+    this._stepTearHold(post);
     this._stepDrips(step);
     this._stepSmears();
     this._stepGlobs(step);
@@ -1279,6 +1334,8 @@ export class HurtLook {
     this.flash = 0;
     this.beats = 0;
     this._holdAt = -1;
+    this._holdTear = null;
+    this.heldAt = -1;
     this._face = null;
     this._faceNow = null;
     if (this.look.boop.U.uHurtFlash) this.look.boop.U.uHurtFlash.value = 0;
@@ -1322,6 +1379,8 @@ export class HurtLook {
       face: this._faceNow ? this._faceNow.state : null,
       waiting: Boolean(this._waiting),
       rest: this.restS,
+      heldAt: this.heldAt,
+      free: Number.isFinite(this._freeT) ? this.t - this._freeT : -1,
     };
   }
 }
