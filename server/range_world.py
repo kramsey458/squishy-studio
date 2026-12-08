@@ -88,6 +88,22 @@ from .backend import CommandOutcome
 from . import range_levels as rl
 from . import range_progress as rp
 from .range_pieces import RangeRig, rows_json
+from .range_seat import (
+    CANNON_RIG,
+    COM_H_REST_M,
+    REST_DEG,
+    SEAT_CANNON,
+    SEAT_CLEAR_M,
+    SEAT_SLING,
+    SLING_FORK,
+    SLING_POUCH,
+    SeatDeformer,
+    cannon_lift,
+    cannon_rig_frame,
+    seat_hello_spec,
+    seat_pose,
+    sling_rig_frame,
+)
 from .range_wallet import RangeWallet
 from .protocol import EV_RANGE, EventRecord
 
@@ -218,27 +234,9 @@ LAUNCH_ANGLE_DEG: dict[str, tuple[float, float]] = {"sling": (0.0, 85.0), "canno
 LAUNCH_ANGLE_MIN_DEG = min(a for a, _ in LAUNCH_ANGLE_DEG.values())  # the envelope of both
 LAUNCH_ANGLE_MAX_DEG = max(b for _, b in LAUNCH_ANGLE_DEG.values())
 PULL_MIN = 0.08  # a shorter pull is no launch
-# Where Boop sits in each launcher before the launch (docs/RANGE.md section 5, "The seat"). The launch
-# starts from this seat, so the page draws him where the push begins: no jump at the release. The
-# page draws the seat, the hop in and the draw from the same numbers (HELLO.range.seat).
-# - Sling: upright in the leather pouch between the fork's prongs, his centre SIT_M over the pouch.
-#   The pull draws the pouch back along the aim line by the band's stroke x pull (SLING_STROKE_M), so
-#   a full pull lets go at the fork. His feet stay SEAT_CLEAR_M over the ledge.
-# - Spring Cannon: head first in the open trough, his centre SEAT_M in front of the barrel's pivot,
-#   his helmet at the muzzle. The charge draws the plate and Boop back by the stroke x pull
-#   (CANNON_STROKE_M). Aimed up or down, the barrel rises on its post (``cannon_lift``) so that no
-#   part of it goes under the ledge.
-SEAT_SLING = {"pouch": (0.0, 0.55), "sit_m": 0.12}
-SEAT_CANNON = {
-    "pivot": (-0.05, 0.30),
-    "seat_m": 0.10,
-    "back_m": 0.50,
-    "front_m": 0.28,
-    "radius_m": 0.24,
-    "margin_m": 0.03,
-}
-SEAT_CLEAR_M = 0.02
-COM_H_REST_M = 0.204  # Boop's centre over his feet at rest on the stand-in's asset (m)
+# Seat constants (SEAT_SLING, SEAT_CANNON, SEAT_CLEAR_M, COM_H_REST_M, SLING_FORK, SLING_POUCH,
+# CANNON_RIG) and geometry helpers (cannon_lift, seat_pose) live in server/range_seat.py so the
+# quasi-static soft-body collider and the client's 3D launcher share one source of truth.
 VOID_RUN_M = 2.0  # a run that went less far is no run (no pay, no card)
 # The dart of a tucked Boop: head first along the flight, by the same bounded righting reflex as the
 # spread, with the tucked planform. A ball has little aerodynamic moment, so it turns slowly when slow.
@@ -257,6 +255,7 @@ RANGE_EV_LAUNCHED = 8  # the launcher's plate stopped: vec = Boop's velocity, ma
 
 RANGE_COMMANDS = frozenset({
     "range",
+    "range_aim",
     "range_hold",
     "range_again",
     "range_end",
@@ -276,36 +275,6 @@ RANGE_BOOSTS = (*(row["boost"] for row in rp.KIT.values()), *rp.FIXED_BOOSTS, "r
 # Room planes that the open range changes: 1 ceiling (open sky, also over the room), 3 right wall (gone).
 # The floor, the left wall and the back and front walls (the sides of the lane) stay at every x.
 OPEN_PLANES = frozenset({1, 3})
-
-
-def cannon_lift(angle_deg: float) -> float:
-    """How far the Spring Cannon's pivot goes up at an aim so that its barrel stays over the ledge (m)."""
-    a = math.radians(float(angle_deg))
-    sa = math.sin(a)
-    c = SEAT_CANNON
-    lowest = min(-c["back_m"] * sa, c["front_m"] * sa) - c["radius_m"] * abs(math.cos(a))
-    return max(0.0, c["margin_m"] - (c["pivot"][1] + lowest))
-
-
-def seat_pose(launcher: str, angle_deg: float, pull: float, com_h: float, draw_m: float) -> tuple[float, float, float]:
-    """Boop's seat in a launcher: (x, y) of his centre from the launch point, and his turn (rad).
-
-    ``pull``: 0 to 1; ``draw_m``: the launcher's stroke (a full pull draws him back by all of it);
-    ``com_h``: the height of his centre over his lowest point at rest. The sling holds him upright
-    (turn 0); the cannon turns him head first onto the barrel.
-    """
-    a = math.radians(float(angle_deg))
-    ux, uy = math.cos(a), math.sin(a)
-    d = float(draw_m) * max(0.0, min(1.0, float(pull)))
-    if launcher == "cannon":
-        c = SEAT_CANNON
-        r = c["seat_m"] - d
-        px, py = c["pivot"][0], c["pivot"][1] + cannon_lift(angle_deg)
-        return px + ux * r, py + uy * r, a - math.pi / 2.0
-    c = SEAT_SLING
-    x = c["pouch"][0] - ux * d
-    y = max(c["pouch"][1] - uy * d + c["sit_m"], com_h + SEAT_CLEAR_M)
-    return x, y, 0.0
 
 
 def plane_party(plane: int) -> int:
@@ -399,11 +368,24 @@ class AirReport:
 class RangeWorld:
     """State of the Range for one backend. All methods run on the simulation thread."""
 
-    def __init__(self, room_min: np.ndarray, room_max: np.ndarray) -> None:
+    def __init__(
+        self,
+        room_min: np.ndarray,
+        room_max: np.ndarray,
+        preset_params: dict[int, dict[str, float]] | None = None,
+    ) -> None:
         self.room_min = np.asarray(room_min, dtype=np.float32).copy()
         self.room_max = np.asarray(room_max, dtype=np.float32).copy()
         self.open_x = float(self.room_max[0])
         self.on = False
+        self._preset_params = preset_params
+        self._seating: SeatDeformer | None = (
+            SeatDeformer(preset_params) if preset_params is not None else None
+        )
+        self._seat_launcher = "sling"
+        self._seat_ang = float(REST_DEG["sling"])
+        self._seat_pull = 0.0
+        self._seat_applied_key: tuple[Any, ...] | None = None
         # The part of each surface vertex as text (the client draws the gear and the warmth on it), and
         # whether a HELLO went out without it: a client that connects before the backend has loaded
         # Boop (the web preview always does) gets it in SCENE.range (docs/PROTOCOL.md 10.1)
@@ -1735,12 +1717,7 @@ class RangeWorld:
             "levels": levels,
             "launchers": list(LAUNCHERS),
             "cannon": {"stroke_m": CANNON_STROKE_M},
-            "seat": {
-                "sling": {"pouch": list(SEAT_SLING["pouch"]), "sit_m": SEAT_SLING["sit_m"]},
-                "cannon": {k: (list(v) if isinstance(v, tuple) else v) for k, v in SEAT_CANNON.items()},
-                "clear_m": SEAT_CLEAR_M,
-                "com_h_m": round(self.com_h, 4),
-            },
+            "seat": seat_hello_spec(self.com_h),
             "sling_stroke_m": [list(x) for x in SLING_STROKE_M],
             "pushed_parts": {k: list(v) for k, v in PUSHED_PARTS.items()},
             "pull_min": PULL_MIN,
@@ -1783,6 +1760,11 @@ class RangeWorld:
             "levels_open": int(self.levels_open()),
             "launcher": self.launcher,
             "launchers": self.launchers(),
+            "seat_aim": {
+                "launcher": self._seat_launcher,
+                "angle_deg": round(float(self._seat_ang), 2),
+                "pull": round(float(self._seat_pull), 4),
+            },
             "kit": self.kit_json(),
             "broken": [g.key for g in self.pieces.goals() if g.broken],
             "met": [g.key for g in self.pieces.goals() if g.met],
@@ -1840,8 +1822,111 @@ class RangeWorld:
             self._fresh_body(tb)
         self.scene_dirty = True
 
-    def _fresh_body(self, tb: Any) -> Any:
-        """A new Boop at the launcher, standing, at rest, calm: the same body for every launch.
+    def _ensure_seating(self) -> SeatDeformer:
+        if self._seating is None:
+            if self._preset_params is None:
+                from .toy_backend import _PRESET_PARAMS
+                self._preset_params = _PRESET_PARAMS
+            self._seating = SeatDeformer(self._preset_params)
+        return self._seating
+
+    def _gear_levels(self) -> tuple[int, int, int]:
+        tiers = self.kit_tiers()
+        return (int(tiers.get("helmet", 0)), int(tiers.get("chest", 0)), int(tiers.get("knees", 0)))
+
+    def _seat_cache_key(self, body: Any, launcher: str, ang: float, pull: float) -> tuple[Any, ...]:
+        lp = self.launch_point()
+        return (
+            launcher,
+            round(float(ang), 4),
+            round(float(pull), 5),
+            int(body.preset),
+            self._gear_levels(),
+            round(float(self.stroke_m(launcher, 1.0)), 4),
+            round(float(lp[0]), 4),
+            round(float(lp[1]), 4),
+        )
+
+    def _seat_apply(self, body: Any, asset: Any, launcher: str, ang: float, pull: float) -> dict[str, Any]:
+        """Place Boop into his exact stateless soft-body seated shape (zero velocity, zero swap)."""
+        self.bind_asset(asset)
+        assert self._vpart is not None
+        seating = self._ensure_seating()
+        draw_m = self.stroke_m(launcher, 1.0)
+        lp = self.launch_point()
+        pos, frame = seating.seat_deform(
+            asset=asset,
+            vpart=self._vpart,
+            com_h=self.com_h,
+            launcher=launcher,
+            angle_deg=ang,
+            pull=pull,
+            preset=int(body.preset),
+            gear_levels=self._gear_levels(),
+            draw_m=draw_m,
+            launch_pt=lp,
+        )
+        body.pos[:] = pos
+        body.vel[:] = 0.0
+        x_ref = pos[0]
+        rel = pos - x_ref[None, :]
+        centers = (asset.Wm_norm_T @ rel) + x_ref[None, :]
+        body.cluster_centers[:] = centers[: asset.n_part_clusters]
+        A_all = (rel.T @ asset.WQ_flat).reshape(3, asset.n_clusters, 3).transpose(1, 0, 2)
+        F1 = A_all[1] @ asset.A_qq_inv[1]
+        U1, _, Vt1 = np.linalg.svd(F1)
+        R1 = U1 @ Vt1
+        if float(np.linalg.det(R1)) < 0.0:
+            U1[:, 2] *= -1.0
+            R1 = U1 @ Vt1
+        body.core_rot = R1.astype(np.float32)
+        body.core_speed = 0.0
+        body.touching_support = True
+        body.dazed_timer = 0.0
+        body.flinch_timer = 0.0
+        body.pose_blend = 0.0
+        body.state = 0  # STATE_IDLE
+        self._seat_applied_key = self._seat_cache_key(body, launcher, ang, pull)
+        return frame
+
+    def is_seated_idle(self) -> bool:
+        """True while Boop sits in the launcher waiting to aim/launch (skips stand-in idle tick)."""
+        return bool(self.on and self.phase == "room" and self._piston is None)
+
+    def step_seat(self, tb: Any, body: Any, asset: Any) -> None:
+        """Maintain Boop's stateless soft-body seated shape while aiming, warming 1 grid knot per idle tick."""
+        if not self.is_seated_idle() or body.body_id != 0:
+            return
+        self.bind_asset(asset)
+        assert self._vpart is not None
+        launcher = self._seat_launcher if self._seat_launcher in self.launchers() else self.launcher
+        if launcher != self._seat_launcher:
+            self._seat_launcher = launcher
+            self._seat_ang = float(REST_DEG[launcher])
+            self._seat_pull = 0.0
+        key = self._seat_cache_key(body, launcher, self._seat_ang, self._seat_pull)
+        if key != self._seat_applied_key:
+            self._seat_apply(body, asset, launcher, self._seat_ang, self._seat_pull)
+        else:
+            body.vel[:] = 0.0
+            self._ensure_seating().warm_one(
+                asset=asset,
+                vpart=self._vpart,
+                com_h=self.com_h,
+                launcher=launcher,
+                preset=int(body.preset),
+                gear_levels=self._gear_levels(),
+                draw_m=self.stroke_m(launcher, 1.0),
+            )
+
+    def on_preset_changed(self, tb: Any) -> None:
+        """Immediately refresh the seated soft-body shape when the player switches material."""
+        self._seat_applied_key = None
+        if self.is_seated_idle() and tb._bodies and tb._asset is not None:
+            self.step_seat(tb, tb._bodies[0], tb._asset)
+
+    def _fresh_body(self, tb: Any, seat: bool = True) -> Any:
+        """A new Boop at the launcher, seated, at rest, calm: the same body for every launch.
 
         A stage is a force window, so the same launch must give the same flight: no mood, no
         sag, no wobble and no random draw of an earlier run carries over (docs/worklog/opus-range.md,
@@ -1878,6 +1963,12 @@ class RangeWorld:
         self._steer_active = False
         self._t_sub = 0.0
         self._reset_loads()
+        self._seat_applied_key = None
+        if self.on and seat and tb._asset is not None:
+            self._seat_launcher = self.launcher
+            self._seat_ang = float(REST_DEG[self.launcher])
+            self._seat_pull = 0.0
+            self._seat_apply(body, tb._asset, self._seat_launcher, self._seat_ang, 0.0)
         return body
 
     def reset_body(self, tb: Any) -> None:
@@ -1957,21 +2048,20 @@ class RangeWorld:
         speed = self.power_mps(launcher) * pull  # a linear band or charge: the exit speed grows with the pull
         a = math.radians(ang)
         u = np.array([math.cos(a), math.sin(a), 0.0])
+        same_aim = (
+            self._seat_applied_key is not None
+            and launcher == self._seat_launcher
+            and abs(ang - self._seat_ang) < 2.0
+            and abs(pull - self._seat_pull) < 0.04
+        )
         self._build_level()
-        body = self._fresh_body(tb)
-        rest = body.pos.astype(np.float64)
-        com0 = self._w_com @ rest
-        # The launch starts in the seat that the page shows (seat_pose): the rest body, moved (and for
-        # the cannon turned head first) so that his centre sits in the pouch or the trough, drawn back
-        # by the pull. The same pull and angle always give the same start.
-        sx, sy, rot = seat_pose(launcher, ang, pull, self.com_h, self.stroke_m(launcher, 1.0))
-        lp = self.launch_point()
-        centre = np.array([float(lp[0]) + sx, float(lp[1]) + sy, float(com0[2])])
-        c, s_ = math.cos(rot), math.sin(rot)
-        Rz = np.array([[c, -s_, 0.0], [s_, c, 0.0], [0.0, 0.0, 1.0]])
-        pos = (rest - com0[None, :]) @ Rz.T + centre[None, :]
-        body.pos[:] = pos.astype(body.pos.dtype)
-        body.cluster_centers[:] = ((np.asarray(body.cluster_centers, dtype=np.float64) - com0[None, :]) @ Rz.T + centre[None, :]).astype(np.float32)
+        body = self._fresh_body(tb, seat=False)
+        # One-motion release: the launch starts from the exact same stateless soft-body seat shape
+        # that step_seat() drew while aiming (zero swap, 0.000 m / 0.000 deg hand-off, bit-repeatable).
+        self._seat_launcher = launcher
+        self._seat_ang = ang
+        self._seat_pull = pull
+        self._seat_apply(body, tb._asset, launcher, ang, pull)
         pos = body.pos.astype(np.float64)
         com = self._w_com @ pos
         L = self.stroke_m(launcher, pull)
@@ -1993,13 +2083,25 @@ class RangeWorld:
         }
         body.dazed_timer = max(body.dazed_timer, 0.4)
         tb._last_external_action_time = tb._last_sim_time
-        tb._discontinuity_next = True
+        tb._discontinuity_next = not same_aim
         self._start_run(com, np.zeros(3), float(tb._last_sim_time), launcher)
         assert self.run is not None
         self.run.pull = pull
         self.run.angle_deg = ang
         self.run.launch_mps = speed
-        return True, None, {"launched": True, "speed_mps": round(speed, 2), "angle_deg": round(ang, 1), "launcher": launcher, "stroke_m": round(L, 3)}, False
+        return (
+            True,
+            None,
+            {
+                "launched": True,
+                "speed_mps": round(speed, 2),
+                "angle_deg": round(ang, 1),
+                "launcher": launcher,
+                "stroke_m": round(L, 3),
+                "seat_com": [round(float(com[0]), 4), round(float(com[1]), 4)],
+            },
+            False,
+        )
 
     def command(self, tb: Any, cmd: str, args: dict[str, Any]) -> tuple[bool, str | None, dict[str, Any], bool]:
         """Returns (ok, error, result, discontinuity). The caller marks the scene dirty."""
@@ -2040,6 +2142,9 @@ class RangeWorld:
                 self.kit["range_open"] = float(max(1, min(rl.level_count(), op)))
             if self.launcher not in self.launchers():
                 self.launcher = "sling"
+            self._seat_applied_key = None
+            if self.is_seated_idle() and tb._bodies and tb._asset is not None:
+                self.step_seat(tb, tb._bodies[0], tb._asset)
             self.scene_dirty = True
             return True, None, {"kit": self.kit_json()}, False
         if cmd == "range_buy":
@@ -2047,9 +2152,56 @@ class RangeWorld:
             if not ok:
                 return False, err or "range", res, False
             self.sync_kit()
+            self._seat_applied_key = None
+            if self.is_seated_idle() and tb._bodies and tb._asset is not None:
+                self.step_seat(tb, tb._bodies[0], tb._asset)
             return True, None, res, False
         if not self.on and cmd not in ("range_restore", "range_place", "range_remove", "range_clear", "range_level"):
             return False, "range", {}, False
+        if cmd == "range_aim":
+            if self.phase != "room" or not tb._bodies:
+                return True, None, {"ignored": True}, False
+            launcher = str(args.get("launcher", self.launcher))
+            if launcher not in LAUNCHERS or self.power_mps(launcher) <= 0.0:
+                return False, "range", {}, False
+            ang_in = args.get("angle_deg")
+            d_in = args.get("dir")
+            if isinstance(ang_in, (int, float)) and not isinstance(ang_in, bool):
+                ang = float(ang_in)
+            elif (
+                isinstance(d_in, list)
+                and len(d_in) == 2
+                and all(isinstance(c, (int, float)) and not isinstance(c, bool) for c in d_in)
+            ):
+                ang = math.degrees(math.atan2(float(d_in[1]), float(d_in[0])))
+            else:
+                ang = float(self._seat_ang if launcher == self._seat_launcher else REST_DEG[launcher])
+            pull_in = args.get("pull", 0.0)
+            if not isinstance(pull_in, (int, float)) or isinstance(pull_in, bool):
+                return False, "range", {}, False
+            pull = float(pull_in)
+            if not (math.isfinite(ang) and math.isfinite(pull)):
+                return False, "range", {}, False
+            lo, hi = LAUNCH_ANGLE_DEG[launcher]
+            ang = max(lo, min(hi, ang))
+            pull = max(0.0, min(1.0, pull))
+            switched = launcher != self.launcher
+            self.launcher = launcher
+            self._seat_launcher = launcher
+            self._seat_ang = ang
+            self._seat_pull = pull
+            if tb._asset is not None:
+                key = self._seat_cache_key(tb._bodies[0], launcher, ang, pull)
+                if key != self._seat_applied_key:
+                    self._seat_apply(tb._bodies[0], tb._asset, launcher, ang, pull)
+            if switched:
+                self.scene_dirty = True
+            return (
+                True,
+                None,
+                {"launcher": launcher, "angle_deg": round(ang, 3), "pull": round(pull, 5)},
+                False,
+            )
         if cmd == "range_hold":
             self.hold = bool(args.get("on", False)) and self.phase == "flight" and not self.limp
             return True, None, {"hold": self.hold}, False
@@ -2063,6 +2215,12 @@ class RangeWorld:
                     return False, "range", {}, False
                 self.launcher = str(launcher)
             if lv is None:
+                self._seat_launcher = self.launcher
+                self._seat_ang = float(REST_DEG[self.launcher])
+                self._seat_pull = 0.0
+                self._seat_applied_key = None
+                if self.is_seated_idle() and tb._bodies and tb._asset is not None:
+                    self._seat_apply(tb._bodies[0], tb._asset, self._seat_launcher, self._seat_ang, 0.0)
                 self.scene_dirty = True
                 return True, None, {"level": self.level_idx, "launcher": self.launcher}, False
             if not isinstance(lv, int) or isinstance(lv, bool) or not 0 <= lv < self.levels_open():

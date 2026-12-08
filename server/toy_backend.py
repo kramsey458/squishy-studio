@@ -1126,7 +1126,7 @@ class ToyBackend(PhysicsBackend):
         # Charged throw of a held prop, and swept contact of fast props (server/prop_throw.py)
         self._throw = PropThrow(self)
         # The Range: the open right wall, air, flight pose, placed objects, runs (server/range_world.py)
-        self._range = RangeWorld(self._room_min, self._room_max)
+        self._range = RangeWorld(self._room_min, self._room_max, preset_params=_PRESET_PARAMS)
 
         # Pending tick bookkeeping & true force report state (board issue 19)
         self._pending_events: list[EventRecord] = []
@@ -2766,6 +2766,7 @@ class ToyBackend(PhysicsBackend):
                     b.plastic_F[:] = asset.eye_parts
                     b.plastic_active = False
                     b.plastic_engage = 0.0
+            self._range.on_preset_changed(self)
             self._scene_dirty = True
             return CommandOutcome(ok=True, scene_changed=True)
 
@@ -3968,6 +3969,11 @@ class ToyBackend(PhysicsBackend):
             self._update_body_mood_and_reflexes(body, asset, dt_tick, sim_time, grav_mag, up_vec)
         # The Range: the air force of this tick, the flight pose levels, the steering couple
         self._range.tick_begin(self, asset, dt_tick, sim_time)
+        # While Boop is seated in the Range launcher (phase == "room"), maintain his stateless
+        # soft-body seated pose and warm 1 grid knot per idle tick (skipping stand-in idle substeps).
+        seated_idle = self._range.is_seated_idle()
+        if seated_idle and self._bodies:
+            self._range.step_seat(self, self._bodies[0], asset)
 
         # Accumulators for §2.4 deduplicated impact events across substeps:
         # key (party_a, party_b) -> [body_id, total_imp, weighted_pos(3), weighted_n(3), max_rel_speed, is_prop, peak_force]
@@ -3986,6 +3992,8 @@ class ToyBackend(PhysicsBackend):
 
             # 2. Advance each soft body (clustered shape matching + room/prop contacts)
             for body in self._bodies:
+                if seated_idle and body.body_id == 0:
+                    continue
                 # A fast body near a surface takes smaller substeps (server/range_world.py)
                 n_split = self._range.substep_split(body, dt)
                 for k_split in range(n_split):
@@ -4026,6 +4034,8 @@ class ToyBackend(PhysicsBackend):
             self._heal_clock += dt_tick
             if self._heal_clock >= HEAL_CHECK_S:
                 for b in self._bodies:
+                    if seated_idle and b.body_id == 0:
+                        continue
                     self._heal_count += self._heal_stuck_tets(b, asset, self._heal_clock)
                 self._heal_clock = 0.0
             # Record healthy snapshot into ring buffer

@@ -373,27 +373,35 @@ def test_a_knock_out_in_the_launcher_rings_no_bell() -> None:
 
 @pytest.mark.parametrize(("launcher", "pull", "angle"), [("sling", 0.7, 20.0), ("sling", 1.0, 60.0), ("cannon", 0.8, 14.0), ("cannon", 0.5, -20.0)])
 def test_the_launch_starts_in_the_seat_the_page_shows(launcher: str, pull: float, angle: float) -> None:
-    """The run starts with Boop in the pouch or the trough (seat_pose), drawn back by the pull: the
-    page shows the same seat before the release, so the release has no jump. The same launch twice
-    starts from the same place."""
+    """The run starts from Boop's exact soft-body seated shape (range_aim -> range_launch: 0.000 m,
+    0.000 deg hand-off, zero velocity) inside the seat envelope of seat_pose, bit-equal across runs."""
     starts = []
     for _ in range(2):
         r = _Rig()
         assert r.cmd("range_kit", {"open": 6, "cannon": 1}).ok
         assert r.cmd("range_level", {"level": 2}).ok
-        r.step(2)  # the stage builds on the first step
+        r.step(2)
+        assert r.cmd("range_aim", {"launcher": launcher, "angle_deg": angle, "pull": pull}).ok
+        r.step(1)
+        aim_pos = r.body.pos.copy()
+        aim_rot = r.body.core_rot.copy()
         a = math.radians(angle)
         out = r.cmd("range_launch", {"dir": [math.cos(a), math.sin(a)], "pull": pull, "launcher": launcher})
         assert out.ok and out.result["launched"], out
         rw = r.rw
         pos = r.body.pos.astype(np.float64)
+        # Zero swap: launch start state matches last aim frame within <= 0.02 m and <= 3 deg (exact 0!)
+        assert float(np.linalg.norm(pos - aim_pos.astype(np.float64), axis=1).max()) <= 1e-5
+        tr = max(-1.0, min(1.0, (float(np.trace(aim_rot @ r.body.core_rot.T)) - 1.0) * 0.5))
+        assert math.degrees(math.acos(tr)) <= 0.5
+        assert float(np.max(np.abs(r.body.vel))) == 0.0
+        # Physical soft-body sag stays centered inside the launcher's seat envelope
         com = rw._w_com @ pos
         sx, sy, _rot = RW.seat_pose(launcher, angle, pull, rw.com_h, rw.stroke_m(launcher, 1.0))
         lp = rw.launch_point()
-        assert com[0] == pytest.approx(float(lp[0]) + sx, abs=2e-3)
-        assert com[1] == pytest.approx(float(lp[1]) + sy, abs=2e-3)
-        starts.append(pos.copy())
-    assert np.allclose(starts[0], starts[1])
+        assert math.hypot(com[0] - (float(lp[0]) + sx), com[1] - (float(lp[1]) + sy)) <= 0.08
+        starts.append(r.body.pos.copy())
+    assert np.array_equal(starts[0], starts[1])
 
 
 @pytest.mark.parametrize("idx", [0, 2])
@@ -496,11 +504,71 @@ def test_launch_bit_equal_across_again_and_waits() -> None:
     p3, v3 = _run_pull(r_ref)
     assert np.array_equal(p3, ref_pos) and np.array_equal(v3, ref_vel)
 
-    # 4. Different idle wait lengths before launch (0, 1, 3, 7, 33 ticks)
+    # 4. Different idle wait lengths and random aim drags before launch
     for wait_ticks in (1, 3, 7, 33):
         rw = _Rig()
         _setup(rw)
+        rw.cmd("range_aim", {"launcher": "cannon", "angle_deg": -15.0, "pull": 0.9})
         rw.step(wait_ticks)
+        rw.cmd("range_aim", {"launcher": "cannon", "angle_deg": 20.0, "pull": 0.70})
+        rw.step(1)
         pw, vw = _run_pull(rw)
         assert np.array_equal(pw, ref_pos), f"pos differed after wait={wait_ticks}"
         assert np.array_equal(vw, ref_vel), f"vel differed after wait={wait_ticks}"
+
+
+def test_seat_deform_material_sag_zero_penetration_and_gear() -> None:
+    """Soft-body seat solver: Jelly sags/compresses more than Rubber, zero collider penetration,
+    zero velocity, and gear stiffness/weight visibly changes the seated deformation."""
+    from server.range_seat import pouch_inner_u
+
+    r = _Rig()
+    assert r.cmd("range_kit", {"open": 6, "sling": 2, "cannon": 2}).ok
+    assert r.cmd("range_level", {"level": 2}).ok
+    r.step(1)
+    asset = r.tb._asset
+    assert asset is not None and r.rw._vpart is not None
+
+    # Sling: Jelly (0) sinks deeper into the leather cradle than Rubber (2), with zero penetration
+    u_com = {}
+    for preset in (0, 2):
+        assert r.cmd("set_preset", {"preset": preset}).ok
+        assert r.cmd("range_aim", {"launcher": "sling", "angle_deg": 45.0, "pull": 1.0}).ok
+        r.step(1)
+        pos = r.body.pos.astype(np.float64)
+        assert float(np.max(np.abs(r.body.vel))) == 0.0
+        lp = r.rw.launch_point()
+        fr = RW.sling_rig_frame(45.0, 1.0, r.rw.com_h, r.rw.stroke_m("sling", 1.0))
+        rel = pos - np.array([lp[0] + fr["origin"][0], lp[1] + fr["origin"][1], 0.0])
+        u = rel[:, 0] * fr["eu"][0] + rel[:, 1] * fr["eu"][1]
+        v = rel[:, 0] * fr["ev"][0] + rel[:, 1] * fr["ev"][1]
+        z = rel[:, 2]
+        prm = fr["params"]
+        in_r = (np.abs(z) <= prm["w_z"]) & (v >= -prm["h_bot"]) & (v <= prm["h_top"])
+        u_req, _, _ = pouch_inner_u(v[in_r], z[in_r], prm)
+        assert float(np.max(u_req - u[in_r])) <= 5e-4
+        com = r.rw._w_com @ pos
+        u_com[preset] = float((com[0] - lp[0] - fr["origin"][0]) * fr["eu"][0] + (com[1] - lp[1] - fr["origin"][1]) * fr["eu"][1])
+    assert u_com[0] < u_com[2] - 0.015, f"Jelly must sag deeper than Rubber: {u_com}"
+
+    # Cannon: Jelly compresses shorter onto the piston plate than Rubber, with zero plate penetration
+    lens = {}
+    for preset in (0, 2):
+        assert r.cmd("set_preset", {"preset": preset}).ok
+        assert r.cmd("range_aim", {"launcher": "cannon", "angle_deg": 10.0, "pull": 1.0}).ok
+        r.step(1)
+        pos = r.body.pos.astype(np.float64)
+        lp = r.rw.launch_point()
+        fr = RW.cannon_rig_frame(10.0, 1.0, r.rw.com_h, r.rw.stroke_m("cannon", 1.0))
+        rel = pos - np.array([lp[0] + fr["pivot"][0], lp[1] + fr["pivot"][1], 0.0])
+        xb = rel[:, 0] * fr["eu"][0] + rel[:, 1] * fr["eu"][1]
+        assert float(np.max(fr["plate_x"] - xb)) <= 5e-4
+        lens[preset] = float(xb.max() - xb.min())
+    assert lens[0] < lens[2] - 0.015, f"Jelly must compress more than Rubber in cannon: {lens}"
+
+    # Gear changes seated shape deterministically
+    p_bare = r.body.pos.copy()
+    assert r.cmd("range_kit", {"helmet": 2, "chestpad": 2, "kneepads": 2}).ok
+    r.step(1)
+    p_gear = r.body.pos.copy()
+    assert float(np.max(np.abs(p_bare - p_gear))) > 0.005
