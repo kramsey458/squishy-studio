@@ -127,6 +127,7 @@ export class RangeSlabsView {
       let entry = this.slabs.get(s.id);
       if (!entry) {
         entry = this._makeSlabMesh(s);
+        this.view.look?.slab?.(entry, s); // the look gives the piece its shape and material
         this.slabs.set(s.id, entry);
         this.group.add(entry.root);
       }
@@ -299,6 +300,7 @@ export class RangeSlabsView {
         this.cracks.delete(key);
       }
       const overlay = this._buildCrackOverlay(it, share, hitT, side);
+      this.view.look?.crack?.(overlay, it, share, hitT, side); // the look draws the crack
       it.group.add(overlay);
       this.cracks.set(key, { key, share, hitT, side, group: overlay, parent: it.group });
     }
