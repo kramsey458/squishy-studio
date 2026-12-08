@@ -13,6 +13,8 @@ Steps, in the order given:
   panbase      the same with --baseline: the measures only (a page before the pan; out/panbase/)
   shop         tests/e2e/range_shop_shots.py at 1920x1080: the shop with nothing owned, the run card's offer, a buy,
                take off and wear, then a save with some owned: Use and Fit (out/shop/)
+  long         tests/e2e/range_long_shots.py at 1920x1080: the long courses' starts, a full pull, mid flight, the fan
+               glide, a hurt Boop at rest with the card, a 500 m Field frame, and stage 5 both ways (out/long/)
   seat         tests/e2e/range_seat_proof.py, server target, 1920x1080, the four materials
   seatpreview  the same on the web preview (the owner's page: Pyodide in the page; it loads Pyodide
                from its CDN, as the published page does)
@@ -209,6 +211,9 @@ def main() -> int:
         elif step == "shop":
             rows = [run("shop", [PY, str(e2e / "range_shop_shots.py"), "--size", "1920x1080", "--material", "2",
                                  "--out", str(OUT / "shop"), "--json", str(OUT / "shop.json")], 20)]
+        elif step == "long":
+            rows = [run("long", [PY, str(e2e / "range_long_shots.py"), "--size", "1920x1080", "--material", "2",
+                                 "--out", str(OUT / "long"), "--json", str(OUT / "long.json")], 25)]
         elif step == "seat":
             rows = [run("seat", [PY, str(e2e / "range_seat_proof.py"), "--target", "server", "--size", "1920x1080",
                                  "--out", str(OUT / "seat"), "--json", str(OUT / "seat.json")], 45)]

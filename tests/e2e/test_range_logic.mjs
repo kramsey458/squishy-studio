@@ -81,7 +81,15 @@ import {
   startsPerSecond,
   stepDamped,
   warmth,
+  LONG,
+  RestSettle,
+  clamp,
+  quinticTo,
+  isLongRow,
+  longFlightHome,
+  longFrames,
 } from "../../client/src/range_logic.js";
+import { fieldBar } from "../../client/src/range_flight_ui.js";
 import { LookPan, PAN_TAB, planEdges } from "../../client/src/range_pan.js";
 import { GAUGE, aimNumbers, fillColour, gaugeGeom, gaugeRadius } from "../../client/src/range_gauge.js";
 
@@ -1591,6 +1599,211 @@ test("endless follow passes 2000 m with no clamp, shake or zoom, and long course
     assert.equal(cam.w, H.w, "endless flight never zooms");
   }
   assert.ok(cam.cx > 2300, `camera followed past 2300 m: ${cam.cx}`);
+});
+
+test("long courses: Boop is the star (stage 1's zoom at most, the floor low in the flight, a smooth lead)", () => {
+  const viaduct = { key: "viaduct", size: [165, 26], launch: [0, 5], start_target: [58.5, 67.5, 0, 12], course_map: true, pieces: [] };
+  const field = { key: "field", size: [2000, 32], launch: [0, 5], start_target: [39, 46.5, 0, 12], endless: true, course_map: true, pieces: [] };
+  assert.equal(isLongRow(viaduct), true);
+  assert.equal(isLongRow(STAGES[0]), false);
+  for (const [W, H, tf] of [[1920, 1080, 105 / 1080], [1500, 1190, 0.085], [1280, 720, TOP]]) {
+    const s1 = stageFrames(STAGES[0], 3.2, 0, VIEW, W / H, tf);
+    for (const lv of [viaduct, field]) {
+      const tag = `${lv.key} ${W}x${H}`;
+      const raw = stageFrames(lv, 3.2, 0, VIEW, W / H, tf).start;
+      const f = longFrames(stageFrames(lv, 3.2, 0, VIEW, W / H, tf), s1);
+      assert.equal(f.long, true);
+      // Boop at least as large as on stage 1 (before: 98 m and 67 m wide at 1920x1080)
+      assert.ok(f.start <= s1.start + 1e-12 && f.start >= 1, `${tag}: ${f.start} over stage 1's ${s1.start}`);
+      assert.ok(raw > 5 * f.start, `${tag}: the goal's zoom ${raw} is not the start`);
+      // The seat keeps its place on the page: a full pull keeps its room
+      const at0 = onPage(f.launcher, f.anchor[0], f.anchor[1], W, H);
+      const at = onPage(homeFrame(f, f.start * f.launcher.w), f.anchor[0], f.anchor[1], W, H);
+      assert.ok(Math.hypot(at[0] - at0[0], at[1] - at0[1]) < 1e-6, tag);
+      // The flight's floor: LONG.floorFrac of the height over the bottom, never higher than the play view's
+      const home = homeFrame(f, f.start * f.launcher.w);
+      const fl = longFlightHome(home, f.box);
+      const floorUp = (f.box.y0 - (fl.floorCy - 0.5 * fl.h)) / fl.h;
+      assert.ok(Math.abs(floorUp - LONG.floorFrac) < 1e-9 || fl.floorCy === home.floorCy, `${tag}: floor at ${floorUp}`);
+      assert.ok(fl.floorCy >= home.floorCy && fl.w === home.w && fl.h === home.h, `${tag}: no zoom`);
+    }
+    // No ref (no hello yet): the frames stay as they are
+    const g = longFrames(stageFrames(field, 3.2, 0, VIEW, W / H, tf), null);
+    assert.ok(g.long && g.start > 1.5);
+  }
+  // A steady flight at 25 m/s: Boop at about a sixth of the width (a lead of a share of it), the lead
+  // eases in from the release (no jump of the target), and the view never zooms
+  const s1 = stageFrames(STAGES[0], 3.2, 0, VIEW, 16 / 9, 105 / 1080);
+  const f = longFrames(stageFrames(field, 3.2, 0, VIEW, 16 / 9, 105 / 1080), s1);
+  const home = longFlightHome(homeFrame(f, f.start * f.launcher.w), f.box);
+  const tgt = new ScrollTarget();
+  tgt.leadCfg = LONG;
+  const cam = new ScrollCamera();
+  cam.cut(home);
+  tgt.reset([3.2, 5.4]);
+  let prevOff = NaN;
+  let maxJump = 0;
+  let maxA = 0;
+  let prevAx = 0;
+  let maxDa = 0;
+  const dt = 1 / 60;
+  for (let i = 0; i < 300; i++) {
+    const x = 3.2 + 25 * i * dt;
+    const T = tgt.update([x, 1.2], [25, 0], dt, home, f.box, [], FOLLOW.g);
+    const off = T.x - x; // the target's place over his: the lead and the aim
+    if (Number.isFinite(prevOff)) maxJump = Math.max(maxJump, Math.abs(off - prevOff));
+    prevOff = off;
+    cam.step(T, dt, { x, y: 1.2, vx: 25, vy: 0, ay: 0, floorY: f.box.y0 + 0.08, minCy: home.floorCy, catchUp: true });
+    maxA = Math.max(maxA, Math.abs(cam.ax));
+    maxDa = Math.max(maxDa, Math.abs(cam.ax - prevAx));
+    prevAx = cam.ax;
+    assert.equal(cam.w, home.w);
+  }
+  const lead = clamp(LONG.perMps * 25, 0, LONG.maxFrac * home.w);
+  const frac = (3.2 + 25 * 299 * dt - (cam.cx - 0.5 * cam.w)) / cam.w;
+  assert.ok(Math.abs(frac - (FOLLOW.aimFracX - lead / home.w)) < 0.03, `Boop at ${frac.toFixed(3)} of the width`);
+  assert.ok(frac > 0.1 && frac < 0.22, `${frac}`);
+  assert.ok(maxJump < 0.1, `the lead moved the target ${maxJump} m in one frame`);
+  assert.ok(maxA <= FOLLOW.accelMax + 1e-9, `${maxA}`);
+  // A launch from the Viaduct's pier at 28 m/s, 24 deg: the view loses about 2 m as it speeds up, and
+  // catches up within about a second (the guard lets the follow go to its target), with no turn
+  {
+    const via = { key: "viaduct", size: [165, 26], launch: [0, 5], start_target: [58.5, 67.5, 0, 12], course_map: true, pieces: [] };
+    const fv = longFrames(stageFrames(via, 3.2, 0, VIEW, 16 / 9, 105 / 1080), s1);
+    const h0 = homeFrame(fv, fv.start * fv.launcher.w);
+    const hv = longFlightHome(h0, fv.box);
+    for (const catchUp of [true, false]) {
+      const tg = new ScrollTarget();
+      tg.leadCfg = LONG;
+      const cm = new ScrollCamera();
+      cm.cut(h0);
+      let [x, y] = fv.anchor;
+      const a = (24 * Math.PI) / 180;
+      let vx = 28 * Math.cos(a);
+      let vy = 28 * Math.sin(a);
+      tg.reset([x, y]);
+      const rows = [];
+      let fracAt = NaN;
+      for (let i = 0; i <= 150; i++) {
+        const T = tg.update([x, y], [vx, vy], dt, hv, fv.box, [], FOLLOW.g);
+        cm.step(T, dt, { x, y, vx, vy, ay: -FOLLOW.g, floorY: fv.box.y0 + 0.08, minCy: hv.floorCy, catchUp });
+        rows.push({ vx: cm.vx });
+        if (i === 72) fracAt = (x - (cm.cx - 0.5 * cm.w)) / cm.w;
+        x += vx * dt;
+        vy -= FOLLOW.g * dt;
+        y += vy * dt;
+      }
+      if (catchUp) {
+        assert.ok(fracAt < 0.24, `1.2 s after the launch Boop is at ${fracAt.toFixed(3)} of the width`);
+        assert.ok(rows.every((r) => r.vx >= 0), "the view never turns back");
+      } else assert.ok(fracAt > 0.3, `without the catch-up he stays back: ${fracAt.toFixed(3)}`);
+    }
+  }
+  // A fan's updraft: he rises at a steady 6 m/s (no fall). The height's follow takes his own fall (none),
+  // so he stays in the middle band of the play space, not on the top edge (with g: about 1 m behind)
+  {
+    const tops = {};
+    for (const long of [true, false]) {
+      const tg = new ScrollTarget();
+      tg.leadCfg = long ? LONG : null;
+      const cm = new ScrollCamera();
+      cm.cut(home);
+      let x = 3.2 + 40;
+      let y = 2.5;
+      tg.reset([x, y]);
+      cm.cut({ ...home, cx: x + 0.25 * home.w });
+      let top = 0;
+      for (let i = 0; i < 180; i++) {
+        const vy = i < 30 ? 0.2 * i : 6 + 3 * Math.max(0, (i - 60) / 60); // then lifting faster (3 m/s^2)
+        const T = tg.update([x, y], [20, vy], dt, home, f.box, [], FOLLOW.g);
+        cm.step(T, dt, { x, y, vx: 20, vy, ay: -(long ? tg.gEff : FOLLOW.g), floorY: f.box.y0 + 0.08, minCy: home.floorCy, catchUp: long });
+        const play = cm.h - cm.topM;
+        if (i > 60) top = Math.max(top, (y - (cm.cy - 0.5 * cm.h)) / play);
+        x += 20 * dt;
+        y += vy * dt;
+      }
+      tops[long] = top;
+    }
+    assert.ok(tops.true <= FOLLOW.bandHigh + 0.04, `in the updraft Boop reaches ${tops.true.toFixed(3)} of the play space`);
+    assert.ok(tops.true < tops.false - 0.05, `the measured fall keeps him lower: ${tops.true.toFixed(3)} against ${tops.false.toFixed(3)}`);
+  }
+  // No ref: the short stages keep FOLLOW's lead
+  const t2 = new ScrollTarget();
+  t2.reset([0, 1]);
+  let T2;
+  for (let i = 0; i < 120; i++) T2 = t2.update([25 * i * dt, 1], [25, 0], dt, home, f.box, [], FOLLOW.g);
+  assert.ok(Math.abs(T2.x - 25 * 119 * dt - ((0.5 - FOLLOW.aimFracX) * home.w + FOLLOW.leadMaxM)) < 1e-6);
+});
+
+test("long courses: after the run the view settles on Boop at rest, smooth, in the middle of the page", () => {
+  const s1 = stageFrames(STAGES[0], 3.2, 0, VIEW, 16 / 9, 105 / 1080);
+  const via = { key: "viaduct", size: [165, 26], launch: [0, 5], start_target: [58.5, 67.5, 0, 12], course_map: true, pieces: [] };
+  const f = longFrames(stageFrames(via, 3.2, 0, VIEW, 16 / 9, 105 / 1080), s1);
+  const home = longFlightHome(homeFrame(f, f.start * f.launcher.w), f.box);
+  // The view as the run ends: Boop (at rest, on the floor) at 0.18 of the width, on the flight's floor frame
+  const bx = 40;
+  const by = 0.18;
+  const cam = new ScrollCamera();
+  cam.cut({ ...home, cx: bx + (0.5 - 0.18) * home.w, cy: home.floorCy });
+  cam.vx = 1.5; // still drifting with his last slide
+  const st = new RestSettle();
+  let prevX = cam.cx;
+  let back = 0;
+  let maxA = 0;
+  let prevA = 0;
+  let prevAy = 0;
+  let maxDa = 0;
+  const dt = 1 / 60;
+  // As the page does: the path while it runs, then the follow's spring on its end
+  for (let t = 0; t < 3; t += dt) {
+    const wasDone = st.done;
+    const p = st.update({ x: bx, y: by + 0.01 * Math.sin(40 * t) }, cam, dt, home.h);
+    if (!wasDone) cam.place(p);
+    else cam.step({ x: p.cx, y: p.cy, vx: 0, vy: 0, ay: 0 }, dt, { x: bx, y: by, vx: 0, vy: 0, ay: 0, floorY: f.box.y0 + 0.08, minCy: Math.min(home.floorCy, p.cy) });
+    if (cam.cx > prevX + 1e-9 && t > 0.3) back += cam.cx - prevX; // one way after the first moment
+    prevX = cam.cx;
+    maxA = Math.max(maxA, Math.hypot(cam.ax, cam.ay));
+    maxDa = Math.max(maxDa, Math.hypot(cam.ax - prevA, cam.ay - prevAy));
+    prevA = cam.ax;
+    prevAy = cam.ay;
+    assert.equal(cam.w, home.w, "no zoom");
+  }
+  const u = (bx - (cam.cx - 0.5 * cam.w)) / cam.w;
+  const v = (by - (cam.cy - 0.5 * cam.h)) / cam.h;
+  assert.ok(Math.abs(u - 0.5) < 0.02, `Boop at ${u.toFixed(3)} of the width`);
+  assert.ok(Math.abs(v - LONG.restFrac) < 0.02, `Boop at ${v.toFixed(3)} of the height`);
+  assert.ok(back < 0.02, `the view turned back ${back} m`);
+  assert.ok(maxA < 0.5 * FOLLOW.accelMax, `a gentle settle: ${maxA} m/s^2`);
+  assert.ok(maxDa < 3, `no jerk: ${maxDa} m/s^2 in one frame`);
+  // The path goes on from the view's place, speed and acceleration, and ends on him at rest
+  const s2 = new RestSettle();
+  const a = s2.update({ x: 10, y: 1 }, { cx: 14, cy: 3, vx: 1.5, vy: -0.4, ax: 2, ay: 0 }, 0, 6);
+  assert.ok(Math.abs(a.cx - 14) < 1e-9 && Math.abs(a.cy - 3) < 1e-9 && Math.abs(a.vx - 1.5) < 1e-9 && Math.abs(a.vy + 0.4) < 1e-9);
+  assert.ok(Math.abs(a.ax - 2) < 1e-9 && Math.abs(a.ay) < 1e-9);
+  let z;
+  for (let t = 0; t < LONG.settleS + 0.5; t += dt) z = s2.update({ x: 10, y: 1 }, { cx: 0, cy: 0 }, dt, 6);
+  assert.ok(z.done && s2.done && Math.abs(z.cx - 10) < 1e-6 && Math.abs(z.cy - (1 + (0.5 - LONG.restFrac) * 6)) < 1e-6);
+  assert.ok(Math.abs(z.vx) < 1e-9 && Math.abs(z.ax) < 1e-9);
+  // The curve's own speed and acceleration agree with its place (finite differences)
+  for (const u of [0.1, 0.37, 0.8]) {
+    const k = 1e-5;
+    const [x0, v0, a0] = quinticTo(2, -1, 3, 7, u, 1.2);
+    const [x1, v1] = quinticTo(2, -1, 3, 7, u + k, 1.2);
+    assert.ok(Math.abs((x1 - x0) / (k * 1.2) - v0) < 1e-3 && Math.abs((v1 - v0) / (k * 1.2) - a0) < 1e-2, `${u}`);
+  }
+});
+
+test("the Field's bar and card tell one distance, and a hurt run sets no best", () => {
+  // Before the launch: 0, and the best
+  assert.deepEqual(fieldBar({ phase: "room", runMax: 50, lastDistM: 30, bestM: 120, hurt: false }), { d: 0, b: 120 });
+  // In a whole flight the best rises with him; in a hurt one it holds
+  assert.deepEqual(fieldBar({ phase: "flight", runMax: 140, bestM: 120, hurt: false }), { d: 140, b: 140 });
+  assert.deepEqual(fieldBar({ phase: "flight", runMax: 140, bestM: 120, hurt: true }), { d: 140, b: 120 });
+  // After the run: the run's own distance (the card's), not where the body drifts to
+  assert.deepEqual(fieldBar({ phase: "tally", runMax: 88, lastDistM: 88.4, bestM: 60, hurt: true }), { d: 88.4, b: 60 });
+  assert.deepEqual(fieldBar({ phase: "tally", runMax: 90, lastDistM: 88.4, bestM: 88.4, hurt: false }), { d: 88.4, b: 88.4 });
+  // No last run yet: the flight's farthest point
+  assert.deepEqual(fieldBar({ phase: "tally", runMax: 33, lastDistM: NaN, bestM: 0, hurt: false }), { d: 33, b: 33 });
 });
 
 test("3D sling pouch, twin-post fork, depth bands, and cannon rig frames match collider contract", () => {

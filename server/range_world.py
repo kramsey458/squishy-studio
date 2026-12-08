@@ -1099,7 +1099,8 @@ class RangeWorld:
             self.tuck = 0.0
 
         # Endless Open Field: slide the active repeating-section physics window as Boop advances
-        if self.phase == "flight" and self.course and self.level_row().get("endless"):
+        # (after the run too: a body that still moves in the tally never leaves the window)
+        if self.phase in ("flight", "tally") and self.course and self.level_row().get("endless"):
             sec = rf.field_section_for_x(float(self._com[0]) - self.rig_origin()[0])
             if sec != self._field_sec:
                 self._build_field_window(sec)
@@ -1611,8 +1612,6 @@ class RangeWorld:
         for fs in tb._last_tick_force_samples:
             if fs.body == 0 and fs.other != "push":
                 run.peak_force_n = max(run.peak_force_n, float(fs.force))
-        if endless and run.distance_m > self.field_best_m:
-            self.field_best_m = run.distance_m
         self._touch_prev = touching
         if speed < rest_speed and grounded:
             run.rest_s += dt_tick
@@ -1872,7 +1871,9 @@ class RangeWorld:
             "point": [float(com[0]), float(com[1]), float(com[2])],
         }
         if row.get("no_pay"):
-            if row.get("endless"):
+            # The Field's best is a whole flight's, set when it ends: a knocked-out or torn Boop sets
+            # none (2026-12-08: a best that rose in the flight kept the distance at the break)
+            if row.get("endless") and not run.gave:
                 self.field_best_m = max(self.field_best_m, float(meas["distance_m"]))
             self.last_run["pay"] = None
         else:
@@ -2033,7 +2034,8 @@ class RangeWorld:
             "wallet": self.wallet.payload(),
         }
         if self.run is not None:
-            out["run"] = {"id": self.run.run_id, "launcher": self.run.launcher}
+            # hurt: a part gave out in this run (the page: R starts again, no best for the bar)
+            out["run"] = {"id": self.run.run_id, "launcher": self.run.launcher, "hurt": bool(self.run.gave)}
         if self.last_run is not None:
             out["last_run"] = self.last_run
         if self._parts_late:

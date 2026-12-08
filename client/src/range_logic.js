@@ -56,6 +56,7 @@ export const FOLLOW = Object.freeze({
   keepTopM: 0.45, // under the top band
   keepBottomM: 0.3, // over the bottom edge
   keepAheadS: 0.6, // s: the keep acts on a line that he would cross this soon
+  keepGoFrac: 0.25, // the follow's overshoot past its target that the keep allows for (keepAxis toGo)
   riseFrac: 0.65, // floor-anchored while his predicted top stays under this part of the play space over the floor
   predictS: 0.45, // s: the pedestal looks this far ahead on his ballistic path, so it rises before he leaves
   bandLow: 0.3, // but it keeps Boop between these parts of the playable height while it looks ahead
@@ -288,6 +289,56 @@ export function stageFrames(level, rigX, rigY, viewM, aspect, topFrac = 0) {
   return f;
 }
 
+/**
+ * The long courses (a level row with ``course_map``: the Brick Viaduct and the Open Field). Boop is the
+ * star there (2026-12-08: the start view showed 98 m and 67 m with Boop a few pixels, the flight was
+ * as wide, and a hurt Boop at rest was 12 px). The player's zoom rule stands: nothing zooms by itself.
+ * - The start zoom is at most stage 1's (longFrames): Boop is as large as there. The far goal shows
+ *   on the course map in the top bar, by the edge tabs, the pan and the wheel.
+ * - In the flight the floor stands floorFrac of the height over the bottom (longFlightHome): no pull
+ *   needs the room under him then, so the lower half of the page shows the course, not grass.
+ * - The lead grows with his speed (ScrollTarget.leadCfg): perMps m for each m/s, at most maxFrac of
+ *   the width, eased in riseTauS and out in dropTauS (no jerk at the release).
+ * - After the run the view settles on him in settleS (RestSettle): his x in the middle of the width,
+ *   his centre restFrac of the height over the bottom, at the player's zoom.
+ */
+export const LONG = Object.freeze({
+  floorFrac: 0.17,
+  perMps: 0.07,
+  maxFrac: 0.16,
+  riseTauS: 0.5,
+  dropTauS: 0.6,
+  settleS: 1.2,
+  restFrac: 0.38,
+  restTauS: 0.3, // s: the settle follows his place this smoothed (a roll, a twitch: no bob of the view)
+  accTauS: 0.25, // s: the height's look-ahead takes his vertical acceleration this smoothed (a fan, the wings)
+  liftG: 0.5, // and an upward one (a fan lifts him faster) up to this share of g
+  settleMps: 2.5, // m/s: the settle starts when he is slower than this
+});
+
+/** A long course's level row (the course map in the top bar). */
+export function isLongRow(level) {
+  return Boolean(level?.course_map);
+}
+
+/**
+ * A long course's frames: ``f`` (stageFrames) with ``long`` set and its start zoom at most ``ref``'s
+ * (stage 1's frames at the same page), so Boop is at least as large as on stage 1.
+ */
+export function longFrames(f, ref) {
+  if (!f) return f;
+  f.long = true;
+  const cap = Number(ref?.start);
+  if (Number.isFinite(cap) && cap >= 1 && cap < f.start) f.start = cap;
+  return f;
+}
+
+/** The flight's play view on a long course: ``home`` with its floor LONG.floorFrac of the height over the bottom. */
+export function longFlightHome(home, box) {
+  const lo = Number(box?.y0) + (0.5 - LONG.floorFrac) * home.h;
+  return { ...home, floorCy: Number.isFinite(lo) ? Math.max(home.floorCy, lo) : home.floorCy };
+}
+
 /** The first goal's (or course's start_target) box (world m: x0, x1, y0, y1), or null. */
 export function firstGoalBox(level, rigX, rigY) {
   if (Array.isArray(level?.start_target) && level.start_target.length >= 4) {
@@ -382,12 +433,20 @@ export class ScrollTarget {
     this.maxX = 0;
     this.v = [0, 0];
     this.ready = false;
+    // The lead's rule: null for FOLLOW's (the short stages), or {perMps, maxFrac, riseTauS, dropTauS}
+    // (LONG: a long course's lead, a share of the width)
+    this.leadCfg = null;
+    this.leadM = 0;
   }
 
   reset(com) {
     this.maxX = Number(com?.[0]) || 0;
     this.v = [0, 0];
     this.ready = true;
+    this.leadM = 0; // the eased lead of leadCfg (m)
+    this.aY = -FOLLOW.g; // a long course: his smoothed vertical acceleration (he starts in free flight)
+    this.vyPrev = NaN;
+    this.gEff = FOLLOW.g; // the fall that the height's look-ahead takes
     this.prevTx = NaN; // the free target (his place and the lead, before the brace and the clamps)
     this.vxT = 0;
     this.cap = null; // {x, face}: the brace for a wall ahead
@@ -438,7 +497,14 @@ export class ScrollTarget {
     }
     const anchor = Math.min(this.maxX, x + FOLLOW.slackM);
     if (anchor < this.maxX) vxT = Math.min(0, vx);
-    const lead = clamp(FOLLOW.leadPerMps * this.v[0], 0, FOLLOW.leadMaxM);
+    let lead;
+    const lc = this.leadCfg;
+    if (lc) {
+      const want = clamp(lc.perMps * this.v[0], 0, lc.maxFrac * w);
+      const tau = want > this.leadM ? lc.riseTauS : lc.dropTauS;
+      if (dt > 0) this.leadM += (want - this.leadM) * (1 - Math.exp(-dt / tau));
+      lead = this.leadM;
+    } else lead = clamp(FOLLOW.leadPerMps * this.v[0], 0, FOLLOW.leadMaxM);
     let tx = anchor + (0.5 - FOLLOW.aimFracX) * w + lead;
     // Forward only: while he goes on (no rebound past the slack), the target does not go back when
     // the lead falls (a stop, a stutter of his drawn motion); he catches up with it instead
@@ -481,7 +547,20 @@ export class ScrollTarget {
     // under the floor), so the view comes down before he lands and stops at the floor frame
     const vy = vyNow;
     // His fall on the screen: g, or less when the server runs behind real time (BoopTrack.gScreen)
-    const g = Number(gScreen) > 0 ? Number(gScreen) : FOLLOW.g;
+    let g = Number(gScreen) > 0 ? Number(gScreen) : FOLLOW.g;
+    // A long course (leadCfg): his fall is the one he shows, not g. A fan's updraft or the wings hold
+    // him up (2026-12-08: in the Viaduct's fan the view trailed him by g / omega^2, about 1 m, and he
+    // rode the top edge): the look-ahead and the feed-forward take his own smoothed acceleration,
+    // never more than g down, and up (the updraft lifts him faster) at most LONG.liftG of g
+    if (this.leadCfg) {
+      if (dt > 0 && Number.isFinite(this.vyPrev)) {
+        const aNow = clamp((vyNow - this.vyPrev) / dt, -3 * g, 3 * g);
+        this.aY += (aNow - this.aY) * (1 - Math.exp(-dt / LONG.accTauS));
+      }
+      this.vyPrev = vyNow;
+      g = clamp(-this.aY, -LONG.liftG * g, g);
+    }
+    this.gEff = g;
     const T = FOLLOW.predictS;
     // In the air he falls with g: the look-ahead's own acceleration is the follow's feed-forward too
     // (without it the follow trails a fall by about g / omega^2, then dips under the floor frame)
@@ -490,7 +569,7 @@ export class ScrollTarget {
     let vLook;
     let aLook = 0;
     if (vy > 0) {
-      const tTop = Math.min(T, vy / g);
+      const tTop = g > 0 ? Math.min(T, vy / g) : T; // no top in the look-ahead when nothing pulls him down
       yLook = com[1] + vy * tTop - 0.5 * g * tTop * tTop;
       vLook = vy > g * T ? vy - g * T : 0;
       if (vy > g * T && air) aLook = -g;
@@ -576,6 +655,76 @@ export class ScrollTarget {
     const wallX = this.cap ? this.cap.face - FOLLOW.braceR : NaN;
     return { x: tx, y: ty, vx: this.vxT, vy: vyT, ay: ayT, wallX };
   }
+}
+
+/**
+ * The view after a run on a long course: from where the view is, with its own speed and acceleration
+ * (``cam``: a ScrollCamera), to Boop at rest in the middle of the width, his centre LONG.restFrac of
+ * the height over the bottom, in LONG.settleS. The path is a minimum-jerk curve (a quintic): its
+ * place, speed and acceleration go on from the view's at the start and end at rest on him, so the
+ * view never jumps, jerks or overshoots (a spring's follow came back 0.2 m). His place is smoothed
+ * (LONG.restTauS): a twitch of a limp body does not move the view. It starts only when he is slower
+ * than LONG.settleMps (a run that ends in full flight keeps the follow).
+ */
+export class RestSettle {
+  constructor() {
+    this.reset();
+  }
+
+  reset() {
+    this.on = false;
+    this.done = false; // the path is over: the view stays on him (the follow's spring)
+  }
+
+  /**
+   * One frame: ``e`` Boop ({x, y}), ``cam`` the view ({cx, cy, vx, vy, ax, ay}), ``h`` its height.
+   * Returns the view's place, speed and acceleration now ({cx, cy, vx, vy, ax, ay}) and ``done``.
+   */
+  update(e, cam, dt, h) {
+    if (!this.on) {
+      this.on = true;
+      this.t = 0;
+      this.p0 = [Number(cam.cx), Number(cam.cy)];
+      this.v0 = [Number(cam.vx) || 0, Number(cam.vy) || 0];
+      this.a0 = [Number(cam.ax) || 0, Number(cam.ay) || 0];
+      this.ex = Number(e.x);
+      this.ey = Number(e.y);
+    }
+    const d = Math.max(0, Number(dt) || 0);
+    this.t += d;
+    const kE = d > 0 ? 1 - Math.exp(-d / LONG.restTauS) : 0;
+    this.ex += (Number(e.x) - this.ex) * kE;
+    this.ey += (Number(e.y) - this.ey) * kE;
+    const end = [this.ex, this.ey + (0.5 - LONG.restFrac) * h];
+    const T = LONG.settleS;
+    const u = clamp(this.t / T, 0, 1);
+    this.done = u >= 1;
+    const out = { done: this.done };
+    const keys = [["cx", "vx", "ax"], ["cy", "vy", "ay"]];
+    for (let i = 0; i < 2; i++) {
+      const [x, v, a] = quinticTo(this.p0[i], this.v0[i], this.a0[i], end[i], u, T);
+      out[keys[i][0]] = x;
+      out[keys[i][1]] = v;
+      out[keys[i][2]] = a;
+    }
+    return out;
+  }
+}
+
+/**
+ * The minimum-jerk path from (x0, v0, a0) to xE at rest (no speed, no acceleration) over T s, at
+ * u = t / T in [0, 1]: [place, speed, acceleration].
+ */
+export function quinticTo(x0, v0, a0, xE, u, T) {
+  const u2 = u * u;
+  const u3 = u2 * u;
+  const u4 = u3 * u;
+  const u5 = u4 * u;
+  const D = xE - x0;
+  const x = x0 + D * (10 * u3 - 15 * u4 + 6 * u5) + T * v0 * (u - 6 * u3 + 8 * u4 - 3 * u5) + T * T * a0 * (0.5 * u2 - 1.5 * u3 + 1.5 * u4 - 0.5 * u5);
+  const v = (D * (30 * u2 - 60 * u3 + 30 * u4)) / T + v0 * (1 - 18 * u2 + 32 * u3 - 15 * u4) + T * a0 * (u - 4.5 * u2 + 6 * u3 - 2.5 * u4);
+  const a = (D * (60 * u - 180 * u2 + 120 * u3)) / (T * T) + (v0 * (-36 * u + 96 * u2 - 60 * u3)) / T + a0 * (1 - 9 * u + 18 * u2 - 10 * u3);
+  return [x, v, a];
 }
 
 /**
@@ -742,12 +891,24 @@ function reachOver(r, v, q, H) {
  * acceleration that stops him relative to it at the line (his own plus or minus rv^2 / 2d), and never
  * more than the hard bound. The lag of the acceleration (FOLLOW.accelTauS) is paid for with a margin
  * of rv times the lag.
+ * ``toGo``: the follow's target from the camera's centre on this axis. The command eases the view to
+ * its target and no further, so it moves him on the page by that much at most (and FOLLOW.keepGoFrac
+ * more for the overshoot): when his own drift and that move keep him inside, the command needs no
+ * brake. (2026-12-08: the guard took a catch-up command as held for keepAheadS and capped it, so the
+ * 2.3 m that the view lost at a long course's launch never came back.) Only on the long courses
+ * (keep.catchUp): on the short stages the cap holds the view back from a turn at a rebound.
  */
-function keepAxis(a, r, rv, ab, lo, hi, rMax = Infinity) {
+function keepAxis(a, r, rv, ab, lo, hi, rMax = Infinity, toGo = NaN) {
   const lag = FOLLOW.accelTauS * 1.5;
   const A = FOLLOW.accelMax;
   const [rLo, rHi0] = reachOver(r, rv, ab - a, FOLLOW.keepAheadS);
   const rHi = Math.min(rHi0, Math.max(r, rMax)); // he does not pass a wall in his way (keep.xMax)
+  if (Number.isFinite(toGo)) {
+    const [dLo, dHi] = reachOver(r, rv, ab, FOLLOW.keepAheadS); // his drift with no command
+    const go = Math.abs(toGo) * (1 + FOLLOW.keepGoFrac);
+    if (toGo > 0 && a > 0 && rLo < lo && dLo - go - Math.abs(rv) * lag >= lo && Math.min(dHi, Math.max(r, rMax)) <= hi) return a;
+    if (toGo < 0 && a < 0 && rHi > hi && Math.min(dHi, Math.max(r, rMax)) + go + Math.abs(rv) * lag <= hi && dLo >= lo) return a;
+  }
   if (rHi > hi && rv > 0) {
     const d = hi - r - rv * lag;
     const need = d > 1e-3 ? ab + (rv * rv) / (2 * d) : A;
@@ -854,7 +1015,9 @@ export class ScrollCamera {
         if (Number.isFinite(kFloor) && this.cy + loY < kFloor) loY = -Infinity;
         if (noBack) axc = Math.max(axc, -this.vx / FOLLOW.holdStopS);
         const ax0 = axc;
-        axc = keepAxis(axc, kx - this.cx, kvx - this.vx, 0, loX, hiX, xMaxK - this.cx);
+        // keep.catchUp (a long course): the guard lets the follow catch up with its target (keepAxis toGo)
+        const toGo = keep.catchUp ? target.x - this.cx : NaN;
+        axc = keepAxis(axc, kx - this.cx, kvx - this.vx, 0, loX, hiX, xMaxK - this.cx, toGo);
         if (axc < ax0) noBack = false; // the edge guard wants him kept in: it may turn the view
         ayc = keepAxis(ayc, ky - this.cy, kvy - this.vy, kay, loY, hiY);
         if (ayc !== ayStay) stayY = false; // the edge guard wants him kept in: it may turn the view
@@ -901,6 +1064,17 @@ export class ScrollCamera {
       this.cx += this.vx * h;
       this.cy += this.vy * h;
     }
+  }
+
+  /** The view on a path of its own (RestSettle): its place, speed and acceleration; the size never changes. */
+  place(p) {
+    this.cx = p.cx;
+    this.cy = p.cy;
+    this.vx = p.vx;
+    this.vy = p.vy;
+    this.ax = p.ax;
+    this.ay = p.ay;
+    if (Math.abs(this.vy) > 0.01) this.yWay = this.vy > 0 ? 1 : -1;
   }
 
   get frame() {

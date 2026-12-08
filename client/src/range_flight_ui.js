@@ -15,6 +15,22 @@ function el(tag, cls, text) {
   return e;
 }
 
+/**
+ * The Open Field's distance and best in the top bar: one truth with the card (2026-12-08: the bar
+ * counted on to 88 m while the card said 28 m, and a knocked-out run set the best). In the flight the
+ * run's farthest point so far (``runMax``, m from the launch); after the run the run's own distance
+ * (``lastDistM``, SCENE last_run.measures.distance_m: where he came to rest); before the launch 0.
+ * The best is the server's (``bestM``: whole runs only), with the flight's distance on top of it
+ * unless this run is hurt (``hurt``: a part gave out).
+ */
+export function fieldBar({ phase, runMax, lastDistM, bestM, hurt }) {
+  const best = Math.max(0, Number(bestM) || 0);
+  if (phase !== "flight" && phase !== "tally") return { d: 0, b: best };
+  let d = Math.max(0, Number(runMax) || 0);
+  if (phase === "tally" && Number.isFinite(Number(lastDistM))) d = Math.max(0, Number(lastDistM));
+  return { d, b: hurt ? best : Math.max(best, d) };
+}
+
 export class FlightTopBar {
   /**
    * @param {{send: (cmd: object) => void}} deps
@@ -25,6 +41,7 @@ export class FlightTopBar {
     this.ghostTrail = [];
     this.ghostTone = "soft";
     this.course = null;
+    this.runMax = 0; // the run's farthest point (m from the launch): fieldBar
 
     // 1. Quiet Course Map / Ahead-Scanner canvas inside top bar
     this.mapWrap = el("div", "rg-map-wrap");
@@ -119,6 +136,7 @@ export class FlightTopBar {
 
   onFlightStart() {
     this.trail = [];
+    this.runMax = 0;
   }
 
   onRunEnd(result) {
@@ -128,7 +146,7 @@ export class FlightTopBar {
     }
   }
 
-  syncState({ freeKit, phase, launcher, kit, glide, courseRow, distM, bestM }) {
+  syncState({ freeKit, phase, launcher, kit, glide, courseRow, bestM, lastDistM, hurt }) {
     this._launcher = launcher || "cannon";
     this.setCourse(courseRow);
     const isField = Boolean(courseRow?.endless);
@@ -138,10 +156,9 @@ export class FlightTopBar {
     // Free loadout strip shown ONLY at launcher, hidden during flight & tally
     this.loadout.hidden = !(freeKit && phase === "room");
     if (isField) {
-      const d = Math.max(0, Number(distM) || 0);
-      const b = Math.max(d, Number(bestM) || 0);
-      this.distNow.textContent = `${Math.round(d)} m`;
-      this.distBest.textContent = `Best ${Math.round(b)} m`;
+      const t = fieldBar({ phase, runMax: this.runMax, lastDistM, bestM, hurt });
+      this.distNow.textContent = `${Math.round(t.d)} m`;
+      this.distBest.textContent = `Best ${Math.round(t.b)} m`;
     }
     if (!this.loadout.hidden && kit) {
       const tiers = kit.tiers || {};
@@ -154,15 +171,15 @@ export class FlightTopBar {
   }
 
   /** Record Boop position and redraw the quiet top-bar side map / ahead scanner. */
-  drawFrame({ courseRow, rigX, rigY, com, phase, broken, bestM }) {
+  drawFrame({ courseRow, rigX, rigY, com, phase, broken, bestM, lastDistM, hurt }) {
     if (!courseRow?.course_map || this.mapWrap.hidden) return;
     const rx = (Number(com?.[0]) || rigX) - rigX;
     const ry = Math.max(0, (Number(com?.[1]) || rigY) - rigY);
     if (courseRow.endless) {
-      const d = phase === "room" ? 0 : Math.max(0, rx);
-      const b = Math.max(d, Number(bestM) || 0);
-      this.distNow.textContent = `${Math.round(d)} m`;
-      this.distBest.textContent = `Best ${Math.round(b)} m`;
+      if (phase === "flight") this.runMax = Math.max(Number(this.runMax) || 0, rx);
+      const t = fieldBar({ phase, runMax: this.runMax, lastDistM, bestM, hurt });
+      this.distNow.textContent = `${Math.round(t.d)} m`;
+      this.distBest.textContent = `Best ${Math.round(t.b)} m`;
       this._drawFieldScanner(courseRow, rx, ry, phase);
       return;
     }
