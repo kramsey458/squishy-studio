@@ -43,6 +43,12 @@ export const HURT = Object.freeze({
   restMps: 0.35,
 });
 
+// The raw end of a torn limb is never wider than the limb (m). The sim gives the radius of the seam
+// ring, and that ring is wide while the limb stretches: the end cap was then as large as the limb
+// itself, and the limb read as a red lump (round h3).
+const LIMB_END_R = [0.02, 0.05];
+const limbEndR = (r, was = 0.04) => Math.max(LIMB_END_R[0], Math.min(LIMB_END_R[1], Number(r) || was));
+
 const GLOBS = 220;
 const SMEARS = 10;
 const STRANDS = 6;
@@ -729,7 +735,7 @@ export class HurtLook {
 
     const endWorld = new THREE.Vector3(dl.seam_end[0], dl.seam_end[1], dl.seam_end[2]);
     const axisWorld = new THREE.Vector3(dl.seam_axis[0], dl.seam_axis[1], dl.seam_axis[2]).normalize();
-    const rad = Math.max(0.02, Number(dl.seam_radius) || 0.04);
+    const rad = limbEndR(dl.seam_radius);
     cap.position.copy(endWorld).addScaledVector(axisWorld, -rad * 0.25);
     cap.quaternion.setFromUnitVectors(_up, axisWorld);
     cap.scale.setScalar(rad * 1.02);
@@ -840,8 +846,9 @@ export class HurtLook {
       limb.axisWorld.set(dl.seam_axis[0], dl.seam_axis[1], dl.seam_axis[2]);
       if (limb.axisWorld.lengthSq() > 1e-8) limb.axisWorld.normalize();
       else limb.axisWorld.set(0, 1, 0);
-      const rad = Math.max(0.018, Number(dl.seam_radius) || limb.rad);
+      const rad = limbEndR(dl.seam_radius, limb.rad);
       limb.rad = rad;
+      limb.radSim = Number(dl.seam_radius) || 0; // for a check: the sim's own value
       limb.cap.position.copy(limb.endWorld).addScaledVector(limb.axisWorld, -rad * 0.25);
       limb.cap.quaternion.setFromUnitVectors(_up, limb.axisWorld);
       limb.cap.scale.setScalar(rad * 1.02);
