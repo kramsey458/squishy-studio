@@ -1,9 +1,10 @@
 # Worklog: the Range's look
 
-**Owner:** the look session (branch `look`, from `main` at c8ba077)
+**Owner:** the look session (branch `look`, with `main` at 9448560 merged in as 7ab9088)
 **Date:** 2026-12-07
 **Status:** ready for a read. "Rounds" says what the pictures show, "Checks" what is measured, and
-"Not proved" what is open.
+"Not proved" what is open. "After the merge" has the second pass: the merge, the art notes, the
+Settings control and the CPU renderer.
 
 ## The job
 
@@ -36,7 +37,9 @@ motion and the controls are unchanged.
 | `rigs.js` | The near lane: bevelled barriers in their materials, the sling, the cannon, the frames that hold a floating piece, contact shade, debris with the shape of its material. |
 | `fx.js` | A break's dust and the ring of air in the ground cover. |
 | `boop.js` | Boop's material family and the three terms it adds to his skin shader. |
-| `quality.js` | Low, Medium and High, and the guard that steps down. |
+| `quality.js` | Low, Medium and High, the level for a CPU renderer, the start measure of Auto, the kept choice, and the guard that steps down. |
+| `settings.js` | The "Range Graphics" group in the Settings panel: Auto, Low, Medium, High. |
+| `marks.js` | The guide marks as one family, chalk on ink: the aim arrow, the ghost of the last pull, the "Back to Boop" control. |
 
 ## Existing functions that changed
 
@@ -59,13 +62,21 @@ changes the shape and the material of these and keeps the objects (the view move
 pieces' meshes, the sling's straps and pouch, the cannon's post, plate, coil, rim and marks, the
 tier marks, the height poles, the pennants, the gear, the debris pool.
 
+From its own modules, with no change in an existing file, the look also does this:
+
+- It sets the colour and the surface of the view's aim arrow (`view.aimFill`, `view.aimRim`) and
+  of the ghost's dots. The view still builds and moves them, and a dot keeps the colour that the
+  view gives it.
+- It adds one style block for `#btn-range-home` (the "Back to Boop" control). The control's own
+  code and its place are the same.
+- It adds one group to `#settings-panel` ("Range Graphics").
+
 `?look=off` in the page's address gives the old look (for a comparison).
 
-**A page that draws on the CPU keeps the old look.** A software renderer (no graphics driver)
-gave 8 frames a second with the look on Low at 1280 x 720, against 43 with the old look (the
-lab's CPU renderer, see "Frame times"). The page stalled so long there that the connection to the
-server closed. So `createRangeLook` makes no look on a CPU renderer. `?look=low` in the address
-turns it on there all the same.
+**A page that draws on the CPU gets the level "soft"** when the computer has 8 processor cores
+or more (`softCapable` in `quality.js`). With fewer cores it keeps the old look, and
+`window.__squishyLookOff` says why. See "The CPU renderer" in "After the merge" for the numbers.
+`?look=soft` (or a level) in the address turns the look on there all the same.
 
 ## Decisions
 
@@ -85,34 +96,50 @@ turns it on there all the same.
   the grass with no clear cause in the picture.
 - **The far plates are painted live by their shaders** (no baked picture): the outline stays sharp
   at every view, and the cost is small (three plates and one cloud plate).
-- **Pieces are seen edge-on.** A floating piece gets a light frame behind the lane, so nothing
-  floats with no cause. The frame is pale and thin, so it does not read as an obstacle.
+- **Pieces are seen edge-on.** A floating piece hangs from an iron mast behind the lane, with
+  arms and steel collars, so nothing floats with no cause. The mast stands behind the play plane
+  and in its haze, so it does not read as an obstacle.
+- **The goal has one paint.** The piece to break or to hit has signal red on it (the frame of the
+  glass, a band round each end of a slab, the bell's gallows), and a target board stands behind
+  it. No other thing on a stage has this hue. The board turns grey when the goal is done.
+- **The guide marks are chalk on ink.** They are the lightest and the darkest things in the
+  frame, so the arrow is plain on each of the six stages.
 - **No screen-space ambient occlusion.** Contact shade is a soft dark strip on the floor under a
   piece, and the shadow map. This is cheap and holds on Low.
 - **No hit-stop.** It needs the physics or the server, which this job does not change.
 
 ## Quality levels
 
-| | Low | Medium | High |
-|---|---|---|---|
-| Shadow map | 1024 | 2048 | 4096 |
-| Ground cover tufts | 3500 | 12000 | 30000 |
-| Set pieces | 55 % | all | all |
-| Paint layers on far plates | 2 | 4 | 4 |
-| Far plates | painted one time into a picture | painted each frame | painted each frame |
-| Cloud rows | 2 | 3 | 3 |
-| One cell of the tree sheet (pixels) | 256 | 512 | 512 |
-| Multisampling | 2 | 4 | 4 |
-| Glow | no | yes | yes |
-| Pixels for one screen point (most) | 1.0 | 1.5 | 2.0 |
+| | Soft (a CPU renderer) | Low | Medium | High |
+|---|---|---|---|---|
+| Shadow map | none | 1024 | 2048 | 4096 |
+| Ground cover tufts | none | 3500 | 12000 | 30000 |
+| Set pieces | 35 % | 55 % | all | all |
+| Paint layers on far plates | 2 | 2 | 4 | 4 |
+| Far plates | one picture, 2048 wide | one picture, 4096 wide | painted each frame | painted each frame |
+| Cloud rows | 2 | 2 | 3 | 3 |
+| One cell of the tree sheet (pixels) | 256 | 256 | 512 | 512 |
+| Multisampling | none | 2 | 4 | 4 |
+| Glow | no | no | yes | yes |
+| Grain | no | yes | yes | yes |
+| Pixels for one screen point (most) | 0.6 | 1.0 | 1.5 | 2.0 |
+
+**Settings.** The Settings panel has a group "Range Graphics" with Auto, Low, Medium and High.
+The choice is kept in the browser (`squishy.range.look`). A level from Settings stays (no guard).
+**Auto** is the default. At the first show of the Range, Auto draws 24 frames of Medium (the
+shaders are built then). Then it draws 4 frames one after the other and reads one pixel, which
+waits until the GPU has ended them. The time for one of these frames is the true cost of a frame,
+with no wait for the screen in it. Over 12 ms gives Low, 4 ms or less gives High, and each other
+cost gives Medium. Then the guard below watches. On a CPU renderer Auto gives "soft" with no
+measure.
 
 The style is the same on each level. A guard steps one level down when the 95th percentile frame
 is over 24 ms. Its window is 240 frames, or 5 s with 10 frames or more, so that a slow machine
 does not wait. Three intervals over 1.5 s one after the other also count as slow frames (one such
-interval is a hidden page). It never steps up. `?look=low|medium|high` picks a level and stops the
-guard. `tests/e2e/test_range_look_quality.mjs` covers the guard with no WebGL.
-`window.__squishyLook` has `stats()`, `setQuality(name)`, `closeup(on)` and `part(name, on)` for
-the checks. There is no settings control in the page yet.
+interval is a hidden page). It never steps up. `?look=low|medium|high` picks a level for that
+visit and stops the guard. `tests/e2e/test_range_look_quality.mjs` covers the guard, Auto, the kept
+choice and the CPU rule with no WebGL. `window.__squishyLook` has `stats()`, `setQuality(name)`,
+`choose(choice)`, `closeup(on)` and `part(name, on)` for the checks.
 
 **The far plates on Low.** The cost by part (see "Frame times") showed that the four plate shaders
 were 1.0 ms of the 1.5 ms that the look added to a frame on Low. So on Low a plate is painted one
@@ -134,10 +161,12 @@ python scripts/mac_job.py run --mac m6 --name look-rN --push server --push clien
   node tests/tools_mac/jobs/range_look_shots.cjs --python python3 --out out --mode shots --tag rN
 ```
 
-`--mode times` measures frame times with no frame limit. `--mode parts` measures the frame with
-each part of the look hidden in turn (the cost by part). `--mode smoke --soft` is a short pass on
-a CPU renderer for page errors only (it asks for the look with `?look=low`). Its pictures are not
-evidence of the look.
+`--mode all` (the default) does the pictures and then the times. `--mode times` measures frame
+times with no frame limit. `--mode parts` measures the frame with each part of the look hidden in
+turn (the cost by part), for the levels in `--levels`. `--mode cpu --soft --looks off,soft`
+measures the old look and the level "soft" on a CPU renderer, each on a page of its own.
+`--mode smoke --soft` is a short pass on a CPU renderer for page errors only. A picture from a CPU
+renderer is not evidence of the look on a GPU.
 
 The Python suites run on the lab too, because the owner's PC was not free:
 
@@ -145,7 +174,8 @@ The Python suites run on the lab too, because the owner's PC was not free:
   folder (the lab has no `pytest` and no Python browser driver) and runs the suites.
 - `tests/tools_mac/jobs/py_probe.sh [sizes] [gpu]` runs proof 2 through `proof2_probe.py`: the same
   run and the same checks, with one line for each launch. With `gpu` the browser draws on the
-  Mac's real GPU. Proof 2 itself asks for the CPU renderer, where the look is off.
+  Mac's real GPU. Proof 2 itself asks for the CPU renderer, where the look has the level "soft"
+  on a computer with 8 cores or more.
 
 ## Rounds
 
@@ -259,8 +289,8 @@ Low: 1.9 with all parts and 1.9 with no far plates.
 
 **A CPU renderer** (Chromium's software renderer on the M6's CPU, 1280 x 720, from the probe of
 proof 2): 8.3 frames a second at the launcher and 7.3 in a flight with the look on Low. The old
-look gives 43.5 and 34.9 there. This is why the look is off on a CPU renderer. It is not a
-measure of a laptop.
+look gives 43.5 and 34.9 there. This is why the look was off on a CPU renderer before the merge.
+"The CPU renderer" in "After the merge" has the level that replaced this rule.
 
 **No other GPU is measured.** The lab's second Mac (`mac1`) is not set up for jobs and gave no
 slot in each try (its load and swap were over the lab's limits). No laptop with no graphics card
@@ -277,10 +307,11 @@ The job now takes a picture of the play room before the Range and after it. Afte
 room has its own four lights again, its walls and floor are the same, and Boop has his room
 material. The look's two lights are off. No page error.
 
-## Checks
+## Checks before the merge
 
 All of these ran on the Mac lab (Apple M6), because the owner's PC was not free. Each line gives
-the result on the look and on `main` (c8ba077) by the same job.
+the result on the look and on `main` (c8ba077) by the same job. "After the merge" has the checks
+against `main` at 9448560.
 
 - **`node --test tests/e2e/*.mjs`**: 244 tests, 243 pass, 1 fail. The one failure is the known
   codec fault ("Python reference codec unpacks JS-encoded INPUT and COMMAND"). The 5 new tests are
@@ -327,28 +358,158 @@ the result on the look and on `main` (c8ba077) by the same job.
   It is in the launch code, which this job does not change.
 - `python scripts/prepush_scan.py --all`: clean.
 
+## After the merge (rounds 11 to 14)
+
+The orchestrator's second order: merge `main` first, hold the look in the wide view and in the
+planning view, six art notes, a quality control in Settings with a working Low on a CPU renderer,
+and the proof again on the real GPU.
+
+### The merge
+
+`main` at 9448560 went into `look` as 7ab9088 with no text conflict. Main's behaviour wins: the
+look's hooks in existing files are the same six lines in `range_view.js` and the one in `scene.js`
+(`git diff 9448560 -- client/src/range_view.js client/src/scene.js` shows only them).
+
+Round 11 was the merge with no other change. No page error. The sling shows the drawn-back pouch
+and the stretched bands at a half pull and at a full pull: main's seat pose moves them, and the
+look only gives them their material. The cannon shows Boop on the plate in the barrel with the
+coil. A real mouse drag gave a pull of 0.5 and of 1.0 with the arrow on stages 1, 2 and 3, in each
+round from 11 to 14.
+
+### The wide view and the planning view
+
+The job takes each stage in the whole-rig view, in the planning view with the wheel out to the
+stage's limit, and in the planning view at the play size at three places: the stage's end, its top
+there, and the top over the launcher. The widest view is stage 6: 38.9 m of lane and 21.9 m of
+height in one frame. Round 14 at 1920 x 1080, read picture by picture for all six stages: no edge
+of a far plate, no end of the ground, no gap in a hedgerow, and the far world fills the frame at
+each place. The merge needed no change for this: the far plates and the land reach past the frame
+in each of these views.
+
+### The art notes (rounds 12 and 13)
+
+| The note | The change |
+|---|---|
+| The aim arrow, the ghost and "Back to Boop" must fit the look. | `marks.js`: one family, chalk on ink. The arrow is warm chalk with a slow change of value, in an ink outline. A ghost dot keeps the view's colour, drawn as chalk of that colour. The control is a chalk pill with an ink border. |
+| The height poles read as prototype markers. | `rigs.js` `_dressMarkers`: thin tapered canes with a dark node each metre and a pair at 5 m. A cane fades to the haze colour with height and casts no shadow. |
+| The grey block on a pale post above the door reads as a placeholder. | `rigs.js` `_mast`, `_column`: each floating piece hangs from an iron mast with arms, steel collars and knee braces, on a base plate with bolts. A long piece (the beam, the skylight, the ceiling) lies on a rail on a row of masts. A piece that lies on another piece gets no mast. |
+| The grass is one even green. | `world.js`: bare, worn earth in patches near the lane (the land's paint and the blades' size use one rule, so no blade stands on a bare patch). The ground gets lighter and cooler with distance, and takes some of the haze colour. |
+| The goal of stage 2 does not read as the goal. | `rigs.js` `_slab`, `_bell`, `_board`: signal red on the goal only (the glass's frame, a band round each end of a slab, the bell's gallows), and a target board behind each goal. The board turns grey when the goal is done. The stage 2 hedge has a deeper tone, so the red frame stands against it. |
+| Cardboard debris reads as brown boxes. | `rigs.js` `sheet`, `_debrisCard`: a piece of debris is a torn sheet with a folded flap, thickness, fluted cut faces and a paler inner liner. |
+
+Round 12 found three faults of the first try: the worn earth did not show under the blades, the
+canes read as dark lines, and the stage 2 hedge was a lime band. Round 13 has the fixes. Also from
+round 11: the dark shape in the air on stage 3 was the look's own bollard in the roof tone with no
+shade. A bollard is pale stone on a plinth now, and each set piece has a shade under it.
+
+### Settings and Auto
+
+"Quality levels" has the rule. On the M6 in round 14: Auto measured 5.3 ms for a frame of Medium
+and kept Medium. A click on Low, High, Auto and Medium in Settings gave that level and kept the
+choice. The picture `settings` shows the group in the panel.
+
+### The CPU renderer
+
+Ordinary Low is too slow on a CPU renderer: the page stalls, and the server closes a connection
+that does not read for 5 s. So a CPU renderer has a level of its own, "soft": 0.6 of the pixels in
+each direction, no shadow map, no multisampling, no ground cover, far plates as pictures of 2048
+pixels, no grain. The style is the same (the palette, the two lights, the grade, the painted far
+world, the rigs).
+
+Measured on Chromium's software renderer on the M6's 12 cores, 1280 x 720, no frame limit, the
+middle frame and the 95th percentile in ms:
+
+| | Launcher | Stage 4 |
+|---|---|---|
+| The old look | 25.1 / 43.8 | 26.1 / 44.8 |
+| "soft" | 27.0 / 35.5 | 25.7 / 41.2 |
+
+So "soft" holds about 37 frames a second there, the same as the old look. The page is ready 2 s
+later (12.7 s against 10.7 s), and a stage change takes 4.3 s against 3.0 s (wall time with the
+job's waits). With the ground cover on, "soft" was 35.0 / 52.2, and the cost by part showed the
+cover as the largest part that could go (34.3 with all parts, 28.1 with no cover).
+
+**The rule.** A CPU renderer with 8 processor cores or more gets "soft". With fewer cores the page
+keeps the old look. The limit is a judgement, not a measure: a software renderer's speed follows
+the count of cores, and no machine with fewer cores was in reach. On 4 cores "soft" would be at
+about 12 frames a second by that scale, which is not usable.
+
+### Frame times after the merge
+
+Apple M6 (Metal), round 14, 1920 x 1080, no frame limit, the middle frame and the 95th percentile
+in ms:
+
+| | Stage 1 launcher | Stage 1 whole rig | Stage 1 flight | Stage 6 launcher | Stage 6 whole rig | Stage 6 flight |
+|---|---|---|---|---|---|---|
+| Low | 2.1 / 3.1 | 2.0 / 2.9 | 1.5 / 3.3 | 1.9 / 3.0 | 1.5 / 2.8 | 1.6 / 3.3 |
+| Medium | 3.3 / 5.0 | 3.3 / 4.9 | 3.4 / 5.7 | 3.3 / 4.3 | 3.4 / 4.5 | 3.3 / 5.3 |
+| High | 3.4 / 6.1 | 3.4 / 6.2 | 3.5 / 7.0 | 3.4 / 5.8 | 3.4 / 5.8 | 3.4 / 6.5 |
+
+Draw calls: 155 to 160 at the stage 1 launcher. Triangles: 187,000 (Low), 264,000 (Medium),
+427,000 (High). The art changes cost about 0.2 ms on Low against round 10, and nothing that the
+measure shows on Medium and High.
+
+### Checks after the merge
+
+All on the Mac lab (Apple M6), the look against `main` at 9448560 by the same job.
+
+- **`node --test tests/e2e/*.mjs`**: the look 260 tests, 259 pass. `main` 251 tests, 250 pass. The
+  one failure is the same on both: "Python reference codec unpacks JS-encoded INPUT and COMMAND".
+  The 9 more tests are the look's quality tests.
+- **`python -m pytest`** (with `--continue-on-collection-errors`): the same on both, name for
+  name. 7 failed, 486 passed, 34 skipped, 14 collection errors (modules that the lab does not
+  have). The 7: `test_boop_mesh` `test_generator_reproducibility` (2), `test_mock_and_launcher`
+  `test_launcher_auto_restarts_dead_server`, `test_range`
+  `test_far_from_the_origin_boop_rests_like_at_home`, `test_soak` `test_free_mode_memory_soak`,
+  `test_touch_controls_ergonomics` `test_gate_h1_drag_nail_hang_and_four_limbs_hold_10s`,
+  `test_mac_job` `test_run_sends_quoted_command_and_the_push`.
+- **Proof 2 as it is written** (a CPU renderer, so the look is on at "soft" on the lab's 12
+  cores): PASS in 2 runs of 2, each check at both sizes. The page gave 40.9 frames a second at
+  the launcher and 36.8 in a flight at 1280 x 720, and 21.8 and 18.1 at 1920 x 1080.
+- **Proof 2 with the look on, on the real GPU** (`py_probe.sh 1280x720,1920x1080 gpu`, Metal, 60
+  frames a second, Medium): 4 runs. 3 runs pass each check at both sizes. One run passes
+  1920 x 1080 and fails only the camera check at 1280 x 720 (1 shake on the x axis). `main` by the
+  same job passes in 3 runs of 3.
+- **The one failure is a hole in the check's samples, not a motion of the camera.** In that run
+  the fifth launch began in the frame in which `startSampling` ran, so its first sample was in
+  the flight phase already. `camera_check` splits the launches at a sample in the room phase. With
+  none between them, the samples of two launches became one run: the last sample of the fourth
+  launch at 19.57 s (the view 10.6 m down the lane), then the first of the fifth at 21.82 s (the
+  view at the launcher, 6.6 m). The check counted this cut as a turn of the camera. Each other
+  launch in each run has one room sample or more before its flight, and no other run has such a
+  join (a script counted them in each run's samples). The look moves no camera and each frame of
+  these runs took 16.7 ms. The race is in the proof's own sampling and can happen with no look
+  too. It did not happen in main's 3 runs. A split of the launches at a gap in the sample time
+  would close the hole. The proof is not this job's file, so it is not changed.
+- `python scripts/prepush_scan.py --all`: clean.
+
 ## Not proved, and not yet good
 
 Said plainly:
 
-- **A laptop with no graphics card is not measured.** No such machine was in reach, and the only
-  real GPU measured is the Apple M6, which is strong. Low now costs 0.5 ms more than the old look
-  there. What that is on a weak GPU is not known.
-- **Proof 1 fails on the Mac lab, on `main` too.** It did not run on the owner's PC in this job.
-- **Proof 2 with the look on is not a test in the repo.** It ran through the probe on the real
-  GPU. Proof 2 as written draws on the CPU, where the look is off.
-- **The camera check of proof 2 is not stable** (see "Checks"). It failed in 2 of 3 runs with the
-  look off, in 2 of 3 runs with the look on, and in 1 of 3 runs on `main`. The samples point at
-  the check and at the camera's own follow, not at the look. That is a reading of the samples,
-  not a proof: `main` has fewer runs on the real GPU (one) than the look (three).
-- **On a slow page the stage 3 clear launch can give a knock-out.** Seen at 8 frames a second
-  only. The cause is not found.
+- **A laptop with no graphics card is not measured.** No such machine was in reach. The only real
+  GPU measured is the Apple M6, which is strong: Low costs 2.1 ms a frame there. The start measure
+  of Auto and the guard are the answer for a weak GPU, and they are tested by numbers only.
+- **The limit of 8 cores for a CPU renderer is a judgement.** The only CPU renderer measured has
+  12 cores.
+- **The camera check of proof 2 failed in 1 run of 4 with the look on the real GPU**, and in no
+  run of 3 on `main`. The samples show a join of two launches in the check and no motion of the
+  camera (see "Checks after the merge"). That is a reading of the samples. A fix of the check
+  would prove it.
+- **Proof 2 with the look on the real GPU is not a test in the repo.** It ran through the probe.
+- **Proof 1 did not run after the merge.** Before the merge it failed on the Mac lab on the look
+  and on `main` with the same log.
 - **High at two pixels for each screen point is not timed** (the job's screen has one).
-- **Stages 3 to 6 are judged at the launcher and in the whole-rig view only**, not in a hit.
-- **The landmarks are simple** (a barn of painted boxes with boards). The lintel and the foam pad
-  are plain blocks. A tree comes from six painted shapes for each kind, so a long pan repeats them.
+- **Stages 3 to 6 are judged at the launcher and in the planning views**, with a held pull on
+  stage 3, and not in a hit.
+- **The canes still cross the picture** as thin pale lines. They are quiet and not gone: the
+  view owns them and uses them for the height.
+- **The page's small round pan hints at the frame's edge** are main's own controls and have no
+  dress from the look.
+- **On stage 5 the ground cover reads as blue streaks in the snow** near the lane. On stage 6 a
+  set piece stands in front of the first target board in the widest view.
+- **The landmarks are simple** (a barn of painted boxes with boards). A tree comes from six
+  painted shapes for each kind, so a long pan repeats them.
 - **A shadow on the grass has a spiky edge** (each blade takes the shadow by itself).
-- **No control in the page for the quality level.** The level comes from the guard, from
-  `?look=low|medium|high` or from `window.__squishyLook.setQuality`.
 - **No hit-stop** and no ambient occlusion in screen space (see "Decisions").
 - **No phone work**, by the owner's order.
