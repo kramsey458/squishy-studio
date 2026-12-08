@@ -873,6 +873,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   state.onEvent = (ev, snap) => {
     origEvent?.(ev, snap);
     if (ev.type !== EVENT_TYPE.RANGE || !s.on) return;
+    view.look?.event(ev); // the look draws the injury from the same events
     const v = Array.isArray(ev.vec) ? ev.vec : [0, 0, 0];
     if (ev.a === EV.START) {
       view.clearLoads();

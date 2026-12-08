@@ -50,9 +50,37 @@ uniform float uBoopKey;
 uniform float uBoopRimSun;
 uniform highp sampler3D uBoopThin;
 uniform vec3 uBoopMin;
-uniform vec3 uBoopInv;`;
+uniform vec3 uBoopInv;
+uniform float uHurtFlash;
+varying vec2 vLookHurt;`;
+
+// The injury (hurt.js): 2 floats for each vertex. x: the bruise (0 to 1). y: 1 on a limb that is torn off.
+const HURT_VERT_PARS = `attribute vec2 aLookHurt;
+varying vec2 vLookHurt;`;
+// The hurt place caves in: the skin moves inward by the bruise
+const HURT_DENT = `transformed -= normalize(objectNormal) * clamp(aLookHurt.x, 0.0, 1.0) * 0.036;`;
+const HURT_GONE = `if (vLookHurt.y > 0.5) discard;`;
+// A bruise: a deep, dark tone of his own colour, with a blotchy edge
+const HURT_COLOR = `{
+  float hurtW = clamp(vLookHurt.x, 0.0, 1.0);
+  if (hurtW > 0.001) {
+    float hurtN = fract(sin(dot(floor(vRestPos * 70.0), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+    float hurtB = smoothstep(0.08, 0.6, hurtW + (hurtN - 0.5) * 0.22);
+    vec3 hurtDeep = diffuseColor.rgb * diffuseColor.rgb * vec3(0.5, 0.22, 0.42) + vec3(0.05, 0.0, 0.04);
+    diffuseColor.rgb = mix(diffuseColor.rgb, hurtDeep, hurtB * 0.9);
+  }
+}`;
+// The hurt place is wet
+const HURT_ROUGH = `roughnessFactor = mix(roughnessFactor, 0.16, clamp(vLookHurt.x, 0.0, 1.0) * 0.7);`;
+// A dent: the light falls on the place as on a hollow (the mesh itself does not change)
+const HURT_NORMAL = `{
+  float hurtW = clamp(vLookHurt.x, 0.0, 1.0);
+  vec2 hurtG = vec2(dFdx(hurtW), dFdy(hurtW)) / max(1e-5, length(vec2(length(dFdx(vViewPosition)), length(dFdy(vViewPosition)))));
+  normal = normalize(normal + vec3(hurtG, 0.0) * 0.045);
+}`;
 
 const AFTER = `
+totalEmissiveRadiance += uHurtFlash * clamp(vLookHurt.x, 0.0, 1.0) * vec3(1.0, 0.9, 0.78) * 3.0;
 if (uBoopThrough > 0.0 || uBoopRim > 0.0) {
   vec3 boopL = normalize((viewMatrix * vec4(uLookSunDir, 0.0)).xyz);
   float boopThin = texture(uBoopThin, clamp((vRestPos - uBoopMin) * uBoopInv, 0.0, 1.0)).r;
@@ -232,6 +260,7 @@ export class LookBoop {
       uBoopThin: { value: thinTexture(null) },
       uBoopMin: { value: new THREE.Vector3(-0.3, 0, -0.3) },
       uBoopInv: { value: new THREE.Vector3(1.6, 1.6, 1.6) },
+      uHurtFlash: { value: 0 },
     };
     this._patched = new Set();
     this._preset = -1;
@@ -250,13 +279,21 @@ export class LookBoop {
     const before = mat.onBeforeCompile;
     const key = typeof mat.customProgramCacheKey === "function" ? mat.customProgramCacheKey.bind(mat) : () => "";
     const U = this.U;
-    mat.customProgramCacheKey = () => `${key()}|look_boop_v2`;
+    mat.customProgramCacheKey = () => `${key()}|look_boop_v4`;
     mat.onBeforeCompile = (shader, renderer) => {
       before?.call(mat, shader, renderer);
       for (const k of Object.keys(U)) shader.uniforms[k] = U[k];
       const chunks = THREE.ShaderChunk;
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", `#include <common>\n${HURT_VERT_PARS}`)
+        .replace("void main() {", "void main() {\n  vLookHurt = aLookHurt;")
+        .replace("#include <project_vertex>", `${HURT_DENT}\n#include <project_vertex>`);
       shader.fragmentShader = shader.fragmentShader
         .replace("#include <common>", `#include <common>\n${PARS}`)
+        .replace("#include <clipping_planes_fragment>", `#include <clipping_planes_fragment>\n${HURT_GONE}`)
+        .replace("#include <color_fragment>", `#include <color_fragment>\n${HURT_COLOR}`)
+        .replace("#include <roughnessmap_fragment>", `#include <roughnessmap_fragment>\n${HURT_ROUGH}`)
+        .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>\n${HURT_NORMAL}`)
         .replace("#include <lights_physical_pars_fragment>", chunks.lights_physical_pars_fragment.replace(WRAP_FROM, WRAP_TO))
         .replace("#include <lights_fragment_maps>", chunks.lights_fragment_maps.replace(IBL_FROM, IBL_TO))
         .replace("#include <lights_fragment_end>", `#include <lights_fragment_end>\n${AFTER}`);

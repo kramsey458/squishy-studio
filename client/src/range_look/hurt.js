@@ -1,0 +1,1018 @@
+/**
+ * The Range's look: the injury. When a part of Boop gives out, the picture says what broke, where
+ * and why, before any card. The server sends the facts (RANGE events: a part gave out, a part's
+ * load passed a step, and where the part was hit). This module draws them. It changes no result.
+ *
+ * The beat at the break:
+ * - the picture holds for a short time (post.js ``hold``): the frame of the break stays in the eye
+ * - the hurt place flashes, then stays dark, wet and dented (boop.js: the ``aLookHurt`` attribute)
+ * - his own material bursts from the place in globs and lumps, which stick where they land
+ * - a smear of his material stays on the thing that hurt him: the reason
+ * - the place caves in (boop.js moves the skin's vertices inward by the same attribute)
+ * - he leaks: drops fall from the place along his flight, and a pool grows under him at rest
+ *
+ * The body after it:
+ * - a knock-out (head, torso, pelvis): the bruise and the dent stay, his face goes slack. The
+ *   server keeps him limp.
+ * - a torn limb: the limb leaves his body. Strands of his material stretch between the stump and
+ *   the limb, get thin and snap. The stump shows his inside. The limb falls and lies in the world.
+ *   His face stays in pain.
+ * - a hard hit that he survives: the same beat, smaller, with no hold. The mark stays for the run,
+ *   so the player learns the limit.
+ *
+ * The card waits (marks.js: ``rg-wait``) until he rests.
+ *
+ * No camera motion comes from here, and no text or number.
+ */
+
+import * as THREE from "../../vendor/three/three.module.min.js";
+import { BOOP_FAMILY, supportUnder } from "./boop.js";
+
+/** RANGE event kinds (server/range_world.py RANGE_EV_*). */
+export const HURT_EV = Object.freeze({ START: 1, END: 2, GAVE: 6, LOAD: 7, WHERE: 9 });
+
+export const HURT = Object.freeze({
+  nearFrom: 0.75, // a survived hit from this share of the limit gives the small beat
+  // The bruise's radius for each part (m): head, torso, pelvis, arms, legs
+  radius: [0.085, 0.125, 0.115, 0.06, 0.06, 0.07, 0.07],
+  cardRestS: 0.6, // he rests this long before the card may show
+  cardMinS: 1.8, // the card never shows sooner after the break
+  cardMaxS: 4.5, // and never later
+  restMps: 0.35,
+});
+
+const GLOBS = 220;
+const SMEARS = 10;
+const STRANDS = 6;
+const G = 9.81;
+
+// ---------------------------------------------------------------------------
+// Pure parts (tests/e2e/test_range_look_hurt.mjs)
+// ---------------------------------------------------------------------------
+
+/**
+ * The beat of an injury. ``kind``: "ko", "pop" or "near"; ``share``: the strain over the limit.
+ * Returns {globs, lumps, size (a factor of a glob), flash, gain, radius (a factor), hold (s),
+ * after (s before the hold), smear (m)}.
+ */
+export function beatOf(kind, share) {
+  const s = Math.max(0, Number(share) || 0);
+  if (kind === "ko") return { globs: 40, lumps: 4, size: 1.25, flash: 1, gain: 1, radius: 1, hold: 0.115, after: 0.034, smear: 0.46 };
+  if (kind === "pop") return { globs: 30, lumps: 3, size: 1.1, flash: 1, gain: 0.95, radius: 0.8, hold: 0.1, after: 0.07, smear: 0.34 };
+  // A survived hit: from the first sign at nearFrom to nearly the full beat at the limit
+  const k = Math.max(0, Math.min(1, (s - HURT.nearFrom) / (1 - HURT.nearFrom)));
+  return { globs: Math.round(4 + 8 * k), lumps: 0, size: 0.9, flash: 0.45 + 0.3 * k, gain: 0.3 + 0.3 * k, radius: 0.7, hold: 0, after: 0, smear: 0.14 + 0.1 * k };
+}
+
+/**
+ * Paint the bruise round ``at`` into ``out`` (2 floats for each vertex: the bruise, the "gone" flag):
+ * ``gain`` at the place, 0 from ``radius`` on. A vertex keeps its darker value. Returns the largest
+ * weight that this call gave.
+ */
+export function hurtWeights(pos, n, at, radius, gain, out) {
+  let best = 0;
+  const r2 = radius * radius;
+  for (let i = 0; i < n; i++) {
+    const dx = pos[3 * i] - at[0];
+    const dy = pos[3 * i + 1] - at[1];
+    const dz = pos[3 * i + 2] - at[2];
+    const d2 = (dx * dx + dy * dy + dz * dz) / r2;
+    if (d2 >= 1) continue;
+    const w = gain * (1 - d2) * (1 - d2);
+    if (w > out[2 * i]) out[2 * i] = w;
+    if (w > best) best = w;
+  }
+  return best;
+}
+
+/** The vertex of ``part`` (any part when part < 0) nearest to ``at``, or -1. */
+export function nearestVert(pos, n, at, surf, part) {
+  let best = -1;
+  let bd = Infinity;
+  for (let i = 0; i < n; i++) {
+    if (part >= 0 && surf[i] !== part) continue;
+    const dx = pos[3 * i] - at[0];
+    const dy = pos[3 * i + 1] - at[1];
+    const dz = pos[3 * i + 2] - at[2];
+    const d = dx * dx + dy * dy + dz * dz;
+    if (d < bd) {
+      bd = d;
+      best = i;
+    }
+  }
+  return best;
+}
+
+/** The triangles (index triples) with all three vertices in ``part``. */
+export function partTriangles(idx, count, surf, part) {
+  const out = [];
+  for (let t = 0; t + 2 < count; t += 3) {
+    const a = idx[t];
+    const b = idx[t + 1];
+    const c = idx[t + 2];
+    if (surf[a] === part && surf[b] === part && surf[c] === part) out.push(a, b, c);
+  }
+  return Uint32Array.from(out);
+}
+
+/** The vertices of the triangles that join ``part`` to another part (both sides of the seam). */
+export function seamVerts(idx, count, surf, part) {
+  const seen = new Set();
+  for (let t = 0; t + 2 < count; t += 3) {
+    const a = idx[t];
+    const b = idx[t + 1];
+    const c = idx[t + 2];
+    const k = (surf[a] === part) + (surf[b] === part) + (surf[c] === part);
+    if (k === 0 || k === 3) continue;
+    seen.add(a);
+    seen.add(b);
+    seen.add(c);
+  }
+  return Uint32Array.from(seen);
+}
+
+/** The centre and the mean radius of ``verts`` in ``pos``: [x, y, z, r]. */
+export function ringOf(pos, verts) {
+  const n = verts.length;
+  if (!n) return [0, 0, 0, 0];
+  let x = 0;
+  let y = 0;
+  let z = 0;
+  for (let k = 0; k < n; k++) {
+    x += pos[3 * verts[k]];
+    y += pos[3 * verts[k] + 1];
+    z += pos[3 * verts[k] + 2];
+  }
+  x /= n;
+  y /= n;
+  z /= n;
+  let r = 0;
+  for (let k = 0; k < n; k++) r += Math.hypot(pos[3 * verts[k]] - x, pos[3 * verts[k] + 1] - y, pos[3 * verts[k] + 2] - z);
+  return [x, y, z, r / n];
+}
+
+/**
+ * The fine skin's values from the coarse skin's (phong_skin.js: a fine vertex lies in a tetrahedron
+ * of four vertices of the body). ``coarse`` and ``out`` have 2 floats for each vertex.
+ * ``toSurf``: for each vertex of the body its index in the coarse skin, or -1 for a vertex inside
+ * him (null: the two counts are the same). A vertex inside him has no say.
+ */
+export function fineHurt(tetVerts, tetBary, nFine, coarse, nCoarse, out, toSurf = null) {
+  for (let i = 0; i < nFine; i++) {
+    let a = 0;
+    let b = 0;
+    let w = 0;
+    for (let k = 0; k < 4; k++) {
+      const tv = tetVerts[4 * i + k];
+      const g = tetBary[4 * i + k];
+      const v = toSurf ? (tv >= 0 && tv < toSurf.length ? toSurf[tv] : -1) : tv;
+      if (!(v >= 0 && v < nCoarse) || !(g > 0)) continue;
+      a += g * coarse[2 * v];
+      b += g * coarse[2 * v + 1];
+      w += g;
+    }
+    out[2 * i] = w > 0 ? a / w : 0;
+    out[2 * i + 1] = w > 0 ? b / w : 0;
+  }
+  return out;
+}
+
+/** May the card show? ``sinceS``: time since the break; ``restS``: how long he has been at rest. */
+export function cardMayShow(sinceS, restS) {
+  if (sinceS >= HURT.cardMaxS) return true;
+  return sinceS >= HURT.cardMinS && restS >= HURT.cardRestS;
+}
+
+// ---------------------------------------------------------------------------
+// The drawn parts
+// ---------------------------------------------------------------------------
+
+function splatTexture() {
+  const c = document.createElement("canvas");
+  c.width = c.height = 256;
+  const g = c.getContext("2d");
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  g.fillStyle = "#fff";
+  // A body with lobes, then thrown drops
+  for (let k = 0; k < 13; k++) {
+    const a = (k / 13) * Math.PI * 2 + rnd() * 0.5;
+    const d = 26 + 30 * rnd();
+    g.beginPath();
+    g.arc(128 + Math.cos(a) * d, 128 + Math.sin(a) * d, 26 + 22 * rnd(), 0, Math.PI * 2);
+    g.fill();
+  }
+  g.beginPath();
+  g.arc(128, 128, 50, 0, Math.PI * 2);
+  g.fill();
+  for (let k = 0; k < 16; k++) {
+    const a = rnd() * Math.PI * 2;
+    const d = 84 + 36 * rnd();
+    g.beginPath();
+    g.arc(128 + Math.cos(a) * d, 128 + Math.sin(a) * d, 3 + 7 * rnd(), 0, Math.PI * 2);
+    g.fill();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** A torn end: a low dome with a ragged surface (his inside). Its local +Y points out of the body. */
+function tornGeometry() {
+  const geo = new THREE.IcosahedronGeometry(1, 2);
+  const p = geo.attributes.position;
+  let seed = 3;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < p.count; i++) {
+    const y = p.getY(i);
+    const k = 1 + (rnd() - 0.5) * 0.34 * (y > -0.2 ? 1 : 0.2);
+    p.setXYZ(i, p.getX(i) * k, y * 0.62 * k + (y > 0.3 ? rnd() * 0.25 : 0), p.getZ(i) * k);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+const _v = new THREE.Vector3();
+const _q = new THREE.Quaternion();
+const _s = new THREE.Vector3();
+const _m = new THREE.Matrix4();
+const _up = new THREE.Vector3(0, 1, 0);
+const _c = new THREE.Color();
+
+export class HurtLook {
+  /** @param {import("./index.js").RangeLook} look */
+  constructor(look) {
+    this.look = look;
+    this.view = look.view;
+    this.studio = look.studio;
+    this.group = new THREE.Group();
+    this.group.name = "look-hurt";
+    this.view.group.add(this.group);
+    this.t = 0;
+    this.where = new Map(); // part -> {at, dir, hit, t}
+    this.limbs = [];
+    this.stumps = [];
+    this.hurtT = -1; // the time of the break of this run, or -1
+    this.kind = ""; // "ko" or "pop": the break of this run
+    this.restS = 0;
+    this.flash = 0;
+    this.beats = 0;
+    this.gave = []; // [part, "ko" | "pop"] of this run
+    this.nearHit = 0; // the hardest survived hit of this run (its share of the limit)
+    this.nearAt = new Float64Array(7).fill(-1);
+    this._holdAt = -1;
+    this._holdN = 0;
+    this._vel = [0, 0];
+    this._com = null;
+    this._face = null; // {state, bias, until}
+    this._dirty = false;
+    this.skin = new THREE.Color(0xff7f5c);
+    this.inner = new THREE.Color(0xc92a49);
+    this._build();
+  }
+
+  _build() {
+    // Globs of his material
+    this.globMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.3, clearcoat: 0.6, clearcoatRoughness: 0.2 });
+    this.globMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), this.globMat, GLOBS);
+    this.globMesh.name = "look-hurt-globs";
+    this.globMesh.frustumCulled = false;
+    this.globMesh.castShadow = true;
+    this.globMesh.count = 0;
+    this.globMesh.setColorAt(0, _c.setRGB(1, 1, 1));
+    this.group.add(this.globMesh);
+    this.globs = Array.from({ length: GLOBS }, () => ({ live: false, stuck: false, p: new THREE.Vector3(), v: new THREE.Vector3(), r: 0.01, spin: 0 }));
+    this._globNext = 0;
+    // Smears on the thing that hurt him
+    const tex = splatTexture();
+    this.smears = [];
+    for (let i = 0; i < SMEARS; i++) {
+      const m = new THREE.Mesh(
+        new THREE.PlaneGeometry(1, 1),
+        new THREE.MeshLambertMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 })
+      );
+      m.visible = false;
+      m.renderOrder = 3;
+      this.group.add(m);
+      this.smears.push(m);
+    }
+    this._smearNext = 0;
+    // The pool under him at rest
+    this.pool = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshPhysicalMaterial({ map: tex, transparent: true, depthWrite: false, roughness: 0.18, clearcoat: 0.7, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 })
+    );
+    this.pool.visible = false;
+    this.pool.renderOrder = 3;
+    this.group.add(this.pool);
+    this.drips = []; // {vert | stump, t0, next}
+    // The inside of him: the stump, the limb's torn end, the strands
+    this.innerMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.28, clearcoat: 0.8, clearcoatRoughness: 0.15 });
+    this.limbMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.4, clearcoat: 0.35, clearcoatRoughness: 0.4, side: THREE.DoubleSide });
+    this.tornGeo = tornGeometry();
+    const sg = new THREE.CylinderGeometry(0.55, 1, 1, 6, 1);
+    sg.translate(0, 0.5, 0); // from its root at 0 along +Y
+    this.strandGeo = sg;
+    this.strands = [];
+    for (let i = 0; i < STRANDS * 2; i++) {
+      const m = new THREE.Mesh(sg, this.innerMat);
+      m.visible = false;
+      m.castShadow = true;
+      this.group.add(m);
+      this.strands.push({ m, on: false });
+    }
+  }
+
+  /** His colours and gloss now (scene.js PRESET_STYLES through the skin material, boop.js BOOP_FAMILY). */
+  _colours() {
+    const st = this.studio;
+    const fam = BOOP_FAMILY[st.currentPreset] || BOOP_FAMILY[1];
+    if (st.skinMaterial?.color) this.skin.copy(st.skinMaterial.color);
+    if (st.interiorMaterial?.color) this.inner.copy(st.interiorMaterial.color);
+    else this.inner.copy(this.skin).multiplyScalar(0.62);
+    this.globMat.roughness = Math.min(0.5, fam.roughness);
+    this.globMat.clearcoat = Math.max(0.4, fam.clearcoat);
+    this.limbMat.color.copy(this.skin);
+    this.limbMat.roughness = fam.roughness;
+    this.limbMat.clearcoat = fam.clearcoat;
+    this.limbMat.clearcoatRoughness = fam.clearcoatRoughness;
+    this.innerMat.color.copy(this.inner).lerp(this.skin, 0.25);
+    this.innerMat.envMapIntensity = this.limbMat.envMapIntensity = this.globMat.envMapIntensity = fam.env;
+  }
+
+  // ---- The skin's attribute ----------------------------------------------------
+
+  /** The 2 floats for each vertex on both of his skins (the coarse one and the fine one). */
+  _attrs() {
+    const st = this.studio;
+    const sb = st.surfaceBuffers;
+    if (!sb || !st.skinGeo) return null;
+    let a = st.skinGeo.getAttribute("aLookHurt");
+    if (!a || a.count !== sb.maxVerts) {
+      a = new THREE.BufferAttribute(new Float32Array(sb.maxVerts * 2), 2);
+      a.setUsage(THREE.DynamicDrawUsage);
+      st.skinGeo.setAttribute("aLookHurt", a);
+    }
+    let f = null;
+    const pg = st.phongSkinGeo;
+    const tv = pg?.getAttribute("aTetVerts");
+    if (pg && tv) {
+      f = pg.getAttribute("aLookHurt");
+      if (!f || f.count !== tv.count) {
+        f = new THREE.BufferAttribute(new Float32Array(tv.count * 2), 2);
+        f.setUsage(THREE.DynamicDrawUsage);
+        pg.setAttribute("aLookHurt", f);
+      }
+    }
+    // The fine skin names the body's vertices; the coarse skin has only those of his surface
+    const asset = st.phongDeformer?.asset;
+    if (asset?.surfVertIds && this._toSurfOf !== asset) {
+      this._toSurfOf = asset;
+      this._toSurf = new Int32Array(asset.nVerts).fill(-1);
+      for (let s = 0; s < asset.surfVertIds.length; s++) this._toSurf[asset.surfVertIds[s]] = s;
+    }
+    return { coarse: a, fine: f, tetVerts: tv, tetBary: pg?.getAttribute("aTetBary") };
+  }
+
+  _push() {
+    const at = this._attrs();
+    if (!at) return;
+    at.coarse.needsUpdate = true;
+    if (at.fine && at.tetVerts && at.tetBary) {
+      fineHurt(at.tetVerts.array, at.tetBary.array, at.tetVerts.count, at.coarse.array, at.coarse.count, at.fine.array, this._toSurf || null);
+      at.fine.needsUpdate = true;
+    }
+    this._dirty = true;
+  }
+
+  // ---- Events --------------------------------------------------------------------
+
+  /** A RANGE event from the server (range_mode.js hands each one on). */
+  event(ev) {
+    const v = Array.isArray(ev?.vec) ? ev.vec : [0, 0, 0];
+    const a = Number(ev?.a);
+    if (a === HURT_EV.START) {
+      this.clear();
+    } else if (a === HURT_EV.WHERE) {
+      const p = Array.isArray(ev.pos) ? ev.pos : [0, 0, 0];
+      this.where.set(Math.round(v[0]), { at: [Number(p[0]), Number(p[1]), Number(p[2])], dir: [Number(v[1]) || 0, Number(v[2]) || 0], hit: Number(ev.magnitude) > 0.5, t: this.t });
+    } else if (a === HURT_EV.GAVE) {
+      this._gave(Math.round(v[0]), v[1] > 0.5 ? "ko" : "pop", Number(ev.magnitude) || 1);
+    } else if (a === HURT_EV.LOAD) {
+      const part = Math.round(v[0]);
+      const share = Number(ev.magnitude) || 0;
+      if (share >= HURT.nearFrom && share < 1 && this.hurtT < 0 && part >= 0 && part < 7 && share > this.nearAt[part] + 0.04) {
+        this.nearAt[part] = share;
+        this._beat(part, "near", share);
+      }
+    }
+  }
+
+  _whereOf(part) {
+    const w = this.where.get(part);
+    if (w && this.t - w.t <= 0.25) return w;
+    const c = this.view._centW;
+    return { at: [c[3 * part], c[3 * part + 1], c[3 * part + 2]], dir: [0, 0], hit: false, t: this.t };
+  }
+
+  _gave(part, kind, share) {
+    if (!(part >= 0 && part < 7)) return;
+    if (this.hurtT < 0) {
+      this.hurtT = this.t;
+      this.kind = kind;
+      this.restS = 0;
+      this._card(true);
+    } else if (kind === "ko") this.kind = "ko";
+    this.gave.push([part, kind]);
+    this._beat(part, kind, share);
+    if (kind === "pop") this._tear(part);
+    // His face: a wince, then a slack face (knocked out) or lasting pain (a torn limb)
+    this._face = this.kind === "ko" ? { kind: "ko", t0: this.t } : { kind: "pain", t0: this.t };
+  }
+
+  /** The beat at a part: the flash, the bruise, the globs, the smear, the hold. */
+  _beat(part, kind, share) {
+    const pos = this._pos;
+    const surf = this.view.parts.surf;
+    const at = this._attrs();
+    if (!pos || !at || !surf.length) return;
+    this._colours();
+    const n = Math.min(surf.length, Math.floor(pos.length / 3), at.coarse.count);
+    const w = this._whereOf(part);
+    const beat = beatOf(kind, share);
+    // A strain with no contact (the push of a launcher) leaves a faint mark and no burst
+    if (kind === "near" && !w.hit) {
+      beat.globs = 0;
+      beat.gain *= 0.5;
+    } else if (kind === "near") this.nearHit = Math.max(this.nearHit, share);
+    const radius = HURT.radius[part] * beat.radius;
+    let place = w.at;
+    // The bruise is on his skin: at the contact, or at the nearest skin of the part
+    if (hurtWeights(pos, n, place, radius, beat.gain, at.coarse.array) < beat.gain * 0.45) {
+      const i = nearestVert(pos, n, place, surf, part);
+      if (i >= 0) {
+        place = [pos[3 * i], pos[3 * i + 1], pos[3 * i + 2]];
+        hurtWeights(pos, n, place, radius, beat.gain, at.coarse.array);
+      }
+    }
+    this._push();
+    this.flash = Math.max(this.flash, beat.flash);
+    this.beats += 1;
+    // The burst goes away from the thing that hit him, and a little with his own motion
+    const dx = w.hit ? w.dir[0] : 0;
+    const dy = w.hit ? w.dir[1] : 1;
+    if (beat.globs > 0) this._burst(place, [dx, dy], beat.globs, kind === "near" ? 2.8 : 5.2, beat.size, beat.lumps);
+    // He leaks from the place (a torn limb leaks from its stump: _tear)
+    if (kind === "ko") this.drips.push({ vert: nearestVert(pos, n, place, surf, part), stump: null, t0: this.t, next: this.t + 0.05 });
+    if (w.hit) this._smear(w.at, w.dir, beat.smear);
+    if (beat.hold > 0) {
+      this._holdAt = this.t + beat.after;
+      this._holdN = beat.hold;
+    }
+    if (kind === "near" && !this._face) this._face = { kind: "wince", t0: this.t };
+  }
+
+  _burst(at, dir, n, speed, size = 1, lumps = 0) {
+    const base = Math.atan2(dir[1], dir[0]);
+    for (let k = 0; k < n + lumps; k++) {
+      const g = this.globs[this._globNext];
+      this._globNext = (this._globNext + 1) % GLOBS;
+      const lump = k >= n;
+      const a = base + (Math.random() - 0.5) * 2.5;
+      const sp = speed * (0.35 + 0.65 * Math.random()) * (lump ? 0.55 : 1);
+      g.live = true;
+      g.stuck = false;
+      g.r = size * (lump ? 0.042 + 0.02 * Math.random() : 0.015 + 0.032 * Math.random() * Math.random());
+      g.p.set(at[0] + (Math.random() - 0.5) * 0.04, at[1] + (Math.random() - 0.5) * 0.04, at[2] + (Math.random() - 0.5) * 0.12);
+      g.v.set(Math.cos(a) * sp + 0.35 * this._vel[0], Math.sin(a) * sp + 0.9 + 0.35 * this._vel[1], (Math.random() - 0.5) * 1.1);
+      g.inner = Math.random() < 0.4;
+    }
+    this._globsDirty = true;
+  }
+
+  /** One drop that leaves him at ``p`` with a part of his own speed. */
+  _drop(p, r) {
+    const g = this.globs[this._globNext];
+    this._globNext = (this._globNext + 1) % GLOBS;
+    g.live = true;
+    g.stuck = false;
+    g.r = r;
+    g.inner = Math.random() < 0.6;
+    g.p.set(p[0], p[1], p[2] + (Math.random() - 0.5) * 0.05);
+    g.v.set(0.55 * this._vel[0] + (Math.random() - 0.5) * 0.5, 0.55 * this._vel[1] + (Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 0.3);
+    this._globsDirty = true;
+  }
+
+  _dripAt(d) {
+    if (d.stump?.at) return [d.stump.at.x, d.stump.at.y, d.stump.at.z];
+    const pos = this._pos;
+    return pos && d.vert >= 0 && 3 * d.vert + 2 < pos.length ? [pos[3 * d.vert], pos[3 * d.vert + 1], pos[3 * d.vert + 2]] : null;
+  }
+
+  /** He leaks: a stream of drops at first, then slow drops. A pool grows under him at rest. */
+  _stepDrips(dt) {
+    for (const d of this.drips) {
+      const age = this.t - d.t0;
+      if (this.t < d.next || age > 12) continue;
+      d.next = this.t + (age < 1.5 ? 0.04 + 0.05 * Math.random() : 0.3 + 0.35 * Math.random());
+      const p = this._dripAt(d);
+      if (p) this._drop(p, age < 1.5 ? 0.014 + 0.02 * Math.random() : 0.012 + 0.01 * Math.random());
+    }
+    const d0 = this.drips[0];
+    if (!d0 || Math.hypot(this._vel[0], this._vel[1]) > HURT.restMps) return;
+    const m = this.pool;
+    if (!m.visible) {
+      const p = this._dripAt(d0);
+      if (!p) return;
+      const y = this._support(p[0], p[1] + 0.05);
+      if (p[1] - y > 0.3) return; // he hangs over a gap: no pool
+      m.material.color.copy(this.inner).lerp(this.skin, 0.5);
+      m.material.envMapIntensity = this.globMat.envMapIntensity;
+      m.rotation.set(-Math.PI / 2, 0, Math.random() * Math.PI * 2);
+      m.position.set(p[0], y + 0.009, Math.max(-0.45, Math.min(0.45, p[2])));
+      m.visible = true;
+      this._poolS = 0;
+    }
+    this._poolS += dt;
+    const s = 0.14 + 0.5 * (1 - Math.exp(-this._poolS / 1.3));
+    m.scale.set(s, s, 1);
+  }
+
+  /** His material on the thing that hurt him. ``dir``: from the thing into Boop. */
+  _smear(at, dir, size) {
+    const m = this.smears[this._smearNext];
+    this._smearNext = (this._smearNext + 1) % SMEARS;
+    const floorY = this.view.rigY;
+    m.material.color.copy(this.skin).lerp(this.inner, 0.35).multiplyScalar(0.9);
+    m.material.opacity = 0.92;
+    m.rotation.set(0, 0, Math.random() * Math.PI * 2);
+    if (dir[1] > 0.6) {
+      // A floor or the top of a plank: the smear lies on it
+      const y = supportUnder(this.look.rigs.tops, at[0], at[1] + 0.08, floorY);
+      m.rotation.set(-Math.PI / 2, 0, Math.random() * Math.PI * 2);
+      m.position.set(at[0], y + 0.006, Math.max(-0.5, Math.min(0.5, at[2])));
+      m.scale.set(size * 1.5, size * 1.5, 1);
+      m.userData.wall = null;
+    } else {
+      // A wall, a beam, a ceiling: on the face toward the camera, a little into the thing
+      m.position.set(at[0] - dir[0] * size * 0.42, at[1] - dir[1] * size * 0.42, 0.512);
+      m.scale.set(size, size, 1);
+      // The thing can break and leave: then its smear goes with it (_stepSmears)
+      m.userData.wall = { at: [at[0], at[1]], dir: [dir[0], dir[1]], t0: this.t };
+    }
+    m.visible = true;
+  }
+
+  /** A smear on a thing that Boop went through (it broke) has no thing to be on: it goes. */
+  _stepSmears() {
+    const c = this._com;
+    if (!c) return;
+    for (const m of this.smears) {
+      const w = m.userData.wall;
+      if (!m.visible || !w || this.t - w.t0 > 1.2) continue;
+      if ((c[0] - w.at[0]) * -w.dir[0] + (c[1] - w.at[1]) * -w.dir[1] > 0.5) m.visible = false;
+    }
+  }
+
+  // ---- A torn limb ---------------------------------------------------------------
+
+  _tear(part) {
+    const pos = this._pos;
+    const st = this.studio;
+    const sb = st.surfaceBuffers;
+    const surf = this.view.parts.surf;
+    const at = this._attrs();
+    if (!pos || !sb || !at || part < 3) return;
+    const idx = sb.skinIndices;
+    const count = sb.skinIndexCount;
+    const tris = partTriangles(idx, count, surf, part);
+    const seam = seamVerts(idx, count, surf, part);
+    if (tris.length < 9 || seam.length < 3) return;
+    const ring = ringOf(pos, seam);
+    // The limb as its own mesh, round its centre
+    const map = new Map();
+    const loc = [];
+    let cx = 0;
+    let cy = 0;
+    let cz = 0;
+    for (const v of tris) {
+      if (map.has(v)) continue;
+      map.set(v, map.size);
+      loc.push(pos[3 * v], pos[3 * v + 1], pos[3 * v + 2]);
+      cx += pos[3 * v];
+      cy += pos[3 * v + 1];
+      cz += pos[3 * v + 2];
+    }
+    const nv = map.size;
+    cx /= nv;
+    cy /= nv;
+    cz /= nv;
+    let far = 0.03;
+    for (let i = 0; i < nv; i++) {
+      loc[3 * i] -= cx;
+      loc[3 * i + 1] -= cy;
+      loc[3 * i + 2] -= cz;
+      far = Math.max(far, Math.hypot(loc[3 * i], loc[3 * i + 1]));
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(Float32Array.from(loc), 3));
+    geo.setIndex(Array.from(tris, (v) => map.get(v)));
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, this.limbMat);
+    mesh.castShadow = true;
+    mesh.position.set(cx, cy, cz);
+    // Its torn end, toward the body
+    const out = new THREE.Vector3(ring[0] - cx, ring[1] - cy, ring[2] - cz);
+    const endAt = out.clone();
+    const axis = out.clone().normalize();
+    const cap = new THREE.Mesh(this.tornGeo, this.innerMat);
+    cap.position.copy(endAt).addScaledVector(axis, -ring[3] * 0.35);
+    cap.quaternion.setFromUnitVectors(_up, axis);
+    cap.scale.setScalar(Math.max(0.02, ring[3] * 0.98));
+    mesh.add(cap);
+    this.group.add(mesh);
+    // It leaves along its own axis, away from the body, with his motion
+    const away = axis.clone().multiplyScalar(-1);
+    const limb = {
+      mesh,
+      part,
+      end: endAt,
+      axis,
+      // It leaves with a kick away from the body. While its strands hold, they pull it along with
+      // him (_stepLimbs): it tumbles beside him and comes to lie where the player looks
+      kick: new THREE.Vector3(away.x * 2.2, away.y * 2.2 + 1.4, away.z * 0.5),
+      carry: 0.8 + 0.12 * Math.random(),
+      v: new THREE.Vector3(0.55 * this._vel[0] + away.x * 2.2, 0.55 * this._vel[1] + away.y * 2.2 + 1.4, away.z * 0.5),
+      w: (Math.random() < 0.5 ? -1 : 1) * (5 + 5 * Math.random()),
+      half: Math.max(0.03, Math.min(0.06, ring[3])),
+      far,
+      rest: false,
+      age: 0,
+    };
+    this.limbs.push(limb);
+    // The limb leaves his body: its vertices are gone, the seam is dark
+    const arr = at.coarse.array;
+    const n = Math.min(surf.length, at.coarse.count);
+    for (let i = 0; i < n; i++) if (surf[i] === part) arr[2 * i + 1] = 1;
+    for (const v of seam) arr[2 * v] = Math.max(arr[2 * v], 0.9);
+    this._push();
+    // The stump: his inside, at the seam
+    const stump = { part, seam, mesh: new THREE.Mesh(this.tornGeo, this.innerMat), r: ring[3] };
+    stump.mesh.castShadow = true;
+    this.group.add(stump.mesh);
+    this.stumps.push(stump);
+    this._placeStump(stump);
+    this.drips.push({ vert: -1, stump, t0: this.t, next: this.t + 0.05 });
+    // Strands between the stump and the limb: they stretch, get thin and snap
+    let k = 0;
+    for (const s of this.strands) {
+      if (s.on || k >= STRANDS) continue;
+      const a = (k / STRANDS) * Math.PI * 2 + Math.random();
+      const rr = ring[3] * (0.25 + 0.55 * Math.random());
+      Object.assign(s, {
+        on: true,
+        limb,
+        stump,
+        off: [Math.cos(a) * rr, Math.sin(a) * rr],
+        r0: 0.012 + 0.012 * Math.random(),
+        l0: 0.05,
+        snapAt: 0.2 + 0.3 * Math.random(),
+        snapT: -1,
+        age: 0,
+        mate: null,
+        side: 0,
+      });
+      k += 1;
+    }
+    // The gear of a torn leg and the view's glow on it go with it
+    this._hideGear();
+  }
+
+  _hideGear() {
+    const v = this.view;
+    for (const l of this.limbs) {
+      if (l.part >= 5 && v.knees?.[l.part - 5]) v.knees[l.part - 5].visible = false;
+      if (v.warm) v.warm[l.part] = 0;
+    }
+  }
+
+  _placeStump(stump) {
+    const pos = this._pos;
+    if (!pos) return;
+    const ring = ringOf(pos, stump.seam);
+    const c = this.view._centW;
+    // Out of the body: from the trunk's centre to the seam
+    const tx = 0.5 * (c[3] + c[6]);
+    const ty = 0.5 * (c[4] + c[7]);
+    const tz = 0.5 * (c[5] + c[8]);
+    _v.set(ring[0] - tx, ring[1] - ty, ring[2] - tz).normalize();
+    stump.axis = stump.axis || new THREE.Vector3();
+    stump.axis.copy(_v);
+    stump.at = stump.at || new THREE.Vector3();
+    stump.at.set(ring[0], ring[1], ring[2]);
+    stump.r = ring[3];
+    stump.mesh.position.copy(stump.at).addScaledVector(_v, -ring[3] * 0.3);
+    stump.mesh.quaternion.setFromUnitVectors(_up, _v);
+    stump.mesh.scale.setScalar(Math.max(0.02, ring[3] * 1.02));
+  }
+
+  // ---- Each frame ---------------------------------------------------------------
+
+  /** ``pos``: the snapshot's vertices as drawn; ``com``: Boop's centre [x, y]. */
+  update(dt, pos, com) {
+    this._pos = pos && pos.length >= 3 ? pos : null;
+    const post = this.look.post;
+    // The body says it: no stars round his head, no spark puff at a part (range_view.js)
+    const view = this.view;
+    if (view.sparkPts) view.sparkPts.visible = false;
+    view.koT = -1;
+    for (const st of view.stars || []) st.visible = false;
+    if (post.holding) return; // the picture holds: so does all of this
+    const step = Math.min(0.05, Math.max(0, dt));
+    this.t += step;
+    if (com && this._com && step > 0) {
+      const k = Math.min(1, step / 0.05);
+      this._vel[0] += ((com[0] - this._com[0]) / step - this._vel[0]) * k;
+      this._vel[1] += ((com[1] - this._com[1]) / step - this._vel[1]) * k;
+    }
+    this._com = com ? [com[0], com[1]] : null;
+    if (this._holdAt >= 0 && this.t >= this._holdAt) {
+      post.hold(this._holdN);
+      this._holdAt = -1;
+    }
+    // The flash goes fast, the bruise stays
+    this.flash *= Math.exp(-step / 0.11);
+    if (this.flash < 0.004) this.flash = 0;
+    const U = this.look.boop.U;
+    if (U.uHurtFlash) U.uHurtFlash.value = this.flash;
+    this._stepDrips(step);
+    this._stepSmears();
+    this._stepGlobs(step);
+    this._stepLimbs(step);
+    for (const s of this.stumps) this._placeStump(s);
+    this._stepStrands(step);
+    if (this.limbs.length) this._hideGear();
+    this._stepFace();
+    // The card waits until he rests
+    if (this.hurtT >= 0) {
+      const sp = Math.hypot(this._vel[0], this._vel[1]);
+      this.restS = sp < HURT.restMps ? this.restS + step : 0;
+      if (this._waiting && cardMayShow(this.t - this.hurtT, this.restS)) this._card(false);
+    }
+  }
+
+  _support(x, y) {
+    return supportUnder(this.look.rigs.tops, x, y, this.view.rigY);
+  }
+
+  _stepGlobs(dt) {
+    let n = 0;
+    let moved = this._globsDirty;
+    for (const g of this.globs) {
+      if (!g.live) continue;
+      if (!g.stuck) {
+        moved = true;
+        g.v.y -= G * dt;
+        g.p.addScaledVector(g.v, dt);
+        const sy = this._support(g.p.x, g.p.y + 0.06);
+        if (g.p.y - g.r * 0.3 <= sy && g.v.y < 0) {
+          g.stuck = true;
+          g.p.y = sy + g.r * 0.2;
+          g.spin = Math.random() * 6.28;
+        }
+      }
+      if (g.stuck) {
+        _q.setFromAxisAngle(_up, g.spin);
+        _s.set(g.r * 2.1, g.r * 0.24, g.r * 1.8);
+      } else {
+        const sp = g.v.length();
+        const k = Math.min(1, sp / 7);
+        _q.setFromUnitVectors(_up, _v.copy(g.v).multiplyScalar(1 / Math.max(1e-6, sp)));
+        _s.set(g.r * (1 - 0.18 * k), g.r * (1 + 0.5 * k), g.r * (1 - 0.18 * k));
+      }
+      _m.compose(g.p, _q, _s);
+      this.globMesh.setMatrixAt(n, _m);
+      this.globMesh.setColorAt(n, g.inner ? _c.copy(this.inner).lerp(this.skin, 0.45) : _c.copy(this.skin));
+      n += 1;
+    }
+    if (moved || n !== this.globMesh.count) {
+      this.globMesh.count = n;
+      this.globMesh.instanceMatrix.needsUpdate = true;
+      if (this.globMesh.instanceColor) this.globMesh.instanceColor.needsUpdate = true;
+    }
+    this._globsDirty = false;
+  }
+
+  _stepLimbs(dt) {
+    for (const l of this.limbs) {
+      l.age += dt;
+      if (l.rest) continue;
+      const m = l.mesh;
+      if (l.age < 0.16) {
+        // The strands still hold: he pulls the limb along
+        const k = Math.min(1, dt * 28);
+        l.v.x += (l.carry * this._vel[0] + l.kick.x - l.v.x) * k;
+        l.v.y += (l.carry * this._vel[1] + l.kick.y - l.v.y) * k;
+      }
+      l.v.y -= G * dt;
+      m.position.addScaledVector(l.v, dt);
+      // It does not pass him: what stops him stops it too (the limb has no contacts of its own)
+      const cx = this._com ? this._com[0] : m.position.x;
+      const ahead = (m.position.x - cx) * Math.sign(l.v.x || 1);
+      if (l.age > 0.3 && ahead > 0.75) {
+        m.position.x = cx + 0.75 * Math.sign(l.v.x || 1);
+        l.v.x *= -0.22;
+        l.w *= -0.5;
+      }
+      m.position.z += (0 - m.position.z) * Math.min(1, dt * 2);
+      m.rotation.z += l.w * dt;
+      const sy = this._support(m.position.x, m.position.y + 0.1);
+      if (m.position.y - l.half <= sy && l.v.y < 0) {
+        m.position.y = sy + l.half;
+        if (l.v.y < -1.2) {
+          l.v.y *= -0.28;
+          l.v.x *= 0.6;
+          l.w *= 0.5;
+        } else {
+          l.v.y = 0;
+          l.v.x *= Math.max(0, 1 - 6 * dt);
+          // It comes to lie along the ground
+          const lie = Math.atan2(l.axis.y, l.axis.x);
+          const want = Math.round((m.rotation.z + lie) / Math.PI) * Math.PI - lie;
+          m.rotation.z += (want - m.rotation.z) * Math.min(1, dt * 9);
+          l.w *= Math.max(0, 1 - 8 * dt);
+          if (Math.abs(l.v.x) < 0.05 && Math.abs(want - m.rotation.z) < 0.02) l.rest = true;
+        }
+      }
+    }
+  }
+
+  _stepStrands(dt) {
+    for (const s of this.strands) {
+      if (!s.on) {
+        s.m.visible = false;
+        continue;
+      }
+      s.age += dt;
+      const st = s.stump;
+      const l = s.limb;
+      if (s.side === 1) continue; // the limb's own end: it rides on the limb
+      // From the stump (a place on its ring) to the limb's torn end
+      _q.setFromUnitVectors(_up, st.axis);
+      const a = _v.set(s.off[0], 0, s.off[1]).applyQuaternion(_q).add(st.at).clone();
+      const b = _v.copy(l.end).applyQuaternion(l.mesh.quaternion).add(l.mesh.position).clone();
+      const d = b.sub(a);
+      const len = d.length();
+      if (s.snapT < 0 && (len > s.snapAt || s.age > 0.5)) {
+        s.snapT = s.age;
+        s.snapLen = len;
+        // The other half stays on the limb as a short end
+        const mate = this.strands.find((x) => !x.on);
+        if (mate) {
+          Object.assign(mate, { on: true, side: 1, limb: l, stump: st });
+          l.mesh.add(mate.m);
+          mate.m.position.copy(l.end);
+          mate.m.quaternion.setFromUnitVectors(_up, l.axis);
+          mate.m.scale.set(s.r0 * 0.8, 0.03 + 0.04 * Math.random(), s.r0 * 0.8);
+          mate.m.visible = true;
+        }
+      }
+      s.m.visible = true;
+      s.m.position.copy(a);
+      if (s.snapT < 0) {
+        const thin = s.r0 * Math.sqrt(s.l0 / Math.max(s.l0, len));
+        s.m.quaternion.setFromUnitVectors(_up, d.multiplyScalar(1 / Math.max(1e-6, len)));
+        s.m.scale.set(Math.max(0.0035, thin), Math.max(0.005, len), Math.max(0.0035, thin));
+      } else {
+        // It springs back to a short end that hangs from the stump
+        const u = Math.min(1, (s.age - s.snapT) / 0.14);
+        const stub = 0.035 + 0.03 * ((s.off[0] * 31.7) % 1 + 1) * 0.5;
+        const ln = s.snapLen * 0.5 * (1 - u) + stub * u;
+        _v.copy(st.axis).multiplyScalar(1 - 0.6 * u).add(_s.set(0, -0.6 * u, 0)).normalize();
+        s.m.quaternion.setFromUnitVectors(_up, _v);
+        s.m.scale.set(s.r0 * (0.5 + 0.4 * u), ln, s.r0 * (0.5 + 0.4 * u));
+      }
+    }
+  }
+
+  // ---- His face ------------------------------------------------------------------
+
+  /** Take the face of body 0 one time: after the mind's request, the injury has the last word. */
+  _wrapFace() {
+    const st = this.studio;
+    const rig = st.faceRigByBodyId?.get?.(0) || st.faceRigs?.[0];
+    if (!rig || rig === this._rig || !rig.controller) return;
+    this._rig = rig;
+    const orig = rig.applyMindOutput.bind(rig);
+    rig.applyMindOutput = (out) => {
+      orig(out);
+      const f = this._faceNow;
+      if (!f) return;
+      rig.controller._mindStateOverride = f.state;
+      rig.controller._mindBias = f.bias;
+    };
+  }
+
+  _stepFace() {
+    const f = this._face;
+    if (!f) {
+      this._faceNow = null;
+      return;
+    }
+    this._wrapFace();
+    const age = this.t - f.t0;
+    // face_logic.js BUDDY_STATE: 3 flinch (a hard wince), 6 limp (slack, heavy lids, the tongue)
+    if (f.kind === "wince") {
+      if (age > 0.5) {
+        this._face = null;
+        this._faceNow = null;
+        return;
+      }
+      this._faceNow = { state: 3, bias: { browFurrow: 0.8, mouthCurve: -0.6 } };
+    } else if (f.kind === "ko" && age > 0.4) {
+      this._faceNow = { state: 6, bias: { upperLid: 0.95, mouthCurve: -0.7, browFurrow: -0.4 } };
+    } else {
+      this._faceNow = { state: 3, bias: { browFurrow: 1, mouthCurve: -1, shiverAmp: f.kind === "pain" ? 0.9 : 0.4 } };
+    }
+  }
+
+  // ---- The card ------------------------------------------------------------------
+
+  _card(wait) {
+    this._waiting = wait;
+    if (typeof document === "undefined") return;
+    document.querySelector(".rg-card")?.classList.toggle("rg-wait", wait);
+  }
+
+  // ---- Reset -----------------------------------------------------------------------
+
+  /** A new run, a new stage, the seat again: he is whole. */
+  clear() {
+    for (const g of this.globs) g.live = false;
+    this.globMesh.count = 0;
+    for (const m of this.smears) m.visible = false;
+    this.pool.visible = false;
+    this.drips = [];
+    for (const s of this.strands) {
+      s.on = false;
+      s.side = 0;
+      s.m.visible = false;
+      if (s.m.parent !== this.group) this.group.add(s.m);
+    }
+    for (const l of this.limbs) {
+      this.group.remove(l.mesh);
+      l.mesh.geometry.dispose();
+    }
+    for (const s of this.stumps) this.group.remove(s.mesh);
+    const v = this.view;
+    if (this.limbs.length && v.knees && v.gearLv) for (const k of v.knees) k.visible = v.gearLv.kneepads > 0;
+    this.limbs = [];
+    this.stumps = [];
+    this.where.clear();
+    this.nearAt.fill(-1);
+    this.gave = [];
+    this.nearHit = 0;
+    this.hurtT = -1;
+    this.kind = "";
+    this.flash = 0;
+    this.beats = 0;
+    this._holdAt = -1;
+    this._face = null;
+    this._faceNow = null;
+    if (this.look.boop.U.uHurtFlash) this.look.boop.U.uHurtFlash.value = 0;
+    if (this.view.sparkPts) this.view.sparkPts.visible = true;
+    if (this._dirty) {
+      const at = this._attrs();
+      if (at) {
+        at.coarse.array.fill(0);
+        at.coarse.needsUpdate = true;
+        if (at.fine) {
+          at.fine.array.fill(0);
+          at.fine.needsUpdate = true;
+        }
+      }
+      this._dirty = false;
+    }
+    this._card(false);
+  }
+
+  /** For the picture job and the tests. */
+  stats() {
+    return {
+      kind: this.kind,
+      gave: this.gave.slice(),
+      near: this.nearHit,
+      since: this.hurtT >= 0 ? this.t - this.hurtT : -1,
+      beats: this.beats,
+      globs: this.globMesh.count,
+      smears: this.smears.filter((m) => m.visible).length,
+      pool: this.pool.visible ? this.pool.scale.x : 0,
+      limbs: this.limbs.map((l) => ({ part: l.part, rest: l.rest, at: [l.mesh.position.x, l.mesh.position.y] })),
+      stumps: this.stumps.length,
+      strands: this.strands.filter((s) => s.on).length,
+      face: this._faceNow ? this._faceNow.state : null,
+      waiting: Boolean(this._waiting),
+      rest: this.restS,
+    };
+  }
+}
