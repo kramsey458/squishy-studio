@@ -5,13 +5,11 @@ import assert from "node:assert/strict";
 import {
   LOG,
   MAX_WALLET_CENTS,
-  MOTES,
   addToLog,
   createWallet,
   formatForce,
   formatMoney,
   logLineText,
-  moteCount,
   rollValue,
   usualPay,
   walletFromJSON,
@@ -62,14 +60,7 @@ test("a wallet save loads back, and a broken or foreign save gives an empty wall
   assert.equal(walletFromJSON({ format: "squishy-range-wallet", version: 99, cents: 77 }).cents, 77);
 });
 
-test("motes: none for a small pay, one for a usual pay, more for each doubling, never more than the cap", () => {
-  assert.equal(moteCount(0, 100), 0);
-  assert.equal(moteCount(20, 100), 0);
-  assert.equal(moteCount(60, 100), 1);
-  assert.equal(moteCount(100, 100), 2);
-  assert.equal(moteCount(400, 100), 4);
-  assert.equal(moteCount(1e9, 100), MOTES.maxPerPay);
-  // The usual pay moves slowly toward the pays
+test("the usual pay moves slowly toward the pays", () => {
   let u = 0;
   u = usualPay(u, 100);
   assert.equal(u, 100);

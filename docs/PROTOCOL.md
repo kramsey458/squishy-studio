@@ -1009,7 +1009,7 @@ open (sky) and the right wall (§2.9 plane 3) is open while the Range is on.
 | `range_hold` | `on` (bool) | Spread while true, tuck (a head-first dart along the flight) while false. Only in `flight`, and not after a knock-out. |
 | `range_end` | none | End the run now (`end` `tap`). `result` `{"ended": bool}`. |
 | `range_again` | `next` (bool, optional) | Back to the launcher (`phase` `room`) with a fresh rig and one exact rest pose: the same launch gives the same run. `next`: the next stage when it is open. |
-| `range_kit` | any of `sling`, `cannon`, `helmet`, `kneepads`, `chestpad` (levels), `open` (stages open) | A test hook: set the kit with no money. The wallet sets the kit again after a buy, a restore or a stage cleared (§10.7). `result` `{"kit": {...}}` as in §10.2. Works at any time. |
+| `range_kit` | any of `sling`, `cannon`, `helmet`, `kneepads`, `chestpad`, `glide` (levels), `open` (stages open), `carry` (bool) | A test hook: set the kit with no money. `glide` sets the wings on each stage (the wallet's Glide Suit acts on the long courses only). `open` also opens each long course. `carry: false` makes each try start on whole barriers (the stage proofs); `true` is the game's rule (barriers keep their damage). The wallet sets the kit again after a buy, a restore or a stage cleared (§10.7). `result` `{"kit": {...}}` as in §10.2. Works at any time. |
 | `range_buy` | `key` (a kit key) | Buy the next tier with the wallet's money (§10.7). `result` `{"range": key, "level", "price", "money_cents"}`. Error `range` if the key is not for sale or at its top, `funds` if the wallet is short. |
 | `range_equip` | `key` (a kit key), `level` (int) | Wear a tier that the wallet owns (the shop, §10.7): from the row's `wear_min` to its owned level. Gear's level 0 takes it off. No money moves; a buy wears its new tier. The kit and Boop's seat follow at once. `result` `{"range": key, "worn", "level"}`. Error `range` for a tier not owned or under `wear_min`. |
 | `range_restore` | `best`, `best_goal` (the records, as in §10.2), `wallet` (optional: the save blob of §10.7) | Restore a save. Records keep the larger value. The wallet loads once per server session; a later or broken blob changes nothing. `result` `{"restored": true, "wallet": bool, "money_cents"}`. |
@@ -1092,6 +1092,12 @@ as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
   "levels": [{"key": "s1", "name": "Cardboard Door", "cleared": 1, "open": true,
               "pay_rate": 10, "pay_first": 50, "pay_repeat": 5}, ...],
   "open": 2, "walls_broken": 1, "runs": 4, "last_fail": "weak_sling",
+  "goals": {"tracks": [{"key": "distance", "name": "Distance", "unit": "m", "text": "...", "count": false,
+                        "streak": false, "now": 0, "best": 17.97, "medals": 1,
+                        "tiers": [{"tier": 1, "medal": "bronze", "at": 15.0, "dollars": 3.0, "got": true}, ...],
+                        "next": {"medal": "silver", "at": 30.0, "more": 12.03, "share": 0.198,
+                                 "text": "13 m more for the silver distance medal"}}, ...],
+            "nearest": {"track": "distance", "medal": "silver", ...}, "medals": 3, "medals_max": 16},
   "next": [{"key": "kneepads", "name": "Kneepads", "tier": "Foam Pads", "kind": "gear", "level": 1,
             "now": "none", "next": "x1.45", "now_v": 1.0, "next_v": 1.45, "parts": ["leg_l", "leg_r"],
             "price": 55.0, "runs": 2, "text": "..."}, ...],
@@ -1104,6 +1110,15 @@ as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
 }
 ```
 
+`SCENE.range.damage` (barriers keep their damage, 2026-12-08): one entry for each barrier that
+stands and has a crack, by its piece key: `{"pid", "share", "t", "side"}` is the crack of this
+run's hardest hit (`share` 0: none yet; `t` in m from the piece's middle). A barrier that keeps
+damage from failed tries of its stage also has `"carry"` (a share of its whole need, 0.70 at
+most), `"marks"` (the kept cracks, `[t, share, side]` each, six at most), `"need_n"` (the force
+that it needs now) and `"need_base"` (its whole need). The save keeps it in
+`progress.damage`: `{"<stage>/<piece>": {"carry", "marks"}}`. A clear of the stage removes its
+entries. `last_run.goals[].need_n` is the need of that run.
+
 - `kit`: each row, its level, value and the price of the next tier (null at
   the top or not for sale: the Spring Cannon's first tier is the clear of
   stage 2). `worn`: the tier that the player wears (the owned level unless he
@@ -1111,7 +1126,8 @@ as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
   `wear_min`: the lowest tier he can wear (a launcher's first real tier, gear's
   0: none). `tiers`: the whole ladder for the shop, each tier's name, value and
   price (null: tier 0, or not for sale; `free_at`: the stage whose clear gives
-  it).
+  it). `line`: the tier's own plain line, when the row has one. `dream`: true
+  for a dream item (a far goal; the shop's shelf marks it).
 - `levels`: the stages, their clears and pay. `walls_broken`: the stages
   cleared in order from the first.
 - `next`: the run card's two buys. The buy that answers the last failure comes
@@ -1123,8 +1139,32 @@ as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
   launcher: its top speed in m/s), for the card's plain line ("His legs get 45%
   tougher.", "Launches him 22% faster."). `now` and `next` are the same values
   as short text (kept for old pages).
+- `courses`: one row for each long course, `{"key", "name", "cleared", "open",
+  "opens_after"}`. A course opens when the first `opens_after` stages are
+  cleared (the Open Field 2, the Brick Viaduct 6). `range_level` with a
+  `course` that is not open gives the error `range` with `{"locked": key}`.
+  `SCENE.range.courses_open` lists the keys of the open courses (it also
+  follows the test hook `range_kit` `open`). The long courses use the
+  wallet's kit and pay like a stage (2026-12-08): `free_kit` and `no_pay` in
+  the course rows of `HELLO.range.courses` are false.
+- The kit row `glide` (kind `flight`) is for sale when a long course is open.
+  Its tiers carry a `line` (the plain words of the tier).
+- `last.lines` on a course with no goal (the Open Field): one line for each
+  measure that paid, `kind` `distance` or `air`, with the measure in `value`.
 - `last.lines`: the pay of the last run (`kind` `first`, `clear` or `test`), in
   cents. `total_cents` is the wallet's gain.
+- `goals` (the goal ladders, 2026-12-08, `server/range_goals.py`): four
+  tracks (`distance`, `force`, `air`, `landing`), each with four medals. A
+  track has its `best`, the `medals` paid, its `tiers` and its `next` medal
+  (null at the top). `landing` counts clean landings in a row (`streak`
+  true): `best` is the longest row, `now` is the row at this time, and its
+  `next` counts from `now`. `nearest` is the next medal with the largest
+  share of its step done (null before a track has a value): the card's one
+  line. A new medal pays one time, with its run: one
+  line in `last.lines` of the `kind` `medal`, with the track in `key`, the
+  tier (1 to 4) in `value` and the medal's name in `text`. The save keeps
+  `progress.goals`: `{"best": {track: value}, "medals": {track: count},
+  "streak": {"landing": row}}`.
 - Pay: a clear pays the first-clear prize, then the repeat prize. A fail on a
   stage not cleared pays the rate × the share (at least 0.4); on a cleared
   stage half the repeat prize × the share. A knock-out and a pop pay the same

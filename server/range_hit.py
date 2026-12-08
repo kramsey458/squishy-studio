@@ -19,7 +19,12 @@ Design:
   vertices (so a rebounding brick or shutter plank can physically hit him again).
 - Near-miss damage: any non-breaking hit reaching >= CRACK_MIN_SHARE (0.45) of `need_n` records
   exact impact height, side, and severity on the barrier so the client draws material-specific
-  cracks/dents/loose bricks. Damage resets on `Again` so every try is a deterministic skill test.
+  cracks/dents/loose bricks.
+- Barriers keep their damage (2026-12-08): a failed try leaves its crack on the barrier for the
+  next tries of that stage, and the carried damage lowers the barrier's need (`carry_after`,
+  `need_with_carry`). A clear makes the stage whole again. The player's progress keeps it
+  (`server/range_progress.py` RangeProgress.damage). The same launch on the same carried damage
+  still gives the same result.
 - Wire stream: additive Protocol v1 SNAPSHOT extension `EXT_RANGE_SLABS = 0x0102` (0 bytes when no
   slabs exist -> zero overhead and 100% bit-equality on non-breaking launches).
 """
@@ -58,6 +63,32 @@ _SLAB_REC = struct.Struct("<HBB11f")  # 48 bytes per slab
 
 # Near-miss barrier crack threshold (share of need_n).
 CRACK_MIN_SHARE = 0.45
+
+# Barriers keep their damage (design values, the progression study, 2026-12-08).
+# - A hit under CRACK_MIN_SHARE of the barrier's need now leaves no crack and carries nothing. So a
+#   player whose gear cannot nearly break a whole barrier gets no gain from repetition.
+# - A hit that cracks the barrier carries CARRY_GAIN times its share of the WHOLE need: a hit at 90 %
+#   breaks the barrier on the next equal try, a hit at 50 % on the fourth.
+# - Carried damage counts for CARRY_MAX of the whole need at most: the last 30 % is always one hit.
+# - A barrier shows CARRY_MARKS_MAX cracks at most (the strongest stay).
+CARRY_GAIN = 0.35
+CARRY_MAX = 0.70
+CARRY_MARKS_MAX = 6
+
+
+def carry_after(carry: float, force_n: float, need_base_n: float) -> float:
+    """The carried damage of a barrier (0 to CARRY_MAX, a share of its whole need) after a failed
+    try whose hardest hit was ``force_n``. A hit that leaves no crack changes nothing."""
+    c = max(0.0, min(CARRY_MAX, float(carry)))
+    base = max(1.0, float(need_base_n))
+    if float(force_n) < CRACK_MIN_SHARE * need_with_carry(base, c):
+        return c
+    return min(CARRY_MAX, c + CARRY_GAIN * min(1.0, float(force_n) / base))
+
+
+def need_with_carry(need_base_n: float, carry: float) -> float:
+    """The force that a barrier needs now (N): its whole need less the carried damage."""
+    return float(need_base_n) * (1.0 - max(0.0, min(CARRY_MAX, float(carry))))
 
 # Post-spawn grace (s) before a freshly broken slab can re-collide with Boop so his trailing limbs
 # clear the shattered doorway without double-counting the break impulse (well under backstop rebound ~0.35s).

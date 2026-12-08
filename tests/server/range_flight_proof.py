@@ -53,6 +53,9 @@ class DirectRunner:
         self.sim_t = 0.0
         self.cmd("set_preset", {"preset": int(preset)})
         self.cmd("range", {"on": True})
+        # Each flight starts on a whole wall (the window's proof). The courses are open and the kit
+        # is the full kit of the proofs: a player's courses use his own kit and open by his clears.
+        self.cmd("range_kit", {**rf.VIADUCT_DEFAULT_KIT, "open": 6, "carry": False})
         self.step(1)
 
     @property
@@ -87,9 +90,9 @@ class DirectRunner:
         record_ticks: bool = False,
     ) -> dict[str, Any]:
         rw = self.rw
+        # The kit of this flight: the full kit, with the tiers that the caller gives
+        assert self.cmd("range_kit", {**rf.VIADUCT_DEFAULT_KIT, **(kit or {})}).ok
         assert self.cmd("range_level", {"course": course, "launcher": launcher}).ok
-        if kit:
-            assert self.cmd("range_kit", kit).ok
         if disable_fans or disable_all_field_objs:
             rw.objects.clear()
         a = math.radians(ang_deg)

@@ -160,4 +160,16 @@ export class RangeSound {
     this._tone(b, t, 523, 523, 0.14, LEVEL * 0.4, "triangle");
     this._tone(b, t + 0.12, 784, 784, 0.22, LEVEL * 0.4, "triangle");
   }
+
+  /**
+   * A new medal: one short, soft, two-note cue, one time for a run (also when the run gave more
+   * medals). ``after``: seconds to wait, so that it comes after the clear's notes and not on them.
+   */
+  medal(after = 0) {
+    const b = this._bus();
+    if (!b || !this._gate("medal", 1.5)) return;
+    const t = b.ctx.currentTime + Math.max(0, Number(after) || 0);
+    this._tone(b, t, 659, 659, 0.07, LEVEL * 0.3, "triangle");
+    this._tone(b, t + 0.075, 988, 988, 0.11, LEVEL * 0.3, "triangle");
+  }
 }

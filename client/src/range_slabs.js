@@ -8,7 +8,8 @@
  *     * wood:      timber/shutter planks with dark grain bands & freshly splintered ends
  *     * brick:     staggered terracotta masonry blocks & individual loose tumbling bricks
  * - Renders unmistakable near-miss structural cracks/dents/loose bricks on intact barriers
- *   from SCENE.range.damage (damage >= 45% of need_n), resetting cleanly on break or Again.
+ *   from SCENE.range.damage (damage >= 45% of need_n). A barrier keeps the cracks of the failed
+ *   tries of its stage (crackMarks); a break or a clear takes them away.
  *
  * Keeps range_view.js edits tiny (only 3 hook lines) and works identically with RangeLook
  * enabled or disabled (?look=off). Zero camera motion, zero text over play space.
@@ -44,6 +45,47 @@ function disposeObj(obj) {
     if (c.isMesh && c.geometry && !c.userData?.sharedGeo) c.geometry.dispose();
     if (c.isLineSegments && c.geometry && !c.userData?.sharedGeo) c.geometry.dispose();
   });
+}
+
+/**
+ * Barriers keep their damage (server/range_hit.py). ``carryMax``: the most that the carried damage
+ * counts (a share of the whole need). ``spread``: where the crack of each kept try is drawn, as a
+ * share of the barrier's length from its own hit place. The same launch hits the same place, so
+ * the cracks of equal tries would hide each other: the spread makes each new one show beside the
+ * last. ``from``, ``full``: the shares of the need where a crack starts to show and is at its
+ * largest (range_look/pieces.js PIECES has the same two numbers).
+ */
+export const CARRY = Object.freeze({ carryMax: 0.7, spread: Object.freeze([0, 0.2, -0.2, 0.36, -0.36, 0.1]), from: 0.45, full: 0.95 });
+
+/**
+ * The cracks to draw on one barrier of length ``len`` (m), from its entry in SCENE.range.damage:
+ * [{slot, share, t, side}]. The kept cracks come first (slot "k0", "k1", ...), then the crack of
+ * this run's hit (slot "live"). Each kept crack is at least as large as the carried damage says:
+ * all of them grow while the barrier gets weaker, and at ``carryMax`` they are at their largest.
+ */
+export function crackMarks(info, len) {
+  const out = [];
+  const L = Math.max(0.5, Number(len) || 2);
+  const carry = Math.max(0, Math.min(CARRY.carryMax, Number(info?.carry) || 0));
+  const grown = carry > 0 ? CARRY.from + (CARRY.full - CARRY.from) * (carry / CARRY.carryMax) : 0;
+  const marks = Array.isArray(info?.marks) ? info.marks : [];
+  marks.forEach((m, i) => {
+    if (!Array.isArray(m) || i >= CARRY.spread.length) return;
+    const t0 = Number(m[0]) || 0;
+    const lim = 0.5 * L - 0.04;
+    out.push({
+      slot: `k${i}`,
+      share: Math.max(CARRY.from, Math.min(0.99, Math.max(Number(m[1]) || 0, grown))),
+      t: Math.max(-lim, Math.min(lim, t0 + CARRY.spread[i] * L)),
+      side: Number(m[2]) < 0 ? -1 : 1,
+    });
+  });
+  const share = Number(info?.share) || 0;
+  if (share >= CARRY.from) {
+    const t = Number.isFinite(Number(info?.t)) ? Number(info.t) : (Number(info?.hit_t) || 0) * L;
+    out.push({ slot: "live", share, t, side: Number(info?.side) || -1 });
+  }
+  return out;
 }
 
 export class RangeSlabsView {
@@ -100,8 +142,13 @@ export class RangeSlabsView {
     return this.slabs.size;
   }
 
-  /** Number of intact barriers currently carrying visible near-miss cracks (for tests/proofs). */
+  /** Number of intact barriers currently carrying visible cracks (for tests/proofs). */
   crackedCount() {
+    return new Set([...this.cracks.values()].map((c) => c.barrier)).size;
+  }
+
+  /** Number of cracks drawn now, on all the barriers (a barrier keeps one for each failed try). */
+  crackCount() {
     return this.cracks.size;
   }
 
@@ -275,34 +322,33 @@ export class RangeSlabsView {
     return { root, mat, flags, lastFold: 0 };
   }
 
-  /** Sync near-miss visual cracks/dents/loose bricks on intact barriers from SCENE.range.damage. */
+  /**
+   * The cracks of the barriers that stand, from SCENE.range.damage: the crack of this run's
+   * hardest hit, and the cracks that the barrier keeps from the failed tries before it
+   * (crackMarks). A barrier with no entry is whole.
+   */
   syncDamage(damageMap) {
     const dmg = damageMap && typeof damageMap === "object" ? damageMap : {};
     const wanted = new Set();
-    for (const [key, info] of Object.entries(dmg)) {
-      const share = Number(info?.share) || 0;
-      if (share < 0.45) continue;
-      const it = this.view.byKey?.get(key);
+    for (const [bkey, info] of Object.entries(dmg)) {
+      const it = this.view.byKey?.get(bkey);
       if (!it || it.kind !== "barrier" || it.broken || !it.group) continue;
-      wanted.add(key);
       const L = Math.max(0.5, Number(it.len) || 2.0);
-      const hitT = Number.isFinite(Number(info?.t))
-        ? Number(info.t)
-        : (Number(info?.hit_t) || 0) * L;
-      const side = Number(info?.side) || -1;
-      const cur = this.cracks.get(key);
-      if (cur && cur.parent === it.group && Math.abs(cur.share - share) < 0.04 && Math.abs(cur.hitT - hitT) < 0.04) {
-        continue;
+      for (const m of crackMarks(info, L)) {
+        const key = `${bkey}#${m.slot}`;
+        wanted.add(key);
+        const cur = this.cracks.get(key);
+        if (cur && cur.parent === it.group && Math.abs(cur.share - m.share) < 0.04 && Math.abs(cur.hitT - m.t) < 0.04) continue;
+        if (cur) {
+          cur.parent?.remove(cur.group);
+          disposeObj(cur.group);
+          this.cracks.delete(key);
+        }
+        const overlay = this._buildCrackOverlay(it, m.share, m.t, m.side);
+        this.view.look?.crack?.(overlay, it, m.share, m.t, m.side); // the look draws the crack
+        it.group.add(overlay);
+        this.cracks.set(key, { key, barrier: bkey, share: m.share, hitT: m.t, side: m.side, group: overlay, parent: it.group });
       }
-      if (cur) {
-        cur.parent?.remove(cur.group);
-        disposeObj(cur.group);
-        this.cracks.delete(key);
-      }
-      const overlay = this._buildCrackOverlay(it, share, hitT, side);
-      this.view.look?.crack?.(overlay, it, share, hitT, side); // the look draws the crack
-      it.group.add(overlay);
-      this.cracks.set(key, { key, share, hitT, side, group: overlay, parent: it.group });
     }
     for (const [key, cur] of this.cracks) {
       if (!wanted.has(key)) {

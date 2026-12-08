@@ -33,6 +33,7 @@ GLIDE_TIERS: tuple[dict[str, Any], ...] = (
     {"tier": 0, "name": "Bare", "S": 0.14, "AR": 3.2, "cd0": 0.055, "fairing": 0.38},
     {"tier": 1, "name": "Paper Wings", "S": 0.28, "AR": 5.0, "cd0": 0.042, "fairing": 0.62},
     {"tier": 2, "name": "Stunt Glider", "S": 0.42, "AR": 6.5, "cd0": 0.035, "fairing": 0.76},
+    {"tier": 3, "name": "Comet Wing", "S": 0.50, "AR": 8.5, "cd0": 0.028, "fairing": 0.86},
 )
 
 ALPHA_TRIM_DEG = 8.5  # cruise angle of attack above flight path (near peak L/D)
@@ -243,6 +244,8 @@ def compute_glide_steer(
 # Brick Viaduct (165 m) & Endless Open Field definitions
 # ---------------------------------------------------------------------------
 
+# The full kit (the kit of the flight proofs, tests/server/range_flight_proof.py). Since 2026-12-08
+# the long courses use the player's own kit (server/range_progress.py): this one is for the proofs.
 VIADUCT_DEFAULT_KIT: dict[str, int] = {
     "sling": 3,
     "cannon": 3,
@@ -352,14 +355,16 @@ LONG_COURSES: dict[str, dict[str, Any]] = {
         "size": [165.0, 26.0],
         "launch": [0.0, 5.0],
         "start_target": [58.5, 67.5, 0.0, 12.0],
-        "free_kit": True,
-        "no_pay": True,
+        "free_kit": False,
+        "no_pay": False,
         "endless": False,
         "course_map": True,
         "length_max": 24.0,
         "pad_speed_max": 12.0,
         "default_launcher": "cannon",
         "default_kit": dict(VIADUCT_DEFAULT_KIT),
+        # It opens when this many stages are cleared (all six: it is stage 7 of the track)
+        "opens_after": 6,
         "pieces": [
             seg("plank", (-1.6, 4.975), (0.6, 4.975), key="pier", mat="concrete", w=0.3, side=-1),
             seg("plank", (-0.5, 0.0), (-0.5, 4.95), key="pier_post", mat="concrete", w=0.8),
@@ -388,19 +393,25 @@ LONG_COURSES: dict[str, dict[str, Any]] = {
             {"kind": "dive_chevron", "x": 98.0},
         ],
         "board_every_m": 25.0,
-        "pay": {"rate": 0.0, "first": 0.0, "repeat": 0.0},
+        # The pay of a stage (server/range_progress.py run_pay): the wall is its goal ($, dv)
+        "pay": {"rate": 140.0, "first": 600.0, "repeat": 70.0},
+        # The least kit that clears it (tests/server/measure_field_kits.py, 2026-12-08: the Heavy
+        # Coil with Paper Wings clears; with no wings Boop hits the middle pier at 78 m)
+        "tests": {"kit": {"cannon": 2, "glide": 1, "helmet": 1, "kneepads": 1, "chestpad": 1}, "band": ["cannon", 28.0, "dive"]},
     },
     "field": {
         "key": "field",
         "name": "Open Field",
-        "goal_text": "No wall, no pay — chain fans, pads and ramps as far as you can fly.",
+        "goal_text": "No wall. Chain fans, pads and ramps as far as you can fly.",
         "mode": "field",
         "size": [2000.0, 32.0],
         "launch": [0.0, 5.0],
         "start_target": [39.0, 46.5, 0.0, 12.0],
-        "free_kit": True,
-        "no_pay": True,
+        "free_kit": False,
+        "no_pay": False,
         "endless": True,
+        # It opens when this many stages are cleared (stage 2 gives the Spring Cannon, the Field's launcher)
+        "opens_after": 2,
         "course_map": True,
         "length_max": 24.0,
         "pad_speed_max": FIELD_PAD_SPEED_MAX,
@@ -415,7 +426,17 @@ LONG_COURSES: dict[str, dict[str, Any]] = {
             for t in FIELD_TEMPLATES
         ],
         "board_every_m": 50.0,
-        "pay": {"rate": 0.0, "first": 0.0, "repeat": 0.0},
+        # The Field has no goal: a flight pays for what it measured (server/range_progress.py
+        # run_pay, $, dv). Each term pays a measure in bands [up to, $ for each unit]: the first
+        # metres pay most, so a new player's short hop pays, and a long chain does not flood the
+        # shop. ``hurt_share``: a flight that ends in a knock-out or a lost limb pays this share.
+        "pay": {
+            "terms": [
+                {"key": "distance", "measure": "distance_m", "bands": [[100.0, 0.28], [300.0, 0.15], [700.0, 0.12], [1.0e9, 0.08]]},
+                {"key": "air", "measure": "air_time_s", "bands": [[30.0, 0.50], [1.0e9, 0.25]]},
+            ],
+            "hurt_share": 0.5,
+        },
     },
 }
 

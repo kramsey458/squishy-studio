@@ -267,6 +267,7 @@ export const FLIGHT_TONES = Object.freeze({
   cushion: { shade: 0x116a60, base: 0x1fa896, lit: 0x86e0cc }, // a skip cushion: teal
   sail: { shade: 0x2a6a9a, base: 0x48a6de, lit: 0xa8dcf8 }, // the glide suit, second tier
   canvas: { shade: 0x9a8c6c, base: 0xe2d4ae, lit: 0xfbf2d6 }, // the glide suit, first tier
+  comet: { shade: 0x5b3fb0, base: 0x8b5cf6, lit: 0xd6c6fd }, // the glide suit, third tier (the Comet Wing)
 });
 
 /** The look of a level: a long course has its own place, a stage has the place of its number. */

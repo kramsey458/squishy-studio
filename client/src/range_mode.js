@@ -34,14 +34,16 @@
  */
 
 import { EVENT_TYPE, SNAP_FLAG } from "./protocol.js";
-import { mountMoneyPill, mountMotes, mountSideLog } from "./range_money.js";
+import { mountMoneyPill, mountSideLog, usualPay } from "./range_money.js";
+import { mountPayout, payoutPlan, payoutPoints } from "./range_payout.js";
 import { RangeView } from "./range_view.js";
 import { FlightTopBar } from "./range_flight_ui.js";
 import { RangeSound } from "./range_sound.js";
 import { RangeReplay } from "./range_replay.js";
 import { LookPan, PAN_TAB, createPanTabs, planEdges } from "./range_pan.js";
 import { createAimGauge } from "./range_gauge.js";
-import { createShop, SHOP, shopModel } from "./range_shop.js";
+import { createShop, shopModel } from "./range_shop.js";
+import { createGoals, goalsModel, medalArt, newMedals } from "./range_goals.js";
 import { RANGE_CSS, dressRangeUi } from "./range_look/ui.js";
 import {
   BoopTrack,
@@ -171,6 +173,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     phase: "off",
     level: 0,
     course: "",
+    coursesOpen: [], // the long courses that his clears opened (SCENE.range.courses_open)
     freeKit: false,
     glide: 0,
     fieldBestM: 0,
@@ -188,6 +191,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     wallet: null, // SCENE.range.wallet
     money: 0,
     paidFor: -1, // the run whose pay went to the pill
+    apex: null, // the top of the flight (world x, y): the airtime pay leaves it
+    usualPay: 0, // the usual pay of a run, in cents (a larger pay sends more motes)
+    medalsFor: -1, // the run whose new medals had their cue
+    cardGoalsKey: "", // what the card's goal part shows (it draws again only on a change)
     restoreChecked: false,
     preset: 1,
     rigX: 0,
@@ -310,12 +317,19 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const payAmt = el("b", "", "");
   const payWallet = el("span", "", "");
   cardPay.append(payAmt, payWallet);
+  // The goal ladders on the card: the new medals of the run, and one line for the nearest next medal
+  const cardMedals = el("div", "rg-card-medals");
+  cardMedals.id = "range-card-medals";
+  cardMedals.hidden = true;
+  const cardGoal = el("div", "rg-card-goal");
+  cardGoal.id = "range-card-goal";
+  cardGoal.hidden = true;
   const cardBuys = el("div", "rg-buys");
   const cardActions = el("div", "rg-actions");
   const againBtn = btn("", "rg-btn", "btn-range-again");
   const nextBtn = btn("", "rg-btn", "btn-range-next");
   cardActions.append(againBtn, nextBtn);
-  card.append(cardLine, cardPay, cardActions);
+  card.append(cardLine, cardPay, cardMedals, cardGoal, cardActions);
 
   const fade = el("canvas", "rg-fade");
   fade.hidden = true;
@@ -358,37 +372,23 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   cardActions.before(shop.offer);
   document.body.append(shop.el);
   shop.button.addEventListener("click", () => (drawer.hidden = true));
+  // The goal ladders (range_goals.js): the Goals control in the bar, the medals in the Stages list, the page
+  const goals = createGoals(document);
+  shop.button.after(goals.button);
+  document.body.append(goals.el);
+  goals.button.addEventListener("click", () => {
+    drawer.hidden = true;
+    if (shop.isOpen) shop.close();
+  });
+  goals.strip.addEventListener("click", () => (drawer.hidden = true));
+  shop.button.addEventListener("click", () => goals.isOpen && goals.close());
 
-  /** Flight-gear rows for the shop (SHOP.flight synced with HELLO.range glide_tiers & sling_long). */
-  function flightShopRows() {
-    const gt = Array.isArray(s.hello?.glide_tiers) ? s.hello.glide_tiers : null;
-    const sl = s.hello?.sling_long || null;
-    return SHOP.flight.map((row) => {
-      if (row.key === "glide" && gt && gt.length) {
-        return {
-          ...row,
-          tiers: row.tiers.map((t, i) => ({ ...t, name: gt[i]?.name || t.name })),
-        };
-      }
-      if (row.key === "sling_long" && sl) {
-        const mps = Number(sl.mps) || 32.6;
-        const st = Number(sl.stroke_m) || 1.02;
-        return {
-          ...row,
-          tiers: row.tiers.map((t, i) =>
-            i === 1 ? { ...t, value: mps, line: `${Math.round(mps)} m/s at a full pull over a ${st.toFixed(2)} m draw stroke.` } : t
-          ),
-        };
-      }
-      return row;
-    });
-  }
-
-  // The money: the pill in the strip, motes from Boop to it, the log under it (client/src/range_money.js)
+  // The money: the pill in the strip, the payout's motes to it (client/src/range_payout.js), the log
+  // under it (client/src/range_money.js)
   const pill = mountMoneyPill(strip);
   pill.el.id = "range-money";
   pill.set(0);
-  const motes = mountMotes({ target: () => pill.el, onLand: (big) => landPay(big) });
+  const payout = mountPayout({ target: () => pill.el, onCents: (cents, last, skipped) => landCents(cents, last, skipped) });
   // The log sits in the top band (the bar's free middle, left of the sound and the settings): its
   // newest line only, so no text hangs over the play space
   const sideLog = mountSideLog(document.body, {
@@ -423,14 +423,29 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     pill,
     replay: () => startReplay(),
   });
-  let pillPending = false;
-  function landPay(big) {
-    if (pillPending) {
+  let pillPending = false; // a payout flies: the pill shows less than the wallet
+  let pillShown = 0; // the cents that the pill shows while a payout flies
+  let payBig = false; // the payout has a first-clear prize: the pill's last pulse is large
+  /** The cents of one mote land in the pill. The last mote, or a skip, shows the wallet's money. */
+  function landCents(cents, last, skipped) {
+    if (!pillPending) return;
+    pillShown = Math.min(s.money, pillShown + cents);
+    if (last) {
       pillPending = false;
-      pill.set(s.money);
+      pill.set(s.money, skipped); // a skip counts nothing: the money shows at once
+      pill.pulse(payBig);
+    } else {
+      pill.set(pillShown);
+      if (!pill.el.classList.contains("rm-pulse")) pill.pulse(false);
     }
-    pill.pulse(big);
   }
+  // A click or a key ends the payout at once. It takes nothing from the click or the key: R and
+  // Space act in the same press. A held key (Space, from the flight) does not count.
+  const skipPayout = (ev) => {
+    if (pillPending && !ev.repeat) payout.skip();
+  };
+  window.addEventListener("keydown", skipPayout, { capture: true, passive: true });
+  window.addEventListener("pointerdown", skipPayout, { capture: true, passive: true });
 
   function send(payload) {
     return connection.sendCommand(payload).catch(() => {});
@@ -490,13 +505,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   /** Each gear row's tier, from the server (SCENE.range.kit.tiers: one home for the tier values). */
   function gearLevels() {
     const t = s.kit?.tiers || {};
-    const tier = (v) => Math.max(0, Math.min(2, Math.round(Number(v) || 0)));
+    const tier = (v) => Math.max(0, Math.min(3, Math.round(Number(v) || 0)));
     return { helmet: tier(t.helmet), kneepads: tier(t.kneepads), chestpad: tier(t.chestpad) };
   }
-  /** Each launcher's tier marks (0 to 2) from the server's tiers (the cannon's first tier is its level 1). */
+  /** Each launcher's tier marks (0 to 3) from the server's tiers (the cannon's first tier is its level 1). */
   function launcherLevels() {
     const t = s.kit?.tiers || {};
-    const marks = (v) => Math.max(0, Math.min(2, Math.round(Number(v) || 0)));
+    const marks = (v) => Math.max(0, Math.min(3, Math.round(Number(v) || 0)));
     const slingLv = Math.max(0, Math.min(3, Math.round(Number(s.kit?.sling_level ?? t.sling) || 0)));
     return { sling: slingLv, cannon: marks((Number(t.cannon) || 0) - 1) };
   }
@@ -812,7 +827,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       s.wallet = r.wallet;
       const before = s.money;
       s.money = Number(r.wallet.money_cents) || 0;
-      if (s.money < before || !pillPending) pill.set(s.money);
+      if (s.money < before && pillPending) payout.skip(); // a buy while the motes fly
+      if (!pillPending) pill.set(s.money);
       writeSave({ wallet: r.wallet.save, best: r.best || {}, best_goal: r.best_goal || {}, field_best_m: s.fieldBestM });
     } else if (s.fieldBestM > prevBest && s.wallet) {
       writeSave({ wallet: s.wallet.save, best: r.best || {}, best_goal: r.best_goal || {}, field_best_m: s.fieldBestM });
@@ -823,6 +839,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.phase = r.phase || "off";
     s.level = Number.isInteger(r.level) ? r.level : 0;
     s.course = typeof r.course === "string" ? r.course : "";
+    s.coursesOpen = Array.isArray(r.courses_open) ? r.courses_open : [];
     s.freeKit = Boolean(r.free_kit);
     s.glide = Number.isFinite(Number(r.glide)) ? Number(r.glide) : 0;
     s.levelsOpen = Number(r.levels_open) || 1;
@@ -948,6 +965,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       view.setLauncherTiers(launcherLevels());
     }
     if (s.phase === "flight" && prevPhase !== "flight") {
+      s.apex = null;
       replay.beginRun();
       look.reset();
       view.setGhost(null);
@@ -969,6 +987,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     // A barrier breaks once, from the SCENE or the hit event, whichever comes first
     // Not in a replay: the clip sets the barriers then (the live state broke a barrier again, before its hit)
     if (!replay.active) {
+      view.setNeeds(s.damage); // a barrier that keeps damage needs less: the bars read it
       for (const it of view.setGoals(stageBest(), s.broken, s.met, s.vel)) sound.breakBarrier(it.mat);
       view.setDamage(s.damage);
     }
@@ -990,6 +1009,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (r.last_run.result === "clear") sound.clear();
       flightUi.onRunEnd(r.last_run.result);
       payRun(r.last_run);
+      // The new medals of the run: the Goals control shows a dot, and one short cue sounds
+      const got = newMedals(r.last_run.pay);
+      if (got.length && r.last_run.id !== s.medalsFor) {
+        s.medalsFor = r.last_run.id;
+        goals.update(goalsModel(s.wallet?.goals), got.map((m) => m.track));
+        sound.medal(r.last_run.result === "clear" ? 0.4 : 0);
+      }
       for (const cb of runEndListeners) {
         try {
           cb(JSON.parse(JSON.stringify(r.last_run)));
@@ -1084,20 +1110,63 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   };
 
   // ---- The pay -----------------------------------------------------------------
-  /** A run's pay flows from Boop to the pill as motes; the log at the side gets a line. */
-  function payRun(run) {
+  /**
+   * A run's pay flows to the pill as motes from the places that earned it: the goal, the place of
+   * the hit, the top of the flight and the landing place (range_payout.js). The log gets its lines.
+   * `again` plays the motion one more time for a picture: no log line, and the money does not change.
+   */
+  function payRun(run, again = false) {
     const pay = run?.pay;
-    if (!pay || run.id === s.paidFor) return;
+    if (!pay || (!again && run.id === s.paidFor)) return;
     s.paidFor = run.id;
     const cents = Number(pay.total_cents) || 0;
     if (cents <= 0) return;
+    payout.skip(); // a payout that still flies lands first
     const first = (pay.lines || []).some((x) => x.kind === "first");
-    sideLog.add({ cents, word: payWord((pay.lines || [])[0]), tag: `Stage ${Number(run.level_index) + 1}` });
-    const from = screenOf(s.com[0], s.com[1]);
+    const plan = payoutPlan(pay.lines, s.usualPay);
+    if (!again) {
+      const tag = s.course ? levelRow()?.name || "" : `Stage ${Number(run.level_index) + 1}`;
+      // The log: the run's own pay, then each new medal (a medal pays one time)
+      const medals = newMedals(pay);
+      const own = cents - medals.reduce((a, m) => a + m.cents, 0);
+      sideLog.add({ cents: own, word: payWord((pay.lines || []).find((x) => x.kind !== "medal")), tag });
+      for (const m of medals) sideLog.add({ cents: m.cents, word: payWord({ kind: "medal", text: m.text }) });
+      if (!first) s.usualPay = usualPay(s.usualPay, own);
+    }
+    const dc = drawnCom();
+    const points = payoutPoints(
+      {
+        apex: s.apex ? screenOf(s.apex[0], s.apex[1]) : null,
+        hit: s.lastHitAt ? screenOf(s.lastHitAt[0], s.lastHitAt[1]) : null,
+        goal: goalPlace(run),
+        landing: screenOf(dc[0], dc[1]),
+      },
+      window.innerWidth,
+      window.innerHeight
+    );
+    // The pill counts up as the motes land (or now, when no mote flies)
     pillPending = true;
-    // The pill counts up as the first mote lands (or now, when there is no mote)
-    pill.set(Math.max(0, s.money - cents));
-    if (!motes.send(from, cents, first)) landPay(first);
+    payBig = first;
+    pillShown = Math.max(0, s.money - cents);
+    pill.set(pillShown);
+    if (!payout.start(plan, points)) landCents(cents, true, false);
+  }
+
+  /** The page point of the goal that paid: the last goal that he met, or else the goal that he hit hardest. */
+  function goalPlace(run) {
+    const rows = Array.isArray(run?.goals) ? run.goals : [];
+    const share = (g) => (Number(g.force_n) || 0) / Math.max(1, Number(g.need_n) || 0);
+    let pick = null;
+    for (const g of rows) {
+      if (g.met) pick = g;
+    }
+    if (!pick) {
+      for (const g of rows) {
+        if (share(g) > 0 && (!pick || share(g) > share(pick))) pick = g;
+      }
+    }
+    const at = pick ? view.byKey.get(pick.key)?.group?.position : null;
+    return at ? screenOf(at.x, at.y) : null;
   }
 
   // ---- The card ----------------------------------------------------------------
@@ -1167,35 +1236,30 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (card.hidden) return;
     const m = cardNow();
     card.dataset.tone = m.tone;
-    if (s.freeKit) {
-      // One truth: the run's distance is where he came to rest, and a hurt run sets no best
+    // A long course: its own line. One truth: the run's distance is where he came to rest, and a
+    // hurt run sets no best
+    let courseLine = null;
+    if (s.course) {
       const dist = Math.round(Number(s.lastRun?.measures?.distance_m) || 0);
       const hurt = m.tone === "ko" || m.tone === "pop";
       const best = Math.round(hurt ? s.fieldBestM || 0 : Math.max(dist, s.fieldBestM || 0));
-      if (s.lastRun?.result === "field") {
-        cardLine.textContent = `Flew ${dist} m! Best: ${best} m.`;
-      } else if (s.course === "field" && (m.tone === "ko" || m.tone === "pop")) {
-        cardLine.textContent = `${m.line} (${dist} m · Best ${best} m)`;
-      } else if (m.tone === "clear") {
-        cardLine.textContent = "Cleared! Boop broke the Brick Viaduct and stayed whole.";
-      } else {
-        cardLine.textContent = m.line;
-      }
-      cardPay.hidden = true;
-      cardBuys.hidden = true;
-      shop.offer.hidden = true;
-      againBtn.textContent = "";
-      againBtn.append("Again", el("kbd", "", "R"));
-      againBtn.className = "rg-btn primary";
-      nextBtn.hidden = true;
-      return;
+      if (s.lastRun?.result === "field") courseLine = `Flew ${dist} m! Best: ${best} m.`;
+      else if (s.course === "field" && hurt) courseLine = `${m.line} (${dist} m · Best ${best} m)`;
+      else if (m.tone === "clear") courseLine = `Cleared! Boop broke the ${levelRow()?.name || "wall"} and stayed whole.`;
     }
     cardPay.hidden = false;
     cardBuys.hidden = false;
     shop.offer.hidden = false;
-    cardLine.textContent = m.line;
+    // The clear that opens a long course names it (its row is new in the Stages list)
+    const opened =
+      m.tone === "clear" && !s.course
+        ? (s.wallet?.courses || []).find((c) => c.open && Number(s.wallet?.last?.walls_before) + 1 === Number(c.opens_after))
+        : null;
+    const news = opened && opened.key !== longOffer(m)?.key ? ` New in Stages: the ${opened.name}.` : "";
+    cardLine.textContent = (courseLine ?? m.line) + news;
     payAmt.textContent = `+${dollars(m.payCents)}`;
     payWallet.textContent = `wallet ${dollars(s.money)}`;
+    renderCardGoals();
     const keys = cardKeys(m.primary, s.lookAway);
     againBtn.textContent = "";
     againBtn.append("Again", el("kbd", "", keys.again));
@@ -1206,6 +1270,28 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     nextBtn.textContent = "";
     nextBtn.append(long ? long.name : "Next stage", el("kbd", "", keys.next));
     nextBtn.className = `rg-btn${m.primary === "next" ? " primary" : ""}`;
+  }
+
+  /** The card's goal part: the new medals of its run, and one line that names the nearest next medal. */
+  function renderCardGoals() {
+    const got = newMedals(s.lastRun?.pay);
+    const near = goalsModel(s.wallet?.goals).nearest;
+    const key = JSON.stringify([s.lastRun?.id, got.map((x) => [x.track, x.tier]), near?.text || ""]);
+    if (key === s.cardGoalsKey) return;
+    s.cardGoalsKey = key;
+    cardMedals.textContent = "";
+    for (const x of got) {
+      const row = el("div", "rg-card-medal");
+      row.dataset.track = x.track;
+      row.dataset.tier = String(x.tier);
+      const art = el("span", "art");
+      art.innerHTML = medalArt(["bronze", "silver", "gold", "platinum"][x.tier - 1] || "bronze", x.track);
+      row.append(art, el("b", "", x.text), el("span", "pay", `+${dollars(x.cents)}`));
+      cardMedals.appendChild(row);
+    }
+    cardMedals.hidden = got.length === 0;
+    cardGoal.textContent = near ? near.text : "";
+    cardGoal.hidden = !near;
   }
 
   function startReplay() {
@@ -1256,7 +1342,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   /** After the last stage is cleared the card offers the first long stage (playtest of 2026-12-08). */
   function longOffer(m) {
     const c = (Array.isArray(s.hello?.courses) ? s.hello.courses : [])[0];
-    return c && !s.freeKit && !m.next && m.tone === "clear" && s.level + 1 >= levelCount() ? c : null;
+    const open = c && s.coursesOpen.includes(c.key);
+    return open && !s.course && !m.next && m.tone === "clear" && s.level + 1 >= levelCount() ? c : null;
   }
   function next() {
     const long = longOffer(cardNow());
@@ -1278,9 +1365,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     band.hidden = !s.on;
     pill.el.hidden = s.freeKit;
     sideLog.show(s.on && !s.freeKit);
-    const courses = Array.isArray(s.hello?.courses) ? s.hello.courses : [];
-    const hasField = courses.some((c) => c.key === "field");
-    fieldBtn.hidden = !hasField;
+    // The Field's control comes with the clear that opens it (a locked control would only confuse).
+    // The look shows it in the Stages list (range_look/ui_css.js: the bar does not name a course twice)
+    fieldBtn.hidden = !s.coursesOpen.includes("field");
     fieldBtn.classList.toggle("on", s.course === "field");
     const row = levelRow();
     if (row) {
@@ -1304,10 +1391,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     cannonBtn.disabled = !s.launchers.includes("cannon");
     matGroup.hidden = s.freeKit ? s.phase !== "room" : !(s.level + 1 >= matFrom);
     matBtns.forEach((b, i) => b.classList.toggle("on", s.preset === i));
-    stagesBtn.hidden = s.levelsOpen <= 1 && courses.length === 0;
+    stagesBtn.hidden = s.levelsOpen <= 1 && s.coursesOpen.length === 0;
     shop.button.hidden = !(s.on && (s.phase === "room" || s.phase === "tally"));
     if (shop.button.hidden && shop.isOpen) shop.close();
+    goals.button.hidden = shop.button.hidden;
+    if (goals.button.hidden && goals.isOpen) goals.close();
     if (s.wallet) {
+      goals.update(goalsModel(s.wallet.goals));
       shop.update(
         shopModel({
           wallet: s.wallet,
@@ -1318,7 +1408,6 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
           freeKit: s.freeKit,
           kit: s.kit,
           glide: s.glide,
-          flight: flightShopRows(),
         })
       );
     }
@@ -1368,7 +1457,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       });
       drawer.appendChild(b);
     }
-    const courses = Array.isArray(s.hello?.courses) ? s.hello.courses : [];
+    const courses = (Array.isArray(s.hello?.courses) ? s.hello.courses : []).filter((c) => s.coursesOpen.includes(c.key));
     if (courses.length) {
       drawer.appendChild(el("div", "rg-drawer-sep"));
       for (const c of courses) {
@@ -1381,17 +1470,22 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         drawer.appendChild(b);
       }
     }
+    // The medals: the top medal of each goal ladder. A press opens the Goals page
+    drawer.appendChild(el("div", "rg-drawer-sep"));
+    drawer.appendChild(goals.strip);
   }
 
   enterBtn.addEventListener("click", () => send({ cmd: "range", on: true }));
   backBtn.addEventListener("click", () => send({ cmd: "range", on: false }));
   stagesBtn.addEventListener("click", () => {
     if (shop.isOpen) shop.close();
+    if (goals.isOpen) goals.close();
     drawer.hidden = !drawer.hidden;
     if (!drawer.hidden) renderDrawer();
   });
   fieldBtn.addEventListener("click", () => {
     if (shop.isOpen) shop.close();
+    if (goals.isOpen) goals.close();
     drawer.hidden = true;
     if (s.course !== "field") send({ cmd: "range_level", course: "field" });
   });
@@ -1780,6 +1874,15 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         }
         return;
       }
+      if (goals.isOpen) {
+        // The Goals page has the keys, as the shop: Escape closes it
+        ev.stopPropagation();
+        if (code === "Escape") {
+          ev.preventDefault();
+          goals.close();
+        }
+        return;
+      }
       const pan = Boolean(PAN_KEYS[code]) && (s.phase === "room" || s.phase === "tally") && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
       const mine = pan || ["Space", "Enter", "KeyR", "KeyV", "Tab", "Digit1", "Digit2", "Escape"].includes(code);
       if (!mine) return;
@@ -1894,6 +1997,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       s.vel[2] += (vz - s.vel[2]) * a;
     }
     s.com = [x, y, z];
+    // The top of the flight, for the payout
+    if (s.phase === "flight" && !replay.active && (!s.apex || y > s.apex[1])) s.apex = [x, y];
   }
 
   function update(nowMs) {
@@ -2162,6 +2267,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         phase: s.phase,
         level: s.level,
         course: s.course,
+        coursesOpen: s.coursesOpen.slice(),
         freeKit: s.freeKit,
         glide: s.glide,
         fieldBestM: s.fieldBestM,
@@ -2195,11 +2301,25 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         },
         card: card.hidden
           ? null
-          : { line: cardLine.textContent, pay: payAmt.textContent, offer: shop.offer.textContent, next: !nextBtn.hidden },
+          : {
+              line: cardLine.textContent,
+              pay: payAmt.textContent,
+              offer: shop.offer.textContent,
+              next: !nextBtn.hidden,
+              medals: [...cardMedals.children].map((d) => ({ track: d.dataset.track, tier: Number(d.dataset.tier), text: d.textContent })),
+              goal: cardGoal.hidden ? "" : cardGoal.textContent,
+            },
+        goals: {
+          open: goals.isOpen,
+          button: !goals.button.hidden,
+          fresh: goals.fresh,
+          model: goals.model ? JSON.parse(JSON.stringify(goals.model)) : null,
+        },
         shop: { open: shop.isOpen, button: !shop.button.hidden, model: shop.model ? JSON.parse(JSON.stringify(shop.model)) : null },
         lastRun: s.lastRun ? JSON.parse(JSON.stringify(s.lastRun)) : null,
         money: s.money,
         pill: pill.el.textContent,
+        payout: { ...payout.state(), pending: pillPending, apex: s.apex ? s.apex.slice() : null },
         debris: view.debrisLive(),
         lightDebris: view.debrisLightLive(),
         dustPuffs: view.look?.fx?.puffs ? view.look.fx.puffs.filter((p) => p.sp.visible).length : 0,
@@ -2207,6 +2327,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         slabs: view.slabs ? view.slabs.liveCount() : 0,
         slabHitBoop: view.slabs ? view.slabs.hasBoopHit() : false,
         cracks: view.slabs ? view.slabs.crackedCount() : 0,
+        crackMarks: view.slabs ? view.slabs.crackCount() : 0,
         damage: { ...s.damage },
         replay: { ...replay.getState(), breakSounds: s.replayBreakSounds || 0 },
         breaks: view.breaks || 0,
@@ -2230,6 +2351,12 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         restH: s.restH || 0,
         overrideOn: s.overrideOn,
       };
+    },
+    /** Test hook (the pictures): play the payout of the last run again. The money and the log do not change. */
+    showPayout() {
+      if (!s.lastRun?.pay) return 0;
+      payRun(s.lastRun, true);
+      return payout.state().last?.motes || 0;
     },
     /** Test hook (the seat proof): the launcher's drawn pouch, fork tips and plate on the screen (CSS px). */
     launcherScreen() {

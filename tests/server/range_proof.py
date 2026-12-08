@@ -40,9 +40,9 @@ Three parts (all by default):
   TIME_MIN to TIME_MAX minutes at a person's run time, HUMAN_RUN_S once the owner's play measures
   it, until then the design value DESIGN_RUN_S of 27 s (so 16 to 22 runs). The script's own clock
   is printed as a record only: it reads nothing and learns the angle at once. Both pay rules: the next
-  buy is never more than 3 runs away (the design's stuck-player check, 04-big-dawg-round2.md
-  section 2: on each stage that needs a buy the player does not own on arrival, the buy is at
-  most 3 failed runs at 75 percent of the goal away from the wallet of arrival); and a failed try
+  buy is never more than BUY_GAP_MAX runs away (the stuck-player check: on each stage that needs
+  a buy the player does not own on arrival, each buy is at most BUY_GAP_MAX failed runs at 75
+  percent of the goal away, cheapest first, from the wallet of arrival); and a failed try
   on the newest stage always pays more than a repeat of an old one. The runs from one buy to the
   next are measured and printed too.
 
@@ -106,6 +106,9 @@ START_DEG = 30.0  # the first try on a stage, with either launcher
 LEARN = 0.5
 SNAP_DEG = 3.0
 RUNS_MAX = 120
+# No item needs more than this many runs of saving (the progression brief of 2026-12-08; before: 3).
+# The simulated player of tests/server/test_range_economy.py proves it for the whole kit.
+BUY_GAP_MAX = 5
 
 
 # ---------------------------------------------------------------------------
@@ -364,7 +367,7 @@ def play(out: dict[str, Any], quiet: bool = False, persona: str = "steady") -> b
             t_run += BUY_S
         if bought:
             gap = len(rows) + 1 - last_buy_run
-            if gap > 3:
+            if gap > BUY_GAP_MAX:
                 far_buys.append(f"runs {last_buy_run + 1}-{len(rows) + 1}: {gap} runs to the buy of {bought[0]}")
             last_buy_run = len(rows) + 1
         clock += t_run
@@ -464,13 +467,13 @@ def play(out: dict[str, Any], quiet: bool = False, persona: str = "steady") -> b
         f"({'measured' if HUMAN_RUN_S is not None else 'a design value; no person measured yet'}) "
         f"{played['minutes_at_human_run']:.2f} min ({'ok' if time_ok else 'OUT OF'} {TIME_MIN:g} to {TIME_MAX:g}); "
         f"script time {played['minutes']:.2f} min (a record) | runs by stage {stage_runs} | "
-        f"buy gaps: {'ok' if not far_buys else 'OVER 3'} | stuck-player check: {'ok' if not stuck_bad else 'FAIL'} | old-stage rule: "
+        f"buy gaps: {'ok' if not far_buys else f'OVER {BUY_GAP_MAX}'} | stuck-player check: {'ok' if not stuck_bad else 'FAIL'} | old-stage rule: "
         f"{'ok' if all(x['ok'] for x in table) else 'FAIL'}",
         flush=True,
     )
     for x in stuck:
         print(f"    stuck check {x['stage']}: wallet ${x['wallet']:g}, needs {x['needs'] or 'nothing'} "
-              f"(${x['price']:g}): {x['fails']} fails at {STUCK_SHARE:.0%} {'ok' if x['ok'] else 'OVER 3'}")
+              f"(${x['price']:g}): {x['fails']} fails at {STUCK_SHARE:.0%} {'ok' if x['ok'] else f'OVER {BUY_GAP_MAX}'}")
     for f in far_buys:
         print("    gap between buys: " + f)
     if eco.walls >= rl.level_count() and len(rows) - last_buy_run > 3:
@@ -546,21 +549,27 @@ def prove_full(out: dict[str, Any]) -> bool:
 
 def _stuck_check(eco: Any, row: dict[str, Any]) -> dict[str, Any]:
     """On arrival at a stage: the buys of the stage's kit that the player does not own yet, and how
-    many failed runs at STUCK_SHARE of the goal pay for them from the wallet of arrival."""
+    many failed runs at STUCK_SHARE of the goal each one takes, cheapest first, from the wallet of
+    arrival. The rule since 2026-12-08: no item takes more than BUY_GAP_MAX runs of saving (before:
+    all the buys of the stage in 3 runs). ``fails`` is the longest saving of one item."""
     wallet = eco.cents / 100.0
-    need = []
-    price = 0.0
+    buys = []
     for key, lv in row["tests"]["kit"].items():
         have = eco.progress.level(key)
         for k in range(have, int(lv)):
             pr = rp.kit_price(key, k)
             if pr is None:
                 continue
-            need.append(f"{rp.KIT[key]['name']} {k + 1}")
-            price += pr
-    fail_pay = round(float(row["pay"]["rate"]) * STUCK_SHARE)
-    fails = 0 if price <= wallet else int(math.ceil((price - wallet) / max(1.0, fail_pay)))
-    return {"stage": row["key"], "wallet": wallet, "needs": ", ".join(need), "price": price, "fails": fails, "ok": fails <= 3}
+            buys.append((float(pr), f"{rp.KIT[key]['name']} {k + 1}"))
+    fail_pay = max(1.0, round(float(row["pay"]["rate"]) * STUCK_SHARE))
+    money = wallet
+    worst = 0
+    for pr, _name in sorted(buys):
+        fails = 0 if pr <= money else int(math.ceil((pr - money) / fail_pay))
+        worst = max(worst, fails)
+        money += fails * fail_pay - pr
+    return {"stage": row["key"], "wallet": wallet, "needs": ", ".join(n for _p, n in buys), "price": sum(p for p, _n in buys),
+            "fails": worst, "ok": worst <= BUY_GAP_MAX}
 
 
 def main() -> int:

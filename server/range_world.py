@@ -434,7 +434,9 @@ class RangeWorld:
         self.level_idx = 0
         self.course = ""  # "" for short stages 1..6; "viaduct" or "field" for long courses
         self.free_kit = False
-        self.glide_tier = 0
+        self.glide_tier = 0  # the wings that act now (server/range_flight.py GLIDE_TIERS)
+        self._glide_hook: int | None = None  # the test hook range_kit glide: it wins over the kit
+        self.test_open = False  # the test hook range_kit open: each long course is open
         self.field_best_m = 0.0
         self._field_sec = -999
         self._wing_w: np.ndarray | None = None
@@ -450,6 +452,9 @@ class RangeWorld:
         self._t_sub = 0.0  # time of the substeps (the barriers' window)
         self._vcom_prev = np.zeros(3, dtype=np.float64)
         self._record: dict[str, Any] | None = None  # the record of the last run (take_run_record)
+        # Barriers keep their damage between the tries of a stage (server/range_hit.py). False: each
+        # try starts whole (the test hook range_kit carry: the stage proofs measure the whole window)
+        self.carry_on = True
         self._void_reset = False
         self._mass_kg = 5.76  # Boop's mass; set from the asset
         self._w_com: np.ndarray | None = None
@@ -667,8 +672,15 @@ class RangeWorld:
         ):
             self.pieces.reset()
             self.slabs.reset()
+            self._apply_damage()
             return
         self._build_level()
+
+    def _apply_damage(self) -> None:
+        """The barriers of this stage take the damage that the player's progress keeps for them."""
+        keep = self.carry_on and self.on and not self.level_row().get("endless")
+        self.pieces.set_damage(self.wallet.progress.damage_of(self.level_row()["key"]) if keep else None)
+        self.scene_dirty = True
 
     def _build_level(self) -> None:
         """The rig of the stage, fresh (a broken barrier stands again)."""
@@ -692,6 +704,7 @@ class RangeWorld:
                 )
             else:
                 self.pieces.build(row.get("pieces", []), ox, oy, row.get("size", [20.0, 6.0]))
+            self._apply_damage()
         else:
             self.pieces = RangeRig()  # no rig while the Range is off: the room keeps its own kinds only
         self._built_level_key = self._level_build_key()
@@ -782,13 +795,28 @@ class RangeWorld:
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
                 if k.endswith("_mps"):
                     self.kit[k] = max(0.0, min(BODY_SPEED_MAX_MPS, float(v)))
+                elif k == "range_glide":
+                    self.kit[k] = float(max(0, min(len(rf.GLIDE_TIERS) - 1, round(float(v)))))
                 elif k == "range_open":
                     self.kit[k] = max(1.0, min(float(rl.level_count()), float(v)))
                 else:
                     self.kit[k] = max(1.0, min(10.0, float(v)))
         if self.launcher not in self.launchers():
             self.launcher = "sling"
+        self._sync_glide()
         self.scene_dirty = True
+
+    def _sync_glide(self) -> None:
+        """The wings that act now: the kit's Glide Suit on a long course, none on the six short
+        stages (their windows were measured with no wings). The test hook wins."""
+        if self._glide_hook is not None:
+            self.glide_tier = int(self._glide_hook)
+        else:
+            self.glide_tier = int(self.kit.get("range_glide", 0.0)) if self.course else 0
+
+    def course_open(self, key: str) -> bool:
+        """A long course that the player can enter (his clears, or the test hook)."""
+        return key in rf.LONG_COURSES and (self.test_open or self.wallet.progress.course_open(key))
 
     def surface_params(self, restitution: float, friction: float, com_x: float) -> tuple[float, float]:
         """Restitution and friction of the room planes (the track's floor is the room's own floor)."""
@@ -2052,6 +2080,7 @@ class RangeWorld:
             )
         share = 1.0 if run.goal_met else self.goal_share()
         pi = rl.PARTS.index(part) if part else -1
+        gave = [rl.PARTS[i] for i in run.gave]
         self.last_run = {
             "id": run.run_id,
             "end": why,
@@ -2065,7 +2094,7 @@ class RangeWorld:
             "piece": piece,
             "share": round(share, 4),
             "part_share": round(float(run.gave_share.get(pi, 0.0)), 3) if part else 0.0,
-            "gave": [rl.PARTS[i] for i in run.gave],
+            "gave": gave,
             "goals": goals,
             "crush": {p: round(float(run.crush[i]), 2) for i, p in enumerate(rl.PARTS)},
             "crush_share": {p: round(float(run.crush_share[i]), 3) for i, p in enumerate(rl.PARTS)},
@@ -2086,15 +2115,19 @@ class RangeWorld:
             "result": result,
             "part": part,
             "share": share,
+            "gave": gave,  # the goal ladders read it (server/range_goals.py): a hurt run sets no force record
             "measures": meas,
             "goals": goals,
             "point": [float(com[0]), float(com[1]), float(com[2])],
         }
+        if self.carry_on and not row.get("endless"):
+            # The barriers keep the cracks of a failed run. A clear makes the stage whole again
+            self.wallet.progress.note_damage(row["key"], self.pieces.tries_json(result == "clear"), result == "clear")
+        # The Field's best is a whole flight's, set when it ends: a knocked-out or torn Boop sets
+        # none (2026-12-08: a best that rose in the flight kept the distance at the break)
+        if row.get("endless") and not run.gave:
+            self.field_best_m = max(self.field_best_m, float(meas["distance_m"]))
         if row.get("no_pay"):
-            # The Field's best is a whole flight's, set when it ends: a knocked-out or torn Boop sets
-            # none (2026-12-08: a best that rose in the flight kept the distance at the break)
-            if row.get("endless") and not run.gave:
-                self.field_best_m = max(self.field_best_m, float(meas["distance_m"]))
             self.last_run["pay"] = None
         else:
             # The wallet pays the run (docs/RANGE.md section 7); a cleared stage opens the next and its kit
@@ -2149,6 +2182,7 @@ class RangeWorld:
                 "launch": list(crow.get("launch", [0.0, 0.0])),
                 "free_kit": bool(crow.get("free_kit")),
                 "no_pay": bool(crow.get("no_pay")),
+                "opens_after": int(crow.get("opens_after", 0)),
                 "endless": bool(crow.get("endless")),
                 "course_map": bool(crow.get("course_map")),
                 "board_every_m": float(crow.get("board_every_m", 25.0)),
@@ -2236,6 +2270,7 @@ class RangeWorld:
             "runs": self.runs_done,
             "level": int(self.level_idx),
             "course": self.course,
+            "courses_open": [k for k in rf.COURSE_ORDER if self.course_open(k)],
             "free_kit": bool(self.free_kit),
             "glide": int(self.glide_tier),
             "field_best_m": round(self.field_best_m, 2),
@@ -2623,7 +2658,7 @@ class RangeWorld:
                 if self.free_kit:
                     self.course = ""
                     self.free_kit = False
-                    self.glide_tier = 0
+                    self._glide_hook = None
                     self.kit_levels.clear()
                     self.sync_kit()
                 return True, None, {"on": False}, True
@@ -2637,10 +2672,8 @@ class RangeWorld:
                     continue
                 if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(float(v)):
                     return False, "range", {}, False
-                if k == "sling" and round(float(v)) >= 3:
-                    self.kit_levels[k] = 3
-                    self.kit[rp.KIT[k]["boost"]] = rf.SLING_LONG_MPS
-                    continue
+                if k == "glide":
+                    continue  # below: the hook's wings
                 lv = int(max(0, min(rp.kit_top(k), round(float(v)))))
                 self.kit_levels[k] = lv
                 self.kit[rp.KIT[k]["boost"]] = rp.kit_value(k, lv)
@@ -2648,10 +2681,16 @@ class RangeWorld:
             if gl is not None:
                 if not isinstance(gl, (int, float)) or isinstance(gl, bool) or not math.isfinite(float(gl)):
                     return False, "range", {}, False
-                self.glide_tier = int(max(0, min(len(rf.GLIDE_TIERS) - 1, round(float(gl)))))
+                self._glide_hook = int(max(0, min(len(rf.GLIDE_TIERS) - 1, round(float(gl)))))
+                self._sync_glide()
             op = args.get("open")
             if isinstance(op, int) and not isinstance(op, bool):
                 self.kit["range_open"] = float(max(1, min(rl.level_count(), op)))
+                self.test_open = True
+            if isinstance(args.get("carry"), bool):
+                # A test hook: False makes each try start on whole barriers (the stage proofs)
+                self.carry_on = bool(args["carry"])
+                self._apply_damage()
             if self.launcher not in self.launchers():
                 self.launcher = "sling"
             self._seat_applied_key = None
@@ -2729,30 +2768,31 @@ class RangeWorld:
             if course is not None:
                 if not isinstance(course, str) or (course != "" and course not in rf.LONG_COURSES):
                     return False, "range", {}, False
+                if course and not self.course_open(course):
+                    return False, "range", {"locked": course}, False  # its stages are not cleared yet
                 was_free = self.free_kit
                 self.course = course
                 if course:
                     crow = rf.LONG_COURSES[course]
                     self.free_kit = bool(crow.get("free_kit"))
                     if self.free_kit:
+                        # A course with a free loadout (none since 2026-12-08: the courses use the player's kit)
                         dkit = crow.get("default_kit", {})
                         for k, v in dkit.items():
                             if k == "glide":
-                                self.glide_tier = int(v)
-                            elif k == "sling" and int(v) >= 3:
-                                self.kit_levels[k] = 3
-                                self.kit[rp.KIT[k]["boost"]] = rf.SLING_LONG_MPS
+                                self._glide_hook = int(v)
                             elif k in rp.KIT:
                                 lvk = int(max(0, min(rp.kit_top(k), int(v))))
                                 self.kit_levels[k] = lvk
                                 self.kit[rp.KIT[k]["boost"]] = rp.kit_value(k, lvk)
-                        if launcher is None and crow.get("default_launcher") in self.launchers():
-                            self.launcher = str(crow["default_launcher"])
+                    if launcher is None and crow.get("default_launcher") in self.launchers():
+                        self.launcher = str(crow["default_launcher"])
                 elif was_free:
                     self.free_kit = False
-                    self.glide_tier = 0
+                    self._glide_hook = None
                     self.kit_levels.clear()
                     self.sync_kit()
+                self._sync_glide()
                 if launcher is not None:
                     if launcher not in self.launchers():
                         return False, "range", {}, False
@@ -2781,11 +2821,12 @@ class RangeWorld:
             if self.free_kit:
                 self.course = ""
                 self.free_kit = False
-                self.glide_tier = 0
+                self._glide_hook = None
                 self.kit_levels.clear()
                 self.sync_kit()
             else:
                 self.course = ""
+            self._sync_glide()
             self.level_idx = lv
             self.run = None
             self.phase = "room" if self.on else "off"
@@ -2846,6 +2887,8 @@ class RangeWorld:
                 applied = self.wallet.restore(args.get("wallet"))
                 if applied and not self.free_kit:
                     self.sync_kit()
+                if applied and self.phase in ("room", "off"):
+                    self._apply_damage()  # the saved cracks, before the first launch
             fb = args.get("field_best_m")
             if isinstance(fb, (int, float)) and not isinstance(fb, bool) and math.isfinite(float(fb)) and float(fb) >= 0:
                 self.field_best_m = max(self.field_best_m, float(fb))

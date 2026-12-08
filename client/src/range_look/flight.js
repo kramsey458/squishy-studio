@@ -487,13 +487,14 @@ export class LookFlight {
     this.warm();
   }
 
-  /** The suit's tier shows in its cloth: canvas and oak, then the blue sail and brass. */
+  /** The suit's tier shows in its cloth: canvas and oak, then the blue sail and brass, then violet. */
   _wingTier(fl) {
     const c = fl.wingMat?.color;
-    const tier = c && c.b > c.r ? 2 : 1; // range_flight_view.js sets its colour by the tier: blue is the second
+    // range_flight_view.js gives the tier (wingTier); an older view sets only the colour: blue is the second
+    const tier = Number.isFinite(fl.wingTier) && fl.wingTier > 0 ? Math.min(3, fl.wingTier) : c && c.b > c.r ? 2 : 1;
     if (tier === this.tier) return;
     this.tier = tier;
-    setTones(this.m.sail, tier >= 2 ? FLIGHT_TONES.sail : FLIGHT_TONES.canvas);
+    setTones(this.m.sail, tier >= 3 ? FLIGHT_TONES.comet : tier >= 2 ? FLIGHT_TONES.sail : FLIGHT_TONES.canvas);
     for (const f of this.wingFrames || []) f.material = tier >= 2 ? this.m.brass : this.m.timber;
   }
 
