@@ -82,6 +82,8 @@ import {
   stepDamped,
   warmth,
 } from "../../client/src/range_logic.js";
+import { LookPan, PAN_TAB, planEdges } from "../../client/src/range_pan.js";
+import { GAUGE, aimNumbers, fillColour, gaugeGeom, gaugeRadius } from "../../client/src/range_gauge.js";
 
 const S1 = {
   key: "s1",
@@ -1571,4 +1573,233 @@ test("3D sling pouch, twin-post fork, depth bands, and cannon rig frames match c
   assert.ok(Math.abs(c0.plateX - (c0.seatR - CANNON_RIG.plate_off)) < 1e-9);
   assert.ok(Math.abs(c1.plateX - (c0.plateX - 0.3)) < 1e-9);
   assert.ok(c1.coilEnd > c1.coilStart);
+});
+
+// ---- The pan left and right, and the aim gauge (range_pan.js, range_gauge.js), 2026-12-08 ----------
+
+test("the planning view's edge tabs: one shows on each side with more stage to see, none past the stage's ends", () => {
+  for (const [lv, key] of [[STAGES[0], "s1"], [STAGES[5], "s6"]]) {
+    const f = stageFrames(lv, 3.2, 0, VIEW, 16 / 9, 105 / 1080);
+    const p = new PlanView();
+    p.open();
+    p.setStage(f);
+    settle(p, 0.1);
+    const e0 = planEdges(p);
+    const [x0, x1] = p.limits(p.w);
+    assert.equal(e0.right, p.cx < x1 - PAN_TAB.moreFrac * p.w, `${key}: right at the start`);
+    assert.equal(e0.left, p.cx > x0 + PAN_TAB.moreFrac * p.w, `${key}: left at the start`);
+    // Hold right to the stage's end: no more stage right, some left
+    for (let t = 0; t < 20 && planEdges(p).right; t += 1 / 60) {
+      p.keys(1, 0, 1 / 60);
+      p.step(1 / 60);
+    }
+    settle(p);
+    const e1 = planEdges(p);
+    assert.ok(!e1.right, `${key}: no right tab at the stage's end`);
+    if (x1 - x0 > PAN_TAB.moreFrac * p.w) assert.ok(e1.left, `${key}: a left tab once the view has moved right`);
+    // Hold left to the start: no more stage left
+    for (let t = 0; t < 20 && planEdges(p).left; t += 1 / 60) {
+      p.keys(-1, 0, 1 / 60);
+      p.step(1 / 60);
+    }
+    settle(p);
+    assert.ok(!planEdges(p).left, `${key}: no left tab at the stage's start`);
+  }
+  // Stage 6 (36 m long) has more stage to the right at its start view
+  const f6 = stageFrames(STAGES[5], 3.2, 0, VIEW, 16 / 9, 105 / 1080);
+  const p6 = new PlanView();
+  p6.open();
+  p6.setStage(f6);
+  assert.ok(planEdges(p6).right, "s6: a right tab at the start view");
+});
+
+test("the look after the run: only the player moves it, it eases with no overshoot, stays over the stage, and comes back", () => {
+  const f = stageFrames(STAGES[5], 3.2, 0, VIEW, 16 / 9, 105 / 1080);
+  const H = homeFrame(f, f.launcher.w);
+  const base = { cx: 14, cy: H.cy, w: H.w, h: H.h, topM: H.topM }; // where the flight camera stopped
+  const L = new LookPan();
+  assert.equal(L.step(1 / 60), null, "no base: no look");
+  L.setBase(base);
+  assert.ok(!L.active && !L.away(f.launcher.w), "a base alone is no look");
+  const still = L.step(1 / 60);
+  assert.ok(Math.abs(still.cx - base.cx) < 1e-12 && Math.abs(still.cy - base.cy) < 1e-12, "no input: the frame stays");
+  // Hold right for 1 s: the view moves right at PLAN.keyPanFrac view widths a second, eased
+  const xs = [];
+  for (let t = 0; t < 1; t += 1 / 60) {
+    L.keys(1, 0, 1 / 60, f.box, H.floorCy);
+    xs.push(L.step(1 / 60));
+  }
+  for (let i = 1; i < xs.length; i++) {
+    assert.ok(xs[i].cx >= xs[i - 1].cx - 1e-12, "right only while right is held");
+    assert.ok(xs[i].w === base.w && xs[i].h === base.h, "never a zoom");
+  }
+  assert.ok(L.active && L.away(f.launcher.w));
+  // Let go: it settles at its goal with no overshoot
+  const goal = L.gx;
+  for (let t = 0; t < 2; t += 1 / 60) {
+    const fr = L.step(1 / 60);
+    assert.ok(fr.cx <= base.cx + goal + 1e-9, "no overshoot");
+  }
+  assert.ok(Math.abs(L.ox - goal) < 1e-3);
+  // The stage's end holds it
+  for (let t = 0; t < 30; t += 1 / 60) {
+    L.keys(1, 0, 1 / 60, f.box, H.floorCy);
+    L.step(1 / 60);
+  }
+  const [, x1] = L.limits(f.box, H.floorCy);
+  assert.ok(Math.abs(L.gx - x1) < 1e-9 && base.cx + x1 + 0.5 * base.w <= f.box.x1 + PLAN.edgeM + 1e-9, "the view stays over the stage");
+  assert.ok(!L.edges(f.box, H.floorCy).right && L.edges(f.box, H.floorCy).left);
+  // A drag: the stage stays under the pointer (192 px on a 1920 px page: a tenth of the width)
+  L.drag(192, 0, 1920, f.box, H.floorCy);
+  assert.ok(Math.abs(L.ox - (x1 - 0.1 * base.w)) < 1e-9);
+  // Back to Boop: home, no overshoot, then no look (the follow goes on)
+  L.home();
+  let prev = L.ox;
+  for (let t = 0; t < 3; t += 1 / 60) {
+    L.step(1 / 60);
+    assert.ok(L.ox <= prev + 1e-12 && L.ox >= -1e-9, "back with no overshoot");
+    prev = L.ox;
+  }
+  assert.ok(!L.active && !L.away(f.launcher.w) && L.ox === 0);
+  // A new base only when the look is at home
+  L.keys(-1, 0, 0.2, f.box, H.floorCy);
+  L.step(1 / 60);
+  L.setBase({ ...base, cx: 20 });
+  assert.equal(L.base.cx, 14, "the base holds while the look is away");
+  L.reset();
+  assert.equal(L.base, null);
+});
+
+test("the aim gauge: the same size on the page at every zoom, its needle at the aim's angle, its meter at the pull, the last shot's ghost on both", () => {
+  // Page pixels only: no zoom in its input
+  assert.equal(gaugeRadius(1920, 1080), GAUGE.rPageFrac * 1080);
+  assert.equal(gaugeRadius(1500, 1190), GAUGE.rPageFrac * 1500 * (9 / 16));
+  assert.equal(gaugeRadius(800, 450), GAUGE.rMinPx);
+  const sling = [0, 85];
+  const cannon = [-30, 45];
+  for (const [rng, lo, nTicks] of [[sling, 0, 7], [cannon, -30, 9]]) {
+    for (const ang of [rng[0], 20, rng[1]]) {
+      for (const pull of [0.05, 0.5, 1]) {
+        const ghost = { angleDeg: 33, pull: 0.7, colour: "#16a34a" };
+        const G = gaugeGeom({ cx: 600, cy: 700, pageW: 1920, pageH: 1080, range: rng, angleDeg: ang, pull, pullMin: 0.08, ghost });
+        assert.equal(G.lo, lo);
+        assert.equal(G.hi, 90, "the arc ends straight up");
+        assert.equal(G.ticks.length, nTicks);
+        assert.deepEqual(G.own, [Math.max(lo, rng[0]), rng[1]]);
+        const [[ax, ay], [bx, by]] = G.needle;
+        const dirDeg = (Math.atan2(-(by - ay), bx - ax) * 180) / Math.PI;
+        assert.ok(Math.abs(dirDeg - ang) < 1e-9, `needle ${dirDeg} vs ${ang}`);
+        const share = (G.meter.yBot - G.meter.fillY) / (G.meter.yBot - G.meter.yTop);
+        assert.ok(Math.abs(share - pull) < 1e-9, "the meter fills with the pull");
+        assert.equal(G.ok, pull >= 0.08);
+        assert.ok(G.meter.minY < G.meter.yBot && G.meter.minY > G.meter.yTop, "the weak share is marked");
+        // The meter stands behind Boop (left of the dial), over the hand's path
+        assert.ok(G.meter.x < G.cx - G.R);
+        const [[gx, gy], [hx, hy]] = G.ghost.mark;
+        assert.ok(Math.abs((Math.atan2(-(hy - gy), hx - gx) * 180) / Math.PI - 33) < 1e-9);
+        assert.ok(Math.abs((G.meter.yBot - G.ghost.y) / (G.meter.yBot - G.meter.yTop) - 0.7) < 1e-9);
+      }
+    }
+  }
+  // A launcher panned off the page during the aim: the gauge stays whole in the page, under its top band
+  for (const [x, y] of [[-100, 585], [2100, 585], [600, 40], [600, 1200]]) {
+    const G = gaugeGeom({ cx: x, cy: y, pageW: 1920, pageH: 1080, topPx: 105, range: [-30, 45], angleDeg: 0, pull: 0.5, pullMin: 0.08, ghost: { angleDeg: 0, pull: 0.5 } });
+    const E = GAUGE.extent;
+    assert.ok(G.pinned, `${x}, ${y}: pinned`);
+    assert.ok(G.meter.x - G.meter.w / 2 - 2 * GAUGE.ghostHalfPx >= GAUGE.edgePx, "clear of the left tab");
+    assert.ok(G.cx + E.right * G.R <= 1920 - GAUGE.edgePx + 1e-9 && G.cy - E.up * G.R >= 105 && G.cy + E.down * G.R <= 1080);
+    assert.ok(Math.min(...G.ghost.notch.map((p) => p[0])) >= GAUGE.edgePx && Math.max(...G.ghost.notch.map((p) => p[0])) <= 1920 - GAUGE.edgePx);
+  }
+  assert.equal(gaugeGeom({ cx: 600, cy: 585, pageW: 1920, pageH: 1080, topPx: 105, range: [0, 85], angleDeg: 0, pull: 0, pullMin: 0.08 }).pinned, false);
+  // No ghost: no marks
+  assert.equal(gaugeGeom({ cx: 0, cy: 0, pageW: 1920, pageH: 1080, range: sling, angleDeg: 30, pull: 0.5, pullMin: 0.08, ghost: null }).ghost, null);
+  // The gauge reads the aim of a drag: the same angle and pull as aimFromDrag (what the arrow draws and the server launches)
+  const full = dragFullPx(1920, 1080);
+  for (const [dx, dy] of [[-200, -120], [-60, -300], [-380, 0]]) {
+    const a = aimFromDrag(dx, dy, full, sling, 0.08);
+    const G = gaugeGeom({ cx: 0, cy: 0, pageW: 1920, pageH: 1080, range: sling, angleDeg: a.angleDeg, pull: a.pull, pullMin: 0.08 });
+    assert.equal(G.angleDeg, a.angleDeg);
+    assert.equal(G.pull, a.pull);
+  }
+  // The top bar's numbers and the fill's warmth (white to a full pull's warm colour)
+  assert.deepEqual(aimNumbers(41.6, 0.734), { deg: 42, pct: 73 });
+  assert.equal(fillColour(0.5), "rgb(255,255,255)");
+  assert.equal(fillColour(1), "rgb(251,146,60)");
+});
+
+// The shop (client/src/range_shop.js): the kit rows as the server sends them (server/range_progress.py payload)
+const SHOP_KIT = {
+  sling: ["launcher", "Sling", 0, [[18, 0, "Sling"], [22, 60, "Thick Band"], [26, 210, "Giant Band"]]],
+  cannon: ["launcher", "Spring Cannon", 1, [[0, null, ""], [18, null, "Spring Cannon"], [26, 115, "Heavy Coil"], [34, 290, "Super Coil"]]],
+  helmet: ["gear", "Helmet", 0, [[1, 0, ""], [1.6, 15, "Hard Hat"], [2.4, 150, "Crash Helmet"]]],
+  kneepads: ["gear", "Kneepads", 0, [[1, 0, ""], [1.45, 55, "Foam Pads"], [2.1, 145, "Spring Guards"]]],
+  chestpad: ["gear", "Chest Pad", 0, [[1, 0, ""], [1.43, 80, "Puffy Vest"], [2.4, 240, "Stunt Armor"]]],
+};
+function shopWallet(levels = {}, worn = {}, next = []) {
+  const kit = Object.entries(SHOP_KIT).map(([key, [kind, name, wearMin, tiers]]) => ({
+    key,
+    name,
+    kind,
+    level: levels[key] || 0,
+    worn: worn[key] ?? levels[key] ?? 0,
+    wear_min: wearMin,
+    text: `${name} text`,
+    tiers: tiers.map(([value, price, tname], i) => ({ level: i, name: tname, value, price: i === 0 ? null : price, free_at: key === "cannon" && i === 1 ? 2 : null })),
+  }));
+  return { kit, next, launcher_pick_from: 3 };
+}
+
+test("the shop: every item by class with its tiers, prices, plain lines, owned and worn, the locked cannon and what opens it", async () => {
+  const { SHOP, shopModel } = await import("../../client/src/range_shop.js");
+  // Nothing owned, $20 in the wallet, stage 1
+  const fresh = shopModel({ wallet: shopWallet({}, {}, [{ key: "helmet", tier: "Hard Hat", price: 15 }]), moneyCents: 2000 });
+  assert.deepEqual(fresh.classes.map((c) => c.key), SHOP.classes.map((c) => c.key));
+  assert.deepEqual(fresh.classes[0].items.map((i) => i.key), ["sling", "cannon"]);
+  assert.deepEqual(fresh.classes[1].items.map((i) => i.key), ["helmet", "chestpad", "kneepads"]);
+  assert.equal(fresh.classes[2].items.length, 0);
+  assert.ok(fresh.classes[2].empty.length > 0, "flight gear: an empty class says so");
+  const by = (m, k) => m.classes.flatMap((c) => c.items).find((i) => i.key === k);
+  const sling = by(fresh, "sling");
+  assert.deepEqual(sling.tiers.map((t) => t.state), ["on", "short", "later"]);
+  assert.equal(sling.inUse, true);
+  assert.equal(sling.tiers[0].line, "18 m/s at a full pull.");
+  assert.equal(sling.tiers[1].line, "22 m/s at a full pull: 22% faster than the Sling.");
+  assert.equal(sling.tiers[1].short, 4000, "$60 with $20: $40 more");
+  assert.equal(sling.tiers[2].after, "Thick Band");
+  // The cannon: locked, its first tier free with the clear of stage 2, no tier 0 shown
+  const cannon = by(fresh, "cannon");
+  assert.equal(cannon.locked, true);
+  assert.equal(cannon.lock, "Free when you clear stage 2.");
+  assert.deepEqual(cannon.tiers.map((t) => [t.level, t.state]), [[1, "free"], [2, "later"], [3, "later"]]);
+  assert.equal(cannon.tiers[0].line, "18 m/s at a full pull.");
+  // Gear: not locked; no "None" row before a tier is his; the Hard Hat is in reach
+  const helmet = by(fresh, "helmet");
+  assert.equal(helmet.locked, false);
+  assert.deepEqual(helmet.tiers.map((t) => [t.level, t.state]), [[1, "buy"], [2, "later"]]);
+  assert.equal(helmet.tiers[0].line, "His head gets 60% tougher.");
+  assert.equal(fresh.canBuy, 1);
+  assert.deepEqual(fresh.offer, { key: "helmet", label: "Hard Hat", price: 15, ok: true, short: 0 });
+
+  // Stage 3 after two clears: the cannon is his, a Hard Hat bought, the Thick Band bought and the Sling fitted
+  const lv = { sling: 1, cannon: 1, helmet: 1 };
+  const some = shopModel({ wallet: shopWallet(lv, { sling: 0 }), levelIdx: 2, launcher: "sling", phase: "room", moneyCents: 7000 });
+  const s2 = by(some, "sling");
+  assert.deepEqual(s2.tiers.map((t) => t.state), ["on", "owned", "short"]);
+  const c2 = by(some, "cannon");
+  assert.equal(c2.locked, false);
+  assert.equal(c2.canUse, true, "stage 3, before a launch: Use");
+  assert.deepEqual(c2.tiers.map((t) => t.state), ["on", "short", "later"]);
+  const h2 = by(some, "helmet");
+  assert.deepEqual(h2.tiers.map((t) => [t.name, t.state]), [["None", "owned"], ["Hard Hat", "on"], ["Crash Helmet", "short"]]);
+  assert.equal(h2.tiers[0].line, "Nothing on: no protection.");
+  assert.equal(some.offer, null);
+  // After a run (the tally): Use waits for the start; on stage 2 it waits for stage 3
+  assert.equal(by(shopModel({ wallet: shopWallet(lv), levelIdx: 2, phase: "tally", moneyCents: 0 }), "cannon").canUse, false);
+  assert.ok(by(shopModel({ wallet: shopWallet(lv), levelIdx: 2, phase: "tally", moneyCents: 0 }), "cannon").useNote.length > 0);
+  assert.equal(by(shopModel({ wallet: shopWallet(lv), levelIdx: 1, phase: "room", moneyCents: 0 }), "cannon").useNote, "You can pick it from stage 3.");
+  // The offer when short
+  const short = shopModel({ wallet: shopWallet({}, {}, [{ key: "kneepads", tier: "Foam Pads", price: 55 }]), moneyCents: 2050 });
+  assert.deepEqual(short.offer, { key: "kneepads", label: "Foam Pads", price: 55, ok: false, short: 3450 });
+  // No wallet yet: an empty shop, no throw
+  assert.equal(shopModel({ wallet: null }).classes[0].items.length, 0);
 });

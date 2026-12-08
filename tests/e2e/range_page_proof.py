@@ -181,6 +181,7 @@ class Proof:
         self.fps_room: list[float] = []
         self.snap_rates: list[float] = []
         self.buys: list[dict[str, Any]] = []
+        self.shops: list[dict[str, Any]] = []  # each shop visit from the run card
         self.ghosts: list[dict[str, Any]] = []
         self.shots: list[str] = []
         self.debris_rows: list[dict[str, Any]] = []
@@ -420,31 +421,40 @@ class Proof:
         self.shot(f"{where}_retry_ghost")
 
     def buy_from_card(self, where: str) -> list[str]:
-        """Tap each buy the card offers that the wallet pays for. Returns the bought keys.
+        """Open the shop from the run card's offer, and buy what the wallet pays for. Returns the
+        bought keys.
 
-        After a buy the card lists its offers again (the next item can take the slot that was
-        tapped), so each tap reads the card again: the first offer that the wallet pays for.
+        The card has no buy buttons (2026-12-08: one shop screen). The shop buys in the order of the
+        wallet's next buys (the answer to the last run first, then the cheapest), as the card did:
+        after each buy the order is read again, and the first one that the wallet pays for is bought
+        (3 at most). Escape closes the shop; the card stays.
         """
-        bought = []
+        bought: list[str] = []
+        s = self.st()
+        offer = self.pg.locator("#btn-range-shop-offer")
+        self.shops.append({"where": where, "card_buys": self.pg.locator("#range-card #btn-range-buy-0").count(), "offer": (s.get("card") or {}).get("offer", ""), "offer_shown": offer.count() > 0 and offer.is_visible()})
+        if not (offer.count() and offer.is_visible()):
+            self.notes.append(f"{where}: no shop offer on the card")
+            return bought
+        offer.click(timeout=3000)
+        self.wait(lambda s: (s.get("shop") or {}).get("open"), 3, "the shop to open")
         for _ in range(3):
-            pick = None
-            for i in range(2):
-                b = self.pg.locator(f"#btn-range-buy-{i}")
-                if b.count() and not b.is_disabled():
-                    pick = b
-                    break
+            m = (self.st().get("shop") or {}).get("model") or {}
+            pick = next((o for o in m.get("offers") or [] if o.get("ok")), None)
             if pick is None:
                 break
-            label = pick.inner_text().split("\n")[0]
-            key = pick.get_attribute("data-key") or label
+            b = self.pg.locator(f"#shop-buy-{pick['key']}")
             try:
-                pick.click(timeout=3000)
-            except Exception:  # noqa: BLE001 - the card changed under the tap: read it again
+                b.click(timeout=3000)
+            except Exception:  # noqa: BLE001 - the shop drew again under the tap: read it again
                 time.sleep(0.4)
                 continue
             time.sleep(0.6)
-            bought.append(key)
-            self.notes.append(f"{where}: bought {label}")
+            bought.append(pick["key"])
+            self.notes.append(f"{where}: bought {pick['label']} in the shop")
+        self.pg.keyboard.press("Escape")
+        s = self.wait(lambda s: not (s.get("shop") or {}).get("open"), 3, "the shop to close")
+        self.shops[-1].update({"bought": bought, "closed": not (s.get("shop") or {}).get("open"), "card_after": bool(s.get("card"))})
         return bought
 
     def check_kit_shows(self, where: str, want_gear: dict[str, int], want_launcher: dict[str, int], how: str) -> None:
@@ -665,6 +675,8 @@ def judge(P: Proof, errs: list[str], renderer: Any, standing_px: float) -> dict[
     checks["camera"] = camera_check(P.samples)
 
     checks["buys_show"] = {"ok": bool(P.buys) and all(b["ok"] for b in P.buys), "rows": P.buys}
+    # The shop: the card offers it (no buy buttons on the card), it opens, it buys, Escape closes it, the card stays
+    checks["shop"] = {"ok": bool(P.shops) and all(r["card_buys"] == 0 and r["offer_shown"] and r.get("closed") and r.get("card_after") for r in P.shops), "rows": P.shops}
     checks["ghost"] = {"ok": bool(P.ghosts) and all(g["ok"] for g in P.ghosts), "rows": P.ghosts}
     checks["debris"] = {"ok": bool(P.debris_rows) and all(r["ok"] for r in P.debris_rows), "rows": P.debris_rows}
     checks["frame"] = {"ok": bool(P.frame_rows) and all(r["ok"] for r in P.frame_rows), "rows": P.frame_rows}

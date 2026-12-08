@@ -9,7 +9,8 @@ the save, pays a run with ``settle`` and sells the kit with ``can_buy``.
    factor of a piece of gear on the limits of the parts that it covers.
 2. ``run_pay``: every launch pays. A fail pays the stage's Test Pay rate times
    the share of the goal that it reached; a clear pays the Clear Prize.
-3. ``RangeProgress``: the player's kit levels and clears (kept in the save).
+3. ``RangeProgress``: the player's kit levels and clears (kept in the save), and the tier
+   that the player wears of each row (the shop's equip; a buy wears the new tier).
 
 All numbers are design values (dv) until ``tests/server/range_new_player.py``
 measures a scripted player.
@@ -146,6 +147,28 @@ def kit_levels(levels: Mapping[str, int], cleared: int) -> dict[str, int]:
     out = {key: max(0, min(kit_top(key), int(levels.get(key, 0)))) for key in KIT}
     if cleared >= FREE_CANNON_AT:
         out["cannon"] = max(1, out["cannon"])
+    return out
+
+
+def wear_min(key: str) -> int:
+    """The lowest tier that the player can wear: a launcher's first real tier (the Sling's tier 0,
+    the Spring Cannon's tier 1), gear's none (tier 0: taken off)."""
+    tiers = KIT[key]["tiers"]
+    if KIT[key]["kind"] == "launcher":
+        return next((i for i, (v, _p) in enumerate(tiers) if float(v) > 0.0), 0)
+    return 0
+
+
+def worn_levels(levels: Mapping[str, int], worn: Mapping[str, int], cleared: int) -> dict[str, int]:
+    """The tier worn of each row: the owned tier (kit_levels), or a lower owned one that the player
+    chose (``worn``; never under wear_min while the row is owned)."""
+    own = kit_levels(levels, cleared)
+    out = {}
+    for key, lv in own.items():
+        w = worn.get(key)
+        if isinstance(w, int) and not isinstance(w, bool) and lv >= wear_min(key):
+            lv = max(wear_min(key), min(lv, w))
+        out[key] = lv
     return out
 
 
@@ -299,6 +322,7 @@ class RangeProgress:
     last_fail: str = ""  # why the last run failed ("weak_<launcher>" or the part that gave out); not saved
     last_launcher: str = ""  # the launcher of the last run; not saved
     fill: str = "air"
+    worn: dict[str, int] = field(default_factory=dict)  # kit key -> the tier worn, when under the owned one
 
     @property
     def walls(self) -> int:
@@ -313,8 +337,13 @@ class RangeProgress:
     def level(self, key: str) -> int:
         return kit_levels(self.levels, self.walls)[key] if key in KIT else 0
 
+    def worn_level(self, key: str) -> int:
+        """The tier that the player wears of a row (its owned tier unless he chose a lower one)."""
+        return worn_levels(self.levels, self.worn, self.walls)[key] if key in KIT else 0
+
     def boosts(self) -> dict[str, float]:
-        return boosts(self.levels, self.walls)
+        """The physics of the worn kit."""
+        return boosts(worn_levels(self.levels, self.worn, self.walls), self.walls)
 
     def settle(self, record: Mapping[str, Any]) -> RunPay:
         """Pay one run and keep what it changed (clears)."""
@@ -352,14 +381,33 @@ class RangeProgress:
         return key in KIT and kit_price(key, self.level(key)) is not None
 
     def buy(self, key: str) -> None:
+        """The next tier, worn at once (a buy is also an equip)."""
         self.levels[key] = self.level(key) + 1
+        self.worn.pop(key, None)
+
+    def can_wear(self, key: Any, level: Any) -> bool:
+        """An owned tier of a row, not under its wear_min (the shop's equip)."""
+        if not isinstance(key, str) or key not in KIT or not isinstance(level, int) or isinstance(level, bool):
+            return False
+        own = self.level(key)
+        return wear_min(key) <= level <= own
+
+    def wear(self, key: str, level: int) -> None:
+        """Wear an owned tier (can_wear first). The owned top tier is the default: no entry kept."""
+        if level >= self.level(key):
+            self.worn.pop(key, None)
+        else:
+            self.worn[key] = int(level)
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "kit": {k: int(v) for k, v in sorted(self.levels.items()) if v > 0},
             "cleared": {k: int(v) for k, v in sorted(self.cleared.items()) if v > 0},
             "runs": int(self.runs),
         }
+        if self.worn:
+            out["worn"] = {k: int(v) for k, v in sorted(self.worn.items())}
+        return out
 
     @staticmethod
     def from_json(obj: Any) -> RangeProgress:
@@ -378,6 +426,9 @@ class RangeProgress:
         if isinstance(cl, dict):
             p.cleared = {k: whole(v, 10**9) for k, v in cl.items() if k in keys}
         p.runs = whole(obj.get("runs"), 10**9)
+        worn = obj.get("worn")
+        if isinstance(worn, dict):
+            p.worn = {k: v for k, v in worn.items() if k in KIT and isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= kit_top(k)}
         return p
 
     @staticmethod
@@ -389,11 +440,14 @@ class RangeProgress:
         for k in set(a.cleared) | set(b.cleared):
             out.cleared[k] = max(a.cleared.get(k, 0), b.cleared.get(k, 0))
         out.runs = a.runs + b.runs
+        out.worn = {**a.worn, **b.worn}
         return out
 
     def payload(self, money: float) -> dict[str, Any]:
-        """Part of ``SCENE.range.wallet``: the kit, the stages, the next two buys."""
+        """Part of ``SCENE.range.wallet``: the kit (with each row's whole ladder for the shop), the
+        stages, the next two buys."""
         lvs = kit_levels(self.levels, self.walls)
+        worn = worn_levels(self.levels, self.worn, self.walls)
         kit = []
         for key, row in KIT.items():
             lv = lvs[key]
@@ -405,11 +459,26 @@ class RangeProgress:
                     "kind": row["kind"],
                     "parts": list(row.get("parts", ())),
                     "level": lv,
+                    "worn": worn[key],
+                    "wear_min": wear_min(key),
                     "top": kit_top(key),
                     "value": kit_value(key, lv),
                     "now": format_value(key, kit_value(key, lv)),
                     "price": kit_price(key, lv),
                     "text": row["text"],
+                    # The ladder (the shop shows each tier): a price of None is not for sale; the
+                    # Spring Cannon's first tier comes free with the clear of stage ``free_at``
+                    "tiers": [
+                        {
+                            "level": i,
+                            "name": tier_name(key, i),
+                            "value": float(v),
+                            "now": format_value(key, float(v)),
+                            "price": None if p is None or i == 0 else float(p),
+                            "free_at": FREE_CANNON_AT if key == "cannon" and i == 1 else None,
+                        }
+                        for i, (v, p) in enumerate(row["tiers"])
+                    ],
                 }
             )
         open_n = min(rl.level_count(), self.walls + 1)
