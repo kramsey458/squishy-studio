@@ -10,7 +10,8 @@ Two plays, each on its own fresh server, each entering the Range by its button (
      (``card_offer``: Again, Next and Shop, no buy buttons). The offer opens the shop on its item
      (``shop_offer``); the Hard Hat is bought (``shop_bought``: worn, "None" to take it off), taken
      off and worn again; Escape, Next: Boop wears it on stage 2 (``s2_hat``).
-  B. A player with a save (two stages cleared, the Thick Band and the Hard Hat, $70): stage 3. The
+  B. A player with a save (two stages cleared, the Thick Band and the Hard Hat, $70): the Range opens
+     on stage 3, the newest open stage (``resume_s3``). The
      shop (``shop_some``: the cannon is his, "Use" on it, the Sling's tiers to fit); "Use" picks the
      other launcher (``shop_use``), "Fit" on the Sling fits its first tier and then the Thick Band
      again (the launcher's tier marks follow).
@@ -280,6 +281,15 @@ def play_b(pw: Any, base: str, w: int, h: int, mat: int, out: Path, res: dict[st
     try:
         enter(P, pg, base, mat, SAVE_B, seeding)
         P.wait(lambda s: s["levelsOpen"] >= 3 and s["money"] >= 7000, 10, "the save")
+        # A page load with a save opens the newest open stage (stage 3), not stage 1 (the playtest of
+        # 2026-12-08: a reload put the player back on stage 1)
+        try:
+            s = P.wait(lambda s: s["level"] == 2 and s["phase"] == "room", 10, "the newest open stage")
+        except TimeoutError:
+            s = P.st()
+        fx["resume"] = {"level": s.get("level"), "levels_open": s.get("levelsOpen"), "phase": s.get("phase")}
+        chk["resume"] = {"ok": s.get("level") == 2 and s.get("phase") == "room", **fx["resume"]}
+        P.shot("resume_s3")
         P.cmd({"cmd": "range_level", "level": 2})
         P.wait(lambda s: s["phase"] == "room" and s["level"] == 2, 20, "stage 3")
         P.wait(lambda s: s.get("intro") in ("done", None, False, ""), 15, "the stage intro")

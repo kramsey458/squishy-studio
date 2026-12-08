@@ -88,6 +88,9 @@ import {
   isLongRow,
   longFlightHome,
   longFrames,
+  cardKeys,
+  payWord,
+  resumeLevel,
 } from "../../client/src/range_logic.js";
 import { fieldBar } from "../../client/src/range_flight_ui.js";
 import { LookPan, PAN_TAB, planEdges } from "../../client/src/range_pan.js";
@@ -2131,4 +2134,27 @@ test("flight gear populates SHOP class 'flight', works free on Viaduct/Field, an
   L.home();
   for (let t = 0; t < 3; t += 1 / 60) L.step(1 / 60);
   assert.ok(!L.active && L.ox === 0);
+});
+
+test("the playtest's flow fixes: one meaning for Space, a player's pay word, a reload opens the newest stage", () => {
+  // Under the card, Space is the primary button's key until the player looks away from Boop
+  assert.deepEqual(cardKeys("next", false), { again: "R", next: "Space" });
+  assert.deepEqual(cardKeys("again", false), { again: "Space", next: "Enter" });
+  assert.deepEqual(cardKeys("next", true), { again: "R", next: "Enter" });
+  assert.deepEqual(cardKeys("again", true), { again: "R", next: "Enter" });
+  // The side log: no "test pay", the force share of the card's "took 64%"
+  assert.equal(payWord({ kind: "first" }), "first clear");
+  assert.equal(payWord({ kind: "clear" }), "clear");
+  assert.equal(payWord({ kind: "test", value: 0.64 }), "64% force");
+  assert.equal(payWord({ kind: "test", value: 1.4 }), "100% force");
+  assert.equal(payWord({ kind: "test" }), "force");
+  assert.equal(payWord(undefined), "force");
+  for (const k of ["first", "clear", "test"]) assert.ok(!/test/.test(payWord({ kind: k, value: 0.5 })));
+  // A reload: the newest open stage, never a long course, never a move to the same stage
+  assert.equal(resumeLevel(6, 0, ""), 5);
+  assert.equal(resumeLevel(3, 0, ""), 2);
+  assert.equal(resumeLevel(3, 2, ""), -1);
+  assert.equal(resumeLevel(1, 0, ""), -1);
+  assert.equal(resumeLevel(6, 0, "field"), -1);
+  assert.equal(resumeLevel(undefined, 0, ""), -1);
 });

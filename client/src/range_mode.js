@@ -20,7 +20,8 @@
  *   see pans that way while it is held.
  * - In the air: hold the left button or Space to spread, let go to tuck.
  * - The run card: one line, the pay with up to two one-click buys, Again (Space or R) or Next
- *   (Space or Enter after a clear).
+ *   (Space or Enter after a clear). After the player looks away from Boop under the card, Space
+ *   first brings the view back (as before the launch); the card's buttons then show R and Enter.
  * - In flight the camera follows Boop in x and y with a critically damped spring. It never shakes,
  *   rolls, zooms or pans on its own (client/src/range_logic.js).
  * - No text over the play space: the stage name, the launchers and the materials sit in a strip
@@ -63,7 +64,10 @@ import {
   LENS,
   cameraDistance,
   cardModel,
+  cardKeys,
   dollars,
+  payWord,
+  resumeLevel,
   introAt,
   sparks,
   stageFrames,
@@ -195,6 +199,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     pan: null, // {id, x0, y0, x, y, moved}: a drag in open space (the planning view)
     panKeys: new Set(), // the pan keys held now (the planning view, and the look after the run)
     tabDir: 0, // an edge tab held now: -1 left, 1 right (range_pan.js)
+    lookAway: false, // under the card: the player looked away from Boop (Space brings the view back)
+    resumeStage: false, // a save was restored: the Range opens at its newest open stage (resumeLevel)
     tabPulse: false, // a stage opened with its first goal past the start view's edge: that tab pulses once
     restAngle: 30,
     restAngles: {}, // "level|launcher" -> the last aim there (a stage never takes over another's angle)
@@ -775,6 +781,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
           ...(save.wallet && typeof save.wallet === "object" ? { wallet: save.wallet } : {}),
           ...(Number.isFinite(Number(save.field_best_m)) ? { field_best_m: Number(save.field_best_m) } : {}),
         });
+        s.resumeStage = Boolean(save.wallet && typeof save.wallet === "object");
       }
     }
   };
@@ -815,6 +822,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.met = r.met || [];
     s.runHurt = Boolean(r.run?.hurt);
     s.bestGoal = r.best_goal || {};
+    if (s.resumeStage) {
+      // After a reload, the Range opens at the newest open stage, not at stage 1 (once, before the
+      // player enters; the restore's scene brings the open stages)
+      const to = s.on ? -1 : resumeLevel(s.levelsOpen, s.level, s.course);
+      if (s.on || to >= 0) s.resumeStage = false;
+      if (to >= 0) send({ cmd: "range_level", level: to });
+    }
     if (r.surf_part) view.setSurfParts(r.surf_part); // the HELLO came before the server had loaded Boop
     if (Number.isFinite(r.rig_x)) s.rigX = r.rig_x;
     contactGate.setPhase(s.phase, performance.now() / 1000);
@@ -1045,8 +1059,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const cents = Number(pay.total_cents) || 0;
     if (cents <= 0) return;
     const first = (pay.lines || []).some((x) => x.kind === "first");
-    const kind = (pay.lines || [])[0]?.kind || "test";
-    sideLog.add({ cents, word: kind === "first" ? "first clear" : kind === "clear" ? "clear" : "test pay", tag: `Stage ${Number(run.level_index) + 1}` });
+    sideLog.add({ cents, word: payWord((pay.lines || [])[0]), tag: `Stage ${Number(run.level_index) + 1}` });
     const from = screenOf(s.com[0], s.com[1]);
     pillPending = true;
     // The pill counts up as the first mote lands (or now, when there is no mote)
@@ -1147,12 +1160,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     cardLine.textContent = m.line;
     payAmt.textContent = `+${dollars(m.payCents)}`;
     payWallet.textContent = `wallet ${dollars(s.money)}`;
+    const keys = cardKeys(m.primary, s.lookAway);
     againBtn.textContent = "";
-    againBtn.append("Again", el("kbd", "", m.primary === "again" ? "Space" : "R"));
+    againBtn.append("Again", el("kbd", "", keys.again));
     againBtn.className = `rg-btn${m.primary === "again" ? " primary" : ""}`;
     nextBtn.hidden = !m.next;
     nextBtn.textContent = "";
-    nextBtn.append("Next stage", el("kbd", "", m.primary === "next" ? "Space" : "Enter"));
+    nextBtn.append("Next stage", el("kbd", "", keys.next));
     nextBtn.className = `rg-btn${m.primary === "next" ? " primary" : ""}`;
   }
 
@@ -1713,7 +1727,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         return;
       }
       if (s.phase === "tally") {
-        if (code === "Enter") (cardNow().next ? next : again)();
+        // Space after a look away first brings the view back to Boop, as before the launch
+        if (code === "Space" && s.lookAway) look.home();
+        else if (code === "Enter") (cardNow().next ? next : again)();
         else primary();
         return;
       }
@@ -1856,7 +1872,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (tally) look.setBase(cam.frame); // the follow's frame until the player looks away
     const away = (room && plan.away) || (tally && look.away(f.launcher.w));
     if (homeBtn.hidden === away) homeBtn.hidden = !away;
-    homeKbd.style.display = room ? "" : "none"; // the page's kbd style beats the hidden attribute
+    // Under the card, Space is "Back to Boop" while the look is away (and not on its way back)
+    const lookAway = tally && away && (look.gx !== 0 || look.gy !== 0);
+    if (lookAway !== s.lookAway) {
+      s.lookAway = lookAway;
+      renderCard();
+    }
+    homeKbd.style.display = room || lookAway ? "" : "none"; // the page's kbd style beats the hidden attribute
     const edges = room ? planEdges(plan) : tally ? look.edges(f.box, homeNow(f).floorCy) : { left: false, right: false };
     tabs.update({ ...edges, hint: Boolean(s.aim) }, PAN_TAB.topFrac * ph);
     // A stage that opens with its first goal past the view's edge (START.capZoom): the tab on that
@@ -1916,6 +1938,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       fov: c.fov,
       roll: Math.atan2(right[1], upv[1]),
       phase: s.phase,
+      look: look.active, // the player's look after the run holds the view (the follow waits)
       intro: introPhase(nowMs),
       overview: s.overview,
       boopPx: boopHeightPx(),
@@ -2010,7 +2033,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         plan: { away: plan.away, frame: plan.frame ? { ...plan.frame } : null, goal: [plan.gx, plan.gy, plan.gw], zoom: plan.zr ?? s.frames?.start ?? 1 },
         start: s.frames ? { zoom: s.frames.start, fit: s.frames.fit, hidden: Boolean(s.frames.goalHidden), goal: s.frames.goal } : null, // the zoom the stage opens at, the zoom that shows its first goal, and the goal's box
         look: { active: look.active, base: look.base ? { ...look.base } : null, off: [look.ox, look.oy], goal: [look.gx, look.gy] }, // the look after the run
-        tabs: { ...tabs.shown, held: s.tabDir, home: !homeBtn.hidden, pulses: tabs.pulses }, // the edge tabs shown, the one held, and the way back
+        tabs: { ...tabs.shown, held: s.tabDir, home: !homeBtn.hidden, homeKey: homeKbd.style.display !== "none", lookAway: s.lookAway, pulses: tabs.pulses }, // the edge tabs shown, the one held, and the way back
         gauge: gauge.last ? JSON.parse(JSON.stringify(gauge.last)) : null, // the aim gauge shown (CSS px)
         home: s.frames ? homeNow(s.frames) : null, // the play view at the player's zoom
         frames: s.frames ? JSON.parse(JSON.stringify(s.frames)) : null,

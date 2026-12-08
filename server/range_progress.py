@@ -202,8 +202,11 @@ def next_buys(
     """The next ``n`` buys: what the card offers (the first one is its one click).
 
     ``answer``: the kit that answers the last run's failure comes first when the wallet holds its
-    price, then the cheapest. ``used``: the launcher of the last run; the other launcher comes after
-    the gear and this launcher (a Sling buy does not help a cannon stage).
+    price, then the cheapest. Gear that answers a hurt part comes first also when the wallet does
+    not hold its price yet: the card's line names it ("Pull less, or wear a chest pad."), so the
+    offer names it too, with the money still to go (not a hat for a hurt chest). ``used``: the
+    launcher of the last run; the other launcher comes after the gear and this launcher (a Sling
+    buy does not help a cannon stage).
     """
     rows = []
     for key, row in KIT.items():
@@ -233,7 +236,7 @@ def next_buys(
     rank = {k: i for i, k in enumerate(answer)}
 
     def order(r: dict[str, Any]) -> tuple[int, int, float, str]:
-        first = rank.get(r["key"], len(rank)) if r["price"] <= money else len(rank)
+        first = rank.get(r["key"], len(rank)) if r["price"] <= money or r["kind"] == "gear" else len(rank)
         other = 1 if used and r["kind"] == "launcher" and r["key"] != used else 0
         return first, other, r["price"], r["key"]
 
