@@ -1057,3 +1057,111 @@ What to do when it ends:
   when the queue has ended, with the other limits.
 - Rule for myself: no change of `physics/`, `server/` or `scripts/` while
   queue 9b runs. Its timed rows must come from one state of the code.
+
+### 2026-12-07, 18:30 UTC: the timed sweeps, three runs each
+
+- **`m1times` (the M1 gate at 12 ms, no guard): 18 of 18 rows pass.**
+  Jelly T3 9.12 / 9.02 / 8.48 ms, Gummy T3 7.70 / 7.75 / 7.65 ms.
+- **The guards, `sim_p99` of T3 at 8.5 m/s, runs 1 / 2 / 3:**
+  - `room`: Jelly 9.86 / 9.44 / 9.58, Gummy 8.48 / 7.71 / 8.03. Passes.
+  - `guard`: Jelly **12.83** / 11.18 / **12.14**, Gummy 10.09 / 9.81 /
+    8.77. Jelly fails in 2 of 3.
+  - `guard` with the grid build 32 with scatter: Jelly 11.32 / 10.24 /
+    9.61, Gummy 8.43 / 8.64 / 8.07. Passes.
+  - `range`: Jelly **15.77** / **16.67** / **14.95**, Gummy 9.74 / 9.49 /
+    10.26. Jelly fails.
+  - `range` with that grid build: Jelly **14.45** / **12.58** /
+    **13.20**, Gummy 8.73 / 8.29 / 8.85. Jelly fails.
+- **Attempt 4 on `sim_p99` (the grid build), verdict: fail by the numbers
+  of its hypothesis.** T3 falls by 0.8 ms or more for Jelly only (1.30 ms
+  on the proxies, 0.95 ms on the solver of the game). Gummy 0.3 to
+  0.6 ms, Rubber 0.1 to 0.2 ms. The change stays as an option: no T3 row
+  is slower in the median, and it is what makes `guard` pass.
+- **On the solver of the game every candidate of attempt 4 passes 12 ms
+  in three runs, Rubber too** (K 15, at most 9.46 ms). The other gates of
+  Rubber on the solver of the game decide if it can come back.
+- **Polluted rows.** Six timed rows had other GPU load in the reading
+  before them (8 to 24 % utilisation, 300 to 850 MiB more memory): four
+  Jelly rows of `m1rangetimes2`, one Rubber row of `m1bgametimes2`, and
+  one Gummy row of `m1bgametimes3` (13.72 ms on T2, 5.69 ms in the
+  re-run). The tool counted them as clean. I moved each to the folder
+  `polluted` of its sweep and ran the sweeps again (job `m1-rerun-1`).
+  The tables hold the new rows.
+- **Decision: the default `GUARDS` stays "none" until the gates of
+  section 11 pass with `guard` and the grid build 32 with scatter** (the
+  candidate default). Job `m1-gates-b` runs them three times from a grid
+  file (`.local/fable/grid_m1guardb.json`, made from
+  `grids._m1guard("gates", ("guard",), builds=("scatter32",))`), and
+  `m1bgame` three times. No code changes while queue 9b runs.
+- `range` cannot be the default of the play room (Jelly fails the frame
+  time). It stays the set for a faithful hard hit in the Range.
+
+### 2026-12-07, 18:31 UTC: the GPU is freed for the owner
+
+- Order of the orchestrator, urgent: the owner tests the WebGPU page in
+  the browser, it lagged and crashed under the GPU load. This counts as a
+  game. Hold all GPU work, mark the rows since 10:20 local (18:20 UTC) as
+  not valid, do CPU work until "GPU free".
+- Done at 18:31 UTC: the queue `m1-queue-9b` and the job `m1-gates-b` are
+  stopped (their scripts first, then the sweep processes).
+  `runs/PHYSICS_ACTIVE` and `runs/BENCH_ACTIVE` are removed,
+  `.local/fable/GPU_HOLD` is set. GPU utilisation 0 %. One process on the
+  GPU is not mine and I left it: `python -m training.night`.
+- No timed row of mine ran since 18:20 UTC (the last one ended at
+  18:06 UTC). 16 untimed gate rows ran since 18:20 UTC (14 of
+  `m1rangespeed2`, 1 of `m1guardb2`, 1 of `m1bgame1`). They are in the
+  folder `not_valid_gpu_shared` of their sweep. The sweeps run them again.
+- Results that are valid and new (all before 18:20 UTC):
+  - `m1guard1` to `m1guard3`: 18 of 18 rows valid, no inverted tet.
+  - `m1range1` to `m1range3`: 17 of 18. Jelly T3 fails the one-frame
+    error in run 3 (3.5 mm against 3 mm).
+  - `m1guardb1`: 6 of 6. `m1bgame1`: 11 of 11 so far (Gummy with no
+    damping passes T1 to T3, Rubber passes T1 and T2, T3 is owed).
+  - `m1guardspeed2`: Jelly passes 8.5 and 10 m/s, Gummy to 12 m/s.
+- **Cause and cure.** My untimed sweeps yield to a game by its folder and
+  to `runs/BENCH_ACTIVE`. A WebGPU page in a browser is in no game folder,
+  so no tool saw it. New: the file `runs/OWNER_ACTIVE` counts as a game
+  (`physics/benchenv.py`, `owner_active`, `game_processes`,
+  docs/AGENTS.md). While it is present, every sweep and range tool starts
+  no new row, and no timing beside it counts. I set it at 18:45 UTC. The
+  one who sends "GPU free" removes it, or I remove it then.
+- A second finding from the polluted rows of 17:38 to 17:58 UTC: the
+  clean check of a timed row let 8 to 24 % of other GPU load pass (the
+  limit is 35 %). That was most probably the same page. I keep the limit
+  (the M0 readings of an idle desktop are 7 to 8 %), and I check the load
+  record of each timed row by hand before I count it.
+
+State note (what to do on "GPU free"):
+
+1. Remove `runs/OWNER_ACTIVE` and `.local/fable/GPU_HOLD`.
+2. Start `.local/fable/m1_queue_10.sh` under the job name `m1-queue-10`
+   (`scripts/run_detached.ps1`). It holds what the two stopped jobs owed:
+   `m1guardb2`, `m1guardb3`, `m1bgame1` to `m1bgame3`, `m1rangespeed2`,
+   `m1guardspeed3`, `m1rangespeed3`, the cap ladders, the spring report.
+3. If `m1guardb` is 18 of 18: set `GUARDS = "guard"` with the grid build
+   32 with scatter as the default of the game (a new guard set in
+   `physics/grids.py`), run the host suite and the GPU suite, then the
+   timed gate of item A again with it.
+4. `KINEMATIC_SPEED_CAP` 6.0 to 4.0 (section 7.3). `SPEED_CAP` stays 8.5
+   for both presets unless three runs of a ladder pass more for the
+   lowest preset (Jelly: no). `LIMITS`: `body_speed_max_mps` 8.5,
+   `prop_speed_max_mps` 4.0.
+5. The E2E gate run (`tests/server/e2e_nedo.py --headed`, quiet GPU).
+6. Open design facts for the orchestrator: the speeds of the Range are
+   above the cap of the gates (4.3), Gummy loses speed in flight (7.2),
+   Rubber may come back at 12 ms (section 2).
+- Host suite with the GPU hidden, after the flag change
+  (`tests/physics tests/server -m "not gpu"`): 330 passed, 5 skipped,
+  **1 failed**: `tests/server/test_soak.py::test_free_mode_memory_soak`
+  (48 ticks against 50). It is the pace test of the stand-in backend
+  under `tracemalloc`. It failed before in the same way on a loaded host
+  (45 and 46 ticks) and passed in a later run. It reads no file that I
+  changed. Not my file: reported, not changed.
+- `KINEMATIC_SPEED_CAP` 6.0 to 4.0 (`physics/game_settings.py`): a
+  kinematic ball at 6 m/s gave Jelly a runaway in the one run with
+  `guard`. 4 m/s passes for both presets. Queue 10 has the ball three
+  times with no guard and with the candidate default (speeds 2 to 6 m/s).
+  `prop_speed_max_mps` gets its number from these.
+- The candidate default is a named grid now: `m1guardb` in
+  `physics/grids.py` (the same rows as my grid file: the 6 done rows of
+  `m1guardb1` match by their keys). Queue 10 uses the name.

@@ -2955,8 +2955,9 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
    * @param {number} kind
    * @param {number[] | null} pos
    * @param {boolean} visible
+   * @param {number} [size] the player's prop size (1: the prop of before)
    */
-  setThrowPreview(kind, pos, visible) {
+  setThrowPreview(kind, pos, visible, size = 1) {
     for (const [k, m] of this._throwPreviewMeshes) {
       if (!visible || k !== kind) m.visible = false;
     }
@@ -2975,6 +2976,8 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       this._throwPreviewMeshes.set(kind, mesh);
     }
     mesh.position.set(pos[0], pos[1], pos[2]);
+    // The player's prop size (the real radius on the server is the size of size 1 times this)
+    mesh.scale.setScalar(Number.isFinite(size) && size > 0 ? size : 1);
     mesh.visible = true;
   }
 

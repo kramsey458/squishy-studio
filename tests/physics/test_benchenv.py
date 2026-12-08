@@ -55,7 +55,12 @@ def _fake_run(lines):
     return run
 
 
-def test_a_program_in_a_game_folder_is_a_game(monkeypatch):
+@pytest.fixture
+def no_owner_flag(monkeypatch):
+    monkeypatch.setattr(benchenv, "owner_active", lambda path=None: False)
+
+
+def test_a_program_in_a_game_folder_is_a_game(monkeypatch, no_owner_flag):
     monkeypatch.setattr(subprocess, "run", _fake_run([
         r"C:\Program Files (x86)\Steam\steam.exe",
         r"C:\Program Files (x86)\Steam\steamapps\common\Some Game\game.exe",
@@ -65,7 +70,7 @@ def test_a_program_in_a_game_folder_is_a_game(monkeypatch):
     assert benchenv.game_processes() == ["Wow.exe", "game.exe"]
 
 
-def test_the_desktop_has_no_game(monkeypatch):
+def test_the_desktop_has_no_game(monkeypatch, no_owner_flag):
     monkeypatch.setattr(subprocess, "run", _fake_run([
         r"C:\Program Files (x86)\Steam\steam.exe",
         r"D:\Apps\Programs\WarcraftRecorder\WarcraftRecorder.exe",
@@ -75,11 +80,23 @@ def test_the_desktop_has_no_game(monkeypatch):
     assert benchenv.game_processes() == []
 
 
-def test_no_list_of_programs_is_no_game(monkeypatch):
+def test_no_list_of_programs_is_no_game(monkeypatch, no_owner_flag):
     def run(*args, **kwargs):
         raise FileNotFoundError("nvidia-smi")
     monkeypatch.setattr(subprocess, "run", run)
     assert benchenv.game_processes() == []
+
+
+def test_the_owner_flag_counts_as_a_game(monkeypatch, tmp_path):
+    monkeypatch.setattr(subprocess, "run", _fake_run([r"C:\Windows\explorer.exe"]))
+    monkeypatch.setattr(benchenv, "runs_dir", lambda: tmp_path)
+    assert benchenv.game_processes() == []
+    (tmp_path / benchenv.OWNER_FLAG).write_text("the owner tests a page\n", encoding="utf-8")
+    assert benchenv.owner_active()
+    assert benchenv.game_processes() == [benchenv.OWNER_NAME]
+    report = benchenv.load_report(games=benchenv.game_processes(), other_memory_mib=0.0)
+    assert not report["clean"]
+    assert any("a game uses the GPU" in reason for reason in report["reasons"])
 
 
 def _quiet_gpu(monkeypatch, *, load=5.0, used=3000.0):

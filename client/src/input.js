@@ -30,10 +30,23 @@ import {
   throwDanger,
   throwDangerStyle,
   trembleOffset,
+  PROP_FLIGHT,
+  PROP_SIZE_STORAGE_KEY,
+  boopOffset,
+  clampAimToRoom,
+  clampPropSize,
+  isPropTool,
+  parsePropSizes,
+  pickWithLag,
+  pressLagShifts,
+  PRESS_LAG_MS,
+  propSizeLimits,
+  propSpec,
+  solveAimVelocity,
+  stepPropSize,
 } from "./controls_logic.js";
 import { PseudoHapticsController } from "./pseudo_haptics.js";
 import {
-  PROP_RADII,
   PROP_THROW_SPEEDS,
   computeBallisticArc,
   computeCameraSideSpawnPoint,
@@ -45,6 +58,22 @@ import {
 
 const BODY_PICK_TOOLS = new Set([0, 1, 2, 3, 4, 5, 12, 13, 16]);
 const PROP_THROW_TOOLS = new Set([3, 4, 5]);
+
+function readStorage(key) {
+  try {
+    return window.localStorage?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key, value) {
+  try {
+    window.localStorage?.setItem(key, value);
+  } catch {
+    /* a private window: the size lasts until the page closes */
+  }
+}
 
 export class InputController {
   /**
@@ -98,12 +127,22 @@ export class InputController {
     // Held-prop aim-arc tracking & slingshot throw state (Ball=3 / Crate=4 / Bowling=5)
     /** @type {Array<{ tMs: number, pos: [number, number, number] }>} */
     this._heldPropTrail = [];
+    // Where Boop was drawn on the screen in the last moments: a mouse press on a moving Boop
+    // that lands where he was a moment before counts as a press on him (`_pressPick`).
+    /** @type {Array<{ tMs: number, x: number, y: number }>} */
+    this._boopScreenTrail = [];
     /** @type {[number, number, number] | null} */
     this._heldPropStartPos = null;
     this._heldPropMaxDrag = 0;
     this._heldPropIdSeen = -1;
     this._slingshot = null;
     this._lastSlingshotThrow = null;
+    // The size of each thrown prop (tool id -> size), set by the player and kept in localStorage
+    this.propSizes = parsePropSizes(readStorage(PROP_SIZE_STORAGE_KEY));
+    /** @type {null | ((toolId: number, size: number) => void)} */
+    this.onPropSizeChange = null;
+    /** @type {null | (() => any[])} the room's pieces as a prop's flight sees them (room_build.js) */
+    this.flightPiecesFn = null;
     this._strike = null;
     this._strikeFlash = null;
     this._batTrail = [];
@@ -165,6 +204,7 @@ export class InputController {
    */
   observeFrame(frame, nowMs) {
     this._rafCounter++;
+    this._recordBoopScreen(nowMs);
     if (frame && (this.buttons & BTN.ACT) && PROP_THROW_TOOLS.has(this.activeTool)) {
       const heldProp = (frame.props || []).find((p) => (p.flags & PROP_FLAG.HELD) !== 0);
       if (heldProp) {
@@ -285,6 +325,37 @@ export class InputController {
     this.touchOrbitEnabled = Boolean(on);
   }
 
+  /** Boop's centre on the screen as he is drawn now, or null. */
+  _boopScreenCentre() {
+    const pos = this.scene.surfaceBuffers?.weldedPos || this.state.interpPos || this.state.currSnap?.pos;
+    if (!pos || !(this.state.nVerts > 0) || typeof this.scene.projectToScreen !== "function") return null;
+    const c = this._getPrimaryBoopCenter();
+    const p = this.scene.projectToScreen(c[0], c[1], c[2]);
+    return p && Number.isFinite(p.x) && Number.isFinite(p.y) ? [p.x, p.y] : null;
+  }
+
+  _recordBoopScreen(nowMs) {
+    const c = this._boopScreenCentre();
+    const tr = this._boopScreenTrail;
+    if (!c) {
+      tr.length = 0;
+      return;
+    }
+    tr.push({ tMs: nowMs, x: c[0], y: c[1] });
+    while (tr.length > 2 && nowMs - tr[0].tMs > PRESS_LAG_MS + 60) tr.shift();
+  }
+
+  /**
+   * The pick of a mouse press, with the moves of a moving Boop: a press within `tolPx` of
+   * Boop as he is drawn now, or of Boop as he was drawn up to PRESS_LAG_MS before, picks the
+   * same place of him now. The result has `lagMs` (0 for a press on him as he is now).
+   */
+  _pressPick(clientX, clientY, tolPx) {
+    const now = this._boopScreenCentre();
+    const shifts = pressLagShifts(this._boopScreenTrail, performance.now(), now);
+    return pickWithLag((x, y) => this._computeForgivingTouchPick(x, y), clientX, clientY, tolPx, shifts);
+  }
+
   _getPrimaryBoopCenter() {
     const pos = this.scene.surfaceBuffers?.weldedPos || this.state.interpPos || this.state.currSnap?.pos;
     const nVerts = this.state.nVerts || 0;
@@ -313,11 +384,12 @@ export class InputController {
   _beginSlingshot(clientX, clientY, isTouch) {
     const toolId = this.activeTool;
     const kind = toolId - 3;
-    const propR = PROP_RADII[toolId] ?? 0.08;
+    const spec = this._propSpecNow(toolId);
+    const propR = spec.radius;
     const roomMin = this.scene.roomMin || [-1.2, 0.0, -0.8];
     const roomMax = this.scene.roomMax || [1.2, 1.5, 0.8];
     const ray = this.scene.getRayFromClientPoint(clientX, clientY);
-    const pick = this._computeForgivingTouchPick(clientX, clientY);
+    const pick = isTouch ? this._computeForgivingTouchPick(clientX, clientY) : this._pressPick(clientX, clientY, 24);
     const surfPos = this.scene.surfaceBuffers?.weldedPos || this.state.interpPos;
     const pressedOnBoop = Boolean(
       pick && surfPos && pick.vertex * 3 + 2 < surfPos.length && (isTouch || pick.distPx <= 24)
@@ -353,7 +425,12 @@ export class InputController {
       startWorld,
       camSideStart,
       aimWorld,
+      // The aimed part of Boop: the aim follows it while the player pulls (Boop may move)
+      aimVertex: pressedOnBoop ? pick.vertex : -1,
+      aimEpoch: this.state.topoEpoch,
+      aimTarget: null,
       propRadius: propR,
+      spec,
       isTouch,
       launch: null,
       trace: null,
@@ -374,6 +451,39 @@ export class InputController {
     const roomMin = this.scene.roomMin || [-1.2, 0.0, -0.8];
     const roomMax = this.scene.roomMax || [1.2, 1.5, 0.8];
     const basis = this.scene.getCameraBasis();
+    const surfNow = this.scene.surfaceBuffers?.weldedPos || this.state.interpPos || snap?.pos;
+    if (sl.aimVertex >= 0 && surfNow && sl.aimVertex * 3 + 2 < surfNow.length) {
+      const o = sl.aimVertex * 3;
+      sl.aimWorld = [surfNow[o], surfNow[o + 1], surfNow[o + 2]];
+    }
+    const flight = this._flightParams();
+    const motion = this._boopMotion(grav, roomMin);
+    const spec = sl.spec;
+    // The aim at the part of Boop: the server's path (gravity, drag, fans) to where that part
+    // will be when the prop gets there.
+    const aimSolver = (start, aim, speed, maxSpeed) => {
+      let target = aim;
+      let r = null;
+      for (let i = 0; i < 3; i++) {
+        r = solveAimVelocity({
+          startPos: start,
+          // The prop's centre stays a radius from the floor and the walls (a foot on the floor)
+          aim: clampAimToRoom(target, roomMin, roomMax, spec.radius),
+          speed,
+          gravity: grav,
+          maxSpeed,
+          propMass: spec.mass,
+          dt: flight.dt,
+          drag: flight.drag,
+          pieces: flight.pieces,
+        });
+        if (!motion) break;
+        const off = boopOffset(motion, r.t);
+        target = [aim[0] + off[0], aim[1] + off[1], aim[2] + off[2]];
+      }
+      sl.aimTarget = target;
+      return r;
+    };
 
     const launch = computeSlingshotLaunch({
       toolId: sl.toolId,
@@ -394,6 +504,7 @@ export class InputController {
       propRadius: sl.propRadius,
       chargedThrow: this.state.hello?.charged_throw || null,
       pxScale: this._slingshotPxScale(),
+      aimSolver: sl.aimVertex >= 0 ? aimSolver : null,
     });
     sl.launch = launch;
 
@@ -406,14 +517,21 @@ export class InputController {
         gravity: grav,
         roomMin,
         roomMax,
-        propRadius: sl.propRadius,
+        propRadius: spec.hitRadius,
+        propMass: spec.mass,
         surfPos,
         nVerts,
-        steps: 36,
         maxTime: 0.65,
+        dt: flight.dt,
+        drag: flight.drag,
+        pieces: flight.pieces,
+        boopVel: motion?.vel || null,
+        boopAcc: motion?.acc || null,
+        floorGap: motion?.floorGap ?? Infinity,
+        lead: motion?.lead || 0,
       });
       if (this.scene.setThrowPreview) {
-        this.scene.setThrowPreview(sl.kind, launch.startPos, true);
+        this.scene.setThrowPreview(sl.kind, launch.startPos, true, spec.size);
       }
     } else {
       sl.trace = null;
@@ -444,6 +562,16 @@ export class InputController {
       pos: launch.startPos,
       vel: launch.vel,
     };
+    if (Math.abs(sl.spec.size - 1) > 1e-6) cmd.size = sl.spec.size;
+    if (sl.aimVertex >= 0 && launch.mode !== "side_slingshot" && Number.isFinite(launch.aimT) && launch.aimT > 0) {
+      // The server moves the aim by where this part of Boop really is (docs/PROTOCOL.md section 8.5)
+      cmd.aim = {
+        vertex: sl.aimVertex,
+        epoch: sl.aimEpoch,
+        target: (sl.aimTarget || launch.aimWorld).slice(),
+        t: launch.aimT,
+      };
+    }
     this.connection.sendCommand(cmd);
     this._lastSlingshotThrow = {
       kind: sl.kind,
@@ -454,9 +582,102 @@ export class InputController {
       startPos: launch.startPos.slice(),
       vel: launch.vel.slice(),
       hitBoop: Boolean(sl.trace?.hitBoop),
+      size: sl.spec.size,
+      aim: cmd.aim ? { ...cmd.aim, target: cmd.aim.target.slice() } : null,
       tMs: performance.now(),
     };
     return true;
+  }
+
+  /** The size of the prop that a prop tool throws now (1 for other tools). */
+  propSize(toolId = this.activeTool) {
+    if (!isPropTool(toolId)) return 1;
+    return clampPropSize(this.propSizes[toolId] ?? 1, toolId, this.state.hello?.charged_throw || null);
+  }
+
+  /** Set the size of a prop tool's prop; the page keeps it. */
+  setPropSize(toolId, size) {
+    if (!isPropTool(toolId)) return;
+    const s = Math.round(clampPropSize(size, toolId, this.state.hello?.charged_throw || null) * 100) / 100;
+    if (this.propSizes[toolId] === s) return;
+    this.propSizes[toolId] = s;
+    writeStorage(PROP_SIZE_STORAGE_KEY, JSON.stringify(this.propSizes));
+    if (this.onPropSizeChange) this.onPropSizeChange(toolId, s);
+  }
+
+  /** One step of [ (dir -1) or ] (dir +1) for the active prop tool. True if it was a prop tool. */
+  stepPropSize(dir) {
+    const t = this.activeTool;
+    if (!isPropTool(t)) return false;
+    const lim = propSizeLimits(t, this.state.hello?.charged_throw || null);
+    this.setPropSize(t, stepPropSize(this.propSize(t), dir, lim));
+    return true;
+  }
+
+  _propSpecNow(toolId = this.activeTool) {
+    return propSpec(toolId, this.propSize(toolId), this.state.hello?.charged_throw || null);
+  }
+
+  /** The numbers of a prop's flight on the server: HELLO.dt, the drag, and the room's pieces. */
+  _flightParams() {
+    const hello = this.state.hello;
+    const dt = Number(hello?.dt) > 0 ? Number(hello.dt) : PROP_FLIGHT.dt;
+    const d = Number(hello?.charged_throw?.flight?.drag);
+    const drag = d > 0 && d <= 1 ? d : PROP_FLIGHT.drag;
+    let pieces = null;
+    if (typeof this.flightPiecesFn === "function") {
+      try {
+        pieces = this.flightPiecesFn();
+      } catch {
+        pieces = null;
+      }
+    }
+    return { dt, drag, pieces };
+  }
+
+  /**
+   * How Boop moves now, from the last two snapshots: his velocity, gravity if he is in the
+   * air, the gap under him, and how far the drawn Boop is behind the server's Boop (the
+   * interpolation, plus one tick for the command to arrive). Null when he is still.
+   */
+  _boopMotion(gravity, roomMin) {
+    const a = this.state.prevSnap;
+    const b = this.state.currSnap;
+    const n = this.state.nVerts || 0;
+    if (!a || !b || !n || a.n_verts !== b.n_verts || !a.pos || !b.pos) return null;
+    const span = Number(b.server_time) - Number(a.server_time);
+    if (!(span > 1e-4 && span < 0.5)) return null;
+    const bodyOf = this.state.body;
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    let cnt = 0;
+    let minY = Infinity;
+    const drawn = this.scene.surfaceBuffers?.weldedPos || this.state.interpPos || b.pos;
+    for (let i = 0; i < n; i++) {
+      if (bodyOf && bodyOf[i] !== 0) continue;
+      const o = i * 3;
+      sx += b.pos[o] - a.pos[o];
+      sy += b.pos[o + 1] - a.pos[o + 1];
+      sz += b.pos[o + 2] - a.pos[o + 2];
+      if (drawn[o + 1] < minY) minY = drawn[o + 1];
+      cnt++;
+    }
+    if (!cnt) return null;
+    const vel = [sx / cnt / span, sy / cnt / span, sz / cnt / span];
+    if (Math.hypot(vel[0], vel[1], vel[2]) < 0.05) return null;
+    const floorY = (roomMin || [0, 0, 0])[1];
+    const floorGap = Math.max(0, minY - floorY);
+    const airborne = floorGap > 0.03;
+    const tickS = Number(this.state.hello?.tick_hz) > 0 ? 1 / Number(this.state.hello.tick_hz) : 1 / 60;
+    const elapsed = Math.max(0, (performance.now() - (b.recvMs || 0)) * 0.001);
+    const behind = Math.max(0, span - elapsed);
+    return {
+      vel,
+      acc: airborne ? [gravity[0], gravity[1], gravity[2]] : null,
+      floorGap: airborne ? floorGap : 0,
+      lead: behind + tickS,
+    };
   }
 
   getSlingshotState() {
@@ -1042,10 +1263,11 @@ export class InputController {
       }
 
       // 4. Target impact bullseye on Boop (or wall)
-      const hitPt = launch.mode === "front_slingshot" && launch.aimWorld ? launch.aimWorld : trace.hitPoint;
+      // The ring sits where the flight first touches something: the line is the prop's path.
+      const hitPt = trace.hitPoint;
       if (hitPt) {
         const hitSp = this.scene.projectToScreen(hitPt[0], hitPt[1], hitPt[2]);
-        const onBoop = Boolean(trace.hitBoop || launch.mode === "front_slingshot");
+        const onBoop = Boolean(trace.hitBoop);
         const ringR = onBoop ? 14 : 9;
         ctx.beginPath();
         ctx.arc(hitSp.x, hitSp.y, ringR, 0, Math.PI * 2);
@@ -1574,7 +1796,7 @@ export class InputController {
     const roomMin = this.scene.roomMin || [-1.2, 0.0, -0.8];
     const roomMax = this.scene.roomMax || [1.2, 1.5, 0.8];
     const grav = snap.gravity || [0, -9.81, 0];
-    const propR = PROP_RADII[this.activeTool] ?? 0.065;
+    const propR = this._propSpecNow(this.activeTool).radius;
     const launchSpeed = PROP_THROW_SPEEDS[this.activeTool] ?? 5.8;
     const { safety: throwSafety } = getThrowLimits(this.state.hello?.charged_throw || null);
 
@@ -1946,9 +2168,7 @@ export class InputController {
             ? this._findNearNail(ev.clientX, ev.clientY, false)
             : null;
         const mousePick =
-          this.activeTool === 0 || this.activeTool === 2
-            ? this._computeForgivingTouchPick(ev.clientX, ev.clientY)
-            : null;
+          this.activeTool === 0 || this.activeTool === 2 ? this._pressPick(ev.clientX, ev.clientY, 20) : null;
         const directMousePick = mousePick && mousePick.distPx <= 20 ? mousePick : null;
         const hasActiveNail = this._hasActiveNail();
         const downMode = decidePointerDownMode({
@@ -1973,7 +2193,7 @@ export class InputController {
 
         if (this.activeTool === 1) {
           this._gesture = null;
-          const strikePick = this._computeForgivingTouchPick(ev.clientX, ev.clientY);
+          const strikePick = this._pressPick(ev.clientX, ev.clientY, 22);
           const directStrikePick = strikePick && strikePick.distPx <= 22 ? strikePick : null;
           this._beginStrike(ev.clientX, ev.clientY, false, directStrikePick);
           this._updateLocalCursor();
@@ -1994,6 +2214,13 @@ export class InputController {
           downMode === "pending_nail_remove";
         this._wireTool = useGrabWire ? 0 : this.activeTool;
         if (downMode === "drag_nail" && directMousePick) {
+          this._pendingPickVertex = directMousePick.vertex;
+          this._pendingPickEpoch = this.state.topoEpoch;
+        }
+        // A press where a moving Boop was a moment before: the server's own pick of the press
+        // ray would miss him, so the press names the picked place of Boop.
+        const lagGrab = downMode === "grab_or_tap_poke" && directMousePick && directMousePick.lagMs > 0;
+        if (lagGrab) {
           this._pendingPickVertex = directMousePick.vertex;
           this._pendingPickEpoch = this.state.topoEpoch;
         }
@@ -2024,6 +2251,7 @@ export class InputController {
           };
         }
         this._sendNow();
+        if (lagGrab) this._pendingPickVertex = 0xffffffff;
         this._updateLocalCursor();
       } else if (ev.button === 2) {
         if (this._slingshot) {
@@ -2700,6 +2928,10 @@ export class InputController {
         if (this.onShortcut) this.onShortcut("replay_hit");
       } else if (ev.key === "1" || ev.key === "2" || ev.key === "3" || ev.key === "4") {
         if (this.onShortcut) this.onShortcut("preset", Number(ev.key) - 1);
+      } else if ((ev.key === "[" || ev.key === "]") && !ev.defaultPrevented && isPropTool(this.activeTool)) {
+        // [ and ]: a smaller or a bigger prop (the room builder takes these keys for a selected piece)
+        ev.preventDefault();
+        this.stepPropSize(ev.key === "]" ? 1 : -1);
       } else if (ev.key === "Escape") {
         this.pseudoHaptics.onEscape();
         this._virtualClientX = this.lastClientX;

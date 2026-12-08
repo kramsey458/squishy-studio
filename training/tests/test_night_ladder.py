@@ -22,6 +22,7 @@ from training.night import (
     NightLadderRunner,
     StageExecResult,
     StageSpec,
+    extract_stage_error,
     main as night_cli_main,
 )
 from training.plan_a.dataset import BoopStateBank, BoopStateBankWriter, split_train_val_indices
@@ -81,7 +82,7 @@ def test_night_1_yaml_and_all_stage_configs_dry_run(capsys):
         cfg = PlanAConfig.from_yaml(repo_root / spec.config)
         assert cfg.model.width == 96 and cfg.model.depth == 1
         assert cfg.neighbor.train_refresh_seconds <= 60.0
-        assert cfg.neighbor.other_gpu_mem_limit_mib == pytest.approx(4300.0)
+        assert cfg.neighbor.other_gpu_mem_limit_mib == pytest.approx(6000.0)
         assert cfg.neighbor.idle_gpu_util_limit_pct == pytest.approx(35.0)
         assert cfg.neighbor.required_clean_polls >= 3
 
@@ -401,3 +402,89 @@ def test_stratified_val_split_and_cauchy_wakeup_on_cpu(tmp_path):
     # Large impact gradient: wakes up and clamps at s_cap = 5e-4 m
     h_hit = wakeup(batch, torch.full((2, 4, 3), 1.0e6), h0)
     assert torch.allclose(h_hit.log_scale.exp(), torch.full_like(h_hit.log_scale, 5.0e-4), rtol=1e-5)
+
+
+def test_extract_stage_error_prefers_traceback_over_trailing_warp_module_loads():
+    noisy_output = [
+        "Traceback (most recent call last):",
+        '  File "/workspace/training/plan_a/run.py", line 503, in _step_net',
+        "    return model(gradient=gradient, history=history, pinned=pinned, graph=batched_graph)",
+        '  File "/workspace/third_party/nedo/nedo/nn/network.py", line 61, in neighbor_mean',
+        "    return mean.to(values.dtype).reshape_as(values)",
+        "           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^",
+        "RuntimeError: shape '[12016, 96]' is invalid for input of size 288384",
+        "Warp 1.18.0 initialized:",
+        "   CUDA Toolkit 12.9, Driver 13.5",
+        "   Devices:",
+        '     "cpu"      : "CPU"',
+        '     "cuda:0"   : "NVIDIA GeForce RTX 4080 SUPER" (16 GiB, sm_89, mempool enabled)',
+        "   Kernel cache:",
+        "     /tmp/cache/kernels/warp/1.18.0",
+        "Module nedo.energy.kernels a63a6e3 load on device 'cuda:0' took 0.75 ms  (cached)",
+        "Module _tet_energy_176e54c7 176e54c load on device 'cuda:0' took 0.61 ms  (cached)",
+        "Module vertex_gradient_4f06422d 4f06422 load on device 'cuda:0' took 0.52 ms  (cached)",
+    ]
+    err = extract_stage_error(noisy_output, exit_code=1)
+    assert "RuntimeError: shape '[12016, 96]' is invalid for input of size 288384" in err
+    assert "network.py:61" in err
+    assert "Module _tet_energy" not in err
+
+    # Fallback when no Python traceback exists still skips Warp load noise
+    err_no_tb = extract_stage_error(
+        [
+            "fatal kernel launch failure",
+            "Module _tet_energy_176e54c7 176e54c load on device 'cuda:0' took 0.61 ms  (cached)",
+        ],
+        exit_code=134,
+    )
+    assert err_no_tb == "fatal kernel launch failure"
+
+
+def test_ladder_resume_refreshes_expired_deadline(tmp_path):
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir()
+    summary_dir = tmp_path / "summary"
+    summary_dir.mkdir()
+    cfg1 = _write_mini_plan_cfg(tmp_path / "c1.yaml", "s1", tmp_path / "out1", tmp_path / "ds1")
+    cfg2 = _write_mini_plan_cfg(tmp_path / "c2.yaml", "s2", tmp_path / "out2", tmp_path / "ds2")
+
+    # Saved state from a prior night whose deadline (t=1000) is already in the past at now=5000.
+    prior_state = {
+        "ladder_name": "resume_dl",
+        "started_utc": "2026-12-07T06:00:00Z",
+        "updated_utc": "2026-12-07T07:05:00Z",
+        "stop_by_local": "07:00",
+        "deadline_epoch": 1000.0,
+        "stopped_reason": None,
+        "stages": {
+            "s1": {"status": "done", "attempts": 1, "yields": 0, "elapsed_seconds": 10.0, "exit_code": 0, "error": ""},
+            "s2": {"status": "pending", "attempts": 0, "yields": 0, "elapsed_seconds": 0.0, "exit_code": None, "error": ""},
+        },
+    }
+    (summary_dir / "state.json").write_text(json.dumps(prior_state), encoding="utf-8")
+
+    ladder = LadderConfig(
+        name="resume_dl",
+        summary_dir=str(summary_dir),
+        stop_by_local="07:00",
+        stages=[
+            StageSpec(id="s1", title="S1", config=str(cfg1), mode="train", time_budget_minutes=20),
+            StageSpec(id="s2", title="S2", config=str(cfg2), mode="train", time_budget_minutes=20),
+        ],
+    )
+    executed: list[str] = []
+    runner = NightLadderRunner(
+        ladder,
+        repo_root=tmp_path,
+        cache_root=tmp_path / "cache",
+        runs_dir=runs_dir,
+        device="cpu",
+        watchdog=_make_clean_watchdog(runs_dir),
+        stage_runner=lambda spec, **_kw: (executed.append(spec.id) or StageExecResult(exit_code=0)),
+        now_fn=lambda: 1_796_664_500.0,
+        log_fn=lambda _m: None,
+    )
+    state = runner.run()
+    assert executed == ["s2"]
+    assert state["stages"]["s2"]["status"] == "done"
+    assert state["deadline_epoch"] > 1_796_664_500.0

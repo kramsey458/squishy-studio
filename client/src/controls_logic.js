@@ -959,8 +959,17 @@ export function computeSlingshotLaunch({
   propRadius = 0.08,
   chargedThrow = null,
   pxScale = 1,
+  aimSolver = null,
 }) {
   const [v0, vFull] = getSlingshotSpeedRange(toolId, chargedThrow);
+  // The aim at a point: the solver of the server's path (gravity, drag, fans) when given.
+  const aimAt = (startPos, aim, speed, maxSpeed) => {
+    if (typeof aimSolver === "function") {
+      const r = aimSolver(startPos, aim, speed, maxSpeed);
+      if (r && Array.isArray(r.vel)) return r;
+    }
+    return { vel: computeGravityCompensatedVel(startPos, aim, speed, gravity, maxSpeed), t: null };
+  };
   const k = Number.isFinite(pxScale) && pxScale > 0 ? pxScale : 1;
   const pullMaxPx = SLINGSHOT_PULL_MAX_PX * k;
   const overPerE = SLINGSHOT_OVER_PX * k;
@@ -997,7 +1006,7 @@ export function computeSlingshotLaunch({
 
   if (peakPull < SLINGSHOT_PULL_MIN_PX) {
     const startPos = clampStart(camSideStart);
-    const vel = computeGravityCompensatedVel(startPos, aimWorld, v0, gravity, vFull);
+    const { vel, t } = aimAt(startPos, aimWorld, v0, vFull);
     return {
       mode: "tap",
       cancelled: false,
@@ -1008,6 +1017,7 @@ export function computeSlingshotLaunch({
       startPos,
       vel,
       aimWorld,
+      aimT: t,
     };
   }
 
@@ -1023,7 +1033,7 @@ export function computeSlingshotLaunch({
 
   if (pressedOnBoop) {
     const startPos = clampStart(camSideStart);
-    const vel = computeGravityCompensatedVel(startPos, aimWorld, speed, gravity, safety);
+    const { vel, t } = aimAt(startPos, aimWorld, speed, safety);
     return {
       mode: "front_slingshot",
       cancelled: false,
@@ -1034,6 +1044,7 @@ export function computeSlingshotLaunch({
       startPos,
       vel,
       aimWorld,
+      aimT: t,
     };
   }
 
@@ -1070,8 +1081,241 @@ export function computeSlingshotLaunch({
 }
 
 /**
- * Trace a ballistic trajectory and detect the exact first hit on Boop's surface vertices
- * or room walls so the player sees both the dotted flight path and hit reticle before release.
+ * How a thrown prop flies on the server, one substep at a time (server/toy_backend.py
+ * `_step_props`): gravity, then the air of the room's fans, then the drag, then the move.
+ * The aim line flies its prop with the same steps, so the line that the player sees is
+ * the path that the prop takes. HELLO gives `dt` and `charged_throw.flight.drag`; these
+ * are the numbers of the CPU stand-in when HELLO gives none.
+ */
+export const PROP_FLIGHT = Object.freeze({ dt: 1 / 300, drag: 0.9985, contactR: 0.015 });
+
+/** The fan constants of server/room_build.py (SCENE.room.tune.fan gives the live ones). */
+export const FAN_AIR = Object.freeze({
+  reach: 2.6,
+  mouth_w: 0.16,
+  spread: 0.12,
+  force_prop: 24.0,
+  centre_k: 22.0,
+  lat_damp: 3.0,
+});
+
+/**
+ * The pieces of the room as the flight of a prop sees them (server/room_build.py `Piece`).
+ * A piece is a capsule in the x-y plane through the whole depth: centre (x, y), axis u,
+ * face n, half length hl, half thickness r. A fan also blows.
+ * @param {any[]} pieces SCENE.pieces
+ * @param {Record<string, any>} kinds SCENE.room.kinds
+ * @param {any} [tuneFan] SCENE.room.tune.fan
+ */
+export function flightPieces(pieces, kinds, tuneFan = null) {
+  const out = [];
+  if (!Array.isArray(pieces)) return out;
+  const air = { ...FAN_AIR, ...(tuneFan || {}) };
+  for (const p of pieces) {
+    if (!p || p.on === false || !Array.isArray(p.pos)) continue;
+    const spec = (kinds && kinds[p.kind]) || null;
+    const size = Number.isFinite(p.size) && p.size > 0 ? p.size : 1;
+    const power = Number.isFinite(p.power) && p.power > 0 ? p.power : 1;
+    const a = Number(p.angle) || 0;
+    const segment = p.kind === "plank" || p.kind === "spikes" || p.kind === "pad";
+    const len = Number(p.length) || 0;
+    const fp = {
+      id: p.id,
+      kind: p.kind,
+      x: p.pos[0],
+      y: p.pos[1],
+      ux: Math.cos(a),
+      uy: Math.sin(a),
+      nx: -Math.sin(a),
+      ny: Math.cos(a),
+      hl: 0.5 * len * (segment ? 1 : size),
+      r: (spec && Number.isFinite(spec.r) ? spec.r : 0.03) * size,
+      fan: null,
+    };
+    if (p.kind === "fan") {
+      fp.fan = {
+        reach: air.reach * size,
+        mouthW: air.mouth_w * size,
+        spread: air.spread,
+        forceProp: air.force_prop,
+        centreK: air.centre_k,
+        latDamp: air.lat_damp,
+        power,
+        size,
+      };
+    }
+    out.push(fp);
+  }
+  return out;
+}
+
+/**
+ * The push of one fan on a prop in one substep: [dvx, dvy] (server/room_build.py `air_prop`).
+ */
+export function fanAirOnProp(fp, px, py, vx, vy, mass, dt) {
+  const f = fp.fan;
+  if (!f) return null;
+  const mx = fp.x + fp.nx * fp.r;
+  const my = fp.y + fp.ny * fp.r;
+  const d = (px - mx) * fp.nx + (py - my) * fp.ny;
+  if (d < -0.05 || d > f.reach) return null;
+  const lat = (px - mx) * fp.ux + (py - my) * fp.uy;
+  const width = f.mouthW + Math.max(0, d) * f.spread;
+  if (Math.abs(lat) > width * 2.2) return null;
+  const fall = Math.pow(1 - Math.max(0, d) / f.reach, 0.7);
+  const gauss = Math.exp(-((lat / width) ** 2));
+  const fs = f.power;
+  const m = Math.max(0.2, mass);
+  const aN = (f.forceProp * fs * fall * gauss) / m;
+  const vLat = vx * fp.ux + vy * fp.uy;
+  const aL = (-f.centreK * (fs / f.size) * lat - f.latDamp * fs * vLat) * fall * gauss * Math.min(1, 1.5 / m);
+  return [(aN * fp.nx + aL * fp.ux) * dt, (aN * fp.ny + aL * fp.uy) * dt];
+}
+
+/** Distance from point (px, py) to the segment of a piece (its axis), in the x-y plane. */
+function distToPieceAxis(fp, px, py) {
+  const rx = px - fp.x;
+  const ry = py - fp.y;
+  const a = rx * fp.ux + ry * fp.uy;
+  const b = rx * fp.nx + ry * fp.ny;
+  const ca = a < -fp.hl ? -fp.hl : a > fp.hl ? fp.hl : a;
+  return Math.hypot(a - ca, b);
+}
+
+/**
+ * The first share s in [0, 1] of the move (x0, y0) -> (x1, y1) at which a prop of radius
+ * `rad` touches piece `fp`, or -1. The move is cut in steps shorter than a quarter of the
+ * contact distance, so a fast prop cannot jump over a thin plank.
+ */
+export function sweptHitsPiece(fp, x0, y0, x1, y1, rad) {
+  const reach = fp.r + rad;
+  const len = Math.hypot(x1 - x0, y1 - y0);
+  // Quick reject: the whole move stays farther than the move's length plus the contact distance.
+  const mx = 0.5 * (x0 + x1);
+  const my = 0.5 * (y0 + y1);
+  if (distToPieceAxis(fp, mx, my) > reach + 0.5 * len + 1e-6) return -1;
+  if (distToPieceAxis(fp, x0, y0) <= reach) return 0;
+  const n = Math.min(400, Math.max(1, Math.ceil(len / Math.max(1e-3, 0.25 * reach))));
+  let prev = 0;
+  for (let i = 1; i <= n; i++) {
+    const s = i / n;
+    if (distToPieceAxis(fp, x0 + (x1 - x0) * s, y0 + (y1 - y0) * s) <= reach) {
+      let lo = prev;
+      let hi = s;
+      for (let k = 0; k < 12; k++) {
+        const m = 0.5 * (lo + hi);
+        if (distToPieceAxis(fp, x0 + (x1 - x0) * m, y0 + (y1 - y0) * m) <= reach) hi = m;
+        else lo = m;
+      }
+      return hi;
+    }
+    prev = s;
+  }
+  return -1;
+}
+
+/**
+ * How far Boop's drawn points move in `t` seconds of flight: the motion `{vel, acc, lead,
+ * floorGap}` (all optional) of the drawn Boop. `lead` is how far the drawn Boop is behind the
+ * server's Boop (s). `acc` is gravity while he is in the air. He never goes lower than
+ * `floorGap` (the gap under his lowest point).
+ */
+export function boopOffset(motion, t) {
+  if (!motion || !motion.vel) return [0, 0, 0];
+  const tt = Math.max(0, (Number.isFinite(motion.lead) ? Math.max(0, motion.lead) : 0) + t);
+  const v = motion.vel;
+  const a = motion.acc || [0, 0, 0];
+  const o = [v[0] * tt + 0.5 * a[0] * tt * tt, v[1] * tt + 0.5 * a[1] * tt * tt, v[2] * tt + 0.5 * a[2] * tt * tt];
+  const gap = Number(motion.floorGap);
+  if (Number.isFinite(gap) && o[1] < -gap) o[1] = -Math.max(0, gap);
+  return o;
+}
+
+/**
+ * The aim point of a prop's centre, kept inside the room by the prop's radius. The centre of
+ * a prop never comes nearer to the floor or a wall than its radius. So an aim at a foot on
+ * the floor (lower than the radius) aims the centre just above the floor at the foot: the
+ * flight then touches the foot, and not the floor in front of it.
+ *
+ * @param {number[]} p
+ * @param {number[]} roomMin
+ * @param {number[]} roomMax
+ * @param {number} radius
+ */
+export function clampAimToRoom(p, roomMin, roomMax, radius, margin = 0.005) {
+  const r = (Number.isFinite(radius) && radius > 0 ? radius : 0) + margin;
+  const out = [p[0], p[1], p[2]];
+  for (let i = 0; i < 3; i++) {
+    const lo = (Number.isFinite(roomMin?.[i]) ? roomMin[i] : -Infinity) + r;
+    const hi = (Number.isFinite(roomMax?.[i]) ? roomMax[i] : Infinity) - r;
+    if (lo <= hi) out[i] = Math.min(hi, Math.max(lo, out[i]));
+  }
+  return out;
+}
+
+/** How far back a mouse press may land on a moving Boop: where he was drawn in this time. */
+export const PRESS_LAG_MS = 250;
+
+/**
+ * The moves of the drawn Boop on the screen in the last `maxAgeMs`, newest first.
+ *
+ * A player sees Boop, then presses. A moving Boop is a little farther on when the press
+ * comes, so the press lands where he was a moment before. Each move (now minus then) shifts
+ * the press onto the same place of Boop as he is drawn now (`pickWithLag`).
+ *
+ * @param {{tMs:number, x:number, y:number}[]} trail  Boop's screen centre at each frame, oldest first
+ * @param {number} nowMs
+ * @param {number[] | null} now  Boop's screen centre now
+ * @returns {{dx:number, dy:number, lagMs:number}[]}
+ */
+export function pressLagShifts(trail, nowMs, now, maxAgeMs = PRESS_LAG_MS, minPx = 1) {
+  const out = [];
+  if (!now || !Array.isArray(trail)) return out;
+  let last = null;
+  for (let i = trail.length - 1; i >= 0; i--) {
+    const e = trail[i];
+    const age = nowMs - e.tMs;
+    if (!(age >= 0)) continue;
+    if (age > maxAgeMs) break;
+    const dx = now[0] - e.x;
+    const dy = now[1] - e.y;
+    if (!Number.isFinite(dx) || !Number.isFinite(dy) || Math.hypot(dx, dy) < minPx) continue;
+    if (last && Math.hypot(dx - last.dx, dy - last.dy) < minPx) continue;
+    last = { dx, dy, lagMs: age };
+    out.push(last);
+  }
+  return out;
+}
+
+/**
+ * The pick of a press: on Boop as he is drawn now, or else on Boop as he was drawn a moment
+ * before (the newest of `shifts` that puts the press within `tolPx` of him). `lagMs` is 0 for
+ * a press on Boop as he is now.
+ *
+ * @param {(x:number, y:number) => ({vertex:number, distPx:number} | null)} pickAt
+ * @returns {{vertex:number, distPx:number, lagMs:number} | null}
+ */
+export function pickWithLag(pickAt, x, y, tolPx, shifts) {
+  const p0 = pickAt(x, y);
+  if (p0 && p0.distPx <= tolPx) return { ...p0, lagMs: 0 };
+  for (const s of shifts || []) {
+    const p = pickAt(x + s.dx, y + s.dy);
+    if (p && p.distPx <= tolPx) return { ...p, lagMs: s.lagMs };
+  }
+  return p0 ? { ...p0, lagMs: 0 } : null;
+}
+
+/**
+ * Fly a thrown prop with the server's steps and find where it first touches something:
+ * Boop's drawn surface, a piece, or a wall of the room. The test is swept: each substep's
+ * move is tested as a moving sphere against Boop's points (the first time of touch), so a
+ * prop at 400 m/s that moves 1.3 m in a substep cannot jump over him.
+ *
+ * `boopVel`, `boopAcc`, `floorGap` and `lead` move Boop's points while the prop flies
+ * (`boopOffset`): a moving Boop is hit where he will be, not where he was drawn.
+ *
+ * @returns {{points:number[][], hitBoop:boolean, hitWall:boolean, hitPiece:boolean,
+ *   pieceId:number|null, hitPoint:number[], hitTime:number, hitVertex:number}}
  */
 export function traceBallisticHitOnBoop({
   startPos,
@@ -1080,70 +1324,403 @@ export function traceBallisticHitOnBoop({
   roomMin,
   roomMax,
   propRadius = 0.08,
+  propMass = 1,
   surfPos = null,
   nVerts = 0,
-  steps = 36,
   maxTime = 0.65,
+  dt = PROP_FLIGHT.dt,
+  drag = PROP_FLIGHT.drag,
+  contactR = PROP_FLIGHT.contactR,
+  pieces = null,
+  boopVel = null,
+  boopAcc = null,
+  floorGap = Infinity,
+  lead = 0,
+  pointsMax = 90,
 }) {
   const gx = gravity?.[0] ?? 0;
   const gy = gravity?.[1] ?? -9.81;
   const gz = gravity?.[2] ?? 0;
   const lo = roomMin || [-1.2, 0.0, -0.8];
   const hi = roomMax || [1.2, 1.5, 0.8];
-  const r = Math.max(0.03, propRadius);
-  const hitR2 = (r + 0.025) * (r + 0.025);
-  const stride = nVerts > 240 ? Math.max(1, Math.floor(nVerts / 240)) : 1;
+  const r = Math.max(0.005, propRadius);
+  const h = Number.isFinite(dt) && dt > 1e-5 ? dt : PROP_FLIGHT.dt;
+  const k = Number.isFinite(drag) && drag > 0 && drag <= 1 ? drag : PROP_FLIGHT.drag;
+  const R = r + Math.max(0, contactR);
+  const R2 = R * R;
+  const motion = { vel: boopVel, acc: boopAcc, lead, floorGap };
+  const pcs = Array.isArray(pieces) ? pieces : [];
+  const fans = pcs.filter((fp) => fp.fan);
 
-  const points = [[startPos[0], startPos[1], startPos[2]]];
+  // Boop's bounding sphere (the drawn points)
+  let haveBoop = Boolean(surfPos && nVerts > 0);
+  let bcx = 0;
+  let bcy = 0;
+  let bcz = 0;
+  let brad = 0;
+  if (haveBoop) {
+    for (let v = 0; v < nVerts; v++) {
+      bcx += surfPos[v * 3];
+      bcy += surfPos[v * 3 + 1];
+      bcz += surfPos[v * 3 + 2];
+    }
+    bcx /= nVerts;
+    bcy /= nVerts;
+    bcz /= nVerts;
+    for (let v = 0; v < nVerts; v++) {
+      const d = Math.hypot(surfPos[v * 3] - bcx, surfPos[v * 3 + 1] - bcy, surfPos[v * 3 + 2] - bcz);
+      if (d > brad) brad = d;
+    }
+    haveBoop = Number.isFinite(brad);
+  }
+
+  const nSteps = Math.max(1, Math.ceil(maxTime / h));
+  const every = Math.max(1, Math.ceil(nSteps / Math.max(8, pointsMax)));
+  let x = startPos[0];
+  let y = startPos[1];
+  let z = startPos[2];
+  let vx = vel[0];
+  let vy = vel[1];
+  let vz = vel[2];
+  const points = [[x, y, z]];
   let hitBoop = false;
-  let hitPoint = null;
-  let hitTime = 0;
   let hitWall = false;
+  let hitPiece = false;
+  let pieceId = null;
+  let hitPoint = null;
+  let hitTime = maxTime;
+  let hitVertex = -1;
 
-  for (let i = 1; i <= steps; i++) {
-    const t = (maxTime * i) / steps;
-    const x = startPos[0] + vel[0] * t + 0.5 * gx * t * t;
-    const y = startPos[1] + vel[1] * t + 0.5 * gy * t * t;
-    const z = startPos[2] + vel[2] * t + 0.5 * gz * t * t;
+  for (let step = 1; step <= nSteps; step++) {
+    const t0 = (step - 1) * h;
+    vx += gx * h;
+    vy += gy * h;
+    vz += gz * h;
+    for (const fp of fans) {
+      const dv = fanAirOnProp(fp, x, y, vx, vy, propMass, h);
+      if (dv) {
+        vx += dv[0];
+        vy += dv[1];
+      }
+    }
+    vx *= k;
+    vy *= k;
+    vz *= k;
+    const nx = x + vx * h;
+    const ny = y + vy * h;
+    const nz = z + vz * h;
 
-    if (surfPos && nVerts > 0) {
-      let bestD2 = hitR2;
-      let bestV = -1;
-      for (let v = 0; v < nVerts; v += stride) {
-        const o = v * 3;
-        const ddx = surfPos[o] - x;
-        const ddy = surfPos[o + 1] - y;
-        const ddz = surfPos[o + 2] - z;
-        const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
-        if (d2 < bestD2) {
-          bestD2 = d2;
-          bestV = v;
+    // The first touch in this substep: s in [0, 1] of the move
+    let sBest = 2;
+    let kind = "";
+    let vBest = -1;
+
+    // Walls: the prop's centre stays inside the room shrunk by its radius
+    const ends = [
+      [x, nx, lo[0] + r, hi[0] - r],
+      [y, ny, lo[1] + r, hi[1] - r],
+      [z, nz, lo[2] + r, hi[2] - r],
+    ];
+    for (const [a0, a1, mn, mx] of ends) {
+      if (a1 < mn && a1 !== a0) {
+        const s = Math.max(0, Math.min(1, (mn - a0) / (a1 - a0)));
+        if (s < sBest) {
+          sBest = s;
+          kind = "wall";
+        }
+      } else if (a1 > mx && a1 !== a0) {
+        const s = Math.max(0, Math.min(1, (mx - a0) / (a1 - a0)));
+        if (s < sBest) {
+          sBest = s;
+          kind = "wall";
         }
       }
-      if (bestV >= 0) {
-        const o = bestV * 3;
+    }
+
+    // Pieces of the room (a capsule through the whole depth)
+    for (const fp of pcs) {
+      const s = sweptHitsPiece(fp, x, y, nx, ny, r);
+      if (s >= 0 && s < sBest) {
+        sBest = s;
+        kind = "piece";
+        pieceId = fp.id ?? null;
+      }
+    }
+
+    // Boop: a moving sphere against his points, in his own frame (he moves as `motion` says)
+    if (haveBoop) {
+      const o0 = boopOffset(motion, t0);
+      const o1 = boopOffset(motion, t0 + h);
+      const rx0 = x - o0[0];
+      const ry0 = y - o0[1];
+      const rz0 = z - o0[2];
+      const dx = nx - x - (o1[0] - o0[0]);
+      const dy = ny - y - (o1[1] - o0[1]);
+      const dz = nz - z - (o1[2] - o0[2]);
+      const l2 = dx * dx + dy * dy + dz * dz;
+      // Near his bounding sphere at all in this move?
+      const wx = bcx - rx0;
+      const wy = bcy - ry0;
+      const wz = bcz - rz0;
+      const sc = l2 > 1e-12 ? Math.max(0, Math.min(1, (wx * dx + wy * dy + wz * dz) / l2)) : 0;
+      const cx = wx - sc * dx;
+      const cy = wy - sc * dy;
+      const cz = wz - sc * dz;
+      if (cx * cx + cy * cy + cz * cz <= (brad + R) * (brad + R)) {
+        for (let v = 0; v < nVerts; v++) {
+          const qx = surfPos[v * 3] - rx0;
+          const qy = surfPos[v * 3 + 1] - ry0;
+          const qz = surfPos[v * 3 + 2] - rz0;
+          const ww = qx * qx + qy * qy + qz * qz;
+          let s;
+          if (ww <= R2) {
+            s = 0;
+          } else {
+            if (l2 < 1e-12) continue;
+            const wd = qx * dx + qy * dy + qz * dz;
+            if (wd <= 0) continue;
+            const disc = wd * wd - l2 * (ww - R2);
+            if (disc < 0) continue;
+            s = (wd - Math.sqrt(disc)) / l2;
+            if (s < 0 || s > 1) continue;
+          }
+          if (s < sBest) {
+            sBest = s;
+            kind = "boop";
+            vBest = v;
+          }
+        }
+      }
+    }
+
+    if (sBest <= 1) {
+      const px = x + (nx - x) * sBest;
+      const py = y + (ny - y) * sBest;
+      const pz = z + (nz - z) * sBest;
+      hitTime = t0 + sBest * h;
+      if (kind === "boop") {
         hitBoop = true;
-        hitPoint = [surfPos[o], surfPos[o + 1], surfPos[o + 2]];
-        hitTime = t;
+        hitVertex = vBest;
+        const off = boopOffset(motion, hitTime);
+        hitPoint = [surfPos[vBest * 3] + off[0], surfPos[vBest * 3 + 1] + off[1], surfPos[vBest * 3 + 2] + off[2]];
+        points.push([px, py, pz]);
+      } else {
+        if (kind === "wall") hitWall = true;
+        else hitPiece = true;
+        hitPoint = [px, py, pz];
         points.push(hitPoint);
+      }
+      if (kind !== "piece") pieceId = null;
+      break;
+    }
+    x = nx;
+    y = ny;
+    z = nz;
+    if (step % every === 0) points.push([x, y, z]);
+  }
+  if (!hitPoint) {
+    hitPoint = [x, y, z];
+    if (points[points.length - 1][0] !== x || points[points.length - 1][1] !== y) points.push([x, y, z]);
+    hitTime = maxTime;
+    pieceId = null;
+  }
+  return { points, hitBoop, hitWall, hitPiece, pieceId, hitPoint, hitTime, hitVertex };
+}
+
+/**
+ * The launch velocity that takes a prop from `startPos` through `aim` on the server's path
+ * (gravity, drag and fans), at about `speed`. It starts from the gravity aim of
+ * `computeGravityCompensatedVel` and then corrects for what that aim leaves out: it flies
+ * the path, finds the point nearest to `aim`, and moves the launch by the miss.
+ * @returns {{vel:number[], t:number}} t: the time of flight to the aim point (s)
+ */
+export function solveAimVelocity({
+  startPos,
+  aim,
+  speed,
+  gravity,
+  maxSpeed = 400,
+  propMass = 1,
+  dt = PROP_FLIGHT.dt,
+  drag = PROP_FLIGHT.drag,
+  pieces = null,
+  iters = 4,
+}) {
+  let vel = computeGravityCompensatedVel(startPos, aim, speed, gravity, maxSpeed);
+  const gx = gravity?.[0] ?? 0;
+  const gy = gravity?.[1] ?? -9.81;
+  const gz = gravity?.[2] ?? 0;
+  const h = Number.isFinite(dt) && dt > 1e-5 ? dt : PROP_FLIGHT.dt;
+  const k = Number.isFinite(drag) && drag > 0 && drag <= 1 ? drag : PROP_FLIGHT.drag;
+  const fans = (Array.isArray(pieces) ? pieces : []).filter((fp) => fp.fan);
+  const dist = Math.hypot(aim[0] - startPos[0], aim[1] - startPos[1], aim[2] - startPos[2]);
+  let tAim = dist / Math.max(0.5, Math.hypot(vel[0], vel[1], vel[2]));
+  for (let it = 0; it < iters; it++) {
+    // Fly until the prop passes the aim point (nearest approach)
+    let x = startPos[0];
+    let y = startPos[1];
+    let z = startPos[2];
+    let vx = vel[0];
+    let vy = vel[1];
+    let vz = vel[2];
+    let best = Infinity;
+    let bx = x;
+    let by = y;
+    let bz = z;
+    let bt = 0;
+    let gain = 0; // the move of the launch velocity's effect: sum of drag^i * h
+    let bGain = 0;
+    let kk = 1;
+    const nMax = Math.ceil(1.5 / h);
+    for (let n = 1; n <= nMax; n++) {
+      vx += gx * h;
+      vy += gy * h;
+      vz += gz * h;
+      for (const fp of fans) {
+        const dv = fanAirOnProp(fp, x, y, vx, vy, propMass, h);
+        if (dv) {
+          vx += dv[0];
+          vy += dv[1];
+        }
+      }
+      vx *= k;
+      vy *= k;
+      vz *= k;
+      kk *= k;
+      const gain0 = gain;
+      gain += kk * h;
+      const x0 = x;
+      const y0 = y;
+      const z0 = z;
+      x += vx * h;
+      y += vy * h;
+      z += vz * h;
+      // The nearest point to the aim on this substep's move (not only its end): the miss
+      // is then across the path, and the correction does not change the speed.
+      const sx = x - x0;
+      const sy = y - y0;
+      const sz = z - z0;
+      const l2 = sx * sx + sy * sy + sz * sz;
+      const u = l2 > 1e-12 ? Math.max(0, Math.min(1, ((aim[0] - x0) * sx + (aim[1] - y0) * sy + (aim[2] - z0) * sz) / l2)) : 1;
+      const px = x0 + sx * u;
+      const py = y0 + sy * u;
+      const pz = z0 + sz * u;
+      const d = Math.hypot(aim[0] - px, aim[1] - py, aim[2] - pz);
+      if (d < best) {
+        best = d;
+        bx = px;
+        by = py;
+        bz = pz;
+        bt = (n - 1 + u) * h;
+        bGain = gain0 + (gain - gain0) * u;
+      } else if (n * h > bt + 0.05) {
         break;
       }
     }
+    tAim = bt;
+    if (best < 1e-3 || bGain < 1e-6) break;
+    vel = [vel[0] + (aim[0] - bx) / bGain, vel[1] + (aim[1] - by) / bGain, vel[2] + (aim[2] - bz) / bGain];
+    const sp = Math.hypot(vel[0], vel[1], vel[2]);
+    if (sp > maxSpeed && sp > 1e-6) vel = vel.map((c) => (c * maxSpeed) / sp);
+  }
+  return { vel, t: tAim };
+}
 
-    const cx = Math.max(lo[0] + r, Math.min(hi[0] - r, x));
-    const cy = Math.max(lo[1] + r, Math.min(hi[1] - r, y));
-    const cz = Math.max(lo[2] + r, Math.min(hi[2] - r, z));
-    points.push([cx, cy, cz]);
-    if (cx !== x || cy !== y || cz !== z) {
-      hitWall = true;
-      hitPoint = [cx, cy, cz];
-      hitTime = t;
-      break;
+/** The thrown props of the tools (tool 3 ball = kind 0, 4 crate = 1, 5 bowling ball = 2), at size 1. */
+const PROP_FALLBACK = Object.freeze({
+  3: { kind: 0, radius: 0.065, mass: 0.85, sizeMax: 4 },
+  4: { kind: 1, radius: 0.085, mass: 2.4, sizeMax: 2 },
+  5: { kind: 2, radius: 0.095, mass: 7.5, sizeMax: 3 },
+});
+/** The smallest size of a thrown prop (a ball becomes a marble). */
+export const PROP_SIZE_MIN = 0.25;
+/** Where the page keeps the player's prop sizes (one size for each prop tool). */
+export const PROP_SIZE_STORAGE_KEY = "squishy.propSize.v1";
+/** One press of [ or ] changes the size by this factor. */
+export const PROP_SIZE_STEP = 1.25;
+
+/** True for the tools that throw a prop. */
+export function isPropTool(toolId) {
+  return Object.prototype.hasOwnProperty.call(PROP_FALLBACK, toolId);
+}
+
+/** The size range of a prop tool: HELLO.charged_throw (`prop_size`, `props[].size_max`) or the stand-in's. */
+export function propSizeLimits(toolId, chargedThrow = null) {
+  const fb = PROP_FALLBACK[toolId] || PROP_FALLBACK[3];
+  const lo = Number(chargedThrow?.prop_size?.[0]);
+  const entry = (chargedThrow?.props || []).find((p) => p && p.kind === fb.kind);
+  const hi = Number(entry?.size_max);
+  return {
+    min: Number.isFinite(lo) && lo > 0 ? lo : PROP_SIZE_MIN,
+    max: Number.isFinite(hi) && hi > 0 ? hi : fb.sizeMax,
+  };
+}
+
+/** A size held inside the limits of the tool (1 for a size that is not a number). */
+export function clampPropSize(size, toolId, chargedThrow = null) {
+  const { min, max } = propSizeLimits(toolId, chargedThrow);
+  const s = Number(size);
+  if (!Number.isFinite(s) || s <= 0) return 1;
+  return Math.max(min, Math.min(max, s));
+}
+
+/**
+ * The prop that a tool throws at a size: its kind, radius (m) and mass (kg). The mass grows
+ * with the cube of the size, as on the server. `hitRadius` is the radius of the aim line's
+ * contact test (a crate is a box: a sphere a little larger than its half side).
+ */
+export function propSpec(toolId, size = 1, chargedThrow = null) {
+  const fb = PROP_FALLBACK[toolId] || PROP_FALLBACK[3];
+  const entry = (chargedThrow?.props || []).find((p) => p && p.kind === fb.kind);
+  const r0 = Number.isFinite(entry?.radius) && entry.radius > 0 ? entry.radius : fb.radius;
+  const m0 = Number.isFinite(entry?.mass) && entry.mass > 0 ? entry.mass : fb.mass;
+  const s = clampPropSize(size, toolId, chargedThrow);
+  const radius = r0 * s;
+  return {
+    kind: fb.kind,
+    size: s,
+    radius,
+    mass: m0 * s * s * s,
+    hitRadius: fb.kind === 1 ? radius * 1.12 : radius,
+  };
+}
+
+/** The place of a size on the size control: 0 at the smallest, 1 at the largest (a log scale). */
+export function propSizeToDial(size, limits) {
+  const lo = Math.log(limits.min);
+  const hi = Math.log(limits.max);
+  if (!(hi > lo)) return 0;
+  const s = Math.max(limits.min, Math.min(limits.max, Number(size) || 1));
+  return (Math.log(s) - lo) / (hi - lo);
+}
+
+/** The size at a place of the size control (0..1), rounded to 2 decimals. */
+export function dialToPropSize(v, limits) {
+  const t = Math.max(0, Math.min(1, Number(v) || 0));
+  const s = Math.exp(Math.log(limits.min) + t * (Math.log(limits.max) - Math.log(limits.min)));
+  return Math.round(s * 100) / 100;
+}
+
+/** One step of [ (dir -1) or ] (dir +1). Size 1 is always on a step, so the player can find it again. */
+export function stepPropSize(size, dir, limits) {
+  const s = Math.max(limits.min, Math.min(limits.max, Number(size) || 1));
+  const n = Math.round(Math.log(s) / Math.log(PROP_SIZE_STEP)) + (dir > 0 ? 1 : -1);
+  const next = Math.pow(PROP_SIZE_STEP, n);
+  return Math.round(Math.max(limits.min, Math.min(limits.max, next)) * 100) / 100;
+}
+
+/** Read the saved prop sizes: {toolId: size}. Bad or missing data gives size 1. */
+export function parsePropSizes(raw) {
+  const out = { 3: 1, 4: 1, 5: 1 };
+  if (typeof raw !== "string" || !raw) return out;
+  try {
+    const data = JSON.parse(raw);
+    for (const t of [3, 4, 5]) {
+      const v = Number(data?.[t]);
+      if (Number.isFinite(v) && v > 0) out[t] = v;
     }
+  } catch {
+    /* a broken save: the sizes of before */
   }
-  if (!hitPoint) {
-    hitPoint = points[points.length - 1];
-    hitTime = maxTime;
-  }
-  return { points, hitBoop, hitWall, hitPoint, hitTime };
+  return out;
 }

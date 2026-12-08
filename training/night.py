@@ -27,10 +27,11 @@ from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 import yaml
 
@@ -274,6 +275,75 @@ def build_stage_command(
     return cmd
 
 
+_WARP_NOISE_PATTERNS = (
+    re.compile(r"^Warp\s+\S+\s+initialized:?$"),
+    re.compile(r"^CUDA Toolkit\s+"),
+    re.compile(r"^Devices:?$"),
+    re.compile(r'^"(?:cpu|cuda:\d+)"\s*:'),
+    re.compile(r"^Kernel cache:?$"),
+    re.compile(r".*/kernels/warp/"),
+    re.compile(r"^Module\s+\S+\s+\S+\s+load on device\s+"),
+)
+_TRACEBACK_HEADER = "Traceback (most recent call last):"
+_TRACEBACK_FILE_RE = re.compile(r'^File\s+"([^"]+)",\s+line\s+(\d+),\s+in\s+(.+)$')
+_EXCEPTION_LINE_RE = re.compile(
+    r"^[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Interrupt|Exit)(?:\s*:|$)"
+)
+
+
+def _is_warp_noise(line: str) -> bool:
+    s = line.strip()
+    return any(pat.match(s) for pat in _WARP_NOISE_PATTERNS)
+
+
+def extract_stage_error(lines: Sequence[str], exit_code: int) -> str:
+    """Extract the real exception from stage stdout/stderr, ignoring trailing Warp load noise."""
+    cleaned = [ln.rstrip("\r\n") for ln in lines if ln and ln.strip()]
+    if not cleaned:
+        return f"exit code {exit_code}"
+
+    # 1. Prefer the last Python traceback block and its exception line (even if buffered stdout
+    #    such as Warp module-load lines flushed after stderr).
+    tb_indices = [i for i, ln in enumerate(cleaned) if _TRACEBACK_HEADER in ln]
+    if tb_indices:
+        start = tb_indices[-1]
+        last_frame: str | None = None
+        exc_line: str | None = None
+        fallback_non_indented: str | None = None
+        for ln in cleaned[start + 1 :]:
+            s = ln.strip()
+            if _is_warp_noise(s):
+                if exc_line is not None:
+                    break
+                continue
+            m = _TRACEBACK_FILE_RE.match(s)
+            if m:
+                fname = Path(m.group(1)).name
+                last_frame = f"{fname}:{m.group(2)} ({m.group(3)})"
+                continue
+            if _EXCEPTION_LINE_RE.match(s):
+                exc_line = s
+                break
+            if not ln[0].isspace() and fallback_non_indented is None and not set(s).issubset({"~", "^"}):
+                fallback_non_indented = s
+        if exc_line is None:
+            exc_line = fallback_non_indented
+        if exc_line:
+            return f"{last_frame} | {exc_line}" if last_frame else exc_line
+
+    # 2. Fallback: look backwards for an explicit exception or error marker.
+    for ln in reversed(cleaned):
+        s = ln.strip()
+        if _EXCEPTION_LINE_RE.match(s) or s.startswith(("[ERROR]", "[FATAL]", "[REFUSED]")):
+            return s
+
+    # 3. Fallback: last non-boilerplate lines.
+    non_noise = [ln.strip() for ln in cleaned if not _is_warp_noise(ln)]
+    if non_noise:
+        return " | ".join(non_noise[-3:])
+    return f"exit code {exit_code}"
+
+
 def _default_subprocess_runner(
     stage: StageSpec,
     *,
@@ -282,10 +352,13 @@ def _default_subprocess_runner(
     max_wall_seconds: float | None,
 ) -> StageExecResult:
     cmd = build_stage_command(stage, device=device, max_wall_seconds=max_wall_seconds)
-    tail: deque[str] = deque(maxlen=20)
+    tail: deque[str] = deque(maxlen=200)
+    env = dict(os.environ)
+    env["PYTHONUNBUFFERED"] = "1"
     proc = subprocess.Popen(
         cmd,
         cwd=repo_root,
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -295,13 +368,12 @@ def _default_subprocess_runner(
     assert proc.stdout is not None
     for line in proc.stdout:
         print(line, end="", flush=True)
-        stripped = line.strip()
-        if stripped:
-            tail.append(stripped)
+        if line.strip():
+            tail.append(line.rstrip("\r\n"))
     rc = int(proc.wait())
     err_tail = ""
     if rc not in (0, EXIT_YIELDED, EXIT_BENCH_ACTIVE):
-        err_tail = " | ".join(list(tail)[-3:]) if tail else f"exit code {rc}"
+        err_tail = extract_stage_error(list(tail), rc)
     return StageExecResult(exit_code=rc, error=err_tail)
 
 
@@ -472,6 +544,12 @@ class NightLadderRunner:
     def _load_or_init_state(self, *, reset: bool = False) -> dict[str, Any]:
         if not reset and self.state_path.is_file():
             state = json.loads(self.state_path.read_text(encoding="utf-8"))
+            if self.ladder.stop_by_local:
+                old_dl = state.get("deadline_epoch")
+                if old_dl is None or float(old_dl) <= float(self.now_fn()):
+                    now_dt = datetime.fromtimestamp(self.now_fn())
+                    state["deadline_epoch"] = compute_deadline_epoch(self.ladder.stop_by_local, now_dt=now_dt)
+                    state["stop_by_local"] = self.ladder.stop_by_local
         else:
             now_dt = datetime.fromtimestamp(self.now_fn())
             deadline_epoch = compute_deadline_epoch(self.ladder.stop_by_local, now_dt=now_dt)

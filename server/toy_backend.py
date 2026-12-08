@@ -54,7 +54,14 @@ from .limits import (
     SAFETY_STRETCH_M,
     boost_past_sane,
 )
-from .prop_throw import CHARGED_SPEED_CAP, HOLD_RADIUS_M, PropThrow, hello_info, launch_speed
+from .prop_throw import (
+    CHARGED_SPEED_CAP,
+    HOLD_RADIUS_M,
+    PropThrow,
+    hello_info,
+    launch_speed,
+    prop_scale_for_room,
+)
 from .range_world import (
     BODY_SPEED_MAX_MPS,
     RANGE_COMMANDS,
@@ -121,6 +128,15 @@ HAND_SANE_MS = 12.0  # the hand's fling of a prop or of Boop (the old cap was 15
 HAND_GAIN_MS = 4.0
 SLAP_SANE_MS = 14.5  # the old cap of the Slap
 SLAP_GAIN_MS = 6.0
+# A held swipe of the Slap hits a vertex that its path passes within this distance of, on the
+# slap plane as the player sees it (the pick cone of a press is the same, 0.07 m).
+SLAP_SWEEP_R = 0.07
+# A free prop keeps this share of its speed in each substep of HELLO.dt (the air drag). The aim
+# line of the client flies its prop with the same number (HELLO.charged_throw.flight).
+PROP_DRAG = 0.9985
+# A slingshot throw at a part of Boop moves its aim to where that part really is, by at most
+# this much (m). More means the client's aim is broken or old: the throw stays as sent.
+THROW_REAIM_MAX_M = 0.8
 BAT_OMEGA_SAFETY = 160.0  # rad/s, the bat's swing (the old cap was 18 rad/s)
 
 # The last-resort heal of tets that stay inside out. The shape recovery clears
@@ -493,6 +509,21 @@ def _tet_signed_volumes(verts: np.ndarray, tets: np.ndarray) -> np.ndarray:
     c = verts[tets[:, 2]] - a
     d = verts[tets[:, 3]] - a
     return np.einsum("ij,ij->i", np.cross(b, c), d) / 6.0
+
+
+def _charged_throw_hello() -> dict[str, Any]:
+    """HELLO.charged_throw (docs/PROTOCOL.md section 8) with what the aim line needs.
+
+    Each prop gets its radius and mass at size 1, and ``flight`` gives the drag of a free
+    prop, so the client flies its aim line with the numbers of ``_step_props``.
+    """
+    out = hello_info()
+    for p in out["props"]:
+        d = _PROP_DEFAULTS.get(int(p["kind"]), _PROP_DEFAULTS[0])
+        p["radius"] = float(d["size"][0]) if d["shape"] == "sphere" else max(float(v) for v in d["size"])
+        p["mass"] = float(d["mass"])
+    out["flight"] = {"drag": PROP_DRAG}
+    return out
 
 
 @dataclass(slots=True)
@@ -1004,7 +1035,7 @@ class ToyBackend(PhysicsBackend):
             max_bodies=4,
             speed_cap=15.0,
             impact_min=0.02,
-            charged_throw=hello_info(),
+            charged_throw=_charged_throw_hello(),
             # The Range's fastest launch (HELLO.limits, docs/PROTOCOL.md section 10)
             range_launch_max_mps=BODY_SPEED_MAX_MPS,
         )
@@ -1066,6 +1097,9 @@ class ToyBackend(PhysicsBackend):
         self._pointer_pos: np.ndarray | None = None
         self._pointer_last_sim_time: float = -1e9
         self._slap_plane_pt: np.ndarray | None = None
+        # The pointer of the last input of a held Slap (sim time, point on the slap plane): the
+        # path of a swipe runs from it to the pointer of the next input, also in one tick.
+        self._slap_prev: tuple[float, np.ndarray] | None = None
         self._pointer_buttons: int = 0
         self._pointer_tool: int = 0
         self._last_poke_swipe_time: float = -1.0
@@ -1220,6 +1254,7 @@ class ToyBackend(PhysicsBackend):
         self._pointer_vel[:] = 0.0
         self._pointer_speed = 0.0
         self._slap_plane_pt = None
+        self._slap_prev = None
         self._pointer_pos = None
         self._pointer_last_sim_time = -1e9
         self._pointer_buttons = 0
@@ -1300,6 +1335,120 @@ class ToyBackend(PhysicsBackend):
         scores = np.where(hit_mask, t + 4.0 * np.sqrt(d2), 1e9)
         best = int(np.argmin(scores))
         return best, pos[best].astype(np.float32, copy=True)
+
+    def _slap_segment(self, p1: np.ndarray | None) -> tuple[np.ndarray, np.ndarray, np.ndarray, float] | None:
+        """The path of a held Slap from the pointer of the last input to ``p1``.
+
+        Returns (p0, p1, velocity, speed), or None. The inputs of a fast swipe can reach the
+        server in one tick (a slow page sends its events in a batch): the path then is one
+        tick long for the speed, and it is not lost.
+        """
+        if self._slap_prev is None or p1 is None:
+            return None
+        t0, p0 = self._slap_prev
+        gap = self._last_sim_time - t0
+        if gap > 0.25:
+            return None
+        dt = max(gap, 1.0 / float(self._caps.tick_hz))
+        vel = ((p1 - p0) / np.float32(dt)).astype(np.float32)
+        return p0, p1.astype(np.float32), vel, float(np.linalg.norm(vel))
+
+    def _swept_slap_vertex(
+        self, inp: ValidatedInput, pick_frame: PickFrame, p0: np.ndarray, p1: np.ndarray
+    ) -> tuple[int | None, np.ndarray]:
+        """The first surface vertex that the pointer passed over on its path p0 -> p1.
+
+        A fast swipe crosses Boop between two inputs: the pointer of one input is before
+        Boop and the pointer of the next is after him. So this test is on the path of the
+        pointer (``_slap_segment``, on the slap plane), not only on its point now. The test
+        is in the view: each vertex of the frame that the player saw goes on the slap plane
+        along its line to the camera. A path that passes within ``SLAP_SWEEP_R`` of a vertex
+        hits it. Of the vertices hit, the first along the path wins, and of those the vertex
+        nearest to the camera.
+        """
+        none = (None, np.zeros(3, dtype=np.float32))
+        pos = pick_frame.surf_pos
+        if len(pos) == 0:
+            return none
+        ro = np.asarray(inp.ray_origin, dtype=np.float32)
+        cf = np.asarray(inp.cam_forward, dtype=np.float32)
+        cn = float(np.linalg.norm(cf))
+        if cn < 1e-6:
+            return none
+        cf = cf / cn
+        plane_d = float(np.dot(p1, cf))
+        if abs(float(np.dot(p0, cf)) - plane_d) > 0.02:
+            return none  # the two points are not on one plane (the plane changed)
+        rel = pos - ro[None, :]
+        depth = rel @ cf
+        ok = depth > 0.05
+        if not np.any(ok):
+            return none
+        k = (plane_d - float(np.dot(ro, cf))) / np.where(ok, depth, 1.0)
+        q = ro[None, :] + rel * k[:, None]  # each vertex, seen on the slap plane
+        d = (p1 - p0).astype(np.float32)
+        l2 = float(np.dot(d, d))
+        if l2 < 1e-10:
+            return none
+        s = np.clip(((q - p0[None, :]) @ d) / l2, 0.0, 1.0)
+        near = q - (p0[None, :] + s[:, None] * d[None, :])
+        hit = ok & (np.einsum("ij,ij->i", near, near) < SLAP_SWEEP_R * SLAP_SWEEP_R)
+        if not np.any(hit):
+            return none
+        s_first = float(np.min(s[hit]))
+        first = hit & (s <= s_first + 0.02 / math.sqrt(l2))
+        best = int(np.argmin(np.where(first, depth, np.inf)))
+        return best, pos[best].astype(np.float32, copy=True)
+
+    def _reaim_throw(self, vel: np.ndarray, aim: dict[str, Any]) -> np.ndarray:
+        """Move a slingshot throw's aim to where the aimed part of Boop really is (section 8.5).
+
+        The client aims at a point of Boop as it draws him: a frame behind the server, and
+        where it guesses that point will be when the prop gets there. Here the guess is
+        made again with the server's Boop now: the point of that surface vertex now, plus
+        his velocity (and gravity while he is in the air) over the flight time ``t``. The
+        launch velocity moves by the miss over the flight, with the drag of the flight. A
+        still Boop gives no change. A broken aim, or one that moves more than
+        ``THROW_REAIM_MAX_M``, leaves the throw as the client sent it.
+        """
+        try:
+            v_idx = int(aim.get("vertex", -1))
+            epoch = int(aim.get("epoch", -1))
+            target = np.asarray(aim.get("target"), dtype=np.float64)
+            t = float(aim.get("t", 0.0))
+        except (TypeError, ValueError):
+            return vel
+        if (
+            epoch != self._topo_epoch
+            or target.shape != (3,)
+            or not np.isfinite(target).all()
+            or not math.isfinite(t)
+            or not (0.0 < t <= 2.0)
+        ):
+            return vel
+        resolved = self._surf_index_to_body_tet(v_idx)
+        if resolved is None:
+            return vel
+        body, tv = resolved
+        asset = self._require_asset()
+        p_now = body.pos[tv].astype(np.float64)
+        v_com = (asset.Wm_norm_T[-1] @ body.vel).astype(np.float64)
+        floor = float(self._room_min[1])
+        gap = float(body.pos[:, 1].min()) - floor
+        pred = p_now + v_com * t
+        if gap > 0.03:  # in the air: he falls while the prop flies
+            pred = pred + 0.5 * self._gravity_vec().astype(np.float64) * t * t
+            pred[1] = max(pred[1], p_now[1] - gap)
+        delta = pred - target
+        if float(np.linalg.norm(delta)) > THROW_REAIM_MAX_M:
+            return vel
+        # The move of the end point per unit of launch velocity: sum of drag^k * dt over the flight
+        dt = float(self._caps.dt)
+        n = max(1, int(round(t / dt)))
+        gain = dt * PROP_DRAG * (1.0 - PROP_DRAG**n) / (1.0 - PROP_DRAG)
+        out = vel.astype(np.float64) + delta / max(1e-6, gain)
+        self._throw.last_reaim = delta.astype(np.float32)
+        return out.astype(np.float32)
 
     def _pick_prop(self, inp: ValidatedInput, pick_frame: PickFrame) -> int | None:
         ro = np.asarray(inp.ray_origin, dtype=np.float32)
@@ -1797,6 +1946,7 @@ class ToyBackend(PhysicsBackend):
         self._pointer_vel[:] = 0.0
         self._pointer_speed = 0.0
         self._slap_plane_pt = None
+        self._slap_prev = None
         self._pointer_buttons = 0
         if self._bat_prop_id is not None:
             self._remove_prop(self._bat_prop_id)
@@ -1883,6 +2033,8 @@ class ToyBackend(PhysicsBackend):
                     self._slap_plane_pt = self._bodies[0].cluster_centers[1].copy()
                 else:
                     self._slap_plane_pt = np.array([0.0, 0.28, 0.0], dtype=np.float32)
+                press_pt = self._drag_target(inp, self._slap_plane_pt)
+                self._slap_prev = (self._last_sim_time, press_pt) if press_pt is not None else None
                 v, pt = self._pick_surface_vertex(inp, pick_frame)
                 if v is not None:
                     resolved = self._surf_index_to_body_tet(v)
@@ -2240,6 +2392,13 @@ class ToyBackend(PhysicsBackend):
                     )
                 )
 
+        # The path of a held Slap since the last input (also inside one tick)
+        slap_cur: np.ndarray | None = None
+        slap_seg: tuple[np.ndarray, np.ndarray, np.ndarray, float] | None = None
+        if tool == 1 and self._slap_plane_pt is not None and (edges.act_held or edges.act_released):
+            slap_cur = self._drag_target(inp, self._slap_plane_pt)
+            slap_seg = self._slap_segment(slap_cur)
+
         # Hold
         if edges.act_held:
             if self._grab is not None:
@@ -2278,12 +2437,18 @@ class ToyBackend(PhysicsBackend):
                     pin.target = (pin.target + delta).astype(np.float32)
                     if pin.body_id < len(self._bodies):
                         self._set_body_state(self._bodies[pin.body_id], STATE_HELD)
-            elif tool == 1 and allowed_tool and ptr_speed > 0.25:
+            elif tool == 1 and allowed_tool and max(ptr_speed, slap_seg[3] if slap_seg else 0.0) > 0.25:
                 # Hold-and-swipe directional slap with Slap/Poke tool (works at slow, mid, and fast speeds!)
+                if slap_seg is not None and slap_seg[3] > ptr_speed:
+                    # The inputs came in one tick: the speed of the path, not of the tick
+                    ptr_vel, ptr_speed = slap_seg[2], slap_seg[3]
                 if (self._last_sim_time - self._last_poke_swipe_time) >= 0.11:
                     v, pt = self._pick_surface_vertex(inp, pick_frame)
+                    if v is None and slap_seg is not None:
+                        # The path of the pointer since the last input: a fast swipe that crossed Boop
+                        v, pt = self._swept_slap_vertex(inp, pick_frame, slap_seg[0], slap_seg[1])
                     if v is None and self._bodies:
-                        # Swept proximity fallback on Boop's plane so fast swipes never skip over Boop
+                        # Proximity fallback on Boop's plane, at the pointer now
                         b0 = self._bodies[0]
                         c0 = b0.cluster_centers[1] if len(b0.cluster_centers) > 1 else b0.pos.mean(axis=0)
                         tgt = self._drag_target(inp, c0)
@@ -2396,8 +2561,27 @@ class ToyBackend(PhysicsBackend):
                 self._active_ray["start"] = start.copy()
                 self._paint_vattr_sphere(pt, 0 if rtool == 12 else 1, radius=0.13, amount=35)
 
+        if tool == 1 and edges.act_held and slap_cur is not None:
+            self._slap_prev = (self._last_sim_time, slap_cur)
+
         # Release edge
         if edges.act_released:
+            if (
+                tool == 1
+                and allowed_tool
+                and slap_seg is not None
+                and slap_seg[3] > 0.25
+                and (self._last_sim_time - self._last_poke_swipe_time) >= 0.11
+            ):
+                # The release ends the path of a swipe: the last move and the release can come
+                # in one input, and a swipe that crossed Boop on that last stretch hits him.
+                v, pt = self._swept_slap_vertex(inp, pick_frame, slap_seg[0], slap_seg[1])
+                resolved = self._surf_index_to_body_tet(v) if v is not None else None
+                if resolved is not None:
+                    rd = np.asarray(inp.ray_dir, dtype=np.float32)
+                    self._apply_poke_impulse(resolved[0], asset, pt, rd, slap_seg[2], slap_seg[3])
+                    self._last_poke_swipe_time = self._last_sim_time
+            self._slap_prev = None
             self._slap_plane_pt = None
             if self._grab is not None:
                 g = self._grab
@@ -2652,19 +2836,48 @@ class ToyBackend(PhysicsBackend):
             if not (np.isfinite(pos_arr).all() and np.isfinite(vel_arr).all()):
                 return CommandOutcome(ok=False, error="range")
             defaults = _PROP_DEFAULTS.get(kind, _PROP_DEFAULTS[0])
-            r_in = float(defaults["size"][0]) if defaults["shape"] == "sphere" else max(
+            r_base = float(defaults["size"][0]) if defaults["shape"] == "sphere" else max(
                 float(s) for s in defaults["size"]
             )
+            # The player's size (docs/PROTOCOL.md section 8.5): radius times the scale, mass
+            # times its cube. 1 when the client sends none.
+            size_raw = args.get("size", 1.0)
+            if size_raw is None:
+                size_raw = 1.0
+            if isinstance(size_raw, bool) or not isinstance(size_raw, (int, float)) or not math.isfinite(
+                float(size_raw)
+            ) or float(size_raw) <= 0.0:
+                return CommandOutcome(ok=False, error="range")
+            scale = prop_scale_for_room(float(size_raw), r_base, self._room_min, self._room_max, kind)
+            r_in = r_base * scale
             lo = self._room_min + np.float32(r_in + 0.005)
             hi = self._room_max - np.float32(r_in + 0.005)
             pos_clamped = np.minimum(np.maximum(pos_arr, lo), hi).astype(np.float32)
             # No felt cap (docs/MVP.md): a long pull goes far past the old full-charge speed
             max_sp = float(launch_speed(kind, 1.0))
             sp = float(np.linalg.norm(vel_arr))
+            aim_raw = args.get("aim")
+            if aim_raw is not None:
+                if not isinstance(aim_raw, dict):
+                    return CommandOutcome(ok=False, error="range")
+                vel_arr = self._reaim_throw(vel_arr, aim_raw)
+                sp = float(np.linalg.norm(vel_arr))
             if sp > SAFETY_SPEED_MS and sp > 1e-6:
                 vel_arr = (vel_arr * (SAFETY_SPEED_MS / sp)).astype(np.float32)
                 sp = SAFETY_SPEED_MS
-            pid = self._spawn_prop(kind=kind, pos=pos_clamped, vel=vel_arr, held=False, kinematic=False)
+            if scale == 1.0:
+                pid = self._spawn_prop(kind=kind, pos=pos_clamped, vel=vel_arr, held=False, kinematic=False)
+            else:
+                pid = self._spawn_prop(
+                    kind=kind,
+                    pos=pos_clamped,
+                    vel=vel_arr,
+                    held=False,
+                    kinematic=False,
+                    size=[float(v) * scale for v in defaults["size"]],
+                    round_r=float(defaults["round"]) * scale,
+                    mass=float(defaults["mass"]) * scale**3,
+                )
             if pid is None:
                 return CommandOutcome(ok=False, error="range")
             ps = self._props[pid]
@@ -2703,7 +2916,9 @@ class ToyBackend(PhysicsBackend):
                 )
             )
             self._scene_dirty = True
-            return CommandOutcome(ok=True, result={"prop": int(pid), "speed": float(sp)}, scene_changed=True)
+            return CommandOutcome(
+                ok=True, result={"prop": int(pid), "speed": float(sp), "size": float(scale)}, scene_changed=True
+            )
 
         if cmd == "clear_pins":
             self._pins.clear()
@@ -4199,10 +4414,10 @@ class ToyBackend(PhysicsBackend):
                         ps.vel += (tangent / tn) * (10.0 * fall * dt) - (d / max(0.08, dist)) * (6.0 * fall * dt)
             dt_ratio = dt / self._caps.dt
             if abs(dt_ratio - 1.0) < 1e-4:
-                ps.vel *= 0.9985
+                ps.vel *= PROP_DRAG
                 ps.omega *= 0.995
             else:
-                ps.vel *= 0.9985 ** dt_ratio
+                ps.vel *= PROP_DRAG ** dt_ratio
                 ps.omega *= 0.995 ** dt_ratio
             sp = float(np.linalg.norm(ps.vel))
             cap = self._throw.cap_for(ps, sp, self._caps.speed_cap)  # a launched prop: a cap that only goes down

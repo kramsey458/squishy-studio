@@ -108,8 +108,8 @@ export class WebGpuNedoSolver {
     this.nStatWg = Math.ceil(this.nVerts / 64);
     this.nTetWg = Math.ceil(this.nTets / 64);
     this.nFinWg = Math.ceil(this.nVerts / 256);
-    this.useSubgroupMatrix = false; // Standard shipping WebGPU BM=32 CY=8 FP16 vector FMA is fastest end-to-end
-    this.nnBm = this.useF16 ? 32 : 16;
+    this.useSubgroupMatrix = false; // Standard shipping WebGPU FP16 vector FMA
+    this.nnBm = opts.nnBm || (this.useF16 ? 32 : 16);
     this.nPoolWg = Math.ceil(this.nVerts / this.nnBm);
     this.maxPairs = opts.maxPairs ?? 262144; // 262k VT + 262k EE pairs default
     this.maxPairCapacity = opts.maxPairCapacity ?? 1048576; // 33.5 MB cap (vec4<u32> resolved pairs)
@@ -373,8 +373,8 @@ export class WebGpuNedoSolver {
     this.pPrepFin = makePipelines(SHADER_PREPARE_FINISH, [U, RW, RW, RW, RW, RW, RW, RW], ["prepare_substep", "finish_substep"]);
     this.pTet = makePipelines(SHADER_TET_FORCES, [U, R, R, R, RW], ["tet_forces"]);
     this.pVGrad = makePipelines(SHADER_VERTEX_GRAD_REDUCE, [U, R, R, R, R, R, RW, RW, RW], ["vertex_grad_reduce", "grad_reduce_only"]);
-    this.pEnc = makePipelines(makeNnEncodeShader(this.useF16, this.useSubgroupMatrix), [U, R, R, R, R, R, RW, RW], ["nn_encode"]);
-    this.pUpd = makePipelines(makeNnUpdateShader(this.useF16, this.useSubgroupMatrix), [U, R, R, R, R, RW, RW], ["nn_update"]);
+    this.pEnc = makePipelines(makeNnEncodeShader(this.useF16, this.useSubgroupMatrix, this.nnBm), [U, R, R, R, R, R, RW, RW], ["nn_encode"]);
+    this.pUpd = makePipelines(makeNnUpdateShader(this.useF16, this.useSubgroupMatrix, this.nnBm), [U, R, R, R, R, RW, RW], ["nn_update"]);
     this.pFin = makePipelines(SHADER_NN_FINISH, [U, R, RW, R, RW, R, RW, RW, RW], ["nn_scale_head", "nn_finish"]);
     this.pDetect = makePipelines(SHADER_SELF_CONTACT_DETECT, [U, R, R, RW, RW, RW, RW], [
       "build_surf_spheres", "detect_vt_onepass", "detect_ee_onepass",

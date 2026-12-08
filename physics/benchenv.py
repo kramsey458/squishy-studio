@@ -47,6 +47,11 @@ CLEAN_LIMITS = {
 }
 
 TRAIN_FLAG = "TRAIN_ACTIVE"             # written by the trainer (docs/AGENTS.md, "One GPU, three users")
+# Written by the orchestrator or the owner while the owner uses the GPU for a thing that is not in a game
+# folder (a WebGPU page in the browser). It counts as a game: every GPU job of this project yields to it.
+# It does not go stale: the one who wrote it removes it.
+OWNER_FLAG = "OWNER_ACTIVE"
+OWNER_NAME = "the owner (runs/OWNER_ACTIVE)"
 # A program from one of these folders that uses the GPU is a game.
 GAME_FOLDERS = ("\\steamapps\\common\\", "\\world of warcraft\\", "\\epic games\\", "\\riot games\\",
                 "\\ea games\\", "\\origin games\\", "\\xboxgames\\", "\\battle.net\\games\\", "\\gog galaxy\\games\\")
@@ -168,17 +173,23 @@ def gpu_sample() -> dict:
                 "line": f"nvidia-smi failed: {type(error).__name__}"}
 
 
+def owner_active(path: Path | None = None) -> bool:
+    """True while ``runs/OWNER_ACTIVE`` is present: the owner uses the GPU."""
+    return (Path(path) if path is not None else runs_dir() / OWNER_FLAG).exists()
+
+
 def game_processes() -> list:
-    """The GPU programs of the Windows host that are games (by their folder).
-    Empty when the list cannot be read (no WSL interop): the load and memory
-    limits still stand then."""
+    """The GPU programs of the Windows host that are games (by their folder),
+    and the owner's flag ``runs/OWNER_ACTIVE`` as one more name. No program
+    is listed when the list cannot be read (no WSL interop): the load and
+    memory limits still stand then."""
+    games = [OWNER_NAME] if owner_active() else []
     program = WINDOWS_NVIDIA_SMI if os.path.exists(WINDOWS_NVIDIA_SMI) else "nvidia-smi"
     try:
         lines = subprocess.run([program, "--query-compute-apps=name", "--format=csv,noheader"],
                                capture_output=True, text=True, timeout=20, check=True).stdout.splitlines()
     except Exception:
-        return []
-    games = []
+        return games
     for line in lines:
         name = line.strip()
         if any(folder in name.lower() for folder in GAME_FOLDERS):
