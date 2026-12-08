@@ -5,7 +5,8 @@
 > every tool, prop and material is open from the start. `ServerCore` holds no
 > economy. `server/economy.py` stays as a library. The Range has the one wallet
 > (`server/range_wallet.py`, section 9 below), and the quiet money parts on the
-> page (count-up pill, motes, side log) are in `client/src/range_money.js`. The room's client files
+> page (count-up pill, side log) are in `client/src/range_money.js`, and the payout's motes are in
+> `client/src/range_payout.js`. The room's client files
 > `client/src/economy.js` and `client/src/economy_hud.js` are gone. The rest of
 > this page is the record of version 0.
 
@@ -180,7 +181,8 @@ lane, puffs and the water fill). That record stays in
 | Rig physics: pieces, launch, goals, crush, tear, the result | `server/range_world.py`, `server/range_pieces.py` |
 | Pay table, the ten buys, run pay, the card's offers | `server/range_progress.py` |
 | The wallet: money, pay of each run, buys, the save | `server/range_wallet.py` |
-| The page: the money pill, motes and side log | `client/src/range_money.js` |
+| The page: the money pill and the side log | `client/src/range_money.js` |
+| The page: the payout as motes from the places that earned the pay | `client/src/range_payout.js` |
 | The page: frames, camera, aim, card (pure, with tests) | `client/src/range_logic.js` |
 | The page: the flow and the input | `client/src/range_mode.js` |
 | The page: rigs, launchers, gear on Boop, warmth, ghost | `client/src/range_view.js` |

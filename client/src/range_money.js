@@ -1,20 +1,19 @@
 /**
  * Money parts for the Range (docs/MVP.md): the wallet, the money pill that
- * counts up, the motes that flow to the pill, and the side log.
+ * counts up, and the side log. The motes that flow to the pill are in
+ * range_payout.js.
  *
  * The play room pays no money (the owner's decision, 2026-12-07), so nothing in
  * the room uses this module. It holds no room code: no tools, no shop, no ranks,
  * no protocol. The Range session wires it.
  *
  * - Pure parts (Node tests: tests/e2e/test_range_money.mjs): formatMoney,
- *   formatForce, createWallet, moteCount, usualPay, rollValue, addToLog,
- *   logLineText.
- * - Screen parts (a browser only): mountMoneyPill, mountMotes, mountSideLog.
+ *   formatForce, createWallet, usualPay, rollValue, addToLog, logLineText.
+ * - Screen parts (a browser only): mountMoneyPill, mountSideLog.
  *   Each makes its own elements and styles, and each has destroy().
  *
  * The rule of the screen (docs/GAME.md §1): no text and no numbers over the
- * play space. The motes are dots with no text. The numbers go to the pill and
- * to the log at the side.
+ * play space. The numbers go to the pill and to the log at the side.
  */
 
 // ---------------------------------------------------------------------------
@@ -137,27 +136,10 @@ export function walletFromJSON(blob) {
 }
 
 // ---------------------------------------------------------------------------
-// The motes and the count-up (pure parts)
+// The usual pay and the count-up (pure parts)
 // ---------------------------------------------------------------------------
 
-export const MOTES = Object.freeze({ maxOnScreen: 12, maxPerPay: 6, minShare: 0.25 });
-
-/**
- * How many motes a pay sends to the money pill: none under a quarter of the
- * usual pay (the pill only counts up), 1 under the usual pay, then one more
- * for each doubling, at most MOTES.maxPerPay.
- */
-export function moteCount(cents, usualCents) {
-  const c = Number(cents) || 0;
-  if (c <= 0) return 0;
-  const usual = Math.max(1, Number(usualCents) || c);
-  const ratio = c / usual;
-  if (ratio < MOTES.minShare) return 0;
-  if (ratio < 1) return 1;
-  return Math.min(MOTES.maxPerPay, 2 + Math.floor(Math.log2(ratio)));
-}
-
-/** The usual pay: a slow moving mean of the pays (the mote count is relative to it). */
+/** The usual pay: a slow moving mean of the pays (the payout's mote count is relative to it). */
 export function usualPay(prevUsual, cents) {
   const c = Math.max(0, Number(cents) || 0);
   const u = Number(prevUsual) || 0;
@@ -243,11 +225,6 @@ const CSS = `
 .rm-pill.rm-pulse-big{animation:rm-pulse-big 560ms ease-out}
 @keyframes rm-pulse{0%{transform:scale(1)}40%{transform:scale(1.04)}100%{transform:scale(1)}}
 @keyframes rm-pulse-big{0%{transform:scale(1);box-shadow:0 0 0 0 rgba(16,185,129,0)}35%{transform:scale(1.08);box-shadow:0 0 0 5px rgba(16,185,129,0.28)}100%{transform:scale(1);box-shadow:0 0 0 0 rgba(16,185,129,0)}}
-.rm-motes{position:fixed;inset:0;pointer-events:none;z-index:29;overflow:hidden}
-.rm-mote{position:fixed;left:0;top:0;width:7px;height:7px;margin:-3.5px 0 0 -3.5px;border-radius:50%;opacity:0;will-change:transform,opacity;
-  background:radial-gradient(circle,rgba(16,185,129,0.85) 0,rgba(16,185,129,0.35) 55%,rgba(16,185,129,0) 100%)}
-.rm-mote[data-big]{width:15px;height:15px;margin:-7.5px 0 0 -7.5px;
-  background:radial-gradient(circle,rgba(245,158,11,0.95) 0,rgba(245,158,11,0.38) 55%,rgba(245,158,11,0) 100%)}
 .rm-log{position:fixed;z-index:15;pointer-events:none;display:flex;flex-direction:column;align-items:flex-end;gap:2px;width:230px;
   font-size:11.5px;font-weight:700;color:#334155;font-variant-numeric:tabular-nums;text-align:right}
 .rm-log[hidden]{display:none}
@@ -279,7 +256,8 @@ function reducedMotion(opt) {
  * The money pill: shows a wallet's money and counts up to a new value.
  * @param {HTMLElement} host where the pill goes
  * @param {{currency?: string, reducedMotion?: boolean | (() => boolean)}} [opts]
- * @returns {{el: HTMLElement, set: (cents: number) => void, pulse: (big?: boolean) => void, destroy: () => void}}
+ * @returns {{el: HTMLElement, set: (cents: number, atOnce?: boolean) => void, pulse: (big?: boolean) => void, destroy: () => void}}
+ *   `set` counts up to a larger value. With `atOnce` it shows the value with no count (a skipped payout).
  */
 export function mountMoneyPill(host, opts = {}) {
   injectStyles();
@@ -307,9 +285,9 @@ export function mountMoneyPill(host, opts = {}) {
   };
   return {
     el,
-    set(cents) {
+    set(cents, atOnce = false) {
       const target = toCents(cents);
-      if (shown === null || target <= shown || reducedMotion(opts.reducedMotion) || typeof requestAnimationFrame !== "function") {
+      if (atOnce || shown === null || target <= shown || reducedMotion(opts.reducedMotion) || typeof requestAnimationFrame !== "function") {
         if (raf) cancelAnimationFrame(raf);
         raf = 0;
         shown = target;
@@ -336,125 +314,6 @@ export function mountMoneyPill(host, opts = {}) {
       if (raf) cancelAnimationFrame(raf);
       clearTimeout(pulseTimer);
       el.remove();
-    },
-  };
-}
-
-/**
- * The motes: small dots that fly from a point on the screen to the money pill
- * on a smooth curve. No text. At most MOTES.maxOnScreen at a time.
- * @param {{
- *   target: () => (Element | DOMRect | null),
- *   onLand?: (big: boolean) => void,
- *   avoid?: () => ({x: number, y: number, r: number} | null),
- *   reducedMotion?: boolean | (() => boolean),
- * }} opts `avoid` is a circle the motes never start in (Boop's face).
- * @returns {{send: (from: {x: number, y: number}, cents: number, big?: boolean) => number, destroy: () => void}}
- */
-export function mountMotes(opts) {
-  injectStyles();
-  const layer = document.createElement("div");
-  layer.className = "rm-motes";
-  layer.setAttribute("aria-hidden", "true");
-  document.body.appendChild(layer);
-  const motes = [];
-  for (let i = 0; i < MOTES.maxOnScreen; i++) {
-    const m = document.createElement("div");
-    m.className = "rm-mote";
-    layer.appendChild(m);
-    motes.push({ el: m, live: false, big: false, p: null, t0: 0, dur: 0 });
-  }
-  let raf = 0;
-  let usual = 0;
-
-  const targetPoint = () => {
-    const t = opts.target?.();
-    const r = t && typeof t.getBoundingClientRect === "function" ? t.getBoundingClientRect() : t;
-    if (!r || !(r.width > 0)) return null;
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-  };
-
-  const step = (now) => {
-    raf = 0;
-    let any = false;
-    for (const m of motes) {
-      if (!m.live) continue;
-      any = true;
-      const u = (now - m.t0) / m.dur;
-      if (u < 0) continue;
-      if (u >= 1) {
-        m.live = false;
-        m.el.style.opacity = "0";
-        opts.onLand?.(m.big);
-        continue;
-      }
-      const e = u < 0.5 ? 2 * u * u : 1 - (-2 * u + 2) ** 2 / 2;
-      const a = 1 - e;
-      const [x0, y0, x1, y1, x2, y2] = m.p;
-      const x = a * a * x0 + 2 * a * e * x1 + e * e * x2;
-      const y = a * a * y0 + 2 * a * e * y1 + e * e * y2;
-      const fade = u < 0.15 ? u / 0.15 : u > 0.85 ? (1 - u) / 0.15 : 1;
-      m.el.style.opacity = String(0.85 * fade);
-      m.el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${(1 - 0.35 * e).toFixed(3)})`;
-    }
-    if (any) raf = requestAnimationFrame(step);
-  };
-
-  return {
-    /** Send the motes of one pay. Returns how many left. */
-    send(fromPt, cents, big = false) {
-      const n = moteCount(cents, usual);
-      if (!big) usual = usualPay(usual, cents);
-      if ((!n && !big) || reducedMotion(opts.reducedMotion)) return 0;
-      const to = targetPoint();
-      if (!to || !Number.isFinite(fromPt?.x) || !Number.isFinite(fromPt?.y)) return 0;
-      let from = { x: fromPt.x, y: fromPt.y };
-      const face = opts.avoid?.();
-      if (face) {
-        const dx = from.x - face.x;
-        const dy = from.y - face.y;
-        const d = Math.hypot(dx, dy);
-        const need = face.r * 1.3 + 6;
-        if (d < need) {
-          const ux = d > 1 ? dx / d : to.x < face.x ? -1 : 1;
-          const uy = d > 1 ? dy / d : 0;
-          from = { x: face.x + ux * need, y: face.y + uy * need };
-        }
-      }
-      const now = performance.now();
-      const total = n + (big ? 1 : 0);
-      let sent = 0;
-      for (let k = 0; k < total; k++) {
-        const m = motes.find((x) => !x.live);
-        if (!m) break;
-        const isBig = big && k === total - 1;
-        m.live = true;
-        m.big = isBig;
-        if (isBig) m.el.dataset.big = "1";
-        else delete m.el.dataset.big;
-        const sx = from.x + (Math.random() - 0.5) * 14;
-        const sy = from.y + (Math.random() - 0.5) * 14;
-        const len = Math.hypot(to.x - sx, to.y - sy) || 1;
-        // Bend the path up and away, in a smooth curve to the pill.
-        let nx = -(to.y - sy) / len;
-        let ny = (to.x - sx) / len;
-        if (ny > 0) {
-          nx = -nx;
-          ny = -ny;
-        }
-        const bend = len * (0.18 + Math.random() * 0.12);
-        m.p = [sx, sy, (sx + to.x) / 2 + nx * bend, (sy + to.y) / 2 + ny * bend, to.x, to.y];
-        m.t0 = now + k * 55;
-        m.dur = 720 + Math.random() * 180 + (isBig ? 140 : 0);
-        m.el.style.opacity = "0";
-        sent++;
-      }
-      if (sent && !raf) raf = requestAnimationFrame(step);
-      return sent;
-    },
-    destroy() {
-      if (raf) cancelAnimationFrame(raf);
-      layer.remove();
     },
   };
 }

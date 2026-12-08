@@ -34,7 +34,8 @@
  */
 
 import { EVENT_TYPE, SNAP_FLAG } from "./protocol.js";
-import { mountMoneyPill, mountMotes, mountSideLog } from "./range_money.js";
+import { mountMoneyPill, mountSideLog, usualPay } from "./range_money.js";
+import { mountPayout, payoutPlan, payoutPoints } from "./range_payout.js";
 import { RangeView } from "./range_view.js";
 import { FlightTopBar } from "./range_flight_ui.js";
 import { RangeSound } from "./range_sound.js";
@@ -190,6 +191,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     wallet: null, // SCENE.range.wallet
     money: 0,
     paidFor: -1, // the run whose pay went to the pill
+    apex: null, // the top of the flight (world x, y): the airtime pay leaves it
+    usualPay: 0, // the usual pay of a run, in cents (a larger pay sends more motes)
     medalsFor: -1, // the run whose new medals had their cue
     cardGoalsKey: "", // what the card's goal part shows (it draws again only on a change)
     restoreChecked: false,
@@ -380,11 +383,12 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   goals.strip.addEventListener("click", () => (drawer.hidden = true));
   shop.button.addEventListener("click", () => goals.isOpen && goals.close());
 
-  // The money: the pill in the strip, motes from Boop to it, the log under it (client/src/range_money.js)
+  // The money: the pill in the strip, the payout's motes to it (client/src/range_payout.js), the log
+  // under it (client/src/range_money.js)
   const pill = mountMoneyPill(strip);
   pill.el.id = "range-money";
   pill.set(0);
-  const motes = mountMotes({ target: () => pill.el, onLand: (big) => landPay(big) });
+  const payout = mountPayout({ target: () => pill.el, onCents: (cents, last, skipped) => landCents(cents, last, skipped) });
   // The log sits in the top band (the bar's free middle, left of the sound and the settings): its
   // newest line only, so no text hangs over the play space
   const sideLog = mountSideLog(document.body, {
@@ -419,14 +423,29 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     pill,
     replay: () => startReplay(),
   });
-  let pillPending = false;
-  function landPay(big) {
-    if (pillPending) {
+  let pillPending = false; // a payout flies: the pill shows less than the wallet
+  let pillShown = 0; // the cents that the pill shows while a payout flies
+  let payBig = false; // the payout has a first-clear prize: the pill's last pulse is large
+  /** The cents of one mote land in the pill. The last mote, or a skip, shows the wallet's money. */
+  function landCents(cents, last, skipped) {
+    if (!pillPending) return;
+    pillShown = Math.min(s.money, pillShown + cents);
+    if (last) {
       pillPending = false;
-      pill.set(s.money);
+      pill.set(s.money, skipped); // a skip counts nothing: the money shows at once
+      pill.pulse(payBig);
+    } else {
+      pill.set(pillShown);
+      if (!pill.el.classList.contains("rm-pulse")) pill.pulse(false);
     }
-    pill.pulse(big);
   }
+  // A click or a key ends the payout at once. It takes nothing from the click or the key: R and
+  // Space act in the same press. A held key (Space, from the flight) does not count.
+  const skipPayout = (ev) => {
+    if (pillPending && !ev.repeat) payout.skip();
+  };
+  window.addEventListener("keydown", skipPayout, { capture: true, passive: true });
+  window.addEventListener("pointerdown", skipPayout, { capture: true, passive: true });
 
   function send(payload) {
     return connection.sendCommand(payload).catch(() => {});
@@ -808,7 +827,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       s.wallet = r.wallet;
       const before = s.money;
       s.money = Number(r.wallet.money_cents) || 0;
-      if (s.money < before || !pillPending) pill.set(s.money);
+      if (s.money < before && pillPending) payout.skip(); // a buy while the motes fly
+      if (!pillPending) pill.set(s.money);
       writeSave({ wallet: r.wallet.save, best: r.best || {}, best_goal: r.best_goal || {}, field_best_m: s.fieldBestM });
     } else if (s.fieldBestM > prevBest && s.wallet) {
       writeSave({ wallet: s.wallet.save, best: r.best || {}, best_goal: r.best_goal || {}, field_best_m: s.fieldBestM });
@@ -945,6 +965,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       view.setLauncherTiers(launcherLevels());
     }
     if (s.phase === "flight" && prevPhase !== "flight") {
+      s.apex = null;
       replay.beginRun();
       look.reset();
       view.setGhost(null);
@@ -1089,25 +1110,63 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   };
 
   // ---- The pay -----------------------------------------------------------------
-  /** A run's pay flows from Boop to the pill as motes; the log at the side gets a line. */
-  function payRun(run) {
+  /**
+   * A run's pay flows to the pill as motes from the places that earned it: the goal, the place of
+   * the hit, the top of the flight and the landing place (range_payout.js). The log gets its lines.
+   * `again` plays the motion one more time for a picture: no log line, and the money does not change.
+   */
+  function payRun(run, again = false) {
     const pay = run?.pay;
-    if (!pay || run.id === s.paidFor) return;
+    if (!pay || (!again && run.id === s.paidFor)) return;
     s.paidFor = run.id;
     const cents = Number(pay.total_cents) || 0;
     if (cents <= 0) return;
+    payout.skip(); // a payout that still flies lands first
     const first = (pay.lines || []).some((x) => x.kind === "first");
-    const tag = s.course ? levelRow()?.name || "" : `Stage ${Number(run.level_index) + 1}`;
-    // The log: the run's own pay, then each new medal (a medal pays one time)
-    const medals = newMedals(pay);
-    const own = cents - medals.reduce((a, m) => a + m.cents, 0);
-    sideLog.add({ cents: own, word: payWord((pay.lines || []).find((x) => x.kind !== "medal")), tag });
-    for (const m of medals) sideLog.add({ cents: m.cents, word: payWord({ kind: "medal", text: m.text }) });
-    const from = screenOf(s.com[0], s.com[1]);
+    const plan = payoutPlan(pay.lines, s.usualPay);
+    if (!again) {
+      const tag = s.course ? levelRow()?.name || "" : `Stage ${Number(run.level_index) + 1}`;
+      // The log: the run's own pay, then each new medal (a medal pays one time)
+      const medals = newMedals(pay);
+      const own = cents - medals.reduce((a, m) => a + m.cents, 0);
+      sideLog.add({ cents: own, word: payWord((pay.lines || []).find((x) => x.kind !== "medal")), tag });
+      for (const m of medals) sideLog.add({ cents: m.cents, word: payWord({ kind: "medal", text: m.text }) });
+      if (!first) s.usualPay = usualPay(s.usualPay, own);
+    }
+    const dc = drawnCom();
+    const points = payoutPoints(
+      {
+        apex: s.apex ? screenOf(s.apex[0], s.apex[1]) : null,
+        hit: s.lastHitAt ? screenOf(s.lastHitAt[0], s.lastHitAt[1]) : null,
+        goal: goalPlace(run),
+        landing: screenOf(dc[0], dc[1]),
+      },
+      window.innerWidth,
+      window.innerHeight
+    );
+    // The pill counts up as the motes land (or now, when no mote flies)
     pillPending = true;
-    // The pill counts up as the first mote lands (or now, when there is no mote)
-    pill.set(Math.max(0, s.money - cents));
-    if (!motes.send(from, cents, first)) landPay(first);
+    payBig = first;
+    pillShown = Math.max(0, s.money - cents);
+    pill.set(pillShown);
+    if (!payout.start(plan, points)) landCents(cents, true, false);
+  }
+
+  /** The page point of the goal that paid: the last goal that he met, or else the goal that he hit hardest. */
+  function goalPlace(run) {
+    const rows = Array.isArray(run?.goals) ? run.goals : [];
+    const share = (g) => (Number(g.force_n) || 0) / Math.max(1, Number(g.need_n) || 0);
+    let pick = null;
+    for (const g of rows) {
+      if (g.met) pick = g;
+    }
+    if (!pick) {
+      for (const g of rows) {
+        if (share(g) > 0 && (!pick || share(g) > share(pick))) pick = g;
+      }
+    }
+    const at = pick ? view.byKey.get(pick.key)?.group?.position : null;
+    return at ? screenOf(at.x, at.y) : null;
   }
 
   // ---- The card ----------------------------------------------------------------
@@ -1938,6 +1997,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       s.vel[2] += (vz - s.vel[2]) * a;
     }
     s.com = [x, y, z];
+    // The top of the flight, for the payout
+    if (s.phase === "flight" && !replay.active && (!s.apex || y > s.apex[1])) s.apex = [x, y];
   }
 
   function update(nowMs) {
@@ -2258,6 +2319,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         lastRun: s.lastRun ? JSON.parse(JSON.stringify(s.lastRun)) : null,
         money: s.money,
         pill: pill.el.textContent,
+        payout: { ...payout.state(), pending: pillPending, apex: s.apex ? s.apex.slice() : null },
         debris: view.debrisLive(),
         lightDebris: view.debrisLightLive(),
         dustPuffs: view.look?.fx?.puffs ? view.look.fx.puffs.filter((p) => p.sp.visible).length : 0,
@@ -2289,6 +2351,12 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         restH: s.restH || 0,
         overrideOn: s.overrideOn,
       };
+    },
+    /** Test hook (the pictures): play the payout of the last run again. The money and the log do not change. */
+    showPayout() {
+      if (!s.lastRun?.pay) return 0;
+      payRun(s.lastRun, true);
+      return payout.state().last?.motes || 0;
     },
     /** Test hook (the seat proof): the launcher's drawn pouch, fork tips and plate on the screen (CSS px). */
     launcherScreen() {

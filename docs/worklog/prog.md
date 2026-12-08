@@ -382,3 +382,89 @@ Not proved:
   and one of 35,522 N on stage 5, and flights to 1,213 m. The simulated
   player's mean flights do not reach them.
 - The cue was not heard by a person in the mix of a real session.
+
+## Part 5: the payout as motion (2026-12-08)
+
+What a player sees. When a run ends, gold motes fly to the money pill from
+the places that earned the pay. The prize of a stage leaves the goal. The
+distance pay leaves the place where he landed. The airtime pay leaves the top
+of the flight. A larger share sends more motes and larger motes. The pill
+counts as the motes land. A click or a key ends the motion at once, and R and
+Space start the next try in the same press.
+
+Decisions:
+
+- **A plan, then a picture of the plan.** `payoutPlan` in
+  `client/src/range_payout.js` makes one group for each place from the pay
+  lines of the run: its cents, its share, its motes and their size. It is
+  plain logic with tests. The screen part only draws the plan. The old motes
+  (all from Boop, one size) are gone from `range_money.js`.
+- **The places are data** (`PLACE_OF_KIND`, `PLACE_OF_MEDAL`). A stage's
+  prize leaves the goal: the last goal that he met, or for a weak try the
+  goal that he hit hardest. A medal leaves the place of its ladder: distance
+  and landing from the landing place, airtime from the top, top force from
+  his last hit on a goal. A place that a run does not have uses the nearest
+  one, and at the end the landing place.
+- **Both more motes and larger motes for the larger share.** The brief said
+  "larger for the larger share". A count alone reads weakly when a place has
+  one mote, and a size alone hides the amount. The size goes from 12 px to
+  30 px with the square root of the share, so a share of 5 % is still seen.
+- **The count follows the pay against the usual pay** (a slow mean of the
+  runs' own pay, with no first-clear prize and no medal): 4 motes under half
+  of the usual pay, 6 for a usual pay, two more for each doubling, 16 at
+  most. A first clear sends 10 or more: it is the large moment of a stage.
+  The first numbers (3 to 14 motes, 9 px to 22 px) looked thin in the first
+  picture at 1920x1080, so they went up.
+- **The top of a long flight is off the page.** Its motes come from the edge
+  of the page in its direction (on the Field: the top left, the sky behind
+  him). In the first picture one of these motes flew over the bar and off the
+  page. Now a way that starts near the top bends down, and the picture tool
+  checks each mote's place during the motion.
+- **A soft ring at a place on the page** when its first mote leaves. It ties
+  the motes to the thing that earned them, with no text.
+- **The pill counts in steps.** Each mote carries a part of the cents, and
+  the parts add to the pay exactly. The pill makes a small pulse for a mote
+  and a large pulse at the end of a first clear.
+- **The skip takes nothing from the press.** One listener in the capture
+  phase ends the motion on a key or a click. It does not stop the event, so
+  R, Space and each button do their job in the same press. A held key does
+  not count: a player who holds Space in the air to the end keeps the motion.
+  A skip shows the wallet's money with no count. A buy while the motes fly
+  also ends the motion, so the pill never shows more than the wallet.
+- **It is short.** The last mote leaves 0.76 s or less after the first, and a
+  mote flies 0.52 s to 0.9 s. The whole motion ends inside 1.7 s.
+- **This part adds no sound.** The brief allows one cue for a medal only.
+- "Less motion" in the system: no mote flies, and the pill shows the money at
+  once.
+
+Measures (real GPU, 1920x1080, `tests/e2e/range_prog_shots.py --mode payout`):
+
+- A first clear of stage 1 ($50 prize, two bronze medals of $3): 10 motes.
+  The goal sends 8 motes of 29 px. The place of the hit and the landing place
+  send one mote of 16 px each. The pill ends on $56.
+- A Field flight with Paper Wings (100 m, $69 with its medals): the landing
+  place sends 4 motes of 26 px, the top of the flight sends 1 mote of 21 px
+  from the top left edge, and the top force medals send 1 mote of 19 px.
+- R in the middle of the motion: the room came back in 40 ms. The same press
+  with no payout in the air: 40 ms.
+- A key and a click each ended the motion in the same frame: no mote on the
+  page, and the pill on the wallet's money.
+
+Pictures: `payout_stage.png` (a first clear, in the middle of the motion) and
+`payout_field.png` (a Field flight). The tool also checks: the groups add to
+the run's pay, each mote starts on the page, no mote leaves the page or goes
+over the bar away from the pill, and no text is over the play space.
+
+Not proved:
+
+- No person saw the motion in play. A still picture shows the places and the
+  sizes. It does not show the feel of the timing.
+- The picture is at 0.28 s, so it shows the first motes only.
+- The camera settles on Boop after a long flight. The motes start at the
+  page point of each place at the end of the run and do not follow the
+  camera. On the Field the start can drift from Boop by the end of the
+  motion.
+- The top force medal leaves his last hit on a goal. On the Field there is no
+  goal, so it leaves the landing place.
+- A card with many medals (a save with no goals record that flies far) is
+  tall: 7 to 10 medal lines. A real player gets one to three in one run.

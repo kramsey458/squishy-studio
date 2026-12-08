@@ -35,10 +35,19 @@ Modes (``--mode``, one or more, comma separated):
   (``goals_stages.png``), a press on it opens the Goals page (``goals_mid.png``), and Escape
   closes it. ``goals`` stands for ``goals_new,goals_mid``.
 
+``payout``: the payout as motion. A clear of stage 1 on a new save (``payout_stage``): the motes
+  leave the goal, the place of the hit and the landing place, larger for the larger share, and
+  the pill ends on the wallet's money (``payout_stage.png``, in the middle of the motion). A key
+  ends the motion at once, a click ends it at once, and R starts the next try in the same press.
+  A flight on the Open Field with Paper Wings (``payout_field``): the distance pay leaves the
+  landing place and the airtime pay leaves the top of the flight, from the edge of the page when
+  the top is off the page (``payout_field.png``). ``payout`` stands for
+  ``payout_stage,payout_field``.
+
 Each mode also checks: no console error, and no text over the play space.
 
 Usage:
-  python tests/e2e/range_prog_shots.py --mode carry,econ,shop,goals [--out DIR]
+  python tests/e2e/range_prog_shots.py --mode carry,econ,shop,goals,payout [--out DIR]
 """
 from __future__ import annotations
 
@@ -407,9 +416,137 @@ def mode_goals_mid(page: Any, out: Path, report: dict[str, Any]) -> None:
     report["goals_mid"] = g
 
 
+PAYOUT_JS = """() => {
+  const s = window.__squishyRange.getState();
+  const motes = [...document.querySelectorAll('.rp-mote')].filter((e) => Number(getComputedStyle(e).opacity) > 0.05)
+    .map((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2), Math.round(r.width)]; });
+  return { payout: s.payout, pill: s.pill, money: s.money, phase: s.phase, motes };
+}"""
+
+
+def _money_text(cents: int) -> str:
+    return f"${cents // 100:,}" if cents % 100 == 0 else f"${cents / 100:,.2f}"
+
+
+def _payout_checks(page: Any, st: dict[str, Any], name: str) -> dict[str, Any]:
+    """The payout of the run that just ended: its groups against the run's pay, and the pill at the end."""
+    last = st.get("lastRun") or {}
+    pay = last.get("pay") or {}
+    total = int(pay.get("total_cents") or 0)
+    assert total > 0, f"{name}: the run pays: {pay}"
+    page.wait_for_function("() => !window.__squishyRange.getState().payout.pending", timeout=4000, polling=50)
+    time.sleep(0.9)  # the pill's count
+    p = page.evaluate(PAYOUT_JS)
+    po = p["payout"].get("last") or {}
+    assert p["payout"]["runs"] >= 1 and po, f"{name}: the pay flew as motes: {p['payout']}"
+    groups = po["groups"]
+    assert sum(int(g["cents"]) for g in groups) == total == int(po["total"]), (groups, total)
+    assert po["motes"] == sum(int(g["motes"]) for g in groups) and 1 <= po["motes"] <= 16, po
+    top = max(groups, key=lambda g: g["cents"])
+    for g in groups:
+        assert 0 <= g["from"]["x"] <= 1920 and 62 <= g["from"]["y"] <= 1080, f"{name}: a mote starts on the page: {g}"
+        assert g["size"] <= top["size"] and g["motes"] <= top["motes"], f"{name}: the larger share is larger: {groups}"
+    assert p["pill"] == _money_text(int(p["money"])), f"{name}: the pill ends on the wallet's money: {p['pill']} {p['money']}"
+    return {"lines": [[x.get("kind"), x.get("key"), x.get("cents")] for x in pay.get("lines", [])], "total_cents": total,
+            "groups": groups, "apex": p["payout"].get("apex"), "pill": p["pill"]}
+
+
+def _payout_picture(page: Any, out: Path, name: str) -> list[Any]:
+    """Play the payout again and take a picture in the middle of the motion."""
+    n = page.evaluate("() => window.__squishyRange.showPayout()")
+    assert n >= 1, f"{name}: the payout plays again: {n}"
+    time.sleep(0.28)
+    page.screenshot(path=str(out / f"{name}.png"))
+    seen: list[Any] = []
+    for _ in range(12):  # the motes stay on the page and under the bar, to the pill
+        p = page.evaluate(PAYOUT_JS)
+        seen.extend(p["motes"])
+        if not p["payout"]["pending"]:
+            break
+        time.sleep(0.1)
+    text = check_no_play_space_text(page)
+    assert not text, f"text over the play space: {text}"
+    page.wait_for_function("() => !window.__squishyRange.getState().payout.pending", timeout=4000, polling=50)
+    assert seen, f"{name}: motes fly"
+    for x, y, _w in seen:
+        assert 0 <= x <= 1920 and 0 <= y <= 1080, f"{name}: a mote left the page: {(x, y)}"
+        assert y >= 56 or x >= 1500, f"{name}: a mote went over the bar away from the pill: {(x, y)}"
+    return seen[:8]
+
+
+def mode_payout_stage(page: Any, out: Path, report: dict[str, Any]) -> None:
+    """A clear of stage 1: motes from the goal and the medals' places. A key, a click and R end the motion at once."""
+    st = fly(page, 0.6, 20.0)
+    res = _payout_checks(page, st, "payout_stage")
+    places = [g["place"] for g in res["groups"]]
+    assert "goal" in places, f"the prize leaves the goal: {places}"
+    goal = next(g for g in res["groups"] if g["place"] == "goal")
+    assert goal["cents"] == max(g["cents"] for g in res["groups"]), res["groups"]
+    res["motes_in_picture"] = _payout_picture(page, out, "payout_stage")
+    money = _money_text(int(state(page)["money"]))
+    # A key ends the motion at once: the pill shows the money with no count
+    skips = page.evaluate(PAYOUT_JS)["payout"]["skips"]
+    page.evaluate("() => window.__squishyRange.showPayout()")
+    time.sleep(0.2)
+    assert page.evaluate(PAYOUT_JS)["payout"]["active"], "the motes fly before the key"
+    page.keyboard.press("KeyK")
+    p = page.evaluate(PAYOUT_JS)
+    assert not p["payout"]["active"] and not p["payout"]["pending"] and p["payout"]["skips"] == skips + 1, p["payout"]
+    assert p["pill"] == money and not p["motes"] and p["phase"] == "tally", p
+    # A click ends it at once
+    page.evaluate("() => window.__squishyRange.showPayout()")
+    time.sleep(0.2)
+    page.mouse.click(900, 30)
+    p = page.evaluate(PAYOUT_JS)
+    assert not p["payout"]["active"] and not p["payout"]["pending"] and p["pill"] == money and not p["motes"], p
+    # R in the middle of the motion: the next try starts in the same press
+    page.evaluate("() => window.__squishyRange.showPayout()")
+    time.sleep(0.2)
+    t0 = time.perf_counter()
+    page.keyboard.press("KeyR")
+    p = page.evaluate(PAYOUT_JS)
+    assert not p["payout"]["active"] and not p["payout"]["pending"] and p["pill"] == money, p
+    page.wait_for_function("() => window.__squishyRange.getState().phase === 'room'", timeout=8000, polling=30)
+    res["retry_ms"] = round(1000 * (time.perf_counter() - t0))
+    # The same press with no payout in the air, for the comparison
+    time.sleep(0.9)
+    fly(page, 0.6, 20.0)
+    page.wait_for_function("() => !window.__squishyRange.getState().payout.pending", timeout=4000, polling=50)
+    t0 = time.perf_counter()
+    page.keyboard.press("KeyR")
+    page.wait_for_function("() => window.__squishyRange.getState().phase === 'room'", timeout=8000, polling=30)
+    res["retry_ms_no_payout"] = round(1000 * (time.perf_counter() - t0))
+    assert res["retry_ms"] <= res["retry_ms_no_payout"] + 250, f"the payout does not slow the retry: {res}"
+    report["payout_stage"] = res
+
+
+def mode_payout_field(page: Any, out: Path, report: dict[str, Any]) -> None:
+    """A flight on the Field with Paper Wings: the distance pay from the landing place, the airtime pay from the top."""
+    save = {"format": "squishy-range-wallet", "version": 1, "cents": 4000,
+            "progress": {"kit": {"helmet": 1, "glide": 1}, "cleared": {"s1": 1, "s2": 1}, "runs": 6}}
+    send(page, {"cmd": "range_restore", "wallet": save, "best": {}, "best_goal": {}})
+    page.wait_for_function("() => (window.__squishyRange.getState().coursesOpen || []).includes('field')", timeout=8000)
+    time.sleep(0.8)
+    page.click("#btn-range-stages")
+    time.sleep(0.3)
+    page.click("#btn-range-course-field")
+    page.wait_for_function("() => { const s = window.__squishyRange.getState(); return s.course === 'field' && s.phase === 'room'; }", timeout=20000)
+    time.sleep(2.0)
+    st = fly_spread(page, 0.85, 28.0)
+    res = _payout_checks(page, st, "payout_field")
+    by = {g["place"]: g for g in res["groups"]}
+    kinds = {x[0] for x in res["lines"]}
+    assert {"distance", "air"} <= kinds, f"the Field pays for distance and for airtime: {res['lines']}"
+    assert "landing" in by and "apex" in by, f"the pay leaves the landing place and the top of the flight: {res['groups']}"
+    assert res["apex"] and res["apex"][1] > 2.0, f"the page knows the top of the flight: {res['apex']}"
+    assert by["apex"]["from"] != by["landing"]["from"], res["groups"]
+    res["motes_in_picture"] = _payout_picture(page, out, "payout_field")
+    report["payout_field"] = res
+
+
 MODES = {"carry": mode_carry, "econ": mode_econ, "shop_new": mode_shop_new, "shop_mid": mode_shop_mid, "shop_top": mode_shop_top,
-         "goals_new": mode_goals_new, "goals_mid": mode_goals_mid}
-GROUPS = {"shop": ("shop_new", "shop_mid", "shop_top"), "goals": ("goals_new", "goals_mid")}
+         "goals_new": mode_goals_new, "goals_mid": mode_goals_mid, "payout_stage": mode_payout_stage, "payout_field": mode_payout_field}
+GROUPS = {"shop": ("shop_new", "shop_mid", "shop_top"), "goals": ("goals_new", "goals_mid"), "payout": ("payout_stage", "payout_field")}
 
 
 def run_mode(mode: str, args: Any, out: Path, report: dict[str, Any], errors: list[str]) -> None:

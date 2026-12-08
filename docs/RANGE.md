@@ -323,6 +323,45 @@ is data (`server/range_goals.py` GOALS).
 - The save keeps the best of each ladder, the row now and the medals paid
   (`progress.goals`). A medal that the wallet paid never pays again.
 
+### The payout as motion (2026-12-08)
+
+When a run ends, its pay flies to the money pill as gold motes. Each part of
+the pay leaves the place that earned it (`client/src/range_payout.js`).
+
+| The pay | It leaves |
+| --- | --- |
+| The prize of a stage (first clear, clear, or the pay of a weak try) | the goal: the last goal that he met, or the goal that he hit hardest |
+| The distance pay of the Field | the place where he landed |
+| The airtime pay of the Field | the top of the flight |
+| A distance medal, a landing medal | the place where he landed |
+| An airtime medal | the top of the flight |
+| A top force medal | the place of his last hit on a goal |
+
+- **The larger share is larger.** A place sends more motes and larger motes
+  for a larger share of the pay (12 px to 30 px). A larger pay sends more
+  motes: 4 for a pay under half of the usual pay, 6 for a usual pay, two more
+  for each doubling, 16 at most. A first clear sends 10 or more. A place
+  always sends one mote or more.
+- **The pill counts as the motes land.** Each mote carries a part of the
+  cents. The parts add to the pay exactly. The pill makes a small pulse for a
+  mote, and a large pulse at the end of a first clear.
+- **A place off the page** (the top of a long flight) sends its motes from
+  the edge of the page in its direction. A place on the page shows one soft
+  ring when its first mote leaves. No mote leaves the page, and no mote goes
+  over the bar before it comes to the pill.
+- **It is short.** The last mote leaves 0.76 s or less after the first, and a
+  mote flies 0.52 s to 0.9 s.
+- **A click or a key ends it at once.** The motes go and the pill shows the
+  wallet's money with no count. The press keeps its own job: R and Space
+  start the next try in the same press. A held key (Space from the flight)
+  does not end it. A buy while the motes fly also ends it.
+- With "less motion" set in the system, no mote flies and the pill shows the
+  money at once.
+- No text and no number goes over the play space. The numbers are in the
+  pill, in the card and in the log line of the bar.
+- The numbers of the motion are data (`PAYOUT` in `range_payout.js`). The
+  places are data too (`PLACE_OF_KIND`, `PLACE_OF_MEDAL`).
+
 ## 8. The screen, the camera and the controls
 
 - No text and no numbers over the play space. Strain shows on Boop's own
