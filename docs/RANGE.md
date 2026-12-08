@@ -160,8 +160,15 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
 - **The aim (2026-12-07, after the owner's play):** Boop flies along the line
   of the drag, always forward. A drag back (to the left) shoots against it,
   as a sling. A drag forward points where he goes. A drag within 15 deg of
-  the vertical shoots up. The pouch or the cannon's plate follows the pointer
-  1 to 1 up to its stroke (a drag of the whole stroke is a full pull), so
+  the vertical shoots up. A full pull is a drag of 16 percent of the page's
+  width (307 px at 1920 wide, 240 px at 1500), at any zoom, or the
+  launcher's stroke on the screen when that is longer. The pouch or the
+  cannon's plate moves with the pointer along the drag's line and travels
+  its whole stroke at a full pull (`dragFullM` in range_logic.js). Before
+  this (2026-12-07), the pouch followed the pointer 1 to 1, so a full pull
+  was a drag of the stroke on the screen (130 px at 1920 wide), about 3.3
+  times shorter than at part A, and the owner could not clear stage 1
+  (docs/worklog/opus-range.md 20). So
   the power shows on the launcher: the sling's bands stretch and thin, the
   pouch with Boop travels back, the cannon's coil compresses. From 80
   percent of a full pull the bands warm toward red and tremble (the bands
@@ -286,10 +293,16 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
    Room, each of the four materials, then the Range. For the Sling (stage 1)
    and the Spring Cannon (stage 3) it finds Boop's drawn pixels (a picture
    with him and one without him) and asserts: at rest he covers the pouch
-   or the plate; at a light, a middle and a full real drag he moves back 1
-   to 1 with the pointer (within 0.15 of a full drag plus 6 px); the bands
-   run from the fork tips and stretch; the plate moves 1 to 1; after the
-   release his drawn body is not behind the full draw.
+   or the plate; at a light, a middle and a full real drag he moves back
+   along the drag by the pull times the pouch's travel on the screen
+   (within 0.15 of that travel plus 6 px), and the page's aim is the drag
+   that was made; the bands run from the fork tips and stretch; the plate
+   moves with the pull; after the release his drawn body is not behind the
+   full draw. **The drag proof** (`tests/e2e/range_drag_proof.py`) plays
+   proof 1 by hand: through the Room with each material, each stage with
+   the scripted player's kit, real drags back along the stage's angle from
+   a pull of 0.40 up. It requires a clear on every stage and a clear band
+   of at least 30 px on the screen, and it records each band.
 3. **The grin check.** A recording of 60 to 90 s with sound, over stages 1,
    2, 3 and 6. If it does not make the viewer grin in 10 seconds, tune the
    squash, the debris and the sound before the owner gets it.

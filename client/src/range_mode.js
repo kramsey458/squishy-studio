@@ -39,6 +39,7 @@ import {
   rangeLoopLevels,
   restAngleFor,
   aimFromDrag,
+  dragFullM,
   cameraDistance,
   cardModel,
   dollars,
@@ -940,7 +941,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     // Each launcher's own aim range (the sling lobs from 0 to 85 deg, the cannon fires from -30 to 45)
     const rng = s.hello?.angle_deg_by_launcher?.[s.launcher] || s.hello?.angle_deg || [-30, 85];
     // 1 to 1: a drag of the launcher's whole stroke is a full pull (the pouch or the plate follows the pointer)
-    const a = aimFromDrag(dx, dy, view.drawM(s.launcher), rng, Number(s.hello?.pull_min) || 0.08);
+    const a = aimFromDrag(dx, dy, dragFullM(view.drawM(s.launcher), f.launcher.w), rng, Number(s.hello?.pull_min) || 0.08);
     s.aim.pull = a.pull;
     s.aim.angleDeg = a.angleDeg;
     s.aim.ok = a.ok;
@@ -1348,7 +1349,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const dc = drawnCom();
       const f = frames();
       const pxPerM = f ? (canvas.clientWidth || window.innerWidth) / f.launcher.w : 0;
-      return { launcher: screenOf(lp[0], lp[1] + 0.3), boop: screenOf(dc[0], dc[1]), fullPx: view.drawM(s.launcher) * pxPerM };
+      // fullPx: the pouch's (the plate's) whole travel on the screen; dragPx: the drag of a full pull
+      return {
+        launcher: screenOf(lp[0], lp[1] + 0.3),
+        boop: screenOf(dc[0], dc[1]),
+        fullPx: view.drawM(s.launcher) * pxPerM,
+        dragPx: f ? dragFullM(view.drawM(s.launcher), f.launcher.w) * pxPerM : 0,
+      };
     },
     startSampling() {
       s.samples = [];

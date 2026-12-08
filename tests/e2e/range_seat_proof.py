@@ -19,9 +19,10 @@ came. This proof reads what is drawn, the way a player meets it:
 For the sling (stage 1) and the Spring Cannon (stage 3, opened with the test hook range_kit) it
 asserts:
   rest    his drawn body sits on the pouch (on the cannon's plate), not beside the launcher
-  drag    at a light, a middle and a full drag he moves back with the pointer, 1 to 1 (the drag's
-          length on the screen), within 0.15 of a full drag plus 6 px, and the page's aim is that
-          drag (the pull within 0.03, the angle within 1.5 deg)
+  drag    at a light, a middle and a full drag (the pull times the page's full drag) he moves back
+          with the pointer, along its line, by the pull times the pouch's whole travel on the screen,
+          within 0.15 of that travel plus 6 px, and the page's aim is that drag (the pull within
+          0.03, the angle within 1.5 deg)
   bands   the sling's bands run from the fork tips to the pouch, and they stretch with the drag
   plate   the cannon's plate moves back with the charge, 1 to 1
   release he leaves from the seat (in flight within 5 s, his drawn body's first place in flight,
@@ -194,11 +195,12 @@ class Seat:
     def run_launcher(self, launcher: str) -> dict[str, Any]:
         s = self.st()
         sp = self.pg.evaluate("() => window.__squishyRange.screenPoints()")
-        full = float(sp["fullPx"])
+        full = float(sp["fullPx"])  # the pouch's (the plate's) whole travel on the screen
+        drag_full = float(sp.get("dragPx") or full)  # the drag of a full pull
         ls = self.pg.evaluate("() => window.__squishyRange.launcherScreen()")
         seat_px = sp["boop"]  # where the page's logic puts him (a cross-check only: the pixels decide)
         window = (float(ls["pouch"]["x"]), float(ls["pouch"]["y"]), 3.5 * full + 220.0)
-        row: dict[str, Any] = {"launcher": launcher, "full_px": round(full, 1), "checks": {}}
+        row: dict[str, Any] = {"launcher": launcher, "full_px": round(full, 1), "drag_px": round(drag_full, 1), "checks": {}}
         rest = self.measure(f"{launcher}_rest", window)
         ok_found = rest["found"]
         row["checks"]["found"] = {"ok": ok_found, "pixels": rest["n"]}
@@ -234,7 +236,7 @@ class Seat:
         for name, pull in PULLS:
             for k in range(1, 7):
                 f = done + (pull - done) * k / 6
-                self.pg.mouse.move(x - f * full * math.cos(a), y + f * full * math.sin(a))
+                self.pg.mouse.move(x - f * drag_full * math.cos(a), y + f * drag_full * math.sin(a))
                 time.sleep(0.03)
             done = pull
             time.sleep(0.5)

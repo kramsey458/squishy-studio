@@ -57,6 +57,12 @@ export const FOLLOW = Object.freeze({
 export const AIM = Object.freeze({
   // A drag within this angle of the vertical shoots up (a pull straight down or a point straight up)
   upWithinDeg: 15,
+  // A full pull is a drag of this share of the page's width (or of the launcher's stroke on the
+  // screen, when that is longer). The pouch or the plate travels its whole stroke at a full pull, along
+  // the drag. 1 to 1 (the stroke on the screen, 130 px at 1920 wide) made a drag about 3.3 times
+  // stronger than before it, and stage 1 cleared only between 84 and 98 px at 0 deg (the owner:
+  // "its impossible to break the cardboard door on stage 1 now", docs/worklog/opus-range.md 20)
+  fullDragFrac: 0.16,
   // The aim's arc of dots: the first metres of the path (or to the floor), a dot each dotM, from
   // startM out of the seat (closer, a dot would lie on Boop)
   arcM: 2.5,
@@ -904,6 +910,14 @@ export function introAt(t, skipped = false) {
  * Returns {pull, angleDeg, ok, back}: ``ok`` when the pull reaches ``pullMin`` (a shorter one
  * cancels on release); ``back`` when the drag went back (the pouch is under the pointer).
  */
+/**
+ * The drag of a full pull (m at Boop's plane): AIM.fullDragFrac of the view's width ``viewW`` (m), or
+ * the launcher's stroke ``strokeM`` when that is longer. The same share of the page at any zoom.
+ */
+export function dragFullM(strokeM, viewW) {
+  return Math.max(Number(strokeM) || 0, AIM.fullDragFrac * (Number(viewW) || 0));
+}
+
 export function aimFromDrag(dx, dy, fullM, angleRange = [-30, 85], pullMin = 0.08) {
   const len = Math.hypot(dx, dy);
   const pull = clamp(len / Math.max(1e-6, fullM), 0, 1);

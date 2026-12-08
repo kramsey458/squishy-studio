@@ -265,13 +265,13 @@ class Proof:
         """One launch (the test hook, or a real mouse drag), the follow until the card shows.
 
         ``drag``: "back" (against the aim, as a sling) or "point" (along it), from Boop, of
-        ``pull`` times the launcher's stroke on the screen (the pouch follows 1 to 1)."""
+        ``pull`` times the page's full drag (screenPoints dragPx; the pouch travels with it)."""
         self.pg.evaluate("() => window.__squishyRange.startSampling()")
         row = None
         if drag is not None:
             pts = self.pg.evaluate("() => window.__squishyRange.screenPoints()")
             x, y = pts["boop"]["x"], pts["boop"]["y"]
-            full = float(pts["fullPx"])
+            full = float(pts.get("dragPx") or pts["fullPx"])
             sg = -1.0 if drag == "back" else 1.0
             dx = sg * pull * full * math.cos(math.radians(angle))
             dy = -sg * pull * full * math.sin(math.radians(angle))

@@ -42,6 +42,7 @@ import {
   aimArrow,
   arrowShape,
   aimFromDrag,
+  dragFullM,
   buyLine,
   causeLine,
   debrisChunks,
@@ -422,6 +423,24 @@ test("the aim: Boop flies along the line of the drag, always forward; the pull i
   assert.equal(aimFromDrag(-2, 0, 0.45, SLING).pull, 1);
   assert.equal(aimFromDrag(-0.03, 0, 0.45, SLING, 0.08).ok, false); // a short pull cancels
   assert.equal(AIM.upWithinDeg, 15);
+});
+
+test("the drag of a full pull: a share of the page's width, the same at any zoom, never under the stroke", () => {
+  // The owner's stage 1 fault (docs/worklog/opus-range.md 20): 1 to 1 made a full pull a drag of the
+  // sling's stroke on the screen, 130 px at 1920 wide; Jelly cleared stage 1 at 0 deg only from
+  // about 84 to 98 px
+  const view = 6.8; // m, the launcher view's width
+  for (const [stroke, w] of [[0.45, 1920], [0.6, 1500], [0.3, 1280]]) {
+    const px = (dragFullM(stroke, view) / view) * w;
+    assert.ok(Math.abs(px - AIM.fullDragFrac * w) < 1e-6, `${stroke} m at ${w} px: ${px}`);
+    assert.ok(px >= 200, `a full pull is a long drag: ${px} px at ${w} wide`);
+  }
+  // The same share of the page when the view zooms out
+  assert.ok(Math.abs(dragFullM(0.45, 10) / 10 - AIM.fullDragFrac) < 1e-12);
+  // Never shorter than the launcher's stroke (a very narrow view)
+  assert.equal(dragFullM(0.45, 1), 0.45);
+  // At 1920 wide a full pull is about 2.4 times the stroke on the screen
+  assert.ok(Math.abs((AIM.fullDragFrac * 6.8) / 0.45 - 2.42) < 0.01);
 });
 
 test("the aim's arrow: one arrow on the true path, its first direction the launch, its length the power", () => {
