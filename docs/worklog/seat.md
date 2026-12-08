@@ -134,4 +134,25 @@ Root directory: `C:/Users/Kyler/.t3/userdata/providers/antigravity/f0c2c5383ab98
 - `a1fe868` — `range seat: 3D twin-post fork, curved pouch, depth bands, and synced release`
 - `46bf597` — `Tune 3D fork clearance, Jelly vs Rubber drape, Cannon balance, and seat sync`
 - `156240e` — `Reset release beat on room re-entry and tune Cannon plate_off for s6 band`
-- (final commit) — `docs/worklog/seat.md`
+- `286e06e` — `Add seat worklog documenting 3D soft-body seat implementation and M6 verification`
+
+## 6. Merge with `origin/main` (`a934afa`, incl. `7c1ae50` & `62b4b63`)
+
+Merged `origin/main` (`a934afa`: 3rd art pass of `range_look`, launch layout/aim overhaul with 400 px pull, wheel zoom during aim, `BOOP_MARK` ring, solid scaled aim arrow, per-stage `startZoom`, lower ground line `seatUp`, and flight camera fix) cleanly into `seat` while preserving 100% of our 3D soft-body seat and every `main` feature:
+
+- **Semantic merge fixes (`bee6564`)**:
+  - Exported standing height `rest_h_m` in `seat_hello_spec()` (`server/range_seat.py`, `server/range_world.py`) and read it in `range_mode.js:boopScalePx()` so Proof 2's standing-height scale check uses Boop's standing height (`0.400 m`) rather than curled/horizontal seated Y-span.
+  - Cleared `camera.view` (`LENS.liftFrac` offset) inside `range_mode.js:override.apply` when `debugCam` is active.
+  - Tracked `s.testAim` alongside `s.aim` in `range_mode.js` so `setAimState()` arrows persist and rescale with zoom without interfering with real pointer drags.
+- **Seat proof updated for 3D soft-body seat & 3rd look pass (`bee6564`, `bc7ad0c`, `c3bbb40`)**:
+  - Fixed `range_seat_proof.py:band_share` dead-code occlusion bug (`best = max(0, -1)` never triggered `-1`, causing `main`'s solid white aim arrow to fail the 50% band floor) and sampled our 3D curved bands cleanly (`share = [1.0, 1.0]`, `tip_gap = 0.0 px`).
+  - Filtered wind-animated grass diffs in `measure()` while keeping Boop's adjacent solid body blobs across the foreground 3D red sling band.
+- **Mac `m6` (Apple M6 Metal) verification (`seat-merge-1`, `seat-merge-2`, `seat-merge-3`)**:
+  - `node --test tests/e2e/test_range_logic.mjs tests/e2e/test_range_look_shade.mjs`: **60/60 pass**.
+  - `tests/server/test_range.py`: **31/31 pass**.
+  - Hand-off & repeatability audit (160 aims across Sling/Cannon, all 4 materials): **`max_pos_err = 0.000000 m`, `max_rot_err = 0.0000 deg`, `bit_equal = true`**.
+  - Proof 1 (`tests/server/range_proof.py`): **`PROOF 1: ok`** (all 6 stages clear inside `0.20–0.25` bands, Stage 5 all 4 materials clear, full pull fails on every stage, 6 stages in 19 runs / 8.55 min; 7-of-132 class changes unchanged from `3.3`, all acceptable).
+  - Proof 2 with camera check (`tests/e2e/range_page_proof.py`, `1280x720` & `1920x1080`): **`PROOF 2: ok`** (`0` console/page errors, `60.0 fps`, `fov [22]`, `roll 0`, `distance_span_m 0.0`, `pan 0.0`, `shakes 0`, `accel_max 150.9`, `seat/frame/drags/boop_size/no_text/debris` all PASS).
+  - Seat Proof (`tests/e2e/range_seat_proof.py`, `server`, `1920x1080`, all 4 materials): **`SEAT PROOF PASS`** — Sling drag errors `3.7–7.3 px` (tol `19.0`), bands `[1.0, 1.0]`, tip gap `0.0 px`; Cannon drag errors `1.6–6.1 px` (tol `14.6`), plate ok; zero-jump release.
+  - Pull & Start-View Shots (`tests/e2e/range_pull_shots.py`, `1920x1080`, Rubber): **`PULL SHOTS PASS`** (all 6 start zooms `1.273–3.773`, full pull margins `>= 50.7 px`, zoom during aim & widest-zoom release ok).
+  - Dedicated `1920x1080` Metal GPU shots (entered through Room, non-default Rubber `preset=2`, `0` console/page errors, all 23 PNGs visually verified): `C:/Users/Kyler/.t3/userdata/providers/antigravity/f0c2c5383ab98cb67e593048a7ed5ac9e7d120465fb38e1787aa9d6caec2fcc7/antigravity-acp/brain/9afca592-f766-4499-8b3b-6a2e324ac573/scratch/out_merge2/merge_shots/`.
