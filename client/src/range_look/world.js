@@ -647,8 +647,30 @@ void main() {
     });
   }
 
-  _toneMat(tones, name) {
+  _toneMat(tones, name, built = false) {
     const leaf = name === LEAF;
+    // A landmark's walls have boards and its roof has courses (a flat box reads as a toy block)
+    const boards = built && (name === "wall" || name === "wood");
+    const courses = built && name === "roof";
+    if (boards || courses) {
+      return painted(tones, {
+        macro: 0.12,
+        key: boards ? "boards" : "courses",
+        extra: {
+          lum: boards
+            ? `{
+  float lookBd = (vLookOp.x + vLookOp.z) * 2.2;
+  lookL -= 0.1 * (1.0 - smoothstep(0.0, 0.08, abs(fract(lookBd) - 0.5)));
+  lookL += (lookNoise(vec3(floor(lookBd + 0.5), 3.0, 1.0)) - 0.5) * 0.12;
+}`
+            : `{
+  float lookCo = vLookOp.y * 1.7;
+  lookL -= 0.09 * (1.0 - smoothstep(0.0, 0.1, abs(fract(lookCo) - 0.5)));
+  lookL += (lookNoise(vec3(floor(lookCo + 0.5), 5.0, 2.0)) - 0.5) * 0.08;
+}`,
+        },
+      });
+    }
     return painted(tones, {
       macro: leaf ? 0.22 : 0.12,
       key: leaf ? "leaf" : "prop",
@@ -732,7 +754,7 @@ void main() {
     const lm = (LANDMARKS[look.kit.landmark] || LANDMARKS.barn)();
     const g = new THREE.Group();
     for (const p of lm) {
-      const m = new THREE.Mesh(p.geo, this._toneMat(tones[p.tone] || tones.stone, p.tone));
+      const m = new THREE.Mesh(p.geo, this._toneMat(tones[p.tone] || tones.stone, p.tone, true));
       g.add(m);
     }
     this.landmark = g;
