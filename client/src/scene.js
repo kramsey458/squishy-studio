@@ -3157,7 +3157,9 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
   }
 
   render() {
-    this.renderer.render(this.scene, this.camera);
+    // The Range's look draws the frame through its grade while the Range shows (range_look/index.js)
+    if (this.renderHook) this.renderHook(this.renderer, this.scene, this.camera);
+    else this.renderer.render(this.scene, this.camera);
     const calls = this.renderer.info.render.calls;
     this._lastDrawCalls = calls;
     if (calls > this._peakDrawCalls) {
