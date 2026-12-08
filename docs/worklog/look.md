@@ -679,6 +679,96 @@ All on the Mac lab, the look against `main` at `cee52aa`:
   goes when its thing breaks. After them: the client tests on this PC, and round h6 with no page
   error.
 
+## The injury with the pan, the Shop and the long flight (rounds t1 to t5, f1 to f3)
+
+Main got the pan, the aim gauge and the Shop screen from the Range session, and then the long
+flight (the Brick Viaduct and the Open Field). Git merged them with the injury with no conflict of
+its own. These rounds are the first look at all of them together, on the Apple M6 through the Room
+entry, at 1920 by 1080. Each round had zero console errors.
+
+### What the rounds show
+
+- **A knock-out and a tear on a short stage.** The beat and the hurt body are as in round h6. The
+  card comes 3.1 s after a knock-out and 2.3 s after a tear, with Again, Next and the Shop offer.
+  The pan after rest moves the view, and the hurt body and the pool stay. The Shop opens from the
+  offer and closes back to the card. R starts a new run from the card, 0.35 s after the break, and
+  while he lies there before the card. A clear run after the hurt runs gets its card as usual.
+- **A knock-out and a tear on the Viaduct and on the Field.** The beat shows at the cannon, the
+  torn legs go with their strands, and the drops make a trail behind him along the flight. His
+  material has his colour there (Rubber is blue).
+- **The flight after a hurt run.** Clean Field flights went 288 m and 640 m, with the fan lift, the
+  bounce pads and the wings. Clean Viaduct flights gave a clear at 133 m and a short run at 104 m.
+  No frame was longer than 40 ms on a 640 m Field run.
+
+### What changed
+
+- **The card on a long course.** The card came at most 4.5 s after the break. A long course ends a
+  hurt run 1.0 s after the break, and a limp Boop still flew at 26 to 28 m/s then. The card now
+  waits while he is faster than 2.5 m/s (`cardSlowMps`), to a hard limit of 14 s (`cardLastS`).
+  Measured: 4.6 s on the Field and 4.6 to 7.1 s on the Viaduct, with Boop at 0.6 to 2.2 m/s.
+- **The small yellow marks over his head.** They were the play room's three dizzy stars
+  (`vfx.js`, `dizzyStarMesh`), not a left-over of the look. Each is 17 mm, which is about 5 pixels
+  in the Range. The look hides them while the Range is on, as it hides the view's own stars.
+- **A warm-up of the injury's shaders** (`HurtLook.warm`). The first knock-out builds three shader
+  programs in the frame of the beat, and the first tear two. The injury's materials are now drawn
+  for three frames, a tenth of a millimetre large, when the Range starts, at a new stage and at a
+  new quality level. On the M6 the frame of the beat was 16.8 ms with and without it, so the
+  warm-up is for a slower GPU. It is not measured there.
+
+### The frame of 50 to 60 ms
+
+It is not in the game as a player has it. At 60 frames a second no frame was longer than 16.8 ms
+in 14 hurt launches, from the launch to the card, the first knock-out and the first tear of a new
+page included.
+
+The long frames come only on the page with no frame limit, which the time measure of the hurt mode
+uses. They are three or four frames of 45 to 58 ms, 0.2 to 0.4 s after the beat, in the render of
+the scene. No new shader comes in them. With the injury's objects not drawn they stay. With no
+hold of the picture they go (the longest frame is then 20 ms). So the cause is the hold on a page
+with no frame limit: while the picture holds, the page draws only a copy of it, about 1000 times a
+second. The queue of the GPU fills, and the first frames of the scene after the hold wait for it.
+A display's frame rate never fills the queue.
+
+### What the flight code does to the feel (read, not changed)
+
+The question was only: does a thing break the game or kill the feel.
+
+- **The bar and the card give two distances.** A hurt run ends 1.0 s after the break, at 28 m.
+  The limp body flies on, and the bar counts on to 88 m. The card then says 28 m. A knocked-out
+  run also sets the best distance ("Best 28 m").
+- **The hurt body is very small at the card.** The frame of a long course shows about 80 m of the
+  course. Boop is about 12 pixels there. On the Field pictures at the card he is not found by eye.
+  The body is the message of a failed run, so the frame must close in on him after rest. That is
+  a camera decision of the owner, because the camera must not zoom by itself.
+- **The Field's window stops when the run ends.** The server builds the pieces of the Field round
+  Boop only while the phase is the flight. After a break the phase is the tally, and a limp body can
+  still be carried by pads and bouncers. The window reaches at least 180 m ahead of him, so no
+  run of these rounds left it. It is not proved that none can.
+- **The server builds the window again each 80 m.** No long frame came from it (no frame over
+  40 ms).
+- **The wings and the steer stop for a limp Boop.** That is right: he does not glide knocked out.
+- **Each break of these rounds is at the launch**, because the long courses give all the kit. One
+  clean Viaduct flight of round f1 ended in a head knock-out at 127 m, after the bricks broke.
+
+### The picture job
+
+- `flightcheck` and `hurtcheck` are two new modes of `tests/tools_mac/jobs/range_look_shots.cjs`.
+- **Each wait with the text of a function was no wait.** Playwright reads a text as an expression,
+  and the text of a function is true at once. Sleeps and loops hid it in all rounds before t4. Two
+  results of round t1 came from it and were wrong: "the card shows 1.3 s after the beat" and "no
+  card after a clear run". The helper `waitFor` calls the text now.
+- **The stage step's check of the launcher frame's width was never true** on main with the pan and
+  the aim gauge. Each stage step lost 12 s. The step now waits for the end of the opening frame.
+- "R just after the break does not start a new run" in round t1 was also the job: it set a new
+  stage first, and a key in a stage's opening frame only skips that frame.
+
+### Checks
+
+- Client tests on the Mac: 282 pass, 1 fails (the Python reference codec, as on main).
+- `python scripts/prepush_scan.py --all`: clean.
+- The server suite and the proofs did not run again: no server file and no file of the engine
+  changed after the merge.
+
 ## Not proved, and not yet good
 
 Said plainly:
@@ -692,8 +782,10 @@ Said plainly:
   gave out must lose its stiffness and its muscle.
 - **Each break in the pictures is at the launcher or at a barrier.** No launch of the list tore one
   limb alone in the flight. The two legs go together at the cannon.
-- **One frame of 50 to 60 ms comes at the break.** It is in the hold, so the eye does not see a
-  stop of its own. Its cause is not found.
+- **The warm-up of the injury's shaders is not measured on a slow GPU.** On the M6 the frame of
+  the beat is in time with and without it.
+- **No limb tore alone in a long flight**, and no knock-out came late on the Field. Each break of
+  the flight rounds is at the launch.
 - **The sounds of the injury are not heard by a person yet.** They are numbers only.
 - **A laptop with no graphics card is not measured.** No such machine was in reach. The only real
   GPU measured is the Apple M6, which is strong: Low costs 2.1 ms a frame there. The start measure
