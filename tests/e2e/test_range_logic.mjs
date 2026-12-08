@@ -1998,8 +1998,8 @@ test("the aim gauge: the same size on the page at every zoom, its needle at the 
   }
   // The top bar's numbers and the fill's warmth (white to a full pull's warm colour)
   assert.deepEqual(aimNumbers(41.6, 0.734), { deg: 42, pct: 73 });
-  assert.equal(fillColour(0.5), "rgb(255,255,255)");
-  assert.equal(fillColour(1), "rgb(251,146,60)");
+  assert.equal(fillColour(0.5), "rgb(255,244,220)"); // chalk (range_look/ui_css.js)
+  assert.equal(fillColour(1), "rgb(246,150,46)");
 });
 
 // The shop (client/src/range_shop.js): the kit rows as the server sends them (server/range_progress.py payload)

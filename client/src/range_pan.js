@@ -151,21 +151,21 @@ export function planEdges(plan) {
 
 const TAB_CSS = `
 .rg-pantab{position:fixed;z-index:7;width:${PAN_TAB.wPx}px;height:${PAN_TAB.hPx}px;margin-top:-${PAN_TAB.hPx / 2}px;
-  border:0;padding:0;background:rgba(255,255,255,.72);box-shadow:0 1px 8px rgba(40,34,26,.22);cursor:pointer;
+  border:1.5px solid var(--rg-ink,#2b211c);padding:0;background:var(--rg-chalk,#fff4dc);box-shadow:0 2px 10px rgba(27,18,12,.28);cursor:pointer;
   display:flex;align-items:center;justify-content:center;opacity:0;pointer-events:none;
   transition:opacity .2s ease,background-color .12s ease;touch-action:none;-webkit-tap-highlight-color:transparent}
-.rg-pantab.left{left:0;border-radius:0 16px 16px 0}
-.rg-pantab.right{right:0;border-radius:16px 0 0 16px}
-.rg-pantab.on{opacity:.9;pointer-events:auto}
+.rg-pantab.left{left:0;border-left:0;border-radius:0 14px 14px 0}
+.rg-pantab.right{right:0;border-right:0;border-radius:14px 0 0 14px}
+.rg-pantab.on{opacity:.92;pointer-events:auto}
 .rg-pantab.on.hint{opacity:.4;pointer-events:none}
-.rg-pantab.on:hover{background:rgba(255,255,255,.88);opacity:1}
-.rg-pantab.held{background:rgba(255,255,255,.92);opacity:1}
+.rg-pantab.on:hover{background:#fffaf0;opacity:1}
+.rg-pantab.held{background:var(--rg-gold,#f6b93b);opacity:1}
 .rg-pantab svg{width:18px;height:30px;display:block;overflow:visible}
-.rg-pantab path{fill:none;stroke:rgba(52,45,36,.85);stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round}
+.rg-pantab path{fill:none;stroke:var(--rg-ink,#2b211c);stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round}
 .rg-pantab.on.pulse{animation:rg-pantab-pulse ${PAN_TAB.pulseS}s ease-in-out 1}
 .rg-pantab.right.on.pulse{transform-origin:100% 50%}
 .rg-pantab.left.on.pulse{transform-origin:0 50%}
-@keyframes rg-pantab-pulse{0%,100%{transform:scale(1)}45%{transform:scale(1.22);opacity:1;background:rgba(255,255,255,.96)}}
+@keyframes rg-pantab-pulse{0%,100%{transform:scale(1)}45%{transform:scale(1.22);opacity:1;background:var(--rg-gold,#f6b93b)}}
 @media (prefers-reduced-motion:reduce){.rg-pantab.on.pulse{animation:none}}
 `;
 
