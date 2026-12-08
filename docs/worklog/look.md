@@ -29,8 +29,9 @@ motion and the controls are unchanged.
 | `lighting.js` | One sun with a shadow, one hemisphere fill, one sky reflection (a PMREM of the stage's own sky). It turns off every other light while the Range shows. The shadow box follows the view in whole texels. |
 | `sky.js` | The sky's gradient. |
 | `post.js` | The frame goes to a float target, then one pass: glow, Neutral tone curve, the stage's grade (a 32 x 32 x 32 table), a still vignette, grain. |
-| `world.js` | The lane (a deck with a kerb), the land as real 3D that rolls to the horizon, the ground cover, trees and props, the place's landmark. |
-| `far.js` | Three ridge plates and a cloud plate, painted by their shaders, fixed to the world far behind the land. |
+| `world.js` | The lane (a deck with a kerb), the land as real 3D that rolls to the horizon, the ground cover, the props, the place's landmark, and where the trees and hedgerows stand. |
+| `flats.js` | The painted trees and bushes. A baker paints each kind in code, one time, into a sheet (form, tone and cover). Each tree is a flat that the stage's sun lights each frame. |
+| `far.js` | Three ridge plates and a cloud plate (three rows of heap clouds), painted by their shaders, fixed to the world far behind the land. |
 | `rigs.js` | The near lane: bevelled barriers in their materials, the sling, the cannon, the frames that hold a floating piece, contact shade, debris with the shape of its material. |
 | `fx.js` | A break's dust and the ring of air in the ground cover. |
 | `boop.js` | Boop's material family and the three terms it adds to his skin shader. |
@@ -66,8 +67,15 @@ tier marks, the height poles, the pennants, the gear, the debris pool.
 - **The wrapped sun is on the diffuse term only.** Round 1 had it on the gloss too. The gloss term
   has no bound at an edge on the shade side then: white lines and a false glow (stage 2).
 - **The sky reflection gives gloss only.** The hemisphere light is the one ambient.
-- **Nothing tall in the first 30 m behind the lane.** The lens is long (22 degrees): a tree 15 m
+- **Nothing tall in the first 40 m behind the lane.** The lens is long (22 degrees): a tree 15 m
   behind the lane is as tall as the frame. The eye must stay on Boop and the rig.
+- **A tree is a painted flat, not a 3D model.** The camera never turns, so a flat is always seen
+  square on. Two rounds of 3D trees read as toys. The sheet holds the form and not the colour, so
+  the stage's sun, sky, tones, cloud shade and haze act on a flat as on the 3D set pieces.
+- **The sky's gradient is slow.** The view shows 11 degrees of sky and the far range hides the
+  lowest 6, so the sky over the range is still pale. The clouds stand up from behind the range.
+- **The start wall, the frames and the sling's straps cast no shadow.** Each made a dark shape on
+  the grass with no clear cause in the picture.
 - **The far plates are painted live by their shaders** (no baked picture): the outline stays sharp
   at every view, and the cost is small (three plates and one cloud plate).
 - **Pieces are seen edge-on.** A floating piece gets a light frame behind the lane, so nothing
@@ -84,6 +92,8 @@ tier marks, the height poles, the pennants, the gear, the debris pool.
 | Ground cover tufts | 3500 | 12000 | 30000 |
 | Set pieces | 55 % | all | all |
 | Paint layers on far plates | 2 | 4 | 4 |
+| Cloud rows | 2 | 3 | 3 |
+| One cell of the tree sheet (pixels) | 256 | 512 | 512 |
 | Multisampling | 2 | 4 | 4 |
 | Glow | no | yes | yes |
 | Pixels for one screen point (most) | 1.0 | 1.5 | 2.0 |
@@ -111,3 +121,94 @@ a CPU renderer for page errors only. Its pictures are not evidence of the look.
 ## Rounds
 
 (Each round: what the real-GPU pictures showed, and what changed.)
+
+### Round 1 (Apple M6, Metal)
+
+The job had no page error. The count of lights was 2. The pictures were not good enough.
+
+- **A false glow in stage 2.** White lines at the edges of the glass frame, with a large glow.
+  Cause: the wrapped sun was on the gloss term. Fix: the wrap is on the diffuse term only.
+- **Toy trees.** The crowns were faceted balls, 15 m behind the lane, as tall as the frame.
+- **Streaks on the land** from the brush picture. The land has no picture now.
+- **Tall, noisy grass.** Loud height poles. A dark, heavy frame post. Foam like bathroom tiles.
+  White dust blobs. The close view missed Boop. The barn was too near.
+- Good: the lane's boards, the sling's timber, iron and brass, Boop's colour, the cardboard flaps.
+
+### Round 2 (Apple M6, Metal)
+
+No page error. Two lights. The glow fault is gone. Boop's silicone and the sling hold in the close
+view. The cardboard debris reads as cardboard. The far world was still wrong:
+
+- **The trees were still toys**: a ball crown on a long bare trunk, pale from the haze. The whole
+  midground read as a toy farm, which is the vibe that the owner refused.
+- **The clouds were soft blobs** with holes of hard blue. No cloud had a shape.
+- **The grass was dark and spiky.** Cause: a blade is seen from both sides, and three.js turns the
+  normal of a back face down, so half of the blades took no sun.
+- **The near ridge had a row of equal domes** for its trees. The hedge of stage 2 was a row of
+  cushions. The land was pale and flat from too much haze.
+
+Changes for round 3:
+
+- **Painted trees** (`flats.js`). A baker paints each kind of tree in code, one time, into a sheet:
+  the foliage's normal, its painted tone and its cover. A tree is then a flat that faces the camera
+  (the camera never turns), lit each frame by the stage's sun and sky with the same rule as the 3D
+  set pieces. Hedgerows of painted bushes divide the fields. The 3D ball trees are gone.
+- **Heap clouds** in three rows: each cloud is seven rounded heaps on a level base, with a lit
+  crown, a shaded base and billows on its edge.
+- **The grass** keeps the land's normal on both faces of a blade.
+- **Less haze** (0.62 of the old density, from 10 m behind the lane): the midground keeps its colour.
+- The near ridge has a line of woodland with crowns of many widths. The hedge is one clipped run.
+
+### Round 3 (Apple M6, Metal)
+
+No page error. The painted trees and hedgerows read as a painted backdrop, and the grass takes the
+sun. Open faults: the clouds were white stickers with no shade, the far range was a flat pale band
+with a hard top under a dark blue sky, the crowns showed the discs of their clumps, the cypresses
+were ragged, the hedge had large dark blots.
+
+### Round 4 (Apple M6, Metal)
+
+Changes: a slow sky gradient, cloud banks with a shaded base behind the far range, clumps with no
+exact outline in a crown, dense cypresses, a quiet hedge. No page error. Stage 2 is clean: an
+avenue of cypresses, a clipped hedge, the glass roof. Stages 3 to 6 each have their own place and
+hour (a hazy harbour, a brickworks at sunset, firs in snow, a desert arch). The four materials of
+Boop read as one family: satin silicone, matte clay, rubber with a soft sheen, glossy gel. Open
+faults: the far range was still one flat band (its waves were longer than the view), and the start
+wall threw a large dark shadow over the grass behind the sling.
+
+### Round 5 (Apple M6, Metal)
+
+Changes: the three ranges have relief at the view's scale, and the start wall casts no shadow. No
+page error. Stage 1 holds at the launcher, in the whole-rig view and in the hit: blue hills with
+clouds behind them, painted trees, a hedgerow, the barn, the fence, bright grass, the deck, and
+Boop as the one warm colour. Low, Medium and High show the same style. Open fault: the thin frame
+post under the lintel made a dark tuft in the grass. Its shadow is off in round 6.
+
+### Round 6 (Apple M6, Metal): the pictures of record
+
+No page error in the pictures or in the timing. The door hit has no dark tuft. The glass hit of
+stage 2 shows thin shards, the cypress avenue, the hedge and the glass house.
+
+## Frame times
+
+`--mode times`, 1920 x 1080, one pixel for each screen point, no frame limit (the interval
+between two frames is the cost of a frame). Each cell: the middle frame and the 95th percentile,
+in milliseconds.
+
+**Apple M6 (Metal), round 6:**
+
+| | Stage 1 launcher | Stage 1 whole rig | Stage 1 flight | Stage 6 launcher | Stage 6 whole rig | Stage 6 flight |
+|---|---|---|---|---|---|---|
+| `main` (the old look) | 1.4 / 2.7 | 1.4 / 2.7 | 1.2 / 2.6 | 1.4 / 2.7 | 1.3 / 2.7 | 1.3 / 2.6 |
+| Low | 2.9 / 3.6 | 2.8 / 3.6 | 2.6 / 3.7 | 2.7 / 3.5 | 2.7 / 3.6 | 2.5 / 3.8 |
+| Medium | 3.3 / 4.8 | 3.3 / 4.5 | 3.3 / 5.2 | 3.2 / 3.9 | 3.4 / 4.2 | 3.3 / 4.7 |
+| High | 3.4 / 6.1 | 3.4 / 5.9 | 3.4 / 6.4 | 3.3 / 4.2 | 3.4 / 5.2 | 3.4 / 5.8 |
+
+Draw calls: 123 to 167. Triangles: 167,000 (Low) to 424,000 (High). The look costs about 1.5 to
+2 ms more than the old look on this GPU. The job's screen has one pixel for each point, so
+the timing does not show the cost of High at two pixels for each point.
+
+The count of lights is 2 at the launcher. After a hit the read-out showed 3 for a short time: the
+third is the scene's own impact pulse (a point light of 2.2 m that fades in a part of a second,
+`StudioScene.impactLight`). The look keeps it, because it is a part of the hit's feel and not a
+light of the place. `stats().lightNames` gives the names.

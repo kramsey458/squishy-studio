@@ -210,6 +210,7 @@ export class RangeLook {
       steps: this.quality.steps,
       stage: this.look?.key || null,
       lights: this.lighting.activeLights(),
+      lightNames: this.lighting.activeLightNames(),
       shadow: this.lighting.sun.shadow.mapSize.x,
       grass: this.world.grassCount,
       flats: this.world.flats.count || 0,

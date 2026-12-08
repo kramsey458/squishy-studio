@@ -208,10 +208,15 @@ void main() {
 
   /** The count of lights that light the scene now (the style guide: two). */
   activeLights() {
-    let n = 0;
+    return this.activeLightNames().length;
+  }
+
+  /** Their names (the scene's own impact pulse is a third light for a part of a second after a hit). */
+  activeLightNames() {
+    const names = [];
     this.studio.scene.traverseVisible((o) => {
-      if (o.isLight && o.intensity > 0) n += 1;
+      if (o.isLight && o.intensity > 0) names.push(o === this.studio.impactLight ? "impact-pulse" : o.name || o.type);
     });
-    return n;
+    return names;
   }
 }
