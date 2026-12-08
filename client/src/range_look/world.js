@@ -183,6 +183,8 @@ const FLORA = {
   poplar: { size: 13, rows: [-54, -70, -88, -108, -130], hedges: [-62, -98], bush: 5, rad: 1.8, tall: 9 },
   pine: { size: 12, rows: [-44, -56, -70, -86, -104, -126], hedges: [], bush: 4, rad: 2.6, tall: 8, thick: 0.25, dark: 0.1 },
   scrub: { size: 2.6, rows: [-10, -15, -22, -31, -43, -58, -78], hedges: [], bush: 2.2, rad: 1.0, tall: 0.8, small: true },
+  // An airfield: few round trees, far back, and one far hedge (the Open Field)
+  open: { size: 12.5, rows: [-74, -102, -132], hedges: [-120], bush: 5.5, rad: 3.8, tall: 7, thick: -0.14 },
 };
 
 /** The flora of ``fl`` between x0 and x1: [x, z, size, cell, flip, tone, 1 a tree or 0 a bush]. */
@@ -300,6 +302,28 @@ const LANDMARKS = {
       { geo: merge([block(1.0, 3.2, 1.0, 2.4, 7.0, -1.5, 0.05)]), tone: "stone" },
     ];
   },
+  /** A brick water tower and a halt (the Brick Viaduct): they stand behind the viaduct's arches. */
+  tower() {
+    return [
+      { geo: merge([at(new THREE.CylinderGeometry(2.2, 2.7, 12, 18), 0, 6, 0), block(10, 4.2, 6.5, -10, 0, 1, 0.1)]), tone: "wall" },
+      { geo: merge([at(new THREE.CylinderGeometry(3.7, 3.7, 4.2, 20), 0, 14.1, 0), at(new THREE.ConeGeometry(4.0, 1.8, 20), 0, 17.1, 0), at(gable(11.2, 2.4, 7.4), -10, 4.2, 1)]), tone: "roof" },
+      { geo: merge([at(new THREE.CylinderGeometry(2.9, 2.9, 0.5, 18), 0, 11.9, 0), block(10.4, 0.35, 6.9, -10, 4.0, 1, 0.05)]), tone: "pale" },
+    ];
+  },
+  /** A barrel hangar and a wind sock on its mast (the Open Field). */
+  hangar() {
+    // A half barrel with its axis along z: the open end looks at the lane
+    const shell = new THREE.CylinderGeometry(7.5, 7.5, 22, 24, 1, false, Math.PI / 2, Math.PI);
+    shell.rotateX(Math.PI / 2);
+    const sock = new THREE.CylinderGeometry(0.28, 0.62, 3.2, 10);
+    sock.rotateZ(Math.PI / 2 + 0.2);
+    return [
+      { geo: shell, tone: "pale" },
+      { geo: merge([block(9.5, 5.0, 0.5, 0, 0, 11, 0.05), block(15.4, 0.5, 22.4, 0, 0, 0, 0.05)]), tone: "roof" },
+      { geo: merge([at(new THREE.CylinderGeometry(0.11, 0.16, 9, 8), 13, 4.5, 6)]), tone: "stone" },
+      { geo: at(sock, 14.7, 8.5, 6), tone: "straw" },
+    ];
+  },
   /** A sandstone arch and a mesa. */
   arch() {
     const arc = new THREE.TorusGeometry(8, 2.4, 8, 16, Math.PI);
@@ -316,6 +340,10 @@ const PROPS = {
   },
   hedge() {
     return [{ geo: merge([block(2.9, 1.15, 0.95, 1.25, 0, 0, 0.07)]), tone: "hedge", bay: 2.5 }];
+  },
+  wire() {
+    // One bay of an airfield's fence: a pale post and two wires
+    return [{ geo: merge([block(0.1, 1.05, 0.1, 0, 0, 0, 0.02), block(2.5, 0.025, 0.025, 1.25, 0.9, 0.03, 0.01), block(2.5, 0.025, 0.025, 1.25, 0.5, 0.03, 0.01)]), tone: "stone", bay: 2.5 }];
   },
   bale() {
     const g = new THREE.CylinderGeometry(0.62, 0.62, 1.2, 18);
@@ -803,7 +831,7 @@ void main() {
     };
     // Trees and hedgerows: painted flats (flats.js), in groves and clearings
     const kind = FLORA[look.kit.trees] ? look.kit.trees : "round";
-    const fl = FLORA[kind];
+    const fl = FLORA[look.kit.flora] || FLORA[kind];
     this.flora = fl;
     this.flats.setStage(look, kind, tones.leaf, tones.bark);
     const placeTrees = (out, x0, x1) => {

@@ -205,6 +205,76 @@ export const STAGES = Object.freeze([
   },
 ]);
 
+/**
+ * The two long courses (server/range_flight.py LONG_COURSES), each with a place of its own. A
+ * course's key is its level's key. ``kit.flora``: how the trees stand, when that is not the usual
+ * way of their kind (world.js FLORA).
+ */
+export const COURSES = Object.freeze({
+  viaduct: {
+    key: "viaduct",
+    name: "A brick viaduct across a green valley, a windy afternoon",
+    sun: { az: 40, el: 33, color: 0xffe9c6, power: 3.2 },
+    sky: { zenith: 0x2a66c2, mid: 0x74a9e2, horizon: 0xe0ebee, glow: 0xffefcf },
+    hemi: { sky: 0xb4d0f8, ground: 0x93a070, power: 1.12 },
+    haze: { color: 0xd9e6ea, k: 0.006, max: 0.88, start: 12 },
+    ground: {
+      grass: { shade: 0x35633a, base: 0x5f9a48, lit: 0xa9c866 },
+      grass2: { shade: 0x4a7440, base: 0x86ab52, lit: 0xcfd87c },
+      soil: { shade: 0x5a4636, base: 0x8a6f52, lit: 0xbca07c },
+      lane: { shade: 0x6f6a62, base: 0xaaa397, lit: 0xd9d2c4 }, // a causeway of pale stone
+      trim: { shade: 0x6e3226, base: 0xa9503a, lit: 0xd88a66 }, // a kerb of the viaduct's brick
+    },
+    far: [
+      { shade: 0x3f6f58, base: 0x6f9e74, lit: 0xaccb8e }, // the wooded sides of the valley
+      { shade: 0x55808a, base: 0x88aeb0, lit: 0xbfd6c8 },
+      { shade: 0x7f9fb8, base: 0xabc4d4, lit: 0xd9e6e6 },
+    ],
+    cloud: { shade: 0x9db2cc, base: 0xf0f2f0, lit: 0xfff6e4 },
+    grade: { exposure: 1.0, contrast: 1.07, saturation: 1.05, shadowTint: 0x243a5c, lightTint: 0xffeccf, tint: 0.08, vignette: 0.1 },
+    land: { rise: 0.012, roll: 1.2, ridge: 2.0 },
+    kit: { trees: "poplar", landmark: "tower", landmarkAt: 26, props: ["fence"] },
+  },
+  field: {
+    key: "field",
+    name: "A grass airfield in high summer, noon under tall clouds",
+    sun: { az: 28, el: 60, color: 0xfffaee, power: 3.4 },
+    sky: { zenith: 0x1f5fc4, mid: 0x5f9fe6, horizon: 0xcfe4f4, glow: 0xffffff },
+    hemi: { sky: 0xbcd8ff, ground: 0xb0a870, power: 1.2 },
+    haze: { color: 0xcfe2f0, k: 0.0052, max: 0.86, start: 14 },
+    ground: {
+      grass: { shade: 0x5f7a38, base: 0x97a94c, lit: 0xd9d47a }, // mown grass in a dry summer
+      grass2: { shade: 0x7a8440, base: 0xbcb45a, lit: 0xeee08c },
+      soil: { shade: 0x6a5638, base: 0xa08656, lit: 0xd2b884 },
+      lane: { shade: 0x74777c, base: 0xa9aba8, lit: 0xd8d8cf }, // a strip of pale concrete
+      trim: { shade: 0x77787c, base: 0xb9b6aa, lit: 0xe2ddd0 },
+    },
+    far: [
+      { shade: 0x5f8250, base: 0x93a868, lit: 0xcdd088 }, // low rises, far away
+      { shade: 0x6f9288, base: 0x9db8a6, lit: 0xcfdcc0 },
+      { shade: 0x86a8c4, base: 0xb2cbdc, lit: 0xdfeaee },
+    ],
+    cloud: { shade: 0x9cb4d6, base: 0xf4f6f8, lit: 0xffffff },
+    grade: { exposure: 1.0, contrast: 1.06, saturation: 1.08, shadowTint: 0x203a6a, lightTint: 0xfffbf0, tint: 0.06, vignette: 0.09 },
+    land: { rise: 0.004, roll: 0.5, ridge: 1.2 },
+    kit: { trees: "round", flora: "open", landmark: "hangar", landmarkAt: 34, props: ["wire", "bale"] },
+  },
+});
+
+/** The tones of the flight pieces, the same in each place: a player learns a piece by its colour. */
+export const FLIGHT_TONES = Object.freeze({
+  air: { shade: 0x1d5a86, base: 0x2f8fcc, lit: 0x8fd0f4 }, // an updraft fan: the blue of lift
+  cushion: { shade: 0x116a60, base: 0x1fa896, lit: 0x86e0cc }, // a skip cushion: teal
+  sail: { shade: 0x2a6a9a, base: 0x48a6de, lit: 0xa8dcf8 }, // the glide suit, second tier
+  canvas: { shade: 0x9a8c6c, base: 0xe2d4ae, lit: 0xfbf2d6 }, // the glide suit, first tier
+});
+
+/** The look of a level: a long course has its own place, a stage has the place of its number. */
+export function lookOfLevel(level) {
+  const key = String(level?.key || "");
+  return COURSES[key] || stageLook(stageIndexOf(key));
+}
+
 /** The stage's look by its number (0 based); a number past the list takes the list round again. */
 export function stageLook(index) {
   const n = STAGES.length;

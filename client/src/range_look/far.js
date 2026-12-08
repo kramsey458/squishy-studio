@@ -24,6 +24,23 @@ import { LOOK_HAZE_PARS, LOOK_U } from "./materials.js";
  * their band ``lo`` to ``hi`` (m) and the size of a cloud (m).
  */
 export const FAR_SHAPES = Object.freeze({
+  // The two long courses: a valley with high wooded sides, and a plain under tall clouds
+  viaduct: {
+    ridges: [
+      { z: -140, lo: 9, hi: 16, wl: 48, sharp: 0.1, mesa: 0, canopy: 2.6, snow: 2 },
+      { z: -185, lo: 13, hi: 24, wl: 62, sharp: 0.25, mesa: 0, canopy: 1.0, snow: 2 },
+      { z: -230, lo: 16, hi: 38, wl: 80, sharp: 0.5, mesa: 0, canopy: 0, snow: 2 },
+    ],
+    clouds: { cover: 0.4, lo: 24, hi: 72, size: 70 },
+  },
+  field: {
+    ridges: [
+      { z: -140, lo: 5, hi: 7.5, wl: 70, sharp: 0.0, mesa: 0, canopy: 1.6, snow: 2 },
+      { z: -185, lo: 6.5, hi: 11, wl: 95, sharp: 0.05, mesa: 0, canopy: 0.5, snow: 2 },
+      { z: -230, lo: 8, hi: 16, wl: 120, sharp: 0.2, mesa: 0, canopy: 0, snow: 2 },
+    ],
+    clouds: { cover: 0.36, lo: 20, hi: 86, size: 170 },
+  },
   meadow: {
     ridges: [
       { z: -140, lo: 8.5, hi: 14, wl: 41, sharp: 0.05, mesa: 0, canopy: 2.4, snow: 2 },
