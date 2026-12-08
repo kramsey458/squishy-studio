@@ -110,6 +110,7 @@ export class RangeLook {
     const ratio = this.studio.renderer.getPixelRatio();
     this.post.configure({ scale: Math.min(1, lv.maxRatio / Math.max(1, ratio)) * (lv.scale || 1), samples: lv.samples, bloom: lv.bloom });
     this.post.setGrain(lv.grain);
+    this.hurt?.warm();
   }
 
   /** For the cost measure by part (no control of the game): show or hide one part of the look. */
@@ -140,6 +141,7 @@ export class RangeLook {
       if (st.roomGroup) st.roomGroup.visible = false;
       st.renderHook = this._render;
       if (!this.look) this._setStage(0);
+      this.hurt.warm();
     } else {
       if (st.roomGroup) st.roomGroup.visible = this._roomWas !== false;
       if (st.renderHook === this._render) st.renderHook = null;
@@ -179,6 +181,7 @@ export class RangeLook {
     this.world.setLandmarkAt(end + 9);
     this.fx.clear();
     this.hurt.clear();
+    this.hurt.warm();
   }
 
   /** A RANGE event from the server (range_mode.js hands each one on): the injury reads it. */

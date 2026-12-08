@@ -37,7 +37,9 @@ export const HURT = Object.freeze({
   radius: [0.085, 0.125, 0.115, 0.06, 0.06, 0.07, 0.07],
   cardRestS: 0.6, // he rests this long before the card may show
   cardMinS: 1.8, // the card never shows sooner after the break
-  cardMaxS: 4.5, // and never later
+  cardMaxS: 4.5, // and not later, if he is slow by then
+  cardSlowMps: 2.5, // slower than this he only slides or rolls: the card may come
+  cardLastS: 14, // a limp Boop can fly far on a long course: the card never waits longer
   restMps: 0.35,
 });
 
@@ -177,9 +179,13 @@ export function fineHurt(tetVerts, tetBary, nFine, coarse, nCoarse, out, toSurf 
   return out;
 }
 
-/** May the card show? ``sinceS``: time since the break; ``restS``: how long he has been at rest. */
-export function cardMayShow(sinceS, restS) {
-  if (sinceS >= HURT.cardMaxS) return true;
+/**
+ * May the card show? ``sinceS``: time since the break; ``restS``: how long he has been at rest;
+ * ``speedMps``: his speed now. The card never covers a body that still flies.
+ */
+export function cardMayShow(sinceS, restS, speedMps = 0) {
+  if (sinceS >= HURT.cardLastS) return true;
+  if (sinceS >= HURT.cardMaxS && speedMps < HURT.cardSlowMps) return true;
   return sinceS >= HURT.cardMinS && restS >= HURT.cardRestS;
 }
 
@@ -321,6 +327,44 @@ export class HurtLook {
       this.group.add(m);
       this.strands.push({ m, on: false });
     }
+    // One very small mesh for each material that shows first in the frame of a break (warm)
+    const plane = new THREE.PlaneGeometry(1, 1);
+    this.warmSet = [
+      new THREE.Mesh(plane, this.smears[0].material),
+      new THREE.Mesh(plane, this.pool.material),
+      new THREE.Mesh(sg, this.innerMat),
+      new THREE.Mesh(this.tornGeo, this.limbMat),
+    ];
+    for (const m of this.warmSet) {
+      m.visible = false;
+      m.frustumCulled = false;
+      m.castShadow = true;
+      m.scale.setScalar(1e-4);
+      this.group.add(m);
+    }
+    this._warmN = 0;
+    this.warmOff = false; // the picture job sets it, to measure a break with no warm-up
+  }
+
+  /**
+   * Build the shaders of the injury before a break needs them: its materials are drawn for some
+   * frames, a tenth of a millimetre large, inside Boop. Without it the first knock-out and the
+   * first tear after a new stage or a new quality level each build their shaders in the frame
+   * of the beat.
+   */
+  warm() {
+    if (!this.warmOff) this._warmN = 3;
+  }
+
+  _stepWarm(com) {
+    const live = this._warmN > 0 && this.hurtT < 0;
+    const on = live && Boolean(com);
+    for (const m of this.warmSet) {
+      m.visible = on;
+      if (on) m.position.set(com[0], com[1], 0);
+    }
+    if (on) this._warmN -= 1;
+    else if (!live) this._warmN = 0;
   }
 
   /** His colours and gloss now (scene.js PRESET_STYLES through the skin material, boop.js BOOP_FAMILY). */
@@ -727,6 +771,10 @@ export class HurtLook {
     if (view.sparkPts) view.sparkPts.visible = false;
     view.koT = -1;
     for (const st of view.stars || []) st.visible = false;
+    // Nor the play room's three small dizzy stars (vfx.js): at the Range's scale they are specks
+    const dizzy = this.studio.vfx?.dizzyStarMesh;
+    if (dizzy) dizzy.visible = false;
+    if (this._warmN > 0 || this.warmSet[0].visible) this._stepWarm(com);
     if (post.holding) return; // the picture holds: so does all of this
     const step = Math.min(0.05, Math.max(0, dt));
     this.t += step;
@@ -757,7 +805,7 @@ export class HurtLook {
     if (this.hurtT >= 0) {
       const sp = Math.hypot(this._vel[0], this._vel[1]);
       this.restS = sp < HURT.restMps ? this.restS + step : 0;
-      if (this._waiting && cardMayShow(this.t - this.hurtT, this.restS)) this._card(false);
+      if (this._waiting && cardMayShow(this.t - this.hurtT, this.restS, sp)) this._card(false);
     }
   }
 
@@ -981,6 +1029,7 @@ export class HurtLook {
     this._faceNow = null;
     if (this.look.boop.U.uHurtFlash) this.look.boop.U.uHurtFlash.value = 0;
     if (this.view.sparkPts) this.view.sparkPts.visible = true;
+    if (this.studio.vfx?.dizzyStarMesh) this.studio.vfx.dizzyStarMesh.visible = true;
     if (this._dirty) {
       const at = this._attrs();
       if (at) {
