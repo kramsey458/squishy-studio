@@ -77,7 +77,7 @@ SLING_POUCH: dict[str, float] = {
 }
 
 CANNON_RIG: dict[str, float] = {
-    "plate_off": 0.196,   # offset from Boop seat COM back along -u to piston plate rubber face
+    "plate_off": 0.200,   # offset from Boop seat COM back along -u to piston plate rubber face
     "plate_thick": 0.048, # plate thickness behind its rubber contact face
     "plate_r": 0.186,     # plate disc radius (fits cleanly inside barrel radius_m = 0.24)
     "inner_r": 0.228,     # effective inner barrel collider radius (rendered trough is 0.24)

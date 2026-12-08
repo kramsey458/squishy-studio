@@ -1008,7 +1008,7 @@ export const SLING_POUCH = Object.freeze({
 });
 
 export const CANNON_RIG = Object.freeze({
-  plate_off: 0.196,
+  plate_off: 0.200,
   plate_thick: 0.048,
   plate_r: 0.186,
   inner_r: 0.228,

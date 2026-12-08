@@ -1382,8 +1382,17 @@ export class RangeView {
    * The launch beats (docs/RANGE.md section 5), render only. Boop sits in the launcher's seat from
    * the first frame of a stage and after Again: he never stands beside it and never hops in.
    */
-  seatNow() {
+  seatNow(force = false) {
     const b = this.beat;
+    if (force) {
+      b.mode = "seat";
+      b.rel = null;
+      b.whipT = -1;
+      b.recoilT = -1;
+      b.bobT = 0;
+      this.cannonMount?.position?.set(0, 0, 0);
+      return;
+    }
     if (b.mode !== "seat" && b.mode !== "release") {
       b.mode = "seat";
       b.bobT = 0;

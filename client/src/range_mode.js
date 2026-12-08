@@ -741,7 +741,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         s.cutFade = { t0: performance.now() };
       }
       plan.clear();
-      view.seatNow();
+      view.seatNow(true);
       view.resetRun();
       view.setGear(gearLevels());
       if (s.ghost) view.setGhost(s.ghost);
