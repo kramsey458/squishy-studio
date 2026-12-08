@@ -117,6 +117,30 @@ export function partTriangles(idx, count, surf, part) {
   return Uint32Array.from(out);
 }
 
+/** All surface vertex indices belonging to ``part`` in ascending order (matches server LimbAsset.surf_local). */
+export function partVerts(surf, part) {
+  const out = [];
+  for (let i = 0; i < surf.length; i++) if (surf[i] === part) out.push(i);
+  return Uint32Array.from(out);
+}
+
+/** Local-indexed triangles for a detached soft-body limb mesh, aligned 1-to-1 with partVerts(surf, part). */
+export function partLocalTriangles(idx, count, surf, part) {
+  const verts = partVerts(surf, part);
+  const map = new Map();
+  for (let i = 0; i < verts.length; i++) map.set(verts[i], i);
+  const tris = [];
+  for (let t = 0; t + 2 < count; t += 3) {
+    const a = idx[t];
+    const b = idx[t + 1];
+    const c = idx[t + 2];
+    if (surf[a] === part && surf[b] === part && surf[c] === part) {
+      tris.push(map.get(a), map.get(b), map.get(c));
+    }
+  }
+  return { verts, tris: Uint32Array.from(tris) };
+}
+
 /** The vertices of the triangles that join ``part`` to another part (both sides of the seam). */
 export function seamVerts(idx, count, surf, part) {
   const seen = new Set();
@@ -258,6 +282,7 @@ export class HurtLook {
     this.where = new Map(); // part -> {at, dir, hit, t}
     this.limbs = [];
     this.stumps = [];
+    this._pendingTears = new Map(); // part -> {t0} waiting for server pre-snap stretch to sever
     this.hurtT = -1; // the time of the break of this run, or -1
     this.kind = ""; // "ko" or "pop": the break of this run
     this.restS = 0;
@@ -441,7 +466,8 @@ export class HurtLook {
       const p = Array.isArray(ev.pos) ? ev.pos : [0, 0, 0];
       this.where.set(Math.round(v[0]), { at: [Number(p[0]), Number(p[1]), Number(p[2])], dir: [Number(v[1]) || 0, Number(v[2]) || 0], hit: Number(ev.magnitude) > 0.5, t: this.t });
     } else if (a === HURT_EV.GAVE) {
-      this._gave(Math.round(v[0]), v[1] > 0.5 ? "ko" : "pop", Number(ev.magnitude) || 1);
+      const how = Number(v[2]) >= 1.5 ? "tear" : "crush";
+      this._gave(Math.round(v[0]), v[1] > 0.5 ? "ko" : "pop", Number(ev.magnitude) || 1, how);
     } else if (a === HURT_EV.LOAD) {
       const part = Math.round(v[0]);
       const share = Number(ev.magnitude) || 0;
@@ -459,7 +485,7 @@ export class HurtLook {
     return { at: [c[3 * part], c[3 * part + 1], c[3 * part + 2]], dir: [0, 0], hit: false, t: this.t };
   }
 
-  _gave(part, kind, share) {
+  _gave(part, kind, share, how = "tear") {
     if (!(part >= 0 && part < 7)) return;
     if (this.hurtT < 0) {
       this.hurtT = this.t;
@@ -469,8 +495,25 @@ export class HurtLook {
     } else if (kind === "ko") this.kind = "ko";
     this.gave.push([part, kind]);
     this._beat(part, kind, share);
-    if (kind === "pop") this._tear(part);
-    // His face: a wince, then a slack face (knocked out) or lasting pain (a torn limb)
+    if (kind === "pop") {
+      if (how === "tear") {
+        // Keep the limb attached on Main Boop while server pre-snap stretch runs; _syncSimLimbs
+        // hides Main Boop's limb and spawns the real soft-body limb mesh the instant it severs!
+        this._pendingTears.set(part, { t0: this.t });
+      } else {
+        // Crush-break (e.g. broken leg on landing): keep visibly attached on the deformed mesh
+        // so it crumples, bends the wrong way, and drags while leaking drops!
+        const pos = this._pos;
+        const surf = this.view.parts.surf;
+        if (pos && surf.length) {
+          const w = this._whereOf(part);
+          const n = Math.min(surf.length, Math.floor(pos.length / 3));
+          const vi = nearestVert(pos, n, w.at, surf, part);
+          if (vi >= 0) this.drips.push({ vert: vi, stump: null, t0: this.t, next: this.t + 0.05 });
+        }
+      }
+    }
+    // His face: a wince, then a slack face (knocked out) or lasting pain (a torn/broken limb)
     this._face = this.kind === "ko" ? { kind: "ko", t0: this.t } : { kind: "pain", t0: this.t };
   }
 
@@ -598,6 +641,13 @@ export class HurtLook {
       m.scale.set(size * 1.5, size * 1.5, 1);
       m.userData.wall = null;
     } else {
+      // If a nearby barrier already shattered on this frame, do not leave a smear floating in mid-air
+      const items = this.view.items;
+      if (items && typeof items.values === "function") {
+        for (const it of items.values()) {
+          if (it.broken && it.group && Math.abs(it.group.position.x - at[0]) < 1.35) return;
+        }
+      }
       // A wall, a beam, a ceiling: on the face toward the camera, a little into the thing
       m.position.set(at[0] - dir[0] * size * 0.42, at[1] - dir[1] * size * 0.42, 0.512);
       m.scale.set(size, size, 1);
@@ -611,14 +661,192 @@ export class HurtLook {
   _stepSmears() {
     const c = this._com;
     if (!c) return;
+    const items = this.view.items;
     for (const m of this.smears) {
       const w = m.userData.wall;
-      if (!m.visible || !w || this.t - w.t0 > 1.2) continue;
+      if (!m.visible || !w) continue;
+      if (items && typeof items.values === "function") {
+        let gone = false;
+        for (const it of items.values()) {
+          if (it.broken && it.group && Math.abs(it.group.position.x - w.at[0]) < 1.35) {
+            gone = true;
+            break;
+          }
+        }
+        if (gone) {
+          m.visible = false;
+          continue;
+        }
+      }
+      if (this.t - w.t0 > 1.2) continue;
       if ((c[0] - w.at[0]) * -w.dir[0] + (c[1] - w.at[1]) * -w.dir[1] > 0.5) m.visible = false;
     }
   }
 
   // ---- A torn limb ---------------------------------------------------------------
+
+  /** Create a real soft-body detached limb driven directly by the server EXT_DETACHED_LIMBS vertex stream. */
+  _attachSimLimb(dl) {
+    const part = dl.part;
+    if (this.limbs.some((l) => l.part === part)) return null;
+    const pos = this._pos;
+    const st = this.studio;
+    const sb = st.surfaceBuffers;
+    const surf = this.view.parts.surf;
+    const at = this._attrs();
+    if (!sb || !at || !surf.length || part < 3) return null;
+    this._colours();
+    const idx = sb.skinIndices;
+    const count = sb.skinIndexCount;
+    const { verts, tris } = partLocalTriangles(idx, count, surf, part);
+    const seamAll = seamVerts(idx, count, surf, part);
+    if (tris.length < 9 || verts.length !== dl.n_surf) return null;
+    // Use trunk-side seam vertices for the stump ring so collapsed detached verts never shrink its radius
+    const trunkSeam = Uint32Array.from(Array.from(seamAll).filter((v) => surf[v] !== part));
+    const stumpRingVerts = trunkSeam.length >= 3 ? trunkSeam : seamAll;
+
+    const posBuf = new Float32Array(dl.pos.length);
+    posBuf.set(dl.pos);
+    const posAttr = new THREE.BufferAttribute(posBuf, 3);
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", posAttr);
+    geo.setIndex(new THREE.BufferAttribute(tris, 1));
+    geo.computeVertexNormals();
+
+    const mesh = new THREE.Mesh(geo, this.limbMat);
+    mesh.name = `look-hurt-sim-limb-${part}`;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.frustumCulled = false;
+    this.group.add(mesh);
+
+    // Torn raw inner end cap (positioned directly in world space from dl.seam_end / dl.seam_axis)
+    const cap = new THREE.Mesh(this.tornGeo, this.innerMat);
+    cap.castShadow = true;
+    cap.frustumCulled = false;
+    this.group.add(cap);
+
+    const endWorld = new THREE.Vector3(dl.seam_end[0], dl.seam_end[1], dl.seam_end[2]);
+    const axisWorld = new THREE.Vector3(dl.seam_axis[0], dl.seam_axis[1], dl.seam_axis[2]).normalize();
+    const rad = Math.max(0.02, Number(dl.seam_radius) || 0.04);
+    cap.position.copy(endWorld).addScaledVector(axisWorld, -rad * 0.25);
+    cap.quaternion.setFromUnitVectors(_up, axisWorld);
+    cap.scale.setScalar(rad * 1.02);
+
+    const limb = {
+      sim: true,
+      mesh,
+      cap,
+      posAttr,
+      part,
+      endWorld,
+      axisWorld,
+      rad,
+      at: [endWorld.x, endWorld.y, endWorld.z],
+      prevAt: [endWorld.x, endWorld.y, endWorld.z],
+      rest: false,
+      restS: 0,
+      age: 0,
+    };
+    this.limbs.push(limb);
+    this._pendingTears.delete(part);
+
+    // Hide the severed limb's vertices on Main Boop (both coarse & fine skin) and bruise the seam
+    const arr = at.coarse.array;
+    const n = Math.min(surf.length, at.coarse.count);
+    for (let i = 0; i < n; i++) if (surf[i] === part) arr[2 * i + 1] = 1;
+    for (const v of seamAll) arr[2 * v] = Math.max(arr[2 * v], 0.92);
+    this._push();
+
+    // Raw inner stump on Main Boop at the trunk-side seam ring
+    const ring = pos ? ringOf(pos, stumpRingVerts) : [endWorld.x, endWorld.y, endWorld.z, rad];
+    const stump = { part, seam: stumpRingVerts, mesh: new THREE.Mesh(this.tornGeo, this.innerMat), r: ring[3] || rad };
+    stump.mesh.castShadow = true;
+    this.group.add(stump.mesh);
+    this.stumps.push(stump);
+    this._placeStump(stump);
+    this.drips.push({ vert: -1, stump, t0: this.t, next: this.t + 0.05 });
+
+    // Material-dependent snapping strands between Main Boop's real stump and the detached limb's real torn end
+    const preset = this.studio.currentPreset;
+    const snapBase = preset === 3 ? 0.10 : preset === 0 ? 0.18 : preset === 2 ? 0.26 : 0.22;
+    let k = 0;
+    for (const s of this.strands) {
+      if (s.on || k >= STRANDS) continue;
+      const a = (k / STRANDS) * Math.PI * 2 + Math.random();
+      const rr = (stump.r || rad) * (0.25 + 0.5 * Math.random());
+      Object.assign(s, {
+        on: true,
+        limb,
+        stump,
+        off: [Math.cos(a) * rr, Math.sin(a) * rr],
+        r0: 0.01 + 0.009 * Math.random(),
+        l0: 0.05,
+        snapAt: Math.min(0.32, snapBase * (0.75 + 0.5 * Math.random())),
+        snapT: -1,
+        age: 0,
+        mate: null,
+        side: 0,
+      });
+      k += 1;
+    }
+    this._hideGear();
+    return limb;
+  }
+
+  /** Sync all detached soft-body limbs from the latest interpolated server snapshot stream. */
+  _syncSimLimbs(detachedLimbs, dt) {
+    if (!Array.isArray(detachedLimbs) || !detachedLimbs.length) return;
+    for (const dl of detachedLimbs) {
+      if (!dl || dl.body !== 0 || !dl.pos || !dl.pos.length) continue;
+      let limb = this.limbs.find((l) => l.part === dl.part);
+      if (!limb) limb = this._attachSimLimb(dl);
+      if (!limb || !limb.sim) continue;
+      if (limb.posAttr.array.length !== dl.pos.length) continue;
+      limb.posAttr.array.set(dl.pos);
+      limb.posAttr.needsUpdate = true;
+      limb.mesh.geometry.computeVertexNormals();
+      limb.mesh.geometry.computeBoundingSphere();
+      // Compute world centroid for stats() and rest tracking
+      let cx = 0;
+      let cy = 0;
+      let cz = 0;
+      const nv = dl.n_surf || Math.floor(dl.pos.length / 3);
+      for (let i = 0; i < nv; i++) {
+        cx += dl.pos[3 * i];
+        cy += dl.pos[3 * i + 1];
+        cz += dl.pos[3 * i + 2];
+      }
+      if (nv > 0) {
+        cx /= nv;
+        cy /= nv;
+        cz /= nv;
+      }
+      if (dt > 1e-4) {
+        const sp = Math.hypot(cx - limb.prevAt[0], cy - limb.prevAt[1], cz - limb.prevAt[2]) / dt;
+        limb.restS = sp < 0.25 ? limb.restS + dt : 0;
+        limb.rest = limb.restS >= 0.35;
+      }
+      limb.prevAt[0] = limb.at[0];
+      limb.prevAt[1] = limb.at[1];
+      limb.prevAt[2] = limb.at[2];
+      limb.at[0] = cx;
+      limb.at[1] = cy;
+      limb.at[2] = cz;
+      limb.age += dt;
+      // Update torn inner end cap & world seam anchor for strands
+      limb.endWorld.set(dl.seam_end[0], dl.seam_end[1], dl.seam_end[2]);
+      limb.axisWorld.set(dl.seam_axis[0], dl.seam_axis[1], dl.seam_axis[2]);
+      if (limb.axisWorld.lengthSq() > 1e-8) limb.axisWorld.normalize();
+      else limb.axisWorld.set(0, 1, 0);
+      const rad = Math.max(0.018, Number(dl.seam_radius) || limb.rad);
+      limb.rad = rad;
+      limb.cap.position.copy(limb.endWorld).addScaledVector(limb.axisWorld, -rad * 0.25);
+      limb.cap.quaternion.setFromUnitVectors(_up, limb.axisWorld);
+      limb.cap.scale.setScalar(rad * 1.02);
+    }
+  }
 
   _tear(part) {
     const pos = this._pos;
@@ -762,8 +990,8 @@ export class HurtLook {
 
   // ---- Each frame ---------------------------------------------------------------
 
-  /** ``pos``: the snapshot's vertices as drawn; ``com``: Boop's centre [x, y]. */
-  update(dt, pos, com) {
+  /** ``pos``: the snapshot's vertices as drawn; ``com``: Boop's centre [x, y]; ``detachedLimbs``: server soft-body limbs. */
+  update(dt, pos, com, detachedLimbs = null) {
     this._pos = pos && pos.length >= 3 ? pos : null;
     const post = this.look.post;
     // The body says it: no stars round his head, no spark puff at a part (range_view.js)
@@ -793,6 +1021,7 @@ export class HurtLook {
     if (this.flash < 0.004) this.flash = 0;
     const U = this.look.boop.U;
     if (U.uHurtFlash) U.uHurtFlash.value = this.flash;
+    this._syncSimLimbs(detachedLimbs, step);
     this._stepDrips(step);
     this._stepSmears();
     this._stepGlobs(step);
@@ -853,6 +1082,7 @@ export class HurtLook {
 
   _stepLimbs(dt) {
     for (const l of this.limbs) {
+      if (l.sim) continue; // driven directly by server soft-body DetachedLimb vertex stream
       l.age += dt;
       if (l.rest) continue;
       const m = l.mesh;
@@ -904,38 +1134,53 @@ export class HurtLook {
       s.age += dt;
       const st = s.stump;
       const l = s.limb;
-      if (s.side === 1) continue; // the limb's own end: it rides on the limb
+      if (s.side === 1) {
+        if (l.sim) {
+          s.m.position.copy(l.endWorld);
+          s.m.quaternion.setFromUnitVectors(_up, l.axisWorld);
+        }
+        continue; // the limb's own end: it rides on the limb
+      }
       // From the stump (a place on its ring) to the limb's torn end
       _q.setFromUnitVectors(_up, st.axis);
       const a = _v.set(s.off[0], 0, s.off[1]).applyQuaternion(_q).add(st.at).clone();
-      const b = _v.copy(l.end).applyQuaternion(l.mesh.quaternion).add(l.mesh.position).clone();
+      const b = l.sim
+        ? l.endWorld.clone()
+        : _v.copy(l.end).applyQuaternion(l.mesh.quaternion).add(l.mesh.position).clone();
       const d = b.sub(a);
       const len = d.length();
-      if (s.snapT < 0 && (len > s.snapAt || s.age > 0.5)) {
+      if (s.snapT < 0 && (len > s.snapAt || s.age > 0.35)) {
         s.snapT = s.age;
-        s.snapLen = len;
+        s.snapLen = Math.min(len, s.snapAt, 0.28);
         // The other half stays on the limb as a short end
         const mate = this.strands.find((x) => !x.on);
         if (mate) {
           Object.assign(mate, { on: true, side: 1, limb: l, stump: st });
-          l.mesh.add(mate.m);
-          mate.m.position.copy(l.end);
-          mate.m.quaternion.setFromUnitVectors(_up, l.axis);
-          mate.m.scale.set(s.r0 * 0.8, 0.03 + 0.04 * Math.random(), s.r0 * 0.8);
+          if (l.sim) {
+            if (mate.m.parent !== this.group) this.group.add(mate.m);
+            mate.m.position.copy(l.endWorld);
+            mate.m.quaternion.setFromUnitVectors(_up, l.axisWorld);
+          } else {
+            l.mesh.add(mate.m);
+            mate.m.position.copy(l.end);
+            mate.m.quaternion.setFromUnitVectors(_up, l.axis);
+          }
+          mate.m.scale.set(s.r0 * 0.8, 0.025 + 0.03 * Math.random(), s.r0 * 0.8);
           mate.m.visible = true;
         }
       }
       s.m.visible = true;
       s.m.position.copy(a);
       if (s.snapT < 0) {
-        const thin = s.r0 * Math.sqrt(s.l0 / Math.max(s.l0, len));
+        const drawLen = Math.min(len, s.snapAt);
+        const thin = s.r0 * Math.sqrt(s.l0 / Math.max(s.l0, drawLen));
         s.m.quaternion.setFromUnitVectors(_up, d.multiplyScalar(1 / Math.max(1e-6, len)));
-        s.m.scale.set(Math.max(0.0035, thin), Math.max(0.005, len), Math.max(0.0035, thin));
+        s.m.scale.set(Math.max(0.0035, thin), Math.max(0.005, drawLen), Math.max(0.0035, thin));
       } else {
-        // It springs back to a short end that hangs from the stump
-        const u = Math.min(1, (s.age - s.snapT) / 0.14);
-        const stub = 0.035 + 0.03 * ((s.off[0] * 31.7) % 1 + 1) * 0.5;
-        const ln = s.snapLen * 0.5 * (1 - u) + stub * u;
+        // It springs back quickly to a short ragged stub hanging from the stump
+        const u = Math.min(1, (s.age - s.snapT) / 0.08);
+        const stub = 0.024 + 0.024 * ((s.off[0] * 31.7) % 1 + 1) * 0.5;
+        const ln = Math.min(s.snapLen, 0.28) * 0.45 * (1 - u) + stub * u;
         _v.copy(st.axis).multiplyScalar(1 - 0.6 * u).add(_s.set(0, -0.6 * u, 0)).normalize();
         s.m.quaternion.setFromUnitVectors(_up, _v);
         s.m.scale.set(s.r0 * (0.5 + 0.4 * u), ln, s.r0 * (0.5 + 0.4 * u));
@@ -1009,6 +1254,7 @@ export class HurtLook {
     }
     for (const l of this.limbs) {
       this.group.remove(l.mesh);
+      if (l.cap) this.group.remove(l.cap);
       l.mesh.geometry.dispose();
     }
     for (const s of this.stumps) this.group.remove(s.mesh);
@@ -1016,6 +1262,7 @@ export class HurtLook {
     if (this.limbs.length && v.knees && v.gearLv) for (const k of v.knees) k.visible = v.gearLv.kneepads > 0;
     this.limbs = [];
     this.stumps = [];
+    this._pendingTears.clear();
     this.where.clear();
     this.nearAt.fill(-1);
     this.gave = [];
@@ -1056,7 +1303,13 @@ export class HurtLook {
       globs: this.globMesh.count,
       smears: this.smears.filter((m) => m.visible).length,
       pool: this.pool.visible ? this.pool.scale.x : 0,
-      limbs: this.limbs.map((l) => ({ part: l.part, rest: l.rest, at: [l.mesh.position.x, l.mesh.position.y] })),
+      limbs: this.limbs.map((l) => ({
+        part: l.part,
+        sim: Boolean(l.sim),
+        rest: l.rest,
+        at: l.sim ? [l.at[0], l.at[1]] : [l.mesh.position.x, l.mesh.position.y],
+      })),
+      simLimbs: this.limbs.filter((l) => l.sim).length,
       stumps: this.stumps.length,
       strands: this.strands.filter((s) => s.on).length,
       face: this._faceNow ? this._faceNow.state : null,

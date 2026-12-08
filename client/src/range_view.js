@@ -51,6 +51,7 @@ import {
   whipAt,
 } from "./range_logic.js";
 import { createRangeLook } from "./range_look/index.js";
+import { partLocalTriangles } from "./range_look/hurt.js";
 import { RangeFlightView } from "./range_flight_view.js";
 
 const DEPTH = 1.0; // m: the depth of the rig's pieces across the lane
@@ -392,6 +393,7 @@ export class RangeView {
     }
     if (!on) {
       this.clearFx();
+      this._clearFallbackLimbs();
       this.freeBody();
     }
     this.look?.setOn(on);
@@ -773,6 +775,7 @@ export class RangeView {
       }
     }
     this.clearFx();
+    this._clearFallbackLimbs();
     this.look?.resetRun();
   }
 
@@ -2093,7 +2096,76 @@ export class RangeView {
       Number(flightState?.glide || 0),
       Boolean(flightState?.inFlight)
     );
-    this.look?.update(dt, com, pos);
+    if (this.look) {
+      this.look.update(dt, com, pos, flightState?.detachedLimbs || null);
+    } else {
+      this._syncFallbackLimbs(flightState?.detachedLimbs || null);
+    }
+  }
+
+  /** Lightweight detached soft-body limb meshes when RangeLook is disabled (?look=off). */
+  _syncFallbackLimbs(detachedLimbs) {
+    if (!Array.isArray(detachedLimbs) || !detachedLimbs.length) {
+      this._clearFallbackLimbs();
+      return;
+    }
+    const sb = this.studio.surfaceBuffers;
+    const surf = this.parts.surf;
+    if (!sb || !surf.length) return;
+    if (!this._fbLimbs) this._fbLimbs = new Map();
+    const mat =
+      this._fbLimbMat ||
+      (this._fbLimbMat = new THREE.MeshStandardMaterial({
+        color: this.studio.skinMaterial?.color || 0xff7f5c,
+        roughness: 0.45,
+        side: THREE.DoubleSide,
+      }));
+    if (this.studio.skinMaterial?.color) mat.color.copy(this.studio.skinMaterial.color);
+    const active = new Set();
+    for (const dl of detachedLimbs) {
+      if (!dl || dl.body !== 0 || !dl.pos || !dl.pos.length) continue;
+      active.add(dl.part);
+      let entry = this._fbLimbs.get(dl.part);
+      if (!entry) {
+        const { verts, tris } = partLocalTriangles(sb.skinIndices, sb.skinIndexCount, surf, dl.part);
+        if (tris.length < 9 || verts.length !== dl.n_surf) continue;
+        const buf = new Float32Array(dl.pos.length);
+        buf.set(dl.pos);
+        const posAttr = new THREE.BufferAttribute(buf, 3);
+        posAttr.setUsage(THREE.DynamicDrawUsage);
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", posAttr);
+        geo.setIndex(new THREE.BufferAttribute(tris, 1));
+        geo.computeVertexNormals();
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.castShadow = true;
+        mesh.frustumCulled = false;
+        this.group.add(mesh);
+        entry = { mesh, posAttr };
+        this._fbLimbs.set(dl.part, entry);
+      }
+      if (entry.posAttr.array.length === dl.pos.length) {
+        entry.posAttr.array.set(dl.pos);
+        entry.posAttr.needsUpdate = true;
+        entry.mesh.geometry.computeVertexNormals();
+      }
+    }
+    for (const [part, entry] of this._fbLimbs) {
+      if (!active.has(part)) {
+        this.group.remove(entry.mesh);
+        entry.mesh.geometry.dispose();
+        this._fbLimbs.delete(part);
+      }
+    }
+  }
+
+  _clearFallbackLimbs() {
+    if (!this._fbLimbs) return;
+    for (const entry of this._fbLimbs.values()) {
+      this.group.remove(entry.mesh);
+      entry.mesh.geometry.dispose();
+    }
+    this._fbLimbs.clear();
   }
 
   /** The view's frame now (from the page's camera): its centre x, width and height (m) and fov. */

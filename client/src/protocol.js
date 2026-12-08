@@ -85,6 +85,11 @@ export const EVENT_TYPE = Object.freeze({
   RANGE: 13,
 });
 
+/** SNAPSHOT trailing extension section IDs (additive, version 1). */
+export const EXT_ID = Object.freeze({
+  DETACHED_LIMBS: 0x0101,
+});
+
 /**
  * Reason bits of a `reward` event (EVENT_TYPE.REWARD): `ev.a` bits 0..15.
  * Bits 16..23 hold the combo count, bits 24..31 the freshness (255 = full pay).
@@ -594,6 +599,13 @@ function decodeSnapshot(view, flags, opts) {
   off = pad4(off);
 
   const extensions = skipExtensions(view, off);
+  let detached_limbs = null;
+  for (let i = 0; i < extensions.length; i++) {
+    if (extensions[i].id === EXT_ID.DETACHED_LIMBS) {
+      detached_limbs = decodeDetachedLimbsExt(extensions[i].payload);
+      break;
+    }
+  }
   return {
     type: MSG.SNAPSHOT,
     flags,
@@ -615,7 +627,53 @@ function decodeSnapshot(view, flags, opts) {
     markers,
     events,
     extensions,
+    detached_limbs,
   };
+}
+
+/**
+ * Decode an EXT_ID.DETACHED_LIMBS (0x0101) extension payload into real soft-body limb vertex streams.
+ * @param {Uint8Array} payload
+ * @returns {Array<{body: number, part: number, n_surf: number, seam_end: number[], seam_axis: number[], seam_radius: number, pos: Float32Array}>}
+ */
+export function decodeDetachedLimbsExt(payload) {
+  if (!payload || payload.byteLength < 4) return [];
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  const nLimbs = view.getUint16(0, true);
+  let off = 4;
+  const out = [];
+  for (let i = 0; i < nLimbs; i++) {
+    if (off + 32 > payload.byteLength) break;
+    const body = view.getUint8(off);
+    const part = view.getUint8(off + 1);
+    const n_surf = view.getUint16(off + 2, true);
+    const seam_end = [
+      view.getFloat32(off + 4, true),
+      view.getFloat32(off + 8, true),
+      view.getFloat32(off + 12, true),
+    ];
+    const seam_axis = [
+      view.getFloat32(off + 16, true),
+      view.getFloat32(off + 20, true),
+      view.getFloat32(off + 24, true),
+    ];
+    const seam_radius = view.getFloat32(off + 28, true);
+    off += 32;
+    const nFloats = n_surf * 3;
+    const nBytes = nFloats * 4;
+    if (off + nBytes > payload.byteLength) break;
+    const absOff = payload.byteOffset + off;
+    let pos;
+    if ((absOff & 3) === 0) {
+      pos = new Float32Array(payload.buffer, absOff, nFloats);
+    } else {
+      pos = new Float32Array(nFloats);
+      for (let k = 0; k < nFloats; k++) pos[k] = view.getFloat32(off + k * 4, true);
+    }
+    off += nBytes;
+    out.push({ body, part, n_surf, seam_end, seam_axis, seam_radius, pos });
+  }
+  return out;
 }
 
 /**

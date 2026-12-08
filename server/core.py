@@ -794,6 +794,7 @@ class ServerCore:
             props=list(out.props),
             markers=list(out.markers),
             events=events,
+            extensions=list(out.extensions),
             flags=sflags,
         )
 

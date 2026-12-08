@@ -65,6 +65,7 @@ from .protocol import (
     DEFAULT_ROOM_MIN,
     BodyRecord,
     EventRecord,
+    ExtensionSection,
     MarkerRecord,
     PropRecord,
     TopoDiffMsg,
@@ -243,6 +244,7 @@ class TickOutput:
     props: list[PropRecord] = field(default_factory=list)
     markers: list[MarkerRecord] = field(default_factory=list)
     events: list[EventRecord] = field(default_factory=list)
+    extensions: list[ExtensionSection] = field(default_factory=list)
 
     # Optional structural updates produced during this tick
     topology: TopologyMsg | None = None
