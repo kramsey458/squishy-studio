@@ -1003,8 +1003,10 @@ and the argument of `lookUi.sync` (`allClear`, `course`). `dressRangeUi` gets `c
   on stage 6, the card of the last stage's clear with its offer, the stage list with the long
   group and its cue, and the bar on the Viaduct after Enter. No console error. No part of the bar
   goes over its end. The money reads "$0", "$65", "$87" and "$587".
+- Round u8 after the fix of the stage box: no name is cut, at both sizes, at rest and in the aim.
 - Round r3 on the Apple M6: 64 pictures, no console error.
-- The Range client tests pass (107).
+- The Range client tests pass (107). All client tests on the Mac: 302 of 303 pass. The one
+  failure is the Python reference codec test, which fails on `main` on that Mac too.
 
 ## Not proved, and not yet good
 
