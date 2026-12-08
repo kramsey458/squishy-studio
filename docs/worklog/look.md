@@ -2,7 +2,8 @@
 
 **Owner:** the look session (branch `look`, from `main` at c8ba077)
 **Date:** 2026-12-07
-**Status:** in work. See "Rounds" for what the pictures show now, and "Not proved" for what is open.
+**Status:** ready for a read. "Rounds" says what the pictures show, "Checks" what is measured, and
+"Not proved" what is open.
 
 ## The job
 
@@ -31,7 +32,7 @@ motion and the controls are unchanged.
 | `post.js` | The frame goes to a float target, then one pass: glow, Neutral tone curve, the stage's grade (a 32 x 32 x 32 table), a still vignette, grain. |
 | `world.js` | The lane (a deck with a kerb), the land as real 3D that rolls to the horizon, the ground cover, the props, the place's landmark, and where the trees and hedgerows stand. |
 | `flats.js` | The painted trees and bushes. A baker paints each kind in code, one time, into a sheet (form, tone and cover). Each tree is a flat that the stage's sun lights each frame. |
-| `far.js` | Three ridge plates and a cloud plate (three rows of heap clouds), painted by their shaders, fixed to the world far behind the land. |
+| `far.js` | Three ridge plates and a cloud plate (three rows of heap clouds), painted by their shaders, fixed to the world far behind the land. On Low each plate is painted one time into a picture. |
 | `rigs.js` | The near lane: bevelled barriers in their materials, the sling, the cannon, the frames that hold a floating piece, contact shade, debris with the shape of its material. |
 | `fx.js` | A break's dust and the ring of air in the ground cover. |
 | `boop.js` | Boop's material family and the three terms it adds to his skin shader. |
@@ -59,6 +60,12 @@ pieces' meshes, the sling's straps and pouch, the cannon's post, plate, coil, ri
 tier marks, the height poles, the pennants, the gear, the debris pool.
 
 `?look=off` in the page's address gives the old look (for a comparison).
+
+**A page that draws on the CPU keeps the old look.** A software renderer (no graphics driver)
+gave 8 frames a second with the look on Low at 1280 x 720, against 43 with the old look (the
+lab's CPU renderer, see "Frame times"). The page stalled so long there that the connection to the
+server closed. So `createRangeLook` makes no look on a CPU renderer. `?look=low` in the address
+turns it on there all the same.
 
 ## Decisions
 
@@ -92,6 +99,7 @@ tier marks, the height poles, the pennants, the gear, the debris pool.
 | Ground cover tufts | 3500 | 12000 | 30000 |
 | Set pieces | 55 % | all | all |
 | Paint layers on far plates | 2 | 4 | 4 |
+| Far plates | painted one time into a picture | painted each frame | painted each frame |
 | Cloud rows | 2 | 3 | 3 |
 | One cell of the tree sheet (pixels) | 256 | 512 | 512 |
 | Multisampling | 2 | 4 | 4 |
@@ -99,9 +107,20 @@ tier marks, the height poles, the pennants, the gear, the debris pool.
 | Pixels for one screen point (most) | 1.0 | 1.5 | 2.0 |
 
 The style is the same on each level. A guard steps one level down when the 95th percentile frame
-is over 24 ms for 240 frames. It never steps up. `?look=low|medium|high` picks a level and stops
-the guard. `window.__squishyLook` has `stats()`, `setQuality(name)` and `closeup(on)` for the
-checks. There is no settings control in the page yet.
+is over 24 ms. Its window is 240 frames, or 5 s with 10 frames or more, so that a slow machine
+does not wait. Three intervals over 1.5 s one after the other also count as slow frames (one such
+interval is a hidden page). It never steps up. `?look=low|medium|high` picks a level and stops the
+guard. `tests/e2e/test_range_look_quality.mjs` covers the guard with no WebGL.
+`window.__squishyLook` has `stats()`, `setQuality(name)`, `closeup(on)` and `part(name, on)` for
+the checks. There is no settings control in the page yet.
+
+**The far plates on Low.** The cost by part (see "Frame times") showed that the four plate shaders
+were 1.0 ms of the 1.5 ms that the look added to a frame on Low. So on Low a plate is painted one
+time into a picture of its own, by the same shader, at the screen's own fineness (4096 pixels
+wide, about 400 m of the world at 1920 pixels). The picture is fixed to the world as the plate
+was, so the parallax is the same. A plate is painted again when the stage changes, or when the
+view leaves its picture (the clouds drift 0.45 m/s, so their picture lasts some minutes).
+Round 9 compared the two: no difference that the eye finds, and no fringe at an edge.
 
 ## How to prove it
 
@@ -115,8 +134,18 @@ python scripts/mac_job.py run --mac m6 --name look-rN --push server --push clien
   node tests/tools_mac/jobs/range_look_shots.cjs --python python3 --out out --mode shots --tag rN
 ```
 
-`--mode times` measures frame times with no frame limit. `--mode smoke --soft` is a short pass on
-a CPU renderer for page errors only. Its pictures are not evidence of the look.
+`--mode times` measures frame times with no frame limit. `--mode parts` measures the frame with
+each part of the look hidden in turn (the cost by part). `--mode smoke --soft` is a short pass on
+a CPU renderer for page errors only (it asks for the look with `?look=low`). Its pictures are not
+evidence of the look.
+
+The Python suites run on the lab too, because the owner's PC was not free:
+
+- `tests/tools_mac/jobs/py_checks.sh [pytest] [proof2] [proof1]` makes a venv in the job's own temp
+  folder (the lab has no `pytest` and no Python browser driver) and runs the suites.
+- `tests/tools_mac/jobs/py_probe.sh [sizes] [gpu]` runs proof 2 through `proof2_probe.py`: the same
+  run and the same checks, with one line for each launch. With `gpu` the browser draws on the
+  Mac's real GPU. Proof 2 itself asks for the CPU renderer, where the look is off.
 
 ## Rounds
 
@@ -189,24 +218,53 @@ post under the lintel made a dark tuft in the grass. Its shadow is off in round 
 No page error in the pictures or in the timing. The door hit has no dark tuft. The glass hit of
 stage 2 shows thin shards, the cypress avenue, the hedge and the glass house.
 
+### Round 8 (Apple M6, Metal): the landmark
+
+The landmark's walls have boards and its roof has courses. The barn reads as board siding under a
+slate roof. No page error. The times were the same as in round 6.
+
+### Round 9 and round 10 (Apple M6, Metal): Low paints its far plates one time
+
+Round 9 showed the new Low beside the old one: the ridges and the clouds are the same to the eye.
+Its timing run found a fault (a stage change on Low sent the stage's colours to the wrong
+material, a page error). Round 10 has the fix: no page error in the pictures or in the timing,
+and a plate is painted one time for each stage (8 paintings for 2 stages of 4 plates). **The
+pictures of round 10 are the pictures of record.**
+
 ## Frame times
 
 `--mode times`, 1920 x 1080, one pixel for each screen point, no frame limit (the interval
 between two frames is the cost of a frame). Each cell: the middle frame and the 95th percentile,
 in milliseconds.
 
-**Apple M6 (Metal), round 6:**
+**Apple M6 (Metal), round 10** (`main` from the round 6 baseline):
 
 | | Stage 1 launcher | Stage 1 whole rig | Stage 1 flight | Stage 6 launcher | Stage 6 whole rig | Stage 6 flight |
 |---|---|---|---|---|---|---|
 | `main` (the old look) | 1.4 / 2.7 | 1.4 / 2.7 | 1.2 / 2.6 | 1.4 / 2.7 | 1.3 / 2.7 | 1.3 / 2.6 |
-| Low | 2.9 / 3.6 | 2.8 / 3.6 | 2.6 / 3.7 | 2.7 / 3.5 | 2.7 / 3.6 | 2.5 / 3.8 |
-| Medium | 3.3 / 4.8 | 3.3 / 4.5 | 3.3 / 5.2 | 3.2 / 3.9 | 3.4 / 4.2 | 3.3 / 4.7 |
-| High | 3.4 / 6.1 | 3.4 / 5.9 | 3.4 / 6.4 | 3.3 / 4.2 | 3.4 / 5.2 | 3.4 / 5.8 |
+| Low | 1.9 / 3.0 | 1.9 / 2.9 | 1.4 / 3.3 | 1.7 / 2.8 | 1.6 / 2.8 | 1.5 / 3.2 |
+| Medium | 3.3 / 5.2 | 3.3 / 4.5 | 3.3 / 5.1 | 3.2 / 3.8 | 3.4 / 4.4 | 3.2 / 4.8 |
+| High | 3.4 / 6.2 | 3.4 / 5.8 | 3.4 / 6.5 | 3.3 / 4.1 | 3.4 / 5.4 | 3.4 / 6.0 |
 
-Draw calls: 123 to 167. Triangles: 167,000 (Low) to 424,000 (High). The look costs about 1.5 to
-2 ms more than the old look on this GPU. The job's screen has one pixel for each point, so
-the timing does not show the cost of High at two pixels for each point.
+Draw calls: 127 to 173. Triangles: 168,000 (Low) to 424,000 (High). On this GPU the look costs
+about 0.5 ms more than the old look on Low and about 2 ms more on Medium and High. Before round 9
+Low was 2.9 / 3.6 at the stage 1 launcher. The job's screen has one pixel for each point, so the
+timing does not show the cost of High at two pixels for each point.
+
+**The cost by part** (`--mode parts`, Apple M6, stage 1 launcher, the middle frame in ms). Before
+round 9, on Low: 2.9 with all parts, 1.9 with no far plates, 2.6 with no clouds. Each other part
+(the sky, the painted trees, the ground cover, the land and its props, the shadows) changed the
+frame by 0.2 ms or less. On Medium: 3.3 with all parts, 2.6 with no far plates. After round 9, on
+Low: 1.9 with all parts and 1.9 with no far plates.
+
+**A CPU renderer** (Chromium's software renderer on the M6's CPU, 1280 x 720, from the probe of
+proof 2): 8.3 frames a second at the launcher and 7.3 in a flight with the look on Low. The old
+look gives 43.5 and 34.9 there. This is why the look is off on a CPU renderer. It is not a
+measure of a laptop.
+
+**No other GPU is measured.** The lab's second Mac (`mac1`) is not set up for jobs and gave no
+slot in each try (its load and swap were over the lab's limits). No laptop with no graphics card
+was in reach.
 
 The count of lights is 2 at the launcher. After a hit the read-out showed 3 for a short time: the
 third is the scene's own impact pulse (a point light of 2.2 m that fades in a part of a second,
@@ -221,23 +279,74 @@ material. The look's two lights are off. No page error.
 
 ## Checks
 
-- `node --test tests/e2e/*.mjs` on the Apple M6 (a Mac lab job): 239 tests, 238 pass, 1 fail. The
-  one failure is the known codec fault ("Python reference codec unpacks JS-encoded INPUT and
-  COMMAND").
+All of these ran on the Mac lab (Apple M6), because the owner's PC was not free. Each line gives
+the result on the look and on `main` (c8ba077) by the same job.
+
+- **`node --test tests/e2e/*.mjs`**: 244 tests, 243 pass, 1 fail. The one failure is the known
+  codec fault ("Python reference codec unpacks JS-encoded INPUT and COMMAND"). The 5 new tests are
+  the guard's.
+- **`python -m pytest`** (with `--continue-on-collection-errors`): the look and `main` give the
+  same result, name for name: 8 failed, 482 passed, 34 skipped, 14 collection errors. The
+  collection errors are modules that the lab does not have (`warp` and others). The 8 failures are
+  not from the look. They are: `test_boop_mesh` (2), `test_mock_and_launcher`, `test_range`
+  (far from the origin), `test_soak`, `test_touch_controls_ergonomics`, `test_visceral_and_nail`,
+  `test_mac_job`.
+- **Proof 1** (`tests/server/range_proof.py`): FAILED on the look and on `main`, with the same log
+  line for line. One visible cause is the materials part (stage 6 with Jelly gets no clear). The
+  look changes no server file.
+- **Proof 2 as it is written** (`tests/e2e/range_page_proof.py`, a CPU renderer, so the look is
+  off and the page is `main`'s page): three runs on the look. Each check but the camera check
+  passed in each run at both sizes. The camera check: run 1 passed at both sizes, run 2 failed at
+  1280 x 720 (1 shake on the y axis) and run 3 failed at 1920 x 1080 (1 shake on the y axis).
+  `main` gave the same in its two runs: one failed at 1280 x 720 with the shake of run 2 at the
+  same place, one passed.
+- **Proof 2 with the look on, on the real GPU** (`py_probe.sh 1280x720,1920x1080 gpu`, Metal, 60
+  frames a second, Medium): three runs. Each check but the camera check passed in each run at
+  both sizes, with no page error. The camera check: run 2 passed at both sizes. Runs 1 and 3
+  failed at 1280 x 720 (2 shakes and 1 shake on the x axis), and run 3 failed at 1920 x 1080 too
+  (1 shake on the y axis). `main` on the real GPU passed at both sizes in its one run.
+- **The camera check is not stable, with the look and with no look.** The samples show two
+  causes, and neither is a motion that the look makes (the look moves no camera, and each frame
+  of these runs took 16.7 ms):
+  - *The x axis.* A launch by the test hook began in the frame in which the sampling began, so
+    no sample at the launcher lay between the end of one run and the start of the next. The
+    check took the cut back to the launcher (5.7 m in one step, 2.25 s after the sample before)
+    for a turn of the camera. A split of the runs at a gap in the sample time would close this
+    hole in `camera_check`.
+  - *The y axis.* In the flat launch of stage 1 the view turns down 0.17 s after the launch in
+    each run, on `main` too. Its next turn comes 0.38 s to 0.45 s later (0.45 s on `main`, 0.38 s
+    and 0.41 s with the look, and in one run not at all), and the check counts two turns inside
+    0.40 s as a shake. The time of the second turn follows Boop's bounce, which is not the same
+    in each run.
+  The proof and the camera's follow are not this job's files, so they are not changed.
+- **Before the look was off on a CPU renderer**, proof 2 stopped with the look on: the page ran
+  at 8 frames a second, the clear launch of stage 3 gave a knock-out in two runs of three (the
+  same launch, gear and wallet clear on `main`), and at 1920 x 1080 the page showed the
+  connection message before the Range opened. The launch that the server got was the same in each
+  run (pull 0.8, 20 degrees, 14.4 m/s). The cause of the knock-out on a slow page is not found.
+  It is in the launch code, which this job does not change.
 - `python scripts/prepush_scan.py --all`: clean.
 
 ## Not proved, and not yet good
 
 Said plainly:
 
-- **`python -m pytest` and the Range proofs of docs/RANGE.md section 9 did not run.** The owner
-  played on the PC, so the orchestrator put a hold on each test run there. The Mac lab has no
-  `pytest` and no Python browser driver. The look changes no server file and no physics file.
-- **A laptop with no graphics card is not measured.** No such machine was in reach.
+- **A laptop with no graphics card is not measured.** No such machine was in reach, and the only
+  real GPU measured is the Apple M6, which is strong. Low now costs 0.5 ms more than the old look
+  there. What that is on a weak GPU is not known.
+- **Proof 1 fails on the Mac lab, on `main` too.** It did not run on the owner's PC in this job.
+- **Proof 2 with the look on is not a test in the repo.** It ran through the probe on the real
+  GPU. Proof 2 as written draws on the CPU, where the look is off.
+- **The camera check of proof 2 is not stable** (see "Checks"). It failed in 2 of 3 runs with the
+  look off, in 2 of 3 runs with the look on, and in 1 of 3 runs on `main`. The samples point at
+  the check and at the camera's own follow, not at the look. That is a reading of the samples,
+  not a proof: `main` has fewer runs on the real GPU (one) than the look (three).
+- **On a slow page the stage 3 clear launch can give a knock-out.** Seen at 8 frames a second
+  only. The cause is not found.
 - **High at two pixels for each screen point is not timed** (the job's screen has one).
 - **Stages 3 to 6 are judged at the launcher and in the whole-rig view only**, not in a hit.
-- **The landmarks are plain** (a barn of flat painted boxes). The lintel and the foam pad are plain
-  blocks. A tree comes from six painted shapes for each kind, so a long pan repeats them.
+- **The landmarks are simple** (a barn of painted boxes with boards). The lintel and the foam pad
+  are plain blocks. A tree comes from six painted shapes for each kind, so a long pan repeats them.
 - **A shadow on the grass has a spiky edge** (each blade takes the shadow by itself).
 - **No control in the page for the quality level.** The level comes from the guard, from
   `?look=low|medium|high` or from `window.__squishyLook.setQuality`.
