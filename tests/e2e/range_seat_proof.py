@@ -166,7 +166,9 @@ class Seat:
         win = np.zeros_like(d)
         win[y0:y1, x0:x1] = True
         d &= win
-        # Reject scattered 1-2 px swaying grass/foliage diffs (range_look wind) so only Boop's solid body remains
+        # Reject scattered 1-2 px swaying grass/foliage diffs (range_look wind) so only Boop's solid body remains.
+        # Our 3D near sling band passes in front of Boop's torso, splitting his head and lower body into two
+        # nearby solid blobs (~6 px apart), so keep the largest blob plus any solid >=60 px blob within 24 px.
         if d.any():
             p = np.pad(d.astype(np.uint8), 1)
             nbr = (p[:-2, :-2] + p[:-2, 1:-1] + p[:-2, 2:]
@@ -176,25 +178,43 @@ class Seat:
             if int(solid.sum()) >= MIN_PIXELS:
                 sy, sx = np.nonzero(solid)
                 pts = set(zip(sy.tolist(), sx.tolist()))
-                best_comp: list[tuple[int, int]] = []
+                comps: list[list[tuple[int, int]]] = []
                 while pts:
                     seed = pts.pop()
                     comp = [seed]
                     stack = [seed]
                     while stack:
                         cy0, cx0 = stack.pop()
-                        for dy in (-2, -1, 0, 1, 2):
-                            for dx in (-2, -1, 0, 1, 2):
+                        for dy in (-1, 0, 1):
+                            for dx in (-1, 0, 1):
                                 nb = (cy0 + dy, cx0 + dx)
                                 if nb in pts:
                                     pts.remove(nb)
                                     comp.append(nb)
                                     stack.append(nb)
-                    if len(comp) > len(best_comp):
-                        best_comp = comp
-                if len(best_comp) >= MIN_PIXELS:
+                    comps.append(comp)
+                comps.sort(key=len, reverse=True)
+                main = comps[0]
+                my0 = min(q[0] for q in main)
+                my1 = max(q[0] for q in main)
+                mx0 = min(q[1] for q in main)
+                mx1 = max(q[1] for q in main)
+                kept = list(main)
+                pad_px = 24
+                for comp in comps[1:]:
+                    if len(comp) < 60:
+                        continue
+                    cy0 = min(q[0] for q in comp)
+                    cy1 = max(q[0] for q in comp)
+                    cx0 = min(q[1] for q in comp)
+                    cx1 = max(q[1] for q in comp)
+                    if cx1 >= mx0 - pad_px and cx0 <= mx1 + pad_px and cy1 >= my0 - pad_px and cy0 <= my1 + pad_px:
+                        kept.extend(comp)
+                        my0, my1 = min(my0, cy0), max(my1, cy1)
+                        mx0, mx1 = min(mx0, cx0), max(mx1, cx1)
+                if len(kept) >= MIN_PIXELS:
                     d = np.zeros_like(d)
-                    by, bx = zip(*best_comp)
+                    by, bx = zip(*kept)
                     d[np.array(by), np.array(bx)] = True
         ys, xs = np.nonzero(d)
         n = int(len(xs))
