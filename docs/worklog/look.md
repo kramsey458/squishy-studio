@@ -1008,7 +1008,146 @@ and the argument of `lookUi.sync` (`allClear`, `course`). `dressRangeUi` gets `c
 - The Range client tests pass (107). All client tests on the Mac: 302 of 303 pass. The one
   failure is the Python reference codec test, which fails on `main` on that Mac too.
 
+## The hit step: pieces, cracks and the replay (rounds b1 to b5, c1 to c4, x1)
+
+The sim team's hit step gives a broken barrier real pieces (`server/range_hit.py`,
+`client/src/range_slabs.js`), a mark for a near miss and a replay (`client/src/range_replay.js`).
+The look dresses them. It changes no place, no size and no physics.
+
+### The check of the mechanics step
+
+The question was only: does something break the game or kill the feel. The runs were on this
+PC's GPU and on the Apple M6, through the Room entry.
+
+- Each of the four barrier types breaks into real pieces. A piece hits Boop. The run ends with its
+  card in 1.5 s to 4.5 s.
+- A Jelly Boop tears at a full pull of the cannon. The beat of the injury plays.
+- A near miss on the brick wall and on the cardboard door shows its crack.
+- Stage 6 clears with the recipe of the sim team. The Viaduct cleared one time in two runs, and the
+  Field flew more than 600 m (round k1).
+- The replay plays the injury and the pieces with a still camera. The card comes back after it.
+- No run gave a console error.
+
+The reading of `range_hit.py` and of the changed parts of `range_world.py` found no fault that
+breaks the game. One thing is not exact: a piece hits Boop as a box that turns about one axis
+only, and the picture turns the piece about three axes.
+
+**One fault in the replay, in the mode file.** The SCENE handler of `range_mode.js` set the goals
+from the live state in a replay too (`view.setGoals`, `view.setDamage`). The live state has the
+barrier as broken. Thus, near the replay's start, small debris fell from a wall that stood, before
+Boop came to it, and the break sound played again. Round x1 shows it on the M6 at both sizes. A
+guard is there now: these two calls do not run in a replay. Two things stay for the session that
+owns the replay. The small debris and the dust of the live break do not play at the replayed
+break (the real pieces do). The wall's gauge is green from the replay's start.
+
+One note for the feel: a near miss on glass and on timber is rare. On stage 2 a pull of 0.58 gave
+30 % of the need (no crack) and a pull of 0.61 broke the glass. On stage 5 a pull of 0.66 did not
+reach the shutter and a pull of 0.69 broke it.
+
+### What the look did wrong with the hit step, and the fix
+
+- **`post.clear()` did not exist.** `range_mode.js` calls it at each replay and at Again. It was a
+  call with no effect. It exists now: it stops the hold and the spotlight.
+- **The marks of the end showed in the replay before their time.** A smear and the pool were on
+  the floor when the replay started. `hurt.replay(on, durationS)` hides the marks that came in the
+  clip, and puts each mark back as it was at the replay's end. The injury itself stays.
+- **The rest read (rim, patch, ring, spotlight) is off in a replay.** The replay has its own frame.
+- **The pool stayed and grew at a place that Boop left.** A piece can push a body that leaks. The
+  pool stays there as a mark now, and a new pool starts under him.
+- **A smear on a barrier that breaks** goes with the barrier (this was true before the hit step,
+  and the sim team added a guard for a barrier that broke in the same frame). No smear is on a
+  piece: the look has no contact place for a hit of a piece.
+
+### The pieces (`range_look/pieces.js`)
+
+`RangeSlabsView` makes one entry for each piece of the sim. The look dresses the entry one time
+(`look.slab(entry, s)`) and hides the plain meshes.
+
+- **Cardboard:** two leaves of board on their crease, each with a torn edge and the board's flutes
+  on the cut faces. The fold angle is the sim's.
+- **Glass:** a pane with broken corners, or a pointed shard. Each has two bright edges and one
+  glint.
+- **Timber:** a plank with pale splinters at both broken ends.
+- **Brick:** a block of bricks in two or three courses with mortar joints, or one brick with
+  mortar on its bed face.
+
+The dust at the break was there before (`fx.breakAt`): it takes the stage's light.
+
+### The cracks
+
+A barrier is a strip of 24 cm at the start zoom, which is about 30 px. A crack across that strip
+cannot be seen. The crack goes along the strip, with corners, and the hit pushes pieces out of the
+far side so that the outline changes.
+
+- **Brick:** an ink fissure in steps along the joints, with a pale chipped edge, and three to six
+  bricks pushed out of the far side.
+- **Timber:** a split in a zigzag along the grain, and two to four splinters out of the far side.
+- **Cardboard:** one V-shaped fold, and a flap out of the far side.
+- **Glass:** white frost at the hit, and six to ten chalk rays.
+
+The far side is the side away from Boop (`_farSide` reads his place). The crack grows from 45 %
+of the need to 95 % (`PIECES`).
+
+A crack on the stage 5 shutter, on the stage 6 timber and on the stage 6 bricks came from a test
+value in the browser (round c4), because no run of the rounds gave a near miss there.
+
+### The replay's frame
+
+A replay has a calm frame of its own, with no text over the play space and no camera motion:
+
+- The picture loses half of its colour and gets a warm tone.
+- An ink bar is at the top (under the interface band) and at the bottom, each 7 % of the height.
+- A thin gold line on the lower bar shows how much of the replay is over.
+
+The frame comes in 0.25 s and goes in 0.2 s (`post.js` `uReplay`, `look.replay`).
+
+The card has a quiet control **Replay** with the key cap V, under the card's two actions. Before
+this, nothing on the page told the player that V plays a replay.
+
+### Hooks in files of other sessions
+
+- `range_slabs.js`: `this.view.look?.slab?.(entry, s)` after `_makeSlabMesh`, and
+  `this.view.look?.crack?.(overlay, it, share, hitT, side)` after `_buildCrackOverlay`.
+- `range_mode.js`: `view.look?.runEnd?.()` after `replay.freeze()`,
+  `view.look?.replay?.(true, replay.durationS)` in `startReplay`, `view.look?.replay?.(false, 0)`
+  in `stopReplay`, and `replay: () => startReplay()` in the call of `dressRangeUi`.
+- `range_mode.js`, the SCENE handler: `if (!replay.active) { ... }` around `view.setGoals` and
+  `view.setDamage` (the replay fault above).
+
+`hurt.reset()`, which `startReplay` calls, does not exist. That is as it must be: the injury stays in a
+replay.
+
+### The crash mats
+
+In a real run on stage 1 the pink foam at the end is the stack of the look's crash mats.
+
+### Checks of the hit step
+
+- **Pictures:** `--mode hitlook` of `tests/tools_mac/jobs/range_look_shots.cjs` plays eight real
+  runs at 1920 by 1080 and at 1366 by 768 through the Room entry: the four breaks, two near
+  misses, the Jelly tear and stage 6. Two runs play the replay from the card's control. Round x1
+  on the Apple M6: each of the 16 runs gave its pieces or its crack and its card, the replay's
+  frame came and went, the card came back, and no run gave a console error.
+- **Tests:** `tests/e2e/test_range_look_pieces.mjs` (the crack's start and size, the crack stays
+  on its barrier, the shape of each piece, the replay control's words and mark).
+- A short run gives a short replay: the Jelly tear at the cannon ends in 1.3 s, and its replay is
+  2.4 s long.
+- **Round x2 on the M6, with the guard:** the brick replay shows no debris before the hit at both
+  sizes. The wall's gauge is green from the start (see the fault above).
+- **Node tests on the M6:** 309 of 310 pass. The one failure is the protocol test that needs the
+  Python environment of the PC. It failed the same way in each earlier round. On the PC the result
+  is the same, for the same cause (the worktree has no environment of its own).
+
 ## Not proved, and not yet good
+
+- **No person judged the replay's frame in motion.** The pictures are stills.
+- **The cracks on the stage 5 shutter and on the stage 6 timber and bricks are from a test
+  value.** No run gave a near miss there.
+- **The Viaduct cleared in one run of two** with the flight check's recipe, which is older than
+  the Viaduct's new layout. The other run ended short of the bricks.
+- **The pool that a piece pushes Boop away from** is tested by reading only. No run of the rounds
+  gave that case.
+- **The hit step in the web preview** (the stand-in physics) is not in these checks.
 
 - **The injury of the rest matrix is the look's only** (the page hook). The sim's own tears at
   rest are in two pictures of stage 1 and 2 on this PC's GPU, and they read the same way.

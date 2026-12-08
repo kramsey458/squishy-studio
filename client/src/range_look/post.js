@@ -138,6 +138,7 @@ void main() {
         uSeed: { value: 0 },
         uAspect: { value: 1.78 },
         uSpot: { value: new THREE.Vector4(0.5, 0.5, 0.16, 0) },
+        uReplay: { value: new THREE.Vector4(0, 0, 0, 0.07) },
       },
       vertexShader: TRI_VERT,
       fragmentShader: `precision highp sampler3D;
@@ -145,6 +146,7 @@ varying vec2 vUv;
 uniform sampler2D tScene; uniform sampler2D tBloom; uniform sampler3D tLut;
 uniform float uBloom; uniform float uExposure; uniform float uGrain; uniform float uVignette; uniform float uSeed; uniform float uAspect;
 uniform vec4 uSpot;
+uniform vec4 uReplay;
 // The neutral tone curve (Khronos PBR Neutral): colours under 0.76 stay as they are
 vec3 lookNeutral(vec3 color) {
   const float startCompression = 0.8 - 0.04;
@@ -184,6 +186,17 @@ void main() {
     float sd = length((vUv - uSpot.xy) * vec2(uAspect, 1.0));
     c *= 1.0 - uSpot.w * smoothstep(uSpot.z, uSpot.z * 2.1, sd);
     c += c * (uSpot.w * 0.6 * (1.0 - smoothstep(uSpot.z * 0.6, uSpot.z * 1.05, sd)));
+  }
+  // The replay's frame (replay): less colour and a little of an old film's warmth, two ink bars,
+  // and a gold line on the lower bar that shows how far the replay is. No text and no motion
+  if (uReplay.x > 0.0) {
+    float rl = dot(c, vec3(0.299, 0.587, 0.114));
+    c = mix(c, rl * vec3(1.05, 1.0, 0.9), 0.5 * uReplay.x);
+    float rb = uReplay.w * uReplay.x;
+    float rin = max(1.0 - step(rb, vUv.y), step(1.0 - uReplay.z - rb, vUv.y));
+    c = mix(c, vec3(0.169, 0.129, 0.110), rin);
+    float rline = step(abs(vUv.y - rb), 0.0028) * step(vUv.x, uReplay.y) * step(0.5, uReplay.x);
+    c = mix(c, vec3(0.96, 0.72, 0.2), rline);
   }
   // The grain: fixed to the screen, strongest in the middle tones, none on white or black
   float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -264,6 +277,23 @@ void main() {
   hold(seconds) {
     const ms = 1000 * Math.max(0, Math.min(0.2, Number(seconds) || 0));
     this._holdUntil = Math.max(this._holdUntil || 0, performance.now() + ms);
+  }
+
+  /** No hold and no spotlight (range_mode.js calls it when a replay starts and stops). */
+  clear() {
+    this._holdUntil = 0;
+    this.spot(0.5, 0.5, 0.06, 0);
+  }
+
+  /**
+   * The replay's frame: ``k`` (0 to 1) how far it is in; ``at`` (0 to 1) how far the replay is;
+   * ``top``: the share of the picture's height that the interface band covers at the top.
+   */
+  replay(k, at, top = 0) {
+    const u = this.finalMat.uniforms.uReplay.value;
+    u.x = Math.max(0, Math.min(1, Number(k) || 0));
+    u.y = Math.max(0, Math.min(1, Number(at) || 0));
+    u.z = Math.max(0, Math.min(0.2, Number(top) || 0));
   }
 
   /**

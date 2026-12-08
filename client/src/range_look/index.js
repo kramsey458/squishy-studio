@@ -23,6 +23,7 @@ import { LookFar } from "./far.js";
 import { LookFx } from "./fx.js";
 import { LookFlight } from "./flight.js";
 import { HurtLook } from "./hurt.js";
+import { LookPieces } from "./pieces.js";
 import { LookLighting } from "./lighting.js";
 import { dressMarks } from "./marks.js";
 import { LOOK_U } from "./materials.js";
@@ -78,6 +79,7 @@ export class RangeLook {
     view.group.add(this.sky.mesh, this.world.group, this.far.group, this.fx.group, this.shade.mesh);
     this.rigs = new LookRigs(view);
     this.hurt = new HurtLook(this);
+    this.pieces = new LookPieces(this.rigs);
     this.flight = new LookFlight(this);
     dressMarks(view);
     this.closeCam = null;
@@ -152,6 +154,7 @@ export class RangeLook {
       if (st.roomGroup) st.roomGroup.visible = this._roomWas !== false;
       if (st.renderHook === this._render) st.renderHook = null;
       this.fx.clear();
+      if (this._replay?.on) this.replay(false);
       this.hurt.clear();
       this.setCloseup(false);
     }
@@ -203,6 +206,33 @@ export class RangeLook {
     this.hurt.clear();
   }
 
+  /** The run ended (range_mode.js, when it keeps the replay's clip). */
+  runEnd() {
+    this.hurt.runEnd();
+  }
+
+  /**
+   * A replay of the run's last seconds starts or stops (range_mode.js startReplay, stopReplay).
+   * ``durationS``: the clip's length in the run's own time.
+   */
+  replay(on, durationS = 0) {
+    this._replay = { on: Boolean(on), dur: Math.max(0.05, Number(durationS) || 0), t: 0, k: this._replay?.k || 0, last: performance.now() };
+    const band = typeof document !== "undefined" ? document.querySelector(".rg-strip")?.getBoundingClientRect().bottom || 0 : 0;
+    this._replay.top = band / Math.max(1, window.innerHeight || 1);
+    this.hurt.replay(Boolean(on), durationS);
+    if (typeof document !== "undefined") document.body.classList.toggle("rg-replay", Boolean(on));
+  }
+
+  /** A real piece of a broken barrier (range_slabs.js syncSlabs): the look dresses it one time. */
+  slab(entry, s) {
+    if (this.on) this.pieces.dressSlab(entry, s);
+  }
+
+  /** The mark of a near miss on the barrier ``it`` (range_slabs.js syncDamage). */
+  crack(group, it, share, hitT, side) {
+    if (this.on) this.pieces.dressCrack(group, it, share, hitT, side);
+  }
+
   /** The view threw the debris of the barrier ``it`` into ``slots`` (range_view.js _spawnDebris). */
   debris(it, slots, n, vel) {
     this.rigs.dressDebris(it, slots, n);
@@ -226,6 +256,16 @@ export class RangeLook {
     this.lighting.fit(f.cx - 0.5 * f.w - 3, f.cx + 0.5 * f.w + 1, this.floorY - 0.4, Math.max(this.floorY + 4, cy + 0.5 * f.h + 1.5));
     this.rigs.sync();
     this.flight.update();
+    const rp = this._replay;
+    if (rp && (rp.on || rp.k > 0)) {
+      // The frame comes in 0.25 s and goes in 0.2 s of real time. The line follows the clip's time
+      const now = performance.now();
+      const real = Math.min(0.1, (now - rp.last) / 1000);
+      rp.last = now;
+      rp.k = rp.on ? Math.min(1, rp.k + real / 0.25) : Math.max(0, rp.k - real / 0.2);
+      if (rp.on) rp.t += d;
+      this.post.replay(rp.k * rp.k * (3 - 2 * rp.k), rp.t / rp.dur, rp.top);
+    }
     this.fx.update(d);
     this.boop.update();
     // The soft shade under Boop, on what is under him

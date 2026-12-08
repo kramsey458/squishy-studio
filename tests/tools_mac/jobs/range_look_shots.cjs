@@ -2154,6 +2154,108 @@ async function restfind(port, report) {
   }
 }
 
+/**
+ * hitlook: the real pieces of a broken barrier, the cracks of a near miss and the replay's frame, in
+ * real runs through the Room entry at both sizes. Each run: a picture at the break, one with the
+ * pieces in flight and one with the card. Two runs play the replay from the card's control and take
+ * two pictures of it. The recipes are the sim team's (tests/e2e/range_hit_shots.py).
+ * ``--only brick,jelly`` takes a part of the runs.
+ */
+const HIT_K1 = { helmet: 1, kneepads: 1, sling: 1, cannon: 2, chestpad: 1 };
+const HIT_K6 = { helmet: 2, kneepads: 2, sling: 1, cannon: 3, chestpad: 2 };
+const HIT_RUNS = [
+  { name: "card", level: 0, kit: {}, launcher: "sling", pull: 0.7, angle: 20 },
+  { name: "cardcrack", level: 0, kit: {}, launcher: "sling", pull: 0.52, angle: 20 },
+  { name: "glass", level: 1, kit: { helmet: 1 }, launcher: "sling", pull: 0.7, angle: 65 },
+  { name: "wood", level: 4, kit: { helmet: 2, kneepads: 1, sling: 1, cannon: 2, chestpad: 1 }, launcher: "cannon", pull: 0.8, angle: -6 },
+  { name: "brick", level: 3, kit: HIT_K1, launcher: "cannon", pull: 0.85, angle: 12, replay: true },
+  { name: "crack", level: 3, kit: HIT_K1, launcher: "cannon", pull: 0.6, angle: 12 },
+  { name: "jelly", level: 5, material: 0, kit: HIT_K6, launcher: "cannon", pull: 1.0, angle: 5, replay: true },
+  { name: "s6", level: 5, kit: HIT_K6, launcher: "cannon", pull: 0.85, angle: 5 },
+];
+const HIT_STATE = `() => { const s = window.__squishyRange.getState(); const k = window.__squishyLook.stats().hurt; const c = document.querySelector('#range-card');
+  return { phase: s.phase, slabs: s.slabs, hit: Boolean(s.slabHitBoop), cracks: Boolean(s.cracks), replay: Boolean(s.replay && s.replay.active), frame: document.body.classList.contains('rg-replay'),
+    card: Boolean(c && !c.hidden), line: c ? c.querySelector('.rg-line').textContent : '', smears: k.smears, pool: k.pool }; }`;
+
+async function hitlook(port, report) {
+  const browser = await launchBrowser(false);
+  const out = (report.hitlook = {});
+  const only = arg("--only", "");
+  const allErrors = [];
+  try {
+    const ctx = await browser.newContext({ viewport: { width: UI_SIZES[0][0], height: UI_SIZES[0][1] }, deviceScaleFactor: 1 });
+    const page = await ctx.newPage();
+    page.on("console", (m) => m.type() === "error" && allErrors.push(m.text()));
+    page.on("pageerror", (e) => allErrors.push(String(e)));
+    await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded" });
+    await waitFor(page, "() => window.__squishy && window.__squishy.connectionState === 'ready'", 30000);
+    await waitFor(page, "() => window.__squishyRange && document.getElementById('btn-range')", 10000);
+    report.renderer = await page.evaluate(() => window.__squishy.renderer);
+    await sleep(1200);
+    await page.click("#btn-range"); // the Room entry
+    await waitFor(page, "() => window.__squishyRange.getState().on", 8000);
+    const state = () => page.evaluate(`(${HIT_STATE})()`);
+    for (const [w, h] of UI_SIZES) {
+      await page.setViewportSize({ width: w, height: h });
+      await sleep(700);
+      for (const run of HIT_RUNS) {
+        if (only && !only.split(",").includes(run.name)) continue;
+        const name = `hit_${run.name}_${w}`;
+        const row = (out[name] = {});
+        try {
+          await send(page, { cmd: "set_preset", preset: run.material ?? 1 });
+          await stage(page, run.level, { glide: 0, ...run.kit }, run.launcher);
+          await page.evaluate(([p, a]) => window.__squishyRange.launch(p, a), [run.pull, run.angle]);
+          const t0 = Date.now();
+          let st = await state();
+          while (Date.now() - t0 < 9000 && !st.slabs && !st.cracks && !(st.phase === "tally" && st.card)) {
+            await sleep(25);
+            st = await state();
+          }
+          row.firstMs = Date.now() - t0;
+          await sleep(90);
+          await shot(page, `${name}_a`);
+          await sleep(380);
+          await shot(page, `${name}_b`);
+          let most = st.slabs || 0;
+          let hit = st.hit;
+          while (Date.now() - t0 < 14000) {
+            st = await state();
+            most = Math.max(most, st.slabs || 0);
+            hit = hit || st.hit;
+            if (st.phase === "tally" && st.card) break;
+            await sleep(60);
+          }
+          await sleep(1500);
+          await shot(page, `${name}_card`);
+          st = await state();
+          Object.assign(row, { slabs: most, hitBoop: hit, cracks: st.cracks, card: st.card, line: st.line, smears: st.smears, endMs: Date.now() - t0 - 1500 });
+          if (run.replay) {
+            await page.click("#btn-range-replay");
+            await sleep(900);
+            await shot(page, `${name}_v1`);
+            const mid = await state();
+            await sleep(1700);
+            await shot(page, `${name}_v2`);
+            await page.waitForFunction(`(${HIT_STATE})().replay === false`, null, { timeout: 8000, polling: 50 });
+            await sleep(500);
+            const end = await state();
+            Object.assign(row, { replayOn: mid.replay, replayFrame: mid.frame, replayCardAway: !mid.card, cardBack: end.card, frameOff: !end.frame, smearsBack: end.smears });
+          }
+        } catch (e) {
+          row.failed = String(e).slice(0, 300);
+        }
+        await page.keyboard.press("KeyR");
+        await sleep(800);
+      }
+    }
+    await ctx.close();
+    report.errors = allErrors;
+  } finally {
+    await browser.close();
+  }
+}
+
 async function main() {
   const { proc, port } = await startServer();
   const report = { tag: TAG, size: `${W}x${H}` };
@@ -2170,6 +2272,7 @@ async function main() {
     if (MODE === "limbcheck") await limbcheck(port, report);
     if (MODE === "uilook") await uilook(port, report);
     if (MODE === "restfind") await restfind(port, report);
+    if (MODE === "hitlook") await hitlook(port, report);
   } finally {
     proc.kill("SIGTERM");
     fs.writeFileSync(path.join(OUT_DIR, `${TAG ? TAG + "_" : ""}look_${MODE}.json`), JSON.stringify(report, null, 1));

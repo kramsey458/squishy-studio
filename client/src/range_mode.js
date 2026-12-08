@@ -421,6 +421,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     stageBox,
     log: sideLog.el,
     pill,
+    replay: () => startReplay(),
   });
   let pillPending = false;
   function landPay(big) {
@@ -966,10 +967,14 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     }
     if (s.phase !== "flight" && s.hold) s.hold = false;
     // A barrier breaks once, from the SCENE or the hit event, whichever comes first
-    for (const it of view.setGoals(stageBest(), s.broken, s.met, s.vel)) sound.breakBarrier(it.mat);
-    view.setDamage(s.damage);
+    // Not in a replay: the clip sets the barriers then (the live state broke a barrier again, before its hit)
+    if (!replay.active) {
+      for (const it of view.setGoals(stageBest(), s.broken, s.met, s.vel)) sound.breakBarrier(it.mat);
+      view.setDamage(s.damage);
+    }
     if (s.phase === "tally" && prevPhase === "flight" && replay.recording) {
       replay.freeze();
+      view.look?.runEnd?.(); // the look's marks know where the clip ends
     }
     if (r.last_run && r.last_run.id !== s.lastRunId) {
       s.lastRunId = r.last_run.id;
@@ -1209,6 +1214,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     view.clearFx();
     view.look?.post?.clear?.();
     view.look?.hurt?.reset?.();
+    view.look?.replay?.(true, replay.durationS); // the replay's frame, and the marks go back
     const first = replay.clip[0];
     view.restoreBarriers(first.broken, first.met, first.damage);
     s.replaySample = null;
@@ -1220,6 +1226,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const saved = replay.stop();
     s.replaySample = null;
     view.look?.post?.clear?.();
+    view.look?.replay?.(false, 0);
     if (saved) {
       view.restoreBarriers(saved.broken, saved.met, saved.damage);
       if (restoreCard && s.on && s.phase === "tally" && s.lastRun) showCard(true);
