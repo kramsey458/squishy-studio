@@ -59,6 +59,8 @@ float lookWear(vec3 wp) {
 const PATCH_GLSL = `
 uniform vec3 uG2Shade; uniform vec3 uG2Base; uniform vec3 uG2Lit;
 uniform vec3 uSoilShade; uniform vec3 uSoilBase; uniform vec3 uSoilLit;
+uniform float uGroundSun;
+vec3 lookFillC; // the ground's own colour, kept for the shadow's fill
 float lookPatchAt(vec3 wp) {
   return lookNoise(vec3(wp.x * 0.11, 3.0, wp.z * 0.17)) * 0.6 + lookNoise(vec3(wp.x * 0.027, 7.0, wp.z * 0.045)) * 0.4;
 }
@@ -70,6 +72,30 @@ float lookDeep(vec3 wp) {
   // Two steps: the first metres behind the lane, then the field up to its far hedgerows
   float d = -wp.z - ${LANE_HALF_Z.toFixed(2)};
   return 0.42 * smoothstep(0.6, 9.0, d) + 0.58 * smoothstep(7.0, 46.0, d);
+}
+// The band of ground that the play view shows behind Boop (he is 0.4 m tall, and the first 20 m of
+// ground lie behind him at his height): 1 in the band, 0 behind it. The band is darker, quieter and
+// cooler than he is, so the eye finds him first.
+float lookNear(vec3 wp) {
+  return 1.0 - smoothstep(5.0, 22.0, -wp.z - ${LANE_HALF_Z.toFixed(2)});
+}
+// The first 10 m: in the launcher's view this ground is right behind Boop's own outline
+float lookNear2(vec3 wp) {
+  return 1.0 - smoothstep(6.0, 11.0, -wp.z - ${LANE_HALF_Z.toFixed(2)});
+}`;
+
+// How much sun a flat piece of ground gets with no shadow (the sun's power, its height and the wrap)
+const U_GROUND_SUN = { value: 0.5 };
+
+// A shadow on the ground keeps a share of the sun's level, in a tone between the sun and the sky:
+// a painter's half tone. Without it a large shadow (a tower's, a ceiling's) is a near-black hole
+// in the dark band behind the lane.
+const GROUND_FILL = 0.6;
+const FILL_GLSL = `{
+  vec3 lookFull = lookFillC * uLookSunCol * uGroundSun;
+  float lookLm = dot(lookFull, vec3(0.2126, 0.7152, 0.0722));
+  float lookSh = 1.0 - clamp(dot(reflectedLight.directDiffuse, vec3(0.2126, 0.7152, 0.0722)) / max(lookLm, 1e-5), 0.0, 1.0);
+  gl_FragColor.rgb += lookSh * lookLm * mix(uLookSunCol, uLookSkyCol, 0.3) * ${GROUND_FILL.toFixed(2)};
 }`;
 
 function patchUniforms() {
@@ -81,6 +107,7 @@ function patchUniforms() {
     uSoilBase: { value: new THREE.Color() },
     uSoilLit: { value: new THREE.Color() },
     uLand: U_LAND,
+    uGroundSun: U_GROUND_SUN,
   };
 }
 
@@ -196,14 +223,19 @@ function kitTones(look) {
   return {
     leaf: snow ? { shade: 0x2f4a54, base: 0x4f7470, lit: 0xdfe8ee } : { shade: mixHex(g.grass.shade, 0x1c3a2c, 0.45), base: mixHex(g.grass.base, 0x2f6a3a, 0.4), lit: g.grass.lit },
     bark: { shade: 0x3a2a22, base: 0x6b5140, lit: 0xa98a6c },
-    hedge: snow ? { shade: 0x2f4a54, base: 0x45666a, lit: 0xb9c6d0 } : { shade: mixHex(g.grass.shade, 0x16301f, 0.6), base: mixHex(g.grass.shade, 0x2f6a3a, 0.45), lit: mixHex(g.grass.base, g.grass.lit, 0.25) },
+    // The hedge stands right behind Boop's head: deep and quiet, never a bright band
+    hedge: snow ? { shade: 0x2f4a54, base: 0x45666a, lit: 0xb9c6d0 } : { shade: mixHex(g.grass.shade, 0x2a3632, 0.8), base: mixHex(g.grass.shade, 0x3c5048, 0.8), lit: mixHex(g.grass.base, 0x566c5e, 0.8) },
     wood: { shade: 0x5c4630, base: 0x94765a, lit: 0xcbb190 },
     wall: g.trim,
+    // A pile of the place's bricks behind the fence: the wall's hue, much quieter (the goal alone has a strong red)
+    pile: { shade: mixHex(g.trim.shade, 0x4a4038, 0.6), base: mixHex(g.trim.base, 0x7a6a5c, 0.62), lit: mixHex(g.trim.lit, 0xa89a88, 0.62) },
     roof: { shade: 0x2c3038, base: 0x4c525c, lit: 0x8c949c },
     stone: { shade: 0x77787c, base: 0xb3b0a8, lit: 0xe6e0d2 },
     pale: { shade: 0x9aa4b0, base: 0xe4e6e0, lit: 0xfffaf0 },
     straw: { shade: 0x8a7038, base: 0xd0b060, lit: 0xf2dc94 },
     rock: g.soil,
+    // A small rock near the lane has the ground's tone (the landmark alone has the strong red)
+    boulder: { shade: mixHex(g.soil.shade, g.grass.shade, 0.55), base: mixHex(g.soil.base, g.grass.base, 0.6), lit: mixHex(g.soil.lit, g.grass.lit, 0.6) },
   };
 }
 
@@ -288,20 +320,35 @@ const PROPS = {
   bale() {
     const g = new THREE.CylinderGeometry(0.62, 0.62, 1.2, 18);
     g.rotateX(Math.PI / 2);
-    return [{ geo: at(g, 0, 0.62, 0), tone: "straw" }];
+    return [{ geo: at(g, 0, 0.62, 0), tone: "straw", near: true }];
   },
   urn() {
-    return [{ geo: merge([at(new THREE.CylinderGeometry(0.45, 0.3, 0.8, 12), 0, 0.9, 0), block(0.8, 0.5, 0.8, 0, 0, 0, 0.04), at(blob(0.55, 1, 0.9, 1, 1), 0, 1.6, 0)]), tone: "stone" }];
+    return [{ geo: merge([at(new THREE.CylinderGeometry(0.45, 0.3, 0.8, 12), 0, 0.9, 0), block(0.8, 0.5, 0.8, 0, 0, 0, 0.04), at(blob(0.55, 1, 0.9, 1, 1), 0, 1.6, 0)]), tone: "stone", near: true }];
   },
   bollard() {
-    // A mooring bollard of pale granite on a plinth (a dark one read as a shape in the air: round 11)
-    return [{ geo: merge([block(1.0, 0.14, 1.0, 0, 0, 0, 0.03), at(new THREE.CylinderGeometry(0.24, 0.32, 0.8, 14), 0, 0.54, 0), at(new THREE.CylinderGeometry(0.38, 0.38, 0.16, 14), 0, 1.0, 0)]), tone: "stone" }];
+    // A mooring bollard of pale granite on a plinth (a dark one read as a shape in the air: round
+    // 11). It stands at the quay's rope, and it is no taller than the rope's posts (a row of big
+    // ones each 5 m held the eye: round 15).
+    return [{ geo: merge([block(0.7, 0.1, 0.7, 0, 0, 0, 0.03), at(new THREE.CylinderGeometry(0.17, 0.23, 0.56, 14), 0, 0.38, 0), at(new THREE.CylinderGeometry(0.27, 0.27, 0.12, 14), 0, 0.72, 0)]), tone: "stone", near: true }];
+  },
+  rope() {
+    // One bay of a quay's rail: a timber post and a rope that hangs to the next post
+    const parts = [block(0.14, 1.0, 0.14, 0, 0, 0, 0.03)];
+    const pt = (t) => [2.5 * t, 0.86 - 0.3 * (1 - (2 * t - 1) * (2 * t - 1))];
+    for (let i = 0; i < 6; i++) {
+      const [ax, ay] = pt(i / 6);
+      const [bx, by] = pt((i + 1) / 6);
+      const seg = new THREE.CylinderGeometry(0.022, 0.022, Math.hypot(bx - ax, by - ay) + 0.01, 6);
+      seg.rotateZ(Math.atan2(by - ay, bx - ax) - Math.PI / 2);
+      parts.push(at(seg, 0.5 * (ax + bx), 0.5 * (ay + by), 0.03));
+    }
+    return [{ geo: merge(parts), tone: "wood", bay: 2.5 }];
   },
   crate() {
-    return [{ geo: merge([block(1.1, 1.0, 1.1, 0, 0, 0, 0.03), block(0.9, 0.8, 0.9, 0.9, 0, 0.5, 0.03)]), tone: "wood" }];
+    return [{ geo: merge([block(1.1, 1.0, 1.1, 0, 0, 0, 0.03), block(0.9, 0.8, 0.9, 0.9, 0, 0.5, 0.03)]), tone: "wood", near: true }];
   },
   brickpile() {
-    return [{ geo: merge([block(1.6, 0.7, 1.0, 0, 0, 0, 0.03), block(1.0, 0.5, 0.9, 0.2, 0.7, 0, 0.03)]), tone: "wall" }];
+    return [{ geo: merge([block(1.6, 0.7, 1.0, 0, 0, 0, 0.03), block(1.0, 0.5, 0.9, 0.2, 0.7, 0, 0.03)]), tone: "pile", near: true }];
   },
   logpile() {
     const log = (x, y) => {
@@ -309,10 +356,10 @@ const PROPS = {
       g.rotateX(Math.PI / 2);
       return at(g, x, y, 0);
     };
-    return [{ geo: merge([log(-0.58, 0.28), log(0, 0.28), log(0.58, 0.28), log(-0.29, 0.78), log(0.29, 0.78)]), tone: "wood" }];
+    return [{ geo: merge([log(-0.58, 0.28), log(0, 0.28), log(0.58, 0.28), log(-0.29, 0.78), log(0.29, 0.78)]), tone: "wood", near: true }];
   },
   rock() {
-    return [{ geo: merge([at(blob(0.9, 1.3, 0.75, 1.0, 0), 0, 0.4, 0), at(blob(0.55, 1.2, 0.8, 1.0, 0), 1.0, 0.25, 0.3)]), tone: "rock" }];
+    return [{ geo: merge([at(blob(0.9, 1.3, 0.75, 1.0, 0), 0, 0.4, 0), at(blob(0.55, 1.2, 0.8, 1.0, 0), 1.0, 0.25, 0.3)]), tone: "boulder" }];
   },
   cactus() {
     return [{ geo: merge([block(0.34, 2.2, 0.34, 0, 0, 0, 0.16), block(0.24, 0.9, 0.24, 0.55, 0.9, 0, 0.11), block(0.6, 0.22, 0.22, 0.3, 0.9, 0, 0.1)]), tone: LEAF }];
@@ -397,7 +444,7 @@ export class LookWorld {
         extra: {
           uniforms: this.landU,
           pars: PATCH_GLSL,
-          lum: `float lookPa = lookPatchAt(vLookWp); float lookDp = lookDeep(vLookWp); lookL += (lookPa - 0.5) * 0.4 - 0.1 + 0.22 * lookDp;`,
+          lum: `float lookPa = lookPatchAt(vLookWp); float lookDp = lookDeep(vLookWp); float lookNb = lookNear(vLookWp); lookL += (lookPa - 0.5) * (0.4 - 0.2 * lookNb) - 0.1 - 0.2 * lookNb - 0.1 * lookNear2(vLookWp) + 0.22 * lookDp;`,
           color: `{
   float lookPb = smoothstep(0.5, 0.64, lookNoise(vec3(vLookWp.x * 0.021, 11.0, vLookWp.z * 0.05)));
   diffuseColor.rgb = mix(diffuseColor.rgb, lookRamp(uG2Shade, uG2Base, uG2Lit, lookL), lookPb * 0.85);
@@ -407,7 +454,11 @@ export class LookWorld {
   diffuseColor.rgb = mix(diffuseColor.rgb, lookRamp(uSoilShade, uSoilBase, uSoilLit, lookL + 0.12 + 0.1 * lookNoise(vLookWp * 5.0)), max(lookEdge, lookWr * 0.92));
   // Lighter and cooler with the distance
   diffuseColor.rgb = mix(diffuseColor.rgb, uLookHazeCol, 0.24 * lookDp);
+  // The band behind Boop: less colour and a cooler tone, so that he is the warm thing in front of it
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722))) * vec3(0.88, 0.98, 1.12), 0.4 * lookNb);
+  lookFillC = diffuseColor.rgb;
 }`,
+          final: FILL_GLSL,
           vertex: (vs) =>
             vs
               .replace("#include <common>", `#include <common>\n${LAND_GLSL}`)
@@ -542,7 +593,7 @@ vec3 objectNormal = normalize(vec3(lookH0 - lookLand(lookXz + vec2(1.0, 0.0)), 1
             uniforms: this.grassU,
             pars: `${PATCH_GLSL}\nvarying float vTip; varying float vRnd;`,
             // A blade has the land's own tone at its root (no dark gaps) and a lighter tip
-            lum: `float lookPa = lookPatchAt(vLookWp); float lookDp = lookDeep(vLookWp); lookL = 0.39 + 0.22 * lookDp + 0.2 * vTip * vTip + (lookPa - 0.5) * 0.4 + (vRnd - 0.5) * 0.06;`,
+            lum: `float lookPa = lookPatchAt(vLookWp); float lookDp = lookDeep(vLookWp); float lookNb = lookNear(vLookWp); lookL = 0.39 - 0.2 * lookNb - 0.1 * lookNear2(vLookWp) + 0.22 * lookDp + (0.2 - 0.1 * lookNb) * vTip * vTip + (lookPa - 0.5) * (0.4 - 0.2 * lookNb) + (vRnd - 0.5) * 0.06;`,
             color: `{
   float lookPb = smoothstep(0.5, 0.64, lookNoise(vec3(vLookWp.x * 0.021, 11.0, vLookWp.z * 0.05)));
   diffuseColor.rgb = mix(diffuseColor.rgb, lookRamp(uG2Shade, uG2Base, uG2Lit, lookL), lookPb * 0.85);
@@ -550,7 +601,11 @@ vec3 objectNormal = normalize(vec3(lookH0 - lookLand(lookXz + vec2(1.0, 0.0)), 1
   float lookWr = lookWear(vLookWp);
   diffuseColor.rgb = mix(diffuseColor.rgb, lookRamp(uSoilShade, uSoilBase, uSoilLit, lookL + 0.24), lookWr * 0.85);
   diffuseColor.rgb = mix(diffuseColor.rgb, uLookHazeCol, 0.24 * lookDp);
+  // The band behind Boop: less colour and a cooler tone, so that he is the warm thing in front of it
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722))) * vec3(0.88, 0.98, 1.12), 0.4 * lookNb);
+  lookFillC = diffuseColor.rgb;
 }`,
+          final: FILL_GLSL,
             vertex: (vs) =>
               vs
                 .replace(
@@ -661,7 +716,8 @@ ${WEAR_GLSL}`
       polygonOffsetFactor: -6,
       polygonOffsetUnits: -6,
       uniforms: {
-        uTint: { value: new THREE.Color(look.grade.shadowTint) },
+        // The ground's own shade, deeper (the grade's blue tint was a purple line on warm ground)
+        uTint: { value: new THREE.Color(look.ground.grass.shade).multiplyScalar(0.42) },
         uLookHazeK: LOOK_U.uLookHazeK,
         uLookHazeMax: LOOK_U.uLookHazeMax,
         uLookHazeStart: LOOK_U.uLookHazeStart,
@@ -783,13 +839,18 @@ void main() {
           }
         });
       } else {
+        // A pile that people made (logs, bricks, crates, bales, an urn) stands at the shoulder's run,
+        // with its base at the fence's base: in the open field it read as a piece in the air
+        // over the lane (a stack of logs under the platform of stage 5). Rocks and plants stand
+        // about in the field, behind the band that lies behind Boop.
+        const near = Boolean(parts[0].near);
         add(parts, 80, (out, x0, x1) => {
           const period = 11;
           for (let k = Math.floor(x0 / period); k <= Math.ceil(x1 / period); k++) {
             if (hash(k, 91 + pi) > 0.42) continue;
             const x = k * period + (hash(k, 92 + pi) - 0.5) * period;
-            const z = -11 - hash(k, 93 + pi) * 24;
-            out.push([x, z, 0.85 + 0.4 * hash(k, 94 + pi), hash(k, 95 + pi) * 6.28, 1]);
+            const z = near ? -9.7 - hash(k, 93 + pi) * 1.2 : -16 - hash(k, 93 + pi) * 22;
+            out.push([x, z, near ? 0.9 + 0.2 * hash(k, 94 + pi) : 0.85 + 0.4 * hash(k, 94 + pi), near ? (hash(k, 95 + pi) - 0.5) * 0.5 : hash(k, 95 + pi) * 6.28, 1]);
           }
         });
       }
@@ -871,10 +932,14 @@ void main() {
     setPatch(this.landU, look.ground);
     setTones(this.grassMat, look.ground.grass);
     setPatch(this.grassU, look.ground);
+    U_GROUND_SUN.value = (look.sun.power * (Math.sin((look.sun.el * Math.PI) / 180) + LOOK_U.uLookWrap.value)) / (1 + LOOK_U.uLookWrap.value) / Math.PI;
     setTones(this.laneMat, look.ground.lane);
     setTones(this.kerbMat, look.ground.trim);
     this._buildKit(look);
     if (this.landmarkX != null) this.setLandmarkAt(this.landmarkX);
+    // Snow has no blades: in its blue shade tone they read as blue streaks (the alpine stage)
+    this._bare = look.ground.cover === false;
+    if (this.grass) this.grass.visible = this._cover !== false && !this._bare;
   }
 
   /** The quality's share of the ground cover and of the set pieces. */
@@ -882,7 +947,8 @@ void main() {
     this.flats.setDetail(treeCell);
     // No cover at all on the level of a CPU renderer: the worn earth and the land stay
     if (grassCount > 0 && grassCount !== this.grassCount) this._buildGrass(grassCount);
-    this.grass.visible = grassCount > 0;
+    this._cover = grassCount > 0;
+    this.grass.visible = this._cover && !this._bare;
     if (density !== this.density) {
       this.density = density;
       this._scatterKey = "";

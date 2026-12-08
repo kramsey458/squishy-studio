@@ -7,6 +7,7 @@
  */
 
 import * as THREE from "../../vendor/three/three.module.min.js";
+import { LOOK_U } from "./materials.js";
 
 export const SKY_GLSL = `
 uniform vec3 uZenith;
@@ -47,6 +48,7 @@ export class LookSky {
       uSunCol: { value: new THREE.Color() },
       uSunDir: { value: new THREE.Vector3(0, 1, 0) },
       uHaze: { value: new THREE.Color() },
+      uLookQuiet: LOOK_U.uLookQuiet,
     };
     this.mesh = new THREE.Mesh(
       new THREE.SphereGeometry(40, 48, 24),
@@ -57,13 +59,15 @@ export class LookSky {
         fog: false,
         uniforms: this.uniforms,
         vertexShader: `varying vec3 vDir; void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-        fragmentShader: `varying vec3 vDir; uniform vec3 uSunDir; uniform vec3 uHaze;
+        fragmentShader: `varying vec3 vDir; uniform vec3 uSunDir; uniform vec3 uHaze; uniform float uLookQuiet;
 ${SKY_GLSL}
 void main() {
   vec3 d = normalize(vDir);
   vec3 c = lookSky(d.y, dot(normalize(d.xz + 1e-5), normalize(uSunDir.xz + 1e-5)));
   // Under the horizon: the haze's colour (the land's far edge fades into it)
   c = mix(c, uHaze, smoothstep(0.004, -0.01, d.y));
+  // The sky is the far world's last layer: it gives up the same share of its colour
+  c = mix(c, vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), uLookQuiet);
   gl_FragColor = vec4(c, 1.0);
 }`,
       })
