@@ -1539,3 +1539,382 @@ a server test holds the numbers.
   build, and guarded). The web preview (Pyodide) was not run here: it
   loads its packages from the network. No person has played the new aim
   yet.
+
+## 19. The seat fault on the web preview, and the aim's arrow (2026-12-07)
+
+The owner played web-preview-49373d51f9ee (the Range files of dcab4fe). His
+screenshot: Boop stood on the floor beside the sling while the aim's dots
+showed, and the pouch did not move. His words: "MAKE THE SLINGSHOT ACTUALLY
+TAKE BOOP SLING HIM BACK AND LAUNCH IT AND MAKE THE ARROW SHOW THE
+ANGLE/VECTOR/DIRECTION. LIKE I WANT TO SEE BOOP MOVE IN THE SLING WHILE IM
+ADJUSTING". Section 18.1 did not reproduce this fault and guessed at the
+preview's slower solver. That guess was wrong.
+
+### 19.1 The reproduction and the true cause
+
+- The owner's own build (the published files of that build), served
+  locally, in a headed Chrome on a real NVIDIA GPU (ANGLE, Direct3D 11),
+  entered as a player: the Room, Rubber, the Range, stage
+  1, a real pointer drag. Boop stood at his standing place, 0.8 m left of
+  the sling, at rest and at a light, a middle and a full drag. The pouch
+  and the bands stayed at rest. The dots showed. This is the owner's
+  screenshot.
+- The cause: the web preview runs the server in the page's worker
+  (server/web_entry.py). `connect()` sends the `HELLO` before
+  `initialize()` loads Boop, so `HELLO.range.parts.surf_part` was `""`
+  (measured: length 0 on the preview, 1528 on the Python server). The
+  page's view drew the seat only when the part map was present
+  (`has = pos && surf.length > 0 && ...`). So the seat beat waited for
+  ever: no transform on Boop's body, no pouch, no bands. The aim still
+  showed.
+- Why each proof missed it: the Python server loads Boop before a page
+  connects. Proof 2 reads the page's own state (in a headless browser on
+  the CPU), not the pixels. The `--loading-ms` option of the server does not
+  reproduce it either: the load comes before that delay.
+
+### 19.2 The repair
+
+- The server: `RangeWorld.hello` records when it sent an empty part map.
+  From then on, each `SCENE.range` carries `surf_part` once Boop is loaded
+  (`RangeWorld.scene`, `RangeWorld.surf_part_text`, and
+  `ToyBackend.range_scene` binds the asset). docs/PROTOCOL.md 10.1 and
+  10.2. Test: `test_range_parts_reach_a_client_that_connected_while_loading`.
+  The physics is not changed (the physics session's mech-1a work in
+  range_world.py is not touched).
+- The page: the seat needs only Boop's body in the snapshot. The gear and
+  the warmth use the part map, from the `HELLO` or from the `SCENE`
+  (`setSurfParts`). Boop sits in the pouch or the trough from the first
+  frame of a stage and of each Again: the stand beside the launcher and the
+  hop are gone (`startHop`, `standStill`, `hurryHop`, `hopAt` removed).
+- The bands: each strap is drawn from its fork tip to its end of the pouch,
+  0.04 m thick, and from 80 percent of a full pull it warms to red (15
+  percent at most) and thins to 75 percent.
+- The aim's arrow (`aimArrow`, `arrowShape` in range_logic.js): one solid
+  white arrow with a dark rim and a head, from 0.3 m off Boop along the true
+  path, 0.5 m long at the shortest pull and 2.4 m at a full pull. It bends
+  where the path bends and ends at the floor. When the path is too short (a
+  low shot into the floor), the arrow is straight along the aim at its full
+  length. At a pull of 0.6 or more its first direction is within 4 deg of
+  the true path (test_range_logic.mjs, on the recorded paths). The ghost of
+  the last pull hides while a drag is live.
+
+### 19.3 The seat proof (tests/e2e/range_seat_proof.py)
+
+- It reads the drawn pixels on the real GPU, through the Room entry, for
+  each of the four materials, on a fresh web preview build (RANGE.md 9).
+  Boop's pixels: a picture with him, one with his meshes on a render layer
+  that the camera does not draw, and a change of hue between them (his cast
+  shadow does not count).
+- The negative control: the same preview build with the fault put back
+  (the seat gated on the part map, the `SCENE`'s part map ignored), Rubber:
+  FAIL. Boop was found standing at x 155 px with the pouch at x 384 px, and
+  he did not move with the drag (errors 38, 76 and 127 px).
+- One run lost its drag: the page's aim went to a pull of 1 at 0 deg with no
+  move from the proof. A headed window takes the system mouse, so a mouse
+  move on this computer reached the page. The proof now opens its window
+  off every screen (with Chrome's throttle of hidden windows off), and it
+  checks that the page's aim is the drag that it made.
+- The repaired build (web-preview-1de302c6433e), 1920x1080: PASS for each
+  material. The sling: Boop on the pouch at rest; he moves back with the
+  pointer within 1.2 to 5.0 px (tolerance 25 px) at a light, a middle and a
+  full drag; the bands run from the fork tips (gap 0 to 1 px) and stretch by
+  45, 100 and 158 px. The cannon: within 1.6 to 12.3 px (tolerance 19 px):
+  his centre moves about 12 percent more than the plate (he squashes
+  against it); the plate moves exactly 1 to 1. After the release his drawn
+  body is not behind the full draw. A run on the Python server with Rubber
+  passes too.
+- Not proved: a Mac (Metal) and other GPUs. The preview loads Pyodide from
+  its pinned CDN, as the published page does.
+
+## 20. The stage 1 door: "impossible to break" (2026-12-07)
+
+The owner on the live build (the Range files of dcab4fe): "its impossible to
+break the cardboard door on stage 1 now".
+
+### 20.1 The physics did not change
+
+The stage 1 grid by command (the server's launch command, no page): 15 pulls
+from 0.30 to 1.00 and 12 angles (0 to 45 deg in steps of 5, then 60 and 85),
+180 launches for each material. 9d8e1eb (part A) and dcab4fe (the owner's
+build) give the same result for each launch. 3b8d064 (the MVP candidate)
+is within 0.05 of a pull of them. Each material clears:
+
+| Material | Clears (of 180) | Band at 20 deg (the test angle) | Band at 0 deg |
+|---|---|---|---|
+| Jelly | 44 | 0.50 to 0.75 | 0.65 to 0.75 |
+| Gummy | 49 | 0.55 to 0.85 | 0.70 to 0.85 |
+| Rubber | 63 | 0.55 to 0.95 | 0.60 to 0.95 |
+| Dough | 34 | 0.60 to 0.90 | none (from 10 deg: 0.75 to 0.90) |
+
+### 20.2 The cause: the length of the drag
+
+- dcab4fe made the pouch follow the pointer 1 to 1. So a full pull was a
+  drag of the launcher's stroke on the screen: 130 px at 1920 wide. At part
+  A a full pull was a drag of 0.22 of the page's width: 422 px.
+- Real drags on dcab4fe's files: a headed Chrome on the real GPU, 1920x1080,
+  the Room entry, each material, 8 directions and 6 lengths (39, 65, 84, 104,
+  130 and 260 px). Clears: Jelly 6 of 48, Gummy 10, Rubber 6, Dough 2. Only
+  84 px (a pull of 0.67) and 104 px (0.82, Gummy only) along a line, and
+  65 px at 45 deg (0.51) cleared. Each drag of 130 px or more knocked Boop
+  out. The band that clears was about 20 px wide on the screen, and it
+  ended where a drag at part A only started to build power. A player who
+  drags as far as before always overshoots.
+
+### 20.3 The remedy (cde1c19)
+
+- A full pull is a drag of 16 percent of the page's width (`AIM.fullDragFrac`,
+  `dragFullM`), or of the launcher's stroke on the screen when that is
+  longer: 307 px at 1920 wide, 240 px at 1500. The pouch and the plate move
+  with the pointer along the drag and travel their whole stroke at a full
+  pull.
+- On the screen, the stage 1 bands at 20 deg are then 77 px (Jelly), 92 px
+  (Gummy), 123 px (Rubber) and 92 px (Dough) at 1920 wide, and 60, 72, 96
+  and 72 px at 1500. The narrowest band (Jelly at 0 deg, 0.10 of a pull) is
+  31 px at 1920.
+- Why 0.16 and not part A's 0.22: the launcher must sit one full drag from
+  the page's left edge, so that a full drag straight back stays on the page
+  (section 21.1). At 0.22 the 10 m view shows only 7.8 m ahead of the
+  launcher, and the stage 1 door (8 m out) does not show. 0.16 meets both.
+- The drag proof (`tests/e2e/range_drag_proof.py`) plays proof 1 by real
+  drags (RANGE.md 9).
+- **Not proved:** the drag proof did not run. The owner plays a game on
+  this PC, and the orchestrator holds every browser and every proof here
+  until "game over". So the clear by real drags on the remedy (1920x1080 and
+  1500x1190), the real-drag comparison on 9d8e1eb and 3b8d064, and the reach
+  measure are open.
+
+## 21. The camera: a wider view, smooth by design, and a planning view (2026-12-07)
+
+The owner: "camera needs zooming out". The orchestrator's job: y shakes
+smooth by design (60, 30, 16 and 10 frames a second, with stalls and at
+half pace), a wider default view by measure, a planning view, and the
+comfort rules.
+
+### 21.1 The wider view
+
+- `VIEW_M` is 10 x 5.625 m (it was 6.8 x 3.825 m). Boop stands about 75 px
+  tall at 1920x1080, 58 px at 1500 wide and 50 px at 720p (it was 110 px at
+  1080p).
+- The measure: the goals of stages 1 and 2 are 8 m out. The launcher sits at
+  16 percent of the width (1.6 m from the left edge), which is the drag of a
+  full pull. So a full drag straight back ends at the page's left edge, and
+  the door shows 0.28 m inside the right edge. A first try at 14 percent
+  (1.4 m) put the launcher at 269 px at 1920 wide: on a window at the
+  screen's edge a drag back stopped at a pull of 0.88 (0.93 at the test
+  angle of 20 deg), so a full pull was out of reach. A test holds the rule
+  now (`LAUNCHER_FRAC >= AIM.fullDragFrac`).
+- Proof 2's size checks are shares of Boop's standing height at the play
+  view's scale, from the window's width: 0.9 of it or more in flight, 0.95 to
+  1.16 of it standing. These are the old 66 px and 70 to 85 px at 720p with
+  the 6.8 m view.
+
+### 21.2 Why the view shook at a low frame rate
+
+- The page took Boop's speed for the camera from his drawn place, frame to
+  frame. A page draws the snapshots as they come, so a late tick holds his
+  drawn place for a frame or two, and then it jumps. That speed falls to
+  zero and spikes. The height's look-ahead turns with it, and the view turns
+  (section 17.7 recorded the limit for a server behind real time).
+- A replay with the page's timing, through the page's own camera code:
+  each recorded tick has a wall time (a fixed-rate loop: a slow tick delays
+  it, and the late ticks then run back to back). The page draws at 60, 30,
+  16 or 10 frames a second (each frame 0.8 to 1.2 of the mean). Under 55
+  frames a second its main thread is busy for 85 percent of a frame, and a
+  snapshot that arrives then waits. A frame draws Boop between its last two
+  snapshots, and one with a contact at once (client/src/state.js). 13 cases:
+  the four rates; a slow tick of 60 ms at each contact (16 and 30 fps);
+  slow ticks of 35 to 105 ms every 12 to 42 ticks (10, 16 and 30 fps); and
+  a server at half pace (the four rates). 18 recorded flights (walls,
+  rebounds, knock-outs; `tests/server/record_range_flights.py`).
+- With his speed from his drawn place, the replay shakes in 5 of the 13
+  cases, and his centre leaves the frame in 3 of them (by up to 0.43 m).
+
+### 21.3 The repair: smooth by design
+
+- **BoopTrack** (range_logic.js): his place for the camera is his drawn
+  place. His speed comes from the snapshots' own sim times, each snapshot
+  once (a hook on `state.applySnapshot` in every phase), at the server's
+  pace. In a stall his forward speed fades, so the scroll comes to rest with
+  his drawn place. In the air his height's speed goes on with g. At half pace
+  he shows at half speed and falls at g/4 on the screen (`gScreen`).
+- **The pace** is sim time over wall time across the last 1 s of snapshots.
+  The first version smoothed each step's rate: a 100 ms stall then read as
+  a pace of 0.82 for about a second (the view 8 percent slow, his fall 17
+  percent slow), because the burst of late ticks after it counted for
+  little. The window has the pace back within two frames after the burst.
+  When the stall leaves the window, the pace reads high for a frame or two
+  (10.65 m/s for 10 m/s with a 0.5 s window, under 10.5 m/s with 1 s).
+- **The dead band on the height** (`FOLLOW.deadM` 0.15 m, `turnHoldS`
+  0.5 s): the height's target moves only where his predicted place pushes
+  past the band, one way at a time. It turns back only after a whole band
+  (0.3 m) and not within 0.5 s of its last turn. The proof's shake is two
+  turns within 0.4 s, so the height's target cannot make one. Only the edge
+  guard (Boop near an edge of the frame) can turn the view sooner.
+- `groundUnder`: he is in the air only over the floor or the top of a solid
+  piece under him (the launch ledge, a shelf), not over a piece beside him.
+- Results: the replay through the repaired path has no shake in x or y in
+  all 13 cases, at 1280x720, 1920x1080, 1500x1190 and 2000x994, three seeds
+  each. The acceleration stays under 600 m/s^2, and Boop's centre is 0.34 m
+  or more inside the frame. This replay is a kept test now
+  (`tests/e2e/test_range_logic.mjs`, "real flights at a page's frame
+  rates", with a floor of 0.25 m). It replaces the test at 12 and 25 frames
+  a second, which used a perfect feed and the 6.8 m view.
+- With BoopTrack, the replay passes also with the dead band off: the true
+  cause was the speed. The dead band stays as the guard by construction.
+- Unit tests: a late tick is no spike of his speed, half pace, a jump (the
+  discontinuity flag, a speed over 150 m/s) is no speed, `groundUnder`, and
+  the dead band: a free target that swings past the whole band six times a
+  second turns the held target no sooner than 0.5 s after its last turn
+  (with the band off: 18 turns in 3 s, and the test fails).
+
+### 21.4 The planning view
+
+- Before a launch, the player looks over the stage. A drag in open space
+  pans, and the stage stays under the pointer. The wheel zooms round the
+  pointer, from the play view out to the whole stage. A/D, W/S or the arrows
+  pan. Space or "Back to Boop" (in the top band, shown only while the view
+  is away) brings the view back, and so does the first press on Boop or the
+  launcher. `PlanView` in range_logic.js, wired in range_mode.js.
+- Comfort: only the player moves it. The wheel, the keys and the way back
+  ease with a critically damped spring (95 percent in 0.4 s, no overshoot);
+  a drag follows the pointer exactly. It never rolls, never goes under the
+  floor frame, and shows at most 0.5 m past the stage's ends and top. A
+  launch before the view is back cuts to the play view under the 0.12 s
+  fade (never a fast scroll back). The flight camera is unchanged.
+- **Decision: "a drag in open space aims" goes.** One gesture has one
+  meaning (the owner's rule: every control plain with no guess, fewer modes
+  over more hints), and a pan needs a free drag. A press aims when it lands
+  within 0.7 m of Boop's centre or of the launcher's seat: 134 px at 1920
+  wide, 1.8 times his height, and never under 56 px when zoomed out. The
+  cursor shows it: a hand over Boop and the launcher, the four arrows in
+  open space. The proofs already press on Boop (proof 2) or on the
+  launcher's seat (the seat and drag proofs), so they need no change.
+- Tests: it starts at the play view and moves only by input; the wheel
+  keeps the point under the pointer and has no overshoot; the zoom limits;
+  a drag pans 1 to 1 and stops at the floor frame and the stage's ends;
+  keys and the way back go one way each; a press on Boop aims and one in
+  open space pans; a new window size keeps a view that is away.
+
+### 21.5 Changed, by file
+
+- client/src/range_logic.js: `TRACK` (the windowed pace), `BoopTrack`,
+  `groundUnder`, the dead band in `ScrollTarget.update`, `LAUNCHER_FRAC`
+  0.16, the 10 m default, `PLAN`, `PlanView`, `pressAims`, `frameAt`.
+- client/src/range_mode.js: the BoopTrack hook and `updateCamera`; the
+  planning view (the press, the pan, the wheel, the keys, the button, the
+  cursor, a launch from a moved view); the hooks give `plan`.
+- server/range_levels.py: `VIEW_M`. docs/PROTOCOL.md: `view_m`.
+- tests/e2e/test_range_logic.mjs, tests/e2e/range_page_proof.py (the size
+  checks), tests/e2e/fixtures/range_flights.json (18 flights),
+  tests/server/record_range_flights.py.
+
+### 21.6 Not proved
+
+- No browser ran for this section: the owner plays a game on this PC, and
+  the orchestrator holds every browser, proof and timing measure here.
+  Open: proof 2 at 1280x720 and 1920x1080, three runs in a row under load;
+  real-GPU screenshots of the wide view and of the planning view; the feel
+  of the pan, the zoom and the press area by hand.
+- The replay is a model of the page's timing, not a measure of a page.
+
+## 22. The owed proofs on the Mac lab's M6 (2026-12-07)
+
+The owner plays on the PC, so the orchestrator moved every browser proof to
+the Mac lab (scripts/mac_job.py). All numbers in this section are from the
+M6: macOS 27.2.1 arm64, Chromium headless on Metal ("ANGLE Metal Renderer:
+Apple M6"), the code of 8bb0dc5 and later.
+
+### 22.1 The Python proofs on a Mac
+
+The Macs have Playwright for Node only, and no Pillow. The stand-in in
+tests/tools_mac/pwbridge gives the Python proofs `playwright.sync_api` and
+`PIL.Image`: a Node process (pw_bridge.cjs) does each call, one JSON line a
+call. The bridge also decodes the screenshot's pixels, so a proof reads them
+with no PNG decode in Python. tests/tools_mac/jobs/range_owed.py runs the
+steps in one job. Its self-test passed on the M6: calls, page events, mouse,
+wheel and keys, a timeout, and the decode (equal to a decode in Python).
+pytest is copied into tests/tools_mac/_vendor for a job (not committed).
+
+### 22.2 Results of job rng-owed-1
+
+- Drag proof, stage 1 (`range_drag_proof.py --stages 1`), each material,
+  1920x1080 and 1500x1190: PASS. Each drag now records where it ends, and a
+  stage passes only when a drag that clears ends inside the page. Clear
+  pulls (the same at both sizes):
+
+  | Material | Clear pulls | Window at 1920 (full drag 307 px) | At 1500 (240 px) |
+  |---|---|---|---|
+  | jelly | 0.50 to 0.75 | 92 px | 72 px |
+  | gummy | 0.55 to 0.85 | 108 px | 84 px |
+  | rubber | 0.55 to 0.80 | 92 px | 72 px |
+  | dough | 0.60 to 0.90 | 108 px | 84 px |
+
+  All the clear drags end inside the page. At 1080p a pull of 0.95 (dough,
+  a knock-out) ends 1 px below the page: the drag starts at y 981 of 1080,
+  and at the test angle of 20 degrees a full drag goes 105 px down (it
+  would end 6 px below the page; 3 px below at 1500x1190). LAUNCHER_FRAC
+  makes the full drag fit across, not down. Open: a full pull at 20 degrees
+  and more needs the pointer at the page's bottom edge.
+- Proof 2 with the camera check, 1280x720 and 1920x1080, three runs in a
+  row: PASS 3 of 3 at both sizes. Page 60 fps in flight (the minimum) and
+  at the launcher; the stand-in's snapshots 59.6 to 60.2 a second; camera:
+  one FOV, no roll, no zoom, 0 shakes in about 1,290 samples a size; Boop
+  50 px standing at 720p, 75 px at 1080p.
+- Logic tests (node tests/e2e/test_range_logic.mjs): 49 of 49 pass.
+- Range server tests (test_range.py, test_web_entry.py): 38 pass, 2 fail.
+  - `test_build_preview_bundle`: the job did not push NOTICE (a fault of
+    the push, not of the code). Job 2 pushes it.
+  - `test_far_from_the_origin_boop_rests_like_at_home`: the largest speed
+    after 90 steps at 1,500 m from the origin is 0.053 m/s on the M6
+    (limit 0.05). On the PC the same check gives 0.042 m/s, and 0.003 m/s
+    at the origin. The margin depends on the machine (float rounding far
+    from the origin). The Range branch changes no physics (its
+    range_world.py change is the seat's part map only). Not repaired here:
+    the physics session owns server/range_world.py.
+- Seat proof (server target): jelly PASS (sling and cannon, rest and the
+  light, middle and full drags). The other three materials did not start:
+  the Python server keeps the Range on between page loads, so the Room's
+  material bar was hidden. The repair (0e9f381): each material starts in
+  the Room on stage 1 with the sling.
+- View shots: a fault in the new script (it read a screen point as a list).
+  Repaired in 638e2d1.
+
+### 22.3 The cause of Boop outside the pouch (the owner's page)
+
+The web preview's worker sends HELLO before it loads Boop, so
+`HELLO.range.parts.surf_part` was empty. The page drew the seat only when it
+had the part map, so the seat never came: Boop stood at his standing place
+0.8 m left of the sling, with no pouch move and no bands, and the aim dots
+still showed. No proof saw it, because the Python server loads Boop before a
+page connects. The repair is b2709e5 (section 19.1): SCENE.range carries
+`surf_part`, and the seat needs only the body.
+
+### 22.4 Results of job rng-owed-2
+
+- View shots (`range_view_shots.py`, 1920x1080, entered through the Room
+  with rubber; the Room's bar showed rubber chosen): PASS. A drag in open
+  space panned the view 4.0 m and did not aim; "Back to Boop" showed only
+  while the view was away; three wheel notches made the view 15.4 m wide
+  (the stage's limit); Space brought the view back to the launcher view
+  (the same frame to 0.0001 m).
+- Seat proof on the web preview (the owner's page), each material: PASS.
+  HELLO came with no part map (`hello_surf_part` 0), as on the owner's
+  page, and the seat came from SCENE: this is the fault of 22.3, now
+  repaired on a real GPU. Sling and cannon, at rest and at the light,
+  middle and full drags: Boop's drawn place within 0.6 to 10.0 px of the
+  logic's place, the bands stretched, the plate with him.
+- Seat proof on the server, each material: PASS (Room first, 0e9f381).
+- Range server tests: 39 pass, 1 fail (`test_far_from_the_origin...`,
+  0.053 m/s, the same as in 22.2).
+- I read the pictures: Boop in the pouch at rest, back along the aim with
+  each drag, the bands stretched, the arrow longer with the pull; in the
+  cannon the spring shorter with the pull. On the preview the stand-in
+  label ("Web preview (stand-in physics ...)") is over the floor at the
+  bottom centre of the play space. It is the preview's own label, not a
+  Range change.
+
+### 22.5 Time on the lab
+
+Blocked 23.5 min before job 1 (other sessions' jobs held the M6's one
+slot for this project; Mac 1 refused: load 16 to 22, swap 61 to 67 %), and
+13.8 min before job 2 (two refusals). Job 1 ran 12.2 min, job 2 3.7 min.

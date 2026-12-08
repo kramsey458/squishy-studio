@@ -248,6 +248,27 @@ def test_reconnect_after_ready_sends_hello_and_burst() -> None:
     assert _types(again) == [MSG_HELLO, MSG_STATUS, MSG_SCENE, MSG_TOPOLOGY, MSG_VERTEX_ATTR]
 
 
+def test_range_parts_reach_a_client_that_connected_while_loading() -> None:
+    """The web preview connects before the backend has loaded Boop: its HELLO has no part map, so
+    the ready burst's SCENE carries it (the owner's fault of 2026-12-07: Boop never sat in the sling)."""
+    s = WebSession(REPO_ROOT)
+    first = s.connect()
+    hello = _payload(first[0])
+    assert hello["range"]["parts"]["surf_part"] == ""
+    emitted: list[bytes] = []
+    s.initialize(emit=emitted.append)
+    scene = _payload([f for f in emitted if unpack_header(f)[1] == MSG_SCENE][-1])
+    surf = scene["range"]["surf_part"]
+    n_surf = len(s.core.backend._asset.surf_vert_ids)
+    assert len(surf) == n_surf and set(surf) <= set("0123456")
+    # A client that connects after the load has it in HELLO; SCENE goes on carrying it (another
+    # client of the same server may still be without it)
+    s.disconnect()
+    again = s.connect()
+    assert _payload(again[0])["range"]["parts"]["surf_part"] == surf
+    assert _payload([f for f in again if unpack_header(f)[1] == MSG_SCENE][-1])["range"]["surf_part"] == surf
+
+
 def test_close_codes() -> None:
     s = WebSession(REPO_ROOT)
     s.connect()
