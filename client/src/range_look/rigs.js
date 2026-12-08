@@ -22,7 +22,8 @@ const DEPTH = 1.0; // the pieces' depth across the lane (range_view.js)
 const BACK_Z = -(LANE_HALF_Z + 0.22); // behind the lane's back edge
 const MAST_Z = BACK_Z - 0.08; // the masts that hold a floating piece
 const BOARD_Z = BACK_Z - 0.3; // the goals' target boards
-const BOARD_R = 0.42; // m
+const BOARD_R = 0.36; // m
+const DEBRIS_GAIN = 1.35;
 const SHEET = 1.3 / 0.12; // a cardboard chunk's length to its thickness (range_logic.js DEBRIS_SHAPE)
 
 const _adopted = new Set();
@@ -123,10 +124,25 @@ export class LookRigs {
     this.aoMat.polygonOffsetFactor = -2;
     this.aoMat.polygonOffsetUnits = -2;
     this.aos = [];
+    this.tops = [];
     this._debrisGeo = null;
     this._dressLaunchers();
     this._dressMarkers();
     this._dressGear();
+  }
+
+  /**
+   * The iron behind the lane (masts, columns, stakes): a weathered grey. In the near-black of the
+   * launchers' iron, a mast and its collars were the darkest and strongest shapes of the frame
+   * (round 15): the eye went to them before it went to Boop.
+   */
+  _mastMat() {
+    return this.mat("iron", { bump: 0, key: "mast", tones: { shade: 0x39424c, base: 0x66717c, lit: 0x9aa5ae } });
+  }
+
+  /** The steel on a mast (collars, caps, bolts): a little lighter than the mast, never near black. */
+  _collarMat() {
+    return this.mat("steel", { bump: 0, key: "mast", tones: { shade: 0x4a5560, base: 0x7d8893, lit: 0xb4bec6 } });
   }
 
   /** One shared material of the look for a material name (static pieces: the pattern keeps its direction). */
@@ -159,6 +175,8 @@ export class LookRigs {
       g.updateMatrixWorld(true);
       list.push({ it, goal, box: new THREE.Box3().setFromObject(it.mesh) });
     }
+    // What Boop can stand on or pass over: the soft shade under him lies on these (boop.js)
+    this.tops = list.filter((o) => o.it.kind === "plank" || o.it.kind === "pad" || o.it.kind === "foam").map((o) => ({ x0: o.box.min.x, x1: o.box.max.x, y: o.box.max.y }));
     for (const { it, goal, box } of list) {
       // What holds a piece that floats, and the dark where a piece meets the floor
       if (it.kind === "plank" || it.kind === "barrier") {
@@ -263,7 +281,7 @@ export class LookRigs {
     if (goal && name !== "glass") {
       // The goal's paint: a band of signal colour round each end of the piece
       const sig = this.mat("signal", { bump: 0 });
-      const t = Math.min(0.1, 0.06 * L);
+      const t = Math.min(0.075, 0.05 * L);
       for (const sx of [-1, 1]) {
         const band = mesh(roundedBox(t, w + 0.016, d + 0.016, 0.005, 1), sig, { cast: false });
         band.position.set(sx * (L / 2 - 0.6 * t), box.position.y, 0);
@@ -338,11 +356,34 @@ export class LookRigs {
   }
 
   _bell(it) {
+    // The view's gauge of the bell (the bar with the need and the best hit) hung in the air over
+    // the gallows. It is a sign on the gallows now: the post goes up to it, a rail runs behind it,
+    // and it sits on a back plate. All of it is iron behind the lane and out of Boop's way.
+    const bar = it.bar?.mesh;
+    const keep = [it.mesh];
+    let arm = null;
+    it.group.traverse((o) => {
+      if (o.isMesh && o.geometry?.type === "BoxGeometry" && o.geometry.parameters.width > 0.3 && o.geometry.parameters.height < 0.1) arm = o;
+    });
+    if (bar && arm) {
+      const iron = this._mastMat();
+      const px = 2 * arm.position.x; // the gallows' post (range_view.js: the arm runs from the bell's axis to it)
+      const z = arm.position.z;
+      const y = bar.position.y;
+      const up = mesh(roundedBox(0.07, y - arm.position.y + 0.09, 0.07, 0.012, 1), iron, { cast: false });
+      up.position.set(px, (y + arm.position.y) / 2 + 0.045, z);
+      const rail = mesh(roundedBox(px + 0.5, 0.05, 0.05, 0.012, 1), iron, { cast: false });
+      rail.position.set((px - 0.5) / 2, y, z);
+      const plate = mesh(roundedBox(1.0, 0.2, 0.03, 0.012, 1), iron, { cast: false });
+      plate.position.set(bar.position.x, y, bar.position.z - 0.025);
+      keep.push(up, rail, plate);
+      it.group.add(up, rail, plate);
+    }
     it.mesh.material.dispose();
     it.mesh.material = this.mat("brass", { space: "object", bump: 0, key: "bell" });
     it.mesh.material.side = THREE.DoubleSide;
     // The bell's gallows carries the goal's paint
-    this._boxes(it.group, "signal", [it.mesh]);
+    this._boxes(it.group, "signal", keep);
   }
 
   /** Any raw box left in ``group``: a bevelled one in ``name``. */
@@ -371,8 +412,8 @@ export class LookRigs {
 
   /** An iron column behind the lane, bolted to a base plate. */
   _column(g, x, top, floorY) {
-    const iron = this.mat("iron", { bump: 0, key: "mast" });
-    const steel = this.mat("steel", { bump: 0, key: "mast" });
+    const iron = this._mastMat();
+    const steel = this._collarMat();
     const y0 = floorY - 0.06;
     const col = mesh(roundedBox(0.13, top - y0, 0.13, 0.016, 1), iron);
     col.position.set(x, (top + y0) / 2, MAST_Z);
@@ -390,8 +431,8 @@ export class LookRigs {
    * long piece lies on a rail that a row of masts carries.
    */
   _mast(it, box, floorY) {
-    const iron = this.mat("iron", { bump: 0, key: "mast" });
-    const steel = this.mat("steel", { bump: 0, key: "mast" });
+    const iron = this._mastMat();
+    const steel = this._collarMat();
     const V = (x, y, z) => new THREE.Vector3(x, y, z);
     const w = box.max.x - box.min.x;
     const h = box.max.y - box.min.y;
@@ -442,10 +483,15 @@ export class LookRigs {
   _boardMat(done) {
     const key = done ? "boardDone" : "board";
     if (this.mats[key]) return this.mats[key];
-    const ring = new THREE.Color(done ? MATERIALS.concrete.base : MATERIALS.signal.base);
+    // The board is the goal's sign and stands behind the lane: the signal's hue with less force than
+    // the paint on the goal itself, so that Boop is found first and the goal second
+    const ring = done ? new THREE.Color(MATERIALS.concrete.base) : new THREE.Color(MATERIALS.signal.base).lerp(new THREE.Color(0x8f6a58), 0.42);
+    // The board's own ground is a mid cream, not a white: it is the goal's sign, and Boop stays the
+    // lightest warm thing in the frame
     const m = solid("cream", {
       space: "object",
       bump: 0,
+      tones: { shade: 0x8a7c60, base: 0xbfb08a, lit: 0xdccfa8 },
       key,
       extra: {
         uniforms: { uBoardRing: { value: ring }, uBoardDone: { value: done ? 1 : 0 } },
@@ -469,7 +515,7 @@ export class LookRigs {
    * place. It marks each goal with one sign on every stage; it goes quiet when its goal is done.
    */
   _board(it, box, floorY) {
-    const iron = this.mat("iron", { bump: 0, key: "mast" });
+    const iron = this._mastMat();
     const xc = (box.min.x + box.max.x) / 2;
     const tall = box.max.y - box.min.y >= box.max.x - box.min.x;
     // A tall goal: the board at the height of a flat launch; a long one (a pane): under its middle
@@ -640,43 +686,39 @@ export class LookRigs {
 
   _dressMarkers() {
     const v = this.view;
-    // A range cane: thin, with a taper, the tone of dry reed, a dark node at each metre and a pair
-    // of nodes at the fifth. The nodes carry the height with no number, so the old tick bars go.
-    // (Cream poles with red bands cut the picture and read as prototype markers: round 11.)
+    // The view's posts stand each 5 m behind the lane, 9 m tall. As tall canes they cut the picture
+    // into panels (rounds 11 to 14). Each is a low kerb post of timber now, with a pale top: a
+    // marker of the lane, under Boop's height. A flight's speed still shows as the posts go past.
+    // The height reads from the world: the fence, the masts and the pennant poles.
     this.poleY = { value: 0 };
-    const cane = (key) =>
-      solid("cane", {
-        bump: 0,
-        macro: 0.1,
-        key,
-        extra: {
-          pars: `uniform float uPoleY;`,
-          uniforms: { uPoleY: this.poleY },
-          lum: `{
-  float lookM = vLookWp.y - uPoleY;
-  float lookNode = 1.0 - smoothstep(0.014, 0.024, abs(fract(lookM + 0.5) - 0.5));
-  float lookFive = 1.0 - smoothstep(0.014, 0.024, abs(abs(lookM - 5.0) - 0.07));
-  lookL -= 0.4 * max(lookNode * step(0.5, lookM), lookFive);
-}`,
-          // Over the ground the cane takes the air's own tone: no dark line across the sky
-          color: `diffuseColor.rgb = mix(diffuseColor.rgb, uLookHazeCol, 0.62 * smoothstep(0.8, 4.0, vLookWp.y - uPoleY));`,
-        },
-      });
-    this.poleMat = cane("pole");
+    const POST_H = 0.3;
+    this.poleMat = solid("timber", {
+      bump: 0,
+      macro: 0.12,
+      key: "kerbpost",
+      extra: {
+        pars: `uniform float uPoleY;`,
+        uniforms: { uPoleY: this.poleY },
+        color: `diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.78, 0.74, 0.62), step(${(POST_H - 0.07).toFixed(2)}, vLookWp.y - uPoleY) * 0.8);`,
+      },
+    });
     v.postMesh.geometry.dispose();
-    v.postMesh.geometry = new THREE.CylinderGeometry(0.007, 0.019, 9, 8);
+    // The view puts a post's origin 4.5 m over the floor (the middle of its old 9 m pole)
+    v.postMesh.geometry = roundedBox(0.075, POST_H + 0.3, 0.075, 0.014, 1).translate(0, -4.5 + 0.5 * (POST_H - 0.3), 0);
     v.postMesh.material.dispose();
     v.postMesh.material = this.poleMat;
-    v.postMesh.castShadow = false;
+    v.postMesh.castShadow = true;
+    v.postMesh.receiveShadow = true;
     v.tickMesh.visible = false;
     v.halfMesh.visible = false;
-    const mast = cane("pen");
+    // A pennant each 25 m: a flag pole of 3 m in dry reed (the view's pole was 9.2 m)
+    const mast = solid("cane", { bump: 0, macro: 0.1, key: "pen" });
     for (const g of v.pennants) {
       g.traverse((o) => {
         if (!o.isMesh) return;
         if (o.geometry.type === "BoxGeometry") {
           o.geometry.dispose();
-          o.geometry = new THREE.CylinderGeometry(0.012, 0.03, 9.2, 10);
+          o.geometry = new THREE.CylinderGeometry(0.014, 0.024, 3.0, 10).translate(0, -4.6 + 1.5, 0);
           o.material = mast;
           o.castShadow = false;
         } else adopt(o.material, { rough: 0.85, metal: 0, tint: true });
@@ -808,6 +850,8 @@ export class LookRigs {
       if (!u.lookMats[name]) u.lookMats[name] = name === "glass" ? glass({ opacity: 0.5 }) : name === "cardboard" ? this._debrisCard() : solid(name, { space: "object", key: "o" });
       m.geometry = geos[name][i % geos[name].length];
       m.material = u.lookMats[name];
+      // A chunk a third larger than the view's: in a 10 m frame the view's chunks were crumbs
+      m.scale.multiplyScalar(DEBRIS_GAIN);
       if (name === "glass") m.material.color.setHex(MATERIALS.glass.base);
       else m.material.color.setScalar(0.9 + 0.2 * ((i * 0.618) % 1));
       m.material.transparent = name === "glass";
