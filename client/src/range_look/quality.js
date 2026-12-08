@@ -10,6 +10,7 @@
  *
  * A guard steps one level down when the frames come too slowly for a time. It never steps up by
  * itself. ``?look=low|medium|high`` in the page's address picks a level and stops the guard.
+ * A machine that draws on the CPU (no graphics driver) starts on Low.
  */
 
 export const LEVELS = Object.freeze({
@@ -21,6 +22,21 @@ export const LEVELS = Object.freeze({
 const ORDER = ["low", "medium", "high"];
 const SLOW_MS = 24; // a p95 frame over this for the whole window: one level down
 const WINDOW = 240; // frames
+const WINDOW_MS = 5000; // or this much time with MIN_FRAMES frames: a slow machine does not wait for 240
+const MIN_FRAMES = 10;
+const GAP_MS = 1500; // a longer interval: the page was hidden or stopped, no measure
+const GAPS = 3; // but this many such intervals one after the other: the frames are that slow
+
+/** True when the page draws on the CPU (a software renderer): the look starts on Low there. */
+export function softRenderer(gl) {
+  try {
+    const ext = gl.getExtension("WEBGL_debug_renderer_info");
+    const name = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : "";
+    return /swiftshader|llvmpipe|softpipe|software|basic render/i.test(name);
+  } catch {
+    return false;
+  }
+}
 
 /** The level that the page's address asks for, or null. */
 export function askedLevel(search = globalThis.location?.search || "") {
@@ -31,12 +47,14 @@ export function askedLevel(search = globalThis.location?.search || "") {
 
 export class LookQuality {
   /** @param {(name: string, level: object) => void} apply */
-  constructor(apply, asked = askedLevel()) {
+  constructor(apply, asked = askedLevel(), start = "medium") {
     this.apply = apply;
     this.fixed = Boolean(asked && asked !== "off");
-    this.name = this.fixed ? asked : "medium";
+    this.name = this.fixed ? asked : LEVELS[start] ? start : "medium";
     this._dts = new Float32Array(WINDOW);
     this._n = 0;
+    this._sum = 0;
+    this._gaps = 0;
     this._last = 0;
     this.steps = 0;
     this.apply(this.name, LEVELS[this.name]);
@@ -47,28 +65,42 @@ export class LookQuality {
     this.name = name;
     this.fixed = fixed;
     this._n = 0;
+    this._sum = 0;
+    this._gaps = 0;
     this.apply(name, LEVELS[name]);
     return true;
+  }
+
+  _down() {
+    const i = ORDER.indexOf(this.name);
+    if (i <= 0) return;
+    this.steps += 1;
+    this.set(ORDER[i - 1], false);
   }
 
   /** Each frame that the Range draws, with the clock (ms). */
   tick(now) {
     const dt = now - this._last;
     this._last = now;
-    if (this.fixed || !(dt > 0) || dt > 250) {
-      if (dt > 250) this._n = 0; // the page was hidden or stopped: no measure
+    if (this.fixed || !(dt > 0)) return;
+    if (dt > GAP_MS) {
+      // The page was hidden or stopped (one long interval), or each frame takes this long
+      this._n = 0;
+      this._sum = 0;
+      this._gaps += 1;
+      if (this._gaps >= GAPS) this._down();
       return;
     }
+    this._gaps = 0;
     this._dts[this._n++] = dt;
-    if (this._n < WINDOW) return;
-    const sorted = Array.from(this._dts).sort((a, b) => a - b);
+    this._sum += dt;
+    if (this._n < WINDOW && !(this._sum >= WINDOW_MS && this._n >= MIN_FRAMES)) return;
+    const n = this._n;
+    const sorted = Array.from(this._dts.subarray(0, n)).sort((a, b) => a - b);
     this._n = 0;
-    const p95 = sorted[Math.floor(0.95 * (WINDOW - 1))];
+    this._sum = 0;
+    const p95 = sorted[Math.floor(0.95 * (n - 1))];
     this.p95 = p95;
-    const i = ORDER.indexOf(this.name);
-    if (p95 > SLOW_MS && i > 0) {
-      this.steps += 1;
-      this.set(ORDER[i - 1], false);
-    }
+    if (p95 > SLOW_MS) this._down();
   }
 }

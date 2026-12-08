@@ -18,7 +18,7 @@ import { LookLighting } from "./lighting.js";
 import { LOOK_U } from "./materials.js";
 import { stageIndexOf, stageLook } from "./palette.js";
 import { LookPost } from "./post.js";
-import { LEVELS, LookQuality, askedLevel } from "./quality.js";
+import { LEVELS, LookQuality, askedLevel, softRenderer } from "./quality.js";
 import { LookRigs, setRigEnv } from "./rigs.js";
 import { LookSky } from "./sky.js";
 import { LookWorld } from "./world.js";
@@ -58,7 +58,8 @@ export class RangeLook {
     view.group.add(this.sky.mesh, this.world.group, this.far.group, this.fx.group);
     this.rigs = new LookRigs(view);
     this.closeCam = null;
-    this.quality = new LookQuality((name, lv) => this._applyQuality(name, lv));
+    this.soft = softRenderer(studio.renderer.getContext());
+    this.quality = new LookQuality((name, lv) => this._applyQuality(name, lv), askedLevel(), this.soft ? "low" : "medium");
     this._render = (renderer, scene, camera) => this.render(scene, camera);
     if (typeof window !== "undefined") {
       // For the checks and the pictures (no control of the game)
@@ -208,6 +209,7 @@ export class RangeLook {
       quality: this.quality.name,
       fixed: this.quality.fixed,
       steps: this.quality.steps,
+      soft: this.soft,
       stage: this.look?.key || null,
       lights: this.lighting.activeLights(),
       lightNames: this.lighting.activeLightNames(),
