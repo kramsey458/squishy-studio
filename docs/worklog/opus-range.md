@@ -1816,3 +1816,105 @@ comfort rules.
   real-GPU screenshots of the wide view and of the planning view; the feel
   of the pan, the zoom and the press area by hand.
 - The replay is a model of the page's timing, not a measure of a page.
+
+## 22. The owed proofs on the Mac lab's M6 (2026-12-07)
+
+The owner plays on the PC, so the orchestrator moved every browser proof to
+the Mac lab (scripts/mac_job.py). All numbers in this section are from the
+M6: macOS 27.2.1 arm64, Chromium headless on Metal ("ANGLE Metal Renderer:
+Apple M6"), the code of 8bb0dc5 and later.
+
+### 22.1 The Python proofs on a Mac
+
+The Macs have Playwright for Node only, and no Pillow. The stand-in in
+tests/tools_mac/pwbridge gives the Python proofs `playwright.sync_api` and
+`PIL.Image`: a Node process (pw_bridge.cjs) does each call, one JSON line a
+call. The bridge also decodes the screenshot's pixels, so a proof reads them
+with no PNG decode in Python. tests/tools_mac/jobs/range_owed.py runs the
+steps in one job. Its self-test passed on the M6: calls, page events, mouse,
+wheel and keys, a timeout, and the decode (equal to a decode in Python).
+pytest is copied into tests/tools_mac/_vendor for a job (not committed).
+
+### 22.2 Results of job rng-owed-1
+
+- Drag proof, stage 1 (`range_drag_proof.py --stages 1`), each material,
+  1920x1080 and 1500x1190: PASS. Each drag now records where it ends, and a
+  stage passes only when a drag that clears ends inside the page. Clear
+  pulls (the same at both sizes):
+
+  | Material | Clear pulls | Window at 1920 (full drag 307 px) | At 1500 (240 px) |
+  |---|---|---|---|
+  | jelly | 0.50 to 0.75 | 92 px | 72 px |
+  | gummy | 0.55 to 0.85 | 108 px | 84 px |
+  | rubber | 0.55 to 0.80 | 92 px | 72 px |
+  | dough | 0.60 to 0.90 | 108 px | 84 px |
+
+  All the clear drags end inside the page. At 1080p a pull of 0.95 (dough,
+  a knock-out) ends 1 px below the page: the drag starts at y 981 of 1080,
+  and at the test angle of 20 degrees a full drag goes 105 px down (it
+  would end 6 px below the page; 3 px below at 1500x1190). LAUNCHER_FRAC
+  makes the full drag fit across, not down. Open: a full pull at 20 degrees
+  and more needs the pointer at the page's bottom edge.
+- Proof 2 with the camera check, 1280x720 and 1920x1080, three runs in a
+  row: PASS 3 of 3 at both sizes. Page 60 fps in flight (the minimum) and
+  at the launcher; the stand-in's snapshots 59.6 to 60.2 a second; camera:
+  one FOV, no roll, no zoom, 0 shakes in about 1,290 samples a size; Boop
+  50 px standing at 720p, 75 px at 1080p.
+- Logic tests (node tests/e2e/test_range_logic.mjs): 49 of 49 pass.
+- Range server tests (test_range.py, test_web_entry.py): 38 pass, 2 fail.
+  - `test_build_preview_bundle`: the job did not push NOTICE (a fault of
+    the push, not of the code). Job 2 pushes it.
+  - `test_far_from_the_origin_boop_rests_like_at_home`: the largest speed
+    after 90 steps at 1,500 m from the origin is 0.053 m/s on the M6
+    (limit 0.05). On the PC the same check gives 0.042 m/s, and 0.003 m/s
+    at the origin. The margin depends on the machine (float rounding far
+    from the origin). The Range branch changes no physics (its
+    range_world.py change is the seat's part map only). Not repaired here:
+    the physics session owns server/range_world.py.
+- Seat proof (server target): jelly PASS (sling and cannon, rest and the
+  light, middle and full drags). The other three materials did not start:
+  the Python server keeps the Range on between page loads, so the Room's
+  material bar was hidden. The repair (0e9f381): each material starts in
+  the Room on stage 1 with the sling.
+- View shots: a fault in the new script (it read a screen point as a list).
+  Repaired in 638e2d1.
+
+### 22.3 The cause of Boop outside the pouch (the owner's page)
+
+The web preview's worker sends HELLO before it loads Boop, so
+`HELLO.range.parts.surf_part` was empty. The page drew the seat only when it
+had the part map, so the seat never came: Boop stood at his standing place
+0.8 m left of the sling, with no pouch move and no bands, and the aim dots
+still showed. No proof saw it, because the Python server loads Boop before a
+page connects. The repair is b2709e5 (section 19.1): SCENE.range carries
+`surf_part`, and the seat needs only the body.
+
+### 22.4 Results of job rng-owed-2
+
+- View shots (`range_view_shots.py`, 1920x1080, entered through the Room
+  with rubber; the Room's bar showed rubber chosen): PASS. A drag in open
+  space panned the view 4.0 m and did not aim; "Back to Boop" showed only
+  while the view was away; three wheel notches made the view 15.4 m wide
+  (the stage's limit); Space brought the view back to the launcher view
+  (the same frame to 0.0001 m).
+- Seat proof on the web preview (the owner's page), each material: PASS.
+  HELLO came with no part map (`hello_surf_part` 0), as on the owner's
+  page, and the seat came from SCENE: this is the fault of 22.3, now
+  repaired on a real GPU. Sling and cannon, at rest and at the light,
+  middle and full drags: Boop's drawn place within 0.6 to 10.0 px of the
+  logic's place, the bands stretched, the plate with him.
+- Seat proof on the server, each material: PASS (Room first, 0e9f381).
+- Range server tests: 39 pass, 1 fail (`test_far_from_the_origin...`,
+  0.053 m/s, the same as in 22.2).
+- I read the pictures: Boop in the pouch at rest, back along the aim with
+  each drag, the bands stretched, the arrow longer with the pull; in the
+  cannon the spring shorter with the pull. On the preview the stand-in
+  label ("Web preview (stand-in physics ...)") is over the floor at the
+  bottom centre of the play space. It is the preview's own label, not a
+  Range change.
+
+### 22.5 Time on the lab
+
+Blocked 23.5 min before job 1 (other sessions' jobs held the M6's one
+slot for this project; Mac 1 refused: load 16 to 22, swap 61 to 67 %), and
+13.8 min before job 2 (two refusals). Job 1 ran 12.2 min, job 2 3.7 min.
