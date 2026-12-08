@@ -26,6 +26,7 @@ export const PAN_TAB = Object.freeze({
   topFrac: 0.62, // the tab's middle at this share of the page's height (under the play, over the near ground)
   wPx: 38,
   hPx: 84,
+  pulseS: 0.9, // one pulse of the tab on the goal's side when a stage opens with its goal past the view's edge
 });
 
 /**
@@ -161,6 +162,11 @@ const TAB_CSS = `
 .rg-pantab.held{background:rgba(255,255,255,.92);opacity:1}
 .rg-pantab svg{width:18px;height:30px;display:block;overflow:visible}
 .rg-pantab path{fill:none;stroke:rgba(52,45,36,.85);stroke-width:3.4;stroke-linecap:round;stroke-linejoin:round}
+.rg-pantab.on.pulse{animation:rg-pantab-pulse ${PAN_TAB.pulseS}s ease-in-out 1}
+.rg-pantab.right.on.pulse{transform-origin:100% 50%}
+.rg-pantab.left.on.pulse{transform-origin:0 50%}
+@keyframes rg-pantab-pulse{0%,100%{transform:scale(1)}45%{transform:scale(1.22);opacity:1;background:rgba(255,255,255,.96)}}
+@media (prefers-reduced-motion:reduce){.rg-pantab.on.pulse{animation:none}}
 `;
 
 /**
@@ -213,7 +219,7 @@ export function createPanTabs(doc, onHold) {
   const left = make("left", -1);
   const right = make("right", 1);
   let topPx = -1;
-  return {
+  const api = {
     els: [left, right],
     /** ``show``: {left, right, hint}; ``top``: the tab's middle in CSS px from the page's top. */
     update(show, top) {
@@ -238,5 +244,21 @@ export function createPanTabs(doc, onHold) {
     get shown() {
       return { left: left.classList.contains("on"), right: right.classList.contains("on") };
     },
+    /**
+     * One pulse of the tab on ``side`` ("left" or "right"), shown now: the stage opened with its first
+     * goal past that edge (range_logic START.capZoom). False when that tab is not shown.
+     */
+    pulse(side) {
+      const b = side === "left" ? left : right;
+      if (!b.classList.contains("on")) return false;
+      b.classList.remove("pulse");
+      void b.offsetWidth; // a new pulse starts from its first frame
+      b.classList.add("pulse");
+      this.pulses += 1;
+      return true;
+    },
+    pulses: 0,
   };
+  for (const b of [left, right]) b.addEventListener("animationend", () => b.classList.remove("pulse"));
+  return api;
 }

@@ -274,7 +274,9 @@ class Proof:
     def frame_at_launcher(self, where: str, s: dict[str, Any], opened: bool = False) -> None:
         """The grin check's frame: band, launcher and Boop under it, the breech inside, his size at
         the view's zoom. ``opened``: the stage has just opened (no wheel since): the view is at the
-        stage's start zoom, and its first goal shows under the band."""
+        stage's start zoom, and its first goal shows under the band. A start capped short of the goal
+        (range_logic START.capZoom, ``start.hidden``): the goal is past the right edge, and the goal
+        sign, the right edge tab (it pulsed once) and the top bar's map show the way to it."""
         pts = self.pg.evaluate("() => window.__squishyRange.screenPoints()")
         W, H = self.pg.evaluate("() => [innerWidth, innerHeight]")
         band = float(s.get("band") or 0)
@@ -311,7 +313,21 @@ class Proof:
             }
             row["start_zoom"] = round(float(start.get("zoom") or 0), 3)
             row["goal_gap_px"] = {k: round(v) for k, v in gap.items()}
-            ok = ok and min(gap.values()) >= 0 and abs(zoom - float(start.get("zoom") or 0)) < 1e-6
+            ok = ok and abs(zoom - float(start.get("zoom") or 0)) < 1e-6
+            if start.get("hidden"):
+                tabs = s.get("tabs") or {}
+                way = {
+                    "fit": round(float(start.get("fit") or 0), 3),
+                    "goal_past_right": gap["right"] < 0,
+                    "sign": bool(s.get("goalSign")),
+                    "tab_right": bool(tabs.get("right")),
+                    "pulses": int(tabs.get("pulses") or 0),
+                    "map": bool(self.pg.evaluate("() => { const m = document.querySelector('.rg-map-wrap'); return !!m && !m.hidden && m.getBoundingClientRect().width > 0; }")),
+                }
+                row["way_to_goal"] = way
+                ok = ok and way["goal_past_right"] and way["sign"] and way["tab_right"] and way["pulses"] >= 1 and way["map"]
+            else:
+                ok = ok and min(gap.values()) >= 0
         elif opened:
             row["goal_gap_px"] = None  # a stage with no goal (the play room's): nothing to show
         row["ok"] = ok

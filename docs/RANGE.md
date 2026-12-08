@@ -284,6 +284,19 @@ popup ater every level". One screen that the player opens himself
   Boop then stands 59, 40, 31, 39, 20 and 47 px tall at 1920x1080. The
   closest view is still the play view, one wheel notch at a time. After the
   wheel, the zoom is the player's own (the planning view, below).
+  *The cap* (2026-12-08, the orchestrator's decision: Boop at 20 px on stage
+  5 is worse than a goal one pan or one wheel notch away). The start zoom is
+  at most 2.0 (`START.capZoom`): Boop is at least 38 px at 1920x1080. Stages
+  3 and 5 open at the cap (the zoom that shows the goal, `fit`, stays in the
+  frames); 1, 2, 4 and 6 keep theirs. Where the cap hides the first goal
+  (`goalHidden`), the way to it shows with no text over the play space:
+  the goal sign at the page's edge, the edge tab on the goal's side pulses
+  once when the stage is open to play (after the intro; 0.9 s, none with
+  reduced motion), and the course map in the top bar shows the stage with
+  its goals marked (a ring, filled when met). Stage 3's bell is one wheel
+  notch away (2.0 to 2.4); stage 5's shutter is one pan away (the right key
+  for 0.75 s). The long courses open closer still (below), with the same
+  pulse.
 - **The side scroll in flight** (2026-12-07). The view follows Boop sideways
   for the whole flight: he stays at about 30 percent of the width, with a
   lead of 0.04 s of his speed (0.45 m at most) in front. The scroll goes
@@ -340,8 +353,14 @@ popup ater every level". One screen that the player opens himself
     distance (the card's). The Field's best is set at the end of a whole run
     only: a knocked-out or torn Boop sets none. The Field's window of
     sections also slides after the run.
-  The six short stages keep their start zoom (the goal in view, 2026-12-07);
-  `tests/e2e/range_long_shots.py` play C shows stage 5 both ways.
+  The short stages open at most at 2.0 (the cap, above);
+  `tests/e2e/range_long_shots.py` play C shows stages 3 and 5 at the cap.
+  *What lies on the lane shows* (2026-12-08): a piece with no collider is
+  flat on the lane. At 595 m a limp Boop lay inside the plain fan's housing
+  (a box 0.22 m tall across the lane: the server's fan is air only). The
+  look's dressed fan is a flat grate, and now the plain fan is too. A limp Boop
+  over the middle of a fan hangs in its column until the run ends (14 s
+  at most); the view settles on him there. Play D shows both.
 - **The flight camera is smooth by design** (2026-12-07). Two parts make it
   so on a slow page and a late server too. (1) *Boop's motion for the
   camera* (`BoopTrack` in client/src/range_logic.js): his place is his drawn
@@ -497,7 +516,9 @@ popup ater every level". One screen that the player opens himself
    view's scale over the view's zoom or more in flight (45 px at 720p,
    67 px at 1080p at zoom 1), and 0.95 to 1.16 of it standing (48 to 58 px
    at 720p, 71 to 87 px at 1080p at zoom 1). At each stage's open: its
-   start zoom, and its first goal in the view. No text over the play
+   start zoom, and its first goal in the view, or (a start at the cap) the
+   goal past the right edge with the goal sign, the right edge tab after its
+   pulse and the top bar's map. No text over the play
    space. No shake, roll, zoom or pan by itself (the distance holds within
    each launch; each stage opens at its own zoom). Each buy shows on Boop at
    the next launch. The ghost of the last pull shows on a retry. Each

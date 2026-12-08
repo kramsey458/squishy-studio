@@ -260,6 +260,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     pan: null, // {id, x0, y0, x, y, moved}: a drag in open space (the planning view)
     panKeys: new Set(), // the pan keys held now (the planning view, and the look after the run)
     tabDir: 0, // an edge tab held now: -1 left, 1 right (range_pan.js)
+    tabPulse: false, // a stage opened with its first goal past the start view's edge: that tab pulses once
     restAngle: 30,
     restAngles: {}, // "level|launcher" -> the last aim there (a stage never takes over another's angle)
     restKey: "",
@@ -901,7 +902,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         s.framesKey = "";
         s.ghost = null;
         view.setGhost(null);
-        plan.open(); // a stage opens at its start zoom: its first goal or target shows (startZoom)
+        plan.open(); // a stage opens at its start zoom: its first goal or target shows, or its way does (startZoom)
+        s.tabPulse = true;
         if (row.endless) {
           s.intro = null;
           fade.hidden = true;
@@ -1275,10 +1277,18 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       kit: s.kit,
       glide: s.glide,
       courseRow: s.course ? row : null,
+      stageRow: stageMapRow(),
       bestM: s.fieldBestM,
       ...barTruth(),
     });
     layout();
+  }
+
+  /** A short stage's row when its start view hides its first goal (START.capZoom): the top bar's map shows the way. */
+  function stageMapRow() {
+    if (s.course || !s.on) return null;
+    const f = frames();
+    return f?.goalHidden ? levelRow() : null;
   }
 
   /** The Field's bar: the run's own distance after the run, and whether this run is hurt (no best). */
@@ -1856,14 +1866,15 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const dc = show ? drawnCom() : null;
       view.setBoopMark(show ? boopMarkAlpha(z) : 0, dc ? dc[0] : 0, dc ? dc[1] : 0, z);
     }
-    if (s.course) {
+    if (s.course || !flightUi.mapWrap.hidden) {
       flightUi.drawFrame({
-        courseRow: levelRow(),
+        courseRow: s.course ? levelRow() : null,
         rigX: s.rigX,
         rigY: rigY(),
         com: s.com,
         phase: s.phase,
         broken: s.broken,
+        met: s.met,
         bestM: s.fieldBestM,
         ...barTruth(),
       });
@@ -1892,6 +1903,12 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     homeKbd.style.display = room ? "" : "none"; // the page's kbd style beats the hidden attribute
     const edges = room ? planEdges(plan) : tally ? look.edges(f.box, homeNow(f).floorCy) : { left: false, right: false };
     tabs.update({ ...edges, hint: Boolean(s.aim) }, PAN_TAB.topFrac * ph);
+    // A stage that opens with its first goal past the view's edge (START.capZoom): the tab on that
+    // side pulses once, when the stage is open to play (after the intro)
+    if (s.tabPulse && room && !s.aim) {
+      const side = f.goalHidden && f.goal ? (0.5 * (f.goal.x0 + f.goal.x1) > cam.frame.cx ? "right" : "left") : "";
+      if (!side || plan.away || tabs.pulse(side)) s.tabPulse = false;
+    }
     const a = room ? s.aim || s.testAim : null;
     if (!a) return gauge.update(null);
     // The dial at Boop's seat at rest (it holds while he is drawn back); the ghost is the launcher's own
@@ -2035,9 +2052,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         overview: s.overview,
         frame: { ...cam.frame },
         plan: { away: plan.away, frame: plan.frame ? { ...plan.frame } : null, goal: [plan.gx, plan.gy, plan.gw], zoom: plan.zr ?? s.frames?.start ?? 1 },
-        start: s.frames ? { zoom: s.frames.start, goal: s.frames.goal } : null, // the zoom the stage opens at, and its first goal's box
+        start: s.frames ? { zoom: s.frames.start, fit: s.frames.fit, hidden: Boolean(s.frames.goalHidden), goal: s.frames.goal } : null, // the zoom the stage opens at, the zoom that shows its first goal, and the goal's box
         look: { active: look.active, base: look.base ? { ...look.base } : null, off: [look.ox, look.oy], goal: [look.gx, look.gy] }, // the look after the run
-        tabs: { ...tabs.shown, held: s.tabDir, home: !homeBtn.hidden }, // the edge tabs shown, the one held, and the way back
+        tabs: { ...tabs.shown, held: s.tabDir, home: !homeBtn.hidden, pulses: tabs.pulses }, // the edge tabs shown, the one held, and the way back
         gauge: gauge.last ? JSON.parse(JSON.stringify(gauge.last)) : null, // the aim gauge shown (CSS px)
         home: s.frames ? homeNow(s.frames) : null, // the play view at the player's zoom
         frames: s.frames ? JSON.parse(JSON.stringify(s.frames)) : null,
