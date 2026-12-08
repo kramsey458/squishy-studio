@@ -9,7 +9,7 @@ The script starts the server (the CPU stand-in, ``--test-commands``), opens the 
 headless Chromium at 1280x720 with a video recording, and plays as a player would, with the
 real mouse:
 
-1. Build: a room twice as wide. A fan on the floor (a click).
+1. Build: a room twice as wide. A fan from the TOYS tiles on the floor (a click).
 2. Boop above the fan. The fan's size grip (the square) is dragged out: the fan and its air
    grow (size 3). Then its arrow tip is dragged out: a storm pins Boop to the ceiling.
 3. The arrow is pulled back in: the storm stops and Boop drops. Boop then stands on the
@@ -166,7 +166,7 @@ def record(args: argparse.Namespace) -> int:
             page.wait_for_function("() => { const r = window.__squishyBuild.getState().room; return r && (r.max[0] - r.min[0]) > 4.5 }", timeout=15000)
             page.wait_for_timeout(800)
             r.pg.cmd({"cmd": "test_place", "body": 0, "pos": [0.9, 0.0, 0.0], "rest": True})
-            page.keyboard.press("5")
+            page.click("#btn-room-toy-fan")  # the room's one fan: the toy box (2026-12-08)
             page.mouse.click(*r.scr(-0.9, 0.1))
             page.wait_for_function("() => window.__squishyBuild.getState().pieces.length === 1", timeout=10000)
             fan = r.st()["pieces"][0]

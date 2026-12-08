@@ -286,3 +286,39 @@ Decisions:
 - **The placed toys and the carried cracks are two separate things.** The build stays for Again
   and for each return to the stage. The barrier's damage stays with the progress, as on main. The
   picture tool checks the two after R and after Space, also while the payout's motes fly.
+
+## One fan and one pad in the room (2026-12-08)
+
+The room's build bar had "Bouncy pad" and "Fan" under PIECES, and "Bounce pad" and "Fan" under
+TOYS. Two fans with two sets of rules break the rule of zero confusion. Now the toy box is the one
+source of fans, bounce pads, mattresses and springs in the room.
+
+- **PIECES is the plank, the peg and the spikes (keys 1 to 3).** These are not toys. TOYS has the
+  fan, the bounce pad, the mattress and the spring, then the balloons and the rocket.
+- **A toy that the player owns has no count in the room.** One fan bought or free gives as many
+  fans in the room as the player likes. Only `MAX_PIECES` (120) limits it. The Range keeps its count
+  on each stage. The orchestrator's proposal was "as many as you own". The decision goes one step
+  further, for four reasons. The owner's rule is "no felt caps in the room". The builder of before
+  let the player put any number of fans and pads in the room, and a count would take that away. A
+  saved room with three fans must load with no loss. The room pays nothing, so a count there gives
+  no progress. The Range is where a count means something: there it is the goal. A toy with none
+  owned stays grey, and its tooltip sends the player to the Shop.
+- **The tray tiles show no count.** A count that never goes down in the room only confuses. The
+  Shop line says it: "Up to 2 on a course. In the play room, as many as you like."
+- **The room's toy fan and toy pad get the size square and the strength arrow.** The builder's fan
+  and pad had them (the owner's request of 2026-12-07 for size and force). A toy must not take a
+  control away. The fan's arrow also aims it, up to 60 degrees from straight up: the fan of before
+  aimed freely, but a toy stands on the floor, and an aim under the floor blows into it. The size of
+  a pad scales the whole toy, so a big pad still stands on the floor at its low end. A toy grows no
+  wider than the room: the size square stops at the walls. The spring and the mattress have no
+  handles: they have one job each.
+- **An old saved room loads with no loss.** A fan or a pad with no toy name (the builder of before)
+  stands as it was: the same place, aim, size and strength, with its handles. The tray makes no new
+  ones. The server keeps the `fan` and `pad` kinds for this, and for the test hooks.
+- **Checks:** `tests/server/test_toybox.py` checks these: no count in the room, the tune and its
+  limits, a save with its tune, and an old builder fan and pad that load as they were.
+  `tests/e2e/test_toybox.mjs` checks one fan and one pad in the bar, the handles, and a size cap
+  that is the same as the server's.
+  `tests/e2e/toybox_room_shots.py` checks the bar on the real GPU: PIECES is plank, peg and spikes,
+  one label has "fan" and one has "pad", no count on a tile, no two buttons overlap, and the size
+  square grows the fan.

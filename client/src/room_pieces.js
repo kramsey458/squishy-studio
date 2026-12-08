@@ -20,8 +20,9 @@
  * corner, and (a fan, a pad) a strength arrow out of its face.
  *
  * A toy of the toy box (``params.toy``, server/toybox.py) has the body of the same toy on the
- * Range at the room's scale (client/src/toybox_view.js roomBody). It stands on the floor and has
- * no handles: the player moves it along the floor and takes it back.
+ * Range at the room's scale (client/src/toybox_view.js roomBody). It stands on the floor: the
+ * player moves it along the floor and takes it back. A fan and a pad have the size square and the
+ * strength arrow (a fan's arrow also aims it): the body grows with the size and a fan tilts.
  */
 import * as THREE from "../vendor/three/three.module.min.js";
 import {
@@ -213,19 +214,24 @@ export class RoomPieces {
   _makeToyEntry(p, ghostMat) {
     const kit = this.toyKit;
     const toy = p.params.toy;
-    const k = kit.scale;
+    // A tuned fan or pad: the whole toy at its size (the pad's length grows with it)
+    const grow = kit.grow ? kit.grow(toy, p.size) : 1;
+    const k = kit.scale * grow;
     const floor = Number(this.room?.min?.[1]) || 0;
     const root = new THREE.Group();
     root.position.set(p.pos[0], floor, (this.zMin + this.zMax) * 0.5);
     const opts = { ghost: Boolean(ghostMat) };
     if (toy === "fan") {
       // The room fan's contact shape stands r over the floor: its grate sits on a plinth of that
-      // height, and its air shows up to the ceiling
+      // height, and its air shows up to the ceiling (an aimed fan: its reach in the room)
       const r = pieceRadius(p, this.kinds);
+      const tilt = Number(p.angle) || 0;
       opts.lift = r / k;
-      opts.shape = { height: Math.max(0.3, (this._roomTop() - floor - r) / k) };
+      const up = (this._roomTop() - floor - r) / Math.max(0.5, Math.cos(tilt));
+      opts.shape = { height: Math.max(0.3, Math.min(up, 3.6 * grow) / k) };
+      root.rotation.z = tilt;
     } else if (toy === "pad") {
-      opts.range = { length: p.length / k, low: 0.04 / k };
+      opts.range = { length: p.length / k, low: 0.04 / kit.scale };
     } else if (toy === "spring") {
       // The deck's top is the contact's top (a pad: its line and its radius)
       // The room spring has no ramps (its plate is low: no gap to slide into)
@@ -254,8 +260,8 @@ export class RoomPieces {
       });
     }
     root.add(obj);
-    const half = kit.half(toy);
-    const tall = { fan: 0.45, pad: 0.34, mattress: 0.4, spring: 0.25 }[toy] || 0.4;
+    const half = kit.half(toy, p.size);
+    const tall = ({ fan: 0.45, pad: 0.34, mattress: 0.4, spring: 0.25 }[toy] || 0.4) * grow;
     const geo = new THREE.BoxGeometry(2 * half, tall, Math.min(1.2, this._depth()));
     const body = new THREE.Mesh(geo, this.mats.select);
     body.visible = false;
@@ -489,10 +495,7 @@ export class RoomPieces {
       return;
     }
     const p = sel.piece;
-    if (sel.toy) {
-      this.handles.visible = false; // a toy has no handles: it moves along the floor
-      return;
-    }
+    // A toy: the fan and the pad have the size square and the strength arrow (handlePoints)
     const hp = handlePoints(p, this.kinds, this.tune, this.room);
     const z = this.zMax + 0.01;
     // The strength arrow (a fan: place 1, a pad: place 3): a line out of the face, a head at the tip.

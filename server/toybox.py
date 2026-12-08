@@ -60,6 +60,15 @@ ROOM_FAN_SIZE = 1.4  # the room fan's size: its jet is 0.22 m wide at the mouth,
 ROOM_FAN_POWER = 0.45  # Boop floats about 1 m over it (tests/server/test_toybox.py)
 ROOM_PAD_POWER = 1.6  # the room pad's kick: 5.8 m/s at the least
 ROOM_MATTRESS_SOFT_M = 0.26
+# In the room, the player tunes a fan and a pad with the builder's handles (the owner, 2026-12-07:
+# "some ability to scale/control the size and magnitude of forces"): the size square and the
+# strength arrow, in the room's tune limits (server/room_build.py SIZE_MIN, SIZE_MAX,
+# POWER_RANGE). A fan's arrow also aims its air, up to ROOM_FAN_TILT_RAD from straight up: it
+# stands on the floor. The size of a pad scales the whole toy (its length and its thickness).
+ROOM_TUNED = ("fan", "pad")
+ROOM_BASE_SIZE = {"fan": ROOM_FAN_SIZE, "pad": 1.0}
+ROOM_BASE_POWER = {"fan": ROOM_FAN_POWER, "pad": ROOM_PAD_POWER}
+ROOM_FAN_TILT_RAD = math.radians(60.0)
 
 # Part 3. A spring on the Range: a steel plate on a coil. It kicks Boop straight up at SPRING_KICK_MPS,
 # over the stage's pad limit (a spring is stronger than a pad). Its failure: he goes up 8 m and comes
@@ -207,7 +216,7 @@ def owned_counts(levels: dict[str, int]) -> dict[str, int]:
 def _toy_line(key: str, n: int) -> str:
     if TOYS[key]["where"] == "body":
         return "On Boop for each run that you strap it on." if n > 0 else ""
-    return f"Up to {n} on a course, and {n} in the play room."
+    return f"Up to {n} on a course. In the play room, as many as you like."
 
 
 def shelf_rows(levels: dict[str, int]) -> list[dict[str, Any]]:
@@ -374,23 +383,48 @@ def range_rows(toy: str, x: float, tid: int) -> tuple[list[dict[str, Any]], list
     return [], []
 
 
-def room_half_x(toy: str) -> float:
-    """The half length (m) that a room toy takes on the floor."""
-    return float(TOYS[toy]["half_x"]) * ROOM_SCALE
+def _good(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) and float(v) > 0.0
 
 
-def room_piece(toy: str, x: float, floor_y: float, room_x: tuple[float, float]) -> dict[str, Any] | None:
+def room_half_x(toy: str, size: float | None = None) -> float:
+    """The half length (m) that a room toy takes on the floor (a tuned fan or pad: at its size)."""
+    h = float(TOYS[toy]["half_x"]) * ROOM_SCALE
+    if toy in ROOM_TUNED and _good(size):
+        h *= float(size) / ROOM_BASE_SIZE[toy]
+    return h
+
+
+def room_piece(
+    toy: str,
+    x: float,
+    floor_y: float,
+    room_x: tuple[float, float],
+    *,
+    size: float | None = None,
+    power: float | None = None,
+    angle: float | None = None,
+) -> dict[str, Any] | None:
     """The room piece (server/room_build.py schema) of one toy that stands on the floor at x.
 
     The toy keeps inside the room. A pad throws toward the middle of the room: its low end looks to
-    the far wall, so it never throws Boop into the near wall. Its shape shows the side.
+    the far wall, so it never throws Boop into the near wall. Its shape shows the side. ``size``,
+    ``power`` and (a fan) ``angle`` are the player's tune of a fan or a pad (ROOM_TUNED); the
+    caller keeps them in the room's limits. None: the toy's own.
     """
     spec = TOYS.get(toy)
     if spec is None or spec["where"] != "course" or "room" not in spec or not math.isfinite(x):
         return None
     room = spec["room"]
+    tuned = toy in ROOM_TUNED
+    s = float(size) if tuned and _good(size) else (ROOM_BASE_SIZE[toy] if tuned else 1.0)
+    pw = float(power) if tuned and _good(power) else (ROOM_BASE_POWER[toy] if tuned else 1.0)
     lo, hi = float(room_x[0]), float(room_x[1])
-    h = room_half_x(toy)
+    if tuned:
+        # A tuned toy grows no wider than the room: the size square stops at the walls
+        fit = ROOM_BASE_SIZE[toy] * (0.5 * (hi - lo) - 0.02) / room_half_x(toy)
+        s = min(s, math.floor(fit * 1e4) / 1e4)
+    h = room_half_x(toy, s if tuned else None)
     if hi - lo < 2.0 * h + 0.04:
         return None
     x = round(min(hi - h - 0.02, max(lo + h + 0.02, float(x))), X_ROUND)
@@ -398,15 +432,19 @@ def room_piece(toy: str, x: float, floor_y: float, room_x: tuple[float, float]) 
     params: dict[str, Any] = {"toy": toy}
     if toy == "fan":
         # Its centre on the floor: the housing stands 0.1 m high, the air goes up from its top
-        return {"kind": "fan", "pos": [x, fy], "angle": 0.0, "length": 0.24, "size": room["size"], "power": room["power"], "params": params}
+        a = 0.0
+        if isinstance(angle, (int, float)) and not isinstance(angle, bool) and math.isfinite(float(angle)):
+            a = round(max(-ROOM_FAN_TILT_RAD, min(ROOM_FAN_TILT_RAD, float(angle))), 4)
+        return {"kind": "fan", "pos": [x, fy], "angle": a, "length": 0.24, "size": s, "power": pw, "params": params}
     if toy == "pad":
-        L = float(room["length"])
+        k = s / ROOM_BASE_SIZE["pad"]
+        L = float(room["length"]) * k
         side = 1.0 if x <= 0.5 * (lo + hi) else -1.0  # +1: it throws to +x
         a = PAD_ANGLE_RAD * side
         dy = 0.5 * L * math.sin(abs(a))
-        yc = fy + PAD_LOW_M + dy  # the low end stands at ``low``, as on the Range
+        yc = fy + PAD_LOW_M * k + dy  # the low end stands at ``low``, as on the Range
         params["side"] = side
-        return {"kind": "pad", "pos": [x, round(yc, 4)], "angle": a, "length": L, "size": 1.0, "power": room["power"], "params": params}
+        return {"kind": "pad", "pos": [x, round(yc, 4)], "angle": a, "length": round(L, 4), "size": s, "power": pw, "params": params}
     if toy == "spring":
         L = float(room["length"])
         params["kick"] = float(room["kick"])

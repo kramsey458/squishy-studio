@@ -234,19 +234,52 @@ def _room_com(r: Any) -> tuple[float, float]:
     return float(c[0]), float(c[1])
 
 
-def test_the_room_takes_up_to_the_owned_count_of_each_toy() -> None:
+def test_the_room_has_no_count_for_a_toy_that_the_player_owns() -> None:
+    # Decided 2026-12-08 (docs/worklog/toybox.md): a toy that the player owns goes in the room
+    # as many times as the player likes. Only MAX_PIECES limits it. The Range keeps its count.
     r = _room(4.8, 1.5)
     owned = r.tb._range.toybox.owned
     assert r.tb._build.room_json(r.tb)["toys"]["owned"] == owned, "one inventory: the room reads the Range's counts"
-    ids = [r.cmd("place_piece", toy="fan", pos=[x, 0.9])["id"] for x in (-1.5, 1.5)[: owned["fan"]]]
-    out = r.try_cmd("place_piece", toy="fan", pos=[0.0, 0.0])
-    assert not out.ok and out.result == {"reason": "no_toys"}, "no third fan"
-    assert r.tb._build.room_json(r.tb)["toys"]["used"] == {"fan": 2}
+    n = owned["fan"] + 3
+    ids = [r.cmd("place_piece", toy="fan", pos=[-1.8 + 0.6 * i, 0.9])["id"] for i in range(n)]
+    assert r.tb._build.room_json(r.tb)["toys"]["used"] == {"fan": n}, "more fans than the count"
     r.cmd("remove_piece", id=ids[0])
-    r.cmd("place_piece", toy="fan", pos=[0.0, 0.0])  # taken back: it is in the box again
-    assert not r.try_cmd("place_piece", toy="rocket", pos=[0.0, 0.0]).ok
-    # The room's toys do not use up the stage's: the count is the limit in each place
+    # The room's toys do not use up the stage's
     assert r.tb._range.toybox.left("s1", "fan") == owned["fan"]
+    # A toy that the player does not own stays out of the room
+    _own(r.tb._range, rocket=0)
+    assert r.tb._range.toybox.owned.get("rocket", 0) == 0
+    out = r.try_cmd("place_piece", toy="rocket", pos=[0.0, 0.0])
+    assert not out.ok and out.result == {"reason": "no_toys"}
+    assert not r.try_cmd("place_piece", toy="anvil", pos=[0.0, 0.0]).ok
+
+
+def test_a_room_fan_and_pad_take_the_size_and_the_strength_and_the_fan_aims() -> None:
+    from server import toybox as tbx
+
+    r = _room(4.8, 1.5)
+    floor = float(r.tb._room_min[1])
+    sp = r.tb._build.space.pieces
+    fid = r.cmd("place_piece", toy="fan", pos=[-1.0, 0.0], size=2.0, power=0.9, angle=0.4)["id"]
+    f = sp[fid]
+    assert (f.size, f.power, f.angle) == (2.0, 0.9, pytest.approx(0.4)) and f.y == pytest.approx(floor)
+    # The arrow aims the fan up to 60 degrees from straight up, no lower
+    r.cmd("move_piece", id=fid, angle=3.0)
+    assert sp[fid].angle == pytest.approx(tbx.ROOM_FAN_TILT_RAD, abs=1e-4) and sp[fid].size == 2.0, "a move keeps the size"
+    assert sp[fid].params["toy"] == "fan"
+    # The size of a pad scales the whole toy; its arrow sets the kick
+    p1 = sp[r.cmd("place_piece", toy="pad", pos=[1.0, 0.0])["id"]]
+    p2 = sp[r.cmd("place_piece", toy="pad", pos=[1.8, 0.0], size=2.0, power=3.0)["id"]]
+    assert p2.length == pytest.approx(2.0 * p1.length, rel=1e-3) and p2.power == 3.0
+    assert min(p2.y0, p2.y1) >= floor - 0.02, "a big pad also stands on the floor"
+    # The room's limits hold, and a bad number is refused
+    big = sp[r.cmd("place_piece", toy="fan", pos=[0.5, 0.0], size=99.0, power=1e6)["id"]]
+    assert big.power <= 150.0 and 2.0 * tbx.room_half_x("fan", big.size) <= 4.8, "a big fan stops at the walls"
+    assert not r.try_cmd("place_piece", toy="fan", pos=[0.0, 0.0], size=-1.0).ok
+    # The spring and the mattress have no tune: the numbers do not change them
+    m = sp[r.cmd("place_piece", toy="mattress", pos=[-2.0, 0.0], size=5.0)["id"]]
+    m0 = sp[r.cmd("place_piece", toy="mattress", pos=[2.0, 0.0])["id"]]
+    assert m.length == pytest.approx(m0.length)
 
 
 def test_a_room_toy_stands_on_the_floor_and_a_pad_faces_the_room() -> None:
@@ -268,16 +301,49 @@ def test_a_room_toy_stands_on_the_floor_and_a_pad_faces_the_room() -> None:
     assert sp[mid].x + 0.5 * sp[mid].length <= float(r.tb._room_max[0])
 
 
-def test_a_saved_room_build_restores_its_toys_up_to_the_count() -> None:
+def test_a_saved_room_build_restores_all_its_toys_with_their_tune() -> None:
     r = _room(4.8, 1.5)
-    r.cmd("place_piece", toy="pad", pos=[-1.0, 0.0])
+    r.cmd("place_piece", toy="pad", pos=[-1.0, 0.0], size=1.5, power=2.5)
+    r.cmd("place_piece", toy="fan", pos=[0.5, 0.0], angle=-0.3, size=1.8)
     r.cmd("place_piece", kind="plank", pos=[0.0, 0.8], angle=0.0, length=0.6)
     saved = r.tb._build.pieces_json()
     extra = dict(saved[0], pos=[1.0, 0.0])
     r2 = _room()
     res = r2.cmd("restore_build", room={"width": 4.8, "height": 1.5}, pieces=[*saved, extra, dict(extra, pos=[1.5, 0.0])])
-    assert res["placed"] == 4 - 1, "the third pad is over the count"
-    assert r2.tb._build.room_json(r2.tb)["toys"]["used"] == {"pad": 2}
+    assert res["placed"] == 5, "no count in the room: each pad comes back"
+    assert r2.tb._build.room_json(r2.tb)["toys"]["used"] == {"pad": 3, "fan": 1}
+    by_toy = {pc.params["toy"]: pc for pc in r2.tb._build.space.pieces.values() if pc.params and "toy" in pc.params}
+    assert (by_toy["pad"].size, by_toy["pad"].power) == (1.5, 2.5)
+    assert by_toy["fan"].angle == pytest.approx(-0.3) and by_toy["fan"].size == 1.8
+    # A toy that the player does not own now stays out
+    r3 = _room()
+    _own(r3.tb._range, pad=0)
+    if r3.tb._range.toybox.owned.get("pad", 0) == 0:
+        res3 = r3.cmd("restore_build", room={"width": 4.8, "height": 1.5}, pieces=saved)
+        assert res3["placed"] == 2
+
+
+def test_a_builder_fan_and_pad_of_an_old_save_load_as_they_were() -> None:
+    # The room of before had a fan and a pad in PIECES (no toy name). They load with no loss.
+    r = _room(4.8, 1.5)
+    old = [
+        {"kind": "fan", "pos": [-1.0, 0.4], "angle": 0.7, "length": 0.3, "size": 2.0, "power": 3.0},
+        {"kind": "pad", "pos": [1.0, 0.3], "angle": -0.2, "length": 0.4, "size": 1.2, "power": 2.0},
+    ]
+    res = r.cmd("restore_build", room={"width": 4.8, "height": 1.5}, pieces=old)
+    assert res["placed"] == 2
+    got = {pc.kind: pc for pc in r.tb._build.space.pieces.values()}
+    for item in old:
+        pc = got[item["kind"]]
+        assert not (pc.params or {}).get("toy"), "it stays a builder piece"
+        assert (pc.x, pc.y) == (pytest.approx(item["pos"][0]), pytest.approx(item["pos"][1]))
+        assert pc.angle == pytest.approx(item["angle"])
+        assert (pc.size, pc.power) == (item["size"], item["power"])
+    assert r.tb._build.room_json(r.tb)["toys"]["used"] == {}
+    # Its handles still move it, and a save of it loads again the same
+    again = r.tb._build.pieces_json()
+    r2 = _room(4.8, 1.5)
+    assert r2.cmd("restore_build", room={"width": 4.8, "height": 1.5}, pieces=again)["placed"] == 2
 
 
 def test_the_room_fan_floats_boop_the_pad_throws_him_into_the_room_the_mattress_catches_him() -> None:

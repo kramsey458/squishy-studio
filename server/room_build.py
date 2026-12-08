@@ -1559,13 +1559,34 @@ class RoomBuild:
                 out[toy] = out.get(toy, 0) + 1
         return out
 
-    def _toy_piece(self, tb: ToyBackend, toy: Any, x: Any, *, pid: int | None) -> Piece | None:
-        """A room toy on the floor at x, or None (not a room toy, a bad x, a room too small)."""
+    def _toy_piece(
+        self, tb: ToyBackend, toy: Any, x: Any, *, pid: int | None, tune: dict[str, Any] | None = None
+    ) -> Piece | None:
+        """A room toy on the floor at x, or None (not a room toy, a bad x, a room too small).
+
+        ``tune``: the player's ``size``, ``power`` and (a fan) ``angle`` of a fan or a pad, kept in
+        the room's limits (server/toybox.py ROOM_TUNED). A bad number gives None.
+        """
         from . import toybox as tbx  # toybox imports range_pieces, which imports this module
 
         if not isinstance(toy, str) or not _finite(x):
             return None
-        args = tbx.room_piece(toy, float(x), float(tb._room_min[1]), (float(tb._room_min[0]), float(tb._room_max[0])))
+        over: dict[str, float] = {}
+        if toy in tbx.ROOM_TUNED:
+            for k, v in (tune or {}).items():
+                if k not in ("size", "power", "angle") or v is None:
+                    continue
+                if not _finite(v) or (k != "angle" and float(v) <= 0.0):
+                    return None
+                over[k] = float(v)
+            if "size" in over:
+                over["size"] = round(min(SIZE_MAX, max(SIZE_MIN, over["size"])), 4)
+            if "power" in over:
+                lo_p, hi_p = POWER_RANGE[toy]
+                over["power"] = round(min(hi_p, max(lo_p, over["power"])), 4)
+        args = tbx.room_piece(
+            toy, float(x), float(tb._room_min[1]), (float(tb._room_min[0]), float(tb._room_max[0])), **over
+        )
         if args is None:
             return None
         if args["kind"] not in KINDS:
@@ -1683,12 +1704,13 @@ class RoomBuild:
                 return CommandOutcome(ok=False, error="range", result={"reason": "max_pieces"})
             toy = args.get("toy")
             if toy is not None:
-                # A toy of the toy box: it stands on the floor at pos[0]. The owned count is the limit.
-                if not isinstance(toy, str) or self.toys_used().get(toy, 0) >= self._toy_owned(tb, toy):
+                # A toy of the toy box: it stands on the floor at pos[0]. A toy that the player owns
+                # has no count in the room (the room is for play): only MAX_PIECES limits it.
+                if not isinstance(toy, str) or self._toy_owned(tb, toy) <= 0:
                     return CommandOutcome(ok=False, error="range", result={"reason": "no_toys"})
                 pos = args.get("pos")
                 x = pos[0] if isinstance(pos, (list, tuple)) and pos else None
-                pc = self._toy_piece(tb, toy, x, pid=None)
+                pc = self._toy_piece(tb, toy, x, pid=None, tune=args)
             else:
                 pc = self._piece_from_args(tb, args, pid=None)
             if pc is None:
@@ -1704,10 +1726,13 @@ class RoomBuild:
             old = space.pieces[pid]
             toy = (old.params or {}).get("toy")
             if toy is not None:
-                # A toy moves along the floor only: it keeps its shape (a pad turns to face the room)
+                # A toy moves along the floor only (a pad turns to face the room). A fan or a pad
+                # keeps its size, its strength and (a fan) its aim, or takes the new ones.
                 pos = args.get("pos", [old.x, old.y])
                 x = pos[0] if isinstance(pos, (list, tuple)) and pos else None
-                pc = self._toy_piece(tb, toy, x, pid=pid)
+                tune = {"size": old.size, "power": old.power, "angle": old.angle}
+                tune.update({k: args[k] for k in ("size", "power", "angle") if k in args})
+                pc = self._toy_piece(tb, toy, x, pid=pid, tune=tune)
                 if pc is None:
                     return CommandOutcome(ok=False, error="range")
                 space.put(pc)
@@ -1749,23 +1774,26 @@ class RoomBuild:
             space.clear()
             placed = 0
             if isinstance(raw, list):
-                used: dict[str, int] = {}
                 for item in raw[:MAX_PIECES]:
                     if not isinstance(item, dict):
                         continue
                     toy = (item.get("params") or {}).get("toy") if isinstance(item.get("params"), dict) else None
                     if toy is not None:
-                        # A saved toy stands again on the floor, up to the owned count
-                        if not isinstance(toy, str) or used.get(toy, 0) >= self._toy_owned(tb, toy):
+                        # A saved toy stands again on the floor with its tune, when the player owns it
+                        if not isinstance(toy, str) or self._toy_owned(tb, toy) <= 0:
                             continue
                         pos = item.get("pos")
                         x = pos[0] if isinstance(pos, (list, tuple)) and pos else None
-                        pc = self._toy_piece(tb, toy, x, pid=None)
+                        tune = {k: item[k] for k in ("size", "power", "angle") if k in item}
+                        pc = self._toy_piece(tb, toy, x, pid=None, tune=tune)
+                        if pc is None:
+                            pc = self._toy_piece(tb, toy, x, pid=None)  # a bad tune: the toy's own
                         if pc is not None:
-                            used[toy] = used.get(toy, 0) + 1
                             space.pieces[pc.pid] = pc
                             placed += 1
                         continue
+                    # A fan or a pad of the builder of before (no toy name) stands as it was: the
+                    # same place, aim, size and strength. The tray makes toys only (2026-12-08).
                     # No clamp: a piece outside a smaller room waits, off, until the room grows again.
                     pc = self._piece_from_args(tb, item, pid=None, clamp=False)
                     if pc is not None:
