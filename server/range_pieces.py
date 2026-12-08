@@ -51,6 +51,7 @@ SPACE_MARGIN_M = (3.0, 1.0, 3.0, 3.0)  # the space's bounds round the rig: left,
 # A stage can be this wide (m, with the margins): the stage width is a free value from 60 to 300 m
 # (docs/RANGE.md). The room builder keeps its own 40 m (server/room_build.py).
 RANGE_SPACE_WIDTH_MAX_M = 320.0
+RANGE_SPACE_HEIGHT_MAX_M = 48.0
 PAD_SPEED_MAX = 9.0  # the Range's pads kick Boop back up to this speed (m/s, dv)
 
 # A barrier or a target counts the normal impulse of the whole body into it over the last
@@ -108,8 +109,11 @@ class RangeSpace(PieceSpace):
     Boop at once, so the crush measure takes the kick out (server/range_world.py)."""
 
     width_max = RANGE_SPACE_WIDTH_MAX_M
+    height_max = RANGE_SPACE_HEIGHT_MAX_M
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, width_max: float | None = None, **kwargs: Any) -> None:
+        if width_max is not None:
+            self.width_max = float(width_max)
         super().__init__(*args, **kwargs)
         self.kick_total = np.zeros(3)
 
@@ -139,16 +143,35 @@ class RangeRig:
     # The rig
     # ------------------------------------------------------------------
 
-    def build(self, rows: list[dict[str, Any]], x_origin: float, y_origin: float, size: list[float]) -> None:
+    def build(
+        self,
+        rows: list[dict[str, Any]],
+        x_origin: float,
+        y_origin: float,
+        size: list[float],
+        *,
+        x_lo: float | None = None,
+        pad_speed_max: float | None = None,
+        length_max: float | None = None,
+        width_max: float | None = None,
+    ) -> None:
         """Load a stage's rows (rig coordinates) into a fresh space (world coordinates)."""
         ensure_kinds()
         self.x_origin = float(x_origin)
         self.y_origin = float(y_origin)
         ml, mb, mr, mt = SPACE_MARGIN_M
-        w = min(float(size[0]) + ml + mr, RangeSpace.width_max)
-        h = min(float(size[1]) + mb + mt, rbm.SPACE_HEIGHT_MAX_M)
-        lo = (self.x_origin - ml, self.y_origin - mb)
-        self.space = RangeSpace(lo, (lo[0] + w, lo[1] + h), pad_speed_max=PAD_SPEED_MAX, length_max=SPACE_LENGTH_MAX_M)
+        w_cap = float(width_max) if width_max is not None else RangeSpace.width_max
+        w = min(float(size[0]) + ml + mr, w_cap)
+        h = min(float(size[1]) + mb + mt, RangeSpace.height_max)
+        x_start = (self.x_origin + float(x_lo)) if x_lo is not None else (self.x_origin - ml)
+        lo = (x_start, self.y_origin - mb)
+        self.space = RangeSpace(
+            lo,
+            (lo[0] + w, lo[1] + h),
+            pad_speed_max=PAD_SPEED_MAX if pad_speed_max is None else float(pad_speed_max),
+            length_max=SPACE_LENGTH_MAX_M if length_max is None else float(length_max),
+            width_max=w_cap,
+        )
         self.space.body_hooks = {"barrier": self._goal_hook, "target": self._goal_hook}
         self.keys = {}
         self._goals = {}
@@ -305,7 +328,13 @@ class RangeRig:
         g.t_met = t
         if g.kind == "barrier":
             g.broken = True
-            self._give_back(body, asset, pc, min(imp, g.j_win - g.need_n * BREAK_TAU_S))
+            slab_kg = float((pc.params or {}).get("slab_mass_kg", 0.0))
+            if slab_kg > 0.0:
+                mass = float(asset.vert_mass.sum())
+                target_loss = min(g.j_win, slab_kg / (mass + slab_kg) * (g.j_win * 1.45))
+                self._give_back(body, asset, pc, max(0.0, g.j_win - target_loss))
+            else:
+                self._give_back(body, asset, pc, min(imp, g.j_win - g.need_n * BREAK_TAU_S))
             if self.space is not None:
                 self.space.set_enabled(g.pid, False)
         self._met_now.append(g)
@@ -399,18 +428,19 @@ class RangeRig:
         return pairs
 
 
-def rows_json(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def rows_json(rows: list[dict[str, Any]], *, length_max: float | None = None) -> list[dict[str, Any]]:
     """A stage's pieces as ``RangeRig.to_json`` gives them, without a space (HELLO lists every stage).
 
     It registers no kind: the room builder's kinds stay as they are until a stage is built.
     """
+    lmax = SPACE_LENGTH_MAX_M if length_max is None else float(length_max)
     out = []
     for i, row in enumerate(rows):
         kind = str(row["kind"])
         spec = RANGE_KINDS.get(kind) or rbm.KINDS[kind]
         hi = spec["hi"]
         if spec["hi"] > spec["lo"] > 0.0:
-            hi = max(hi, SPACE_LENGTH_MAX_M)
+            hi = max(hi, lmax)
         item: dict[str, Any] = {
             "id": i + 1,
             "key": str(row.get("key", f"p{i + 1}")),

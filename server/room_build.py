@@ -467,6 +467,7 @@ class PieceSpace:
     # The widest box (m): the room builder's limit. A host with a longer space (the Range's stages)
     # sets its own; the broad phase keeps only the cells that hold a piece, so width costs nothing.
     width_max = SPACE_WIDTH_MAX_M
+    height_max = SPACE_HEIGHT_MAX_M
 
     def __init__(
         self,
@@ -515,7 +516,7 @@ class PieceSpace:
         x1, y1 = float(bounds_max[0]), float(bounds_max[1])
         if not _finite(x0, y0, x1, y1) or x1 <= x0 or y1 <= y0:
             raise ValueError("bounds")
-        if x1 - x0 > self.width_max + 1e-6 or y1 - y0 > SPACE_HEIGHT_MAX_M + 1e-6:
+        if x1 - x0 > self.width_max + 1e-6 or y1 - y0 > self.height_max + 1e-6:
             raise ValueError("bounds over the space limits")
         self.bounds_min = (x0, y0)
         self.bounds_max = (x1, y1)
