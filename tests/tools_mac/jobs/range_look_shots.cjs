@@ -1768,14 +1768,25 @@ const BAR_FIT = () => {
   }
   const texts = [];
   for (const b of sys ? sys.querySelectorAll("button") : []) if (b.getBoundingClientRect().width) texts.push(b.id);
-  return { band: Math.round(band.getBoundingClientRect().height), stripW: Math.round(sr.width), sysLeft: sys ? Math.round(sys.getBoundingClientRect().left) : -1, stripRight: Math.round(sr.right), over, clash, parts, sys: texts };
+  // How much of the stage's name is cut (px), and which buttons show a first-time cue
+  const nm = strip.querySelector(".rg-stage b");
+  let nameCut = 0;
+  if (nm && nm.getBoundingClientRect().width) {
+    const rg = document.createRange();
+    rg.selectNodeContents(nm);
+    nameCut = Math.max(0, Math.round(rg.getBoundingClientRect().width - nm.getBoundingClientRect().width));
+  }
+  const cues = [...strip.querySelectorAll("button")].filter((b) => b.querySelector("i.rg-cue") && b.getBoundingClientRect().width).map((b) => b.id);
+  const money = strip.querySelector(".rm-pill");
+  return { band: Math.round(band.getBoundingClientRect().height), stripW: Math.round(sr.width), sysLeft: sys ? Math.round(sys.getBoundingClientRect().left) : -1, stripRight: Math.round(sr.right), over, clash, nameCut, cues, money: money && money.getBoundingClientRect().width ? money.textContent : null, parts, sys: texts };
 };
 
 /**
  * uilook: the bar on a short stage and on both long stages, the stage list and the loadout panel,
  * the Shop in four states, the card for a clear and for a failed run, and the aim gauge on each of
- * the eight backgrounds. Each picture at 1920 by 1080 and at 1366 by 768, through the Room entry.
- * ``--only bar,shop,card,gauge`` takes a part of it.
+ * the eight backgrounds, and the first-time cues with the card's offer of the long stages (the last
+ * stage's clear). Each picture at 1920 by 1080 and at 1366 by 768, through the Room entry.
+ * ``--only bar,shop,card,gauge,long`` takes a part of it.
  */
 async function uilook(port, report) {
   const browser = await launchBrowser(false);
@@ -1979,6 +1990,9 @@ async function uilook(port, report) {
               await held(page, ang, lv === 4 ? 1.0 : 0.7, async () => {
                 await png(page, `gauge_${key}`, w);
                 row[`gauge${w}`] = Boolean((await R(page)).gauge);
+                // The bar during the aim: nothing over its end, and the stage's name whole
+                const f = await page.evaluate(BAR_FIT);
+                row[`aim${w}`] = { over: f.over, clash: f.clash, nameCut: f.nameCut };
               });
             }
             await size(page, ...UI_SIZES[0]);
@@ -2025,6 +2039,115 @@ async function uilook(port, report) {
         });
       await ctx.close();
     }
+    // ---- The first-time cues and the long stages (a new browser: no cue was seen) ---------------
+    if (want("long")) {
+      const { ctx, page } = await open(null);
+      await step("long_offer", async (row) => {
+        await send(page, { cmd: "set_preset", preset: 1 });
+        await sleep(600);
+        await stage(page, 5);
+        row.before = await page.evaluate(BAR_FIT);
+        await both(page, "cue_loadout");
+        // The last stage's clear: the card offers the first long stage, and Stages gets its cue
+        for (const [pull, ang] of [[0.9, 5], [0.9, 4], [0.92, 4], [0.88, 4], [0.95, 5], [0.9, 6]]) {
+          await launch(page, pull, ang);
+          await cardSeen(page, 40000);
+          await sleep(900);
+          row.card = await page.evaluate(() => { const c = document.getElementById("range-card"); return { tone: c.dataset.tone, long: c.dataset.long, text: c.innerText.replace(/\s+/g, " ").trim() }; });
+          row.launch = [pull, ang];
+          if (row.card.tone === "clear") break;
+          await page.keyboard.press("KeyR");
+          await waitFor(page, HOME_ANY, 15000);
+          await sleep(900);
+        }
+        await both(page, "card_long");
+        row.after = await page.evaluate(BAR_FIT);
+        await page.click("#btn-range-stages");
+        await sleep(400);
+        row.list = await page.evaluate(() => { const d = document.getElementById("range-drawer"); return { head: Boolean(d.querySelector(".rg-drawer-head")), cue: Boolean(d.querySelector(".rg-drawer-head i.rg-cue")), text: d.innerText.replace(/\s+/g, " ").trim() }; });
+        await both(page, "stages_long");
+        await page.keyboard.press("Escape");
+        await sleep(250);
+        // Enter takes the card's offer: the first long stage opens, and the cue is done
+        await page.keyboard.press("Enter");
+        await page.waitForFunction(() => Boolean(window.__squishyRange.getState().course), null, { timeout: 8000, polling: 50 }).catch(() => {});
+        for (let i = 0; i < 40 && !(await page.evaluate(`(${HOME_ANY})()`)); i++) {
+          await page.keyboard.press("Shift");
+          await sleep(300);
+        }
+        await sleep(900);
+        row.course = (await R(page)).course;
+        row.onCourse = await page.evaluate(BAR_FIT);
+        await both(page, "bar_long_after");
+      });
+      await ctx.close();
+    }
+    report.errors = allErrors;
+  } finally {
+    await browser.close();
+  }
+}
+
+const MAT_NAMES = ["jelly", "gummy", "rubber", "dough"];
+
+/**
+ * restfind: a hurt Boop at rest, on each of the eight backgrounds with each of the four materials,
+ * at 1920 by 1080 (a broken leg: the drops and the pool) and at 1366 by 768 (a knock-out: no pool).
+ * The launch is soft, so he comes to rest near the launcher at the stage's own start zoom. The
+ * injury is the look's only (``__squishyLook.injure``): the sim does not change. Each picture has
+ * the squint check's marks (tests/tools_mac/squint.py): is Boop among the first places of the eye?
+ * ``--only s1,viaduct`` takes a part of the places.
+ */
+async function restfind(port, report) {
+  const browser = await launchBrowser(false);
+  const out = (report.restfind = {});
+  const only = arg("--only", "");
+  const allErrors = [];
+  try {
+    const ctx = await browser.newContext({ viewport: { width: UI_SIZES[0][0], height: UI_SIZES[0][1] }, deviceScaleFactor: 1 });
+    const page = await ctx.newPage();
+    page.on("console", (m) => m.type() === "error" && allErrors.push(m.text()));
+    page.on("pageerror", (e) => allErrors.push(String(e)));
+    await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded" });
+    await waitFor(page, "() => window.__squishy && window.__squishy.connectionState === 'ready'", 30000);
+    await waitFor(page, "() => window.__squishyRange && document.getElementById('btn-range')", 10000);
+    report.renderer = await page.evaluate(() => window.__squishy.renderer);
+    await sleep(1200);
+    await page.click("#btn-range"); // the Room entry
+    await waitFor(page, "() => window.__squishyRange.getState().on", 8000);
+    for (const [w, h] of UI_SIZES) {
+      await page.setViewportSize({ width: w, height: h });
+      await sleep(700);
+      const kind = w === UI_SIZES[0][0] ? "pop" : "ko";
+      for (const lv of [0, 1, 2, 3, 4, 5, "viaduct", "field"]) {
+        const key = typeof lv === "string" ? lv : `s${lv + 1}`;
+        if (only && !only.split(",").includes(key)) continue;
+        await stage(page, lv, typeof lv === "string" ? FULL_KIT : {});
+        for (let m = 0; m < MAT_NAMES.length; m++) {
+          const name = `find_${key}_${MAT_NAMES[m]}_${w}`;
+          const row = (out[name] = { kind });
+          try {
+            await send(page, { cmd: "set_preset", preset: m });
+            await page.waitForFunction((n) => Boolean(document.getElementById(`btn-range-mat-${n}`)?.classList.contains("on")), MAT_NAMES[m], { timeout: 5000, polling: 50 }).catch(() => {});
+            await waitFor(page, HOME_ANY, 15000);
+            await sleep(700);
+            await page.evaluate(() => window.__squishyRange.launch(0.3, 30));
+            await sleep(350);
+            await page.evaluate((k) => (k === "ko" ? window.__squishyLook.injure(1, "ko") : window.__squishyLook.injure(5, "pop", "crush")), kind);
+            await page.waitForFunction(CARD_SEEN_NOW, null, { timeout: 30000, polling: 50 });
+            await sleep(2200);
+            await shotAt(page, name, report);
+            const st = await page.evaluate(() => { const k = window.__squishyLook.stats().hurt; const s = window.__squishyRange.getState(); return { find: k.find, ring: k.ring, pool: k.pool, material: (document.querySelector("#range-materials .on") || {}).id || "", boopPx: s.boopPx, zoom: s.frame.w / 10 }; });
+            Object.assign(row, st);
+          } catch (e) {
+            row.failed = String(e).slice(0, 300);
+          }
+          await page.keyboard.press("KeyR");
+          await sleep(700);
+        }
+      }
+    }
+    await ctx.close();
     report.errors = allErrors;
   } finally {
     await browser.close();
@@ -2046,6 +2169,7 @@ async function main() {
     if (MODE === "flightlook") await flightlook(port, report);
     if (MODE === "limbcheck") await limbcheck(port, report);
     if (MODE === "uilook") await uilook(port, report);
+    if (MODE === "restfind") await restfind(port, report);
   } finally {
     proc.kill("SIGTERM");
     fs.writeFileSync(path.join(OUT_DIR, `${TAG ? TAG + "_" : ""}look_${MODE}.json`), JSON.stringify(report, null, 1));
