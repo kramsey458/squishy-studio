@@ -1,0 +1,368 @@
+/**
+ * The Range's look: the far world, painted in code. Three ridge plates and one cloud plate stand
+ * far behind the land (140 m to 254 m behind the lane) and are fixed to the world, so the side
+ * scroll gives them their true, slow parallax (0.04 to 0.07 of the lane's speed at the launcher
+ * view). Each plate is a painting made by its shader: a silhouette, inner folds with a lit and a
+ * shaded side under the stage's own sun, broad brush dabs, valley mist at its foot, and the one
+ * haze by its depth. No picture comes from outside the code.
+ */
+
+import * as THREE from "../../vendor/three/three.module.min.js";
+import { LOOK_HAZE_PARS, LOOK_U } from "./materials.js";
+
+/**
+ * The shape of each place's far world. A ridge: its depth ``z`` (m), the height of its valleys and
+ * its peaks ``lo``, ``hi`` (m over the lane), its wavelength ``wl`` (m), ``sharp`` (0 round hills,
+ * 1 peaks), ``mesa`` (flat tops with cliffs), ``canopy`` (m of tree crowns on its top line),
+ * ``snow`` (the height in 0..1 of the ridge from which snow lies). The clouds: their cover (0..1),
+ * their band ``lo`` to ``hi`` (m) and the size of a cloud (m).
+ */
+export const FAR_SHAPES = Object.freeze({
+  meadow: {
+    ridges: [
+      { z: -140, lo: 8.5, hi: 14, wl: 150, sharp: 0.05, mesa: 0, canopy: 2.4, snow: 2 },
+      { z: -185, lo: 11, hi: 20, wl: 240, sharp: 0.2, mesa: 0, canopy: 1.0, snow: 2 },
+      { z: -230, lo: 13, hi: 29, wl: 380, sharp: 0.5, mesa: 0, canopy: 0, snow: 2 },
+    ],
+    clouds: { cover: 0.46, lo: 20, hi: 66, size: 62 },
+  },
+  conservatory: {
+    ridges: [
+      { z: -140, lo: 8, hi: 12, wl: 170, sharp: 0.0, mesa: 0, canopy: 3.0, snow: 2 },
+      { z: -185, lo: 10, hi: 17, wl: 280, sharp: 0.1, mesa: 0, canopy: 1.2, snow: 2 },
+      { z: -230, lo: 12, hi: 24, wl: 420, sharp: 0.35, mesa: 0, canopy: 0, snow: 2 },
+    ],
+    clouds: { cover: 0.34, lo: 22, hi: 64, size: 54 },
+  },
+  harbour: {
+    ridges: [
+      { z: -140, lo: 6.5, hi: 9.5, wl: 210, sharp: 0.0, mesa: 0, canopy: 1.2, snow: 2 },
+      { z: -185, lo: 8, hi: 15, wl: 330, sharp: 0.15, mesa: 0, canopy: 0, snow: 2 },
+      { z: -230, lo: 9, hi: 22, wl: 520, sharp: 0.4, mesa: 0, canopy: 0, snow: 2 },
+    ],
+    clouds: { cover: 0.5, lo: 18, hi: 62, size: 80 },
+  },
+  brickworks: {
+    ridges: [
+      { z: -140, lo: 7.5, hi: 12, wl: 160, sharp: 0.1, mesa: 0, canopy: 2.0, snow: 2 },
+      { z: -185, lo: 10, hi: 18, wl: 260, sharp: 0.25, mesa: 0, canopy: 0.6, snow: 2 },
+      { z: -230, lo: 12, hi: 26, wl: 400, sharp: 0.45, mesa: 0, canopy: 0, snow: 2 },
+    ],
+    clouds: { cover: 0.55, lo: 16, hi: 60, size: 90 },
+  },
+  alpine: {
+    ridges: [
+      { z: -140, lo: 10, hi: 19, wl: 130, sharp: 0.45, mesa: 0, canopy: 2.6, snow: 0.72 },
+      { z: -185, lo: 15, hi: 33, wl: 200, sharp: 0.8, mesa: 0, canopy: 0, snow: 0.5 },
+      { z: -230, lo: 22, hi: 52, wl: 300, sharp: 1.0, mesa: 0, canopy: 0, snow: 0.3 },
+    ],
+    clouds: { cover: 0.38, lo: 26, hi: 68, size: 70 },
+  },
+  canyon: {
+    ridges: [
+      { z: -140, lo: 8, hi: 17, wl: 120, sharp: 0.0, mesa: 1, canopy: 0, snow: 2 },
+      { z: -185, lo: 11, hi: 25, wl: 190, sharp: 0.0, mesa: 1, canopy: 0, snow: 2 },
+      { z: -230, lo: 13, hi: 34, wl: 320, sharp: 0.2, mesa: 0.6, canopy: 0, snow: 2 },
+    ],
+    clouds: { cover: 0.3, lo: 24, hi: 66, size: 66 },
+  },
+});
+
+const FAR_GLSL = `
+float farHash1(float n) { return fract(sin(n * 127.1) * 43758.5453); }
+float farNoise1(float x) {
+  float i = floor(x);
+  float f = fract(x);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(farHash1(i), farHash1(i + 1.0), f);
+}
+float farHash2(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+float farNoise2(vec2 x) {
+  vec2 i = floor(x);
+  vec2 f = fract(x);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(farHash2(i), farHash2(i + vec2(1.0, 0.0)), f.x), mix(farHash2(i + vec2(0.0, 1.0)), farHash2(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+vec3 farRamp(vec3 shade, vec3 base, vec3 lit, float l) {
+  l = clamp(l, 0.0, 1.0);
+  return l < 0.5 ? mix(shade, base, l * 2.0) : mix(base, lit, l * 2.0 - 1.0);
+}`;
+
+const VERT = `varying vec3 vWp;
+void main() {
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vWp = wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}`;
+
+const RIDGE_FRAG = `varying vec3 vWp;
+uniform vec3 uShade; uniform vec3 uBase; uniform vec3 uLit;
+uniform vec4 uShape;  // lo, hi, 1 / wavelength, sharp
+uniform vec4 uShape2; // mesa, canopy, snow, seed
+uniform float uFloor;
+uniform float uSunSide; // the sun's side along x: -1 the sun stands to the left
+uniform float uOctaves;
+uniform vec3 uLookSunCol;
+${LOOK_HAZE_PARS}
+${FAR_GLSL}
+/** The ridge's top line: 0..1 between the valleys and the peaks. */
+float farLine(float x, float seed) {
+  float u = x * uShape.z + seed;
+  float n = farNoise1(u) * 0.56 + farNoise1(u * 2.13 + 7.1) * 0.27 + farNoise1(u * 4.7 + 3.3) * 0.12;
+  if (uOctaves > 3.5) n += farNoise1(u * 11.0 + 1.9) * 0.05;
+  float peak = 1.0 - abs(2.0 * farNoise1(u * 1.3 + 13.0) - 1.0);
+  n = mix(n, peak * (0.55 + 0.45 * n), uShape.w);
+  // Flat tops with cliffs
+  float mesa = smoothstep(0.34, 0.42, n) * 0.62 + smoothstep(0.6, 0.66, n) * 0.38;
+  return mix(n, mesa * (0.9 + 0.1 * n), uShape2.x);
+}
+float farTop(float x, float seed, float scale) {
+  float h = mix(uShape.x, uShape.y, farLine(x, seed)) * scale;
+  // Tree crowns on the top line
+  float c = uShape2.y * scale;
+  if (c > 0.0) {
+    // A line of woodland: crowns of many widths, never a row of equal domes
+    float k = 1.0 / max(c, 0.4);
+    float crowns = farNoise1(x * 0.5 * k + seed) * 0.5 + farNoise1(x * 1.3 * k + seed * 2.0) * 0.32 + farNoise1(x * 3.1 * k + 5.0) * 0.18;
+    h += c * crowns * (0.45 + 0.55 * farNoise1(x * 0.05 + seed * 3.0));
+  }
+  return h;
+}
+void main() {
+  float x = vWp.x;
+  float y = vWp.y - uFloor;
+  float seed = uShape2.w;
+  float top = farTop(x, seed, 1.0);
+  float aa = 1.5 * fwidth(y);
+  float alpha = 1.0 - smoothstep(top - aa, top + aa, y);
+  if (alpha < 0.004) discard;
+  // The inner folds: a nearer shoulder of the same range, each with its own light
+  float e = 2.0;
+  float slope = (farTop(x + e, seed, 1.0) - farTop(x - e, seed, 1.0)) / (2.0 * e);
+  float rel = y / max(top, 1.0);
+  float lum = 0.5 - uSunSide * clamp(slope * 2.2, -1.0, 1.0) * 0.22 + (rel - 0.5) * 0.2;
+  float f1 = farTop(x * 1.31 + 40.0, seed + 5.0, 0.72);
+  float f2 = farTop(x * 1.77 + 90.0, seed + 11.0, 0.46);
+  float s1 = (farTop(x * 1.31 + 40.0 + e, seed + 5.0, 0.72) - f1) / e;
+  float s2 = (farTop(x * 1.77 + 90.0 + e, seed + 11.0, 0.46) - f2) / e;
+  float in1 = 1.0 - smoothstep(f1 - 0.5, f1 + 0.5, y);
+  float in2 = 1.0 - smoothstep(f2 - 0.4, f2 + 0.4, y);
+  // Just above a fold lies its shadow on the range behind it
+  lum -= 0.1 * (1.0 - in1) * (1.0 - smoothstep(f1, f1 + 3.5, y));
+  lum = mix(lum, 0.46 - uSunSide * clamp(s1 * 2.2, -1.0, 1.0) * 0.24 + (y / max(f1, 1.0) - 0.5) * 0.18, in1);
+  lum -= 0.09 * (1.0 - in2) * (1.0 - smoothstep(f2, f2 + 2.5, y)) * in1;
+  lum = mix(lum, 0.42 - uSunSide * clamp(s2 * 2.2, -1.0, 1.0) * 0.26 + (y / max(f2, 1.0) - 0.5) * 0.16, in2);
+  // Broad dabs of the brush, along the slope
+  float dab = farNoise2(vec2(x * 0.09 + y * 0.05, y * 0.33 + seed)) - 0.5;
+  float dab2 = farNoise2(vec2(x * 0.31 - y * 0.12, y * 0.9 + seed * 2.0)) - 0.5;
+  lum += dab * 0.22 + (uOctaves > 2.5 ? dab2 * 0.12 : 0.0);
+  // Snow from its line up, in patches
+  float snow = smoothstep(uShape2.z - 0.08, uShape2.z + 0.1, rel + dab * 0.3) * (1.0 - in2);
+  lum = mix(lum, 0.86 + dab2 * 0.1 - uSunSide * clamp(slope * 2.0, -1.0, 1.0) * 0.14, snow);
+  vec3 c = farRamp(uShade, uBase, uLit, lum);
+  // The mist in the valleys, then the one haze by the plate's depth
+  float mist = (1.0 - smoothstep(0.0, uShape.x * 1.05, y)) * 0.42;
+  c = mix(c, uLookHazeCol, mist);
+  c = mix(c, uLookHazeCol, lookHaze(vWp));
+  gl_FragColor = vec4(c, alpha);
+}`;
+
+const CLOUD_FRAG = `varying vec3 vWp;
+uniform vec3 uShade; uniform vec3 uBase; uniform vec3 uLit;
+uniform vec4 uCloud; // cover, lo, hi, size
+uniform float uFloor;
+uniform float uOctaves;
+uniform float uLookTime;
+uniform vec3 uLookSunDir;
+uniform vec3 uHorizon;
+${FAR_GLSL}
+/**
+ * One row of heap clouds. Each cell of the row (cw metres wide) has one cloud or none: seven
+ * rounded heaps on a level base, the tallest in the middle. The answer: the cover and the tone.
+ */
+vec2 farHeaps(vec2 p, float cw, float y0, float hh, float cover, float seed) {
+  // The whole cloud leans and swells a little (a cloud is never a row of balls)
+  vec2 pw = p + (vec2(farNoise2(p * (0.9 / cw) + seed), farNoise2(p * (0.9 / cw) + seed + 17.0)) - 0.5) * hh * 0.6;
+  float cell = floor(pw.x / cw);
+  float d = 1e3;
+  float best = -1e3;
+  vec3 n = vec3(0.0, 0.3, 0.95);
+  float by0 = y0;
+  float ch0 = hh;
+  for (int j = -1; j <= 1; j++) {
+    float id = cell + float(j);
+    if (farHash1(id * 1.31 + seed) > cover) continue;
+    float cx = (id + 0.5 + (farHash1(id * 2.7 + seed + 3.0) - 0.5) * 0.7) * cw;
+    float w = cw * mix(0.5, 1.0, farHash1(id * 3.9 + seed + 5.0));
+    float by = y0 + (farHash1(id * 5.1 + seed + 7.0) - 0.5) * hh * 0.6;
+    float ch = hh * mix(0.6, 1.0, farHash1(id * 6.3 + seed + 9.0));
+    float dc = 1e3;
+    for (int k = 0; k < 7; k++) {
+      float fk = float(k);
+      float t = (fk + 0.5) / 7.0;
+      float bell = pow(sin(3.1416 * t), 0.8);
+      float rk = farHash1(id * 7.7 + fk * 13.1 + seed);
+      float r = ch * (0.2 + 0.34 * bell * (0.55 + 0.45 * rk));
+      vec2 c = vec2(cx + (t - 0.5) * w, by + r * 0.55 + bell * ch * 0.32 * rk);
+      vec2 q = pw - c;
+      float l2 = dot(q, q);
+      dc = min(dc, sqrt(l2) - r);
+      if (l2 < r * r && pw.y > by) {
+        float z = sqrt(r * r - l2) + rk * r * 0.6;
+        if (z > best) {
+          best = z;
+          n = normalize(vec3(q, sqrt(r * r - l2) + 0.25 * r));
+        }
+      }
+    }
+    // A level base
+    dc = max(dc, by - pw.y);
+    if (dc < d) {
+      d = dc;
+      by0 = by;
+      ch0 = ch;
+    }
+  }
+  if (d > hh * 0.4) return vec2(0.0);
+  float rel = clamp((pw.y - by0) / ch0, 0.0, 1.0);
+  // Billows on the edge: large, then small. The base stays near level.
+  float bil = farNoise2(p * (2.2 / hh) + seed) * 0.5 + farNoise2(p * (5.5 / hh) + seed * 2.0) * 0.3 + (uOctaves > 2.5 ? farNoise2(p * (13.0 / hh) + 9.0) : 0.5) * 0.2;
+  d += (bil - 0.5) * hh * 0.34 * mix(0.2, 1.0, smoothstep(0.0, 0.22, rel));
+  float soft = hh * 0.012 + 0.08;
+  float a = 1.0 - smoothstep(-soft, soft, d);
+  // The light: the sun's side of each heap, a bright crown, a shaded base
+  float lum = 0.5 + 0.3 * dot(n, uLookSunDir) + 0.16 * rel - 0.26 * (1.0 - smoothstep(0.0, 0.3, rel)) + (bil - 0.5) * 0.24;
+  // A thin bright edge where the cloud is thin
+  lum += 0.1 * smoothstep(-hh * 0.1, 0.0, d);
+  return vec2(a, lum);
+}
+void main() {
+  float y = vWp.y - uFloor;
+  // A slow drift, to the right
+  vec2 p = vec2(vWp.x - uLookTime * 0.45, y);
+  float lo = uCloud.y;
+  float size = uCloud.w;
+  vec3 acc = vec3(0.0);
+  float aa = 0.0;
+  // The far row: small, low, almost the horizon's colour
+  vec2 r1 = farHeaps(p, size * 0.42, lo + 6.0, 4.5, uCloud.x * 1.1, 3.0);
+  vec3 c1 = mix(farRamp(uShade, uBase, uLit, r1.y), uHorizon, 0.5);
+  acc = c1 * r1.x;
+  aa = r1.x * 0.9;
+  acc *= 0.9;
+  // The high row: large and few (seen in the wide view)
+  if (uOctaves > 2.5) {
+    vec2 r3 = farHeaps(p + vec2(900.0, 0.0), size * 1.35, lo + 31.0, 15.0, uCloud.x * 0.75, 41.0);
+    vec3 c3 = farRamp(uShade, uBase, uLit, r3.y);
+    acc = acc * (1.0 - r3.x) + c3 * r3.x;
+    aa = aa * (1.0 - r3.x) + r3.x;
+  }
+  // The main row
+  vec2 r2 = farHeaps(p + vec2(300.0, 0.0), size * 0.8, lo + 13.0, 11.0, uCloud.x, 17.0);
+  vec3 c2 = mix(farRamp(uShade, uBase, uLit, r2.y), uHorizon, 0.12);
+  acc = acc * (1.0 - r2.x) + c2 * r2.x;
+  aa = aa * (1.0 - r2.x) + r2.x;
+  if (aa < 0.004) discard;
+  gl_FragColor = vec4(acc / max(aa, 1e-3), aa);
+}`;
+
+export class LookFar {
+  constructor(floorY) {
+    this.floorY = floorY;
+    this.group = new THREE.Group();
+    this.group.name = "look-far";
+    this.octaves = { value: 4 };
+    const quad = new THREE.PlaneGeometry(1, 1);
+    quad.translate(0, 0.5, 0);
+    const base = () => ({
+      uShade: { value: new THREE.Color() },
+      uBase: { value: new THREE.Color() },
+      uLit: { value: new THREE.Color() },
+      uFloor: { value: floorY },
+      uOctaves: this.octaves,
+      uLookHazeCol: LOOK_U.uLookHazeCol,
+      uLookHazeK: LOOK_U.uLookHazeK,
+      uLookHazeMax: LOOK_U.uLookHazeMax,
+      uLookHazeStart: LOOK_U.uLookHazeStart,
+      uLookSunCol: LOOK_U.uLookSunCol,
+      uLookSunDir: LOOK_U.uLookSunDir,
+      uLookTime: LOOK_U.uLookTime,
+    });
+    this.ridges = [0, 1, 2].map((i) => {
+      const u = base();
+      u.uShape = { value: new THREE.Vector4(8, 14, 1 / 150, 0) };
+      u.uShape2 = { value: new THREE.Vector4(0, 0, 2, 3.1 + 17.7 * i) };
+      u.uSunSide = { value: -1 };
+      const m = new THREE.Mesh(
+        quad,
+        new THREE.ShaderMaterial({ uniforms: u, vertexShader: VERT, fragmentShader: RIDGE_FRAG, transparent: true, depthWrite: false, fog: false })
+      );
+      m.frustumCulled = false;
+      m.renderOrder = -890 - i; // the farthest first
+      this.group.add(m);
+      return m;
+    });
+    const cu = base();
+    cu.uCloud = { value: new THREE.Vector4(0.45, 20, 66, 60) };
+    cu.uHorizon = { value: new THREE.Color() };
+    this.clouds = new THREE.Mesh(
+      quad,
+      new THREE.ShaderMaterial({ uniforms: cu, vertexShader: VERT, fragmentShader: CLOUD_FRAG, transparent: true, depthWrite: false, fog: false })
+    );
+    this.clouds.frustumCulled = false;
+    this.clouds.renderOrder = -895;
+    this.clouds.position.z = -254;
+    this.group.add(this.clouds);
+  }
+
+  setStage(look) {
+    const shape = FAR_SHAPES[look.key] || FAR_SHAPES.meadow;
+    this.shape = shape;
+    this.ridges.forEach((m, i) => {
+      const r = shape.ridges[i];
+      const t = look.far[i];
+      const u = m.material.uniforms;
+      u.uShade.value.setHex(t.shade);
+      u.uBase.value.setHex(t.base);
+      u.uLit.value.setHex(t.lit);
+      u.uShape.value.set(r.lo, r.hi, 1 / r.wl, r.sharp);
+      u.uShape2.value.set(r.mesa, r.canopy, r.snow, 3.1 + 17.7 * i);
+      u.uSunSide.value = look.sun.az >= 0 ? -1 : 1;
+      m.position.z = r.z;
+      m.userData.top = r.hi + r.canopy + 2;
+    });
+    const cu = this.clouds.material.uniforms;
+    cu.uShade.value.setHex(look.cloud.shade);
+    cu.uBase.value.setHex(look.cloud.base);
+    cu.uLit.value.setHex(look.cloud.lit);
+    cu.uHorizon.value.setHex(look.sky.horizon);
+    cu.uCloud.value.set(shape.clouds.cover, shape.clouds.lo, shape.clouds.hi, shape.clouds.size);
+  }
+
+  /** The detail of the paint (a quality level): 2 to 4. */
+  setDetail(octaves) {
+    this.octaves.value = octaves;
+  }
+
+  /** Each plate covers the view at its depth (the camera's frame w x h at the distance D). */
+  update(cx, cy, w, h, D) {
+    const place = (m, bottom, top) => {
+      const z = -m.position.z;
+      const half = (0.5 * w * (D + z)) / D + 6;
+      // No taller than the view at that depth
+      const seen = cy + (0.5 * h * (D + z)) / D + 2;
+      const t = Math.min(top, seen);
+      m.position.x = cx;
+      m.position.y = this.floorY + bottom;
+      m.scale.set(2 * half, Math.max(1, t - bottom), 1);
+    };
+    for (const m of this.ridges) place(m, -3, m.userData.top || 40);
+    // The clouds' plate holds all three rows (CLOUD_FRAG)
+    const lo = this.shape ? this.shape.clouds.lo : 20;
+    place(this.clouds, lo - 2, lo + 62);
+  }
+}
