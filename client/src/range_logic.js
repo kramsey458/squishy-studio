@@ -4,11 +4,13 @@
  *
  * - Frames: the still overview of a whole rig, and the still launcher view (10 m wide at 16:9,
  *   so that Boop stands about 75 px tall at 1920x1080). The launcher stands at LAUNCHER_FRAC of the
- *   width and LAUNCHER_UP of the height: a full pull back, back and down, or straight down ends well
- *   inside the page. A solid band at the top of the screen holds the page's controls: the frames
- *   keep the rig and Boop under it (``topFrac``).
+ *   width and Boop's seat at seatUp(aspect) of the height: a full pull back, back and down, or
+ *   straight down ends inside the page with a margin. A solid band at the top of the screen holds
+ *   the page's controls: the frames keep the rig and Boop under it (``topFrac``).
+ * - The start zoom: a stage opens wide enough that its first goal shows (startZoom).
  * - The player's zoom: the wheel makes the play view wider or closer (PlanView), before the press
- *   and during the aim. The flight camera keeps that width (homeFrame). Only the player zooms.
+ *   and during the aim. The flight camera keeps that width (homeFrame). Only the player zooms; a
+ *   stage opens at its start zoom.
  * - The flight camera: it follows Boop in x and y with a critically damped spring. It never
  *   shakes, rolls, zooms or pans on its own: the view keeps its size, only its centre moves.
  * - The camera sits LENS.liftFrac of the view's height over the view's centre, and a lens shift
@@ -58,10 +60,11 @@ export const FOLLOW = Object.freeze({
   predictS: 0.45, // s: the pedestal looks this far ahead on his ballistic path, so it rises before he leaves
   bandLow: 0.3, // but it keeps Boop between these parts of the playable height while it looks ahead
   bandHigh: 0.75,
+  riseUnderBandFrac: 0.03, // the look-ahead's top stays this share of the play space under bandHigh
   floorMarginM: 0.35, // the overview: the floor sits this far above the bottom of the view
-  // The play view and the flight: the floor sits this share of the view's height over its bottom
-  // (as the launcher: LAUNCHER_UP), so the release does not move the view up or down
-  floorFrac: 0.43,
+  // A view with no floor frame of its own (``floorCy``): the floor sits this share of its height
+  // over its bottom (the play view's at 16:9 and zoom 1; stageFrames gives each page its own)
+  floorFrac: 0.35,
   // The height's dead band (no shake by design): the y target moves only where the free target
   // pushes past deadM round it, so a turn back needs a move of 2 deadM, and none comes within
   // turnHoldS of the last turn (the proof's shake: two turns in 0.4 s). Boop's keep in the frame
@@ -118,6 +121,11 @@ export const AIM = Object.freeze({
   // (307 px), and the owner found it "tight" ("not enough space to pull it back for power",
   // 2026-12-07). The launcher's stroke on the screen counts when it is longer (it never is at 1:1).
   fullDragFrac: 0.37,
+  // A full pull straight down from Boop ends at least this share of the page's height over its
+  // bottom (seatUp): 54 px at 1080 (36 px at 720), with the cannon's Boop 0.03 m under the seat 48 px
+  // or more. The ground sits as low as that allows: the page's lower part shows the stage, not the
+  // near ground (2026-12-08: 0.09 left 40 percent of the page under the lane)
+  downRoomFrac: 0.05,
   // The aim's arc of dots: the first metres of the path (or to the floor), a dot each dotM, from
   // startM out of the seat (closer, a dot would lie on Boop)
   arcM: 2.5,
@@ -156,15 +164,20 @@ export const BOOP_MARK = Object.freeze({ fromZoom: 1.3, fullZoom: 1.7, rM: 0.3, 
 export function boopMarkAlpha(zoom) {
   return clamp(((Number(zoom) || 1) - BOOP_MARK.fromZoom) / (BOOP_MARK.fullZoom - BOOP_MARK.fromZoom), 0, 1);
 }
-// The launcher sits at this part of the view width from the left (3 m of the 10 m view), and its
-// launch point at LAUNCHER_UP of the view's height over the bottom. Boop sits 0.67 m (the sling) or
-// 0.37 m (the cannon) over the launch point: at 1920x1080 a full pull (400 px) straight back ends
-// 176 px inside the left edge and straight down 135 px or more over the bottom; at 1500x1190 (312 px)
-// 138 px and 256 px. Before (0.16 and the floor at the bottom) a full pull back ended at the left
-// edge and one down off the bottom. The view shows 7 m ahead of the launcher: the goals of stages 1
-// and 2 (8 m out) show at one notch of the wheel wider
+// The launcher sits at this part of the view width from the left (3 m of the 10 m view). Boop's seat
+// (LAUNCHER_SEAT_M over the launch point) sits seatUp(aspect) of the page's height over its bottom:
+// the room of a full pull straight down and AIM.downRoomFrac under it, so the ground sits as low as a
+// full pull down allows (2026-12-07: the lower half of the page was empty). Boop sits 0.67 m (the
+// sling) or 0.37 m (the cannon) over the launch point: at 1920x1080 a full pull (400 px) straight
+// back ends 176 px inside the left edge and straight down 91 px or more over the bottom; at 1500x1190
+// (312 px) 138 px and 103 px. Before, the launch point sat at 43 percent of the height on each page
+// (a full pull down ended 135 px up at 1080 and 256 px up at 1500x1190).
 export const LAUNCHER_FRAC = 0.3;
-export const LAUNCHER_UP = 0.43;
+/** Boop's seat's height over the page's bottom, as a share of the page's height (width / height ``aspect``). */
+export function seatUp(aspect) {
+  const a = aspect > 0.2 ? aspect : 16 / 9;
+  return AIM.fullDragFrac * Math.min(1, (9 / 16) * a) + AIM.downRoomFrac;
+}
 // The player's zoom scales the play view round this point: Boop's seat at rest, this far over the
 // launch point (the sling's seat is 0.67 m up, the cannon's 0.37 m). So Boop, not only the launcher,
 // keeps his place on the page and a full pull its room at every zoom (round the launch point a view
@@ -181,6 +194,13 @@ export const LENS = Object.freeze({ liftFrac: 0.2 });
 // the cannon's breech ends 0.55 m back with its rim 0.24 m round and a recoil of 0.08 m: the launcher
 // view keeps this much on its left at least.
 export const LAUNCHER_BACK_M = 1.0;
+/**
+ * The zoom that a stage opens at (2026-12-07: a new player sees Boop, the launcher and the first
+ * goal with no wheel): the play view scaled round Boop's seat until the first goal (the goal with
+ * the least x, as the goal sign; of a long goal its first seenM) shows with marginFrac of the view
+ * to its right and over it, under the page's band. Never closer than the play view.
+ */
+export const START = Object.freeze({ seenM: 4.0, marginFrac: 0.06 });
 export const WARM = Object.freeze({ from: 0.5, sparkFrom: 0.75 });
 /**
  * A barrier break: 18 to 24 chunks fly on with Boop (client only: they fall and settle, no
@@ -232,13 +252,14 @@ function view(cx, cy, w, aspect, topFrac) {
  * the canvas height under the page's top band (the frames keep the rig and Boop under it).
  * - overview: the whole rig with a small margin, under the band.
  * - launcher: viewM[0] wide, the launcher at LAUNCHER_FRAC of the width (at least LAUNCHER_BACK_M
- *   from the left edge: the cannon's breech shows), its launch point LAUNCHER_UP of the height
- *   over the bottom; a high ledge lifts the view so the launcher shows under the band.
+ *   from the left edge: the cannon's breech shows), Boop's seat seatUp(aspect) of the height over
+ *   the bottom; a high ledge lifts the view so the launcher shows under the band.
  * - anchor: Boop's seat at rest (world x, y: LAUNCHER_SEAT_M over the launch point). The play view
  *   at another width (the player's zoom) is this view scaled round it (homeFrame): Boop keeps his
  *   place on the page.
  * Each play view has ``floorCy``: the centre of its floor frame (the same view lowered to the floor
  * by the ledge's height), the lowest that the flight's view goes.
+ * - goal: the first goal's box (firstGoalBox); start: the zoom that the stage opens at (startZoom).
  */
 export function stageFrames(level, rigX, rigY, viewM, aspect, topFrac = 0) {
   const a = aspect > 0.2 ? aspect : 16 / 9;
@@ -253,12 +274,54 @@ export function stageFrames(level, rigX, rigY, viewM, aspect, topFrac = 0) {
   const topM = tf * vh;
   const lx = rigX + Number(level?.launch?.[0] ?? 0);
   const ly = rigY + Number(level?.launch?.[1] ?? 0);
-  let cy = ly + (0.5 - LAUNCHER_UP) * vh;
+  let cy = ly + LAUNCHER_SEAT_M + (0.5 - seatUp(a)) * vh;
   if (ly + 1.2 > cy + 0.5 * vh - topM) cy = ly + 1.2 + topM - 0.5 * vh;
   const back = Math.max(LAUNCHER_FRAC * vw, LAUNCHER_BACK_M);
   const launcher = view(lx - back + 0.5 * vw, cy, vw, a, tf);
   launcher.floorCy = cy - (ly - box.y0);
-  return { overview, launcher, box, anchor: [lx, ly + LAUNCHER_SEAT_M], ledge: ly - box.y0 };
+  const f = { overview, launcher, box, anchor: [lx, ly + LAUNCHER_SEAT_M], ledge: ly - box.y0 };
+  f.goal = firstGoalBox(level, rigX, rigY);
+  f.start = startZoom(f, f.goal);
+  return f;
+}
+
+/** The first goal's box (world m: x0, x1, y0, y1), or null: the goal (need_n) with the least x. */
+export function firstGoalBox(level, rigX, rigY) {
+  let best = null;
+  for (const p of level?.pieces || []) {
+    const x = Number(p?.pos?.[0]);
+    if (!(Number(p?.params?.need_n) > 0) || !Number.isFinite(x)) continue;
+    if (!best || x < Number(best.pos[0])) best = p;
+  }
+  if (!best) return null;
+  const half = 0.5 * (Number(best.length) || 0);
+  const ang = Number(best.angle) || 0;
+  const dx = Math.abs(Math.cos(ang)) * half + 0.15; // and its own thickness
+  const dy = Math.abs(Math.sin(ang)) * half;
+  const x = rigX + Number(best.pos[0]);
+  const y = rigY + Number(best.pos[1]);
+  return { x0: x - dx, x1: x + dx, y0: y - dy, y1: y + dy };
+}
+
+/**
+ * The zoom (the width over the play view's) that a stage opens at: the goal box ``g`` (its first
+ * START.seenM) in the play view scaled round Boop's seat, with START.marginFrac of the view to its
+ * right and over it under the band. 1 with no goal; at most the widest view (planWMax).
+ */
+export function startZoom(f, g) {
+  if (!g) return 1;
+  const L = f.launcher;
+  const [ax, ay] = f.anchor;
+  const m = START.marginFrac;
+  const X = Math.min(g.x1, g.x0 + START.seenM);
+  const Y = Math.min(g.y1, g.y0 + START.seenM);
+  // Per unit of zoom: the view's right edge and its top under the band, from Boop's seat, less the margin
+  const right = L.cx + 0.5 * L.w - ax - m * L.w;
+  const up = L.cy + 0.5 * L.h - L.topM - ay - m * L.h;
+  let k = 1;
+  if (right > 0) k = Math.max(k, (X - ax) / right);
+  if (up > 0) k = Math.max(k, (Y - ay) / up);
+  return clamp(k, 1, Math.max(1, planWMax(f) / L.w));
 }
 
 /**
@@ -398,8 +461,13 @@ export class ScrollTarget {
     }
     // y: the floor frame, and the pedestal on his predicted top
     const floorCy = Number.isFinite(Number(home.floorCy)) ? Number(home.floorCy) : floorFrameCy(box, h);
-    // riseFrac of the play space over the floor (in the floor frame, under the top band)
-    const riseY = box.y0 + FOLLOW.riseFrac * (floorCy + 0.5 * h - topM - box.y0);
+    // riseFrac of the play space over the floor (in the floor frame, under the top band), and never
+    // over the band's high line: there the band takes over at the top of his path and pushes the held
+    // view up again after it stopped (a turn: the start zoom's low floor put that line at 0.8)
+    const riseY = Math.min(
+      box.y0 + FOLLOW.riseFrac * (floorCy + 0.5 * h - topM - box.y0),
+      floorCy - 0.5 * h + (FOLLOW.bandHigh - FOLLOW.riseUnderBandFrac) * (h - topM),
+    );
     // Rising: the top of his path in the next FOLLOW.predictS; falling: where he will be then (not
     // under the floor), so the view comes down before he lands and stops at the floor frame
     const vy = vyNow;
@@ -701,6 +769,7 @@ export class ScrollCamera {
     this.w = 10;
     this.h = 5.625;
     this.topM = 0;
+    this.yWay = 0; // the way the view last moved in y: 1 up, -1 down
   }
 
   cut(frame) {
@@ -713,6 +782,7 @@ export class ScrollCamera {
     this.vy = 0;
     this.ax = 0;
     this.ay = 0;
+    this.yWay = 0;
   }
 
   /**
@@ -752,6 +822,15 @@ export class ScrollCamera {
       const braced = Number.isFinite(Number(target.wallX));
       let noBack = tvx >= 0 && this.vx >= 0 && (braced || this.cx - target.x < FOLLOW.holdBackM);
       let ayc = wy * wy * (target.y - this.cy) + 2 * wy * (tvy - this.vy) + (Number(target.ay) || 0);
+      // The height does not turn back either. A held target (the dead band: no speed and no
+      // acceleration of its own) that lies behind the view's last way (the view trails it, and the
+      // feed-forward carried it on past the top of his path) stops the view there, and it stays
+      // while the target holds: it does not come back to it. Before, the view came back 2 cm at the
+      // top of a lob at 16 frames a second: a turn, and a shake (2026-12-07)
+      const heldY = tvy === 0 && !(Number(target.ay) || 0);
+      let stayY = heldY && this.yWay !== 0 && (target.y - this.cy) * this.yWay < 0;
+      if (stayY) ayc = -this.vy / FOLLOW.holdStopS;
+      const ayStay = ayc;
       // The follow's own bound, on each axis alone: a hard brake in x does not hold back the height's
       // follow (which would then catch up late and turn); the hard bound below is on the whole
       axc = clamp(axc, -FOLLOW.accelSoft, FOLLOW.accelSoft);
@@ -769,6 +848,7 @@ export class ScrollCamera {
         axc = keepAxis(axc, kx - this.cx, kvx - this.vx, 0, loX, hiX, xMaxK - this.cx);
         if (axc < ax0) noBack = false; // the edge guard wants him kept in: it may turn the view
         ayc = keepAxis(ayc, ky - this.cy, kvy - this.vy, kay, loY, hiY);
+        if (ayc !== ayStay) stayY = false; // the edge guard wants him kept in: it may turn the view
         kx = Math.min(kx + kvx * h, Math.max(kx, xMaxK));
         ky += kvy * h + 0.5 * kay * h * h;
         kvy += kay * h;
@@ -785,6 +865,7 @@ export class ScrollCamera {
           if (need >= FOLLOW.floorBrakeFrac * FOLLOW.accelMax && ayc < need) ayc = Math.min(FOLLOW.accelMax, need);
         }
       }
+      if (ayc !== ayStay) stayY = false; // and so may the floor frame's brake
       const mh = Math.hypot(axc, ayc);
       if (mh > FOLLOW.accelMax) {
         axc *= FOLLOW.accelMax / mh;
@@ -800,7 +881,14 @@ export class ScrollCamera {
         this.vx = 0;
         this.ax = Math.max(0, this.ax);
       }
+      const vy0 = this.vy;
       this.vy += this.ay * h;
+      if (stayY && vy0 * this.vy <= 0) {
+        // The lagged acceleration would carry it past zero: it stops there
+        this.vy = 0;
+        this.ay = 0;
+      }
+      if (Math.abs(this.vy) > 0.01) this.yWay = this.vy > 0 ? 1 : -1;
       this.cx += this.vx * h;
       this.cy += this.vy * h;
     }
@@ -841,7 +929,7 @@ export const PLAN = Object.freeze({
  * The widest view of a stage's frames (stageFrames): the whole stage and air round it. It is
  * PLAN.outFrac times the overview's width, and wider when the stage is tall: the play view scales
  * round Boop's seat, so its top under the band rises in proportion, up to the stage's top and
- * PLAN.airM over it (stage 1's 6.3 m post at 1920x1080 needs 3.05 times the play view's width).
+ * PLAN.airM over it (stage 1's 6.3 m post at 1920x1080 needs 2.54 times the play view's width).
  */
 export function planWMax(f) {
   const L = f.launcher;
@@ -865,12 +953,20 @@ export class PlanView {
     this.gx = 0; // where the player put it
     this.gy = 0;
     this.gw = 1;
-    this.zr = 1; // the player's zoom: the width of the view over the play view's (1: the play view)
+    // The player's zoom: the width of the view over the play view's (1: the play view). null: the
+    // stage's start zoom (startZoom), until the player turns the wheel
+    this.zr = null;
   }
 
-  /** The play view now (a new stage, Again, the Range on, a launch): the next frames cut to it. */
+  /** The play view now (Again, a launch): the next frames cut to it, at the player's zoom. */
   clear() {
     this.f = null;
+  }
+
+  /** A stage opens (a new stage, the Range on): the next frames cut to the play view at its start zoom. */
+  open() {
+    this.f = null;
+    this.zr = null;
   }
 
   /**
@@ -882,7 +978,7 @@ export class PlanView {
     if (!f || f === this.f) return;
     const atHome = !this.f || !this.away;
     this.f = f;
-    this.zr = clamp(this.zr, 1, this.wMax / f.launcher.w);
+    this.zr = clamp(this.zr ?? f.start ?? 1, 1, this.wMax / f.launcher.w);
     if (atHome) {
       this.cut();
       return;
@@ -900,7 +996,7 @@ export class PlanView {
 
   /** The width of the play view at the player's zoom (m): the flight keeps it. */
   widthFor(f) {
-    return clamp(this.zr * f.launcher.w, f.launcher.w, planWMax(f));
+    return clamp((this.zr ?? f.start ?? 1) * f.launcher.w, f.launcher.w, planWMax(f));
   }
 
   get homeW() {

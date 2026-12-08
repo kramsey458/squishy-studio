@@ -5,6 +5,9 @@
 It starts ``python -m server``, enters the play room, picks a material (default 2, rubber), enters
 the Range and, at each page size, with the look on (the page's default):
 
+  - the start view of each of the six stages, as a new player sees it when the stage opens (no
+    wheel): Boop, the launcher and the stage's first goal (``SIZE_start_sN.png``, no overlay), each
+    stage with the launcher and the kit of its own clear test (server/range_levels.py);
   - a full pull back, back and down (45 deg) and straight down from Boop: the sling on stage 1 and
     the cannon on stage 3 (``SIZE_LAUNCHER_full_DIR.png``). Each picture has a test overlay (not the
     game's): the page's edges, the drag from the press to the pointer, and the pointer's margins to
@@ -12,13 +15,16 @@ the Range and, at each page size, with the look on (the page's default):
   - a pointer that leaves the page during a drag: the aim stays, and the pull follows the pointer
     when it comes back;
   - the aim on stage 1 at a middle pull at three zoom levels (``SIZE_zoom_1.png``, ``_2``, ``_3``):
-    the play view, four wheel notches out, and the widest view (the whole stage and air above it
+    the stage's start zoom, two wheel notches out, and the widest view (the whole stage and air above it
     under the page's band), with
     the wheel turned while the button is held. Then a full pull at the widest view, the release, and
     the flight (``SIZE_zoom_flight.png``).
 
-Checks: a real GPU; each full pull reads a full pull and ends inside the page with at least
---margin-px on each side; the aim stays when the pointer leaves the page and follows it back; the
+Checks: a real GPU; each stage opens at its start zoom with the near part of its first goal
+(client/src/range_logic.js START.seenM) in the view under the band, and Boop and the launcher on the
+page under the band; each full pull reads a full pull and ends inside the page with at least
+--margin-px on each side (a full pull down: about 0.05 of the page's height over the bottom, by the
+seat's height: range_logic seatUp); the aim stays when the pointer leaves the page and follows it back; the
 wheel during the aim zooms out to the whole stage with air above it, and the pull and the angle do
 not change with the zoom (the drag is in page px); the arrow keeps its size on the page; a full pull
 is the same drag at the widest view; the release keeps the zoom (the view's width does not jump) and
@@ -42,6 +48,11 @@ from typing import Any, Callable
 from playwright.sync_api import sync_playwright
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO))
+
+from server import range_levels as rl  # noqa: E402
+
+START_SEEN_M = 4.0  # a stage opens with this much of its first goal in view (range_logic START.seenM)
 MATERIALS = {0: "jelly", 1: "gummy", 2: "rubber", 3: "dough"}
 # The drag's way on the page (x right, y down) for each pull
 DIRS = {"back": (-1.0, 0.0), "backdown": (-math.sqrt(0.5), math.sqrt(0.5)), "down": (0.0, 1.0)}
@@ -147,6 +158,40 @@ class Page:
         time.sleep(0.3)
 
 
+def start_row(s: dict[str, Any], sp: dict[str, Any], w: int, h: int, index: int) -> dict[str, Any]:
+    """A stage's start view: its zoom, its first goal's gaps to the view's edges under the band (px;
+    its near START_SEEN_M), Boop and the launcher on the page under the band."""
+    fr = (s.get("plan") or {}).get("frame") or s["frame"]
+    start = s.get("start") or {}
+    g = start.get("goal")
+    zoom = float((s.get("plan") or {}).get("zoom") or 0)
+    band = float(s.get("band") or 0)
+    pm = w / float(fr["w"])
+    row: dict[str, Any] = {"stage": index + 1, "level": s.get("level"), "launcher": s.get("launcher"), "zoom": round(zoom, 3),
+                           "start_zoom": round(float(start.get("zoom") or 0), 3), "intro": s.get("intro"),
+                           "boop_px": round(float(s.get("boopScalePx") or 0), 1)}
+    ok = s.get("level") == index and abs(zoom - float(start.get("zoom") or -1)) < 1e-6
+    if g:
+        x0, x1 = fr["cx"] - 0.5 * fr["w"], fr["cx"] + 0.5 * fr["w"]
+        y0, y1 = fr["cy"] - 0.5 * fr["h"], fr["cy"] + 0.5 * fr["h"] - float(fr.get("topM") or 0)
+        gap = {"left": (g["x0"] - x0) * pm, "right": (x1 - min(g["x1"], g["x0"] + START_SEEN_M)) * pm,
+               "bottom": (g["y0"] - y0) * pm, "top": (y1 - min(g["y1"], g["y0"] + START_SEEN_M)) * pm}
+        row["goal_gap_px"] = {k: round(v) for k, v in gap.items()}
+        ok = ok and min(gap.values()) >= 0
+    else:
+        row["goal_gap_px"] = None
+        ok = False  # each stage has a goal
+    on_page = {}
+    for k in ("boop", "launcher"):
+        q = sp.get(k) or {}
+        x, y = float(q.get("x", -1)), float(q.get("y", -1))
+        on_page[k] = [round(x), round(y)]
+        ok = ok and 0 <= x <= w and band <= y <= h
+    row["on_page_px"] = on_page
+    row["ok"] = bool(ok)
+    return row
+
+
 def arrow_px(s: dict[str, Any], w: int) -> float:
     """The arrow's length on the page (px): its world length times the page's px per metre."""
     a = s.get("aimArrow") or {}
@@ -178,6 +223,23 @@ def run(pw: Any, base: str, w: int, h: int, mat: int, out: Path, margin_px: floa
         time.sleep(1.5)
         pg.click("#btn-range")
         P.wait(lambda s: s["on"] and s["phase"] == "room", 20, "the Range")
+
+        # 0. The start view of each stage: it opens at its start zoom (no wheel), its first goal shows
+        res["starts"] = []
+        for index, lv in enumerate(rl.LEVELS):
+            t = lv["tests"]
+            launcher = t["clear"][0]
+            kit = {"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, **(t.get("kit") or {})}
+            if launcher == "cannon":
+                kit["cannon"] = max(1, kit["cannon"])
+            P.stage(index, launcher, kit)
+            s = P.st()
+            sp = P.sp()
+            res["starts"].append(start_row(s, sp, w, h, index))
+            P.shot(f"start_s{index + 1}")
+        chk["stages_open_with_their_goal"] = {"ok": len(res["starts"]) == len(rl.LEVELS) and all(r["ok"] for r in res["starts"]),
+                                              "zooms": [r["zoom"] for r in res["starts"]],
+                                              "boop_px": [r["boop_px"] for r in res["starts"]]}
 
         # 1. A full pull each way, from Boop: the sling on stage 1, the cannon on stage 3
         for launcher, index, kit in (("sling", 0, {"sling": 1, "cannon": 0}), ("cannon", 2, {"sling": 1, "cannon": 1})):
@@ -241,7 +303,7 @@ def run(pw: Any, base: str, w: int, h: int, mat: int, out: Path, margin_px: floa
         P.move(x0, y0, mx, my)
         time.sleep(0.6)
         levels: list[dict[str, Any]] = []
-        for i, notches in enumerate((0, 4, 30), start=1):
+        for i, notches in enumerate((0, 2, 30), start=1):
             for _ in range(notches):
                 pg.mouse.wheel(0, 100)
                 time.sleep(0.05)
@@ -315,7 +377,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--sizes", default="1920x1080,1500x1190")
     ap.add_argument("--material", type=int, default=2)
-    ap.add_argument("--margin-px", type=float, default=100.0, help="the least margin of a full pull's end to each edge")
+    ap.add_argument("--margin-px", type=float, default=30.0,
+                    help="the least margin of a full pull's end to each edge (down: about 0.05 of the page's height by design)")
     ap.add_argument("--out", type=Path, default=REPO / "tests" / "e2e" / "out" / "range_pulls")
     ap.add_argument("--json", type=Path, default=None)
     args = ap.parse_args()

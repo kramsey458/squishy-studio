@@ -726,7 +726,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         s.framesKey = "";
         s.ghost = null;
         view.setGhost(null);
-        plan.clear();
+        plan.open(); // a stage opens at its start zoom: its first goal shows (startZoom)
         startIntro();
       }
     }
@@ -1565,7 +1565,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         intro: introPhase(now),
         overview: s.overview,
         frame: { ...cam.frame },
-        plan: { away: plan.away, frame: plan.frame ? { ...plan.frame } : null, goal: [plan.gx, plan.gy, plan.gw], zoom: plan.zr },
+        plan: { away: plan.away, frame: plan.frame ? { ...plan.frame } : null, goal: [plan.gx, plan.gy, plan.gw], zoom: plan.zr ?? s.frames?.start ?? 1 },
+        start: s.frames ? { zoom: s.frames.start, goal: s.frames.goal } : null, // the zoom the stage opens at, and its first goal's box
         home: s.frames ? homeNow(s.frames) : null, // the play view at the player's zoom
         frames: s.frames ? JSON.parse(JSON.stringify(s.frames)) : null,
         com: s.com.slice(),

@@ -131,8 +131,14 @@ def run(pw: Any, base: str, w: int, h: int, mat: int, out: Path) -> dict[str, An
         time.sleep(1.0)
         s2 = pg.evaluate("() => window.__squishyRange.getState()")
         f2 = s2["frame"]
-        chk["zoom_out"] = {"ok": f2["w"] > 1.3 * f1["w"] and s2["plan"]["away"],
-                           "w_before": f1.get("w"), "w_after": f2.get("w")}
+        # Away from Boop's view, unless the view now holds the whole stage across (its ends and
+        # PLAN.edgeM past them): then the planning view's limits put it on Boop's view at that width
+        # (range_logic PlanView.limits). Stage 1 opens at its start zoom, 1.27: three notches out
+        # make it 22 m wide, and the stage with its edges is 15.4 m.
+        box = (s2.get("frames") or {}).get("box") or {}
+        fits = bool(box) and f2["w"] >= float(box["x1"]) - float(box["x0"]) + 2 * 0.5
+        chk["zoom_out"] = {"ok": f2["w"] > 1.3 * f1["w"] and (bool(s2["plan"]["away"]) or fits),
+                           "w_before": f1.get("w"), "w_after": f2.get("w"), "away": s2["plan"]["away"], "stage_fits": fits}
         shot("plan_zoomed_out")
 
         # Space: back to Boop

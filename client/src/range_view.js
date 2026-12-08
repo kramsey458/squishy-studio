@@ -48,7 +48,7 @@ import { createRangeLook } from "./range_look/index.js";
 
 const DEPTH = 1.0; // m: the depth of the rig's pieces across the lane
 const GROUND_BACK = 120;
-// In front of the lane: the floor stands at 43 percent of the view's height and the camera looks down
+// In front of the lane: the floor stands at 30 to 40 percent of the view's height and the camera looks down
 // a little (range_logic LENS), so the ground shows to about 1.6 view heights in front of the lane (a
 // view zoomed far out: 100 m and more)
 const GROUND_FRONT = 400;
