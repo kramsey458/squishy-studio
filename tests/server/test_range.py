@@ -191,6 +191,10 @@ def test_the_card_offers_the_answer_first_and_skips_the_other_launcher() -> None
     p.settle({"level": "s3", "result": "ko", "part": "pelvis", "share": 0.5, "launcher": "cannon", "measures": {"distance_m": 5.0}})
     offers = p.next_buys(100.0)
     assert offers[0]["key"] == "chestpad"
+    # The card's line names the chest pad: the offer names it too, with the money still to go
+    # (before: the cheapest buy that the wallet held, a hat for a hurt chest)
+    poor = p.next_buys(1.0)
+    assert poor[0]["key"] == "chestpad" and poor[0]["price"] > 1.0 and poor[0]["runs"] > 0
     p.settle({"level": "s3", "result": "weak", "share": 0.5, "launcher": "cannon", "measures": {"distance_m": 5.0}})
     offers = p.next_buys(500.0, n=5)
     assert offers[0]["key"] == "cannon"
