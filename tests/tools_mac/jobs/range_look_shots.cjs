@@ -30,6 +30,14 @@
  * whole-rig view and in a flight, with the draw calls. Written to OUT/look_times.json.
  * A CPU renderer (--mode cpu --soft --looks off,soft): the frame times of the old look and of the
  * look's level for a page with no graphics driver, each on a page of its own.
+ * The injury (--mode hurt): launches that hurt Boop, and hard hits that he survives. For each kind
+ * of result (a knock-out of a part, a torn limb, a survived hit; at the launcher or in the flight)
+ * the first launch that gives it is kept: KIND_f0..f5 (six frames from the hit to rest, JPEG at
+ * quality 95 from the page's screencast, so that the frame of the hit is not missed), KIND_card
+ * (the card, when it came) and KIND.mp4 or KIND.webm (a clip from just before the hit to rest).
+ * The report has each launch with its result and the look's own count of what it drew, and the
+ * frame times of the kept launches on each quality level (a page with no frame limit).
+ * --only a,b limits the launches to those names. --look NAME asks for a level by the address.
  */
 
 const { chromium } = require("playwright");
@@ -179,7 +187,7 @@ const CLEAR = [
   ["cannon", 0.9, 5],
 ];
 
-async function openPage(browser, port, look = SOFT ? "low" : "") {
+async function openPage(browser, port, look = arg("--look", SOFT ? "low" : "")) {
   const ctx = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });
   const page = await ctx.newPage();
   const errors = [];
@@ -196,9 +204,8 @@ async function openPage(browser, port, look = SOFT ? "low" : "") {
   return { ctx, page, errors, renderer };
 }
 
-async function stage(page, level) {
-  const [launcher] = CLEAR[level];
-  await send(page, { cmd: "range_kit", sling: 0, cannon: 0, helmet: 0, kneepads: 0, chestpad: 0, ...KITS[level], open: 6 });
+async function stage(page, level, kit = {}, launcher = CLEAR[level][0]) {
+  await send(page, { cmd: "range_kit", sling: 0, cannon: 0, helmet: 0, kneepads: 0, chestpad: 0, ...KITS[level], ...kit, open: 6 });
   await sleep(250);
   await send(page, { cmd: "range_level", level, launcher });
   // The new stage must be there before the wait for its launcher view. Rounds 11 to 14 did not
@@ -617,6 +624,245 @@ async function cpu(port, report) {
   report.cpu = out;
 }
 
+// ---- The injury ------------------------------------------------------------------------
+
+// [name, stage (from 0), kit change, launcher, pull, angle (deg), "spread" to hold the limbs out]
+// The six "hard" launches are those of server/range_levels.py. The others look for a hard landing
+// (a break in the flight, with a contact) and for a hard hit that Boop survives.
+const HURT_RUNS = [
+  ["s1_hard", 0, {}, "sling", 1.0, 20, ""],
+  ["s4_hard", 3, { chestpad: 0 }, "cannon", 0.9, 12, ""],
+  ["s5_hard", 4, { kneepads: 0 }, "cannon", 1.0, -6, ""],
+  ["s3_hard", 2, { cannon: 3 }, "cannon", 0.8, 10, ""],
+  ["s4_clear", 3, {}, "cannon", 0.8, 12, ""],
+  ["s2_hard", 1, {}, "sling", 1.0, 65, ""],
+  ["s6_hard", 5, { chestpad: 1 }, "cannon", 0.95, 5, ""],
+  ["s3_spread", 2, { kneepads: 0 }, "cannon", 0.8, 20, "spread"],
+  ["s2_spread", 1, { kneepads: 0 }, "sling", 0.8, 65, "spread"],
+  ["s3_low", 2, { kneepads: 0, helmet: 0 }, "cannon", 0.7, -10, ""],
+  // The clear launches with one piece of gear left off: a hard landing breaks the bare part
+  ["s3_bare_legs", 2, { kneepads: 0 }, "cannon", 0.8, 20, ""],
+  ["s4_bare_legs", 3, { kneepads: 0 }, "cannon", 0.8, 12, ""],
+  ["s5_bare_legs", 4, { kneepads: 0 }, "cannon", 0.8, -6, ""],
+  ["s6_bare_legs", 5, { kneepads: 0 }, "cannon", 0.9, 5, ""],
+  ["s2_bare_head", 1, { helmet: 0 }, "sling", 0.7, 65, ""],
+  ["s4_bare_head", 3, { helmet: 0 }, "cannon", 0.8, 12, ""],
+  ["s6_bare_head", 5, { helmet: 0 }, "cannon", 0.9, 5, ""],
+  ["s4_bare_chest", 3, { chestpad: 0 }, "cannon", 0.8, 12, ""],
+  ["s6_bare_chest", 5, { chestpad: 0 }, "cannon", 0.9, 5, ""],
+  ["s1_p85", 0, {}, "sling", 0.85, 20, ""],
+  ["s1_p85_low", 0, {}, "sling", 0.85, 0, ""],
+  ["s5_clear", 4, {}, "cannon", 0.8, -6, ""],
+  ["s1_clear", 0, {}, "sling", 0.7, 20, ""],
+  ["s6_clear", 5, {}, "cannon", 0.9, 5, ""],
+  ["s2_clear", 1, {}, "sling", 0.7, 65, ""],
+  ["s3_clear", 2, {}, "cannon", 0.8, 20, ""],
+];
+const PART_NAMES = ["head", "torso", "pelvis", "arm_l", "arm_r", "leg_l", "leg_r"];
+const HURT_AT_MS = [0, 70, 220, 550, 1200];
+
+/** An encoder for the clips: the computer's ffmpeg (MP4), or the one that Playwright brings (WebM). */
+function findFfmpeg() {
+  const out = [];
+  for (const dir of (process.env.PATH || "").split(path.delimiter).concat(["/opt/homebrew/bin", "/usr/local/bin"])) {
+    const p = path.join(dir, "ffmpeg");
+    if (dir && fs.existsSync(p) && !out.some((o) => o.bin === p)) out.push({ bin: p, ext: "mp4" });
+  }
+  try {
+    let d = chromium.executablePath();
+    while (d && path.basename(d) !== "ms-playwright" && path.dirname(d) !== d) d = path.dirname(d);
+    for (const n of fs.readdirSync(d)) {
+      if (!n.startsWith("ffmpeg")) continue;
+      for (const f of fs.readdirSync(path.join(d, n))) if (f.startsWith("ffmpeg")) out.push({ bin: path.join(d, n, f), ext: "webm" });
+    }
+  } catch {
+    // none
+  }
+  return out;
+}
+
+/** Encode JPEG ``frames`` (30 for each second) to OUT/NAME.mp4 or .webm. Returns the file's name or "". */
+async function clip(frames, name) {
+  for (const { bin, ext } of findFfmpeg()) {
+    const file = path.join(OUT_DIR, `${name}.${ext}`);
+    const codec = ext === "mp4"
+      ? ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", "-preset", "fast", "-vf", "scale=1280:-2"]
+      : ["-c:v", "vp8", "-qmin", "0", "-qmax", "40", "-crf", "8", "-deadline", "realtime", "-speed", "6", "-b:v", "5M", "-threads", "2"];
+    const ok = await new Promise((done) => {
+      const p = spawn(bin, ["-loglevel", "error", "-f", "image2pipe", "-framerate", "30", "-c:v", "mjpeg", "-i", "pipe:0", "-y", "-an", "-r", "30", ...codec, file], { stdio: ["pipe", "ignore", "ignore"] });
+      p.on("error", () => done(false));
+      p.on("close", (code) => done(code === 0));
+      p.stdin.on("error", () => {});
+      for (const f of frames) p.stdin.write(f);
+      p.stdin.end();
+    });
+    if (ok && fs.existsSync(file) && fs.statSync(file).size > 2000) return path.basename(file);
+    try {
+      fs.unlinkSync(file);
+    } catch {
+      // none
+    }
+  }
+  return "";
+}
+
+/** One launch with the page's screencast. Returns {row (for the report), frames, watch}. */
+async function hurtRun(page, cdp, run) {
+  const [name, level, kit, launcher, pull, angle, hold] = run;
+  await stage(page, level, kit, launcher);
+  await page.evaluate(() => {
+    const w = (window.__hurtWatch = { t: 0, kind: null, globT: 0, globs: 0, cardT: 0, launchT: Date.now(), stop: false, track: [] });
+    const step = () => {
+      if (w.stop || window.__hurtWatch !== w) return;
+      const h = window.__squishyLook ? window.__squishyLook.stats().hurt : null;
+      if (h) {
+        const now = Date.now();
+        const b = window.__squishyRange.screenPoints().boop;
+        w.track.push([now, Math.round(b.x), Math.round(b.y)]);
+        if (h.kind && !w.t) {
+          w.t = now;
+          w.kind = h.kind;
+        }
+        // A survived hit with a contact: the look's count of his hardest one goes up
+        if (!w.t && h.near > w.globs + 1e-6) {
+          w.globs = h.near;
+          w.globT = now;
+        }
+        const card = document.querySelector(".rg-card");
+        if (w.t && !w.cardT && card && !card.hidden && !card.classList.contains("rg-wait")) w.cardT = now;
+      }
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  });
+  const frames = [];
+  const onFrame = (f) => {
+    frames.push({ t: f.metadata.timestamp * 1000, data: Buffer.from(f.data, "base64") });
+    cdp.send("Page.screencastFrameAck", { sessionId: f.sessionId }).catch(() => {});
+  };
+  cdp.on("Page.screencastFrame", onFrame);
+  await cdp.send("Page.startScreencast", { format: "jpeg", quality: 95, everyNthFrame: 1 });
+  await sleep(300);
+  await page.evaluate(([p, a]) => window.__squishyRange.launch(p, a), [pull, angle]);
+  if (hold) await send(page, { cmd: "range_hold", on: true });
+  // To the end of the run; after an injury, until the card came (it waits for his rest)
+  await page
+    .waitForFunction(() => { const s = window.__squishyRange.getState(); const w = window.__hurtWatch; return s.phase === "tally" && (!w.t || w.cardT); }, null, { timeout: 18000, polling: 100 })
+    .catch(() => {});
+  await sleep(1100);
+  await cdp.send("Page.stopScreencast").catch(() => {});
+  cdp.off("Page.screencastFrame", onFrame);
+  const watch = await page.evaluate(() => { const w = window.__hurtWatch; w.stop = true; return { ...w }; });
+  const st = await R(page);
+  const look = await page.evaluate(() => (window.__squishyLook ? window.__squishyLook.stats().hurt : null));
+  const last = st.lastRun || {};
+  const row = {
+    name, stage: level + 1, kit, launcher, pull, angle, hold,
+    result: last.result, part: last.part, why: last.why, gave: last.gave, card: st.card, look,
+    hitMs: watch.t ? watch.t - watch.launchT : null, cardAfterMs: watch.t && watch.cardT ? watch.cardT - watch.t : null, frames: frames.length,
+  };
+  if (hold) await send(page, { cmd: "range_hold", on: false });
+  await page.keyboard.press("KeyR"); // Again is one key away
+  await sleep(700);
+  return { row, frames, watch };
+}
+
+/** The kind of a launch's result: "ko_torso_launch", "pop_leg_l_flight", "near" or "". */
+function hurtKind(row) {
+  const g = row.look && row.look.gave && row.look.gave[0];
+  if (g) return `${g[1]}_${PART_NAMES[g[0]] || g[0]}_${String(row.why || "").endsWith("_launch") ? "launch" : "flight"}`;
+  return row.look && row.look.near > 0 ? "near" : "";
+}
+
+async function hurt(port, report) {
+  const only = arg("--only", "") ? arg("--only", "").split(",") : null;
+  const runs = HURT_RUNS.filter((r) => !only || only.includes(r[0]));
+  const kept = {};
+  let browser = await launchBrowser(false);
+  try {
+    const { ctx, page, errors, renderer } = await openPage(browser, port);
+    report.renderer = renderer;
+    report.soft = SOFT;
+    await sleep(1200);
+    await shot(page, "hurt_room"); // the entry is the play room
+    if (!(await R(page)).on) await page.click("#btn-range");
+    await sleep(900);
+    report.look = await page.evaluate(() => (window.__squishyLook ? { quality: window.__squishyLook.stats().quality } : null));
+    const cdp = await ctx.newCDPSession(page);
+    report.runs = [];
+    for (const run of runs) {
+      let got = null;
+      try {
+        got = await hurtRun(page, cdp, run);
+      } catch (e) {
+        report.runs.push({ name: run[0], failed: String(e).slice(0, 300) });
+        continue;
+      }
+      const { row, frames, watch } = got;
+      const kind = hurtKind(row);
+      row.kind = kind;
+      report.runs.push(row);
+      const t0 = watch.t || watch.globT;
+      if (!kind || kept[kind] || !t0 || !frames.length) continue;
+      kept[kind] = run;
+      const at = (t) => frames.find((f) => f.t >= t) || frames[frames.length - 1];
+      const times = HURT_AT_MS.map((ms) => t0 + ms);
+      // The sixth frame: at rest. After an injury, just before the card; else two seconds on
+      times.push(watch.cardT ? watch.cardT - 60 : watch.t ? frames[frames.length - 1].t : t0 + 2200);
+      times.forEach((t, k) => fs.writeFileSync(path.join(OUT_DIR, `${TAG ? TAG + "_" : ""}${kind}_f${k}.jpg`), at(t).data));
+      // Where Boop is in each of the six pictures (page pixels), for a close crop
+      row.boopAt = times.map((t) => { const f = at(t); const m = watch.track.find((x) => x[0] >= f.t - 8) || watch.track[watch.track.length - 1]; return m ? [m[1], m[2]] : null; });
+      if (watch.cardT) fs.writeFileSync(path.join(OUT_DIR, `${TAG ? TAG + "_" : ""}${kind}_card.jpg`), frames[frames.length - 1].data);
+      // The clip: from just before the hit to the end, 30 pictures for each second of the run
+      const seq = [];
+      const end = Math.min(frames[frames.length - 1].t, t0 + 7000);
+      let k = 0;
+      for (let t = t0 - 700; t <= end; t += 1000 / 30) {
+        while (k + 1 < frames.length && frames[k + 1].t <= t) k++;
+        seq.push(frames[k].data);
+      }
+      row.clip = await clip(seq, `${TAG ? TAG + "_" : ""}${kind}`);
+      row.kept = true;
+    }
+    report.kept = Object.fromEntries(Object.entries(kept).map(([k, r]) => [k, r[0]]));
+    report.errors = errors;
+  } finally {
+    await browser.close();
+  }
+  // The frame times of the kept launches on each level: a page with no frame limit
+  if (process.argv.includes("--no-times") || !Object.keys(kept).length) return;
+  browser = await launchBrowser(true);
+  try {
+    const { page, errors } = await openPage(browser, port);
+    await sleep(1000);
+    if (!(await R(page)).on) await page.click("#btn-range");
+    await sleep(600);
+    const out = {};
+    const levels = arg("--look", "") ? [arg("--look", "")] : ["low", "medium", "high"];
+    for (const q of levels) {
+      if (!arg("--look", "")) await page.evaluate((x) => window.__squishyLook.setQuality(x), q);
+      out[q] = {};
+      // One launch of each sort is enough for the cost: a knock-out, a torn limb, a survived hit
+      const sorts = ["ko", "pop", "near"].map((s) => Object.entries(kept).find(([k]) => k.startsWith(s))).filter(Boolean);
+      for (const [kind, run] of sorts) {
+        const [, level, kit, launcher, pull, angle, hold] = run;
+        await stage(page, level, kit, launcher);
+        await page.evaluate(([p, a]) => window.__squishyRange.launch(p, a), [pull, angle]);
+        if (hold) await send(page, { cmd: "range_hold", on: true });
+        const dts = await frames(page, "window.__squishyRange.getState().phase === 'tally'", 15000);
+        out[q][kind] = { ...stats(dts), look: await page.evaluate(() => { const h = window.__squishyLook.stats().hurt; return { kind: h.kind, gave: h.gave, globs: h.globs, limbs: h.limbs.length }; }) };
+        if (hold) await send(page, { cmd: "range_hold", on: false });
+        await page.keyboard.press("KeyR");
+        await sleep(600);
+      }
+    }
+    report.hurtTimes = out;
+    report.errors_times = errors;
+  } finally {
+    await browser.close();
+  }
+}
+
 async function main() {
   const { proc, port } = await startServer();
   const report = { tag: TAG, size: `${W}x${H}` };
@@ -626,6 +872,7 @@ async function main() {
     if (MODE === "cpu") await cpu(port, report);
     if (MODE === "shots" || MODE === "all") await shots(port, report);
     if (MODE === "times" || MODE === "all") await times(port, report);
+    if (MODE === "hurt") await hurt(port, report);
   } finally {
     proc.kill("SIGTERM");
     fs.writeFileSync(path.join(OUT_DIR, `${TAG ? TAG + "_" : ""}look_${MODE}.json`), JSON.stringify(report, null, 1));
