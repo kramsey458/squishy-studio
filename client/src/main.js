@@ -11,6 +11,7 @@
 import { AudioManager, runOfflineAudioRenderTest } from "./audio.js";
 import { ConnectionManager } from "./connection.js";
 import { TOUCH_ORBIT_STORAGE_KEY } from "./controls_logic.js";
+import { mountPropSize } from "./prop_size.js";
 import { mountRoomBuild } from "./room_build.js";
 import { mountRange } from "./range_mode.js";
 import {
@@ -433,6 +434,8 @@ inputCtrl = new InputController({
 const roomBuild = mountRoomBuild({ connection, state, scene: studioScene, hud, input: inputCtrl, audio });
 // The Range: hand-made stunt rigs, the one wallet (docs/RANGE.md)
 const rangeMode = mountRange({ connection, state, scene: studioScene, hud, canvas, audio, roomBuild });
+// The size of a thrown prop: a control next to the active prop tool (docs/PROTOCOL.md section 8.5)
+const propSizeCtl = mountPropSize({ hud, input: inputCtrl, state });
 
 window.addEventListener("resize", () => {
   studioScene.resize();
@@ -766,6 +769,48 @@ window.__squishy = {
       maxY,
       parts,
     };
+  },
+  /**
+   * The events of the last snapshots (at most 200), after `sinceFrame`. Tests only:
+   * tests/e2e/aim_hits.py reads the impacts of a prop on Boop.
+   */
+  getRecentEvents(sinceFrame = -1) {
+    return state.eventLog
+      .filter((ev) => ev.frame > sinceFrame)
+      .map((ev) => ({ frame: ev.frame, type: ev.type, a: ev.a >>> 0, b: ev.b >>> 0, magnitude: ev.magnitude }));
+  },
+  /**
+   * The drawn surface of one body: world points and their screen points (CSS px), every
+   * `stride`-th vertex. Tests only: a script aims at what the player sees.
+   */
+  getDrawnSurface(bodyId = 0, stride = 1) {
+    const pos = studioScene.surfaceBuffers?.weldedPos || state.interpPos;
+    if (!pos || state.nVerts === 0) return [];
+    const out = [];
+    const step = Math.max(1, Math.floor(stride));
+    for (let i = 0; i < state.nVerts; i += step) {
+      if (state.body[i] !== bodyId || state.piece[i] === 0xffff) continue;
+      const x = pos[i * 3];
+      const y = pos[i * 3 + 1];
+      const z = pos[i * 3 + 2];
+      const p = studioScene.projectToScreen(x, y, z);
+      out.push({ i, part: state.part[i], w: [x, y, z], s: [p.x, p.y] });
+    }
+    return out;
+  },
+  /** The drawn frame number and the last snapshot frame. Tests only. */
+  getFrames() {
+    return { drawn: state.drawnFrame, last: state.currSnap?.frame ?? -1 };
+  },
+  /** The size of the active prop tool's prop and its limits. */
+  getPropSize() {
+    return propSizeCtl.getState();
+  },
+  /** Set the size of a prop tool's prop (as the size control does). */
+  setPropSize(toolId, size) {
+    inputCtrl.setPropSize(toolId, size);
+    hud._renderTools();
+    return inputCtrl.propSize(toolId);
   },
 };
 

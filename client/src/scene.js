@@ -2499,6 +2499,7 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     const rig0 = this.faceRigByBodyId.get(0) || this.faceRigs[0];
     const dazedStr = rig0 && rig0.group.visible ? Math.max(rig0.controller.out.spiralMix, rig0.controller.dazedPulse) : 0;
     const fCtx = this._feelVfxCtx;
+    this._drawnBounds(bodyBounds[0]); // after the centre's speed: a render transform is not motion
     fCtx.bodyBounds = bodyBounds;
     fCtx.props = frame.props;
     fCtx.dazedStrength = dazedStr;
@@ -2678,7 +2679,10 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       rig.setSkinColor(style.skin);
       rig.setFeelIntensity(this.feelSettings.intensity);
       if (bm.id === 0) {
-        rig.setAnticipation(ant.level, ant.nx, ant.ny, ant.nz);
+        // The Range's pull braces his face like a coming hit (bodyBrace: {level, nx, ny}, render only)
+        const br = this.bodyBrace;
+        if (br && br.level > ant.level) rig.setAnticipation(br.level, br.nx, br.ny, 0);
+        else rig.setAnticipation(ant.level, ant.nx, ant.ny, ant.nz);
         rig.applyMindOutput(this._pendingMindOut);
       } else {
         rig.setAnticipation(0, 0, 1, 0);
@@ -2951,8 +2955,9 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
    * @param {number} kind
    * @param {number[] | null} pos
    * @param {boolean} visible
+   * @param {number} [size] the player's prop size (1: the prop of before)
    */
-  setThrowPreview(kind, pos, visible) {
+  setThrowPreview(kind, pos, visible, size = 1) {
     for (const [k, m] of this._throwPreviewMeshes) {
       if (!visible || k !== kind) m.visible = false;
     }
@@ -2971,6 +2976,8 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       this._throwPreviewMeshes.set(kind, mesh);
     }
     mesh.position.set(pos[0], pos[1], pos[2]);
+    // The player's prop size (the real radius on the server is the size of size 1 times this)
+    mesh.scale.setScalar(Number.isFinite(size) && size > 0 ? size : 1);
     mesh.visible = true;
   }
 
@@ -3063,11 +3070,71 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     ];
   }
 
-  /** A render-only shift of Boop's body and faces (the Range: the launcher draws him back while aiming). */
+  /** A render-only shift of Boop's body and faces. */
   setBodyRenderOffset(dx = 0, dy = 0) {
+    this.setBodyRenderMatrix(dx || dy ? new THREE.Matrix4().makeTranslation(dx, dy, 0) : null);
+  }
+
+  /**
+   * A render-only transform of Boop's body, faces and contact shadow (the Range: the hop into the
+   * launcher, the seat and its squash), or null for none. The physics never sees it.
+   * @param {THREE.Matrix4|null} m
+   */
+  setBodyRenderMatrix(m = null) {
+    if (m) this._bodyRenderMatrix = (this._bodyRenderMatrix || new THREE.Matrix4()).copy(m);
+    else this._bodyRenderMatrix = null;
     for (const o of [this.skinMesh, this.interiorMesh, this.phongSkinMesh, this.faceGroup]) {
-      if (o) o.position.set(dx, dy, 0);
+      if (!o) continue;
+      if (m) {
+        o.matrixAutoUpdate = false;
+        o.matrix.copy(m);
+      } else {
+        o.matrixAutoUpdate = true;
+        o.position.set(0, 0, 0);
+        o.quaternion.identity();
+        o.scale.set(1, 1, 1);
+        o.updateMatrix();
+      }
+      o.matrixWorldNeedsUpdate = true;
     }
+  }
+
+  /** Body 0's bounds as drawn (the render transform on its box and centre), for its contact shadow. */
+  _drawnBounds(bb) {
+    const m = this._bodyRenderMatrix;
+    if (!m || !bb || bb.count <= 0) return;
+    const e = m.elements;
+    const tx = (x, y, z) => e[0] * x + e[4] * y + e[8] * z + e[12];
+    const ty = (x, y, z) => e[1] * x + e[5] * y + e[9] * z + e[13];
+    const tz = (x, y, z) => e[2] * x + e[6] * y + e[10] * z + e[14];
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const x of [bb.minX, bb.maxX]) {
+      for (const y of [bb.minY, bb.maxY]) {
+        for (const z of [bb.minZ, bb.maxZ]) {
+          const X = tx(x, y, z);
+          const Y = ty(x, y, z);
+          const Z = tz(x, y, z);
+          if (X < x0) x0 = X;
+          if (X > x1) x1 = X;
+          if (Y < y0) y0 = Y;
+          if (Y > y1) y1 = Y;
+          if (Z < z0) z0 = Z;
+          if (Z > z1) z1 = Z;
+        }
+      }
+    }
+    const cx = tx(bb.comX, bb.comY, bb.comZ);
+    const cy = ty(bb.comX, bb.comY, bb.comZ);
+    const cz = tz(bb.comX, bb.comY, bb.comZ);
+    bb.minX = x0;
+    bb.maxX = x1;
+    bb.minY = y0;
+    bb.maxY = y1;
+    bb.minZ = z0;
+    bb.maxZ = z1;
+    bb.comX = cx;
+    bb.comY = cy;
+    bb.comZ = cz;
   }
 
   projectToScreen(x, y, z) {

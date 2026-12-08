@@ -47,6 +47,30 @@ export const SEGMENT_KINDS = new Set(["plank", "spikes", "pad"]);
 
 /** The hint while the Build tool is on and the player points at a piece. */
 export const EDIT_HINT = "Drag a piece to move it. Right-click a piece to remove it.";
+/** The hint on a selected piece: its handles (a fan and a pad have a strength arrow). */
+export const SIZE_HINT = "Drag the square to make it bigger or smaller.";
+export const POWER_HINT = "Drag the arrow tip: longer is stronger.";
+
+/**
+ * Size and strength of a piece (SCENE.room.tune gives the server's limits). Both are scale
+ * factors; 1 is the piece of before. These are the stand-in's limits for an old server.
+ */
+export const FALLBACK_TUNE = Object.freeze({
+  size: [0.5, 6],
+  power: { fan: [0.05, 150], pad: [0.1, 4] },
+  fan: { reach: 2.6, mouth_w: 0.16, spread: 0.12 },
+});
+/** The kinds with a strength. */
+export const POWER_KINDS = new Set(["fan", "pad"]);
+/** The size grip: this gap (m) outside the edge, and this much farther (m) per e-fold of size. */
+export const SIZE_GRIP_GAP = 0.03;
+export const SIZE_GRIP_PER_E = 0.06;
+/** The size grip sits this far (m) past the far end of the piece, at its top corner. */
+export const SIZE_GRIP_ALONG = 0.05;
+/** The strength arrow: its length at the weakest (m) past the face, and this much more (m) per e-fold. */
+export const POWER_ARROW = Object.freeze({ fan: { base: 0.12, perE: 0.07 }, pad: { base: 0.08, perE: 0.07 } });
+/** Handle ids of handlePoints: the two ends, the size grip, the strength tip (a fan: its tip is 1). */
+export const HANDLE = Object.freeze({ END0: 0, END1: 1, SIZE: 2, POWER: 3 });
 
 /** Width steps (times the start room) and height steps of the room size control. */
 export const WIDTH_FACTORS = Object.freeze([1, 2, 4, 8]);
@@ -76,6 +100,50 @@ function clamp(v, lo, hi) {
 
 function finite(v) {
   return typeof v === "number" && Number.isFinite(v);
+}
+
+/** The size and strength limits of SCENE.room.tune, or the fallbacks. */
+export function tuneLimits(tune) {
+  const size = Array.isArray(tune?.size) && tune.size.length === 2 ? tune.size : FALLBACK_TUNE.size;
+  const power = {};
+  for (const k of POWER_KINDS) {
+    const v = tune?.power?.[k];
+    power[k] = Array.isArray(v) && v.length === 2 ? v : FALLBACK_TUNE.power[k];
+  }
+  return { size, power, fan: { ...FALLBACK_TUNE.fan, ...(tune?.fan || {}) } };
+}
+
+/** The size of a piece (1 when it has none). */
+export function pieceSize(p) {
+  return finite(p?.size) && p.size > 0 ? p.size : 1;
+}
+
+/** The strength of a piece (1 when it has none). */
+export function piecePower(p) {
+  return finite(p?.power) && p.power > 0 ? p.power : 1;
+}
+
+/** Half thickness (a peg, a fan: radius) of a piece at its size. */
+export function pieceRadius(p, kinds = FALLBACK_KINDS) {
+  const spec = kinds[p.kind] || FALLBACK_KINDS[p.kind] || FALLBACK_KINDS.plank;
+  return spec.r * pieceSize(p);
+}
+
+/** Half length of a piece at its size (a segment: its length sets it; a fan grows with its size). */
+export function pieceHalfLength(p) {
+  const hl = (p.length || 0) * 0.5;
+  return SEGMENT_KINDS.has(p.kind) ? hl : hl * pieceSize(p);
+}
+
+/** How far the size grip is from the piece's axis at size s. */
+function gripDistance(r0, s, sLo) {
+  return r0 * s + SIZE_GRIP_GAP + SIZE_GRIP_PER_E * Math.log(s / sLo);
+}
+
+/** How far the strength tip is past the face at strength pw. */
+function arrowLength(kind, pw, pLo) {
+  const a = POWER_ARROW[kind] || POWER_ARROW.pad;
+  return a.base + a.perE * Math.log(pw / pLo);
 }
 
 /** Round to 4 decimals (the server stores the same precision). */
@@ -152,8 +220,8 @@ export function pieceEnds(p) {
 
 /** Distance (m) from point q to the surface of piece p (negative inside). */
 export function distanceToPiece(p, q, kinds = FALLBACK_KINDS) {
-  const spec = kinds[p.kind] || FALLBACK_KINDS[p.kind] || FALLBACK_KINDS.plank;
-  const hl = (p.length || 0) * 0.5;
+  const r = pieceRadius(p, kinds);
+  const hl = pieceHalfLength(p);
   const c = Math.cos(p.angle || 0);
   const s = Math.sin(p.angle || 0);
   const rx = q[0] - p.pos[0];
@@ -161,7 +229,7 @@ export function distanceToPiece(p, q, kinds = FALLBACK_KINDS) {
   const a = rx * c + ry * s;
   const b = -rx * s + ry * c;
   const da = a - clamp(a, -hl, hl);
-  return Math.hypot(da, b) - spec.r;
+  return Math.hypot(da, b) - r;
 }
 
 /**
@@ -183,12 +251,13 @@ export function pieceAt(pieces, q, tolM, kinds = FALLBACK_KINDS) {
 }
 
 /**
- * The handle of a selected piece under a point: 0 or 1 for the ends of a
- * segment, 1 for the aim handle of a fan, or -1.
+ * The handle of a selected piece under a point (an id of HANDLE), or -1: 0 or 1 for the
+ * ends of a segment, 1 for the aim and strength tip of a fan, 2 for the size grip, 3 for
+ * the strength tip of a pad.
  */
-export function handleAt(p, q, tolM) {
+export function handleAt(p, q, tolM, kinds = FALLBACK_KINDS, tune = null, room = null) {
   if (!p) return -1;
-  const hs = handlePoints(p);
+  const hs = handlePoints(p, kinds, tune, room);
   let best = -1;
   let bestD = tolM;
   hs.forEach((h, i) => {
@@ -202,14 +271,89 @@ export function handleAt(p, q, tolM) {
   return best;
 }
 
-/** Where the handles of a selected piece are drawn: [end 0, end 1] or [null, aim point] for a fan. */
-export function handlePoints(p) {
-  if (SEGMENT_KINDS.has(p.kind)) return pieceEnds(p);
-  if (p.kind === "fan") {
-    const a = p.angle || 0;
-    return [null, [p.pos[0] - Math.sin(a) * 0.32, p.pos[1] + Math.cos(a) * 0.32]];
+/**
+ * Where the handles of a selected piece are drawn, by HANDLE id (null: none):
+ * [end 0, end 1, size grip, strength tip]. A segment has its two ends; a fan has its aim
+ * and strength tip in place 1 (the tip of its arrow: the arrow shows where the air goes
+ * and how strong it is). Every piece has the size grip, a square at its top corner just
+ * past its far end: it moves out from the face as the piece grows. With `room`, a grip
+ * that would be outside the room goes to the other face. A pad has its strength tip in
+ * place 3.
+ */
+export function handlePoints(p, kinds = FALLBACK_KINDS, tune = null, room = null) {
+  const out = [null, null, sizeGripPoint(p, kinds, tune, room), null];
+  const lim = tuneLimits(tune);
+  const a = p.angle || 0;
+  const nx = -Math.sin(a);
+  const ny = Math.cos(a);
+  const r = pieceRadius(p, kinds);
+  if (SEGMENT_KINDS.has(p.kind)) {
+    const [e0, e1] = pieceEnds(p);
+    out[0] = e0;
+    out[1] = e1;
   }
-  return [];
+  if (POWER_KINDS.has(p.kind)) {
+    const pw = piecePower(p);
+    const d = r + arrowLength(p.kind, pw, lim.power[p.kind][0]);
+    const tip = [p.pos[0] + nx * d, p.pos[1] + ny * d];
+    if (p.kind === "fan") out[1] = tip;
+    else out[3] = tip;
+  }
+  return out;
+}
+
+/** Where the size grip of piece p is (see handlePoints). */
+export function sizeGripPoint(p, kinds = FALLBACK_KINDS, tune = null, room = null) {
+  const lim = tuneLimits(tune);
+  const a = p.angle || 0;
+  const ux = Math.cos(a);
+  const uy = Math.sin(a);
+  const nx = -uy;
+  const ny = ux;
+  const r0 = (kinds[p.kind] || FALLBACK_KINDS[p.kind] || FALLBACK_KINDS.plank).r;
+  const dg = gripDistance(r0, pieceSize(p), lim.size[0]);
+  const along = pieceHalfLength(p) + SIZE_GRIP_ALONG;
+  const at = (side) => [p.pos[0] + ux * along + nx * dg * side, p.pos[1] + uy * along + ny * dg * side];
+  let g = at(1);
+  if (room && Array.isArray(room.min) && Array.isArray(room.max)) {
+    const inside = (q) =>
+      q[0] > room.min[0] + 0.02 && q[0] < room.max[0] - 0.02 && q[1] > room.min[1] + 0.02 && q[1] < room.max[1] - 0.02;
+    if (!inside(g) && inside(at(-1))) g = at(-1);
+  }
+  return g;
+}
+
+/** The size that puts the size grip of piece p nearest to point q (its distance from the axis). */
+export function sizeFromGrip(p, q, kinds = FALLBACK_KINDS, tune = null) {
+  const lim = tuneLimits(tune);
+  const [lo, hi] = lim.size;
+  const a = p.angle || 0;
+  const nx = -Math.sin(a);
+  const ny = Math.cos(a);
+  const r0 = (kinds[p.kind] || FALLBACK_KINDS[p.kind] || FALLBACK_KINDS.plank).r;
+  const dist = Math.abs((q[0] - p.pos[0]) * nx + (q[1] - p.pos[1]) * ny);
+  if (dist <= gripDistance(r0, lo, lo)) return lo;
+  if (dist >= gripDistance(r0, hi, lo)) return hi;
+  let a0 = lo;
+  let b0 = hi;
+  for (let i = 0; i < 40; i++) {
+    const m = 0.5 * (a0 + b0);
+    if (gripDistance(r0, m, lo) < dist) a0 = m;
+    else b0 = m;
+  }
+  return Math.round(0.5 * (a0 + b0) * 100) / 100;
+}
+
+/** The strength that puts the strength tip of piece p at distance `d` past its face. */
+function powerFromArrow(p, d, tune) {
+  const lim = tuneLimits(tune);
+  const [lo, hi] = lim.power[p.kind] || [1, 1];
+  const arrow = POWER_ARROW[p.kind] || POWER_ARROW.pad;
+  const pw = lo * Math.exp((d - arrow.base) / arrow.perE);
+  const c = clamp(pw, lo, hi);
+  // Two significant digits: a dial, not a number field
+  const mag = Math.pow(10, Math.floor(Math.log10(c)) - 1);
+  return clamp(Math.round(c / mag) * mag, lo, hi);
 }
 
 /**
@@ -218,11 +362,25 @@ export function handlePoints(p) {
  * @returns {{pos:number[], angle:number, length:number}}
  */
 export function dragHandle(p, i, q, kinds = FALLBACK_KINDS, opts = {}) {
-  if (p.kind === "fan") {
+  const tune = opts.tune || null;
+  if (i === HANDLE.SIZE) {
+    return { pos: p.pos.slice(), angle: p.angle, length: p.length, size: sizeFromGrip(p, q, kinds, tune) };
+  }
+  if (p.kind === "fan" && i === HANDLE.END1) {
+    // The fan's arrow: its direction aims the air, its length sets the strength.
     const dx = q[0] - p.pos[0];
     const dy = q[1] - p.pos[1];
-    const angle = Math.hypot(dx, dy) < 1e-6 ? p.angle : snapAngle(Math.atan2(-dx, dy), Boolean(opts.shift));
-    return { pos: p.pos.slice(), angle: r4(angle), length: p.length };
+    const dist = Math.hypot(dx, dy);
+    const angle = dist < 1e-6 ? p.angle : snapAngle(Math.atan2(-dx, dy), Boolean(opts.shift));
+    const power = powerFromArrow(p, dist - pieceRadius(p, kinds), tune);
+    return { pos: p.pos.slice(), angle: r4(angle), length: p.length, power };
+  }
+  if (i === HANDLE.POWER && POWER_KINDS.has(p.kind)) {
+    // A pad's arrow stays square to its face: only its length counts.
+    const a = p.angle || 0;
+    const along = (q[0] - p.pos[0]) * -Math.sin(a) + (q[1] - p.pos[1]) * Math.cos(a);
+    const power = powerFromArrow(p, along - pieceRadius(p, kinds), tune);
+    return { pos: p.pos.slice(), angle: p.angle, length: p.length, power };
   }
   const ends = pieceEnds(p);
   const fixed = ends[i === 0 ? 1 : 0];
@@ -282,7 +440,11 @@ export function buildSaveFromScene(scene) {
   const pieces = [];
   for (const p of scene.pieces || []) {
     if (!p || typeof p.kind !== "string" || !Array.isArray(p.pos)) continue;
-    pieces.push({ kind: p.kind, pos: [p.pos[0], p.pos[1]], angle: p.angle || 0, length: p.length || 0 });
+    const out = { kind: p.kind, pos: [p.pos[0], p.pos[1]], angle: p.angle || 0, length: p.length || 0 };
+    // Size and strength only when they are not 1: a save of before reads the same (v 1).
+    if (finite(p.size) && Math.abs(p.size - 1) > 1e-6) out.size = p.size;
+    if (finite(p.power) && Math.abs(p.power - 1) > 1e-6) out.power = p.power;
+    pieces.push(out);
   }
   return { v: 1, room, pieces };
 }
@@ -308,12 +470,15 @@ export function parseSave(raw) {
     for (const p of data.pieces.slice(0, 1000)) {
       if (!p || typeof p.kind !== "string" || !Array.isArray(p.pos) || p.pos.length !== 2) continue;
       if (!finite(p.pos[0]) || !finite(p.pos[1])) continue;
-      out.pieces.push({
+      const piece = {
         kind: p.kind,
         pos: [p.pos[0], p.pos[1]],
         angle: finite(p.angle) ? p.angle : 0,
         length: finite(p.length) ? p.length : 0,
-      });
+      };
+      if (finite(p.size) && p.size > 0) piece.size = p.size;
+      if (finite(p.power) && p.power > 0) piece.power = p.power;
+      out.pieces.push(piece);
     }
   }
   if (!out.room && out.pieces.length === 0) return null;

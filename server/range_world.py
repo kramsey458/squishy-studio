@@ -220,7 +220,27 @@ LAUNCH_ANGLE_DEG: dict[str, tuple[float, float]] = {"sling": (0.0, 85.0), "canno
 LAUNCH_ANGLE_MIN_DEG = min(a for a, _ in LAUNCH_ANGLE_DEG.values())  # the envelope of both
 LAUNCH_ANGLE_MAX_DEG = max(b for _, b in LAUNCH_ANGLE_DEG.values())
 PULL_MIN = 0.08  # a shorter pull is no launch
-CANNON_REACH_M = 0.30  # from the launcher's x = 0 (at the trunk's height) to Boop's centre along the barrel
+# Where Boop sits in each launcher before the launch (docs/RANGE.md section 5, "The seat"). The launch
+# starts from this seat, so the page draws him where the push begins: no jump at the release. The
+# page draws the seat, the hop in and the draw from the same numbers (HELLO.range.seat).
+# - Sling: upright in the leather pouch between the fork's prongs, his centre SIT_M over the pouch.
+#   The pull draws the pouch back along the aim line by the band's stroke x pull (SLING_STROKE_M), so
+#   a full pull lets go at the fork. His feet stay SEAT_CLEAR_M over the ledge.
+# - Spring Cannon: head first in the open trough, his centre SEAT_M in front of the barrel's pivot,
+#   his helmet at the muzzle. The charge draws the plate and Boop back by the stroke x pull
+#   (CANNON_STROKE_M). Aimed up or down, the barrel rises on its post (``cannon_lift``) so that no
+#   part of it goes under the ledge.
+SEAT_SLING = {"pouch": (0.0, 0.55), "sit_m": 0.12}
+SEAT_CANNON = {
+    "pivot": (-0.05, 0.30),
+    "seat_m": 0.10,
+    "back_m": 0.50,
+    "front_m": 0.28,
+    "radius_m": 0.24,
+    "margin_m": 0.03,
+}
+SEAT_CLEAR_M = 0.02
+COM_H_REST_M = 0.204  # Boop's centre over his feet at rest on the stand-in's asset (m)
 VOID_RUN_M = 2.0  # a run that went less far is no run (no pay, no card)
 # The dart of a tucked Boop: head first along the flight, by the same bounded righting reflex as the
 # spread, with the tucked planform. A ball has little aerodynamic moment, so it turns slowly when slow.
@@ -258,6 +278,36 @@ RANGE_BOOSTS = (*(row["boost"] for row in rp.KIT.values()), *rp.FIXED_BOOSTS, "r
 # Room planes that the open range changes: 1 ceiling (open sky, also over the room), 3 right wall (gone).
 # The floor, the left wall and the back and front walls (the sides of the lane) stay at every x.
 OPEN_PLANES = frozenset({1, 3})
+
+
+def cannon_lift(angle_deg: float) -> float:
+    """How far the Spring Cannon's pivot goes up at an aim so that its barrel stays over the ledge (m)."""
+    a = math.radians(float(angle_deg))
+    sa = math.sin(a)
+    c = SEAT_CANNON
+    lowest = min(-c["back_m"] * sa, c["front_m"] * sa) - c["radius_m"] * abs(math.cos(a))
+    return max(0.0, c["margin_m"] - (c["pivot"][1] + lowest))
+
+
+def seat_pose(launcher: str, angle_deg: float, pull: float, com_h: float, draw_m: float) -> tuple[float, float, float]:
+    """Boop's seat in a launcher: (x, y) of his centre from the launch point, and his turn (rad).
+
+    ``pull``: 0 to 1; ``draw_m``: the launcher's stroke (a full pull draws him back by all of it);
+    ``com_h``: the height of his centre over his lowest point at rest. The sling holds him upright
+    (turn 0); the cannon turns him head first onto the barrel.
+    """
+    a = math.radians(float(angle_deg))
+    ux, uy = math.cos(a), math.sin(a)
+    d = float(draw_m) * max(0.0, min(1.0, float(pull)))
+    if launcher == "cannon":
+        c = SEAT_CANNON
+        r = c["seat_m"] - d
+        px, py = c["pivot"][0], c["pivot"][1] + cannon_lift(angle_deg)
+        return px + ux * r, py + uy * r, a - math.pi / 2.0
+    c = SEAT_SLING
+    x = c["pouch"][0] - ux * d
+    y = max(c["pouch"][1] - uy * d + c["sit_m"], com_h + SEAT_CLEAR_M)
+    return x, y, 0.0
 
 
 def plane_party(plane: int) -> int:
@@ -380,6 +430,9 @@ class RangeWorld:
         self._void_reset = False
         self._mass_kg = 5.76  # Boop's mass; set from the asset
         self._w_com: np.ndarray | None = None
+        # His centre over his feet at rest (m): measured on the body's asset when it is set up; until
+        # then (a hello before the first body) the stand-in's value
+        self.com_h = COM_H_REST_M
         self._next_run_id = 1
         self.scene_dirty = False
         self.events: list[Any] = []
@@ -455,6 +508,8 @@ class RangeWorld:
         self._G = np.ascontiguousarray((wn / m64[None, :]).T, dtype=np.float32)  # (N, P): accel = G @ F_k
         self._acc_air = np.zeros((len(m64), 3), dtype=np.float32)
         self._w_com = np.asarray(asset.Wm_norm_T[asset.n_part_clusters], dtype=np.float64)
+        rest = np.asarray(asset.tet_verts, dtype=np.float64)
+        self.com_h = float((self._w_com @ rest)[1] - rest[:, 1].min())  # his centre over his feet at rest
         self._mass_kg = float(np.sum(np.asarray(asset.vert_mass, dtype=np.float64)))
         self._w_com32 = np.ascontiguousarray(asset.Wm_norm_T[asset.n_part_clusters], dtype=np.float32)
         m = np.asarray(asset.vert_mass, dtype=np.float64)
@@ -1695,7 +1750,13 @@ class RangeWorld:
             "air": {"rho": RHO_AIR, "cp_max": CP_MAX},
             "levels": levels,
             "launchers": list(LAUNCHERS),
-            "cannon": {"reach_m": CANNON_REACH_M, "stroke_m": CANNON_STROKE_M},
+            "cannon": {"stroke_m": CANNON_STROKE_M},
+            "seat": {
+                "sling": {"pouch": list(SEAT_SLING["pouch"]), "sit_m": SEAT_SLING["sit_m"]},
+                "cannon": {k: (list(v) if isinstance(v, tuple) else v) for k, v in SEAT_CANNON.items()},
+                "clear_m": SEAT_CLEAR_M,
+                "com_h_m": round(self.com_h, 4),
+            },
             "sling_stroke_m": [list(x) for x in SLING_STROKE_M],
             "pushed_parts": {k: list(v) for k, v in PUSHED_PARTS.items()},
             "pull_min": PULL_MIN,
@@ -1901,19 +1962,17 @@ class RangeWorld:
         body = self._fresh_body(tb)
         rest = body.pos.astype(np.float64)
         com0 = self._w_com @ rest
-        if launcher == "cannon":
-            # Head first along the barrel: turn the standing body (head up) onto the launch line, its
-            # centre CANNON_REACH_M along the barrel from the launcher's x = 0 at the trunk's height
-            rot = a - math.pi / 2.0
-            c, s_ = math.cos(rot), math.sin(rot)
-            Rz = np.array([[c, -s_, 0.0], [s_, c, 0.0], [0.0, 0.0, 1.0]])
-            lp = self.launch_point()
-            pivot = np.array([float(lp[0]), float(com0[1]), 0.0])
-            centre = pivot + CANNON_REACH_M * u
-            centre[1] = max(centre[1], float(lp[1]) + 0.22)
-            pos = (rest - com0[None, :]) @ Rz.T + centre[None, :]
-            body.pos[:] = pos.astype(body.pos.dtype)
-            body.cluster_centers[:] = ((np.asarray(body.cluster_centers, dtype=np.float64) - com0[None, :]) @ Rz.T + centre[None, :]).astype(np.float32)
+        # The launch starts in the seat that the page shows (seat_pose): the rest body, moved (and for
+        # the cannon turned head first) so that his centre sits in the pouch or the trough, drawn back
+        # by the pull. The same pull and angle always give the same start.
+        sx, sy, rot = seat_pose(launcher, ang, pull, self.com_h, self.stroke_m(launcher, 1.0))
+        lp = self.launch_point()
+        centre = np.array([float(lp[0]) + sx, float(lp[1]) + sy, float(com0[2])])
+        c, s_ = math.cos(rot), math.sin(rot)
+        Rz = np.array([[c, -s_, 0.0], [s_, c, 0.0], [0.0, 0.0, 1.0]])
+        pos = (rest - com0[None, :]) @ Rz.T + centre[None, :]
+        body.pos[:] = pos.astype(body.pos.dtype)
+        body.cluster_centers[:] = ((np.asarray(body.cluster_centers, dtype=np.float64) - com0[None, :]) @ Rz.T + centre[None, :]).astype(np.float32)
         pos = body.pos.astype(np.float64)
         com = self._w_com @ pos
         L = self.stroke_m(launcher, pull)

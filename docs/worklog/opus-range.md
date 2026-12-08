@@ -1151,3 +1151,391 @@ away, no gain from an old stage) and the stuck check. 27 s is a design value
 until a person is measured (`HUMAN_RUN_S`; the owner's play gives it). The
 buy-gap rule is now part of the verdict too (it was printed only). The next
 Range work (slice 2) waits for the owner's play.
+
+## 17. Part A: Boop held in the launcher, the side scroll, a free stage width (2026-12-07)
+
+The owner: "range needs a proper animation for boop too when launching, also
+level needs to be side scrollable and much widder the distance is part of the
+challenge develop a side scrolling camera for boop when launched". The
+orchestrator split it: part A (this section) and part B (the wide stages of
+`.local/research/range-design/06-wide-range.md`). Part B is on hold by the
+owner's word ("i only want 1 range level for now ... dont start yet"):
+nothing of it is built.
+
+### 17.1 Why Boop stood beside the sling (the screenshot)
+
+The window size was not the cause. In the room phase the server's body
+stood on the floor at its standing place, 0.35 m behind the launcher's x = 0,
+next to the sling's post, and the page drew him there. Nothing put him in
+the pouch: the launch started from that standing pose and the plate pushed
+his chest from behind. At 1280x720, 1920x1080 and 2000x994 the same.
+
+### 17.2 The seat (decision)
+
+- Beats 1 and 2 (the hop into the launcher, the pull) are drawn: a render
+  transform of the server's body (`bodyMatrix`: a move, a turn and a squash
+  round a pivot), on the skin, the face and the gear. Beats 3 and 4 (the
+  release, the flight) are the physics.
+- The server starts the launch from the same seat (`seat_pose`, sent in the
+  hello as `seat`): the rest body, moved into the pouch (or turned head first
+  into the cannon's trough) and drawn back along the aim by the pull. The
+  release has no jump: in the probe the first flight frame's centre is the
+  drawn seat. The client's `seatPose` gives the server's numbers to 1e-6
+  (eight rows pinned in the logic test).
+- The standing place moved from -0.35 to -0.80 m, so the hop has room in
+  front of him. The launcher view still keeps it and the cannon's breech
+  inside the left edge (checked at 4:3, the narrowest window).
+- The new start moved two stage tests: stage 2's band was 0.15 at 60 deg,
+  so its test angle is 65 deg; stage 3's at 14 deg, so 20 deg (the band
+  probe's measures).
+- The sling: a Y fork behind him, the pouch cups his back as the pull
+  grows, the straps run to its ends. On the release the pouch stays behind
+  him through the stroke (it does not run on ahead), then whips past the
+  fork by 0.38 of the draw and settles in 0.35 s.
+- The cannon: an open trough with the coil, the plate at his feet, the
+  barrel lifted on its post at low angles, a recoil of 0.08 m and 7 puffs.
+- A full pull's knock-out: the give event comes 0.033 s (cannon, stage 3)
+  and 0.067 s (sling, stage 1) after the release; the stars and the
+  knock-out sound play on it. A test holds it under 0.1 s.
+
+### 17.3 The side scroll (what changed from the design)
+
+The design asked for Boop at a third of the width with a lead, smooth, the
+height followed only when he would leave the frame. Built as
+`ScrollTarget` + `ScrollCamera` (client/src/range_logic.js), measured on 27
+synthetic flights and 12 flights recorded on the server
+(`tests/server/record_range_flights.py`, fixture
+`tests/e2e/fixtures/range_flights.json`), each at 4:3, 16:9 and 2000x994.
+
+- Boop at 0.30 of the width, a lead of 0.04 s of his speed, 0.45 m at most
+  (a larger lead put the brake room behind him too short at 30 m/s).
+- The follow: a spring (5.5 rad/s in x, damping 1.2; 3.2 rad/s in y) with a
+  feed-forward of the target's own speed and, in y, of g in the air. Its
+  acceleration stays under 150 m/s^2; only the edge guard may use up to
+  600 m/s^2 (a dead stop at 34 m/s). The acceleration follows its command
+  with a lag of 0.015 s: no step. 0.03 s overshot his speed after a steep
+  launch's catch-up and let him sink to the bottom edge.
+- New, not in the design: **the wall brace.** Real flights rebound off a
+  wall at up to 13 m/s back; no view that follows can turn round in time.
+  When his path meets a wall within 0.5 s, the view eases to a stop so that
+  he meets the wall at 0.55 of the width, with room for the rebound. The
+  scroll goes forward only; a rebound under 1.5 m holds the view.
+- New: **the floor stop.** The floor frame is the lowest the view goes; it
+  brakes late and hard enough to stop there (an early brake let him fall out
+  of the bottom). Dips under the floor frame: 2 m before, 0.13 m now.
+- New, from proof 2: **a stop does not turn the view back.** At stage 6's
+  brick wall the brace stopped the view, it overshot by 2 cm and came back at
+  0.64 m/s, then went on as he broke through: two turns in 0.05 s (a shake by
+  the rule). While the target holds or goes forward, the view's stop now
+  eases to zero speed, and a view stopped up to 0.3 m past its target stays.
+  A longer overshoot (a dead stop from 10 or 16 m/s with no brace: 0.65 and
+  1.18 m) settles back in one slow move. While a brace holds, the view stays
+  wherever it stopped.
+- New, from proof 2's later runs: the page steps the camera once a frame,
+  and the headless CPU renderer draws 11 to 27 frames a second. At those
+  rates three more faults showed (an evaluator now replays the recorded
+  flights at 12 to 60 frames a second with the page's own speed code, and a
+  test at 12 and 25):
+  - the edge guard predicted Boop flying on through a wall, so it would not
+    let the view brake at the brace point: the view ran 2 m past it. While
+    the brace holds, his reach now ends at the wall's face;
+  - when the wall broke, the held target jumped 2.5 m in one frame and its
+    speed feed-forward spiked to 56 m/s. The feed-forward now takes the
+    speed of the free target (his place and the lead), never of a jump;
+  - the follow's own bound (150 m/s^2) scaled x and y together, so a hard
+    brake in x held back the height's follow, which then turned late. The
+    bound now acts on each axis alone; the hard 600 m/s^2 is on the whole.
+  Stage 6's pad shots (pull 0.8 to 0.9) are in the fixture now (12 flights).
+- New: while Boop goes forward, the target goes forward only. When he
+  slows, his lead drops, and the target moved back by up to 0.3 m with him
+  still going forward: the view turned back and then forward again (a
+  shake by the rule at 12 frames a second).
+- New: the first update after a reset has no feed-forward (it has no
+  measured speed yet). On stage 6's ledge its "fall from rest" made a 2 cm
+  dip and a return at the start of the flight.
+- The shake rule (both tests and proof 2): the view's speed on one axis
+  turns round twice within 0.4 s with a move of 2 cm or more between the
+  turns; speeds under 0.05 m/s do not count.
+- Result over the 90 cases at 60 Hz (12 recorded flights and 27 synthetic
+  ones, 3 window shapes): no shake, no roll, no zoom (the size never
+  changes), the peak acceleration 595 m/s^2, the closest to an edge 0.44 m
+  (side), 0.59 m (top), 0.33 m (bottom), a dip under the floor frame of 0.09
+  m at most. At 12 to 40 frames a second: no shake in 180 cases.
+
+### 17.4 The backdrop and the goal sign
+
+Parallax layers in the craft-studio look: birch posts every 5 m just behind
+the lane (a pennant each 25 m, a tick for each metre of height), craft
+cut-outs 40 m back, paper clouds and one hill strip 110 m back, the lane's
+boards every 1 m. Each layer recycles a fixed pool round the view, so the
+cost is the same at any width. The far plane follows the view's distance.
+Before the launch, a chevron with a filling ring at the edge (the goal's
+colour) points to the next goal when it is out of the view; no number.
+
+### 17.5 The stage width from 60 to 300 m: what broke
+
+- **The pieces past 37 m did nothing.** The Range's piece space was held
+  to the room builder's 40 m (`SPACE_WIDTH_MAX_M`): on a 60 m stage Boop
+  flew through the door. Fixed: the Range's space is up to 320 m
+  (`RangeSpace.width_max`); the room keeps 40 m.
+- **The tick time does not grow.** The broad phase keeps only the cells
+  that hold a piece. Stage 1 with its door 8 m from a launcher moved to
+  40, 130 and 280 m: each clears; a 2 s run took 3.6 to 5.4 s of wall time
+  on a loaded CPU, the same as at 0 m.
+- **Float32 far from the origin.** The shifted runs are not bit for bit the
+  same: the hit force is within 8 percent (1204 to 1304 N against 1209 N),
+  the spread of a pull change. A test holds 15 percent.
+- **The old view** clipped the backdrop at a fixed far plane and had a
+  fixed 400 m ground: replaced by the far plane from the distance, a ground
+  and a lane that follow the view, and the recycled layers (tested at 60 to
+  300 m).
+- **The overview's scale.** The still overview frames the whole rig: at
+  300 m on a 1920 px window it shows 6.4 px a metre, and Boop is a dot of
+  about 2.5 px. It still shows the shape of the stage; the goal sign and
+  the scroll carry the rest. Not changed: the wide stages are part B.
+
+### 17.6 What the seat changed in proof 1
+
+- The first full run failed on one row: stage 6, a full pull of Sling 1
+  (22 m/s, the scripted player's tier there, with Chest Pad 2) cleared at
+  0 deg. The bricks are the edge. Before the seat that pull hit them with
+  1735 N of their 1800 N (weak at each angle); from the seat it hit 1800 N
+  (a clear). It is not the pouch's height alone: with the pouch at 0.55,
+  0.30 and 0.10 m the pull cleared, missed and cleared (chaotic at the edge).
+- The fix, one number: the bricks need 1850 N (was 1800). The pull now hits
+  1804 N and clears at no angle (a margin of 2.5 percent, thin, as the 3.6
+  percent before). The cannon's band stays 0.75 to 0.95 and the clear launch
+  clears. 1900 N broke the band (a weak at 0.80).
+- Stage 6 with Jelly does not clear: the cannon's clear launch tears an arm
+  (head first in the trough, his spread arms lie across the push, and the
+  softest material stretches most). Proof 1 reports the later stages'
+  materials only (the card says "A firmer material holds together"); stage 5
+  with Jelly still clears.
+- The stages table of docs/RANGE.md (section 4) had old needs for stages 3, 5 and 6;
+  it now gives the data's.
+
+### 17.7 A measured limit: a server behind real time
+
+- The test "stutter" (not kept): the stand-in server runs at half speed, so
+  that Boop's drawn place stalls in a quarter of the page's frames and then
+  jumps. The view follows his place, so it follows the jerks: 58 of 180
+  low-rate cases shake by the rule (0 of 180 with no stall).
+- A speed over a window in the page's own speed code (`trackCom`) helps but
+  does not cure it: a window of 0.08 s gives 30 shakes, 0.12 s gives 25,
+  0.18 s gives 16. The cases with no stall stay at 0. Not built: a longer
+  window makes the view late on each real turn.
+- Where it comes from: the other sessions' CPU load on this machine (the
+  stand-in at 26 snapshots a second, not 60). It is not a normal play
+  condition. The cure, if it shows on a player's machine, is the server's
+  pace (the physics repair, branch mech-1a), not the camera.
+
+### 17.8 Results (part A)
+
+- Proof 1: ok. 6 stages in 18 runs, 8.1 min at 27 s a run (ok 7 to 10);
+  each band, each full pull and each stuck check passes.
+- Proof 2: ok at 1280x720 and 1920x1080. Errors 0, the seat check passes,
+  the camera has 0 shakes, no roll and no zoom, a peak acceleration of 545
+  and 576 m/s^2. The page drew 15 to 26 frames a second on the CPU
+  renderer, with the stand-in at 56 to 59 snapshots a second. An earlier run
+  with the stand-in at 26 snapshots a second (other sessions' load) failed
+  on shakes: section 17.7.
+- The logic tests: 41 of 41 (the camera, the seat and the money). The Range
+  server tests: 28 of 28. The server suite: 234 pass, 2 fail on time (the
+  free-mode soak, 21 of 50 ticks, and thirty pieces in the tick's frame).
+  Both fail the same way on the base 3b8d064 under the same load (23 of 50
+  ticks): the machine's load, not part A. Rerun them on a quiet machine.
+- The recording: stages 1 and 3 at 1920x1080, 48 s with sound, console
+  errors 0. Each stage shows a full pull (a knock-out) and a calibrated
+  pull (a clear). Sound starts: 17 in 48 s, at most 4 in one second
+  (budget 6). Boop sits in the sling's pouch and in the cannon's trough.
+  The file stays outside the repository.
+- Part B (the wide stages) is on hold by the owner's word. None of it
+  exists.
+
+## 18. The aim repair, the launcher's look and the buy rows (2026-12-07)
+
+The owner played part A (build web-preview-907fc9af31a7) on stage 1 with
+the sling: "there is no way to shoot him forward in the range only up or
+back", then "or the graphics make it look like its shooting opposite".
+Later: "the slingshot/launcher/whatever device is propelling boop needs a
+better animation and more clear launch/drag animation so its very intuitive
+and obvious how much power/force/direction is being applied". On a run
+card's buy row ("Helmet: Hard Hat / none to x1.6"): "none to 1.6x what the
+heck does this mean??".
+
+### 18.1 The cause, as measured
+
+Real pointer drags (Playwright, 1280x720, the server stand-in) on the base
+9d8e1eb, 15 cases on each launcher (sling on stage 1, cannon on stage 3):
+eight drag directions from the launcher, one drag from Boop, one in open
+space, two at once after a stage loads, three after Again (two of them
+during the hop). The old rule launched against the drag and clamped the
+angle to the launcher's range.
+
+- Each drag with a part to the right or down (right, down, down-right) sent
+  85 deg on the sling and 45 deg on the cannon. Each drag up (up, up-left,
+  up-right) sent 0 deg on the sling and -30 deg on the cannon. Only a drag
+  to the left gave an angle that the player chose. A player who drags
+  toward where Boop must go gets the steepest shot: "only up". The stub
+  pointed against the hand's motion: "looks like its shooting opposite".
+- All 26 cases that launched flew forward (x_max 6.9 to 15.1 m from 2.4 m).
+  "Back" came from a void run: a light pull (0.15 to 0.35) at 85 deg
+  travels less than 2 m (VOID_RUN_M). The phase goes from flight straight to
+  the room with no card, and Boop resets to his standing place 0.80 m
+  behind the launcher. To the player that is a shot backwards.
+- A press during the stage intro only ended the intro (no aim). A press in
+  open space did nothing. Both read as "the control does not work".
+- The screenshot's Boop, standing outside the pouch while the stub showed,
+  was not reproduced: at each release on this build he sat in the seat. It
+  can come from the preview's slower solver (Pyodide), where the hop can
+  still run when the press comes. It is guarded now (18.2).
+
+### 18.2 The repair: he flies along the line of the drag
+
+- `aimFromDrag` (range_logic.js): Boop flies along the line of the drag,
+  always forward. A drag back (to the left) launches against the drag, as a
+  sling does. A drag forward launches along the drag, as a throw does. The
+  two give the same line, so no drag gives a reversed shot. A drag within
+  15 deg of straight down launches up. Then the angle is clamped to the
+  launcher's range.
+- The pull is the drag's length over the launcher's stroke on the screen,
+  so the pouch or the plate stays under the pointer, 1 to 1 (85 px for the
+  sling and 56 px for the cannon at 1280 wide). A forward drag draws the
+  pouch back by the same length, on the launch line.
+- Each press on the canvas in the room phase aims: on Boop, on the launcher
+  or in open space, and in the intro too (the press ends it). A press during
+  the hop seats him at once (`hurryHop`). The fire seats him first
+  (`seatNow`). The right button cancels.
+- The same 30 cases after the repair: each drag goes forward. On the
+  sling, right, down-right, left and up-left send 0 deg, up and down send
+  85 deg, and up-right and down-left send 45 deg. On the cannon the same
+  drags send 0, -30, 0, -30, 45, 45, 45 and 45 deg (its range is -30 to
+  45). Each press aims (in open space and in the intro too). He sits in the
+  seat at each release.
+- A light pull up still makes a void run, with the reset to the standing
+  place and the hop. That is now the player's choice, shown by a short arc
+  of dots, and not the result of a forward drag.
+
+### 18.3 The dots: the stub could lie
+
+The server path (range_world, the stand-in that the page draws), Boop's
+centre at 60 Hz, against the aim's drawing over the first 2.5 m or to the
+floor. 33 launches: the sling at 0, 20, 45, 70 and 85 deg; the cannon (tier
+1 and tier 3) at -30, 0 and 45 deg; each at a pull of 0.3, 0.6 and 1.0.
+
+- The old straight stub. The largest error: 32.6 deg at pull 0.3, 8.5 deg
+  at 0.6, 3.2 deg at 1.0. A light shot drops at once, and a straight line
+  does not show it.
+- The new arc of dots (`aimArc`): the push over the stroke (the plate's
+  spring, s = L(1 - cos wt), with gravity free across the line), then a
+  ballistic arc. The largest error at pull 0.6 and 1.0: 2.2 deg and
+  0.061 m. At pull 0.3: 6.3 deg and 0.169 m.
+- Two light shots (70 and 85 deg at 0.3) pass the top of their arc inside
+  2.5 m. There the angle from the seat flips and the angle metric fails
+  (24 and 108 deg). The dots stay within 0.166 m and 0.09 m of the path.
+- The cannon at -30 deg meets the floor 0.3 to 0.5 m from the seat. The
+  dots stop at the floor, with one dot where he meets it.
+- The test: `tests/e2e/fixtures/range_aim_paths.json` keeps the 33 real
+  paths (written by `tests/server/record_range_aim_paths.py`). The logic
+  test draws the arc for each and holds it to 0.08 m and 2.5 deg at pull 0.6
+  and over, and to 0.2 m at 0.3.
+
+### 18.4 Why the stage looked faded
+
+Not the intro's fade: in the screenshot the sling and Boop show in full
+colour. The backdrop's plywood arch (40 m back, a pale cut-out that the fog
+did not touch) filled a third of the view behind the Cardboard Door stage.
+It read as a faded door, the stage's name. It is now a three-lobed bush in
+a green that the fog takes.
+
+### 18.5 The launcher shows the power and the direction
+
+- The pouch (sling) and the plate (cannon) follow the pointer 1 to 1
+  (18.2). The bands stretch and get thinner (a strap's width goes as the
+  root of rest length over length, from 0.4 to 1.15). The coil compresses.
+- From 80% pull the launcher strains. The band's colour goes from its tier
+  colour toward white-hot, its width flickers by 8%, and it trembles 4 mm
+  across its line at 23 Hz. The coil trembles 6% across. Only the launcher
+  moves: the camera stays still.
+- The direction: an arc of 14 dots (18.3), white with a dark rim, large near
+  him and smaller and fainter to the end. It shows only while the aim can
+  fire.
+- The release (part A, kept): the pouch whips past the fork, the plate
+  punches with a recoil, and Boop's picture does not jump.
+- The ghost of the last pull: 14 small dots in the colour of its result
+  (green a clear, red a knock-out, grey the rest), at half strength, and at
+  18% while the player aims. Small, coloured and faint, so it does not read
+  as the live aim.
+
+### 18.6 The buy rows
+
+The card's sub-line was "none to x1.6". Each row now gives one plain line
+from the data (`next_buys` sends `now_v`, `next_v` and `parts`):
+
+| Row | Price | Line |
+| --- | --- | --- |
+| Sling: Thick Band | $60 | Launches him 22% faster. |
+| Sling: Giant Band | $210 | Launches him 18% faster. |
+| Spring Cannon: Heavy Coil | $115 | Launches him 44% faster. |
+| Spring Cannon: Super Coil | $290 | Launches him 31% faster. |
+| Helmet: Hard Hat | $15 | His head gets 60% tougher. |
+| Helmet: Crash Helmet | $150 | His head gets 50% tougher. |
+| Kneepads: Foam Pads | $55 | His legs get 45% tougher. |
+| Kneepads: Spring Guards | $145 | His legs get 45% tougher. |
+| Chest Pad: Puffy Vest | $80 | His chest and hips get 43% tougher. |
+| Chest Pad: Stunt Armor | $240 | His chest and hips get 68% tougher. |
+
+"Legs", not "knees": the card's knock-out lines say legs. A launcher that
+the player does not have yet gets "A new launcher: N m/s at a full pull."
+A logic test holds the wording (no "none", no "x1.6", a number, the part);
+a server test holds the numbers.
+
+### 18.7 What changed, by file
+
+- Server: only `range_progress.next_buys` (three new keys, PROTOCOL 10.7).
+  No change in range_world.py or room_build.py.
+- range_logic.js: `AIM`, `aimFromDrag`, `aimArc`, `GEAR_PARTS`, `buyLine`,
+  `cardModel` (the detail line).
+- range_mode.js: the pointer handlers (any press aims, the right button
+  cancels), `aimUpdate`, `fire`, `powerNow`, `aimForView`, the ghost's
+  speed, `getState` (`aimDots`), `screenPoints` (`fullPx`).
+- range_view.js: the dots (`arcAt`, `_setDots`, `aimDotsWorld`,
+  `ghostColour`), `setAim`, `setGhost`, `hurryHop`, `seatNow`,
+  `_seatBeats`, the strain in `_placePouch` and `_setCharge`, the bush.
+- Proof 2 gets a "drags" check: real drags from Boop's screen point, back
+  and forward, each checked for the angle sent (1 deg), the pull (0.04),
+  the seat at the release, the dots and their direction (12 deg), and a
+  forward flight. The recorder gets `--clip pulls`.
+
+### 18.8 Results
+
+- Proof 1: ok (server physics unchanged). Each band, each full pull and
+  each stuck check passes. 6 stages in 18 runs, 8.1 min at 27 s a run.
+- Proof 2 at 1280x720: PASS, each check. Errors 0, the seat check passes,
+  0 shakes. The new "drags" check passes 4 of 4: s1 back 20 deg / 0.45,
+  s1 forward 0 deg / 0.5, s1 forward 40 deg / 0.5, s3 back 20 deg / 0.8.
+  Each sends its angle and pull exactly, with Boop in the seat at the
+  release. Each draws 11 dots with a direction of 14.5, -4.7, 36.4 and
+  18.5 deg (the arc's sag at a part pull), and each lands at 11 to 18.6 m.
+- Proof 2 at 1920x1080: FAIL on the camera check only, with 3 shakes. A
+  rerun gave 2 shakes, both on the y axis in the stage 2 hard launch, at a
+  peak acceleration of 579 and 437 m/s^2. Each other check passes,
+  drags 4 of 4. The base 9d8e1eb, run at once after under the same load,
+  fails the same check (1 y shake, in another flight). The load: another
+  session's print check and a test run, on the CPU all through. The
+  stand-in ran at 53.7 to 55.1 snapshots a second, and Boop's place held
+  still in 5% of the flight frames. That is section 17.7's limit, and the
+  repair does not cause it (no camera code changed). Rerun on a quiet
+  machine.
+- The logic tests: 37 of 37 (range_logic), and 43 of 43 with the money
+  tests. The Range server tests: 29 of 29.
+- The recording (`--clip pulls`, 1920x1080, 96 s, with sound, console
+  errors 0): stage 2 with the sling at 55 deg and stage 4 with the cannon at
+  14 deg. Each has a light pull (0.35, back), a middle pull (0.65, pointed
+  forward) and a full pull (1.0, back), all by real drags. Each of the 6
+  sends its angle and pull (1 deg, 0.03). Sound starts: 23 in 96 s, at most
+  3 in one second (budget 6). The file stays outside the repository.
+- Not proved: the screenshot's standing Boop (not reproduced on this
+  build, and guarded). The web preview (Pyodide) was not run here: it
+  loads its packages from the network. No person has played the new aim
+  yet.

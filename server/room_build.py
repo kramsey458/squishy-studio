@@ -29,6 +29,9 @@ client scrolls the window along the hall.
 
 Schema of a piece (the wire and a stage file): kind, pos [x, y], angle (rad),
 length (m), and params (a small dict, for the kinds that need more numbers).
+A room piece also has ``size`` and ``power`` (the player sets them, docs/PROTOCOL.md
+section 11.4): scale factors of the kind's own numbers, 1 for the piece of before.
+A stage piece has neither: it keeps the kind's numbers.
 The five room kinds have no params. ``register_kind`` adds a kind (the Range
 adds barrier, target and foam). ``PieceSpace.body_hooks`` and
 ``PieceSpace.prop_hooks`` let a host add the behaviour of a kind after the
@@ -45,6 +48,7 @@ from typing import TYPE_CHECKING, Any, Callable, Sequence
 import numpy as np
 
 from .backend import CommandOutcome
+from .limits import SAFETY_SPEED_MS
 from .protocol import EV_TOOL, EventRecord, plane_party
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -69,7 +73,7 @@ SPACE_HEIGHT_MAX_M = 16.0
 MAX_PIECES = 120
 
 # Party code of a piece in impact events: a room plane id of 256 + piece id
-# (docs/PROTOCOL.md section 11.4). A client that does not know it hears a wall.
+# (docs/PROTOCOL.md section 11.2). A client that does not know it hears a wall.
 PIECE_PLANE_BASE = 256
 
 KINDS: dict[str, dict[str, float]] = {
@@ -110,6 +114,28 @@ FAN_ACCEL = 30.0  # m/s^2 on Boop at the mouth
 FAN_FORCE_PROP = 24.0  # N on a prop at the mouth
 FAN_CENTRE_K = 22.0  # 1/s^2: a jet pulls a body to its axis (a ball in a hair dryer)
 FAN_LAT_DAMP = 3.0  # 1/s: lateral damping inside the jet
+FAN_MOUTH_W = 0.16  # m: half width scale of the jet at the mouth (a size 1 fan)
+FAN_SPREAD = 0.12  # the jet widens by this much per metre along it
+FAN_FLUTTER = 1.8  # m/s^2: the jet flutters a little
+
+# Size and strength of a room piece, set by the player (the owner, 2026-12-07: "i want some
+# ability to scale/control the size and magnitude of forces"). Both are scale factors of the
+# kind's own numbers; 1 is the piece of before. Size scales the thickness of a plank, a spike
+# board and a pad (their ends set the length), the radius of a peg, and the whole fan with
+# the width and the reach of its air. Power scales the push of a fan and the kick of a pad.
+# There is no felt cap (docs/MVP.md): the limits are safety limits of the stand-in, measured
+# with tests/server/measure_room_tune.py (docs/worklog/room-tune.md).
+SIZE_MIN = 0.5
+SIZE_MAX = 6.0
+POWER_KINDS = frozenset({"fan", "pad"})
+POWER_RANGE: dict[str, tuple[float, float]] = {
+    # A breeze to a storm that pins Boop to the ceiling. Every material survives 150 at each
+    # size (0.5 to 6); at 400 Rubber, Jelly and Gummy overstretch.
+    "fan": (0.05, 150.0),
+    # A dead pad to a launcher (a kick of 14 m/s at the least, up to 60 m/s). Every material
+    # survives 4; from 6 Jelly overstretches between the pad and the ceiling.
+    "pad": (0.1, 4.0),
+}
 
 GRID_CELL = 1.0  # m, the x buckets of the broad phase
 FAST_STEP_M = 0.02  # m per substep: a point that moves more gets a swept test against the pieces
@@ -304,20 +330,40 @@ class Piece:
     on: bool = True  # inside the bounds of its space and enabled: it acts
     enabled: bool = True  # a host can switch a piece off (a broken barrier), PieceSpace.set_enabled
     params: dict[str, Any] | None = None
+    size: float = 1.0  # a room piece: the player's size (a stage piece: 1)
+    power: float = 1.0  # a room fan or pad: the player's strength (else 1)
+    reach: float = FAN_RANGE  # a fan: the length of its air (m)
+    mouth_w: float = FAN_MOUTH_W  # a fan: the half width scale of its air at the mouth (m)
+
+    @property
+    def tuned(self) -> bool:
+        """The player gave this piece a size or a power (a room piece).
+
+        A piece at size 1 and power 1 (each stage piece of the Range, and a room piece of
+        before) runs the code of before, the same to the bit: the room-tune numbers act only on
+        a tuned piece. tests/server/test_room_tune.py runs Range launches with them forced on
+        and off and compares each tick.
+        """
+        return self.size != 1.0 or self.power != 1.0
 
     def derive(self) -> None:
         c = math.cos(self.angle)
         s = math.sin(self.angle)
         self.ux, self.uy = c, s
         self.nx, self.ny = -s, c
-        self.hl = 0.5 * self.length
-        self.r = KINDS[self.kind]["r"]
+        k = self.size
+        # The ends of a plank, a spike board and a pad set their length. A peg and a fan
+        # grow as a whole.
+        self.hl = 0.5 * self.length * (1.0 if is_segment_kind(self.kind) else k)
+        self.r = KINDS[self.kind]["r"] * k
         ex = abs(c) * self.hl + self.r
         ey = abs(s) * self.hl + self.r
         self.x0, self.x1 = self.x - ex, self.x + ex
         self.y0, self.y1 = self.y - ey, self.y + ey
-        if self.kind == "fan":
-            # The air column counts in the broad phase of the fan.
+        if self.kind == "fan" and k == 1.0:
+            self.reach = FAN_RANGE
+            self.mouth_w = FAN_MOUTH_W
+            # The air column counts in the broad phase of the fan (the box of before).
             ax = self.x + self.nx * (self.r + FAN_RANGE)
             ay = self.y + self.ny * (self.r + FAN_RANGE)
             w = 0.6
@@ -325,6 +371,21 @@ class Piece:
             self.x1 = max(self.x1, ax + w)
             self.y0 = min(self.y0, ay - w)
             self.y1 = max(self.y1, ay + w)
+        elif self.kind == "fan":
+            self.reach = FAN_RANGE * k
+            self.mouth_w = FAN_MOUTH_W * k
+            # The air column of a sized fan counts in the broad phase: the box of its mouth and
+            # of its far end, each as wide as the air there (2.2 widths, as the jet field).
+            mx = self.x + self.nx * self.r
+            my = self.y + self.ny * self.r
+            ax = mx + self.nx * self.reach
+            ay = my + self.ny * self.reach
+            w_far = (self.mouth_w + FAN_SPREAD * self.reach) * 2.2
+            w_near = self.mouth_w * 2.2
+            self.x0 = min(self.x0, ax - w_far, mx - w_near)
+            self.x1 = max(self.x1, ax + w_far, mx + w_near)
+            self.y0 = min(self.y0, ay - w_far, my - w_near)
+            self.y1 = max(self.y1, ay + w_far, my + w_near)
 
     def ends(self) -> tuple[float, float, float, float]:
         """The two ends of the solid segment (a peg: both at its centre)."""
@@ -343,7 +404,10 @@ class Piece:
             "angle": round(self.angle, 5),
             "length": round(self.length, 4),
             "on": bool(self.on),
+            "size": round(self.size, 4),
         }
+        if self.kind in POWER_KINDS:
+            out["power"] = round(self.power, 4)
         if self.params:
             out["params"] = dict(self.params)
         return out
@@ -382,7 +446,7 @@ class PieceSpace:
     """Placed pieces and their physics, inside bounds that the host chooses.
 
     The play room keeps one space over its live room box (``RoomBuild``). A Range stage can
-    load its rig into a space of its own, up to SPACE_WIDTH_MAX_M x SPACE_HEIGHT_MAX_M. A piece
+    load its rig into a space of its own, up to ``width_max`` x SPACE_HEIGHT_MAX_M. A piece
     outside the bounds stays in the space, off: it acts on nothing until the bounds include it.
 
     The host is a ``ToyBackend`` (duck typed). The space uses these names of it: ``_caps.dt``,
@@ -399,6 +463,10 @@ class PieceSpace:
     that splits its substeps (the Range, ``range_world.substep_split``) can ask
     ``space.near_body(body.pos, body.vel, t_ahead)`` before it decides.
     """
+
+    # The widest box (m): the room builder's limit. A host with a longer space (the Range's stages)
+    # sets its own; the broad phase keeps only the cells that hold a piece, so width costs nothing.
+    width_max = SPACE_WIDTH_MAX_M
 
     def __init__(
         self,
@@ -447,7 +515,7 @@ class PieceSpace:
         x1, y1 = float(bounds_max[0]), float(bounds_max[1])
         if not _finite(x0, y0, x1, y1) or x1 <= x0 or y1 <= y0:
             raise ValueError("bounds")
-        if x1 - x0 > SPACE_WIDTH_MAX_M + 1e-6 or y1 - y0 > SPACE_HEIGHT_MAX_M + 1e-6:
+        if x1 - x0 > self.width_max + 1e-6 or y1 - y0 > SPACE_HEIGHT_MAX_M + 1e-6:
             raise ValueError("bounds over the space limits")
         self.bounds_min = (x0, y0)
         self.bounds_max = (x1, y1)
@@ -474,13 +542,15 @@ class PieceSpace:
         clamp_min: Sequence[float] | None = None,
         clamp_max: Sequence[float] | None = None,
         kinds: frozenset[str] | None = None,
+        tune: bool = False,
     ) -> Piece | None:
         """A new piece from the schema (kind, pos, angle, length, params), or None if it is bad.
 
         The length clamps to the kind's range (a space with ``length_max`` lets a segment kind
         grow to it). With a clamp box, the centre clamps 2 cm inside it. With ``kinds``, only
-        those kinds are good. The piece gets the next free id when ``pid`` is None. It is not
-        added: call ``put``.
+        those kinds are good. With ``tune`` (the play room), ``size`` and ``power`` of the args
+        are read and held inside their safety limits; without it (a stage) they stay 1. The
+        piece gets the next free id when ``pid`` is None. It is not added: call ``put``.
         """
         kind = args.get("kind")
         if not isinstance(kind, str) or kind not in KINDS or (kinds is not None and kind not in kinds):
@@ -497,6 +567,21 @@ class PieceSpace:
             params = clean_params(args.get("params"))
         except ValueError:
             return None
+        size = 1.0
+        power = 1.0
+        if tune:
+            size_raw = args.get("size", 1.0)
+            power_raw = args.get("power", 1.0)
+            if size_raw is None:
+                size_raw = 1.0
+            if power_raw is None:
+                power_raw = 1.0
+            if not _finite(size_raw, power_raw) or size_raw <= 0.0 or power_raw <= 0.0:
+                return None
+            size = round(min(SIZE_MAX, max(SIZE_MIN, float(size_raw))), 4)
+            if kind in POWER_KINDS:
+                lo_p, hi_p = POWER_RANGE[kind]
+                power = round(min(hi_p, max(lo_p, float(power_raw))), 4)
         hi = spec["hi"]
         if self.length_max is not None and is_segment_kind(kind):
             hi = max(hi, self.length_max)
@@ -520,6 +605,8 @@ class PieceSpace:
             angle=round(angle, 5),
             length=round(length, 4),
             params=params,
+            size=size,
+            power=power,
         )
         pc.derive()
         return pc
@@ -737,34 +824,45 @@ class PieceSpace:
                 continue
             mx = pc.x + pc.nx * pc.r
             my = pc.y + pc.ny * pc.r
+            if pc.tuned:
+                # The player's strength scales the whole jet. A larger fan pulls to its axis as
+                # hard at the same share of its width (the pull per metre goes down with the size).
+                reach, w0, fs = pc.reach, pc.mouth_w, force_scale * pc.power
+                k_axis = FAN_CENTRE_K * fs / pc.size
+                flut = FAN_FLUTTER * math.sqrt(pc.power)
+            else:
+                # A fan at size 1 and power 1: the numbers of before.
+                reach, w0, fs = FAN_RANGE, 0.16, force_scale
+                k_axis = FAN_CENTRE_K * force_scale
+                flut = 1.8
             # Cheap cull: the body centre must be in the jet, with the body radius as margin.
             dc = (cx - mx) * pc.nx + (cy - my) * pc.ny
             lc = (cx - mx) * pc.ux + (cy - my) * pc.uy
-            if dc < -BODY_REACH or dc > FAN_RANGE + BODY_REACH:
+            if dc < -BODY_REACH or dc > reach + BODY_REACH:
                 continue
-            if abs(lc) > (0.16 + max(0.0, dc) * 0.12) * 2.2 + BODY_REACH:
+            if abs(lc) > (w0 + max(0.0, dc) * FAN_SPREAD) * 2.2 + BODY_REACH:
                 continue
             rel = body.pos[:, :2] - np.array([mx, my], dtype=np.float32)
             dl = rel @ np.array([[pc.nx, pc.ux], [pc.ny, pc.uy]], dtype=np.float32)
             d = dl[:, 0]
             lat = dl[:, 1]
-            width = np.float32(0.16) + d * np.float32(0.12)
-            inside = (d > -0.02) & (d < FAN_RANGE) & (np.abs(lat) < width * np.float32(2.2))
+            width = np.float32(w0) + d * np.float32(FAN_SPREAD)
+            inside = (d > -0.02) & (d < reach) & (np.abs(lat) < width * np.float32(2.2))
             if not np.any(inside):
                 continue
             idx = np.nonzero(inside)[0]
-            di = np.clip(d[idx], 0.0, FAN_RANGE)
+            di = np.clip(d[idx], 0.0, reach)
             li = lat[idx]
             wi = width[idx]
-            fall = np.power(np.float32(1.0) - di / np.float32(FAN_RANGE), np.float32(0.7))
+            fall = np.power(np.float32(1.0) - di / np.float32(reach), np.float32(0.7))
             gauss = np.exp(-((li / wi) ** 2))
-            a_n = np.float32(FAN_ACCEL * force_scale) * fall * gauss
+            a_n = np.float32(FAN_ACCEL * fs) * fall * gauss
             # The jet pulls toward its axis (a ball in a hair dryer) and flutters a little.
-            flutter = np.float32(1.8 * math.sin(self.time * 11.0 + pc.pid * 1.7)) * fall * gauss
-            a_l = -np.float32(FAN_CENTRE_K * force_scale) * li * fall + flutter
+            flutter = np.float32(flut * math.sin(self.time * 11.0 + pc.pid * 1.7)) * fall * gauss
+            a_l = -np.float32(k_axis) * li * fall + flutter
             ax = (a_n * np.float32(pc.nx) + a_l * np.float32(pc.ux)).astype(np.float32)
             ay = (a_n * np.float32(pc.ny) + a_l * np.float32(pc.uy)).astype(np.float32)
-            damp = (np.float32(FAN_LAT_DAMP * force_scale) * fall).astype(np.float32)
+            damp = (np.float32(FAN_LAT_DAMP * fs) * fall).astype(np.float32)
             out.append((idx, ax, ay, damp, np.float32(pc.ux), np.float32(pc.uy)))
         return out
 
@@ -1089,8 +1187,17 @@ class PieceSpace:
         v_n = float(v_com[0]) * nx + float(v_com[1]) * ny
         if v_n > 0.6:
             return  # already leaving
-        # The cap: the space's pad limit, and never over the vertex speed limit of the host.
-        want = min(self.pad_speed_max, v_lim, max(PAD_MIN_KICK, PAD_GAIN * max(0.0, -v_n), v_close * PAD_GAIN))
+        # The cap: the space's pad limit, and never over the vertex speed limit of the host. A room
+        # pad's power scales the kick, its gain and its cap (an untuned pad: the code of before).
+        if pc.tuned:
+            p = pc.power
+            want = min(
+                self.pad_speed_max * p,
+                v_lim,
+                max(PAD_MIN_KICK * p, PAD_GAIN * p * max(0.0, -v_n), v_close * PAD_GAIN * p),
+            )
+        else:
+            want = min(self.pad_speed_max, v_lim, max(PAD_MIN_KICK, PAD_GAIN * max(0.0, -v_n), v_close * PAD_GAIN))
         dv = want - v_n
         if dv <= 0.0:
             return
@@ -1218,18 +1325,24 @@ class PieceSpace:
                 continue
             mx = pc.x + pc.nx * pc.r
             my = pc.y + pc.ny * pc.r
+            if pc.tuned:
+                reach, w0, fs = pc.reach, pc.mouth_w, force_scale * pc.power
+                k_axis, k_damp = FAN_CENTRE_K * fs / pc.size, FAN_LAT_DAMP * fs
+            else:  # a fan at size 1 and power 1: the numbers of before
+                reach, w0, fs = FAN_RANGE, 0.16, force_scale
+                k_axis, k_damp = FAN_CENTRE_K, FAN_LAT_DAMP
             d = (px - mx) * pc.nx + (py - my) * pc.ny
-            if d < -0.05 or d > FAN_RANGE:
+            if d < -0.05 or d > reach:
                 continue
             lat = (px - mx) * pc.ux + (py - my) * pc.uy
-            width = 0.16 + max(0.0, d) * 0.12
+            width = w0 + max(0.0, d) * FAN_SPREAD
             if abs(lat) > width * 2.2:
                 continue
-            fall = (1.0 - max(0.0, d) / FAN_RANGE) ** 0.7
+            fall = (1.0 - max(0.0, d) / reach) ** 0.7
             gauss = math.exp(-((lat / width) ** 2))
-            a_n = FAN_FORCE_PROP * force_scale * fall * gauss / max(0.2, float(ps.mass))
+            a_n = FAN_FORCE_PROP * fs * fall * gauss / max(0.2, float(ps.mass))
             v_lat = float(ps.vel[0]) * pc.ux + float(ps.vel[1]) * pc.uy
-            a_l = (-FAN_CENTRE_K * lat - FAN_LAT_DAMP * v_lat) * fall * gauss * min(1.0, 1.5 / max(0.2, float(ps.mass)))
+            a_l = (-k_axis * lat - k_damp * v_lat) * fall * gauss * min(1.0, 1.5 / max(0.2, float(ps.mass)))
             ps.vel[0] += np.float32((a_n * pc.nx + a_l * pc.ux) * dt)
             ps.vel[1] += np.float32((a_n * pc.ny + a_l * pc.uy) * dt)
             ps.asleep = False
@@ -1348,7 +1461,10 @@ class PieceSpace:
             if vn >= 0.0:
                 continue
             rel_v = -vn
-            if pc.kind == "pad":
+            if pc.kind == "pad" and pc.tuned:
+                p = pc.power
+                out = min(self.pad_speed_max * p, SAFETY_SPEED_MS, max(PAD_MIN_KICK * p, rel_v * PAD_GAIN * p))
+            elif pc.kind == "pad":
                 out = min(self.pad_speed_max, max(PAD_MIN_KICK, rel_v * PAD_GAIN))
             elif pc.kind == "spikes" and rel_v >= SPIKE_CATCH_SPEED and self._cooldown.get((-1 - ps.prop_id, pc.pid), -1.0) <= self.time:
                 ps.vel[:] = 0.0
@@ -1430,6 +1546,21 @@ class RoomBuild:
             "max_pieces": MAX_PIECES,
             # The shapes of the room kinds (half thickness r, length range lo..hi, default d).
             "kinds": {k: {n: KINDS[k][n] for n in ("r", "lo", "hi", "d")} for k in KINDS if k in ROOM_KINDS},
+            # The player's size and power of a piece (docs/PROTOCOL.md section 11.4).
+            "tune": {
+                "size": [SIZE_MIN, SIZE_MAX],
+                "power": {k: list(v) for k, v in POWER_RANGE.items()},
+                # The jet of a size 1 fan, and its push on a prop (the client's aim line flies
+                # a prop through it: client/src/controls_logic.js fanAirOnProp)
+                "fan": {
+                    "reach": FAN_RANGE,
+                    "mouth_w": FAN_MOUTH_W,
+                    "spread": FAN_SPREAD,
+                    "force_prop": FAN_FORCE_PROP,
+                    "centre_k": FAN_CENTRE_K,
+                    "lat_damp": FAN_LAT_DAMP,
+                },
+            },
         }
 
     def pieces_json(self) -> list[dict[str, Any]]:
@@ -1475,6 +1606,8 @@ class RoomBuild:
                 "pos": args.get("pos", [old.x, old.y]),
                 "angle": args.get("angle", old.angle),
                 "length": args.get("length", old.length),
+                "size": args.get("size", old.size),
+                "power": args.get("power", old.power),
             }
             pc = self._piece_from_args(tb, merged, pid=pid)
             if pc is None:
@@ -1526,13 +1659,16 @@ class RoomBuild:
     def _piece_from_args(
         self, tb: ToyBackend, args: dict[str, Any], *, pid: int | None, clamp: bool = True
     ) -> Piece | None:
-        """A room piece: a room kind, no params, the centre clamped into the live room."""
-        room_args = {k: args[k] for k in ("kind", "pos", "angle", "length") if k in args}
+        """A room piece: a room kind, no params, the centre clamped into the live room.
+
+        ``size`` and ``power`` are optional (an old save has neither): 1 when they are missing.
+        """
+        room_args = {k: args[k] for k in ("kind", "pos", "angle", "length", "size", "power") if k in args}
         if clamp:
             return self.space.make_piece(
-                room_args, pid=pid, clamp_min=tb._room_min, clamp_max=tb._room_max, kinds=ROOM_KINDS
+                room_args, pid=pid, clamp_min=tb._room_min, clamp_max=tb._room_max, kinds=ROOM_KINDS, tune=True
             )
-        return self.space.make_piece(room_args, pid=pid, kinds=ROOM_KINDS)
+        return self.space.make_piece(room_args, pid=pid, kinds=ROOM_KINDS, tune=True)
 
     def _piece_event(self, pc: Piece, action: int) -> EventRecord:
         """A tool event for the sound of a placed (1) or removed (2) piece. ``a`` = 256 + kind id."""
