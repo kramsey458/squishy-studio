@@ -10,6 +10,7 @@
  * It enters as a player does: the play room first, then the Range. Pictures (PNG, the page as
  * shown, at --size):
  *   room               the play room before the Range
+ *   room_after         the play room after the Range (the look must leave it as it was)
  *   s1_launcher        stage 1, Boop in the launcher
  *   s1_aim             stage 1, a held pull (a real mouse drag)
  *   s1_wide            stage 1, the whole rig (Tab held)
@@ -287,7 +288,13 @@ async function shots(port, report) {
         await shot(page, `q_${q}`);
         await wide(page, `q_${q}_wide`);
       }
+      await page.evaluate(() => window.__squishyLook.setQuality("medium"));
     }
+    // Back to the play room: the look must leave the room as it was
+    await page.click("#btn-range-back").catch(() => {});
+    await sleep(1500);
+    await shot(page, "room_after");
+    report.lookAfter = await page.evaluate(() => (window.__squishyLook ? window.__squishyLook.stats() : null));
     report.errors = errors;
   } finally {
     await browser.close();
@@ -317,7 +324,7 @@ async function smoke(port, report) {
       await shot(page, "boop_close");
       await page.evaluate(() => window.__squishyLook.closeup(false));
     }
-    await page.click("#btn-range").catch(() => {});
+    await page.click("#btn-range-back").catch(() => {});
     await sleep(800);
     await shot(page, "room_after");
     report.errors = errors;
