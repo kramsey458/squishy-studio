@@ -25,6 +25,7 @@ const { chromium } = require("playwright");
 const { spawn, spawnSync } = require("child_process");
 const fs = require("fs");
 const http = require("http");
+const os = require("os");
 const path = require("path");
 
 const OUT_DIR = path.resolve(process.argv[2] || "out");
@@ -36,8 +37,8 @@ const PARAMS = (() => {
     matBtn: "#btn-range-mat-rubber",
     viaductPull: 0.80,
     viaductAng: 24.0,
-    viaductRelD: 80.0,
-    fieldPull: 0.84,
+    viaductRelD: 82.0,
+    fieldPull: 0.82,
     fieldAng: 26.0,
   };
   if (PARAMS_PATH && fs.existsSync(PARAMS_PATH)) {
@@ -186,16 +187,19 @@ function startStaticServer(rootDir, prefix = "/squishy-studio/") {
 }
 
 async function launchBrowser() {
-  const metal = ["--use-angle=metal", "--enable-gpu", "--ignore-gpu-blocklist", "--enable-gpu-rasterization"];
-  let last = null;
-  for (const opts of [{ headless: true, args: metal }, { headless: true, channel: "chromium", args: metal }]) {
-    try {
-      return await chromium.launch(opts);
-    } catch (e) {
-      last = e;
+  if (process.platform === "darwin") {
+    const metal = ["--use-angle=metal", "--enable-gpu", "--ignore-gpu-blocklist", "--enable-gpu-rasterization"];
+    let last = null;
+    for (const opts of [{ headless: true, args: metal }, { headless: true, channel: "chromium", args: metal }]) {
+      try {
+        return await chromium.launch(opts);
+      } catch (e) {
+        last = e;
+      }
     }
+    throw last;
   }
-  throw last;
+  return chromium.launch({ headless: false, args: ["--ignore-gpu-blocklist"] });
 }
 
 async function waitFor(page, fn, ms = 30000, arg = null) {
@@ -341,7 +345,15 @@ async function dragLaunch(page, pull, angleDeg, opts = {}) {
   }
   const snap = await page.evaluate(() => {
     const s = window.__squishyRange.getState();
-    return { aim: s.aim, arrowPts: (s.aimArrow?.pts || []).length, zoom: s.plan?.zoom, w: s.frame?.w };
+    const ro = document.querySelector(".rg-gauge-readout, #range-gauge-readout");
+    return {
+      aim: s.aim,
+      arrowPts: (s.aimArrow?.pts || []).length,
+      zoom: s.plan?.zoom,
+      w: s.frame?.w,
+      gauge: s.gauge ? { angleDeg: +Number(s.gauge.angleDeg).toFixed(1), pull: +Number(s.gauge.pull).toFixed(3), pinned: Boolean(s.gauge.pinned) } : null,
+      readout: ro ? ro.textContent.trim() : "",
+    };
   });
   console.log("  dragLaunch:", JSON.stringify({ x0: Math.round(x0), y0: Math.round(y0), dragPx: Math.round(dragPx), ...snap }));
   if (beforeRelease) await beforeRelease(snap);
@@ -411,11 +423,62 @@ async function runViaductCapture(browser, port) {
   }), PARAMS.matBtn);
 
   const stills = {};
-  // 1. Untouched start view of Brick Viaduct (Boop + ring + launcher + 62 m fan)
+  // 1. Untouched start view of Brick Viaduct (Boop + ring + launcher + 62 m fan + right edge pan tab)
   stills.start = path.join(OUT_DIR, "viaduct_00_start.png");
   await page.screenshot({ path: stills.start });
+  const startTabs = await page.evaluate(() => window.__squishyRange.getState().tabs);
 
-  // Player zooms in with wheel to a readable flight scale (~1.8x, w ~18 m), then demonstrates a 400 px full pull with arrow
+  // 1b. Shop on Brick Viaduct: verify Flight gear class (Glide Suit & Long Band) & interactive Wear
+  await page.click("#btn-range-shop");
+  await waitFor(page, () => window.__squishyRange.getState().shop?.open === true, 5000);
+  await sleep(300);
+  const shopSnap = await page.evaluate(() => {
+    const s = window.__squishyRange.getState();
+    const m = s.shop?.model || {};
+    const fl = (m.classes || []).find((c) => c.key === "flight");
+    return {
+      open: Boolean(s.shop?.open),
+      freeLoadout: Boolean(m.freeLoadout),
+      moneyText: document.getElementById("range-shop-money")?.textContent?.trim() || "",
+      classes: (m.classes || []).map((c) => c.title),
+      flightKeys: (fl?.items || []).map((i) => i.key),
+      glideBefore: s.glide,
+    };
+  });
+  // Wear Paper Wings (tier 1) then Stunt Glider (tier 2) right inside the Shop, scroll Flight gear into crisp view
+  await page.click("#shop-wear-glide-1");
+  await waitFor(page, () => window.__squishyRange.getState().glide === 1, 5000);
+  await page.click("#shop-wear-glide-2");
+  await waitFor(page, () => window.__squishyRange.getState().glide === 2, 5000);
+  await page.evaluate(() => {
+    const fl = document.querySelector('#range-shop [data-class="flight"]');
+    if (fl) fl.scrollIntoView({ block: "end" });
+  });
+  await sleep(250);
+  stills.shop = path.join(OUT_DIR, "viaduct_00b_shop.png");
+  await page.screenshot({ path: stills.shop });
+  await page.keyboard.press("Escape");
+  await waitFor(page, () => window.__squishyRange.getState().shop?.open === false, 5000);
+  shopSnap.wearWorked = true;
+
+  // 1c. Pan right across Brick Viaduct using real pointer hold on the right edge tab (shows both edge tabs + Back to Boop)
+  const vTabBox = await page.locator("#range-pan-right").boundingBox();
+  await page.mouse.move(vTabBox.x + vTabBox.width / 2, vTabBox.y + vTabBox.height / 2);
+  await page.mouse.down();
+  await sleep(1100);
+  await page.mouse.up();
+  await sleep(350);
+  const panSnap = await page.evaluate(() => {
+    const s = window.__squishyRange.getState();
+    return { away: Boolean(s.plan?.away), cx: +Number(s.frame?.cx || 0).toFixed(1), tabs: s.tabs };
+  });
+  stills.pan = path.join(OUT_DIR, "viaduct_00c_pan.png");
+  await page.screenshot({ path: stills.pan });
+  await page.click("#btn-range-home");
+  await waitFor(page, () => window.__squishyRange.getState().plan?.away === false, 5000);
+  await sleep(250);
+
+  // Player zooms in with wheel to a readable flight scale (~1.8x, w ~18 m), then demonstrates a 400 px full pull with arrow + aim gauge
   await wheelZoomTo(page, 1.85);
   let fullPullSnap = null;
   await dragLaunch(page, 1.0, 24.0, {
@@ -485,6 +548,21 @@ async function runViaductCapture(browser, port) {
   const samples = await page.evaluate(() => window.__squishyRange.stopSampling());
   const camCheck = cameraSummary(samples);
 
+  // Verify free-kit card hides the Shop offer, AND post-run tally LookPan works (key pan + Back to Boop)
+  const offerHiddenOnFreeCard = await page.evaluate(() => Boolean(document.getElementById("btn-range-shop-offer")?.hidden));
+  await page.keyboard.down("KeyA");
+  await sleep(750);
+  await page.keyboard.up("KeyA");
+  await sleep(250);
+  const tallyPan = await page.evaluate(() => {
+    const s = window.__squishyRange.getState();
+    return { active: Boolean(s.look?.active), ox: +Number(s.look?.off?.[0] || 0).toFixed(2), homeBtn: Boolean(s.tabs?.home) };
+  });
+  if (tallyPan.homeBtn) {
+    await page.click("#btn-range-home");
+    await sleep(600);
+  }
+
   // Verify one-key R retry from tally AND mid-flight
   await page.keyboard.press("KeyR");
   await waitFor(page, () => window.__squishyRange.getState().phase === "room", 5000);
@@ -510,6 +588,11 @@ async function runViaductCapture(browser, port) {
     renderer,
     errors,
     startView,
+    startTabs,
+    shopSnap,
+    panSnap,
+    tallyPan,
+    offerHiddenOnFreeCard,
     fullPullSnap,
     launchSnap,
     roomUi,
@@ -526,7 +609,12 @@ async function runViaductCapture(browser, port) {
     ok:
       errors.length === 0 &&
       startView.ok &&
-      Boolean(fullPullSnap?.aim?.pull >= 0.98 && fullPullSnap?.arrowPts >= 6) &&
+      Boolean(startTabs?.right) &&
+      Boolean(shopSnap?.open && shopSnap?.freeLoadout && shopSnap?.flightKeys?.includes("glide") && shopSnap?.flightKeys?.includes("sling_long") && shopSnap?.wearWorked) &&
+      Boolean(panSnap?.away && panSnap?.tabs?.left && panSnap?.tabs?.home) &&
+      Boolean(tallyPan?.active && tallyPan?.ox < -0.5) &&
+      offerHiddenOnFreeCard &&
+      Boolean(fullPullSnap?.aim?.pull >= 0.98 && fullPullSnap?.arrowPts >= 6 && fullPullSnap?.gauge && fullPullSnap.gauge.pull >= 0.98) &&
       finalState.lastRun?.result === "clear" &&
       roomUi.loadoutVisible &&
       roomUi.moneyHidden &&
@@ -575,15 +663,44 @@ async function runFieldCapture(browser, port) {
   const startView = await checkStartView(page);
   const roomText = await page.evaluate(checkPlaySpaceText);
   const stills = {};
-  // 1. Untouched start view of Open Field (Boop + ring + launcher + first 40 m fan)
+  // 1. Untouched start view of Open Field (Boop + ring + launcher + first 40 m fan + right edge tab)
   stills.start = path.join(OUT_DIR, "field_00_start.png");
   await page.screenshot({ path: stills.start });
+  const startTabs = await page.evaluate(() => window.__squishyRange.getState().tabs);
+
+  // 1b. Pan right across Open Field via real pointer hold on right edge tab (shows endless fans/pads/kickers + both tabs + Back to Boop)
+  const fTabBox = await page.locator("#range-pan-right").boundingBox();
+  await page.mouse.move(fTabBox.x + fTabBox.width / 2, fTabBox.y + fTabBox.height / 2);
+  await page.mouse.down();
+  await sleep(1100);
+  await page.mouse.up();
+  await sleep(350);
+  const panSnap = await page.evaluate(() => {
+    const s = window.__squishyRange.getState();
+    return { away: Boolean(s.plan?.away), cx: +Number(s.frame?.cx || 0).toFixed(1), tabs: s.tabs };
+  });
+  stills.pan = path.join(OUT_DIR, "field_00b_pan.png");
+  await page.screenshot({ path: stills.pan });
+  await page.click("#btn-range-home");
+  await waitFor(page, () => window.__squishyRange.getState().plan?.away === false, 5000);
+  await sleep(250);
+
+  // 1c. Verify Shop works on Open Field too (Flight gear populated + Free loadout)
+  await page.click("#btn-range-shop");
+  await waitFor(page, () => window.__squishyRange.getState().shop?.open === true, 5000);
+  const fieldShop = await page.evaluate(() => {
+    const s = window.__squishyRange.getState();
+    const fl = (s.shop?.model?.classes || []).find((c) => c.key === "flight");
+    return { open: Boolean(s.shop?.open), freeLoadout: Boolean(s.shop?.model?.freeLoadout), flightKeys: (fl?.items || []).map((i) => i.key) };
+  });
+  await page.keyboard.press("Escape");
+  await waitFor(page, () => window.__squishyRange.getState().shop?.open === false, 5000);
 
   // Zoom in with wheel to a crisp readable flight view (~1.75x, w ~17.5 m)
   await wheelZoomTo(page, 1.75);
 
   await page.evaluate(() => window.__squishyRange.startSampling());
-  await dragLaunch(page, PARAMS.fieldPull, PARAMS.fieldAng);
+  const launchSnap = await dragLaunch(page, PARAMS.fieldPull, PARAMS.fieldAng);
   await waitFor(page, () => window.__squishyRange.getState().phase === "flight", 5000);
 
   let holding = false;
@@ -691,6 +808,18 @@ async function runFieldCapture(browser, port) {
   const samples = await page.evaluate(() => window.__squishyRange.stopSampling());
   const camCheck = cameraSummary(samples);
 
+  // Verify free-kit card hides Shop offer AND endless LookPan works at >500m tally
+  const offerHiddenOnFreeCard = await page.evaluate(() => Boolean(document.getElementById("btn-range-shop-offer")?.hidden));
+  const tallyTabs = await page.evaluate(() => window.__squishyRange.getState().tabs);
+  await page.keyboard.down("KeyD");
+  await sleep(600);
+  await page.keyboard.up("KeyD");
+  await sleep(250);
+  const tallyPan = await page.evaluate(() => {
+    const s = window.__squishyRange.getState();
+    return { active: Boolean(s.look?.active), ox: +Number(s.look?.off?.[0] || 0).toFixed(2), homeBtn: Boolean(s.tabs?.home) };
+  });
+
   const videoPath = await page.video().path();
   await ctx.close();
   const clip = saveVideoAsMp4(videoPath, path.join(OUT_DIR, "field_run.mp4"));
@@ -699,17 +828,30 @@ async function runFieldCapture(browser, port) {
   return {
     errors,
     startView,
+    startTabs,
+    panSnap,
+    fieldShop,
+    launchSnap,
+    tallyTabs,
+    tallyPan,
+    offerHiddenOnFreeCard,
     roomTextViolations: roomText.out,
     maxDistM: +bestDist.toFixed(1),
     fieldBestM: Number(finalState.fieldBestM) || 0,
     result: finalState.lastRun?.result || "",
     flightTextViolations: flightText ? flightText.out : [],
     camCheck,
-    stills: { start: stills.start, chain: stills.chain, far: stills.far },
+    stills: { start: stills.start, pan: stills.pan, chain: stills.chain, far: stills.far },
     clip,
     ok:
       errors.length === 0 &&
       startView.ok &&
+      Boolean(startTabs?.right) &&
+      Boolean(panSnap?.away && panSnap?.tabs?.left && panSnap?.tabs?.right && panSnap?.tabs?.home) &&
+      Boolean(fieldShop?.open && fieldShop?.freeLoadout && fieldShop?.flightKeys?.includes("glide")) &&
+      Boolean(launchSnap?.gauge && launchSnap.gauge.pull >= 0.7) &&
+      Boolean(tallyTabs?.left && tallyTabs?.right && tallyPan?.active && tallyPan?.ox > 0.5) &&
+      offerHiddenOnFreeCard &&
       roomText.out.length === 0 &&
       bestDist > 500 &&
       (flightText ? flightText.out.length === 0 : true) &&
@@ -718,7 +860,7 @@ async function runFieldCapture(browser, port) {
 }
 
 async function runPyodideProof(browser) {
-  const prevDir = path.join(process.env.TMPDIR || "/tmp", "fly_preview_dist");
+  const prevDir = path.join(os.tmpdir(), "fly_preview_dist");
   const build = spawnSync(PY, ["scripts/build_preview.py", "--out", prevDir], { encoding: "utf8" });
   if (build.status !== 0) {
     return { ok: false, error: `build_preview failed: ${(build.stderr || build.stdout || "").slice(-1000)}` };

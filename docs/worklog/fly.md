@@ -123,3 +123,34 @@ All captures entered through the play room (`#btn-range`) on `ANGLE Metal Render
 1. **Real no-GPU laptop hardware timing:** Pyodide WASM on Apple M6 measured `11.82 ms` mean / `11.09 ms` p50 / `35.3 ms` p95 (`51.7` ticks/s, `0.86×` realtime) with 60 Hz 3,052-tri outline drag + legacy `SPLIT_MAX = 8` launch/hit spikes. Real timing on a slower integrated-GPU laptop is not yet measured; if over budget there, all machines should switch together to the 10-cluster ellipsoid drag model + `SPLIT_MAX = 2` (Condition 5).
 2. **Human feel tuning:** Viaduct backstop/flare necessity (`136 m` currently makes flare optional) and Open Field feature rhythm are proved by scripts and visual review, awaiting owner hands-on playtest.
 3. **Pre-existing Mac suite failures (unchanged from `main`):** `range_proof.py` S5 4-run buy gap (identical to `main`, 132/132 bit-equal), `test_touch_controls_ergonomics.py` five nails, `test_soak.py` guard nice-10 tick count, `test_protocol_js.mjs` hardcoded Windows `.venv` path.
+
+---
+
+## 6. Post-Merge Update (`origin/main` `a934afa` + `b3c79a6` Seat + `c63124e` Pan / Aim Gauge / Shop)
+
+Merged `origin/main` through `c63124e` onto `fly` while keeping every `main` and `fly` feature intact:
+
+1. **Camera, Pan & Aim Gauge on Long Courses (`client/src/range_logic.js`, `client/src/range_pan.js`, `client/src/range_mode.js`, `server/range_flight.py`)**
+   - Uncapped `ScrollTarget.update`, `PlanView.limits`, and `LookPan.limits` to `Infinity` when `level.endless` is true so endless flight follow and post-run look pan smoothly past `2000 m` (verified past `2300 m` / `2500 m` in `test_range_logic.mjs`).
+   - Added `start_target` on Brick Viaduct (`[58.5, 67.5, 0, 12]`, `startZoom = 9.766`, `w = 97.7 m`) and Open Field (`[39.0, 46.5, 0, 12]`, `startZoom = 6.719`, `w = 67.2 m`) so both open framing Boop (`BOOP_MARK` ring), launcher, and first updraft fan; player wheel-zoom stays their own in flight with zero shake, roll, or auto-zoom.
+   - Edge pan tabs (`#range-pan-left` / `#range-pan-right`), keyboard/drag pan, `Back to Boop`, post-run `LookPan`, and the Aim Gauge (dial + power meter + top-bar readout) all work on Viaduct and Open Field.
+
+2. **Shop & Flight Gear (`client/src/range_shop.js`, `client/src/range_mode.js`)**
+   - Added `Glide Suit` (`Bare`, `Paper Wings`, `Stunt Glider`) and `Long Band` (`Standard Sling`, `Long Band`) to `SHOP` (`classes[2]` `"Flight gear"`, `SHOP.flight`), synced with `HELLO.range.glide_tiers` / `sling_long`.
+   - On Brick Viaduct & Open Field (`freeKit`): Shop opens in `"Free loadout"` mode with all 3 classes unlocked and interactive (`Use`, `Fit`, `Wear` -> `range_level` / `range_kit`), and the free-kit run card hides `#btn-range-shop-offer`.
+   - On paid S1–S6 stages: Flight gear rows render with a `"Long courses"` badge (`"Included free on Brick Viaduct & Open Field."`), leaving S1–S6 economy, offers, and physics untouched.
+
+3. **Soft-Body Seat Number Shifts & Retunes (`server/range_flight.py`)**
+   - Viaduct and Field launches now start from the real seated soft body (`_seat_apply` in `_launch`).
+   - Seat softened launch velocity ~2–3%: flight table shifted (`tuck` `90.3 -> 88.3 m`, `apex_glide` `171.4 -> 166.0 m`, `1-dip swoop` `189.9 (+18.5 m) -> 179.7 m (+13.7 m)`, `10°` 1 s flat `dy +0.99 -> +0.70 m, dv -8.76 -> -3.63 m/s`).
+   - Adjusted free-course-only parameters to match seated launches across ARM64 & x86_64: `SLING_LONG_MPS = 32.6` (stroke `1.02 m`), Viaduct `bricks` `need_n = 1800 N` (still 50% above paid Sling T3 `1213 N`), and `mid_pier` height `16.2 -> 17.5 m` (5.5 m under fan-glide peak `23–24 m`, cleanly blocking `no_fan` on both launchers).
+
+4. **Final Verified Proofs**
+   - **`range_compare_132.py` vs `origin/main` (`c63124e`):** **`132/132` bit-equal**, `0` diffs (`0.0 m` / `0.0 N`).
+   - **`range_flight_proof.py`:** **ALL PASS** — Flight Table PASS; Brick Viaduct Cannon T3 PASS (`pull_band 0.70–0.85 = 0.15`, `open 1.20 s`, `dive 3.00 s`, `135.9 m / 1861 N`, `0` full-pull clears); Brick Viaduct Sling Long PASS (`pull_band 0.70–0.85 = 0.15`, `open 1.80 s`, `dive 2.80 s`, `135.9 m / 1914 N`, `0` full-pull clears); Open Field **`730.5 m`** (`7` bounces, `0` rollbacks; `20/1000/1500 m` soundness `vmax=0.00000`, `inv=0`); bit-exact `Again` determinism PASS.
+   - **`range_page_proof.py` (Proof 2 + Shop + camera check, `1280x720` & `1920x1080`):** **PASS** (`0` errors, `0` shakes/roll/pan/text hits, `shop` PASS, `seat` PASS).
+   - **`range_shop_shots.py` & `range_pan_shots.py` (1920×1080 real RTX 4080 SUPER GPU):** **BOTH PASS** (`0` errors).
+   - **`test_range_logic.mjs`:** **`64/64` pass**; `pytest tests/server/test_range.py tests/server/test_range_flight.py`: **`38/38` pass**.
+   - **Real 1920×1080 Metal GPU Captures & Pyodide (`Apple M6`, entered through Room, Rubber material, `tests/e2e/out/fly_proof_final/`):**
+     - All 12 inspected stills (`viaduct_00_start.png`, `viaduct_00b_shop.png`, `viaduct_00c_pan.png`, `viaduct_01_full_pull.png`, `viaduct_02_fan_glide.png`, `viaduct_03_dive.png`, `viaduct_04_hit.png`, `viaduct_05_stop.png`, `field_00_start.png`, `field_00b_pan.png`, `field_01_pad_chain.png`, `field_02_far_run.png` past `557 m` -> `567.9 m` finish) + both clips (`viaduct_clear.mp4` 10.96 MB, `field_run.mp4` 24.58 MB), `0` console/page errors, `0` shakes/roll/zoom/text violations.
+     - Pyodide web preview (with seat + pan + gauge + shop): `13.34 ms` mean / `13.06 ms` p50 / `63.1 ms` p95 (`50.1` ticks/s), bit-equal `Again` determinism (`det: true`), `0` errors.
