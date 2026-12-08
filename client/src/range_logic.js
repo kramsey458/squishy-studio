@@ -26,6 +26,8 @@
  * - The warmth of a part (50 to 100 percent of its limit) and the sparks of gear (75 percent on).
  */
 
+import { formatMoney } from "./range_money.js";
+
 export const INTRO = Object.freeze({ stillS: 1.0, fadeS: 0.25 });
 export const FOLLOW = Object.freeze({
   aimFracX: 0.3, // Boop sits at this part of the view width from the left as he flies right
@@ -2251,10 +2253,45 @@ export function buyLine(o) {
   return `Launches him ${Math.round(100 * (next / now - 1))}% faster.`;
 }
 
-/** Money in whole dollars from cents, as the card shows it. */
+/**
+ * The side log's word for a run's pay (server/range_progress.py PayLine): "first clear", "clear",
+ * or, for a run that did not clear, the share of the goal's force that Boop gave ("64% force",
+ * the number of the card's "took 64%").
+ */
+export function payWord(line) {
+  const kind = line?.kind;
+  if (kind === "first") return "first clear";
+  if (kind === "clear") return "clear";
+  const share = Number(line?.value);
+  return share > 0 ? `${Math.round(100 * Math.min(1, share))}% force` : "force";
+}
+
+/**
+ * The keys that the card's two buttons show. Space is the primary button's key, except when the
+ * player looked away after the run: then Space brings the view back to Boop ("Back to Boop" shows
+ * it, as before the launch), and each card button shows its own key (Again R, Next Enter).
+ * On the page, one key has one meaning at a time.
+ */
+export function cardKeys(primary, lookAway = false) {
+  const space = !lookAway;
+  return {
+    again: space && primary === "again" ? "Space" : "R",
+    next: space && primary === "next" ? "Space" : "Enter",
+  };
+}
+
+/**
+ * After a page load with a save, the Range opens at the newest open stage, not at stage 1.
+ * Returns the stage index to open, or -1 to stay (a long course, or already there).
+ */
+export function resumeLevel(levelsOpen, level, course = "") {
+  const target = Math.max(0, Math.floor(Number(levelsOpen) || 1) - 1);
+  return !course && target > 0 && level !== target ? target : -1;
+}
+
+/** Money from cents, as the card and the Shop show it: the bar's form (range_money.js formatMoney). */
 export function dollars(cents) {
-  const v = Math.round(Number(cents) || 0) / 100;
-  return `$${Number.isInteger(v) ? v : v.toFixed(2)}`;
+  return formatMoney(cents);
 }
 
 /**

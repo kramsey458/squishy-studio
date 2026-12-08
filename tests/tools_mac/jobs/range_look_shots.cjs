@@ -1204,7 +1204,7 @@ const HURT_ALL = () => {
   const L = window.__squishyLook.debug().hurt;
   // Each limb mesh that is drawn, and the hidden share of each part on Boop's own skin
   const drawn = L.limbs.map((l) => ({ part: l.part, sim: Boolean(l.sim), visible: l.mesh.visible, cap: Boolean(l.cap && l.cap.visible) }));
-  return { kind: h.kind, gave: h.gave, globs: h.globs, smears: h.smears, pool: h.pool, limbs: h.limbs, simLimbs: h.simLimbs, stumps: h.stumps, strands: h.strands, face: h.face, waiting: h.waiting, drawn, pending: L._pendingTears ? [...L._pendingTears.keys()] : null };
+  return { kind: h.kind, gave: h.gave, globs: h.globs, smears: h.smears, pool: h.pool, limbs: h.limbs, simLimbs: h.simLimbs, stumps: h.stumps, strands: h.strands, face: h.face, waiting: h.waiting, heldAt: h.heldAt, free: h.free, drawn, pending: L._pendingTears ? [...L._pendingTears.keys()] : null };
 };
 
 /**
@@ -1724,6 +1724,436 @@ async function hurtcheck(port, report) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// uilook: the interface in pictures, at two page sizes
+// ---------------------------------------------------------------------------
+
+const UI_SIZES = [
+  [1920, 1080],
+  [1366, 768],
+];
+// A save with two stages cleared (the Spring Cannon comes with the second), the Thick Band, the Hard
+// Hat and $70: the Shop then shows a worn tier, an owned one, one to buy and ones with not the money yet
+const UI_SAVE = {
+  wallet: {
+    format: "squishy-range-wallet",
+    version: 1,
+    cents: 7000,
+    earned_cents: 14500,
+    spent_cents: 7500,
+    progress: { kit: { sling: 1, helmet: 1 }, cleared: { s1: 1, s2: 1 }, runs: 9 },
+  },
+  best: {},
+  best_goal: {},
+};
+
+/** What the bar holds and whether it fits: its visible parts, and the part that sticks out, if any. */
+const BAR_FIT = () => {
+  const strip = document.querySelector(".rg-strip");
+  const sys = document.querySelector(".hud-top .action-card");
+  const band = document.querySelector(".rg-band");
+  const sr = strip.getBoundingClientRect();
+  const parts = [];
+  let over = 0;
+  let prevRight = -1;
+  let clash = 0;
+  for (const c of strip.children) {
+    const r = c.getBoundingClientRect();
+    if (!r.width || getComputedStyle(c).display === "none") continue;
+    if (c.classList.contains("rg-spacer")) continue;
+    parts.push(`${c.id || c.className.split(" ").slice(-1)[0]}:${Math.round(r.width)}`);
+    over = Math.max(over, Math.round(r.right - sr.right));
+    if (prevRight >= 0 && r.left < prevRight - 0.5) clash += 1;
+    prevRight = r.right;
+  }
+  const texts = [];
+  for (const b of sys ? sys.querySelectorAll("button") : []) if (b.getBoundingClientRect().width) texts.push(b.id);
+  // How much of the stage's name is cut (px), and which buttons show a first-time cue
+  const nm = strip.querySelector(".rg-stage b");
+  let nameCut = 0;
+  if (nm && nm.getBoundingClientRect().width) {
+    const rg = document.createRange();
+    rg.selectNodeContents(nm);
+    nameCut = Math.max(0, Math.round(rg.getBoundingClientRect().width - nm.getBoundingClientRect().width));
+  }
+  const cues = [...strip.querySelectorAll("button")].filter((b) => b.querySelector("i.rg-cue") && b.getBoundingClientRect().width).map((b) => b.id);
+  const money = strip.querySelector(".rm-pill");
+  return { band: Math.round(band.getBoundingClientRect().height), stripW: Math.round(sr.width), sysLeft: sys ? Math.round(sys.getBoundingClientRect().left) : -1, stripRight: Math.round(sr.right), over, clash, nameCut, cues, money: money && money.getBoundingClientRect().width ? money.textContent : null, parts, sys: texts };
+};
+
+/**
+ * uilook: the bar on a short stage and on both long stages, the stage list and the loadout panel,
+ * the Shop in four states, the card for a clear and for a failed run, and the aim gauge on each of
+ * the eight backgrounds, and the first-time cues with the card's offer of the long stages (the last
+ * stage's clear). Each picture at 1920 by 1080 and at 1366 by 768, through the Room entry.
+ * ``--only bar,shop,card,gauge,long`` takes a part of it.
+ */
+async function uilook(port, report) {
+  const browser = await launchBrowser(false);
+  const out = (report.uilook = {});
+  const only = arg("--only", "");
+  const want = (k) => !only || only.split(",").includes(k);
+  const allErrors = [];
+  const open = async (save) => {
+    const ctx = await browser.newContext({ viewport: { width: UI_SIZES[0][0], height: UI_SIZES[0][1] }, deviceScaleFactor: 1 });
+    if (save) await ctx.addInitScript((v) => window.localStorage.setItem("squishy_range_v1", JSON.stringify(v)), save);
+    const page = await ctx.newPage();
+    page.on("console", (m) => m.type() === "error" && allErrors.push(m.text()));
+    page.on("pageerror", (e) => allErrors.push(String(e)));
+    await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded" });
+    await waitFor(page, "() => window.__squishy && window.__squishy.connectionState === 'ready'", 30000);
+    await waitFor(page, "() => window.__squishyRange && document.getElementById('btn-range')", 10000);
+    report.renderer = await page.evaluate(() => window.__squishy.renderer);
+    await sleep(1200);
+    // The Room entry. The server keeps the Range on from the page before: leave it first
+    if ((await R(page)).on) {
+      await send(page, { cmd: "range", on: false });
+      await waitFor(page, "() => !window.__squishyRange.getState().on", 8000);
+      await sleep(600);
+    }
+    await page.click("#btn-range");
+    await waitFor(page, "() => window.__squishyRange.getState().on", 8000);
+    for (let i = 0; i < 40 && !(await page.evaluate(`(${HOME_ANY})()`)); i++) {
+      await page.keyboard.press("Shift");
+      await sleep(300);
+    }
+    await sleep(1200);
+    return { ctx, page };
+  };
+  const size = async (page, w, h) => {
+    await page.setViewportSize({ width: w, height: h });
+    await sleep(700);
+  };
+  const png = (page, name, w) => page.screenshot({ path: path.join(OUT_DIR, `${TAG ? TAG + "_" : ""}ui_${name}_${w}.png`) });
+  /** A still thing: one picture at each size. ``row[w]`` gets the bar's fit. */
+  const both = async (page, name, row = null) => {
+    for (const [w, h] of UI_SIZES) {
+      await size(page, w, h);
+      await png(page, name, w);
+      if (row) row[w] = await page.evaluate(BAR_FIT);
+    }
+    await size(page, ...UI_SIZES[0]);
+  };
+  /** A held pull (a real mouse drag): ``fn`` runs while it is held. Escape ends it with no launch. */
+  const held = async (page, angle, frac, fn) => {
+    const pts = await page.evaluate(() => window.__squishyRange.screenPoints());
+    const a = (angle * Math.PI) / 180;
+    await page.mouse.move(pts.boop.x, pts.boop.y);
+    await page.mouse.down();
+    await page.mouse.move(pts.boop.x - Math.cos(a) * pts.dragPx * frac, pts.boop.y + Math.sin(a) * pts.dragPx * frac, { steps: 10 });
+    await sleep(500);
+    try {
+      await fn();
+    } finally {
+      await page.keyboard.press("Escape");
+      await page.mouse.up();
+      await sleep(350);
+    }
+  };
+  const step = async (name, fn) => {
+    const row = (out[name] = {});
+    try {
+      await fn(row);
+    } catch (e) {
+      row.failed = String(e).slice(0, 300);
+    }
+    row.errorsSoFar = allErrors.length;
+  };
+  const shopOpen = async (page, on) => {
+    const is = await page.evaluate(() => !document.getElementById("range-shop").hidden);
+    if (is !== on) await page.click(on ? "#btn-range-shop" : "#btn-shop-close");
+    await sleep(350);
+  };
+  const shopStates = (page) =>
+    page.evaluate(() => {
+      const m = window.__squishyRange.getState().shop.model;
+      const o = {};
+      for (const c of m ? m.classes : []) for (const it of c.items) o[it.key] = it.tiers.map((t) => t.state).join(",") + (it.locked ? " locked" : "");
+      return o;
+    });
+  const launch = (page, pull, ang) => page.evaluate(([p, a]) => window.__squishyRange.launch(p, a), [pull, ang]);
+  const cardSeen = (page, ms = 30000) => page.waitForFunction(CARD_SEEN_NOW, null, { timeout: ms, polling: 50 });
+  const cardText = (page) => page.evaluate(() => document.getElementById("range-card").innerText.replace(/\s+/g, " ").trim());
+
+  try {
+    // ---- A new game: no money, the Sling only ------------------------------------------------
+    {
+      const { ctx, page } = await open(null);
+      if (want("bar"))
+        await step("bar_stage1", async (row) => {
+          await both(page, "bar_stage1", row);
+        });
+      if (want("shop"))
+        await step("shop_new", async (row) => {
+          await shopOpen(page, true);
+          row.states = await shopStates(page);
+          await both(page, "shop_new");
+          await shopOpen(page, false);
+        });
+      if (want("gauge"))
+        await step("gauge_stage1", async (row) => {
+          for (const [w, h] of UI_SIZES) {
+            await size(page, w, h);
+            await held(page, CLEAR[0][2], 0.75, async () => {
+              await png(page, "gauge_s1", w);
+              row[w] = Boolean((await R(page)).gauge);
+            });
+          }
+          await size(page, ...UI_SIZES[0]);
+        });
+      if (want("card"))
+        await step("card_clear", async (row) => {
+          await launch(page, CLEAR[0][1], CLEAR[0][2]);
+          await cardSeen(page);
+          await sleep(900);
+          row.text = await cardText(page);
+          row.result = (await R(page)).lastRun?.result;
+          await both(page, "card_clear");
+          // Again: the gauge then has the last shot's marks
+          await page.click("#btn-range-again");
+          await waitFor(page, HOME_ANY, 15000);
+          await sleep(900);
+          await held(page, CLEAR[0][2] + 12, 0.95, async () => {
+            await png(page, "gauge_s1_last", UI_SIZES[0][0]);
+          });
+        });
+      await ctx.close();
+    }
+
+    // ---- A game in progress: the save ----------------------------------------------------------
+    {
+      const { ctx, page } = await open(UI_SAVE);
+      if (want("shop"))
+        await step("shop_some", async (row) => {
+          await send(page, { cmd: "range_level", level: 2 });
+          await page.waitForFunction(() => Number(window.__squishyRange.getState().level) === 2, null, { timeout: 8000, polling: 50 }).catch(() => {});
+          for (let i = 0; i < 40 && !(await page.evaluate(`(${HOME_ANY})()`)); i++) {
+            await page.keyboard.press("Shift");
+            await sleep(300);
+          }
+          await sleep(900);
+          row.money = (await R(page)).money;
+          await shopOpen(page, true);
+          row.states = await shopStates(page);
+          await both(page, "shop_some");
+          // A buy, and one piece of gear taken off: owned and not worn
+          await page.click("#shop-buy-kneepads").catch((e) => (row.buy = String(e).slice(0, 120)));
+          await sleep(700);
+          await page.click("#shop-wear-helmet-0").catch((e) => (row.off = String(e).slice(0, 120)));
+          await sleep(700);
+          row.after = await shopStates(page);
+          row.moneyAfter = (await R(page)).money;
+          await both(page, "shop_bought");
+          await shopOpen(page, false);
+        });
+      if (want("bar"))
+        await step("bar_stage3", async (row) => {
+          await both(page, "bar_stage3", row);
+          await page.click("#btn-range-stages");
+          await sleep(350);
+          await both(page, "bar_stages_list");
+          await page.keyboard.press("Escape");
+          await sleep(250);
+        });
+      await ctx.close();
+    }
+
+    // ---- The test kit: each stage and both long courses -----------------------------------------
+    {
+      const { ctx, page } = await open(null);
+      await send(page, { cmd: "set_preset", preset: 2 });
+      await sleep(600);
+      const places = [1, 2, 3, 4, 5, "viaduct", "field"];
+      for (const lv of places) {
+        const key = typeof lv === "string" ? lv : `s${lv + 1}`;
+        if (!want("gauge") && !want("bar") && !(want("shop") && lv === "viaduct")) continue;
+        await step(`place_${key}`, async (row) => {
+          await stage(page, lv, typeof lv === "string" ? FULL_KIT : {});
+          const ang = typeof lv === "string" ? 30 : CLEAR[lv][2];
+          if (want("bar") && (lv === 5 || typeof lv === "string")) {
+            await both(page, `bar_${key}`, row);
+            await page.click("#btn-range-loadout");
+            await sleep(350);
+            await both(page, `bar_${key}_loadout`);
+            await page.keyboard.press("Escape");
+            await sleep(250);
+          }
+          if (want("shop") && lv === "viaduct") {
+            await shopOpen(page, true);
+            row.states = await shopStates(page);
+            await both(page, "shop_free");
+            await shopOpen(page, false);
+          }
+          if (want("gauge")) {
+            for (const [w, h] of UI_SIZES) {
+              await size(page, w, h);
+              await held(page, ang, lv === 4 ? 1.0 : 0.7, async () => {
+                await png(page, `gauge_${key}`, w);
+                row[`gauge${w}`] = Boolean((await R(page)).gauge);
+                // The bar during the aim: nothing over its end, and the stage's name whole
+                const f = await page.evaluate(BAR_FIT);
+                row[`aim${w}`] = { over: f.over, clash: f.clash, nameCut: f.nameCut };
+              });
+            }
+            await size(page, ...UI_SIZES[0]);
+          }
+        });
+      }
+      // The bar in a flight on each long course (the map and the distance), and the card after it
+      if (want("bar") || want("card"))
+        for (const key of ["viaduct", "field"]) {
+          for (const [w, h] of UI_SIZES) {
+            await step(`fly_${key}_${w}`, async (row) => {
+              await size(page, w, h);
+              await course(page, key, FULL_KIT);
+              const [pull, ang] = key === "field" ? [0.82, 26.0] : [0.8, 24.0];
+              await launch(page, pull, ang);
+              await waitFor(page, "() => window.__squishyRange.getState().phase === 'flight'", 6000).catch(() => {});
+              await page.keyboard.down("Space");
+              await sleep(2600);
+              await png(page, `bar_${key}_fly`, w);
+              row.fit = await page.evaluate(BAR_FIT);
+              await sleep(1500);
+              await page.keyboard.up("Space");
+              await cardSeen(page, 60000);
+              await sleep(900);
+              row.text = await cardText(page);
+              await png(page, `card_${key}`, w);
+              await page.keyboard.press("KeyR");
+              await sleep(600);
+            });
+          }
+          await size(page, ...UI_SIZES[0]);
+        }
+      // A failed run: a torn leg at the cannon (the look's own beat and hold: its time goes in the report)
+      if (want("card"))
+        await step("card_fail", async (row) => {
+          await send(page, { cmd: "set_preset", preset: 1 });
+          await stage(page, 3, { helmet: 1, kneepads: 0, sling: 1, cannon: 2, chestpad: 1, glide: 0 }, "cannon");
+          await launch(page, 0.8, 12.0);
+          await cardSeen(page, 30000);
+          await sleep(900);
+          row.text = await cardText(page);
+          row.hurt = await page.evaluate(() => { const h = window.__squishyLook.stats().hurt; return { kind: h.kind, gave: h.gave, heldAt: h.heldAt, free: h.free }; });
+          await both(page, "card_fail");
+        });
+      await ctx.close();
+    }
+    // ---- The first-time cues and the long stages (a new browser: no cue was seen) ---------------
+    if (want("long")) {
+      const { ctx, page } = await open(null);
+      await step("long_offer", async (row) => {
+        await send(page, { cmd: "set_preset", preset: 1 });
+        await sleep(600);
+        await stage(page, 5);
+        row.before = await page.evaluate(BAR_FIT);
+        await both(page, "cue_loadout");
+        // The last stage's clear: the card offers the first long stage, and Stages gets its cue
+        for (const [pull, ang] of [[0.9, 5], [0.9, 4], [0.92, 4], [0.88, 4], [0.95, 5], [0.9, 6]]) {
+          await launch(page, pull, ang);
+          await cardSeen(page, 40000);
+          await sleep(900);
+          row.card = await page.evaluate(() => { const c = document.getElementById("range-card"); return { tone: c.dataset.tone, long: c.dataset.long, text: c.innerText.replace(/\s+/g, " ").trim() }; });
+          row.launch = [pull, ang];
+          if (row.card.tone === "clear") break;
+          await page.keyboard.press("KeyR");
+          await waitFor(page, HOME_ANY, 15000);
+          await sleep(900);
+        }
+        await both(page, "card_long");
+        row.after = await page.evaluate(BAR_FIT);
+        await page.click("#btn-range-stages");
+        await sleep(400);
+        row.list = await page.evaluate(() => { const d = document.getElementById("range-drawer"); return { head: Boolean(d.querySelector(".rg-drawer-head")), cue: Boolean(d.querySelector(".rg-drawer-head i.rg-cue")), text: d.innerText.replace(/\s+/g, " ").trim() }; });
+        await both(page, "stages_long");
+        await page.keyboard.press("Escape");
+        await sleep(250);
+        // Enter takes the card's offer: the first long stage opens, and the cue is done
+        await page.keyboard.press("Enter");
+        await page.waitForFunction(() => Boolean(window.__squishyRange.getState().course), null, { timeout: 8000, polling: 50 }).catch(() => {});
+        for (let i = 0; i < 40 && !(await page.evaluate(`(${HOME_ANY})()`)); i++) {
+          await page.keyboard.press("Shift");
+          await sleep(300);
+        }
+        await sleep(900);
+        row.course = (await R(page)).course;
+        row.onCourse = await page.evaluate(BAR_FIT);
+        await both(page, "bar_long_after");
+      });
+      await ctx.close();
+    }
+    report.errors = allErrors;
+  } finally {
+    await browser.close();
+  }
+}
+
+const MAT_NAMES = ["jelly", "gummy", "rubber", "dough"];
+
+/**
+ * restfind: a hurt Boop at rest, on each of the eight backgrounds with each of the four materials,
+ * at 1920 by 1080 (a broken leg: the drops and the pool) and at 1366 by 768 (a knock-out: no pool).
+ * The launch is soft, so he comes to rest near the launcher at the stage's own start zoom. The
+ * injury is the look's only (``__squishyLook.injure``): the sim does not change. Each picture has
+ * the squint check's marks (tests/tools_mac/squint.py): is Boop among the first places of the eye?
+ * ``--only s1,viaduct`` takes a part of the places.
+ */
+async function restfind(port, report) {
+  const browser = await launchBrowser(false);
+  const out = (report.restfind = {});
+  const only = arg("--only", "");
+  const allErrors = [];
+  try {
+    const ctx = await browser.newContext({ viewport: { width: UI_SIZES[0][0], height: UI_SIZES[0][1] }, deviceScaleFactor: 1 });
+    const page = await ctx.newPage();
+    page.on("console", (m) => m.type() === "error" && allErrors.push(m.text()));
+    page.on("pageerror", (e) => allErrors.push(String(e)));
+    await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded" });
+    await waitFor(page, "() => window.__squishy && window.__squishy.connectionState === 'ready'", 30000);
+    await waitFor(page, "() => window.__squishyRange && document.getElementById('btn-range')", 10000);
+    report.renderer = await page.evaluate(() => window.__squishy.renderer);
+    await sleep(1200);
+    await page.click("#btn-range"); // the Room entry
+    await waitFor(page, "() => window.__squishyRange.getState().on", 8000);
+    for (const [w, h] of UI_SIZES) {
+      await page.setViewportSize({ width: w, height: h });
+      await sleep(700);
+      const kind = w === UI_SIZES[0][0] ? "pop" : "ko";
+      for (const lv of [0, 1, 2, 3, 4, 5, "viaduct", "field"]) {
+        const key = typeof lv === "string" ? lv : `s${lv + 1}`;
+        if (only && !only.split(",").includes(key)) continue;
+        await stage(page, lv, typeof lv === "string" ? FULL_KIT : {});
+        for (let m = 0; m < MAT_NAMES.length; m++) {
+          const name = `find_${key}_${MAT_NAMES[m]}_${w}`;
+          const row = (out[name] = { kind });
+          try {
+            await send(page, { cmd: "set_preset", preset: m });
+            await page.waitForFunction((n) => Boolean(document.getElementById(`btn-range-mat-${n}`)?.classList.contains("on")), MAT_NAMES[m], { timeout: 5000, polling: 50 }).catch(() => {});
+            await waitFor(page, HOME_ANY, 15000);
+            await sleep(700);
+            await page.evaluate(() => window.__squishyRange.launch(0.3, 30));
+            await sleep(350);
+            await page.evaluate((k) => (k === "ko" ? window.__squishyLook.injure(1, "ko") : window.__squishyLook.injure(5, "pop", "crush")), kind);
+            await page.waitForFunction(CARD_SEEN_NOW, null, { timeout: 30000, polling: 50 });
+            await sleep(2200);
+            await shotAt(page, name, report);
+            const st = await page.evaluate(() => { const k = window.__squishyLook.stats().hurt; const s = window.__squishyRange.getState(); return { find: k.find, ring: k.ring, pool: k.pool, material: (document.querySelector("#range-materials .on") || {}).id || "", boopPx: s.boopPx, zoom: s.frame.w / 10 }; });
+            Object.assign(row, st);
+          } catch (e) {
+            row.failed = String(e).slice(0, 300);
+          }
+          await page.keyboard.press("KeyR");
+          await sleep(700);
+        }
+      }
+    }
+    await ctx.close();
+    report.errors = allErrors;
+  } finally {
+    await browser.close();
+  }
+}
+
 async function main() {
   const { proc, port } = await startServer();
   const report = { tag: TAG, size: `${W}x${H}` };
@@ -1738,6 +2168,8 @@ async function main() {
     if (MODE === "flightcheck") await flightcheck(port, report);
     if (MODE === "flightlook") await flightlook(port, report);
     if (MODE === "limbcheck") await limbcheck(port, report);
+    if (MODE === "uilook") await uilook(port, report);
+    if (MODE === "restfind") await restfind(port, report);
   } finally {
     proc.kill("SIGTERM");
     fs.writeFileSync(path.join(OUT_DIR, `${TAG ? TAG + "_" : ""}look_${MODE}.json`), JSON.stringify(report, null, 1));

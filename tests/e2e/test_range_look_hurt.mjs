@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { HURT, beatOf, cardMayShow, fineHurt, hurtWeights, nearestVert, partLocalTriangles, partTriangles, partVerts, ringOf, seamVerts } from "../../client/src/range_look/hurt.js";
+import { HURT, beatOf, cardMayShow, fineHurt, hurtWeights, nearestVert, partLocalTriangles, partTriangles, partVerts, ringOf, seamVerts, TEAR_HOLD, tearReads, HURT_FIND, findRingAt, spotRadius, spotStrength } from "../../client/src/range_look/hurt.js";
 import { EXT_ID, decodeDetachedLimbsExt } from "../../client/src/protocol.js";
 import { ClientState } from "../../client/src/state.js";
 
@@ -128,4 +128,61 @@ test("EXT_DETACHED_LIMBS decodes and ClientState interpolates real soft-body det
   assert.equal(sampled.detachedLimbs.length, 1);
   assert.ok(Math.abs(sampled.detachedLimbs[0].pos[0] - 2.0) < 1e-5);
   assert.ok(Math.abs(sampled.detachedLimbs[0].seam_end[0] - 2.0) < 1e-5);
+});
+
+test("the hold of a tear waits for a frame that reads as a tear", () => {
+  const T = TEAR_HOLD;
+  // The limb is not its own body yet, or it is still at the stump: wait
+  assert.equal(tearReads({ age: 0.07, pending: 1, gaps: [] }), "wait");
+  assert.equal(tearReads({ age: 0.15, pending: 0, gaps: [0.03] }), "wait");
+  // Apart, but too soon after the break: wait
+  assert.equal(tearReads({ age: 0.5 * T.minS, pending: 0, gaps: [0.3] }), "wait");
+  // Apart at a barrier, long after the launcher let him go: hold
+  assert.equal(tearReads({ age: 0.15, pending: 0, gaps: [0.02, T.gapM + 0.01], free: 0.5 }), "hold");
+  // Apart at the launcher: he is still flat and pale from its push: wait, then hold
+  assert.equal(tearReads({ age: 0.15, pending: 0, gaps: [0.3], free: 0.2 }), "wait");
+  assert.equal(tearReads({ age: 0.3, pending: 0, gaps: [0.3], free: T.freeS + 0.01 }), "hold");
+  // The hold at a launcher has its time before the last moment
+  assert.ok(T.freeS < T.lastS - 0.1);
+  // Too late: no hold far from its hit
+  assert.equal(tearReads({ age: T.lastS + 0.01, pending: 0, gaps: [0.3], free: 1 }), "skip");
+  assert.equal(tearReads({ age: T.lastS + 0.01, pending: 1, gaps: [] }), "skip");
+});
+
+test("the ring finds a hurt Boop at rest when he is small in the frame", () => {
+  const F = HURT_FIND;
+  // In the close play view he is large: no ring
+  assert.equal(findRingAt(1, 1).alpha, 0);
+  // In a wide view the ring is full and has the page's size (the view's zoom)
+  const wide = findRingAt(2, 1);
+  assert.ok(Math.abs(wide.alpha - F.ringA) < 1e-9);
+  assert.ok(Math.abs(wide.scale - 2) < 1e-9);
+  // It closes on him: larger and fainter at the start of its way in
+  const start = findRingAt(2, 0.2);
+  assert.ok(start.scale > wide.scale && start.alpha < wide.alpha && start.alpha > 0);
+  assert.equal(findRingAt(2, 0).alpha, 0);
+  // Between the two zooms it comes in step by step
+  const mid = findRingAt(0.5 * (F.fromZoom + F.fullZoom), 1).alpha;
+  assert.ok(mid > 0 && mid < F.ringA);
+});
+
+test("the spotlight's lit place ends at the ring, and is never smaller than Boop", () => {
+  const F = HURT_FIND;
+  // A wide view (20 m by 11.25 m): the ring is 0.6 m in radius there, and the place ends just outside it
+  const wide = spotRadius({ w: 20, h: 11.25 });
+  assert.ok(Math.abs(wide - (F.spotRing * 0.6) / 11.25) < 1e-9);
+  // The play view (10 m): the ring would be smaller than he is, so the least size holds
+  const close = spotRadius({ w: 10, h: 5.625 });
+  assert.ok(Math.abs(close - (F.spotRing * F.spotM) / 5.625) < 1e-9);
+  // On the page the place has one size from the ring's own zoom on
+  assert.ok(Math.abs(spotRadius({ w: 30, h: 16.875 }) - wide) < 1e-9);
+  assert.ok(spotRadius(null) > 0);
+  assert.ok(F.spot > 0.2 && F.spot < 0.6);
+  // Full when he is in the picture, and gone when the player pans away from him
+  assert.ok(Math.abs(spotStrength(0, 0, 1) - F.spot) < 1e-9);
+  assert.ok(Math.abs(spotStrength(0.8, -0.3, 1) - F.spot) < 1e-9);
+  assert.ok(spotStrength(0.95, 0, 1) > 0 && spotStrength(0.95, 0, 1) < F.spot);
+  assert.equal(spotStrength(1.2, 0, 1), 0);
+  assert.equal(spotStrength(0, -1.4, 1), 0);
+  assert.equal(spotStrength(0, 0, 0), 0);
 });

@@ -11,7 +11,9 @@ enters the Range by its button (the Room entry), then, on stage 1 with the sling
      (``aim_pan``): the pull and the angle must not change, and the server launches them;
   3. after the run (Boop has stopped, the run card shows): holds a key toward the side with more
      stage and the other back, drags in open space, holds an edge tab, and uses "Back to Boop"
-     (``tally_start``, ``tally_look``, ``tally_panned``, ``tally_home``);
+     (``tally_start``, ``tally_look``, ``tally_panned``, ``tally_home``); then looks away again and
+     presses Space: the view comes back and the card stays (``tally_space_before``,
+     ``tally_space_home``; the card's keys read R and Enter while the look is away);
   4. in flight: holds D: no look (the camera follows Boop);
   5. stage 6 (36 m): the edge tab at its start view, and both tabs half way (``s6_start``,
      ``s6_tab_right``);
@@ -72,7 +74,12 @@ def wait_http(url: str, timeout: float = 60.0) -> None:
 
 def smooth(samples: list[dict[str, Any]], way: int) -> dict[str, Any]:
     """A pan's samples: it moves only the centre (no zoom, fov or roll), one way (``way``: -1 left,
-    1 right, 0 any), with no turn back."""
+    1 right, 0 any), with no turn back.
+
+    After the run only the look's own samples count (``look``): when the look is back home, the
+    follow goes on after Boop, and Boop can still move under the card (a bounce off the door, his
+    reflexes). That move is the follow's, not a turn of the look (the playtest of 2026-12-08)."""
+    samples = [q for q in samples if q.get("phase") != "tally" or q.get("look", True)]
     xs = [float(q["x"]) for q in samples]
     zs = [float(q["z"]) for q in samples]
     fovs = [float(q["fov"]) for q in samples]
@@ -334,6 +341,20 @@ def run(pw: Any, base: str, w: int, h: int, mat: int, out: Path, baseline: bool)
             side = "left" if tb.get("left") else "right" if tb.get("right") else None
             r3["tab"] = P.hold_tab(side, 0.8) if side else {"ok": False, "why": "no tab shown after the run"}
             r3["home_after_tab"] = P.home()
+            # Space after a look away brings the view back and keeps the card: one key, one meaning
+            # (the playtest of 2026-12-08: Space under a panned card started the next stage)
+            s0 = P.st()
+            r3["space_look"] = P.hold_key(first, 1.0)
+            keys = pg.evaluate("() => [...document.querySelectorAll('#range-card kbd')].filter((k) => k.offsetParent).map((k) => k.innerText)")
+            away = P.st()
+            P.shot("tally_space_before")
+            pg.keyboard.press("Space")
+            time.sleep(1.5)
+            s1 = P.st()
+            P.shot("tally_space_home")
+            r3["space"] = {"away_before": (away.get("tabs") or {}).get("lookAway"), "home_key": (away.get("tabs") or {}).get("homeKey"),
+                           "card_keys_away": keys, "phase": s1["phase"], "level": [s0.get("level"), s1.get("level")],
+                           "look_active": (s1.get("look") or {}).get("active"), "card": bool(s1.get("card"))}
         r3["card_after"] = bool(P.st().get("card"))
         fx["tally"] = r3
 
@@ -438,8 +459,11 @@ def run(pw: Any, base: str, w: int, h: int, mat: int, out: Path, baseline: bool)
             chk["tally_drag_looks"] = {"ok": r3["drag"]["dcx"] * way > 0.5 and r3["drag"]["smooth"]["ok"], "dcx": r3["drag"]["dcx"]}
             chk["tally_tab_looks"] = {"ok": abs(float(r3["tab"].get("dcx", 0))) > 0.3 and (r3["tab"].get("smooth") or {}).get("ok", False),
                                       "tab": {k: r3["tab"].get(k) for k in ("side", "dcx")}}
-            chk["tally_back_to_boop"] = {"ok": r3["home"]["button_shown"] and "Space" not in r3["home_text"] and not (r3["home"]["look"] or {}).get("active")
+            chk["tally_back_to_boop"] = {"ok": r3["home"]["button_shown"] and "Space" in r3["home_text"] and not (r3["home"]["look"] or {}).get("active")
                                          and not (r3["home_after_tab"]["look"] or {}).get("active") and r3["card_after"]}
+            sp3 = r3["space"]
+            chk["tally_space_home"] = {"ok": sp3["away_before"] is True and sp3["home_key"] is True and "Space" not in sp3["card_keys_away"]
+                                       and sp3["phase"] == "tally" and sp3["level"][0] == sp3["level"][1] and not sp3["look_active"] and sp3["card"], **sp3}
             chk["no_look_in_flight"] = {"ok": fx["flight"]["samples"] >= 5 and not fx["flight"]["look_active"], **fx["flight"]}
             r5 = fx["s6"]
             chk["s6_tabs"] = {"ok": r5["tabs_start"].get("right") is True and r5["tab_right"].get("dcx", 0) > 1.0

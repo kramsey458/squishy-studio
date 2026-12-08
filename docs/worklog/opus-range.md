@@ -2652,3 +2652,72 @@ in `tests/e2e/range_shop_shots.py` now starts it with them for plays B (its 500 
     KO at the end on a fan's grate: he shows, the bar and the card say 526 m, the best stays 278 m.
 - I read each new picture myself: s3 and s5 (pulse, start, wheel, pan), both fan rests, the Field's
   end.
+
+## 29. A new player's play of the live page, and four fixes (2026-12-08)
+
+The order (the orchestrator): play the live page as a new player from start to end (the Room, the
+Range, stage 1 to 6 from $0 with real drags, the Shop with the money earned, each kind of failure,
+Again, R in flight, the pan, the wheel, the ghost mark, Back to Boop, both long stages with the free
+kit, each material and both launchers, a reload), record what breaks or confuses, fix what lies in
+my area (controls, camera, framing, shop behaviour, flow) after a merge of `origin/main`, and list
+the rest for the other sessions.
+
+### 29.1 The play
+
+Headed Chrome on the PC's GPU at 1920x1080, one persistent profile, against
+web-preview-1ecdb1744777 and then the new interface web-preview-9f2e4aa6e5e4 (main d9b659d). The
+browser cache must be cleared before each load (CDP `Network.clearBrowserCache`): a profile kept the
+old build's files after the deploy. The pictures, the log and the full list of findings are in the
+scratchpad (`lab/live-play/`, `FINDINGS.md`), not in the repo.
+
+- Stage 1 to 6 from $0: 19 runs (4, 2, 1, 4, 1, 7), about 2.7 min of scripted play, about 8.5 min
+  at a person's 27 s a run. The money earned paid for every buy that was needed. Zero console
+  errors in eight segments. The short stages' sim: 59.6 frames a second of the wall clock; the
+  long flights': 38 to 58 (slow motion on the web page, for big dawg).
+
+### 29.2 The fixes
+
+- **One meaning for Space under the card.** After a pan under the card the top bar showed "Back to
+  Boop" and the card "Next stage Space": Space started the next stage. Now, while the look is away
+  from Boop (and not on its way back), Space brings it back, the "Back to Boop" button shows the
+  key, and the card's buttons show R and Enter (`cardKeys` in `client/src/range_logic.js`;
+  `s.lookAway` in `updatePanUi` and the key handler of `client/src/range_mode.js`).
+- **The card's offer names the card's answer.** "Pull less, or wear a chest pad." came with the
+  offer "Hard Hat $15", and "wear a better helmet" with "Foam Pads $55". `next_buys` in
+  `server/range_progress.py` put the answer first only when the wallet held its price. Now gear
+  that answers a hurt part comes first also when it is out of reach, with the money still to go. A
+  weak run's launcher stays first only when the wallet holds it: with it always first, the economy
+  proof's player went 5 runs with no buy on stage 5 (the rule is 3 or fewer: "buy gaps: OVER 3").
+- **A reload opens the newest open stage.** The client sends `range_level` once after the save's
+  restore, before the player enters (`resumeLevel`; `s.resumeStage`). The server takes a stage
+  while the Range is off (no rig is built then).
+- **The side log's word.** "test pay" was a developer's word. Now "64% force" (the share of the
+  goal's force, the number of the card's "took 64%"), "clear" or "first clear" (`payWord`).
+- Not changed: "Back to Boop" keeps the player's zoom (the owner's words in section 8 of RANGE.md),
+  so after six notches out Boop is a speck in his ring. No camera zoom that the player did not
+  cause, so a hurt Boop that is hard to find is a matter of his look (contrast), not of the camera.
+
+### 29.3 The pan proof's turn-backs under the card
+
+`tests/e2e/range_pan_shots.py` failed on main d9b659d and on this branch alike: `tally_keys_look`,
+about 100 turn-backs while A is held under the card. A probe of each frame showed the cause. In the
+proof's run Boop bounced back off the door and still rolled under the card (his centre moved 0.4 m in
+a second). The look came home with no turn-back. Then the follow went after the moving Boop, and
+the proof counted the follow's move as a turn of the look. The camera samples now carry `look` (the
+look holds the view), and after the run the proof's `smooth` judges only the look's own samples.
+
+### 29.4 The proofs and the results (PC, RTX 4080 SUPER, other sessions running)
+
+- tests/e2e/test_range_logic.mjs: `cardKeys`, `payWord`, `resumeLevel`. 68/68. The other client
+  test files pass, except the Python codec test of test_protocol_js.mjs, which needs a `.venv` in
+  the checkout (main fails it the same way in a worktree).
+- tests/server/test_range.py: the chest pad comes first with $1 in the wallet. 34/34.
+- tests/server/range_proof.py --part player --persona both: PROOF 1 ok, as on main (19 runs, 8.55
+  min at 27 s a run, buy gaps ok). With the answer always first, it failed (buy gaps over 3).
+- tests/e2e/range_pan_shots.py: PAN SHOTS PASS. New: `tally_space_home` (Space after a look away:
+  the view comes home, the card stays, the stage stays, the card's keys read R and Enter while
+  away). `tally_back_to_boop` now wants the Space key on the button.
+- tests/e2e/range_shop_shots.py: SHOP SHOTS PASS. New: `resume` (play B's save opens stage 3).
+- tests/e2e/range_page_proof.py --port 8817: PROOF 2 ok at 1280x720 and 1920x1080, zero console
+  errors.
+- I read the new pictures myself: `resume_s3`, `tally_space_before`, `tally_space_home`.

@@ -38,7 +38,9 @@ uses what a soft body has and a rigid ball has not:
 ## 3. The loop and the structure
 
 - Six stages in sequence. A cleared rig goes, and "Next" brings the next
-  one. A small drawer goes back to a cleared stage.
+  one. A small drawer goes back to a cleared stage. After a page load with
+  a save, the Range opens at the newest open stage, not at stage 1
+  (2026-12-08, the playtest: a reload put the player back on stage 1).
 - No stars, no timers, no ads, no second currency. The one score is the
   count of launches for the whole track.
 - After a knock-out or a limb pop, Boop tumbles for 1.2 s (dv). Then the run
@@ -143,6 +145,15 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
 - The first clear pays 5 times the rate. Only a whole Boop clears a stage.
 - A failed run on a cleared stage pays half of its repeat prize times the
   share.
+- The log at the side names each pay: "first clear", "clear", or for a
+  failed run the share of the goal's force that Boop gave ("64% force", the
+  number of the card's "took 64%"). It never says "test pay".
+- The card's Shop offer: the gear that answers a knock-out or a pop comes
+  first also when the wallet does not hold its price yet, because the
+  card's line names it ("Pull less, or wear a chest pad."): the offer then
+  shows the money still to go, not a cheaper buy for another part. A weak
+  run's launcher comes first only when the wallet holds its price (else the
+  next buy would be more than 3 runs away).
 - Two rules that a script checks: the next buy is never more than 3 runs
   away, and a failed try on the newest stage always pays more than a repeat
   of an old one.
@@ -481,12 +492,15 @@ popup ater every level". One screen that the player opens himself
   cancels. Before a launch: drag in open space, the wheel, A/D, W/S, the
   arrows or an edge tab move the view, and Space or "Back to Boop" brings
   it back (the planning view above). During the aim the keys pan. After
-  the run the keys, a drag or an edge tab move the look, and "Back to
-  Boop" brings it back. In the air: hold the left mouse button or Space to
+  the run the keys, a drag or an edge tab move the look, and Space or
+  "Back to Boop" brings it back: while the look is away, Space is "Back to
+  Boop" (its key shows on that button), and the card's buttons show R and
+  Enter (2026-12-08, the playtest: Space under a panned card started the
+  next stage). In the air: hold the left mouse button or Space to
   spread, release to tuck.
   Keys 1 and 2 or a small icon pick the launcher, from stage 3. Four colour
   swatches pick the material, from stage 5. Space, Enter or R is "Again" or
-  "Next" on the run card.
+  "Next" on the run card (Space only while the view is on Boop).
 
 ## 9. The three proofs before the owner plays (at 1280x720)
 

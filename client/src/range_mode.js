@@ -20,7 +20,8 @@
  *   see pans that way while it is held.
  * - In the air: hold the left button or Space to spread, let go to tuck.
  * - The run card: one line, the pay with up to two one-click buys, Again (Space or R) or Next
- *   (Space or Enter after a clear).
+ *   (Space or Enter after a clear). After the player looks away from Boop under the card, Space
+ *   first brings the view back (as before the launch); the card's buttons then show R and Enter.
  * - In flight the camera follows Boop in x and y with a critically damped spring. It never shakes,
  *   rolls, zooms or pans on its own (client/src/range_logic.js).
  * - No text over the play space: the stage name, the launchers and the materials sit in a strip
@@ -41,6 +42,7 @@ import { RangeReplay } from "./range_replay.js";
 import { LookPan, PAN_TAB, createPanTabs, planEdges } from "./range_pan.js";
 import { createAimGauge } from "./range_gauge.js";
 import { createShop, SHOP, shopModel } from "./range_shop.js";
+import { RANGE_CSS, dressRangeUi } from "./range_look/ui.js";
 import {
   BoopTrack,
   FOLLOW,
@@ -63,7 +65,10 @@ import {
   LENS,
   cameraDistance,
   cardModel,
+  cardKeys,
   dollars,
+  payWord,
+  resumeLevel,
   introAt,
   sparks,
   stageFrames,
@@ -99,6 +104,7 @@ const MATERIALS = Object.freeze([
   { id: 2, name: "Rubber" },
   { id: 3, name: "Dough" },
 ]);
+const MATERIAL_COLOURS = Object.freeze(["#38d9a9", "#ff7f5c", "#4f86f7", "#f0be67"]);
 const SAVE_KEY = "squishy_range_v1"; // the wallet's save blob and the records (docs/PROTOCOL.md section 10.7)
 
 function storage() {
@@ -126,75 +132,8 @@ function writeSave(v) {
   }
 }
 
-const CSS = `
-body.rg-on .ramp-strip,body.rg-on #first-play-guide,body.rg-on #tool-hint-pill,body.rg-on .econ-pops,
-body.rg-on #cam-controls,body.rg-on .hud-bottom,body.rg-on .preset-card,body.rg-on #world-state-bar,
-body.rg-on #btn-reset,body.rg-on #btn-clear-pins,body.rg-on #btn-sandbox{display:none !important}
-.rg-btn{pointer-events:auto;min-height:36px;padding:6px 14px;border-radius:999px;border:1px solid rgba(24,34,52,0.16);
-background:rgba(255,255,255,0.95);color:#182234;font:600 14px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif;
-box-shadow:0 2px 8px rgba(24,34,52,0.12);cursor:pointer;white-space:nowrap}
-.rg-btn:hover{background:#fff}
-.rg-btn.primary{background:#1d4ed8;color:#fff;border-color:#1d4ed8}
-.rg-btn.on{background:#182234;color:#fff;border-color:#182234}
-.rg-btn:disabled{opacity:0.45;cursor:default}
-.rg-btn[hidden]{display:none}
-.rg-btn kbd{font:700 11px/1 system-ui,sans-serif;opacity:0.7;margin-left:6px}
-.rg-enter{position:fixed;left:12px;z-index:14}
-.rg-strip{position:fixed;left:12px;right:12px;z-index:14;display:flex;align-items:center;gap:7px;pointer-events:none}
-.rg-strip[hidden],.rg-card[hidden],.rg-drawer[hidden],.rg-fade[hidden],.rg-group[hidden],.rg-band[hidden],
-.rg-stage[hidden],.rg-stage span[hidden],.rg-map-wrap[hidden],.rg-dist[hidden],.rg-loadout[hidden],.rg-pay[hidden],.rg-buys[hidden],
-#range-money[hidden]{display:none !important}
-.rg-band{position:fixed;left:0;right:0;top:0;z-index:9;pointer-events:none;background:#ece8de;
-border-bottom:1px solid rgba(24,34,52,0.16);box-shadow:0 2px 8px rgba(24,34,52,0.08)}
-.rg-stage{pointer-events:none;display:flex;flex-direction:column;flex-shrink:0;white-space:nowrap;padding:4px 11px;border-radius:12px;background:rgba(255,255,255,0.9);
-box-shadow:0 2px 8px rgba(24,34,52,0.1);color:#182234}
-.rg-stage b{font:800 15px/1.2 system-ui,-apple-system,"Segoe UI",sans-serif}
-.rg-stage span{font:600 12px/1.25 system-ui,sans-serif;color:#4b5563}
-.rg-group{display:flex;gap:4px;flex-shrink:0;pointer-events:auto;padding:3px;border-radius:999px;background:rgba(255,255,255,0.75)}
-.rg-group .rg-btn{min-height:32px;padding:4px 10px;box-shadow:none}
-.rg-swatch{width:14px;height:14px;border-radius:50%;display:inline-block;margin-right:6px;vertical-align:-2px;border:1px solid rgba(0,0,0,0.2)}
-.rg-spacer{flex:1}
-.rg-card{position:fixed;right:16px;top:120px;z-index:20;width:min(340px,calc(100vw - 32px));
-box-sizing:border-box;padding:16px 18px;border-radius:16px;background:rgba(255,255,255,0.97);color:#111827;
-box-shadow:0 12px 40px rgba(17,24,39,0.25);font:500 14px/1.35 system-ui,-apple-system,"Segoe UI",sans-serif}
-.rg-line{font:700 17px/1.3 system-ui,-apple-system,"Segoe UI",sans-serif;margin:0 0 10px}
-.rg-card[data-tone="clear"] .rg-line{color:#15803d}
-.rg-card[data-tone="ko"] .rg-line,.rg-card[data-tone="pop"] .rg-line{color:#b91c1c}
-.rg-pay{display:flex;align-items:baseline;gap:10px;margin:0 0 10px}
-.rg-pay b{font:800 22px/1 system-ui,sans-serif;color:#065f46;font-variant-numeric:tabular-nums}
-.rg-pay span{color:#6b7280;font-size:13px;font-variant-numeric:tabular-nums}
-.rg-buys{display:flex;flex-direction:column;gap:6px;margin:0 0 12px}
-.rg-buy{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;text-align:left;border-radius:12px;padding:8px 12px}
-.rg-buy small{display:block;font-weight:600;font-size:12px;opacity:0.75}
-.rg-buy .price{font:800 15px/1 system-ui,sans-serif;font-variant-numeric:tabular-nums}
-.rg-actions{display:flex;gap:8px}
-.rg-actions .rg-btn{flex:1;min-height:44px;font-size:16px}
-.rg-drawer{position:fixed;left:12px;z-index:21;display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:14px;
-background:rgba(255,255,255,0.97);box-shadow:0 8px 28px rgba(17,24,39,0.2)}
-.rm-log.rg-log{z-index:16}
-.rm-log.rg-log div:nth-child(n+2){display:none}
-.rg-fade{position:fixed;left:0;top:0;width:100vw;height:100vh;z-index:8;pointer-events:none}
-.rg-goal{position:fixed;width:30px;height:30px;z-index:7;pointer-events:none;opacity:0;transition:opacity .25s ease}
-.rg-goal.on{opacity:.82}
-.rg-goal svg{width:100%;height:100%;display:block;overflow:visible}
-.rg-map-wrap{pointer-events:none;display:flex;align-items:center;flex-shrink:0;padding:3px 6px;border-radius:10px;
-background:rgba(255,255,255,0.92);box-shadow:0 2px 8px rgba(24,34,52,0.1);border:1px solid rgba(24,34,52,0.12)}
-.rg-map-cv{display:block;width:190px;height:32px}
-.rg-dist{pointer-events:none;display:flex;align-items:baseline;flex-shrink:0;gap:8px;padding:5px 12px;border-radius:999px;
-background:rgba(255,255,255,0.95);box-shadow:0 2px 8px rgba(24,34,52,0.1);border:1px solid rgba(24,34,52,0.14);
-color:#182234;font-variant-numeric:tabular-nums;white-space:nowrap}
-.rg-dist b{font:800 16px/1.1 system-ui,-apple-system,"Segoe UI",sans-serif;color:#1d4ed8}
-.rg-dist span{font:700 12px/1.1 system-ui,sans-serif;color:#4b5563}
-.rg-loadout{display:flex;align-items:center;flex-shrink:0;gap:5px;pointer-events:auto;padding:3px 6px;border-radius:999px;
-background:rgba(255,255,255,0.82);border:1px solid rgba(24,34,52,0.12)}
-.rg-lgrp{display:flex;align-items:center;gap:3px}
-.rg-llbl{font:700 11px/1 system-ui,sans-serif;color:#475569;padding:0 3px 0 5px;text-transform:uppercase;letter-spacing:0.03em}
-.rg-lbtn{min-height:26px;padding:3px 8px;border-radius:999px;border:1px solid rgba(24,34,52,0.14);background:#fff;
-color:#182234;font:600 12px/1.1 system-ui,-apple-system,"Segoe UI",sans-serif;cursor:pointer;white-space:nowrap}
-.rg-lbtn:hover{background:#f1f5f9}
-.rg-lbtn.on{background:#182234;color:#fff;border-color:#182234}
-.rg-drawer-sep{height:1px;background:rgba(24,34,52,0.12);margin:3px 2px}
-`;
+// The look of the bar, the card, the stage list and the loadout panel: client/src/range_look/ui_css.js
+const CSS = RANGE_CSS;
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -263,6 +202,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     pan: null, // {id, x0, y0, x, y, moved}: a drag in open space (the planning view)
     panKeys: new Set(), // the pan keys held now (the planning view, and the look after the run)
     tabDir: 0, // an edge tab held now: -1 left, 1 right (range_pan.js)
+    lookAway: false, // under the card: the player looked away from Boop (Space brings the view back)
+    resumeStage: false, // a save was restored: the Range opens at its newest open stage (resumeLevel)
     tabPulse: false, // a stage opened with its first goal past the start view's edge: that tab pulses once
     restAngle: 30,
     restAngles: {}, // "level|launcher" -> the last aim there (a stage never takes over another's angle)
@@ -335,7 +276,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const matBtns = MATERIALS.map((m) => {
     const b = btn("", "rg-btn", `btn-range-mat-${m.name.toLowerCase()}`);
     const sw = el("span", "rg-swatch");
-    sw.style.background = ["#7dd3fc", "#f472b6", "#fb923c", "#e7d3a8"][m.id];
+    sw.style.background = MATERIAL_COLOURS[m.id];
     b.append(sw, m.name);
     b.addEventListener("click", () => send({ cmd: "set_preset", preset: m.id }));
     return b;
@@ -461,6 +402,26 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   });
   sideLog.el.classList.add("rg-log");
   sideLog.show(false);
+  // The bar's look and places, and the loadout panel (range_look/ui.js): no control changes what it does
+  const lookUi = dressRangeUi({
+    strip,
+    drawer,
+    backBtn,
+    stagesBtn,
+    shopBtn: shop.button,
+    slingBtn,
+    cannonBtn,
+    homeBtn,
+    launcherGroup,
+    matGroup,
+    matBtns,
+    matColours: MATERIAL_COLOURS,
+    loadout: flightUi.loadout,
+    card,
+    stageBox,
+    log: sideLog.el,
+    pill,
+  });
   let pillPending = false;
   function landPay(big) {
     if (pillPending) {
@@ -830,6 +791,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
           ...(save.wallet && typeof save.wallet === "object" ? { wallet: save.wallet } : {}),
           ...(Number.isFinite(Number(save.field_best_m)) ? { field_best_m: Number(save.field_best_m) } : {}),
         });
+        s.resumeStage = Boolean(save.wallet && typeof save.wallet === "object");
       }
     }
   };
@@ -871,6 +833,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.damage = r.damage && typeof r.damage === "object" ? r.damage : {};
     s.runHurt = Boolean(r.run?.hurt);
     s.bestGoal = r.best_goal || {};
+    if (s.resumeStage) {
+      // After a reload, the Range opens at the newest open stage, not at stage 1 (once, before the
+      // player enters; the restore's scene brings the open stages)
+      const to = s.on ? -1 : resumeLevel(s.levelsOpen, s.level, s.course);
+      if (s.on || to >= 0) s.resumeStage = false;
+      if (to >= 0) send({ cmd: "range_level", level: to });
+    }
     if (r.surf_part) view.setSurfParts(r.surf_part); // the HELLO came before the server had loaded Boop
     if (Number.isFinite(r.rig_x)) s.rigX = r.rig_x;
     contactGate.setPhase(s.phase, performance.now() / 1000);
@@ -1115,8 +1084,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const cents = Number(pay.total_cents) || 0;
     if (cents <= 0) return;
     const first = (pay.lines || []).some((x) => x.kind === "first");
-    const kind = (pay.lines || [])[0]?.kind || "test";
-    sideLog.add({ cents, word: kind === "first" ? "first clear" : kind === "clear" ? "clear" : "test pay", tag: `Stage ${Number(run.level_index) + 1}` });
+    sideLog.add({ cents, word: payWord((pay.lines || [])[0]), tag: `Stage ${Number(run.level_index) + 1}` });
     const from = screenOf(s.com[0], s.com[1]);
     pillPending = true;
     // The pill counts up as the first mote lands (or now, when there is no mote)
@@ -1219,12 +1187,15 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     cardLine.textContent = m.line;
     payAmt.textContent = `+${dollars(m.payCents)}`;
     payWallet.textContent = `wallet ${dollars(s.money)}`;
+    const keys = cardKeys(m.primary, s.lookAway);
     againBtn.textContent = "";
-    againBtn.append("Again", el("kbd", "", m.primary === "again" ? "Space" : "R"));
+    againBtn.append("Again", el("kbd", "", keys.again));
     againBtn.className = `rg-btn${m.primary === "again" ? " primary" : ""}`;
-    nextBtn.hidden = !m.next;
+    const long = longOffer(m);
+    card.dataset.long = long ? "1" : "";
+    nextBtn.hidden = !m.next && !long;
     nextBtn.textContent = "";
-    nextBtn.append("Next stage", el("kbd", "", m.primary === "next" ? "Space" : "Enter"));
+    nextBtn.append(long ? long.name : "Next stage", el("kbd", "", keys.next));
     nextBtn.className = `rg-btn${m.primary === "next" ? " primary" : ""}`;
   }
 
@@ -1260,9 +1231,15 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     showCard(false);
     send({ cmd: "range_again" });
   }
+  /** After the last stage is cleared the card offers the first long stage (playtest of 2026-12-08). */
+  function longOffer(m) {
+    const c = (Array.isArray(s.hello?.courses) ? s.hello.courses : [])[0];
+    return c && !s.freeKit && !m.next && m.tone === "clear" && s.level + 1 >= levelCount() ? c : null;
+  }
   function next() {
+    const long = longOffer(cardNow());
     showCard(false);
-    send({ cmd: "range_again", next: true });
+    send(long ? { cmd: "range_level", course: long.key } : { cmd: "range_again", next: true });
   }
   function primary() {
     const m = cardNow();
@@ -1334,6 +1311,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       bestM: s.fieldBestM,
       ...barTruth(),
     });
+    lookUi.sync({ allClear: Number(s.wallet?.levels?.[levelCount() - 1]?.cleared || 0) > 0, course: s.course });
     layout();
   }
 
@@ -1629,6 +1607,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       ev.stopPropagation();
       ev.preventDefault();
       if (!drawer.hidden) drawer.hidden = true;
+      lookUi.closePanels();
       if (ev.button === 2) {
         cancelAim();
         return;
@@ -1800,6 +1779,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         if (replay.active) stopReplay(true);
         else if (s.aim) cancelAim();
         else drawer.hidden = true;
+        lookUi.closePanels();
         return;
       }
       if (code === "Digit1") return pickLauncher("sling");
@@ -1815,7 +1795,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         return;
       }
       if (s.phase === "tally") {
-        if (code === "Enter") (cardNow().next ? next : again)();
+        // Space after a look away first brings the view back to Boop, as before the launch
+        if (code === "Space" && s.lookAway) look.home();
+        else if (code === "Enter") (cardNow().next || longOffer(cardNow()) ? next : again)();
         else primary();
         return;
       }
@@ -2002,7 +1984,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (tally) look.setBase(cam.frame); // the follow's frame until the player looks away
     const away = (room && plan.away) || (tally && look.away(f.launcher.w));
     if (homeBtn.hidden === away) homeBtn.hidden = !away;
-    homeKbd.style.display = room ? "" : "none"; // the page's kbd style beats the hidden attribute
+    // Under the card, Space is "Back to Boop" while the look is away (and not on its way back)
+    const lookAway = tally && away && (look.gx !== 0 || look.gy !== 0);
+    if (lookAway !== s.lookAway) {
+      s.lookAway = lookAway;
+      renderCard();
+    }
+    homeKbd.style.display = room || lookAway ? "" : "none"; // the page's kbd style beats the hidden attribute
     const edges = room ? planEdges(plan) : tally ? look.edges(f.box, homeNow(f).floorCy) : { left: false, right: false };
     tabs.update({ ...edges, hint: Boolean(s.aim) }, PAN_TAB.topFrac * ph);
     // A stage that opens with its first goal past the view's edge (START.capZoom): the tab on that
@@ -2062,6 +2050,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       fov: c.fov,
       roll: Math.atan2(right[1], upv[1]),
       phase: s.phase,
+      look: look.active, // the player's look after the run holds the view (the follow waits)
       intro: introPhase(nowMs),
       overview: s.overview,
       boopPx: boopHeightPx(),
@@ -2156,7 +2145,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         plan: { away: plan.away, frame: plan.frame ? { ...plan.frame } : null, goal: [plan.gx, plan.gy, plan.gw], zoom: plan.zr ?? s.frames?.start ?? 1 },
         start: s.frames ? { zoom: s.frames.start, fit: s.frames.fit, hidden: Boolean(s.frames.goalHidden), goal: s.frames.goal } : null, // the zoom the stage opens at, the zoom that shows its first goal, and the goal's box
         look: { active: look.active, base: look.base ? { ...look.base } : null, off: [look.ox, look.oy], goal: [look.gx, look.gy] }, // the look after the run
-        tabs: { ...tabs.shown, held: s.tabDir, home: !homeBtn.hidden, pulses: tabs.pulses }, // the edge tabs shown, the one held, and the way back
+        tabs: { ...tabs.shown, held: s.tabDir, home: !homeBtn.hidden, homeKey: homeKbd.style.display !== "none", lookAway: s.lookAway, pulses: tabs.pulses }, // the edge tabs shown, the one held, and the way back
         gauge: gauge.last ? JSON.parse(JSON.stringify(gauge.last)) : null, // the aim gauge shown (CSS px)
         home: s.frames ? homeNow(s.frames) : null, // the play view at the player's zoom
         frames: s.frames ? JSON.parse(JSON.stringify(s.frames)) : null,

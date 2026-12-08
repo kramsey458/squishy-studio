@@ -96,6 +96,8 @@ export class RangeLook {
           return this.stats().quality;
         },
         closeup: (on, at = null) => this.setCloseup(Boolean(on), at),
+        // The look of an injury with no hard launch (the pictures of a hurt Boop at rest): the look only, the sim does not change
+        injure: (part = 1, kind = "ko", how = "crush") => this.hurt._gave(Number(part), String(kind), 1.2, String(how)),
         part: (name, on) => this._part(String(name), Boolean(on)),
         levels: Object.keys(LEVELS),
         debug: () => this, // the look itself, for a check that must read the scene

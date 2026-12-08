@@ -52,6 +52,7 @@ uniform highp sampler3D uBoopThin;
 uniform vec3 uBoopMin;
 uniform vec3 uBoopInv;
 uniform float uHurtFlash;
+uniform float uHurtRim;
 varying vec2 vLookHurt;`;
 
 // The injury (hurt.js): 2 floats for each vertex. x: the bruise (0 to 1). y: 1 on a limb that is torn off.
@@ -81,6 +82,8 @@ const HURT_NORMAL = `{
 
 const AFTER = `
 totalEmissiveRadiance += uHurtFlash * clamp(vLookHurt.x, 0.0, 1.0) * vec3(1.0, 0.9, 0.78) * 3.0;
+// A hurt Boop at rest: a pale line of light along his outline, so the eye finds him (hurt.js HURT_FIND)
+if (uHurtRim > 0.0) totalEmissiveRadiance += uHurtRim * pow(1.0 - saturate(dot(geometryNormal, geometryViewDir)), 1.7) * vec3(1.0, 0.95, 0.84);
 if (uBoopThrough > 0.0 || uBoopRim > 0.0) {
   vec3 boopL = normalize((viewMatrix * vec4(uLookSunDir, 0.0)).xyz);
   float boopThin = texture(uBoopThin, clamp((vRestPos - uBoopMin) * uBoopInv, 0.0, 1.0)).r;
@@ -261,6 +264,7 @@ export class LookBoop {
       uBoopMin: { value: new THREE.Vector3(-0.3, 0, -0.3) },
       uBoopInv: { value: new THREE.Vector3(1.6, 1.6, 1.6) },
       uHurtFlash: { value: 0 },
+      uHurtRim: { value: 0 },
     };
     this._patched = new Set();
     this._preset = -1;

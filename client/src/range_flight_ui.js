@@ -2,13 +2,29 @@
  * Quiet top-bar UI helpers for long flights (Brick Viaduct & endless Open Field).
  * Lives strictly inside `.rg-strip` (inside `.rg-band`, NEVER over the play space):
  *
- * - Side-view Course Map canvas for Brick Viaduct (165 m profile: pier, fan, brick wall + cap,
- *   backstop, last-run ghost arc, live Boop dot + trail).
- * - Rolling 180 m Ahead-Scanner canvas + Distance/Best readout for Open Field.
- * - Compact Free Loadout strip shown ONLY at the launcher (`phase === "room"`), hidden in flight.
+ * - The course map of the Brick Viaduct: a side view of the whole course in a dark strip. The
+ *   ground, the launcher, the fan's lift (blue), the pier, the wall to break with the goal's mark
+ *   over it, the backstop, his last flight as a dashed line in its result's colour, this flight's
+ *   line, and Boop as a gold dot.
+ * - The Open Field's strip: the next 180 m, with a mark each 50 m, the fans (blue), the bouncers
+ *   (teal), the pads and kickers (orange), a gold flag at his best distance, and the distance pill.
+ * - The free loadout (power, wings, armor): shown only at the launcher. client/src/range_look/ui.js
+ *   puts it in the loadout panel, so the bar stays calm.
  * - The same side map for a short stage whose start view hides its first goal (``stageRow``:
- *   range_logic START.capZoom, 2026-12-08), with each goal marked.
+ *   range_logic START.capZoom, 2026-12-08), with each goal marked: a ring in the goal's colour,
+ *   full when he met it in this run.
+ *
+ * The colours are the family's (client/src/range_look/ui_css.js UI) and the flight pieces' own.
  */
+
+import { UI } from "./range_look/ui_css.js";
+
+/** The map's marks in CSS px. */
+const MAP = Object.freeze({ padX: 14, groundUp: 8, topDown: 5, dot: 4, font: '700 9px ui-rounded,"Segoe UI",system-ui,sans-serif' });
+const alpha = (hex, a) => {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+};
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -50,10 +66,10 @@ export class FlightTopBar {
     this.mapWrap = el("div", "rg-map-wrap");
     this.mapWrap.hidden = true;
     this.canvas = el("canvas", "rg-map-cv");
-    this.canvas.width = 220;
-    this.canvas.height = 34;
     this.mapWrap.appendChild(this.canvas);
     this.ctx = this.canvas.getContext("2d");
+    this._cw = 0; // the canvas in CSS px (the bar gives it its width)
+    this._ch = 0;
 
     // 2. Open Field Distance & Best pill inside top bar
     this.distPill = el("div", "rg-dist");
@@ -89,9 +105,9 @@ export class FlightTopBar {
     mkGrp(
       "Power",
       [
-        { label: "T1", value: 1, id: "btn-loadout-pow-1" },
-        { label: "T2", value: 2, id: "btn-loadout-pow-2" },
-        { label: "T3", value: 3, id: "btn-loadout-pow-3" },
+        { label: "Low", value: 1, id: "btn-loadout-pow-1" },
+        { label: "Mid", value: 2, id: "btn-loadout-pow-2" },
+        { label: "High", value: 3, id: "btn-loadout-pow-3" },
       ],
       this._powerBtns,
       (v) => this._setPower(v)
@@ -109,9 +125,9 @@ export class FlightTopBar {
     mkGrp(
       "Armor",
       [
-        { label: "0", value: 0, id: "btn-loadout-arm-0" },
-        { label: "1", value: 1, id: "btn-loadout-arm-1" },
-        { label: "2", value: 2, id: "btn-loadout-arm-2" },
+        { label: "None", value: 0, id: "btn-loadout-arm-0" },
+        { label: "Light", value: 1, id: "btn-loadout-arm-1" },
+        { label: "Heavy", value: 2, id: "btn-loadout-arm-2" },
       ],
       this._armorBtns,
       (v) => this.send({ cmd: "range_kit", helmet: v, kneepads: v, chestpad: v })
@@ -186,7 +202,7 @@ export class FlightTopBar {
       const t = fieldBar({ phase, runMax: this.runMax, lastDistM, bestM, hurt });
       this.distNow.textContent = `${Math.round(t.d)} m`;
       this.distBest.textContent = `Best ${Math.round(t.b)} m`;
-      this._drawFieldScanner(courseRow, rx, ry, phase);
+      this._drawFieldScanner(courseRow, rx, ry, phase, t.b);
       return;
     }
     if (phase === "flight") {
@@ -196,116 +212,179 @@ export class FlightTopBar {
     this._drawViaductMap(courseRow, rx, ry, broken || [], stage ? met || [] : null);
   }
 
+  /** Fit the canvas to its place in the bar (sharp on a dense screen). Returns its size in CSS px. */
+  _fit() {
+    const w = Math.round(this.canvas.clientWidth) || 220;
+    const h = Math.round(this.canvas.clientHeight) || 34;
+    const dpr = Math.min(3, Math.max(1, (typeof window !== "undefined" && window.devicePixelRatio) || 1));
+    if (w !== this._cw || h !== this._ch || this._dpr !== dpr) {
+      this._cw = w;
+      this._ch = h;
+      this._dpr = dpr;
+      this.canvas.width = Math.round(w * dpr);
+      this.canvas.height = Math.round(h * dpr);
+    }
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.ctx.clearRect(0, 0, w, h);
+    return [w, h];
+  }
+
+  /** The ground with a short mark each ``step`` m from ``m0`` to ``m1``. */
+  _ground(g, mx, W, gy, m0, m1, step, label) {
+    g.strokeStyle = alpha(UI.chalk, 0.34);
+    g.lineWidth = 1.5;
+    g.beginPath();
+    g.moveTo(4, gy + 0.75);
+    g.lineTo(W - 4, gy + 0.75);
+    g.stroke();
+    g.fillStyle = alpha(UI.chalk, 0.4);
+    g.font = MAP.font;
+    g.textBaseline = "top";
+    for (let m = Math.ceil(m0 / step) * step; m <= m1; m += step) {
+      if (m <= 0) continue;
+      const x = Math.round(mx(m)) + 0.5;
+      g.fillRect(x - 0.5, gy + 1.5, 1, 3);
+      if (label && m % (2 * step) === 0 && x < W - 30) g.fillText(String(m), x + 3, 3);
+    }
+  }
+
+  /** A fan: its lift as a column that fades with height, on a blue base. */
+  _fan(g, x0, x1, yTop, gy) {
+    const w = Math.max(5, x1 - x0);
+    const grad = g.createLinearGradient(0, gy, 0, yTop);
+    grad.addColorStop(0, alpha(UI.lift, 0.62));
+    grad.addColorStop(1, alpha(UI.lift, 0.06));
+    g.fillStyle = grad;
+    g.fillRect(x0, yTop, w, gy - yTop);
+    g.fillStyle = UI.lift;
+    g.fillRect(x0, gy - 2.5, w, 3);
+  }
+
+  /** Boop: a gold dot with an ink edge. */
+  _dot(g, x, y) {
+    g.fillStyle = UI.ink;
+    g.beginPath();
+    g.arc(x, y, MAP.dot + 1.6, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = UI.gold;
+    g.beginPath();
+    g.arc(x, y, MAP.dot, 0, Math.PI * 2);
+    g.fill();
+  }
+
+  _line(g, pts, mx, my) {
+    g.beginPath();
+    pts.forEach(([x, y], i) => (i === 0 ? g.moveTo(mx(x), my(y)) : g.lineTo(mx(x), my(y))));
+    g.stroke();
+  }
+
   /** ``met``: a short stage's goals met in this run (its goals are marked), or null (a long course). */
   _drawViaductMap(row, bx, by, broken, met = null) {
     const g = this.ctx;
-    const W = this.canvas.width;
-    const H = this.canvas.height;
+    const [W, H] = this._fit();
     const maxX = Number(row.size?.[0] || 165);
     const maxY = Number(row.size?.[1] || 26);
-    const mx = (x) => 6 + (Math.max(0, Math.min(maxX, x)) / maxX) * (W - 12);
-    const my = (y) => H - 4 - (Math.max(0, Math.min(maxY, y)) / maxY) * (H - 8);
+    const gy = H - MAP.groundUp;
+    const mx = (x) => MAP.padX + (Math.max(0, Math.min(maxX, x)) / maxX) * (W - 2 * MAP.padX);
+    const my = (y) => gy - (Math.max(0, Math.min(maxY, y)) / maxY) * (gy - MAP.topDown);
 
-    g.clearRect(0, 0, W, H);
-    // Ground line
-    g.strokeStyle = "rgba(24,34,52,0.22)";
-    g.lineWidth = 1;
-    g.beginPath();
-    g.moveTo(4, H - 3.5);
-    g.lineTo(W - 4, H - 3.5);
-    g.stroke();
-
-    // Updraft fan column
     for (const o of row.objects || []) {
       if (o.kind !== "fan") continue;
-      const x0 = mx(o.x - (o.radius || 4.5));
-      const x1 = mx(o.x + (o.radius || 4.5));
-      const yTop = my(o.height || 20);
-      g.fillStyle = "rgba(14,165,233,0.24)";
-      g.fillRect(x0, yTop, Math.max(4, x1 - x0), my(0) - yTop);
+      const r = o.radius || 4.5;
+      this._fan(g, mx(o.x - r), mx(o.x + r), my(o.height || 20), gy);
     }
+    this._ground(g, mx, W, gy, 0, maxX, 25, false);
+    // The launcher: a chalk post at the start
+    g.fillStyle = alpha(UI.chalk, 0.8);
+    g.fillRect(mx(0) - 1.5, gy - 7, 3, 7);
 
-    // Pieces (pier, bricks, cap, backstop)
+    // The pieces: the wall to break in brick red, a pad in orange, the rest (the pier, the cap, the backstop) quiet
+    let goal = null;
+    g.lineCap = "round";
     for (const pc of row.pieces || []) {
-      if (pc.kind === "barrier" && broken.includes(pc.key)) continue;
+      const isWall = pc.kind === "barrier";
+      if (isWall && broken.includes(pc.key)) continue;
       const px = Number(pc.pos[0]);
       const py = Number(pc.pos[1]);
       const L = Number(pc.length) || 1;
       const a = Number(pc.angle) || 0;
       const dx = 0.5 * L * Math.cos(a);
       const dy = 0.5 * L * Math.sin(a);
-      g.strokeStyle = pc.kind === "barrier" ? "#d9431f" : "#475569";
-      g.lineWidth = pc.kind === "barrier" ? 3 : 2;
+      g.strokeStyle = isWall ? UI.brick : pc.kind === "pad" ? UI.bounce : alpha(UI.mute, 0.75);
+      g.lineWidth = isWall ? 5 : 3.2;
       g.beginPath();
       g.moveTo(mx(px - dx), my(py - dy));
       g.lineTo(mx(px + dx), my(py + dy));
       g.stroke();
-      // A short stage's goal: a ring at its middle in its colour (filled when met in this run)
+      // A short stage's goal: a ring at its middle in its colour (full when met in this run)
       if (met && Number(pc.params?.need_n) > 0) {
-        const col = pc.kind === "barrier" ? "#d9431f" : "#d97706";
+        const col = isWall ? UI.goalWall : UI.goalMark;
         g.strokeStyle = col;
-        g.lineWidth = pc.kind === "barrier" ? 3 : 3.2;
+        g.lineWidth = 4;
         g.beginPath();
         g.moveTo(mx(px - dx), my(py - dy));
         g.lineTo(mx(px + dx), my(py + dy));
         g.stroke();
-        g.lineWidth = 1.8;
+        g.fillStyle = met.includes(pc.key) ? col : UI.inkDeep;
+        g.lineWidth = 2;
         g.beginPath();
         g.arc(mx(px), my(py), 5, 0, Math.PI * 2);
+        g.fill();
         g.stroke();
-        if (met.includes(pc.key)) {
-          g.fillStyle = col;
-          g.fill();
-        }
+      } else if (!met && isWall) {
+        const top = Math.max(py - dy, py + dy);
+        if (!goal || top > goal[1]) goal = [px, top];
       }
     }
-
-    // Previous run ghost arc
-    if (this.ghostTrail.length >= 2) {
-      g.strokeStyle = this.ghostTone === "clear" ? "rgba(22,163,74,0.45)" : this.ghostTone === "hurt" ? "rgba(220,38,38,0.4)" : "rgba(100,116,139,0.45)";
-      g.lineWidth = 1.4;
-      g.beginPath();
-      this.ghostTrail.forEach(([x, y], i) => (i === 0 ? g.moveTo(mx(x), my(y)) : g.lineTo(mx(x), my(y))));
-      g.stroke();
-    }
-
-    // Live trail
-    if (this.trail.length >= 2) {
-      g.strokeStyle = "#1d4ed8";
+    g.lineCap = "butt";
+    // The goal's mark over the wall: a chalk ring with the goal's red in it
+    if (goal) {
+      const x = mx(goal[0]);
+      const y = Math.max(MAP.topDown + 5.5, my(goal[1]) - 9);
+      g.strokeStyle = UI.chalk;
       g.lineWidth = 1.8;
       g.beginPath();
-      this.trail.forEach(([x, y], i) => (i === 0 ? g.moveTo(mx(x), my(y)) : g.lineTo(mx(x), my(y))));
+      g.arc(x, y, 4.8, 0, Math.PI * 2);
       g.stroke();
+      g.fillStyle = UI.hurt;
+      g.beginPath();
+      g.arc(x, y, 2.3, 0, Math.PI * 2);
+      g.fill();
     }
 
-    // Boop live dot
-    g.fillStyle = "#ec4899";
-    g.beginPath();
-    g.arc(mx(bx), my(by), 3.2, 0, Math.PI * 2);
-    g.fill();
+    // His last flight: a dashed line in its result's colour
+    if (this.ghostTrail.length >= 2) {
+      g.strokeStyle = this.ghostTone === "clear" ? alpha(UI.go, 0.9) : this.ghostTone === "hurt" ? alpha(UI.hurt, 0.9) : alpha(UI.mute, 0.7);
+      g.lineWidth = 1.5;
+      g.setLineDash([3, 3]);
+      this._line(g, this.ghostTrail, mx, my);
+      g.setLineDash([]);
+    }
+    // This flight
+    if (this.trail.length >= 2) {
+      g.strokeStyle = UI.chalk;
+      g.lineWidth = 2;
+      g.lineJoin = "round";
+      this._line(g, this.trail, mx, my);
+    }
+    this._dot(g, mx(bx), my(by));
   }
 
-  _drawFieldScanner(row, bx, by, phase) {
+  _drawFieldScanner(row, bx, by, phase, bestM = 0) {
     const g = this.ctx;
-    const W = this.canvas.width;
-    const H = this.canvas.height;
+    const [W, H] = this._fit();
     const spanX = 180;
     const xLeft = Math.max(-10, bx - 22);
     const maxY = 28;
-    const mx = (x) => 4 + ((x - xLeft) / spanX) * (W - 8);
-    const my = (y) => H - 4 - (Math.max(0, Math.min(maxY, y)) / maxY) * (H - 8);
-
-    g.clearRect(0, 0, W, H);
-    g.strokeStyle = "rgba(24,34,52,0.22)";
-    g.lineWidth = 1;
-    g.beginPath();
-    g.moveTo(4, H - 3.5);
-    g.lineTo(W - 4, H - 3.5);
-    g.stroke();
+    const gy = H - MAP.groundUp;
+    const mx = (x) => MAP.padX + ((x - xLeft) / spanX) * (W - 2 * MAP.padX);
+    const my = (y) => gy - (Math.max(0, Math.min(maxY, y)) / maxY) * (gy - MAP.topDown);
+    const wOf = (m) => (m / spanX) * (W - 2 * MAP.padX);
 
     const startX = Number(row.field_start_x_m || 40);
     const secLen = Number(row.field_section_m || 120);
     const tpls = row.field_templates || [];
+    const marks = [];
     if (tpls.length > 0) {
       const s0 = Math.max(0, Math.floor((xLeft - startX) / secLen));
       const s1 = Math.ceil((xLeft + spanX - startX) / secLen);
@@ -316,29 +395,50 @@ export class FlightTopBar {
           const ox = baseX + Number(o.x || 0);
           if (o.kind === "fan") {
             const r = Number(o.radius || 5.5);
-            const x0 = mx(ox - r);
-            const x1 = mx(ox + r);
-            g.fillStyle = "rgba(14,165,233,0.28)";
-            g.fillRect(x0, my(o.height || 26), Math.max(4, x1 - x0), my(0) - my(o.height || 26));
+            this._fan(g, mx(ox - r), mx(ox + r), my(o.height || 26), gy);
           } else if (o.kind === "bouncer") {
             const hx = Number(o.half_x || 3.5);
-            g.fillStyle = "#14b8a6";
-            g.fillRect(mx(ox - hx), H - 7, Math.max(4, mx(ox + hx) - mx(ox - hx)), 4);
+            marks.push([UI.skip, mx(ox - hx), Math.max(5, wOf(2 * hx)), 0]);
           }
         }
         for (const pc of tpl.pieces || []) {
           const px = baseX + Number(pc.pos[0]);
           const L = Number(pc.length) || 4;
-          g.fillStyle = pc.kind === "pad" ? "#f97316" : "#9a6a3e";
-          g.fillRect(mx(px - 0.5 * L), H - 7, Math.max(3, (L / spanX) * (W - 8)), 4);
+          marks.push([UI.bounce, mx(px - 0.5 * L), Math.max(4, wOf(L)), pc.kind === "pad" ? 0 : 1]);
         }
       }
     }
-
-    // Boop dot
-    g.fillStyle = phase === "flight" ? "#ec4899" : "#1d4ed8";
-    g.beginPath();
-    g.arc(mx(bx), my(by), 3.4, 0, Math.PI * 2);
-    g.fill();
+    this._ground(g, mx, W, gy, xLeft, xLeft + spanX, 50, true);
+    for (const [col, x, w, ramp] of marks) {
+      g.fillStyle = col;
+      if (ramp) {
+        // A kicker: a small ramp
+        g.beginPath();
+        g.moveTo(x, gy);
+        g.lineTo(x + w, gy);
+        g.lineTo(x + w, gy - 6);
+        g.closePath();
+        g.fill();
+      } else g.fillRect(x, gy - 3.5, w, 4);
+    }
+    // His best distance: a gold flag
+    const best = Number(bestM) || 0;
+    if (best > 5 && best > xLeft + 2 && best < xLeft + spanX) {
+      const x = Math.round(mx(best)) + 0.5;
+      g.strokeStyle = UI.gold;
+      g.lineWidth = 1.5;
+      g.beginPath();
+      g.moveTo(x, gy);
+      g.lineTo(x, MAP.topDown + 1);
+      g.stroke();
+      g.fillStyle = UI.gold;
+      g.beginPath();
+      g.moveTo(x, MAP.topDown + 1);
+      g.lineTo(x + 7, MAP.topDown + 4);
+      g.lineTo(x, MAP.topDown + 7);
+      g.closePath();
+      g.fill();
+    }
+    this._dot(g, mx(bx), my(by));
   }
 }
