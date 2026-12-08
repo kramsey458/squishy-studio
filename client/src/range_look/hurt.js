@@ -27,6 +27,8 @@
 
 import * as THREE from "../../vendor/three/three.module.min.js";
 import { BOOP_FAMILY, supportUnder } from "./boop.js";
+import { MARKS } from "./palette.js";
+import { BOOP_MARK } from "../range_logic.js";
 
 /** RANGE event kinds (server/range_world.py RANGE_EV_*). */
 export const HURT_EV = Object.freeze({ START: 1, END: 2, GAVE: 6, LOAD: 7, LAUNCHED: 8, WHERE: 9 });
@@ -42,6 +44,56 @@ export const HURT = Object.freeze({
   cardLastS: 14, // a limp Boop can fly far on a long course: the card never waits longer
   restMps: 0.35,
 });
+
+/**
+ * A hurt Boop at rest is easy to find (playtest of 2026-12-08: he lay at 20 to 25 px, red or orange
+ * on orange boards, among splats of his own colour). The camera does not zoom, so the picture does
+ * the work, with one light and one dark thing, as the gauge does:
+ * - ``rim``: a pale line of light along his outline (boop.js: ``uHurtRim``);
+ * - a soft dark patch on the boards under him (``patchM`` long, ``patchA`` strong) and a deep pool;
+ * - the ring of the planning view (BOOP_MARK, chalk on ink), when he is small in the frame: it
+ *   closes on him one time from ``ringIn`` times its size and stays. ``viewM``: the play view's
+ *   width; the ring comes in from ``fromZoom`` to ``fullZoom`` times that width;
+ * - a still spotlight (post.js ``spot``), as the iris of an old film: the picture round him goes
+ *   down by ``spot``, and his place stays and gets a little light. The lit place ends at the ring
+ *   (``spotRing`` times its radius) and is never smaller than ``spotM`` (m). The squint check of
+ *   round r1 put a flag and the red pieces before him: a thin ring is nothing to a squinted eye,
+ *   a lit place with a clear edge is.
+ * All of it comes when he is slower than ``slowMps`` for ``afterS``, in ``inS``, and goes when he
+ * moves or a new run starts. (A torn Boop that still stands sways: he is slow, not at rest.)
+ */
+export const HURT_FIND = Object.freeze({ afterS: 0.3, slowMps: 0.9, inS: 0.55, rim: 1.25, patchM: 1.7, patchA: 0.55, viewM: 10, fromZoom: 1.1, fullZoom: 1.45, ringA: 0.95, ringIn: 1.5, spot: 0.4, spotM: 0.42, spotRing: 1.08 });
+
+/** The find ring at view zoom ``zoom`` and at ``k`` (0 to 1) of its way in: {alpha, scale}. */
+/**
+ * The lit place's radius, as a share of the picture's height. ``frame``: the view's frame
+ * ({w, h} in m). The place ends just outside the ring (which has one size on the screen).
+ */
+export function spotRadius(frame) {
+  const F = HURT_FIND;
+  const w = Number(frame?.w) || F.viewM;
+  const h = Number(frame?.h) || (w * 9) / 16;
+  return (F.spotRing * Math.max(F.spotM, BOOP_MARK.rM * (w / F.viewM))) / h;
+}
+
+/**
+ * The spotlight's strength. ``x``, ``y``: his place in the picture (-1 to 1 each way); ``k``: how
+ * far the rest read is in (0 to 1). When the player pans away from him, the picture gets its full
+ * light again: a dark picture with no lit place in it tells nothing.
+ */
+export function spotStrength(x, y, k) {
+  const out = Math.max(Math.abs(Number(x) || 0), Math.abs(Number(y) || 0));
+  return HURT_FIND.spot * Math.max(0, Math.min(1, k)) * Math.max(0, Math.min(1, (1.05 - out) / 0.2));
+}
+
+export function findRingAt(zoom, k) {
+  const F = HURT_FIND;
+  const z = Math.max(1, Number(zoom) || 1);
+  const far = Math.max(0, Math.min(1, (z - F.fromZoom) / (F.fullZoom - F.fromZoom)));
+  const kk = Math.max(0, Math.min(1, Number(k) || 0));
+  const e = 1 - (1 - kk) ** 3;
+  return { alpha: F.ringA * far * e, scale: z * (1 + F.ringIn * (1 - e)) };
+}
 
 // The raw end of a torn limb is never wider than the limb (m). The sim gives the radius of the seam
 // ring, and that ring is wide while the limb stretches: the end cap was then as large as the limb
@@ -247,6 +299,20 @@ export function cardMayShow(sinceS, restS, speedMps = 0) {
 // The drawn parts
 // ---------------------------------------------------------------------------
 
+/** A soft round spot (white, clear at its edge). */
+function softTexture() {
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const g = c.getContext("2d");
+  const q = g.createRadialGradient(64, 64, 6, 64, 64, 64);
+  q.addColorStop(0, "rgba(255,255,255,1)");
+  q.addColorStop(0.55, "rgba(255,255,255,0.62)");
+  q.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = q;
+  g.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+}
+
 function splatTexture() {
   const c = document.createElement("canvas");
   c.width = c.height = 256;
@@ -370,6 +436,32 @@ export class HurtLook {
     this.pool.renderOrder = 3;
     this.group.add(this.pool);
     this.drips = []; // {vert | stump, t0, next}
+    // A hurt Boop at rest: the dark under him and the ring that finds him (HURT_FIND)
+    this.patch = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshBasicMaterial({ map: softTexture(), color: MARKS.ink, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 })
+    );
+    this.patch.rotation.x = -Math.PI / 2;
+    this.patch.visible = false;
+    this.patch.renderOrder = 2;
+    this.group.add(this.patch);
+    const B = BOOP_MARK;
+    const ring = (r0, r1, col, alpha, order) => {
+      const m = new THREE.Mesh(
+        new THREE.RingGeometry(r0, r1, 48),
+        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0, depthWrite: false, depthTest: false, toneMapped: false, side: THREE.DoubleSide })
+      );
+      m.renderOrder = order;
+      m.frustumCulled = false;
+      m.userData.alpha = alpha;
+      return m;
+    };
+    this.findRing = new THREE.Group();
+    this.findRing.add(ring(B.rM - 0.5 * B.lineM - B.rimM, B.rM + 0.5 * B.lineM + B.rimM, MARKS.ink, 0.85, 6), ring(B.rM - 0.5 * B.lineM, B.rM + 0.5 * B.lineM, MARKS.chalk, 1, 7));
+    this.findRing.visible = false;
+    this.group.add(this.findRing);
+    this.findK = 0; // 0 to 1: how far the rest read is in
+    this._slowS = 0; // he is slower than HURT_FIND.slowMps for this long (s)
     // The inside of him: the stump, the limb's torn end, the strands
     this.innerMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.28, clearcoat: 0.8, clearcoatRoughness: 0.15 });
     this.limbMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.4, clearcoat: 0.35, clearcoatRoughness: 0.4, side: THREE.DoubleSide });
@@ -654,7 +746,8 @@ export class HurtLook {
       if (!p) return;
       const y = this._support(p[0], p[1] + 0.05);
       if (p[1] - y > 0.3) return; // he hangs over a gap: no pool
-      m.material.color.copy(this.inner).lerp(this.skin, 0.5);
+      // Deep and wet: a pool of his own light colour was lost on warm boards
+      m.material.color.copy(this.inner).lerp(this.skin, 0.3).multiplyScalar(0.55);
       m.material.envMapIntensity = this.globMat.envMapIntensity;
       m.rotation.set(-Math.PI / 2, 0, Math.random() * Math.PI * 2);
       m.position.set(p[0], y + 0.009, Math.max(-0.45, Math.min(0.45, p[2])));
@@ -1098,6 +1191,45 @@ export class HurtLook {
       this.restS = sp < HURT.restMps ? this.restS + step : 0;
       if (this._waiting && cardMayShow(this.t - this.hurtT, this.restS, sp)) this._card(false);
     }
+    this._stepFind(step);
+  }
+
+  /** A hurt Boop at rest: the rim, the dark under him and the ring (HURT_FIND). */
+  _stepFind(step) {
+    const F = HURT_FIND;
+    const com = this._com;
+    this._slowS = this.hurtT >= 0 && Math.hypot(this._vel[0], this._vel[1]) < F.slowMps ? this._slowS + step : 0;
+    const on = this._slowS >= F.afterS && Boolean(com);
+    this.findK = on ? Math.min(1, this.findK + step / F.inS) : Math.max(0, this.findK - step / 0.15);
+    const k = this.findK;
+    const U = this.look.boop.U;
+    if (U.uHurtRim) U.uHurtRim.value = F.rim * k * k;
+    const show = k > 0.005 && Boolean(com);
+    this.patch.visible = show;
+    this.findRing.visible = show;
+    const post = this.look.post;
+    if (!show) {
+      post.spot(0.5, 0.5, 0.06, 0);
+      return;
+    }
+    // The spotlight: his place in the picture (the page's camera)
+    const cam = this.studio.camera;
+    if (cam) {
+      _v.set(com[0], com[1], 0);
+      this.view.group.localToWorld(_v);
+      _v.project(cam);
+      post.spot(0.5 + 0.5 * _v.x, 0.5 + 0.5 * _v.y, spotRadius(this.view.frame), spotStrength(_v.x, _v.y, k));
+    }
+    const y = this._support(com[0], com[1] + 0.05);
+    this.patch.visible = com[1] - y < 0.7; // over a gap: no ground to darken
+    this.patch.position.set(com[0], y + 0.007, 0);
+    this.patch.scale.set(F.patchM, 1.5, 1);
+    this.patch.material.opacity = F.patchA * k;
+    const r = findRingAt((this.view.frame?.w || F.viewM) / F.viewM, k);
+    this.findRing.visible = r.alpha > 0.01;
+    this.findRing.position.set(com[0], com[1], 0.34);
+    this.findRing.scale.set(r.scale, r.scale, 1);
+    for (const m of this.findRing.children) m.material.opacity = m.userData.alpha * r.alpha;
   }
 
   _support(x, y) {
@@ -1336,6 +1468,12 @@ export class HurtLook {
     this._holdAt = -1;
     this._holdTear = null;
     this.heldAt = -1;
+    this.findK = 0;
+    this._slowS = 0;
+    this.look.post?.spot(0.5, 0.5, 0.06, 0);
+    this.patch.visible = false;
+    this.findRing.visible = false;
+    if (this.look.boop.U.uHurtRim) this.look.boop.U.uHurtRim.value = 0;
     this._face = null;
     this._faceNow = null;
     if (this.look.boop.U.uHurtFlash) this.look.boop.U.uHurtFlash.value = 0;
@@ -1379,6 +1517,8 @@ export class HurtLook {
       face: this._faceNow ? this._faceNow.state : null,
       waiting: Boolean(this._waiting),
       rest: this.restS,
+      find: this.findK,
+      ring: this.findRing.visible ? this.findRing.children[1].material.opacity : 0,
       heldAt: this.heldAt,
       free: Number.isFinite(this._freeT) ? this.t - this._freeT : -1,
     };
