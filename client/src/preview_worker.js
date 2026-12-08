@@ -262,7 +262,8 @@ const ADAPT_TIERS = [
   { hz: 30, maxSubsteps: 2 }, // Tier 2: slow CPU / heavy throttle
 ];
 
-let tickTimer = null;
+let tickTimer = null; // a setTimeout id, or YIELD while a yield to the event loop is on its way
+const YIELD = "yield";
 let nextDeadline = 0;
 let lastTickStartMs = 0;
 let pageHidden = false;
@@ -329,17 +330,36 @@ function resetPerfWindow(now) {
   perf.simTimeStart = session ? Number(session.sim_time) : 0;
 }
 
+// A tick that is due or late runs after a yield to the event loop (the page's messages that wait
+// run first), not after a timer: a nested timer waits at least 4 ms, and that held each late tick
+// 4 ms or more (a long flight on a Windows PC: 51 to 53 ticks a second with the timer, 55 with the yield).
+const yieldChannel = new MessageChannel();
+yieldChannel.port1.onmessage = () => {
+  if (tickTimer !== YIELD) return;
+  tickTimer = null;
+  tickOnce();
+};
+
+function scheduleTick(delayMs) {
+  if (delayMs >= 1) {
+    tickTimer = setTimeout(tickOnce, delayMs);
+  } else {
+    tickTimer = YIELD;
+    yieldChannel.port2.postMessage(0);
+  }
+}
+
 function startTicking() {
   if (tickTimer !== null || pageHidden) return;
   const now = performance.now();
   nextDeadline = now;
   lastTickStartMs = 0;
   resetPerfWindow(now);
-  tickTimer = setTimeout(tickOnce, 0);
+  scheduleTick(0);
 }
 
 function stopTicking() {
-  if (tickTimer !== null) clearTimeout(tickTimer);
+  if (tickTimer !== null && tickTimer !== YIELD) clearTimeout(tickTimer);
   tickTimer = null;
   lastTickStartMs = 0;
 }
@@ -422,10 +442,7 @@ function tickOnce() {
   // Allow up to 2 ticks of smooth catch-up after an occasional launch/impact spike so the
   // Range holds a steady 60.0 ticks/s instead of permanently slipping behind wall time.
   if (t1 - nextDeadline > nextPeriod * 2) nextDeadline = t1;
-  // Yield at least 1 ms when overrunning so incoming touch INPUT messages are processed promptly.
-  const rem = nextDeadline - performance.now();
-  const delay = rem <= 0 ? (t1 - t0 > nextPeriod ? 1 : 0) : rem;
-  tickTimer = setTimeout(tickOnce, delay);
+  scheduleTick(nextDeadline - performance.now());
 }
 
 // ---------------------------------------------------------------------------
