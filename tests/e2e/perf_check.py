@@ -11,7 +11,8 @@ a software renderer makes the run not valid. Then:
   1. a cold load (a new profile): the time to the first drawn frame, the downloads by kind;
   2. the Room at rest, a throw in the Room;
   3. the Range: the time to open it, at rest, a cannon pull on stage 1, the flight with the door's
-     break, the card, the replay (V), the Shop open (a save with the cannon goes in first);
+     break, the card, the replay (V), the Shop open (a save with the cannon goes in first), then a
+     long flight on the Open Field (the cannon, 0.95 of the pull, 30 degrees);
   4. a warm load (the same profile again) and a rest.
 
 For each window: frame intervals (p50, p95, p99, max, over 33 ms), Boop's drawn motion (a "stall" is
@@ -69,9 +70,13 @@ GATES = {
     "over33": 3,  # frames over 33 ms in each window
     "stall_pct": 10.0,  # Boop's drawn motion: held frames while he moves (throw, flight, replay)
     "realtime": 0.95,  # the worker's sim time over wall time, mean, at rest
+    "flight_realtime": 0.95,  # the same in a flight, mean over the flight's 1 s reports
+    "flight_realtime_min": 0.80,  # the same in the flight's slowest 1 s (the launch's ring-out)
     "freeze_ms": 1000.0,  # the longest frame in each window (the Range's first open held the page 2.9 s)
 }
-MOTION_WINDOWS = ("room_throw", "st1_flight", "replay")
+MOTION_WINDOWS = ("room_throw", "st1_flight", "field_flight", "replay")
+# The sim must keep up in a flight too: a tick slower than 16.7 ms shows as slow motion
+FLIGHT_WINDOWS = ("st1_flight", "field_flight")
 REST_WINDOWS = ("room_rest", "range_rest", "warm_rest")
 # A change of scene: its longest frame judges it (freeze_ms), not its count of frames over 33 ms
 CHANGE_WINDOWS = ("range_open",)
@@ -287,7 +292,7 @@ class Page:
         return self.pg.evaluate(js, arg) if arg is not None else self.pg.evaluate(js)
 
     def st(self) -> dict[str, Any]:
-        return self.ev("() => { const s = window.__squishyRange.getState(); return { on: s.on, phase: s.phase, level: s.level, breaks: s.breaks }; }")
+        return self.ev("() => { const s = window.__squishyRange.getState(); return { on: s.on, phase: s.phase, level: s.level, course: s.course, breaks: s.breaks }; }")
 
     def load(self, url: str) -> dict[str, Any]:
         t0 = time.monotonic()
@@ -389,18 +394,8 @@ def scenarios(P: Page, res: dict[str, Any], room_only: bool) -> None:
         P.wait_state(lambda s: s["phase"] == "room", 10)
         pg.keyboard.press("Escape")
         time.sleep(1.5)
-    sp = P.ev("() => window.__squishyRange.screenPoints()")
-    x0, y0 = float(sp["boop"]["x"]), float(sp["boop"]["y"])
-    L = 0.95 * float(sp.get("dragPx") or sp.get("fullPx") or 300)
-    a = math.radians(12)
-    ex, ey = x0 - math.cos(a) * L, y0 + math.sin(a) * L
     P.start(True)
-    pg.mouse.move(x0, y0)
-    pg.mouse.down()
-    for k in range(1, 19):
-        pg.mouse.move(x0 + (ex - x0) * k / 18, y0 + (ey - y0) * k / 18)
-        time.sleep(0.016)
-    time.sleep(2.0)
+    pull(P, 0.95, 12.0)
     res["st1_pull"] = P.stop("st1_pull")
     pg.mouse.up()
     res["st1_flight"] = P.record("st1_flight", 20.0, track=True, until=lambda s: s["phase"] == "tally")
@@ -422,6 +417,43 @@ def scenarios(P: Page, res: dict[str, Any], room_only: bool) -> None:
         pg.keyboard.press("Escape")
     except Exception as e:  # noqa: BLE001
         res["shop_open"] = {"error": str(e)[:200]}
+    # A long flight: the Open Field with the cannon (the launch's ring-out, the lane's side wall, the
+    # landing and the roll)
+    try:
+        time.sleep(0.5)
+        if P.st()["phase"] != "room":
+            pg.keyboard.press("KeyR")
+            P.wait_state(lambda s: s["phase"] == "room", 10)
+        pg.click("#btn-range-field", timeout=5000)
+        P.wait_state(lambda s: s["course"] == "field" and s["phase"] == "room", 15)
+        time.sleep(1.5)
+        if P.show("#btn-range-cannon"):
+            pg.click("#btn-range-cannon")
+            P.wait_state(lambda s: s["phase"] == "room", 10)
+            pg.keyboard.press("Escape")
+            time.sleep(1.5)
+        pull(P, 0.95, 30.0, hold_s=0.5)
+        pg.mouse.up()
+        res["field_flight"] = P.record("field_flight", 25.0, track=True, until=lambda s: s["phase"] == "tally")
+    except Exception as e:  # noqa: BLE001
+        res["field_flight"] = {"error": str(e)[:200]}
+
+
+def pull(P: Page, frac: float, deg: float, hold_s: float = 2.0) -> None:
+    """Press on Boop in the launcher and drag back to ``frac`` of the full pull at ``deg`` above the
+    ground (the mouse stays down: the caller lets go)."""
+    pg = P.pg
+    sp = P.ev("() => window.__squishyRange.screenPoints()")
+    x0, y0 = float(sp["boop"]["x"]), float(sp["boop"]["y"])
+    L = frac * float(sp.get("dragPx") or sp.get("fullPx") or 300)
+    a = math.radians(deg)
+    ex, ey = x0 - math.cos(a) * L, y0 + math.sin(a) * L
+    pg.mouse.move(x0, y0)
+    pg.mouse.down()
+    for k in range(1, 19):
+        pg.mouse.move(x0 + (ex - x0) * k / 18, y0 + (ey - y0) * k / 18)
+        time.sleep(0.016)
+    time.sleep(hold_s)
 
 
 def judge(res: dict[str, Any], strict: bool) -> list[str]:
@@ -451,17 +483,23 @@ def judge(res: dict[str, Any], strict: bool) -> list[str]:
         wk = w.get("worker")
         if name in REST_WINDOWS and wk and wk["realtime"] < GATES["realtime"]:
             fails.append(f"{name}: the sim ran at {wk['realtime']} of real time (gate {GATES['realtime']})")
+        if name in FLIGHT_WINDOWS and wk:
+            if wk["realtime"] < GATES["flight_realtime"]:
+                fails.append(f"{name}: the sim ran at {wk['realtime']} of real time (gate {GATES['flight_realtime']})")
+            if wk["realtime_min"] < GATES["flight_realtime_min"]:
+                fails.append(f"{name}: the sim ran at {wk['realtime_min']} of real time in its slowest second (gate {GATES['flight_realtime_min']})")
     return fails
 
 
 def table(res: dict[str, Any]) -> str:
-    rows = ["window        fps    p50   p95   p99    max  >33  stall%  ticks/s  realtime  long tasks"]
+    rows = ["window        fps    p50   p95   p99    max  >33  stall%  ticks/s  realtime  rt min  long tasks"]
     for name, w in res.items():
         if not isinstance(w, dict) or "frames" not in w or not w["frames"].get("n"):
             continue
         f, m, wk = w["frames"], w.get("motion") or {}, w.get("worker") or {}
         rows.append(f"{name:12s} {f['fps']:5.1f} {f['p50']:5.1f} {f['p95']:5.1f} {f['p99']:5.1f} {f['max']:6.1f} {f['over33']:4d}  "
-                    f"{str(m.get('stall_pct', '-')):>6s}  {str(wk.get('ticks_per_s', '-')):>7s}  {str(wk.get('realtime', '-')):>8s}  {w['longtasks']:4d}")
+                    f"{str(m.get('stall_pct', '-')):>6s}  {str(wk.get('ticks_per_s', '-')):>7s}  {str(wk.get('realtime', '-')):>8s}  "
+                    f"{str(wk.get('realtime_min', '-')):>6s}  {w['longtasks']:4d}")
     return "\n".join(rows)
 
 
