@@ -175,7 +175,7 @@ void main() {
   // The mist in the valleys, then the one haze by the plate's depth
   float mist = (1.0 - smoothstep(0.0, uShape.x * 1.05, y)) * 0.42;
   c = mix(c, uLookHazeCol, mist);
-  c = mix(c, uLookHazeCol, lookHaze(vWp));
+  c = lookAir(c, vWp);
   gl_FragColor = uBake > 0.5 ? vec4(sqrt(max(c, vec3(0.0))), alpha) : vec4(c, alpha);
 }`;
 
@@ -325,6 +325,7 @@ export class LookFar {
       uLookHazeK: LOOK_U.uLookHazeK,
       uLookHazeMax: LOOK_U.uLookHazeMax,
       uLookHazeStart: LOOK_U.uLookHazeStart,
+      uLookQuiet: LOOK_U.uLookQuiet,
       uLookSunCol: LOOK_U.uLookSunCol,
       uLookSunDir: LOOK_U.uLookSunDir,
       uLookTime: LOOK_U.uLookTime,

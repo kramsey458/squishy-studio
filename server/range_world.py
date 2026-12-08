@@ -1809,6 +1809,8 @@ class RangeWorld:
                 "landmarks": [dict(x) for x in crow.get("landmarks", [])],
                 "ground_marks": [dict(x) for x in crow.get("ground_marks", [])],
             }
+            if crow.get("start_target"):
+                citem["start_target"] = [float(v) for v in crow["start_target"]]
             if crow.get("endless"):
                 citem["field_section_m"] = float(crow["field_section_m"])
                 citem["field_start_x_m"] = float(crow["field_start_x_m"])

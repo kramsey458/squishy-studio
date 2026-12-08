@@ -18,8 +18,8 @@ import * as THREE from "../vendor/three/three.module.min.js";
 
 const DEPTH = 1.0;
 const STREAK_POOL = 36;
-const BOARD_POOL = 9;
-const FIELD_POOL = 3; // renders [sec - 1, sec, sec + 1] around camera
+const BOARD_POOL = 13;
+const FIELD_POOL = 5; // renders [sec - 2 .. sec + 2] around camera (covers 400 m at any zoom)
 
 function makeCanvas(w, h) {
   const c = document.createElement("canvas");
@@ -128,8 +128,9 @@ function paintDistanceBoard(canvas, meters) {
 
 function makeArchGroup(width, height) {
   const g = new THREE.Group();
-  const brickMat = new THREE.MeshStandardMaterial({ color: 0xa45c49, roughness: 0.92, fog: true });
-  const trimMat = new THREE.MeshStandardMaterial({ color: 0xd9d2c5, roughness: 0.85, fog: true });
+  // Soft sunlit terracotta & limestone hues that harmonize with range_look atmospheric haze at z = -58 m
+  const brickMat = new THREE.MeshStandardMaterial({ color: 0xb98272, roughness: 0.94, fog: true });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0xdcd6cb, roughness: 0.88, fog: true });
   const pierW = width * 0.22;
   const gap = width * 0.56;
   // Twin piers + top spandrel beam + crown cornice (clear viaduct silhouette behind bricks)
@@ -146,7 +147,7 @@ function makeArchGroup(width, height) {
   // Warm limestone-and-terracotta stringcourse band (harmonizes with meadow palette)
   const stripe = new THREE.Mesh(
     new THREE.BoxGeometry(width + 1.5, 1.1, 3.6),
-    new THREE.MeshStandardMaterial({ color: 0xc95a3d, roughness: 0.8, fog: true })
+    new THREE.MeshStandardMaterial({ color: 0xc87b65, roughness: 0.86, fog: true })
   );
   stripe.position.set(0, height * 0.62, 0.1);
   // Arch soffit ring
@@ -358,7 +359,7 @@ export class RangeFlightView {
   // ---- Seamless lane continuation past LookWorld's 900 m deck on endless Open Field ----
   _buildEndlessLane() {
     const g = new THREE.Group();
-    const len = 320;
+    const len = 480;
     const laneTex = (() => {
       const c = makeCanvas(128, 8);
       const ctx = c.getContext("2d");
@@ -510,13 +511,13 @@ export class RangeFlightView {
         const h = Number(lm.height) || 18.0;
         const bg = new THREE.Group();
         const pole = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.12, 0.22, h, 8),
-          new THREE.MeshStandardMaterial({ color: 0xd6cfc2, roughness: 0.7, fog: false })
+          new THREE.CylinderGeometry(0.12, 0.22, h + 3.0, 8),
+          new THREE.MeshStandardMaterial({ color: 0xd6cfc2, roughness: 0.75 })
         );
-        pole.position.y = h * 0.5;
+        pole.position.y = h * 0.5 - 1.5;
         const flag = new THREE.Mesh(
           new THREE.BoxGeometry(3.4, 1.3, 0.18),
-          new THREE.MeshBasicMaterial({ color: 0x0ea5e9, fog: false })
+          new THREE.MeshBasicMaterial({ color: 0x0ea5e9 })
         );
         flag.position.set(1.7, h - 1.4, 0);
         bg.add(pole, flag);
@@ -621,13 +622,13 @@ export class RangeFlightView {
       const relX = camX - this.rigX;
       const secC = Math.max(0, Math.floor((relX - startX) / secLen));
       for (let i = 0; i < FIELD_POOL; i++) {
-        const want = secC + (i - 1);
+        const want = secC + (i - 2);
         if (this._fieldPoolSec[i] !== want) {
           this._fieldPoolSec[i] = want;
           this._populateFieldSlot(this._fieldPool[i], want);
         }
       }
-      if (camX > 650) {
+      if (camX > 500) {
         this.endlessLane.visible = true;
         this.endlessLane.position.set(Math.round(camX / 2) * 2, this.rigY + 0.001, 0);
       } else {
@@ -640,7 +641,8 @@ export class RangeFlightView {
     if (step > 0) {
       const maxX = lv.endless ? 1e9 : Number(lv.size?.[0] || 165);
       const relCam = camX - this.rigX;
-      const k0 = Math.max(1, Math.floor((relCam - 60) / step));
+      const halfSpan = Math.max(60, 0.6 * (this.view.frame?.w || 10));
+      const k0 = Math.max(1, Math.floor((relCam - halfSpan) / step));
       for (let i = 0; i < BOARD_POOL; i++) {
         const b = this.boards[i];
         const m = (k0 + i) * step;

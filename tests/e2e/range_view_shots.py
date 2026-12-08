@@ -11,7 +11,8 @@ default), enters the Range (stage 1) and takes these screenshots:
   - ``plan_home.png``: after Space ("Back to Boop").
 
 Checks: a real GPU (no software renderer), the pan moves the view and does not aim, the wheel makes
-the view wider, "Back to Boop" shows only while the view is away, and Space brings the view back.
+the view wider, "Back to Boop" shows only while the view is away, and Space brings the view back to
+Boop at the zoom the player chose.
 Exit code 0 when every check passes. For a real GPU with no window (the Mac lab), run it with the
 Playwright stand-in (tests/tools_mac/pwbridge) first on PYTHONPATH.
 """
@@ -130,17 +131,27 @@ def run(pw: Any, base: str, w: int, h: int, mat: int, out: Path) -> dict[str, An
         time.sleep(1.0)
         s2 = pg.evaluate("() => window.__squishyRange.getState()")
         f2 = s2["frame"]
-        chk["zoom_out"] = {"ok": f2["w"] > 1.3 * f1["w"] and s2["plan"]["away"],
-                           "w_before": f1.get("w"), "w_after": f2.get("w")}
+        # Away from Boop's view, unless the view now holds the whole stage across (its ends and
+        # PLAN.edgeM past them): then the planning view's limits put it on Boop's view at that width
+        # (range_logic PlanView.limits). Stage 1 opens at its start zoom, 1.27: three notches out
+        # make it 22 m wide, and the stage with its edges is 15.4 m.
+        box = (s2.get("frames") or {}).get("box") or {}
+        fits = bool(box) and f2["w"] >= float(box["x1"]) - float(box["x0"]) + 2 * 0.5
+        chk["zoom_out"] = {"ok": f2["w"] > 1.3 * f1["w"] and (bool(s2["plan"]["away"]) or fits),
+                           "w_before": f1.get("w"), "w_after": f2.get("w"), "away": s2["plan"]["away"], "stage_fits": fits}
         shot("plan_zoomed_out")
 
         # Space: back to Boop
         pg.keyboard.press("Space")
         time.sleep(1.2)
         s3 = pg.evaluate("() => window.__squishyRange.getState()")
+        # The play view again, at the zoom he chose (the wheel's width stays: it is his own hand)
+        hm = s3.get("home") or {}
         chk["home"] = {"ok": not s3["plan"]["away"] and not home_shown(pg) and s3["phase"] == "room"
-                       and abs(s3["frame"]["w"] - s0["frame"]["w"]) < 0.05 and abs(s3["frame"]["cx"] - s0["frame"]["cx"]) < 0.05,
-                       "away": s3["plan"]["away"], "frame": s3["frame"]}
+                       and abs(s3["frame"]["w"] - f2["w"]) < 0.05 and abs(s3["frame"]["w"] - float(hm.get("w", -1))) < 0.05
+                       and abs(s3["frame"]["cx"] - float(hm.get("cx", -1e9))) < 0.05
+                       and abs(s3["frame"]["cy"] - float(hm.get("cy", -1e9))) < 0.05,
+                       "away": s3["plan"]["away"], "frame": s3["frame"], "home": hm}
         shot("plan_home")
     except Exception as exc:  # a step that never came is a failure with its reason
         res["why"] = f"{type(exc).__name__}: {exc}"

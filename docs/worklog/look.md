@@ -483,6 +483,109 @@ All on the Mac lab (Apple M6), the look against `main` at 9448560 by the same jo
   would close the hole. The proof is not this job's file, so it is not changed.
 - `python scripts/prepush_scan.py --all`: clean.
 
+## Third pass: what a player sees first (rounds 15 to 19)
+
+The order: only things that a player notices in the first minute. The camera's width and motion
+stay as they are. All pictures are from the Apple M6 (Metal) at 1920x1080, through the play room.
+
+### The eye finds Boop first
+
+In the 10 m view Boop is about 75 px tall. He was lost against the grass. Art makes him read:
+
+- **Boop** takes 1.22 times the sun that other things take (`KEY` in `boop.js`). His sky rim is
+  stronger. A second, warm rim lies on the sun's side. His mesh does not change.
+- **A soft contact shade** lies under him (`BoopShade` in `boop.js`). It is darkest at the contact
+  and is gone 2.6 m over the ground. It lies on the highest plank, pad or floor under him and never
+  on a thing over him (`supportUnder`, tested in `tests/e2e/test_range_look_shade.mjs`).
+- **The band behind the lane** is darker, cooler and has less colour: the land, the blades and the
+  bushes from 5 m to 22 m behind the lane, and one more step in the first 10 m (`lookNear` and
+  `lookNear2` in `world.js`). In the launcher view this ground lies right behind his outline.
+- **The far world** gives up 30 % of its colour between 3 m and 60 m behind the lane, and the sky
+  too (`uLookQuiet` in `materials.js`). Boop and the pieces on the lane keep all of theirs.
+- **A shadow on the ground keeps a half tone** (`FILL_GLSL` in `world.js`). A tower's shadow was a
+  near-black hole in the dark band and took the eye (round 17, stage 6).
+
+### The squint check
+
+`tests/tools_mac/squint.py` makes a small copy of a picture (240 px wide) and blurs it. It then
+measures how much each place differs from the places round it, in value and in colour. The four
+strongest places are where the eye lands. The picture job writes where Boop, each goal's board and
+the goal's sign are, so the tool names each place. It measures contrast, not meaning. I read each
+copy too.
+
+| Stage | Round 14 (before) | Round 19 | What the eye finds |
+|-------|-------------------|----------|--------------------|
+| 1 | Boop not in the first four | goal 0.71, Boop 0.63, board 0.51 | The door at the frame's edge, then Boop |
+| 2 | Boop not in the first four | goal 1.16, Boop 0.84 | The red frame of the skylight at the edge, then Boop |
+| 3 | no true picture | Boop 0.74, next 0.56 | Boop in the cannon |
+| 4 | no true picture | Boop 0.71, next 0.37 | Boop in the cannon |
+| 5 | no true picture | Boop 0.86, next 0.53 | Boop on the ledge |
+| 6 | no true picture | Boop 0.79, next 0.60 | Boop on the tower |
+
+- On stages 1 and 2 the goal measures stronger than Boop. The goal's signal paint is the game's
+  language for "hit this" and keeps its force. Boop is the second place and is clear in the copy.
+- On stages 3 to 6 the goal is out of the launcher's frame (the lane is longer than 10 m). The
+  goal's sign at the frame's edge is small and is not in the first four places. The second places
+  there are a shadow or a pile at the fence.
+- "No true picture": in rounds 11 to 14 the job's "launcher" picture of stages 3 to 6 was the
+  stage's opening overview. The job did not wait for the new level. It now waits for the level and
+  for the home frame (10 m wide, no overview).
+
+### The other notes
+
+- **The canes are gone.** The view's posts are low timber kerb posts on the lane, each 5 m, 0.3 m
+  tall with a pale top. The ticks are hidden. The pennant poles are 3 m tall.
+- **Nothing floats.** The stack of logs under the platform of stage 5 was the look's own prop. The
+  man-made piles (logs, bricks, crates, bales, urns) now stand at the fence line on the ground. The
+  bell's need gauge hangs from an iron bracket on the gallows. I read the planning view of each of
+  the six stages in rounds 18 and 19: each plank, wall and barrier stands on a mast, on a post or on
+  the lane.
+- **Stage 5:** snow has no blades, so no blue streaks. Its shadows are softer.
+- **Stage 6:** the rocks stand 16 m and more behind the lane and have the ground's tone. No set
+  piece stands in front of a board.
+- **The goal's sign** at the frame's edge has a chalk face, an ink line and the signal's red.
+- **Stage 2:** the hedge behind the lane is deep and quiet. Stage 3 has a rope rail in place of a
+  row of large bollards.
+
+### A hit
+
+One clear hit on each stage, with Dough (round 19). All six stages clear in one run:
+
+- **Stage 3 (bell):** the bell does not break. The page's ring and the gauge show the hit. The
+  picture is from the end of the run.
+- **Stage 4 (bricks):** brick chunks, red dust at the hit place, a warm pulse.
+- **Stage 5 (shutter):** long wood splinters, brown dust, a warm pulse.
+- **Stage 6 (glass, timber, bricks):** shards, splinters and chunks, each with its dust.
+- Chunks are 1.35 times as large as before. Three of five dust puffs start at the hit place and go
+  Boop's way. The pulse is an additive sprite: 0.2 s, about 1.7 m across at its largest, in the sun's
+  warm colour. The page's own `impact-pulse` light shows too on some hits.
+- The look moves no camera. Proof 2's camera check is in "Checks of the third pass".
+- In the first picture of a hit the pulse covers Boop at the hit place.
+
+### Checks of the third pass
+
+All on the Mac lab, the look at `73b03e1` against `main` at `910393c`:
+
+- **Round 19:** no page error. All six stages clear in one run.
+- **Client tests:** 261 of 262 pass on the look, 259 of 260 on `main`. The one failure is the same
+  test on each (the Python reference codec). The 2 new tests are the shade's.
+- **Server suite:** 7 failed, 486 passed, 14 errors on the look and on `main`, with the same names.
+- **Proof 2, CPU renderer, look "soft":** pass at 1280x720 and at 1920x1080.
+- **Proof 2 through the probe on the real GPU with the look:** 2 runs of 3 pass at each size, with
+  60 frames a second in flight. In the third run the camera check fails at 1280x720 and each other
+  check passes. Its samples show the join from "Checks after the merge" again: the first sample
+  after a gap of 4.2 s is in flight. The camera's x is 6.6 m for 0.28 s and then follows with no
+  turn back. `main` passed in its 1 run. A second run on `main` did not start: the batch reached
+  its limit.
+- **Frame times (median and 95 % point, launcher view, stage 1 and stage 6):** Low 2.0 and 3.2 ms,
+  1.7 and 3.0 ms. Medium 3.4 and 5.4 ms, 3.4 and 4.8 ms. High 3.5 and 6.2 ms, 3.5 and 6.2 ms. They
+  are the same as before the pass.
+- **Weak machines:** not measured again. The Mac has one GPU, and it is strong. The CPU renderer
+  is the one number for a machine with no GPU (see "The CPU renderer").
+- `python scripts/prepush_scan.py --all`: clean.
+- **Existing functions:** this pass changes none. The look still has only its six hook lines in
+  `client/src/range_view.js` and `StudioScene.render` in `client/src/scene.js`.
+
 ## Not proved, and not yet good
 
 Said plainly:
@@ -500,14 +603,11 @@ Said plainly:
 - **Proof 1 did not run after the merge.** Before the merge it failed on the Mac lab on the look
   and on `main` with the same log.
 - **High at two pixels for each screen point is not timed** (the job's screen has one).
-- **Stages 3 to 6 are judged at the launcher and in the planning views**, with a held pull on
-  stage 3, and not in a hit.
-- **The canes still cross the picture** as thin pale lines. They are quiet and not gone: the
-  view owns them and uses them for the height.
-- **The page's small round pan hints at the frame's edge** are main's own controls and have no
-  dress from the look.
-- **On stage 5 the ground cover reads as blue streaks in the snow** near the lane. On stage 6 a
-  set piece stands in front of the first target board in the widest view.
+- **On stages 1 and 2 the goal measures stronger than Boop** in the squint check. Boop is second.
+- **On stages 3 to 6 the goal is not in the launcher's frame.** Its sign at the edge is small.
+- **The small orange pointer at the left edge of the frame** is main's own and has no dress.
+- **The hedge of stage 2 is a plain dark box**, and the piles at the fence are simple shapes.
+- **A shadow on the ground is lighter than the light gives.** It is a painter's choice.
 - **The landmarks are simple** (a barn of painted boxes with boards). A tree comes from six
   painted shapes for each kind, so a long pan repeats them.
 - **A shadow on the grass has a spiky edge** (each blade takes the shadow by itself).

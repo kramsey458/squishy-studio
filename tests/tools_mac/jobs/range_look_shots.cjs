@@ -18,7 +18,10 @@
  *   sN_plan_out        the planning view, the wheel out to the stage's limit
  *   sN_pan_end, sN_pan_end_top, sN_pan_start_top   the planning view at the play size, at the
  *                      stage's end, at its top there, and at its top over the launcher
- *   s1_hit_0..3, s1_after, s2_hit_0..3, s2_after    a break and the debris at rest
+ *   sN_hit_0..3, sN_hit2_0..3, sN_after   the clear launch: four pictures at each goal in turn
+ *                      (a break or the bell), and the debris at rest
+ * The report has ``marks``: where Boop, each goal's board and the goal's sign are in a launcher
+ * or pull picture, for the squint check (tests/tools_mac/squint.py).
  *   boop_<material>    a close view of Boop in each material (the look's test hook)
  *   q_low, q_medium, q_high (and _wide), q_low_s4   the quality levels
  * The report has the level that Auto took and the cost that it measured (``auto``).
@@ -50,6 +53,8 @@ const SECONDS = Number(arg("--seconds", "6"));
 const SOFT = process.argv.includes("--soft");
 // The material of the run (set_preset: 0 jelly, 1 gummy the default, 2 rubber, 3 dough)
 const MATERIAL = Number(arg("--material", "3"));
+// --quick: no planning views and no quality pictures (a round for the art of the play view)
+const QUICK = process.argv.includes("--quick");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -196,13 +201,47 @@ async function stage(page, level) {
   await send(page, { cmd: "range_kit", sling: 0, cannon: 0, helmet: 0, kneepads: 0, chestpad: 0, ...KITS[level], open: 6 });
   await sleep(250);
   await send(page, { cmd: "range_level", level, launcher });
-  await sleep(300);
-  await page.keyboard.press("Shift"); // a key skips the stage's opening frame
-  await waitFor(page, "() => { const s = window.__squishyRange.getState(); return s.phase === 'room' && s.intro === 'done' && s.seat.mode === 'seat'; }", 15000);
+  // The new stage must be there before the wait for its launcher view. Rounds 11 to 14 did not
+  // wait for it: on stages 3 to 6 the "launcher" picture was the stage's opening overview.
+  await page.waitForFunction((n) => Number(window.__squishyRange.getState().level) === n, level, { timeout: 8000, polling: 50 }).catch(() => {});
+  const home = "() => { const s = window.__squishyRange.getState(); return s.phase === 'room' && s.intro === 'done' && !s.overview && s.seat.mode === 'seat' && s.frames && Math.abs(s.frame.w - s.frames.launcher.w) < 0.05; }";
+  for (let i = 0; i < 40; i++) {
+    if (await page.evaluate(`(${home})()`)) break;
+    await page.keyboard.press("Shift"); // a key skips the stage's opening frame
+    await sleep(300);
+  }
+  await waitFor(page, home, 15000);
   await sleep(700);
 }
 
 const shot = (page, name) => page.screenshot({ path: path.join(OUT_DIR, `${TAG ? TAG + "_" : ""}${name}.png`) });
+
+/**
+ * A picture with what the squint check needs (tests/tools_mac/squint.py): where Boop, each goal's
+ * board and the goal's sign at the frame's edge are in the picture (pixels).
+ */
+async function shotAt(page, name, report) {
+  await shot(page, name);
+  const m = await page.evaluate(() => {
+    const st = window.__squishyRange.getState();
+    const lk = window.__squishyLook ? window.__squishyLook.stats() : null;
+    const f = st.frame;
+    const px = (x, y) => [((x - (f.cx - 0.5 * f.w)) / f.w) * window.innerWidth, (1 - (y - (f.cy - 0.5 * f.h)) / f.h) * window.innerHeight];
+    const b = window.__squishyRange.screenPoints().boop;
+    return {
+      frame: f,
+      level: st.level,
+      overview: st.overview,
+      boopPx: st.boopPx,
+      boop: [b.x, b.y],
+      goals: lk ? (lk.goals || []).filter((g) => !g.done).map((g) => px(g.x, g.y)) : [],
+      sign: st.goalSign ? [st.goalSign.x + 15, st.goalSign.y + 15] : null,
+      shade: lk ? lk.shade : null,
+    };
+  });
+  report.marks = report.marks || {};
+  report.marks[name] = m;
+}
 
 async function wide(page, name) {
   await page.keyboard.down("Tab");
@@ -212,15 +251,39 @@ async function wide(page, name) {
   await sleep(300);
 }
 
-async function hit(page, level, name) {
-  const [, pull, angle] = CLEAR[level];
-  const b0 = (await R(page)).breaks;
+/**
+ * The stage's clear launch, with four pictures at each goal in turn as Boop comes to it (a break
+ * or the bell): NAME_hit_0..3 at the first goal, NAME_hit2_0..3 at the second, and so on. Then
+ * NAME_after with the debris at rest. The report has the view's frame at each picture.
+ */
+async function hit(page, level, name, report) {
+  const [, pull0, angle] = CLEAR[level];
+  // The clear launches are tuned for the default material. Dough is lighter: stages 3 and 6 need
+  // more pull for each goal to go
+  const pull = MATERIAL === 3 ? [pull0, pull0, 0.95, pull0, pull0, 1.0][level] : pull0;
+  const goals = await page.evaluate(() => (window.__squishyLook ? window.__squishyLook.stats().goals || [] : []).map((g) => g.x).sort((a, b) => a - b));
+  const xs = goals.length ? goals : [null];
+  report.hits = report.hits || {};
+  report.hits[name] = { goals: xs, frames: [], lights: [] };
+  let b0 = (await R(page)).breaks;
   await page.evaluate(([p, a]) => window.__squishyRange.launch(p, a), [pull, angle]);
-  await page.waitForFunction((n) => window.__squishyRange.getState().breaks > n, b0, { timeout: 12000, polling: "raf" }).catch(() => {});
-  for (let k = 0; k < 4; k++) await shot(page, `${name}_hit_${k}`);
+  for (let g = 0; g < xs.length; g++) {
+    // A break of this goal, or Boop at its place (the bell does not break)
+    await page
+      .waitForFunction(([n, x]) => { const s = window.__squishyRange.getState(); return s.breaks > n || (x != null && s.com[0] > x - 0.3) || s.phase === "tally"; }, [b0, xs[g]], { timeout: 12000, polling: "raf" })
+      .catch(() => {});
+    for (let k = 0; k < 4; k++) {
+      await shot(page, `${name}_hit${g ? g + 1 : ""}_${k}`);
+      const st = await R(page);
+      report.hits[name].frames.push([g, k, st.frame.cx, st.frame.cy, st.frame.w, st.breaks, st.phase]);
+    }
+    report.hits[name].lights.push(await page.evaluate(() => (window.__squishyLook ? window.__squishyLook.stats().lightNames : null)));
+    b0 = (await R(page)).breaks;
+  }
   await waitFor(page, "() => window.__squishyRange.getState().phase === 'tally'", 20000).catch(() => {});
   await sleep(600);
   await shot(page, `${name}_after`);
+  report.hits[name].card = (await R(page)).card;
   await page.click("#btn-range-again").catch(() => {});
   await sleep(600);
 }
@@ -244,7 +307,7 @@ async function pulls(page, level, name, report) {
     await page.mouse.move(bx + dx * frac, by + dy * frac, { steps: 10 });
     at = frac;
     await sleep(500);
-    await shot(page, `${name}_pull_${label}`);
+    await shotAt(page, `${name}_pull_${label}`, report);
     const st = await R(page);
     report.pulls = report.pulls || {};
     report.pulls[`${name}_${label}`] = { aim: st.aim, arrow: Boolean(st.aimArrow), seat: st.seat.mode };
@@ -335,27 +398,29 @@ async function shots(port, report) {
       await page.click("#btn-settings-close").catch(() => {});
       await sleep(600);
     }
-    await shot(page, "s1_launcher");
+    await shotAt(page, "s1_launcher", report);
     await pulls(page, 0, "s1", report);
     await wide(page, "s1_wide");
-    await plan(page, "s1", report);
-    await hit(page, 0, "s1");
+    if (!QUICK) await plan(page, "s1", report);
+    await hit(page, 0, "s1", report);
 
     // Stage 2
     await stage(page, 1);
-    await shot(page, "s2_launcher");
+    await shotAt(page, "s2_launcher", report);
     await pulls(page, 1, "s2", report);
     await wide(page, "s2_wide");
-    await plan(page, "s2", report);
-    await hit(page, 1, "s2");
+    if (!QUICK) await plan(page, "s2", report);
+    await hit(page, 1, "s2", report);
 
-    // The other stages: the launcher, the cannon's pull on stage 3, the whole rig, the planning view
+    // The other stages: the launcher, the cannon's pull on stage 3, the whole rig, the planning
+    // view, and the clear launch with its hits
     for (const level of [2, 3, 4, 5]) {
       await stage(page, level);
-      await shot(page, `s${level + 1}_launcher`);
+      await shotAt(page, `s${level + 1}_launcher`, report);
       if (level === 2) await pulls(page, level, "s3", report);
       await wide(page, `s${level + 1}_wide`);
-      await plan(page, `s${level + 1}`, report);
+      if (!QUICK) await plan(page, `s${level + 1}`, report);
+      await hit(page, level, `s${level + 1}`, report);
     }
 
     // Boop close, in each material (the look's test hook holds a still close view)
@@ -377,7 +442,7 @@ async function shots(port, report) {
       }
       await send(page, { cmd: "set_preset", preset: MATERIAL });
       await sleep(400);
-      for (const q of ["low", "medium", "high"]) {
+      for (const q of QUICK ? [] : ["low", "medium", "high"]) {
         await page.evaluate((x) => window.__squishyLook.setQuality(x), q);
         await sleep(900);
         await shot(page, `q_${q}`);

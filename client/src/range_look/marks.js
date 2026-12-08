@@ -1,14 +1,15 @@
 /**
- * The Range's look: the guide marks. The aim arrow, the ghost of the last pull and the "Back to
- * Boop" control are one family: chalk on ink (palette MARKS), warm as the grade's light. They stay
- * the lightest and the darkest things in the frame, so the arrow is unmistakable on each stage.
+ * The Range's look: the guide marks. The aim arrow, the ghost of the last pull, the "Back to Boop"
+ * control and the sign of the next goal at the frame's edge are one family: chalk on ink (palette
+ * MARKS), warm as the grade's light. They stay the lightest and the darkest things in the frame,
+ * so the arrow is unmistakable on each stage. The goal's sign has the goal's own signal paint.
  *
  * The view owns the marks (client/src/range_view.js builds and moves them, client/src/range_mode.js
  * owns the control). This module changes only their colour and their surface.
  */
 
 import { LOOK_NOISE_GLSL } from "./materials.js";
-import { MARKS } from "./palette.js";
+import { MARKS, MATERIALS } from "./palette.js";
 
 const hex = (v) => `#${v.toString(16).padStart(6, "0")}`;
 
@@ -48,6 +49,9 @@ function styleControl() {
 #btn-range-home { background: ${hex(MARKS.chalk)}; color: ${ink}; border: 1.5px solid ${ink}; box-shadow: 0 2px 0 ${ink}55; font-weight: 700; }
 #btn-range-home:hover { background: #fffaf0; }
 #btn-range-home kbd { background: ${ink}; color: ${hex(MARKS.chalk)}; border-color: ${ink}; }
+.rg-goal.on { opacity: 0.96; }
+.rg-goal svg circle:first-child { fill: ${hex(MARKS.chalk)}; stroke: ${ink}; stroke-width: 1.6; }
+.rg-goal .rg-goal-chev, .rg-goal .rg-goal-ring { stroke: ${hex(MATERIALS.signal.base)}; }
 `;
   document.head.append(st);
 }

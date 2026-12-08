@@ -128,7 +128,7 @@ export const STAGES = Object.freeze([
     cloud: { shade: 0xa9b3cf, base: 0xf6ead6, lit: 0xfff4dc },
     grade: { exposure: 1.0, contrast: 1.08, saturation: 1.05, shadowTint: 0x2a3560, lightTint: 0xffe6c0, tint: 0.09, vignette: 0.1 },
     land: { rise: 0.008, roll: 0.8, ridge: 1.6 },
-    kit: { trees: "round", landmark: "lighthouse", props: ["bollard", "crate"] },
+    kit: { trees: "round", landmark: "lighthouse", props: ["rope", "bollard", "crate"] },
   },
   {
     key: "brickworks",
@@ -159,10 +159,11 @@ export const STAGES = Object.freeze([
     name: "An alpine timber gorge in snow, blue-hour dawn",
     sun: { az: 60, el: 20, color: 0xffd9c2, power: 2.6 },
     sky: { zenith: 0x27448c, mid: 0x6f8fcc, horizon: 0xf0cfd0, glow: 0xffd8c8 },
-    hemi: { sky: 0x9db9f5, ground: 0xb7c3de, power: 1.3 },
+    hemi: { sky: 0xb4c2ea, ground: 0xb7c3de, power: 1.3 }, // a soft sky fill: a shadow on the snow is not a hard blue shape
     haze: { color: 0xd9cfe0, k: 0.0065, max: 0.9, start: 10 },
     ground: {
       grass: { shade: 0x8f9fca, base: 0xdfe6f4, lit: 0xfff4ee }, // snow cover
+      cover: false, // no blades on snow
       grass2: { shade: 0x9aa8d2, base: 0xeaeef8, lit: 0xfffaf2 },
       soil: { shade: 0x4a4a5c, base: 0x7c7a86, lit: 0xb9b2b4 },
       lane: { shade: 0x4a3a30, base: 0x7c5f48, lit: 0xb99872 }, // dark larch boards

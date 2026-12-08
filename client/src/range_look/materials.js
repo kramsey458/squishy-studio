@@ -22,6 +22,8 @@ export const LOOK_U = {
   uLookHazeK: { value: 0.0105 },
   uLookHazeMax: { value: 0.9 },
   uLookHazeStart: { value: 6.0 },
+  // How much colour the far world gives up (0 none): Boop and the lane keep all of theirs
+  uLookQuiet: { value: 0.3 },
   uLookSunDir: { value: new THREE.Vector3(-0.57, 0.67, 0.48) },
   uLookSunCol: { value: new THREE.Color(0xfff1d6) },
   uLookSkyCol: { value: new THREE.Color(0xb9d6ff) },
@@ -88,9 +90,17 @@ uniform vec3 uLookHazeCol;
 uniform float uLookHazeK;
 uniform float uLookHazeMax;
 uniform float uLookHazeStart;
+uniform float uLookQuiet;
 float lookHaze(vec3 wp) {
   float d = max(0.0, -wp.z - uLookHazeStart);
   return uLookHazeMax * (1.0 - exp(-d * uLookHazeK));
+}
+// The air between the lane and a thing behind it: less colour with the depth, then the haze. The
+// play plane keeps all of its colour, so Boop and the rig are the most saturated things in view.
+vec3 lookAir(vec3 c, vec3 wp) {
+  float q = uLookQuiet * smoothstep(3.0, 60.0, -wp.z);
+  c = mix(c, vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), q);
+  return mix(c, uLookHazeCol, lookHaze(wp));
 }`;
 
 const col = (hex) => new THREE.Color(hex);
@@ -188,7 +198,7 @@ ${extra?.pars || ""}`
       .replace(
         "#include <fog_fragment>",
         haze
-          ? `${extra?.final || ""}\n${lambert ? "gl_FragColor.rgb *= lookCloudShade(vLookWp);" : ""}\ngl_FragColor.rgb = mix(gl_FragColor.rgb, uLookHazeCol, lookHaze(vLookWp));`
+          ? `${extra?.final || ""}\n${lambert ? "gl_FragColor.rgb *= lookCloudShade(vLookWp);" : ""}\ngl_FragColor.rgb = lookAir(gl_FragColor.rgb, vLookWp);`
           : `${extra?.final || ""}`
       );
     if (lambert) {

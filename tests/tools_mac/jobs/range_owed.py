@@ -6,6 +6,8 @@ Steps, in the order given:
   selftest     the Playwright stand-in (tests/tools_mac/pwbridge) against a small page: calls, events,
                the screenshot decode (the bridge's against a decode in Python), and the GPU's name
   shots        tests/e2e/range_view_shots.py at 1920x1080, material 2 (rubber)
+  pulls        tests/e2e/range_pull_shots.py at 1920x1080 and 1500x1190: the six stages' start views, full pulls with their margins,
+               the pointer off the page, the aim at three zoom levels, the release at the widest view
   seat         tests/e2e/range_seat_proof.py, server target, 1920x1080, the four materials
   seatpreview  the same on the web preview (the owner's page: Pyodide in the page; it loads Pyodide
                from its CDN, as the published page does)
@@ -192,6 +194,9 @@ def main() -> int:
             rows = [run("shots", [PY, str(e2e / "range_view_shots.py"), "--size", "1920x1080", "--material", "2",
                                   "--out", str(OUT / "views"), "--json", str(OUT / "views.json")], 15)]
             pick()
+        elif step == "pulls":
+            rows = [run("pulls", [PY, str(e2e / "range_pull_shots.py"), "--sizes", "1920x1080,1500x1190",
+                                  "--out", str(OUT / "pulls"), "--json", str(OUT / "pulls.json")], 20)]
         elif step == "seat":
             rows = [run("seat", [PY, str(e2e / "range_seat_proof.py"), "--target", "server", "--size", "1920x1080",
                                  "--out", str(OUT / "seat"), "--json", str(OUT / "seat.json")], 45)]
