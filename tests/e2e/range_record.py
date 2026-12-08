@@ -135,11 +135,20 @@ class Player:
         return s
 
     def buy_first(self) -> None:
-        b = self.pg.locator("#btn-range-buy-0")
-        if b.count() and not b.is_disabled():
-            self.mark(f"buy: {b.inner_text().splitlines()[0]}")
-            b.click()
+        """The card's Shop offer, the first buy that the wallet pays for, then Escape (the card stays)."""
+        offer = self.pg.locator("#btn-range-shop-offer")
+        if not (offer.count() and offer.is_visible()):
+            return
+        offer.click()
+        time.sleep(0.8)
+        m = (self.st().get("shop") or {}).get("model") or {}
+        pick = next((o for o in m.get("offers") or [] if o.get("ok")), None)
+        if pick is not None:
+            self.mark(f"buy: {pick['label']}")
+            self.pg.locator(f"#shop-buy-{pick['key']}").click()
             time.sleep(0.8)
+        self.pg.keyboard.press("Escape")
+        time.sleep(0.4)
 
 
 def main() -> int:

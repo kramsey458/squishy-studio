@@ -268,6 +268,7 @@ RANGE_COMMANDS = frozenset({
     "range_clear",
     "range_restore",
     "range_buy",
+    "range_equip",
 })
 
 # The boosts of the kit in real units (server/range_progress.py boosts, set_kit)
@@ -2288,8 +2289,11 @@ class RangeWorld:
                 self.step_seat(tb, tb._bodies[0], tb._asset)
             self.scene_dirty = True
             return True, None, {"kit": self.kit_json()}, False
-        if cmd == "range_buy":
-            ok, err, res = self.wallet.buy(args.get("key"))
+        if cmd in ("range_buy", "range_equip"):
+            if cmd == "range_buy":
+                ok, err, res = self.wallet.buy(args.get("key"))
+            else:
+                ok, err, res = self.wallet.equip(args.get("key"), args.get("level"))
             if not ok:
                 return False, err or "range", res, False
             self.sync_kit()

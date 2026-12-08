@@ -2215,3 +2215,255 @@ Blocked 6 min before job rng-start1 (other sessions' seat-all-1, fly-all1
 and orch-live-i24b), 2 min before rng-start2 (seat-all-2), 6 min before
 rng-seatbase (seat-all-3) and 2 min before rng-start3 (fly-gpu2). Jobs ran
 14.3, 14.5, 1.8 and 2.4 min.
+
+## 25. The pan left and right, and the aim gauge (2026-12-08)
+
+The owner played the live build: "much better but camera needs to be able
+to pan left and right in circumstances where its appropriate", and "add a
+UI mechanic to indicate the relative angle and power generated for the
+launch device so its visual". Job 1 of the orchestrator's order of
+2026-12-08 (job 2, the shop, follows).
+
+### 25.1 Why he did not find the pan
+
+`tests/e2e/range_pan_shots.py --baseline` on main (cee52aa), job
+rng-panbase, 1920x1080, stage 1 with the sling:
+
+- Before the aim the pan worked: D held 1 s moved the view 4.49 m, a
+  300 px drag in open space 1.99 m, and "Back to Boop" came back. But
+  nothing on the page said so (no sign at the edges; only the cursor in
+  open space).
+- During the aim: D held 1 s moved the view 0.00 m (the keys panned only
+  while no aim was live).
+- After the run (Boop at rest, the run card up): A, D and a drag moved
+  the view 0.00 m, and "Back to Boop" did not show. That is where a
+  player looks back at the launcher or on to the goal.
+- At stage 1's start view the left end of the stage already holds the
+  view: A does nothing there, on main and now (now no left tab shows).
+
+### 25.2 The pan (client/src/range_pan.js)
+
+- During the aim the keys pan the planning view (the room's key gate
+  `!s.aim` is gone). The pull is a drag in page pixels from the press, so
+  the pull and the angle do not change, and the launch is the held aim.
+- After the run, `LookPan`: an offset over the flight camera's frame at
+  the first pan (its base). The keys, a drag in open space and the edge
+  tabs move its goal; a critically damped spring (PLAN.omega) moves the
+  offset. Its limits are the planning view's (0.5 m past the stage's
+  ends and top, never under the floor frame). While it is away or on its
+  way, the camera shows base + offset (`cam.cut`); at home the follow goes
+  on from the base with no jump. The run card keeps its side while the
+  look is away (`keepCardClear` waits).
+- In flight the follow camera only: the keys do nothing.
+- The edge tabs: a soft white tab (38 x 84 px, a dark chevron, no text)
+  at each page edge, 62 percent down, while there is more stage that way
+  (`planEdges`, `LookPan.edges`: more than 1 percent of the view's width).
+  A press and hold pans as a held key. During the aim they show dim and
+  take no press.
+- "Back to Boop" shows before the launch and after the run while the view
+  is away. Its Space key shows only before the launch (after the run
+  Space is the card's).
+
+### 25.3 The aim gauge (client/src/range_gauge.js)
+
+- `gaugeGeom` (plain geometry, node tests) and `createAimGauge` (an SVG
+  over the play with no pointer events, and a small box in the top bar).
+- The dial: centre at Boop's seat at rest (`view.seatAt(restAngle, 0)`,
+  it holds while he is drawn back), radius 0.11 of the page's 16:9 height
+  (119 px at 1080, 84 to 132 px), the same at every zoom. An arc from
+  flat (from -30 deg for the cannon) to straight up, the launcher's own
+  range solid, a tick each 15 deg (long at 0, 45 and 90). The needle
+  (0.72 to 1.2 radii) is dark on a light rim: the aim's white arrow runs
+  along it.
+- The meter: 1.1 radii behind Boop (the hand drags down and back, so the
+  meter stands over its path), from 0.08 under the centre to 1.12 over
+  it. A dark track, a light fill that warms from a pull of 0.8 (as the
+  launchers' strain), the share under `pull_min` lighter, a cap at the
+  top (a full pull: the launcher's own limit).
+- The ghost: `s.ghost` (the server's last run: its launch angle and pull)
+  when it is the same launcher, as a notch outside the arc and a notch
+  and a line on the meter, in its result's colour (`view.ghostColour`).
+  The ghost now also clears when the launcher changes.
+- The top bar: "45° · 70%" and "last 35° · 70%" with the result's dot,
+  during the aim only. No numbers over the play.
+- When the player pans the launcher off the page during the aim, the
+  gauge stays whole in the page (46 px from the sides: clear of the
+  tabs; under the top band).
+- It reads `s.aim` (or the test aim): the same angle and pull that the
+  arrow draws and `fire` sends.
+
+### 25.4 The hook lines in range_mode.js
+
+The pan and the gauge live in their own modules. range_mode.js has only
+hooks (another session's branch `fly` edits `renderCard`, `renderDrawer`
+and the loadout; none of them changed here). On the branch after this
+change: the module comment (13 to 20), the imports (39, 40), `look` (195),
+`tabDir` (229, 230), the home button's key and click (288, 289, 291), the
+tabs and the gauge on the page (344 to 348), the follow branch with the
+look (623 to 630), the room's keys during the aim (642 to 644), `panDir`
+(651 to 661), the look's reset at the room and at the flight (787 to 790:
+the ghost clears on a new launcher; 801; 828), `keepCardClear` (993),
+`aimRange` (1238 to 1242, used in `aimUpdate` 1249), the cursor (1324,
+1325), the press and the drag after the run (1359, 1391), the pan keys
+after the run (1484), the per-frame call (1616), `updatePanUi` and
+`lookDrag` (1620 to 1665), and `getState` (1776 to 1778).
+
+### 25.5 The proofs
+
+- `tests/e2e/range_pan_shots.py` (Mac step `pan`; `panbase` runs it with
+  `--baseline`): 1920x1080, rubber, the Room entry. Stage 1 with the
+  sling: before the aim D, A, a 300 px drag, the right tab, "Back to Boop";
+  during the aim (0.8 at 35 deg) D, then the release; after the run a key
+  toward the side with a tab and back, a drag, a tab, "Back to Boop" (its
+  text has no Space then); in flight D (no look); stage 6: the tab at the
+  start view and half way; the gauge: a last shot, Again, then 0.35, 0.7
+  and 1.0 at three angles for the sling (stage 1) and the cannon (stage 3)
+  at the start zoom and the widest. Each pan is sampled: the camera's
+  distance, fov and roll stay, and it moves one way with no turn back.
+- Logic tests (61): the edge tabs on stages 1 and 6, `LookPan` (no input
+  no move, one way while held, no overshoot, the stage's end holds it, a
+  drag keeps the stage under the pointer, back home with no overshoot,
+  the base holds while away), and the gauge (its radius from the page
+  only, the needle at the angle, the meter at the pull, the ghost, the
+  gauge kept in the page, the same angle and pull as `aimFromDrag`).
+
+### 25.6 Results on the M6 (Metal, Apple M6)
+
+- Job rng-pan3 (the final page): the pan shots PASS, 16 checks. Before the
+  aim D 1 s: +4.49 m, A: -4.49 m, a drag: +1.99 m, the right tab: +4.49 m.
+  During the aim D 1 s: +4.49 m with the pull 0.80 and the angle 35.0 deg
+  the same, and the server launched 0.8 at 35 deg. After the run (Boop
+  knocked out near the launcher): D +3.85 m, A back -3.85 m, a drag
+  +1.99 m, the tab +3.85 m, "Back to Boop" home, the card up all the time.
+  Flight: no look. Stage 6: the right tab at the start, both half way
+  (+12.8 m). The gauge: 12 of 12 read the aim; its radius 118.8 px at
+  zooms 1.27, 2.45, 2.54 and 3.28. No turn back, no zoom, no roll in any
+  pan. No console errors. Logic tests on the Mac: pass.
+- Job rng-pan2 (the same page before the Space fix): proof 2 with the
+  camera check, 1280x720 and 1920x1080, three runs: PASS, PASS, PASS (no
+  shake, no roll, the distance the same within each launch, the
+  acceleration 150.7 m/s^2 at most, zero console errors). The pull shots at
+  1920x1080 and 1500x1190: PASS (the aim at three zooms, full pulls, the
+  pointer off the page, the release keeps the zoom).
+- Not run: the seat proof (it fails on main too, 24.5) and the drag proof.
+- I read the pictures of rng-pan2 (pan states, s6 tabs, the 12 gauge
+  pictures as crops at full size) and rng-pan3's top bar after the run.
+  The first gauge (rng-pan1) had a white needle that vanished on the
+  white arrow, a pale fill on a pale track and a grey ghost that hardly
+  showed; it went off the page when the player panned during the aim.
+  The restyle (25.3) fixed each one.
+
+### 25.7 Time on the lab
+
+Blocked 6.1 min before rng-panbase (other sessions' fly-final3 and
+look-h1), 0 before rng-pan1, 7.1 min before rng-pan2 (look-h2) and 3.4
+min before rng-pan3 (look-h3). Jobs ran 0.6, 1.7, 9.1 and 1.6 min.
+
+## 26. The shop: one screen instead of two buys on each card (2026-12-08)
+
+The owner, after his play of the live build: "i want a separate shop/item
+menu instead of just havign 2 things popup ater every level". The order:
+remove the two buy cards, one Shop screen that the player opens himself (a
+button in the top bar and an offer on the run card), every item by class
+with its tiers, prices, plain lines, owned and equipped state, the locked
+ones with what opens them, the money pill; buy and equip there; the economy
+numbers as they are; the layout as data. docs/RANGE.md section 7 ("The
+shop") has the design.
+
+### 26.1 The server: the ladder and the worn tier
+
+- `RangeProgress.payload` gives each kit row its whole ladder (`tiers`:
+  name, value, price, `free_at` for the Spring Cannon's first tier), the
+  tier worn (`worn`) and the lowest tier to wear (`wear_min`).
+- `RangeProgress.worn`: the tier that the player wears when it is under
+  the owned one (gear's 0 takes it off). The kit's physics (`boosts`) and
+  so Boop's drawn gear use the worn tiers. A buy wears its new tier. The
+  save keeps `worn` (only when it is not empty); a restore reads and checks
+  it.
+- `range_equip {key, level}` (docs/PROTOCOL.md section 10.3): no money
+  moves; a tier not owned or under `wear_min` is error `range`. The prices
+  and the values are unchanged (KIT is their one home).
+
+### 26.2 The client (client/src/range_shop.js)
+
+- `SHOP`: the layout as data (the classes, their kinds and order, the
+  words). `shopModel`: plain logic (node tests); `createShop`: the screen,
+  the top bar's button and the card's offer.
+- A tier's state: on (worn or fitted), owned ("Wear" or "Fit"), buy, short
+  (the money still to go), free (with a clear), later (after the tier
+  before it). Gear's "None" row shows only when a tier of it is his. A
+  launcher has "Use" from stage 3, before a launch (the same rule as the
+  top bar's pick).
+- The card's offer is the wallet's first next buy (the answer to the last
+  failure first, then the cheapest), as the card's first buy was.
+
+### 26.3 The hook lines in range_mode.js
+
+`fly` (another session's branch) edits `renderCard`, `renderDrawer` and the
+loadout. Touched here, in lines on the branch after this change: the import
+(41); the card's children (325: `cardBuys` leaves the card but stays
+defined, because `fly`'s `renderCard` sets `cardBuys.hidden`); the shop on
+the page (350 to 355); `renderCard` loses its buy block (old 1026 to 1039,
+14 lines; nothing added there); `refreshUi` (1078 to 1080: the Shop button
+shows in the room and the tally, the model each SCENE); the keys while the
+shop is open (1480 to 1488); `getState` (1802, 1803: `card.offer` in place
+of `card.buys`, and `shop`). For the merge with `fly`: its free-kit card
+(the field course) hides `cardPay` and `cardBuys`; it should also hide
+`shop.offer` (one line).
+
+### 26.4 The proofs
+
+- `tests/e2e/test_range_logic.mjs`: the shop's model (classes, tiers,
+  states, plain lines, the locked cannon, Use, the offer).
+- `tests/server/test_range.py`: the ladder and the worn tier (pure), and
+  `range_equip` on the stage (the kit and the seat follow).
+- Proof 2 (`range_page_proof.py`) buys through the shop: the card's offer,
+  the first buy that the wallet pays for in the order of the wallet's next
+  buys (as the card did), then Escape; a new check `shop` (no buy button
+  on the card, the offer shows, Escape closes, the card stays).
+  `range_record.py` buys the same way.
+- `tests/e2e/range_shop_shots.py` (lab step `shop`): two plays at
+  1920x1080 by the Room entry: a new player (the shop with nothing owned,
+  the locked cannon, the card's offer, a buy, take off and wear, the hat on
+  stage 2), and a save with some owned on stage 3 (Use, Fit).
+
+### 26.5 Results
+
+On the M6 (Metal, Apple M6):
+
+- Proof 2 (rng-shop1), 3 runs of 3 PASS at 1280x720 and 1920x1080, every
+  check, 0 console errors. The new `shop` check passes in each: the card
+  has no buy button, its offer shows ("Hard Hat · $15", then "Foam Pads ·
+  $55", then "Puffy Vest · $80"), the shop buys (s1 the Hard Hat; s2 the
+  Foam Pads and the Thick Band; s3 the Puffy Vest), Escape closes it and
+  the card stays. `buys_show` passes: each buy shows at the next launch.
+- Logic: 62 of 62 pass.
+- The shop pictures (rng-shop2): 14 of 14 checks PASS, 0 console errors.
+  The first try (rng-shop1) failed: the script used four calls that the
+  lab's Playwright stand-in does not have (`Page.inner_text`,
+  `Locator.first`, `is_enabled`, `add_init_script`). The script now reads
+  the page by `evaluate`, and play B sets its save on a static page of the
+  same origin before the game page.
+- The server tests did not run on the M6 (no pytest there). On the PC
+  (after the owner's hold ended): tests/server/test_range.py and
+  test_web_entry.py, 45 of 45 pass.
+
+On the PC (RTX 4080 SUPER, D3D11): the shop pictures pass 14 of 14 (runs
+pc-shop2 and pc-shop4). Run pc-shop1 timed out once at the stage 1 launch
+(play A, after the shop closed); the same steps alone launched at once,
+and three later runs passed: no cause found, other sessions loaded the PC.
+Run pc-shop3 failed only on a 404 of the static page where play B sets its
+save (the browser's own request there, not the game's); the script now
+ignores errors only while it sets the save.
+
+Read by me: the shop with nothing owned (M6 and PC), the run card with its
+offer, the shop after the buy (the Hard Hat worn, "None" to take it off,
+the offer's item in focus), the shop with some owned on stage 3 ("Use" on
+the cannon, "Fit" on the Sling, "Buy $55" in reach), and Boop in the Hard
+Hat on stage 2. The tier text wrapped narrow in the first picture (the
+action column took half of the row): fixed before the M6 run.
+
+### 26.6 Time on the lab
+
+Blocked 2.9 min before rng-shop1 and 2.8 min before rng-shop2 (other
+sessions' jobs). Jobs ran 6.0 and 0.5 min.
