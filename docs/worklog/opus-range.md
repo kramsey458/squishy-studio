@@ -2572,3 +2572,11 @@ goal in view", so it is the owner's choice. Not applied. Both pictures: pc-long2
 
 Mac M6 (step `long` and proof 2): blocked 4 s, ran 462 s. The PC ran five picture runs, proof 2
 and the flight proof (427 s) while two other sessions ran: no timing number from these runs counts.
+
+### 27.8 After the merge of the hurt physics
+
+`origin/main` (the hurt session's detached limbs, `server/range_hurt.py`) merged into `range` with
+no conflict. Again on the PC: the server tests (test_range_flight, test_range, test_range_hurt)
+46/46, the logic tests 67/67, test_range_look_hurt 8/8, ALL FLIGHT PROOFS: PASS, and
+range_long_shots.py play A: all checks pass, zero console errors. I read the hurt rest picture:
+the knocked-out Boop lies at 0.53 of the width, 59 px, the card shows.
