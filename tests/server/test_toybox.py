@@ -483,7 +483,9 @@ def test_the_room_rocket_fires_once_for_each_strap() -> None:
 
 def test_on_the_range_the_rocket_clears_the_bricks_only_with_a_good_time() -> None:
     r = StageRig()
-    r.stage(3, S4_KIT)
+    # The Hard Hat (stage 4's own kit has it): since the hurt window (docs/worklog/opus-hurt-window.md)
+    # a bare head that breaks the bricks is knocked out
+    r.stage(3, {**S4_KIT, "helmet": 1})
     _own(r.rw, rocket=1)
     _build(r, "s4", [])
     assert r.p.command({"cmd": "toy_pack", "toy": "rocket", "on": True})["ok"]

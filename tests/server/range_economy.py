@@ -61,6 +61,13 @@ PERSONAS: dict[str, dict[str, Any]] = {
 F_MAX = 1.1  # the most that a try gives (a full pull with a launcher over the stage's)
 POWER_MAX = 1.5
 HURT_AT = 1.2  # with the stage's gear, his body takes this share of the clear force
+# A stage where the real sim hurts him at the wall under HURT_AT, with the stage's own kit and
+# launcher (tests/server/measure_hurt_window.py --kits stage, 2026-12-08, the hurt window): the
+# lowest pull that knocks him out at the goal over the pull of the clear launch. Stage 4: the
+# Heavy Coil at 0.85 knocks him out at the bricks, the clear launch is 0.80. The other stages
+# take a full pull of their own launcher with their own kit (s3 1.25, s5 1.25, s6 over 1.18 of the
+# clear launch) or the gauge stops him first (the Sling on s1 and s2).
+WALL_HURT: dict[str, float] = {"s4": 0.85 / 0.80}
 SOFT = 0.95  # after a knock-out he pulls to this share of what his body takes
 STUCK = 3  # failed tries in a row before he flies the Field for money
 CLEAR_PULL = 0.8  # the pull of the clear launch of a stage that has none in its data (the Viaduct)
@@ -223,7 +230,7 @@ def attempt(
         ratio = _value(key, lv(key)) / _value(key, need_lv)
         if ratio < worst - 1e-9:
             worst, part = ratio, str(krow["parts"][0])
-    limit = HURT_AT * worst
+    limit = WALL_HURT.get(row["key"], HURT_AT) * worst
     out = {"result": "weak", "f": f, "part": "", "share": 0.0, "launcher": launcher, "limit": limit, "why": "",
            "pull": pull, "angle_deg": angle}
     if launch_ko:

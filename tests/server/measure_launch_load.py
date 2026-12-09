@@ -62,7 +62,7 @@ TOP_GEAR = {"helmet": 3, "kneepads": 3, "chestpad": 3}
 # the pull, 1 percent of load moves the zone's edge by 3 percent of the pull. The zone of an aim
 # comes from the two angles next to it (server/range_launch.py).
 ANGLES_DEG = {"sling": (0.0, 45.0, 85.0), "cannon": (-30.0, 10.0, 45.0)}
-AFTER_S = 0.25  # the load of a launch is over by this time after the launcher lets him go
+AFTER_S = rwm.LAUNCH_WINDOW_S  # the load of a launch is over by this time after the launcher lets him go (the sim's own window)
 COURSE = "field"  # free air after the launcher
 
 

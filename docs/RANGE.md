@@ -123,13 +123,30 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   - There is no fourth gear tier (2026-12-08). The third tier takes the
     hardest launch that his body can take: above 39 m/s an arm tears, and
     no gear is on his arms. A fourth tier would show nothing in the next run.
-- **A full pull is always too hard (2026-12-07).** The gear that a player
+- **A full pull is always too hard (2026-12-07; replaced by the hurt window
+  of 2026-12-08, the next point).** The gear that a player
   owns on a stage holds the launch that the stage needs, not a full pull:
   the launcher's own push knocks Boop out or pops a leg at a full pull of
   either launcher, at every angle (the sling through his chest, the cannon
   through his hips or legs). So the player calibrates the pull on every
   stage, and better gear moves the limit up, never away. The max-gear player
   at the end of the track may clear old stages with ease (the power growth).
+- **The hurt window (2026-12-08).** The owner: "if i fail because boop breaks
+  something i should see and feel it". The rule above put each too-hard pull
+  in the launcher: on 15 of 16 stage and kit rows no pull over the clear
+  band hurt him after the launch. Now the launch is gentle on the body and the stop
+  at a wall is not. In the launch's window (the plate's push, then 0.25 s or
+  his first touch) each limit is 1.25 times higher (`range_levels.LAUNCH_HOLD`,
+  and the gauge's red zone uses the same rule). The bare head's limit is 25,
+  so the Hard Hat gives the old bare 40 back. A pull over the clear band now
+  knocks him out at the barrier or on the landing, in view, on 6 of the 16
+  rows (stages 1 to 4 and the Greenhouse). On stages 5 and 6 the Heavy
+  Coil's top pull clears with the stage's gear: there the too-hard band
+  comes with a stronger coil. A full pull of a stage's own least launcher
+  with the stage's own gear clears on stages 3, 5 and 6. With all the gear his arms are the weakest parts, and a
+  too-hard hit on the bricks tears one off. The red zone stays for a
+  launcher that is strong for the body's gear. The measures:
+  `docs/worklog/opus-hurt-window.md`.
 - **The hurt zone (2026-12-08).** The part of the pull where the launch
   itself hurts him is a fact of the kit: the launcher's tier sets the load,
   and the gear and the material set the limits. `server/range_launch.py`
@@ -157,7 +174,8 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   as a moving mean over 3 ticks (50 ms), so that a spike of one substep never
   kills. Over the limit on the head, the torso or the pelvis: a knock-out.
   Over the limit on an arm or a leg: the limb pops. Bare limits (measured on
-  the stand-in, `server/range_levels.py` PART_LIMIT_JKG): head 40, torso 70,
+  the stand-in, `server/range_levels.py` PART_LIMIT_JKG): head 25 (40 before
+  the hurt window of 2026-12-08), torso 70,
   pelvis 56, legs 26, arms 55 J/kg, times the gear factor.
 - **Tear of a limb:** the stretch ratio of a limb bone, held for 2 ticks.
   Over 1.70 for an arm or 1.75 times the kneepad factor for a leg (dv): the
@@ -727,8 +745,10 @@ the pay leaves the place that earned it (`client/src/range_payout.js`).
    fails safely. The right launch clears over a measured band of pull (the
    target is 20 percent or more, the measured band is recorded). A launch
    that is too hard or has no armour gives a real knock-out or limb pop and
-   still pays. **A full pull always fails** (the owner's "too hard and he just
-   dies"): with each launcher that the stage lets the player pick, at the
+   still pays. **A too-hard pull fails** (the owner's "too hard and he just
+   dies"; since the hurt window of 2026-12-08, section 5, it fails at the
+   barrier or on the landing, and a full pull of a stage's least launcher can
+   clear). Before the hurt window, **a full pull always failed**: with each launcher that the stage lets the player pick, at the
    best tier that a player can own on that stage and with the gear that the
    scripted player owns there, a full pull gives a knock-out or a limb pop by
    a real contact (the launch load, the hit, or a hard surface behind the

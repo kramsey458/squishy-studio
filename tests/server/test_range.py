@@ -209,11 +209,16 @@ def test_the_card_offers_the_answer_first_and_skips_the_other_launcher() -> None
     offers = p.next_buys(500.0, n=5)
     assert offers[0]["key"] == "cannon"
     assert offers[-1]["key"] == "sling"  # the Sling does not help the cannon run
-    # The same hit with a pull that the next coil makes a knock-out: the body before the power
-    # (2026-12-08). The chest pad takes the coil's place, and the coil comes right after it
-    p.settle({**weak, "launch": {"pull": 0.7, "angle_deg": 20.0}})
+    # The same hit with a pull in the next coil's red zone. Since the hurt window (the launch holds
+    # range_levels.LAUNCH_HOLD times the limits) the Heavy Coil's whole launch is faster than the
+    # Spring Cannon's top, so the coil stays first: the gauge keeps him under its zone. The body
+    # before the power (2026-12-08) holds for a coil that gives no more whole speed
+    # (test_range_launch.py: the Comet Coil waits for the kneepads).
+    p.settle({**weak, "launch": {"pull": 0.85, "angle_deg": 20.0}})
+    use = rp.launcher_use(p.levels, "cannon", {"pull": 0.85, "angle_deg": 20.0})
+    assert use["pull_hurt"] and use["grows"] and use["use"]
     offers = p.next_buys(500.0, n=5)
-    assert [o["key"] for o in offers[:2]] == ["chestpad", "cannon"]
+    assert [o["key"] for o in offers[:2]] == ["cannon", "chestpad"]
     assert offers[-1]["key"] == "sling"
 
 

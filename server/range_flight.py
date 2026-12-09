@@ -395,9 +395,12 @@ LONG_COURSES: dict[str, dict[str, Any]] = {
         "board_every_m": 25.0,
         # The pay of a stage (server/range_progress.py run_pay): the wall is its goal ($, dv)
         "pay": {"rate": 140.0, "first": 600.0, "repeat": 70.0},
-        # The least kit that clears it (tests/server/measure_field_kits.py, 2026-12-08: the Heavy
-        # Coil with Paper Wings clears; with no wings Boop hits the middle pier at 78 m)
-        "tests": {"kit": {"cannon": 2, "glide": 1, "helmet": 1, "kneepads": 1, "chestpad": 1}, "band": ["cannon", 28.0, "dive"]},
+        # The least kit that clears it. Paper Wings carry him over the middle pier at 78 m (with no
+        # wings he hits it: tests/server/measure_field_kits.py). The dive lands him hard on the deck
+        # before the wall, so since the hurt window (docs/worklog/opus-hurt-window.md: the head
+        # limit 25) it is the kit of stage 6 with the wings: it clears at pulls 0.80, 0.85 and 0.95
+        # of the dive policy, and the Heavy Coil with the Hard Hat no longer clears.
+        "tests": {"kit": {"cannon": 3, "glide": 1, "helmet": 2, "kneepads": 2, "chestpad": 2}, "band": ["cannon", 28.0, "dive"]},
     },
     "field": {
         "key": "field",

@@ -132,12 +132,13 @@ EDGE_CASES = [
     ("sling", {}, 20.0, 1),  # a new player on stage 1
     ("sling", {"sling": 1, "helmet": 1}, 65.0, 1),
     ("sling", {"sling": 2, "helmet": 1, "kneepads": 1, "chestpad": 1}, 30.0, 1),
-    ("cannon", {"cannon": 1, "helmet": 1, "kneepads": 1}, 20.0, 1),
-    ("cannon", {"cannon": 2, "helmet": 1, "kneepads": 1, "chestpad": 1}, -6.0, 1),
-    ("cannon", {"cannon": 3, "helmet": 2, "kneepads": 1, "chestpad": 1}, -6.0, 1),  # the play-through's fault
-    ("cannon", {"cannon": 3, "helmet": 2, "kneepads": 2, "chestpad": 2}, 5.0, 1),
-    ("cannon", {"cannon": 4, "helmet": 2, "kneepads": 2, "chestpad": 2}, 28.0, 1),
-    ("cannon", {"cannon": 2, "helmet": 1, "kneepads": 1, "chestpad": 1}, 20.0, 3),  # another material
+    # The cannon's zones since the hurt window (range_levels.LAUNCH_HOLD): a strong coil with light gear
+    ("cannon", {"cannon": 2}, 20.0, 1),  # the Heavy Coil with no body gear
+    ("cannon", {"cannon": 2, "helmet": 1, "chestpad": 1}, -6.0, 1),  # bare legs
+    ("cannon", {"cannon": 3, "helmet": 2, "kneepads": 1, "chestpad": 1}, -6.0, 1),  # the play-through's kit: its 0.8 is under the zone now
+    ("cannon", {"cannon": 4, "helmet": 2, "kneepads": 1, "chestpad": 2}, 5.0, 1),
+    ("cannon", {"cannon": 4, "helmet": 2, "kneepads": 1, "chestpad": 1}, 28.0, 1),
+    ("cannon", {"cannon": 3, "helmet": 1, "kneepads": 1, "chestpad": 1}, 20.0, 3),  # another material
     ("sling", {"sling": 1}, 45.0, 0),
 ]
 STEP = 0.04  # a pull this far under the zone's edge leaves him whole
@@ -203,37 +204,43 @@ def test_each_stage_clears_with_a_pull_under_the_red_part_of_its_own_kit() -> No
 
 def test_a_launcher_that_makes_his_pull_a_knock_out_goes_after_the_gear() -> None:
     """The play-through of 2026-12-08: the card offered the Super Coil to a player with the Puffy
-    Vest. After the buy, the pull that worked (0.8) knocked him out at the launch."""
+    Vest. After the buy, the pull that worked (0.8) knocked him out at the launch. Since the hurt
+    window (range_levels.LAUNCH_HOLD) the Super Coil leaves that pull whole and the card offers it.
+    The next coil (the Comet Coil) still puts that pull in the red zone of his legs."""
     lv = {"sling": 1, "cannon": 2, "helmet": 2, "kneepads": 1, "chestpad": 1}
     last = {"pull": 0.8, "angle_deg": -6.0}
-    use = rp.launcher_use(lv, "cannon", last)
-    assert use == {**use, "use": False, "grows": False, "pull_hurt": True, "held": "chestpad"}
+    coil = rp.launcher_use(lv, "cannon", last)
+    assert coil["use"] and coil["grows"] and not coil["pull_hurt"] and coil["held"] == ""
+    # With the Super Coil: the Comet Coil gives no more whole speed, and his pull is a knock-out with it
+    lv3 = {**lv, "cannon": 3}
+    use = rp.launcher_use(lv3, "cannon", last)
+    assert use == {**use, "use": False, "grows": False, "pull_hurt": True, "held": "kneepads"}
     assert use["safe_next"] < rp.USE_GAIN * use["safe_now"]
     # A soft pull stays whole with the tier: the launcher gives him more speed at his own pull
-    soft = rp.launcher_use(lv, "cannon", {"pull": 0.5, "angle_deg": -6.0})
+    soft = rp.launcher_use(lv3, "cannon", {"pull": 0.5, "angle_deg": -6.0})
     assert soft["use"] and not soft["pull_hurt"] and soft["held"] == ""
     # No pull known: the rule takes a pull at the edge of his zone
-    assert rp.launcher_use(lv, "cannon")["use"] is False
-    # With the Stunt Armor his legs are the limit: the kneepads hold the tier back
-    armor = rp.launcher_use({**lv, "chestpad": 2}, "cannon", last)
-    assert not armor["use"] and armor["held"] == "kneepads"
-    # With the Stunt Armor and the Spring Guards the fastest whole launch grows: the tier is of use at each pull
-    both = rp.launcher_use({**lv, "chestpad": 2, "kneepads": 2}, "cannon", last)
-    assert both["use"] and both["grows"] and both["safe_next"] > 1.2 * both["safe_now"]
+    assert rp.launcher_use(lv3, "cannon")["use"] is False
+    # With the Spring Guards his body is the limit: the chest pad holds the tier back
+    guards = rp.launcher_use({**lv3, "kneepads": 2}, "cannon", last)
+    assert not guards["use"] and guards["held"] == "chestpad"
+    # With the Spring Guards and the Stunt Armor the fastest whole launch grows: the tier is of use
+    both = rp.launcher_use({**lv3, "kneepads": 2, "chestpad": 2}, "cannon", last)
+    assert both["use"] and both["grows"] and not both["pull_hurt"] and both["safe_next"] > both["safe_now"]
     assert rp.launcher_use(lv, "helmet") is None and rp.launcher_use({**lv, "cannon": 4}, "cannon") is None
 
-    # The card and the shop: the armor comes before the coil, and the coil's row says what holds it
-    p = rp.RangeProgress(cleared={f"s{i}": 1 for i in range(1, 5)})
-    p.levels.update(lv)
-    p.settle({"level": "s5", "result": "weak", "share": 0.6, "launcher": "cannon", "measures": {"distance_m": 20.0},
+    # The card and the shop: the kneepads come before the coil, and the coil's row says what holds it
+    p = rp.RangeProgress(cleared={f"s{i}": 1 for i in range(1, 6)})
+    p.levels.update(lv3)
+    p.settle({"level": "s6", "result": "weak", "share": 0.6, "launcher": "cannon", "measures": {"distance_m": 20.0},
               "launch": {"pull": 0.8, "angle_deg": -6.0}})
     offers = p.next_buys(9999.0, n=9)
     keys = [o["key"] for o in offers]
-    assert keys.index("chestpad") + 1 == keys.index("cannon"), keys  # the coil comes right after the armor
-    coil = next(o for o in offers if o["key"] == "cannon")
-    assert coil["use"] is False and coil["held"] == "chestpad"
+    assert keys.index("kneepads") < keys.index("cannon"), keys
+    comet = next(o for o in offers if o["key"] == "cannon")
+    assert comet["use"] is False and comet["held"] == "kneepads"
     row = next(r for r in p.payload(9999.0)["kit"] if r["key"] == "cannon")
-    assert row["use"]["use"] is False and row["use"]["held"] == "chestpad"
+    assert row["use"]["use"] is False and row["use"]["held"] == "kneepads"
     assert next(r for r in p.payload(9999.0)["kit"] if r["key"] == "helmet")["use"] is None
     # With the armor and the guards the coil is of use
     p.levels.update({"chestpad": 2, "kneepads": 2})

@@ -32,6 +32,7 @@ for _p in (str(REPO_ROOT), str(Path(__file__).resolve().parent)):
         sys.path.insert(0, _p)
 
 from server import range_flight as rf  # noqa: E402
+from server import range_launch as rlaunch  # noqa: E402
 from server import range_world as RW  # noqa: E402
 from server.toy_backend import ToyBackend, _tet_signed_volumes  # noqa: E402
 
@@ -281,7 +282,9 @@ def prove_viaduct_launcher(
     fast: bool = False,
 ) -> dict[str, Any]:
     print(f"\n=== 2. BRICK VIADUCT PROOF: {launcher.upper()} (tier={sling_tier if launcher=='sling' else 3}, ang={ang_deg} deg) ===", flush=True)
-    kit = {"sling": sling_tier, "cannon": 3, "helmet": 2, "kneepads": 2, "chestpad": 2, "glide": 2}
+    # The top helmet since the hurt window (docs/worklog/opus-hurt-window.md): with the tier-2 helmet
+    # (60 J/kg) a hit on the bricks at about 21 m/s knocks him out, and this proof tests the flight
+    kit = {"sling": sling_tier, "cannon": 3, "helmet": 3, "kneepads": 2, "chestpad": 2, "glide": 2}
     # Base skill policy: hold Spread from open_t continuously across the 62m updraft fan & 78m viaduct pier until dive_x,
     # then tuck-dive under the 15.2m concrete cap into the 118m bricks, and flare after break!
     open_t = 1.4 if launcher == "cannon" else 1.7
@@ -322,6 +325,12 @@ def prove_viaduct_launcher(
     if full_at_ang is None:
         full_at_ang = dr.fly("viaduct", launcher, 1.00, ang_deg, p_skill, kit=kit)
     print(f"  full_pull (1.00)   -> at {ang_deg} deg: {full_at_ang['res']} ({full_at_ang['part']}/{full_at_ang['why']}), clears={full_clears}", flush=True)
+    # Since the hurt window (docs/worklog/opus-hurt-window.md) the launch is gentle on the body: a full
+    # pull with the proof's kit can clear. It fails in the launch only inside the gauge's red zone.
+    rw = dr.rw
+    zone = rlaunch.launch_zone(launcher, rw.power_mps(launcher), limits=rw.limits(), tear_limits=rw.tear_limits(1), preset=1, angle_deg=ang_deg)
+    full_in_launch = str(full_at_ang["why"]).endswith("_launch")
+    full_ok = (not full_in_launch) or (zone is not None and float(zone["hurt"]) < 1.0)
 
     # Pull sweep (longest contiguous clear band)
     pull_sweep = []
@@ -363,7 +372,7 @@ def prove_viaduct_launcher(
 
     ok = (
         r_weak["res"] == "weak" and r_weak["d"] < 115.0
-        and len(full_clears) == 0 and full_at_ang["res"] in ("ko", "pop")
+        and full_ok
         and r_no_glide["res"] != "clear" and r_no_glide["d"] < 115.0
         and r_no_dive["res"] != "clear"
         and r_no_fan["res"] != "clear"
