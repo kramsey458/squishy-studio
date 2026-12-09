@@ -25,6 +25,7 @@ check passes. For a real GPU with no window (the Mac lab), run it with the Playw
 from __future__ import annotations
 
 import argparse
+import math
 import json
 import sys
 import time
@@ -206,10 +207,14 @@ def end_card(P: Page, pg: Any, tag: str, timeout: float) -> dict[str, Any]:
 
 def fmt_distance(m: float) -> str:
     """The page's own format (client/src/range_far.js fmtDistance)."""
-    if m < 999.5:
-        return f"{round(m)} m"
-    km = m / 1000.0
-    return f"{km:.2f} km" if km < 9.995 else f"{km:.1f} km"
+    v = math.floor(max(0.0, m) + 0.5)  # whole metres, a half goes up (Math.round)
+    if v < 1000:
+        return f"{v} m"
+    c = math.floor(v / 10 + 0.5)
+    if c < 1000:
+        return f"{c // 100}.{c % 100:02d} km"
+    d = math.floor(v / 100 + 0.5)
+    return f"{d // 10}.{d % 10} km" if d < 1000 else f"{math.floor(v / 1000 + 0.5):,} km"
 
 
 def play_a(pw: Any, base: str, w: int, h: int, out: Path, res: dict[str, Any], errs: list[str]) -> None:

@@ -1,7 +1,10 @@
 # Runs inside Pyodide (bench_worker.js): Range flights from one source tree, timed per tick, with the
 # compiled soft-body core or with the NumPy path (BENCH_ARGS "core"). The result of each flight has
 # the sums of the positions of Boop and of each torn limb: the same sums mean the same bits.
-import collections, cProfile, io, json, math, pstats, sys, time, types
+# A Far Field flight (the cases "far_..."): a rail, the wind, the catchers and the moving origin,
+# with the keys of a player who plays the body. Its result has a hash of all positions and speeds
+# at each 10 s of the flight and at its end ("bits"): the same hashes are the same bits.
+import collections, cProfile, hashlib, io, json, math, pstats, sys, time, types
 A = json.loads(BENCH_ARGS)
 TREE = A["tree"]
 for k in [k for k in sys.modules if k == "server" or k.startswith("server.") or k == "economy_sim" or k == "softcore_js"]:
@@ -25,6 +28,78 @@ CASES = {
     "field": ("field", None, "cannon", 0.95, 30.0, None),
     "s1sling": (0, {"sling": 1}, "sling", 0.9, 20.0, None),
 }
+# The Far Field: (the rail's tier, the Band Crew's level, the pull, the aim)
+FAR_KIT = {"sling": 2, "cannon": 3, "helmet": 2, "kneepads": 2, "chestpad": 2, "glide": 2}
+FAR_CASES = {
+    "far_low": (0, 0, 0.85, 26.0),
+    "far_hop": (1, 0, 0.85, 40.0),
+    "far_sky": (3, 0, 0.85, 40.0),
+    "far_crew": (3, 2, 0.85, 40.0),
+}
+
+
+def far_keys(t, d, h, vx, vy, sup, far):
+    """The keys of a player who plays the body (tests/server/measure_far.py "sailor"): (spread, TENSE)."""
+    if far.in_updraft or h > 55.0:
+        return (not sup), False
+    tense = (h < 2.2 + max(0.0, -vy) * 0.22) and vy < 0.5 and d > 100.0
+    return ((not tense) and t > 1.0 and vy < 2.0 and not sup), tense
+
+
+def bits_of(body, far):
+    """A hash of each bit of his positions and speeds, and of the origin of the solver's frame."""
+    h = hashlib.sha256()
+    h.update(body.pos.tobytes()); h.update(body.vel.tobytes())
+    h.update(repr((float(far.x0), float(far.y0))).encode())
+    return h.hexdigest()[:16]
+
+
+def run_far(name):
+    from server import range_flight as rfl
+    rail, crew, pull, ang = FAR_CASES[name]
+    p = Player(make_core(seed=7))
+    rw = p.core.backend._range
+    p.command({"cmd": "set_preset", "preset": 1})
+    p.command({"cmd": "range", "on": True}); p.wait(0.2)
+    p.command({"cmd": "range_kit", **rfl.VIADUCT_DEFAULT_KIT, **FAR_KIT, "rail": rail, "crew": crew, "open": 6, "carry": False})
+    p.command({"cmd": "range_level", "course": "field", "launcher": "cannon"})
+    p.wait(0.3)
+    assert rw.far.on, "the Far Field did not open"
+    a = math.radians(ang)
+    p.command({"cmd": "range_launch", "dir": [math.cos(a), math.sin(a)], "pull": pull, "launcher": "cannon"})
+    core, far = p.core, rw.far
+    body = core.backend._bodies[0]
+    ms, marks = [], []
+    t, n, hold, tense, tail = 0.0, 0, False, False, 0
+    while t < A.get("max_s", 30.0):
+        if rw.phase != "flight":
+            tail += 1
+            if tail > 120: break
+        else:
+            d, h = far.dist(rw._com[0]), far.height(rw._com[1])
+            want_h, want_t = far_keys(t, d, h, float(rw._vcom[0]), float(rw._vcom[1]), bool(body.touching_support), far)
+            if want_h != hold:
+                p.command({"cmd": "range_hold", "on": want_h}); hold = want_h
+            if want_t != tense:
+                p.command({"cmd": "range_tense", "on": want_t}); tense = want_t
+        t0 = time.perf_counter()
+        b = core.step_tick_bundle()
+        if b.snapshot is not None:
+            core.encode_snapshot(b.snapshot)
+        ms.append((time.perf_counter() - t0) * 1000)
+        t += 1 / 60; n += 1
+        if n % 600 == 0:
+            marks.append(bits_of(body, far))
+    marks.append(bits_of(body, far))
+    run = rw.last_run or {}
+    srt = sorted(ms)
+    return {"case": name, "ticks": n, "mean": round(sum(ms) / len(ms), 2), "p95": round(srt[int(0.95 * (len(srt) - 1))], 2),
+            "launch20_mean": round(sum(ms[:20]) / 20, 2), "rt_worst_1s": None,
+            "result": run.get("result"), "why": run.get("why"), "dist": run.get("measures", {}).get("distance_m", 0),
+            "catches": int(far.catches), "x0": float(far.x0),
+            "pos_sum": float(abs(body.pos).sum()), "limb_sum": [float(abs(dl.pos).sum()) + float(abs(dl.vel).sum()) for dl in (body.hurt.detached.values() if body.hurt is not None else [])],
+            "bits": marks}
+
 
 TW = collections.Counter(); TN = collections.Counter()
 def _wrap(cls, name, label):
@@ -128,6 +203,6 @@ try:
     print_core = _sc.CORE.kind if _sc.CORE is not None else None
 except ImportError:  # a tree from before the core (main)
     print_core = None
-res = [run(n, A.get("prof", False)) for n in A["cases"]]
+res = [run_far(n) if n in FAR_CASES else run(n, A.get("prof", False)) for n in A["cases"]]
 for r in res: r["core"] = print_core
 json.dumps(res)
