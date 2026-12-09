@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 import numpy as np
 
+from . import soft_core
 from .backend import CommandOutcome
 from .limits import SAFETY_SPEED_MS
 from .protocol import EV_TOOL, EventRecord, plane_party
@@ -900,27 +901,39 @@ class PieceSpace:
             self._body_prev_ok.discard(body.body_id)
             return 0, False
         # The start of the substep: kept by air_body, else estimated from the velocity.
+        prev: np.ndarray | None
         if body.body_id in self._body_prev_ok:
             self._body_prev_ok.discard(body.body_id)
             prev = self._body_prev[body.body_id]
         else:
-            prev = pos - vel * np.float32(dt)
-        # A fast vertex moves more than a piece is thick in one substep: it gets a swept test.
-        dx = pos[:, 0] - prev[:, 0]
-        dy = pos[:, 1] - prev[:, 1]
-        step2 = dx * dx + dy * dy
-        fast = np.nonzero(step2 > np.float32(FAST_STEP_M * FAST_STEP_M))[0]
-        max_step = float(np.sqrt(step2.max())) if len(fast) else 0.0
+            prev = None
+        core = soft_core.CORE
+        if core is not None and pos.dtype == np.float32 and vel.dtype == np.float32 and (prev is None or prev.dtype == np.float32):
+            # The compiled core: the lines below in one pass (server/soft_core.py body_scan). An
+            # estimated start is made below only for a piece that the body box touches, before
+            # any vertex moves.
+            fast, scan = core.body_scan(pos, prev, vel, np.float32(dt), np.float32(FAST_STEP_M * FAST_STEP_M))
+            max_step = float(np.sqrt(scan[4])) if len(fast) else 0.0
+            bx0, bx1, by0, by1 = float(scan[0]), float(scan[1]), float(scan[2]), float(scan[3])
+        else:
+            if prev is None:
+                prev = pos - vel * np.float32(dt)
+            # A fast vertex moves more than a piece is thick in one substep: it gets a swept test.
+            dx = pos[:, 0] - prev[:, 0]
+            dy = pos[:, 1] - prev[:, 1]
+            step2 = dx * dx + dy * dy
+            fast = np.nonzero(step2 > np.float32(FAST_STEP_M * FAST_STEP_M))[0]
+            max_step = float(np.sqrt(step2.max())) if len(fast) else 0.0
+            # The box of the body this substep. A piece that does not touch it gets no vertex scan.
+            bx0 = float(pos[:, 0].min())
+            bx1 = float(pos[:, 0].max())
+            by0 = float(pos[:, 1].min())
+            by1 = float(pos[:, 1].max())
         reach = (0.95 if (grabbed or tb._pins) else 0.62) + max_step
         near = self._query(cx - reach, cy - reach, cx + reach, cy + reach)
         if not near:
             return 0, False
         sweep = min(0.08, v_lim * dt)
-        # The box of the body this substep. A piece that does not touch it gets no vertex scan.
-        bx0 = float(pos[:, 0].min())
-        bx1 = float(pos[:, 0].max())
-        by0 = float(pos[:, 1].min())
-        by1 = float(pos[:, 1].max())
         bcx = 0.5 * (bx0 + bx1)
         bcy = 0.5 * (by0 + by1)
         bhx = 0.5 * (bx1 - bx0) + max_step
@@ -940,6 +953,8 @@ class PieceSpace:
             rr = pc.r + sweep
             if not self._box_touches(pc, bcx, bcy, bhx, bhy, rr):
                 continue
+            if prev is None:  # the core path: no vertex has moved yet (only a touched piece moves one)
+                prev = pos - vel * np.float32(dt)
             ox = np.float32(pc.x)
             oy = np.float32(pc.y)
             a = (pos[:, 0] - ox) * np.float32(pc.ux) + (pos[:, 1] - oy) * np.float32(pc.uy)

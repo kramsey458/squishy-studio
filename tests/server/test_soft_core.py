@@ -723,6 +723,215 @@ def _cases() -> list[_Case]:
         c.expect(vc, v)
         c.returns.append(clamped)
         cases.append(c)
+
+    # ring_tail: v_g, the spin sums, the spin in float64 (no spin, spin, spin over its limit) and
+    # the tail, as the lines of toy_backend step 6 and step_tail.
+    wrow = asset.Wm_norm_T[n_p].astype(F32)
+    cm, radii = asset.cluster_mass, asset.cluster_rest_radii
+    cen_r = (asset.cluster_rest_centers[[*range(n_p), 0]] + rng.normal(0, 0.03, (n_p + 1, 3))).astype(F32)
+    for spread_prev, vscale, spin_max, wcom_kind in ((1e-7, 0.001, 50.0, None), (0.004, 1.0, 50.0, "all"),
+                                                     (0.02, 30.0, 6.0, "alive")):
+        c = _Case(f"ring_tail prev={spread_prev} v={vscale} spin_max={spin_max} wcom={wcom_kind}")
+        pos, vel = body_state(0.05)
+        vel = (vel * F32(vscale)).astype(F32)
+        prev = (cen_r[:n_p] + rng.normal(0, spread_prev, (n_p, 3))).astype(F32)
+        inv_dt, keep, add_rig = F32(300.0), F32(0.9931), F32(0.0069)
+        vlim, dt32 = 60.0, F32(1.0 / 300.0)
+        wcom = asset.Wm_norm_T[n_p].astype(F32)
+        vmark = rng.normal(0, 0.3, 3).astype(F32)
+        alive = (rng.uniform(size=n) > 0.15) if wcom_kind == "alive" else None
+        pv, pp, vc = c.put(vel), c.put(pos), c.zeros((n, 3))
+        c.call(
+            "ring_tail", pv, pp, n, c.put(wrow), c.put(cen_r), c.put(prev), n_p, inv_dt, c.put(cm), c.put(radii),
+            spin_max, keep, add_rig, vlim * 0.577, vlim * vlim, vlim, c.put(wcom) if wcom_kind else None,
+            c.put(vmark) if wcom_kind else None, c.put(alive.astype(np.uint8)) if alive is not None else None,
+            1, dt32, vc,
+        )
+        v_g = _seq_mm(wrow[None, :], vel)[0]
+        rc = cen_r[:n_p] - cen_r[n_p][None, :]
+        vc_rel = (cen_r[:n_p] - prev) * inv_dt - v_g[None, :]
+        lx, ly, lz, i_rc, i_rad = np.array([
+            dot(rc[:, 1] * vc_rel[:, 2] - rc[:, 2] * vc_rel[:, 1]), dot(rc[:, 2] * vc_rel[:, 0] - rc[:, 0] * vc_rel[:, 2]),
+            dot(rc[:, 0] * vc_rel[:, 1] - rc[:, 1] * vc_rel[:, 0]),
+            dot(rc[:, 0] * rc[:, 0] + rc[:, 1] * rc[:, 1] + rc[:, 2] * rc[:, 2]), dot(radii * radii),
+        ], dtype=F32).tolist()
+        inv_i = 1.0 / (i_rc + i_rad * 0.65 + 1e-3)
+        ox, oy, oz = lx * inv_i, ly * inv_i, lz * inv_i
+        om2 = ox * ox + oy * oy + oz * oz
+        if om2 > spin_max * spin_max:
+            sc_om = spin_max / math.sqrt(om2)
+            ox, oy, oz = ox * sc_om, oy * sc_om, oz * sc_om
+        assert (om2 > 0.08) == (spread_prev > 1e-6) and (om2 > spin_max * spin_max) == (spin_max < 10.0), om2
+        v = vel * keep
+        v += (v_g * add_rig)[None, :]
+        if om2 > 0.08:
+            ar = float(add_rig)
+            skew = np.array([[0.0, oz * ar, -oy * ar], [-oz * ar, 0.0, ox * ar], [oy * ar, -ox * ar, 0.0]], dtype=F32)
+            v += _seq_mm(pos - cen_r[n_p][None, :], skew)
+        clamped = 0
+        if float(v.max()) > vlim * 0.577 or float(v.min()) < -vlim * 0.577:
+            s2 = (v[:, 0] * v[:, 0] + v[:, 1] * v[:, 1]) + v[:, 2] * v[:, 2]
+            over = s2 > F32(vlim * vlim)
+            clamped = int(over.sum())
+            v[over] *= (F32(vlim) / np.sqrt(s2[over]))[:, None]
+        if wcom_kind:
+            dv = _seq_mm(wcom[None, :], v)[0] - vmark
+            if alive is not None:
+                v[alive] -= dv[None, :]
+            else:
+                v -= dv[None, :]
+        c.expect(pv, v)
+        c.expect(pp, pos + v * dt32)
+        c.expect(vc, v)
+        c.returns.append(clamped)
+        cases.append(c)
+
+    # ext_vel: the gravity alone, with the air, with the steering, with both (toy_backend step 1
+    # and range_world apply_air).
+    dt = 1.0 / 300.0
+    for air_on, steer_on in ((False, False), (True, False), (False, True), (True, True)):
+        c = _Case(f"ext_vel air={air_on} steer={steer_on}")
+        _, vel = body_state(0.0)
+        g = np.array([0.0, -9.81, 0.0], F32) * dt
+        air = rng.normal(0, 40.0, (n, 3)).astype(F32)
+        steer = rng.normal(0, 0.02, (n, 3)).astype(F32)
+        pv = c.put(vel)
+        c.call("ext_vel", pv, n, g[0], g[1], g[2], c.put(air) if air_on else None, F32(dt),
+               c.put(steer) if steer_on else None, F32(dt * 300.0))
+        v = vel.copy()
+        v += g[None, :]
+        if air_on:
+            v += air * F32(dt)
+        if steer_on:
+            v += steer * F32(dt * 300.0)
+        c.expect(pv, v)
+        cases.append(c)
+
+    # contact_sums: nothing changed, a change with no hit, a change with torn parts and hits (and
+    # with a pad's kick: the check is skipped). range_world contacts_end and _note_hits.
+    n_parts = 7
+    part = rng.integers(0, n_parts, n).astype(np.uint32)
+    m64 = rng.uniform(0.001, 0.02, n)
+    part_m = np.maximum(1e-6, np.bincount(part, weights=m64, minlength=n_parts))
+    for kind, need in (("same", 0), ("no hit", 0), ("hit torn", 0), ("same kick", 1)):
+        c = _Case(f"contact_sums {kind} need={need}")
+        pos, vb = body_state(0.05)
+        vel = vb.copy()
+        if kind != "same" and kind != "same kick":
+            moved = rng.choice(n, 400, replace=False)
+            vel[moved] += rng.normal(0, 0.8 if kind == "hit torn" else 1e-4, (400, 3)).astype(F32)
+        alive = (rng.uniform(size=n) > 0.2) if kind == "hit torn" else None
+        thr = 0.05 * part_m
+        out = c.zeros(7 * n_parts, np.float64)
+        c.call("contact_sums", c.put(vel), c.put(vb), n, c.put(part), c.put(m64),
+               c.put(alive.astype(np.uint8)) if alive is not None else None, c.put(pos), c.put(thr), n_parts, need, out)
+        want = np.zeros(7 * n_parts)
+        if kind == "same":
+            c.returns.append(1)
+        else:
+            dv = (vel - vb).astype(np.float64)
+            if alive is not None:
+                dv[~alive] = 0.0
+            j = np.stack([np.bincount(part, weights=m64 * dv[:, k], minlength=n_parts) for k in range(3)], axis=1)
+            w = m64 * np.sqrt((dv[:, 0] * dv[:, 0] + dv[:, 1] * dv[:, 1]) + dv[:, 2] * dv[:, 2])
+            den = np.bincount(part, weights=w, minlength=n_parts)
+            hit = bool(np.any(den > thr))
+            assert hit == (kind == "hit torn"), (kind, den / thr)
+            want[: 3 * n_parts] = j.reshape(-1)
+            want[3 * n_parts : 4 * n_parts] = den
+            if hit:
+                p64 = pos.astype(np.float64)
+                num = np.stack([np.bincount(part, weights=w * p64[:, k], minlength=n_parts) for k in range(3)], axis=1)
+                want[4 * n_parts :] = num.reshape(-1)
+            c.returns.append(2 if hit else 0)
+        c.expect(out, want)
+        cases.append(c)
+
+    # piston_push: the plate pushes about half of the trunk's vertices, with and without the
+    # momentum limit (range_world _piston_step).
+    ang = math.radians(-6.0)
+    d2 = np.array([math.cos(ang), math.sin(ang)])
+    idx = np.sort(rng.choice(n, 900, replace=False)).astype(np.uint32)
+    for room in (1e9, 0.4):
+        c = _Case(f"piston_push room={room}")
+        pos, vel = body_state(0.05)
+        vb = (vel + rng.normal(0, 0.01, (n, 3))).astype(F32)
+        proj = pos[idx, 0].astype(np.float64) * d2[0] + pos[idx, 1].astype(np.float64) * d2[1]
+        plane = float(np.median(proj))
+        v_pl = 7.5
+        pp, pv, pvb = c.put(pos), c.put(vel), c.put(vb)
+        c.call("piston_push", pp, pv, pvb, c.put(idx), len(idx), d2[0], d2[1], plane, v_pl, c.put(m64), room,
+               c.zeros(len(idx), np.float64), c.zeros(len(idx), np.uint32))
+        behind = proj < plane
+        bi = idx[behind]
+        gap = plane - proj[behind]
+        p_ref, v_ref, vb_ref = pos.copy(), vel.copy(), vb.copy()
+        p_ref[bi, 0] += (gap * d2[0]).astype(F32)
+        p_ref[bi, 1] += (gap * d2[1]).astype(F32)
+        vn = vel[bi, 0].astype(np.float64) * d2[0] + vel[bi, 1].astype(np.float64) * d2[1]
+        dv = np.maximum(0.0, v_pl - vn)
+        p_add = 0.0
+        for x in m64[bi] * dv:
+            p_add += x
+        assert (p_add > room) == (room < 1e6), p_add
+        if p_add > 1e-9 and p_add > room:
+            dv *= max(0.0, room) / p_add
+        for arr in (v_ref, vb_ref):
+            arr[bi, 0] += (dv * d2[0]).astype(F32)
+            arr[bi, 1] += (dv * d2[1]).astype(F32)
+        c.expect(pp, p_ref)
+        c.expect(pv, v_ref)
+        c.expect(pvb, vb_ref)
+        c.returns.append(int(behind.sum()))
+        cases.append(c)
+
+    # body_scan: the start estimated from the speed, the start kept by air_body, and a NaN
+    # (room_build collide_body).
+    thr2 = F32(0.02 * 0.02)
+    for kind in ("estimated", "kept", "nan"):
+        c = _Case(f"body_scan {kind}")
+        pos, vel = body_state(0.05, 40.0)
+        vel[rng.choice(n, 60, replace=False)] *= F32(3.0)
+        prev = (pos - rng.normal(0, 0.01, (n, 3))).astype(F32) if kind == "kept" else None
+        if kind == "nan":
+            pos[17, 1] = np.nan
+        dt32 = F32(1.0 / 300.0)
+        f_out, o = c.zeros(n, np.uint32), c.zeros(5)
+        c.call("body_scan", c.put(pos), c.put(prev) if prev is not None else None, c.put(vel), dt32, n, thr2, f_out, o)
+        start = pos - vel * dt32 if prev is None else prev
+        dx = pos[:, 0] - start[:, 0]
+        dy = pos[:, 1] - start[:, 1]
+        step2 = dx * dx + dy * dy
+        fast = np.nonzero(step2 > thr2)[0]
+        assert 0 < len(fast) < n
+        want_f = np.zeros(n, np.uint32)
+        want_f[: len(fast)] = fast
+        c.expect(f_out, want_f)
+        c.expect(o, np.array([pos[:, 0].min(), pos[:, 0].max(), pos[:, 1].min(), pos[:, 1].max(), step2.max()], F32))
+        c.returns.append(len(fast))
+        cases.append(c)
+
+    # dense_rows: a sparse matrix with a -0.0 and a NaN, by rows and by columns (a transposed
+    # view), the count pass and the fill pass (soft_core _Rows).
+    base = np.where(rng.uniform(size=(11, 300)) < 0.3, rng.normal(0, 1, (11, 300)), 0.0).astype(F32)
+    base[2, 5] = -0.0
+    base[4, 7] = np.nan
+    for trans in (False, True):
+        c = _Case(f"dense_rows transposed={trans}")
+        m = base.T if trans else base
+        ref = soft_core._Rows(m)
+        pm = c.put(base)
+        rs, cs = (1, 300) if trans else (300, 1)
+        nr, nc = m.shape
+        pptr = c.zeros(nr + 1, np.uint32)
+        pidx, pval = c.zeros(len(ref.idx), np.uint32), c.zeros(len(ref.val))
+        c.call("dense_rows", pm, nr, nc, rs, cs, pptr, None, None)
+        c.call("dense_rows", pm, nr, nc, rs, cs, pptr, pidx, pval)
+        c.expect(pptr, ref.ptr)
+        c.expect(pidx, ref.idx)
+        c.expect(pval, ref.val)
+        c.returns += [len(ref.idx), len(ref.idx)]
+        cases.append(c)
     return cases
 
 
@@ -751,6 +960,21 @@ def test_each_kernel_gives_the_bits_of_its_numpy_lines(cases: list[_Case]) -> No
             np.testing.assert_array_equal(work.get(p), want, err_msg=c.name)
         for got, want in zip(res, c.returns):
             assert _same(got, want), (c.name, got, want)
+
+
+@needs_native
+def test_the_core_makes_the_operators_of_numpy() -> None:
+    """The sparse rows that the core makes (dense_rows) are those of NumPy's nonzero, for Boop's
+    own operators, a transposed view among them."""
+    asset = make_core(seed=7).backend._require_asset()
+    assert NATIVE is not None
+    for m in (asset.Wm_norm_T.T, asset.Wm_norm_T, asset.WQ_flat, asset.W_fused_presets[0]):
+        got, want = NATIVE._make_rows(m), soft_core._Rows(m)
+        for f in ("ptr", "idx", "val"):
+            g, w = getattr(got, f), getattr(want, f)
+            assert g.dtype == w.dtype and g.flags.c_contiguous, f
+            np.testing.assert_array_equal(g, w, err_msg=f)
+        assert (got.n_rows, got.n_cols) == (want.n_rows, want.n_cols)
 
 
 @needs_native

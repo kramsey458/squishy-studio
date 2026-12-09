@@ -137,5 +137,14 @@ window.addEventListener("pageshow", () => {
   hub.setVisibility(Boolean(document.hidden));
 });
 
+// The frame clock of the worker's ticks: a beat on each animation frame (the screen's refresh, not
+// a timer). With Windows' coarse timer a due tick then starts within one frame (preview_worker.js
+// onBeat). The page draws nothing while it is hidden, so no beat goes then.
+function frameBeat() {
+  hub.beat();
+  requestAnimationFrame(frameBeat);
+}
+requestAnimationFrame(frameBeat);
+
 // The still view is fitted to the room and the HUD in client/src/view_framing.js
 // (all viewports, on resize and on orientation change).
