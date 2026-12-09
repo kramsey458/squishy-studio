@@ -1805,6 +1805,19 @@ export function applyMatrix(m, q) {
 }
 
 /**
+ * The drawn size of a column-major 4 x 4 (bodyMatrix, stretchMatrix): the cube root of its volume
+ * scale. A turn or a stretch that keeps the volume gives 1. The Far Field's drawn size G gives G.
+ * No matrix gives 1. The things on his body (the wings, the warmth, the stars) take this size.
+ */
+export function matrixSize(m) {
+  if (!m) return 1;
+  const det =
+    m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5]);
+  const g = Math.cbrt(Math.abs(det));
+  return Number.isFinite(g) && g > 1e-6 ? g : 1;
+}
+
+/**
  * The levels of the two steady sounds on the Range (AudioManager.airScale, .stretchScale): the
  * air and the stretch creak play only in flight, lower than in the room; in the launcher, at the
  * aim and once the run card is up (the tally), both are silent.

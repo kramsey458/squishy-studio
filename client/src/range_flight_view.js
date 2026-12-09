@@ -15,6 +15,7 @@
  */
 
 import * as THREE from "../vendor/three/three.module.min.js";
+import { matrixSize } from "./range_logic.js";
 
 const DEPTH = 1.0;
 const STREAK_POOL = 36;
@@ -685,9 +686,13 @@ export class RangeFlightView {
       // Forward axis (+X of wingsGroup) aligns with torso -> head!
       const pitch = Math.hypot(ux, uy) > 1e-4 ? Math.atan2(uy, ux) : 0;
       // Offset gently onto Boop's back (+Y in wing frame = (-sin(pitch), cos(pitch)))
-      const backOff = 0.09;
+      // His drawn size: the Far Field draws him bigger as the frame grows, and the wings grow with
+      // him (at true size they hide inside his body)
+      const G = matrixSize(this.view.bodyM);
+      const backOff = 0.09 * G;
       this.wingsGroup.position.set(tx - Math.sin(pitch) * backOff, ty + Math.cos(pitch) * backOff, tz);
       this.wingsGroup.rotation.set(0, 0, pitch);
+      this.wingsGroup.scale.setScalar(G);
       const sc = glideTier >= 3 ? 1.38 : glideTier >= 2 ? 1.15 : 0.85;
       const openSpan = sc * (0.28 + 0.85 * this._wingDeploy);
       const openChord = sc * (0.72 + 0.36 * this._wingDeploy);
