@@ -947,6 +947,9 @@ def _cases() -> list[_Case]:
         p_cross = c.zeros(3 * (3 * a2.n_t + 1))
         p_grad, p_out = c.zeros((a2.n_s, 3)), c.zeros(2)
         p_sid, p_winv = c.put(a2.sid), c.put(a2.winv)
+        # A nail holds some skin (zero inverse mass) in the torn case.
+        w_e = (a2.winv * (rng.random(a2.n_s) > 0.1).astype(F32)).astype(F32) if torn else a2.winv
+        p_we = c.put(w_e)
         c.call("vol_grad", pp, p_sid, a2.n_s, c.put(a2.tri), a2.n_t, c.put(a2.csr), a2.csr.shape[1], p_winv,
                c.put(o), p_cross, p_grad, p_out)
         v6, den, g = body2._vol_grad_numpy(a2, pos, o)
@@ -957,8 +960,8 @@ def _cases() -> list[_Case]:
         p_alive = None if alive is None else c.put(alive)
         ref = pos.copy()
         for _ in range(2):
-            c.call("edge_pass", pp, p_sid, p_edges, p_rest, p_winv, len(a2.edges), p_alive, at_s, at_c)
-            body2._edge_pass_numpy(a2, ref, rest, alive, at_s, at_c)
+            c.call("edge_pass", pp, p_sid, p_edges, p_rest, p_we, len(a2.edges), p_alive, at_s, at_c)
+            body2._edge_pass_numpy(a2, ref, rest, alive, at_s, at_c, w_e)
         c.expect(pp, ref)
         cases.append(c)
     return cases

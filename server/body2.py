@@ -94,6 +94,7 @@ class Body2Asset:
     edge_of_tri: np.ndarray  # (T, 3) intp: the edge (sorted order) of each triangle side
     n_s: int
     n_t: int
+    skin_of: np.ndarray | None = None  # (N,) intp: the skin index of each mesh vertex, -1 inside
     stiff: np.ndarray | None = None  # (N,) float32: the clusters' pull on each vertex (DEPTH_K)
 
 
@@ -112,6 +113,7 @@ class Body2State:
     normals: np.ndarray | None = None  # (S, 3) outward unit normals of the last pass
     rest_scale: float = 1.0
     rest_len: np.ndarray | None = None
+    plastic_vol: float = 1.0  # the material's plastic memory of volume (Dough keeps a dent: < 1)
 
 
 def stiff_map(tet_verts: np.ndarray, tets: np.ndarray, surf_vert_ids: np.ndarray, part_names: list[str],
@@ -200,6 +202,9 @@ def build_asset(tet_verts: np.ndarray, vert_mass: np.ndarray, surf_vert_ids: np.
         at_unit=float(2.0 * np.mean(winv)),
         v6_rest=0.0, den_rest=0.0, edge_of_tri=edge_of_tri, n_s=n_s, n_t=n_t,
     )
+    skin_of = np.full(len(tet_verts), -1, dtype=np.intp)
+    skin_of[sid_i] = np.arange(n_s, dtype=np.intp)
+    asset.skin_of = skin_of
     pos0 = np.ascontiguousarray(tet_verts, dtype=np.float32)
     o = pos0.mean(axis=0).astype(np.float32)
     v6r, denr, _g = _vol_grad_numpy(asset, pos0, o)
@@ -244,7 +249,7 @@ def _vol_grad_numpy(a2: Body2Asset, pos: np.ndarray, o: np.ndarray,
 
 
 def _edge_pass_numpy(a2: Body2Asset, pos: np.ndarray, rest: np.ndarray, alive: np.ndarray | None,
-                     at_s: np.float32, at_c: np.float32) -> None:
+                     at_s: np.float32, at_c: np.float32, winv: np.ndarray) -> None:
     sid = a2.sid_i
     cp = a2.color_ptr
     for ci in range(len(cp) - 1):
@@ -267,8 +272,8 @@ def _edge_pass_numpy(a2: Body2Asset, pos: np.ndarray, rest: np.ndarray, alive: n
         ln = np.sqrt(l2)
         c = ln - r
         at = np.where(c > np.float32(0.0), at_s, at_c).astype(np.float32)
-        wa = a2.winv[e[:, 0]]
-        wb = a2.winv[e[:, 1]]
+        wa = winv[e[:, 0]]
+        wb = winv[e[:, 1]]
         s = c / ((wa + wb) + at)
         f = s / ln
         cv = d * f[:, None]
@@ -284,12 +289,14 @@ def vol_grad_w(a2: Body2Asset, pos: np.ndarray, o: np.ndarray, winv: np.ndarray)
 
 
 def edge_pass(a2: Body2Asset, pos: np.ndarray, rest: np.ndarray, alive: np.ndarray | None,
-              at_s: np.float32, at_c: np.float32) -> None:
+              at_s: np.float32, at_c: np.float32, winv: np.ndarray | None = None) -> None:
+    """One XPBD pass over the skin edges. ``winv`` (default: the asset's) is 0 where the skin is held."""
+    w = a2.winv if winv is None else winv
     core = soft_core.CORE
     if core is None:
-        _edge_pass_numpy(a2, pos, rest, alive, at_s, at_c)
+        _edge_pass_numpy(a2, pos, rest, alive, at_s, at_c, w)
     else:
-        core.edge_pass(pos, a2.sid, a2.edges, rest, a2.winv, alive, at_s, at_c)
+        core.edge_pass(pos, a2.sid, a2.edges, rest, w, alive, at_s, at_c)
 
 
 # -- the breath ---------------------------------------------------------------------------------
@@ -358,23 +365,26 @@ def advance(st: Body2State, dt: float) -> None:
 
 
 def project(a2: Body2Asset, st: Body2State, pos: np.ndarray, vel: np.ndarray, dt: float,
-            origin: np.ndarray, edge_alive: np.ndarray | None, closed: bool) -> None:
+            origin: np.ndarray, edge_alive: np.ndarray | None, closed: bool,
+            held: np.ndarray | None = None) -> None:
     """The breath, the skin and the waves of one substep: moves the skin vertices in ``pos`` and adds
-    the same move over ``dt`` to ``vel``. ``closed`` is False when the skin is torn (no volume)."""
+    the same move over ``dt`` to ``vel``. ``closed`` is False when the skin is torn (no volume).
+    ``held`` (S,) is 0 on the skin that a nail holds: Body 2 does not move it (zero inverse mass)."""
     advance(st, dt)
     sid = a2.sid_i
     p0 = pos[sid]
     dt32 = np.float32(dt)
     inv_dt = np.float32(1.0 / dt)
     o = np.ascontiguousarray(origin, dtype=np.float32)
+    w_skin = a2.winv if held is None else a2.winv * held
 
     # 1. Breath (the skin that a contact holds does not move: the free skin bulges)
-    winv = a2.winv if st.free is None else a2.winv * st.free
+    winv = w_skin if st.free is None else w_skin * st.free
     v6, den, g = vol_grad_w(a2, pos, o, winv)
     st.vol_ratio = float(v6) / a2.v6_rest
     breath = None
     if closed and float(den) > 0.0:
-        target = np.float32(a2.v6_rest * st.air)
+        target = np.float32(a2.v6_rest * st.air * st.plastic_vol)
         c = v6 - target
         lam = -c / (den + np.float32(VOL_SOFT * a2.den_rest))
         step = g * (winv * lam)[:, None]
@@ -395,7 +405,7 @@ def project(a2: Body2Asset, st: Body2State, pos: np.ndarray, vel: np.ndarray, dt
     at_s = np.float32(SKIN_SOFT_STRETCH * a2.at_unit)
     at_c = np.float32(SKIN_SOFT_COMPRESS * a2.at_unit)
     for _ in range(SKIN_PASSES):
-        edge_pass(a2, pos, st.rest_len, edge_alive, at_s, at_c)
+        edge_pass(a2, pos, st.rest_len, edge_alive, at_s, at_c, w_skin)
 
     # 3. Waves: a push out along the skin's normal where a ring passes
     p1 = pos[sid]
@@ -414,9 +424,48 @@ def project(a2: Body2Asset, st: Body2State, pos: np.ndarray, vel: np.ndarray, dt
             x = dist - r
             fade = np.float32(w_kick * (1.0 - w_age / WAVE_LIFE_S) * dt * 60.0)
             push += np.exp(-(x * x) * inv_w2) * fade
+        if held is not None:
+            push *= held
         dv += nrm * push[:, None]
     vel[sid] += dv
     _ = dt32
+
+
+PLASTIC_VOL_MIN = 0.60
+PLASTIC_VOL_MAX = 1.05
+
+
+def plastic_volume(plastic_f: np.ndarray, n_p: int, cluster_mass: np.ndarray) -> float:
+    """The mass-weighted volume of the parts' plastic rest frames (det of each, one formula, float32).
+
+    A plastic material (Dough) keeps a dent: its parts' rest volume shrinks under a squash and creeps
+    back. The breath fills to this volume, so Body 2 keeps the dent where Body 1 keeps it."""
+    f = plastic_f[:n_p]
+    det = (f[:, 0, 0] * (f[:, 1, 1] * f[:, 2, 2] - f[:, 1, 2] * f[:, 2, 1])
+           - f[:, 0, 1] * (f[:, 1, 0] * f[:, 2, 2] - f[:, 1, 2] * f[:, 2, 0])
+           + f[:, 0, 2] * (f[:, 1, 0] * f[:, 2, 1] - f[:, 1, 1] * f[:, 2, 0]))
+    w = cluster_mass[:n_p].astype(np.float64)
+    v = float(np.dot(det.astype(np.float64), w) / w.sum())
+    return min(PLASTIC_VOL_MAX, max(PLASTIC_VOL_MIN, v))
+
+
+def nail_held(a2: Body2Asset, pins: list[Any]) -> np.ndarray | None:
+    """(S,) float32: 1 - the nail's weight on each skin vertex (0 where a nail holds it fully), or None.
+
+    The nail moves its patch by the offset of its first vertex. If Body 2 moved that skin vertex,
+    the nail would shift the whole patch by the same offset (the far side went through a wall)."""
+    if not pins or a2.skin_of is None:
+        return None
+    held = np.ones(a2.n_s, dtype=np.float32)
+    for pin in pins:
+        k = a2.skin_of[np.asarray(pin.tet_verts, dtype=np.intp)]
+        w = np.asarray(pin.tet_weights, dtype=np.float32)
+        if len(w) != len(k):
+            w = np.broadcast_to(w[:1], k.shape)
+        on = k >= 0
+        ks = k[on]
+        held[ks] = np.minimum(held[ks], np.clip(np.float32(1.0) - w[on], 0.0, 1.0))
+    return held
 
 
 def contacts_begin(st: Body2State, vel: np.ndarray, a2: Body2Asset) -> None:

@@ -280,6 +280,7 @@ _PRESET_PARAMS: dict[int, dict[str, float]] = {
         "plastic_blend": 0.94,
         "plastic_s_min": 0.69,
         "plastic_recover": 1.0 / 2.45,
+        "b2_dent": 1.0,  # Body 2: the breath fills only to the plastic volume (the dent holds)
         "wave_gain": 0.04,
         "splat_k": 0.20,
         "restitution": 0.04,
@@ -1107,6 +1108,8 @@ class ToyBackend(PhysicsBackend):
         self._body2_on = bool(body2)
         self._air = 1.0
         self._b2_asset: body2_mod.Body2Asset | None = None
+        # Body 2 in the Range: for measures only. The Range's numbers are fitted to Body 1.
+        self._b2_range = False
         self._sticky_surfaces: list[int] = []
 
         # Simulation state
@@ -1251,7 +1254,7 @@ class ToyBackend(PhysicsBackend):
 
     def _b2_state(self, body: _SoftBody, asset: _BoopAsset) -> body2_mod.Body2State | None:
         """Body 2's state of ``body`` when Body 2 is on (the room only), else None."""
-        if not self._body2_on or self._range.on:
+        if not self._body2_on or (self._range.on and not self._b2_range):
             if body.b2 is not None:
                 body.b2 = None
             return None
@@ -5890,8 +5893,13 @@ class ToyBackend(PhysicsBackend):
         if b2 is not None:  # Body 2: the breath, the skin and the waves (server/body2.py)
             assert self._b2_asset is not None
             edge_alive, closed = self._b2_skin_alive(body)
-            body2_mod.project(self._b2_asset, b2, pos, vel, dt, centers[n_p], edge_alive, closed)
-            body2_mod.contacts_begin(b2, vel, self._b2_asset)
+            dent_k = float(params.get("b2_dent", 0.0))  # Dough only: Gummy and the rest keep volume
+            b2.plastic_vol = (
+                1.0 + dent_k * (body2_mod.plastic_volume(body.plastic_F, n_p, asset.cluster_mass) - 1.0)
+                if dent_k > 0.0 else 1.0
+            )
+            held = body2_mod.nail_held(self._b2_asset, [pin for pin, _a in surviving_nails])
+            body2_mod.project(self._b2_asset, b2, pos, vel, dt, centers[n_p], edge_alive, closed, held)
         self._range.contacts_begin(body, vel)  # the contact impulse on each part (server/range_world.py)
 
         # Post-step XPBD nail constraint projection: derives velocity directly from actual
@@ -5911,6 +5919,9 @@ class ToyBackend(PhysicsBackend):
                 for pin, _anchor_pt in surviving_nails:
                     ids = pin.tet_verts
                     vel[ids] = (pos[ids] - pos_before_pin[ids]) * np.float32(inv_dt)
+        if b2 is not None:  # after the nails: a nail's hold is not a contact
+            assert self._b2_asset is not None
+            body2_mod.contacts_begin(b2, vel, self._b2_asset)
 
         # 7. Room 6-plane contacts (COM proximity cull avoids scanning all 3004 verts on distant walls!)
         contact_pairs = 0

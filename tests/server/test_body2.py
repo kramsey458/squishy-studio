@@ -158,3 +158,46 @@ def test_the_skin_is_closed_and_outward() -> None:
     for lo, hi in zip(a2.color_ptr[:-1], a2.color_ptr[1:]):
         e = a2.edges_i[lo:hi].reshape(-1)
         assert len(np.unique(e)) == len(e)
+
+
+def test_a_nail_holds_its_skin_in_body2() -> None:
+    """The skin that a nail holds does not move in Body 2's pass (zero inverse mass). A nail moves its
+    patch by the offset of its first vertex: if Body 2 moved that vertex, the nail shifted the whole
+    patch by the same offset, and the far side of the patch went through a wall."""
+    from server.toy_backend import _load_boop_asset
+
+    a = _load_boop_asset(REPO)
+    a2 = body2.build_asset(a.tet_verts, a.vert_mass, a.surf_vert_ids, a.surf_tris, a.surf_edges)
+
+    class _Pin:
+        tet_verts = a.surf_vert_ids[:40].astype(np.int64)
+        tet_weights = np.ones(40, dtype=np.float32)
+
+    held = body2.nail_held(a2, [_Pin()])
+    assert held is not None and float(held[:40].max()) == 0.0 and float(held[40:].min()) == 1.0
+    assert body2.nail_held(a2, []) is None
+    pos = np.ascontiguousarray(a.tet_verts * np.float32(0.9), dtype=np.float32)
+    vel = np.zeros_like(pos)
+    st = body2.Body2State()
+    st.waves.append([pos[a2.sid_i[0]].copy(), 0.0, 2.0])
+    before = pos.copy()
+    body2.project(a2, st, pos, vel, 1.0 / 300.0, pos.mean(axis=0), None, True, held)
+    nailed = a2.sid_i[:40]
+    assert np.array_equal(pos[nailed], before[nailed])
+    assert float(np.abs(vel[nailed]).max()) == 0.0
+    assert float(np.abs(pos - before).max()) > 1e-4  # the rest of the skin breathes out
+
+
+def test_dough_keeps_a_dent_in_body2() -> None:
+    """Dough's dent is a loss of volume that holds and creeps back: Body 2's breath fills only to the
+    volume of its plastic memory. Gummy keeps its volume."""
+    got = {}
+    for preset in (1, 3):
+        tb = _backend(True)
+        _cmd(tb, "set_preset", preset=preset)
+        _run(tb, 20)
+        _cmd(tb, "test_place", pos=[0.0, 1.2, 0.0], vel=[0.0, -6.0, 0.0])
+        v = _run(tb, 120)
+        got[preset] = (v[-1], tb._bodies[0].b2.plastic_vol)
+    assert got[1][1] == 1.0 and got[1][0] > 0.97, got
+    assert got[3][1] < 0.99 and got[3][0] < 0.99, got
