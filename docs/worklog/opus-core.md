@@ -1,4 +1,4 @@
-# Worklog: the compiled soft-body core (branch `core`)
+# Worklog: the compiled soft-body core (branches `core` and `core-2`)
 
 The job: the same physics, several times cheaper for each soft-body step, so that the launch
 and the worst crash run at real time in Chrome on the owner's PC with margin. The CPU solver
@@ -248,10 +248,155 @@ core does not change it. The gate is not changed: it is not this job's gate.
 0.88; main's knock-out was 0.42 to 0.69. So a page that loses the core fails the gate on the
 knock-out, and the core passes it with a margin for the PC's load.
 
+## core-2: the kernels that keep the bits (branch `core-2`, from `core`)
+
+The job: the kernels that keep the same bits (the objects, the external forces, the damping,
+the end of the contacts, the step tail), so that the page's knock-out launch runs at 1.0 of
+real time. No SVD kernel.
+
+The new kernels (`softcore/src/lib.rs`, the wrappers in `server/soft_core.py`):
+
+- `ring_tail`: the damping block of a body with a ring in one call (`row_dot`, `spin_sums`,
+  the spin lines in float64 as in NumPy, then `step_tail`).
+- `ext_vel`: the external forces (gravity, then the air and the steer terms of
+  `RangeWorld.air_terms`).
+- `contact_sums`: the end of the contacts in `range_world` (the impulse, the weight and the hit
+  centre of each part). When nothing changed and no kick is in, it writes nothing.
+- `piston_push`: the plate's push on the vertices, with the cap on the momentum.
+- `body_scan`: the start of `room_build.collide_body` (the fast vertices, the box of the body,
+  the largest step). The old positions are made only when a piece needs them.
+- `dense_rows`: the objects: the sparse rows of an operator, made by the core in NumPy's
+  `nonzero` order (a torn limb makes three new operators).
+- `SoftCore.addr` reads an address through ctypes (about a third of the time of
+  `__array_interface__`, which makes a dict).
+- `range_world` builds the hurt asset when a level opens (`_warm_hurt`), not at the first hit of
+  a flight. The asset is the same object, so the bits do not change.
+
+The proof:
+
+- `tests/server/test_soft_core.py`: 8 tests pass. 18 new cases: each new kernel gives the bits
+  of its NumPy lines, natively and in the page build (Node). A new test: the operators of the
+  core are the operators of NumPy.
+- The Mac M6 (job `core2-proof`, headless Chromium, Pyodide): `core` and `core-2`, each with
+  the core off and on, give the same sums in all 12 runs. Stage 5 knock-out 61977.234375 (the
+  limbs 5622.214968, 5422.217438, 2636.162628, 4245.323797), "ko", 22.046 m. Stage 3 knock-out
+  21941.3046875, 8.826 m. Stage 1 sling 41438.5703125, 8.004 m.
+- The server suite: SOFTCORE=off 391 pass, 2 fail, 2 skipped. SOFTCORE=native 392 pass,
+  1 fail, 2 skipped. The Rubber recovery (1.833 s, gate 1.5 s) fails on main too.
+  The free-mode memory soak (`test_soak.py`: 50 ticks in 2 s on the wall, the core off) fails
+  on this PC on main too. On the quiet PC (2026-12-09, 02:29): main 33 and 33 ticks, `core` 37
+  and 36, `core-2` 38 and 38. With the core on, it passes.
+- The Node tests: 354 pass, 0 fail.
+
+The Mac M6 (job `core2-ab3`, the core on, `core` and `core-2` in turns, 4 repeats), mean ms a
+tick:
+
+| case | launch (first 20 ticks) | worst second | p95 | longest tick |
+|---|---|---|---|---|
+| stage 5 knock-out | 9.65 -> 7.13 | 6.84 -> 5.33 | 9.2 -> 7.5 | 25.9 -> 13.4 |
+| stage 3 knock-out | 10.97 -> 8.24 | 6.46 -> 5.21 | 9.3 -> 7.5 | 24.4 -> 15.6 |
+| stage 1 sling | 6.67 -> 4.92 | 6.09 -> 4.94 | 7.7 -> 6.0 | 19.8 -> 13.1 |
+
+### The page on the owner's PC (2026-12-09)
+
+`perf_check.py --dist` with the build of `core-2` (`build_preview.py`). Before each turn, a
+check read 6 GPU samples (each under 20 %), the CPU (under 40 %) and the process list (no
+game). The same check ran after each turn. Bambu Studio and Blender of other jobs ran on the PC
+during these runs. The launch is the lowest of the worker's first two 1 s reports.
+
+| run | builds and turns | stage 5 knock-out launch | the PC |
+|---|---|---|---|
+| p2, 01:06 to 01:17 | `core-2`, 5 turns | 0.995, 0.992, 0.998, 0.992, 1.002 | quiet before each turn; after turn 5 the CPU was at 43 % |
+| p1, 00:02 to 01:03 | `core-2` 5 turns, `core` 3 turns, in turns | `core-2` 0.975, 0.998, 0.899, 0.988, 0.998; `core` 0.89, 0.60, 0.94 | Blender busy after 5 of the 8 turns |
+| p3, 01:20 to 01:50 | main 3 turns, `core-2` 2 turns | main 0.59, 0.67, 0.54; `core-2` 0.928, 0.946 | Bambu Studio used about 185 CPU-seconds in each `core-2` turn (45 in the other turns) |
+| p4, 02:15 to 02:28 | `core-2`, `core-2` without its wasm, main, 2 turns each | `core-2` 0.981, 0.996; the NumPy path 0.67, 0.65; main 0.40, 0.70 | quiet before each turn; the screen at 100 Hz (164 Hz in the other runs) |
+
+On the quiet PC the knock-out launch runs at 1.0 of real time (0.992 to 1.002 in p2; one
+tick is 0.017 of a second's report). The other flights' launches in p2: 0.976 to 0.999. In the
+knock-out's launch second the worker's ticks are 7.5 to 9.4 ms on average with a p95 of 17.7
+to 20.5 ms (a tick has 16.7 ms). The worker's catch-up of 2 ticks takes up these long ticks on a
+quiet PC. With a second program at work it does not (0.90 to 0.95 in p1 and p3).
+
+The stall gate (Boop held still in more than 10 % of the frames in which he moves) failed in 3
+of the 5 turns of p2, at 16 to 23 %, in all the windows of a turn, the room's throw too. It
+failed in p1 in 2 of 5 `core-2` turns and in 2 of 3 `core` turns, and in p3 in 1 of 2 `core-2`
+turns and in 0 of 3 main turns. It did not fail in the clean run of 2026-12-08 (5 turns each of
+main and `core`) or in the 6 turns of p4. In a failed turn the worker's tick costs are the same
+as in a passed turn (the room's throw: 3.4 to 3.8 ms against 3.1 to 3.6 ms), but its messages
+come in pairs (in the room's throw: 47 gaps under 8 ms and 63 over 26 ms; a passed turn has 3
+and 0). That is the shape of a timer on a coarse clock followed by an immediate catch-up tick,
+not of slow ticks. The cause is found below: the core does not cause it. The gate is not
+changed.
+
+### The launch gate stays at 0.75
+
+The clean `core-2` launch is 0.99 to 1.0, but the shipped core's clean launch is 0.88 to 1.0.
+A gate between them (about 0.93) leaves no margin for the PC's load: a busy PC gave 0.90 to 0.95
+on `core-2`. At 0.75, a page that loses the core still fails on the knock-out (the NumPy path:
+0.40 to 0.70 in p3 and p4).
+
+## The stall gate: the cause and the repair (2026-12-09)
+
+### The cause: Windows' coarse timer in Chrome's renderer, on every build
+
+- In each failed turn the arrival times of the worker's messages follow a clock of 15.55 ms
+  (the room's throw of p2 turn 3: a phase lock R of 0.71), not the tick of 16.67 ms (a passed
+  turn: R 0.92 on the tick, 0.03 on 15.6 ms). Windows' default timer has a step of 15.625 ms.
+  So in these turns the worker's `setTimeout` ran on that clock, not on the 1 ms timer. A wait
+  for the next tick then ends up to 15.6 ms late, or 31 ms after the last tick, and the
+  catch-up tick runs at once after it. The page draws one tick behind the newest snapshot, so it
+  holds Boop still until the pair arrives.
+- The proof, on demand: a runner (scratch) gives only the Chrome of the page check (found by
+  its parent processes, no other Chrome) the Windows flag
+  `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION`. Its timers then run on the default clock.
+  All three builds then fail the gate. The room's throw: main 31.7 %, `core` 23.9 %, `core-2`
+  22.8 % of the frames held. The ticks start 4.6 to 5.5 ms late at the median and up to 16 ms
+  late. Without the flag, all three pass, and the ticks start 0.2 ms late at the median.
+- So main fails too with the coarse timer. Main passed its 10 turns only because none fell in a
+  coarse period. What gives Chrome's renderer the coarse timer on this PC at times is not known
+  (the other programs at work, the window's focus and the screen are possible). The core does
+  not change it.
+- The measures: a diagnostic copy of each build (scratch) puts the send time, the tick's start
+  and its lateness in each message, and a copy of the page check keeps them with the arrival
+  times. The send-to-arrival delay is 0.1 ms in all cases: the page receives the messages as the
+  worker sends them.
+
+### The repair: the page's frame clock for the worker's ticks
+
+`client/src/preview_boot.js`, `client/src/local_socket.js` and `client/src/preview_worker.js`:
+
+- The page sends a beat (`{t: "beat"}`) on each animation frame. The screen's refresh drives
+  it, not a timer. A beat at or after a tick's due time starts that tick at once.
+- When a tick's timer is late twice, the worker takes the coarse clock. Then the last beat
+  before a due time yields to the event loop until that time (at most one frame). A 5 ms probe
+  timer every 2 s finds the 1 ms timer again (three probes on time in a row).
+- The physics does not change: only the start time of a tick moves, and the Range's step is
+  fixed (the same bits). With the 1 ms timer the timer starts each tick on time, as before.
+
+On the 100 Hz screen, with the coarse flag (a diagnostic build of each):
+
+| build | the room's throw, held | the flights, held | tick start late, p50 / p90 | knock-out launch |
+|---|---|---|---|---|
+| `core-2`, no repair | 22.8 % | 17.5 to 22.4 % | 4.8 / 11.9 ms | 0.998 |
+| the beat only (2 turns) | 11.3, 11.5 % | 2.2 to 9.7 % | 3.0 / 7.5 ms | 0.96 to 1.0 |
+| the beat and the wait (2 turns) | 3.3, 2.9 % | 1.7 to 7.1 % | 0.0 / 0.1 ms | 0.987, 0.994 |
+| the beat and the wait, the 1 ms timer | 2.2 % | 1.7 to 7.0 % | 0.2 / 1.1 ms | 0.992 |
+
+The beat alone still starts a tick up to one frame late (10 ms at 100 Hz). In the room the step
+follows the wall time between ticks, so steps of 10 and 20 ms make Boop's drawn speed uneven.
+The wait to the due time removes that. Its cost: the page check's Chrome used 102 to 104 CPU
+seconds in a turn with the coarse clock against 79 with the 1 ms timer: about 0.3 of a core
+more at 100 Hz (half a frame of wait for each tick: less at 164 Hz, more at 60 Hz), and only
+while the clock is coarse. The Node tests: 354 pass. `tests/server/test_web_entry.py`: 12 pass.
+
+The gate run (03:22 to 03:44): the page check itself (`perf_check.py`, no diagnostics) on the
+build of `core-2` with the repair, 10 turns, the coarse flag in turns 2, 4, 6, 8 and 10. A
+quiet check (no game, the GPU under 20 % in each of 6 samples, the CPU under 40 %) passed before
+each turn. The screen was 2560 x 1440 at 100 Hz: the 164 Hz screen was not on the PC. All 10
+turns pass all the gates. The highest held share is 8.4 % (stage 1's flight), the room's throw
+1.8 to 3.8 %. The stage 5 knock-out launch: 0.979 to 0.998.
+
 ## Next step
 
-1. The kernels that keep the bits (the brief allows them while the clean launch is under 1.0;
-   the page's knock-out launch is 0.88 to 1.0): the objects, the external forces, the damping,
-   the contacts' end and the step tail, about 2 to 3 ms a tick on the clean PC. No SVD kernel:
-   it does not keep the same bits.
+1. The same 10 turns on the 164 Hz screen when it is on this PC again.
 2. Remove the scratch worktrees `main_wt` and `p3_wt` (`git worktree remove --force`).

@@ -15,9 +15,12 @@
  *   {t: "fatal", detail}                     the runtime could not start
  * Page messages (page -> worker):
  *   {t: "connect", gen} | {t: "send", gen, buf} | {t: "close", gen, code} | {t: "visibility", hidden}
+ *   {t: "beat"}   one on each animation frame: the frame clock of the worker's ticks
  *
  * Binary frames cross as transferable ArrayBuffers in both directions.
  */
+
+const BEAT = Object.freeze({ t: "beat" });
 
 const CONNECTING = 0;
 const OPEN = 1;
@@ -179,6 +182,11 @@ export class LocalHub extends EventTarget {
   /** Inform the worker when the page goes to the background or returns. */
   setVisibility(hidden) {
     this._post({ t: "visibility", hidden: Boolean(hidden) });
+  }
+
+  /** The frame clock: a tick that is due starts at once (preview_worker.js onBeat). */
+  beat() {
+    this.port.postMessage(BEAT);
   }
 
   /** Test hook: simulate slower CPU inside the worker (1 = normal speed). */

@@ -4882,9 +4882,17 @@ class ToyBackend(PhysicsBackend):
                 ext_force_active = True
             if body.prev_grav is not None and not np.array_equal(grav, body.prev_grav):
                 ext_force_active = True
-        vel += grav[None, :] * dt
-        v_pre_ext = vel.copy() if (near_rest_watch and not ext_force_active) else None
-        self._range.apply_air(body, vel, dt)  # the air of the Range (server/range_world.py)
+        core_x = soft_core.CORE
+        if core_x is not None and not (near_rest_watch and not ext_force_active):
+            # The compiled core: the gravity, the Range's air and its steering in one pass, the
+            # same float32 sums as the two lines below and apply_air (server/soft_core.py ext_vel)
+            air, k_air, steer, k_steer = self._range.air_terms(body, dt)
+            core_x.ext_vel(vel, grav * dt, air, k_air, steer, k_steer)
+            v_pre_ext = None
+        else:
+            vel += grav[None, :] * dt
+            v_pre_ext = vel.copy() if (near_rest_watch and not ext_force_active) else None
+            self._range.apply_air(body, vel, dt)  # the air of the Range (server/range_world.py)
 
         if self._fan_boost > 0.0:
             self._fan_boost = max(0.0, self._fan_boost - 2.8 * dt)
@@ -5616,40 +5624,6 @@ class ToyBackend(PhysicsBackend):
 
         # Designed exponential ring-time damping on ONLY non-rigid velocity (100% passive, fast!)
         inv_dt = 1.0 / dt
-        if core is not None:
-            v_g = core.row_dot(core.row(Wm_norm_T_use, n_p), vel)  # the same sum (server/soft_core.py)
-        else:
-            v_g = Wm_norm_T_use[n_p] @ vel  # (3,)
-        if core is not None and prev_centers.dtype == np.float32 and prev_centers.flags.c_contiguous:
-            # The compiled core: the same dot products (server/soft_core.py spin_sums)
-            lx, ly, lz, i_rc, i_rad = core.spin_sums(
-                centers, prev_centers, n_p, v_g, np.float32(inv_dt), asset.cluster_mass, asset.cluster_rest_radii
-            )
-            I_eff = i_rc + i_rad * 0.65 + 1e-3
-        else:
-            rc = centers[:n_p] - centers[n_p][None, :]  # (10, 3)
-            vc_rel = (centers[:n_p] - prev_centers) * np.float32(inv_dt) - v_g[None, :]
-            # Inline 10-element cross product (avoids np.cross dispatch overhead!)
-            cm = asset.cluster_mass
-            lx = float(np.dot(cm, rc[:, 1] * vc_rel[:, 2] - rc[:, 2] * vc_rel[:, 1]))
-            ly = float(np.dot(cm, rc[:, 2] * vc_rel[:, 0] - rc[:, 0] * vc_rel[:, 2]))
-            lz = float(np.dot(cm, rc[:, 0] * vc_rel[:, 1] - rc[:, 1] * vc_rel[:, 0]))
-            # Parallel-axis scalar inertia bound I_eff >= I_true -> guaranteed passive (zero spin pumping!)
-            I_eff = (
-                float(np.dot(cm, rc[:, 0] * rc[:, 0] + rc[:, 1] * rc[:, 1] + rc[:, 2] * rc[:, 2]))
-                + float(np.dot(cm, asset.cluster_rest_radii * asset.cluster_rest_radii)) * 0.65
-                + 1e-3
-            )
-        inv_I = 1.0 / I_eff
-        ox, oy, oz = lx * inv_I, ly * inv_I, lz * inv_I
-        om2 = ox * ox + oy * oy + oz * oz
-        spin_max = self._range.spin_limit(BODY_SPIN_SAFETY_RADS)  # no felt cap in the room (was 14 rad/s)
-        if om2 > spin_max * spin_max:
-            sc_om = spin_max / math.sqrt(om2)
-            ox *= sc_om
-            oy *= sc_om
-            oz *= sc_om
-
         # Extra passive viscoelastic internal friction only once post-impact creep is fully engaged (Gummy)
         creep_damp = (
             1.0 + min(1.4, creep_mag * 6.0)
@@ -5659,58 +5633,109 @@ class ToyBackend(PhysicsBackend):
         keep_def = np.float32(math.exp(-params["damp_mul"] * creep_damp * gamma * dt))
         keep_air = np.float32(self._range.keep_air(dt))  # 1 in the Range: the real air replaces it
         add_rig = np.float32(keep_air - keep_def)
-        skew_T_s: np.ndarray | None = None
-        if om2 > 0.08:
-            ar = float(add_rig)
-            skew_T_s = np.array(
-                [[0.0, oz * ar, -oy * ar], [-oz * ar, 0.0, ox * ar], [oy * ar, -ox * ar, 0.0]],
-                dtype=np.float32,
-            )
+        spin_max = self._range.spin_limit(BODY_SPIN_SAFETY_RADS)  # no felt cap in the room (was 14 rad/s)
         # The one safety limit on a vertex speed (server/limits.py; was 1.4 x 15 = 21 m/s, a felt cap).
         # The Range keeps its own measured limit (server/range_world.py). The zero-alloc min/max
         # check skips the einsum on almost every substep.
         v_lim = self._range.vertex_speed_limit(SAFETY_SPEED_MS)
         v_lim_axis = v_lim * 0.577
         pos_before_pin = pos.copy() if surviving_nails else None
-        if core is not None and not surviving_nails and self._range.on:
-            # The compiled core: the damping, the speed limit, the internal-force balance of the
-            # Range and the position advance, as the NumPy lines below (server/soft_core.py).
+        if (
+            core is not None
+            and not surviving_nails
+            and self._range.on
+            and prev_centers.dtype == np.float32
+            and prev_centers.flags.c_contiguous
+        ):
+            # The compiled core: v_g, the spin, the damping, the speed limit, the internal-force
+            # balance of the Range and the position advance in one call, as the lines below
+            # (server/soft_core.py ring_tail).
             w_end, alive_end = self._range.internal_end_rows(body, v_mark)
-            core.step_tail(
-                vel, pos, float(keep_def), v_g * add_rig, skew_T_s is not None,
-                centers[n_p] if skew_T_s is not None else None, skew_T_s, v_lim_axis, v_lim * v_lim, v_lim,
-                core.ptr(w_end) if w_end is not None else 0, v_mark if w_end is not None else None, alive_end,
-                True, float(dt32), None,
+            core.ring_tail(
+                vel, pos, core.row(Wm_norm_T_use, n_p), centers, prev_centers, n_p, np.float32(inv_dt),
+                asset.cluster_mass, asset.cluster_rest_radii, spin_max, keep_def, add_rig, v_lim_axis,
+                v_lim * v_lim, v_lim, core.ptr(w_end) if w_end is not None else 0,
+                v_mark if w_end is not None else None, alive_end, True, dt32, None,
             )
         else:
-            vel *= keep_def
-            vel += v_g[None, :] * add_rig
-            if skew_T_s is not None:
-                np.subtract(pos, centers[n_p][None, :], out=err)
-                tmp3 = getattr(self, "_tmp3_buf", None)
-                if tmp3 is None or tmp3.shape != pos.shape:
-                    tmp3 = np.empty_like(pos)
-                    self._tmp3_buf = tmp3
-                np.matmul(err, skew_T_s, out=tmp3)
-                vel += tmp3
-            if float(vel.max()) > v_lim_axis or float(vel.min()) < -v_lim_axis:
-                speed2 = np.einsum("ij,ij->i", vel, vel)
-                over = speed2 > (v_lim * v_lim)
-                if np.any(over):
-                    vel[over] *= (np.float32(v_lim) / np.sqrt(speed2[over]))[:, None]
-            # The body may fly at absurd speed, but its shape changes at most at BODY_SHAPE_SPEED_MS.
-            # Not in the Range: its absolute vertex limit above does this job, as measured.
-            if not self._range.on:
-                _clamp_shape_speed(vel, asset.vert_mass, asset.total_mass, BODY_SHAPE_SPEED_MS)
+            if core is not None:
+                v_g = core.row_dot(core.row(Wm_norm_T_use, n_p), vel)  # the same sum (server/soft_core.py)
+            else:
+                v_g = Wm_norm_T_use[n_p] @ vel  # (3,)
+            if core is not None and prev_centers.dtype == np.float32 and prev_centers.flags.c_contiguous:
+                # The compiled core: the same dot products (server/soft_core.py spin_sums)
+                lx, ly, lz, i_rc, i_rad = core.spin_sums(
+                    centers, prev_centers, n_p, v_g, np.float32(inv_dt), asset.cluster_mass, asset.cluster_rest_radii
+                )
+                I_eff = i_rc + i_rad * 0.65 + 1e-3
+            else:
+                rc = centers[:n_p] - centers[n_p][None, :]  # (10, 3)
+                vc_rel = (centers[:n_p] - prev_centers) * np.float32(inv_dt) - v_g[None, :]
+                # Inline 10-element cross product (avoids np.cross dispatch overhead!)
+                cm = asset.cluster_mass
+                lx = float(np.dot(cm, rc[:, 1] * vc_rel[:, 2] - rc[:, 2] * vc_rel[:, 1]))
+                ly = float(np.dot(cm, rc[:, 2] * vc_rel[:, 0] - rc[:, 0] * vc_rel[:, 2]))
+                lz = float(np.dot(cm, rc[:, 0] * vc_rel[:, 1] - rc[:, 1] * vc_rel[:, 0]))
+                # Parallel-axis scalar inertia bound I_eff >= I_true -> guaranteed passive (zero spin pumping!)
+                I_eff = (
+                    float(np.dot(cm, rc[:, 0] * rc[:, 0] + rc[:, 1] * rc[:, 1] + rc[:, 2] * rc[:, 2]))
+                    + float(np.dot(cm, asset.cluster_rest_radii * asset.cluster_rest_radii)) * 0.65
+                    + 1e-3
+                )
+            inv_I = 1.0 / I_eff
+            ox, oy, oz = lx * inv_I, ly * inv_I, lz * inv_I
+            om2 = ox * ox + oy * oy + oz * oz
+            if om2 > spin_max * spin_max:
+                sc_om = spin_max / math.sqrt(om2)
+                ox *= sc_om
+                oy *= sc_om
+                oz *= sc_om
+            skew_T_s: np.ndarray | None = None
+            if om2 > 0.08:
+                ar = float(add_rig)
+                skew_T_s = np.array(
+                    [[0.0, oz * ar, -oy * ar], [-oz * ar, 0.0, ox * ar], [oy * ar, -ox * ar, 0.0]],
+                    dtype=np.float32,
+                )
+            if core is not None and not surviving_nails and self._range.on:
+                # The compiled core: the damping, the speed limit, the internal-force balance of the
+                # Range and the position advance, as the NumPy lines below (server/soft_core.py).
+                w_end, alive_end = self._range.internal_end_rows(body, v_mark)
+                core.step_tail(
+                    vel, pos, float(keep_def), v_g * add_rig, skew_T_s is not None,
+                    centers[n_p] if skew_T_s is not None else None, skew_T_s, v_lim_axis, v_lim * v_lim, v_lim,
+                    core.ptr(w_end) if w_end is not None else 0, v_mark if w_end is not None else None, alive_end,
+                    True, float(dt32), None,
+                )
+            else:
+                vel *= keep_def
+                vel += v_g[None, :] * add_rig
+                if skew_T_s is not None:
+                    np.subtract(pos, centers[n_p][None, :], out=err)
+                    tmp3 = getattr(self, "_tmp3_buf", None)
+                    if tmp3 is None or tmp3.shape != pos.shape:
+                        tmp3 = np.empty_like(pos)
+                        self._tmp3_buf = tmp3
+                    np.matmul(err, skew_T_s, out=tmp3)
+                    vel += tmp3
+                if float(vel.max()) > v_lim_axis or float(vel.min()) < -v_lim_axis:
+                    speed2 = np.einsum("ij,ij->i", vel, vel)
+                    over = speed2 > (v_lim * v_lim)
+                    if np.any(over):
+                        vel[over] *= (np.float32(v_lim) / np.sqrt(speed2[over]))[:, None]
+                # The body may fly at absurd speed, but its shape changes at most at BODY_SHAPE_SPEED_MS.
+                # Not in the Range: its absolute vertex limit above does this job, as measured.
+                if not self._range.on:
+                    _clamp_shape_speed(vel, asset.vert_mass, asset.total_mass, BODY_SHAPE_SPEED_MS)
 
-            self._range.internal_end(body, vel, v_mark)
-            # Symplectic position advance
-            tmp_p = getattr(self, "_tmp3_buf", None)
-            if tmp_p is None or tmp_p.shape != pos.shape:
-                tmp_p = np.empty_like(pos)
-                self._tmp3_buf = tmp_p
-            np.multiply(vel, dt32, out=tmp_p)
-            pos += tmp_p
+                self._range.internal_end(body, vel, v_mark)
+                # Symplectic position advance
+                tmp_p = getattr(self, "_tmp3_buf", None)
+                if tmp_p is None or tmp_p.shape != pos.shape:
+                    tmp_p = np.empty_like(pos)
+                    self._tmp3_buf = tmp_p
+                np.multiply(vel, dt32, out=tmp_p)
+                pos += tmp_p
         self._range.contacts_begin(body, vel)  # the contact impulse on each part (server/range_world.py)
 
         # Post-step XPBD nail constraint projection: derives velocity directly from actual
@@ -5906,8 +5931,12 @@ class ToyBackend(PhysicsBackend):
             hurt.apply_post_contacts(body, dt, self._room_min)
 
         body.touching_support = touching_support
-        core_vel = asset.Wm_norm_T[1] @ vel
-        body.core_vel = core_vel.astype(np.float32, copy=True)
+        if core is not None:
+            core_vel = core.row_dot(core.row(asset.Wm_norm_T, 1), vel)  # the same sum (a new array)
+            body.core_vel = core_vel
+        else:
+            core_vel = asset.Wm_norm_T[1] @ vel
+            body.core_vel = core_vel.astype(np.float32, copy=True)
         body.core_speed = float(np.linalg.norm(core_vel))
         # Quiet rest velocity deadband: settles tiny idle floor micro-jitter only when truly idle,
         # never while any outside force, fan, prop, input, contact change, or grab is present.

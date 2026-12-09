@@ -326,87 +326,243 @@ pub unsafe extern "C" fn step_tail(
     dt32: f32,
     vcopy: *mut f32,
 ) -> u32 {
-    let n = n as usize;
-    let (g0, g1, g2) = (ld(vga, 0), ld(vga, 1), ld(vga, 2));
-    for v in 0..n {
-        let i = 3 * v;
-        *vel.add(i) = *vel.add(i) * keep + g0;
-        *vel.add(i + 1) = *vel.add(i + 1) * keep + g1;
-        *vel.add(i + 2) = *vel.add(i + 2) * keep + g2;
-    }
+    let g = [ld(vga, 0), ld(vga, 1), ld(vga, 2)];
+    let mut c3 = [0.0f32; 3];
+    let mut sk = [0.0f32; 9];
     if spin != 0 {
-        let (c0, c1, c2) = (ld(cen, 0), ld(cen, 1), ld(cen, 2));
-        for v in 0..n {
-            let i = 3 * v;
-            let e0 = ld(pos, i) - c0;
-            let e1 = ld(pos, i + 1) - c1;
-            let e2 = ld(pos, i + 2) - c2;
-            for j in 0..3 {
-                let t = e0 * ld(skew, j) + e1 * ld(skew, 3 + j) + e2 * ld(skew, 6 + j);
-                *vel.add(i + j) = *vel.add(i + j) + t;
-            }
+        c3 = [ld(cen, 0), ld(cen, 1), ld(cen, 2)];
+        for j in 0..9 {
+            sk[j] = ld(skew, j);
         }
     }
+    tail_inner(vel, pos, n as usize, keep, g, spin != 0, c3, &sk, vlim_axis, vlim2, vlim, wcom, vmark, alive, adv != 0, dt32, vcopy)
+}
+
+/// The work of `step_tail`, in two passes over the vertices when no vertex is too fast: the
+/// damping, the spin, the bounds and the sum of `wcom @ vel` in the first; the internal-force
+/// balance, the advance and the copy in the second. Each value has the same operations in the
+/// same order as in one pass a line, and the sum adds the vertices in the same order (when the
+/// speed limit acts, its pass makes the sum again after the clamp).
+#[inline(always)]
+unsafe fn tail_inner(
+    vel: *mut f32,
+    pos: *mut f32,
+    n: usize,
+    keep: f32,
+    g: [f32; 3],
+    spin: bool,
+    cen: [f32; 3],
+    skew: &[f32; 9],
+    vlim_axis: f64,
+    vlim2: f32,
+    vlim: f32,
+    wcom: *const f32,
+    vmark: *const f32,
+    alive: *const u8,
+    adv: bool,
+    dt32: f32,
+    vcopy: *mut f32,
+) -> u32 {
+    let has_w = !wcom.is_null();
     let mut mx = f32::NEG_INFINITY;
     let mut mn = f32::INFINITY;
     let mut nan = false;
-    for i in 0..3 * n {
-        let x = *vel.add(i);
-        if x > mx {
-            mx = x;
+    let mut acc = V4::zero();
+    for v in 0..n {
+        let i = 3 * v;
+        let mut x = [*vel.add(i) * keep + g[0], *vel.add(i + 1) * keep + g[1], *vel.add(i + 2) * keep + g[2]];
+        if spin {
+            let e0 = ld(pos, i) - cen[0];
+            let e1 = ld(pos, i + 1) - cen[1];
+            let e2 = ld(pos, i + 2) - cen[2];
+            for j in 0..3 {
+                let t = e0 * skew[j] + e1 * skew[3 + j] + e2 * skew[6 + j];
+                x[j] = x[j] + t;
+            }
         }
-        if x < mn {
-            mn = x;
+        for j in 0..3 {
+            let y = x[j];
+            if y > mx {
+                mx = y;
+            }
+            if y < mn {
+                mn = y;
+            }
+            if y != y {
+                nan = true;
+            }
+            *vel.add(i + j) = y;
         }
-        if x != x {
-            nan = true;
+        if has_w {
+            acc = acc.add(V4::splat(ld(wcom, v)).mul(V4::new(x[0], x[1], x[2], 0.0)));
         }
     }
     let mut clamped = 0u32;
     // NumPy: a NaN max or min compares false, so no clamp then.
     if !nan && ((mx as f64) > vlim_axis || (mn as f64) < -vlim_axis) {
+        acc = V4::zero();
         for v in 0..n {
             let i = 3 * v;
-            let (a, b, c) = (*vel.add(i), *vel.add(i + 1), *vel.add(i + 2));
+            let (mut a, mut b, mut c) = (*vel.add(i), *vel.add(i + 1), *vel.add(i + 2));
             let s2 = a * a + b * b + c * c;
             if s2 > vlim2 {
                 let f = vlim / sqrt32(s2);
-                *vel.add(i) = a * f;
-                *vel.add(i + 1) = b * f;
-                *vel.add(i + 2) = c * f;
+                a = a * f;
+                b = b * f;
+                c = c * f;
+                *vel.add(i) = a;
+                *vel.add(i + 1) = b;
+                *vel.add(i + 2) = c;
                 clamped += 1;
             }
-        }
-    }
-    if !wcom.is_null() {
-        let mut acc = V4::zero();
-        for v in 0..n {
-            acc = acc.add(V4::splat(ld(wcom, v)).mul(V4::new(*vel.add(3 * v), *vel.add(3 * v + 1), *vel.add(3 * v + 2), 0.0)));
-        }
-        let s = acc.to_array();
-        let d0 = s[0] - ld(vmark, 0);
-        let d1 = s[1] - ld(vmark, 1);
-        let d2 = s[2] - ld(vmark, 2);
-        for v in 0..n {
-            if alive.is_null() || *alive.add(v) != 0 {
-                let i = 3 * v;
-                *vel.add(i) = *vel.add(i) - d0;
-                *vel.add(i + 1) = *vel.add(i + 1) - d1;
-                *vel.add(i + 2) = *vel.add(i + 2) - d2;
+            if has_w {
+                acc = acc.add(V4::splat(ld(wcom, v)).mul(V4::new(a, b, c, 0.0)));
             }
         }
     }
-    if adv != 0 {
-        for i in 0..3 * n {
-            *pos.add(i) = *pos.add(i) + *vel.add(i) * dt32;
-        }
+    let mut d = [0.0f32; 3];
+    if has_w {
+        let s = acc.to_array();
+        d = [s[0] - ld(vmark, 0), s[1] - ld(vmark, 1), s[2] - ld(vmark, 2)];
     }
-    if !vcopy.is_null() {
-        for i in 0..3 * n {
-            *vcopy.add(i) = *vel.add(i);
+    if has_w || adv || !vcopy.is_null() {
+        for v in 0..n {
+            let i = 3 * v;
+            let mut x = [*vel.add(i), *vel.add(i + 1), *vel.add(i + 2)];
+            if has_w && (alive.is_null() || *alive.add(v) != 0) {
+                x = [x[0] - d[0], x[1] - d[1], x[2] - d[2]];
+                *vel.add(i) = x[0];
+                *vel.add(i + 1) = x[1];
+                *vel.add(i + 2) = x[2];
+            }
+            if adv {
+                for j in 0..3 {
+                    *pos.add(i + j) = *pos.add(i + j) + x[j] * dt32;
+                }
+            }
+            if !vcopy.is_null() {
+                for j in 0..3 {
+                    *vcopy.add(i + j) = x[j];
+                }
+            }
         }
     }
     clamped
+}
+
+/// The ring-time damping and the tail of one step in one call (toy_backend step 6 to the
+/// position advance): the work of `row_dot` (v_g), of `spin_sums`, of the Python lines between
+/// them (in float64, as Python does them) and of `step_tail`. `c` holds the cluster centres
+/// (n_p + 1 rows, the last one the whole body), `prev` the part centres of the step before.
+///
+/// ```text
+/// v_g = wrow @ vel
+/// lx, ly, lz, i_rc, i_rad = spin_sums(c, prev, n_p, v_g, inv_dt, cm, radii)
+/// inv_I = 1 / (i_rc + i_rad * 0.65 + 1e-3); o = l * inv_I; om2 = |o|^2
+/// if om2 > spin_max^2: o *= spin_max / sqrt(om2)
+/// spin = om2 > 0.08 (om2 before the clamp); a = add_rig
+/// skew = float32([[0, oz a, -oy a], [-oz a, 0, ox a], [oy a, -ox a, 0]])
+/// step_tail(vel, pos, keep, v_g * add_rig, spin, c[n_p], skew, ...)
+/// ```
+#[no_mangle]
+pub unsafe extern "C" fn ring_tail(
+    vel: *mut f32,
+    pos: *mut f32,
+    n: u32,
+    wrow: *const f32,
+    c: *const f32,
+    prev: *const f32,
+    n_p: u32,
+    inv_dt: f32,
+    cm: *const f32,
+    radii: *const f32,
+    spin_max: f64,
+    keep: f32,
+    add_rig: f32,
+    vlim_axis: f64,
+    vlim2: f32,
+    vlim: f32,
+    wcom: *const f32,
+    vmark: *const f32,
+    alive: *const u8,
+    adv: u32,
+    dt32: f32,
+    vcopy: *mut f32,
+) -> u32 {
+    let n = n as usize;
+    let n_p = n_p as usize;
+    let mut acc = V4::zero();
+    for v in 0..n {
+        acc = acc.add(V4::splat(ld(wrow, v)).mul(V4::new(ld(vel, 3 * v), ld(vel, 3 * v + 1), ld(vel, 3 * v + 2), 0.0)));
+    }
+    let s = acc.to_array();
+    let v_g = [s[0], s[1], s[2]];
+    let l = spin_acc(c, prev, n_p, v_g, inv_dt, cm, radii);
+    let i_eff = l[3] as f64 + l[4] as f64 * 0.65 + 1e-3;
+    let inv_i = 1.0 / i_eff;
+    let mut ox = l[0] as f64 * inv_i;
+    let mut oy = l[1] as f64 * inv_i;
+    let mut oz = l[2] as f64 * inv_i;
+    let om2 = ox * ox + oy * oy + oz * oz;
+    if om2 > spin_max * spin_max {
+        let sc = spin_max / sqrt64(om2);
+        ox = ox * sc;
+        oy = oy * sc;
+        oz = oz * sc;
+    }
+    let ar = add_rig as f64;
+    let (sa, sb, sc) = ((ox * ar) as f32, (oy * ar) as f32, (oz * ar) as f32);
+    let skew = [0.0f32, sc, -sb, -sc, 0.0, sa, sb, -sa, 0.0];
+    let g = [v_g[0] * add_rig, v_g[1] * add_rig, v_g[2] * add_rig];
+    let cen = [ld(c, 3 * n_p), ld(c, 3 * n_p + 1), ld(c, 3 * n_p + 2)];
+    tail_inner(vel, pos, n, keep, g, om2 > 0.08, cen, &skew, vlim_axis, vlim2, vlim, wcom, vmark, alive, adv != 0, dt32, vcopy)
+}
+
+/// The outside forces of one step on every vertex (toy_backend `_step_soft_body` step 1 and
+/// range_world `apply_air`), one value after the other in this order:
+///
+/// ```text
+/// vel += g                        (g = grav * dt: three float32 values)
+/// if air:   vel += air * k_air    (k_air = float32(dt))
+/// if steer: vel += steer * k_st   (k_st = float32(dt * 300))
+/// ```
+#[no_mangle]
+pub unsafe extern "C" fn ext_vel(vel: *mut f32, n: u32, g0: f32, g1: f32, g2: f32, air: *const f32, k_air: f32, steer: *const f32, k_st: f32) {
+    let n = n as usize;
+    let g = [g0, g1, g2];
+    match (air.is_null(), steer.is_null()) {
+        (true, true) => {
+            for v in 0..n {
+                for j in 0..3 {
+                    *vel.add(3 * v + j) = *vel.add(3 * v + j) + g[j];
+                }
+            }
+        }
+        (false, true) => {
+            for v in 0..n {
+                for j in 0..3 {
+                    let i = 3 * v + j;
+                    *vel.add(i) = (*vel.add(i) + g[j]) + ld(air, i) * k_air;
+                }
+            }
+        }
+        (true, false) => {
+            for v in 0..n {
+                for j in 0..3 {
+                    let i = 3 * v + j;
+                    *vel.add(i) = (*vel.add(i) + g[j]) + ld(steer, i) * k_st;
+                }
+            }
+        }
+        (false, false) => {
+            for v in 0..n {
+                for j in 0..3 {
+                    let i = 3 * v + j;
+                    *vel.add(i) = ((*vel.add(i) + g[j]) + ld(air, i) * k_air) + ld(steer, i) * k_st;
+                }
+            }
+        }
+    }
 }
 
 /// The mean of the rows `idx` of `x` (n, 3), in order, as NumPy's `x[idx].mean(axis=0)`.
@@ -453,6 +609,271 @@ pub unsafe extern "C" fn part_energy(err2: *const f32, part: *const u32, m64: *c
         let p = ldu(part, v);
         *out.add(p) = *out.add(p) + *m64.add(v) * (ld(err2, v) as f64);
     }
+}
+
+/// The non-zero entries of a dense float32 matrix (server/soft_core.py `_Rows`), row after row,
+/// in the order of NumPy's `nonzero` (a NaN counts, a zero of either sign does not). `rs`, `cs`:
+/// the strides of a row and of a column, in values (a transposed view too). `ptr[r + 1]`: the
+/// entries up to the end of row `r` (`ptr[0] = 0`). With `idx` null only `ptr` is written; else
+/// the column and the value of each entry too. Returns the count of entries.
+#[no_mangle]
+pub unsafe extern "C" fn dense_rows(m: *const f32, n_rows: u32, n_cols: u32, rs: u32, cs: u32, ptr: *mut u32, idx: *mut u32, val: *mut f32) -> u32 {
+    let (n_rows, n_cols, rs, cs) = (n_rows as usize, n_cols as usize, rs as usize, cs as usize);
+    let fill = !idx.is_null();
+    let mut k = 0usize;
+    *ptr = 0;
+    for r in 0..n_rows {
+        let row = m.add(r * rs);
+        for c in 0..n_cols {
+            let x = *row.add(c * cs);
+            if x != 0.0 {
+                if fill {
+                    *idx.add(k) = c as u32;
+                    *val.add(k) = x;
+                }
+                k += 1;
+            }
+        }
+        *ptr.add(r + 1) = k as u32;
+    }
+    k as u32
+}
+
+/// room_build `collide_body`, the scan before the pieces, in float32 as NumPy:
+///
+/// ```text
+/// prev = pos - vel * dt32                    (when no kept start positions are given)
+/// dx = pos[:, 0] - prev[:, 0]; dy = pos[:, 1] - prev[:, 1]; step2 = dx * dx + dy * dy
+/// fast = nonzero(step2 > thr2)               (written to `fast`, ascending; the count is returned)
+/// out = [min(pos[:, 0]), max(pos[:, 0]), min(pos[:, 1]), max(pos[:, 1]), max(step2)]
+/// ```
+/// A min or a max is NaN when a value is NaN (NumPy's reductions).
+#[no_mangle]
+pub unsafe extern "C" fn body_scan(
+    pos: *const f32,
+    prev: *const f32,
+    vel: *const f32,
+    dt32: f32,
+    n: u32,
+    thr2: f32,
+    fast: *mut u32,
+    out: *mut f32,
+) -> u32 {
+    let n = n as usize;
+    let mut nf = 0usize;
+    let (mut x0, mut x1, mut y0, mut y1, mut s_max) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    let (mut nan_x, mut nan_y, mut nan_s) = (false, false, false);
+    for v in 0..n {
+        let i = 3 * v;
+        let (px, py) = (ld(pos, i), ld(pos, i + 1));
+        let (qx, qy) = if prev.is_null() {
+            (px - ld(vel, i) * dt32, py - ld(vel, i + 1) * dt32)
+        } else {
+            (ld(prev, i), ld(prev, i + 1))
+        };
+        let dx = px - qx;
+        let dy = py - qy;
+        let s2 = dx * dx + dy * dy;
+        if s2 > thr2 {
+            *fast.add(nf) = v as u32;
+            nf += 1;
+        }
+        if s2 != s2 {
+            nan_s = true;
+        } else if s2 > s_max {
+            s_max = s2;
+        }
+        if px != px {
+            nan_x = true;
+        } else {
+            if px < x0 {
+                x0 = px;
+            }
+            if px > x1 {
+                x1 = px;
+            }
+        }
+        if py != py {
+            nan_y = true;
+        } else {
+            if py < y0 {
+                y0 = py;
+            }
+            if py > y1 {
+                y1 = py;
+            }
+        }
+    }
+    let nan = f32::NAN;
+    *out = if nan_x { nan } else { x0 };
+    *out.add(1) = if nan_x { nan } else { x1 };
+    *out.add(2) = if nan_y { nan } else { y0 };
+    *out.add(3) = if nan_y { nan } else { y1 };
+    *out.add(4) = if nan_s { nan } else { s_max };
+    nf as u32
+}
+
+/// range_world `_piston_step`: the launcher's plate on the vertices `idx` it pushes, in float64
+/// as NumPy (`d` the push direction in x, y). Returns the count of the pushed vertices.
+///
+/// ```text
+/// proj = f64(pos[idx, 0]) * d0 + f64(pos[idx, 1]) * d1;  bi = idx[proj < plane]
+/// gap = plane - proj[bi];  pos[bi, 0] += f32(gap * d0);  pos[bi, 1] += f32(gap * d1)
+/// vn = f64(vel[bi, 0]) * d0 + f64(vel[bi, 1]) * d1;  dv = maximum(0, v_pl - vn)
+/// if m: p_add = dot(m[bi], dv); if p_add > 1e-9 and p_add > room: dv *= max(0, room) / p_add
+/// vel[bi, 0] += f32(dv * d0); vel[bi, 1] += f32(dv * d1); the same on vb (when given)
+/// ```
+/// `tmp`: k float64 values of scratch, `tbi`: k uint32 values of scratch.
+#[no_mangle]
+pub unsafe extern "C" fn piston_push(
+    pos: *mut f32,
+    vel: *mut f32,
+    vb: *mut f32,
+    idx: *const u32,
+    k: u32,
+    d0: f64,
+    d1: f64,
+    plane: f64,
+    v_pl: f64,
+    m: *const f64,
+    room: f64,
+    tmp: *mut f64,
+    tbi: *mut u32,
+) -> u32 {
+    let k = k as usize;
+    let mut n = 0usize;
+    let mut p_add = 0.0f64;
+    for e in 0..k {
+        let v = ldu(idx, e);
+        let i = 3 * v;
+        let proj = (*pos.add(i) as f64) * d0 + (*pos.add(i + 1) as f64) * d1;
+        if !(proj < plane) {
+            continue;
+        }
+        let gap = plane - proj;
+        *pos.add(i) = *pos.add(i) + (gap * d0) as f32;
+        *pos.add(i + 1) = *pos.add(i + 1) + (gap * d1) as f32;
+        let vn = (*vel.add(i) as f64) * d0 + (*vel.add(i + 1) as f64) * d1;
+        let x = v_pl - vn;
+        let dv = if 0.0 >= x { 0.0 } else { x }; // np.maximum(0.0, x): a NaN x stays NaN
+        *tmp.add(n) = dv;
+        *tbi.add(n) = v as u32;
+        if !m.is_null() {
+            p_add = p_add + *m.add(v) * dv; // np.dot with no BLAS: the sum in order from 0
+        }
+        n += 1;
+    }
+    let mut scale = 1.0f64;
+    let mut scaled = false;
+    if !m.is_null() && n > 0 && p_add > 1e-9 && p_add > room {
+        let r = if room > 0.0 { room } else { 0.0 }; // Python's max(0.0, room)
+        scale = r / p_add;
+        scaled = true;
+    }
+    for e in 0..n {
+        let i = 3 * (*tbi.add(e) as usize);
+        let mut dv = *tmp.add(e);
+        if scaled {
+            dv = dv * scale;
+        }
+        *vel.add(i) = *vel.add(i) + (dv * d0) as f32;
+        *vel.add(i + 1) = *vel.add(i + 1) + (dv * d1) as f32;
+        if !vb.is_null() {
+            *vb.add(i) = *vb.add(i) + (dv * d0) as f32;
+            *vb.add(i + 1) = *vb.add(i + 1) + (dv * d1) as f32;
+        }
+    }
+    n as u32
+}
+
+/// range_world `contacts_end` and `_note_hits`: the contact impulse of each part in one substep
+/// and where it acts, in float64, each sum in NumPy's order. `out` holds `j` (n_p, 3), `den`
+/// (n_p) and `num` (n_p, 3). Returns 1 when `need` is 0 and `vel` equals `vb` in each value
+/// (np.array_equal: nothing is written), 2 when a part has `den > thr`, else 0.
+///
+/// ```text
+/// dv = float64(vel - vb); dv[~alive] = 0
+/// j[:, k] = bincount(part, m * dv[:, k])
+/// w = m * sqrt(einsum("ij,ij->i", dv, dv)); den = bincount(part, w)
+/// if any(den > thr): num[:, k] = bincount(part, w * float64(pos[:, k]))
+/// ```
+#[no_mangle]
+pub unsafe extern "C" fn contact_sums(
+    vel: *const f32,
+    vb: *const f32,
+    n: u32,
+    part: *const u32,
+    m: *const f64,
+    alive: *const u8,
+    pos: *const f32,
+    thr: *const f64,
+    n_p: u32,
+    need: u32,
+    out: *mut f64,
+) -> u32 {
+    let n = n as usize;
+    let n_p = n_p as usize;
+    if need == 0 {
+        let mut same = true;
+        for i in 0..3 * n {
+            if ld(vel, i) != ld(vb, i) {
+                same = false;
+                break;
+            }
+        }
+        if same {
+            return 1;
+        }
+    }
+    let j = out;
+    let den = out.add(3 * n_p);
+    let num = out.add(4 * n_p);
+    for i in 0..7 * n_p {
+        *out.add(i) = 0.0;
+    }
+    for v in 0..n {
+        let i = 3 * v;
+        let mut d = [(ld(vel, i) - ld(vb, i)) as f64, (ld(vel, i + 1) - ld(vb, i + 1)) as f64, (ld(vel, i + 2) - ld(vb, i + 2)) as f64];
+        if !alive.is_null() && *alive.add(v) == 0 {
+            d = [0.0; 3];
+        }
+        let p = ldu(part, v);
+        let mv = *m.add(v);
+        for k in 0..3 {
+            *j.add(3 * p + k) = *j.add(3 * p + k) + mv * d[k];
+        }
+        let mut s = 0.0f64;
+        s = s + d[0] * d[0];
+        s = s + d[1] * d[1];
+        s = s + d[2] * d[2];
+        *den.add(p) = *den.add(p) + mv * sqrt64(s);
+    }
+    let mut hit = false;
+    for p in 0..n_p {
+        if *den.add(p) > *thr.add(p) {
+            hit = true;
+        }
+    }
+    if !hit {
+        return 0;
+    }
+    for v in 0..n {
+        let i = 3 * v;
+        let mut d = [(ld(vel, i) - ld(vb, i)) as f64, (ld(vel, i + 1) - ld(vb, i + 1)) as f64, (ld(vel, i + 2) - ld(vb, i + 2)) as f64];
+        if !alive.is_null() && *alive.add(v) == 0 {
+            d = [0.0; 3];
+        }
+        let mut s = 0.0f64;
+        s = s + d[0] * d[0];
+        s = s + d[1] * d[1];
+        s = s + d[2] * d[2];
+        let w = *m.add(v) * sqrt64(s);
+        let p = ldu(part, v);
+        for k in 0..3 {
+            *num.add(3 * p + k) = *num.add(3 * p + k) + w * (ld(pos, i + k) as f64);
+        }
+    }
+    2
 }
 
 #[inline(always)]
@@ -768,14 +1189,22 @@ pub unsafe extern "C" fn spin_sums(
     radii: *const f32,
     out: *mut f32,
 ) {
-    let n_p = n_p as usize;
+    let acc = spin_acc(c, prev, n_p as usize, [ld(v_g, 0), ld(v_g, 1), ld(v_g, 2)], inv_dt, cm, radii);
+    for i in 0..5 {
+        *out.add(i) = acc[i];
+    }
+}
+
+/// The five sums of `spin_sums`.
+#[inline(always)]
+unsafe fn spin_acc(c: *const f32, prev: *const f32, n_p: usize, v_g: [f32; 3], inv_dt: f32, cm: *const f32, radii: *const f32) -> [f32; 5] {
     let g = c.add(3 * n_p);
     let mut acc = [0.0f32; 5];
     for k in 0..n_p {
         let rc = [ld(c, 3 * k) - ld(g, 0), ld(c, 3 * k + 1) - ld(g, 1), ld(c, 3 * k + 2) - ld(g, 2)];
         let mut vc = [0.0f32; 3];
         for j in 0..3 {
-            vc[j] = (ld(c, 3 * k + j) - ld(prev, 3 * k + j)) * inv_dt - ld(v_g, j);
+            vc[j] = (ld(c, 3 * k + j) - ld(prev, 3 * k + j)) * inv_dt - v_g[j];
         }
         let w = ld(cm, k);
         acc[0] = acc[0] + w * (rc[1] * vc[2] - rc[2] * vc[1]);
@@ -784,9 +1213,7 @@ pub unsafe extern "C" fn spin_sums(
         acc[3] = acc[3] + w * (rc[0] * rc[0] + rc[1] * rc[1] + rc[2] * rc[2]);
         acc[4] = acc[4] + w * (ld(radii, k) * ld(radii, k));
     }
-    for i in 0..5 {
-        *out.add(i) = acc[i];
-    }
+    acc
 }
 
 /// The start of a torn limb's step (range_hurt DetachedLimb._step_once, step 1):

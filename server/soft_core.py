@@ -21,6 +21,7 @@ fixed operators: they are never changed in place (a new matrix is a new object).
 """
 from __future__ import annotations
 
+import ctypes
 import os
 import sys
 import weakref
@@ -38,6 +39,12 @@ SIGNATURES: dict[str, str] = {
     "elastic": "ppppuufffffdfp",
     "row_dot": "ppup",
     "step_tail": "ppufpuppdffpppufp->u",
+    "ring_tail": "ppupppufppdffdffpppufp->u",
+    "ext_vel": "pufffpfpf",
+    "contact_sums": "ppupppppuup->u",
+    "piston_push": "ppppuddddpdpp->u",
+    "body_scan": "pppfufpp->u",
+    "dense_rows": "puuuuppp->u",
     "rows_mean": "ppup",
     "collapse": "pppupu",
     "part_energy": "pppupu",
@@ -51,6 +58,10 @@ SIGNATURES: dict[str, str] = {
     "crumple": "pppuppppppd",
     "tear": "pppppuupupupupppdddddddudd->d",
 }
+
+
+_addressof = ctypes.addressof
+_from_buffer = ctypes.c_char.from_buffer
 
 
 class _Rows:
@@ -82,7 +93,12 @@ class SoftCore:
 
     @staticmethod
     def addr(a: np.ndarray) -> int:
-        return int(a.__array_interface__["data"][0])
+        """The address of the first value of ``a``. A writable C-contiguous array goes through
+        ctypes (about a third of the time of ``__array_interface__``, which makes a dict)."""
+        try:
+            return _addressof(_from_buffer(a))
+        except (TypeError, ValueError, BufferError):  # read-only, not contiguous, or empty
+            return int(a.__array_interface__["data"][0])
 
     def ptr(self, a: np.ndarray) -> int:
         """The address of a long-lived array (cached: the cache holds a weak reference)."""
@@ -109,9 +125,27 @@ class SoftCore:
         r = self._rows.get(key)
         if r is not None and r.src is m:
             return r
-        r = _Rows(m.T if transpose else m)
+        r = self._make_rows(m.T if transpose else m)
         r.src = m
         self._rows[key] = r
+        return r
+
+    def _make_rows(self, m: np.ndarray) -> _Rows:
+        """``_Rows(m)``: by the core for a float32 matrix (dense_rows: the same entries in the same
+        order, a transposed view too), else by NumPy. A torn limb makes three new operators."""
+        st = m.strides
+        if m.dtype != np.float32 or m.ndim != 2 or m.size == 0 or min(st) < 0 or st[0] % 4 or st[1] % 4:
+            return _Rows(m)
+        r = _Rows.__new__(_Rows)
+        r.n_rows, r.n_cols = int(m.shape[0]), int(m.shape[1])
+        r.ptr = np.empty(r.n_rows + 1, dtype=np.uint32)
+        args = (self.addr(m), r.n_rows, r.n_cols, st[0] // 4, st[1] // 4, self.addr(r.ptr))
+        nnz = int(self._f["dense_rows"](*args, 0, 0))
+        r.idx = np.empty(nnz, dtype=np.uint32)
+        r.val = np.empty(nnz, dtype=np.float32)
+        if nnz:
+            self._f["dense_rows"](*args, self.addr(r.idx), self.addr(r.val))
+        r.src = m
         return r
 
     def _rp(self, r: _Rows) -> tuple[int, int, int]:
@@ -219,6 +253,86 @@ class SoftCore:
             float(vlim_axis), float(vlim2), float(vlim), int(wcom_addr),
             0 if vmark is None else self.addr(vmark), 0 if alive is None else self.ptr(alive),
             1 if adv else 0, float(dt32), 0 if vcopy is None else self.ptr(vcopy),
+        ))
+
+    def ring_tail(
+        self, vel: np.ndarray, pos: np.ndarray, w_addr: int, centers: np.ndarray, prev: np.ndarray, n_p: int,
+        inv_dt: float, cm: np.ndarray, radii: np.ndarray, spin_max: float, keep: float, add_rig: float,
+        vlim_axis: float, vlim2: float, vlim: float, wcom_addr: int, vmark: np.ndarray | None,
+        alive: np.ndarray | None, adv: bool, dt32: float, vcopy: np.ndarray | None,
+    ) -> int:
+        """``row_dot``, ``spin_sums``, the spin lines of toy_backend and ``step_tail`` in one call."""
+        if prev.shape[0] < n_p or centers.shape[0] <= n_p:
+            raise ValueError("soft_core: ring_tail needs n_p + 1 centres and n_p old centres")
+        return int(self._f["ring_tail"](
+            self.ptr(vel), self.ptr(pos), int(vel.shape[0]), int(w_addr), self.addr(centers), self.addr(prev),
+            int(n_p), float(inv_dt), self.ptr(cm), self.ptr(radii), float(spin_max), float(keep),
+            float(add_rig), float(vlim_axis), float(vlim2), float(vlim), int(wcom_addr),
+            0 if vmark is None else self.addr(vmark), 0 if alive is None else self.ptr(alive),
+            1 if adv else 0, float(dt32), 0 if vcopy is None else self.ptr(vcopy),
+        ))
+
+    def ext_vel(
+        self, vel: np.ndarray, g: np.ndarray, air: np.ndarray | None, k_air: float,
+        steer: np.ndarray | None, k_st: float,
+    ) -> None:
+        """``vel += g``, then ``vel += air * k_air`` and ``vel += steer * k_st`` (None: no term)."""
+        for t in (air, steer):
+            if t is not None and (t.shape != vel.shape or t.dtype != np.float32 or not t.flags.c_contiguous):
+                raise ValueError("soft_core: ext_vel needs float32 terms of the shape of vel")
+        self._f["ext_vel"](
+            self.ptr(vel), int(vel.shape[0]), float(g[0]), float(g[1]), float(g[2]),
+            0 if air is None else self.ptr(air), float(k_air), 0 if steer is None else self.addr(steer), float(k_st),
+        )
+
+    def contact_sums(
+        self, vel: np.ndarray, vb: np.ndarray, part: np.ndarray, m: np.ndarray, alive: np.ndarray | None,
+        pos: np.ndarray, thr: np.ndarray, n_p: int, need: bool,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None] | None:
+        """range_world contacts_end: None when ``need`` is False and nothing changed, else ``j``
+        (n_p, 3, a new array), ``den`` and ``num`` (None when no part has a hit). See the kernel."""
+        self._trim()
+        p32 = self.u32(part)
+        out = np.empty(7 * int(n_p))
+        r = int(self._f["contact_sums"](
+            self.ptr(vel), self.ptr(vb), int(vel.shape[0]), self.ptr(p32), self.ptr(m),
+            0 if alive is None else self.ptr(alive), self.ptr(pos), self.addr(thr), int(n_p),
+            1 if need else 0, self.addr(out),
+        ))
+        if r == 1:
+            return None
+        n3 = 3 * int(n_p)
+        return out[:n3].reshape(-1, 3), out[n3 : n3 + n_p], out[n3 + n_p :].reshape(-1, 3) if r == 2 else None
+
+    def body_scan(
+        self, pos: np.ndarray, prev: np.ndarray | None, vel: np.ndarray, dt32: float, thr2: float
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """room_build collide_body: the fast vertices (int indices, a new array) and
+        [x min, x max, y min, y max, max step2] (float32; see the kernel)."""
+        n = int(pos.shape[0])
+        if vel.shape != pos.shape or (prev is not None and prev.shape != pos.shape):
+            raise ValueError("soft_core: body_scan needs pos, prev and vel of one shape")
+        f, p_f = self.buf(n, np.uint32)
+        out = np.empty(5, dtype=np.float32)
+        nf = int(self._f["body_scan"](
+            self.ptr(pos), 0 if prev is None else self.ptr(prev), self.ptr(vel), float(dt32), n, float(thr2),
+            p_f, self.addr(out),
+        ))
+        return f[:nf].astype(np.intp), out
+
+    def piston_push(
+        self, pos: np.ndarray, vel: np.ndarray, vb: np.ndarray | None, idx: np.ndarray, d: Any, plane: float,
+        v_pl: float, m: np.ndarray | None, room: float,
+    ) -> int:
+        """range_world _piston_step: the plate's push on the vertices ``idx`` (see the kernel)."""
+        self._trim()
+        i32 = self.u32(idx)
+        k = len(i32)
+        _t, p_t = self.buf(k, np.float64)
+        _b, p_b = self.buf(k, np.uint32)
+        return int(self._f["piston_push"](
+            self.ptr(pos), self.ptr(vel), 0 if vb is None else self.ptr(vb), self.ptr(i32), k,
+            float(d[0]), float(d[1]), float(plane), float(v_pl), 0 if m is None else self.ptr(m), float(room), p_t, p_b,
         ))
 
     def collapse(self, pos: np.ndarray, vel: np.ndarray, ts: np.ndarray, ids: np.ndarray) -> None:
