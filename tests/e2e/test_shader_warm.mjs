@@ -77,3 +77,22 @@ test("an error in the frame gives the renderer its draw back", () => {
   );
   assert.equal(r.render, draw);
 });
+
+test("the wait ends after each new program read its first use back; a dropped program is skipped", async () => {
+  const r = fakeRenderer();
+  const read = [];
+  const prog = (name) => ({
+    name,
+    getUniforms: () => read.push(`${name}:u`),
+    getAttributes: () => read.push(`${name}:a`),
+  });
+  const world = prog("world");
+  const grade = prog("grade");
+  const gone = prog("gone");
+  const wait = warmFrame(r, () => r.render({ newPrograms: [world, gone, grade] }, "cam"));
+  r.info.programs.splice(r.info.programs.indexOf(gone), 1); // the renderer dropped it
+  assert.deepEqual(read, [], "nothing reads back before the programs are built");
+  r.resolvers[0]();
+  await wait;
+  assert.deepEqual(read, ["world:u", "world:a", "grade:u", "grade:a"]);
+});

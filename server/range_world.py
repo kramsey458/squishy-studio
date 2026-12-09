@@ -1779,7 +1779,9 @@ class RangeWorld:
                 if acts.pop_t > ract.POP_FADE_S:
                     # The pop: the spring energy of the squash goes in the store, up to its deepest point
                     cw = self._colw.get(int(body.preset), cm)[:n_p]
-                    acts.charge(0.5 * float(k_base) * float(cw @ (away * away).sum(axis=1)))
+                    # Body 2: the squeezed gas behind his skin adds its energy (server/body2.py gas_j)
+                    b2_gas = body.b2.gas_j if getattr(body, "b2", None) is not None else 0.0
+                    acts.charge(0.5 * float(k_base) * float(cw @ (away * away).sum(axis=1)) + b2_gas)
         hurt = body.hurt
         if hurt is not None:
             for k in hurt.disabled_clusters():

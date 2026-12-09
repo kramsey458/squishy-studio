@@ -227,6 +227,9 @@ class BackendSceneState:
     props: list[dict[str, Any]]  # [{"id", "kind", "shape", "size", "round", "colour"}, ...]
     sticky_surfaces: list[int]
     reflexes: bool = True
+    # Body 2 in the room (server/body2.py) and its air (1 = Boop, more = a balloon, less = flat)
+    body2: bool = False
+    air: float = 1.0
     mood: list[dict[str, Any]] = field(default_factory=list)
     # The room builder (docs/PROTOCOL.md section 11): the live room box and the placed pieces
     room: dict[str, Any] | None = None

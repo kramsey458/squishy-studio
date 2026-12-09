@@ -106,6 +106,9 @@ _NORMAL_COMMANDS = frozenset({
     "clear_tools",
     "second_body",
     "set_reflexes",  # body reflexes switch (docs/PROTOCOL.md §7)
+    "set_body2",  # Body 2 switch in the room (docs/PROTOCOL.md §7.3)
+    "set_air",  # Body 2's air (docs/PROTOCOL.md §7.3)
+    "air_puff",  # the air key: hold to puff up, release to blow out (docs/PROTOCOL.md §7.3)
     "set_sandbox",  # accepted with no effect: every tool is open (docs/PROTOCOL.md §2.9)
     "restore_unlocks",  # accepted with no effect: every tool is open (docs/PROTOCOL.md §2.9)
     "set_debug",
@@ -344,6 +347,8 @@ class ServerCore:
             "gravity_mode": str(scene.gravity_mode),
             "time_scale": float(scene.time_scale),
             "reflexes": bool(scene.reflexes),
+            "body2": bool(scene.body2),
+            "air": float(scene.air),
             "debug": bool(self.debug),
         }
 

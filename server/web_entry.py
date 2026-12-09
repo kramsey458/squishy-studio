@@ -105,8 +105,9 @@ class WebSession:
                 DEFAULT_ROOM_MAX[0] * 2.0 if room_width is None else float(room_width),
                 DEFAULT_ROOM_MAX[1] if room_height is None else float(room_height),
             )
+        # Body 2 (server/body2.py) is the room's body on the page; the Range keeps Body 1.
         backend = ToyBackend(
-            repo_root=Path(repo_root), seed=seed, build=build, room_min=room_min, room_max=room_max
+            repo_root=Path(repo_root), seed=seed, build=build, room_min=room_min, room_max=room_max, body2=True
         )
         config = ServerConfig(
             pace="wall",

@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_softcore  # noqa: E402
 from economy_sim import Player, make_core  # noqa: E402
 
-from server import soft_core  # noqa: E402
+from server import body2, soft_core  # noqa: E402
 
 WASM = REPO / "client" / "src" / "softcore.wasm"
 NODE_RUNNER = Path(__file__).resolve().parent / "softcore_node.mjs"
@@ -931,6 +931,38 @@ def _cases() -> list[_Case]:
         c.expect(pidx, ref.idx)
         c.expect(pval, ref.val)
         c.returns += [len(ref.idx), len(ref.idx)]
+        cases.append(c)
+
+    # Body 2 (server/body2.py): the volume in the skin and its gradient, then the skin's edges
+    # (all edges, and a torn skin with some edges dead).
+    a2 = body2.build_asset(asset.tet_verts, asset.vert_mass, asset.surf_vert_ids, asset.surf_tris, asset.surf_edges)
+    for spread, torn in ((0.0, False), (0.012, False), (0.03, True)):
+        c = _Case(f"vol_grad and edge_pass, spread {spread}, torn {torn}")
+        pos, _vel = body_state(spread)
+        pos[:, 1] *= F32(0.8)
+        o = (pos.mean(axis=0) + F32(0.01)).astype(F32)
+        rest = (a2.rest_len * F32(1.05)).astype(F32)
+        alive = (rng.random(len(a2.edges)) > 0.2).astype(np.uint8) if torn else None
+        pp = c.put(pos)
+        p_cross = c.zeros(3 * (3 * a2.n_t + 1))
+        p_grad, p_out = c.zeros((a2.n_s, 3)), c.zeros(2)
+        p_sid, p_winv = c.put(a2.sid), c.put(a2.winv)
+        # A nail holds some skin (zero inverse mass) in the torn case.
+        w_e = (a2.winv * (rng.random(a2.n_s) > 0.1).astype(F32)).astype(F32) if torn else a2.winv
+        p_we = c.put(w_e)
+        c.call("vol_grad", pp, p_sid, a2.n_s, c.put(a2.tri), a2.n_t, c.put(a2.csr), a2.csr.shape[1], p_winv,
+               c.put(o), p_cross, p_grad, p_out)
+        v6, den, g = body2._vol_grad_numpy(a2, pos, o)
+        c.expect(p_grad, g)
+        c.expect(p_out, np.array([v6, den], F32))
+        at_s, at_c = F32(1.2 * a2.at_unit), F32(0.3 * a2.at_unit)
+        p_edges, p_rest = c.put(a2.edges), c.put(rest)
+        p_alive = None if alive is None else c.put(alive)
+        ref = pos.copy()
+        for _ in range(2):
+            c.call("edge_pass", pp, p_sid, p_edges, p_rest, p_we, len(a2.edges), p_alive, at_s, at_c)
+            body2._edge_pass_numpy(a2, ref, rest, alive, at_s, at_c, w_e)
+        c.expect(pp, ref)
         cases.append(c)
     return cases
 
