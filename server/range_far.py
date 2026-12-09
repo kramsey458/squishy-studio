@@ -131,27 +131,55 @@ CATCH_R_SHARE = 0.62
 CATCH_LAPS = 5
 CATCH_DV0_MPS = 26.0  # the speed that the first lap's bands add
 CATCH_DV_GROW = 1.7
+# The Band Crew: the reward of the far distances that is not money. Each flight on the Far Field
+# adds its distance to an odometer (server/range_goals.py). At each of these totals (km) the crew's
+# level goes up. A level strings the stretch catchers of one more lap, makes each band fling him
+# CREW_DV_GAIN harder, and makes each band that he hits worth CREW_WIND_S more seconds of gust. The
+# pay of a flight is almost flat past 700 m (the shop's rules), so the kilometres themselves buy
+# the reach. Measured with the Sky Rail on three kits, each with two ways to fly (the distance of a
+# flight, and its time):
+#   level 0:  5.9 km to  8.3 km (mean  7.6 km),  75 s to 112 s
+#   level 1:  5.8 km to 10.8 km (mean  8.9 km),  75 s to 148 s
+#   level 2: 11.5 km to 16.2 km (mean 13.9 km), 113 s to 217 s
+#   level 3: 13.2 km to 17.8 km (mean 15.5 km), 121 s to 181 s (one of six lost an arm at 336 m/s)
+# A fourth level (a fling 40 % harder) made the flights no longer: the first band threw him over
+# the next ones (3.9 km to 18.7 km), so there are three. With more laps and a harder fling only,
+# no flight went past the old last band, and with more wind time only, the flights were as long as
+# at level 0 (docs/worklog/far-field.md).
+# The totals: the model's player (tests/server/range_economy.py) has 41 km when he buys the Sky
+# Rail, and 25 flights more to his last buy. With the crew's own gain the levels come at about
+# that buy, 9 flights later and 9 flights after that.
+CREW_AT_KM: tuple[float, ...] = (40.0, 120.0, 250.0)
+CREW_DV_GAIN = 0.10
+CREW_WIND_S = 3.0
 CATCH_ANGLE_DEG = 27.0
 CATCH_S = 0.42  # the band pulls for this long
 CATCH_LIMP_SHARE = 0.72  # a limp body gets this share of the fling (the rest goes into his wobble)
 
 # The gale: the wind along the field is GALE_PER_M m/s for each metre over GALE_FLOOR_M
 GALE_FLOOR_M = 60.0
-GALE_PER_M = 0.7
+GALE_PER_M = 0.55
+# Under GALE_KNEE_M the wind grows by GALE_LOW_PER_M for each metre, and over it by GALE_PER_M.
+# So the wind is strong where the Hop Rail puts him (60 m/s at 100 m, it was 28 m/s), and the Sky
+# Rail's wind at 300 m is as before (170 m/s: a faster one knocked him out in the measures).
+GALE_KNEE_M = 100.0
+GALE_LOW_PER_M = 1.5
 # The gale sinks toward the ground: its fall is this share of its speed. So a fast ride is a
 # short ride (a ride from 390 m took over 3 minutes with a level gale: too long to be fun).
-GALE_SINK = 0.04
+GALE_SINK = 0.07
 # A slow gale also falls at this speed (in full at GALE_DOWN_FULL_MPS of wind): the end of a ride
 # is a landing approach and not a long slow float.
-GALE_DOWN_MPS = 1.6
+GALE_DOWN_MPS = 2.5
 GALE_DOWN_FULL_MPS = 8.0
 GALE_RAMP_M = 60.0  # it starts at the yard's end and reaches its full strength this far past it
 # The wind is a gust: it blows in full for GALE_GUST_S after the launch and dies in the next
-# GALE_FADE_S. So a flight has an end in time: about 3 minutes at most. Without it, a top kit with
+# GALE_FADE_S. So a flight has an end in time: about 2 minutes at most. Without it, a top kit with
 # the spread key held and nothing else was in the air for 300 s, the run's time limit, in 3 of 24
 # measured flights (each catch starts a new ride on the wind of 30 s to 60 s).
-GALE_GUST_S = 100.0
-GALE_FADE_S = 50.0
+GALE_GUST_S = 60.0
+GALE_FADE_S = 30.0
+# The Band Crew makes the gust longer (CREW_WIND_S), up to this length: a flight still has an end
+GALE_GUST_MAX_S = 100.0
 # The cloud decks (the page draws them, and the read-out names the highest one that he reached)
 CLOUD_DECKS_M: tuple[float, ...] = (150.0, 500.0, 1500.0, 4000.0, 9000.0)
 
@@ -210,8 +238,8 @@ LANDMARKS: tuple[tuple[float, str], ...] = (
 
 EXT_RANGE_FAR = 0x0103  # Protocol v1 additive SNAPSHOT extension (docs/PROTOCOL.md section 10)
 # x0, y0, tense, stretch, catch share, rho share, speed, rail share, band, flags, catch lap, catch idx,
-# e of the last bounce, cloud deck, the gust's strength (0 to 255)
-_EXT_FMT = "<ddffffffBBBBfbB2x"
+# e of the last bounce, cloud deck, the gust's strength (0 to 255), the Band Crew's level
+_EXT_FMT = "<ddffffffBBBBfbBBx"
 BAND_IDS: tuple[str, ...] = ("yard", "turf", "pond", "meadow", "ice", "hills")
 FLAG_TOUCH = 1
 FLAG_WATER = 2  # the pond took him
@@ -285,8 +313,24 @@ def lap_chimney(n: int) -> tuple[float, float]:
     return x0, x0 + CHIMNEY_WIDTH_M
 
 
-def lap_catchers(n: int) -> list[dict[str, float]]:
-    if n >= CATCH_LAPS:
+def crew_level(odo_m: float) -> int:
+    """The Band Crew's level for an odometer value (m): 0 to len(CREW_AT_KM)."""
+    return sum(1 for at in CREW_AT_KM if float(odo_m) >= 1000.0 * at - 1e-6)
+
+
+def crew_laps(crew: int) -> int:
+    """The count of laps that have stretch catchers with a crew level."""
+    return CATCH_LAPS + max(0, min(len(CREW_AT_KM), int(crew)))
+
+
+def crew_reach_m(crew: int) -> float:
+    """Where the last lap with catchers ends (m): the crew's line in plain words."""
+    start, length = lap_span(crew_laps(crew) - 1)
+    return start + length
+
+
+def lap_catchers(n: int, laps: int = CATCH_LAPS) -> list[dict[str, float]]:
+    if n >= laps:
         return []
     start, length = lap_span(n)
     h = CATCH_H0_M * CATCH_H_GROW**n
@@ -313,9 +357,15 @@ def hill_height(dist_m: float, x0: float, x1: float) -> float:
     return HILL_HEIGHT_M * ramp * wave
 
 
+def gale_speed(height_m: Any) -> Any:
+    """The full wind along the field (m/s) at a height, or at each height of an array."""
+    low = GALE_LOW_PER_M * np.clip(height_m - GALE_FLOOR_M, 0.0, GALE_KNEE_M - GALE_FLOOR_M)
+    return low + GALE_PER_M * np.maximum(0.0, height_m - GALE_KNEE_M)
+
+
 def gale_at(height_m: float) -> tuple[int, float]:
     """The gale at a height: (the highest cloud deck under it or -1, wind speed m/s along the field)."""
-    w = GALE_PER_M * max(0.0, height_m - GALE_FLOOR_M)
+    w = float(gale_speed(height_m))
     deck = -1
     for i, top in enumerate(CLOUD_DECKS_M):
         if height_m >= top:
@@ -342,13 +392,15 @@ def hello_json() -> dict[str, Any]:
         "catchers": [[s, k] for s, k in LAP_CATCHERS],
         "catch": {
             "h0": CATCH_H0_M, "h_grow": CATCH_H_GROW, "r_share": CATCH_R_SHARE, "laps": CATCH_LAPS,
+            "crew_at_km": list(CREW_AT_KM), "crew_dv_gain": CREW_DV_GAIN, "crew_wind_s": CREW_WIND_S,
             "dv0": CATCH_DV0_MPS, "dv_grow": CATCH_DV_GROW, "angle_deg": CATCH_ANGLE_DEG, "pull_s": CATCH_S,
         },
         "hill": {"height": HILL_HEIGHT_M, "wave": HILL_WAVE_M},
         "pond": {"sink": POND_SINK_M, "skip_mps": POND_SKIP_MPS},
         "air": {"thick_m": THICK_AIR_M, "scale_m": AIR_SCALE_M},
         "gale": {
-            "floor_m": GALE_FLOOR_M, "per_m": GALE_PER_M, "ramp_m": GALE_RAMP_M, "sink": GALE_SINK, "down": GALE_DOWN_MPS,
+            "floor_m": GALE_FLOOR_M, "per_m": GALE_PER_M, "knee_m": GALE_KNEE_M, "low_per_m": GALE_LOW_PER_M,
+            "ramp_m": GALE_RAMP_M, "sink": GALE_SINK, "down": GALE_DOWN_MPS,
             "down_full": GALE_DOWN_FULL_MPS, "gust_s": GALE_GUST_S, "fade_s": GALE_FADE_S,
         },
         "cloud_decks": list(CLOUD_DECKS_M),
@@ -382,6 +434,7 @@ class FarField:
     bounced: bool = False
     air_s: float = 0.0
     flight_s: float = 0.0  # time since the launch (the gust)
+    gust_s: float = GALE_GUST_S  # the gust blows in full this long in this run (the Band Crew adds to it)
     vy_in: float = 0.0
     e_now: float = 0.0
     mu_now: float = 0.0
@@ -407,6 +460,7 @@ class FarField:
     last_h: float = 0.0
     # The rail
     rail_tier: int = 0
+    crew: int = 0  # the Band Crew's level: more laps with catchers (crew_laps)
     rail_left: float = 0.0  # the rail's length still ahead (m)
     rail_total: float = 0.0
     rail_speed: float = 0.0  # his speed on the rail now
@@ -439,6 +493,7 @@ class FarField:
         self.bounced = False
         self.air_s = 0.0
         self.flight_s = 0.0
+        self.gust_s = GALE_GUST_S
         self.band = "yard"
         self.last_e = 0.0
         self.touching = False
@@ -490,6 +545,7 @@ class FarField:
         gain = RAIL_GAIN[max(0, min(len(RAIL_GAIN) - 1, int(self.rail_tier)))]
         sp = float(math.hypot(float(vcom[0]), float(vcom[1])))
         self.flight_s = 0.0  # the gust starts with the launch
+        self.gust_s = GALE_GUST_S
         if not self.on or gain <= 1.0 or sp < 3.0:
             self.rail_left = 0.0
             self.rail_total = 0.0
@@ -537,7 +593,7 @@ class FarField:
             for lap in (n - 1, n):
                 if lap < 0:
                     continue
-                for c in lap_catchers(lap):
+                for c in lap_catchers(lap, crew_laps(self.crew)):
                     key = (int(c["lap"]), int(c["idx"]))
                     if key in self.caught or not (self.last_dist < c["x"] <= d):
                         continue
@@ -546,11 +602,12 @@ class FarField:
                     if abs(y_at - c["y"]) <= c["r"]:
                         self.caught.add(key)
                         self.catch_t = 0.0
-                        self.catch_dv = float(c["dv"])
+                        self.catch_dv = float(c["dv"]) * (1.0 + CREW_DV_GAIN * max(0, min(len(CREW_AT_KM), int(self.crew))))
                         a = math.radians(CATCH_ANGLE_DEG)
                         self.catch_dir = (math.cos(a), math.sin(a))
                         self.catch_lap, self.catch_idx = key
                         self.catches += 1
+                        self.gust_s = min(GALE_GUST_MAX_S, self.gust_s + CREW_WIND_S * max(0, min(len(CREW_AT_KM), int(self.crew))))
         self.last_dist = d
         self.last_h = h
         # The drawn stretch: the speed, and the catch
@@ -565,7 +622,7 @@ class FarField:
 
     def gust(self) -> float:
         """The strength of the wind over the field now (1 to 0): the gust dies some time after the launch."""
-        return min(1.0, max(0.0, 1.0 - (self.flight_s - GALE_GUST_S) / GALE_FADE_S))
+        return min(1.0, max(0.0, 1.0 - (self.flight_s - self.gust_s) / GALE_FADE_S))
 
     def wind_at(self, pts: np.ndarray) -> np.ndarray | None:
         """The updrafts and the gales at solver points (N, 3), or None when the air is still there."""
@@ -580,7 +637,7 @@ class FarField:
             hy = pts[:, 1].astype(np.float64) + (self.y0 - self.floor_y)
             ramp = min(1.0, max(0.0, (d0 - FAR_FROM_M) / GALE_RAMP_M)) * self.gust()
             w = np.zeros_like(pts, dtype=np.float64)
-            w[:, 0] = (GALE_PER_M * ramp) * np.maximum(0.0, hy - GALE_FLOOR_M)
+            w[:, 0] = ramp * gale_speed(hy)
             w[:, 1] = -(GALE_SINK * w[:, 0] + GALE_DOWN_MPS * np.minimum(1.0, w[:, 0] / GALE_DOWN_FULL_MPS))
         ch = chimney_near(d0) if h0 < UPDRAFT_TOP_M + 2.0 else None
         if ch is not None:
@@ -824,17 +881,17 @@ class FarField:
         return struct.pack(
             _EXT_FMT, self.x0, self.y0, self.tense, self.stretch, catch, self.rho, self.speed, rail,
             band, self.flags(), min(255, self.catch_lap), min(255, self.catch_idx), self.last_e, self.gale,
-            int(round(255.0 * self.gust())),
+            int(round(255.0 * self.gust())), max(0, min(255, int(self.crew))),
         )
 
 
 def unpack(payload: bytes) -> dict[str, Any]:
     """Decode the extension (tests and tools)."""
-    x0, y0, tense, stretch, catch, rho, speed, rail, band, flags, c_lap, c_idx, e, gale, gust = struct.unpack(_EXT_FMT, payload[: struct.calcsize(_EXT_FMT)])
+    x0, y0, tense, stretch, catch, rho, speed, rail, band, flags, c_lap, c_idx, e, gale, gust, crew = struct.unpack(_EXT_FMT, payload[: struct.calcsize(_EXT_FMT)])
     return {
         "x0": x0, "y0": y0, "tense": tense, "stretch": stretch, "catch": catch, "rho": rho, "speed": speed,
         "rail": rail, "band": BAND_IDS[band] if band < len(BAND_IDS) else "yard", "flags": flags,
-        "catch_lap": c_lap, "catch_idx": c_idx, "e": e, "gale": gale, "gust": gust / 255.0,
+        "catch_lap": c_lap, "catch_idx": c_idx, "e": e, "gale": gale, "gust": gust / 255.0, "crew": crew,
     }
 
 

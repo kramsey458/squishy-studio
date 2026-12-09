@@ -23,6 +23,8 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
+from . import range_far as rfar
+
 # The medals of a track, lowest first
 MEDALS: tuple[str, ...] = ("bronze", "silver", "gold", "platinum")
 
@@ -43,7 +45,9 @@ GOALS: dict[str, dict[str, Any]] = {
         "name": "Far Field", "medal_name": "Far Field", "unit": "m", "measure": "distance_m",
         "text": "His longest flight on the Far Field.",
         "more": "{n} m more for the {medal} Far Field medal",
-        "tiers": ((1000.0, 20.0), (2500.0, 40.0), (10000.0, 60.0), (25000.0, 150.0)),
+        # The last two need the Band Crew (server/range_far.py): a flight with no crew ends at about
+        # 8 km. Their pay is small: they come late, when the dream items are the goal.
+        "tiers": ((1000.0, 20.0), (2500.0, 40.0), (10000.0, 50.0), (15000.0, 60.0)),
     },
     "force": {
         "name": "Top force", "unit": "N", "measure": "peak_force_n", "whole": True,
@@ -67,6 +71,10 @@ GOALS: dict[str, dict[str, Any]] = {
 }
 ORDER: tuple[str, ...] = ("distance", "far", "force", "air", "landing")
 BEST_MAX = 1.0e9
+ODO_MAX_M = 1.0e12
+# A flight that ends in a knock-out or a lost limb adds this share of its distance to the odometer
+# (the share of its money, server/range_flight.py "hurt_share"): the far distances reward a whole Boop.
+ODO_HURT_SHARE = 0.5
 
 # A run ends "whole" with one of these results (server/range_world.py _result): he is not knocked
 # out and no limb is torn
@@ -106,6 +114,14 @@ def run_value(key: str, record: Mapping[str, Any]) -> float:
     return _measure(record, str(row["measure"]))
 
 
+def crew_text(level: int) -> str:
+    """The Band Crew's line for a level: what its stretch bands do now."""
+    km = rfar.crew_reach_m(level) / 1000.0
+    pct = round(100.0 * rfar.CREW_DV_GAIN * level)
+    wind = rfar.CREW_WIND_S * level
+    return f"Band Crew {level}: each band flings {pct}% harder and adds {wind:g} s of wind. Bands out to {km:,.0f} km"
+
+
 def medals_at(key: str, value: float) -> int:
     """The count of medals of a track that ``value`` reaches."""
     return sum(1 for at, _d in GOALS[key]["tiers"] if value >= float(at) - 1e-9)
@@ -126,6 +142,30 @@ class GoalState:
     best: dict[str, float] = field(default_factory=dict)  # track -> the best value (landing: the longest row)
     medals: dict[str, int] = field(default_factory=dict)  # track -> the medals paid (0 to 4)
     streak: dict[str, int] = field(default_factory=dict)  # a "streak" track -> its row now
+    # The Far Field's odometer (m): the distance of each flight there, added up. It pays no money.
+    # It feeds the Band Crew (server/range_far.py CREW_AT_KM): the reward of the far distances.
+    odo_m: float = 0.0
+
+    def note_far(self, record: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """Add a Far Field flight to the odometer. Returns the crew's new levels, lowest first:
+        [{"level", "text"}]. A hurt flight adds ODO_HURT_SHARE of its distance."""
+        before = rfar.crew_level(self.odo_m)
+        share = 1.0 if is_whole(record) else ODO_HURT_SHARE
+        self.odo_m = min(ODO_MAX_M, self.odo_m + share * _measure(record, "distance_m"))
+        return [{"level": lv, "text": crew_text(lv)} for lv in range(before + 1, rfar.crew_level(self.odo_m) + 1)]
+
+    def crew(self) -> dict[str, Any]:
+        """``SCENE.range.wallet.goals.crew``: the odometer, the crew's level and its next step."""
+        lv = rfar.crew_level(self.odo_m)
+        top = len(rfar.CREW_AT_KM)
+        at = 1000.0 * rfar.CREW_AT_KM[lv] if lv < top else None
+        base = 1000.0 * rfar.CREW_AT_KM[lv - 1] if lv > 0 else 0.0
+        return {
+            "odo_m": round(self.odo_m, 1), "level": lv, "top": top,
+            "next_m": at, "more_m": round(max(0.0, at - self.odo_m), 1) if at is not None else 0.0,
+            "share": round(max(0.0, min(1.0, (self.odo_m - base) / max(1e-9, at - base))), 4) if at is not None else 1.0,
+            "levels": [{"level": i + 1, "at_m": 1000.0 * km, "text": crew_text(i + 1), "got": i < lv} for i, km in enumerate(rfar.CREW_AT_KM)],
+        }
 
     def note(self, record: Mapping[str, Any]) -> list[dict[str, Any]]:
         """Take one finished run. Returns the new medals, lowest first:
@@ -202,7 +242,7 @@ class GoalState:
                 "next": self.next_of(key),
             })
         return {"tracks": tracks, "nearest": self.nearest(), "medals": sum(int(self.medals.get(k, 0)) for k in ORDER),
-                "medals_max": sum(len(GOALS[k]["tiers"]) for k in ORDER)}
+                "medals_max": sum(len(GOALS[k]["tiers"]) for k in ORDER), "crew": self.crew()}
 
     # -- save -------------------------------------------------------------
 
@@ -214,6 +254,8 @@ class GoalState:
         streak = {k: int(v) for k, v in sorted(self.streak.items()) if GOALS.get(k, {}).get("streak") and v > 0}
         if streak:
             out["streak"] = streak
+        if self.odo_m > 0.0:
+            out["odo_m"] = round(float(self.odo_m), 1)
         return out
 
     @staticmethod
@@ -239,6 +281,9 @@ class GoalState:
             for k, v in streak.items():
                 if GOALS.get(k, {}).get("streak") and isinstance(v, int) and not isinstance(v, bool) and v > 0:
                     g.streak[k] = int(min(v, g.best.get(k, 0.0)))  # a row is never longer than the best row
+        odo = obj.get("odo_m")
+        if isinstance(odo, (int, float)) and not isinstance(odo, bool) and math.isfinite(float(odo)) and odo > 0:
+            g.odo_m = min(ODO_MAX_M, float(odo))
         return g
 
     @staticmethod
@@ -251,4 +296,5 @@ class GoalState:
             out.medals[k] = max(int(a.medals.get(k, 0)), int(b.medals.get(k, 0)))
         for k in set(a.streak) | set(b.streak):
             out.streak[k] = max(int(a.streak.get(k, 0)), int(b.streak.get(k, 0)))
+        out.odo_m = max(float(a.odo_m), float(b.odo_m))
         return out

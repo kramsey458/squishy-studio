@@ -453,6 +453,7 @@ class RangeWorld:
         self.free_kit = False
         self.glide_tier = 0  # the wings that act now (server/range_flight.py GLIDE_TIERS)
         self._glide_hook: int | None = None  # the test hook range_kit glide: it wins over the kit
+        self._crew_hook: int | None = None  # the test hook range_kit crew: it wins over the odometer
         self.test_open = False  # the test hook range_kit open: each long course is open
         self.field_best_m = 0.0
         self._field_sec = -999
@@ -2741,12 +2742,20 @@ class RangeWorld:
             self._seat_apply(body, tb._asset, self._seat_launcher, self._seat_ang, 0.0)
         return body
 
+    def crew_level(self) -> int:
+        """The Band Crew's level now (server/range_far.py): the odometer's, or the test hook's."""
+        if self._crew_hook is not None:
+            return int(self._crew_hook)
+        return rfar.crew_level(self.wallet.progress.goals.odo_m)
+
     def _far_home(self) -> None:
         """A new body at the launcher: the Far Field's origin goes home, and its run state clears."""
         moved = self.far.x0 != 0.0
         tier = int(round(self.kit.get("range_rail", 0.0))) if self.course == "field" else 0
         self.far.reset(self.course == "field", self.rig_origin()[0], float(self.room_min[1]))
         self.far.rail_tier = tier
+        # The Band Crew's level comes from the odometer of the wallet's goals (server/range_goals.py)
+        self.far.crew = self.crew_level()
         self._rho_now = RHO_AIR
         if moved and self.course == "field":
             self._build_field_window(0)
@@ -2997,6 +3006,7 @@ class RangeWorld:
                     self.course = ""
                     self.free_kit = False
                     self._glide_hook = None
+                    self._crew_hook = None
                     self.kit_levels.clear()
                     self.sync_kit()
                 return True, None, {"on": False}, True
@@ -3015,6 +3025,10 @@ class RangeWorld:
                 lv = int(max(0, min(rp.kit_top(k), round(float(v)))))
                 self.kit_levels[k] = lv
                 self.kit[rp.KIT[k]["boost"]] = rp.kit_value(k, lv)
+            cr = args.get("crew")
+            if isinstance(cr, int) and not isinstance(cr, bool):
+                self._crew_hook = int(max(0, min(len(rfar.CREW_AT_KM), cr)))
+                self.far.crew = self._crew_hook
             gl = args.get("glide")
             if gl is not None:
                 if not isinstance(gl, (int, float)) or isinstance(gl, bool) or not math.isfinite(float(gl)):
@@ -3133,6 +3147,7 @@ class RangeWorld:
                 elif was_free:
                     self.free_kit = False
                     self._glide_hook = None
+                    self._crew_hook = None
                     self.kit_levels.clear()
                     self.sync_kit()
                 self._sync_glide()
@@ -3166,6 +3181,7 @@ class RangeWorld:
                 self.course = ""
                 self.free_kit = False
                 self._glide_hook = None
+                self._crew_hook = None
                 self.kit_levels.clear()
                 self.sync_kit()
             else:

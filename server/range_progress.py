@@ -613,6 +613,10 @@ class RangeProgress:
         if _level_row(key) is not None:
             for m in self.goals.note(record):
                 pay.lines.append(PayLine("medal", str(m["track"]), str(m["text"]), float(m["dollars"]), float(m["tier"])))
+            if key == "field":
+                # The Far Field's odometer and the Band Crew (server/range_far.py): no money
+                for c in self.goals.note_far(record):
+                    pay.lines.append(PayLine("crew", "crew", str(c["text"]), 0.0, float(c["level"])))
         self.runs += 1
         self.last_launcher = str(record.get("launcher", ""))
         self.last_level = key

@@ -11,7 +11,7 @@ Two players fly each kit:
 
 Usage:
   python tests/server/measure_far.py [--only TEXT] [--rail 0,1,2] [--policy casual,sailor]
-                                     [--pull 0.85] [--json out.json] [--trace]
+                                     [--pull 0.85] [--json out.json] [--trace] [--crew 0]
 """
 from __future__ import annotations
 
@@ -85,10 +85,11 @@ def fly(
     ang_deg: float | None = None,
     launcher: str = "cannon",
     trace: bool = False,
+    crew: int = 0,
 ) -> dict[str, Any]:
     """One whole flight on the Far Field. Returns its measures."""
     rw = dr.rw
-    assert dr.cmd("range_kit", {**rf.VIADUCT_DEFAULT_KIT, **kit, "rail": int(rail)}).ok
+    assert dr.cmd("range_kit", {**rf.VIADUCT_DEFAULT_KIT, **kit, "rail": int(rail), "crew": int(crew)}).ok
     assert dr.cmd("range_level", {"course": "field", "launcher": launcher}).ok
     a = math.radians(ANGLE_DEG[int(rail)] if ang_deg is None else ang_deg)
     out = dr.cmd("range_launch", {"dir": [math.cos(a), math.sin(a)], "pull": float(pull), "launcher": launcher})
@@ -153,6 +154,7 @@ def main() -> int:
     ap.add_argument("--preset", type=int, default=1)
     ap.add_argument("--json", default="")
     ap.add_argument("--trace", action="store_true")
+    ap.add_argument("--crew", type=int, default=0, help="the Band Crew's level (0 to 4)")
     args = ap.parse_args()
     dr = DirectRunner(seed=7, preset=args.preset)
     rows: list[dict[str, Any]] = []
@@ -164,7 +166,7 @@ def main() -> int:
         for rail in rails:
             for pname in args.policy.split(","):
                 for pull in pulls:
-                    r = fly(dr, kit, rail, POLICIES[pname], pull=pull, ang_deg=args.angle, trace=args.trace)
+                    r = fly(dr, kit, rail, POLICIES[pname], pull=pull, ang_deg=args.angle, trace=args.trace, crew=args.crew)
                     r.update({"kit": name, "rail": rail, "policy": pname, "pull": pull})
                     rows.append(r)
                     print(

@@ -445,10 +445,11 @@ LONG_COURSES: dict[str, dict[str, Any]] = {
                 # of saving at the end, tests/server/test_range_economy.py). A flight with a rail is
                 # 2 km to 16 km long and takes 1 to 4 minutes. With the old rates it paid $240 to $490,
                 # and a dream item took 2 or 3 runs. The far distances are for the records and the
-                # medals, and no flight floods the Shop.
+                # medals, and no flight floods the Shop. Past 30 km a kilometre pays 1 cent: the Band Crew
+                # (server/range_far.py) takes him to 100 km and more, and 1,000 km pays $10 more than 30 km.
                 {"key": "distance", "measure": "distance_m", "bands": [
                     [100.0, 0.28], [300.0, 0.15], [700.0, 0.12], [3000.0, 0.002], [10000.0, 0.0006],
-                    [30000.0, 0.0003], [1.0e9, 0.0001],
+                    [30000.0, 0.0003], [1.0e9, 0.00001],
                 ]},
                 {"key": "air", "measure": "air_time_s", "bands": [[30.0, 0.50], [1.0e9, 0.02]]},
             ],

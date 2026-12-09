@@ -76,9 +76,13 @@ def test_each_lap_has_one_chimney_and_the_first_laps_have_three_catchers_that_gr
 
 def test_the_gale_the_thin_air_and_the_landmarks() -> None:
     assert rfar.gale_at(rfar.GALE_FLOOR_M - 1.0) == (-1, 0.0)
-    w1 = rfar.gale_at(rfar.GALE_FLOOR_M + 100.0)[1]
-    w2 = rfar.gale_at(rfar.GALE_FLOOR_M + 200.0)[1]
-    assert w1 == pytest.approx(rfar.GALE_PER_M * 100.0) and w2 == pytest.approx(2.0 * w1)
+    # Two slopes: a steep one under the knee (the Hop Rail's height), a flat one over it
+    w0 = rfar.gale_at(rfar.GALE_KNEE_M)[1]
+    w1 = rfar.gale_at(rfar.GALE_KNEE_M + 100.0)[1]
+    w2 = rfar.gale_at(rfar.GALE_KNEE_M + 200.0)[1]
+    assert w0 == pytest.approx(rfar.GALE_LOW_PER_M * (rfar.GALE_KNEE_M - rfar.GALE_FLOOR_M))
+    assert w1 - w0 == pytest.approx(rfar.GALE_PER_M * 100.0) and w2 - w1 == pytest.approx(w1 - w0)
+    assert rfar.GALE_LOW_PER_M > rfar.GALE_PER_M and rfar.GALE_KNEE_M > rfar.GALE_FLOOR_M
     assert [rfar.gale_at(h + 1.0)[0] for h in rfar.CLOUD_DECKS_M] == list(range(len(rfar.CLOUD_DECKS_M)))
     assert rfar.rho_share(0.0) == 1.0 and rfar.rho_share(rfar.THICK_AIR_M) == 1.0
     assert rfar.rho_share(rfar.THICK_AIR_M + rfar.AIR_SCALE_M) == pytest.approx(math.exp(-1.0))
@@ -122,7 +126,9 @@ def test_the_extension_round_trip() -> None:
     far.x0, far.y0 = 76288.0, 3456.0
     far.tense, far.stretch, far.rho, far.speed = 0.75, 1.5, 0.25, 222.5
     far.band, far.touching, far.skid, far.last_e, far.gale = "ice", True, True, 0.5, 2
+    far.crew = 3
     out = rfar.unpack(far.pack())
+    assert out["crew"] == 3
     assert out["x0"] == 76288.0 and out["y0"] == 3456.0  # float64 on the wire
     assert (out["tense"], out["stretch"], out["rho"], out["speed"]) == (0.75, 1.5, 0.25, 222.5)
     assert out["band"] == "ice" and out["flags"] == rfar.FLAG_TOUCH | rfar.FLAG_SKID
@@ -452,7 +458,7 @@ def test_the_gust_dies_and_the_extension_tells_the_page() -> None:
     assert still is None or float(np.abs(still).max()) == 0.0
     far.flight_s = 10.0
     blow = far.wind_at(pts)
-    assert blow is not None and float(blow[0, 0]) == pytest.approx(rfar.GALE_PER_M * (300.0 - rfar.GALE_FLOOR_M), rel=1e-6)
+    assert blow is not None and float(blow[0, 0]) == pytest.approx(float(rfar.gale_speed(300.0)), rel=1e-6)
     assert float(blow[0, 1]) < 0.0  # the wind sinks
     # A new launch starts a new gust
     far.flight_s = 400.0
@@ -507,5 +513,66 @@ def test_the_compiled_core_gives_the_flight_of_the_numpy_path_on_the_far_field()
     (p0, d0, top0), (p1, d1, top1) = out
     assert top0 > 60.0 and d0 > 300.0  # the rail took him on
     assert abs(d1 - d0) < 0.05 and abs(top1 - top0) < 0.01, (d0, d1, top0, top1)
-    gap = np.abs(p0.astype(np.float64) - p1).max(axis=1)
-    assert float(np.median(gap)) < 0.01 and float(gap.max()) < 0.05, (float(np.median(gap)), float(gap.max()))
+    # His place agrees to 5 cm (the distance above), and his shape to 1 cm. With the wind of two
+    # slopes the two paths end 3 cm apart after 7 s (the steep wind makes a rounding difference
+    # grow), so the shape is compared with the offset of the centres removed.
+    diff = p0.astype(np.float64) - p1
+    off = diff.mean(axis=0)
+    gap = np.abs(diff).max(axis=1)
+    shape = np.abs(diff - off[None, :]).max(axis=1)
+    assert float(np.abs(off).max()) < 0.05 and float(gap.max()) < 0.06, (off.tolist(), float(gap.max()))
+    assert float(np.median(shape)) < 0.01 and float(shape.max()) < 0.03, (float(np.median(shape)), float(shape.max()))
+
+
+def test_the_band_crew_strings_more_laps_and_a_hit_makes_the_gust_longer() -> None:
+    top = len(rfar.CREW_AT_KM)
+    assert rfar.crew_level(0.0) == 0 and rfar.crew_level(1000.0 * rfar.CREW_AT_KM[0] - 1.0) == 0
+    assert [rfar.crew_level(1000.0 * km) for km in rfar.CREW_AT_KM] == list(range(1, top + 1))
+    assert list(rfar.CREW_AT_KM) == sorted(rfar.CREW_AT_KM)
+    assert [rfar.crew_laps(k) for k in (-1, 0, 1, top, top + 3)] == [rfar.CATCH_LAPS, rfar.CATCH_LAPS, rfar.CATCH_LAPS + 1, rfar.CATCH_LAPS + top, rfar.CATCH_LAPS + top]
+    reach = [rfar.crew_reach_m(k) for k in range(top + 1)]
+    assert all(b > 1.9 * a for a, b in zip(reach, reach[1:]))  # each level doubles the land with bands
+    assert rfar.lap_catchers(rfar.CATCH_LAPS) == []
+    assert len(rfar.lap_catchers(rfar.CATCH_LAPS, rfar.crew_laps(1))) == len(rfar.LAP_CATCHERS)
+    h = rfar.hello_json()["catch"]
+    assert h["crew_at_km"] == list(rfar.CREW_AT_KM) and h["crew_dv_gain"] == rfar.CREW_DV_GAIN and h["crew_wind_s"] == rfar.CREW_WIND_S
+    # A hit on a band with a crew: a harder fling and a longer gust. With no crew the gust is as before
+    for crew in (0, 2):
+        dr = DirectRunner(seed=7, preset=1)
+        rw = dr.rw
+        far = rw.far
+        c = rfar.lap_catchers(0)[0]
+        _airborne(dr)
+        far.crew = crew
+        assert far.gust_s == rfar.GALE_GUST_S
+        _place(dr, c["x"] - 3.0, c["y"], 18.0, 0.0)
+        for _ in range(30):
+            dr.step(1)
+            if far.catches:
+                break
+        assert far.catches == 1
+        assert far.catch_dv == pytest.approx(c["dv"] * (1.0 + rfar.CREW_DV_GAIN * crew))
+        assert far.gust_s == pytest.approx(rfar.GALE_GUST_S + rfar.CREW_WIND_S * crew)
+        assert rfar.GALE_GUST_S + rfar.CREW_WIND_S * crew < rfar.GALE_GUST_MAX_S
+        far.flight_s = far.gust_s
+        assert far.gust() == 1.0
+        # The next try starts with the plain gust
+        dr.cmd("range_again", {})
+        dr.step(2)
+        assert far.gust_s == rfar.GALE_GUST_S and far.catches == 0
+
+
+def test_the_odometer_sets_the_crew_of_the_next_try_and_the_test_hook_wins() -> None:
+    dr = DirectRunner(seed=7, preset=1)
+    rw = dr.rw
+    assert dr.cmd("range_kit", {**rf.VIADUCT_DEFAULT_KIT, **GEAR2, "rail": 1}).ok
+    assert dr.cmd("range_level", {"course": "field", "launcher": "cannon"}).ok
+    assert rw.far.crew == 0 and rw.crew_level() == 0
+    rw.wallet.progress.goals.odo_m = 1000.0 * rfar.CREW_AT_KM[1]
+    dr.cmd("range_again", {})
+    dr.step(2)
+    assert rw.crew_level() == 2 and rw.far.crew == 2
+    assert rfar.unpack(rw.far.pack())["crew"] == 2
+    top = len(rfar.CREW_AT_KM)
+    assert dr.cmd("range_kit", {**rf.VIADUCT_DEFAULT_KIT, **GEAR2, "rail": 1, "crew": top + 5}).ok
+    assert rw.far.crew == top and rw.crew_level() == top
