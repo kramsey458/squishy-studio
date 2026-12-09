@@ -29,6 +29,7 @@ import * as THREE from "../../vendor/three/three.module.min.js";
 import { BOOP_FAMILY, supportUnder } from "./boop.js";
 import { MARKS } from "./palette.js";
 import { BOOP_MARK } from "../range_logic.js";
+import { heroLift, stretchMatrix } from "../range_far.js";
 
 /** RANGE event kinds (server/range_world.py RANGE_EV_*). */
 export const HURT_EV = Object.freeze({ START: 1, END: 2, GAVE: 6, LOAD: 7, LAUNCHED: 8, WHERE: 9 });
@@ -360,16 +361,17 @@ function tornGeometry() {
 
 /**
  * The Far Field draws Boop with a matrix of his own: the stretch of his speed and a larger size in
- * a wide view (range_far.js stretchMatrix). A lost limb is a thing in the world: it lies where the
- * server puts it. This is the share of his matrix that a limb takes at a distance from his centre:
- * all of it at the tear (one picture: the limb, the strands and the stump meet), and none far from
- * him (the limb lies at its true place, at its true size). The drawn distance grows with the true
- * distance for a matrix that makes him up to 9 times as long.
+ * flight (range_far.js stretchMatrix, HERO). A lost limb is a thing in the world: it lies where the
+ * server puts it, at the size of his picture (a limb at its true size is a dot beside a Boop that
+ * is drawn 6 times as large). This is the share of his matrix that a limb takes at a distance from
+ * where it tore: all of it at the tear (one picture: the limb, the strands and the stump meet),
+ * and none far from him (the limb lies at its true place). The drawn distance grows with the true
+ * distance for a picture of him up to 14 times his size.
  */
-export const LIMB_FOLLOW_M = 1.5;
+export const LIMB_FOLLOW_M = 0.6;
 export function limbFollow(distM) {
   const u = Math.max(0, Number(distM) || 0) / LIMB_FOLLOW_M;
-  return 1 / (1 + u * u);
+  return 1 / (1 + Math.pow(u, 1.4));
 }
 
 /** Give a group a frame (a column-major matrix), or its own identity again with null. */
@@ -407,6 +409,7 @@ export class HurtLook {
     this.group.name = "look-hurt";
     this.view.group.add(this.group);
     // In the world: the drops, the smears, the pool, the marks that find him (frame(): the solver's frame)
+    this.big = 1; // the size of his picture on the Far Field (frame()): the drops and a lost limb have it
     this.world = new THREE.Group();
     this.world.name = "look-hurt-world";
     this.view.group.add(this.world);
@@ -1149,21 +1152,36 @@ export class HurtLook {
   /**
    * The frames of the injury's parts (range_view.js, each frame). ``frameM``: the solver's frame in
    * the world (the Far Field's moving origin). ``bodyM``: the matrix of his drawn body (his stretch
-   * and his size). ``com``: his centre in the solver's frame. With no ``frameM`` each part has the
-   * view's own frame, as on a stage.
+   * and his size). ``com``: his centre in the solver's frame. ``fb``: the numbers of his picture
+   * ({ox, oy, g, floorY}: the origin, his drawn size, the ground under him in the solver's
+   * frame). With no ``frameM`` each part has the view's own frame, as on a stage.
    */
-  frame(frameM, bodyM, com) {
+  frame(frameM, bodyM, com, fb = null) {
     const body = frameM ? bodyM || frameM : null;
     setFrame(this.group, body);
     setFrame(this.world, frameM || null);
+    // The drops have the size of his picture
+    const big = frameM && fb ? Math.max(1, Number(fb.g) || 1) : 1;
+    if (Math.abs(big - this.big) > 1e-3) this._globsDirty = true;
+    this.big = big;
     for (const l of this.limbs) {
       if (!l.holder) continue;
       if (!frameM) {
         setFrame(l.holder, null);
         continue;
       }
-      const w = com && body !== frameM ? limbFollow(Math.hypot(l.at[0] - com[0], l.at[1] - com[1])) : 0;
-      for (let i = 0; i < 16; i++) _fm[i] = frameM[i] + w * (body[i] - frameM[i]);
+      // The limb's own frame: its true place, at the size of his picture, on the ground under it
+      let own = frameM;
+      if (big > 1.001) {
+        own = stretchMatrix(fb.ox, fb.oy, l.at, 1, 0, 1, big, heroLift(l.at[1] - (Number(fb.floorY) || 0)));
+      }
+      let w = 0;
+      if (com && body !== frameM) {
+        const r = Math.hypot(l.at[0] - com[0], l.at[1] - com[1]);
+        if (l.r0 === undefined) l.r0 = r; // where it tore
+        w = limbFollow(r - l.r0);
+      }
+      for (let i = 0; i < 16; i++) _fm[i] = own[i] + w * (body[i] - own[i]);
       setFrame(l.holder, _fm);
     }
   }
@@ -1276,14 +1294,15 @@ export class HurtLook {
           g.spin = Math.random() * 6.28;
         }
       }
+      const R = g.r * (this.big || 1); // the size of his picture on the Far Field (frame())
       if (g.stuck) {
         _q.setFromAxisAngle(_up, g.spin);
-        _s.set(g.r * 2.1, g.r * 0.24, g.r * 1.8);
+        _s.set(R * 2.1, R * 0.24, R * 1.8);
       } else {
         const sp = g.v.length();
         const k = Math.min(1, sp / 7);
         _q.setFromUnitVectors(_up, _v.copy(g.v).multiplyScalar(1 / Math.max(1e-6, sp)));
-        _s.set(g.r * (1 - 0.18 * k), g.r * (1 + 0.5 * k), g.r * (1 - 0.18 * k));
+        _s.set(R * (1 - 0.18 * k), R * (1 + 0.5 * k), R * (1 - 0.18 * k));
       }
       _m.compose(g.p, _q, _s);
       this.globMesh.setMatrixAt(n, _m);

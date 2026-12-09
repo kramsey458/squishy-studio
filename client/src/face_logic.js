@@ -37,6 +37,24 @@ export const BUDDY_STATE_NAMES = Object.freeze([
   "happy",
 ]);
 
+/**
+ * The face of TENSE, the Far Field's body move (design values): he holds his breath. Each value
+ * is the look at a full TENSE. ``cheekPuff``: the cheek ovals grow by this share (face_rig.js).
+ */
+export const TENSE_FACE = Object.freeze({
+  tauS: 0.06, // the look comes and goes this fast (the body goes stiff in 0.05 s)
+  upperLid: 0.7,
+  lowerLid: 0.6,
+  browHeight: -0.55, // low
+  browFurrow: 0.9, // a hard V
+  mouthWidth: 0.47, // a small shut mouth
+  mouthCurve: -0.12,
+  mouthWave: 0.12,
+  cheekBlush: 1.0,
+  cheekPuff: 0.75,
+  shiverAmp: 0.3, // the strain
+});
+
 /** Default rest distance between origin and right/up face anchors in boop.json (~12 mm). */
 export const DEFAULT_ANCHOR_REST_SPACING = 0.012;
 
@@ -741,6 +759,10 @@ export class BuddyFaceController {
     this.anticipationDir = new Float32Array(3);
     this.feelIntensity = 1.0;
 
+    // TENSE on the Far Field (0..1, from the server's value): he holds his breath
+    this.tenseLevel = 0;
+    this.tense = 0; // the smoothed value that the rig draws (the puffed cheeks)
+
     // Animation phases (continuous, zero allocation)
     this.spiralAngle = 0;
     this.wavePhase = 0;
@@ -784,6 +806,15 @@ export class BuddyFaceController {
     this.anticipationDir[0] = nx;
     this.anticipationDir[1] = ny;
     this.anticipationDir[2] = nz;
+  }
+
+  /**
+   * TENSE, the Far Field's body move (0..1). The face shows the state with no text: eyes shut
+   * tight, low brows, a small shut mouth and puffed red cheeks. 0 gives the face of before.
+   * @param {number} level
+   */
+  setTense(level) {
+    this.tenseLevel = clamp(Number.isFinite(level) ? level : 0, 0, 1);
   }
 
   /**
@@ -897,7 +928,10 @@ export class BuddyFaceController {
       this.anticipationLevel = 0;
       this._blinkActive = false;
       this.blinkPhase = 0;
+      this.tense = this.tenseLevel;
     } else {
+      this.tense += (this.tenseLevel - this.tense) * (1 - Math.exp(-safeDt / TENSE_FACE.tauS));
+      if (this.tense < 0.004 && this.tenseLevel === 0) this.tense = 0;
       // Exponential decay of transient event pulses
       this.impactPulse *= Math.exp(-safeDt / 0.21);
       if (this.impactPulse < 0.01) this.impactPulse = 0;
@@ -1035,9 +1069,35 @@ export class BuddyFaceController {
       if (mb.spiralMix) tgt.spiralMix = clamp(Math.max(tgt.spiralMix, mb.spiralMix), 0, 1);
     }
 
+    // 2f. TENSE (the Far Field): he holds his breath. It lies over each other look but the frost
+    const tn = isFrozen ? 0 : this.tense;
+    if (tn > 0.02) {
+      const F = TENSE_FACE;
+      const mix = (v, to) => v + (to - v) * tn;
+      tgt.squintX = clamp(Math.max(tgt.squintX, tn > 0.45 ? tn : 0), 0, 1); // '> <': shut tight
+      tgt.upperLid = clamp(Math.max(tgt.upperLid, F.upperLid * tn), 0, 0.98);
+      tgt.lowerLid = clamp(Math.max(tgt.lowerLid, F.lowerLid * tn), 0, 0.95);
+      tgt.browHeight = mix(tgt.browHeight, F.browHeight);
+      tgt.browFurrow = mix(tgt.browFurrow, F.browFurrow);
+      tgt.browAsym *= 1 - tn;
+      tgt.mouthOpen = mix(tgt.mouthOpen, 0);
+      tgt.mouthWidth = mix(tgt.mouthWidth, F.mouthWidth);
+      tgt.mouthCurve = mix(tgt.mouthCurve, F.mouthCurve);
+      tgt.mouthWave = mix(tgt.mouthWave, F.mouthWave);
+      tgt.mouthSkew *= 1 - tn;
+      tgt.mouthGrit *= 1 - tn;
+      tgt.tongueMix *= 1 - tn;
+      tgt.cheekBlush = clamp(Math.max(tgt.cheekBlush, F.cheekBlush * tn), 0, 1);
+      tgt.shiverAmp = clamp(Math.max(tgt.shiverAmp, F.shiverAmp * tn), 0, 1);
+      tgt.happyArc *= 1 - tn;
+      tgt.spiralMix *= 1 - tn;
+      tgt.gazeWeight *= 1 - tn;
+    }
+
     // 3. Blend current -> target smoothly (or snap immediately on discontinuity / first frame)
     const snapNow = discontinuity || !this.initialized;
-    const blendTau = wince > 0.4 ? 0.022 : brace > 0.35 ? 0.045 : 0.09; // ultra-fast reaction on hit & brace
+    const tenseMoves = Math.abs(this.tenseLevel - this.tense) > 0.08;
+    const blendTau = wince > 0.4 ? 0.022 : brace > 0.35 || tenseMoves ? 0.045 : 0.09; // ultra-fast reaction on hit & brace
     const alpha = snapNow ? 1.0 : 1.0 - Math.exp(-safeDt / blendTau);
     const cur = this.current;
     for (let i = 0; i < EXPR_KEYS.length; i++) {

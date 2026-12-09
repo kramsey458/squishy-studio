@@ -2263,7 +2263,7 @@ export class RangeView {
     // The marks on his skin, a stump and its strands go with the body's own matrix. The drops, the
     // smears and a lost limb are things in the world: they lie at their true places. A limb takes
     // his matrix at the tear and loses it as it leaves him (range_look/hurt.js frame, limbFollow).
-    if (this.look?.hurt?.frame) this.look.hurt.frame(frameM, frameM ? this.bodyM || frameM : null, comB);
+    if (this.look?.hurt?.frame) this.look.hurt.frame(frameM, frameM ? this.bodyM || frameM : null, comB, fb);
     else this._frameGroup(this.look?.hurt?.group, frameM ? this.bodyM || frameM : null);
     const cw = this._centW;
     for (let i = 0; i < 7; i++) {

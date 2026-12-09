@@ -475,3 +475,172 @@ also asked how long a flight lasts with each rail.
   top level is faster than his body can always take.
 - The far end of a strand at the moment of a tear (above).
 - The cause of the one failed try on the web preview (above).
+
+## The third job (2026-12-09): his size on the page, the two core paths, the failed try, the TENSE look
+
+The orchestrator looked at the pictures of the second job and found the main
+fault: Boop was 25 to 45 px wide on a page of 1920 px. It gave four items:
+his size, the 3 cm between the two core paths, the one failed try on the
+preview, and a look for TENSE. The branch is `far-field-2`.
+
+### His size on the page
+
+- **No push-in of the view.** The orchestrator named a push-in at a catch as
+  one possible answer. I did not use it. A catch pulls him for 0.42 s, and a
+  skim or a bounce is shorter. A view that goes from 8 play views to 2 and
+  back in that time is a jerk, and the owner gets nauseous from a view that
+  moves hard. A view that moves slowly enough arrives after the moment.
+- **His picture keeps its size on the page.** In flight his picture is 170 px
+  of a page 1920 px wide in each view up to 4.5 play views, and 125 px in the
+  widest view (`HERO` and `heroSize` in `client/src/range_far.js`). So the
+  view stays wide and calm, and his body shows at each moment: a catch, a
+  skim, a bounce and the glide. The size has no step: it comes in between
+  rest and a speed of 9 m/s, and it follows the view with a time of 0.25 s.
+- **Only the picture grows.** The solver's body, each contact, the distance
+  and the pay stay true. The physics did not change in this job.
+- **A grown Boop stands on the ground.** Near the ground the growth is about
+  a point 0.6 m under his centre, or about the ground when he is nearer to
+  it (`heroLift`). From 2 m to 14 m over the ground that point comes up to
+  his centre. On a rail it is his centre, so his picture is on the rail's
+  line and in a band. On a hill the ground is the top of the hill
+  (`groundUp`).
+- **A lost limb and the drops have his size.** A limb that tears off has the
+  size of his picture at the tear and keeps it near him. It comes to its
+  true size as it leaves him (`limbFollow`, 0.6 m). The drops have the size
+  of his picture.
+- **No impact hold of his mesh in flight on the Far Field.** The first
+  pictures with the new size showed his gear 330 px in front of his body at
+  a fast bounce. The cause was there before this job: the page holds his
+  mesh for a few frames at an impact (the hit stop), the solver's frame
+  moves on at his speed, and the gear follows the live body. At his true
+  size that was 0.6 m. The new size made it 6 m. A held mesh in a frame
+  that moves is also a jump of his picture when the hold ends. So the hold
+  is off while he flies on the Far Field (`scene.noMeshHold`). The play room
+  and each other stage keep it.
+- **Measured on the web preview build (real GPU, 1920 px wide).** The page
+  gives the larger side of his drawn body (`boopPx` in the test state). In
+  four valid flights: 232 px to 387 px at a catch at the top of the stretch,
+  174 px to 190 px at a pond skim, 169 px to 185 px at a TENSE bounce,
+  179 px to 256 px in the glide, and 107 px or more in the air at each
+  moment. Three flights on the final build gave the same sizes. The tool holds 150 px at the three moments and 100 px in the air
+  (`boop_shows`).
+- **The stretch in the glide.** The stretch of his speed did not change (1.44
+  times at 100 m/s, 1.74 times at 200 m/s, with a thinner body across). At
+  125 px to 170 px it now shows.
+
+### The two paths of the compiled core
+
+The orchestrator asked: the two paths ended 3 cm apart "with the new wind",
+and before the Far Field they gave the same bits. Find what breaks that.
+
+- **Nothing in the wind or in the bands breaks it.** The 3 cm is a native
+  comparison (`tests/server/test_range_far.py`). Natively the two paths
+  never gave the same bits, before the Far Field too
+  (`tests/server/test_soft_core.py`, point 4 of its head comment).
+- **Where.** Native NumPy does a matrix product with BLAS (OpenBLAS here),
+  and BLAS adds the terms in another order. The first two products of a tick
+  are the cluster centres (`Wm_norm_T @ pos`) and the shape sums
+  (`pos.T @ WQ_flat`) in `server/toy_backend.py`. On one and the same state,
+  the BLAS product of the cluster centres and the core's sum differ by
+  7e-6 m. The same sum with its terms one by one in order gives the same
+  bits as the core.
+- **When.** In the native test flight the two paths differ by 1.2e-5 m after
+  the first tick. At that tick he is at rest in the launcher: no wind, no
+  rail, no band. The difference grows with the flight: 0.4 mm at tick 80,
+  3 mm at tick 300 and 4 cm at tick 419. The steep wind of the second job
+  makes a small difference grow faster. That is the full effect of the wind.
+- **On the page the two paths give the same bits.** Pyodide's NumPy has no
+  BLAS. I flew four full Far Field flights in Pyodide with the core off and
+  with the core on (`tests/tools_mac/jobs/core_bench`, the new cases
+  `far_low`, `far_hop`, `far_sky` and `far_crew`: the wind, the bands, the
+  catchers, a rail and the Band Crew at level 2). A hash of each position,
+  each velocity and the origin each 600 ticks and at the end is the same for
+  the two paths in each flight, in two passes (16 runs). The distances are
+  3884.263 m, 2666.459 m, 7135.073 m and 10240.002 m with each path. So the
+  fallback path lands at the same place, to the bit. The owner's
+  rule holds: the same pull gives the same launch.
+- I repaired the comment of the native test. Its limits did not change.
+
+### The failed try on the preview
+
+- **The loop keeps each log.** `tests/e2e/range_far_preview.py` has
+  `--rounds N`. Each round has its own folder with its pictures and its
+  `res.json`, the tool prints one line for each round, and the last line is
+  the count.
+- **A real fault of the page, found by the first rounds.** For a run of
+  6885.174 m the read-out said "6.89 km" and the run's card said "Flew
+  6.88 km!". The card rounded to whole metres first, and the two texts then
+  rounded 6.885 to two digits in different ways. The tool compares the two
+  texts, so each flight that ended near such a value failed.
+  `fmtDistance` now rounds to whole metres first and uses whole-number
+  steps. A test holds the two texts equal for 4000 values. This is a likely
+  cause of the one failed try of the second job. I can not prove it,
+  because that log is lost.
+- **One round failed the real-time check, and its cause is not found.** In
+  the first try at 10 rounds, round 1 ran at 0.675 of real time (a tick of
+  58 ms mean in place of 5 ms, one frame of 2.1 s). I tested three suspects
+  and none of them is the cause: a window on top of the page (2 flights,
+  real time 1.0), each CPU busy at 100 % (1 flight, real time 1.0) and a
+  minimised window (1 flight, real time 1.0). The PC was not in a sleep
+  state and had 30 GB of free memory.
+- **The tool now records the facts that can show such a cause.** For each
+  flight: the time with a hidden page, the load of the CPUs (mean and the
+  worst 10 s), the least free memory, and the state of the PC before the
+  flight (the GPU's load, games, the owner's file). A flight with a hidden
+  page, with less than 4 GB of free memory or on a PC that is not free is
+  "not valid", not "failed". The exit code is 0 for pass, 1 for fail and 3
+  for not valid.
+- **The count: 10 crew flights on the final preview build, 10 pass, 0 fail,
+  0 not valid.** Each flight went 13.27 km to 13.30 km in 140 s to 141 s at
+  1.0 of real time, with a tick of 4.5 ms. The PC was free (the GPU at 4 %
+  to 8 % before each flight, no game, no owner's file).
+- **A fourth suspect is not the cause.** I flew three more flights while the
+  full server test run was active in my own work tree. Each flight held 1.0
+  of real time.
+
+### The TENSE look
+
+- **He holds his breath.** The first near pictures showed that his helmet
+  or a turn of his body hides his face in most frames of a flight. So the
+  state must show on his whole body. With TENSE his skin flushes from pink
+  to red (`uTense` in the two skin shaders of `client/src/scene.js`, the
+  colour is `TENSE_SKIN`), and his picture puffs by 14 % with one overshoot
+  (`PuffSpring`). The colour shows at each size and each turn of his body.
+- **His face.** His eyes shut tight (`> <`), his brows come down hard, his
+  mouth is small and shut, his cheeks puff, and he shivers (`TENSE_FACE` in
+  `client/src/face_logic.js`). A frozen face stays frozen.
+- The look follows the server's TENSE value with a time of 0.06 s, so the
+  player sees the key at once.
+- No text and no mark over the play space.
+
+### Tests that I changed in the third job, and why
+
+- `test_range_far.mjs`: the size test is new (the size on the page, no step,
+  the growth point), and tests for `fmtDistance`, `PuffSpring` and
+  `groundUp`.
+- `test_range_look_hurt.mjs`: the limb's map for each size up to 14 and for
+  a limb that is away from his centre at the tear.
+- `test_face_and_audio.mjs`: the TENSE look.
+- `test_range_far.py`: the comment of the native comparison only.
+- No gate changed.
+
+### What failed in the third job
+
+- The first size (150 px, with the growth up to 1.6 play views) left him at
+  124 px at a slow bounce and at 99 px in the air. The size is now 170 px
+  and the growth is complete at 1.2 play views.
+- His gear went 330 px in front of his body at a fast bounce (above). The
+  hold of his mesh is off in flight on the Far Field.
+- The face look alone did not show the state: his helmet or a turn of his
+  body hides his face in most frames. The flush of his skin carries it.
+- My two first guesses for the round at 0.675 of real time were wrong (a
+  covered window, busy CPUs). I removed the switches of the first guess from the
+  tool.
+
+### What is not proved after the third job
+
+- The cause of the one round at 0.675 of real time.
+- The puff and the face of TENSE on the owner's own screen: he must feel
+  whether the state reads fast enough in a fast flight.
+- A hit stop in flight on the Far Field is gone. The owner must feel whether
+  a bounce now lacks weight.

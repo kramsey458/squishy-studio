@@ -34,7 +34,7 @@
  */
 
 import { EVENT_TYPE, FAR_FLAG, SNAP_FLAG } from "./protocol.js";
-import { FarCam, HERO, StretchSpring, fmtDistance, heroSize, makeFarLayout } from "./range_far.js";
+import { FarCam, HERO, PuffSpring, StretchSpring, fmtDistance, heroLift, heroSize, makeFarLayout } from "./range_far.js";
 import { mountMoneyPill, mountSideLog, usualPay } from "./range_money.js";
 import { mountPayout, payoutPlan, payoutPoints } from "./range_payout.js";
 import { RangeView } from "./range_view.js";
@@ -168,6 +168,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const look = new LookPan(); // the look after the run (range_pan.js; only the player moves it)
   const farCam = new FarCam(); // the Far Field's view: it grows with his speed and his height (range_far.js)
   const stretch = new StretchSpring(); // the Far Field: the drawn stretch of his body
+  const puff = new PuffSpring(); // the Far Field: TENSE puffs him up (range_far.js PUFF)
   const replay = new RangeReplay(); // KeyV deterministic half-speed still-camera replay
   const sound = new RangeSound(audio);
   const contactGate = new RangeContactGate(); // Boop's contact sounds on the Range (RANGE_SOUND)
@@ -245,7 +246,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     far: null, // the Far Field's layout (HELLO.range.far, range_far.js makeFarLayout)
     farAt: null, // the Far Field's state of the drawn snapshot (EXT_RANGE_FAR), or null
     farBody: null, // {ox, oy, s, dx, dy, g, lift}: the solver's frame in the world, his drawn stretch and size, or null
-    farBig: 1, // his drawn size in the wide view now (range_far.js HERO)
+    farBig: 1, // his drawn size in flight now (range_far.js HERO)
+    farRail: 0, // 1 while he rides a rail, smoothed: the point of his growth is then his centre
     farDir: [1, 0], // the line of his stretch (a unit vector)
     farPrev: { touch: false, water: false, catch: false, rail: false, vy: 0 },
     railLine: null, // {x, y, deg}: the rail as he rides it (the launch's own line)
@@ -1619,9 +1621,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   function farReset() {
     farCam.reset();
     stretch.reset();
+    puff.reset();
+    scene.bodyTense = 0;
+    scene.noMeshHold = false;
     view.farField.resetRun();
     s.farBody = null;
     s.farBig = 1;
+    s.farRail = 0;
     s.farDir = [1, 0];
     s.farPrev = { touch: false, water: false, catch: false, rail: false, vy: 0 };
     s.railLine = null;
@@ -1635,6 +1641,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const fa = farOn() ? state.currSnap?.far || null : null;
     s.farAt = fa;
     if (fa) s.far?.setCrew?.(fa.crew); // the Band Crew's level: which laps have stretch catchers
+    // TENSE on his face (scene.js: eyes shut tight, puffed cheeks), from the server's own value
+    scene.bodyTense = fa && s.phase === "flight" ? Number(fa.tense) || 0 : 0;
+    scene.noMeshHold = Boolean(fa && s.phase === "flight"); // his mesh has no impact hold in a moving frame
     if (!fa || s.phase === "room" || s.phase === "off") {
       s.farBody = null;
       return;
@@ -1714,14 +1723,20 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     // A lost limb, its strands and the stump are drawn with the body's own matrix (range_view.js):
     // his stretch and his size stay when a limb tears, so the failure shows at the size of his body
     const sNow = stretch.step(fa.stretch, dt);
-    // His drawn size in the wide view (HERO): it follows the frame smoothly
-    const big = !farCam.on ? 1 : heroSize(farCam.k);
+    // His drawn size in flight (HERO): he keeps his size on the page while the frame grows. It
+    // follows the frame smoothly. TENSE puffs him up on a spring (PUFF)
+    const big = !farCam.on ? 1 : heroSize(farCam.k, plan.homeW || 10);
     s.farBig += (big - s.farBig) * (1 - Math.exp(-dt / HERO.tauS));
     if (Math.abs(s.farBig - 1) < 0.002 && big === 1) s.farBig = 1;
-    const lift = Math.min(HERO.pivotM, Math.max(0, s.com[1] - rigY()));
+    const g = s.farBig * puff.step(s.phase === "flight" ? fa.tense : 0, dt);
+    // The ground under him (a hill is higher than the floor): a grown Boop stands on it
+    const floorY = rigY() + (s.far.groundUp ? s.far.groundUp(s.com[0] - s.rigX) : 0);
+    // On a rail his picture is at his true place (on the rail's line): the point of the growth is his centre
+    s.farRail += ((onRail ? 1 : 0) - s.farRail) * (1 - Math.exp(-dt / HERO.railTauS));
+    const lift = heroLift(s.com[1] - floorY) * (1 - s.farRail);
     s.farBody =
-      fa.x0 || fa.y0 || Math.abs(sNow - 1) > 0.002 || s.farBig !== 1
-        ? { ox: fa.x0, oy: fa.y0, s: sNow, dx: s.farDir[0], dy: s.farDir[1], g: s.farBig, lift }
+      fa.x0 || fa.y0 || Math.abs(sNow - 1) > 0.002 || Math.abs(g - 1) > 0.002
+        ? { ox: fa.x0, oy: fa.y0, s: sNow, dx: s.farDir[0], dy: s.farDir[1], g, lift, floorY: floorY - fa.y0 }
         : null;
   }
 

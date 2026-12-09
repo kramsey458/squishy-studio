@@ -513,9 +513,14 @@ def test_the_compiled_core_gives_the_flight_of_the_numpy_path_on_the_far_field()
     (p0, d0, top0), (p1, d1, top1) = out
     assert top0 > 60.0 and d0 > 300.0  # the rail took him on
     assert abs(d1 - d0) < 0.05 and abs(top1 - top0) < 0.01, (d0, d1, top0, top1)
-    # His place agrees to 5 cm (the distance above), and his shape to 1 cm. With the wind of two
-    # slopes the two paths end 3 cm apart after 7 s (the steep wind makes a rounding difference
-    # grow), so the shape is compared with the offset of the centres removed.
+    # His place agrees to 5 cm (the distance above), and his shape to 1 cm. The two paths end 3 cm
+    # apart after 7 s, so the shape is compared with the offset of the centres removed. The cause
+    # is not the wind and not a band. It is BLAS in native NumPy: the products ``Wm_norm_T @ pos``
+    # and ``pos.T @ WQ_flat`` (the cluster centres and the shape sums of toy_backend.py) add their
+    # terms in another order than the core, which adds them one by one. The two paths differ by
+    # 1e-5 m at the first tick, at rest in the launcher, and the steep wind makes that grow. The
+    # page (Pyodide, NumPy with no BLAS) gives the same bits with each path for a full flight:
+    # tests/tools_mac/jobs/core_bench, the cases far_low, far_hop, far_sky and far_crew.
     diff = p0.astype(np.float64) - p1
     off = diff.mean(axis=0)
     gap = np.abs(diff).max(axis=1)

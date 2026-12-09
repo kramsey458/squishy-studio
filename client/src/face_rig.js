@@ -11,6 +11,7 @@ import * as THREE from "../vendor/three/three.module.min.js";
 import {
   BuddyFaceController,
   DEFAULT_ANCHOR_REST_SPACING,
+  TENSE_FACE,
   clamp,
   computeAnchorFrame,
 } from "./face_logic.js";
@@ -562,6 +563,14 @@ export class BoopFaceRig {
   }
 
   /**
+   * TENSE, the Far Field's body move (0..1): the face holds its breath (face_logic.js TENSE_FACE).
+   * @param {number} level
+   */
+  setTense(level) {
+    this.controller.setTense(level);
+  }
+
+  /**
    * Apply BoopMind (C13) output to this face rig's controller.
    * @param {any} mindOut
    */
@@ -659,6 +668,10 @@ export class BoopFaceRig {
     this.blushMat.opacity = blushOp;
     this.eyeL.blush.visible = blushOp > 0.03;
     this.eyeR.blush.visible = blushOp > 0.03;
+    // TENSE: the cheeks puff (the ovals grow and go round)
+    const puff = 1 + TENSE_FACE.cheekPuff * clamp(this.controller.tense, 0, 1);
+    this.eyeL.blush.scale.set(1.28 * puff, 0.65 * puff * (1 + 0.45 * (puff - 1)), 1);
+    this.eyeR.blush.scale.copy(this.eyeL.blush.scale);
 
     // 4. Micro-shiver offset (frozen chatter / high strain)
     const shiv = p.shiverAmp * 0.0014;

@@ -10,6 +10,8 @@
 //   python tests/tools_mac/jobs/core_bench/make_tree.py . SCRATCH/cbtrees/core
 //   node tests/tools_mac/jobs/core_bench/core_bench.cjs --root cbtrees --tree core --cases s5ko,s3ko,s1sling --out out/bench.json
 //   node tests/tools_mac/jobs/core_bench/core_bench.cjs --root cbtrees --tree old,new --modes on --repeat 4
+//   node tests/tools_mac/jobs/core_bench/core_bench.cjs --root cbtrees --tree core --cases far_hop,far_sky,far_crew,far_low --max-s 260
+// The last line of each case says if each of its runs gave the same bits. Exit code 3: a case did not.
 "use strict";
 
 const { chromium } = require("playwright");
@@ -29,6 +31,7 @@ const PAIRS = TREE.split(",").flatMap((t) => MODES.map((core) => [t, core]));
 const CASES = arg("--cases", "s5ko,s3ko,s1sling").split(",");
 const REPEAT = Number(arg("--repeat", "2"));
 const OUT = arg("--out", "out/bench.json");
+const MAX_S = Number(arg("--max-s", "30")); // the longest flight (seconds of the solver): a Far Field flight needs 260
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".json": "application/json",
   ".wasm": "application/wasm", ".py": "text/plain" };
 
@@ -75,7 +78,7 @@ function serve() {
           const t0 = Date.now();
           const out = await page.evaluate((m) => window.runBench(m), {
             tree, script: "bench_py.py",
-            args: { cases: [c], prof: false, max_s: 30.0, wrap: true, ticks: false, core },
+            args: { cases: [c], prof: false, max_s: MAX_S, wrap: true, ticks: false, core },
           });
           if (!out.ok) {
             rep.errors.push(`${tree} ${c} core=${core}: ${String(out.out).slice(-1500)}`);
@@ -88,6 +91,7 @@ function serve() {
           res.tree = tree;
           rep.runs.push(res);
           console.log(JSON.stringify({ tree, case: c, core: res.core, pos_sum: res.pos_sum, limb_sum: res.limb_sum, result: res.result,
+            dist: res.dist, ticks: res.ticks, bits: res.bits ? res.bits.join(" ") : undefined,
             launch20: res.launch20_mean, mean: res.mean, rt_worst_1s: res.rt_worst_1s, wall_s: (Date.now() - t0) / 1000 }));
           fs.mkdirSync(path.dirname(OUT), { recursive: true });
           fs.writeFileSync(OUT, JSON.stringify(rep, null, 1));
@@ -98,9 +102,16 @@ function serve() {
     await browser.close();
     srv.close();
   }
+  // The same bits: each run of a case has the same sums and the same hashes, with the core and without it
+  rep.same = {};
+  for (const c of CASES) {
+    const keys = new Set(rep.runs.filter((r) => r.case === c).map((r) => JSON.stringify([r.pos_sum, r.limb_sum, r.bits || null, r.result, r.dist])));
+    rep.same[c] = keys.size === 1;
+    console.log(c, keys.size === 1 ? "SAME BITS in each run" : `DIFFERENT: ${keys.size} results`);
+  }
   fs.mkdirSync(path.dirname(OUT), { recursive: true });
   fs.writeFileSync(OUT, JSON.stringify(rep, null, 1));
-  process.exit(rep.errors.length ? 1 : 0);
+  process.exit(rep.errors.length ? 1 : Object.values(rep.same).every(Boolean) ? 0 : 3);
 })().catch((e) => {
   console.error(e);
   process.exit(2);

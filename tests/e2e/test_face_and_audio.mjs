@@ -7,6 +7,7 @@ import {
   DEFAULT_ANCHOR_REST_SPACING,
   EXPR_KEYS,
   STATE_PRESETS,
+  TENSE_FACE,
   computeAnchorFrame,
   computeEyeGazeFromRay,
 } from "../../client/src/face_logic.js";
@@ -274,6 +275,49 @@ test("Continuous signals (tear_progress, core_speed, flags, impact/tear/heal eve
   assert.equal(ctrl.healPulse, 1.0);
   const pHeal = { ...ctrl.update(0.05, baseRec, false, null, null, null, null, null) };
   assert.ok(pHeal.happyArc > 0.25);
+});
+
+test("TENSE shows on his face: eyes shut tight, a small shut mouth, puffed cheeks, and it goes with the release", () => {
+  const ctrl = new BuddyFaceController(11);
+  // In flight his face has the wide eyes and the open mouth of speed
+  const flying = { state: BUDDY_STATE.AIRBORNE, flags: BODY_FLAG.POSE_ACTIVE, tear_progress: 0, core_speed: 9 };
+  let p = null;
+  for (let i = 0; i < 60; i++) p = ctrl.update(1 / 60, flying, false, null, null, null, null, null);
+  const before = { ...p };
+  assert.ok(before.squintX < 0.05 && ctrl.tense === 0);
+  // The press: the look is there in a tenth of a second
+  ctrl.setTense(1);
+  for (let i = 0; i < 9; i++) p = ctrl.update(1 / 60, flying, false, null, null, null, null, null);
+  assert.ok(ctrl.tense > 0.9, String(ctrl.tense));
+  for (let i = 0; i < 30; i++) p = ctrl.update(1 / 60, flying, false, null, null, null, null, null);
+  assert.ok(p.squintX > 0.9, "eyes shut tight");
+  assert.ok(p.mouthOpen < 0.05 && p.mouthWidth < 0.52, "a small shut mouth");
+  assert.ok(p.cheekBlush > 0.9, "red cheeks");
+  assert.ok(p.browHeight < -0.4 && p.browFurrow > 0.7, "low, hard brows");
+  assert.ok(p.mouthOpen < before.mouthOpen - 0.1 && p.browHeight < before.browHeight - 0.3, "not the face of the flight");
+  assert.equal(ctrl.blinkPhase, 0);
+  // A half TENSE is a half look, with no jump
+  assert.ok(TENSE_FACE.cheekPuff > 0.3);
+  // The release: the face of the flight comes back
+  ctrl.setTense(0);
+  for (let i = 0; i < 60; i++) p = ctrl.update(1 / 60, flying, false, null, null, null, null, null);
+  assert.equal(ctrl.tense, 0);
+  for (const k of ["squintX", "mouthOpen", "mouthWidth", "browHeight", "browFurrow", "cheekBlush"]) assert.ok(Math.abs(p[k] - before[k]) < 0.02, k);
+  // No TENSE: each value is the value of before (a second controller that never heard of it)
+  const plain = new BuddyFaceController(11);
+  const other = new BuddyFaceController(11);
+  other.setTense(0);
+  for (let i = 0; i < 40; i++) {
+    const x = plain.update(1 / 60, flying, false, null, null, null, null, null);
+    const y = other.update(1 / 60, flying, false, null, null, null, null, null);
+    for (const k of EXPR_KEYS) assert.equal(x[k], y[k], k);
+  }
+  // The frost wins over TENSE
+  const frozen = { state: BUDDY_STATE.FROZEN, flags: BODY_FLAG.POSE_ACTIVE, tear_progress: 0, core_speed: 0 };
+  const ice = new BuddyFaceController(3);
+  ice.setTense(1);
+  for (let i = 0; i < 40; i++) p = ice.update(1 / 60, frozen, false, null, null, null, null, null);
+  assert.ok(Math.abs(p.squintX - STATE_PRESETS[BUDDY_STATE.FROZEN].squintX) < 0.02);
 });
 
 test("computeAnchorFrame preserves squash, stretch, bounded shear, outward normal, and det > 0", () => {
