@@ -50,6 +50,7 @@ import {
   warmth,
   whipAt,
 } from "./range_logic.js";
+import { dangerAt } from "./range_gauge.js";
 import { createRangeLook } from "./range_look/index.js";
 import { partLocalTriangles } from "./range_look/hurt.js";
 import { RangeFlightView } from "./range_flight_view.js";
@@ -94,7 +95,11 @@ const ARROW_MAX_V = 2 * (AIM_ARROW.maxPts + 1) + 3;
 // (the bands only: never Boop, the launcher's frame or the camera)
 // (toward white-hot: no band tier is that colour; at most warmMax of the way and thinMin of the
 // width, so the stretched bands still read on the light ground at a full pull)
-const STRAIN = Object.freeze({ from: 0.8, hot: 0xfff4d6, warmMax: 0.15, trembleM: 0.004, hz: 23, thinMin: 0.75 });
+const STRAIN = Object.freeze({ from: 0.8, hot: 0xfff4d6, warmMax: 0.15, trembleM: 0.004, hz: 23, thinMin: 0.75, plain: 0.35 });
+// Boop's face in the seat (2026-12-08): a small worry grows with the pull, and fear starts where
+// the launcher's hurt zone starts to come near (range_gauge.js dangerAt). In the hurt zone the
+// fear is whole. With no zone from the server: the worry grows over the whole pull, as before.
+const BRACE = Object.freeze({ from: 0.12, span: 0.8, top: 0.95, calm: 0.4, fear0: 0.55 });
 
 function makeCanvas(w, h) {
   const c = document.createElement("canvas");
@@ -1537,7 +1542,7 @@ export class RangeView {
     this.cannonPlate.position.x = cf.plateX;
     this.cannonCoil.position.x = cf.coilStart;
     this.cannonCoil.scale.x = Math.max(0.02, cf.coilEnd - cf.coilStart);
-    const warm = Math.max(0, Math.min(1, (pull - STRAIN.from) / (1 - STRAIN.from)));
+    const warm = this._strainAt(pull, ang);
     this.cannonCoilMat.color.setRGB(0.58 + 0.38 * warm, 0.64 + 0.0 * warm, 0.72 - 0.6 * warm);
     const tremble = 1 + 0.06 * warm * Math.sin(2 * Math.PI * STRAIN.hz * (this._strainT || 0));
     this.cannonCoil.scale.y = tremble;
@@ -1549,6 +1554,24 @@ export class RangeView {
    * the aim line, the cannon turned and charged. ``aim``: {pull, angleDeg, ok, speed}. The ghost of
    * the last pull hides while a drag is live.
    */
+  /**
+   * The hurt zone of the launcher now (kit.launch_zone[launcher]) or null. Boop's face in the seat
+   * and the launcher's strain read it, so they agree with the gauge.
+   */
+  setZone(zone) {
+    this._zone = zone || null;
+  }
+
+  /**
+   * The strain of the launcher at a pull (0..1). With a zone: a little from STRAIN.from (the launcher
+   * works), and whole where the launch hurts him. With none: from STRAIN.from to a full pull.
+   */
+  _strainAt(pull, angleDeg) {
+    const plain = Math.max(0, Math.min(1, (pull - STRAIN.from) / (1 - STRAIN.from)));
+    const d = dangerAt(this._zone, angleDeg, pull);
+    return d ? Math.max(STRAIN.plain * plain, d.level) : plain;
+  }
+
   setAim(aim) {
     const angle = aim ? aim.angleDeg : this._restAngle ?? 30;
     const pull = aim ? Math.max(0, Math.min(1, aim.pull)) : 0;
@@ -1689,8 +1712,10 @@ export class RangeView {
           : { angleDeg: this._aimNow.angleDeg, pull: this._aimNow.pull, launcher: this.launcherName };
       // Life before launch (render-only: worried brows, wide eyes, braced look downrange at high pull)
       const p = Math.max(0, Math.min(1, pose.pull));
-      const t = Math.max(0, Math.min(1, (p - 0.12) / 0.80));
-      const lvl = t * t * (3 - 2 * t) * 0.95;
+      const t = Math.max(0, Math.min(1, (p - BRACE.from) / BRACE.span));
+      const worry = t * t * (3 - 2 * t);
+      const d = dangerAt(this._zone, pose.angleDeg, p);
+      const lvl = d ? Math.max(BRACE.calm * worry, d.state === "safe" ? 0 : BRACE.fear0 + (BRACE.top - BRACE.fear0) * d.level) : BRACE.top * worry;
       if (lvl > 0.02) {
         const a = (pose.angleDeg * Math.PI) / 180;
         this.studio.bodyBrace = { level: lvl, nx: Math.cos(a), ny: Math.sin(a) };
@@ -1838,7 +1863,7 @@ export class RangeView {
     this.pouch.position.set(frame.origin[0], frame.origin[1], 0);
     this.pouch.rotation.set(0, 0, Math.atan2(frame.eu[1], frame.eu[0]));
 
-    const strain = live ? Math.max(0, Math.min(1, (pullEff - STRAIN.from) / (1 - STRAIN.from))) : 0;
+    const strain = live ? this._strainAt(pullEff, ang) : 0;
     this._lastBandStrain = strain;
     this.band.material.color.setHex(this._bandCol ?? LAUNCHER_TIER_COL[0]);
     if (strain > 0) this.band.material.color.lerp(this._hot || (this._hot = new THREE.Color(STRAIN.hot)), STRAIN.warmMax * strain);

@@ -94,7 +94,7 @@ import {
 } from "../../client/src/range_logic.js";
 import { fieldBar } from "../../client/src/range_flight_ui.js";
 import { LookPan, PAN_TAB, planEdges } from "../../client/src/range_pan.js";
-import { GAUGE, aimNumbers, fillColour, gaugeGeom, gaugeRadius } from "../../client/src/range_gauge.js";
+import { GAUGE, aimNumbers, dangerAt, fillColour, gaugeGeom, gaugeRadius, ghostPull, zoneAt } from "../../client/src/range_gauge.js";
 
 const S1 = {
   key: "s1",
@@ -800,8 +800,24 @@ test("the card's one line: a failed goal names its cause, a hurt Boop only what 
     assert.doesNotMatch(causeLine(run, pad(0)), /his |hips|knocked|popped|snapped|Too hard/);
   }
   const soft = causeLine({ result: "weak", why: "soft", piece: "door", goals: [{ key: "door", force_n: 600, need_n: 1200, hits: 1, met: false }] });
-  assert.equal(soft, "Too soft: the door took 50% of what it needs.");
+  assert.equal(soft, "Too soft: the door took 50% of the force it needs.");
+  // A goal with a plural name (2026-12-08: "the bricks took 78% of what it needs" was wrong)
+  const bricks = causeLine({ result: "weak", why: "soft", piece: "bricks", goals: [{ key: "bricks", force_n: 780, need_n: 1000, hits: 1, met: false }] });
+  assert.equal(bricks, "Too soft: the bricks took 78% of the force they need.");
   assert.match(causeLine({ result: "weak", why: "short", piece: "bell", goals: [{ key: "bell", hits: 0 }] }), /did not reach the bell/);
+  // He passed the goal and did not touch it: the line says on which side (last_run.passed)
+  const past = (passed) => causeLine({ result: "weak", why: "over", passed, piece: "glass", goals: [{ key: "glass", hits: 0 }] });
+  assert.equal(past("under"), "Under: Boop flew under the glass.");
+  assert.equal(past("over"), "Over: Boop flew over the glass.");
+  assert.equal(past(""), "Missed: Boop flew past the glass.");
+});
+
+test("a launcher that his body cannot use yet: the buy line names the gear to wear first", () => {
+  const held = { kind: "launcher", key: "cannon", now_v: 26, next_v: 34, use: false, held: "chestpad" };
+  assert.equal(buyLine(held), "No faster launch yet: wear a better chest pad first.");
+  assert.equal(buyLine({ ...held, held: "kneepads" }), "No faster launch yet: wear better kneepads first.");
+  assert.equal(buyLine({ ...held, held: "" }), "No faster launch yet: his body is the limit.");
+  assert.equal(buyLine({ ...held, use: true, held: "" }), "Launches him 31% faster.");
 });
 
 test("the card: two buys at most, the pay, and Next only after a clear or on an open stage", () => {
@@ -2041,6 +2057,67 @@ test("the aim gauge: the same size on the page at every zoom, its needle at the 
   assert.equal(fillColour(1), "rgb(246,150,46)");
 });
 
+test("the gauge's hurt zone: the server's zone at the aim's angle, on the meter, in the fill's colour and in the danger level", () => {
+  // SCENE.range.kit.launch_zone[launcher] (server/range_launch.py): the zone at three measured angles
+  const zone = { risk: 0.6, hurt: 0.8, part: "torso", safe_mps: 20.8, whole: false, angles: [[-30, 0.6, 0.8], [10, 0.62, 0.82], [45, 0.7, 0.9]] };
+  // At a measured angle: its own numbers. Between two: a straight line. Past the ends: the end's
+  assert.deepEqual(zoneAt(zone, 10), { risk: 0.62, hurt: 0.82 });
+  const mid = zoneAt(zone, 27.5);
+  assert.ok(Math.abs(mid.risk - 0.66) < 1e-9 && Math.abs(mid.hurt - 0.86) < 1e-9);
+  assert.deepEqual(zoneAt(zone, -45), { risk: 0.6, hurt: 0.8 });
+  assert.deepEqual(zoneAt(zone, 80), { risk: 0.7, hurt: 0.9 });
+  assert.deepEqual(zoneAt({ risk: 0.5, hurt: 0.75 }, 30), { risk: 0.5, hurt: 0.75 }, "no angles: the zone's own numbers");
+  assert.equal(zoneAt(null, 10), null);
+  assert.equal(zoneAt({}, 10), null);
+  // The danger: none under the risk part, rising over it, whole in the hurt zone
+  assert.deepEqual(dangerAt(zone, 10, 0.5), { level: 0, state: "safe" });
+  const risk = dangerAt(zone, 10, 0.72);
+  assert.equal(risk.state, "risk");
+  assert.ok(Math.abs(risk.level - 0.5) < 1e-9);
+  assert.deepEqual(dangerAt(zone, 10, 0.82), { level: 1, state: "hurt" });
+  assert.deepEqual(dangerAt(zone, 10, 1), { level: 1, state: "hurt" });
+  assert.equal(dangerAt(null, 10, 1), null);
+  // A launcher that leaves him whole at a full pull (hurt 1): no hurt state, also at the top
+  const whole = { risk: 0.9, hurt: 1, whole: true, angles: [[0, 0.9, 1], [45, 0.9, 1]] };
+  assert.equal(dangerAt(whole, 20, 1).state, "risk");
+  assert.deepEqual(dangerAt({ risk: 1, hurt: 1 }, 20, 0.99), { level: 0, state: "safe" });
+  // On the meter: the risk part from riskY up to hurtY, the hurt zone from hurtY to the top
+  const g = (pull, z = zone) => gaugeGeom({ cx: 600, cy: 700, pageW: 1920, pageH: 1080, range: [-30, 45], angleDeg: 10, pull, pullMin: 0.08, zone: z });
+  const G = g(0.7);
+  const span = G.meter.yBot - G.meter.yTop;
+  assert.ok(Math.abs(G.meter.riskY - (G.meter.yBot - 0.62 * span)) < 1e-9);
+  assert.ok(Math.abs(G.meter.hurtY - (G.meter.yBot - 0.82 * span)) < 1e-9);
+  assert.ok(G.meter.yTop < G.meter.hurtY && G.meter.hurtY < G.meter.riskY && G.meter.riskY < G.meter.yBot);
+  assert.equal(G.zone.state, "risk");
+  assert.equal(g(0.9).zone.state, "hurt");
+  assert.equal(g(0.3).zone.state, "safe");
+  assert.equal(g(1, whole).meter.hurtY, null, "no hurt zone on a launcher that leaves him whole");
+  assert.ok(g(1, whole).meter.riskY != null);
+  assert.equal(g(0.5, null).zone, null);
+  assert.equal(g(0.5, null).meter.riskY, null);
+  // Body gear moves the zone up the meter, a stronger launcher moves it down (the server's numbers)
+  const geared = { ...zone, angles: [[-30, 0.8, 0.95], [10, 0.8, 0.96], [45, 0.82, 0.97]] };
+  assert.ok(g(0.5, geared).meter.hurtY < G.meter.hurtY);
+  // The fill: chalk under the zone, warm in the risk part, the hurt colour in the hurt zone
+  assert.equal(fillColour(0.5, dangerAt(zone, 10, 0.5)), "rgb(255,244,220)");
+  assert.equal(fillColour(0.9, dangerAt(zone, 10, 0.9)), "rgb(207,74,47)");
+  assert.notEqual(fillColour(0.72, risk), "rgb(255,244,220)");
+  assert.equal(fillColour(0.95, dangerAt({ risk: 1, hurt: 1 }, 10, 0.95)), "rgb(255,244,220)", "no risk with this gear: no warm colour at a hard pull");
+  // The gauge stays whole in the page with the zone's collar and the ghost's notch at its left
+  const edge = gaugeGeom({ cx: -500, cy: 600, pageW: 1920, pageH: 1080, topPx: 105, range: [-30, 45], angleDeg: 0, pull: 0.5, pullMin: 0.08, zone });
+  assert.ok(edge.meter.x - edge.meter.w / 2 - GAUGE.collarPx - 2 - 1.7 * GAUGE.ghostHalfPx >= GAUGE.edgePx, "the ghost's notch is clear of the left tab");
+});
+
+test("the last shot's mark after a launcher buy: at the pull that gives the same speed", () => {
+  // A clear with the Heavy Coil (26 m/s) at a pull of 0.8: 20.8 m/s. With the Super Coil (34 m/s): 0.61
+  const ghost = { pull: 0.8, speed: 20.8, launcher: "cannon" };
+  assert.equal(ghostPull(ghost, 26), 0.8);
+  assert.ok(Math.abs(ghostPull(ghost, 34) - 20.8 / 34) < 1e-9);
+  assert.equal(ghostPull({ pull: 0.9, speed: 30 }, 26), 1, "a weaker launcher: the mark stays in the meter");
+  assert.equal(ghostPull({ pull: 0.7 }, 34), 0.7, "no speed: the pull as it was");
+  assert.equal(ghostPull({ pull: 0.7, speed: 12 }, 0), 0.7);
+});
+
 // The shop (client/src/range_shop.js): the kit rows as the server sends them (server/range_progress.py payload)
 const SHOP_KIT = {
   sling: ["launcher", "Sling", 0, [[18, 0, "Sling"], [22, 60, "Thick Band"], [26, 210, "Giant Band"]]],
@@ -2062,6 +2139,27 @@ function shopWallet(levels = {}, worn = {}, next = []) {
   }));
   return { kit, next, launcher_pick_from: 3 };
 }
+
+test("the shop: a launcher tier that his body cannot use yet names the gear to buy first", async () => {
+  const { shopModel } = await import("../../client/src/range_shop.js");
+  const by = (m, k) => m.classes.flatMap((c) => c.items).find((i) => i.key === k);
+  // The Heavy Coil and the Puffy Vest are his. The Super Coil gives no faster whole launch (wallet.kit[].use)
+  const w = shopWallet({ sling: 1, cannon: 2, helmet: 1, chestpad: 1 });
+  w.kit.find((r) => r.key === "cannon").use = { safe_now: 24.5, safe_next: 24.3, use: false, held: "chestpad" };
+  w.kit.find((r) => r.key === "sling").use = { safe_now: 19.2, safe_next: 19.6, use: true, held: "" };
+  const m = shopModel({ wallet: w, levelIdx: 4, launcher: "cannon", moneyCents: 40000 });
+  const next = by(m, "cannon").shelf.next;
+  assert.equal(next.name, "Super Coil");
+  assert.equal(next.held, "chestpad");
+  assert.equal(next.line, "34 m/s at a full pull. Buy the Stunt Armor first: his body cannot take a faster launch yet.");
+  assert.equal(next.state, "buy", "the tier stays for sale: the shelf only says the truth");
+  assert.equal(by(m, "sling").shelf.next.line, "26 m/s at a full pull: 18% faster than the Thick Band.");
+  // No gear for sale covers the part: the line names no gear
+  w.kit.find((r) => r.key === "cannon").use = { safe_now: 33.8, safe_next: 33.4, use: false, held: "" };
+  assert.equal(by(shopModel({ wallet: w, levelIdx: 4, launcher: "cannon", moneyCents: 40000 }), "cannon").shelf.next.line, "34 m/s at a full pull. His body cannot take a faster launch yet.");
+  // The tiers that he owns keep their plain lines
+  assert.equal(by(m, "cannon").shelf.own.line, "26 m/s at a full pull: 44% faster than the Spring Cannon.");
+});
 
 test("the shop: every item by class with its tiers, prices, plain lines, owned and worn, the locked cannon and what opens it", async () => {
   const { SHOP, shopModel } = await import("../../client/src/range_shop.js");

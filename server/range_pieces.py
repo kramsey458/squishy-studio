@@ -83,6 +83,8 @@ class Goal:
     kind: str
     need_n: float  # the force that it needs now (N): the whole need less the carried damage
     x1: float = 0.0  # world x of the far side of the piece (a launch that ends past it went over)
+    y0: float = 0.0  # world y of the piece's low and high sides (a launch that passes it went over or under)
+    y1: float = 0.0
     need_base: float = 0.0  # the whole need (N), with no carried damage
     carry: float = 0.0  # carried damage of the failed tries before this run (share of need_base)
     marks: list = field(default_factory=list)  # the cracks of those tries: [t (m), share, side]
@@ -231,7 +233,10 @@ class RangeRig:
             self.keys[pc.pid] = key
             if pc.kind in GOAL_KINDS:
                 need = float((pc.params or {}).get("need_n", 0.0))
-                self._goals[pc.pid] = Goal(pc.pid, key, pc.kind, need, x1=pc.x1, need_base=need)
+                _ex0, ey0, _ex1, ey1 = pc.ends()
+                half = float(RANGE_KINDS[pc.kind]["r"])
+                self._goals[pc.pid] = Goal(pc.pid, key, pc.kind, need, x1=pc.x1, y0=min(ey0, ey1) - half, y1=max(ey0, ey1) + half,
+                                           need_base=need)
             elif pc.kind == "foam":
                 self._foam.append(pc.pid)
 

@@ -9,6 +9,12 @@
  *   full. The share under the least pull that fires is shaded; the top (a full pull: the launcher's
  *   own limit) has a cap. The fill warms over its last part, as the cannon's coil and the sling's
  *   bands do.
+ * - the hurt zone on the meter (2026-12-08): the part of the pull where the launch itself hurts Boop
+ *   with the gear that he wears now. A red hatched collar stands on that part of the meter, and an
+ *   amber collar on the part before it, where a part of him passes 75 % of its limit. The fill
+ *   takes the zone's colour when the pull is in it. The server gives the zone (kit.launch_zone,
+ *   server/range_launch.py: the launch load of the real sim against the sim's own limits). Body gear
+ *   moves the zone up, and a stronger launcher moves it down. A launcher with no zone has the cap.
  * The last shot's angle and pull stay as a ghost mark on both (in its result's colour), so the
  * player can repeat or adjust a shot. No numbers in the play space: the top bar shows them, small.
  * The needle is dark on a light rim: it reads over the aim's white arrow, which runs along it. When
@@ -34,9 +40,11 @@ export const GAUGE = Object.freeze({
   meterX: -1.1, // the meter's centre line in radii from the dial's centre: behind Boop, over the hand's path
   meterTop: -1.12, // the meter's ends in radii (the page's y down)
   meterBottom: 0.08,
-  meterWPx: 12,
+  meterWPx: 16,
+  collarPx: 7, // the hurt zone's collar stands this far out of the meter on each side
+  riskCollarPx: 4, // the risk part's collar: narrower, so the hurt zone reads first
   fullFrom: 0.94, // the top share of the meter: the launcher's limit (a full pull)
-  warmFrom: 0.8, // the fill warms from this pull (the launchers' strain starts there)
+  warmFrom: 0.8, // with no zone from the server: the fill warms from this pull
   edgePx: 46, // the gauge stays this far inside the page's sides (clear of the edge tabs) and 12 px from its top and bottom
   // its extent in radii round the dial's centre: the meter's left side (with the ghost's notch), the
   // arc's right end, its top and its lowest point (the cannon's -30 deg)
@@ -49,8 +57,10 @@ import { UI } from "./range_look/ui_css.js";
 // on a light sky, on dark trees and on the sunset alike
 const INK = UI.ink; // the arrow's rim (range_look/marks.js)
 const FACE = UI.chalk;
-const WARM = [246, 150, 46]; // a full pull's warm colour
+const WARM = [246, 150, 46]; // a full pull's warm colour, and the risk part of the zone
 const COOL = [255, 244, 220]; // the fill under it: chalk
+const HURT = [207, 74, 47]; // the hurt zone: UI.hurt
+const rgb = (c) => `rgb(${c[0]},${c[1]},${c[2]})`;
 
 const clamp01 = (v) => Math.min(1, Math.max(0, Number(v) || 0));
 
@@ -69,9 +79,67 @@ export function dialPoint(cx, cy, r, deg) {
 }
 
 /**
+ * The zone of a launcher at an aim angle: {risk, hurt} as shares of a full pull, or null (the server
+ * gave none). ``zone``: SCENE.range.kit.launch_zone[launcher] = {risk, hurt, angles: [[deg, risk,
+ * hurt], ...]}. Between two measured angles: a straight line (server/range_launch.py does the same).
+ * ``hurt`` of 1: no pull of this launcher hurts him at the launch.
+ */
+export function zoneAt(zone, angleDeg) {
+  if (!zone || typeof zone !== "object") return null;
+  let risk = Number(zone.risk);
+  let hurt = Number(zone.hurt);
+  const rows = Array.isArray(zone.angles) ? zone.angles.filter((r) => Array.isArray(r) && r.length >= 3 && r.every((v) => Number.isFinite(Number(v)))) : [];
+  if (rows.length) {
+    const a = Number(angleDeg) || 0;
+    const at = rows.map((r) => r.map(Number)).sort((u, v) => u[0] - v[0]);
+    let k = at.findIndex((r) => a <= r[0]);
+    if (k === 0) [, risk, hurt] = at[0];
+    else if (k < 0) [, risk, hurt] = at[at.length - 1];
+    else {
+      const [a0, r0, h0] = at[k - 1];
+      const [a1, r1, h1] = at[k];
+      const t = (a - a0) / Math.max(1e-9, a1 - a0);
+      risk = r0 + (r1 - r0) * t;
+      hurt = h0 + (h1 - h0) * t;
+    }
+  }
+  if (!Number.isFinite(hurt)) return null;
+  hurt = clamp01(hurt);
+  return { risk: Number.isFinite(risk) ? Math.min(clamp01(risk), hurt) : hurt, hurt };
+}
+
+/**
+ * How near a pull is to the launch that hurts him: {level, state}, or null with no zone.
+ * "safe" (level 0): under the risk part. "risk": level from 0 at its start to 1 at the hurt zone.
+ * "hurt" (level 1): the launch itself hurts him. Boop's face and the launcher's strain read the
+ * level (range_view.js), so the gauge, his face and the launcher say one thing.
+ */
+export function dangerAt(zone, angleDeg, pull) {
+  const z = zoneAt(zone, angleDeg);
+  if (!z) return null;
+  const p = clamp01(pull);
+  if (z.hurt < 1 && p >= z.hurt) return { level: 1, state: "hurt" };
+  if (p < z.risk) return { level: 0, state: "safe" };
+  return { level: clamp01((p - z.risk) / Math.max(1e-6, z.hurt - z.risk)), state: "risk" };
+}
+
+/**
+ * The last shot on the scale of the launcher now: the pull that gives the same launch speed. A
+ * stronger launcher moves the mark down, so the pull that worked stays in view (the speed is what
+ * his body and the goal feel). ``ghost``: {pull, speed}. ``power``: the launcher's top speed (m/s).
+ */
+export function ghostPull(ghost, power) {
+  const v = Number(ghost?.speed);
+  const top = Number(power);
+  if (!(v > 0) || !(top > 0)) return clamp01(ghost?.pull);
+  return clamp01(v / top);
+}
+
+/**
  * The gauge's geometry in CSS px. ``g``: {cx, cy} the dial's centre (Boop's seat at rest), the page's
  * size, ``range`` [lo, hi] the launcher's aim range (deg), the aim's ``angleDeg`` and ``pull`` (0..1),
- * ``pullMin`` (a shorter pull does not fire), ``ghost`` {angleDeg, pull, colour} or null.
+ * ``pullMin`` (a shorter pull does not fire), ``ghost`` {angleDeg, pull, colour} or null, ``zone``
+ * the launcher's hurt zone (zoneAt) or null.
  */
 export function gaugeGeom(g) {
   const R = gaugeRadius(g.pageW, g.pageH);
@@ -80,7 +148,7 @@ export function gaugeGeom(g) {
   const E = GAUGE.extent;
   const W = Number(g.pageW) || 0;
   const H = Number(g.pageH) || 0;
-  const meterLeft = E.left * R + GAUGE.meterWPx / 2 + GAUGE.ghostHalfPx + 10;
+  const meterLeft = E.left * R + GAUGE.meterWPx / 2 + GAUGE.collarPx + 2 * GAUGE.ghostHalfPx + 6;
   const x0 = GAUGE.edgePx + meterLeft;
   const x1 = W - GAUGE.edgePx - E.right * R;
   const y0 = (Number(g.topPx) || 0) + 12 + E.up * R;
@@ -105,6 +173,8 @@ export function gaugeGeom(g) {
   const yBot = cy + GAUGE.meterBottom * R;
   const yAt = (p) => yBot + (yTop - yBot) * clamp01(p);
   const gh = g.ghost && Number.isFinite(Number(g.ghost.angleDeg)) && Number.isFinite(Number(g.ghost.pull)) ? g.ghost : null;
+  const z = zoneAt(g.zone, angleDeg);
+  const danger = dangerAt(g.zone, angleDeg, pull);
   return {
     R,
     cx,
@@ -119,7 +189,20 @@ export function gaugeGeom(g) {
     pull,
     pullMin,
     ok: pull >= pullMin,
-    meter: { x: mx, w: GAUGE.meterWPx, yTop, yBot, fillY: yAt(pull), minY: yAt(pullMin), fullY: yAt(GAUGE.fullFrom) },
+    meter: {
+      x: mx,
+      w: GAUGE.meterWPx,
+      yTop,
+      yBot,
+      fillY: yAt(pull),
+      minY: yAt(pullMin),
+      fullY: yAt(GAUGE.fullFrom),
+      // The zone on the meter: the risk part from riskY up to hurtY, the hurt zone from hurtY to the top
+      riskY: z && z.risk < 1 ? yAt(z.risk) : null,
+      hurtY: z && z.hurt < 1 ? yAt(z.hurt) : null,
+    },
+    // {risk, hurt, whole: no pull hurts him at the launch, state and level of the pull now}, or null
+    zone: z ? { risk: z.risk, hurt: z.hurt, whole: z.hurt >= 1, state: danger.state, level: danger.level } : null,
     ghost: gh
       ? {
           angleDeg: Number(gh.angleDeg),
@@ -143,11 +226,15 @@ export function ghostNotch(cx, cy, R, deg) {
   return [tip, [bx + nx, by + ny], [bx - nx, by - ny]];
 }
 
-/** The fill's colour at ``pull``: white, warming over the last part (GAUGE.warmFrom to a full pull). */
-export function fillColour(pull) {
-  const t = clamp01((clamp01(pull) - GAUGE.warmFrom) / (1 - GAUGE.warmFrom));
-  const c = COOL.map((v, i) => Math.round(v + (WARM[i] - v) * t));
-  return `rgb(${c[0]},${c[1]},${c[2]})`;
+/**
+ * The fill's colour at ``pull``. With a zone (``danger`` of dangerAt): chalk under it, warming over
+ * the risk part, red in the hurt zone. With none: chalk, warming over the last part (GAUGE.warmFrom
+ * to a full pull).
+ */
+export function fillColour(pull, danger = null) {
+  if (danger && danger.state === "hurt") return rgb(HURT);
+  const t = danger ? clamp01(danger.level) : clamp01((clamp01(pull) - GAUGE.warmFrom) / (1 - GAUGE.warmFrom));
+  return rgb(COOL.map((v, i) => Math.round(v + (WARM[i] - v) * t)));
 }
 
 /** The numbers for the top bar: the angle (deg) and the pull (percent of a full pull). */
@@ -215,6 +302,18 @@ export function createAimGauge(doc) {
   const notch = svgEl(doc, "polygon", { stroke: INK, "stroke-width": 2.2, "stroke-linejoin": "round" });
   // The meter: a dark track, a light fill that warms at the top, the weak share and the top's cap
   const track = svgEl(doc, "rect", { rx: GAUGE.meterWPx / 2, fill: INK, "fill-opacity": 0.72, stroke: FACE, "stroke-width": 2.5 });
+  // The zone: a collar round the meter (amber: near his limit, red with a hatch: the launch hurts
+  // him) and the same colour in the track. The hatch tells the two apart with no colour
+  const defs = svgEl(doc, "defs");
+  const hatch = svgEl(doc, "pattern", { id: "rg-gauge-hatch", width: 6, height: 6, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" });
+  hatch.append(svgEl(doc, "rect", { width: 6, height: 6, fill: rgb(HURT) }), svgEl(doc, "rect", { width: 2.2, height: 6, fill: INK, "fill-opacity": 0.55 }));
+  defs.append(hatch);
+  const collar = (fillAttr) => svgEl(doc, "rect", { rx: 4, fill: fillAttr, stroke: INK, "stroke-width": 2, "stroke-linejoin": "round" });
+  const riskCollar = collar(rgb(WARM));
+  const hurtCollar = collar("url(#rg-gauge-hatch)");
+  const riskIn = svgEl(doc, "rect", { fill: rgb(WARM), "fill-opacity": 0.4 });
+  const hurtIn = svgEl(doc, "rect", { fill: rgb(HURT), "fill-opacity": 0.5 });
+  const hurtEdge = pair("line", { "stroke-width": 7 }, { "stroke-width": 3 }, INK, FACE);
   const weak = svgEl(doc, "rect", { fill: FACE, "fill-opacity": 0.22 });
   const fill = svgEl(doc, "rect", { rx: 2 });
   const full = pair("line", { "stroke-width": 7 }, { "stroke-width": 3 }, FACE, INK);
@@ -223,8 +322,9 @@ export function createAimGauge(doc) {
   const g0 = svgEl(doc, "g");
   g0.append(arcAll[0], arcAll[1], arcOwn[0], arcOwn[1]);
   for (const t of ticks) g0.append(t[0], t[1]);
-  g0.append(notch, needle[0], needle[1], knob, track, weak, fill, full[0], full[1], ghostBar, ghostTri);
-  root.append(g0);
+  g0.append(notch, needle[0], needle[1], knob, riskCollar, hurtCollar, track, riskIn, hurtIn, weak, fill, full[0], full[1]);
+  g0.append(hurtEdge[0], hurtEdge[1], ghostBar, ghostTri);
+  root.append(defs, g0);
 
   const readout = doc.createElement("div");
   readout.className = "rg-aimread";
@@ -286,12 +386,44 @@ export function createAimGauge(doc) {
       fill.setAttribute("y", m.fillY.toFixed(1));
       fill.setAttribute("width", m.w - 4);
       fill.setAttribute("height", Math.max(0, m.yBot - m.fillY - 2).toFixed(1));
-      fill.setAttribute("fill", G.ok ? fillColour(G.pull) : "rgba(255,244,220,0.6)");
-      for (const e of full)
+      fill.setAttribute("fill", G.ok ? fillColour(G.pull, G.zone) : "rgba(255,244,220,0.6)");
+      // The zone: the risk part up to the hurt zone (or to the top), the hurt zone to the top
+      const c = GAUGE.collarPx;
+      const band = (out, inn, y0, y1, c) => {
+        const on = y0 != null && y1 != null && y1 - y0 > 1;
+        out.style.display = on ? "" : "none";
+        inn.style.display = on ? "" : "none";
+        if (!on) return;
+        out.setAttribute("x", (x0 - c).toFixed(1));
+        out.setAttribute("y", y0.toFixed(1));
+        out.setAttribute("width", m.w + 2 * c);
+        out.setAttribute("height", (y1 - y0).toFixed(1));
+        inn.setAttribute("x", (x0 + 2).toFixed(1));
+        inn.setAttribute("y", Math.max(y0, m.yTop + 2).toFixed(1));
+        inn.setAttribute("width", m.w - 4);
+        inn.setAttribute("height", Math.max(0, y1 - Math.max(y0, m.yTop + 2)).toFixed(1));
+      };
+      band(riskCollar, riskIn, m.riskY == null ? null : m.hurtY ?? m.yTop - 3, m.riskY, GAUGE.riskCollarPx);
+      band(hurtCollar, hurtIn, m.hurtY == null ? null : m.yTop - 3, m.hurtY, c);
+      const inHurt = G.zone && G.zone.state === "hurt";
+      hurtCollar.setAttribute("stroke-width", inHurt ? 3 : 2);
+      hurtCollar.setAttribute("stroke", inHurt ? FACE : INK);
+      for (const e of hurtEdge) {
+        e.style.display = m.hurtY == null ? "none" : "";
+        if (m.hurtY != null)
+          line(e, [
+            [x0 - c - 3, m.hurtY],
+            [x0 + m.w + c + 3, m.hurtY],
+          ]);
+      }
+      // The cap of a full pull: for a launcher with no hurt zone (the zone's edge is the limit)
+      for (const e of full) {
+        e.style.display = m.hurtY == null ? "" : "none";
         line(e, [
           [x0 - 4, m.fullY],
           [x0 + m.w + 4, m.fullY],
         ]);
+      }
       const gh = G.ghost;
       for (const e of [notch, ghostBar, ghostTri]) e.style.display = gh ? "" : "none";
       if (gh) {
@@ -300,7 +432,8 @@ export function createAimGauge(doc) {
         notch.setAttribute("fill", gh.colour);
         // On the meter: a notch at its left side, pointing in, and a line across in the result's colour
         const k = GAUGE.ghostHalfPx;
-        ghostTri.setAttribute("points", pts([[x0 - 2, gh.y], [x0 - 2 - 1.7 * k, gh.y - k], [x0 - 2 - 1.7 * k, gh.y + k]]));
+        const gx = x0 - c - 2; // clear of the zone's collar
+        ghostTri.setAttribute("points", pts([[gx, gh.y], [gx - 1.7 * k, gh.y - k], [gx - 1.7 * k, gh.y + k]]));
         ghostTri.setAttribute("fill", gh.colour);
         line(ghostBar, [
           [x0 + 1, gh.y],

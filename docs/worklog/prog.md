@@ -468,3 +468,147 @@ Not proved:
   goal, so it leaves the landing place.
 - A card with many medals (a save with no goals record that flies far) is
   tall: 7 to 10 medal lines. A real player gets one to three in one run.
+
+## Part 6: the hurt zone, and a buy that never feels like a loss (2026-12-08, branch `prog2`)
+
+A play-through in real Chrome with a new save found two faults:
+
+- A full pull knocked Boop out in the launcher, with each launcher. Nothing
+  showed the limit before the release.
+- The card offered the Super Coil ($375). After the buy, the pull that worked
+  before (0.8) knocked him out at the launch.
+
+What a player sees now: the launcher's gauge has an amber collar where the
+launch starts to strain him and a red part with a hatch where the launch
+itself hurts him, with the gear that he wears. The fill becomes red in that
+part. Boop's face shows fear from the amber part and full fear in the red
+part, and the launcher's bands or coil show the strain in the same places.
+Body gear makes the red part smaller. A stronger launcher makes it larger. A
+green mark on the gauge shows his last good shot at the same speed, also
+after a launcher buy. The card and the "Next" shelf offer the body gear
+before a launcher that his body cannot use yet.
+
+Decisions:
+
+- **The zone comes from the real solver, not from a copy of its numbers.**
+  `tests/server/measure_launch_load.py` launches Boop with each launcher tier
+  and writes the top load of each body part to
+  `server/range_launch_load.json` (4 materials, 8 launcher tiers, 3 angles,
+  29 pulls). `server/range_launch.py` compares these loads with the limits
+  that the sim uses for the kit (`limits_of`, the same function). The server
+  sends the zone in `kit.launch_zone`. Reason: the launch load does not
+  change with gear, so one measurement serves each kit, and a limit that
+  changes in the sim moves the zone with no second edit.
+- **The measurement runs in free air to 0.25 s after the release.** Reason:
+  the limbs whip after the push. A full pull of the Giant Band broke both
+  arms 0.083 s after the release with the top gear on, outside the sim's
+  launch window. A table of the launch window only said "whole" where the
+  player saw a pop. The loads settle about 0.2 s after the release.
+- **Three angles for each launcher, and a straight line between them.**
+  Reason: the load changes with the aim (the Heavy Coil with the Puffy Vest
+  hurts from pull 0.93 at -6 degrees), and the gauge must agree with the aim
+  that the player holds.
+- **The edge has a reserve of 3 % (`MARGIN = 0.97`).** Reason: two launches
+  with the same pull differ by up to 1.5 % in load, because the seat is a
+  soft contact. A band that says "safe" must be safe. The cost: a pull a
+  little in the red part can leave him whole.
+- **The amber part starts at 75 % of the limit (`RISK_SHARE`).** This is one
+  of the sim's own load steps, and a test holds it there.
+- **Point 3: the first full pull of the free Sling still hurts him.** The
+  owner's rule in `docs/RANGE.md` section 5 is "A full pull is always too
+  hard", and the limit is the skill of the game. The gauge teaches it before
+  the release: the red part of the free Sling starts at pull 0.83, stage 1
+  clears from pull 0.60, and his face shows fear from 0.74. A new player who
+  pulls full sees the red part first. The other choice (a safe free Sling)
+  moves the first lesson to the first buy, and then the first buy is the
+  thing that hurts him. That is the fault of point 2 again.
+- **Each stage has a wide clear window under its red part** (measured with
+  the stage's own kit): stage 1 clears from 0.60 and hurts from 0.83, stage 2
+  0.60 and 0.82, stage 3 0.65 and 0.79, stage 4 0.65 and 0.93, stage 5 0.65
+  and 0.93, stage 6 0.75 and 0.96.
+- **The root cause of the Super Coil fault.** With the Puffy Vest the body
+  limit is the same for each launcher: 24.1 m/s. The Heavy Coil gets there at
+  pull 0.93, the Super Coil at pull 0.71. So the Super Coil gave no faster
+  whole launch, and a pull of 0.8 was in its red part.
+- **The body before the power (the offers).** Rule a: a gear holds a launcher
+  tier when the fastest whole launch does not grow by 5 % with the tier
+  (`USE_GAIN`) and his last pull is in the tier's red part. Rule b: a
+  launcher comes after each gear tier of the stage's kit that he does not
+  own. The gear takes the launcher's place in the offers, and the launcher
+  comes right after it. The shop shelf and the card say why in one line
+  ("Buy the Stunt Armor first: his body cannot take a faster launch yet").
+  The player can still buy the launcher. Reason: an offer is a promise that
+  the next try is better. I tried rule a with no last pull: it cost the
+  no-growth player two buys on stage 3. With the last pull, a player who
+  pulls low gets the launcher at once.
+- **The mark keeps the speed, not the pull share.** After a buy of the Super
+  Coil, a clear at pull 0.80 of the Heavy Coil (20.8 m/s) stands at 0.61 on
+  the new scale. Reason: the proposal asked that the old speed stays at a
+  pull that he finds at once.
+- **Two prices changed, as data.** Comet Coil $520 to $495 and Dome Helmet
+  $850 to $880. Reason: with the new offer order two journeys with a side
+  stage broke a pace rule by one run. A scan of prices found these two
+  values: each pace rule passes in the six journeys of the test.
+- **The two card lines.** "Under: Boop flew under the glass.", "Over: Boop
+  flew over the glass." (the sim records the height of his centre where he
+  passes the goal's far edge, `last_run.passed`), and "Too soft: the bricks
+  took 78% of the force they need."
+- **No new sound, no text and no number over the play space.**
+
+The zone (default material, at the stage's aim):
+
+| Kit | Amber from | Red from | Limit | Fastest whole launch |
+|---|---|---|---|---|
+| Free Sling, no gear, 20 degrees | 0.74 | 0.83 | torso | 15.0 m/s |
+| Thick Band, Hard Hat | 0.58 | 0.74 | torso | |
+| Heavy Coil, Puffy Vest, -6 degrees | 0.64 | 0.93 | torso | 24.1 m/s |
+| Super Coil, Puffy Vest | 0.49 | 0.71 | torso | 24.1 m/s |
+| Super Coil, Stunt Armor, Foam Pads | | 0.76 | a leg | 25.9 m/s |
+| Super Coil, Stunt Armor, Spring Guards | | 0.96 | | 32.5 m/s |
+| Comet Coil, top gear, 10 degrees | | none | | 37 m/s |
+
+The simulated player (rule 5 is new: no buy makes the next try worse on the
+stage that he plays, `worse_buys` is empty):
+
+| Player | First buy | Track runs | Runs per buy | Longest gap | Dream gaps | All kit | Knock-outs | Worse buys |
+|---|---|---|---|---|---|---|---|---|
+| new | run 2 | 24 | 2.18 | 4 | 6, 7, 7 | run 55 | 0 | 0 of 10 |
+| average | run 2 | 19 | 1.73 | 5 | 6, 6, 7 | run 52 | 1 | 0 of 9 |
+| no growth | run 2 | 23 | 2.09 | 3 | 6, 7, 7 | run 54 | 0 | 0 of 10 |
+
+Buy order of the new and the average player: Hard Hat, Foam Pads, Thick
+Band, Puffy Vest, Heavy Coil, Crash Helmet, Spring Guards, Stunt Armor, Paper
+Wings, Super Coil, Stunt Glider, Comet Coil, Comet Wing, Dome Helmet, Piston
+Guards, Shell Armor, Giant Band, Long Band. The Stunt Armor now comes before
+the Super Coil. A second test gives the model the old offer order and no
+gauge: the rule finds the fault of the play-through there.
+
+Tests: `tests/server/test_range_launch.py` checks ten edges against the real
+sim (a pull 0.04 under the edge leaves him whole, a pull 0.12 in the red part
+hurts him), that gear shrinks the zone and a stronger launcher grows it, the
+offer order, and "over" and "under". It also flies each of the six stages
+with a pull under the red part of the stage's own kit: each one clears. The
+clear launch of stage 3 in the level data (pull 0.80) is at the edge of its
+red part (0.79), so the test flies stage 3 at 0.75.
+
+Pictures (real GPU, 1920x1080, `tests/e2e/range_prog_shots.py --mode gauge`):
+four kits, each with a small, a mid and a full pull, and
+`gauge_super_mark.png` with the mark of the last good shot on the Super
+Coil's scale. The tool checks that the page's zone is the server's zone at
+the aim, that the small pull is safe and the full pull is in the red part,
+and that the fear grows with the danger.
+
+Not proved:
+
+- No person played with the new gauge. The pictures show that the band is
+  there. They do not show that a new player reads it before the first
+  release.
+- The model puts its full force at the scripted clear pull. That pull is 0.10
+  to 0.15 above the least pull that clears, so the model is conservative.
+- The zone is for free air. A low launcher that aims down throws him at the
+  ground, and that hit is not in the zone.
+- The last pull is not in the save. After a reload the offer rule takes a
+  pull at the edge of the red part until the next launch.
+- No test has a real flight under the glass. The "under" line has a test
+  with set heights, and one real flight proves "over".
+- The hatch of the red part is small at 1080 lines. The colour carries it.

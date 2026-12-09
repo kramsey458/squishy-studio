@@ -202,10 +202,19 @@ def test_the_card_offers_the_answer_first_and_skips_the_other_launcher() -> None
     # (before: the cheapest buy that the wallet held, a hat for a hurt chest)
     poor = p.next_buys(1.0)
     assert poor[0]["key"] == "chestpad" and poor[0]["price"] > 1.0 and poor[0]["runs"] > 0
-    p.settle({"level": "s3", "result": "weak", "share": 0.5, "launcher": "cannon", "measures": {"distance_m": 5.0}})
+    # A weak hit with the stage's gear on and a low pull: more power is the answer
+    p.levels.update({"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 1})
+    weak = {"level": "s3", "result": "weak", "share": 0.5, "launcher": "cannon", "measures": {"distance_m": 5.0}}
+    p.settle({**weak, "launch": {"pull": 0.4, "angle_deg": 20.0}})
     offers = p.next_buys(500.0, n=5)
     assert offers[0]["key"] == "cannon"
     assert offers[-1]["key"] == "sling"  # the Sling does not help the cannon run
+    # The same hit with a pull that the next coil makes a knock-out: the body before the power
+    # (2026-12-08). The chest pad takes the coil's place, and the coil comes right after it
+    p.settle({**weak, "launch": {"pull": 0.7, "angle_deg": 20.0}})
+    offers = p.next_buys(500.0, n=5)
+    assert [o["key"] for o in offers[:2]] == ["chestpad", "cannon"]
+    assert offers[-1]["key"] == "sling"
 
 
 def test_each_buy_sends_the_numbers_of_its_plain_line() -> None:

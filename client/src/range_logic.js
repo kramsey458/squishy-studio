@@ -2200,6 +2200,9 @@ function goalWord(key) {
   return GOAL_WORDS[key] || "the barrier";
 }
 
+// The goals with a plural name: "the bricks took 78% of the force they need"
+const GOAL_PLURAL = Object.freeze(new Set(["bricks"]));
+
 /**
  * One plain line for the run card: the result, or the cause of the failure.
  * ``run``: SCENE.range.last_run. ``kit``: SCENE.range.wallet.kit.
@@ -2237,11 +2240,17 @@ export function causeLine(run, kit = null, worn = null, isCourse = false) {
   }
   const goals = run.goals || [];
   const next = goals.find((g) => !g.met) || goals[goals.length - 1];
-  const name = goalWord(run.piece || next?.key);
-  if (why === "over") return `Over: Boop flew past ${name}.`;
+  const key = run.piece || next?.key;
+  const name = goalWord(key);
+  // He passed the goal and did not touch it: over it or under it (last_run.passed, from the height
+  // of his centre where he passed its far side)
+  if (why === "over") {
+    if (run.passed === "under") return `Under: Boop flew under ${name}.`;
+    return run.passed === "over" ? `Over: Boop flew over ${name}.` : `Missed: Boop flew past ${name}.`;
+  }
   if (why === "short" || !next || !(next.hits > 0)) return `Short: Boop did not reach ${name}.`;
   const pct = Math.round(100 * clamp(Number(next.force_n) / Math.max(1, Number(next.need_n)), 0, 0.99));
-  return `Too soft: ${name} took ${pct}% of what it needs.`;
+  return `Too soft: ${name} took ${pct}% of the force ${GOAL_PLURAL.has(key) ? "they need" : "it needs"}.`;
 }
 
 // The parts that each piece of gear covers, in plain words (server/range_progress.py KIT "parts")
@@ -2250,7 +2259,9 @@ const GEAR_PARTS = Object.freeze({ helmet: ["His head", "gets"], chestpad: ["His
 /**
  * A buy's one plain line: what the player gets, from the data (``now_v`` and ``next_v`` of
  * SCENE.range.wallet.next). Gear: "His head gets 60% tougher." (the part's limit grows by that
- * much from now). A launcher: "Launches him 22% faster." (its top speed from now).
+ * much from now). A launcher: "Launches him 22% faster." (its top speed from now). A launcher that
+ * is of no use yet (``use`` false, server/range_progress.py launcher_use): the launch that leaves
+ * him whole is no faster with it, so the line names the gear to wear first (``held``).
  */
 export function buyLine(o) {
   const now = Number(o?.now_v);
@@ -2260,6 +2271,10 @@ export function buyLine(o) {
     const base = Number.isFinite(now) && now > 0 ? Math.max(1, now) : 1;
     const pct = Math.round(100 * (next / base - 1));
     return `${who} ${verb} ${pct}% tougher.`;
+  }
+  if (o?.use === false) {
+    const gear = GEAR_WORDS[o.held];
+    return gear ? `No faster launch yet: wear ${gear[1]} first.` : "No faster launch yet: his body is the limit.";
   }
   if (!(now > 0)) return `A new launcher: ${Math.round(next)} m/s at a full pull.`;
   return `Launches him ${Math.round(100 * (next / now - 1))}% faster.`;

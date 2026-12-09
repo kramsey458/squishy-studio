@@ -965,7 +965,9 @@ open (sky) and the right wall (§2.9 plane 3) is open while the Range is on.
   "kit": {"levels": {}, "tiers": {"sling": 0, "cannon": 1, "helmet": 1, "kneepads": 0, "chestpad": 0},
           "launch_speed_max_mps": 18.0, "power_mps": {"sling": 18.0, "cannon": 18.0},
           "pull_length_m": 0.45, "gear": {"range_gear_head": 1.6, "range_gear_legs": 1.0, "range_gear_body": 1.0},
-          "limits": {"head": 64.0, ...}, "tear_limits": {"leg_l": 3.0, ...}},
+          "limits": {"head": 64.0, ...}, "tear_limits": {"leg_l": 3.0, ...},
+          "launch_zone": {"sling": {"risk": 0.73, "hurt": 0.83, "part": "torso", "safe_mps": 14.9, "whole": false,
+                                    "angles": [[0.0, 0.74, 0.84], [45.0, 0.73, 0.83], [85.0, 0.73, 0.83]]}}},
   "broken": ["door"], "met": ["door"], "best_goal": {"s1/door": 1031.6},
   "run": {"id": 4, "launcher": "sling", "hurt": false},
   "last_run": {...}
@@ -989,6 +991,15 @@ open (sky) and the right wall (§2.9 plane 3) is open while the Range is on.
   `kit.tiers`: the tier of each kit row that these values match now (the
   server's KIT is the one home of the tier values); the page draws the gear and
   the tier marks from it. `kit.levels` is set only by the test hook `range_kit`.
+- `kit.launch_zone` (2026-12-08): for each launcher that he owns, the part of
+  the pull where the launch itself hurts him with the gear and the material
+  now (`server/range_launch.py`). `hurt`: the pull where it starts (1: no pull
+  hurts him). `risk`: the pull where a part passes 75 % of its limit. `part`:
+  the part that gives out first. `safe_mps`: the fastest launch that leaves
+  him whole. `angles`: `[angle deg, risk, hurt]` for each measured aim angle.
+  The page takes a straight line between the two angles next to the aim.
+  `risk` and `hurt` at the top are the lowest of all the angles. A launcher
+  with no measured load has no entry, and the page then shows no zone.
 - `broken`, `met`: this run's goals (piece keys). `best_goal`: the best hit on
   each goal of each stage, `"<stage>/<piece>"`, in N.
 - `surf_part`: only when the `HELLO` went out with an empty
@@ -1027,7 +1038,7 @@ modules.
 ```json
 {"id": 3, "end": "rest", "level": "s1", "level_index": 0, "launcher": "sling",
  "launch": {"pull": 0.85, "angle_deg": 20.0, "speed_mps": 11.9},
- "result": "clear", "part": "", "why": "", "piece": "", "share": 1.0, "part_share": 0.0, "gave": [],
+ "result": "clear", "part": "", "why": "", "passed": "", "piece": "", "share": 1.0, "part_share": 0.0, "gave": [],
  "goals": [{"key": "door", "kind": "barrier", "need_n": 1200.0, "force_n": 1200.0, "met": true, "hits": 1}],
  "crush": {"head": 6.1, ...}, "crush_share": {...}, "tear": {"leg_l": 1.21, ...}, "tear_share": {...},
  "launch_crush": 0.31, "launch_crush_jkg": 18.4, "limits": {...}, "tear_limits": {...},
@@ -1041,6 +1052,9 @@ modules.
 - `part`, `why`: the part that gave out and how (`crush`, `tear`, `crush_launch`
   in the launcher); for a weak run `why` is `short` (no hit on the goal),
   `over` (past it) or `soft` (a hit under the need), and `piece` names the goal.
+- `passed`: for a run with `why` `over`, the side on which he passed the goal:
+  `over` or `under` (the height of his centre where he passed its far side,
+  against the middle of the goal). Empty in each other run.
 - `share`: the part of the goal reached (1 for a clear); it sets the pay.
 - `goals[].force_n`: the best hit, the impulse into the face over a 0.1 s
   window divided by 1/30 s (N). A barrier breaks in the substep where it
@@ -1109,6 +1123,16 @@ as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
            "spent_cents": 0, "progress": {"kit": {}, "cleared": {"s1": 1}, "runs": 4, "worn": {"sling": 0}}}
 }
 ```
+
+A launcher row of `wallet.kit` has `"use"` (2026-12-08, `server/range_progress.py`
+`launcher_use`): what its next tier gives him with the gear that he owns, or `null` at the top
+tier. `{"safe_now", "safe_next"}`: the fastest launch that leaves him whole, now and with the tier
+(m/s). `"grows"`: that speed grows by 5 % or more at the usual aim. `"pull_hurt"`: his last pull
+with this launcher is in the tier's hurt zone. `"use"`: the tier is of use now (`grows`, or not
+`pull_hurt`). `"held"`: the gear row that holds the tier back (empty when it is of use, or when
+no gear for sale covers the part). A launcher row of `wallet.next` has `"use"`, `"held"`,
+`"safe_now"` and `"safe_next"` too. A launcher of no use goes last in `wallet.next`, and its
+`held` gear takes its place.
 
 `SCENE.range.damage` (barriers keep their damage, 2026-12-08): one entry for each barrier that
 stands and has a crack, by its piece key: `{"pid", "share", "t", "side"}` is the crack of this

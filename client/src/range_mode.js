@@ -41,7 +41,7 @@ import { FlightTopBar } from "./range_flight_ui.js";
 import { RangeSound } from "./range_sound.js";
 import { RangeReplay } from "./range_replay.js";
 import { LookPan, PAN_TAB, createPanTabs, planEdges } from "./range_pan.js";
-import { createAimGauge } from "./range_gauge.js";
+import { createAimGauge, ghostPull } from "./range_gauge.js";
 import { createShop, shopModel } from "./range_shop.js";
 import { createGoals, goalsModel, medalArt, newMedals } from "./range_goals.js";
 import { RANGE_CSS, dressRangeUi } from "./range_look/ui.js";
@@ -941,6 +941,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       }
     }
     view.setLauncher(s.launcher);
+    view.setZone(zoneNow());
     const restKey = `${s.course || s.level}|${s.launcher}`;
     let restChanged = false;
     if (s.on && restKey !== s.restKey) {
@@ -968,7 +969,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       view.seatNow(true);
       view.resetRun();
       view.setGear(gearLevels());
-      if (s.ghost) view.setGhost(s.ghost);
+      if (s.ghost) view.setGhost(ghostNow());
       const sa = r.seat_aim || { launcher: s.launcher, angle_deg: s.restAngle, pull: 0 };
       const saAng = Number.isFinite(Number(sa.angle_deg)) ? Number(sa.angle_deg) : s.restAngle;
       const saPull = Number.isFinite(Number(sa.pull)) ? Number(sa.pull) : 0;
@@ -1552,6 +1553,22 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   /** The launcher's top speed now (m/s): SCENE.range.kit.power_mps. */
   function powerNow() {
     return Number(s.kit?.power_mps?.[s.launcher]) || 18;
+  }
+
+  /**
+   * The hurt zone of the launcher now (SCENE.range.kit.launch_zone, server/range_launch.py), or null:
+   * the part of the pull where the launch itself hurts him with the gear that he wears.
+   */
+  function zoneNow() {
+    return s.kit?.launch_zone?.[s.launcher] || null;
+  }
+
+  /**
+   * The last shot on the scale of the launcher now (range_gauge.js ghostPull): after the buy of a
+   * stronger launcher the mark stands at the pull that gives the same launch speed.
+   */
+  function ghostNow() {
+    return s.ghost ? { ...s.ghost, pull: ghostPull(s.ghost, powerNow()) } : null;
   }
 
   /** The view's width over the play view's (1 or more): the arrow and the mark keep their size on the page. */
@@ -2225,7 +2242,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const [lx, ly] = view._launchWorld();
     const seat = view.seatAt(s.restAngle, 0);
     const c = screenOf(lx + seat.x, ly + seat.y);
-    const gh = s.ghost && s.ghost.launcher === s.launcher ? s.ghost : null;
+    const gh = s.ghost && s.ghost.launcher === s.launcher ? ghostNow() : null;
     gauge.update({
       cx: c.x,
       cy: c.y,
@@ -2236,6 +2253,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       angleDeg: a.angleDeg,
       pull: a.pull,
       pullMin: Number(s.hello?.pull_min) || 0.08,
+      zone: zoneNow(),
       ghost: gh ? { angleDeg: gh.angleDeg, pull: gh.pull, colour: `#${view.ghostColour().toString(16).padStart(6, "0")}` } : null,
     });
   }
@@ -2378,8 +2396,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         hold: s.hold,
         aim: s.aim ? { pull: s.aim.pull, angleDeg: s.aim.angleDeg, ok: s.aim.ok } : null,
         ghost: s.ghost
-          ? { ...s.ghost, kind: ghostKind(s.ghost.result), visible: view.ghost.visible, colour: view.ghostColour() }
+          ? { ...s.ghost, pullNow: ghostPull(s.ghost, powerNow()), kind: ghostKind(s.ghost.result), visible: view.ghost.visible, colour: view.ghostColour() }
           : null,
+        zone: zoneNow(), // the hurt zone of the launcher now (kit.launch_zone)
+        brace: scene.bodyBrace ? scene.bodyBrace.level : 0, // the fear on Boop's face in the seat (0..1)
         aimArrow: view.aimArrowWorld(), // the live aim's arrow (world x, y: {pts, tip, dir, lengthM}), null when no aim shows
         gear: gearLevels(),
         launcherTier: { ...view.launcherTier },
