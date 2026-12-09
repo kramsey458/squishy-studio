@@ -1324,6 +1324,17 @@ draws it. It holds no copy of them.
 false. It acts in `flight` on the Far Field only, and not after a knock-out.
 `result` `{"tense": bool}`.
 
+**The command `range_act`** (Boop acts, `docs/RANGE.md` section 12), with
+`act` (`curl` or `brace`) and `on` (bool): the act's key is down while true.
+It works at any time, also with the Range off (the play room). On the Range
+it acts in `flight` on each course but the Far Field, and a key that is down
+through the launch holds. `on` false after a held act arms the pop. `result`
+`{"act": name, "on": bool}`. Another name gives the error `no such act`.
+
+A course row of `HELLO.range.courses` can have `no_pay` (true): a training
+stage. It pays nothing and is no goal of the track. The Wall Kick
+(`wallkick`) is the first.
+
 **`range_kit`** also takes `rail` (0 to 3) and `crew` (0 to 3: the Band
 Crew's level, which wins over the odometer until the free kit ends). The
 wallet's row `rail` (§10.7) has the tiers Hop Rail, Zip Rail and Sky Rail.

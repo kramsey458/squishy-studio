@@ -88,6 +88,7 @@ from typing import Any
 import numpy as np
 
 from .backend import CommandOutcome
+from . import range_acts as ract
 from . import range_far as rfar
 from . import range_flight as rf
 from . import soft_core
@@ -289,6 +290,7 @@ RANGE_COMMANDS = frozenset({
     "range_aim",
     "range_hold",
     "range_tense",
+    "range_act",
     "range_again",
     "range_end",
     "range_launch",
@@ -530,6 +532,13 @@ class RangeWorld:
         self._w_com32: np.ndarray | None = None
         self.muscle_work_j = 0.0  # positive work of the flight pose so far (tests read it)
         self.pose_enabled = True  # False: a passive Boop with no flight pose (measurements of the physics alone)
+        self._lead_row: np.ndarray | None = None
+        self._lead_inertia = 0.07
+        self._vmass32: np.ndarray | None = None
+        self._lead_mem: np.ndarray | None = None  # the smoothed line and spin of the brace's reflex
+        self.acts = ract.Acts()  # the acts that the player holds: curl and brace (server/range_acts.py)
+        self._act_v: np.ndarray | None = None  # his centre's velocity at the tick before (the push of a hit)
+        self._act_data: dict[str, Any] | None = None
         self._air_tick = 0
         self._air_fresh = False
         self._split_clear_subs = 0
@@ -632,6 +641,12 @@ class RangeWorld:
         )
         self._spread_gain = np.array([SPREAD_GAIN[k] for k in sp_keys], dtype=np.float32)[:, None]
         self._pose_dc = np.zeros((n_p, 3), dtype=np.float32)
+        self._act_data = ract.bind(asset)
+        # The line from his feet to his head (the acts' turn reflex) and his inertia at rest
+        self._lead_row = np.ascontiguousarray(self._wn32[0] - np.float32(0.5) * (self._wn32[8] + self._wn32[9]))
+        r0 = rest - (self._w_com @ rest)[None, :]
+        self._lead_inertia = float(m64 @ (r0 * r0).sum(axis=1)) * (2.0 / 3.0)
+        self._vmass32 = np.ascontiguousarray(m64, dtype=np.float32)
 
     # ------------------------------------------------------------------
     # The level
@@ -1053,6 +1068,9 @@ class RangeWorld:
             if has_kick:
                 j -= self._part_mass[:, None] * kick[None, :]
             self._note_hits(body, dv, j, t)
+        back = self.acts.level["curl"] * ract.CURL_BACK
+        if back > ract.ACT_EPS:
+            j = ract.fold_back(j, min(1.0, back))  # a folded limb passes its hit to the part behind it
         ring.append((t, j))
         cutoff = t - CRUSH_WINDOW_S
         while ring and ring[0][0] <= cutoff:
@@ -1321,6 +1339,15 @@ class RangeWorld:
         if not self.on or not tb._bodies or dt_tick <= 0.0:
             self._air_active = False
             self._air_fresh = False
+            if not self.on and tb._bodies and dt_tick > 0.0 and (self.acts.wanted or not self.acts.idle):
+                # The play room: a held act poses him there too (shape and stiffness, no reflex of the air)
+                self.bind_asset(asset)
+                # The key holds the pose through a hit and its stun: the player plays his body, and a pop
+                # needs the pose at the hit
+                self._act_feel((self._w_com32 @ tb._bodies[0].vel).astype(np.float64), dt_tick, True)
+                self.acts.tick(dt_tick, True, False)
+            else:
+                self._act_v = None
             return
         self.bind_asset(asset)
         body = tb._bodies[0]
@@ -1349,9 +1376,16 @@ class RangeWorld:
             if self.far.on and self.far.tense_on:
                 spread_tgt = 0.0  # TENSE: a stiff, straight body (server/range_far.py)
                 tuck_tgt = 0.0
+            acting = not self.far.on  # the acts (server/range_acts.py): the Far Field keeps its own moves
+            if acting and not self.hold and self.acts.want["brace"]:
+                tuck_tgt = 0.0  # a braced body is straight (a curl keeps the tuck's flex)
         else:
             spread_tgt = 0.0
             tuck_tgt = 0.0
+            acting = False
+        self._act_feel(self._vcom, dt_tick, self._piston is None)
+        if acting or not self.acts.idle:
+            self.acts.tick(dt_tick, acting, self.hold)
         if self.far.on:
             self.far.tick(self._com, self._vcom, dt_tick, self.phase == "flight" and self._piston is None, self.limp)
             self._rho_now = RHO_AIR * self.far.rho
@@ -1415,6 +1449,7 @@ class RangeWorld:
                 body.vel[:, 0] *= np.float32(math.exp(-rf.LONG_TURF_BRAKE_RATE * dt_tick))
 
         # Steering in the air: a spread Boop trims belly-down (glide & flare), a tucked one darts head first
+        led = False
         if (
             self.phase == "flight"
             and self._piston is None
@@ -1424,8 +1459,13 @@ class RangeWorld:
         ):
             if self.spread > 0.20:
                 self._compute_steer(body, asset, dt_tick)
-            elif self.tuck > 0.5:
+            elif self.acts.level["brace"] > ract.LEAD_FROM:
+                self._compute_lead(body, dt_tick, self.acts.level["brace"])  # a brace: his head leads
+                led = True
+            elif self.tuck > 0.5 and self.acts.level["curl"] <= ract.LEAD_FROM:  # (a curled ball spins free)
                 self._compute_steer(body, asset, dt_tick, dart=True)
+        if not led:
+            self._lead_mem = None
 
     def _add_glide(self, body: Any, asset: Any) -> None:
         """Pose-Coupled Airfoil Polar (server/range_flight.py): scales bluff drag and adds lift + wing drag."""
@@ -1487,6 +1527,82 @@ class RangeWorld:
         ox, oy, oz = float(d_omega[0]), float(d_omega[1]), float(d_omega[2])
         skew_T = np.array([[0.0, oz, -oy], [-oz, 0.0, ox], [oy, -ox, 0.0]], dtype=np.float32)
         self._steer_dv = r.astype(np.float32) @ skew_T
+        self._steer_active = True
+
+    def _act_feel(self, vcom: np.ndarray, dt_tick: float, free: bool) -> None:
+        """The push of the surfaces on his body in the last tick, for an armed pop
+        (range_acts.Acts.feel): the change of his centre's velocity. ``free`` False: the launcher
+        pushes him, which is no hit."""
+        prev = self._act_v
+        self._act_v = np.array(vcom, dtype=np.float64) if free else None
+        push = float(np.linalg.norm(self._act_v - prev)) if (free and prev is not None) else 0.0
+        self.acts.feel(push, dt_tick)
+
+    def _compute_lead(self, body: Any, dt_tick: float, level: float) -> None:
+        """The reflex of a brace (server/range_acts.py): the line from his feet to his head turns
+        into the flight path, head first.
+
+        The line comes from the centres of his head and his legs, and the brake uses the spin of
+        his whole body (its angular momentum), so a wobble of his soft body does not drive the
+        reflex. The turn is a couple of his own body (a diver's turn), bounded by
+        range_acts.LEAD_TURN_NM. It adds no force on his centre."""
+        row = self._lead_row
+        hurt = body.hurt
+        if row is None or (hurt is not None and hurt.detached_parts):
+            return
+        sp = float(np.linalg.norm(self._vcom))
+        if sp < STEER_MIN_SPEED:
+            return
+        u = self._vcom / sp
+        a_vec = (row @ body.pos).astype(np.float64)
+        ln = float(np.linalg.norm(a_vec))
+        if ln < 1e-4:
+            return
+        r = body.pos - self._com.astype(np.float32)[None, :]
+        vrel = body.vel - self._vcom.astype(np.float32)[None, :]
+        m = self._vmass32
+        L = np.array(
+            [
+                float(m @ (r[:, 1] * vrel[:, 2] - r[:, 2] * vrel[:, 1])),
+                float(m @ (r[:, 2] * vrel[:, 0] - r[:, 0] * vrel[:, 2])),
+                float(m @ (r[:, 0] * vrel[:, 1] - r[:, 1] * vrel[:, 0])),
+            ],
+            dtype=np.float64,
+        )
+        inertia = self._lead_inertia
+        # His soft body rings (about 15 Hz after a hard launch). The reflex reads the line and the
+        # spin through a short memory (range_acts.LEAD_SMOOTH_S), so it turns him and does not
+        # fight the ring.
+        mem = self._lead_mem
+        if mem is None:
+            mem = np.concatenate([a_vec / ln, L / inertia])
+            self._lead_mem = mem
+        else:
+            k = 1.0 - math.exp(-dt_tick / ract.LEAD_SMOOTH_S)
+            mem[:3] += (a_vec / ln - mem[:3]) * k
+            mem[3:] += (L / inertia - mem[3:]) * k
+        a = mem[:3] / max(1e-6, float(np.linalg.norm(mem[:3])))
+        omega = mem[3:]
+        omega_t = omega - a * float(omega @ a)  # the roll about his own line stays free
+        ax = np.cross(a, u)
+        sn = float(np.linalg.norm(ax))
+        cs = float(a @ u)
+        if sn < 1e-6:
+            theta = np.zeros(3) if cs > 0.0 else np.array([0.0, 0.0, math.pi])
+        else:
+            theta = ax * (math.atan2(sn, cs) / sn)
+        w0 = ract.LEAD_OMEGA
+        tau = inertia * (w0 * w0 * theta - 2.0 * w0 * omega_t)
+        tau_max = ract.LEAD_TURN_NM * level
+        tn = float(np.linalg.norm(tau))
+        if tn > tau_max:
+            tau *= tau_max / tn
+        self.air.steer_nm = float(np.linalg.norm(tau))
+        n_sub = max(1, int(round(dt_tick / (1.0 / 300.0))))
+        d_omega = tau / inertia * (dt_tick / n_sub)
+        ox, oy, oz = float(d_omega[0]), float(d_omega[1]), float(d_omega[2])
+        skew_T = np.array([[0.0, oz, -oy], [-oz, 0.0, ox], [oy, -ox, 0.0]], dtype=np.float32)
+        self._steer_dv = r @ skew_T
         self._steer_active = True
 
     # ------------------------------------------------------------------
@@ -1616,7 +1732,13 @@ class RangeWorld:
         Tuck: the joints flex as in the body's own curl reflex (the bones shorten to
         1 - TUCK_FLEX of their length and the joint angles relax), so Boop rolls into a ball.
         """
-        if not self.on or body.body_id != 0 or (self.spread <= 1e-3 and self.tuck <= 1e-3):
+        acts = self.acts
+        if body.body_id != 0:
+            return c_goal
+        if acts.idle:
+            if not self.on or (self.spread <= 1e-3 and self.tuck <= 1e-3):
+                return c_goal
+        elif self._act_data is None:
             return c_goal
         n_p = asset.n_part_clusters
         cm = asset.cluster_mass
@@ -1646,6 +1768,17 @@ class RangeWorld:
             d_ang = (r_mid @ asset.bone_d_rest[:, :, None])[:, :, 0] - v_cur
             corr = d_len * np.float32(params["joint_len"]) - d_ang * np.float32(params["joint_ang"] * 0.85) * s
             dc += asset.bone_scatter @ corr
+        if not acts.idle:
+            # The acts (server/range_acts.py): the curl's fold, the brace's rigid shape and the pop's snap
+            if acts.level["curl"] > ract.ACT_EPS:
+                ract.curl_dc(dc, acts.level["curl"], c_goal, centers[n_p], R1[:, 2])
+            hold = acts.hold()
+            if hold > ract.ACT_EPS:
+                away = ract.shape_dc(dc, hold, acts.level["brace"], c_goal, centers[n_p], R1, self._act_data)
+                if acts.pop_t > ract.POP_FADE_S:
+                    # The pop: the spring energy of the squash goes in the store, up to its deepest point
+                    cw = self._colw.get(int(body.preset), cm)[:n_p]
+                    acts.charge(0.5 * float(k_base) * float(cw @ (away * away).sum(axis=1)))
         hurt = body.hurt
         if hurt is not None:
             for k in hurt.disabled_clusters():
@@ -1664,12 +1797,25 @@ class RangeWorld:
         if rows is not None:
             J = rows @ body.vel  # (P, 3)
             p = float(k_base) * float(np.sum(dc * J))
-            if p > POSE_POWER_MAX_W:
+            if not acts.idle:
+                # An act: the hold is a spring. It gives back the work that the squash put in.
+                f = acts.govern(p, dt, POSE_POWER_MAX_W)
+                if f < 1.0:
+                    dc *= np.float32(f)
+                    p *= f
+            elif p > POSE_POWER_MAX_W:
                 dc *= np.float32(POSE_POWER_MAX_W / p)
                 p = POSE_POWER_MAX_W
             if p > 0.0:
                 self.muscle_work_j += p * dt
         return c_goal + dc
+
+    def act_body(self, body: Any) -> tuple[float, float] | None:
+        """Hook of the solver: the stiffness and the ring damping of the whole body with a held act
+        or its pop, each times the material's own. None with no act (the body of before)."""
+        if body.body_id != 0 or self.acts.idle:
+            return None
+        return self.acts.stiff(), self.acts.damp()
 
     def object_contacts(
         self,
@@ -2592,6 +2738,8 @@ class RangeWorld:
         self.hold = False
         self.spread = 0.0
         self.tuck = 0.0
+        self.acts.clear()
+        self._act_v = None
         self.limp = False
         self._piston = None
         self.phase = "room" if self.on else "off"
@@ -2733,6 +2881,8 @@ class RangeWorld:
         tb._scene_dirty = True
         self.spread = 0.0
         self.tuck = 0.0
+        self.acts.relax()
+        self._act_v = None
         self.hold = False
         self.limp = False
         self._piston = None
@@ -3100,7 +3250,7 @@ class RangeWorld:
             if self.is_seated_idle() and tb._bodies and tb._asset is not None:
                 self.step_seat(tb, tb._bodies[0], tb._asset)
             return True, None, res, False
-        if not self.on and cmd not in ("range_restore", "range_place", "range_remove", "range_clear", "range_level", "toy_pack", "toy_fire"):
+        if not self.on and cmd not in ("range_restore", "range_place", "range_remove", "range_clear", "range_level", "toy_pack", "toy_fire", "range_act"):
             return False, "range", {}, False
         if cmd == "range_aim":
             if self.phase != "room" or not tb._bodies:
@@ -3154,6 +3304,13 @@ class RangeWorld:
         if cmd == "range_hold":
             self.hold = bool(args.get("on", False)) and self.phase == "flight" and not self.limp
             return True, None, {"hold": self.hold}, False
+        if cmd == "range_act":
+            # An act of the body (server/range_acts.py): curl or brace while its key is down. A key
+            # that is down through the launch holds: the pose comes when he leaves the launcher.
+            name = str(args.get("act", ""))
+            if not self.acts.set(name, bool(args.get("on", False))):
+                return False, "no such act", {}, False
+            return True, None, {"act": name, "on": self.acts.want[name]}, False
         if cmd == "range_launch":
             return self._launch(tb, args)
         if cmd == "range_level":

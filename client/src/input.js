@@ -75,6 +75,9 @@ function writeStorage(key, value) {
   }
 }
 
+/** The keys of his acts (server/range_acts.py): held. */
+const ACT_KEYS = Object.freeze({ KeyA: "curl", KeyS: "brace" });
+
 export class InputController {
   /**
    * @param {{
@@ -133,6 +136,7 @@ export class InputController {
     this._boopScreenTrail = [];
     /** @type {[number, number, number] | null} */
     this._heldPropStartPos = null;
+    this._acts = new Set(); // Boop's acts whose key is down now (the room: _actKeyDown)
     this._heldPropMaxDrag = 0;
     this._heldPropIdSeen = -1;
     this._slingshot = null;
@@ -2883,13 +2887,16 @@ export class InputController {
     // §3.1: On window blur, pagehide, or backgrounding, immediately release buttons
     window.addEventListener("blur", () => {
       this.releaseAll();
+      this._actsOff();
     });
     window.addEventListener("pagehide", () => {
       this.releaseAll();
+      this._actsOff();
     });
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
         this.releaseAll();
+        this._actsOff();
       }
     });
 
@@ -2918,6 +2925,8 @@ export class InputController {
         this._sendNow();
         this._sendToolPulseAt(2, this.lastClientX, this.lastClientY, pick ? pick.vertex : 0xffffffff, this.state.topoEpoch);
         this._updateLocalCursor();
+      } else if (this._actKeyDown(ev)) {
+        ev.preventDefault(); // an act of his body, while the Hand holds him (below)
       } else if (ev.key === "r" || ev.key === "R") {
         if (this.onShortcut) this.onShortcut("reset");
       } else if (ev.key === "m" || ev.key === "M") {
@@ -2979,7 +2988,31 @@ export class InputController {
         this.modifiers = nextMods;
         if (this.buttons !== 0) this._sendNow();
       }
+      const act = ACT_KEYS[ev.code];
+      if (act && this._acts.delete(act)) this.connection.sendCommand({ cmd: "range_act", act, on: false });
     });
+  }
+
+  /**
+   * Boop's acts in the room (server/range_acts.py). While the Hand holds him, the A key curls him
+   * and the S key braces him. The key holds the act after the throw. Its release lets him go:
+   * pressed on a surface, he pops off it. With no Boop in the Hand these keys keep their own jobs.
+   */
+  _actKeyDown(ev) {
+    const act = ACT_KEYS[ev.code];
+    if (!act || ev.ctrlKey || ev.altKey || ev.metaKey) return false;
+    if (this._acts.has(act)) return true; // (the key repeats)
+    const holds = this._wireTool === 0 && (this.buttons & BTN.ACT) !== 0;
+    if (!holds && this._acts.size === 0) return false;
+    this._acts.add(act);
+    this.connection.sendCommand({ cmd: "range_act", act, on: true });
+    return true;
+  }
+
+  /** Each act key up (the window lost the keys). */
+  _actsOff() {
+    for (const act of this._acts) this.connection.sendCommand({ cmd: "range_act", act, on: false });
+    this._acts.clear();
   }
 
   _getActiveClientPoint() {
