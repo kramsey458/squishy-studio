@@ -4887,9 +4887,11 @@ class ToyBackend(PhysicsBackend):
             if body.prev_grav is not None and not np.array_equal(grav, body.prev_grav):
                 ext_force_active = True
         core_x = soft_core.CORE
-        if core_x is not None and not (near_rest_watch and not ext_force_active):
+        if core_x is not None and not (near_rest_watch and not ext_force_active) and not self._range.far.on:
             # The compiled core: the gravity, the Range's air and its steering in one pass, the
-            # same float32 sums as the two lines below and apply_air (server/soft_core.py ext_vel)
+            # same float32 sums as the two lines below and apply_air (server/soft_core.py ext_vel).
+            # Not on the Far Field: apply_air has its push there (the rail, a catch), which the
+            # kernel does not know (server/range_far.py).
             air, k_air, steer, k_steer = self._range.air_terms(body, dt)
             core_x.ext_vel(vel, grav * dt, air, k_air, steer, k_steer)
             v_pre_ext = None

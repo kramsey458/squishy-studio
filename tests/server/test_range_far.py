@@ -25,6 +25,7 @@ from server import range_far as rfar  # noqa: E402
 from server import range_flight as rf  # noqa: E402
 from server import range_progress as rp  # noqa: E402
 from server import range_world as RW  # noqa: E402
+from server import soft_core  # noqa: E402
 
 GEAR2 = {"helmet": 2, "kneepads": 2, "chestpad": 2}
 
@@ -457,3 +458,54 @@ def test_the_gust_dies_and_the_extension_tells_the_page() -> None:
     far.flight_s = 400.0
     far.start_rail(np.array([20.0, 10.0, 0.0]))
     assert far.flight_s == 0.0 and far.gust() == 1.0
+
+
+# ---------------------------------------------------------------------------
+# The compiled soft-body core (server/soft_core.py): the web page's path
+# ---------------------------------------------------------------------------
+
+
+def _native_core() -> soft_core.SoftCore | None:
+    if soft_core.CORE is not None and soft_core.CORE.kind == "native":
+        return soft_core.CORE
+    try:
+        return soft_core._load_native()
+    except (FileNotFoundError, OSError):
+        return None
+
+
+NATIVE = _native_core()
+
+
+@pytest.mark.skipif(NATIVE is None, reason="no native build (python scripts/build_softcore.py --native)")
+def test_the_compiled_core_gives_the_flight_of_the_numpy_path_on_the_far_field() -> None:
+    """The start of a Zip Rail flight with each path: the rail, the wind, the spread and TENSE.
+
+    The web page runs the compiled core. Its gravity and air kernel does not know the Far Field's
+    push (the rail, a catch), so the Far Field keeps the NumPy lines for that step. Before that
+    rule the rail did nothing with the core (107 m in place of 328 m). The limits are those of
+    tests/server/test_soft_core.py: native NumPy rounds a matrix product in another order.
+    """
+    out = []
+    for core in (None, NATIVE):
+        old = soft_core.set_core(core)
+        try:
+            dr = DirectRunner(seed=7, preset=1)
+            _fly(dr, rail=2, pull=0.85, ang=40.0, kit={"cannon": 3, "glide": 2})
+            top = 0.0
+            for k in range(420):
+                if k == 80:
+                    dr.cmd("range_hold", {"on": True})
+                if k == 300:
+                    dr.cmd("range_tense", {"on": True})
+                dr.step(1)
+                top = max(top, float(np.linalg.norm(dr.rw._vcom)))
+            far = dr.rw.far
+            out.append((dr.body.pos.copy(), far.dist(dr.rw._com[0]), top))
+        finally:
+            soft_core.set_core(old)
+    (p0, d0, top0), (p1, d1, top1) = out
+    assert top0 > 60.0 and d0 > 300.0  # the rail took him on
+    assert abs(d1 - d0) < 0.05 and abs(top1 - top0) < 0.01, (d0, d1, top0, top1)
+    gap = np.abs(p0.astype(np.float64) - p1).max(axis=1)
+    assert float(np.median(gap)) < 0.01 and float(gap.max()) < 0.05, (float(np.median(gap)), float(gap.max()))
