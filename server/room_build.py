@@ -47,7 +47,7 @@ from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 import numpy as np
 
-from . import soft_core
+from . import body2_air, soft_core
 from .backend import CommandOutcome
 from .limits import SAFETY_SPEED_MS
 from .protocol import EV_TOOL, EventRecord, plane_party
@@ -1022,7 +1022,9 @@ class PieceSpace:
                 if pc.kind == "pad":
                     new_vn = np.zeros_like(rel_v)  # the kick below throws the whole body
                 else:
-                    rest_k = np.float32(KINDS[pc.kind].get("restitution", restit))
+                    kind_e = KINDS[pc.kind].get("restitution")
+                    # A piece's own bounce meets the gas behind Body 2's skin (server/body2_air.py)
+                    rest_k = np.float32(restit if kind_e is None else body2_air.bounce(kind_e, getattr(body, "b2", None)))
                     new_vn = np.where(rel_v > 0.30, rel_v * rest_k, np.float32(0.0))
                 dv = rel_v + new_vn
                 vel[c_idx, 0] += cnx * dv

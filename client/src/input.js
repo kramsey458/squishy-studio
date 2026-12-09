@@ -137,6 +137,7 @@ export class InputController {
     /** @type {[number, number, number] | null} */
     this._heldPropStartPos = null;
     this._acts = new Set(); // Boop's acts whose key is down now (the room: _actKeyDown)
+    this._airDown = false; // the air key (D) is down: Boop puffs up (server/body2_air.py)
     this._heldPropMaxDrag = 0;
     this._heldPropIdSeen = -1;
     this._slingshot = null;
@@ -2927,6 +2928,13 @@ export class InputController {
         this._updateLocalCursor();
       } else if (this._actKeyDown(ev)) {
         ev.preventDefault(); // an act of his body, while the Hand holds him (below)
+      } else if (ev.code === "KeyD" && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+        // The air key: hold to puff Boop up, release to blow the air out (server/body2_air.py)
+        ev.preventDefault();
+        if (!this._airDown) {
+          this._airDown = true;
+          this.connection.sendCommand({ cmd: "air_puff", on: true });
+        }
       } else if (ev.key === "r" || ev.key === "R") {
         if (this.onShortcut) this.onShortcut("reset");
       } else if (ev.key === "m" || ev.key === "M") {
@@ -2990,6 +2998,7 @@ export class InputController {
       }
       const act = ACT_KEYS[ev.code];
       if (act && this._acts.delete(act)) this.connection.sendCommand({ cmd: "range_act", act, on: false });
+      if (ev.code === "KeyD") this._airOff();
     });
   }
 
@@ -3009,10 +3018,18 @@ export class InputController {
     return true;
   }
 
-  /** Each act key up (the window lost the keys). */
+  /** Each act key up (the window lost the keys). The air key too. */
   _actsOff() {
     for (const act of this._acts) this.connection.sendCommand({ cmd: "range_act", act, on: false });
     this._acts.clear();
+    this._airOff();
+  }
+
+  /** The air key up: Boop blows the air out. */
+  _airOff() {
+    if (!this._airDown) return;
+    this._airDown = false;
+    this.connection.sendCommand({ cmd: "air_puff", on: false });
   }
 
   _getActiveClientPoint() {
