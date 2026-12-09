@@ -40,6 +40,10 @@ VOL_SOFT = 0.20
 SKIN_SOFT_STRETCH = 1.2
 SKIN_SOFT_COMPRESS = 0.30
 SKIN_PASSES = 2
+# The substep that the compliances above are set for (the room: 5 substeps of a 60 Hz tick). A
+# shorter substep (the Range splits a fast tick) scales each compliance by (DT_NOM / dt)^2, as in
+# XPBD, so the skin and the breath have the same stiffness in time at each split.
+DT_NOM = 1.0 / 300.0
 # The skin's rest length follows the air above 1 with this power (a balloon's skin is taut).
 SKIN_AIR_POW = 0.22
 # The largest move of a skin vertex by the breath in one substep (m): no jump on a bad frame.
@@ -104,6 +108,9 @@ class Body2State:
 
     air: float = 1.0
     air_goal: float = 1.0
+    air_rate: float = AIR_RATE  # the rate of the air to its goal (1/s): the air key sets it (server/body2_air.py)
+    firm: float = 1.0  # air^2 times the tension of his muscles: 1 is the material's own bounce (body2_air.py)
+    gas_j: float = 0.0  # the energy of the squeezed gas behind his skin now (J): the pop's store reads it
     vol_ratio: float = 1.0  # the volume inside the skin over the rest volume (after the last pass)
     pressure: float = 0.0  # the breath's push, as a ratio of the rest volume per second squared
     waves: list[list[Any]] = field(default_factory=list)  # [origin (3,), age s, kick m/s]
@@ -353,7 +360,7 @@ def hit(st: Body2State, point: np.ndarray, dv: float) -> None:
 def advance(st: Body2State, dt: float) -> None:
     """Once per substep: the air goes to its goal, the waves age."""
     if st.air != st.air_goal:
-        k = 1.0 - math.exp(-AIR_RATE * dt)
+        k = 1.0 - math.exp(-st.air_rate * dt)
         st.air += (st.air_goal - st.air) * k
         if abs(st.air - st.air_goal) < 1e-4:
             st.air = st.air_goal
@@ -377,6 +384,8 @@ def project(a2: Body2Asset, st: Body2State, pos: np.ndarray, vel: np.ndarray, dt
     inv_dt = np.float32(1.0 / dt)
     o = np.ascontiguousarray(origin, dtype=np.float32)
     w_skin = a2.winv if held is None else a2.winv * held
+    # XPBD: a compliance per substep goes with 1 / dt^2 (1 at DT_NOM: the room's numbers)
+    soft_k = (DT_NOM / dt) ** 2 if dt < DT_NOM * 0.999 else 1.0
 
     # 1. Breath (the skin that a contact holds does not move: the free skin bulges)
     winv = w_skin if st.free is None else w_skin * st.free
@@ -386,24 +395,30 @@ def project(a2: Body2Asset, st: Body2State, pos: np.ndarray, vel: np.ndarray, dt
     if closed and float(den) > 0.0:
         target = np.float32(a2.v6_rest * st.air * st.plastic_vol)
         c = v6 - target
-        lam = -c / (den + np.float32(VOL_SOFT * a2.den_rest))
+        lam = -c / (den + np.float32(VOL_SOFT * soft_k * a2.den_rest))
         step = g * (winv * lam)[:, None]
         m2 = float(np.max((step[:, 0] * step[:, 0] + step[:, 1] * step[:, 1]) + step[:, 2] * step[:, 2]))
-        if m2 > BREATH_MAX_STEP_M * BREATH_MAX_STEP_M:
-            step *= np.float32(BREATH_MAX_STEP_M / math.sqrt(m2))
+        max_step = BREATH_MAX_STEP_M * min(1.0, dt / DT_NOM)
+        if m2 > max_step * max_step:
+            step *= np.float32(max_step / math.sqrt(m2))
         pos[sid] = p0 + step
         breath = step
         st.pressure = float(lam) * a2.den_rest / (a2.v6_rest * dt * dt)
+        # The gas spring: the compliance alpha = VOL_SOFT * den_rest * DT_NOM^2 holds C^2 / (2 alpha) (J).
+        # Only a squeeze (C < 0) stores energy for the pop.
+        cf = float(c)
+        st.gas_j = cf * cf / (2.0 * VOL_SOFT * a2.den_rest * DT_NOM * DT_NOM) if (cf < 0.0 and VOL_SOFT > 0.0) else 0.0
     else:
         st.pressure = 0.0
+        st.gas_j = 0.0
 
     # 2. Skin
     rs = float(st.air ** SKIN_AIR_POW) if st.air > 1.0 else 1.0
     if st.rest_len is None or abs(rs - st.rest_scale) > 1e-4:
         st.rest_scale = rs
         st.rest_len = (a2.rest_len * np.float32(rs)).astype(np.float32)
-    at_s = np.float32(SKIN_SOFT_STRETCH * a2.at_unit)
-    at_c = np.float32(SKIN_SOFT_COMPRESS * a2.at_unit)
+    at_s = np.float32(SKIN_SOFT_STRETCH * soft_k * a2.at_unit)
+    at_c = np.float32(SKIN_SOFT_COMPRESS * soft_k * a2.at_unit)
     for _ in range(SKIN_PASSES):
         edge_pass(a2, pos, st.rest_len, edge_alive, at_s, at_c, w_skin)
 

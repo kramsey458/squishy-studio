@@ -63,6 +63,7 @@ from .prop_throw import (
     prop_scale_for_room,
 )
 from . import body2 as body2_mod
+from . import body2_air
 from . import soft_core
 from .range_far import pack_far_ext
 from .range_hit import pack_range_slabs_ext
@@ -1108,8 +1109,10 @@ class ToyBackend(PhysicsBackend):
         self._body2_on = bool(body2)
         self._air = 1.0
         self._b2_asset: body2_mod.Body2Asset | None = None
+        # The air key of the player's Boop (server/body2_air.py: hold to puff up, release to blow out)
+        self._air_play = body2_air.AirPlay()
         # Body 2 in the Range: for measures only. The Range's numbers are fitted to Body 1.
-        self._b2_range = False
+        self._b2_range = False  # Body 2 in the Range: measure only (docs/worklog/opus-body-2.md)
         self._sticky_surfaces: list[int] = []
 
         # Simulation state
@@ -1329,6 +1332,7 @@ class ToyBackend(PhysicsBackend):
             self._reflexes_on = self._default_reflexes
             self._body2_on = self._default_body2
             self._air = 1.0
+        self._air_play = body2_air.AirPlay()
         had_multi = len(self._bodies) > 1
         self._bodies = [self._make_body(0, 0.0, self._preset)]
         self._props.clear()
@@ -2901,6 +2905,10 @@ class ToyBackend(PhysicsBackend):
                     body2_mod.set_air(b.b2, air)
             self._scene_dirty = True
             return CommandOutcome(ok=True, scene_changed=True)
+
+        if cmd == "air_puff":  # the air key (server/body2_air.py): True while it is down
+            body2_air.press(self._air_play, bool(args.get("on", False)))
+            return CommandOutcome(ok=True)
 
         if cmd == "set_reflexes":
             self._reflexes_on = bool(args.get("on", True))
@@ -5006,6 +5014,8 @@ class ToyBackend(PhysicsBackend):
         is_nom_dt = abs(dt_ratio - 1.0) < 1e-4
         soft_p = soft_party(body.body_id, body.piece_id)
         b2 = self._b2_state(body, asset)
+        if b2 is not None and body.body_id == 0:  # the air key (server/body2_air.py)
+            body2_air.step(self._air_play, b2, dt, self._air)
 
         # 1. External accelerations (gravity + emitters with true non-contact impulse reporting)
         near_rest_watch = body.core_speed < 0.05 or body.rest_sleep_s > 0.0
@@ -5028,6 +5038,8 @@ class ToyBackend(PhysicsBackend):
             vel += grav[None, :] * dt
             v_pre_ext = vel.copy() if (near_rest_watch and not ext_force_active) else None
             self._range.apply_air(body, vel, dt)  # the air of the Range (server/range_world.py)
+        if b2 is not None and b2.air > 1.0:  # a puffed Boop is light and slow (server/body2_air.py)
+            body2_air.lift(b2, vel, grav, asset.vert_mass, float(body.mass), dt)
 
         if self._fan_boost > 0.0:
             self._fan_boost = max(0.0, self._fan_boost - 2.8 * dt)
@@ -5360,6 +5372,8 @@ class ToyBackend(PhysicsBackend):
         if act is not None:
             reflex_stiff_mul *= act[0]  # the stiffness of his whole body
             gamma *= act[1]  # the damping of his ring
+        if b2 is not None:  # Body 2: air^2 times his tension sets his bounce (server/body2_air.py)
+            body2_air.firmness(b2, act[0] if act is not None else 1.0)
 
         # ONE single fused BLAS SGEMM computes part clusters + global cluster blend simultaneously!
         # Far from the origin (Range > 64 m), shift x by x_shift before the SGEMM so float32
@@ -5702,12 +5716,17 @@ class ToyBackend(PhysicsBackend):
                 err2_cached = err2_core
             else:
                 err2_cached = err[:, 0] * err[:, 0] + err[:, 1] * err[:, 1] + err[:, 2] * err[:, 2]
+        # Body 2: the clusters pull each vertex with its own stiffness (DEPTH_K), so the energy that
+        # the springs hold is 0.5 * omega0^2 * m * k_v * |err|^2 (Body 1: k_v = 1).
+        err2_strain = err2_cached
+        if b2 is not None and err2_cached is not None and self._b2_asset is not None and self._b2_asset.stiff is not None:
+            err2_strain = err2_cached * self._b2_asset.stiff
         if compute_strain:
             # Elastic potential energy of the clustered solver (J) once per tick (board issue 19)
-            assert err2_cached is not None
-            body.strain_energy = float(0.5 * (omega0 * omega0) * float(np.dot(asset.vert_mass, err2_cached)))
+            assert err2_strain is not None
+            body.strain_energy = float(0.5 * (omega0 * omega0) * float(np.dot(asset.vert_mass, err2_strain)))
         if self._range.on:  # the crush of each part (server/range_world.py, "The measures of the body")
-            self._range.strain_sample(body, err, omega0, err2=err2_cached)
+            self._range.strain_sample(body, err, omega0, err2=err2_strain)
         if core is not None and (hurt is not None or not has_vattr_mod):
             # The compiled core: the same elastic push as the NumPy lines below (server/soft_core.py)
             k_base = float(omega0 * omega0 * force_scale * reflex_stiff_mul)
@@ -5927,6 +5946,9 @@ class ToyBackend(PhysicsBackend):
             assert self._b2_asset is not None
             body2_mod.contacts_begin(b2, vel, self._b2_asset)
 
+        if b2 is not None:  # the gas behind his skin: a bounce or a splat, and a flat Boop slides (body2_air.py)
+            params = body2_air.contact_params(params, b2)
+
         # 7. Room 6-plane contacts (COM proximity cull avoids scanning all 3004 verts on distant walls!)
         contact_pairs = 0
         touching_support = False
@@ -6015,17 +6037,20 @@ class ToyBackend(PhysicsBackend):
                         normal[axis] = sign
                         # Impulse-weighted mean closing speed of the touching patch (board issue 19)
                         v_close_touching = float(np.sum(imp_per_v * s_rv) / total_imp)
+                        rep_imp = total_imp
+                        if b2 is not None and body.body_id == 0 and body2_air.slumping(self._air_play, body.core_speed):
+                            rep_imp = total_imp * body2_air.SLUMP_REPORT  # his own blow-out: a flop, not a slam
                         self._add_impact(
                             impact_acc,
                             soft_p,
                             plane_party(plane_id),
                             body.body_id,
-                            total_imp,
+                            rep_imp,
                             w_pos,
                             normal,
                             v_close_touching,
                             False,
-                            peak_force=total_imp / dt,
+                            peak_force=rep_imp / dt,
                         )
 
             is_sticky = plane_id in self._sticky_surfaces
@@ -6259,7 +6284,7 @@ class ToyBackend(PhysicsBackend):
             c_n = normals[closing]
             c_vn = -vn[closing]
             brace_l = body.mood.brace_level if (self._reflexes_on and body.mood.stun_timer <= 0.0) else 0.0
-            e_base = 0.5 * (ps.restitution + _PRESET_PARAMS[body.preset]["restitution"])
+            e_base = body2_air.bounce(0.5 * (ps.restitution + _PRESET_PARAMS[body.preset]["restitution"]), body.b2)
             e = min(0.88, e_base + 0.05 * brace_l)
             m_v = asset.vert_mass[c_idx]
             m_v_sum = max(1e-6, float(m_v.sum()))
