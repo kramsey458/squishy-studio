@@ -1248,6 +1248,15 @@ From the play-through of 2026-12-08:
 - The Viaduct is not cleared: one flight only. The Open Field has one flight.
 - The buy of the two body toys (Balloons, Rocket) and of a second toy of a kind is not played.
 - The sound is not judged: the session has no ears. No sound code changed.
+- `tests/e2e/perf_check.py` on this branch: the first run failed, the second run passed. In the
+  first run, jobs of a different project used about 46 % of the CPU. The sim of the stage 1 flight
+  ran at 0.575 of real time in its slowest second, and Boop held still in 13.9 % of the frames.
+  The frame times were good. The base `311dabf` passed minutes later (0.911). The second run on
+  this branch, with about 22 % CPU load, passed (0.843, stall 8.1 %, the Range's open with a
+  longest frame of 400 ms against 255 ms on the base). One run each: the difference between this
+  branch and the base is not proved to be only the PC load.
+- Node tests: 349 of 350 pass. The one failure needs `.venv` in the worktree. Server tests: 360
+  pass and 2 fail (`test_recovery.py`, `test_soak.py`). The same two fail on the base on this PC.
 
 - **No person judged the replay's frame in motion.** The pictures are stills.
 - **The cracks on the stage 5 shutter and on the stage 6 timber and bricks are from a test
