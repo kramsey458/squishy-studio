@@ -41,6 +41,13 @@ SIGNATURES: dict[str, str] = {
     "rows_mean": "ppup",
     "collapse": "pppupu",
     "part_energy": "pppupu",
+    "cluster_rot": "ppppuu->d",
+    "plastic": "pppuuufffppfufpup->d",
+    "cluster_m": "pppuufffffppp",
+    "bones": "ppppppufffppppp",
+    "spin_sums": "ppupfppp",
+    "limb_pre": "pupp->d",
+    "limb_post": "ppu" + "p" * 14 + "dpp->u",
 }
 
 
@@ -217,6 +224,93 @@ class SoftCore:
         p32 = self.u32(part)
         self._f["part_energy"](self.ptr(err2), self.ptr(p32), self.ptr(m64), len(p32), self.addr(out), int(n_parts))
         return out
+
+    # -- the cluster stage (11 clusters, 9 bones) ---------------------------------------------
+
+    def cluster_rot(self, u: np.ndarray, s: np.ndarray, vt: np.ndarray, n_p: int) -> tuple[np.ndarray, float]:
+        """``R = U @ Vt`` with the sign fix of U, S and R where ``det(R) < 0`` (U and S in place),
+        and ``S[:n_p, 2].min()`` after the fix."""
+        r = np.empty_like(u)
+        s_min = float(self._f["cluster_rot"](self.addr(u), self.addr(s), self.addr(vt), self.addr(r), int(u.shape[0]), int(n_p)))
+        return r, s_min
+
+    def plastic(
+        self, s: np.ndarray, vt: np.ndarray, pf: np.ndarray, n_p: int, flow: bool, p_yield: float,
+        s_min_p: float, flow_k: float, adj: np.ndarray, cm: np.ndarray, total_mass: float,
+        recover: bool, rec_alpha: float, eye: np.ndarray, creep: bool,
+    ) -> float:
+        """The plastic flow and recovery of ``pf`` in place; ``max(abs(pf - eye))`` when ``creep``."""
+        _t, p_t = self.buf(9 * int(n_p))
+        return float(self._f["plastic"](
+            self.addr(s), self.addr(vt), self.addr(pf), int(n_p), int(pf.shape[0]), 1 if flow else 0,
+            float(p_yield), float(s_min_p), float(flow_k), self.ptr(adj), self.ptr(cm), float(total_mass),
+            1 if recover else 0, float(rec_alpha), self.ptr(eye), 1 if creep else 0, p_t,
+        ))
+
+    def cluster_m(
+        self, u: np.ndarray, s: np.ndarray, vt: np.ndarray, mode: int, nu_hi: float, nu_lo: float,
+        spd_fade: float, eng_w: float, p_blend: float, pf: np.ndarray | None, eye: np.ndarray | None,
+    ) -> np.ndarray:
+        """The shape target M of each cluster (a new array)."""
+        m = np.empty_like(u)
+        self._f["cluster_m"](
+            self.addr(u), self.addr(s), self.addr(vt), int(u.shape[0]), int(mode), float(nu_hi), float(nu_lo),
+            float(spd_fade), float(eng_w), float(p_blend), 0 if pf is None else self.addr(pf),
+            0 if eye is None else self.ptr(eye), self.addr(m),
+        )
+        return m
+
+    def bones(
+        self, centers: np.ndarray, r: np.ndarray, asset: Any, l_scale: float, jl: float, ja: float,
+        len_mul: np.ndarray | None, ang_mul: np.ndarray | None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """``v_cur``, ``l_cur`` and ``corr`` of the bone links (new arrays)."""
+        n_b = len(asset.bone_p)
+        v_cur = np.empty((n_b, 3), dtype=np.float32)
+        l_cur = np.empty(n_b, dtype=np.float32)
+        corr = np.empty((n_b, 3), dtype=np.float32)
+        self._f["bones"](
+            self.addr(centers), self.addr(r), self.ptr(self.u32(asset.bone_p)), self.ptr(self.u32(asset.bone_c)),
+            self.ptr(asset.bone_l_rest), self.ptr(asset.bone_d_rest), n_b, float(l_scale), float(jl), float(ja),
+            0 if len_mul is None else self.addr(len_mul), 0 if ang_mul is None else self.addr(ang_mul),
+            self.addr(v_cur), self.addr(l_cur), self.addr(corr),
+        )
+        return v_cur, l_cur, corr
+
+    def spin_sums(
+        self, centers: np.ndarray, prev: np.ndarray, n_p: int, v_g: np.ndarray, inv_dt: float,
+        cm: np.ndarray, radii: np.ndarray,
+    ) -> list[float]:
+        """The five dot products of the ring-time damping's spin (see the kernel)."""
+        out, p_out = self.buf(8)
+        self._f["spin_sums"](
+            self.addr(centers), self.addr(prev), int(n_p), self.addr(v_g), float(inv_dt),
+            self.ptr(cm), self.ptr(radii), p_out,
+        )
+        return out[:5].tolist()
+
+
+    # -- a torn limb (range_hurt DetachedLimb) --------------------------------------------------
+
+    def limb_pre(self, vel: np.ndarray, g: np.ndarray, wm_t: np.ndarray) -> float:
+        """``vel += g``; the norm of ``wm_t[2] @ vel``."""
+        return float(self._f["limb_pre"](self.ptr(vel), int(vel.shape[0]), self.addr(g), self.row(wm_t, 2)))
+
+    def limb_post(
+        self, pos: np.ndarray, vel: np.ndarray, u: np.ndarray, s: np.ndarray, vt: np.ndarray, r: np.ndarray,
+        centers: np.ndarray, prev: np.ndarray, pf: np.ndarray, la: Any, p: np.ndarray,
+    ) -> tuple[bool, list[float]]:
+        """The limb's step after the SVD up to the pieces (see the kernel): the support, and the x
+        and y bounds of the positions."""
+        out, p_out = self.buf(4)
+        sup = self._f["limb_post"](
+            self.ptr(pos), self.ptr(vel), int(pos.shape[0]), self.addr(u), self.addr(s), self.addr(vt),
+            self.addr(r), self.addr(centers), self.addr(prev), self.addr(pf), self.ptr(la.W_part),
+            self.ptr(la.Wq_part_flat), self.ptr(la.q_global), self.row(la.Wm_norm_T, 2), self.ptr(la.cluster_mass),
+            self.ptr(la.cluster_rest_radii), self.ptr(la.bone_d_rest), float(la.bone_l_rest), self.addr(p), p_out,
+        )
+        return bool(sup), out[:4].tolist()
+
 
 def _native_lib_path() -> Path:
     root = Path(__file__).resolve().parent.parent / "softcore" / "target" / "release"

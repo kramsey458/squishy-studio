@@ -158,6 +158,14 @@ def _seq_mm(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return out
 
 
+def _limb_asset(asset: Any) -> Any:
+    """The LimbAsset of one limb (range_hurt), as a torn limb uses it."""
+    from server import range_hurt as rh
+
+    limbs = rh.get_hurt_asset(asset).limbs
+    return limbs[sorted(limbs)[0]]
+
+
 def _cases() -> list[_Case]:
     """Each kernel on Boop's own operators and on states like those of a hard crash."""
     backend = make_core(seed=7).backend
@@ -308,6 +316,259 @@ def _cases() -> list[_Case]:
     c.expect(o, np.bincount(part, weights=m64 * err2.astype(np.float64), minlength=7))
     cases.append(c)
 
+    # The cluster stage: rotations (one cluster mirrored), plastic memory, shape targets, bones, spin.
+    def bmm(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+        return np.stack([_seq_mm(a[i], b[i]) for i in range(a.shape[0])]).astype(F32)
+
+    def det(a: np.ndarray) -> np.ndarray:
+        return (
+            a[:, 0, 0] * (a[:, 1, 1] * a[:, 2, 2] - a[:, 1, 2] * a[:, 2, 1])
+            - a[:, 0, 1] * (a[:, 1, 0] * a[:, 2, 2] - a[:, 1, 2] * a[:, 2, 0])
+            + a[:, 0, 2] * (a[:, 1, 0] * a[:, 2, 1] - a[:, 1, 1] * a[:, 2, 0])
+        )
+
+    n_c, n_p = int(asset.eye_parts.shape[0]), int(asset.n_part_clusters)
+    f_all = (np.eye(3, dtype=F32)[None] + rng.normal(0, 0.35, (n_c, 3, 3))).astype(F32)
+    f_all[3] = f_all[3] @ np.diag([1.0, 1.0, -1.0]).astype(F32)
+    f_all[5] *= F32(0.4)
+    u0, s0, vt0 = np.linalg.svd(f_all)
+    c = _Case("cluster_rot")
+    pu, ps, pr = c.put(u0), c.put(s0), c.zeros((n_c, 3, 3))
+    c.call("cluster_rot", pu, ps, c.put(vt0), pr, n_c, n_p)
+    u1, s1 = u0.copy(), s0.copy()
+    r1 = bmm(u1, vt0)
+    neg = det(r1) < 0.0
+    assert neg.any()
+    u1[neg, :, 2] *= -1.0
+    s1[neg, 2] *= -1.0
+    r1[neg] = bmm(u1[neg], vt0[neg])
+    c.expect(pu, u1)
+    c.expect(ps, s1)
+    c.expect(pr, r1)
+    c.returns.append(float(s1[:n_p, 2].min()))
+    cases.append(c)
+
+    for flow, recover, creep in ((True, True, True), (False, True, False)):
+        c = _Case(f"plastic flow={flow}")
+        pf = (asset.eye_parts + rng.normal(0, 0.05, (n_c, 3, 3))).astype(F32)
+        p_yield, s_min_p, flow_k, alpha = F32(0.45), F32(0.75), F32(0.9), F32(0.003)
+        tm = F32(5.762575626373291)
+        ppf = c.put(pf)
+        c.call("plastic", c.put(s1), c.put(vt0), ppf, n_p, n_c, int(flow), p_yield, s_min_p, flow_k,
+               c.put(asset.cluster_adj), c.put(asset.cluster_mass), tm, int(recover), alpha, c.put(asset.eye_parts),
+               int(creep), c.zeros(9 * n_p))
+        ref = pf.copy()
+        if flow:
+            excess = np.maximum(F32(0.0), p_yield - s1[:n_p, 2])
+            v_p = vt0[:n_p].transpose(0, 2, 1)
+            s_pl = np.clip(s1[:n_p], s_min_p, F32(1.02))
+            s_sym = bmm(v_p * s_pl[:, None, :], vt0[:n_p])
+            fw = np.minimum(F32(0.18), excess * flow_k)
+            ref[:n_p] += (s_sym - ref[:n_p]) * fw[:, None, None]
+            adj_f = _seq_mm(asset.cluster_adj, ref[:n_p].reshape(n_p, 9)).reshape(n_p, 3, 3)
+            ref[:n_p] = F32(0.88) * ref[:n_p] + F32(0.12) * adj_f
+            w_m = asset.cluster_mass / tm
+            ref[n_p] = _seq_mm(w_m[None, :], ref[:n_p].reshape(n_p, 9)).reshape(3, 3)
+        if recover:
+            ref += (asset.eye_parts - ref) * alpha
+        c.expect(ppf, ref)
+        c.returns.append(float(np.max(np.abs(ref - asset.eye_parts))) if creep else -1.0)
+        cases.append(c)
+
+    for mode in (0, 1):
+        c = _Case(f"cluster_m mode={mode}")
+        pf = (asset.eye_parts + rng.normal(0, 0.05, (n_c, 3, 3))).astype(F32)
+        nu_hi, nu_lo, spd, eng, pbl = F32(1.35), F32(1.1), F32(0.7), F32(0.4), F32(0.92)
+        pm = c.zeros((n_c, 3, 3))
+        c.call("cluster_m", c.put(u1), c.put(s1), c.put(vt0), n_c, mode, nu_hi, nu_lo, spd, eng, pbl,
+               c.put(pf) if mode else None, c.put(asset.eye_parts) if mode else None, pm)
+        sc = np.clip(s1, F32(0.55), F32(1.70))
+        j = np.clip(sc[:, 0] * sc[:, 1] * sc[:, 2], F32(0.45), F32(2.05))
+        if mode:
+            fade = np.clip((j - F32(0.55)) / F32(0.25), F32(0.0), F32(1.0)) * spd * eng
+            pb = pbl * fade
+            fp = (F32(1.0) - pb)[:, None, None] * asset.eye_parts + pb[:, None, None] * pf
+            jp = np.clip(det(fp), F32(0.55), F32(1.05))
+            vol = nu_hi * (F32(1.0) - j / jp)
+        else:
+            vol = np.where(j > F32(0.72), nu_hi, nu_lo) * (F32(1.0) - j)
+        st = np.clip(F32(1.0) + vol[:, None] / sc, F32(0.72), F32(1.36))
+        m_ref = bmm(u1 * st[:, None, :], vt0)
+        if mode:
+            m_ref = bmm(m_ref, fp)
+        c.expect(pm, m_ref)
+        cases.append(c)
+
+    cen = (asset.cluster_rest_centers[[*range(n_p), 0]] + rng.normal(0, 0.03, (n_c, 3))).astype(F32)
+    bp, bc = asset.bone_p.astype(np.uint32), asset.bone_c.astype(np.uint32)
+    n_b = len(bp)
+    for hurt in (False, True):
+        c = _Case(f"bones hurt={hurt}")
+        lm = rng.uniform(0.0, 1.0, n_b).astype(F32)
+        am = rng.uniform(0.0, 1.0, n_b).astype(F32)
+        l_scale, jl, ja = (F32(1.0), F32(0.76), F32(0.28)) if hurt else (F32(0.94), F32(0.76), F32(0.21))
+        pv, pl, pc = c.zeros((n_b, 3)), c.zeros(n_b), c.zeros((n_b, 3))
+        c.call("bones", c.put(cen), c.put(r1), c.put(bp), c.put(bc), c.put(asset.bone_l_rest), c.put(asset.bone_d_rest),
+               n_b, l_scale, jl, ja, c.put(lm) if hurt else None, c.put(am) if hurt else None, pv, pl, pc)
+        v_cur = cen[bc] - cen[bp]
+        l_cur = np.maximum(F32(1e-4), np.sqrt(v_cur[:, 0] * v_cur[:, 0] + v_cur[:, 1] * v_cur[:, 1] + v_cur[:, 2] * v_cur[:, 2]))
+        r_mid = F32(0.5) * (r1[bp] + r1[bc])
+        d_ang = bmm(r_mid, asset.bone_d_rest[:, :, None])[:, :, 0] - v_cur
+        if hurt:
+            d_len = v_cur * (asset.bone_l_rest / l_cur - F32(1.0))[:, None]
+            corr = d_len * (jl * lm)[:, None] + d_ang * (ja * am)[:, None]
+        else:
+            d_len = v_cur * ((asset.bone_l_rest * l_scale) / l_cur - F32(1.0))[:, None]
+            corr = d_len * jl + d_ang * ja
+        c.expect(pv, v_cur)
+        c.expect(pl, l_cur)
+        c.expect(pc, corr)
+        cases.append(c)
+
+    c = _Case("spin_sums")
+    prev = (cen[:n_p] + rng.normal(0, 0.01, (n_p, 3))).astype(F32)
+    v_g = rng.normal(0, 3.0, 3).astype(F32)
+    inv_dt = F32(300.0)
+    po = c.zeros(5)
+    c.call("spin_sums", c.put(cen), c.put(prev), n_p, c.put(v_g), inv_dt, c.put(asset.cluster_mass),
+           c.put(asset.cluster_rest_radii), po)
+    rc = cen[:n_p] - cen[n_p][None, :]
+    vc = (cen[:n_p] - prev) * inv_dt - v_g[None, :]
+    cm = asset.cluster_mass
+
+    def dot(x: np.ndarray) -> F32:
+        return _seq_mm(cm[None, :], x[:, None])[0, 0]
+
+    c.expect(po, np.array([
+        dot(rc[:, 1] * vc[:, 2] - rc[:, 2] * vc[:, 1]), dot(rc[:, 2] * vc[:, 0] - rc[:, 0] * vc[:, 2]),
+        dot(rc[:, 0] * vc[:, 1] - rc[:, 1] * vc[:, 0]), dot(rc[:, 0] * rc[:, 0] + rc[:, 1] * rc[:, 1] + rc[:, 2] * rc[:, 2]),
+        dot(asset.cluster_rest_radii * asset.cluster_rest_radii),
+    ], dtype=F32))
+    cases.append(c)
+
+    # A torn limb's step (range_hurt DetachedLimb._advance_numpy, with each sum in order).
+    la = _limb_asset(asset)
+    nl = int(la.rest_pos.shape[0])
+    for drag_on, plastic, far in ((True, True, 0.0), (False, False, 260.0)):
+        c = _Case(f"limb drag={drag_on} plastic={plastic}")
+        lpos = (la.rest_pos + rng.normal(0, 0.012, (nl, 3)) + np.array([far, 0.02, 0.0])).astype(F32)
+        lpos[: nl // 6, 1] = -0.01  # some vertices under the floor
+        lvel = rng.normal(0, 4.0, (nl, 3)).astype(F32)
+        lvel[: nl // 9] *= F32(25.0)  # some over the speed cap
+        g = (np.array([0.0, -9.81, 0.0], F32) * F32(1.0 / 300.0)).astype(F32)
+        pv0, pp0 = c.put(lvel), c.put(lpos)
+        c.call("limb_pre", pv0, nl, c.put(g), c.put(la.Wm_norm_T[2]))
+        v1 = lvel + g[None, :]
+        vc = _seq_mm(la.Wm_norm_T[2][None, :], v1)[0]
+        c.returns.append(float(np.sqrt(_seq_mm(vc[None, :], vc[:, None])[0, 0])))
+        x_ref = lpos[0].copy()
+        pos_rel = lpos - x_ref[None, :]
+        centers = (_seq_mm(la.Wm_norm_T, pos_rel) + x_ref[None, :]).astype(F32)
+        a_all = _seq_mm(pos_rel.T, la.WQ_flat).reshape(3, 3, 3).transpose(1, 0, 2)
+        f_l = bmm(np.ascontiguousarray(a_all), la.A_qq_inv)
+        if plastic:
+            f_l[0] = f_l[0] * F32(0.7)
+        u_l, s_l, vt_l = np.linalg.svd(f_l)
+        r_l = bmm(u_l, vt_l)
+        prev = (centers[:2] + rng.normal(0, 0.004, (2, 3))).astype(F32)
+        pf = (la.eye_clusters + rng.normal(0, 0.02, (3, 3, 3))).astype(F32)
+        dt = 1.0 / 300.0
+        drag_keep = F32(0.995) if drag_on else F32(1.0)
+        lp = np.array([drag_keep, 1.0 if drag_on else 0.0, F32(2.5 * dt * 24.0), 1.0 if plastic else 0.0, 1.2, 0.8, 0.3,
+                       la.bone_wp, la.bone_wc, F32(2500.0 * dt), 1.0 / dt, 0.99, 0.01, 60.0, 3600.0, dt, 0.8, 0.3,
+                       0.0, np.percentile(lpos[:, 0], 15), np.percentile(lpos[:, 2], 10),
+                       np.percentile(lpos[:, 2], 90)], dtype=F32)  # floor y, wall x, lane z0 and z1 (some hits)
+        po, ppf = c.zeros(4), c.put(pf)
+        c.call("limb_post", pp0, pv0, nl, c.put(u_l), c.put(s_l), c.put(vt_l), c.put(r_l), c.put(centers), c.put(prev),
+               ppf, c.put(la.W_part), c.put(la.Wq_part_flat), c.put(la.q_global), c.put(la.Wm_norm_T[2]),
+               c.put(la.cluster_mass), c.put(la.cluster_rest_radii), c.put(la.bone_d_rest), la.bone_l_rest, c.put(lp), po)
+        v, pos_l, pf_r = v1.copy(), lpos.copy(), pf.copy()
+        if drag_on:
+            v *= drag_keep
+        if plastic and float(s_l[:2, 2].min()) < 0.88:
+            excess = np.maximum(F32(0.0), F32(0.88) - s_l[:2, 2])
+            s_pl = np.clip(s_l[:2], F32(0.68), F32(1.04))
+            s_sym = bmm(vt_l[:2].transpose(0, 2, 1) * s_pl[:, None, :], vt_l[:2])
+            fw = np.minimum(F32(0.25), excess * lp[2])
+            pf_r[:2] += (s_sym - pf_r[:2]) * fw[:, None, None]
+            pf_r[2] = F32(0.5) * (pf_r[0] + pf_r[1])
+        s_cl = np.clip(s_l, F32(0.55), F32(1.65))
+        j_l = np.clip(s_cl[:, 0] * s_cl[:, 1] * s_cl[:, 2], F32(0.45), F32(2.0))
+        s_t = np.clip(F32(1.0) + (lp[4] * (F32(1.0) - j_l))[:, None] / s_cl, F32(0.74), F32(1.34))
+        m_l = bmm(u_l * s_t[:, None, :], vt_l)
+        if plastic:
+            m_l = bmm(m_l, pf_r)
+        v_cur = centers[1] - centers[0]
+        l_cur = max(1e-4, float(np.sqrt(_seq_mm(v_cur[None, :], v_cur[:, None])[0, 0])))
+        d_len = v_cur * F32(la.bone_l_rest / l_cur - 1.0)
+        d_ang = _seq_mm(F32(0.5) * (r_l[0] + r_l[1]), la.bone_d_rest[:, None])[:, 0] - v_cur
+        corr = d_len * lp[5] + d_ang * lp[6]
+        c_rel = np.stack([(centers[0] - corr * lp[7]) - x_ref, (centers[1] + corr * lp[8]) - x_ref]).astype(F32)
+        cg_rel = centers[2] - x_ref
+        goal_part = _seq_mm(la.W_part, c_rel) + _seq_mm(la.Wq_part_flat, m_l[:2].transpose(0, 2, 1).reshape(6, 3))
+        goal_glob = cg_rel[None, :] + _seq_mm(la.q_global, m_l[2].T)
+        err = (F32(0.72) * goal_part + F32(0.28) * goal_glob) - pos_rel
+        v += err * lp[9]
+        v_g = _seq_mm(la.Wm_norm_T[2][None, :], v)[0]
+        rc = centers[:2] - centers[2][None, :]
+        vcr = (centers[:2] - prev) * lp[10] - v_g[None, :]
+        cm2 = la.cluster_mass
+
+        def dot2(x: np.ndarray) -> float:
+            return float(_seq_mm(cm2[None, :], x[:, None])[0, 0])
+
+        lx = dot2(rc[:, 1] * vcr[:, 2] - rc[:, 2] * vcr[:, 1])
+        ly = dot2(rc[:, 2] * vcr[:, 0] - rc[:, 0] * vcr[:, 2])
+        lz = dot2(rc[:, 0] * vcr[:, 1] - rc[:, 1] * vcr[:, 0])
+        i_eff = dot2((rc[:, 0] * rc[:, 0] + rc[:, 1] * rc[:, 1]) + rc[:, 2] * rc[:, 2]) + dot2(la.cluster_rest_radii * la.cluster_rest_radii) * 0.65 + 5e-4
+        ox, oy, oz = lx / i_eff, ly / i_eff, lz / i_eff
+        om2 = ox * ox + oy * oy + oz * oz
+        if om2 > 22.0 * 22.0:
+            sc = 22.0 / math.sqrt(om2)
+            ox, oy, oz = ox * sc, oy * sc, oz * sc
+        v *= lp[11]
+        v += v_g[None, :] * lp[12]
+        if om2 > 0.08:
+            rx, ry, rz = (pos_rel[:, k] - cg_rel[k] for k in range(3))
+            v[:, 0] += lp[12] * (F32(oy) * rz - F32(oz) * ry)
+            v[:, 1] += lp[12] * (F32(oz) * rx - F32(ox) * rz)
+            v[:, 2] += lp[12] * (F32(ox) * ry - F32(oy) * rx)
+        sp2 = (v[:, 0] * v[:, 0] + v[:, 1] * v[:, 1]) + v[:, 2] * v[:, 2]
+        hi = sp2 > lp[14]
+        v[hi] *= (lp[13] / np.sqrt(sp2[hi]))[:, None]
+        pos_l += v * lp[15]
+        tk, rs = lp[16], lp[17]
+        below = pos_l[:, 1] < lp[18]
+        bi = np.flatnonzero(below)
+        pos_l[bi, 1] = lp[18]
+        vn = v[bi, 1]
+        ci = bi[vn < 0.0]
+        rv = -v[ci, 1]
+        v[ci, 1] = np.where(rv > 0.35, rv * rs, F32(0.0))
+        v[bi, 0] *= tk
+        v[bi, 2] *= tk
+        li = np.flatnonzero(pos_l[:, 0] < lp[19])
+        pos_l[li, 0] = lp[19]
+        v[li, 0] = np.maximum(F32(0.0), -v[li, 0] * rs)
+        v[li, 1] *= tk
+        v[li, 2] *= tk
+        zi = np.flatnonzero(pos_l[:, 2] < lp[20])
+        pos_l[zi, 2] = lp[20]
+        v[zi, 2] = np.maximum(F32(0.0), -v[zi, 2] * rs)
+        v[zi, 0] *= tk
+        v[zi, 1] *= tk
+        zi = np.flatnonzero(pos_l[:, 2] > lp[21])
+        pos_l[zi, 2] = lp[21]
+        v[zi, 2] = np.minimum(F32(0.0), -v[zi, 2] * rs)
+        v[zi, 0] *= tk
+        v[zi, 1] *= tk
+        c.expect(pv0, v)
+        c.expect(pp0, pos_l)
+        c.expect(ppf, pf_r)
+        c.expect(po, np.array([pos_l[:, 0].min(), pos_l[:, 0].max(), pos_l[:, 1].min(), pos_l[:, 1].max()], F32))
+        c.returns.append(int(below.any()))
+        cases.append(c)
+
     # step_tail: damping and spin, the speed limit, the internal-force balance (all vertices and
     # the alive ones only), the advance and the velocity copy.
     for spin, wcom_kind, vscale in ((False, None, 1.0), (True, "all", 1.0), (True, "alive", 30.0)):
@@ -419,6 +680,13 @@ def _launch(level: int, kit: dict[str, int], launcher: str, pull: float, angle: 
     return p
 
 
+def _all_positions(p: Player) -> np.ndarray:
+    """Boop's vertices and those of each torn limb."""
+    body = p.core.backend._bodies[0]
+    limbs = [dl.pos for _k, dl in sorted(body.hurt.detached.items())] if body.hurt is not None else []
+    return np.concatenate([body.pos, *limbs])
+
+
 def _ticks(p: Player, n: int, core: soft_core.SoftCore | None) -> None:
     old = soft_core.set_core(core)
     try:
@@ -431,7 +699,8 @@ def _ticks(p: Player, n: int, core: soft_core.SoftCore | None) -> None:
 @needs_native
 def test_old_and_new_step_side_by_side_on_recorded_states() -> None:
     """Stage 5 knock-out at the launch (cannon 3, no gear): the launch, the flight, the crash with
-    torn limbs and the ground after it. From each recorded state, 3 ticks with each path.
+    torn limbs and the ground after it. From each recorded state, 3 ticks with each path. The
+    vertices of Boop and of each torn limb.
 
     Measured: the body agrees to about one float32 step of its position (median 0.002 to 0.03 mm,
     99 % of the vertices within 0.13 mm). Sometimes one vertex on the ground differs by 1 to 6 mm:
@@ -449,7 +718,7 @@ def test_old_and_new_step_side_by_side_on_recorded_states() -> None:
             for k in range(3):
                 _ticks(a, 1, None)
                 _ticks(b, 1, NATIVE)
-                pa, pb = a.core.backend._bodies[0].pos, b.core.backend._bodies[0].pos
+                pa, pb = _all_positions(a), _all_positions(b)
                 d = np.abs(pa.astype(np.float64) - pb).max(axis=1)
                 where = f"tick {t} + {k + 1} ({rw.phase})"
                 assert float(np.median(d)) < 5e-5, f"{where}: median {np.median(d) * 1000:.4f} mm"

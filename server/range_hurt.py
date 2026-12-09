@@ -41,6 +41,7 @@ from typing import Any
 
 import numpy as np
 
+from . import soft_core
 from .protocol import ExtensionSection
 
 # Additive SNAPSHOT ExtensionSection ID for real detached soft-body limb vertex streams.
@@ -635,17 +636,19 @@ class DetachedLimb:
             v = max(v, float(vel[:, 2].max()))
         return min(v, vmax)
 
-    def _step_once(
+    def _advance_numpy(
         self,
+        mp: dict[str, float],
         dt: float,
         grav: np.ndarray,
         room_min: np.ndarray,
         room_max: np.ndarray,
-        pieces_space: Any,
-        objects: dict[int, Any] | None,
-    ) -> None:
+        restit: float,
+        tan_keep: np.float32,
+    ) -> bool:
+        """Steps 1 to 4 of _step_once up to the pieces: gravity and air, the shape matching, the
+        elastic push, the damping, the advance, the floor and the walls. Returns the support."""
         la = self.asset
-        mp = MATERIAL_TEAR_PARAMS.get(self.preset, MATERIAL_TEAR_PARAMS[1])
         pos = self.pos
         vel = self.vel
         prev_centers = self.cluster_centers
@@ -754,10 +757,7 @@ class DetachedLimb:
         # 3. Integrate
         pos += vel * np.float32(dt)
 
-        # 4. World contacts: room floor, left wall, lane Z walls, RangeRig pieces, bouncers
-        restit = float(mp["limb_restit"])
-        fric = float(mp["limb_fric"])
-        tan_keep = np.float32(max(0.15, math.exp(-fric * 18.0 * dt)))
+        # 4. World contacts: room floor, left wall, lane Z walls (the pieces and bouncers: _step_once)
         support = False
 
         # Floor (y >= room_min[1])
@@ -803,13 +803,88 @@ class DetachedLimb:
             vel[zi, 2] = np.minimum(np.float32(0.0), -vel[zi, 2] * np.float32(restit))
             vel[zi, 0] *= tan_keep
             vel[zi, 1] *= tan_keep
+        return support
+
+    def _advance_core(
+        self,
+        core: Any,
+        mp: dict[str, float],
+        dt: float,
+        grav: np.ndarray,
+        room_min: np.ndarray,
+        room_max: np.ndarray,
+        restit: float,
+        tan_keep: np.float32,
+    ) -> tuple[bool, list[float]]:
+        """_advance_numpy in the compiled core (server/soft_core.py limb_pre, shape_sums,
+        cluster_rot, limb_post): the same float32 operations. Also returns the x and y bounds of the
+        positions after the walls (min x, max x, min y, max y)."""
+        la = self.asset
+        pos = self.pos
+        vel = self.vel
+        prev_centers = self.cluster_centers
+        vsp = core.limb_pre(vel, grav * np.float32(dt), la.Wm_norm_T)
+        drag_on = vsp > 0.4
+        drag_keep = np.float32(math.exp(-LIMB_AIR_DRAG_K * vsp * dt)) if drag_on else np.float32(1.0)
+        centers, a_flat = core.shape_sums(pos, 0, True, la.Wm_norm_T, la.WQ_flat)
+        self.cluster_centers = centers[:2].copy()
+        F_all = a_flat.reshape(3, 3, 3).transpose(1, 0, 2) @ la.A_qq_inv
+        U, S, Vt = np.linalg.svd(F_all)
+        R, _s_min = core.cluster_rot(U, S, Vt, 2)
+        p_rate = mp["limb_plastic"]
+        omega0 = mp["limb_omega0"]
+        k_base = omega0 * omega0
+        safe_inv = 1.0 / (1.0 + max(0.0, k_base * dt * dt - 0.14))
+        gamma = 2.302585 / max(0.08, mp["limb_ring_time"])
+        keep_def = np.float32(math.exp(-mp["limb_damp_mul"] * gamma * dt))
+        add_rig = np.float32(1.0 - float(keep_def))
+        p = np.array(
+            [
+                drag_keep, 1.0 if drag_on else 0.0, np.float32(p_rate * dt * 24.0), 1.0 if p_rate > 0.0 else 0.0,
+                np.float32(mp["limb_lame_nu"]), np.float32(mp["limb_joint_len"]), np.float32(mp["limb_joint_ang"]),
+                np.float32(la.bone_wp), np.float32(la.bone_wc), np.float32(k_base * dt * safe_inv),
+                np.float32(1.0 / dt), keep_def, add_rig, np.float32(LIMB_SPEED_CAP_MPS),
+                np.float32(LIMB_SPEED_CAP_MPS * LIMB_SPEED_CAP_MPS), np.float32(dt), tan_keep, np.float32(restit),
+                room_min[1], room_min[0], room_min[2], room_max[2],
+            ],
+            dtype=np.float32,
+        )
+        support, bounds = core.limb_post(pos, vel, U, S, Vt, R, centers, prev_centers, self.plastic_F, la, p)
+        return support, bounds
+
+    def _step_once(
+        self,
+        dt: float,
+        grav: np.ndarray,
+        room_min: np.ndarray,
+        room_max: np.ndarray,
+        pieces_space: Any,
+        objects: dict[int, Any] | None,
+    ) -> None:
+        la = self.asset
+        mp = MATERIAL_TEAR_PARAMS.get(self.preset, MATERIAL_TEAR_PARAMS[1])
+        pos = self.pos
+        vel = self.vel
+        restit = float(mp["limb_restit"])
+        fric = float(mp["limb_fric"])
+        tan_keep = np.float32(max(0.15, math.exp(-fric * 18.0 * dt)))
+        y0 = float(room_min[1])
+        core = soft_core.CORE
+        bounds: list[float] | None = None
+        if core is not None:
+            support, bounds = self._advance_core(core, mp, dt, grav, room_min, room_max, restit, tan_keep)
+        else:
+            support = self._advance_numpy(mp, dt, grav, room_min, room_max, restit, tan_keep)
 
         # RangeRig pieces (enabled capsules: planks, barriers, targets, ledges, ceilings, pads, foam)
         if pieces_space is not None:
-            p_lo_x = float(pos[:, 0].min()) - 0.05
-            p_hi_x = float(pos[:, 0].max()) + 0.05
-            p_lo_y = float(pos[:, 1].min()) - 0.05
-            p_hi_y = float(pos[:, 1].max()) + 0.05
+            if bounds is not None:
+                p_lo_x, p_hi_x, p_lo_y, p_hi_y = bounds[0] - 0.05, bounds[1] + 0.05, bounds[2] - 0.05, bounds[3] + 0.05
+            else:
+                p_lo_x = float(pos[:, 0].min()) - 0.05
+                p_hi_x = float(pos[:, 0].max()) + 0.05
+                p_lo_y = float(pos[:, 1].min()) - 0.05
+                p_hi_y = float(pos[:, 1].max()) + 0.05
             for pc in pieces_space.pieces.values():
                 if not pc.on or pc.kind == "fan":
                     continue
@@ -1441,6 +1516,25 @@ class BodyHurtState:
         params: dict[str, float],
     ) -> None:
         """Apply persistent crumple_F, relaxed hurt joints, and wrong-way limb buckling in-place."""
+        self.crumple(body, dt, R, S, M)
+
+        # 2. Scale bone length & angular corrections (zero on detached, floppy on hurt/KO!)
+        # (the compiled core does these lines in soft_core bones: toy_backend calls crumple, the
+        # core and buckle in this order)
+        asset = self.asset
+        v_len = asset.bone_l_rest / l_cur - np.float32(1.0)
+        d_len = v_cur * v_len[:, None]
+        R_mid = np.float32(0.5) * (R[asset.bone_p] + R[asset.bone_c])
+        d_ang = np.einsum("bij,bj->bi", R_mid, asset.bone_d_rest) - v_cur
+
+        corr[:] = (
+            d_len * (np.float32(params["joint_len"]) * self.bone_len_mul)[:, None]
+            + d_ang * (np.float32(params["joint_ang"]) * self.bone_ang_mul)[:, None]
+        )
+        self.buckle(R, v_cur, corr)
+
+    def crumple(self, body: Any, dt: float, R: np.ndarray, S: np.ndarray, M: np.ndarray) -> None:
+        """Part 1 of apply_deformation_and_bones: the persistent crumple of the hurt parts in M."""
         if self.dirty or self.preset != int(body.preset):
             self.rebuild_ops(body)
 
@@ -1464,18 +1558,9 @@ class BodyHurtState:
                 else:
                     M[cid] = M[cid] @ cf_eff
 
-        # 2. Scale bone length & angular corrections (zero on detached, floppy on hurt/KO!)
+    def buckle(self, R: np.ndarray, v_cur: np.ndarray, corr: np.ndarray) -> None:
+        """Part 3 of apply_deformation_and_bones: the wrong-way bend of broken attached limbs."""
         asset = self.asset
-        v_len = asset.bone_l_rest / l_cur - np.float32(1.0)
-        d_len = v_cur * v_len[:, None]
-        R_mid = np.float32(0.5) * (R[asset.bone_p] + R[asset.bone_c])
-        d_ang = np.einsum("bij,bj->bi", R_mid, asset.bone_d_rest) - v_cur
-
-        corr[:] = (
-            d_len * (np.float32(params["joint_len"]) * self.bone_len_mul)[:, None]
-            + d_ang * (np.float32(params["joint_ang"]) * self.bone_ang_mul)[:, None]
-        )
-
         # 3. Wrong-way bend buckling for attached broken limbs (e.g. broken leg on a landing roll!)
         for p, hp in self.hurt_parts.items():
             if hp.is_ko or p not in LIMB_PARTS:

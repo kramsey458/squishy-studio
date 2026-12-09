@@ -35,6 +35,7 @@ const FS_ROOT = "/app";
 // server/soft_core.py uses it when "softcore_js" is registered and keeps the NumPy path when not.
 const SOFTCORE_URL = new URL("./softcore.wasm", import.meta.url);
 const SOFTCORE_STACK = 1 << 18;
+let softCoreOn = false;
 
 let pyodide = null;
 let session = null;
@@ -208,6 +209,7 @@ async function attachSoftCore(compiled) {
     if (!stack) throw new Error("no memory for the core's stack");
     instance.exports.__stack_pointer.value = (stack + SOFTCORE_STACK) & ~15;
     pyodide.registerJsModule("softcore_js", instance.exports);
+    softCoreOn = true;
   } catch (e) {
     console.warn("soft-body core not loaded, NumPy path:", e);
   }
@@ -425,6 +427,7 @@ function reportPerf(now) {
     tick_ms_p95: sorted[Math.min(n - 1, Math.floor(n * 0.95))],
     py_tick_ms_mean: perf.pySum / n,
     total_ticks: perf.ticks,
+    soft_core: softCoreOn,
   });
   resetPerfWindow(now);
 }
