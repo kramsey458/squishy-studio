@@ -406,13 +406,51 @@ export class ClientState {
     if (discontinuity) {
       this.pendingDiscontinuity = true;
     }
-    if (discontinuity || !this.currSnap || this.currSnap.n_verts !== stored.n_verts) {
+    const rebased = discontinuity ? this._rebasedPrev(this.currSnap, stored) : null;
+    if (rebased) {
+      // The Far Field's origin moved (EXT_RANGE_FAR): the last snapshot goes into the new frame, so
+      // the drawn motion has no step. The flag still tells each reader of the solver's frame.
+      this.prevSnap = rebased;
+      this.currSnap = stored;
+    } else if (discontinuity || !this.currSnap || this.currSnap.n_verts !== stored.n_verts) {
       this.prevSnap = null;
       this.currSnap = stored;
     } else {
       this.prevSnap = this.currSnap;
       this.currSnap = stored;
     }
+  }
+
+  /**
+   * The last snapshot in the frame of the new one, when only the Far Field's origin moved between
+   * them (the body itself went on). Returns null for each other discontinuity.
+   */
+  _rebasedPrev(last, next) {
+    const a = last?.far;
+    const b = next?.far;
+    if (!a || !b || last.n_verts !== next.n_verts || !(next.n_verts > 0)) return null;
+    const dx = a.x0 - b.x0;
+    const dy = a.y0 - b.y0;
+    if (dx === 0 && dy === 0) return null;
+    if (last.detached_limbs?.length || next.detached_limbs?.length) return null;
+    // The same body, a tick later: its first vertex is near its last place
+    if (Math.abs(last.pos[0] + dx - next.pos[0]) > 12 || Math.abs(last.pos[1] + dy - next.pos[1]) > 12) return null;
+    const move = (src) => {
+      const out = new Float32Array(src);
+      for (let i = 0; i + 2 < out.length; i += 3) {
+        out[i] += dx;
+        out[i + 1] += dy;
+      }
+      return out;
+    };
+    return {
+      ...last,
+      pos: move(last.pos),
+      anchors: move(last.anchors),
+      props: [],
+      markers: [],
+      slabs: [],
+    };
   }
 
   _triggerResync() {
@@ -644,6 +682,7 @@ export class ClientState {
       markers: this.interpMarkers,
       detachedLimbs: this.interpDetachedLimbs,
       slabs: this.interpSlabs,
+      far: curr.far || null, // the Far Field's state and origin of the drawn snapshot (never mixed: a move of the origin is a discontinuity)
       gravity: curr.gravity,
       frameMs: curr.frame_ms,
       timeScale: curr.time_scale,

@@ -2259,7 +2259,7 @@ test("the shop's shelves: yours, the next step with its price, and the one after
 
 test("flight gear is a wallet row that a long course opens, and LookPan handles endless courses", async () => {
   const { SHOP, shopModel } = await import("../../client/src/range_shop.js");
-  assert.deepEqual(SHOP.classes[2].order, ["glide"]);
+  assert.deepEqual(SHOP.classes[2].order, ["glide", "rail"]);
   // The Glide Suit as the server sends it (server/range_progress.py KIT "glide")
   const glideRow = (level) => ({
     key: "glide",
@@ -2286,7 +2286,7 @@ test("flight gear is a wallet row that a long course opens, and LookPan handles 
   const shut = shopModel({ wallet: wal(0, false), moneyCents: 99900 });
   assert.equal(glide(shut).locked, true);
   assert.equal(glide(shut).lockBadge, SHOP.words.longCourses);
-  assert.equal(glide(shut).lock, "For the Open Field: clear stage 2 to open it.");
+  assert.equal(glide(shut).lock, "For the Far Field: clear stage 2 to open it.");
   assert.deepEqual(glide(shut).tiers.map((t) => t.state), ["later", "later"]);
   // Its shelf: nothing is his, the Paper Wings wait behind the lock, the Stunt Glider is the outline
   assert.deepEqual([glide(shut).shelf.own, glide(shut).shelf.next.name, glide(shut).shelf.next.state, glide(shut).shelf.later.name], [null, "Paper Wings", "later", "Stunt Glider"]);

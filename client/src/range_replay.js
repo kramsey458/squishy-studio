@@ -142,6 +142,8 @@ export class RangeReplay {
       met: Array.isArray(snap.met) ? snap.met.slice() : [],
       damage: cloneDamage(snap.damage),
       goalBars: cloneGoalBars(snap.goalBars),
+      far: snap.far ? { ...snap.far } : null, // the Far Field: the solver's frame of this record and his stretch
+      farState: snap.farState ? { ...snap.farState } : null,
       events: cloneEvents(this._pendingEvents),
     };
     this._pendingEvents.length = 0;
@@ -255,7 +257,9 @@ export class RangeReplay {
     const next = this.clip[this.cursor + 1];
     const span = next ? next.relT - rec.relT : 0;
     const w = span > 1e-6 ? Math.min(1, Math.max(0, (clampedT - rec.relT) / span)) : 0;
-    if (w > 0 && next.pos.length === rec.pos.length) {
+    // (two records on each side of a move of the Far Field's origin do not blend)
+    const sameFrame = !next || ((next.far?.ox || 0) === (rec.far?.ox || 0) && (next.far?.oy || 0) === (rec.far?.oy || 0));
+    if (w > 0 && sameFrame && next.pos.length === rec.pos.length) {
       pos = this._blend("pos", rec.pos, next.pos, w);
       if (next.anchors.length === rec.anchors.length) anchors = this._blend("anchors", rec.anchors, next.anchors, w);
     }

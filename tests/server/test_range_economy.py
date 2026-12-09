@@ -261,8 +261,12 @@ def test_the_goal_ladders_give_a_medal_often_and_do_not_replace_the_pay(persona:
     assert max(gaps) <= 8, f"{persona}: {max(gaps)} runs on the track with no medal"
     prices = sum(b["price"] for b in j.buys if b["run"] <= j.track_runs)
     assert s["medal_pay_track"] <= 0.10 * prices, s
-    # The top medals stay as far goals: he does not have all 16 at his last buy
-    assert s["medals"] < 16, s
+    # The top medals stay as far goals: he does not have all 16 at his last buy. The 16 are the
+    # medals of the four tracks of before the Far Field (2026-12-09): the check on them is as it was.
+    far = sum("Far Field" in m for r in j.rows for m in r.medals)
+    assert s["medals"] - far < 16, s
+    # The Far Field's own track (a fifth one): its top medal stays a far goal too
+    assert 1 <= far < 4, s
 
 
 @pytest.mark.parametrize("persona", tuple(eco.PERSONAS))

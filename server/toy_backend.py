@@ -63,6 +63,7 @@ from .prop_throw import (
     prop_scale_for_room,
 )
 from . import soft_core
+from .range_far import pack_far_ext
 from .range_hit import pack_range_slabs_ext
 from .range_hurt import pack_detached_limbs_ext
 from .range_world import (
@@ -4345,6 +4346,9 @@ class ToyBackend(PhysicsBackend):
             snap_exts.append(ext_limbs)
         if ext_slabs is not None:
             snap_exts.append(ext_slabs)
+        if self._range.on and self._range.far.on:
+            # The Far Field's frame and body state (server/range_far.py)
+            snap_exts.append(pack_far_ext(self._range.far))
 
         return TickOutput(
             topo_epoch=self._topo_epoch,
@@ -4883,9 +4887,11 @@ class ToyBackend(PhysicsBackend):
             if body.prev_grav is not None and not np.array_equal(grav, body.prev_grav):
                 ext_force_active = True
         core_x = soft_core.CORE
-        if core_x is not None and not (near_rest_watch and not ext_force_active):
+        if core_x is not None and not (near_rest_watch and not ext_force_active) and not self._range.far.on:
             # The compiled core: the gravity, the Range's air and its steering in one pass, the
-            # same float32 sums as the two lines below and apply_air (server/soft_core.py ext_vel)
+            # same float32 sums as the two lines below and apply_air (server/soft_core.py ext_vel).
+            # Not on the Far Field: apply_air has its push there (the rail, a catch), which the
+            # kernel does not know (server/range_far.py).
             air, k_air, steer, k_steer = self._range.air_terms(body, dt)
             core_x.ext_vel(vel, grav * dt, air, k_air, steer, k_steer)
             v_pre_ext = None

@@ -1272,6 +1272,82 @@ The same toys go in the play room through the room builder (§11.5): a
 a toy is the limit on each stage. In the room, a toy that the player owns has
 no count: only `max_pieces` limits it (2026-12-08, §11.5).
 
+### 10.9 The Far Field (2026-12-09)
+
+The Open Field is the Far Field (`docs/RANGE.md` section 11). All of this is
+additive. The code is `server/range_far.py`.
+
+**The solver's frame.** On the Far Field the solver's body moves back by a
+multiple of 512 m when it is more than 1,100 m past the launcher, and its
+height moves in steps of 128 m. A `f64` origin keeps what was taken. Each
+place in a `SNAPSHOT` is in the solver's frame: `pos`, the anchors, the props,
+the slabs, the lost limbs and each event. The true place is the place in the
+snapshot plus the origin (`x0`, `y0`) of the same snapshot. A snapshot after
+a move of the origin has the discontinuity flag. The origin is 0 on each other
+course and in the room.
+
+**The extension `0x0103`** (§1.5) is in each `SNAPSHOT` while the Far Field is
+the course. Its body has 52 bytes, little endian:
+
+| Offset | Type | Field | Meaning |
+|---|---|---|---|
+| 0 | `f64` | `x0` | The origin's distance (m): add it to each x of this snapshot. |
+| 8 | `f64` | `y0` | The origin's height (m): add it to each y. |
+| 16 | `f32` | `tense` | 0 (limp) to 1 (tense). |
+| 20 | `f32` | `stretch` | The drawn stretch of his body along his path: 1 is none. |
+| 24 | `f32` | `catch` | The share of a catch that is done (0 to 1), or -1. |
+| 28 | `f32` | `rho` | The air's density as a share of the ground's. |
+| 32 | `f32` | `speed` | His speed (m/s). |
+| 36 | `f32` | `rail` | The share of the rail that is done (0 to 1), or -1. |
+| 40 | `u8` | `band` | The band under him: an index into `HELLO.range.far.band_ids`. |
+| 41 | `u8` | `flags` | 1 touch, 2 on water, 4 in a jelly hill, 8 in an updraft, 16 a skid. |
+| 42 | `u8` | `catch_lap` | The lap of the catcher of the last catch. |
+| 43 | `u8` | `catch_idx` | Its index in the lap. |
+| 44 | `f32` | `e` | The spring back of the last touchdown (0 to about 1). |
+| 48 | `i8` | `gale` | The highest cloud deck under him, or -1. |
+| 49 | `u8` | `gust` | The strength of the wind over the field: 255 is full, 0 is none. |
+| 50 | `u8` | `crew` | The Band Crew's level in this try (0 to 3): which laps have catchers. |
+| 51 | 1 byte | | Zero. |
+
+**`HELLO.range.far`** is the layout, as data: `from_m` (the yard's end),
+`lap0_m` and `lap_grow` (the laps), `bands` (`[kind, from, to]` as shares of a
+lap), `band_ids`, `chimney`, `catchers` (`[share of the lap, height factor]`)
+and `catch` (`h0`, `h_grow`, `r_share`, `laps`, `crew_at_km`, `crew_dv_gain`,
+`crew_wind_s`, `dv0`, `dv_grow`, `angle_deg`, `pull_s`), `hill`, `pond`,
+`air`, `gale` (`floor_m`, `per_m`, `knee_m`, `low_per_m`, `ramp_m`, `sink`,
+`down`, `down_full`, `gust_s`, `fade_s`), `cloud_decks`, `rail` (`gain`,
+`len_m`, `names` for each tier), `landmarks` (`[distance m, kind]`),
+`stretch` and `ext_id`. The page computes each place from these numbers and
+draws it. It holds no copy of them.
+
+**The command `range_tense`**, with `on` (bool): TENSE while true, limp while
+false. It acts in `flight` on the Far Field only, and not after a knock-out.
+`result` `{"tense": bool}`.
+
+**`range_kit`** also takes `rail` (0 to 3) and `crew` (0 to 3: the Band
+Crew's level, which wins over the odometer until the free kit ends). The
+wallet's row `rail` (§10.7) has the tiers Hop Rail, Zip Rail and Sky Rail.
+The rail acts on the Far Field only.
+
+**`field_sections`** of the Field's course row is the count of repeating
+sections that the page draws: the launch yard only. The bands start at
+`from_m`.
+
+**The goals** (§10.7) have a fifth track, `far`.
+
+**The Band Crew.** `wallet.goals.crew` is `{"odo_m", "level", "top",
+"next_m", "more_m", "share", "levels": [{"level", "at_m", "text", "got"}]}`:
+the Far Field's odometer (m), the crew's level, the odometer value of the
+next level (null at the top), what is missing for it, the share of that step
+that is done, and each level with its line. A run that reaches a level has
+one line in `last.lines` of the `kind` `crew`, with `key` `crew`, the level
+in `value`, its line in `text` and no money. The save keeps the odometer as
+`progress.goals.odo_m` (a merge keeps the larger one). The crew's level of a
+try is in the extension (`crew`): with level `n`, the laps `laps` to
+`laps + n - 1` have catchers too, each band's `dv` is
+`1 + n × crew_dv_gain` times as large, and each catch makes the gust
+`n × crew_wind_s` longer.
+
 ## 11. Additions for the room builder (additive, version 1)
 
 In the play room, the player can make the room larger and put pieces in it

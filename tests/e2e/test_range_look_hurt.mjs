@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { HURT, beatOf, cardMayShow, fineHurt, hurtWeights, nearestVert, partLocalTriangles, partTriangles, partVerts, ringOf, seamVerts, TEAR_HOLD, tearReads, HURT_FIND, findRingAt, spotRadius, spotStrength } from "../../client/src/range_look/hurt.js";
+import { HURT, beatOf, cardMayShow, fineHurt, hurtWeights, nearestVert, partLocalTriangles, partTriangles, partVerts, ringOf, seamVerts, TEAR_HOLD, tearReads, HURT_FIND, findRingAt, spotRadius, spotStrength, LIMB_FOLLOW_M, limbFollow } from "../../client/src/range_look/hurt.js";
 import { EXT_ID, decodeDetachedLimbsExt } from "../../client/src/protocol.js";
 import { ClientState } from "../../client/src/state.js";
 
@@ -185,4 +185,22 @@ test("the spotlight's lit place ends at the ring, and is never smaller than Boop
   assert.equal(spotStrength(1.2, 0, 1), 0);
   assert.equal(spotStrength(0, -1.4, 1), 0);
   assert.equal(spotStrength(0, 0, 0), 0);
+});
+
+test("a lost limb takes his drawn matrix at the tear and lies at its true place far from him", () => {
+  assert.equal(limbFollow(0), 1);
+  assert.ok(limbFollow(0.3) > 0.95); // at the tear: one picture with the stump
+  assert.equal(limbFollow(LIMB_FOLLOW_M), 0.5);
+  assert.ok(limbFollow(30) < 0.003); // far from him: the world's own place and size
+  assert.equal(limbFollow(-1), 1);
+  assert.equal(limbFollow(NaN), 1);
+  // The drawn distance grows with the true distance, also for a body drawn 8 times as long
+  for (const gain of [1, 1.75, 4.9, 8]) {
+    let last = -1;
+    for (let r = 0; r <= 40; r += 0.05) {
+      const drawn = r * (1 + (gain - 1) * limbFollow(r));
+      assert.ok(drawn >= last, `gain ${gain} at ${r}`);
+      last = drawn;
+    }
+  }
 });

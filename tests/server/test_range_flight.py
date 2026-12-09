@@ -75,7 +75,7 @@ def test_hello_exposes_courses_and_glide_tiers_without_changing_six_stages() -> 
 
 def test_a_course_is_locked_until_its_stages_are_cleared_and_uses_the_players_kit() -> None:
     r = _Rig(full_kit=False)
-    bare = {"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, "glide": 0}
+    bare = {"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, "glide": 0, "rail": 0}
     assert r.rw.kit_json()["tiers"] == bare
     out = r.cmd("range_level", {"course": "field"})
     assert not out.ok and r.rw.course == ""  # locked: stage 2 is not cleared
@@ -160,7 +160,7 @@ def test_open_field_streams_sections_and_stays_sound_at_1km() -> None:
     assert int(np.count_nonzero(vols < 0.0)) == 0
 
 
-def test_open_field_hurt_run_ends_at_rest_sets_no_best_and_the_window_follows_in_the_tally() -> None:
+def test_open_field_hurt_run_ends_at_rest_sets_no_best_and_the_ground_holds_in_the_tally() -> None:
     """2026-12-08: a knocked-out run ended 1 s after the break (28 m) while the limp body flew on to
     88 m and the bar counted on; it also set "Best 28 m". Now the run ends where he rests (one
     distance for the bar and the card), sets no best, and the Field's window slides after the run."""
@@ -203,11 +203,14 @@ def test_open_field_hurt_run_ends_at_rest_sets_no_best_and_the_window_follows_in
     # A hurt run sets no best
     assert rw.field_best_m == 0.0
     assert rw.scene()["field_best_m"] == 0.0
-    # The window slides after the run too (a body that moves on in the tally never leaves it)
-    sec0 = rw._field_sec
+    # A body that moves on in the tally never leaves the ground. The Far Field (2026-12-09): past the
+    # yard the ground is the Far Field's bands at each distance (server/range_far.py), so the window
+    # of the yard's pieces stays where it is. (Before, the window of sections moved with him.)
+    floor_y = float(rw.room_min[1])
     r.body.pos[:, 0] += 250.0
-    r.step(3)
-    assert rw._field_sec > sec0 + 1, (sec0, rw._field_sec)
+    r.step(90)
+    assert rw._field_sec <= rf.FIELD_YARD_SECTIONS, rw._field_sec
+    assert float(r.body.pos[:, 1].min()) > floor_y - 0.05 and float(rw._com[1]) - floor_y < 1.5
     # A whole run sets the best when it ends: its own distance, the card's
     assert r.cmd("range_again", {}).ok
     r.step(10)

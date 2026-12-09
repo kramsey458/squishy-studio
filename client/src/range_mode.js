@@ -33,7 +33,8 @@
  * - Hooks: window.__squishyRange (tests and the proofs).
  */
 
-import { EVENT_TYPE, SNAP_FLAG } from "./protocol.js";
+import { EVENT_TYPE, FAR_FLAG, SNAP_FLAG } from "./protocol.js";
+import { FarCam, HERO, StretchSpring, fmtDistance, heroSize, makeFarLayout } from "./range_far.js";
 import { mountMoneyPill, mountSideLog, usualPay } from "./range_money.js";
 import { mountPayout, payoutPlan, payoutPoints } from "./range_payout.js";
 import { RangeView } from "./range_view.js";
@@ -43,7 +44,7 @@ import { RangeReplay } from "./range_replay.js";
 import { LookPan, PAN_TAB, createPanTabs, planEdges } from "./range_pan.js";
 import { createAimGauge, ghostPull } from "./range_gauge.js";
 import { createShop, shopModel } from "./range_shop.js";
-import { createGoals, goalsModel, medalArt, newMedals } from "./range_goals.js";
+import { createGoals, crewArt, GOALS_UI, goalsModel, medalArt, newCrew, newMedals } from "./range_goals.js";
 import { RANGE_CSS, dressRangeUi } from "./range_look/ui.js";
 import { ToyBox } from "./toybox.js";
 import { ToyboxView } from "./toybox_view.js";
@@ -165,6 +166,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const settle = new RestSettle(); // a long course: the view settles on Boop after the run
   const plan = new PlanView(); // the planning view before a launch (only the player moves it)
   const look = new LookPan(); // the look after the run (range_pan.js; only the player moves it)
+  const farCam = new FarCam(); // the Far Field's view: it grows with his speed and his height (range_far.js)
+  const stretch = new StretchSpring(); // the Far Field: the drawn stretch of his body
   const replay = new RangeReplay(); // KeyV deterministic half-speed still-camera replay
   const sound = new RangeSound(audio);
   const contactGate = new RangeContactGate(); // Boop's contact sounds on the Range (RANGE_SOUND)
@@ -239,6 +242,15 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     ghost: null,
     hold: false,
     keyHold: false,
+    far: null, // the Far Field's layout (HELLO.range.far, range_far.js makeFarLayout)
+    farAt: null, // the Far Field's state of the drawn snapshot (EXT_RANGE_FAR), or null
+    farBody: null, // {ox, oy, s, dx, dy, g, lift}: the solver's frame in the world, his drawn stretch and size, or null
+    farBig: 1, // his drawn size in the wide view now (range_far.js HERO)
+    farDir: [1, 0], // the line of his stretch (a unit vector)
+    farPrev: { touch: false, water: false, catch: false, rail: false, vy: 0 },
+    railLine: null, // {x, y, deg}: the rail as he rides it (the launch's own line)
+    tense: false, // TENSE, the Far Field's third body move (the S key)
+    keyTense: false,
     com: [0, 0, 0],
     vel: [0, 0, 0],
     hasCom: false,
@@ -278,7 +290,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   backBtn.style.pointerEvents = "auto";
   const stagesBtn = btn("Stages", "rg-btn", "btn-range-stages");
   stagesBtn.style.pointerEvents = "auto";
-  const fieldBtn = btn("Open Field", "rg-btn", "btn-range-field");
+  const fieldBtn = btn("Far Field", "rg-btn", "btn-range-field");
   fieldBtn.style.pointerEvents = "auto";
   fieldBtn.hidden = true;
   const stageBox = el("div", "rg-stage");
@@ -316,6 +328,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     fieldBtn,
     stageBox,
     flightUi.distPill,
+    flightUi.moves,
     flightUi.mapWrap,
     el("div", "rg-spacer"),
     homeBtn,
@@ -345,12 +358,16 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const cardGoal = el("div", "rg-card-goal");
   cardGoal.id = "range-card-goal";
   cardGoal.hidden = true;
+  // The Far Field's odometer and what is missing for the Band Crew's next level (a Far Field run)
+  const cardCrew = el("div", "rg-card-goal");
+  cardCrew.id = "range-card-crew";
+  cardCrew.hidden = true;
   const cardBuys = el("div", "rg-buys");
   const cardActions = el("div", "rg-actions");
   const againBtn = btn("", "rg-btn", "btn-range-again");
   const nextBtn = btn("", "rg-btn", "btn-range-next");
   cardActions.append(againBtn, nextBtn);
-  card.append(cardLine, cardPay, cardMedals, cardGoal, cardActions);
+  card.append(cardLine, cardPay, cardMedals, cardGoal, cardCrew, cardActions);
 
   const fade = el("canvas", "rg-fade");
   fade.hidden = true;
@@ -590,7 +607,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         camera.setViewOffset(pw, ph, 0, oy, pw, ph);
       }
       // The far plane takes in the far layers from any frame (an overview of a 300 m stage too)
-      const far = farFor(f.h, FOV);
+      const far = farFor(f.h, FOV, farOn() ? 2600 : undefined); // the Far Field's landmarks stand far behind
       const near = Math.max(0.05, NEAR_FRAC * D);
       if (camera.fov !== FOV || Math.abs(camera.far - far) > 0.5 || Math.abs(camera.near - near) > 0.01) {
         camera.fov = FOV;
@@ -713,7 +730,25 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (replay.cameraLock) cam.cut(replay.cameraLock);
       return;
     }
-    if (s.phase === "flight" || s.phase === "tally") {
+    if ((s.phase === "flight" || s.phase === "tally") && farOn()) {
+      // The Far Field (range_far.js FarCam): Boop keeps his place on the page, and the view grows
+      // smoothly with his speed and his height. No shake, no roll
+      const home0 = homeNow(f);
+      const e = track.frame(dt, s.com, s.com[1] > f.box.y0 + FOLLOW.airM);
+      const [lx, ly] = s.phase === "tally" ? panDir() : [0, 0];
+      if (lx || ly) {
+        look.setBase(cam.frame);
+        look.keys(lx, ly, dt, f.box, home0.floorCy);
+      }
+      if (look.active) {
+        cam.cut(look.step(dt));
+        farCam.on = false; // after the look, the follow starts from where the view is
+        return;
+      }
+      if (!farCam.on) farCam.start(cam.frame, home0, e.x, e.y);
+      const rest = s.phase === "tally" && Math.hypot(e.vx, e.vy) < LONG.settleMps;
+      cam.cut(farCam.step(dt, home0, f.box.y0, e, rest));
+    } else if (s.phase === "flight" || s.phase === "tally") {
       // The flight keeps the width that the player chose (the release does not change the scale)
       const home0 = homeNow(f);
       if (Math.abs(cam.w - home0.w) > 1e-6 || Math.abs(cam.h - home0.h) > 1e-6) cam.cut(home0);
@@ -816,6 +851,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.hello = hello.range;
     view.configure(hello);
     toys.setHello(hello.range.toybox);
+    s.far = makeFarLayout(hello.range.far);
+    flightUi.setFar(s.far);
     s.framesKey = "";
     // The save of this browser, once per page load (a reconnect keeps the server's wallet)
     if (!s.restoreChecked) {
@@ -920,6 +957,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const row = levelRow();
       if (row) {
         view.setLevel(row, s.rigX, rigY());
+        view.farField.setLayout(s.course === "field" ? s.far : null, s.rigX, rigY());
         s.builtLevel = s.level;
         s.builtKey = stageKey;
         s.framesKey = "";
@@ -965,6 +1003,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       }
       plan.clear();
       look.reset();
+      farReset();
       s.testAim = null;
       view.seatNow(true);
       view.resetRun();
@@ -1021,6 +1060,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       }
     }
     if (s.phase !== "flight" && s.hold) s.hold = false;
+    if (s.phase !== "flight" && s.tense) {
+      s.tense = false; // the server lets go at the run's end
+      s.keyTense = false;
+    }
     // A barrier breaks once, from the SCENE or the hit event, whichever comes first
     // Not in a replay: the clip sets the barriers then (the live state broke a barrier again, before its hit)
     if (!replay.active) {
@@ -1048,6 +1091,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       payRun(r.last_run);
       // The new medals of the run: the Goals control shows a dot, and one short cue sounds
       const got = newMedals(r.last_run.pay);
+      if (newCrew(r.last_run.pay).length) got.push({ track: "crew" }); // a new level of the Band Crew: the same cue
       if (got.length && r.last_run.id !== s.medalsFor) {
         s.medalsFor = r.last_run.id;
         goals.update(goalsModel(s.wallet?.goals), got.map((m) => m.track));
@@ -1074,9 +1118,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     origApply.call(state, snap, recvMs);
     const c = state.currSnap;
     if (!s.on || !c || c.frame !== snap.frame) return;
-    if ((Number(c.flags) & SNAP_FLAG.DISCONTINUITY) !== 0) track.forget();
+    // (a move of the Far Field's origin is no jump: state.js keeps the last snapshot in the new frame)
+    if ((Number(c.flags) & SNAP_FLAG.DISCONTINUITY) !== 0 && !state.prevSnap) track.forget();
     const com = snapCom(c);
-    if (com) track.snap(Number(c.sim_time), Number(c.server_time), com[0], com[1]);
+    const fo = s.course === "field" ? c.far : null; // his true place: the snapshot's place plus its origin
+    if (com) track.snap(Number(c.sim_time), Number(c.server_time), com[0] + (fo ? fo.x0 : 0), com[1] + (fo ? fo.y0 : 0), fo ? 1500 : undefined);
   };
 
   /** Boop's centre in a snapshot (his own vertices, not the parked ones), as the drawn centre. */
@@ -1280,8 +1326,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const dist = Math.round(Number(s.lastRun?.measures?.distance_m) || 0);
       const hurt = m.tone === "ko" || m.tone === "pop";
       const best = Math.round(hurt ? s.fieldBestM || 0 : Math.max(dist, s.fieldBestM || 0));
-      if (s.lastRun?.result === "field") courseLine = `Flew ${dist} m! Best: ${best} m.`;
-      else if (s.course === "field" && hurt) courseLine = `${m.line} (${dist} m · Best ${best} m)`;
+      if (s.lastRun?.result === "field") courseLine = `Flew ${fmtDistance(dist)}! Best: ${fmtDistance(best)}.`;
+      else if (s.course === "field" && hurt) courseLine = `${m.line} (${fmtDistance(dist)} · Best ${fmtDistance(best)})`;
       else if (m.tone === "clear") courseLine = `Cleared! Boop broke the ${levelRow()?.name || "wall"} and stayed whole.`;
     }
     cardPay.hidden = false;
@@ -1312,11 +1358,25 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   /** The card's goal part: the new medals of its run, and one line that names the nearest next medal. */
   function renderCardGoals() {
     const got = newMedals(s.lastRun?.pay);
-    const near = goalsModel(s.wallet?.goals).nearest;
-    const key = JSON.stringify([s.lastRun?.id, got.map((x) => [x.track, x.tier]), near?.text || ""]);
+    const gm = goalsModel(s.wallet?.goals);
+    const near = gm.nearest;
+    // The Band Crew: its new levels of this run, and the odometer's line after a Far Field run
+    const crewUp = newCrew(s.lastRun?.pay);
+    const crew = s.lastRun?.level === "field" ? gm.crew : null;
+    const crewLine = crew ? GOALS_UI.crew.card.replace("{odo}", crew.odoText).replace("{line}", crew.line) : "";
+    const key = JSON.stringify([s.lastRun?.id, got.map((x) => [x.track, x.tier]), near?.text || "", crewUp.map((x) => x.level), crewLine]);
     if (key === s.cardGoalsKey) return;
     s.cardGoalsKey = key;
     cardMedals.textContent = "";
+    for (const x of crewUp) {
+      const row = el("div", "rg-card-medal crew");
+      row.dataset.track = "crew";
+      row.dataset.tier = String(x.level);
+      const art = el("span", "art");
+      art.innerHTML = crewArt(x.level);
+      row.append(art, el("b", "", x.text));
+      cardMedals.appendChild(row);
+    }
     for (const x of got) {
       const row = el("div", "rg-card-medal");
       row.dataset.track = x.track;
@@ -1326,9 +1386,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       row.append(art, el("b", "", x.text), el("span", "pay", `+${dollars(x.cents)}`));
       cardMedals.appendChild(row);
     }
-    cardMedals.hidden = got.length === 0;
+    cardMedals.hidden = got.length + crewUp.length === 0;
     cardGoal.textContent = near ? near.text : "";
     cardGoal.hidden = !near;
+    cardCrew.textContent = crewLine;
+    cardCrew.hidden = !crewLine;
   }
 
   function startReplay() {
@@ -1541,12 +1603,158 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     send({ cmd: "range_hold", on });
   }
 
+  /** TENSE (the S key, held): he goes stiff and springy. The server lets go at the run's end. */
+  function setTense(on) {
+    if (on === s.tense) return;
+    s.tense = on;
+    send({ cmd: "range_tense", on });
+  }
+
+  /** The course is the Far Field (docs/RANGE.md "The Far Field"). */
+  function farOn() {
+    return Boolean(s.on && s.far && s.course === "field");
+  }
+
+  /** A new try on the Far Field: the view, his stretch and the catchers start again. */
+  function farReset() {
+    farCam.reset();
+    stretch.reset();
+    view.farField.resetRun();
+    s.farBody = null;
+    s.farBig = 1;
+    s.farDir = [1, 0];
+    s.farPrev = { touch: false, water: false, catch: false, rail: false, vy: 0 };
+    s.railLine = null;
+  }
+
+  /**
+   * The Far Field's state of the drawn snapshot, each frame: the solver's frame in the world, the
+   * drawn stretch of his body, and the marks and short sounds of a touchdown, a catch and the rail.
+   */
+  function stepFar(dt) {
+    const fa = farOn() ? state.currSnap?.far || null : null;
+    s.farAt = fa;
+    if (fa) s.far?.setCrew?.(fa.crew); // the Band Crew's level: which laps have stretch catchers
+    if (!fa || s.phase === "room" || s.phase === "off") {
+      s.farBody = null;
+      return;
+    }
+    const P = s.farPrev;
+    const touch = (fa.flags & FAR_FLAG.TOUCH) !== 0;
+    const water = (fa.flags & FAR_FLAG.WATER) !== 0;
+    const caught = fa.catch >= 0;
+    const onRail = fa.rail >= 0;
+    const sp = Math.hypot(s.vel[0], s.vel[1]);
+    if (s.phase === "flight") {
+      const fall = Math.max(0, -P.vy);
+      const strength = Math.min(1, fall / 25 + sp / 160);
+      if (water && !P.water) {
+        // The pond takes him: a tall splash and a low plop
+        view.farField.touchdown(s.com[0], rigY() + s.far.pondSink, "pond", Math.max(0.5, strength), true);
+        sound.far("swallow", strength);
+      } else if (touch && !P.touch && !water && fall > 1.5) {
+        stretch.land(fall); // a squash, then the wobble rings on
+        view.farField.touchdown(s.com[0], rigY() + (fa.band === "pond" ? s.far.pondSink : 0), fa.band, strength, false);
+        sound.far(fa.band === "pond" ? "skip" : s.tense || fa.band === "meadow" ? "bounce" : "slide", strength);
+      }
+      if (caught && !P.catch) {
+        view.farField.catchStart(fa.catchLap, fa.catchIdx);
+        sound.far("catch", 0.7);
+      } else if (!caught && P.catch) sound.far("fling", 1);
+      if (onRail && !P.rail) {
+        // The rail as he rides it: from his place now, back along the launch's line
+        const deg = Number(s.fired?.angleDeg ?? s.restAngle) || 30;
+        const a = (deg * Math.PI) / 180;
+        const back = Math.max(0, fa.rail) * (s.far.railLen[Math.round(Number(s.kit?.tiers?.rail) || 0)] || 0);
+        s.railLine = { x: s.com[0] - Math.cos(a) * back, y: s.com[1] - Math.sin(a) * back, deg, x0: s.com[0], y0: s.com[1] };
+        sound.far("rail", 1);
+      } else if (onRail && s.railLine) {
+        // The rail is his real path: its line goes through where he came on and where he is now
+        const R = s.railLine;
+        const dx = s.com[0] - R.x0;
+        const dy = s.com[1] - R.y0;
+        if (Math.hypot(dx, dy) > 6) {
+          const a = Math.atan2(dy, dx);
+          const back = Math.max(0, fa.rail) * (s.far.railLen[Math.round(Number(s.kit?.tiers?.rail) || 0)] || 0);
+          R.deg = (a * 180) / Math.PI;
+          R.x = s.com[0] - Math.cos(a) * back;
+          R.y = s.com[1] - Math.sin(a) * back;
+        }
+      }
+    }
+    P.touch = touch;
+    P.water = water;
+    P.catch = caught;
+    P.rail = onRail;
+    if (!touch) P.vy = s.vel[1];
+    // The line of his stretch: his path, or the band's pull in a catch. It turns smoothly
+    let dx = 0;
+    let dy = 0;
+    if (caught) {
+      const c = s.far.catcher(fa.catchLap, fa.catchIdx);
+      if (c) {
+        dx = s.com[0] - (s.rigX + c.x);
+        dy = s.com[1] - (rigY() + c.y);
+      }
+    } else if (sp > 4) {
+      dx = s.vel[0];
+      dy = s.vel[1];
+    }
+    const n = Math.hypot(dx, dy);
+    if (n > 1e-3) {
+      const D = s.farDir;
+      const sign = dx * D[0] + dy * D[1] < 0 ? -1 : 1; // a line has no front: no half turn
+      const k = 1 - Math.exp(-dt / 0.08);
+      D[0] += ((sign * dx) / n - D[0]) * k;
+      D[1] += ((sign * dy) / n - D[1]) * k;
+      const m = Math.hypot(D[0], D[1]) || 1;
+      D[0] /= m;
+      D[1] /= m;
+    }
+    // A lost limb, its strands and the stump are drawn with the body's own matrix (range_view.js):
+    // his stretch and his size stay when a limb tears, so the failure shows at the size of his body
+    const sNow = stretch.step(fa.stretch, dt);
+    // His drawn size in the wide view (HERO): it follows the frame smoothly
+    const big = !farCam.on ? 1 : heroSize(farCam.k);
+    s.farBig += (big - s.farBig) * (1 - Math.exp(-dt / HERO.tauS));
+    if (Math.abs(s.farBig - 1) < 0.002 && big === 1) s.farBig = 1;
+    const lift = Math.min(HERO.pivotM, Math.max(0, s.com[1] - rigY()));
+    s.farBody =
+      fa.x0 || fa.y0 || Math.abs(sNow - 1) > 0.002 || s.farBig !== 1
+        ? { ox: fa.x0, oy: fa.y0, s: sNow, dx: s.farDir[0], dy: s.farDir[1], g: s.farBig, lift }
+        : null;
+  }
+
+  /** What the Far Field's view shows this frame (range_far_view.js update). */
+  function farViewState(com, farAt, inFlight) {
+    const tier = Math.round(Number(s.kit?.tiers?.rail) || 0);
+    let line = s.phase === "room" ? null : s.railLine;
+    if (!line && tier > 0) {
+      const deg = Number((s.aim || s.testAim)?.angleDeg ?? (s.phase === "room" ? s.restAngle : s.fired?.angleDeg ?? s.restAngle)) || 30;
+      const [lx, ly] = view._launchWorld();
+      const seat = view.seatAt(deg, 0);
+      line = { x: lx + seat.x, y: ly + seat.y, deg };
+    }
+    return {
+      on: farOn() && !s.intro,
+      frame: cam.frame,
+      com,
+      far: farAt,
+      railTier: tier,
+      aimDeg: line ? line.deg : 30,
+      mouth: line ? [line.x, line.y] : null,
+      inFlight,
+    };
+  }
+
   function screenOf(x, y) {
     return scene.projectToScreen(x, y, 0);
   }
 
   /** Boop's centre as drawn (the seat moves his picture, not his body). */
   function drawnCom() {
+    // (on the Far Field the body's matrix is the solver's frame and his stretch about his centre)
+    if (s.farBody) return [s.com[0], s.com[1] + (s.farBody.g - 1) * s.farBody.lift, s.com[2] || 0];
     return view.bodyM ? applyMatrix(view.bodyM, s.com) : s.com.slice();
   }
 
@@ -1977,7 +2185,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       }
       const pan = Boolean(PAN_KEYS[code]) && (s.phase === "room" || s.phase === "tally") && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
       const fireKey = code === "KeyF" && s.phase === "flight" && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
-      const mine = pan || fireKey || ["Space", "Enter", "KeyR", "KeyV", "Tab", "Digit1", "Digit2", "Escape"].includes(code);
+      const tenseKey = code === "KeyS" && s.phase === "flight" && farOn() && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
+      const mine = pan || fireKey || tenseKey || ["Space", "Enter", "KeyR", "KeyV", "Tab", "Digit1", "Digit2", "Escape"].includes(code);
       if (!mine) return;
       ev.preventDefault();
       ev.stopPropagation();
@@ -2010,7 +2219,14 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (code === "KeyR" && (s.phase === "flight" || s.phase === "tally" || replay.active)) {
         if (s.keyHold) s.keyHold = false;
         if (s.hold) setHold(false);
+        s.keyTense = false;
+        setTense(false);
         again();
+        return;
+      }
+      if (tenseKey) {
+        s.keyTense = true;
+        setTense(true);
         return;
       }
       if (s.phase === "tally") {
@@ -2054,6 +2270,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         ev.stopPropagation();
         setHold(false);
       }
+      if (ev.code === "KeyS" && s.keyTense) {
+        s.keyTense = false;
+        ev.stopPropagation();
+        setTense(false);
+      }
     },
     { capture: true }
   );
@@ -2064,6 +2285,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       s.keyHold = false;
       setHold(false);
     }
+    if (s.keyTense) {
+      s.keyTense = false;
+      setTense(false);
+    }
   });
   window.addEventListener("resize", () => {
     s.framesKey = "";
@@ -2073,8 +2298,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   // ---- Per frame -------------------------------------------------------------------
   function trackCom(dt) {
     const c = scene._comPos;
-    const x = c[0];
-    const y = c[1];
+    // The Far Field: his true place is his place in the snapshot plus the snapshot's origin
+    const fo = farOn() ? state.currSnap?.far : null;
+    const x = c[0] + (fo ? fo.x0 : 0);
+    const y = c[1] + (fo ? fo.y0 : 0);
     const z = c[2];
     if (!s.hasCom || !(dt > 0)) {
       s.com = [x, y, z];
@@ -2085,7 +2312,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const vx = (x - s.com[0]) / dt;
     const vy = (y - s.com[1]) / dt;
     const vz = (z - s.com[2]) / dt;
-    if (Math.hypot(vx, vy, vz) > 150) {
+    if (Math.hypot(vx, vy, vz) > (fo ? 1500 : 150)) {
       s.vel = [0, 0, 0];
       s.rawVel = [0, 0, 0];
     } else {
@@ -2126,13 +2353,16 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         inFlight: meta.inFlight,
         detachedLimbs: meta.detachedLimbs,
         slabs: meta.slabs,
+        far: meta.far,
       });
+      view.farField.update(rs.simDt, farViewState(meta.com, meta.farState, meta.inFlight));
       scene._applyCamera();
       if (s.sampling) sample(nowMs);
       if (rs.finished) stopReplay(true);
       return;
     }
     trackCom(dt);
+    stepFar(dt);
     updateCamera(nowMs, Math.min(TRACK.maxDtS, real)); // the camera on real time (a slow page too)
     // The aim's arrow keeps its size on the page while the zoom eases (the wheel during the aim)
     const liveAim = s.aim || s.testAim;
@@ -2155,7 +2385,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       inFlight: s.phase === "flight",
       detachedLimbs: state.interpDetachedLimbs,
       slabs: state.interpSlabs,
+      far: s.farBody,
     });
+    view.farField.update(dt, farViewState(pos ? s.com : null, s.farAt, s.phase === "flight"));
+    if (farOn()) flightUi.setMoves(s.hold, s.tense);
     if (replay.recording && pos && state.currSnap) {
       const gSnap = view.snapshotGoals();
       const brokenSet = new Set([...(s.broken || []), ...gSnap.broken]);
@@ -2178,12 +2411,15 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         met: Array.from(metSet),
         damage: s.damage,
         goalBars: gSnap.goalBars,
+        far: s.farBody,
+        farState: s.farAt,
       });
     }
     // The mark on Boop in a wider view, before the launch (BOOP_MARK)
     {
       const show = s.phase === "room" && !s.intro && !s.overview;
-      const z = zoomNow();
+      // (the Far Field in flight needs no mark: his picture grows with the wide view, range_far.js HERO)
+      const z = zoomNow(); // the view's width over the play view's
       const dc = show ? drawnCom() : null;
       view.setBoopMark(show ? boopMarkAlpha(z) : 0, dc ? dc[0] : 0, dc ? dc[1] : 0, z);
     }
@@ -2197,6 +2433,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         broken: s.broken,
         met: s.met,
         bestM: s.fieldBestM,
+        zoom: farOn() && farCam.on ? farCam.k : 1,
+        caught: farOn() ? view.farField.caught : null,
         ...barTruth(),
       });
     }
@@ -2417,6 +2655,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
               next: !nextBtn.hidden,
               medals: [...cardMedals.children].map((d) => ({ track: d.dataset.track, tier: Number(d.dataset.tier), text: d.textContent })),
               goal: cardGoal.hidden ? "" : cardGoal.textContent,
+              crew: cardCrew.hidden ? "" : cardCrew.textContent,
             },
         goals: {
           open: goals.isOpen,
@@ -2453,6 +2692,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         camVel: [cam.vx, cam.vy],
         settle: { on: settle.on, done: settle.done }, // a long course: the view's settle on Boop after the run
         runHurt: s.runHurt,
+        far: farOn()
+          ? { at: s.farAt ? { ...s.farAt } : null, body: s.farBody ? { ...s.farBody } : null, cam: { on: farCam.on, k: farCam.k }, tense: s.tense, view: view.farField.debug(), frame: cam.frame }
+          : null,
         bar: flightUi.distPill.hidden ? null : { now: flightUi.distNow.textContent, best: flightUi.distBest.textContent },
         goalSign: goalEl.classList.contains("on") ? { ...(s.goalSign || {}) } : null,
         boopPx: boopHeightPx(),

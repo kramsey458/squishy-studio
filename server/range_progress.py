@@ -22,6 +22,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import range_far as rfar
 from . import range_flight as rf
 from . import range_goals as rg
 from . import range_hit as rhit
@@ -87,12 +88,27 @@ KIT: dict[str, dict[str, Any]] = {
         "name": "Glide Suit", "unit": "", "boost": "range_glide", "kind": "flight",
         "tiers": ((0.0, 0.0), (1.0, 355.0), (2.0, 480.0), (3.0, 620.0)),
         "tier_names": tuple(str(g["name"]) for g in rf.GLIDE_TIERS),
-        "text": "Hold in flight to spread: wings carry him far on the Brick Viaduct and the Open Field.",
+        "text": "Hold in flight to spread: wings carry him far on the Brick Viaduct and the Far Field.",
         "lines": (
             "Arms and legs only: a short glide.",
             "Paper wings: twice the wing. He glides about twice as far.",
             "A full wing: three times the wing. Long swoops, and climbs on each fan.",
             "A long thin wing. It holds its height the longest: about a quarter more glide.",
+        ),
+    },
+    # The Far Field's machines (2026-12-09, server/range_far.py RAIL_GAIN): a rail after the launcher
+    # that takes his whole body on to a multiple of the launch speed. It acts on the Far Field only.
+    # The launcher's own push is as before, so the gauge's zones stay true.
+    "rail": {
+        "name": "Launch Rail", "unit": "", "boost": "range_rail", "kind": "flight",
+        "tiers": ((0.0, 0.0), (1.0, 240.0), (2.0, 420.0), (3.0, 640.0)),
+        "tier_names": ("No rail", "Hop Rail", "Zip Rail", "Sky Rail"),
+        "text": "A ramp after the launcher on the Far Field: it carries him up and on, much faster, with no harder push.",
+        "lines": (
+            "The launcher alone.",
+            "A short rail of 120 m along your aim: he leaves it 1.4 times as fast, up into the wind.",
+            "A rail of 240 m along your aim: he leaves it 1.9 times as fast. Aim up.",
+            "A rail of 420 m into the sky: he leaves it 2.6 times as fast, up where the wind blows.",
         ),
     },
 }
@@ -597,6 +613,10 @@ class RangeProgress:
         if _level_row(key) is not None:
             for m in self.goals.note(record):
                 pay.lines.append(PayLine("medal", str(m["track"]), str(m["text"]), float(m["dollars"]), float(m["tier"])))
+            if key == "field":
+                # The Far Field's odometer and the Band Crew (server/range_far.py): no money
+                for c in self.goals.note_far(record):
+                    pay.lines.append(PayLine("crew", "crew", str(c["text"]), 0.0, float(c["level"])))
         self.runs += 1
         self.last_launcher = str(record.get("launcher", ""))
         self.last_level = key

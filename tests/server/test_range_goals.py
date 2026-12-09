@@ -18,8 +18,10 @@ def run(distance: float = 0.0, air: float = 0.0, force: float = 0.0, result: str
     }
 
 
-def test_four_tracks_with_four_medals_each_and_rising_values() -> None:
-    assert rg.ORDER == ("distance", "force", "air", "landing") and set(rg.GOALS) == set(rg.ORDER)
+def test_five_tracks_with_four_medals_each_and_rising_values() -> None:
+    assert rg.ORDER == ("distance", "far", "force", "air", "landing") and set(rg.GOALS) == set(rg.ORDER)
+    # The Far Field's ladder starts past the end of the stages' ladder (the same measure)
+    assert rg.GOALS["far"]["tiers"][0][0] > rg.GOALS["distance"]["tiers"][-1][0]
     assert len(rg.MEDALS) == 4
     for key, row in rg.GOALS.items():
         ats = [float(a) for a, _d in row["tiers"]]
@@ -126,8 +128,9 @@ def test_the_payload_has_each_track_with_its_ladder() -> None:
     assert dist["medals"] == 1 and [t["got"] for t in dist["tiers"]] == [True, False, False, False]
     assert [t["medal"] for t in dist["tiers"]] == list(rg.MEDALS)
     assert dist["next"]["medal"] == "silver" and p["nearest"]["track"] == "distance"
-    assert p["medals"] == 1 and p["medals_max"] == 16
-    assert p["tracks"][3]["count"] is True and p["tracks"][3]["streak"] is True
+    assert p["medals"] == 1 and p["medals_max"] == 4 * len(rg.ORDER) == 20
+    land = next(t for t in p["tracks"] if t["key"] == "landing")
+    assert land["count"] is True and land["streak"] is True
     assert p["tracks"][3]["best"] == 0 and p["tracks"][3]["now"] == 0
 
 
@@ -168,3 +171,56 @@ def test_the_progress_pays_a_medal_with_its_run_and_saves_the_goals() -> None:
     assert p.payload(0.0)["goals"]["medals"] == 1
     # A stage that the game does not have pays no medal
     assert rp.RangeProgress().settle({**rec, "level": "nope"}).lines == []
+
+
+def test_the_far_field_medals_start_at_one_kilometre_and_keep_the_place_name() -> None:
+    g = rg.GoalState()
+    got = g.note(run(distance=900.0, result="field"))
+    assert [m["track"] for m in got if m["track"] == "far"] == []
+    got = g.note(run(distance=2600.0, result="field"))
+    far = [m for m in got if m["track"] == "far"]
+    assert [m["text"] for m in far] == ["Bronze Far Field medal", "Silver Far Field medal"]
+    assert [m["dollars"] for m in far] == [d for _a, d in rg.GOALS["far"]["tiers"][:2]]
+    assert g.next_of("far")["medal"] == "gold" and g.next_of("far")["at"] == rg.GOALS["far"]["tiers"][2][0]
+
+
+def test_the_far_fields_odometer_feeds_the_band_crew_and_pays_no_money() -> None:
+    import pytest
+
+    from server import range_far as rfar
+    from server import range_progress as rp
+
+    g = rg.GoalState()
+    at1, at2 = (1000.0 * km for km in rfar.CREW_AT_KM[:2])
+    assert g.note_far(run(distance=at1 - 1000.0, result="field")) == [] and g.crew()["level"] == 0
+    c = g.crew()
+    assert c["more_m"] == 1000.0 and c["next_m"] == at1 and 0.9 < c["share"] < 1.0 and c["top"] == len(rfar.CREW_AT_KM)
+    assert [x["got"] for x in c["levels"]] == [False] * len(rfar.CREW_AT_KM)
+    # A flight that ends hurt adds a share of its distance only
+    assert g.note_far(run(distance=1000.0, result="pop", gave=["arm_l"])) == []
+    assert g.odo_m == pytest.approx(at1 - 1000.0 + rg.ODO_HURT_SHARE * 1000.0)
+    up = g.note_far(run(distance=600.0, result="field"))
+    assert [x["level"] for x in up] == [1] and up[0]["text"].startswith("Band Crew 1")
+    assert g.crew()["level"] == 1 and g.crew()["levels"][0]["got"] and g.crew()["next_m"] == at2
+    # One long flight can reach more than one level, and the top level has no next step
+    top = len(rfar.CREW_AT_KM)
+    up = g.note_far(run(distance=1000.0 * rfar.CREW_AT_KM[-1], result="field"))
+    assert [x["level"] for x in up] == list(range(2, top + 1))
+    c = g.crew()
+    assert c["level"] == top and c["next_m"] is None and c["more_m"] == 0.0 and c["share"] == 1.0
+    # The save keeps the odometer, and a merge loses none of it
+    back = rg.GoalState.from_json(g.to_json())
+    assert back.odo_m == pytest.approx(g.odo_m, abs=0.1)
+    assert rg.GoalState.merge(back, rg.GoalState()).odo_m == back.odo_m
+    assert "odo_m" not in rg.GoalState().to_json()
+    # The progress: a Far Field run adds the crew's line with no money, and no other stage moves the odometer
+    p = rp.RangeProgress()
+    p.goals.odo_m = at1 - 500.0
+    rec = {"level": "s1", "launcher": "cannon", "result": "weak", "share": 0.5, "gave": [],
+           "measures": {"distance_m": 800.0, "air_time_s": 5.0, "peak_force_n": 100.0}}
+    assert [x for x in p.settle(rec).lines if x.kind == "crew"] == [] and p.goals.odo_m == at1 - 500.0
+    pay = p.settle({**rec, "level": "field", "result": "field", "share": 0.0})
+    crew = [x for x in pay.lines if x.kind == "crew"]
+    assert [(x.key, x.dollars, x.value) for x in crew] == [("crew", 0.0, 1.0)] and crew[0].text.startswith("Band Crew 1")
+    assert pay.total == sum(x.dollars for x in pay.lines)
+    assert p.payload(0.0)["goals"]["crew"]["level"] == 1

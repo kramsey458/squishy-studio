@@ -782,8 +782,11 @@ export class BoopTrack {
     this.last = null;
   }
 
-  /** A snapshot: its sim time, its server time (wall s) and Boop's centre in it. Older ones are skipped. */
-  snap(sim, wall, x, y) {
+  /**
+   * A snapshot: its sim time, its server time (wall s) and Boop's centre in it. Older ones are skipped.
+   * ``maxSpeed``: a faster move is a jump (the Far Field gives its own limit: he is fast there).
+   */
+  snap(sim, wall, x, y, maxSpeed = TRACK.maxSpeed) {
     const L = this.last;
     if (L && !(sim > L.sim)) {
       // The server started again (its clock went back): a new start
@@ -797,7 +800,7 @@ export class BoopTrack {
       const vx = (x - L.x) / ds;
       const vy = (y - L.y) / ds;
       // A jump of his place (a new rig, a reset) is no speed
-      if (ds <= TRACK.maxGapS && Math.hypot(vx, vy) <= TRACK.maxSpeed) {
+      if (ds <= TRACK.maxGapS && Math.hypot(vx, vy) <= maxSpeed) {
         if (!this.hasVel) {
           this.vsx = vx;
           this.vsy = vy;
