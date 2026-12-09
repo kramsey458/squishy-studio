@@ -88,6 +88,7 @@ from typing import Any
 import numpy as np
 
 from .backend import CommandOutcome
+from . import body2_air
 from . import range_acts as ract
 from . import range_far as rfar
 from . import range_flight as rf
@@ -1938,7 +1939,8 @@ class RangeWorld:
                     vel[ri, 0] = np.maximum(vel[ri, 0], 0.0) * np.float32(-0.5) * -1.0
         if self.far.on and body.body_id == 0 and self.phase in ("flight", "tally") and self._w_com32 is not None:
             # The Far Field's bands: the answer of the ground to the whole body (server/range_far.py)
-            if self.far.ground(pos, vel, self._v_before, self._w_com32, dt, params, self.spread, self.tuck, self.limp, G_MPS2):
+            if self.far.ground(pos, vel, self._v_before, self._w_com32, dt, params, self.spread, self.tuck, self.limp, G_MPS2,
+                               b2=getattr(body, "b2", None)):
                 support = True
             self._bouncer_kick += self.far.kick
         return pairs, support
@@ -2881,6 +2883,7 @@ class RangeWorld:
         tb._heal_clock = 0.0
         tb._vattr_dirty = True
         tb._scene_dirty = True
+        tb._air_play = body2_air.AirPlay()  # a full lung and his own size (server/body2_air.py)
         self.spread = 0.0
         self.tuck = 0.0
         self.acts.relax()

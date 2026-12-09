@@ -26,6 +26,13 @@ skin over squeezed gas gives the hit back. A slack skin lets the gas move away f
 the hit stops in him. Firmness 1 is the material's own bounce (the restitution of before, bit for
 bit). Above 1 the bounce rises to TAUT_E at TAUT_FIRM (the full puff). Below 1 it falls to no
 bounce at LIMP_FIRM (the full pancake).
+
+IN FLIGHT ON THE RANGE AND ON THE FAR FIELD. The same key and the same lung. Each new body at the
+launcher has a full lung and his own size (server/range_world.py _fresh_body). The balloon's lift
+is the same. Its drag is the Range's own air on his bigger skin (server/range_world.py air_forces),
+not BALLOON_DRAG: the air of the Range moves with the wind. On the Far Field's bands
+(server/range_far.py ground) the gas spring sets the band's spring back, a pancake slides (grip),
+and a pancake skims the pond as a spread body does (flat_share).
 """
 from __future__ import annotations
 
@@ -149,11 +156,18 @@ def bounce(e0: float, st: b2m.Body2State | None) -> float:
     return e0 * max(0.0, (f - LIMP_FIRM) / (1.0 - LIMP_FIRM))
 
 
+def flat_share(st: b2m.Body2State | None) -> float:
+    """How flat he is: 0 at his own size or puffed, 1 at the full pancake."""
+    if st is None or st.air >= 1.0:
+        return 0.0
+    return min(1.0, (1.0 - st.air) / (1.0 - FLAT_AIR))
+
+
 def grip(fric: float, st: b2m.Body2State | None) -> float:
     """The friction of a contact with the material's own ``fric``: a flat Boop slides."""
-    if st is None or st.air >= 1.0:
+    flat = flat_share(st)
+    if flat <= 0.0:
         return fric
-    flat = min(1.0, (1.0 - st.air) / (1.0 - FLAT_AIR))
     return fric * (1.0 - (1.0 - FLAT_FRICTION) * flat)
 
 
@@ -165,17 +179,25 @@ def contact_params(params: dict[str, Any], st: b2m.Body2State | None) -> dict[st
     out = dict(params)
     out["restitution"] = bounce(float(params["restitution"]), st)
     out["friction"] = grip(float(params["friction"]), st)
+    # The material's own numbers: a surface with a model of its own (the Far Field's bands) sets
+    # the gas spring on its own answer (server/range_far.py ground)
+    out["own_restitution"] = float(params.get("own_restitution", params["restitution"]))
+    out["own_friction"] = float(params.get("own_friction", params["friction"]))
     return out
 
 
 def lift(st: b2m.Body2State, vel: np.ndarray, grav: np.ndarray, vert_mass: np.ndarray, total_mass: float,
-         dt: float) -> None:
+         dt: float, drag: bool = True) -> None:
     """Once per substep after gravity: a puffed Boop is light (BUOY_G) and the air holds him back
-    (BALLOON_DRAG on the speed of his centre)."""
+    (BALLOON_DRAG on the speed of his centre). ``drag`` False: a world with an air model of its own
+    (the Range) gives the drag."""
     k = (st.air - 1.0) / (PUFF_AIR - 1.0)
     if k <= 0.0:
         return
     k = min(1.0, k)
+    if not drag:
+        vel += (-grav * np.float32(BUOY_G * k * dt)).astype(vel.dtype)[None, :]
+        return
     v_c = (vert_mass @ vel) / np.float32(total_mass)
     dv = -grav * np.float32(BUOY_G * k * dt) - v_c * np.float32(min(1.0, BALLOON_DRAG * k * dt))
     vel += dv.astype(vel.dtype)[None, :]

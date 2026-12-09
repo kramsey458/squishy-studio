@@ -1093,3 +1093,29 @@ jobs (A: the soften ray, S: the settings). A held key keeps the pose through
 the stun of a hit. Measured, a drop on the floor at 5 m/s: 1.9 m/s back up
 with no key, 1.5 m/s with Curl held, 7.4 m/s with Curl released near the
 floor. The pop is a kick: it can send him higher than he fell from.
+
+## 13. Body 2 on the Range: the air in flight (2026-12-09)
+
+Boop's body on the Range is Body 2 (`server/body2.py`): the clusters of
+before with a closed skin and a breath. It is the body of the room too, so
+the player meets one Boop in both places. Body 1 stays behind the switch
+(`set_body2` off) for one more build. The launch table
+(`server/range_launch_load.json`) and the zones of the gauge are measured
+on Body 2. The measures of section 12 were made on Body 1.
+
+The air key works in flight, on each stage and on the Far Field: hold D to
+puff him up, release D to blow the air out. At the launcher D pans the view.
+A chip "D Puff" shows the key in flight. The limit is his lung: a full puff
+for 2.5 s, then he blows the air out himself. Each new body at the launcher
+has a full lung and his own size.
+
+- Balloon: a lift of 0.7 g at the full puff, and the Range's own air on his
+  bigger skin. He floats: a drop from 12 m at 15 m/s stays in the air 1.5
+  times as long. He bounces: on turf his rebound is 8 times as high.
+- Pancake: flat for 0.7 s, down to 0.06 m high at the flattest (his own
+  height is 0.39 m). He slides (0.1 of his grip) and slides under a low gap.
+  On the Far Field's pond a pancake skims as a spread body does.
+- A blow-out is no hit: no crush and no stars.
+
+What a stage can build on with the air is in `docs/worklog/boop-acts.md`
+("Air in flight"). The measures are in `docs/worklog/opus-body-2.md`.

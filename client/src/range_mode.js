@@ -255,6 +255,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     railLine: null, // {x, y, deg}: the rail as he rides it (the launch's own line)
     tense: false, // TENSE, the Far Field's third body move (the S key)
     keyTense: false,
+    airKey: false, // the air key (D) is down in flight: input.js sends it (server/body2_air.py)
     acts: { curl: false, brace: false }, // Boop's acts on a stage (the A and S keys, held: server/range_acts.py)
     com: [0, 0, 0],
     vel: [0, 0, 0],
@@ -2226,6 +2227,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const fireKey = code === "KeyF" && s.phase === "flight" && plain;
       const tenseKey = code === "KeyS" && s.phase === "flight" && farOn() && plain;
       const mine = pan || fireKey || tenseKey || actKey || ["Space", "Enter", "KeyR", "KeyV", "Tab", "Digit1", "Digit2", "Escape"].includes(code);
+      // The air key in flight is input.js's (it sends the puff): the Range only lights its chip
+      if (code === "KeyD" && plain && s.phase === "flight") s.airKey = true;
       if (!mine) return;
       ev.preventDefault();
       ev.stopPropagation();
@@ -2323,11 +2326,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         ev.stopPropagation();
         setAct(actName, false);
       }
+      if (ev.code === "KeyD") s.airKey = false;
     },
     { capture: true }
   );
   window.addEventListener("blur", () => {
     s.overview = false;
+    s.airKey = false;
     s.panKeys.clear();
     if (s.keyHold) {
       s.keyHold = false;
@@ -2440,6 +2445,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     view.farField.update(dt, farViewState(pos ? s.com : null, s.farAt, s.phase === "flight"));
     if (farOn()) flightUi.setMoves(s.hold, s.tense);
     else flightUi.setActs(s.hold, s.acts.curl, s.acts.brace);
+    flightUi.setAir(s.airKey && s.phase === "flight");
     if (replay.recording && pos && state.currSnap) {
       const gSnap = view.snapshotGoals();
       const brokenSet = new Set([...(s.broken || []), ...gSnap.broken]);

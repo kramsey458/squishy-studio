@@ -59,10 +59,12 @@ PART_GEAR: dict[str, str] = {
 #   him at the wall: each too-hard pull knocked him out in the launcher. 25 is 40 / 1.6, so the Hard
 #   Hat gives the old bare limit back, and each helmet tier widens the band that he survives at the
 #   wall.
-# - torso 70: the sling's pouch pushes it (2026-12-07). A full pull reaches 87.5 (Sling 1), 127
-#   (Sling 2; the Puffy Vest x1.43: 100) and 179 (Sling 3; the Stunt Armor x2.4: 168): a knock-out
-#   through his chest at launch; 0.85 of Sling 1 reaches 66. The stage 6 clears reach 153 in the
-#   barrel with Chest 2 (limit 168).
+# - torso 56 (was 70 for Body 1; Body 2 on the Range, 2026-12-09, docs/worklog/opus-body-2.md): the
+#   sling's pouch pushes it. Body 2's soft trunk takes the push: a full pull of Sling 1 reaches 80
+#   (Body 1: 97), 0.9 of it 65, 0.85 of it 57-60. The rule of before holds with 56: the launch holds
+#   70 (LAUNCH_HOLD), so a full pull is a knock-out through his chest at launch and 0.9 leaves him
+#   whole. Sling 2 full reaches 119-123 (the Puffy Vest x1.43 holds 100). The stage 6 clears reach
+#   106 in the barrel with Chest 2 (x2.4 holds 168).
 # - pelvis 56: the cannon's plate pushes it. A full charge is always too hard (docs/RANGE.md section
 #   5, 2026-12-07): Cannon 1 full reaches 58 at every angle (a knock-out in the barrel on stage 3;
 #   0.9 of the charge reaches 55), Cannon 2 full with the Puffy Vest (x1.43: 80) reaches 84 to 86
@@ -73,7 +75,7 @@ PART_GEAR: dict[str, str] = {
 # - arms 55: no clear goes over it (stage 6 at full pull reaches 49).
 PART_LIMIT_JKG: dict[str, float] = {
     "head": 25.0,
-    "torso": 70.0,
+    "torso": 56.0,
     "pelvis": 56.0,
     "arm_l": 55.0,
     "arm_r": 55.0,
@@ -83,7 +85,14 @@ PART_LIMIT_JKG: dict[str, float] = {
 # Tear: the bare limit of a limb's stretch ratio (shoulder or hip to its end) held for 2 ticks. A leg's
 # limit grows with the kneepads' factor, and material scaling reflects elastic stretchability (taut
 # Rubber stretches 15% further before snapping; soft Jelly naturally hits 4.2-5.0x on hard pulls).
-TEAR_LIMIT: dict[str, float] = {"arm_l": 3.4, "arm_r": 3.4, "leg_l": 3.0, "leg_r": 3.0}
+# - arms 3.8 (was 3.4 for Body 1; Body 2 on the Range, 2026-12-09, docs/worklog/opus-body-2.md): the
+#   rule of before is that a Gummy or Dough arm holds the launch of each launcher and a Jelly arm
+#   tears at the top of the Super Coil. Body 1's Gummy and Dough arms stretched to 3.2-3.4 in a
+#   launch. Body 2's whip further: the Super Coil's full pull stretches them to 4.37 (Gummy) and 4.16
+#   (Dough), and 3.4 (4.0 in the launch) tore Gummy's arms from 0.9 of the pull. 3.8 holds 4.5 in
+#   the launch. Jelly reaches 4.6 at 0.95 and 4.9 at a full pull: it tears there.
+# - legs 3.0: Body 2's legs stretch as Body 1's in a launch (tests/server/measure_launch_load.py).
+TEAR_LIMIT: dict[str, float] = {"arm_l": 3.8, "arm_r": 3.8, "leg_l": 3.0, "leg_r": 3.0}
 TEAR_MAT_MUL: dict[int, float] = {0: 1.00, 1: 1.00, 2: 1.15, 3: 1.00}
 # The launch is gentle on the body, the stop at a wall is not (the owner, 2026-12-08: "if i fail because
 # boop breaks something i should see and feel it"). In the launch (the plate's push and the whip of his
@@ -166,7 +175,7 @@ LEVELS: tuple[dict[str, Any], ...] = (
             seg("plank", (19.225, 0.0), (19.225, 6.5), key="backstop", mat="concrete", w=0.4, side=-1),
         ],
         "pay": {"rate": 42.0, "first": 210.0, "repeat": 22.0},
-        "tests": {"kit": {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 2, "chestpad": 1}, "band": ["cannon", 12.0, ""], "weak": ["cannon", 0.55, 12.0, ""], "clear": ["cannon", 0.8, 12.0, ""], "hard": ["cannon", 0.9, 12.0, "", {"chestpad": 0}]},
+        "tests": {"kit": {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 2, "chestpad": 1}, "band": ["cannon", 12.0, ""], "weak": ["cannon", 0.55, 12.0, ""], "clear": ["cannon", 0.8, 12.0, ""], "hard": ["cannon", 0.95, 12.0, "", {"chestpad": 0}]},
     },
     {
         "key": "s5",

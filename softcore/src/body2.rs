@@ -4,7 +4,7 @@
 //! operations in the same order. A sum adds its terms one by one, in the order of the index, as
 //! `np.cumsum` does. The NumPy lines are the path when the core is not there.
 
-use crate::sqrt32;
+use crate::{sqrt32, sqrt64};
 
 /// The volume of the closed skin and its gradient (server/body2.py `_vol_grad_numpy`):
 ///
@@ -144,4 +144,128 @@ pub unsafe extern "C" fn edge_pass(
         *pos.add(ib + 1) = *pos.add(ib + 1) - wb * cy;
         *pos.add(ib + 2) = *pos.add(ib + 2) - wb * cz;
     }
+}
+
+/// One substep of the breath and the skin (server/body2.py `project`, steps 1 and 2, and the
+/// velocity of step 3 without the waves), in one call:
+///
+/// ```text
+/// p0 = pos[sid]
+/// v6, den, grad = vol_grad(pos, winv_b)               (the kernel above)
+/// if breathe and den > 0:
+///     c = v6 - target; lam = -c / (den + soft)
+///     step = grad * (winv_b * lam)                    (S, 3)
+///     m2 = max over i of |step[i]|^2
+///     if m2 > max_step^2 (float64): step *= f32(max_step / sqrt(m2))
+///     pos[sid] = p0 + step
+/// passes times: edge_pass(pos, winv_e)                (the kernel above)
+/// d = (pos[sid] - p0) * inv_dt; with the breath: d -= step * keep
+/// dv null: vel[sid] += d. Else dv = d (the caller adds the waves, then the velocity).
+/// ```
+///
+/// `out = [v6, den, lam, c, 1 if the breath moved the skin else 0]`. `cross`, `p0` and `brs` are
+/// scratch blocks of 3 * (3T + 1), 3S and 3S values. A max is NaN when a term is NaN, as `np.max`.
+#[no_mangle]
+pub unsafe extern "C" fn b2_project(
+    pos: *mut f32,
+    vel: *mut f32,
+    sid: *const u32,
+    n_s: u32,
+    tri: *const u32,
+    n_t: u32,
+    csr: *const u32,
+    maxval: u32,
+    winv_b: *const f32,
+    o: *const f32,
+    cross: *mut f32,
+    grad: *mut f32,
+    p0: *mut f32,
+    brs: *mut f32,
+    edges: *const u32,
+    rest: *const f32,
+    winv_e: *const f32,
+    n_e: u32,
+    alive: *const u8,
+    at_s: f32,
+    at_c: f32,
+    passes: u32,
+    breathe: u32,
+    target: f32,
+    soft: f32,
+    max_step: f64,
+    inv_dt: f32,
+    keep: f32,
+    dv: *mut f32,
+    out: *mut f32,
+) {
+    let ns = n_s as usize;
+    for i in 0..ns {
+        let v = 3 * (*sid.add(i) as usize);
+        *p0.add(3 * i) = *pos.add(v);
+        *p0.add(3 * i + 1) = *pos.add(v + 1);
+        *p0.add(3 * i + 2) = *pos.add(v + 2);
+    }
+    let mut vg = [0.0f32; 2];
+    vol_grad(pos, sid, n_s, tri, n_t, csr, maxval, winv_b, o, cross, grad, vg.as_mut_ptr());
+    let (v6, den) = (vg[0], vg[1]);
+    let mut lam = 0.0f32;
+    let mut c = 0.0f32;
+    let mut moved = false;
+    if breathe != 0 && den > 0.0 {
+        c = v6 - target;
+        lam = -c / (den + soft);
+        let mut m2 = 0.0f32;
+        let mut nan = false;
+        for i in 0..ns {
+            let s = *winv_b.add(i) * lam;
+            let sx = *grad.add(3 * i) * s;
+            let sy = *grad.add(3 * i + 1) * s;
+            let sz = *grad.add(3 * i + 2) * s;
+            *brs.add(3 * i) = sx;
+            *brs.add(3 * i + 1) = sy;
+            *brs.add(3 * i + 2) = sz;
+            let m = (sx * sx + sy * sy) + sz * sz;
+            if m.is_nan() {
+                nan = true;
+            } else if m > m2 {
+                m2 = m;
+            }
+        }
+        let m2d = if nan { f64::NAN } else { m2 as f64 };
+        if m2d > max_step * max_step {
+            let k = (max_step / sqrt64(m2d)) as f32;
+            for j in 0..3 * ns {
+                *brs.add(j) = *brs.add(j) * k;
+            }
+        }
+        for i in 0..ns {
+            let v = 3 * (*sid.add(i) as usize);
+            *pos.add(v) = *p0.add(3 * i) + *brs.add(3 * i);
+            *pos.add(v + 1) = *p0.add(3 * i + 1) + *brs.add(3 * i + 1);
+            *pos.add(v + 2) = *p0.add(3 * i + 2) + *brs.add(3 * i + 2);
+        }
+        moved = true;
+    }
+    for _ in 0..passes {
+        edge_pass(pos, sid, edges, rest, winv_e, n_e, alive, at_s, at_c);
+    }
+    for i in 0..ns {
+        let v = 3 * (*sid.add(i) as usize);
+        for a in 0..3 {
+            let mut d = (*pos.add(v + a) - *p0.add(3 * i + a)) * inv_dt;
+            if moved {
+                d = d - *brs.add(3 * i + a) * keep;
+            }
+            if dv.is_null() {
+                *vel.add(v + a) = *vel.add(v + a) + d;
+            } else {
+                *dv.add(3 * i + a) = d;
+            }
+        }
+    }
+    *out = v6;
+    *out.add(1) = den;
+    *out.add(2) = lam;
+    *out.add(3) = c;
+    *out.add(4) = if moved { 1.0 } else { 0.0 };
 }

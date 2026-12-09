@@ -283,19 +283,27 @@ def test_spikes_catch_hold_and_release_boop() -> None:
     r.place_boop(0.0, 0.9, (5.0, 0.5, 0.0))
     caught_ticks = 0
     first = last = -1
+    second = False  # a second catch started (Body 2 can roll into the spikes' low tip on the floor)
+    low = 9.0  # the lowest centre after the first catch, before a second catch
     xs = []
-    for i in range(150):
+    for i in range(240):
         r.step()
         held = len(r.tb._build.space._catches) > 0
         if held:
             caught_ticks += 1
-            first = i if first < 0 else first
-            last = i
-            xs.append(float(_com(r.tb)[0]))
+            if first < 0 or (last == i - 1 and not second):  # the first catch: one run of ticks
+                first = i if first < 0 else first
+                last = i
+                xs.append(float(_com(r.tb)[0]))
+            else:
+                second = True
+        elif first >= 0 and not second:
+            low = min(low, float(_com(r.tb)[1]))
     assert first >= 0, "the spikes caught Boop"
-    hold_s = (last - first + 1) * r.dt * r.sub
+    hold_s = (last - first + 1) * r.dt * r.sub  # the first catch
     assert 0.5 <= hold_s <= 1.0, f"the spikes held Boop for {hold_s:.2f} s"
     assert max(xs) - min(xs) < 0.15, "Boop stays at the board while held"
+    assert low < 0.4, "the first catch lets go and Boop falls to the floor"
     assert len(r.tb._build.space._catches) == 0, "the spikes let go"
     assert float(_com(r.tb)[1]) < 0.4, "then Boop falls to the floor"
     assert int(r.tb._bodies[0].vattr[:, 3].max()) > 0 or caught_ticks > 0

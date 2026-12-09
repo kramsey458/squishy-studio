@@ -964,6 +964,62 @@ def _cases() -> list[_Case]:
             body2._edge_pass_numpy(a2, ref, rest, alive, at_s, at_c, w_e)
         c.expect(pp, ref)
         cases.append(c)
+
+    # Body 2's fused substep (b2_project): the breath, two skin passes and the velocity, against the
+    # NumPy lines of body2.project. A contact holds some skin; the cap of the breath's step acts in
+    # some cases; a torn skin has no breath; the velocity goes to vel, or to dv (for the waves).
+    for spread, torn, cap, want_dv in ((0.012, False, False, False), (0.012, False, True, True), (0.03, True, False, False)):
+        c = _Case(f"b2_project, spread {spread}, torn {torn}, cap {cap}, dv {want_dv}")
+        pos, vel = body_state(spread)
+        pos[:, 1] *= F32(0.8)
+        o = (pos.mean(axis=0) + F32(0.01)).astype(F32)
+        rest = (a2.rest_len * F32(1.05)).astype(F32)
+        alive = (rng.random(len(a2.edges)) > 0.2).astype(np.uint8) if torn else None
+        w_e = (a2.winv * (rng.random(a2.n_s) > 0.1).astype(F32)).astype(F32)
+        w_b = (w_e * (rng.random(a2.n_s) > 0.3).astype(F32)).astype(F32)
+        target, soft = F32(a2.v6_rest * 1.3), F32(0.02 * a2.den_rest)
+        max_step = 1.0e-5 if cap else 1.0
+        inv_dt, keep = F32(300.0), F32(0.6 * 300.0)
+        at_s, at_c = F32(1.2 * a2.at_unit), F32(0.3 * a2.at_unit)
+        pp, pv = c.put(pos), c.put(vel)
+        p_grad, p_p0, p_brs = c.zeros((a2.n_s, 3)), c.zeros((a2.n_s, 3)), c.zeros((a2.n_s, 3))
+        p_dv = c.zeros((a2.n_s, 3)) if want_dv else None
+        p_out = c.zeros(5)
+        c.call(
+            "b2_project", pp, pv, c.put(a2.sid), a2.n_s, c.put(a2.tri), a2.n_t, c.put(a2.csr), a2.csr.shape[1],
+            c.put(w_b), c.put(o), c.zeros(3 * (3 * a2.n_t + 1)), p_grad, p_p0, p_brs, c.put(a2.edges), c.put(rest),
+            c.put(w_e), len(a2.edges), None if alive is None else c.put(alive), at_s, at_c, 2, 0 if torn else 1,
+            target, soft, max_step, inv_dt, keep, p_dv, p_out,
+        )
+        rp, rv = pos.copy(), vel.copy()
+        sid = a2.sid_i
+        p0 = rp[sid]
+        v6, den, g = body2._vol_grad_numpy(a2, rp, o, w_b)
+        breath = None
+        lam = cc = F32(0.0)
+        if not torn and float(den) > 0.0:
+            cc = v6 - target
+            lam = -cc / (den + soft)
+            step = g * (w_b * lam)[:, None]
+            m2 = float(np.max((step[:, 0] * step[:, 0] + step[:, 1] * step[:, 1]) + step[:, 2] * step[:, 2]))
+            if m2 > max_step * max_step:
+                step *= F32(max_step / math.sqrt(m2))
+            rp[sid] = p0 + step
+            breath = step
+        for _ in range(2):
+            body2._edge_pass_numpy(a2, rp, rest, alive, at_s, at_c, w_e)
+        dv = (rp[sid] - p0) * inv_dt
+        if breath is not None:
+            dv -= breath * keep
+        if p_dv is not None:
+            c.expect(p_dv, dv)
+        else:
+            rv[sid] += dv
+        c.expect(pp, rp)
+        c.expect(pv, rv)
+        c.expect(p_grad, g)
+        c.expect(p_out, np.array([v6, den, lam, cc, 0.0 if breath is None else 1.0], F32))
+        cases.append(c)
     return cases
 
 

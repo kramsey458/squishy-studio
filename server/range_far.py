@@ -47,6 +47,8 @@ from typing import Any
 
 import numpy as np
 
+from . import body2_air
+
 # ---------------------------------------------------------------------------
 # Data. Change these, not the code.
 # ---------------------------------------------------------------------------
@@ -719,9 +721,12 @@ class FarField:
         tuck: float,
         limp: bool,
         g: float,
+        b2: Any = None,
     ) -> bool:
         """After the solver's plane contact: the band's answer to the whole body. Returns True when
-        he rests on the floor here (support)."""
+        he rests on the floor here (support). ``b2``: Body 2's state (server/body2.py) or None. Its
+        air sets the band's answer (server/body2_air.py): the gas spring sets the spring back, and a
+        pancake slides and skims the pond as a spread body does."""
         self.kick[:] = 0.0
         self.touching = False
         self.skid = False
@@ -745,7 +750,12 @@ class FarField:
         self.band = kind
         if n_floor == 0:
             self.air_s += dt
-            if self.air_s > AIR_RESET_S:
+            # A body that the water took stays in it while his lowest point is under the water's
+            # surface. Body 2's skin springs back after a splat and lifts him 1 to 3 cm off the floor
+            # for longer than AIR_RESET_S: the pond let go, his slow touch after it was no
+            # touchdown, and a limp Boop slid on over the pond's floor (2026-12-09).
+            wet = self.water and kind == "pond" and float(pos[:, 1].min()) < floor + np.float32(POND_SINK_M)
+            if self.air_s > AIR_RESET_S and not wet:
                 self.in_touch = False
                 self.water = False
             return False
@@ -754,15 +764,16 @@ class FarField:
         band = BANDS[kind]
         vcom = (w_com @ vel).astype(np.float64)
         vpre = (w_com @ v_before).astype(np.float64) if v_before is not None else vcom
-        mat_e = float(params.get("restitution", MAT_E_REF))
-        mat_mu = float(params.get("friction", MAT_MU_REF))
-        mu = max(0.0, band["mu"] * (1.0 + MAT_MU_GAIN * (mat_mu - MAT_MU_REF)))
+        # (the material's own numbers: the air of Body 2 acts on the band's answer below)
+        mat_e = float(params.get("own_restitution", params.get("restitution", MAT_E_REF)))
+        mat_mu = float(params.get("own_friction", params.get("friction", MAT_MU_REF)))
+        mu = body2_air.grip(max(0.0, band["mu"] * (1.0 + MAT_MU_GAIN * (mat_mu - MAT_MU_REF))), b2)
         if not self.in_touch and vpre[1] < -TOUCH_MIN_MPS:
             # A touchdown
             self.in_touch = True
             self.bounced = False
             self.vy_in = -float(vpre[1])
-            flat = max(float(spread), self.tense)
+            flat = max(float(spread), self.tense, body2_air.flat_share(b2))
             if kind == "pond" and (abs(float(vpre[0])) < POND_SKIP_MPS or flat < POND_FLAT_MIN or limp):
                 self.water = True
                 e = 0.0
@@ -774,6 +785,7 @@ class FarField:
                     fresh = 1.0 if self.tense_s <= TENSE_BEST_S else 1.0 - (self.tense_s - TENSE_BEST_S) / (TENSE_STALE_S - TENSE_BEST_S)
                 e_t = band["e_tense"] + (band["e_best"] - band["e_tense"]) * fresh
                 e = band["e"] + (e_t - band["e"]) * self.tense
+                e = body2_air.bounce(e, b2)  # the gas spring: a balloon bounces, a pancake splats
                 if kind == "pond":
                     e = max(e, band["e_tense"] * 0.75 * flat)  # a spread belly skips too
                 e *= max(0.5, 1.0 + MAT_E_GAIN * (mat_e - MAT_E_REF))

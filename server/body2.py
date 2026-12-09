@@ -379,46 +379,56 @@ def project(a2: Body2Asset, st: Body2State, pos: np.ndarray, vel: np.ndarray, dt
     ``held`` (S,) is 0 on the skin that a nail holds: Body 2 does not move it (zero inverse mass)."""
     advance(st, dt)
     sid = a2.sid_i
-    p0 = pos[sid]
-    dt32 = np.float32(dt)
     inv_dt = np.float32(1.0 / dt)
     o = np.ascontiguousarray(origin, dtype=np.float32)
     w_skin = a2.winv if held is None else a2.winv * held
     # XPBD: a compliance per substep goes with 1 / dt^2 (1 at DT_NOM: the room's numbers)
     soft_k = (DT_NOM / dt) ** 2 if dt < DT_NOM * 0.999 else 1.0
-
-    # 1. Breath (the skin that a contact holds does not move: the free skin bulges)
     winv = w_skin if st.free is None else w_skin * st.free
-    v6, den, g = vol_grad_w(a2, pos, o, winv)
-    st.vol_ratio = float(v6) / a2.v6_rest
-    breath = None
-    if closed and float(den) > 0.0:
-        target = np.float32(a2.v6_rest * st.air * st.plastic_vol)
-        c = v6 - target
-        lam = -c / (den + np.float32(VOL_SOFT * soft_k * a2.den_rest))
-        step = g * (winv * lam)[:, None]
-        m2 = float(np.max((step[:, 0] * step[:, 0] + step[:, 1] * step[:, 1]) + step[:, 2] * step[:, 2]))
-        max_step = BREATH_MAX_STEP_M * min(1.0, dt / DT_NOM)
-        if m2 > max_step * max_step:
-            step *= np.float32(max_step / math.sqrt(m2))
-        pos[sid] = p0 + step
-        breath = step
-        st.pressure = float(lam) * a2.den_rest / (a2.v6_rest * dt * dt)
-        # The gas spring: the compliance alpha = VOL_SOFT * den_rest * DT_NOM^2 holds C^2 / (2 alpha) (J).
-        # Only a squeeze (C < 0) stores energy for the pop.
-        cf = float(c)
-        st.gas_j = cf * cf / (2.0 * VOL_SOFT * a2.den_rest * DT_NOM * DT_NOM) if (cf < 0.0 and VOL_SOFT > 0.0) else 0.0
-    else:
-        st.pressure = 0.0
-        st.gas_j = 0.0
-
-    # 2. Skin
     rs = float(st.air ** SKIN_AIR_POW) if st.air > 1.0 else 1.0
     if st.rest_len is None or abs(rs - st.rest_scale) > 1e-4:
         st.rest_scale = rs
         st.rest_len = (a2.rest_len * np.float32(rs)).astype(np.float32)
     at_s = np.float32(SKIN_SOFT_STRETCH * soft_k * a2.at_unit)
     at_c = np.float32(SKIN_SOFT_COMPRESS * soft_k * a2.at_unit)
+    target = np.float32(a2.v6_rest * st.air * st.plastic_vol)
+    soft = np.float32(VOL_SOFT * soft_k * a2.den_rest)
+    max_step = BREATH_MAX_STEP_M * min(1.0, dt / DT_NOM)
+    keep = np.float32((1.0 - BREATH_VEL_KEEP) / dt)
+
+    core = soft_core.CORE
+    if core is not None:
+        # Steps 1 and 2 and the velocity of step 3 in one kernel (softcore/src/body2.rs b2_project):
+        # the same float32 operations in the same order as the lines below
+        out, g, dv_k = core.b2_project(
+            pos, vel, a2.sid, a2.tri, a2.csr, winv, o, a2.edges, st.rest_len, w_skin, edge_alive, at_s, at_c,
+            SKIN_PASSES, closed, target, soft, max_step, inv_dt, keep, bool(st.waves),
+        )
+        st.vol_ratio = float(out[0]) / a2.v6_rest
+        _breath_state(a2, st, out[4] > 0.0, out[2], out[3], dt)
+        if dv_k is not None:
+            _waves(st, pos[sid], g, dv_k, dt, held)
+            vel[sid] += dv_k
+        return
+
+    # 1. Breath (the skin that a contact holds does not move: the free skin bulges)
+    p0 = pos[sid]
+    v6, den, g = vol_grad_w(a2, pos, o, winv)
+    st.vol_ratio = float(v6) / a2.v6_rest
+    breath = None
+    lam = c = None
+    if closed and float(den) > 0.0:
+        c = v6 - target
+        lam = -c / (den + soft)
+        step = g * (winv * lam)[:, None]
+        m2 = float(np.max((step[:, 0] * step[:, 0] + step[:, 1] * step[:, 1]) + step[:, 2] * step[:, 2]))
+        if m2 > max_step * max_step:
+            step *= np.float32(max_step / math.sqrt(m2))
+        pos[sid] = p0 + step
+        breath = step
+    _breath_state(a2, st, breath is not None, lam, c, dt)
+
+    # 2. Skin
     for _ in range(SKIN_PASSES):
         edge_pass(a2, pos, st.rest_len, edge_alive, at_s, at_c, w_skin)
 
@@ -426,12 +436,32 @@ def project(a2: Body2Asset, st: Body2State, pos: np.ndarray, vel: np.ndarray, dt
     p1 = pos[sid]
     dv = (p1 - p0) * inv_dt
     if breath is not None:
-        dv -= breath * np.float32((1.0 - BREATH_VEL_KEEP) / dt)
+        dv -= breath * keep
+    if st.waves:
+        _waves(st, p1, g, dv, dt, held)
+    vel[sid] += dv
+
+
+def _breath_state(a2: Body2Asset, st: Body2State, moved: bool, lam: Any, c: Any, dt: float) -> None:
+    """The pressure and the gas spring's store after the breath of one substep."""
+    if not moved:
+        st.pressure = 0.0
+        st.gas_j = 0.0
+        return
+    st.pressure = float(lam) * a2.den_rest / (a2.v6_rest * dt * dt)
+    # The gas spring: the compliance alpha = VOL_SOFT * den_rest * DT_NOM^2 holds C^2 / (2 alpha) (J).
+    # Only a squeeze (C < 0) stores energy for the pop.
+    cf = float(c)
+    st.gas_j = cf * cf / (2.0 * VOL_SOFT * a2.den_rest * DT_NOM * DT_NOM) if (cf < 0.0 and VOL_SOFT > 0.0) else 0.0
+
+
+def _waves(st: Body2State, p1: np.ndarray, g: np.ndarray, dv: np.ndarray, dt: float, held: np.ndarray | None) -> None:
+    """Step 3's waves: adds a push out along the skin's normal where a ring passes, to ``dv``."""
     if st.waves:
         gl = np.sqrt((g[:, 0] * g[:, 0] + g[:, 1] * g[:, 1]) + g[:, 2] * g[:, 2])
         nrm = g / np.maximum(np.float32(1e-12), gl)[:, None]
         inv_w2 = np.float32(1.0 / (WAVE_WIDTH_M * WAVE_WIDTH_M))
-        push = np.zeros(a2.n_s, dtype=np.float32)
+        push = np.zeros(len(p1), dtype=np.float32)
         for w_o, w_age, w_kick in st.waves:
             d = p1 - w_o[None, :]
             dist = np.sqrt((d[:, 0] * d[:, 0] + d[:, 1] * d[:, 1]) + d[:, 2] * d[:, 2])
@@ -442,8 +472,6 @@ def project(a2: Body2Asset, st: Body2State, pos: np.ndarray, vel: np.ndarray, dt
         if held is not None:
             push *= held
         dv += nrm * push[:, None]
-    vel[sid] += dv
-    _ = dt32
 
 
 PLASTIC_VOL_MIN = 0.60
@@ -487,15 +515,17 @@ def contacts_begin(st: Body2State, vel: np.ndarray, a2: Body2Asset) -> None:
     st.v_before = vel[a2.sid_i]
 
 
-def contacts_end(st: Body2State, vel: np.ndarray, pos: np.ndarray, a2: Body2Asset) -> None:
-    """A hard contact this substep (a wall, the floor, a prop) starts a pressure wave at its centre."""
+def contacts_end(st: Body2State, vel: np.ndarray, pos: np.ndarray, a2: Body2Asset, free: bool = True) -> None:
+    """The skin that a contact held this substep (``free``: set the hold mask that the next pass
+    reads), and a hard contact (a wall, the floor, a prop) starts a pressure wave at its centre."""
     vb = st.v_before
     st.v_before = None
     if vb is None:
         return
     d = vel[a2.sid_i] - vb
     d2 = (d[:, 0] * d[:, 0] + d[:, 1] * d[:, 1]) + d[:, 2] * d[:, 2]
-    st.free = (d2 <= np.float32(HELD_DV_MS * HELD_DV_MS)).astype(np.float32)
+    if free:
+        st.free = (d2 <= np.float32(HELD_DV_MS * HELD_DV_MS)).astype(np.float32)
     if st.wave_cool > 0.0:
         return
     m2 = float(d2.max())

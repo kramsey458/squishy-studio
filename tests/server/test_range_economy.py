@@ -98,36 +98,33 @@ def test_a_buy_never_makes_the_next_try_worse_on_the_stage_that_he_plays(journey
 def test_the_rule_of_a_buy_finds_the_fault_of_the_play_through() -> None:
     """The rule has teeth. The player of the play-through: the Heavy Coil and the Puffy Vest on
     stage 5, a pull of 0.8, and no hurt zone on the gauge. The Super Coil made his pull a knock-out
-    at the launch. Since the hurt window (the launch holds LAUNCH_HOLD times the limits,
-    docs/worklog/opus-hurt-window.md) the Super Coil leaves that pull whole, and the card offers it.
-    One tier up, the Comet Coil still puts that pull in the red zone of his legs."""
+    at the launch. On Body 2 (2026-12-09, docs/worklog/opus-body-2.md) it does so again, through his
+    legs (Body 1 after the hurt window: the coil left that pull whole). With the gauge he keeps the
+    speed that worked. The card offers the Spring Guards first, and the coil says that they hold it."""
     who = {"aim": 1.0, "learn": 0.0, "soft": False}  # the pull that the stage was built for
     s5 = rl.LEVELS[4]
     kit = {"sling": 1, "cannon": 2, "helmet": 2, "kneepads": 1, "chestpad": 1}
     before = eco.attempt(who, s5, kit, 0, gauge=False)
     assert before["result"] == "clear" and before["pull"] == pytest.approx(0.8)
-    # The Super Coil: the same pull leaves him whole, and the card offers the coil first
-    coil = eco.attempt(who, s5, {**kit, "cannon": 3}, 0, gauge=False)
-    assert coil["result"] == "clear" and coil["pull"] == pytest.approx(0.8)
+    for coil in (3, 4):  # the Super Coil and the Comet Coil
+        after = eco.attempt(who, s5, {**kit, "cannon": coil}, 0, gauge=False)
+        assert (after["result"], after["why"]) == ("ko", "launch") and after["part"] in ("leg_l", "leg_r"), coil
+        assert after["pull"] == pytest.approx(0.8), "he keeps his pull on the new launcher"
+        assert eco.RANK[after["result"]] < eco.RANK[before["result"]]
+        # With the hurt zone on the gauge he stops under it: the same result, at a lower pull of the new scale
+        seen = eco.attempt(who, s5, {**kit, "cannon": coil}, 0, gauge=True)
+        assert seen["result"] == "clear" and seen["pull"] < 0.8 and seen["f"] >= 1.0 - 1e-9, coil
+    # The buy that the card offers in its place (the Spring Guards) keeps the clear
+    assert eco.attempt(who, s5, {**kit, "kneepads": 2}, 0, gauge=False)["result"] == "clear"
     last = {"pull": before["pull"], "angle_deg": before["angle_deg"]}
     use = rp.launcher_use(kit, "cannon", last)
-    assert use is not None and use["use"] and not use["pull_hurt"]
+    assert use is not None and not use["use"] and use["pull_hurt"] and use["held"] == "kneepads"
+    # The card of that player: the kneepads are the first offer, and the coil comes after them
     p = rp.RangeProgress(cleared={f"s{i}": 1 for i in range(1, 5)})
     p.levels.update(kit)
     p.settle({"level": "s5", "result": "weak", "share": 0.6, "launcher": "cannon", "measures": {"distance_m": 20.0}, "launch": last})
-    assert [o["key"] for o in p.next_buys(9999.0, n=9)][0] == "cannon"
-    # The Comet Coil: the same pull is a knock-out at the launch (his legs give out)
-    after = eco.attempt(who, s5, {**kit, "cannon": 4}, 0, gauge=False)
-    assert (after["result"], after["why"]) == ("ko", "launch") and after["part"] in ("leg_l", "leg_r")
-    assert after["pull"] == pytest.approx(0.8), "he keeps his pull on the new launcher"
-    assert eco.RANK[after["result"]] < eco.RANK[before["result"]]
-    # With the hurt zone on the gauge he stops under it: the same result, at a lower pull of the new scale
-    seen = eco.attempt(who, s5, {**kit, "cannon": 4}, 0, gauge=True)
-    assert seen["result"] == "clear" and seen["pull"] < 0.8 and seen["f"] >= 1.0 - 1e-9
-    # The card of a player with the Super Coil: the Comet Coil is of no use to his pull, and the
-    # kneepads hold it back
-    nxt = rp.launcher_use({**kit, "cannon": 3}, "cannon", last)
-    assert nxt is not None and not nxt["use"] and nxt["held"] == "kneepads"
+    keys = [o["key"] for o in p.next_buys(9999.0, n=9)]
+    assert keys[0] == "kneepads" and keys.index("kneepads") < keys.index("cannon"), keys
 
 
 def test_the_field_pays_for_distance_and_airtime_in_bands() -> None:

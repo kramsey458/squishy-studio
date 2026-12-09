@@ -284,10 +284,226 @@ Body 2 is not the default of the tests. These two tests fail only with Body 2 fo
   true behaviour. The line that follows: the change of shape grows at each speed and the top is 2
   times the first (`test_goal3_hand_power_scales_monotonically_with_cursor_speed`, now 2.5 times).
 
+## Body 2 on the Range: the third milestone (branch `body-2c`)
+
+Body 2 is the player's body in the room and on the Range (`server/toy_backend.py`, `body2=True`,
+`_b2_range` on). Body 1 stays behind the switch (`set_body2` off) for one more build. The server
+suite runs on Body 2. `BOOP_BODY=1` runs a smaller suite on Body 1 (`tests/server/conftest.py`): a
+test marked `body2_fit` holds a number fitted to Body 2 and is skipped there.
+
+### The launch table, the limits and the zones
+
+`server/range_launch_load.json` is measured again on Body 2 (96 rows, the grid of
+`tests/server/measure_launch_load.py`). The tool now holds the limits out of reach while it
+measures. A part that gave out ended the run and cut its load short: Body 2's arms tear in the
+strongest launches, and no gear covers the arms.
+
+Two limits and one rule of the zone follow the measure:
+
+- Torso 70 to 56 J/kg. Body 2's soft trunk takes the pouch's push: Sling 1 at a full pull reaches 80
+  (Body 1: 97), 0.9 of it 65, 0.85 of it 57 to 60. With 56 the rule of before holds: the launch
+  holds 70 (LAUNCH_HOLD 1.25), so a full pull is a knock-out through his chest and 0.9 leaves him
+  whole.
+- Arm tear 3.4 to 3.8. The rule: a Gummy or Dough arm holds the launch of each launcher, and a Jelly
+  arm tears at the top of the Super Coil. Body 2's arms whip further: the Super Coil's full pull
+  stretches them to 4.37 (Gummy) and 4.16 (Dough). With 3.4 (4.0 in the launch: the stretch past 1 times
+  LAUNCH_HOLD) Gummy's arms tore from 0.9 of the pull. 3.8 holds 4.5 in the launch. Jelly reaches 4.6 at 0.95 and 4.9 at a full
+  pull, and tears there. The leg limit (3.0) stays: Body 2's legs stretch as Body 1's.
+- The cannon's zone reads all its coils (`server/range_launch.py` SPEED_CURVE). Each coil pushes
+  with the same plate on the same stroke, so at one aim the load follows the speed that he leaves
+  with: at 12 and 15 m/s the four coils give the same crush to 1 J/kg, at 27 m/s to 5 percent. One
+  tier's steps of the pull stepped over a narrow peak of the legs' load at -30 deg that another
+  tier's steps met. Then a stronger coil had a later zone than a weaker one (cannon with gear 2:
+  1.0, 0.99, 0.77, 0.90). Now each coil's edge is the lowest speed where any coil's sample at that
+  aim reaches the level. The sling stays per tier: at the same speed its bands differ by up to 15
+  percent.
+
+The red zone of each stage with its own kit and aim (the gauge's `hurt`, the first part):
+
+| stage | launcher, aim | Body 1 | Body 2 |
+|---|---|---|---|
+| s1 | sling, 20 deg | 0.914 torso | 0.901 torso |
+| s2 | sling, 65 deg | 0.903 torso | 0.891 torso |
+| s3 | cannon, 20 deg | none | none |
+| s4 | cannon, 12 deg | none | none |
+| s5 | cannon, -6 deg | none | 0.924 legs |
+| s6 | cannon, 5 deg | none | 0.965 legs |
+
+Stages 5 and 6 get a red zone at the launch. The zone of stage 6 is at 0.965, not at the 0.87 of the
+first Body 2 measure: that one was an arm that tore in the launch at the old arm limit. With 3.8
+the arm holds each launch, and on stage 6 a full pull tears an arm at the wall (in view). This is
+the trade of the arm limit: a narrower launch zone on stage 6 for an arm that holds the launch.
+
+### The design rules: each one holds, its lines unchanged
+
+| rule | the test |
+|---|---|
+| No buy makes the next try worse | `test_a_buy_never_makes_the_next_try_worse_on_the_stage_that_he_plays`; the rule of a buy holds the Super Coil back until the kneepads (`test_the_rule_of_a_buy_finds_the_fault_of_the_play_through`, `test_a_launcher_that_makes_his_pull_a_knock_out_goes_after_the_gear`) |
+| The first buy, the pay and the dream-item pace of the simulated players | `tests/server/test_range_economy.py`: the first item after one or two runs, 35 to 60 percent a run, no item over five runs but the dream items, no dead end |
+| Each stage clears with its own kit and pull band | `test_all_six_stages_clear_window_for_all_four_materials_and_full_pull_fails`, `test_each_stage_clears_with_a_pull_under_the_red_part_of_its_own_kit` |
+| The gauge's zones are true for the body that flies | the table is Body 2's; `test_a_launch_under_the_zone_leaves_him_whole_and_a_launch_in_it_hurts_him`, `test_a_launcher_with_no_zone_leaves_him_whole_at_a_full_pull` |
+| A too-hard shot hurts him in view | the too-hard rows of the stage test: each stage fails at a full pull (or the row's pull), in the launch on s1 and s2, in flight on s3 to s6 |
+| No leg pops at the launch inside the safe zone | `test_a_launch_under_the_zone_leaves_him_whole_and_a_launch_in_it_hurts_him` |
+
+### Changed test lines, group 1: a number fitted to Body 1 follows the measure
+
+| test | line | Body 1 | Body 2 |
+|---|---|---|---|
+| `server/range_levels.py` s4 `tests["hard"]` | the pull of stage 4's too-hard row | 0.90 | 0.95 (0.90 clears) |
+| `test_range_hit` too-hard rows | stage 4 | 0.90 at 12 deg | 0.95 at 12 deg |
+| `test_range_hit` too-hard rows | stage 6's kit | Super Coil 4 | the stage's own kit (Comet Coil 3): its full pull tears an arm at the wall |
+| `test_range_hit` live play, stage 6 | the aim of the Gummy window 0.75 to 0.95 | 5 deg | 10 deg (at 5 deg, 0.75 leaves the bricks whole) |
+| `test_range_hit` near miss | the least band of brick cracks with no clear | 0.14 (0.50 to 0.64) | 0.12 (0.52 to 0.64); glass (0.44 to 0.58) and timber (0.42 to 0.62) stay at least as wide, the rule |
+| `test_range_hit` finding (b) | the shot that breaks a leg | 0.62 at -5 deg | 0.75 at 0 deg |
+| `test_range_hurt` broken leg, determinism part 3 | the same shot | 0.62 at -5 deg | 0.75 at 0 deg |
+| `test_range_hurt` single arm | the shot, the arm | 0.80 at 12 deg, right arm (part 4) | 0.76 at 10 deg, left arm (part 3) |
+| `test_range_hurt` pre-snap | the tick of the tear's start | 15 | 25 (at 15 Body 2's Jelly arm still whips: a stretch of 1.72 at the start; at 20 to 30 ticks it is 1.0 to 1.36) |
+| `test_range` card | the pull of the try | 0.85 | 0.95 (the Heavy Coil's red zone at 20 deg starts at 0.94) |
+| `test_range_economy` play-through | the Super Coil at his pull of 0.8 | clear; the card offers the coil first | a knock-out at the launch through a leg (as the Comet Coil); the card offers the Spring Guards first, and they keep the clear |
+| `test_range_launch` knock-out launcher | the tier under test | Comet Coil over the Super Coil | Super Coil over the Heavy Coil; the Stunt Armor alone: held by the kneepads (Body 1: by the chest pad) |
+| `test_range_launch` knock-out launcher | `safe_next > safe_now` with guards and armor | asserted | removed: at -30 deg his legs hold each coil to 25.8 m/s. `grows` (the median aim, the rule of a buy) stays asserted |
+| `test_toybox` fan | the fan's place | 5.5 m | 5.0 m (at 5.5 m Body 2 rises 0.6 m over the bare lob; at 5.0 m 1.5 m; Body 1 at 5.5 m: 2.0 m) |
+| `test_toybox` mattress | the legs' load that the mattress lowers | the top of the whole run | the top from his first touch 0.25 s after the launch (Body 2's launch loads his legs more than this landing: 0.166 of the limit) |
+| `test_toybox` rocket | the good time | 0.8 s | 0.6 s (0.5 s knocks his head on the bricks; 0.7 s and later is weak) |
+| `test_toybox` greenhouse | the second shot | 0.6 at 25 deg | 0.7 at 25 deg |
+| `test_range_far` compiled core | the agreement of the core and NumPy after 7 s | place 5 cm, speed 0.01 m/s, path 5 cm, gap 6 cm, shape 1 cm median and 3 cm top | place 1 m, speed 0.5 m/s, path 1 m, gap 1 m, shape 1 cm median and 5 cm top (measured 0.51 m, 0.24 m/s, 0.9 cm, 3.5 cm) |
+| `test_range_far` the catcher | the crush that the catch adds | 0.05 of a limit | 0.08 (measured 0.051) |
+| `test_range_far` the rail | the crush that the rail adds | 0.05 of a limit | 0.08 (measured 0.059) |
+| `test_range_far` the zip ride | the time of a ride | under 150 s | under 240 s (Body 1: 130 s and 4.4 km; Body 2: 219 s and 6.1 km, the same pay) |
+| `test_room_build` spikes | the hold | from the first catch to the last | the first catch, 0.5 to 1.0 s, then he falls to the floor (the orchestrator, point 2) |
+| `test_visceral_and_nail` poke | the top change of shape | over 2.5 times the first | it grows at each step, and the top is at least 2 times the first (the orchestrator, point 2) |
+| `test_body2` | the body on the Range | Body 1 | Body 2; the switch gives Body 1 in both places |
+
+The Far Field core test has a new, stricter line: the core with Body 2's kernel and the core with
+Body 2's NumPy lines give the same bits over the whole flight.
+
+### Changed test lines, group 2: a rule
+
+None. No line that holds a rule changed. One test of the acts session fails on Body 2 (below).
+
+### The suite
+
+The server suite on Body 2 (NumPy path): 448 passed, 2 skipped, 3 failed. The failures:
+`test_same_launch_at_one_wall_the_pose_decides_who_is_hurt` (the acts, below),
+`test_thirty_pieces_around_boop_keep_the_tick_inside_the_frame` (NumPy only, "Timing on this PC")
+and `test_free_mode_memory_soak` (it fails on main too). The Body 1 run (`BOOP_BODY=1`, the four
+files of `tests/server/conftest.py`): 112 passed.
+
+### The fused kernel and the launch cadence
+
+- `softcore/src/body2.rs` `b2_project`: the whole pass of Body 2 (the breath, the skin edges, the
+  speed) in one call. It gives the bits of the NumPy lines (`tests/server/test_soft_core.py`, and a
+  Far Field flight in `tests/server/test_range_far.py`). The page's WebAssembly is built again.
+- The cadence: the Range splits a fast substep into up to 8 parts. Body 2's pass runs once a
+  substep, at the end of its split, over the whole substep (`b2_dt`). That is the room's rate, so the
+  compliances keep their room numbers (DT_NOM).
+- Body 2's look at the contacts (the skin's hold mask and a hard contact's wave) ran in each split
+  (901 times in the first 30 ticks of a cannon launch). Its mask is read only by the pass of the
+  last split. Now a split whose mask no pass reads, while a wave cools, skips it (628 times). The
+  same bits: three Range flights (a tear, a wall, the Field) hash the same, with the core and
+  with NumPy.
+
+### Timing on this PC (a failed gate)
+
+`tests/e2e/perf_check.py`, real Chrome, RTX 4080 SUPER, 163.9 Hz, no game, GPU under 10 %:
+
+| window | gate | Body 2 (5 runs) | Body 1 on the Range (same build, 1 run) |
+|---|---|---|---|
+| launch, real time (`flight_launch_rt`) | 0.75 | stage 1 0.98 to 0.99, Viaduct 0.98 to 1.0, Field 0.94 to 0.98, stage 5 knock-out 0.93 to 1.0 | 0.99 to 1.0 |
+| stall, stage 1 flight (`stall_pct`) | 10 % | 11.3, 10.2, 10.2, 11.7, 11.2 % (FAIL) | 9.6 % |
+| stall, the other flights | 10 % | 1.7 to 8.0 % | 2.2 to 7.1 % |
+
+The launch gate passes. The stall gate fails on the stage 1 flight in each run. The two bodies hold
+about the same number of frames there (23 and 24), at the same places: the door's break (10.6 to
+14 m) and the landing. There the worker's tick takes up to 16.5 ms (p95), and a pose comes late.
+The timing check's shot (the cannon 3 at 0.95, 12 deg) tears an arm at the door on Body 2 (Body 1: a
+knock-out through the head), so the run ends 0.3 s sooner, and the same held frames are a larger
+part of fewer moving frames.
+
+Body 2 makes a launch dearer. In the first 30 ticks of that shot: 901 substeps against 737, and
+0.46 ms against 0.38 ms a substep (headless, native core: 10 to 11 ms a tick against 6 to 8 ms).
+Body 2's body rings 2 to 3 times as fast round his centre after the push (28 to 37 m/s against 12
+to 18 m/s; the soft pull on the skin), and the Range's ring-out split (`substep_split`, strain over
+12 J in the first 0.55 s) takes the substeps from the fastest vertex: 7 a substep for 0.5 s. Body
+2's own pass costs 0.7 ms a tick with the core.
+
+What would pass the gate: (1) the ring-out split was made to keep main's numbers for Body 1. Body
+2's numbers are new, so a split by nearness alone (as in the rest of a flight) would make a launch
+about 3 times cheaper. That moves the loads: the launch table and the windows must be measured
+again. (2) The page could hold back a pose by one more tick in a launch (latency for smoothness).
+Both are the orchestrator's choice.
+
+A second timing line fails with the NumPy path only:
+`test_thirty_pieces_around_boop_keep_the_tick_inside_the_frame` (the room, 30 pieces, gate 11 ms
+at p95). Body 2 with NumPy: 15.1 to 15.3 ms. Body 2 with the native core: it passes. Body 1 with
+NumPy: it passes. The page runs the compiled core. A test run with no `SOFTCORE` uses NumPy, so the
+default run fails this test. Its gate is unchanged.
+
+### The pond keeps a limp Boop
+
+`server/range_far.py` `ground`. A knocked-out run on the Far Field (`test_range_flight`) landed in
+the pond and slid on for 14 s at 5 to 8 m/s, and he moved 4.2 m after the tally. The water took him
+at the touchdown. Then Body 2's skin sprang back after the splat and lifted him 1 to 3 cm off the
+floor for longer than AIR_RESET_S (0.08 s). The pond let go, and his slow touch after it was no
+touchdown. Now a body that the water took stays in it while his lowest point is under the water's
+surface (POND_SINK_M, 0.22 m). The run ends at rest at 137.5 m (Body 1: 135.4 m). Body 1 never
+lifts off there, so its runs do not change.
+
+### The tearing skin
+
+A limb that tears (before its snap) has no skin now (`_b2_skin_alive`). With the skin on, the skin
+edges held a tearing limb at a stretch of 1.7 to 2.0, under Gummy's and Rubber's own snap stretch
+(2.45, 2.95), and the order of the materials' tears was lost. Now the skin across the seam rips
+first, then the flesh necks and snaps by its material's stretch.
+
+### Air in flight
+
+The D key works in flight on each stage and on the Far Field (`server/range_world.py`,
+`server/range_far.py`, `client/src/range_flight_ui.js`). At the launcher D pans the view, as
+before. On the Range the balloon's own drag is off: the Range's air acts on his bigger skin. What a
+stage can build on is in `docs/worklog/boop-acts.md` ("Air in flight"). The measures (Gummy):
+
+| case | own size | balloon | pancake |
+|---|---|---|---|
+| A drop from 12 m at 15 m/s: time in the air, distance | 1.57 s, 82 m | 2.37 s, 92 m (lung 0.05 left) | |
+| Turf at 18 m/s, 6 m/s down: the top of the rebound | 0.69 m | 5.97 m | 0.0 m (16.2 m/s along the turf after 0.67 s; own size 11.4) |
+| Ice, the same | 0.48 m | 5.61 m | 0.0 m (17.6 m/s) |
+| The pond at 22 m/s, 5 m/s down | sinks | sinks | one skip, 0.53 m high |
+
+A blow-out is no hit: the crush of each case above is the same (0.31 of a limit).
+
+### The acts on Body 2 (for the acts session)
+
+`test_same_launch_at_one_wall_the_pose_decides_who_is_hurt` (`tests/server/test_range_acts.py`)
+fails on Body 2. Its numbers are the acts session's, so this milestone does not change them. The
+wall launch of `tests/server/range_acts_proof.py`:
+
+| pose | Body 1 | Body 2 |
+|---|---|---|
+| tuck: size, head | 0.42 m, 0.39 | 0.50 m, 0.47 |
+| curl: size | 0.27 m | 0.43 m (the test asks under 0.75 x the tuck) |
+| brace: head, result | 1.19, a knock-out | 0.84, weak (the test asks over 2 x the tuck, and a knock-out) |
+| brace with the pop | | 1.19, a knock-out |
+
+The causes. Body 1's curl lost 10 percent of his volume to make its ball (0.90 of the rest volume
+at its smallest). Body 2 keeps it (0.98), and the breath holds the ball open: with the breath off
+the ball is 0.37 m. The skin's soft pull (0.42 of the clusters') lets the head spread the brace's
+hit. A lead for the acts session: the curl's gains (`server/range_acts.py` CURL_GAIN) times 1.5
+give a ball of 0.35 m (0.70 of the tuck) at the same wall force; times 2 overshoots (0.46 m). The
+brace's damping of 3.0 still takes its bounce (the second milestone).
+
 ## Open
 
+- The stall gate on the stage 1 flight (10.2 to 11.7 %, gate 10 %), and the 30-piece room tick with
+  NumPy (15 ms, gate 11 ms): see "Timing on this PC".
+- The acts on Body 2: the curl's ball and the brace's knock-out (`test_same_launch_at_one_wall_the_pose_decides_who_is_hurt`
+  fails), for the acts session.
+- After a limb tears, the main body's strain energy counts the torn limb (Body 1 and Body 2: 50,000
+  to 180,000 J). It keeps the Range's ring-out split on to 0.55 s. A repair moves the numbers of the
+  runs with a tear.
+- The Far Field: Body 2 glides further on the zip ride (219 s and 6.1 km against 130 s and 4.4 km,
+  the same pay). A design point.
 - Tearing: the Range tears, the room does not. On a torn skin, Body 2 keeps the skin edges of the
   live triangles and drops the breath (an open skin has no volume): a torn Boop goes limp.
 - Self-contact (an arm into the belly) is not in this milestone.
-- The fallback with no core is slow for Body 2 (16 ms a tick on this PC).
-- The air key in the Range: wait for Body 2 in the Range.
+- Body 1 stays behind the switch for one more build.

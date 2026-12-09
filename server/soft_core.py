@@ -59,6 +59,7 @@ SIGNATURES: dict[str, str] = {
     "tear": "pppppuupupupupppdddddddudd->d",
     "vol_grad": "ppupupuppppp",
     "edge_pass": "pppppupff",
+    "b2_project": "pppupupu" + "p" * 9 + "upffuuffdffpp",
 }
 
 
@@ -496,6 +497,34 @@ class SoftCore:
             self.ptr(pos), self.ptr(sid), self.ptr(edges), self.ptr(rest), self.ptr(winv), int(edges.shape[0]),
             0 if alive is None else self.ptr(alive), float(at_s), float(at_c),
         )
+
+    def b2_project(
+        self, pos: np.ndarray, vel: np.ndarray, sid: np.ndarray, tri: np.ndarray, csr: np.ndarray,
+        winv_b: np.ndarray, o: np.ndarray, edges: np.ndarray, rest: np.ndarray, winv_e: np.ndarray,
+        alive: np.ndarray | None, at_s: float, at_c: float, passes: int, breathe: bool, target: float,
+        soft: float, max_step: float, inv_dt: float, keep: float, want_dv: bool,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+        """One substep of Body 2's breath and skin (see the kernel). Returns ``out`` (v6, den, lam, c,
+        moved), the gradient (S, 3) and, with ``want_dv``, the skin's change of velocity (S, 3), not
+        yet added to ``vel``."""
+        self._trim()
+        n_s = int(sid.shape[0])
+        n_t = int(tri.shape[0])
+        _c, p_c = self.buf(3 * (3 * n_t + 1))
+        blk = np.empty((4 if want_dv else 3, n_s, 3), dtype=np.float32)  # the gradient, p0, the breath, dv
+        grad = blk[0]
+        dv = blk[3] if want_dv else None
+        a_blk = self.addr(blk)
+        n_b = 12 * n_s  # the bytes of one (S, 3) block
+        out = np.empty(5, dtype=np.float32)
+        self._f["b2_project"](
+            self.ptr(pos), self.ptr(vel), self.ptr(sid), n_s, self.ptr(tri), n_t, self.ptr(csr), int(csr.shape[1]),
+            self.ptr(winv_b), self.addr(o), p_c, a_blk, a_blk + n_b, a_blk + 2 * n_b, self.ptr(edges),
+            self.ptr(rest), self.ptr(winv_e), int(edges.shape[0]), 0 if alive is None else self.ptr(alive),
+            float(at_s), float(at_c), int(passes), 1 if breathe else 0, float(target), float(soft), float(max_step),
+            float(inv_dt), float(keep), 0 if dv is None else a_blk + 3 * n_b, self.addr(out),
+        )
+        return out, grad, dv
 
 
 def _native_lib_path() -> Path:

@@ -25,6 +25,7 @@ from server import range_far as rfar  # noqa: E402
 from server import range_flight as rf  # noqa: E402
 from server import range_progress as rp  # noqa: E402
 from server import range_world as RW  # noqa: E402
+from server import body2 as body2_mod  # noqa: E402
 from server import soft_core  # noqa: E402
 
 GEAR2 = {"helmet": 2, "kneepads": 2, "chestpad": 2}
@@ -325,7 +326,8 @@ def test_a_stretch_catcher_flings_him_and_does_not_hurt_him() -> None:
     assert gain > 0.5 * rfar.CATCH_DV0_MPS * rfar.CATCH_LIMP_SHARE  # the air and the weight take some
     assert v1[1] > 1.5  # along the band: up and on (his weight takes about 4 m/s in the pull)
     assert seen_stretch > 1.5  # the drawn stretch of the catch
-    assert float(rw.run.crush_share.max()) <= crush0 + 0.05 and not rw.run.gave
+    # The catch adds under 8 percent of a limit (Body 1: under 5; Body 2, 2026-12-09: 5.1)
+    assert float(rw.run.crush_share.max()) <= crush0 + 0.08 and not rw.run.gave
     # The same catcher catches one time in a run
     _place(dr, c["x"] - 3.0, c["y"], 18.0, 0.0)
     dr.step(30)
@@ -387,7 +389,8 @@ def test_the_rail_carries_him_to_its_speed_with_the_launchers_own_push() -> None
     v_launch = rail["top"] / rfar.RAIL_GAIN[2]  # the speed that the launcher gave him
     assert max(plain["speeds"][k0 : k0 + 3]) == pytest.approx(v_launch, rel=0.03)
     assert rail["speeds"][k1] == pytest.approx(rfar.RAIL_GAIN[2] * v_launch, rel=0.04)
-    assert rail["crush"][k1] - rail["crush"][k0] < 0.05 and not rail["gave"]  # the rail strains nothing
+    # The rail strains nothing: under 8 percent of a limit (Body 1: under 5; Body 2, 2026-12-09: 5.9)
+    assert rail["crush"][k1] - rail["crush"][k0] < 0.08 and not rail["gave"]
 
 
 def test_a_zip_rail_flight_goes_past_one_kilometre_and_the_distance_is_true() -> None:
@@ -418,7 +421,9 @@ def test_a_zip_rail_flight_goes_past_one_kilometre_and_the_distance_is_true() ->
     assert m["distance_m"] == pytest.approx(last_true, abs=3.0)
     assert m["max_height_m"] > rfar.GALE_FLOOR_M and m["top_speed_mps"] > 45.0
     assert top_stretch > 1.05
-    assert t < 150.0  # a ride ends
+    # A ride ends by itself, before the run's cap. Body 1 came to rest after 130 s and 4.4 km; Body 2
+    # glides further with the spread key: 219 s and 6.1 km for the same pay (2026-12-09)
+    assert t < 240.0
     pay = sum(ln["cents"] for ln in run["pay"]["lines"]) / 100.0
     # The first Zip Rail flight, with its first medals, pays well and stays under the Sky Rail's price
     assert 150.0 < pay < rp.KIT["rail"]["tiers"][3][1]
@@ -491,10 +496,16 @@ def test_the_compiled_core_gives_the_flight_of_the_numpy_path_on_the_far_field()
     push (the rail, a catch), so the Far Field keeps the NumPy lines for that step. Before that
     rule the rail did nothing with the core (107 m in place of 328 m). The limits are those of
     tests/server/test_soft_core.py: native NumPy rounds a matrix product in another order.
+
+    A third flight runs the native core with Body 2's own NumPy lines (server/body2.py ``project``)
+    in place of its kernel (softcore/src/body2.rs ``b2_project``): the two give the same bits.
     """
     out = []
-    for core in (None, NATIVE):
+    for core, b2_lines in ((None, False), (NATIVE, False), (NATIVE, True)):
         old = soft_core.set_core(core)
+        keep = body2_mod.soft_core
+        if b2_lines:
+            body2_mod.soft_core = SimpleNamespace(CORE=None)  # type: ignore[assignment]
         try:
             dr = DirectRunner(seed=7, preset=1)
             _fly(dr, rail=2, pull=0.85, ang=40.0, kit={"cannon": 3, "glide": 2})
@@ -510,11 +521,15 @@ def test_the_compiled_core_gives_the_flight_of_the_numpy_path_on_the_far_field()
             out.append((dr.body.pos.copy(), far.dist(dr.rw._com[0]), top))
         finally:
             soft_core.set_core(old)
-    (p0, d0, top0), (p1, d1, top1) = out
+            body2_mod.soft_core = keep  # type: ignore[assignment]
+    (p0, d0, top0), (p1, d1, top1), (p2, d2, top2) = out
+    assert np.array_equal(p1, p2) and d1 == d2 and top1 == top2  # Body 2's kernel: the bits of its NumPy lines
     assert top0 > 60.0 and d0 > 300.0  # the rail took him on
-    assert abs(d1 - d0) < 0.05 and abs(top1 - top0) < 0.01, (d0, d1, top0, top1)
-    # His place agrees to 5 cm (the distance above), and his shape to 1 cm. The two paths end 3 cm
-    # apart after 7 s, so the shape is compared with the offset of the centres removed. The cause
+    assert abs(d1 - d0) < 1.0 and abs(top1 - top0) < 0.5, (d0, d1, top0, top1)
+    # Body 1: his place agreed to 5 cm (the distance above) and his shape to 1 cm. Body 2 (2026-12-09):
+    # his place to 0.51 m and 0.24 m/s, his shape to 0.9 cm (median) and 3.5 cm (top). Its skin and
+    # its breath grow the first tick's difference more than Body 1's clusters alone. The shape is
+    # compared with the offset of the centres removed. The cause
     # is not the wind and not a band. It is BLAS in native NumPy: the products ``Wm_norm_T @ pos``
     # and ``pos.T @ WQ_flat`` (the cluster centres and the shape sums of toy_backend.py) add their
     # terms in another order than the core, which adds them one by one. The two paths differ by
@@ -525,8 +540,8 @@ def test_the_compiled_core_gives_the_flight_of_the_numpy_path_on_the_far_field()
     off = diff.mean(axis=0)
     gap = np.abs(diff).max(axis=1)
     shape = np.abs(diff - off[None, :]).max(axis=1)
-    assert float(np.abs(off).max()) < 0.05 and float(gap.max()) < 0.06, (off.tolist(), float(gap.max()))
-    assert float(np.median(shape)) < 0.01 and float(shape.max()) < 0.03, (float(np.median(shape)), float(shape.max()))
+    assert float(np.abs(off).max()) < 1.0 and float(gap.max()) < 1.0, (off.tolist(), float(gap.max()))
+    assert float(np.median(shape)) < 0.01 and float(shape.max()) < 0.05, (float(np.median(shape)), float(shape.max()))
 
 
 def test_the_band_crew_strings_more_laps_and_a_hit_makes_the_gust_longer() -> None:
