@@ -79,6 +79,28 @@ def test_the_room_keeps_its_right_wall_when_the_range_is_off() -> None:
     assert float(r.body.pos[:, 0].max()) <= float(r.tb._room_max[0]) + 1e-4
 
 
+def test_leaving_the_range_puts_boop_back_in_the_room_standing_at_rest() -> None:
+    """Back in the room, Boop crashed across the floor, dazed (the play-through of 2026-12-09): the
+    Range's launcher body started 1.2 m out with vertex speeds of 10 m/s. Now the room's own Reset
+    Boop makes him: the same place and the same rest as a reset, and no hard hit after it."""
+    ref = _Rig(range_on=False)
+    assert ref.cmd("reset", {"body": 0}).ok
+    home = ref.body.pos.mean(axis=0).astype(np.float64)
+    for stage in (None, 2):
+        r = _Rig()
+        if stage is not None:
+            assert r.cmd("range_kit", {"open": 6}).ok  # the test hook: the stages are open
+            assert r.cmd("range_level", {"level": stage}).ok
+        r.step(30)
+        assert r.cmd("range", {"on": False}).ok
+        c = r.body.pos.mean(axis=0).astype(np.float64)
+        assert np.allclose(c, home, atol=1e-3), (stage, c, home)
+        assert float(np.abs(r.body.vel).max()) < 0.5, stage
+        r.step(60)
+        moved = float(np.linalg.norm(r.body.pos.mean(axis=0).astype(np.float64)[:2] - home[:2]))
+        assert moved < 0.1, (stage, moved)
+
+
 def test_air_never_adds_energy_per_face() -> None:
     r = _Rig()
     rw = r.rw

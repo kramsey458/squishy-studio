@@ -264,7 +264,7 @@ test("finding (a): causeLine and cardModel never advise a helmet when Boop alrea
   // on a free-kit course it points to the Loadout.
   const lineBarePaid = causeLine(headKoFlight, walletEmpty, { ...wornFull, helmet: 0 }, false);
   assert.match(lineBarePaid, /wear a helmet/i);
-  const lineBareCourse = causeLine(headKoFlight, walletEmpty, { ...wornFull, helmet: 0 }, true);
+  const lineBareCourse = causeLine(headKoFlight, walletEmpty, { ...wornFull, helmet: 0 }, true, true);
   assert.match(lineBareCourse, /pick more armor in the Loadout/i);
 
   // cardModel passes worn & isCourse through cleanly
@@ -285,11 +285,11 @@ test("finding (a): causeLine and cardModel never advise a helmet when Boop alrea
   // flight crush gives aim advice; Jelly tear appends firmer-material advice.
   const wornBare = { helmet: 0, chestpad: 0, kneepads: 0 };
   assert.equal(
-    causeLine({ result: "ko", part: "head", why: "crush" }, [], wornBare, true),
+    causeLine({ result: "ko", part: "head", why: "crush" }, [], wornBare, true, true),
     "Flare before impact, or pick more armor in the Loadout."
   );
   assert.equal(
-    causeLine({ result: "ko", part: "pelvis", why: "crush_launch" }, [], wornBare, true),
+    causeLine({ result: "ko", part: "pelvis", why: "crush_launch" }, [], wornBare, true, true),
     "Pull less, or pick more armor in the Loadout."
   );
   assert.equal(
@@ -309,6 +309,35 @@ test("finding (a): causeLine and cardModel never advise a helmet when Boop alrea
     isCourse: false,
   });
   assert.equal(jellyTear.line, "Pull less. A firmer material holds together.");
+});
+
+test("the card on a long course with the player's own kit names the Shop's gear and the Spread key, never the Loadout", () => {
+  // 2026-12-09 play-through: the Far Field has no free loadout, and its card said "Flare before
+  // impact, or pick more armor in the Loadout." The page has no Loadout there, and the key's chip
+  // says "Spread".
+  const wornBare = { helmet: 0, chestpad: 0, kneepads: 0 };
+  const kit = [
+    { key: "helmet", level: 0, top: 3 },
+    { key: "chestpad", level: 0, top: 3 },
+    { key: "kneepads", level: 0, top: 3 },
+  ];
+  assert.equal(causeLine({ result: "ko", part: "head", why: "crush" }, kit, wornBare, true), "Hold Space to spread before impact, or wear a helmet.");
+  assert.equal(causeLine({ result: "ko", part: "pelvis", why: "crush_launch" }, kit, wornBare, true), "Pull less, or wear a chest pad.");
+  assert.equal(
+    causeLine({ result: "ko", part: "head", why: "crush" }, kit, { ...wornBare, helmet: 1 }, true),
+    "Hold Space to spread before impact, or wear a better helmet."
+  );
+  assert.equal(causeLine({ result: "pop", part: "arm_l", why: "tear" }, kit, wornBare, true), "Hold Space to spread before impact, or pull less.");
+  const top = { helmet: 3, chestpad: 3, kneepads: 3 };
+  assert.equal(causeLine({ result: "ko", part: "head", why: "crush" }, kit, top, true), "Hold Space to spread before impact, or pull less.");
+  for (const run of [
+    { result: "ko", part: "head", why: "crush" },
+    { result: "ko", part: "pelvis", why: "crush_launch" },
+    { result: "pop", part: "leg_l", why: "tear" },
+  ]) {
+    const m = cardModel({ run, eco: { kit, next: [] }, last: {}, moneyCents: 0, levelIdx: 2, levelsOpen: 3, levelCount: 6, worn: wornBare, isCourse: true, freeKit: false });
+    assert.ok(!/Loadout|Flare/.test(m.line), m.line);
+  }
 });
 
 test("a barrier keeps one crack for each failed try, and all of them grow with the carried damage", async () => {

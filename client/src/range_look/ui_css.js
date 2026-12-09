@@ -147,6 +147,7 @@ color:var(--rg-chalk);font-variant-numeric:tabular-nums;white-space:nowrap}
 .rg-dist .rg-dist-high[hidden]{display:none}
 .rg-moves{pointer-events:none;display:flex;align-items:center;flex-shrink:0;gap:6px;margin-left:6px}
 .rg-moves[hidden]{display:none}
+.rg-moves.ready::before{content:"In flight";font:700 11px/1 var(--rg-font);color:var(--rg-mute);margin-right:1px}
 .rg-move{font:700 12px/1 var(--rg-font);color:var(--rg-mute);padding:5px 8px;border-radius:9px;border:1px solid rgba(255,244,220,0.16);
   transition:background 0.08s,color 0.08s,border-color 0.08s}
 .rg-move kbd{font:800 11px/1 var(--rg-font);color:var(--rg-chalk);background:rgba(255,244,220,0.12);border-radius:5px;padding:2px 5px;margin-right:2px}

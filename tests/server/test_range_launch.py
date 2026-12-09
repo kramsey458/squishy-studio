@@ -264,3 +264,28 @@ def test_the_run_says_if_he_passed_the_goal_over_it_or_under_it(rig: StageRig) -
     last = rig.launch("sling", 0.9, 55.0)
     assert (last["result"], last["why"], last["piece"]) == ("weak", "over", "glass"), last
     assert last["passed"] == "over"
+
+
+def test_the_run_says_too_high_when_he_hits_the_wall_over_the_door(rig: StageRig) -> None:
+    """A harder pull on stage 1 hit the concrete over the door, and the card said "Short: Boop did
+    not reach the door" (the play-through of 2026-12-09). The run keeps his height where he came to
+    the goal: over its top, the run says "high". ``why`` stays "short"."""
+    rig.stage(0, {"helmet": 1})
+    rw = rig.rw
+    door = next(g for g in rw.pieces.goals() if g.key == "door")
+    run = SimpleNamespace(cross_y={}, near_y={"door": door.y1 + 0.4})
+    assert rw._passed(run, "short", "door") == "high"
+    run.near_y["door"] = door.y1 - 0.4
+    assert rw._passed(run, "short", "door") == ""
+    assert rw._passed(SimpleNamespace(cross_y={}, near_y={}), "short", "door") == ""
+    # A real flight into the wall over the door, and a low one that lands short of it
+    rig.stage(0, {"helmet": 3, "chestpad": 3, "kneepads": 3})
+    hit = None
+    for angle in (35.0, 40.0, 45.0):
+        last = rig.launch("sling", 0.75, angle)
+        if last["result"] == "weak" and last["why"] == "short" and last["passed"] == "high":
+            hit = last
+            break
+    assert hit is not None, "no launch hit the wall over the door"
+    low = rig.launch("sling", 0.2, 10.0)
+    assert (low["why"], low["passed"]) == ("short", ""), low

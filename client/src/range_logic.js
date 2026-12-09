@@ -1805,6 +1805,19 @@ export function applyMatrix(m, q) {
 }
 
 /**
+ * The drawn size of a column-major 4 x 4 (bodyMatrix, stretchMatrix): the cube root of its volume
+ * scale. A turn or a stretch that keeps the volume gives 1. The Far Field's drawn size G gives G.
+ * No matrix gives 1. The things on his body (the wings, the warmth, the stars) take this size.
+ */
+export function matrixSize(m) {
+  if (!m) return 1;
+  const det =
+    m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5]);
+  const g = Math.cbrt(Math.abs(det));
+  return Number.isFinite(g) && g > 1e-6 ? g : 1;
+}
+
+/**
  * The levels of the two steady sounds on the Range (AudioManager.airScale, .stretchScale): the
  * air and the stretch creak play only in flight, lower than in the room; in the launcher, at the
  * aim and once the run card is up (the tally), both are silent.
@@ -2206,14 +2219,23 @@ function goalWord(key) {
 // The goals with a plural name: "the bricks took 78% of the force they need"
 const GOAL_PLURAL = Object.freeze(new Set(["bricks"]));
 
+// A hurt landing on a long course: the move that saves him, in the words of the key's chip
+// (range_flight_ui.js "Space Spread"). Measured 2026-12-09 on the Far Field with no gear: a launch
+// with no key knocks him out at each pull, and a spread from the top of the flight leaves him whole
+// up to a pull of 0.75.
+const SPREAD_FIRST = "Hold Space to spread before impact";
+
 /**
  * One plain line for the run card: the result, or the cause of the failure.
  * ``run``: SCENE.range.last_run. ``kit``: SCENE.range.wallet.kit.
  * ``worn``: actual worn tiers (SCENE.range.kit.tiers) so free-kit courses never recommend gear
  * Boop already wears; ``isCourse``: true on long glide courses (flight impact with top gear
- * advises flaring before impact rather than buying gear).
+ * advises flaring before impact rather than buying gear). ``freeKit``: the course gives a free
+ * loadout (SCENE.range.free_kit). Only then does the card send the player to the Loadout panel: the
+ * long courses use the player's own kit, and the panel has no armor for them. There the card names
+ * the gear of the Shop, and the key of the spread with the word of the key's chip ("Spread").
  */
-export function causeLine(run, kit = null, worn = null, isCourse = false) {
+export function causeLine(run, kit = null, worn = null, isCourse = false, freeKit = false) {
   if (!run) return "";
   const why = String(run.why || "");
   if (run.result === "clear") {
@@ -2231,13 +2253,14 @@ export function causeLine(run, kit = null, worn = null, isCourse = false) {
     const level = hasWorn ? Number(worn[key]) : Number(row?.level) || 0;
     const top = Number(row?.top) || 2;
     const more = hasWorn ? level < top : !row || !(Number(row.level) >= Number(row.top));
-    if (isCourse && key && more) {
+    if (isCourse && freeKit && key && more) {
       return why.endsWith("_launch")
         ? "Pull less, or pick more armor in the Loadout."
         : "Flare before impact, or pick more armor in the Loadout.";
     }
+    if (isCourse && key && more && !why.endsWith("_launch")) return `${SPREAD_FIRST}, or wear ${GEAR_WORDS[key][level > 0 ? 1 : 0]}.`;
     if (key && more) return `Pull less, or wear ${GEAR_WORDS[key][level > 0 ? 1 : 0]}.`;
-    if (isCourse && !why.endsWith("_launch")) return "Flare before impact, or pull less.";
+    if (isCourse && !why.endsWith("_launch")) return freeKit ? "Flare before impact, or pull less." : `${SPREAD_FIRST}, or pull less.`;
     if (!isCourse && why === "crush") return "Aim cleaner, or pull less.";
     return "Pull less.";
   }
@@ -2251,6 +2274,8 @@ export function causeLine(run, kit = null, worn = null, isCourse = false) {
     if (run.passed === "under") return `Under: Boop flew under ${name}.`;
     return run.passed === "over" ? `Over: Boop flew over ${name}.` : `Missed: Boop flew past ${name}.`;
   }
+  // He came to the goal over its top and bounced back (stage 1: the wall over the door)
+  if (why === "short" && run.passed === "high") return `Too high: Boop hit above ${name}.`;
   if (why === "short" || !next || !(next.hits > 0)) return `Short: Boop did not reach ${name}.`;
   const pct = Math.round(100 * clamp(Number(next.force_n) / Math.max(1, Number(next.need_n)), 0, 0.99));
   return `Too soft: ${name} took ${pct}% of the force ${GOAL_PLURAL.has(key) ? "they need" : "it needs"}.`;
@@ -2335,10 +2360,10 @@ export function dollars(cents) {
  *   pay lines of the run); moneyCents: the wallet; levelIdx and levelsOpen from SCENE.range.
  * Returns {tone, line, payCents, buys: [{key, label, price, ok}], next: bool, primary}.
  */
-export function cardModel({ run, eco, last, moneyCents, levelIdx, levelsOpen, levelCount, materialsOpen = false, worn = null, isCourse = false }) {
+export function cardModel({ run, eco, last, moneyCents, levelIdx, levelsOpen, levelCount, materialsOpen = false, worn = null, isCourse = false, freeKit = false }) {
   const tone = run?.result || "weak";
   const lastStage = levelCount > 0 && levelIdx === levelCount - 1;
-  let line = tone === "clear" && lastStage ? "All six stages cleared! Boop broke through and stayed whole." : causeLine(run, eco?.kit, worn, isCourse);
+  let line = tone === "clear" && lastStage ? "All six stages cleared! Boop broke through and stayed whole." : causeLine(run, eco?.kit, worn, isCourse, freeKit);
   // No kit answers a tear (Jelly tears its arms on the Big Wall): the material does
   if (materialsOpen && (tone === "pop" || tone === "ko") && String(run?.why || "").startsWith("tear")) {
     line += " A firmer material holds together.";
