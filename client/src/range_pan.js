@@ -27,6 +27,7 @@ export const PAN_TAB = Object.freeze({
   wPx: 38,
   hPx: 84,
   pulseS: 0.9, // one pulse of the tab on the goal's side when a stage opens with its goal past the view's edge
+  tapS: 0.3, // a click counts as a hold this long: the view moves a step that the player sees
 });
 
 /**
@@ -186,20 +187,33 @@ export function createPanTabs(doc, onHold) {
     b.id = `range-pan-${side}`;
     b.setAttribute("aria-label", side === "left" ? "Look left" : "Look right");
     b.innerHTML = `<svg viewBox="-9 -15 18 30"><path d="${dir < 0 ? "M4,-11 L-4,0 L4,11" : "M-4,-11 L4,0 L-4,11"}"/></svg>`;
-    const stop = (ev) => {
-      if (!b.classList.contains("held")) return;
+    let downAt = 0;
+    let tap = 0; // the timer that ends a short click's step
+    const end = () => {
+      tap = 0;
+      if (!b.classList.contains("held")) return; // the tab went away in the step: its hold ended there
       b.classList.remove("held");
+      onHold(0);
+    };
+    const stop = (ev) => {
+      if (!b.classList.contains("held") || tap) return;
       try {
         b.releasePointerCapture?.(ev.pointerId);
       } catch {
         // not captured
       }
-      onHold(0);
+      // A short click pans on for the rest of PAN_TAB.tapS (a click that moved nothing was a guess)
+      const rest = PAN_TAB.tapS * 1000 - (performance.now() - downAt);
+      if (rest > 0) tap = setTimeout(end, rest);
+      else end();
     };
     b.addEventListener("pointerdown", (ev) => {
       if (ev.button !== 0) return;
       ev.preventDefault();
       ev.stopPropagation();
+      if (tap) clearTimeout(tap);
+      tap = 0;
+      downAt = performance.now();
       b.classList.add("held");
       try {
         b.setPointerCapture?.(ev.pointerId);
