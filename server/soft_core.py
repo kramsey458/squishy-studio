@@ -97,14 +97,18 @@ class SoftCore:
         self._ptrs[id(a)] = (weakref.ref(a), p)
         return p
 
+    def _trim(self) -> None:
+        """Forget the made operators when there are many. Only at the start of a kernel's wrapper:
+        a clear in the middle of an argument list frees an array whose address is already in it."""
+        if len(self._rows) > 64:
+            self._rows.clear()
+
     def rows(self, m: np.ndarray, transpose: bool = False) -> _Rows:
         """The sparse rows of ``m`` (or of ``m.T``), made once for each matrix object."""
         key = (id(m), transpose)
         r = self._rows.get(key)
         if r is not None and r.src is m:
             return r
-        if len(self._rows) > 64:
-            self._rows.clear()
         r = _Rows(m.T if transpose else m)
         r.src = m
         self._rows[key] = r
@@ -119,8 +123,6 @@ class SoftCore:
         e = self._rows.get(key)  # type: ignore[arg-type]
         if e is not None and e.src is a:
             return e.idx
-        if len(self._rows) > 64:
-            self._rows.clear()
         e = _Rows.__new__(_Rows)
         e.idx = np.ascontiguousarray(a, dtype=np.uint32)
         e.src = a
@@ -147,6 +149,7 @@ class SoftCore:
         self, pos: np.ndarray, ref_idx: int, use_rel: bool, wm_t: np.ndarray, wq: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray]:
         """``centers`` (n_c, 3) and ``pos_rel.T @ wq`` (3, n_q), as in toy_backend step 4."""
+        self._trim()
         n_c = int(wm_t.shape[0])
         n_q = int(wq.shape[1])
         rc = self.rows(wm_t, transpose=True)
@@ -165,6 +168,7 @@ class SoftCore:
 
     def goal_product(self, w: np.ndarray, rhs: np.ndarray, out: np.ndarray) -> None:
         """``out[:] = w @ rhs`` (the goal positions, toy_backend step 4)."""
+        self._trim()
         r = self.rows(w)
         k = int(rhs.shape[0])
         _s, p_s = self.buf(4 * k)
@@ -176,11 +180,13 @@ class SoftCore:
         smooth_ok: bool, fast: bool, err2: np.ndarray,
     ) -> float:
         """The shape error in place in ``goal``, the smoothing pass and ``err2`` (see the kernel)."""
+        self._trim()
         n = int(pos.shape[0])
         _t, p_t = self.buf(3 * n)
+        nbr32 = self.u32(nbr)
         return float(self._f["err_smooth"](
             self.ptr(goal), self.ptr(pos), n, float(xs0), 1 if has_shift else 0,
-            self.ptr(self.u32(nbr)), 1 if smooth_ok else 0, 1 if fast else 0, p_t, self.ptr(err2),
+            self.ptr(nbr32), 1 if smooth_ok else 0, 1 if fast else 0, p_t, self.ptr(err2),
         ))
 
     def elastic(
@@ -216,12 +222,14 @@ class SoftCore:
         ))
 
     def collapse(self, pos: np.ndarray, vel: np.ndarray, ts: np.ndarray, ids: np.ndarray) -> None:
+        self._trim()
         ts32 = self.u32(ts)
         ids32 = self.u32(ids)
         self._f["collapse"](self.ptr(pos), self.ptr(vel), self.ptr(ts32), len(ts32), self.ptr(ids32), len(ids32))
 
     def part_energy(self, err2: np.ndarray, part: np.ndarray, m64: np.ndarray, n_parts: int) -> np.ndarray:
         """``np.bincount(part, weights=m64 * err2.astype(float64), minlength=n_parts)``."""
+        self._trim()
         out = np.empty(n_parts, dtype=np.float64)
         p32 = self.u32(part)
         self._f["part_energy"](self.ptr(err2), self.ptr(p32), self.ptr(m64), len(p32), self.addr(out), int(n_parts))
@@ -271,8 +279,10 @@ class SoftCore:
         v_cur = np.empty((n_b, 3), dtype=np.float32)
         l_cur = np.empty(n_b, dtype=np.float32)
         corr = np.empty((n_b, 3), dtype=np.float32)
+        self._trim()
+        bp32, bc32 = self.u32(asset.bone_p), self.u32(asset.bone_c)
         self._f["bones"](
-            self.addr(centers), self.addr(r), self.ptr(self.u32(asset.bone_p)), self.ptr(self.u32(asset.bone_c)),
+            self.addr(centers), self.addr(r), self.ptr(bp32), self.ptr(bc32),
             self.ptr(asset.bone_l_rest), self.ptr(asset.bone_d_rest), n_b, float(l_scale), float(jl), float(ja),
             0 if len_mul is None else self.addr(len_mul), 0 if ang_mul is None else self.addr(ang_mul),
             self.addr(v_cur), self.addr(l_cur), self.addr(corr),
@@ -333,7 +343,9 @@ class SoftCore:
     ) -> float:
         """The pull of one tearing limb (see the kernel); ``pull`` in place. Returns the stretch.
         ``ts``, ``ls`` and ``ids`` are uint32 arrays that live as long as the limb's entry."""
-        rp, ri, rv = self._rp(self.rows(wm_t))
+        self._trim()
+        rws = self.rows(wm_t)
+        rp, ri, rv = self._rp(rws)
         return float(self._f["tear"](
             self.ptr(pos), self.ptr(vel), rp, ri, rv, int(pa), int(ch), self.ptr(ts), len(ts), self.ptr(ls), len(ls),
             self.ptr(ids), len(ids), self.ptr(w_drive), self.ptr(w_n), self.addr(pull), float(den_len),

@@ -753,6 +753,38 @@ def test_each_kernel_gives_the_bits_of_its_numpy_lines(cases: list[_Case]) -> No
             assert _same(got, want), (c.name, got, want)
 
 
+@needs_native
+def test_a_lookup_never_frees_an_array_of_the_same_call() -> None:
+    """The made operators (sparse rows, uint32 copies) are forgotten only at the start of a
+    wrapper. Before, a lookup cleared them when there were many, in the middle of an argument
+    list: the uint32 copy of the bone parents was freed while its address was in the list (access
+    violations in the server suite with the core on, part 3)."""
+    from types import SimpleNamespace
+
+    core = soft_core._load_native()
+    assert core is not None
+    asset = make_core(seed=7).backend._require_asset()
+    for k in range(80):
+        core.u32(np.arange(k + 1, dtype=np.int64))  # copies that only the cache holds
+    n = len(core._rows)
+    assert n > 64
+    fresh = SimpleNamespace(
+        bone_p=asset.bone_p.astype(np.int64), bone_c=asset.bone_c.astype(np.int64),
+        bone_l_rest=asset.bone_l_rest, bone_d_rest=asset.bone_d_rest,
+    )
+    n_c = int(asset.eye_parts.shape[0])
+    cen = (asset.cluster_rest_centers[[*range(asset.n_part_clusters), 0]][:n_c]).astype(F32)
+    r = np.ascontiguousarray(np.repeat(np.eye(3, dtype=F32)[None], n_c, axis=0))
+    got = core.bones(cen, r, fresh, 1.0, F32(0.76), F32(0.28), None, None)
+    assert len(core._rows) == 2, "the wrapper forgets the old entries first, then adds its own two"
+    for k in range(70):
+        core.u32(np.arange(k + 1, dtype=np.int64))
+    assert len(core._rows) == 72, "a lookup alone never clears"
+    want = soft_core._load_native().bones(cen, r, asset, 1.0, F32(0.76), F32(0.28), None, None)  # type: ignore[union-attr]
+    for a, b in zip(got, want):
+        np.testing.assert_array_equal(a, b)
+
+
 # -- 3. the page's build against the native build -----------------------------------------------
 
 
