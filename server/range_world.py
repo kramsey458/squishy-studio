@@ -1325,6 +1325,7 @@ class RangeWorld:
     def tick_begin(self, tb: Any, asset: Any, dt_tick: float, sim_time: float) -> None:
         """Pose levels, the tick's air force and the steering couple (Range on only)."""
         self.events = []
+        self.acts.echo(dt_tick)
         self.set_room(tb._room_min, tb._room_max)
         self.pieces.tick(tb, dt_tick, sim_time)
         if self._void_reset:
@@ -1373,7 +1374,7 @@ class RangeWorld:
             )
             spread_tgt = 1.0 if self.hold else 0.0
             tuck_tgt = 0.0 if (self.hold or settled) else 1.0
-            if self.far.on and self.far.tense_on:
+            if self.far.on and self.far.stiff:
                 spread_tgt = 0.0  # TENSE: a stiff, straight body (server/range_far.py)
                 tuck_tgt = 0.0
             acting = not self.far.on  # the acts (server/range_acts.py): the Far Field keeps its own moves
@@ -2524,6 +2525,8 @@ class RangeWorld:
             self.field_best_m = max(self.field_best_m, float(meas["distance_m"]))
         if row.get("no_pay"):
             self.last_run["pay"] = None
+            if result == "clear":
+                self.wallet.progress.note_clear(row["key"])  # (it opens the first pop stage)
         else:
             # The wallet pays the run (docs/RANGE.md section 7); a cleared stage opens the next and its kit
             walls_before = self.wallet.walls
@@ -2579,6 +2582,8 @@ class RangeWorld:
                 "launch": list(crow.get("launch", [0.0, 0.0])),
                 "free_kit": bool(crow.get("free_kit")),
                 "no_pay": bool(crow.get("no_pay")),
+                "goal_card": bool(crow.get("goal_card") or crow.get("no_pay")),
+                "opens_with": str(crow.get("opens_with") or ""),
                 "opens_after": int(crow.get("opens_after", 0)),
                 "endless": bool(crow.get("endless")),
                 "course_map": bool(crow.get("course_map")),

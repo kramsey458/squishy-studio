@@ -156,6 +156,23 @@ export class RangeSound {
   }
 
   /**
+   * Boop's acts (act_fx.js). ``ready``: a pose is deep enough for a pop, one soft tick. ``kick``:
+   * the pop itself, a short springy thump, louder and higher with its strength (0..1).
+   */
+  act(kind, strength = 0.5) {
+    const b = this._bus();
+    if (!b || !this._gate(`act_${kind}`, kind === "kick" ? 0.1 : 0.3)) return;
+    const t = b.ctx.currentTime;
+    const k = Math.max(0, Math.min(1, Number(strength) || 0));
+    if (kind === "kick") {
+      this._tone(b, t, 120 + 50 * k, 250 + 130 * k, 0.085, LEVEL * (0.3 + 0.38 * k), "triangle");
+      this._noiseHit(b, t, 620, 1.1, 0.03, LEVEL * (0.1 + 0.14 * k));
+    } else {
+      this._tone(b, t, 300, 372, 0.04, LEVEL * 0.1, "triangle");
+    }
+  }
+
+  /**
    * The Far Field's short sounds (docs/RANGE.md "The Far Field"): one for each thing that the player
    * did or met. ``strength`` 0..1. The three touchdowns share one gate: a chain of skips is a
    * rhythm, not a spray.

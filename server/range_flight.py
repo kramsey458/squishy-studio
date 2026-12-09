@@ -408,7 +408,7 @@ LONG_COURSES: dict[str, dict[str, Any]] = {
     "field": {
         "key": "field",
         "name": "Far Field",
-        "goal_text": "No wall. Skip, bounce and fling him as far as he can go.",
+        "goal_text": "No wall. Skip, bounce and fling him as far as he can go. Hold S, and let go just before the ground: he pops.",
         "mode": "field",
         "size": [2000.0, 32.0],
         "launch": [0.0, 5.0],
@@ -501,13 +501,15 @@ LONG_COURSES["greenhouse"] = {
 # hide a brass drum from each launch: a body that flies over the divider goes on to the foam wall
 # behind the drum. Foam is dead: a body that hits it drops at its foot, past the drum (a rebound
 # of 1.5 m/s). A curled Boop who lets go at the foam kicks back at 4 to 5 m/s and drops on the
-# drum. The stage lends its kit and pays nothing, so the economy stays as it is.
+# drum. The stage lends its kit. It was a training stage with no pay. It is now the first stage
+# of the pop chain (below) and pays a small prize: with no pay, the model's new player had 8 to 10
+# runs with no buy at this place (tests/server/range_economy.py, POP_TRIES).
 # Measured (tests/server/range_acts_proof.py --part kick, the lent kit, the sling, pulls 0.6 to
 # 1.0, 26 to 32 degrees, 15 launches): the drum gets 504 N at most with no key and 3 N at most
 # with the key held. With a release from 5 ticks before the stop to the stop itself it gets 725
 # to 1862 N in 12 of the 14 launches that reach the foam, and a pull of 0.9 at 26 or 29 degrees
-# knocks him out there. The window of the release is from 9 ticks before the stop (range_acts.ARM_S)
-# to 2 ticks after it. A release 3 ticks after the stop, or later, gives no kick.
+# knocks him out there. The window of the release is from range_acts.ARM_S before the stop to 2
+# ticks after it. A release 3 ticks after the stop, or later, gives no kick.
 WALLKICK_DIVIDER_X_M = 5.6
 WALLKICK_WALL_X_M = 9.8
 WALLKICK_CEILING_Y_M = 3.9
@@ -520,11 +522,12 @@ LONG_COURSES["wallkick"] = {
     "size": [WALLKICK_WALL_X_M + 0.6, 5.0],
     "launch": [0.0, 0.0],
     "free_kit": True,
-    "no_pay": True,
+    "no_pay": False,
     "endless": False,
     "course_map": False,
     # It opens after stage 4 (a number that no other course has: each clear names one new course)
     "opens_after": 4,
+    "goal_card": True,
     "default_launcher": "sling",
     "default_kit": {"sling": 1, "helmet": 3, "kneepads": 3, "chestpad": 3},
     "pieces": [
@@ -535,8 +538,113 @@ LONG_COURSES["wallkick"] = {
         seg("plank", (WALLKICK_WALL_X_M + 0.6, 0.0), (WALLKICK_WALL_X_M + 0.6, WALLKICK_CEILING_Y_M), key="backstop", mat="concrete", w=0.4, side=-1),
     ],
     "objects": [],
-    "pay": {"rate": 0.0, "first": 0.0, "repeat": 0.0},
+    "pay": {"rate": 24.0, "first": 60.0, "repeat": 6.0},
     "tests": {"kit": {}, "band": ["sling", 29.0, ""]},
 }
 
-COURSE_ORDER: tuple[str, ...] = ("viaduct", "field", "greenhouse", "wallkick")
+# The pop stages (2026-12-09, docs/worklog/boop-acts-2.md): four stages of the track's economy that
+# only a pop clears (server/range_acts.py). They open in a chain after the Wall Kick: the clear of
+# one opens the next (``opens_with``), so each teaches one step. The player's own kit, the pay of a
+# stage. On each of them a body that hits the foam with no pop drops at its foot.
+# The pay (tests/server/test_range_economy.py, the player who clears the chain keeps each rule): the
+# first clears are between those of stage 4 ($210) and stage 5 ($330). A failed try touches no goal,
+# so it pays the least share (0.4) of the rate. The rate is 0.4 of the first clear (a stage of the
+# track has 0.2): a failed try pays $40 to $50, as a weak try on stage 4 or 5 does.
+# Each measure below: tests/server/range_pops_proof.py (the launches, the players and the numbers).
+#
+# 1. Back Door: the Wall Kick's room with a glass pane on the back of the divider. The kick off the
+#    foam throws him back onto the glass (630 to 1471 N in the prototype, 71 N at most with no pop).
+BACKDOOR_DIVIDER_X_M = 5.4
+BACKDOOR_WALL_X_M = 8.6
+BACKDOOR_NEED_N = 550.0
+# 2. High Pad: the foam is a pad that hangs from the ceiling. Under it the way is open to a far foam
+#    wall, so the launch must aim at the pad. The kick drops him on the drum (740 to 1728 N).
+HIGHPAD_PAD_X_M = 9.8
+HIGHPAD_PAD_Y_M = 2.3
+HIGHPAD_FAR_X_M = 12.8
+HIGHPAD_NEED_N = 600.0
+# 3. Steel Wall: the wall is a steel plate (hard and dead). A soft body stops on it and drops at its
+#    foot (1.7 to 2.0 m/s back). A braced body comes back off it with no timing (3.0 to 4.0 m/s) onto
+#    the drum, and his head takes the hit: only the Dome Helmet keeps him awake. A timed curl pop
+#    comes back too (2.5 to 6.7 m/s, with no hurt), so the stage is a choice: timing or helmet.
+STEEL_WALL_X_M = 12.0
+STEEL_NEED_N = 700.0
+# 4. Kick Hop: a chain of two pops, the last stage and the hardest. A glass pane stands under a low
+#    roof. The kick off the foam lands him short of the roof. A pop off the floor carries him under
+#    it into the glass (a hop of 3 to 5 m/s up with 2 to 4 m/s on; a landing with no pop keeps 1 to
+#    2 m/s and stops). A drum under the roof (the first build) took the hop of 4 of 16 launches. The
+#    glass takes 7 of 20, in one zone of pulls. One strong kick alone slides him into the glass in 3
+#    of 20: the hop is the sure way, not the only one.
+KICKHOP_WALL_X_M = 14.6
+KICKHOP_ROOF_X_M = 9.7
+KICKHOP_ROOF_Y_M = 2.3
+KICKHOP_GLASS_X_M = 7.6
+KICKHOP_NEED_N = 350.0
+
+
+def _pop_stage(key: str, name: str, goal: str, size: tuple[float, float], pieces: list, opens_with: str, pay: dict, kit: dict, angle: float) -> dict:
+    return {
+        "key": key, "name": name, "goal_text": goal, "mode": "stage", "size": [size[0], size[1]], "launch": [0.0, 0.0],
+        "free_kit": False, "no_pay": False, "endless": False, "course_map": False,
+        # The stage of the walls that the chain starts at, and the course whose clear opens this one
+        "opens_after": 4, "opens_with": opens_with,
+        # A failed try says the goal again on the card (the move is the lesson)
+        "goal_card": True,
+        "default_launcher": "sling", "pieces": pieces, "objects": [], "pay": pay,
+        "tests": {"kit": kit, "band": ["sling", angle, ""]},
+    }
+
+
+_CONC = {"mat": "concrete", "w": 0.3}
+_POP_KIT = {"helmet": 2, "kneepads": 2, "chestpad": 1}
+LONG_COURSES["backdoor"] = _pop_stage(
+    "backdoor", "Back Door", "Curl, and let go at the foam: the kick breaks the glass behind the wall.",
+    (BACKDOOR_WALL_X_M + 0.6, 5.0),
+    [
+        seg("plank", (BACKDOOR_DIVIDER_X_M, 0.0), (BACKDOOR_DIVIDER_X_M, 2.4), key="divider", **_CONC),
+        seg("plank", (-2.0, 3.9), (BACKDOOR_WALL_X_M + 0.6, 3.9), key="ceiling", **_CONC),
+        seg("barrier", (BACKDOOR_DIVIDER_X_M + 0.35, 0.0), (BACKDOOR_DIVIDER_X_M + 0.35, 2.4), key="glass", need_n=BACKDOOR_NEED_N, mat="glass"),
+        seg("foam", (BACKDOOR_WALL_X_M, 0.0), (BACKDOOR_WALL_X_M, 3.9), key="foam", soft=0.0, mat="foam"),
+        seg("plank", (BACKDOOR_WALL_X_M + 0.6, 0.0), (BACKDOOR_WALL_X_M + 0.6, 3.9), key="backstop", mat="concrete", w=0.4, side=-1),
+    ],
+    "wallkick", {"rate": 100.0, "first": 250.0, "repeat": 26.0}, _POP_KIT, 30.0,
+)
+LONG_COURSES["highpad"] = _pop_stage(
+    "highpad", "High Pad", "Aim at the hanging pad. Let go at it: the kick drops him on the drum.",
+    (HIGHPAD_FAR_X_M + 0.6, 5.0),
+    [
+        seg("plank", (5.6, 0.0), (5.6, 2.2), key="divider", **_CONC),
+        seg("plank", (-2.0, 3.9), (HIGHPAD_FAR_X_M + 0.6, 3.9), key="ceiling", **_CONC),
+        seg("target", (5.9, 0.0), (7.5, 0.0), key="drum", need_n=HIGHPAD_NEED_N, mat="brass"),
+        seg("foam", (HIGHPAD_PAD_X_M, HIGHPAD_PAD_Y_M), (HIGHPAD_PAD_X_M, 3.9), key="pad", soft=0.0, mat="foam"),
+        seg("foam", (HIGHPAD_FAR_X_M, 0.0), (HIGHPAD_FAR_X_M, 3.9), key="foam", soft=0.0, mat="foam"),
+        seg("plank", (HIGHPAD_FAR_X_M + 0.6, 0.0), (HIGHPAD_FAR_X_M + 0.6, 3.9), key="backstop", mat="concrete", w=0.4, side=-1),
+    ],
+    "backdoor", {"rate": 108.0, "first": 270.0, "repeat": 28.0}, _POP_KIT, 32.0,
+)
+LONG_COURSES["steel"] = _pop_stage(
+    "steel", "Steel Wall", "Come back off the steel onto the drum. Hold S to brace: no timing, but his head takes it.",
+    (STEEL_WALL_X_M + 0.4, 5.0),
+    [
+        seg("plank", (4.6, 0.0), (4.6, 2.0), key="divider", **_CONC),
+        seg("plank", (-2.0, 3.9), (STEEL_WALL_X_M + 0.4, 3.9), key="ceiling", **_CONC),
+        seg("target", (8.3, 0.0), (10.1, 0.0), key="drum", need_n=STEEL_NEED_N, mat="brass"),
+        seg("plate", (STEEL_WALL_X_M, 0.0), (STEEL_WALL_X_M, 3.9), key="plate", mat="steel", w=0.4, side=-1),
+    ],
+    "highpad", {"rate": 116.0, "first": 290.0, "repeat": 31.0}, {"helmet": 3, "kneepads": 2, "chestpad": 2}, 33.0,
+)
+LONG_COURSES["kickhop"] = _pop_stage(
+    "kickhop", "Kick Hop", "Kick off the foam. Curl again, and let go at the floor: he hops into the glass under the roof.",
+    (KICKHOP_WALL_X_M + 0.6, 5.0),
+    [
+        seg("plank", (5.6, 0.0), (5.6, KICKHOP_ROOF_Y_M), key="divider", **_CONC),
+        seg("plank", (-2.0, 3.9), (KICKHOP_WALL_X_M + 0.6, 3.9), key="ceiling", **_CONC),
+        seg("plank", (5.6, KICKHOP_ROOF_Y_M), (KICKHOP_ROOF_X_M, KICKHOP_ROOF_Y_M), key="roof", side=1, **_CONC),
+        seg("barrier", (KICKHOP_GLASS_X_M, 0.0), (KICKHOP_GLASS_X_M, KICKHOP_ROOF_Y_M), key="glass", need_n=KICKHOP_NEED_N, mat="glass"),
+        seg("foam", (KICKHOP_WALL_X_M, 0.0), (KICKHOP_WALL_X_M, 3.9), key="foam", soft=0.0, mat="foam"),
+        seg("plank", (KICKHOP_WALL_X_M + 0.6, 0.0), (KICKHOP_WALL_X_M + 0.6, 3.9), key="backstop", mat="concrete", w=0.4, side=-1),
+    ],
+    "steel", {"rate": 124.0, "first": 310.0, "repeat": 33.0}, _POP_KIT, 31.0,
+)
+
+COURSE_ORDER: tuple[str, ...] = ("viaduct", "field", "greenhouse", "wallkick", "backdoor", "highpad", "steel", "kickhop")

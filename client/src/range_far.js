@@ -122,7 +122,8 @@ export function makeFarLayout(far) {
     return out;
   }
   // The Band Crew's level (server/range_far.py CREW_AT_KM): each level strings one more lap of
-  // catchers and makes each band fling harder. The snapshot's extension gives it (setCrew).
+  // catchers and makes the far bands fling harder (from lap crew_gain_from_lap on: the first laps
+  // are the same at each level). The snapshot's extension gives it (setCrew).
   let crew = 0;
   const crewTop = Array.isArray(ct.crew_at_km) ? ct.crew_at_km.length : 0;
   function setCrew(n) {
@@ -132,6 +133,7 @@ export function makeFarLayout(far) {
     const [start, len] = lapSpan(n);
     const row = catchers[idx];
     if (!row || n >= num(ct.laps, 5) + crew) return null; // only the first laps have catchers
+    const hard = n >= num(ct.crew_gain_from_lap, 0) ? crew : 0;
     const y = num(ct.h0, 6) * Math.pow(num(ct.h_grow, 1.9), n) * row[1];
     return {
       lap: n,
@@ -139,8 +141,9 @@ export function makeFarLayout(far) {
       x: start + row[0] * len,
       y,
       r: y * num(ct.r_share, 0.62), // a tall band: its opening is a share of its height
-      dv: num(ct.dv0, 26) * Math.pow(num(ct.dv_grow, 1.7), n) * (1 + num(ct.crew_dv_gain, 0) * crew),
+      dv: num(ct.dv0, 26) * Math.pow(num(ct.dv_grow, 1.7), n) * (1 + num(ct.crew_dv_gain, 0) * hard),
       crew,
+      hard, // the crew's level on a band that flings harder with it (0 on a near band)
     };
   }
   function catchersBetween(a, b) {

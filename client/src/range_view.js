@@ -506,13 +506,14 @@ export class RangeView {
     const L = Number(pc.length) || 0.5;
     const r = Number(pc.r) || 0.025;
     const prm = pc.params || {};
-    const mat = String(prm.mat || (pc.kind === "pad" ? "rubber" : pc.kind === "foam" ? "foam" : "concrete"));
+    const mat = String(prm.mat || (pc.kind === "pad" ? "rubber" : pc.kind === "foam" ? "foam" : pc.kind === "plate" ? "steel" : "concrete"));
     const g = new THREE.Group();
     g.position.set(x, y, 0);
     g.rotation.z = ang;
     // need: the force that it needs now; needBase: its whole need; carry: the damage that it keeps (setNeeds)
     const item = { id: pc.id, key: pc.key, kind: pc.kind, group: g, mat, need: Number(prm.need_n) || 0, needBase: Number(prm.need_n) || 0, carry: 0, best: 0, broken: false, len: L };
-    if (pc.kind === "plank" || pc.kind === "barrier") {
+    // (a plate is a steel wall that never breaks: the look of a plank, in steel)
+    if (pc.kind === "plank" || pc.kind === "barrier" || pc.kind === "plate") {
       const w = Math.max(2 * r, Number(prm.w) || (pc.kind === "barrier" ? 0.24 : 2 * r));
       const side = Number(prm.side) || 0;
       // The block behind the face: along the normal (side 1) or against it (side -1); centred with no side

@@ -1334,8 +1334,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const best = Math.round(hurt ? s.fieldBestM || 0 : Math.max(dist, s.fieldBestM || 0));
       if (s.lastRun?.result === "field") courseLine = `Flew ${fmtDistance(dist)}! Best: ${fmtDistance(best)}.`;
       else if (s.course === "field" && hurt) courseLine = `${m.line} (${fmtDistance(dist)} · Best ${fmtDistance(best)})`;
-      else if (levelRow()?.no_pay) {
-        // A training stage: the card says that he learned the move, or says the move again
+      else if (levelRow()?.goal_card) {
+        // A training stage or a pop stage: the card says that he learned the move, or says the move again
         if (m.tone === "clear") courseLine = `Cleared! That is the ${levelRow().name}.`;
         else if (!hurt) courseLine = `Not yet. ${levelRow().goal_text || ""}`.trim();
       } else if (m.tone === "clear") courseLine = `Cleared! Boop broke the ${levelRow()?.name || "wall"} and stayed whole.`;
@@ -1344,10 +1344,15 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     cardBuys.hidden = false;
     shop.offer.hidden = false;
     // The clear that opens a long course names it (its row is new in the Stages list)
+    // The first clear of a course of a chain names the next one (the pop stages)
     const opened =
       m.tone === "clear" && !s.course
-        ? (s.wallet?.courses || []).find((c) => c.open && Number(s.wallet?.last?.walls_before) + 1 === Number(c.opens_after))
-        : null;
+        ? (s.wallet?.courses || []).find((c) => c.open && !c.opens_with && Number(s.wallet?.last?.walls_before) + 1 === Number(c.opens_after))
+        : m.tone === "clear" && s.course
+          ? (s.wallet?.courses || []).find(
+              (c) => c.open && c.opens_with === s.course && Number((s.wallet?.courses || []).find((x) => x.key === s.course)?.cleared) === 1,
+            )
+          : null;
     const news = opened && opened.key !== longOffer(m)?.key ? ` New in Stages: the ${opened.name}.` : "";
     cardLine.textContent = (courseLine ?? m.line) + news;
     payAmt.textContent = `+${dollars(m.payCents)}`;
@@ -1660,9 +1665,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.farAt = fa;
     if (fa) s.far?.setCrew?.(fa.crew); // the Band Crew's level: which laps have stretch catchers
     // TENSE on his face (scene.js: eyes shut tight, puffed cheeks), from the server's own value
-    // On a stage the same look shows a brace (the S key): the page knows the key, the body shows the rest
-    const braced = !fa && s.on && s.phase === "flight" && s.acts.brace && !s.hold;
-    scene.bodyTense = fa && s.phase === "flight" ? Number(fa.tense) || 0 : braced ? 1 : 0;
+    // (a brace on a stage has the same look: scene.actBrace, from the server's level, act_fx.js)
+    scene.bodyTense = fa && s.phase === "flight" ? Number(fa.tense) || 0 : 0;
     scene.noMeshHold = Boolean(fa && s.phase === "flight"); // his mesh has no impact hold in a moving frame
     if (!fa || s.phase === "room" || s.phase === "off") {
       s.farBody = null;

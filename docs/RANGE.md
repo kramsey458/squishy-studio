@@ -836,12 +836,30 @@ bands and is two times as long.
 Spread (Space) also counts as flat on the pond. The material acts through
 its own restitution and friction: Rubber bounces more, Jelly slides more.
 
+The yard is a lawn from 6 m on (2026-12-09). A lawn is soft: it takes 55 %
+of the speed of a touchdown with no hurt, and it gives 80 % of that back
+after the squash. Reason: the first flight of a new player with no key was a
+knock-out (head) at 15 m to 49 m in 10 of 18 launches. With the lawn, 18 of
+18 end whole. The length of a flight stays: 23 of 24 measured flights of the
+weak kits are within 4 m of the flights of before, and one is longer.
+
 ### The three body moves
 
 - **Spread** (hold Space): a sail. As before.
 - **Tuck** (release Space): a dart. As before.
 - **TENSE** (hold S): stiff and springy. Released, he is limp. A press about
   0.2 s before the touchdown gives the best bounce.
+- **The pop** (let go of S just before the ground, 2026-12-09): the move of
+  the stages (section 12). He stays stiff for 0.25 s after the release. A
+  touchdown in that time is a pop: the band's best spring back, 3 m/s more
+  from his own body, and only 35 % of the ground's drag. So a chain of pops
+  keeps the speed that a chain of plain bounces loses. The pop gives its
+  full 3 m/s from a forward speed of 8 m/s and a share of it under that: a
+  chain ends when his forward speed ends. The lawn gives a pop too. The
+  jelly hills give none. Measured on 4 kits with 5 pulls each, a player who
+  pops at each touchdown against a player who holds S: farther or equal in
+  16 of 20 flights, 394 m against 176 m in the middle flight
+  (`tests/server/measure_far.py`, the policies `popper` and `skipper`).
 
 The chips "Space Spread" and "S Tense" at the top bar light while a key is
 held.
@@ -957,20 +975,34 @@ with the run that reaches it, as a line on the run's card.
 
 Each level:
 
-- makes each band fling him 10 % harder,
+- makes each band of the far laps (from the fourth lap, 2.9 km out) fling
+  him 10 % harder,
 - makes each band that he hits worth 3 s more of the gust (to 100 s of gust
   at most), so the player aims at the bands,
 - strings the catchers of one more lap (out to 25 km, 51 km and 102 km), in
   a new colour.
 
-Measured with the Sky Rail (three kits, two ways to fly each):
+The harder fling is for the far laps only (2026-12-09). With a harder fling
+at each band, a near band threw him over the next ones, and a flight at
+level 3 was less than half as long as the same launch at level 2 (8.0 km to
+3.9 km, and 11.1 km to 4.0 km, of 12 launches). The bands of the first three
+laps are now the same at each level.
 
-| Crew | Distance | Mean | Time of a flight |
-|---|---|---|---|
-| 0 | 5.9 km to 8.3 km | 7.6 km | 75 s to 112 s |
-| 1 | 5.8 km to 10.8 km | 8.9 km | 75 s to 148 s |
-| 2 | 11.5 km to 16.2 km | 13.9 km | 113 s to 217 s |
-| 3 | 13.2 km to 17.8 km | 15.5 km | 121 s to 181 s |
+Measured with the Sky Rail, 30 launches at each level (three kits, two ways
+to fly, five pulls, `tests/server/far_crew_proof.py`):
+
+| Crew | Distance | Mean | Middle flight | Time of a flight |
+|---|---|---|---|---|
+| 0 | 4.5 km to 9.7 km | 7.5 km | 7.9 km | 69 s to 184 s |
+| 1 | 4.5 km to 10.7 km | 8.1 km | 8.1 km | 72 s to 161 s |
+| 2 | 4.5 km to 16.1 km | 10.5 km | 10.5 km | 63 s to 209 s |
+| 3 | 4.5 km to 17.3 km | 12.1 km | 12.9 km | 82 s to 218 s |
+
+The mean and the middle flight go up with each level. One launch can still
+be shorter at a higher level: in 12 of the 90 pairs of one launch at two
+levels, by 32 % at most. A chain of catches is not stable against a small
+change, so no rule can give "never shorter". Three of the 60 flights at
+levels 2 and 3 end in a knock-out (head).
 
 So the moon at 10 km and the last two medals belong to the crew. The run
 card shows the odometer and what is missing for the next level after each
@@ -1030,7 +1062,8 @@ A braced Boop shows the stiff red look of the Far Field's TENSE.
 ### The pop (squash to launch)
 
 The release of Curl or Brace arms the pop. He holds his pose for at most
-0.15 s more. The pop starts at the end of the stop of his body on a surface:
+0.25 s more (0.15 s in the first build: 0.25 s is a window that a person
+can hit). The pop starts at the end of the stop of his body on a surface:
 the first tick in which the push of the surface is less than half of the
 largest push of that hit. Then, for 0.10 s, each part of him snaps back to
 its place in his own shape and his body is 2.4 times as stiff.
@@ -1043,7 +1076,7 @@ The energy of the pop has two sources, and both are real squash:
 2. In the pop his muscles load the spring again: the spring energy of the
    way of each part back to its place, at the deepest point, 250 J at most.
 
-A release with no hit in 0.15 s gives no pop. A release 3 ticks or more
+A release with no hit in 0.25 s gives no pop. A release 3 ticks or more
 after the stop gives no pop: he is off the surface then. No timer on the
 contact adds speed, and no rule adds a number to his speed. The same keys at
 the same ticks give the same result.
@@ -1070,8 +1103,10 @@ pose. The pop adds 11 % to the push and doubles the speed back.
 
 ### The Wall Kick
 
-A training stage (`wallkick`, a course row with `no_pay`). It opens with
-stage 4, lends its kit and pays nothing, so the economy stays as it is. A
+The first pop stage (`wallkick`). It opens with stage 4 and lends its kit.
+It paid nothing in the first build. Now it is the start of the pop stages
+and pays a small prize ($60 for the first clear): with no pay, the model's
+new player had 8 to 10 runs with no buy at this place. A
 divider and a low ceiling hide a brass drum. Behind the drum is a foam wall.
 Foam is dead: a body that hits it drops at its foot. The goal text is "Hold
 A to curl. Let go just before the foam: he kicks back onto the drum."
@@ -1082,7 +1117,94 @@ with no key and 3 N at most with the key held. It needs 700 N. With a
 release from 5 ticks before the stop to the stop itself it gets 725 to
 1862 N in 12 of the 14 launches that reach the foam. A pull of 0.9 at 26 or
 29 degrees knocks him out at the foam. The window of the release is from
-9 ticks before the stop to 2 ticks after it (0.18 s).
+0.25 s before the stop to 2 ticks after it.
+
+### The pop stages (2026-12-09)
+
+The pop is the core move of the Range. Four stages follow the Wall Kick, and
+only a pop clears each of them. The clear of one opens the next, so each
+teaches one step. They use the player's own kit and pay as a stage. The
+record is `docs/worklog/boop-acts-2.md`. The measures are from
+`tests/server/range_pops_proof.py` (Gummy, the sling, 9 to 20 launches for
+each stage, a release 0.10 s before the contact).
+
+| Stage | The step | The goal | No key | Key held | Pop |
+|---|---|---|---|---|---|
+| Wall Kick | A kick off a wall. | Drum, 700 N | 0 of 9 | 0 of 9 (4 N) | 7 of 9 |
+| Back Door | The kick turns him round a corner. | Glass on the back of the divider, 550 N | 0 of 20 (82 N) | 0 of 20 (85 N) | 10 of 20 |
+| High Pad | He aims the launch at a pad that hangs. The kick drops him. | Drum, 600 N | 0 of 20 (6 N) | 0 of 20 | 13 of 20 |
+| Steel Wall | The brace against the curl pop (below). | Drum, 700 N | 0 of 20 (94 N) | Curl: 0 of 20 (23 N) | 15 of 20 |
+| Kick Hop | A chain: a kick off the foam, then a pop off the floor. | Glass under a low roof, 350 N | 0 of 20 (76 N) | 0 of 20 (7 N) | 7 of 20 |
+
+The window of the release is wide. The counts with a release 0.20 s and
+0.03 s before the contact: Wall Kick 7 and 8, Back Door 11 and 12, High Pad
+10 and 14, Kick Hop 7 and 7. A release 0.45 s before the contact is too early: 1 clear
+of 20 on the Back Door. A hard launch hurts: 1 knock-out of 20 on the Back Door, 3 on the High
+Pad (pulls of 0.75 and more) and 2 on the Kick Hop.
+
+The first clears pay $250, $270, $290 and $310: between stage 4 ($210) and
+stage 5 ($330). A failed try pays $40 to $50, as a weak try on those stages
+does. The model's player who clears the chain keeps each rule of the shop
+(`tests/server/test_range_economy.py`).
+
+The Kick Hop is the hardest and the last, and it opens nothing. Its pulls
+have one zone that works. One strong kick alone slides him into the glass in
+3 of 20 launches: the hop is the sure way, not the only one.
+
+### The Steel Wall: Brace is the risk pose
+
+The wall is a steel plate, hard and dead. A soft body stops on it and drops
+at its foot. Two ways bring him back onto the drum:
+
+- **Brace** (hold S through the hit): no timing. He comes back at 3 to
+  4 m/s, and his head takes the hit. With the Dome Helmet (helmet 3) it
+  clears 12 of 20 launches with no hurt. With the helmet below it, it clears
+  1 of 20 and knocks him out (head) in 13.
+- **The curl pop** (let go of A at the steel): timing. It clears 15 of 20
+  with either helmet.
+
+So the trade is real, but it is not the one of the first plan. The brace pop
+does not clear what the curl pop cannot: at the same wall the two give the
+same speed back (4.6 m/s against 4.7 m/s). The brace buys "no timing" with
+his head, and the helmet makes it safe.
+
+### The pop on each material
+
+The same stages on the other materials (`range_pops_proof.py`, `--preset`).
+The counts are clears with a pop, of 9 launches on the Wall Kick and of 20
+on each other stage.
+
+| Material | Wall Kick | Back Door | High Pad | Steel Wall | Kick Hop | With no key | Character |
+|---|---|---|---|---|---|---|---|
+| Gummy | 7 | 10 | 13 | 15 | 7 | 0 on each | The reference. |
+| Jelly | 7 | 5 | 14 | 7 | 3 | 0 on each | As Gummy on two stages, and about half of Gummy's clears on the other three. |
+| Rubber | 3 (3 hurt) | 6 (5 hurt) | 8 (6 hurt) | 9 | 3 | 4, 3, 11, 5, 0 | He bounces alone. The pop is too much and hurts him. |
+| Dough | 3 | 9 | 4 | 5 | 0 | 0 on each | Dead. The pop is all the spring that he has, so no chain. |
+
+The numbers decide the feel, and no rule sets it. Rubber clears most stages
+with no key, and a brace on the steel knocks him out in 17 of 20 launches.
+Dough needs the pop for each bounce and cannot do the Kick Hop. The tune of
+the stages is for Gummy only: the other materials have no balance yet.
+
+Each count in this section is the measure of 2026-12-09. The home of the
+measure is `tests/server/range_pops_windows.json`, and
+`python tests/server/range_pops_proof.py --windows` writes it again.
+
+### The ready moment on his body
+
+The player reads the moment on Boop, with no text over the play space
+(`client/src/act_fx.js`).
+
+- A pose that is deep enough for a pop gives his skin a warm glow.
+- A squash makes the glow stronger: it shows the store.
+- After the release the glow is full for the 0.25 s in which he waits for
+  the hit.
+- The pop itself is one pale flash and one short sound. Its strength is the
+  energy that the pop gave back.
+- A release that fires no pop shows no flash and makes no sound: the glow
+  goes out.
+
+The Far Field's TENSE and its pop use the same glow, flash and sound.
 
 ### The play room
 
@@ -1092,4 +1214,6 @@ release arms the pop. With no Boop in the Hand these keys keep their own
 jobs (A: the soften ray, S: the settings). A held key keeps the pose through
 the stun of a hit. Measured, a drop on the floor at 5 m/s: 1.9 m/s back up
 with no key, 1.5 m/s with Curl held, 7.4 m/s with Curl released near the
-floor. The pop is a kick: it can send him higher than he fell from.
+floor. The pop is a kick: it can send him higher than he fell from. The glow
+and the flash on his skin are the same as on the Range, so the room needs no
+text for the move.

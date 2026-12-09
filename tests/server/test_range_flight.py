@@ -61,7 +61,8 @@ def test_hello_exposes_courses_and_glide_tiers_without_changing_six_stages() -> 
     h = r.tb.range_hello()
     assert len(h["levels"]) == 6
     keys = [c["key"] for c in h["courses"]]
-    assert keys == ["viaduct", "field", "greenhouse", "wallkick"]
+    # (the pop stages come after the Wall Kick: tests/server/test_range_pops.py)
+    assert keys == ["viaduct", "field", "greenhouse", "wallkick", "backdoor", "highpad", "steel", "kickhop"]
     assert [g["name"] for g in h["glide_tiers"]] == ["Bare", "Paper Wings", "Stunt Glider", "Comet Wing"]
     v = h["courses"][0]
     # The courses use the player's own kit and pay (2026-12-08): no free loadout

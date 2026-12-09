@@ -36,6 +36,7 @@ of before gives the same bits.
 from __future__ import annotations
 
 import math
+import struct
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -71,7 +72,7 @@ POP_FROM = 0.5  # the act's level at the release must be at least this (a tap is
 # Before that tick his body still moves into the surface, and a limb that opens then takes the
 # whole hit. A push of less than PUSH_MIN is no hit. He remembers a hit for PUSH_MEM_S, so a
 # release a little after the stop starts the pop at once. With no hit in ARM_S he lets go.
-ARM_S = 0.15
+ARM_S = 0.25  # he waits this long for the hit after the release (a human window: 15 ticks)
 PUSH_MIN = 0.6
 PUSH_PAST = 0.5
 PUSH_MEM_S = 0.06
@@ -124,6 +125,14 @@ LEAD_OMEGA = 22.0
 LEAD_FROM = 0.2  # the reflex starts at this level of the act
 LEAD_SMOOTH_S = 0.04  # the reflex reads his line and his spin through this memory (one ring of his body)
 
+# What the page gets in each snapshot while an act is live, and ECHO_S after it (docs/PROTOCOL.md
+# section 10.10): the levels, the pop, the store and the count of pops. The page shows them on his
+# body (client/src/act_fx.js). 8 bytes.
+EXT_RANGE_ACTS = 0x0104
+ECHO_S = 0.5
+SHOW_FULL_J = 150.0  # the store, and the energy that a pop gave back, show as full at this much
+_EXT_FMT = "<8B"
+
 
 @dataclass(slots=True)
 class Acts:
@@ -139,6 +148,8 @@ class Acts:
     arm_name: str = ""  # the act that waits
     push_peak: float = 0.0  # the largest push of the hit now (m/s in one tick), 0 with none
     push_age: float = 0.0  # time since that push (s)
+    pop_out_j: float = 0.0  # the energy that the pop of now gave back (J): its strength on the page
+    echo_t: float = 0.0  # the page gets the acts' state while this runs (ECHO_S after the last act)
 
     def set(self, name: str, on: bool) -> bool:
         if name not in self.want:
@@ -166,6 +177,7 @@ class Acts:
             self.arm_t = 0.0
             self.pop_t = POP_S + POP_FADE_S  # he snaps stiff, back to his shape
             self.pop_j = 0.0
+            self.pop_out_j = 0.0
             self.pops += 1
 
     def clear(self) -> None:
@@ -274,12 +286,44 @@ class Acts:
             f = lim / p_w
             p_w = lim
         if p_w > free_w:
-            self.store_j = max(0.0, self.store_j - (p_w - free_w) * dt)
+            gave = min(self.store_j, (p_w - free_w) * dt)
+            self.store_j -= gave
+            self.pop_out_j += gave
         return f
+
+    def echo(self, dt_tick: float) -> None:
+        """Once per tick: the page gets the state while an act is live, and ECHO_S after it."""
+        if self.wanted or not self.idle:
+            self.echo_t = ECHO_S
+        elif self.echo_t > 0.0:
+            self.echo_t = max(0.0, self.echo_t - dt_tick)
+
+    def pack(self) -> bytes:
+        """The SNAPSHOT extension's payload: curl, brace, pop and store (0..255), flags (1: the pop
+        is armed, 2: the curl key, 4: the brace key), the count of pops (mod 256), the strength of
+        the pop of now (0..255), 0."""
+        u8 = lambda x: int(max(0.0, min(1.0, x)) * 255.0 + 0.5)  # noqa: E731
+        flags = (1 if self.arm_t > 0.0 else 0) | (2 if self.want["curl"] else 0) | (4 if self.want["brace"] else 0)
+        return struct.pack(_EXT_FMT, u8(self.level["curl"]), u8(self.level["brace"]), u8(self.pop_level()),
+                           u8(self.store_j / SHOW_FULL_J), flags, self.pops & 0xFF, u8(self.pop_out_j / SHOW_FULL_J), 0)
 
     def to_json(self) -> dict[str, Any]:
         return {"curl": round(self.level["curl"], 3), "brace": round(self.level["brace"], 3),
                 "pop": round(self.pop_level(), 3), "pops": self.pops}
+
+
+def unpack_ext(payload: bytes) -> dict[str, Any]:
+    """The payload of ``Acts.pack`` as numbers (the tests and the tools)."""
+    curl, brace, pop, store, flags, pops, power, _ = struct.unpack(_EXT_FMT, payload[:8])
+    return {"curl": curl / 255.0, "brace": brace / 255.0, "pop": pop / 255.0, "store": store / 255.0,
+            "armed": bool(flags & 1), "keys": {"curl": bool(flags & 2), "brace": bool(flags & 4)}, "pops": pops, "power": power / 255.0}
+
+
+def pack_acts_ext(acts: Acts) -> Any:
+    """The acts' SNAPSHOT extension (EXT_RANGE_ACTS)."""
+    from .protocol import ExtensionSection
+
+    return ExtensionSection(ext_id=EXT_RANGE_ACTS, payload=acts.pack())
 
 
 def fold_back(j: np.ndarray, share: float) -> np.ndarray:

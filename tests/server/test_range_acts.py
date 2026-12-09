@@ -72,7 +72,7 @@ def test_a_release_with_no_hit_or_a_tap_or_a_key_down_again_gives_no_pop() -> No
     a = ract.Acts()
     _held(a, "brace")
     a.set("brace", False)
-    for _ in range(12):  # ARM_S is over with no hit
+    for _ in range(int(round(ract.ARM_S / TICK)) + 3):  # ARM_S is over with no hit
         a.feel(0.1, TICK)
         a.tick(TICK, True, False)
     assert a.pops == 0 and a.arm_t == 0.0 and a.level["brace"] < 1.0
@@ -128,6 +128,29 @@ def test_a_held_pose_soaks_the_hit_and_only_a_pop_gives_the_store_back() -> None
     assert a.store_j == ract.POP_MAX_J  # one pop adds the energy of its deepest squash, with a top
     a.charge(1e6)
     assert a.store_j == ract.POP_MAX_J
+
+
+def test_the_page_gets_the_state_of_the_acts_while_one_is_live_and_a_short_time_after() -> None:
+    a = ract.Acts()
+    a.echo(TICK)
+    assert a.echo_t == 0.0  # no act: the snapshot carries nothing
+    _held(a, "curl")
+    a.echo(TICK)
+    d = ract.unpack_ext(a.pack())
+    assert len(a.pack()) == 8 and a.echo_t == ract.ECHO_S
+    assert d["curl"] == 1.0 and d["brace"] == 0.0 and d["keys"] == {"curl": True, "brace": False}
+    assert not d["armed"] and d["pops"] == 0 and d["pop"] == 0.0
+    a.set("curl", False)
+    assert ract.unpack_ext(a.pack())["armed"]
+    for push in (9.0, 0.8):
+        a.feel(push, TICK)
+    a.store_j = 0.5 * ract.SHOW_FULL_J
+    d = ract.unpack_ext(a.pack())
+    assert d["pops"] == 1 and d["pop"] == 1.0 and not d["armed"] and abs(d["store"] - 0.5) < 0.01
+    for _ in range(200):  # the pop ends, he opens, the echo ends
+        a.tick(TICK, True, False)
+        a.echo(TICK)
+    assert a.idle and a.echo_t == 0.0
 
 
 def test_a_folded_limb_passes_its_hit_to_the_part_behind_it() -> None:
@@ -221,6 +244,18 @@ def test_room_a_release_at_the_floor_pops_him_up_and_a_held_key_does_not() -> No
     assert _Room().drop("curl", release=True) == popped
 
 
+def test_room_the_snapshot_carries_the_acts_only_while_one_is_live() -> None:
+    r = _Room()
+    assert r.tb._range.acts.echo_t == 0.0
+    assert r.cmd("range_act", {"act": "curl", "on": True}).ok
+    r.step(30)
+    assert r.tb._range.acts.echo_t == ract.ECHO_S
+    assert ract.unpack_ext(r.tb._range.acts.pack())["curl"] > 0.9
+    assert r.cmd("range_act", {"act": "curl", "on": False}).ok
+    r.step(200)
+    assert r.tb._range.acts.echo_t == 0.0
+
+
 # ---- the Range: the same wall with each pose, and the Wall Kick --------------------------------
 
 
@@ -246,9 +281,10 @@ def test_same_launch_at_one_wall_the_pose_decides_who_is_hurt() -> None:
     assert pop["force_n"] > 1.05 * curl["force_n"]  # (measured 4054 against 3658 N)
 
 
-def test_wall_kick_is_a_training_stage_that_only_the_pop_clears() -> None:
+def test_wall_kick_is_the_first_pop_stage_and_only_the_pop_clears() -> None:
     row = rf.LONG_COURSES["wallkick"]
-    assert row["free_kit"] and row["no_pay"] and row["pay"] == {"rate": 0.0, "first": 0.0, "repeat": 0.0}
+    # It lends its kit and pays a small prize (it was a training stage with no pay)
+    assert row["free_kit"] and not row["no_pay"] and row["goal_card"] and 0.0 < row["pay"]["first"] <= 60.0
     kw: dict[str, Any] = {"course": "wallkick", "pull": 0.7, "ang_deg": 29.0, "wall_holds": False}
     held = proof.flight("curl", **kw)
     free = proof.flight("tuck", **kw)
