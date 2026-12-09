@@ -848,12 +848,15 @@ held.
 
 ### The air
 
-- **The wind over the field.** Above 60 m the wind blows along the field,
-  0.7 m/s faster for each metre of height. A spread Boop takes its speed. So
-  height is speed. The wind sinks, so each ride ends on the ground. The wind
-  is a gust: it blows in full for 100 s after the launch and dies in the
-  next 50 s (the wind's lines go with it). So no flight is much longer than
-  3 minutes.
+- **The wind over the field.** Above 60 m the wind blows along the field. It
+  grows by 1.5 m/s for each metre up to 100 m (60 m/s there), and by
+  0.55 m/s for each metre above that. A spread Boop takes its speed. So
+  height is speed. The wind sinks at 7 % of its speed, so a fast ride is a
+  short ride and each ride ends on the ground. The wind is a gust: it blows
+  in full for 60 s after the launch and dies in the next 30 s (the wind's
+  lines go with it). A typical flight lasts 50 s with the Hop Rail, 75 s
+  with the Zip Rail and 95 s with the Sky Rail (see "The length of a
+  flight").
 - **Updraft chimneys.** One in each lap, 52 m wide, over the start of the
   first meadow. It lifts a spread Boop to about 220 m.
 - **Stretch catchers.** Three tall rubber bands in each of the first five
@@ -861,7 +864,8 @@ held.
   weight. A band catches him one time in a flight, stretches
   him and flings him on and up at 27 degrees. The fling is 26 m/s in the
   first lap and 1.7 times as much in each next lap. A tense body gets all of
-  it. A limp body gets 72 %.
+  it. A limp body gets 72 %. The Band Crew makes the bands stronger (see
+  "The Band Crew").
 - **Thin air.** Above 400 m the air gets thin, and he keeps his speed.
 - **The wind pins his arms** above 46 m/s of air speed, so a spread does not
   tear them off.
@@ -915,13 +919,64 @@ The page shows it on his body, as on each stage.
 
 The Far Field pays for distance and airtime in bands (`server/range_flight.py`).
 The first 700 m pay as on the Open Field of before ($106). Each next
-kilometre pays little: 3 km pays $111, 10 km $115 and 30 km $121. The time
-in the air pays $0.50 for each second to 30 s, then $0.02. So a flight with
-a rail pays $85 to $135. Reason: a dream item must take 6 to 8 runs of
-saving at the end (the rule of the shop, section 7). The far distances are
-for the records and the medals. The goals have a fifth track, "Far Field",
-with medals at 1 km, 2.5 km, 10 km and 25 km ($20, $40, $60, $150). No buy
-makes the next try worse (`tests/server/range_economy.py`).
+kilometre pays little: 3 km pays $111, 10 km $115 and 30 km $121. Past 30 km
+a kilometre pays 1 cent. The time in the air pays $0.50 for each second to
+30 s, then $0.02. So a flight with a rail pays $88 to $130. Reason: a dream
+item must take 6 to 8 runs of saving at the end (the rule of the shop,
+section 7). So the money is almost flat, and the far distances have a reward
+of their own: the Band Crew. The goals have a fifth track, "Far Field", with
+medals at 1 km, 2.5 km, 10 km and 15 km ($20, $40, $50, $60). The last two
+need the Band Crew. No buy makes the next try worse
+(`tests/server/range_economy.py`).
+
+### The Band Crew
+
+The reward of the far distances is not money. Each flight on the Far Field
+adds its distance to an odometer (a flight that ends in a knock-out or a
+lost limb adds half). The odometer pays the Band Crew, the people who string
+the stretch catchers. The crew has three levels, at 40 km, 120 km and 250 km
+on the odometer. The player buys nothing and picks nothing: a level comes
+with the run that reaches it, as a line on the run's card.
+
+Each level:
+
+- makes each band fling him 10 % harder,
+- makes each band that he hits worth 3 s more of the gust (to 100 s of gust
+  at most), so the player aims at the bands,
+- strings the catchers of one more lap (out to 25 km, 51 km and 102 km), in
+  a new colour.
+
+Measured with the Sky Rail (three kits, two ways to fly each):
+
+| Crew | Distance | Mean | Time of a flight |
+|---|---|---|---|
+| 0 | 5.9 km to 8.3 km | 7.6 km | 75 s to 112 s |
+| 1 | 5.8 km to 10.8 km | 8.9 km | 75 s to 148 s |
+| 2 | 11.5 km to 16.2 km | 13.9 km | 113 s to 217 s |
+| 3 | 13.2 km to 17.8 km | 15.5 km | 121 s to 181 s |
+
+So the moon at 10 km and the last two medals belong to the crew. The run
+card shows the odometer and what is missing for the next level after each
+Far Field flight. The Goals page has a row for the crew. The model of the
+shop (`tests/server/range_economy.py`) flies with no crew: the crew changes
+the distance, and the distance changes the pay by less than $1.
+
+### The length of a flight
+
+A flight with one key held must not be long. Measured on 96 flights with
+the first wind, half of the flights with the Hop Rail were longer than
+101 s, and half of the flights with the Sky Rail were longer than 148 s (to
+252 s). The wind now is strong where the Hop Rail puts him, sinks faster and
+dies sooner. Measured again on 96 flights (ten kits, two ways to fly):
+
+| Rail | Distance | Time of a flight | Middle flight |
+|---|---|---|---|
+| Hop Rail | 0.5 km to 3.5 km | 23 s to 122 s | 49 s |
+| Zip Rail | 1.0 km to 5.1 km | 27 s to 116 s | 74 s |
+| Sky Rail | 3.3 km to 8.3 km | 53 s to 117 s | 95 s |
+
+A flight with the Band Crew at level 2 or 3 is longer (2 to 3.5 minutes).
+It has 6 or more band hits, and each hit is worth wind time.
 
 ### The moving frame
 

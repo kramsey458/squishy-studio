@@ -1306,13 +1306,16 @@ the course. Its body has 52 bytes, little endian:
 | 44 | `f32` | `e` | The spring back of the last touchdown (0 to about 1). |
 | 48 | `i8` | `gale` | The highest cloud deck under him, or -1. |
 | 49 | `u8` | `gust` | The strength of the wind over the field: 255 is full, 0 is none. |
-| 50 | 2 bytes | | Zero. |
+| 50 | `u8` | `crew` | The Band Crew's level in this try (0 to 3): which laps have catchers. |
+| 51 | 1 byte | | Zero. |
 
 **`HELLO.range.far`** is the layout, as data: `from_m` (the yard's end),
 `lap0_m` and `lap_grow` (the laps), `bands` (`[kind, from, to]` as shares of a
 lap), `band_ids`, `chimney`, `catchers` (`[share of the lap, height factor]`)
-and `catch` (`h0`, `h_grow`, `r_share`, `laps`, `dv0`, `dv_grow`, `angle_deg`,
-`pull_s`), `hill`, `pond`, `air`, `gale`, `cloud_decks`, `rail` (`gain`,
+and `catch` (`h0`, `h_grow`, `r_share`, `laps`, `crew_at_km`, `crew_dv_gain`,
+`crew_wind_s`, `dv0`, `dv_grow`, `angle_deg`, `pull_s`), `hill`, `pond`,
+`air`, `gale` (`floor_m`, `per_m`, `knee_m`, `low_per_m`, `ramp_m`, `sink`,
+`down`, `down_full`, `gust_s`, `fade_s`), `cloud_decks`, `rail` (`gain`,
 `len_m`, `names` for each tier), `landmarks` (`[distance m, kind]`),
 `stretch` and `ext_id`. The page computes each place from these numbers and
 draws it. It holds no copy of them.
@@ -1321,15 +1324,29 @@ draws it. It holds no copy of them.
 false. It acts in `flight` on the Far Field only, and not after a knock-out.
 `result` `{"tense": bool}`.
 
-**`range_kit`** also takes `rail` (0 to 3). The wallet's row `rail` (§10.7)
-has the tiers Hop Rail, Zip Rail and Sky Rail. The rail acts on the Far Field
-only.
+**`range_kit`** also takes `rail` (0 to 3) and `crew` (0 to 3: the Band
+Crew's level, which wins over the odometer until the free kit ends). The
+wallet's row `rail` (§10.7) has the tiers Hop Rail, Zip Rail and Sky Rail.
+The rail acts on the Far Field only.
 
 **`field_sections`** of the Field's course row is the count of repeating
 sections that the page draws: the launch yard only. The bands start at
 `from_m`.
 
 **The goals** (§10.7) have a fifth track, `far`.
+
+**The Band Crew.** `wallet.goals.crew` is `{"odo_m", "level", "top",
+"next_m", "more_m", "share", "levels": [{"level", "at_m", "text", "got"}]}`:
+the Far Field's odometer (m), the crew's level, the odometer value of the
+next level (null at the top), what is missing for it, the share of that step
+that is done, and each level with its line. A run that reaches a level has
+one line in `last.lines` of the `kind` `crew`, with `key` `crew`, the level
+in `value`, its line in `text` and no money. The save keeps the odometer as
+`progress.goals.odo_m` (a merge keeps the larger one). The crew's level of a
+try is in the extension (`crew`): with level `n`, the laps `laps` to
+`laps + n - 1` have catchers too, each band's `dv` is
+`1 + n × crew_dv_gain` times as large, and each catch makes the gust
+`n × crew_wind_s` longer.
 
 ## 11. Additions for the room builder (additive, version 1)
 
