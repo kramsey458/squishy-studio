@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 
 import { FAR_CAM, FarCam, HERO, PUFF, PuffSpring, STRETCH, StretchSpring, fmtDistance, heroLift, heroSize, landmarkNear, makeFarLayout, smoothMax, stretchMatrix } from "../../client/src/range_far.js";
 import { FAR_FLAG, decodeRangeFarExt } from "../../client/src/protocol.js";
+import { bodyMatrix, matrixSize } from "../../client/src/range_logic.js";
 
 // HELLO.range.far as the server sends it (server/range_far.py hello_json, 2026-12-09)
 const HELLO_FAR = {
@@ -321,6 +322,19 @@ test("his picture keeps its size on the page in flight, and a grown Boop stands 
   // With a stretch: the drawn size times the stretch along his path
   const st = stretchMatrix(0, 0, [0, 50, 0], 1, 0, 1.5, 2, 0);
   near(apply(st, [1, 50, 0])[0], 3);
+});
+
+test("the things on his body take his drawn size: the size of the body's matrix", () => {
+  // No matrix, and a turn of the seat: his true size
+  assert.equal(matrixSize(null), 1);
+  const c = [2.4, 0.2, 0.01];
+  near(matrixSize(bodyMatrix(c, [3, 0.6, 0.01], -Math.PI / 2, [1, 0], 1, 1, [0, 0])), 1);
+  // The Far Field: the drawn size G, with or without a stretch along his path (the stretch keeps
+  // his volume), at any place of the origin
+  for (const g of [1, 2, 9, 40]) {
+    near(matrixSize(stretchMatrix(0, 0, [0, 50, 0], 1, 0, 1, g, 0)), g);
+    near(matrixSize(stretchMatrix(100512, 256, [3, 0.45, 0], 3, 4, 1.8, g, 0.45)), g);
+  }
 });
 
 test("TENSE puffs him up with one swing, and the release lets it go", () => {

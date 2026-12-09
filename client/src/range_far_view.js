@@ -10,11 +10,15 @@
  */
 
 import * as THREE from "../vendor/three/three.module.min.js";
+import { matrixSize } from "./range_logic.js";
 
 const LANE_Z0 = -1.5; // the bands' strip across the lane (m)
 const LANE_Z1 = 1.1;
 const BAND_POOL = 5; // strips of one kind in view at the same time
 const HILL_COLS = 120;
+// A window in the jelly around Boop while he is in a hill: the face keeps HOLE.keep of its
+// opacity over him, the window's radius is HOLE.r of his drawn size, and it opens in HOLE.tauS
+const HOLE = Object.freeze({ keep: 0.2, r: 0.75, tauS: 0.12 });
 const PUFF_POOL = 72;
 const WIND_POOL = 26;
 const TRENCH_POOL = 64;
@@ -590,6 +594,25 @@ export class RangeFarView {
       side: THREE.DoubleSide,
       depthWrite: false,
     });
+    // Boop in the jelly stays seen: a soft clear window round his drawn body (x, y, radius, open)
+    this._hole = { value: new THREE.Vector4(0, 0, 0, 0) };
+    this.hillMat.customProgramCacheKey = () => "far_hills_hole_v1";
+    this.hillMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uHole = this._hole;
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nvarying vec2 vHoleW;")
+        .replace("#include <project_vertex>", "#include <project_vertex>\nvHoleW = (modelMatrix * vec4(transformed, 1.0)).xy;");
+      shader.fragmentShader = shader.fragmentShader
+        .replace("#include <common>", "#include <common>\nvarying vec2 vHoleW;\nuniform vec4 uHole;")
+        .replace(
+          "#include <dithering_fragment>",
+          `#include <dithering_fragment>
+if (uHole.w > 0.001 && uHole.z > 0.0) {
+  float holeIn = 1.0 - smoothstep(0.55 * uHole.z, uHole.z, distance(vHoleW, uHole.xy));
+  gl_FragColor.a *= 1.0 - uHole.w * holeIn * ${(1 - HOLE.keep).toFixed(3)};
+}`
+        );
+    };
     this.hills = new THREE.Mesh(geo, this.hillMat);
     this.hills.frustumCulled = false;
     this.hills.visible = false;
@@ -601,6 +624,7 @@ export class RangeFarView {
     const hills = bandsInView.filter((bd) => bd.kind === "hills");
     if (!hills.length) {
       this.hills.visible = false;
+      this._hole.value.w = 0;
       return;
     }
     const step = Math.max(0.5, Math.ceil(((b - a) / HILL_COLS) * 2) / 2);
@@ -622,6 +646,40 @@ export class RangeFarView {
     this.hills.geometry.attributes.position.needsUpdate = true;
     this.hills.geometry.computeVertexNormals();
     this.hills.visible = true;
+    this._placeHole(floorY, hills);
+  }
+
+  /** The window round Boop: open while his drawn body is in the jelly, shut over it and away. */
+  _placeHole(floorY, hills) {
+    const v = this.view;
+    const c = v?._centW;
+    const n = v?.parts?.surf?.length ? 7 : 0;
+    let x = 0;
+    let y = 0;
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+      if (!Number.isFinite(c[3 * i]) || (c[3 * i] === 0 && c[3 * i + 1] === 0)) continue;
+      x += c[3 * i];
+      y += c[3 * i + 1];
+      k += 1;
+    }
+    const H = this._hole.value;
+    let want = 0;
+    if (k) {
+      x /= k;
+      y /= k;
+      const G = matrixSize(v.bodyM);
+      const d = x - this.rigX;
+      let top = 0;
+      for (const bd of hills) top = Math.max(top, this.layout.hillHeight(d, bd.x0, bd.x1));
+      // In the jelly: his drawn middle is under the hill's top (with a little of his size)
+      want = top > 0.05 && y - floorY < top + 0.3 * G ? 1 : 0;
+      H.x = x;
+      H.y = y;
+      H.z = HOLE.r * G;
+    }
+    H.w += (want - H.w) * (1 - Math.exp(-(this._dt || 0) / HOLE.tauS));
+    if (H.w < 0.002 && !want) H.w = 0;
   }
 
   // ---- Updraft chimneys ----------------------------------------------------------------
@@ -977,6 +1035,7 @@ export class RangeFarView {
     this.group.visible = on;
     if (!on) return;
     this.t += dt;
+    this._dt = dt;
     const floorY = this.rigY;
     const f = st.frame;
     const a = f.cx - 0.5 * f.w - 12 - this.rigX; // the view in metres from the launcher
@@ -1117,6 +1176,7 @@ export class RangeFarView {
     return {
       on: this.group.visible,
       bands: { pond: count(this.bands.pond), meadow: count(this.bands.meadow), ice: count(this.bands.ice), hills: this.hills.visible },
+      hole: this._hole.value.toArray().map((v) => Math.round(v * 100) / 100), // the jelly's window round Boop: x, y, r, open
       chimneys: count(this.chimneys),
       catchers: count(this.catchers),
       rail: this.rail.visible,

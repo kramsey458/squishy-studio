@@ -141,6 +141,31 @@ def test_imports_without_package_init() -> None:
     assert "BAD=\n" in out.stdout, out.stdout
 
 
+def test_the_bundle_has_the_data_that_the_launch_zone_reads(tmp_path: Path) -> None:
+    """The launcher's gauge draws its hurt zone from server/range_launch_load.json. With only the
+    files that the build ships (the import closure and its data files), the zone is there.
+    (2026-12-09: the build shipped no data file, and the live page had no hurt zone.)"""
+    closure = build_preview.server_closure()
+    data = build_preview.server_data_files(closure)
+    assert "range_launch_load.json" in data, data
+    pkg = tmp_path / "server"
+    pkg.mkdir()
+    for name in [f"{m}.py" for m in closure] + data:
+        (pkg / name).write_bytes((REPO_ROOT / "server" / name).read_bytes())
+    code = (
+        "import sys, types\n"
+        f"sys.path.insert(0, {str(tmp_path)!r})\n"
+        f"pkg = types.ModuleType('server'); pkg.__path__ = [{str(pkg)!r}]\n"
+        "sys.modules['server'] = pkg\n"
+        "import server.range_launch as rl\n"
+        "z = rl.launch_zone('cannon', 26.0)\n"
+        "print('ZONE=' + ('none' if z is None else str(z['hurt'] < 1.0)))\n"
+    )
+    out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    assert "ZONE=True" in out.stdout, out.stdout
+
+
 # ---------------------------------------------------------------------------
 # Same bytes as the live server path
 # ---------------------------------------------------------------------------

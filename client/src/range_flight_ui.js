@@ -200,7 +200,10 @@ export class FlightTopBar {
       this.distNow.textContent = fmtDistance(t.d);
       this.distBest.textContent = `Best ${fmtDistance(t.b)}`;
     }
-    this.moves.hidden = !(isField && this.far && phase === "flight");
+    // At the launcher too: a new player reads the two keys before the first flight (a short one).
+    // There the chips say "In flight", as the keys work only in the air
+    this.moves.hidden = !(isField && this.far && (phase === "flight" || phase === "room"));
+    this.moves.classList.toggle("ready", phase !== "flight");
     if (!this.loadout.hidden && kit) {
       const tiers = kit.tiers || {};
       const powNow = launcher === "sling" ? Number(kit.sling_level ?? tiers.sling ?? 0) : Number(tiers.cannon ?? 0);

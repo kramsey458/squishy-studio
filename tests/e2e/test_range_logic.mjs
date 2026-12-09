@@ -810,6 +810,11 @@ test("the card's one line: a failed goal names its cause, a hurt Boop only what 
   assert.equal(past("under"), "Under: Boop flew under the glass.");
   assert.equal(past("over"), "Over: Boop flew over the glass.");
   assert.equal(past(""), "Missed: Boop flew past the glass.");
+  // He came to the door over its top and bounced back off the wall over it: not "Short" (the
+  // play-through of 2026-12-09: a harder pull said "did not reach the door")
+  const high = (passed) => causeLine({ result: "weak", why: "short", passed, piece: "door", goals: [{ key: "door", hits: 0 }] });
+  assert.equal(high("high"), "Too high: Boop hit above the door.");
+  assert.equal(high(""), "Short: Boop did not reach the door.");
 });
 
 test("a launcher that his body cannot use yet: the buy line names the gear to wear first", () => {
@@ -2342,4 +2347,14 @@ test("the playtest's flow fixes: one meaning for Space, a player's pay word, a r
   assert.equal(resumeLevel(1, 0, ""), -1);
   assert.equal(resumeLevel(6, 0, "field"), -1);
   assert.equal(resumeLevel(undefined, 0, ""), -1);
+});
+
+test("an empty shelf says what the player lacks: no rail for the Launch Rail, no wings for the Glide Suit", async () => {
+  // 2026-12-09 play-through: the Launch Rail's "Yours" said "No wings"
+  const { nothingWord } = await import("../../client/src/range_shop.js");
+  assert.equal(nothingWord("flight", "rail"), "No rail");
+  assert.equal(nothingWord("flight", "glide"), "No wings");
+  assert.equal(nothingWord("gear", "helmet"), "Nothing on");
+  assert.equal(nothingWord("launcher", "cannon"), "Not yours yet");
+  assert.equal(nothingWord("toy", "balloons"), "None yet");
 });
