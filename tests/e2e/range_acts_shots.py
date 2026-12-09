@@ -369,6 +369,9 @@ def room_throw(P: Page, pg: Any, w: int, h: int, name: str) -> dict[str, Any]:
     pg.evaluate(ROOM_Y_JS, {"pop": name == "pop", "lead": POP_LEAD_S, "r": 0.30})
     P.move(x, 0.22 * h, x, 0.34 * h, 10)
     pg.mouse.up()
+    if name == "pop":
+        for n in range(7):
+            P.shot(f"room_kick_{n:02d}")
     pg.wait_for_function("() => window.__roomY && window.__roomY.done", timeout=8000)
     if name != "none":
         pg.keyboard.up("KeyA")
