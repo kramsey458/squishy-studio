@@ -1,7 +1,7 @@
 """python make_tree.py SRC DEST: a source tree for core_bench.cjs.
 
 Copies the page's Python files (scripts/build_preview.py server_closure), Boop's asset, the economy
-player (tests/server/economy_sim.py) and client/src/softcore.wasm from the project at SRC into DEST, and
+player (tests/server/economy_sim.py) and client/src/softcore.wasm (when it exists) from the project at SRC into DEST, and
 writes DEST/files.json (the list that bench_worker.js loads into Pyodide).
 """
 from __future__ import annotations
@@ -25,7 +25,9 @@ def main() -> int:
     for f in files:
         (dst / f).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src / f, dst / f)
-    shutil.copy2(src / "client" / "src" / "softcore.wasm", dst / "softcore.wasm")
+    wasm = src / "client" / "src" / "softcore.wasm"
+    if wasm.exists():  # a tree from before the core (main) has none: it runs the NumPy path only
+        shutil.copy2(wasm, dst / "softcore.wasm")
     (dst / "files.json").write_text(json.dumps(files), encoding="utf-8")
     print(len(files), "files ->", dst)
     return 0

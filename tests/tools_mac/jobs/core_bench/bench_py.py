@@ -123,8 +123,11 @@ def run(name, prof):
         out["prof"] = st.getvalue().replace(TREE, "")
     return out
 
-from server import soft_core as _sc
-print_core = _sc.CORE.kind if _sc.CORE is not None else None
+try:
+    from server import soft_core as _sc
+    print_core = _sc.CORE.kind if _sc.CORE is not None else None
+except ImportError:  # a tree from before the core (main)
+    print_core = None
 res = [run(n, A.get("prof", False)) for n in A["cases"]]
 for r in res: r["core"] = print_core
 json.dumps(res)

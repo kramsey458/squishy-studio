@@ -77,10 +77,12 @@ GATES = {
     # Viaduct 0.87 to 1.00 (main 0.86 to 1.00, the low second is the hit on the slabs).
     "flight_cruise_rt": 0.85,
     # The launch: the first LAUNCH_REPORTS reports of a flight. The launch's ring-out (about 30
-    # soft-body steps a tick for 0.33 s) holds it below real time: 0.44 to 0.86 in main and in perf2,
-    # it moves with the PC load. A failure here is a regression, a pass is not real time.
-    # See docs/worklog/opus-perf2.md.
-    "flight_launch_rt": 0.35,
+    # soft-body steps a tick for 0.33 s) is the most work of a flight. Clean on this PC on
+    # 2026-12-08, 5 turns each: with the compiled core (server/soft_core.py) 0.88 to 1.0, the stage 5
+    # knock-out 0.88 to 1.0; main without the core 0.42 to 0.95, the knock-out 0.42 to 0.69. The gate
+    # is a margin under the core's lowest: a page that loses the core fails it on the knock-out.
+    # See docs/worklog/opus-core.md (it was 0.35 before the core).
+    "flight_launch_rt": 0.75,
     "freeze_ms": 1000.0,  # the longest frame in each window (the Range's first open held the page 2.9 s)
 }
 MOTION_WINDOWS = ("room_throw", "st1_flight", "viaduct_flight", "field_flight", "s5_ko_flight", "replay")

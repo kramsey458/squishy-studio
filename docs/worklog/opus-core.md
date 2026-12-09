@@ -75,6 +75,12 @@ The SVD stays in NumPy (LAPACK's order is not practical to copy bit for bit).
     `core` the room build passes on both paths and the soak fails on both (26 and 32).
   - Core path (`SOFTCORE=native`, d303e1a): 390 pass, 2 fail (the recovery time and the soak,
     as on main), 2 skipped.
+- The last run, with the new launch gate (main merged: no change, main is the base 2485159):
+  the server suite with the core off and with the native core, 390 pass, 2 fail, 2 skipped in
+  each mode (the recovery time 1.833 s and the soak tick count, both as on main; the skips are
+  torch and a WSL websockets client). The Node tests (`node --test tests/e2e/test_*.mjs`): 354
+  of 354. One test needs `.venv` in the checkout; a worktree has none, so it ran again with a
+  link to the project's `.venv` and passed.
 
 ## A bug found by the suite on part 3: a cache clear freed an array in use (fixed, d303e1a)
 
@@ -134,7 +140,7 @@ knock-out launch 53.1 -> 19.3 ms a tick, worst second 0.46 -> 1.0; stage 3 knock
 microseconds a step: the tear pull 120 -> 24, crumple and bones 134 -> 29, the hurt after the
 contacts 49 -> 7. The core's knock-out launch on the PC: 19.3 ms a tick = the soft step 14.5 ms
 (588 us x 25 steps) + the torn limbs 2.1 ms + about 2.6 ms other. So on the PC the first 0.33 s
-of the launch is still at about 0.86 of real time (with load; a clean number waits, below).
+of the launch is still at about 0.86 of real time (with load; the clean numbers are below).
 
 What would close it on the PC (the largest blocks left in a step, in microseconds: SVD 64, shape
 sums 59, goal 49, objects 49, external forces 41, step tail 36, plastic M 33, error and
@@ -192,21 +198,60 @@ open (main, turn 1) was the first browser of the job: the GPU shader cache was c
 three opens pass the frame gate. So the Range's open is the same on both builds, and the core
 does not change it.
 
+## The clean measure on the owner's PC (2026-12-08, 22:15 to 22:42)
+
+Before each run a check read the GPU (median under 20 %), the CPU (under 40 %) and the process
+list (no game). A run started only on a pass. One check failed (GPU 21 to 25 %, no game), and
+those runs waited until the next pass. Chrome on the RTX 4080 SUPER, 3440 x 1249 at 164 Hz.
+
+The Chrome bench (Pyodide, recorded flights, two turns each, main, core, main, core). Main's
+tree and the core give the same sums to the last bit (stage 5 knock-out 61977.234375):
+
+| case | launch, ms a tick (first 20 ticks = the first 0.33 s) | launch, real-time ratio | worst second, ms a tick (ratio) | mean tick, ms |
+|---|---|---|---|---|
+| stage 5 knock-out | 35.9 -> 16.2 | 0.46 -> 1.0 | 24.1 (0.69) -> 11.6 (1.0) | 15.9 -> 8.5 |
+| stage 3 knock-out | 38.8 -> 16.5 | 0.43 -> 1.0 | 22.2 (0.75) -> 9.9 (1.0) | 13.7 -> 6.0 |
+| stage 1 sling | 22.7 -> 9.7 | 0.73 -> 1.0 | 16.6 (1.0) -> 9.1 (1.0) | 11.1 -> 7.2 |
+
+The core holds the knock-out launch in real time with a margin of only 1 to 5 % (15.9 to 16.5
+ms for a 16.7 ms tick).
+
+The page (`perf_check.py --dist`, the same two builds as the Mac job, five turns each in the
+order main, core). The launch is the lowest of the worker's first two 1 s reports:
+
+| window | main | core |
+|---|---|---|
+| stage 5 knock-out launch | 0.42 to 0.69 | 0.88 to 1.0 (0.96, 0.88, 0.95, 1.0, 0.94) |
+| Viaduct launch | 0.64 to 0.78 | 1.0 |
+| Field launch | 0.57 to 0.76 | 0.93 to 1.0 |
+| stage 1 launch | 0.91 to 0.95 | 0.99 to 1.0 |
+| load, cold / warm (mean, s) | 4.60 / 3.49 | 4.87 / 3.69 |
+| Range open, p95 frame gate | 5 of 5 pass | 3 of 5 pass (2 at 12.1 ms = 1.98 frames, gate 1.5) |
+
+The knock-out's result is the same on both: "ko", "crush_launch", all 7 parts gave. No page
+error. Main failed its knock-out's cruise gate once (0.81 < 0.85); the core passed every
+cruise gate. The load is 0.2 to 0.3 s slower with the core, far inside the gates (9 s and 5 s).
+
+The Range-open frame gate: the two failed opens on the core have the same total time in long
+frames as main's (about 700 to 900 ms over 6.1 ms), with no long task and little script time.
+They differ only by a run of about ten 2-frame intervals 1.1 to 1.25 s after the click. To find
+whether the core causes it, a Range-open-only A/B on the same PC (`ro_ab.py` in scratch: a new
+profile in each turn, the load, 10 s at rest, the click, 2.5 s), five turns of three arms in
+turns: main, core, and the core's build with `softcore.wasm` removed (the same client, the NumPy
+path). Each arm failed the gate in 1 of 5 turns (12.1 ms). So the gate flakes on main too on
+this 164 Hz screen (1.5 frames = 9.1 ms, so one run of 2-frame intervals fails it), and the
+core does not change it. The gate is not changed: it is not this job's gate.
+
 ## The launch gate
 
-`flight_launch_rt` stays at 0.35 for now. The gate is set from the owner's PC, and the clean
-measure on the PC is not measured yet (the PC had a game on it). On the M6 the core holds the
-knock-out launch at 0.99 to 1.0 of real time; on the PC bench (with load) at about 0.86. When the
-clean PC measure is done, set the gate a margin under what the core holds there, in the same
-change that merges the core.
+`flight_launch_rt` is now 0.75 (it was 0.35). The core's lowest clean launch on the page was
+0.88; main's knock-out was 0.42 to 0.69. So a page that loses the core fails the gate on the
+knock-out, and the core passes it with a margin for the PC's load.
 
 ## Next step
 
-1. The clean measure on the owner's PC in Chrome, main against `core`, with nothing beside
-   it: `perf_check.py` (the launch windows, the stage 5 knock-out, Viaduct, Field, the load
-   times) and the Range-open frame check on both builds. Not measured yet. Then set
-   `flight_launch_rt` from that measure.
-2. If the knock-out launch is under real time on the PC, the next parts are the SVD kernel and
-   the kernels for the objects, the external forces, the damping, the contacts' end and the
-   tail (see "What would close it").
-3. Remove the scratch worktrees `main_wt` and `p3_wt` (`git worktree remove --force`).
+1. The kernels that keep the bits (the brief allows them while the clean launch is under 1.0;
+   the page's knock-out launch is 0.88 to 1.0): the objects, the external forces, the damping,
+   the contacts' end and the step tail, about 2 to 3 ms a tick on the clean PC. No SVD kernel:
+   it does not keep the same bits.
+2. Remove the scratch worktrees `main_wt` and `p3_wt` (`git worktree remove --force`).
