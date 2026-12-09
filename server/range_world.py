@@ -1818,7 +1818,7 @@ class RangeWorld:
         or its pop, each times the material's own. None with no act (the body of before)."""
         if body.body_id != 0 or self.acts.idle:
             return None
-        return self.acts.stiff(), self.acts.damp()
+        return self.acts.stiff(), self.acts.damp(getattr(body, "b2", None) is not None)
 
     def object_contacts(
         self,

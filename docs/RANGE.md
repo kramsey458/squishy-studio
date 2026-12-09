@@ -1215,5 +1215,27 @@ jobs (A: the soften ray, S: the settings). A held key keeps the pose through
 the stun of a hit. Measured, a drop on the floor at 5 m/s: 1.9 m/s back up
 with no key, 1.5 m/s with Curl held, 7.4 m/s with Curl released near the
 floor. The pop is a kick: it can send him higher than he fell from. The glow
-and the flash on his skin are the same as on the Range, so the room needs no
-text for the move.
+and the flash on his skin are the same as on the Range.
+
+The room has Body 2 now (`docs/worklog/opus-body-2.md`). Measured with
+Body 2, Gummy (2026-12-09):
+
+| Pose | A drop on the floor at 5 m/s: speed back up | A throw at the wall at 12 m/s: speed back |
+|---|---|---|
+| No key | 1.4 m/s | 4.0 m/s |
+| Curl held | 1.0 m/s | 2.7 m/s |
+| Curl, release at the surface | 5.7 m/s | 6.7 m/s |
+| Brace held | 1.9 m/s | 5.0 m/s |
+| Brace, release at the surface | 5.6 m/s | 6.5 m/s |
+
+On the page, a throw of the Hand at the floor at about 5 m/s: his centre
+comes back up to 0.20 m with no key, to 0.10 m with the A key held, and to
+0.94 m with the A key up just before the floor
+(`tests/e2e/range_acts_shots.py`, play R).
+
+So on Body 2 a held curl soaks a hit, a held brace gives it back, and the
+pop is the kick. On Body 2 a brace keeps the material's own damping
+(`DAMP_BODY2` in `server/range_acts.py`). With the damping of Body 1 (3.0)
+the held brace came back at 4.4 m/s. The bounce of a held brace comes from
+its stiffness: the squeezed air and the tension of his muscles set the bounce
+of each contact (`server/body2_air.py`).

@@ -483,6 +483,10 @@ window.__squishy = {
   get currentFrame() {
     return state.drawnFrame;
   },
+  /** Boop's centre in the drawn frame (m), for the proofs: [x, y, z]. */
+  get com() {
+    return Array.from(studioScene._comPos);
+  },
   get hello() {
     return state.hello;
   },

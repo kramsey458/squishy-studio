@@ -57,6 +57,15 @@ STIFF = {"curl": 0.7, "brace": 1.8}
 # The damping of the ring of his body (times the material's own): a braced body is tense, so a
 # wobble dies fast and he reads as one rigid piece.
 DAMP = {"curl": 1.0, "brace": 3.0}
+# Body 2 (server/body2.py, the room): a brace keeps the material's own damping. On Body 2 the bounce
+# of a held brace comes from its stiffness (the firmness of server/body2_air.py), and the damping
+# of 3.0 took 0.6 m/s of it. Measured, a throw at 12 m/s into the room's wall, Gummy, the speed
+# back: no act 4.0 m/s, curl held 2.7 m/s, brace held 4.4 m/s with 3.0 and 5.0 m/s with 1.0, brace
+# or curl with the release at the wall 6.7 m/s. The hold and the reflex change nothing (4.9 m/s
+# with no hold), and a stiffness of 1.0 gives 4.1 m/s. The cost: a brace in the air wobbles longer
+# (0.8 m/s of wobble 1 s after the key, 0.2 m/s with 3.0). Body 1 keeps 3.0: the Range's windows
+# are measured with it (tests/server/test_range_acts.py, the test of the brace on Body 2).
+DAMP_BODY2 = {"curl": 1.0, "brace": 1.0}
 
 # The pop: the stiffness in the POP_S after the release of an act, then a fade (POP_FADE_S). In
 # the pop the body rings freely (POP_DAMP), so the spring gives its energy back as speed.
@@ -251,10 +260,12 @@ class Acts:
             s += (POP_STIFF - s) * pop
         return s
 
-    def damp(self) -> float:
-        """The damping of the ring of his body now, times the material's own (1.0 with no act)."""
+    def damp(self, body2: bool = False) -> float:
+        """The damping of the ring of his body now, times the material's own (1.0 with no act).
+        ``body2``: his body is Body 2 (DAMP_BODY2)."""
         lv = self.level
-        d = 1.0 + (DAMP["curl"] - 1.0) * lv["curl"] + (DAMP["brace"] - 1.0) * lv["brace"]
+        tab = DAMP_BODY2 if body2 else DAMP
+        d = 1.0 + (tab["curl"] - 1.0) * lv["curl"] + (tab["brace"] - 1.0) * lv["brace"]
         pop = self.pop_level()
         if pop > 0.0:
             d += (POP_DAMP - d) * pop

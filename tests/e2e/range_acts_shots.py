@@ -13,7 +13,9 @@ keys are real key events.
   H. The Wall Kick with the A key down to the end. The run must not clear.
   N. The Wall Kick with no key. The run must not clear.
   B. Stage 4 with the S key down from the pull: the brace (its look, its chip and the run's end).
-  R. The play room: the Hand lifts Boop, then the A key (curl) and the S key (brace).
+  R. The play room: the Hand lifts Boop, then the A key (curl) and the S key (brace). Then three
+     throws of the Hand at the floor: no key, the A key held, and the A key up just before the
+     floor. The pop must send his centre higher than the two other throws.
   D. The Back Door, P. the High Pad, J. the Kick Hop: the A key down in the pull, and up a short
      time before each surface of the stage (a rule in the page: the time that the drawn Boop needs
      to reach it). The run must clear.
@@ -324,6 +326,58 @@ def room(P: Page, pg: Any, base: str, w: int, h: int, res: dict[str, Any]) -> No
     for n in range(8):
         P.shot(f"room_pop_{n:02d}")
     res["facts"]["room"] = {"settings_open": pg.evaluate("() => { const e = document.getElementById('settings-panel'); return !!e && !e.hidden && getComputedStyle(e).display !== 'none'; }")}
+    # The same throw at the floor three times, with no pictures: no key, the A key held, and the A
+    # key up just before the floor. The fact is the most height of his centre after the floor.
+    res["facts"]["room"]["throws"] = {name: room_throw(P, pg, w, h, name) for name in ("none", "held", "pop")}
+
+
+ROOM_Y_JS = """(a) => {
+  const st = (window.__roomY = { ys: [], up: null, low: 1e9, prev: null, vy: 0 });
+  const t0 = performance.now();
+  const tick = (now) => {
+    const y = Number(window.__squishy.com[1]) || 0;
+    const dt = st.prev ? (now - st.prev.t) / 1000 : 0;
+    if (st.prev && dt >= 0.012) st.vy = (y - st.prev.y) / dt;
+    if (!st.prev || dt >= 0.012) st.prev = { t: now, y };
+    st.ys.push([Math.round(now - t0), y]);
+    st.low = Math.min(st.low, y);
+    // (the player's rule: the key goes up when the floor is a.lead seconds away)
+    if (a.pop && st.up === null && st.vy < -1 && (y - a.r) / -st.vy <= a.lead) {
+      window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyA", key: "a", bubbles: true }));
+      st.up = y;
+    }
+    if (now - t0 < 1800) requestAnimationFrame(tick);
+    else st.done = true;
+  };
+  requestAnimationFrame(tick);
+}"""
+
+
+def room_throw(P: Page, pg: Any, w: int, h: int, name: str) -> dict[str, Any]:
+    """One throw of the Hand at the floor. ``name``: none (no key), held (the A key down to the
+    end) or pop (the A key up just before the floor)."""
+    pg.click("#btn-reset")
+    time.sleep(2.0)
+    x, y = 0.5 * w, 0.62 * h
+    pg.mouse.move(x, y)
+    pg.mouse.down()
+    P.move(x, y, x, 0.22 * h, 30)
+    time.sleep(0.8)
+    if name != "none":
+        pg.keyboard.down("KeyA")
+        time.sleep(0.6)
+    pg.evaluate(ROOM_Y_JS, {"pop": name == "pop", "lead": POP_LEAD_S, "r": 0.30})
+    P.move(x, 0.22 * h, x, 0.34 * h, 10)
+    pg.mouse.up()
+    pg.wait_for_function("() => window.__roomY && window.__roomY.done", timeout=8000)
+    if name != "none":
+        pg.keyboard.up("KeyA")
+    r = pg.evaluate("() => window.__roomY")
+    ys = r["ys"]
+    i_low = min(range(len(ys)), key=lambda i: ys[i][1])
+    v_in = min(((b[1] - a[1]) / max(1e-3, (b[0] - a[0]) / 1000.0) for a, b in zip(ys, ys[3:i_low + 1])), default=0.0)
+    return {"low_m": round(ys[i_low][1], 2), "peak_after_m": round(max(v[1] for v in ys[i_low:]), 2), "released_at_m": r.get("up"),
+            "start_m": round(ys[0][1], 2), "speed_down_mps": round(-v_in, 1)}
 
 
 def main() -> int:
@@ -360,6 +414,10 @@ def main() -> int:
                 try:
                     if play == "R":
                         room(P, pg, base, w, h, res)
+                        th = res["facts"]["room"]["throws"]
+                        chk["room_pop_goes_higher_than_a_plain_bounce"] = {
+                            "ok": th["pop"]["peak_after_m"] > th["none"]["peak_after_m"] + 0.15 and th["pop"]["peak_after_m"] > th["held"]["peak_after_m"] + 0.15,
+                            "throws": th}
                         continue
                     enter(P, pg, base, 240.0)
                     if play in POP_PLAYS:

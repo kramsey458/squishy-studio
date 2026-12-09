@@ -89,6 +89,29 @@ value. The design is in `docs/RANGE.md`, sections 11 and 12. The wire is in
     each window gets a new measure). See "For the session that puts Body 2
     on the Range" below.
 
+18. **On Body 2 a brace keeps the material's own damping (`DAMP_BODY2`
+    1.0, dv).** The orchestrator's note: a brace gives no bounce on Body 2,
+    and the acts' damping of 3.0 takes it. I measured each part of the brace
+    at the room's wall (12 m/s, Gummy, the speed back). No act: 4.0 m/s. The
+    brace as built: 4.4 m/s. Damping 1.0: 5.0 m/s. Damping 0.5: 5.2 m/s.
+    Damping 1.0 with no hold of his shape: 4.9 m/s. With no head-first
+    reflex: 5.0 m/s. With a stiffness of 1.0: 4.1 m/s. With a stiffness of
+    2.4: 5.3 m/s. So the damping took 0.6 m/s, and the stiffness gives the
+    bounce (it sets the firmness, and the firmness sets the bounce of the
+    contact). The hold and the reflex take nothing. A hold that gives its
+    store back while the key is down added 0.15 m/s: not built. The
+    stiffness stays 1.8: it is the most that Rubber holds with no clamp.
+    The cost of 1.0: a brace in the air wobbles longer (0.8 m/s of wobble
+    1 s after the key, against 0.2 m/s). Body 1 keeps 3.0, so each window of
+    the Range stays as measured.
+19. **A held brace does not reach a full puff (6.7 m/s), and I did not
+    force it.** The brace's firmness is 1.8, and the full bounce comes at a
+    firmness of 3.24 (`server/body2_air.py`, the file of the Body 2
+    session). A brace on a full puff comes back at 5.2 m/s: less than the
+    puff alone. The lever for a harder brace is that map, not a number of
+    the acts. The brace with a release at the wall gives 6.5 m/s: the pop
+    is the bouncy move.
+
 ## For the session that puts Body 2 on the Range
 
 I did not fit the pop stages by hand to launch numbers. The design values
@@ -121,6 +144,14 @@ After a change of his body:
    (the Band Crew's table).
 6. The page's proof with real keys: `tests/e2e/range_acts_shots.py` (plays
    D, P, S, J for the stages and F for the Far Field).
+7. The brace's damping: Body 1 has `DAMP` (3.0) and Body 2 has
+   `DAMP_BODY2` (1.0). With Body 2 on the Range, the Steel Wall's brace
+   gets the Body 2 number by itself. When Body 1 leaves the Range, remove
+   `DAMP` and keep one table.
+8. Stages that use the air key (a plan only: I built nothing): a puff as
+   the bounce with no timing in place of the brace on the Steel Wall, a
+   pancake that slides under the Kick Hop's roof, and a puff before a
+   Far Field touchdown as a soft landing that keeps height.
 
 ## Measures
 
@@ -159,6 +190,30 @@ and the pop is all the spring that he has.
 5 pulls each: the popper is farther or equal in 16 of 20 flights. The middle
 flight is 394 m against 176 m. Examples: 1048 m against 244 m, and 121 m
 against 31 m.
+
+### The page, with real keys
+
+`tests/e2e/range_acts_shots.py` on the built web preview, in Chrome with a
+window, 1920 by 1080, Gummy. The keys are real key events, and a rule in the
+page lets go of the key 0.10 s before each surface (by the speed of the
+drawn Boop).
+
+- Back Door, High Pad and Kick Hop with the A key: each run clears. The
+  Kick Hop needs both releases (the foam, then the floor).
+- Steel Wall with the S key down to the end, the Dome Helmet: the run
+  clears.
+- The Far Field, a new player's kit, no key: the run ends whole at 48 m.
+- The Far Field, a weak kit, a pop at each touchdown: the page gets 7 pops
+  in one flight of 84 m.
+- The play room (Body 2 is on there), a throw of the Hand at the floor at
+  about 5 m/s. The most height of his centre after the floor: 0.20 m with
+  no key, 0.10 m with the A key held, 0.94 m with the A key up just before
+  the floor. The Hand let him go at 0.86 m: the pop sends him higher
+  than that. The room shows the same glow, flash, ring and sound, and
+  no text.
+
+A person did not time these releases. The rule in the page is the proof
+that real key events at a fair lead do the move, not that it is easy.
 
 ### The first flight
 

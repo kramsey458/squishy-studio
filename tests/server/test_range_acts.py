@@ -295,3 +295,51 @@ def test_wall_kick_is_the_first_pop_stage_and_only_the_pop_clears() -> None:
         assert r["result"] == "clear" and r["pops"] == 1, (off, r)
     late = proof.flight("curl", release=6, stop_tick=held["stop_tick"], **kw)
     assert late["result"] == "weak" and late["pops"] == 0
+
+
+# ---- Body 2 in the room (server/body2.py) -----------------------------------------------------
+
+
+def _wall_back_body2(act: str, release: bool = False) -> tuple[float, int]:
+    """A throw at 12 m/s into the room's wall with Body 2 on, Gummy: his speed back (m/s) and the
+    count of pops. ``release``: the key goes up at the throw, so the pop waits for the wall."""
+    tb = ToyBackend(repo_root=REPO_ROOT, seed=3, body2=True)
+    tb.initialize(_nob)
+    tb.apply_command("set_preset", {"preset": 1}, frame=0, busy_cb=_nob)
+    frame = 0
+
+    def run(n: int) -> None:
+        nonlocal frame
+        for _ in range(n):
+            frame += 1
+            tb.step(5, DT, frame, frame * TICK, busy_cb=_nob)
+
+    run(150)
+    assert tb._bodies[0].b2 is not None
+    if act:
+        tb.apply_command("range_act", {"act": act, "on": True}, frame=0, busy_cb=_nob)
+        run(30)
+    tb.apply_command("test_place", {"pos": [0.4, 0.7, 0.0], "vel": [12.0, 0.0, 0.0]}, frame=0, busy_cb=_nob)
+    if release:
+        tb.apply_command("range_act", {"act": act, "on": False}, frame=0, busy_cb=_nob)
+    m = tb._require_asset().vert_mass
+    back = 0.0
+    for _ in range(36):
+        run(1)
+        back = max(back, -float((m @ tb._bodies[0].vel)[0]) / float(m.sum()))
+    return back, int(tb._range.acts.pops)
+
+
+def test_on_body2_a_brace_bounces_a_curl_soaks_and_the_pop_kicks() -> None:
+    """The room has Body 2. A held brace is the hard pose: it comes back faster than a body with no
+    act (DAMP_BODY2: measured 5.0 against 4.0 m/s). A held curl soaks the hit (2.7 m/s). The pop of
+    each pose kicks him back (6.7 m/s)."""
+    free, _ = _wall_back_body2("")
+    brace, n_b = _wall_back_body2("brace")
+    curl, n_c = _wall_back_body2("curl")
+    assert n_b == 0 and n_c == 0
+    assert brace > 1.15 * free, (brace, free)
+    assert curl < 0.8 * free, (curl, free)
+    for act in ("brace", "curl"):
+        pop, n = _wall_back_body2(act, release=True)
+        assert n == 1 and pop > 1.5 * free, (act, pop, free)
