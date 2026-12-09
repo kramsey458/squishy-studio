@@ -1313,7 +1313,7 @@ the course. Its body has 52 bytes, little endian:
 | 32 | `f32` | `speed` | His speed (m/s). |
 | 36 | `f32` | `rail` | The share of the rail that is done (0 to 1), or -1. |
 | 40 | `u8` | `band` | The band under him: an index into `HELLO.range.far.band_ids`. |
-| 41 | `u8` | `flags` | 1 touch, 2 on water, 4 in a jelly hill, 8 in an updraft, 16 a skid. |
+| 41 | `u8` | `flags` | 1 touch, 2 on water, 4 in a jelly hill, 8 in an updraft, 16 a skid, 32 the pop is armed (he let go of TENSE and waits for the ground), 64 a pop (for 0.2 s after it). |
 | 42 | `u8` | `catch_lap` | The lap of the catcher of the last catch. |
 | 43 | `u8` | `catch_idx` | Its index in the lap. |
 | 44 | `f32` | `e` | The spring back of the last touchdown (0 to about 1). |
@@ -1326,7 +1326,7 @@ the course. Its body has 52 bytes, little endian:
 `lap0_m` and `lap_grow` (the laps), `bands` (`[kind, from, to]` as shares of a
 lap), `band_ids`, `chimney`, `catchers` (`[share of the lap, height factor]`)
 and `catch` (`h0`, `h_grow`, `r_share`, `laps`, `crew_at_km`, `crew_dv_gain`,
-`crew_wind_s`, `dv0`, `dv_grow`, `angle_deg`, `pull_s`), `hill`, `pond`,
+`crew_gain_from_lap`, `crew_wind_s`, `dv0`, `dv_grow`, `angle_deg`, `pull_s`), `hill`, `pond`,
 `air`, `gale` (`floor_m`, `per_m`, `knee_m`, `low_per_m`, `ramp_m`, `sink`,
 `down`, `down_full`, `gust_s`, `fade_s`), `cloud_decks`, `rail` (`gain`,
 `len_m`, `names` for each tier), `landmarks` (`[distance m, kind]`),
@@ -1335,7 +1335,8 @@ draws it. It holds no copy of them.
 
 **The command `range_tense`**, with `on` (bool): TENSE while true, limp while
 false. It acts in `flight` on the Far Field only, and not after a knock-out.
-`result` `{"tense": bool}`.
+`result` `{"tense": bool}`. `on` false at a TENSE level of 0.5 or more arms
+the pop for 0.25 s (flag 32): a touchdown in that time is a pop (flag 64).
 
 **The command `range_act`** (Boop acts, `docs/RANGE.md` section 12), with
 `act` (`curl` or `brace`) and `on` (bool): the act's key is down while true.
@@ -1345,8 +1346,8 @@ through the launch holds. `on` false after a held act arms the pop. `result`
 `{"act": name, "on": bool}`. Another name gives the error `no such act`.
 
 A course row of `HELLO.range.courses` can have `no_pay` (true): a training
-stage. It pays nothing and is no goal of the track. The Wall Kick
-(`wallkick`) is the first.
+stage. It pays nothing and is no goal of the track. No course has it now:
+the Wall Kick (`wallkick`) had it in its first build and pays now (§10.10).
 
 **`range_kit`** also takes `rail` (0 to 3) and `crew` (0 to 3: the Band
 Crew's level, which wins over the odometer until the free kit ends). The
@@ -1368,9 +1369,48 @@ one line in `last.lines` of the `kind` `crew`, with `key` `crew`, the level
 in `value`, its line in `text` and no money. The save keeps the odometer as
 `progress.goals.odo_m` (a merge keeps the larger one). The crew's level of a
 try is in the extension (`crew`): with level `n`, the laps `laps` to
-`laps + n - 1` have catchers too, each band's `dv` is
-`1 + n × crew_dv_gain` times as large, and each catch makes the gust
-`n × crew_wind_s` longer.
+`laps + n - 1` have catchers too, the `dv` of each band in the lap
+`crew_gain_from_lap` (3) and in each later lap is `1 + n × crew_dv_gain`
+times as large, and each catch makes the gust `n × crew_wind_s` longer. The
+bands of the laps before `crew_gain_from_lap` are the same at each level.
+
+### 10.10 Boop acts and the pop stages (2026-12-09)
+
+The design is `docs/RANGE.md` section 12. The command is `range_act` (§10.9).
+
+**The extension `0x0104`** (§1.5) is in each `SNAPSHOT` while an act is live
+(a key is down, a level is not zero, or the pop is armed or runs), and for
+0.5 s after that. It is in no other snapshot: a page that gets none shows no
+act. Its body has 8 bytes:
+
+| Offset | Type | Field | Meaning |
+|---|---|---|---|
+| 0 | `u8` | `curl` | The level of Curl: 0 to 255 is 0 to 1. |
+| 1 | `u8` | `brace` | The level of Brace. |
+| 2 | `u8` | `pop` | The pop of now: 255 at its start, 0 at its end. |
+| 3 | `u8` | `store` | The energy of the squash that a pop gives back: 255 is 150 J or more. |
+| 4 | `u8` | `flags` | 1 the pop is armed (he let go and waits for the hit), 2 the Curl key is down, 4 the Brace key is down. |
+| 5 | `u8` | `pops` | The count of pops, modulo 256. A change is a new pop. |
+| 6 | `u8` | `power` | The energy that the pop of now gave back: 255 is 150 J or more. |
+| 7 | 1 byte | | Zero. |
+
+The page shows these on his body only (`client/src/act_fx.js`). A replay
+frame has no acts.
+
+**The pop stages** are course rows (`wallkick`, `backdoor`, `highpad`,
+`steel`, `kickhop`) with the `mode` `stage`. Two fields of a course row are
+new:
+
+- `opens_with` (a course key, or `""`): the course opens when the first
+  `opens_after` stages are cleared and the course `opens_with` is cleared one
+  time or more. So the pop stages open in a chain.
+- `goal_card` (bool): the card of a failed try says the course's goal again.
+
+`HELLO.range.courses` has both. A `courses` row of the wallet has
+`opens_with`.
+
+**The piece kind `plate`** is a steel wall: hard, with almost no spring back
+and no goal. It has the fields of a `plank` and the material `steel`.
 
 ## 11. Additions for the room builder (additive, version 1)
 

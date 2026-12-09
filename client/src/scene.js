@@ -224,6 +224,10 @@ function createWallTexture() {
  */
 /** The colour of TENSE on his skin (a multiplier, design value): a flush from pink to red. */
 const TENSE_SKIN = Object.freeze(["1.10", "0.38", "0.36"]);
+// His acts on his skin (act_fx.js): the light of a ready pop (warm gold) and of the pop itself (pale).
+// They add light, so they show on each colour of Boop.
+const ACT_GLOW = Object.freeze(["0.60", "0.34", "0.08"]);
+const ACT_FLASH = Object.freeze(["0.90", "0.86", "0.78"]);
 
 function createSkinMaterial(uniforms) {
   const style = PRESET_STYLES[1];
@@ -244,6 +248,8 @@ function createSkinMaterial(uniforms) {
     shader.uniforms.uImpactAge = uniforms.uImpactAge;
     shader.uniforms.uImpactStrength = uniforms.uImpactStrength;
     shader.uniforms.uTense = uniforms.uTense;
+    shader.uniforms.uActGlow = uniforms.uActGlow;
+    shader.uniforms.uActFlash = uniforms.uActFlash;
     shader.uniforms.uWrinkleEnabled = uniforms.uWrinkleEnabled;
     shader.uniforms.uWaveC = uniforms.uWaveC;
     shader.uniforms.uWaveF = uniforms.uWaveF;
@@ -299,6 +305,8 @@ uniform vec3 uImpactPos;
 uniform float uImpactAge;
 uniform float uImpactStrength;
 uniform float uTense;
+uniform float uActGlow;
+uniform float uActFlash;
 float squishyGyroid(vec3 p) {
   return sin(p.x) * cos(p.y) + sin(p.y) * cos(p.z) + sin(p.z) * cos(p.x);
 }`
@@ -399,6 +407,12 @@ float squishyGyroid(vec3 p) {
   float fScale = clamp(uFeelIntensity, 0.0, 1.5);
   // TENSE (the Far Field): his skin flushes red. The state shows at each size and each turn of his body.
   diffuseColor.rgb *= mix(vec3(1.0), vec3(${TENSE_SKIN.join(", ")}), clamp(uTense, 0.0, 1.0) * (1.0 - frost));
+  // His acts (act_fx.js): a warm glow when a pop is ready, a pale flash at the pop
+  if (uActGlow > 0.003 || uActFlash > 0.003) {
+    float actNdv = abs(dot(normalize(vNormal), normalize(vViewPosition)));
+    float actEdge = 0.35 + 0.65 * pow(clamp(1.0 - actNdv, 0.0, 1.0), 1.6);
+    totalEmissiveRadiance += (vec3(${ACT_GLOW.join(", ")}) * uActGlow + vec3(${ACT_FLASH.join(", ")}) * uActFlash) * actEdge * (1.0 - frost);
+  }
   if (fScale > 0.01) {
     float wetPreset = uPresetId < 0.5 ? 1.0 : (uPresetId < 1.5 ? 0.68 : (uPresetId < 2.5 ? 0.40 : 0.12));
     float wobble = clamp(vStrain.y, 0.0, 1.0);
@@ -465,6 +479,8 @@ function createPhongSkinMaterial(uniforms, phongUniforms) {
     shader.uniforms.uImpactAge = uniforms.uImpactAge;
     shader.uniforms.uImpactStrength = uniforms.uImpactStrength;
     shader.uniforms.uTense = uniforms.uTense;
+    shader.uniforms.uActGlow = uniforms.uActGlow;
+    shader.uniforms.uActFlash = uniforms.uActFlash;
     shader.uniforms.uWrinkleEnabled = uniforms.uWrinkleEnabled;
     shader.uniforms.uWaveC = uniforms.uWaveC;
     shader.uniforms.uWaveF = uniforms.uWaveF;
@@ -536,6 +552,8 @@ uniform vec3 uImpactPos;
 uniform float uImpactAge;
 uniform float uImpactStrength;
 uniform float uTense;
+uniform float uActGlow;
+uniform float uActFlash;
 float squishyGyroid(vec3 p) {
   return sin(p.x) * cos(p.y) + sin(p.y) * cos(p.z) + sin(p.z) * cos(p.x);
 }`
@@ -627,6 +645,12 @@ float squishyGyroid(vec3 p) {
   float fScale = clamp(uFeelIntensity, 0.0, 1.5);
   // TENSE (the Far Field): his skin flushes red. The state shows at each size and each turn of his body.
   diffuseColor.rgb *= mix(vec3(1.0), vec3(${TENSE_SKIN.join(", ")}), clamp(uTense, 0.0, 1.0) * (1.0 - frost));
+  // His acts (act_fx.js): a warm glow when a pop is ready, a pale flash at the pop
+  if (uActGlow > 0.003 || uActFlash > 0.003) {
+    float actNdv = abs(dot(normalize(vNormal), normalize(vViewPosition)));
+    float actEdge = 0.35 + 0.65 * pow(clamp(1.0 - actNdv, 0.0, 1.0), 1.6);
+    totalEmissiveRadiance += (vec3(${ACT_GLOW.join(", ")}) * uActGlow + vec3(${ACT_FLASH.join(", ")}) * uActFlash) * actEdge * (1.0 - frost);
+  }
   if (fScale > 0.01) {
     float wetPreset = uPresetId < 0.5 ? 1.0 : (uPresetId < 1.5 ? 0.68 : (uPresetId < 2.5 ? 0.40 : 0.12));
     float wobble = clamp(vStrain.y, 0.0, 1.0);
@@ -926,6 +950,8 @@ export class StudioScene {
       uImpactStrength: { value: 0.0 },
       uImpactColor: { value: new THREE.Color(0xff7f5c) },
       uTense: { value: 0.0 }, // the Far Field's TENSE on his skin (0..1), eased from ``bodyTense``
+      uActGlow: { value: 0.0 }, // a ready pop on his skin (0..1): ``actGlow`` (act_fx.js)
+      uActFlash: { value: 0.0 }, // the pop itself (0..1): ``actFlash``
       uWaveC: { value: waveCInit },
       uWaveF: { value: waveFInit },
       uWaveSpeed: { value: new THREE.Vector2(13.1, 5.345) },
@@ -2092,8 +2118,11 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     const dt = frame.dtSec ?? 1 / 60;
     this.shaderUniforms.uTime.value += dt;
     const uT = this.shaderUniforms.uTense;
-    uT.value += ((this.bodyTense || 0) - uT.value) * (1 - Math.exp(-dt / TENSE_FACE.tauS));
-    if (uT.value < 0.002 && !this.bodyTense) uT.value = 0;
+    const tense = Math.max(this.bodyTense || 0, this.actBrace || 0); // TENSE, or a brace (the same red look)
+    uT.value += (tense - uT.value) * (1 - Math.exp(-dt / TENSE_FACE.tauS));
+    if (uT.value < 0.002 && !tense) uT.value = 0;
+    this.shaderUniforms.uActGlow.value = this.actGlow || 0;
+    this.shaderUniforms.uActFlash.value = this.actFlash || 0;
 
     // 1. Rebuild index buffers, restPos attribute, rest skin areas, and parked-head tracking on topology change
     if (state.topoDirty) {
@@ -2704,7 +2733,7 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
         if (br && br.level > ant.level) rig.setAnticipation(br.level, br.nx, br.ny, 0);
         else rig.setAnticipation(ant.level, ant.nx, ant.ny, ant.nz);
         rig.applyMindOutput(this._pendingMindOut);
-        rig.setTense(this.bodyTense || 0); // the Far Field's TENSE on his face (0..1, render only)
+        rig.setTense(Math.max(this.bodyTense || 0, this.actBrace || 0)); // TENSE or a brace on his face (0..1, render only)
       } else {
         rig.setAnticipation(0, 0, 1, 0);
         rig.applyMindOutput(null);

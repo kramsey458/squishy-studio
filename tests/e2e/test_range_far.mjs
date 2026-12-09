@@ -15,7 +15,7 @@ const HELLO_FAR = {
   bands: [["pond", 0.0, 0.16], ["meadow", 0.16, 0.3], ["turf", 0.3, 0.34], ["ice", 0.34, 0.62], ["hills", 0.62, 0.74], ["meadow", 0.74, 0.84], ["turf", 0.84, 1.0]],
   chimney: { share: 0.19, width_m: 52.0, w0: 55.0, top_m: 220.0 },
   catchers: [[0.36, 1.0], [0.5, 2.2], [0.8, 5.0]],
-  catch: { h0: 6.0, h_grow: 1.9, r_share: 0.62, laps: 5, crew_at_km: [40, 120, 250], crew_dv_gain: 0.1, crew_wind_s: 3.0, dv0: 26.0, dv_grow: 1.7, angle_deg: 27.0, pull_s: 0.42 },
+  catch: { h0: 6.0, h_grow: 1.9, r_share: 0.62, laps: 5, crew_at_km: [40, 120, 250], crew_dv_gain: 0.1, crew_wind_s: 3.0, crew_gain_from_lap: 3, dv0: 26.0, dv_grow: 1.7, angle_deg: 27.0, pull_s: 0.42 },
   hill: { height: 7.0, wave: 26.0 },
   pond: { sink: 0.22, skip_mps: 8.0 },
   air: { thick_m: 400.0, scale_m: 600.0 },
@@ -68,13 +68,19 @@ test("the laps double, and each thing stands where the server puts it", () => {
   assert.ok(L.catcher(4, 2));
   assert.equal(L.catcher(5, 0), null);
   assert.deepEqual(L.catchersBetween(13000, 40000), []);
-  // The Band Crew strings one more lap for each level, and each band flings harder
+  // The Band Crew strings one more lap for each level, and the far bands fling harder (from lap
+  // crew_gain_from_lap on: a band of the first laps is the same at each level)
   near(L.catcher(4, 2).dv, 26 * 1.7 ** 4);
   L.setCrew(2);
   assert.ok(L.catcher(5, 0) && L.catcher(6, 2));
   assert.equal(L.catcher(7, 0), null);
   near(L.catcher(4, 2).dv, 26 * 1.7 ** 4 * 1.2);
   assert.equal(L.catcher(4, 2).crew, 2);
+  assert.equal(L.catcher(4, 2).hard, 2);
+  near(L.catcher(3, 0).dv, 26 * 1.7 ** 3 * 1.2);
+  near(L.catcher(2, 1).dv, 26 * 1.7 ** 2);
+  assert.deepEqual([L.catcher(2, 1).crew, L.catcher(2, 1).hard], [2, 0]);
+  near(L.catcher(0, 0).dv, 26);
   assert.ok(L.catchersBetween(13000, 40000).length >= 3);
   L.setCrew(99);
   assert.ok(L.catcher(7, 0)); // the top level

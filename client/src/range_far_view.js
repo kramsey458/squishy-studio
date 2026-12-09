@@ -776,7 +776,7 @@ if (uHole.w > 0.001 && uHole.z > 0.0) {
     // The band's middle: at rest on the line; in a catch on Boop; after it, back with a wobble
     let mx = x;
     let my = 0.5 * (top + bot);
-    let thick = Math.max(0.07, 0.016 * c.r) * (1 + 0.12 * (c.crew || 0)); // a harder band is thicker
+    let thick = Math.max(0.07, 0.016 * c.r) * (1 + 0.12 * (c.hard || 0)); // a harder band is thicker
     if (live && live.on && boop) {
       mx = boop[0];
       my = boop[1];

@@ -53,12 +53,13 @@ def flight(
     stop_tick: int | None = None,
     again: int | None = None,
     max_s: float = 6.0,
+    preset: int = 1,
 ) -> dict[str, Any]:
     """One launch. ``pose``: "tuck" (no key), "spread", "curl" or "brace". ``release``: the tick
     of the key's release, counted from ``stop_tick`` (the tick of the hard stop in a run with the
     key held). ``again``: the key goes down again this many ticks after the release (None: never).
     ``wall_holds``: the stage's goal never breaks, so the force of the whole hit is read."""
-    dr = DirectRunner(seed=7, preset=1)
+    dr = DirectRunner(seed=7, preset=preset)
     rw = dr.rw
     assert dr.cmd("range_kit", {**(kit or FULL_KIT), "open": 6, "carry": False}).ok
     args: dict[str, Any] = {"course": course} if course else {"level": int(level or 0)}

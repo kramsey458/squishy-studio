@@ -73,7 +73,21 @@ def sailor(t: float, d: float, h: float, vx: float, vy: float, sup: bool, far: A
     return skipper(t, d, h, vx, vy, sup, far)
 
 
-POLICIES: dict[str, Policy] = {"casual": casual, "skipper": skipper, "sailor": sailor}
+def popper(t: float, d: float, h: float, vx: float, vy: float, sup: bool, far: Any) -> tuple[bool, bool]:
+    """The skipper, who lets go of TENSE just before each touchdown: a pop (POP_LEAD_S before it)."""
+    low = h < 2.2 + max(0.0, -vy) * 0.22
+    to_ground_s = (h - 0.45) / max(-vy, 0.1)
+    tense = low and vy < 0.5 and to_ground_s > POP_LEAD_S
+    hold = (not low) and t > 1.0 and vy < 2.0 and not sup
+    return hold, tense
+
+
+def nokey(t: float, d: float, h: float, vx: float, vy: float, sup: bool, far: Any) -> tuple[bool, bool]:
+    return False, False
+
+
+POP_LEAD_S = 0.10  # the popper lets go this long before the ground
+POLICIES: dict[str, Policy] = {"casual": casual, "skipper": skipper, "sailor": sailor, "popper": popper, "nokey": nokey}
 
 
 def fly(
@@ -134,6 +148,8 @@ def fly(
         "peak_n": round(float(m.get("peak_force_n", 0.0)), 0),
         "t": round(t, 1),
         "skips": int(far.best_skips),
+        "pops": int(far.pops),
+        "chain": int(far.best_chain),
         "catches": int(far.catches),
         "deck": int(far.top_gale),
         "pay": round(sum(float(ln.get("cents", 0)) for ln in pay.get("lines", [])) / 100.0, 2),
@@ -171,7 +187,7 @@ def main() -> int:
                     rows.append(r)
                     print(
                         f"{name} rail {rail} {pname:7s} pull {pull:.2f}  {r['res']:5s} {r['part']:6s} d {r['d']:8.1f} m  H {r['H']:6.1f}  "
-                        f"t {r['t']:5.1f} s  air {r['air_s']:5.1f} s  top {r['top_v']:5.1f}  skips {r['skips']}  catches {r['catches']}  "
+                        f"t {r['t']:5.1f} s  air {r['air_s']:5.1f} s  top {r['top_v']:5.1f}  skips {r['skips']}  pops {r['pops']}  catches {r['catches']}  "
                         f"deck {r['deck']}  pay ${r['pay']:.2f}  ({r['wall_s']:.0f} s)",
                         flush=True,
                     )

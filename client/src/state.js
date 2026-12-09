@@ -682,6 +682,7 @@ export class ClientState {
       markers: this.interpMarkers,
       detachedLimbs: this.interpDetachedLimbs,
       slabs: this.interpSlabs,
+      acts: curr.acts || null, // Boop's acts in the drawn snapshot (act_fx.js)
       far: curr.far || null, // the Far Field's state and origin of the drawn snapshot (never mixed: a move of the origin is a discontinuity)
       gravity: curr.gravity,
       frameMs: curr.frame_ms,

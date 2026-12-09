@@ -119,7 +119,7 @@ def crew_text(level: int) -> str:
     km = rfar.crew_reach_m(level) / 1000.0
     pct = round(100.0 * rfar.CREW_DV_GAIN * level)
     wind = rfar.CREW_WIND_S * level
-    return f"Band Crew {level}: each band flings {pct}% harder and adds {wind:g} s of wind. Bands out to {km:,.0f} km"
+    return f"Band Crew {level}: the far bands fling {pct}% harder, and each band adds {wind:g} s of wind. Bands out to {km:,.0f} km"
 
 
 def medals_at(key: str, value: float) -> int:

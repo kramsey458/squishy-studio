@@ -90,12 +90,13 @@ export const EXT_ID = Object.freeze({
   DETACHED_LIMBS: 0x0101,
   RANGE_SLABS: 0x0102,
   RANGE_FAR: 0x0103,
+  RANGE_ACTS: 0x0104,
 });
 
 /** The Far Field's ground bands by their wire id (server/range_far.py BAND_IDS). */
 export const FAR_BANDS = Object.freeze(["yard", "turf", "pond", "meadow", "ice", "hills"]);
 /** The Far Field's flags (server/range_far.py FLAG_*). */
-export const FAR_FLAG = Object.freeze({ TOUCH: 1, WATER: 2, IN_HILL: 4, UPDRAFT: 8, SKID: 16 });
+export const FAR_FLAG = Object.freeze({ TOUCH: 1, WATER: 2, IN_HILL: 4, UPDRAFT: 8, SKID: 16, ARMED: 32, POP: 64 });
 
 export const SLAB_MAT = Object.freeze(["cardboard", "glass", "wood", "brick"]);
 
@@ -611,6 +612,7 @@ function decodeSnapshot(view, flags, opts) {
   let detached_limbs = null;
   let slabs = null;
   let far = null;
+  let acts = null;
   for (let i = 0; i < extensions.length; i++) {
     if (extensions[i].id === EXT_ID.DETACHED_LIMBS) {
       detached_limbs = decodeDetachedLimbsExt(extensions[i].payload);
@@ -618,6 +620,8 @@ function decodeSnapshot(view, flags, opts) {
       slabs = decodeRangeSlabsExt(extensions[i].payload);
     } else if (extensions[i].id === EXT_ID.RANGE_FAR) {
       far = decodeRangeFarExt(extensions[i].payload);
+    } else if (extensions[i].id === EXT_ID.RANGE_ACTS) {
+      acts = decodeRangeActsExt(extensions[i].payload);
     }
   }
   return {
@@ -644,6 +648,7 @@ function decodeSnapshot(view, flags, opts) {
     detached_limbs,
     slabs,
     far,
+    acts,
   };
 }
 
@@ -723,6 +728,30 @@ export function decodeRangeFarExt(payload) {
     gale: view.getInt8(48), // the highest cloud deck under him, or -1
     gust: view.getUint8(49) / 255, // the strength of the wind over the field now (1 to 0)
     crew: view.getUint8(50), // the Band Crew's level: more laps with stretch catchers
+  };
+}
+
+/**
+ * Decode an EXT_ID.RANGE_ACTS (0x0104) extension payload: Boop's acts in this snapshot
+ * (server/range_acts.py Acts.pack, docs/PROTOCOL.md). The server sends it while an act is live and
+ * for a short time after it. Each level is 0 to 1.
+ * @param {Uint8Array} payload
+ * @returns {null | {curl: number, brace: number, pop: number, store: number, armed: boolean,
+ *   curlKey: boolean, braceKey: boolean, pops: number, power: number}}
+ */
+export function decodeRangeActsExt(payload) {
+  if (!payload || payload.byteLength < 8) return null;
+  const flags = payload[4];
+  return {
+    curl: payload[0] / 255,
+    brace: payload[1] / 255,
+    pop: payload[2] / 255, // the pop of now: 1 at its start, 0 at its end
+    store: payload[3] / 255, // the energy of the squash that the pop gives back
+    armed: (flags & 1) !== 0, // he let go: the next hit fires the pop
+    curlKey: (flags & 2) !== 0,
+    braceKey: (flags & 4) !== 0,
+    pops: payload[5], // a count (mod 256): a change is a new pop
+    power: payload[6] / 255, // the energy that the pop of now gave back
   };
 }
 

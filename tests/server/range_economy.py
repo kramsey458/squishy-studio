@@ -85,7 +85,10 @@ RUNS_MAX = 400
 # the wind. The stretch catchers then make the difference between two flights of one kit.
 FAR: dict[tuple[int, int, int], tuple[float, float, float]] = {
     (0, 0, 0): (36.0, 4.0, 9900.0),  # no cannon: the Sling stays in the launch yard (36, 35 on the Open Field)
-    (1, 0, 0): (74.0, 7.5, 12000.0),  # 88, 60; longest 8 s
+    # (the yard's lawn, 2026-12-09: this row was 74 m, 7.5 s, 12,000 N from flights of 88 m and 60 m.
+    # The lawn changed no other row: 23 of the 24 flights with no rail are within 4 m of the flights
+    # with no lawn, tests/server/measure_far.py)
+    (1, 0, 0): (91.1, 8.4, 2100.0),  # 123, 59; longest 10 s
     (1, 1, 0): (100.2, 10.2, 7900.0),  # 124, 77; longest 12 s
     (2, 0, 0): (132.4, 6.3, 5200.0),  # 174, 90; longest 16 s
     (2, 1, 0): (131.1, 8.2, 5700.0),  # 130, 133; longest 9 s
@@ -168,6 +171,26 @@ STAGE_RUN: dict[str, tuple[float, float, float]] = {
 # stands right. A new player first tries a pull alone and a wrong place.
 BUILD_TRIES: dict[str, int] = {"new": 4, "average": 2, "no_growth": 3}
 GREENHOUSE_RUN = (14.0, 1.5, 1300.0)  # distance m, airtime s, the hit on the glass N (the proof)
+# The pop stages (server/range_flight.py, 2026-12-09) are side stages too: ``play(pops=True)`` plays
+# each one when it opens, until it clears. The Wall Kick is the first: its clear opens the chain.
+# The model does not fly a pop: a try clears on the try of POP_TRIES. The proof
+# (tests/server/range_pops_proof.py) gives a player with the right release a clear at 7 or 8 of 9
+# launches on the Wall Kick, at 10 to 15 of 20 on the Back Door, the High Pad and the Steel Wall,
+# and at 7 of 20 on the Kick Hop. So a player who knows the move needs about two tries, and three
+# on the Kick Hop. A player who learns the move needs more: these counts are an estimate, as
+# BUILD_TRIES. A failed try touches no goal: it pays the least share of the stage's rate. After
+# STUCK failed tries in a row he flies the Field for money, as he does on a stage of the track.
+POP_STAGES: tuple[str, ...] = ("wallkick", "backdoor", "highpad", "steel", "kickhop")
+POP_TRIES: dict[str, dict[str, int]] = {
+    "new": {"wallkick": 3, "backdoor": 4, "highpad": 3, "steel": 3, "kickhop": 5},
+    "average": {"wallkick": 2, "backdoor": 2, "highpad": 2, "steel": 2, "kickhop": 3},
+    "no_growth": {"wallkick": 2, "backdoor": 3, "highpad": 3, "steel": 3, "kickhop": 4},
+}
+# What a clear of a pop stage measures: distance m, airtime s, the hit on the goal N (the proof)
+POP_RUN: dict[str, tuple[float, float, float]] = {
+    "wallkick": (9.0, 1.6, 900.0), "backdoor": (9.0, 1.6, 900.0), "highpad": (10.0, 1.7, 1000.0),
+    "steel": (12.0, 1.8, 1000.0), "kickhop": (15.0, 2.4, 600.0),
+}
 # The model has no hurt flight on the Field (its rows are means of whole flights). The real sim
 # hurt him in 2 of 18 flights of the lower kits at a full pull, and in none of 40 of the top
 # kits. So the model's row of clean landings on the Field is the longest that a player can have.
@@ -293,10 +316,12 @@ def _next_stage(prog: rp.RangeProgress, track: list[dict[str, Any]]) -> dict[str
     return goal
 
 
-def play(persona: str = "average", *, end_game: bool = True, runs_max: int = RUNS_MAX, side: bool = False, gauge: bool = True) -> Journey:
+def play(persona: str = "average", *, end_game: bool = True, runs_max: int = RUNS_MAX, side: bool = False, gauge: bool = True,
+         pops: bool = False) -> Journey:
     """One player from a new save to the end of the track, then (``end_game``) to the last buy.
-    ``side``: he also clears the Greenhouse when it opens (BUILD_TRIES). ``gauge``: he reads the
-    hurt zone on the launcher's gauge (False: the player before the gauge had it)."""
+    ``side``: he also clears the Greenhouse when it opens (BUILD_TRIES). ``pops``: he also clears
+    each pop stage when it opens (POP_TRIES). ``gauge``: he reads the hurt zone on the launcher's
+    gauge (False: the player before the gauge had it)."""
     who = PERSONAS[persona]
     wal = RangeWallet()
     prog = wal.progress
@@ -321,6 +346,12 @@ def play(persona: str = "average", *, end_game: bool = True, runs_max: int = RUN
         gh = rf.LONG_COURSES["greenhouse"]
         if side and prog.course_open("greenhouse") and prog.cleared.get("greenhouse", 0) <= 0:
             row = gh
+        elif pops and (fails < STUCK or goal is None):
+            # (after STUCK failed tries in a row he goes back to the track, as he does on a stage)
+            for key in POP_STAGES:
+                if prog.course_open(key) and prog.cleared.get(key, 0) <= 0:
+                    row = rf.LONG_COURSES[key]
+                    break
         if row["key"] != stage_key:
             stage_key, soft_cap = row["key"], None
         tries = tries_on.get(row["key"], 0)
@@ -337,6 +368,14 @@ def play(persona: str = "average", *, end_game: bool = True, runs_max: int = RUN
             rec.update({"launcher": "sling", "result": "clear" if won else "weak", "share": 1.0 if won else 0.0,
                         "measures": {"distance_m": d, "air_time_s": air, "peak_force_n": force if won else 0.0}})
             tries_on[row["key"]] = tries + 1
+        elif row["key"] in POP_STAGES:
+            won = tries + 1 >= POP_TRIES[persona][row["key"]]
+            d, air, force = POP_RUN[row["key"]]
+            rec.update({"launcher": "sling", "result": "clear" if won else "weak", "share": 1.0 if won else 0.0,
+                        "measures": {"distance_m": d, "air_time_s": air, "peak_force_n": force if won else 0.0}})
+            tries_on[row["key"]] = tries + 1
+            if won and row.get("no_pay"):
+                prog.note_clear(row["key"])  # (server/range_world.py does this for a training stage)
         else:
             carry = float(prog.damage_of(row["key"]).get("wall", {}).get("carry", 0.0)) if _has_barrier(row) else 0.0
             res = attempt(who, row, rp.kit_levels(prog.levels, prog.walls), tries, soft_cap=soft_cap, carry=carry, gauge=gauge)

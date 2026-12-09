@@ -79,6 +79,18 @@ BANDS: dict[str, dict[str, float]] = {
     "ice": {"e": 0.08, "e_tense": 0.45, "e_best": 0.60, "mu": 0.012, "soft": 0.0},
     "hills": {"e": 0.0, "e_tense": 0.0, "e_best": 0.0, "mu": 0.30, "soft": 0.90},
 }
+# The yard's lawn (2026-12-09). The yard is the stages' floor: a body that lands on it with no key
+# and no helmet is knocked out (the first flight of a new player: 10 of 18 launches with the free
+# kit, at 15 to 49 m). From LAWN_FROM_M to the yard's end the ground is a lawn: it takes LAWN_SOFT
+# of each touchdown with no hurt, as a band does. After the squash it gives LAWN_BACK of that speed
+# back, so he bounces as far as on the floor of before: with no give-back the weak kits flew 33 m
+# and not 60 m to 88 m. With these two values 7 of the 8 measured flights of the weak kits are
+# within 4 m of the old ones, and the eighth is longer (123 m, was 88 m). The friction stays the
+# floor's own. Proof: tests/server/test_range_far.py (the first flights) and measure_far.py.
+LAWN_FROM_M = 6.0
+LAWN_SOFT = 0.55
+LAWN_BACK = 0.8  # the share of the taken speed that the lawn gives back after the squash
+LAWN_POP_E = 0.62  # the spring back of a pop on the lawn (the turf's best one)
 # The pond: flat and fast, he skips. Tucked or slow, the water takes him.
 POND_SKIP_MPS = 8.0  # the least horizontal speed of a skip
 POND_FLAT_MIN = 0.5  # the least spread or tense level of a skip
@@ -105,6 +117,28 @@ TENSE_STALE_S = 0.9  # a press older than this is a plain tense bounce
 TOUCH_MIN_MPS = 1.2  # a slower touchdown is no bounce
 BOUNCE_MIN_MPS = 0.9
 AIR_RESET_S = 0.08  # this long in the air, and the next touch is a new touchdown
+
+# The pop (the same move as on the stages, server/range_acts.py): he lets go of TENSE just before a
+# touchdown. He stays stiff for POP_ARM_S, and a touchdown in that time is a pop.
+# - The spring back is the band's best one, and the pop adds POP_ADD_MPS: the speed that the pop of
+#   his own body gives on a floor (measured in the room: 5.2 to 7.2 m/s after a pop, 1.9 to 2.3 m/s
+#   with none, tests/server/test_range_acts.py). It is a fixed speed, not a share: his body has a
+#   fixed store of energy, so a pop at 100 m/s adds no more than a pop at 10 m/s.
+# - He pushes off the ground and does not drag on it: the touchdown's friction takes POP_GRIP of its
+#   usual speed. A chain of pops keeps the speed that a chain of plain bounces loses.
+# - A pop is a push off the ground in his own direction: it gives its full speed from a forward
+#   speed of POP_FULL_VX_MPS, and a share of it under that. With the full speed at each pop, a
+#   player hopped on one spot with no end (measured: a flight of 239 m took 91 s, and 18 pops in a
+#   row on the ice moved him 2 m each). Now a chain ends when his forward speed ends.
+# The jelly hills take a pop as they take each body: they have no spring back.
+# The yard's lawn gives a pop too (LAWN_POP_E of the touchdown and POP_ADD_MPS): the first ground of
+# a new player answers the move. The lawn's drag stays the floor's own.
+POP_ARM_S = 0.25  # (range_acts.ARM_S)
+POP_FROM = 0.5  # the least tense level of a pop
+POP_ADD_MPS = 3.0
+POP_GRIP = 0.35
+POP_FULL_VX_MPS = 8.0  # (the pond's skip speed: "fast" has one meaning on the field)
+POP_SHOW_S = 0.2  # the page gets the pop's flag this long
 
 # Updraft chimneys: one in each lap, all the same size. The laps double, so the chimneys become
 # rare: a glider can not go from one to the next for ever (with one each 640 m, a Dough Boop
@@ -133,15 +167,24 @@ CATCH_DV0_MPS = 26.0  # the speed that the first lap's bands add
 CATCH_DV_GROW = 1.7
 # The Band Crew: the reward of the far distances that is not money. Each flight on the Far Field
 # adds its distance to an odometer (server/range_goals.py). At each of these totals (km) the crew's
-# level goes up. A level strings the stretch catchers of one more lap, makes each band fling him
-# CREW_DV_GAIN harder, and makes each band that he hits worth CREW_WIND_S more seconds of gust. The
-# pay of a flight is almost flat past 700 m (the shop's rules), so the kilometres themselves buy
-# the reach. Measured with the Sky Rail on three kits, each with two ways to fly (the distance of a
-# flight, and its time):
-#   level 0:  5.9 km to  8.3 km (mean  7.6 km),  75 s to 112 s
-#   level 1:  5.8 km to 10.8 km (mean  8.9 km),  75 s to 148 s
-#   level 2: 11.5 km to 16.2 km (mean 13.9 km), 113 s to 217 s
-#   level 3: 13.2 km to 17.8 km (mean 15.5 km), 121 s to 181 s (one of six lost an arm at 336 m/s)
+# level goes up. A level strings the stretch catchers of one more lap, makes each band of the far
+# laps (from CREW_GAIN_FROM_LAP) fling him CREW_DV_GAIN harder, and makes each band that he hits
+# worth CREW_WIND_S more seconds of gust. The pay of a flight is almost flat past 700 m (the shop's
+# rules), so the kilometres themselves buy the reach.
+# The harder fling is for the far laps only (2026-12-09, docs/worklog/boop-acts-2.md). With a
+# harder fling at each band, a near band threw him over the next ones: of 12 launches, one fell
+# from 8.0 km at level 2 to 3.9 km at level 3, and one from 11.1 km to 4.0 km. The bands of the
+# laps 0 to 2 are now the same at each level.
+# Measured with the Sky Rail, 30 launches at each level (three kits, two ways to fly, five pulls,
+# tests/server/far_crew_proof.py):
+#   level 0: 4.5 km to  9.7 km (mean  7.5 km, middle  7.9 km),  69 s to 184 s
+#   level 1: 4.5 km to 10.7 km (mean  8.1 km, middle  8.1 km),  72 s to 161 s
+#   level 2: 4.5 km to 16.1 km (mean 10.5 km, middle 10.5 km),  63 s to 209 s
+#   level 3: 4.5 km to 17.3 km (mean 12.1 km, middle 12.9 km),  82 s to 218 s
+# The mean and the middle flight go up with each level. A single launch can still be shorter at a
+# higher level: in 12 of the 90 pairs of one launch at two levels, by 32 % at most. A chain of
+# catches is not stable against a small change, so "never shorter" has no rule. The gain in the
+# crew's own new laps only gave no reward (7.2, 7.4, 7.4, 7.6 km).
 # A fourth level (a fling 40 % harder) made the flights no longer: the first band threw him over
 # the next ones (3.9 km to 18.7 km), so there are three. With more laps and a harder fling only,
 # no flight went past the old last band, and with more wind time only, the flights were as long as
@@ -151,6 +194,7 @@ CATCH_DV_GROW = 1.7
 # that buy, 9 flights later and 9 flights after that.
 CREW_AT_KM: tuple[float, ...] = (40.0, 120.0, 250.0)
 CREW_DV_GAIN = 0.10
+CREW_GAIN_FROM_LAP = 3  # the bands of this lap and of each later one fling harder with the crew
 CREW_WIND_S = 3.0
 CATCH_ANGLE_DEG = 27.0
 CATCH_S = 0.42  # the band pulls for this long
@@ -246,6 +290,8 @@ FLAG_WATER = 2  # the pond took him
 FLAG_IN_HILL = 4
 FLAG_UPDRAFT = 8
 FLAG_SKID = 16  # he slides on the ground fast enough to leave a trench
+FLAG_ARMED = 32  # he let go of TENSE: the next touchdown is a pop
+FLAG_POP = 64  # a touchdown was a pop (for POP_SHOW_S)
 SKID_MIN_MPS = 6.0
 
 
@@ -313,6 +359,11 @@ def lap_chimney(n: int) -> tuple[float, float]:
     return x0, x0 + CHIMNEY_WIDTH_M
 
 
+def pop_share(vx: float) -> float:
+    """The share of POP_ADD_MPS that a pop gives at a forward speed."""
+    return max(0.0, min(1.0, abs(float(vx)) / POP_FULL_VX_MPS))
+
+
 def crew_level(odo_m: float) -> int:
     """The Band Crew's level for an odometer value (m): 0 to len(CREW_AT_KM)."""
     return sum(1 for at in CREW_AT_KM if float(odo_m) >= 1000.0 * at - 1e-6)
@@ -321,6 +372,13 @@ def crew_level(odo_m: float) -> int:
 def crew_laps(crew: int) -> int:
     """The count of laps that have stretch catchers with a crew level."""
     return CATCH_LAPS + max(0, min(len(CREW_AT_KM), int(crew)))
+
+
+def crew_dv_share(lap: int, crew: int) -> float:
+    """The crew's gain on the fling of a band in a lap: only the crew's own laps fling harder."""
+    if int(lap) < CREW_GAIN_FROM_LAP:
+        return 1.0
+    return 1.0 + CREW_DV_GAIN * max(0, min(len(CREW_AT_KM), int(crew)))
 
 
 def crew_reach_m(crew: int) -> float:
@@ -393,6 +451,7 @@ def hello_json() -> dict[str, Any]:
         "catch": {
             "h0": CATCH_H0_M, "h_grow": CATCH_H_GROW, "r_share": CATCH_R_SHARE, "laps": CATCH_LAPS,
             "crew_at_km": list(CREW_AT_KM), "crew_dv_gain": CREW_DV_GAIN, "crew_wind_s": CREW_WIND_S,
+            "crew_gain_from_lap": CREW_GAIN_FROM_LAP,
             "dv0": CATCH_DV0_MPS, "dv_grow": CATCH_DV_GROW, "angle_deg": CATCH_ANGLE_DEG, "pull_s": CATCH_S,
         },
         "hill": {"height": HILL_HEIGHT_M, "wave": HILL_WAVE_M},
@@ -429,9 +488,16 @@ class FarField:
     tense_on: bool = False
     tense: float = 0.0
     tense_s: float = 1.0e9  # time since the press
+    arm_s: float = 0.0  # the pop is armed while this runs (he let go of TENSE)
+    pops: int = 0  # the pops of this run
+    pop_chain: int = 0  # the pops in a row (a touchdown with no pop ends the chain)
+    pop_fwd: float = 0.0  # the share of POP_ADD_MPS of the last pop (pop_share)
+    best_chain: int = 0
+    pop_show_s: float = 0.0
     # The touchdown
     in_touch: bool = False
     bounced: bool = False
+    pop_now: bool = False  # the touchdown in progress is a pop
     air_s: float = 0.0
     flight_s: float = 0.0  # time since the launch (the gust)
     gust_s: float = GALE_GUST_S  # the gust blows in full this long in this run (the Band Crew adds to it)
@@ -489,8 +555,14 @@ class FarField:
         self.tense_on = False
         self.tense = 0.0
         self.tense_s = 1.0e9
+        self.arm_s = 0.0
+        self.pops = 0
+        self.pop_chain = 0
+        self.best_chain = 0
+        self.pop_show_s = 0.0
         self.in_touch = False
         self.bounced = False
+        self.pop_now = False
         self.air_s = 0.0
         self.flight_s = 0.0
         self.gust_s = GALE_GUST_S
@@ -531,7 +603,21 @@ class FarField:
         on = bool(on)
         if on and not self.tense_on:
             self.tense_s = 0.0
+            self.arm_s = 0.0  # a new press: the pop is not armed
+        elif not on and self.tense_on and self.tense >= POP_FROM:
+            self.arm_s = POP_ARM_S  # he lets go: the next touchdown is a pop
         self.tense_on = on
+
+    def _count_pop(self) -> None:
+        self.pops += 1
+        self.pop_chain += 1
+        self.best_chain = max(self.best_chain, self.pop_chain)
+        self.pop_show_s = POP_SHOW_S
+
+    @property
+    def stiff(self) -> bool:
+        """He is TENSE, or he holds it for an armed pop (the pose and the level)."""
+        return self.tense_on or self.arm_s > 0.0
 
     def spread_share(self, vcom: np.ndarray) -> float:
         """The share of a full spread that the air lets him open now (0 on the rail)."""
@@ -564,8 +650,11 @@ class FarField:
             return
         if limp:
             self.tense_on = False
+            self.arm_s = 0.0
+        self.arm_s = max(0.0, self.arm_s - dt_tick)
+        self.pop_show_s = max(0.0, self.pop_show_s - dt_tick)
         k = 1.0 - math.exp(-dt_tick / TENSE_TAU_S)
-        self.tense += ((1.0 if (self.tense_on and flying) else 0.0) - self.tense) * k
+        self.tense += ((1.0 if (self.stiff and flying) else 0.0) - self.tense) * k
         if self.tense < 1e-3:
             self.tense = 0.0
         self.tense_s += dt_tick
@@ -602,7 +691,7 @@ class FarField:
                     if abs(y_at - c["y"]) <= c["r"]:
                         self.caught.add(key)
                         self.catch_t = 0.0
-                        self.catch_dv = float(c["dv"]) * (1.0 + CREW_DV_GAIN * max(0, min(len(CREW_AT_KM), int(self.crew))))
+                        self.catch_dv = float(c["dv"]) * crew_dv_share(int(c["lap"]), self.crew)
                         a = math.radians(CATCH_ANGLE_DEG)
                         self.catch_dir = (math.cos(a), math.sin(a))
                         self.catch_lap, self.catch_idx = key
@@ -734,13 +823,48 @@ class FarField:
         floor = np.float32(self.floor_y)
         com_x = float(w_com @ pos[:, 0])
         d = self.dist(com_x)
-        if d < FAR_FROM_M:
-            self.band = "yard"
-            self.in_touch = False
-            self.water = False
-            return False
         on_floor = pos[:, 1] <= floor + np.float32(2.0e-4)
         n_floor = int(np.count_nonzero(on_floor))
+        if d < FAR_FROM_M:
+            self.band = "yard"
+            self.water = False
+            if d < LAWN_FROM_M:
+                self.in_touch = False
+            elif n_floor == 0:
+                self.air_s += dt
+                if self.air_s > AIR_RESET_S:
+                    self.in_touch = False
+            else:
+                self.air_s = 0.0
+                vy = float((w_com @ v_before)[1]) if v_before is not None else float((w_com @ vel)[1])
+                if not self.in_touch and vy < -TOUCH_MIN_MPS:
+                    # A touchdown on the lawn: it gives way under him (a uniform push, no hurt)
+                    self.in_touch = True
+                    self.bounced = False
+                    self.vy_in = -vy
+                    dvy = LAWN_SOFT * -vy
+                    vel[:, 1] += np.float32(dvy)
+                    self.kick[1] += dvy
+                    self.pop_now = self.arm_s > 0.0 and not limp
+                    self.arm_s = 0.0
+                    if self.pop_now:
+                        vx = float((w_com @ v_before)[0]) if v_before is not None else float((w_com @ vel)[0])
+                        self.pop_fwd = pop_share(vx)
+                        self._count_pop()
+                    else:
+                        self.pop_chain = 0
+                if self.in_touch and not self.bounced:
+                    cur = float((w_com @ vel)[1])
+                    if cur > -0.6:
+                        # The squash is over. The lawn gives back a share of what it took, so he
+                        # bounces as far as on the floor of before. A pop is the pop's spring back.
+                        self.bounced = True
+                        push = LAWN_BACK * LAWN_SOFT * self.vy_in
+                        if self.pop_now:
+                            push = max(push, LAWN_POP_E * self.vy_in + POP_ADD_MPS * self.pop_fwd - cur)
+                        vel[:, 1] += np.float32(push)
+                        self.kick[1] += push
+            return False
         kind = band_at(d)
         self.band = kind
         if n_floor == 0:
@@ -763,6 +887,9 @@ class FarField:
             self.bounced = False
             self.vy_in = -float(vpre[1])
             flat = max(float(spread), self.tense)
+            pop = self.arm_s > 0.0 and not limp and kind != "hills"
+            self.arm_s = 0.0
+            self.pop_now = False
             if kind == "pond" and (abs(float(vpre[0])) < POND_SKIP_MPS or flat < POND_FLAT_MIN or limp):
                 self.water = True
                 e = 0.0
@@ -777,6 +904,15 @@ class FarField:
                 if kind == "pond":
                     e = max(e, band["e_tense"] * 0.75 * flat)  # a spread belly skips too
                 e *= max(0.5, 1.0 + MAT_E_GAIN * (mat_e - MAT_E_REF))
+                if pop:
+                    # The pop: the band's best spring back, with each press, and his own push more
+                    e = band["e_best"] * max(0.5, 1.0 + MAT_E_GAIN * (mat_e - MAT_E_REF))
+                    self.pop_fwd = pop_share(float(vpre[0]))
+                    e += POP_ADD_MPS * self.pop_fwd / max(self.vy_in, TOUCH_MIN_MPS)
+                    self.pop_now = True
+                    self._count_pop()
+            if not self.pop_now:
+                self.pop_chain = 0
             self.e_now = e
             self.mu_now = mu
             # The soft share of the touchdown: the band gives way under him (a uniform push, no hurt)
@@ -788,6 +924,8 @@ class FarField:
             # The touchdown's friction (Coulomb: the friction's impulse is mu times the normal one)
             if not self.water:
                 dvx = min(abs(float(vcom[0])), mu * (1.0 + e) * self.vy_in)
+                if self.pop_now:
+                    dvx *= POP_GRIP
                 sgn = 1.0 if vcom[0] >= 0.0 else -1.0
                 vel[:, 0] -= np.float32(sgn * dvx)
                 self.kick[0] -= sgn * dvx
@@ -872,6 +1010,10 @@ class FarField:
             f |= FLAG_UPDRAFT
         if self.skid:
             f |= FLAG_SKID
+        if self.arm_s > 0.0:
+            f |= FLAG_ARMED
+        if self.pop_show_s > 0.0:
+            f |= FLAG_POP
         return f
 
     def pack(self) -> bytes:
