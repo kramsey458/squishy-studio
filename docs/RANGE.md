@@ -899,8 +899,24 @@ The page shows it on his body, as on each stage.
   keeps its true shape.
 - **The camera.** He keeps one place on the page. The view grows smoothly
   with his speed and his height, up to 8 times the play view. It never
-  shakes and never rolls. In the wide view his picture grows too (up to 4
-  times), so he stays a body with a face. Only the picture grows.
+  shakes, never rolls and never pushes in.
+- **His size on the page.** The distance comes from his soft body, so his
+  body must show. In flight his picture keeps its size on the page: 170 px
+  of a page 1920 px wide in each view up to 4.5 times the play view, and
+  125 px in the widest view. At rest he has his true size (77 px), and the
+  growth comes in up to a speed of 9 m/s. Only the picture grows: the
+  solver's body, each contact and each measure stay true. Near the ground
+  the growth is about a point under him, so a grown Boop stands on the
+  ground. High up and on a rail it is about his centre. A lost limb and the
+  drops have the size of his picture. His mesh has no impact hold in
+  flight on the Far Field: the solver's frame moves on at his speed.
+- **TENSE on him.** The player sees the state on Boop, with no text. He
+  holds his breath: his skin flushes from pink to red, and his whole body
+  puffs by 14 % with one overshoot. On his face his eyes shut tight
+  (`> <`), his brows come down, his mouth is small and shut, his cheeks
+  puff, and he shivers. The skin and the puff show the state when his
+  helmet or a turn of his body hides his face. The look follows the
+  server's TENSE value.
 - **Landmarks.** A cone at 100 m, a spring at 250 m, a donut at 500 m, a
   rubber duck at 1 km, a stack of pancakes at 2.5 km, a lamp at 5 km,
   a moon at 10 km, a cheese at 25 km, a ring world at 50 km and a golden
@@ -909,7 +925,8 @@ The page shows it on his body, as on each stage.
   he sees them from each height.
 - **The sky.** Cloud decks at 150 m, 500 m, 1.5 km, 4 km and 9 km, lines of
   wind, and a quilt of fields far below.
-- **The read-out** at the top bar: the distance ("870 m", then "2.31 km"),
+- **The read-out** at the top bar: the distance ("870 m", then "2.31 km":
+  whole metres first, so the read-out and the run's card give the same text),
   the height when he is high, and a strip that shows the bands, chimneys,
   catchers and landmarks that come.
 - **Marks on the ground.** A skid leaves a row of marks. A touchdown leaves a
