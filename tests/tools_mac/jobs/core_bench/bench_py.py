@@ -1,0 +1,133 @@
+# Runs inside Pyodide (bench_worker.js): Range flights from one source tree, timed per tick, with the
+# compiled soft-body core or with the NumPy path (BENCH_ARGS "core"). The result of each flight has
+# the sums of the positions of Boop and of each torn limb: the same sums mean the same bits.
+import collections, cProfile, io, json, math, pstats, sys, time, types
+A = json.loads(BENCH_ARGS)
+TREE = A["tree"]
+for k in [k for k in sys.modules if k == "server" or k.startswith("server.") or k == "economy_sim" or k == "softcore_js"]:
+    del sys.modules[k]
+_seen = globals().setdefault("_BENCH_TREES", set())
+sys.path[:] = [p for p in sys.path if not any(p == t or p.startswith(t + "/") for t in _seen)]
+_seen.add(TREE)
+sys.path.insert(0, TREE + "/tests/server")
+sys.path.insert(0, TREE)
+_pkg = types.ModuleType("server"); _pkg.__path__ = [TREE + "/server"]; sys.modules["server"] = _pkg
+from economy_sim import Player, make_core
+from server import toy_backend as tbm, range_hurt as rhm, range_world as rwm, range_hit as rhit
+
+LOW = {"helmet": 0, "kneepads": 0, "chestpad": 0}
+CASES = {
+    "s3ko": (2, {"cannon": 3, **LOW}, "cannon", 1.0, 20.0, None),
+    "s5ko": (4, {"cannon": 3, **LOW}, "cannon", 0.9, -6.0, None),
+    "s5ko2": (4, {"cannon": 2, **LOW}, "cannon", 1.0, -6.0, None),
+    "s6ko": (5, {"cannon": 3, **LOW}, "cannon", 1.0, 5.0, None),
+    "viaduct": ("viaduct", None, "cannon", 0.85, 24.0, [[0.6, 30.0]]),
+    "field": ("field", None, "cannon", 0.95, 30.0, None),
+    "s1sling": (0, {"sling": 1}, "sling", 0.9, 20.0, None),
+}
+
+TW = collections.Counter(); TN = collections.Counter()
+def _wrap(cls, name, label):
+    f = getattr(cls, name)
+    def w(*a, **k):
+        t0 = time.perf_counter()
+        try:
+            return f(*a, **k)
+        finally:
+            TW[label] += time.perf_counter() - t0; TN[label] += 1
+    setattr(cls, name, w)
+if A.get("wrap"):
+    _wrap(tbm.ToyBackend, "_step_soft_body", "soft_step")
+    _wrap(rhm.BodyHurtState, "step_detached", "detached")
+    _wrap(rwm.RangeWorld, "tick_begin", "tick_begin")
+    _wrap(rwm.RangeWorld, "tick_end", "tick_end")
+    _wrap(rwm.RangeWorld, "flush", "flush")
+    _wrap(rhit.RangeSlabWorld, "step", "slabs")
+    _wrap(tbm.ToyBackend, "_update_body_mood_and_reflexes", "mood")
+    _wrap(tbm.ToyBackend, "step", "backend_step")
+
+def run(name, prof):
+    lv, kit, launcher, pull, ang, hold = CASES[name]
+    p = Player(make_core(seed=7))
+    rw = p.core.backend._range
+    p.command({"cmd": "set_preset", "preset": 1})
+    p.command({"cmd": "range", "on": True}); p.wait(0.2)
+    if isinstance(lv, str):
+        p.command({"cmd": "range_level", "course": lv, "launcher": launcher})
+    else:
+        p.command({"cmd": "range_kit", "sling": 0, "cannon": 0, **(kit or {}), "open": 6})
+        p.command({"cmd": "range_level", "level": lv})
+        p.command({"cmd": "range_kit", "sling": 0, "cannon": 0, **(kit or {}), "open": 6})
+    p.wait(0.3)
+    a = math.radians(ang)
+    TW.clear(); TN.clear()
+    bt = getattr(tbm, "_BT", None)
+    if bt is not None:
+        bt.clear(); tbm._BTN.clear()
+    p.command({"cmd": "range_launch", "dir": [math.cos(a), math.sin(a)], "pull": pull, "launcher": launcher})
+    core = p.core
+    tb = core.backend
+    body = tb._bodies[0]
+    pr = cProfile.Profile() if prof else None
+    rows = []
+    t, held, tail = 0.0, False, 0
+    snaps = {}
+    while t < A.get("max_s", 30.0):
+        if rw.phase != "flight":
+            tail += 1
+            if tail > 120: break
+        want = bool(hold) and any(x <= t < y for x, y in hold)
+        if want != held:
+            p.command({"cmd": "range_hold", "on": want}); held = want
+        n0 = TN["soft_step"]
+        t0 = time.perf_counter()
+        if pr: pr.enable()
+        b = core.step_tick_bundle()
+        if b.snapshot is not None:
+            core.encode_snapshot(b.snapshot)
+        if pr: pr.disable()
+        ms = (time.perf_counter() - t0) * 1000
+        TW["tick"] += ms / 1000; TN["tick"] += 1
+        h = getattr(body, "hurt", None)
+        rows.append([round(ms, 2), len(rw.slabs.slabs), len(h.detached) if h is not None else 0, rw.last_split, TN["soft_step"] - n0])
+        t += 1 / 60
+        if len(rows) == 20:
+            snaps["launch"] = (dict(TW), dict(TN), dict(bt) if bt is not None else {}, dict(tbm._BTN) if bt is not None else {})
+    ms = sorted(r[0] for r in rows)
+    q = lambda f: round(ms[min(len(ms) - 1, int(f * (len(ms) - 1)))], 2)
+    run = rw.last_run or {}
+    w1 = max(sum(r[0] for r in rows[i:i + 60]) / 60 for i in range(0, max(1, len(rows) - 59), 10))
+    out = {"case": name, "ticks": len(rows), "mean": round(sum(ms) / len(ms), 2), "p50": q(.5), "p95": q(.95), "max": round(ms[-1], 1),
+           "launch20_mean": round(sum(r[0] for r in rows[:20]) / 20, 2),
+           "worst_1s_mean": round(w1, 2), "rt_worst_1s": round(min(1.0, 16.667 / w1), 3) if w1 > 0 else 1.0,
+           "rt": round(min(1.0, 16.667 * len(ms) / sum(ms)), 3),
+           "slabs_max": max(r[1] for r in rows), "det_max": max(r[2] for r in rows),
+           "result": run.get("result"), "why": run.get("why"), "gave": run.get("gave"),
+           "dist": run.get("measures", {}).get("distance_m", 0),
+           "com": [float(x) for x in rw._com], "pos_sum": float(abs(body.pos).sum()), "limb_sum": [float(abs(dl.pos).sum()) + float(abs(dl.vel).sum()) for dl in (body.hurt.detached.values() if body.hurt is not None else [])],
+           "TW": {k: round(v * 1000, 1) for k, v in TW.items()}, "TN": dict(TN)}
+    if bt is not None:
+        out["BT"] = {k: round(v * 1000, 1) for k, v in sorted(bt.items(), key=lambda kv: -kv[1])}
+        out["BTN"] = dict(tbm._BTN)
+    if "launch" in snaps:
+        tw, tn, b0, bn0 = snaps["launch"]
+        out["L_TW"] = {k: round(v * 1000, 1) for k, v in tw.items()}; out["L_TN"] = tn
+        if bt is not None:
+            out["L_BT"] = {k: round(v * 1000, 1) for k, v in sorted(b0.items(), key=lambda kv: -kv[1])}
+            out["L_BTN"] = bn0
+    if A.get("ticks"):
+        out["rows"] = rows
+    if pr:
+        st = io.StringIO(); ps = pstats.Stats(pr, stream=st)
+        ps.sort_stats("tottime").print_stats(35); ps.sort_stats("cumulative").print_stats(45)
+        out["prof"] = st.getvalue().replace(TREE, "")
+    return out
+
+try:
+    from server import soft_core as _sc
+    print_core = _sc.CORE.kind if _sc.CORE is not None else None
+except ImportError:  # a tree from before the core (main)
+    print_core = None
+res = [run(n, A.get("prof", False)) for n in A["cases"]]
+for r in res: r["core"] = print_core
+json.dumps(res)

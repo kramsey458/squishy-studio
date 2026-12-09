@@ -62,3 +62,6 @@ desktop.ini
 dist/
 # tests/e2e/run_webgpu_verify_mac.py writes exported weights and dumps here
 /out/
+
+# Build output of the compiled soft-body core (the page uses client/src/softcore.wasm)
+softcore/target/

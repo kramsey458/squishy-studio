@@ -13,7 +13,8 @@ a software renderer makes the run not valid. Then:
   3. the Range: the time to open it, at rest, a cannon pull on stage 1, the flight with the door's
      break, the card, the replay (V), the Shop open (a save with the cannon goes in first), then two
      long flights with the cannon: the Viaduct (0.85 of the pull, 24 degrees) and the Open Field
-     (0.95 of the pull, 30 degrees);
+     (0.95 of the pull, 30 degrees), then the stage 5 knock-out: the cannon at full power with no
+     armour (0.9 of the pull, 6 degrees down), the crash at the launch that tears each limb off;
   4. a warm load (the same profile again) and a rest.
 
 For each window: frame intervals (p50, p95, p99, max, over 33 ms), Boop's drawn motion (a "stall" is
@@ -76,15 +77,17 @@ GATES = {
     # Viaduct 0.87 to 1.00 (main 0.86 to 1.00, the low second is the hit on the slabs).
     "flight_cruise_rt": 0.85,
     # The launch: the first LAUNCH_REPORTS reports of a flight. The launch's ring-out (about 30
-    # soft-body steps a tick for 0.33 s) holds it below real time: 0.44 to 0.86 in main and in perf2,
-    # it moves with the PC load. A failure here is a regression, a pass is not real time.
-    # See docs/worklog/opus-perf2.md.
-    "flight_launch_rt": 0.35,
+    # soft-body steps a tick for 0.33 s) is the most work of a flight. Clean on this PC on
+    # 2026-12-08, 5 turns each: with the compiled core (server/soft_core.py) 0.88 to 1.0, the stage 5
+    # knock-out 0.88 to 1.0; main without the core 0.42 to 0.95, the knock-out 0.42 to 0.69. The gate
+    # is a margin under the core's lowest: a page that loses the core fails it on the knock-out.
+    # See docs/worklog/opus-core.md (it was 0.35 before the core).
+    "flight_launch_rt": 0.75,
     "freeze_ms": 1000.0,  # the longest frame in each window (the Range's first open held the page 2.9 s)
 }
-MOTION_WINDOWS = ("room_throw", "st1_flight", "viaduct_flight", "field_flight", "replay")
+MOTION_WINDOWS = ("room_throw", "st1_flight", "viaduct_flight", "field_flight", "s5_ko_flight", "replay")
 # The sim must keep up in a flight too: a tick slower than 16.7 ms shows as slow motion
-FLIGHT_WINDOWS = ("st1_flight", "viaduct_flight", "field_flight")
+FLIGHT_WINDOWS = ("st1_flight", "viaduct_flight", "field_flight", "s5_ko_flight")
 # A flight window starts when the mouse lets go. The worker reports each 1 s on its own clock, so
 # the launch (0.33 s of sim, about 0.6 s on the wall) falls in the first 2 reports.
 LAUNCH_REPORTS = 2
@@ -263,7 +266,8 @@ def summarize(win: dict[str, Any], vsync_ms: float) -> dict[str, Any]:
                    "realtime_min": round(min(x["realtime_ratio"] for x in w), 3), "tick_ms_p95": r1(max(x["tick_ms_p95"] for x in w)),
                    "launch_min": round(min(x["realtime_ratio"] for x in w[:LAUNCH_REPORTS]), 3),
                    "cruise_min": round(min(x["realtime_ratio"] for x in w[LAUNCH_REPORTS:]), 3) if w[LAUNCH_REPORTS:] else None,
-                   "per_s": [round(x["realtime_ratio"], 3) for x in w]} if w else None,
+                   "per_s": [round(x["realtime_ratio"], 3) for x in w],
+                   "soft_core": any(x.get("soft_core") for x in w)} if w else None,
         "longtasks": len(win["longtasks"]), "programs_linked": win["gl"]["links"], "compile_wait_ms": r1(win["gl"]["compileWaitMs"]),
         "top_frames": [{"ms": r1(e["d"]), "scripts": e["scripts"]} for e in loafs],
     }
@@ -452,6 +456,49 @@ def scenarios(P: Page, res: dict[str, Any], room_only: bool, toys: bool = False)
     # lane's side wall, the landing and the roll)
     course_flight(P, res, "viaduct", 0.85, 24.0)
     course_flight(P, res, "field", 0.95, 30.0)
+    ko_flight(P, res)
+
+
+ARMOUR = ("helmet", "kneepads", "chestpad")
+
+
+def ko_flight(P: Page, res: dict[str, Any]) -> None:
+    """Stage 5 with the cannon at full power and no armour, 0.9 of the pull, 6 degrees down: the
+    crash at the launch tears each limb off (the slowest case of the soft-body step). Records
+    ``s5_ko_flight`` until the card, then puts the armour back on."""
+    pg = P.pg
+    name = "s5_ko_flight"
+    try:
+        time.sleep(0.5)
+        if P.st()["phase"] != "room":
+            pg.keyboard.press("KeyR")
+            P.wait_state(lambda s: s["phase"] == "room", 10)
+        pg.click("#btn-range-stages", timeout=5000)
+        time.sleep(0.5)
+        pg.click("#btn-range-stage-5", timeout=5000)
+        P.wait_state(lambda s: s["level"] == 4 and s["phase"] == "room", 15)
+        time.sleep(1.5)
+        if P.show("#btn-range-cannon"):
+            pg.click("#btn-range-cannon")
+            P.wait_state(lambda s: s["phase"] == "room", 10)
+            pg.keyboard.press("Escape")
+            time.sleep(1.0)
+        for key in ARMOUR:
+            P.ev("(c) => window.__squishy.sendCommand(c)", {"cmd": "range_equip", "key": key, "level": 0})
+        time.sleep(1.0)
+        pull(P, 0.9, -6.0, hold_s=0.5)
+        pg.mouse.up()
+        res[name] = P.record(name, 25.0, track=True, until=lambda s: s["phase"] == "tally")
+        last = P.ev("() => { const r = window.__squishyRange.getState().lastRun; return r ? { result: r.result, why: r.why, gave: r.gave } : null; }")
+        res["s5_ko_result"] = last
+    except Exception as e:  # noqa: BLE001
+        res[name] = {"error": str(e)[:200]}
+    finally:
+        for key in ARMOUR:
+            try:
+                P.ev("(c) => window.__squishy.sendCommand(c)", {"cmd": "range_equip", "key": key, "level": 2})
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def course_flight(P: Page, res: dict[str, Any], course: str, frac: float, deg: float) -> None:

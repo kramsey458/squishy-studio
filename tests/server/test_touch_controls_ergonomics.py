@@ -250,6 +250,12 @@ def test_gate_h1_drag_nail_hang_and_four_limbs_hold_10s() -> None:
     def part_vert(p: int) -> int:
         vs = np.nonzero(asset.surf_part == p)[0]
         c = part_center(p)
+        if p == 1:
+            # Boop is mirror-symmetric in x. The torso vertex nearest the centre has a mirror twin at
+            # the same distance (an exact tie), so one rounding step chose the side, and the side
+            # decides this gate: with one twin 2 limb nails rip, with the other none (both solver
+            # paths, docs/worklog/opus-core.md). The nail goes on the mid-line, where no twin exists.
+            vs = vs[np.abs(asset.tet_verts[asset.surf_vert_ids[vs], 0]) < 1e-5]
         pos = b.pos[asset.surf_vert_ids[vs]]
         return int(vs[int(np.argmin(np.sum((pos - c) ** 2, axis=1)))])
 
