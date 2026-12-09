@@ -86,11 +86,74 @@ spread out; at the wall Body 1's head becomes a flat plate and stays thin for se
 2's head stays round and he comes off the wall as a full body; the balloon and the pancake read at
 a glance.
 
-## What broke, and what is open
+## The page's gates
 
-See the report of the milestone for the test counts. Open items:
+`tests/e2e/perf_check.py` on this PC (RTX 4080 SUPER, 163.9 Hz screen, no game, GPU under 20 %),
+with Body 2 on in the room: all gates pass. Cold first frame 4.80 s, warm 3.59 s, the Range opens
+in 0.35 s. The room throw: 2.9 % of frames stall (the gate is 10 %), the longest frame 54.6 ms, one
+frame over 33 ms, real time 1.0. Range launches at real time: stage 1 0.997, stage 5 KO 0.993,
+viaduct 0.998, field 0.989.
 
-- The Range keeps Body 1 (a switch): its force windows are fitted to Body 1.
+After the merge of Boop acts (main b732eeb), one gate fails on and off: `range_open`, p95 frame
+12.1 ms = 1.98 screen frames (the gate is 1.5). It fails on main too. Runs of the same check:
+
+| build | runs | `range_open` fails | long frames (over 9.2 ms) |
+|---|---|---|---|
+| main b732eeb (no Body 2) | 3 | 1 | 13, 11, 22 |
+| body-2 after the merge, Body 2 off on the page | 3 | 1 | 11, 11, 20 |
+| body-2 after the merge, Body 2 on | 4 | 3 | 21, 21, 8, 20 |
+| body-2 before the merge, Body 2 on | 1 | 0 | 14 |
+
+A failing run has a row of about nine 2-frame frames 1.1 s after the click. They are not script
+time (the frame callbacks take 3 to 4 ms), and the server's Range opening costs the same with Body
+2 on and off (headless: 23 ms for the command, the same ticks after it). The other gates pass in
+every run.
+
+## The suite with Body 2 on
+
+The tests run with Body 1 (the default of `ToyBackend`), and they pass as before. To see what Body
+2 changes, the whole server suite ran once more with Body 2 forced on. 6 of 424 tests failed:
+
+| test | cause | now |
+|---|---|---|
+| 60 s of violent play: a vertex 117 mm through a wall | a bug: a nail moves its whole patch by the offset of its first vertex, and Body 2's skin pass moved that skin vertex | fixed: nailed skin has zero inverse mass in Body 2 (`nail_held`); Body 2 reads contacts after the nails |
+| drag, nail and hang: 3 of 5 nails held | the same bug | fixed |
+| Dough holds a dent (volume 0.80 to 0.95 at 3 s) | Body 2 kept Dough's volume (0.997) | fixed: Dough's breath fills only to its plastic memory (`plastic_volume`, `b2_dent`); Gummy and the rest keep their volume |
+| the spikes hold Boop 0.5 to 1.0 s | not a bug: Body 2 comes off the floor on another path, rolls back into the board and is caught a second time | open (a test of Body 1's path) |
+| a poke's change of shape grows 2.5 times from 0.5 to 10 m/s | Body 2: 26, 35, 47, 57 % (it grows at each step; Body 1: 22.5, 18.5, 35, 91 %). He keeps his volume, so the hardest poke changes his extents less | open (a feel question, not a bug) |
+| the memory soak | fails on main too | not Body 2 |
+
+## The wall push: braced against limp
+
+The Range reads a hit as the impulse in 0.10 s over 1/30 s (`server/range_pieces.py`). That read
+follows his momentum, not his stiffness: 5.76 kg x (18.8 m/s in + 3.8 m/s back) x 30 = 3,905 N, the
+3,900 N of Brace. A pose changes the read only through his rebound. A full bounce against a full
+splat gives at most 2 times.
+
+The aim: braced (or inflated) against limp (or deflated), the same launch, 1.5 times the read. The
+reason: the read cannot pass 2 times, and 1.5 times needs a rebound of half his speed against a
+splat. A splat against a bounce is the part that a player sees.
+
+Measured (the room, 12 m/s into the wall, the Range's read): Body 1 2,768 N; Body 2 2,732 N; air
+0.4 2,903 N; air 1.6 2,665 N. A trial firmness (the skin and the breath up to 4 times stiffer, or 4
+times softer) changed the read by less than 2 %, and it is not in the code. The clusters give the
+bounce. Body 2's breath is a volume projection: it puts the squash into a bulge at the side (a
+water balloon), and it does not push back off the wall. The next step is a compressible breath
+behind a taut skin (a gas with a pressure law, and the wall's push on the held skin), so that a
+tense or inflated Boop stores the squash and bounces, and a slack one splats. The same pressure
+feeds the pop of Boop acts: the work of the squash on the breath goes into its store.
+
+## Body 2 in the Range
+
+The Range keeps Body 1 (a switch): its force windows and its crush limits are fitted to Body 1. A
+measure with Body 2 let into the Range (`_b2_range`, off): in the acts' wall launch a leg pops at
+the launch in 3 of 4 poses (Brace holds, 3,758 N). Body 2's soft skin moves the parts' crush that
+the Range reads. The plan: re-fit the crush read and the force windows on the stage matrix with
+Body 2, fuse Body 2's pass into one kernel, and run the skin and the breath at each fifth substep
+in a launch (25 substeps a tick).
+
+## Open
+
 - Tearing: the Range tears, the room does not. On a torn skin, Body 2 keeps the skin edges of the
   live triangles and drops the breath (an open skin has no volume): a torn Boop goes limp.
 - Self-contact (an arm into the belly) is not in this milestone.
