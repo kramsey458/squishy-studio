@@ -205,7 +205,13 @@ to 2.7 km to 5.3 km when the player spreads at the right time. No buy makes
 the next try worse.
 
 The picture tool (`tests/e2e/range_far_shots.py`) plays two flights on the
-real page with keys only. Its results are in the report of the branch.
+real page with keys only, on the real GPU at 1920x1080. The last run, on the
+merged tree: a Sky Rail flight of 12.4 km in 158 s with 3 catches, the view
+at 8 times, his picture at 4 times, his stretch at 3.2 times, the landmarks
+duck, pancakes, lamp and moon in the frame, the bar and the card with one
+number ("Flew 12.4 km! Best: 12.4 km."), and a flight with no rail that
+meets the pond, the meadow, the ice, the hills and a catcher. Each of its 15
+checks passed, with 0 console errors. I read the pictures.
 
 ## Tests that I changed, and why
 
@@ -241,6 +247,14 @@ real page with keys only. Its results are in the report of the branch.
 - **Boop was 16 px tall in the wide view.** His picture now grows.
 - **The 10 km landmark was out of the frame.** The landmarks from 1 km on
   now stand on the horizon.
+- **After the merge of main, the rail did nothing with the compiled core.**
+  The merge had no conflict, but core 2 has a kernel in the place of
+  `apply_air`, and the Far Field's push (the rail, a catch) is in
+  `apply_air`. A rail flight went 107 m in place of 328 m. The web preview
+  runs the core, so the owner's page had the fault. On the Far Field that
+  one step now keeps the NumPy lines (one condition in
+  `server/toy_backend.py`). A new test flies a rail flight with each path,
+  and each Far Field test passes with `SOFTCORE=native`.
 - **Two of the 96 measured flights ended in a knock-out of the head**, both
   on the Sky Rail (Heavy Coil and no wings at 3.2 km, the top kit at
   12.3 km). Each shows on his body and pays half. I did not change it:
@@ -249,6 +263,11 @@ real page with keys only. Its results are in the report of the branch.
 
 ## What is not proved
 
+- The Far Field on the web preview (Pyodide in the browser). The preview
+  builds with `server/range_far.py`, and its solver path passes the tests
+  with the native build of the same core. No flight was played on that page,
+  and the cost of a tick there in a flight of minutes is not measured. The
+  pictures come from the page with the local server.
 - The pace of a ride on the wind. A flight of 2 to 4 minutes with one key
   held can be dull. The owner must feel it.
 - The Sling with a rail (not measured: the model uses the cannon's rows).
