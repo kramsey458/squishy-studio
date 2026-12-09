@@ -89,6 +89,7 @@ import numpy as np
 
 from .backend import CommandOutcome
 from . import range_flight as rf
+from . import soft_core
 from . import range_hit as rhit
 from . import range_hurt as rh
 from . import range_launch as rlaunch
@@ -946,11 +947,15 @@ class RangeWorld:
         shape-matching error). Adds the elastic energy per kilogram of each part to the tick's sum."""
         if not self.on or body.body_id != 0 or self.phase != "flight" or self._vpart is None or self._vmass64 is None:
             return
-        if err2 is None:
-            e2 = np.einsum("ij,ij->i", err, err).astype(np.float64)
+        core = soft_core.CORE
+        if core is not None and err2 is not None:
+            e_part = core.part_energy(err2, self._vpart, self._vmass64, len(rl.PARTS))  # the same sums
         else:
-            e2 = err2.astype(np.float64, copy=False)
-        e_part = np.bincount(self._vpart, weights=self._vmass64 * e2, minlength=len(rl.PARTS))
+            if err2 is None:
+                e2 = np.einsum("ij,ij->i", err, err).astype(np.float64)
+            else:
+                e2 = err2.astype(np.float64, copy=False)
+            e_part = np.bincount(self._vpart, weights=self._vmass64 * e2, minlength=len(rl.PARTS))
         self._u_sum += (0.5 * float(omega0) * float(omega0)) * e_part / self._part_mass
         self._u_n += 1
 
@@ -1491,6 +1496,9 @@ class RangeWorld:
             return None
         hurt = body.hurt
         w_com = hurt.w_com_alive if (hurt is not None and hurt.detached_parts) else self._w_com32
+        core = soft_core.CORE
+        if core is not None:
+            return core.row_dot(core.ptr(w_com), vel)  # the same sum (server/soft_core.py)
         return w_com @ vel
 
     def internal_end(self, body: Any, vel: np.ndarray, v_mark: np.ndarray | None) -> None:
@@ -1502,6 +1510,17 @@ class RangeWorld:
             vel[hurt.alive_mask] -= dv_err[None, :]
             return
         vel -= (self._w_com32 @ vel - v_mark)[None, :]
+
+    def internal_end_rows(self, body: Any, v_mark: np.ndarray | None) -> tuple[np.ndarray | None, np.ndarray | None]:
+        """What internal_end uses, for the compiled core (server/soft_core.py step_tail): the mass
+        row of the mean velocity and the mask of the vertices that it moves (None: all of them), or
+        (None, None) when internal_end does nothing."""
+        if v_mark is None or self._w_com32 is None:
+            return None, None
+        hurt = body.hurt
+        if hurt is not None and hurt.detached_parts:
+            return hurt.w_com_alive, hurt.alive_mask
+        return self._w_com32, None
 
     def flight_pose(
         self,

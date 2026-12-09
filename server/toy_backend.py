@@ -62,6 +62,7 @@ from .prop_throw import (
     launch_speed,
     prop_scale_for_room,
 )
+from . import soft_core
 from .range_hit import pack_range_slabs_ext
 from .range_hurt import pack_detached_limbs_ext
 from .range_world import (
@@ -4866,18 +4867,25 @@ class ToyBackend(PhysicsBackend):
             ref_idx = 0
         use_rel = self._range.on and abs(float(pos[ref_idx, 0])) > RANGE_RELATIVE_FROM_M
         x_shift: np.ndarray | None = None
-        if use_rel:
+        core = soft_core.CORE
+        if core is not None:
+            # The compiled core (server/soft_core.py): the same sums as the lines below.
+            centers, a_flat = core.shape_sums(pos, ref_idx, use_rel, Wm_norm_T_use, WQ_flat_use)
+            if use_rel:
+                x_shift = np.array([pos[ref_idx, 0], np.float32(0.0), np.float32(0.0)], dtype=np.float32)
+            A_all = a_flat.reshape(3, asset.n_clusters, 3).transpose(1, 0, 2)
+        elif use_rel:
             # Sums relative to one point of the body, so that float32 stays exact far from the origin
             # (the Range). Identical maths: each column block of WQ_flat sums to zero.
             x_ref = pos[ref_idx].copy()
             pos_rel = pos - x_ref[None, :]
             centers = Wm_norm_T_use @ pos_rel + x_ref[None, :]  # (11, 3)
             x_shift = np.array([x_ref[0], np.float32(0.0), np.float32(0.0)], dtype=np.float32)
+            A_all = (pos_rel.T @ WQ_flat_use).reshape(3, asset.n_clusters, 3).transpose(1, 0, 2)
         else:
-            pos_rel = pos
             centers = Wm_norm_T_use @ pos  # (11, 3)
+            A_all = (pos.T @ WQ_flat_use).reshape(3, asset.n_clusters, 3).transpose(1, 0, 2)
         body.cluster_centers = centers[:n_p].copy()
-        A_all = (pos_rel.T @ WQ_flat_use).reshape(3, asset.n_clusters, 3).transpose(1, 0, 2)
         F_all = A_all @ A_qq_inv_use  # (11, 3, 3) deformation gradients
         U, S, Vt = np.linalg.svd(F_all)
         R = U @ Vt  # (11, 3, 3)
@@ -5103,7 +5111,10 @@ class ToyBackend(PhysicsBackend):
         if goal is None or goal.shape != pos.shape:
             goal = np.empty_like(pos)
             self._goal_buf = goal
-        np.matmul(W_fused_use, goal_rhs, out=goal)
+        if core is not None:
+            core.goal_product(W_fused_use, goal_rhs, goal)  # the same sums (server/soft_core.py)
+        else:
+            np.matmul(W_fused_use, goal_rhs, out=goal)
         if pin_cluster_w is not None and not grabbed:
             # Attenuate whole-body global rest-pose pull on nailed part clusters so pulled limbs
             # keep their full local 3D shape at the nail instead of snapping back toward the torso.
@@ -5365,30 +5376,44 @@ class ToyBackend(PhysicsBackend):
                 self._vattr_dirty = True
 
         # Reuse `goal` buffer in-place as `err = goal - pos` (zero extra 3004x3 allocation!)
-        if x_shift is not None:
-            goal -= pos - x_shift[None, :]
-        else:
-            goal -= pos
-        err = goal
         omega0 = params["omega0"]
         if compute_strain:
             body.has_vattr_mod = bool(body.vattr[:, 0].any() or body.vattr[:, 1].any())
         has_vattr_mod = body.has_vattr_mod
         dt32 = np.float32(dt)
-        err_max = max(float(err.max()), -float(err.min()))
-        # Fast 1-pass deformation-field cohesion ONLY during heavy slams/stretches (> 5.5 cm):
-        # keeps skin plump and fold-free with no blur at rest. Skipped on a nailed body, so that
-        # pinned limbs never jitter against the nail constraint.
-        if err_max > 0.055 and not surviving_nails and (hurt is None or not hurt.tearing) and (err_max > 0.12 or body.core_speed > 0.8 or grabbed):
-            nbr = asset.nbr4
-            err_avg = err[nbr[:, 0]]
-            err_avg += err[nbr[:, 1]]
-            err_avg += err[nbr[:, 2]]
-            err_avg += err[nbr[:, 3]]
-            err_avg *= np.float32(0.25)
-            d_smooth = (err - err_avg) * np.float32(0.18)
-            pos += d_smooth
-            err -= d_smooth
+        smooth_ok = not surviving_nails and (hurt is None or not hurt.tearing)
+        err2_core: np.ndarray | None = None
+        if core is not None:
+            # The compiled core: the error, err_max, the smoothing pass and err2 (server/soft_core.py)
+            err2_core = getattr(self, "_err2_buf", None)
+            if err2_core is None or err2_core.shape[0] != pos.shape[0]:
+                err2_core = np.empty(pos.shape[0], dtype=np.float32)
+                self._err2_buf = err2_core
+            err_max = core.err_smooth(
+                goal, pos, float(x_shift[0]) if x_shift is not None else 0.0, x_shift is not None, asset.nbr4,
+                smooth_ok, body.core_speed > 0.8 or grabbed, err2_core,
+            )
+            err = goal
+        else:
+            if x_shift is not None:
+                goal -= pos - x_shift[None, :]
+            else:
+                goal -= pos
+            err = goal
+            err_max = max(float(err.max()), -float(err.min()))
+            # Fast 1-pass deformation-field cohesion ONLY during heavy slams/stretches (> 5.5 cm):
+            # keeps skin plump and fold-free with no blur at rest. Skipped on a nailed body, so that
+            # pinned limbs never jitter against the nail constraint.
+            if err_max > 0.055 and smooth_ok and (err_max > 0.12 or body.core_speed > 0.8 or grabbed):
+                nbr = asset.nbr4
+                err_avg = err[nbr[:, 0]]
+                err_avg += err[nbr[:, 1]]
+                err_avg += err[nbr[:, 2]]
+                err_avg += err[nbr[:, 3]]
+                err_avg *= np.float32(0.25)
+                d_smooth = (err - err_avg) * np.float32(0.18)
+                pos += d_smooth
+                err -= d_smooth
         err2_cached: np.ndarray | None = None
         need_err2 = (
             compute_strain
@@ -5397,14 +5422,30 @@ class ToyBackend(PhysicsBackend):
             or (not has_vattr_mod and not (err_max < 0.045 and (float(omega0 * omega0 * force_scale * reflex_stiff_mul) * dt * dt) <= 0.16))
         )
         if need_err2:
-            err2_cached = err[:, 0] * err[:, 0] + err[:, 1] * err[:, 1] + err[:, 2] * err[:, 2]
+            if err2_core is not None:
+                err2_cached = err2_core
+            else:
+                err2_cached = err[:, 0] * err[:, 0] + err[:, 1] * err[:, 1] + err[:, 2] * err[:, 2]
         if compute_strain:
             # Elastic potential energy of the clustered solver (J) once per tick (board issue 19)
             assert err2_cached is not None
             body.strain_energy = float(0.5 * (omega0 * omega0) * float(np.dot(asset.vert_mass, err2_cached)))
         if self._range.on:  # the crush of each part (server/range_world.py, "The measures of the body")
             self._range.strain_sample(body, err, omega0, err2=err2_cached)
-        if hurt is not None:
+        if core is not None and (hurt is not None or not has_vattr_mod):
+            # The compiled core: the same elastic push as the NumPy lines below (server/soft_core.py)
+            k_base = float(omega0 * omega0 * force_scale * reflex_stiff_mul)
+            if hurt is not None:
+                el_mode = 2
+            elif err_max < 0.045 and (k_base * dt * dt) <= 0.16:
+                el_mode = 0
+            else:
+                el_mode = 1
+            core.elastic(
+                vel, err, err2_core, hurt.vert_stiff_mul if hurt is not None else None, el_mode,
+                k_base * dt, k_base, params["hardening"], 1.0 / (0.085 * 0.085), dt, dt * dt, dt * dt,
+            )
+        elif hurt is not None:
             k_base = float(omega0 * omega0 * force_scale * reflex_stiff_mul)
             err2 = err2_cached if err2_cached is not None else np.einsum("ij,ij->i", err, err)
             inv_r2 = np.float32(1.0 / (0.085 * 0.085))
@@ -5463,7 +5504,10 @@ class ToyBackend(PhysicsBackend):
 
         # Designed exponential ring-time damping on ONLY non-rigid velocity (100% passive, fast!)
         inv_dt = 1.0 / dt
-        v_g = Wm_norm_T_use[n_p] @ vel  # (3,)
+        if core is not None:
+            v_g = core.row_dot(core.row(Wm_norm_T_use, n_p), vel)  # the same sum (server/soft_core.py)
+        else:
+            v_g = Wm_norm_T_use[n_p] @ vel  # (3,)
         rc = centers[:n_p] - centers[n_p][None, :]  # (10, 3)
         vc_rel = (centers[:n_p] - prev_centers) * np.float32(inv_dt) - v_g[None, :]
         # Inline 10-element cross product (avoids np.cross dispatch overhead!)
@@ -5496,46 +5540,58 @@ class ToyBackend(PhysicsBackend):
         keep_def = np.float32(math.exp(-params["damp_mul"] * creep_damp * gamma * dt))
         keep_air = np.float32(self._range.keep_air(dt))  # 1 in the Range: the real air replaces it
         add_rig = np.float32(keep_air - keep_def)
-        vel *= keep_def
-        vel += v_g[None, :] * add_rig
+        skew_T_s: np.ndarray | None = None
         if om2 > 0.08:
             ar = float(add_rig)
             skew_T_s = np.array(
                 [[0.0, oz * ar, -oy * ar], [-oz * ar, 0.0, ox * ar], [oy * ar, -ox * ar, 0.0]],
                 dtype=np.float32,
             )
-            np.subtract(pos, centers[n_p][None, :], out=err)
-            tmp3 = getattr(self, "_tmp3_buf", None)
-            if tmp3 is None or tmp3.shape != pos.shape:
-                tmp3 = np.empty_like(pos)
-                self._tmp3_buf = tmp3
-            np.matmul(err, skew_T_s, out=tmp3)
-            vel += tmp3
-
         # The one safety limit on a vertex speed (server/limits.py; was 1.4 x 15 = 21 m/s, a felt cap).
         # The Range keeps its own measured limit (server/range_world.py). The zero-alloc min/max
         # check skips the einsum on almost every substep.
         v_lim = self._range.vertex_speed_limit(SAFETY_SPEED_MS)
         v_lim_axis = v_lim * 0.577
-        if float(vel.max()) > v_lim_axis or float(vel.min()) < -v_lim_axis:
-            speed2 = np.einsum("ij,ij->i", vel, vel)
-            over = speed2 > (v_lim * v_lim)
-            if np.any(over):
-                vel[over] *= (np.float32(v_lim) / np.sqrt(speed2[over]))[:, None]
-        # The body may fly at absurd speed, but its shape changes at most at BODY_SHAPE_SPEED_MS.
-        # Not in the Range: its absolute vertex limit above does this job, as measured.
-        if not self._range.on:
-            _clamp_shape_speed(vel, asset.vert_mass, asset.total_mass, BODY_SHAPE_SPEED_MS)
-
-        self._range.internal_end(body, vel, v_mark)
-        # Symplectic position advance
         pos_before_pin = pos.copy() if surviving_nails else None
-        tmp_p = getattr(self, "_tmp3_buf", None)
-        if tmp_p is None or tmp_p.shape != pos.shape:
-            tmp_p = np.empty_like(pos)
-            self._tmp3_buf = tmp_p
-        np.multiply(vel, dt32, out=tmp_p)
-        pos += tmp_p
+        if core is not None and not surviving_nails and self._range.on:
+            # The compiled core: the damping, the speed limit, the internal-force balance of the
+            # Range and the position advance, as the NumPy lines below (server/soft_core.py).
+            w_end, alive_end = self._range.internal_end_rows(body, v_mark)
+            core.step_tail(
+                vel, pos, float(keep_def), v_g * add_rig, skew_T_s is not None,
+                centers[n_p] if skew_T_s is not None else None, skew_T_s, v_lim_axis, v_lim * v_lim, v_lim,
+                core.ptr(w_end) if w_end is not None else 0, v_mark if w_end is not None else None, alive_end,
+                True, float(dt32), None,
+            )
+        else:
+            vel *= keep_def
+            vel += v_g[None, :] * add_rig
+            if skew_T_s is not None:
+                np.subtract(pos, centers[n_p][None, :], out=err)
+                tmp3 = getattr(self, "_tmp3_buf", None)
+                if tmp3 is None or tmp3.shape != pos.shape:
+                    tmp3 = np.empty_like(pos)
+                    self._tmp3_buf = tmp3
+                np.matmul(err, skew_T_s, out=tmp3)
+                vel += tmp3
+            if float(vel.max()) > v_lim_axis or float(vel.min()) < -v_lim_axis:
+                speed2 = np.einsum("ij,ij->i", vel, vel)
+                over = speed2 > (v_lim * v_lim)
+                if np.any(over):
+                    vel[over] *= (np.float32(v_lim) / np.sqrt(speed2[over]))[:, None]
+            # The body may fly at absurd speed, but its shape changes at most at BODY_SHAPE_SPEED_MS.
+            # Not in the Range: its absolute vertex limit above does this job, as measured.
+            if not self._range.on:
+                _clamp_shape_speed(vel, asset.vert_mass, asset.total_mass, BODY_SHAPE_SPEED_MS)
+
+            self._range.internal_end(body, vel, v_mark)
+            # Symplectic position advance
+            tmp_p = getattr(self, "_tmp3_buf", None)
+            if tmp_p is None or tmp_p.shape != pos.shape:
+                tmp_p = np.empty_like(pos)
+                self._tmp3_buf = tmp_p
+            np.multiply(vel, dt32, out=tmp_p)
+            pos += tmp_p
         self._range.contacts_begin(body, vel)  # the contact impulse on each part (server/range_world.py)
 
         # Post-step XPBD nail constraint projection: derives velocity directly from actual

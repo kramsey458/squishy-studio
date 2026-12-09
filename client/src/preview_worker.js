@@ -30,6 +30,12 @@ const MANIFEST_URL = new URL("../py/manifest.json", import.meta.url);
 const PY_ROOT_URL = new URL("../py/", import.meta.url);
 const FS_ROOT = "/app";
 
+// The compiled soft-body core (softcore/, built by scripts/build_softcore.py): the hot loops of the
+// soft-body step in WebAssembly. It works in place on NumPy's arrays in Pyodide's own memory.
+// server/soft_core.py uses it when "softcore_js" is registered and keeps the NumPy path when not.
+const SOFTCORE_URL = new URL("./softcore.wasm", import.meta.url);
+const SOFTCORE_STACK = 1 << 18;
+
 let pyodide = null;
 let session = null;
 let tickHz = 60;
@@ -180,10 +186,38 @@ async function fetchServerFiles() {
   return { manifest, datas };
 }
 
+/** Compile the soft-body core. Null when it does not load: the step then uses NumPy only. */
+async function compileSoftCore() {
+  try {
+    const resp = await nativeFetch(SOFTCORE_URL);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status} for softcore.wasm`);
+    return await WebAssembly.compile(await resp.arrayBuffer());
+  } catch (e) {
+    console.warn("soft-body core not loaded, NumPy path:", e);
+    return null;
+  }
+}
+
+/** Give the core Pyodide's memory and a stack of its own, and register it for server/soft_core.py. */
+async function attachSoftCore(compiled) {
+  const module = await compiled;
+  if (!module) return;
+  try {
+    const instance = await WebAssembly.instantiate(module, { env: { memory: pyodide._module.memory } });
+    const stack = pyodide._module._malloc(SOFTCORE_STACK);
+    if (!stack) throw new Error("no memory for the core's stack");
+    instance.exports.__stack_pointer.value = (stack + SOFTCORE_STACK) & ~15;
+    pyodide.registerJsModule("softcore_js", instance.exports);
+  } catch (e) {
+    console.warn("soft-body core not loaded, NumPy path:", e);
+  }
+}
+
 async function boot() {
   postProgress(true);
   const serverFiles = fetchServerFiles();
   serverFiles.catch(() => {}); // a failure is thrown below, where boot waits for the files
+  const softCore = compileSoftCore();
 
   const mod = await import(`${PYODIDE_BASE}pyodide.mjs`);
   pyodide = await mod.loadPyodide({ indexURL: PYODIDE_BASE, stdout: () => {}, stderr: (s) => console.warn(s) });
@@ -212,6 +246,7 @@ _pkg.__path__ = ["${FS_ROOT}/server"]
 sys.modules["server"] = _pkg
 del _pkg
 `);
+  await attachSoftCore(softCore);
   const webEntry = pyodide.pyimport("server.web_entry");
   await roomReady;
   session = webEntry.WebSession.callKwargs(FS_ROOT, {
