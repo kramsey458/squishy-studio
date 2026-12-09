@@ -72,6 +72,8 @@ export const SHOP = Object.freeze({
     next: "Next",
     later: "Later",
     nothing: Object.freeze({ gear: "Nothing on", launcher: "Not yours yet", flight: "No wings", toy: "None yet" }),
+    // An item whose empty shelf has a word of its own (the rail is flight gear, and it has no wings)
+    nothingOf: Object.freeze({ rail: "No rail" }),
     top: "Top tier",
     topLine: "The best there is.",
     dream: "Dream item",
@@ -86,6 +88,11 @@ export const SHOP = Object.freeze({
 
 const fill = (s, v) => String(s).replace(/\{(\w+)\}/g, (_m, k) => (v[k] != null ? String(v[k]) : ""));
 const cents = (dollarsIn) => Math.round((Number(dollarsIn) || 0) * 100);
+
+/** The word on "Yours" when the player has no tier of an item: the item's own word, or its kind's. */
+export function nothingWord(kind, key) {
+  return SHOP.words.nothingOf[key] || SHOP.words.nothing[kind] || SHOP.words.none;
+}
 
 /** A tier's plain line: a launcher's top speed (and how much faster than the tier under it), gear's toughness. */
 export function tierLine(row, tier, prev) {
@@ -590,7 +597,7 @@ export function createShop(doc, hooks) {
       own.append(plate(it.key, art(S.own), "rg-slot-art"), t);
     } else {
       const first = it.tiers.find((t) => t.level > 0) || it.tiers[0];
-      own.append(plate(it.key, art(first), "rg-slot-art"), text(W.nothing[kind], ""));
+      own.append(plate(it.key, art(first), "rg-slot-art"), text(nothingWord(kind, it.key), ""));
     }
     if (S.others?.length) {
       const more = el("div", "rg-slot-more");

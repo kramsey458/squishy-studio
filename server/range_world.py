@@ -194,6 +194,7 @@ LIMP_HOLD_S = 0.5  # a knocked-out Boop stays dazed this long past each tick: li
 # or no new distance for STALL_WALL_S after a hit on the goal that did not break it
 STALL_S = 2.5
 STALL_GAIN_M = 0.5
+NEAR_GOAL_M = 0.7  # how far before a goal's far side his centre is when he comes to it (the card: too high)
 STALL_SPEED_MPS = 3.0
 STALL_WALL_S = 1.0
 BOUNCE_MIN_AIR_S = 0.15
@@ -355,6 +356,7 @@ class RunState:
     end: str = ""
     final_x: float = 0.0
     cross_y: dict = field(default_factory=dict)  # goal key -> his height when he passed its far side (the card: over or under)
+    near_y: dict = field(default_factory=dict)  # goal key -> his height when he came to it (NEAR_GOAL_M; the card: too high)
     prog_m: float = 0.0  # the distance at the last progress (stall rule)
     stall_s: float = 0.0
     pull: float = 0.0
@@ -2180,6 +2182,8 @@ class RangeWorld:
         nxt = self.goal_next()
         if nxt is not None and nxt.key not in run.cross_y and float(com[0]) > nxt.x1:
             run.cross_y[nxt.key] = float(com[1])
+        if nxt is not None and nxt.key not in run.near_y and float(com[0]) > nxt.x1 - NEAR_GOAL_M:
+            run.near_y[nxt.key] = float(com[1])
         run.max_height_m = max(run.max_height_m, float(com[1]) + far_y - float(self.room_min[1]))
         run.top_speed_mps = max(run.top_speed_mps, speed)
         if not touching:
@@ -2415,7 +2419,13 @@ class RangeWorld:
 
     def _passed(self, run: RunState, why: str, piece: str) -> str:
         """How he went past a goal that he did not hit: "over" or "under" it (the card's line).
-        "": he did not pass it. ``why`` keeps "over" for both (the scripted players read it)."""
+        "": he did not pass it. ``why`` keeps "over" for both (the scripted players read it).
+        "high": he came to the goal over its top, did not hit it and did not pass it (stage 1: he
+        hit the wall over the door). ``why`` stays "short"."""
+        near = getattr(run, "near_y", {})
+        if why == "short" and piece in near:
+            goal = next((g for g in self.pieces.goals() if g.key == piece), None)
+            return "high" if goal is not None and near[piece] > goal.y1 else ""
         if why != "over" or piece not in run.cross_y:
             return ""
         goal = next((g for g in self.pieces.goals() if g.key == piece), None)
@@ -2920,12 +2930,40 @@ class RangeWorld:
             tb._props.pop(pid, None)
         tb._discontinuity_next = True
 
+    def room_body(self, tb: Any) -> None:
+        """Back in the room: Boop as the room's own Reset Boop makes him, standing at rest at the
+        room's spawn. (The Range's fresh body is for the launcher's seat. With no seat in the room
+        it started 1.2 m out with vertex speeds of 10 m/s and crashed across the floor, dazed: the
+        play-through of 2026-12-09.) Props out on the range go."""
+        if not tb._bodies:
+            return
+        ox = -0.22 if len(tb._bodies) > 1 else 0.0
+        tb._bodies[0] = tb._make_body(0, ox, tb._bodies[0].preset)
+        if tb._grab is not None and tb._grab.body_id == 0:
+            tb._grab = None
+        for slot in [s for s, p in tb._pins.items() if p.body_id == 0]:
+            tb._pins.pop(slot, None)
+        tb._healthy_ring.clear()
+        tb._tet_stuck.pop(0, None)
+        tb._heal_clock = 0.0
+        self._reset_loads()
+        self._far_home()
+        gone = [pid for pid, ps in tb._props.items() if float(ps.pos[0]) > self.open_x and not ps.held]
+        for pid in gone:
+            tb._props.pop(pid, None)
+        tb._vattr_dirty = True
+        tb._scene_dirty = True
+        tb._discontinuity_next = True
+
     def apply(self, tb: Any, cmd: str, args: dict[str, Any]) -> CommandOutcome:
         ok, err, result, disc = self.command(tb, cmd, args)
         if not ok:
             return CommandOutcome(ok=False, error=err)
         if disc:
-            self.reset_body(tb)
+            if self.on:
+                self.reset_body(tb)
+            else:
+                self.room_body(tb)
         changed = self.scene_dirty
         if changed:
             tb._scene_dirty = True

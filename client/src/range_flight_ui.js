@@ -202,9 +202,12 @@ export class FlightTopBar {
       this.distNow.textContent = fmtDistance(t.d);
       this.distBest.textContent = `Best ${fmtDistance(t.b)}`;
     }
-    // The Far Field shows its two moves in flight. A stage shows its three poses at the launcher and in flight.
+    // At the launcher too: a new player reads the keys before the first flight (a short one).
+    // The Far Field shows its two moves. There the chips say "In flight" at the launcher, as its
+    // keys work only in the air. A stage shows its three poses (a pose key works in the pull too).
     const farMoves = Boolean(isField && this.far);
-    this.moves.hidden = farMoves ? phase !== "flight" : !(phase === "flight" || phase === "room");
+    this.moves.hidden = !(phase === "flight" || phase === "room");
+    this.moves.classList.toggle("ready", farMoves && phase !== "flight");
     this.moveCurl.hidden = farMoves;
     this.moveBrace.hidden = farMoves;
     this.moveTense.hidden = !farMoves;

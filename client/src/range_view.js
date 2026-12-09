@@ -32,6 +32,7 @@ import {
   aimArc,
   aimArrow,
   applyMatrix,
+  matrixSize,
   arrowShape,
   bandCurvePoints,
   cannonLift,
@@ -2273,14 +2274,17 @@ export class RangeView {
       cw[3 * i + 1] = w[1];
       cw[3 * i + 2] = w[2];
     }
+    // His drawn size (the Far Field draws him bigger as the frame grows): the halos and the stars
+    // take it, or they hide inside his body
+    const G = matrixSize(this.bodyM);
     for (let i = 0; i < 7; i++) {
       const sp = this.warmSprites[i];
       const w = this.warm[i];
       sp.visible = Boolean(has) && w > 0.01;
       if (!sp.visible) continue;
       // A halo behind the part (the body hides its middle): his face and his squash stay clear
-      sp.position.set(cw[3 * i], cw[3 * i + 1], cw[3 * i + 2] - this._radius[i] * 1.1);
-      const r = this._radius[i] * 1.6;
+      sp.position.set(cw[3 * i], cw[3 * i + 1], cw[3 * i + 2] - this._radius[i] * 1.1 * G);
+      const r = this._radius[i] * 1.6 * G;
       sp.scale.set(r, r, 1);
       sp.material.color.setRGB(1, 0.62 - 0.5 * w, 0.12 * (1 - w));
       sp.material.opacity = 0.12 + 0.3 * w;
@@ -2293,8 +2297,9 @@ export class RangeView {
         st.visible = on;
         if (!on) continue;
         const a = this.koT * 5 + (k * Math.PI * 2) / 3;
-        const r = this._radius[0] * 2.2;
-        st.position.set(cw[0] + Math.cos(a) * r, cw[1] + this._radius[0] * 1.5 + Math.sin(a) * r * 0.3, cw[2] + 0.15);
+        const r = this._radius[0] * 2.2 * G;
+        st.position.set(cw[0] + Math.cos(a) * r, cw[1] + this._radius[0] * 1.5 * G + Math.sin(a) * r * 0.3, cw[2] + 0.15 * G);
+        st.scale.set(0.18 * G, 0.18 * G, 1);
       }
       if (!on) this.koT = -1;
     }

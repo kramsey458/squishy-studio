@@ -11,6 +11,7 @@ Layout of the output:
     styles.css, preview.css, src/, vendor/, assets/   the client, copied as is
     webgpu/               exported NeDO weights (FP32 + FP16) and Boop tet mesh
     py/server/*.py        server/web_entry.py and the server modules it imports
+    py/server/*.json      the data files that those modules read (server_data_files)
     py/assets/boop/       boop.npz and boop.json (ToyBackend loads them)
     py/manifest.json      the py/ file list with sizes and SHA-256
     .nojekyll             GitHub Pages: serve the files as they are
@@ -152,6 +153,30 @@ def server_closure(entry: str = ENTRY_MODULE) -> list[str]:
     return sorted(seen)
 
 
+def server_data_files(modules: list[str] | tuple[str, ...]) -> list[str]:
+    """The data files next to the server modules that the modules read (``Path(__file__).with_name(
+    "name")``), sorted. The worker writes them beside the modules. A module that does not find its
+    file goes on with no data: server/range_launch.py then gives no hurt zone to the launcher's
+    gauge (2026-12-09: the live page had none, because the build had no copy of the file)."""
+    names: set[str] = set()
+    for name in modules:
+        tree = ast.parse((SERVER_DIR / f"{name}.py").read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "with_name"
+                and len(node.args) == 1
+                and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)
+            ):
+                data = node.args[0].value
+                if not (SERVER_DIR / data).is_file():
+                    raise BuildError(f"server/{name}.py reads server/{data}: the file is missing")
+                names.add(data)
+    return sorted(names)
+
+
 def make_index_html(source: str, notice: str, preloads: list[str] | tuple[str, ...] = ()) -> str:
     """client/index.html -> preview index.html (three insertions, each checked), with a
     modulepreload link for each module in ``preloads`` (paths relative to client/)."""
@@ -263,9 +288,11 @@ def build(out_dir: Path) -> dict[str, object]:
     webgpu_bytes = sum(webgpu_sizes.values())
 
     # 2. Python side: the web entry's import closure and Boop's mesh.
+    closure = server_closure()
     py_files: list[tuple[str, Path]] = [
-        (f"server/{name}.py", SERVER_DIR / f"{name}.py") for name in server_closure()
+        (f"server/{name}.py", SERVER_DIR / f"{name}.py") for name in closure
     ]
+    py_files += [(f"server/{name}", SERVER_DIR / name) for name in server_data_files(closure)]
     py_files += [(f"assets/boop/{name}", BOOP_DIR / name) for name in BOOP_FILES]
     manifest_files = []
     content_hash = hashlib.sha256()
