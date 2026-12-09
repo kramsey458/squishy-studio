@@ -391,6 +391,40 @@ def test_the_room_fan_floats_boop_the_pad_throws_him_into_the_room_the_mattress_
 # ---------------------------------------------------------------------------
 
 
+def test_the_rooms_pieces_stay_in_the_room_when_the_range_is_on() -> None:
+    # The play-through of 2026-12-08: a fan and a pad of the room stood beside the Range's launcher,
+    # with the fan's air on. On the Range the room's pieces do not act (and the page does not show them).
+    r = _room(2.4, 3.0)
+    r.cmd("place_piece", toy="fan", pos=[0.0, 0.0])
+    r.cmd("place_piece", kind="plank", pos=[0.6, 0.8], angle=0.0, length=0.6)
+    sp = r.tb._build.space
+    calls = {"air": 0, "hit": 0}
+    air, hit = sp.air_body, sp.collide_body
+
+    def _air(*a: Any, **k: Any) -> Any:
+        calls["air"] += 1
+        return air(*a, **k)
+
+    def _hit(*a: Any, **k: Any) -> Any:
+        calls["hit"] += 1
+        return hit(*a, **k)
+
+    sp.air_body, sp.collide_body = _air, _hit
+    for _ in range(5):
+        r.step()
+    assert calls["air"] > 0 and calls["hit"] > 0, "in the room the pieces act"
+    r.cmd("range", on=True)
+    calls.update(air=0, hit=0)
+    for _ in range(20):
+        r.step()
+    assert calls == {"air": 0, "hit": 0}, "on the Range the room's pieces do not act"
+    assert len(r.tb._build.pieces_json()) == 2, "and the room keeps them"
+    r.cmd("range", on=False)
+    for _ in range(5):
+        r.step()
+    assert calls["air"] > 0 and calls["hit"] > 0, "back in the room they act again"
+
+
 def test_part_3_toys_are_in_the_box_with_a_use_and_a_place() -> None:
     hello = tbx.hello_json()
     assert hello["order"][-3:] == ["spring", "balloons", "rocket"]

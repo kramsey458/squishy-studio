@@ -4787,8 +4787,9 @@ class ToyBackend(PhysicsBackend):
                             peak_force=imp_sub / dt,
                         )
 
-        # 1b. Fans placed with the room builder (server/room_build.py)
-        if self._build.space._active:
+        # 1b. Fans placed with the room builder (server/room_build.py). The room's pieces stay in
+        # the room: on the Range they do not show (client/src/room_build.js) and do not act.
+        if self._build.space._active and not self._range.on:
             self._build.space.air_body(self, body, asset, dt, force_scale)
         self._range.air_body(self, body, asset, dt, force_scale)  # the Range rig's pieces keep the start too
         if v_pre_ext is not None and not np.array_equal(vel, v_pre_ext):
@@ -5700,7 +5701,7 @@ class ToyBackend(PhysicsBackend):
             )
             contact_pairs += cp_r
             touching_support = touching_support or sup_r
-        if self._build.space._active or self._build.space._catches:
+        if (self._build.space._active or self._build.space._catches) and not self._range.on:
             contact_pairs += self._build.soft_shell(self, body, asset, dt, impact_acc)  # room mattresses
             cp_b, sup_b = self._build.space.collide_body(
                 self, body, asset, dt, impact_acc, params, grabbed, up_vec, centers[n_p], v_lim
