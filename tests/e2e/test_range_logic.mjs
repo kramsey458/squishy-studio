@@ -2343,3 +2343,13 @@ test("the playtest's flow fixes: one meaning for Space, a player's pay word, a r
   assert.equal(resumeLevel(6, 0, "field"), -1);
   assert.equal(resumeLevel(undefined, 0, ""), -1);
 });
+
+test("an empty shelf says what the player lacks: no rail for the Launch Rail, no wings for the Glide Suit", async () => {
+  // 2026-12-09 play-through: the Launch Rail's "Yours" said "No wings"
+  const { nothingWord } = await import("../../client/src/range_shop.js");
+  assert.equal(nothingWord("flight", "rail"), "No rail");
+  assert.equal(nothingWord("flight", "glide"), "No wings");
+  assert.equal(nothingWord("gear", "helmet"), "Nothing on");
+  assert.equal(nothingWord("launcher", "cannon"), "Not yours yet");
+  assert.equal(nothingWord("toy", "balloons"), "None yet");
+});
