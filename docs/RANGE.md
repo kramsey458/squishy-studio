@@ -809,3 +809,123 @@ rig" from the shared pieces.
 
 The discussion itself is in the private notes:
 `.local/research/range-design/01` to `04`.
+
+## 11. The Far Field (2026-12-09)
+
+The Open Field is now the Far Field: the place where distance goes absurd.
+The way to get far is Boop's soft body. The code is `server/range_far.py`
+(the rules and all numbers), `client/src/range_far.js` (the layout, the
+camera and the stretch) and `client/src/range_far_view.js` (the pictures).
+Each number below is a design value (dv). Each decision and its reason is in
+`docs/worklog/far-field.md`.
+
+### The ground
+
+The first 120 m are the launch yard of before. Then the ground is a row of
+bands, a "lap". The first lap is 400 m long. Each next lap has the same
+bands and is two times as long.
+
+| Band | Share of the lap | A limp or tucked Boop | A tense Boop |
+|---|---|---|---|
+| Pond | 0 to 16 % | The water takes him and he stops. | Flat and faster than 8 m/s, he skips like a flat stone. |
+| Trampoline meadow | 16 to 30 %, 74 to 84 % | A high bounce. | A bounce higher than his fall. |
+| Ice sheet | 34 to 62 % | A long slide. | A low skip. |
+| Jelly hills | 62 to 74 % | He goes through with a wobble, and no fall hurts him there. | The same. |
+| Turf | The rest | A dull bounce and a short slide. | A fair bounce. |
+
+Spread (Space) also counts as flat on the pond. The material acts through
+its own restitution and friction: Rubber bounces more, Jelly slides more.
+
+### The three body moves
+
+- **Spread** (hold Space): a sail. As before.
+- **Tuck** (release Space): a dart. As before.
+- **TENSE** (hold S): stiff and springy. Released, he is limp. A press about
+  0.2 s before the touchdown gives the best bounce.
+
+The chips "Space Spread" and "S Tense" at the top bar light while a key is
+held.
+
+### The air
+
+- **The wind over the field.** Above 60 m the wind blows along the field,
+  0.7 m/s faster for each metre of height. A spread Boop takes its speed. So
+  height is speed. The wind sinks, so each ride ends on the ground. The wind
+  is a gust: it blows in full for 100 s after the launch and dies in the
+  next 50 s (the wind's lines go with it). So no flight is much longer than
+  3 minutes.
+- **Updraft chimneys.** One in each lap, 52 m wide, over the start of the
+  first meadow. It lifts a spread Boop to about 220 m.
+- **Stretch catchers.** Three tall rubber bands in each of the first five
+  laps (the last one stands 11.2 km out), each between a balloon and a
+  weight. A band catches him one time in a flight, stretches
+  him and flings him on and up at 27 degrees. The fling is 26 m/s in the
+  first lap and 1.7 times as much in each next lap. A tense body gets all of
+  it. A limp body gets 72 %.
+- **Thin air.** Above 400 m the air gets thin, and he keeps his speed.
+- **The wind pins his arms** above 46 m/s of air speed, so a spread does not
+  tear them off.
+
+### The launch rails
+
+A rail is a ramp after the launcher, along the aim. It carries his whole body
+evenly to a multiple of the launch speed. The launcher's own push does not
+change, so the same pull gives the same launch and the gauge's zones stay
+true.
+
+| Rail | Price | Length | Speed at its end |
+|---|---|---|---|
+| Hop Rail | $240 | 120 m | 1.45 times the launch speed |
+| Zip Rail | $420 | 240 m | 1.9 times the launch speed |
+| Sky Rail | $640 | 420 m | 2.6 times the launch speed |
+
+### Survival
+
+His limits do not change. A flat skim, a slide, a meadow and a jelly hill do
+not hurt. A hard touchdown on turf or ice hurts as on each stage. A fall that
+would meet the ground faster than 38 m/s is a knock-out with any gear. A
+flight that ends in a knock-out or a lost limb pays half and sets no record.
+The page shows it on his body, as on each stage.
+
+### What the player sees
+
+- **The stretch.** From 45 m/s his drawn body is longer along his path and
+  thinner across it, up to 2.15 times at 420 m/s. A catch stretches him
+  more. A touchdown sends a wobble through the stretch. The solver's body
+  keeps its true shape.
+- **The camera.** He keeps one place on the page. The view grows smoothly
+  with his speed and his height, up to 8 times the play view. It never
+  shakes and never rolls. In the wide view his picture grows too (up to 4
+  times), so he stays a body with a face. Only the picture grows.
+- **Landmarks.** A cone at 100 m, a spring at 250 m, a donut at 500 m, a
+  rubber duck at 1 km, a stack of pancakes at 2.5 km, a lamp at 5 km,
+  a moon at 10 km, a cheese at 25 km, a ring world at 50 km and a golden
+  Boop at 100 km. Each one is larger than the one before. From 1 km on they
+  are 200 m to 680 m tall and stand on the horizon, far behind the lane, so
+  he sees them from each height.
+- **The sky.** Cloud decks at 150 m, 500 m, 1.5 km, 4 km and 9 km, lines of
+  wind, and a quilt of fields far below.
+- **The read-out** at the top bar: the distance ("870 m", then "2.31 km"),
+  the height when he is high, and a strip that shows the bands, chimneys,
+  catchers and landmarks that come.
+- **Marks on the ground.** A skid leaves a row of marks. A touchdown leaves a
+  ring or a splash.
+
+### The pay and the medals
+
+The Far Field pays for distance and airtime in bands (`server/range_flight.py`).
+The first 700 m pay as on the Open Field of before ($106). Each next
+kilometre pays little: 3 km pays $111, 10 km $115 and 30 km $121. The time
+in the air pays $0.50 for each second to 30 s, then $0.02. So a flight with
+a rail pays $85 to $135. Reason: a dream item must take 6 to 8 runs of
+saving at the end (the rule of the shop, section 7). The far distances are
+for the records and the medals. The goals have a fifth track, "Far Field",
+with medals at 1 km, 2.5 km, 10 km and 25 km ($20, $40, $60, $150). No buy
+makes the next try worse (`tests/server/range_economy.py`).
+
+### The moving frame
+
+The solver keeps `f32` positions, so the body stays near its origin: past
+1,100 m it moves back by a multiple of 512 m, and a `f64` origin keeps what
+was taken (`docs/PROTOCOL.md` §10.9). The move changes no bit of his shape
+and no velocity. The physics is the same at 100 m and at 100 km.
