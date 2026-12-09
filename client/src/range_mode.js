@@ -93,6 +93,8 @@ const FOV = 22; // a long lens: the rig reads as a side view, with little perspe
 const NEAR_FRAC = 0.3; // the near plane at this part of the camera's distance (nothing is nearer)
 const CUT_FADE_S = 0.12; // Again: a short cross-fade from the flight's last picture to the launcher view
 // The planning view's keys: the way each one pans the view ([x, y]: right, up)
+/** The keys of his acts on a stage (server/range_acts.py): held. */
+const ACT_KEYS = Object.freeze({ KeyA: "curl", KeyS: "brace" });
 const PAN_KEYS = Object.freeze({
   KeyA: [-1, 0],
   ArrowLeft: [-1, 0],
@@ -253,6 +255,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     railLine: null, // {x, y, deg}: the rail as he rides it (the launch's own line)
     tense: false, // TENSE, the Far Field's third body move (the S key)
     keyTense: false,
+    acts: { curl: false, brace: false }, // Boop's acts on a stage (the A and S keys, held: server/range_acts.py)
     com: [0, 0, 0],
     vel: [0, 0, 0],
     hasCom: false,
@@ -1331,7 +1334,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const best = Math.round(hurt ? s.fieldBestM || 0 : Math.max(dist, s.fieldBestM || 0));
       if (s.lastRun?.result === "field") courseLine = `Flew ${fmtDistance(dist)}! Best: ${fmtDistance(best)}.`;
       else if (s.course === "field" && hurt) courseLine = `${m.line} (${fmtDistance(dist)} · Best ${fmtDistance(best)})`;
-      else if (m.tone === "clear") courseLine = `Cleared! Boop broke the ${levelRow()?.name || "wall"} and stayed whole.`;
+      else if (levelRow()?.no_pay) {
+        // A training stage: the card says that he learned the move, or says the move again
+        if (m.tone === "clear") courseLine = `Cleared! That is the ${levelRow().name}.`;
+        else if (!hurt) courseLine = `Not yet. ${levelRow().goal_text || ""}`.trim();
+      } else if (m.tone === "clear") courseLine = `Cleared! Boop broke the ${levelRow()?.name || "wall"} and stayed whole.`;
     }
     cardPay.hidden = false;
     cardBuys.hidden = false;
@@ -1613,6 +1620,16 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     send({ cmd: "range_tense", on });
   }
 
+  /**
+   * An act of his body on a stage (server/range_acts.py): the A key curls him, the S key braces
+   * him. The key holds the act. Its release lets him go: pressed on a surface, he pops off it.
+   */
+  function setAct(name, on) {
+    if (s.acts[name] === on) return;
+    s.acts[name] = on;
+    send({ cmd: "range_act", act: name, on });
+  }
+
   /** The course is the Far Field (docs/RANGE.md "The Far Field"). */
   function farOn() {
     return Boolean(s.on && s.far && s.course === "field");
@@ -1643,7 +1660,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.farAt = fa;
     if (fa) s.far?.setCrew?.(fa.crew); // the Band Crew's level: which laps have stretch catchers
     // TENSE on his face (scene.js: eyes shut tight, puffed cheeks), from the server's own value
-    scene.bodyTense = fa && s.phase === "flight" ? Number(fa.tense) || 0 : 0;
+    // On a stage the same look shows a brace (the S key): the page knows the key, the body shows the rest
+    const braced = !fa && s.on && s.phase === "flight" && s.acts.brace && !s.hold;
+    scene.bodyTense = fa && s.phase === "flight" ? Number(fa.tense) || 0 : braced ? 1 : 0;
     scene.noMeshHold = Boolean(fa && s.phase === "flight"); // his mesh has no impact hold in a moving frame
     if (!fa || s.phase === "room" || s.phase === "off") {
       s.farBody = null;
@@ -2199,10 +2218,14 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         }
         return;
       }
-      const pan = Boolean(PAN_KEYS[code]) && (s.phase === "room" || s.phase === "tally") && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
-      const fireKey = code === "KeyF" && s.phase === "flight" && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
-      const tenseKey = code === "KeyS" && s.phase === "flight" && farOn() && !ev.ctrlKey && !ev.metaKey && !ev.altKey;
-      const mine = pan || fireKey || tenseKey || ["Space", "Enter", "KeyR", "KeyV", "Tab", "Digit1", "Digit2", "Escape"].includes(code);
+      const plain = !ev.ctrlKey && !ev.metaKey && !ev.altKey;
+      // The acts of his body: in flight, and while the pull is held (a key held through the launch holds)
+      const actName = ACT_KEYS[code] || "";
+      const actKey = Boolean(actName) && plain && !farOn() && (s.phase === "flight" || Boolean(s.aim));
+      const pan = Boolean(PAN_KEYS[code]) && !actKey && (s.phase === "room" || s.phase === "tally") && plain;
+      const fireKey = code === "KeyF" && s.phase === "flight" && plain;
+      const tenseKey = code === "KeyS" && s.phase === "flight" && farOn() && plain;
+      const mine = pan || fireKey || tenseKey || actKey || ["Space", "Enter", "KeyR", "KeyV", "Tab", "Digit1", "Digit2", "Escape"].includes(code);
       if (!mine) return;
       ev.preventDefault();
       ev.stopPropagation();
@@ -2243,6 +2266,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (tenseKey) {
         s.keyTense = true;
         setTense(true);
+        return;
+      }
+      if (actKey) {
+        setAct(actName, true);
         return;
       }
       if (s.phase === "tally") {
@@ -2291,6 +2318,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         ev.stopPropagation();
         setTense(false);
       }
+      const actName = ACT_KEYS[ev.code];
+      if (actName && s.acts[actName]) {
+        ev.stopPropagation();
+        setAct(actName, false);
+      }
     },
     { capture: true }
   );
@@ -2305,6 +2337,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       s.keyTense = false;
       setTense(false);
     }
+    setAct("curl", false);
+    setAct("brace", false);
   });
   window.addEventListener("resize", () => {
     s.framesKey = "";
@@ -2405,6 +2439,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     });
     view.farField.update(dt, farViewState(pos ? s.com : null, s.farAt, s.phase === "flight"));
     if (farOn()) flightUi.setMoves(s.hold, s.tense);
+    else flightUi.setActs(s.hold, s.acts.curl, s.acts.brace);
     if (replay.recording && pos && state.currSnap) {
       const gSnap = view.snapshotGoals();
       const brokenSet = new Set([...(s.broken || []), ...gSnap.broken]);
@@ -2648,6 +2683,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         frames: s.frames ? JSON.parse(JSON.stringify(s.frames)) : null,
         com: s.com.slice(),
         hold: s.hold,
+        acts: { ...s.acts }, // the act keys that are down (server/range_acts.py)
         aim: s.aim ? { pull: s.aim.pull, angleDeg: s.aim.angleDeg, ok: s.aim.ok } : null,
         ghost: s.ghost
           ? { ...s.ghost, pullNow: ghostPull(s.ghost, powerNow()), kind: ghostKind(s.ghost.result), visible: view.ghost.visible, colour: view.ghostColour() }

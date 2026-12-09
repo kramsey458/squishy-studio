@@ -97,6 +97,8 @@ export class FlightTopBar {
     };
     this.moveSpread = chip("Space", "Spread");
     this.moveTense = chip("S", "Tense");
+    this.moveCurl = chip("A", "Curl"); // a stage's acts (server/range_acts.py): not on the Far Field
+    this.moveBrace = chip("S", "Brace");
     this.far = null; // the Far Field's layout (range_far.js makeFarLayout), or null
 
     // 3. Compact Free Loadout strip (shown ONLY at the launcher on free courses, hidden in flight)
@@ -200,10 +202,15 @@ export class FlightTopBar {
       this.distNow.textContent = fmtDistance(t.d);
       this.distBest.textContent = `Best ${fmtDistance(t.b)}`;
     }
-    // At the launcher too: a new player reads the two keys before the first flight (a short one).
-    // There the chips say "In flight", as the keys work only in the air
-    this.moves.hidden = !(isField && this.far && (phase === "flight" || phase === "room"));
-    this.moves.classList.toggle("ready", phase !== "flight");
+    // At the launcher too: a new player reads the keys before the first flight (a short one).
+    // The Far Field shows its two moves. There the chips say "In flight" at the launcher, as its
+    // keys work only in the air. A stage shows its three poses (a pose key works in the pull too).
+    const farMoves = Boolean(isField && this.far);
+    this.moves.hidden = !(phase === "flight" || phase === "room");
+    this.moves.classList.toggle("ready", farMoves && phase !== "flight");
+    this.moveCurl.hidden = farMoves;
+    this.moveBrace.hidden = farMoves;
+    this.moveTense.hidden = !farMoves;
     if (!this.loadout.hidden && kit) {
       const tiers = kit.tiers || {};
       const powNow = launcher === "sling" ? Number(kit.sling_level ?? tiers.sling ?? 0) : Number(tiers.cannon ?? 0);
@@ -224,6 +231,13 @@ export class FlightTopBar {
   setMoves(spread, tense) {
     this.moveSpread.classList.toggle("on", Boolean(spread));
     this.moveTense.classList.toggle("on", Boolean(tense));
+  }
+
+  /** The poses that the player holds now on a stage: one chip lights (the spread wins, then the brace). */
+  setActs(spread, curl, brace) {
+    this.moveSpread.classList.toggle("on", Boolean(spread));
+    this.moveBrace.classList.toggle("on", Boolean(brace) && !spread);
+    this.moveCurl.classList.toggle("on", Boolean(curl) && !brace && !spread);
   }
 
   drawFrame({ courseRow, rigX, rigY, com, phase, broken, met, bestM, lastDistM, hurt, zoom = 1, caught = null }) {

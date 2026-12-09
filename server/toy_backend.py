@@ -5356,6 +5356,10 @@ class ToyBackend(PhysicsBackend):
         c_goal = self._range.flight_pose(body, asset, dt, centers, prev_centers, c_goal, k_base_nom, R, params)
         if b2 is not None:  # Body 2: a flat Boop is limp (server/body2.py)
             reflex_stiff_mul *= body2_mod.limp_mul(b2)
+        act = self._range.act_body(body)  # a held act or its pop (server/range_acts.py): None with none
+        if act is not None:
+            reflex_stiff_mul *= act[0]  # the stiffness of his whole body
+            gamma *= act[1]  # the damping of his ring
 
         # ONE single fused BLAS SGEMM computes part clusters + global cluster blend simultaneously!
         # Far from the origin (Range > 64 m), shift x by x_shift before the SGEMM so float32
