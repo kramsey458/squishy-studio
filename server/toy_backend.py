@@ -170,6 +170,13 @@ REST_DEADBAND_SPEED = 0.012  # m/s max vertex speed
 REST_DEADBAND_HOLD_S = 0.35  # s of quiet support before deadband engages
 REST_WAKE_JUMP = 0.006  # m/s vertex speed jump that immediately wakes a resting body
 
+# One flight, one stun: the floor landings of a hard hit's own flight are part of that hit, until Boop
+# has touched a support for this long without a break (s).
+FLIGHT_GROUND_S = 0.25
+# In a hard hit's flight, a new floor get-up starts only below this core speed (m/s): the landing is
+# absorbed (the standing balance has the same limit)
+SCRAMBLE_START_SPEED = 0.85
+
 # Material preset dynamics parameters — designed from physical wobble frequency,
 # exact 10%-envelope ring time (2.0 / 1.0 / 0.6 / 0.2 s), Poisson bulge coupling,
 # material-driven shape recovery time constant (`recover_tau_s`, strictly ordered
@@ -337,6 +344,13 @@ def _compute_stun_duration(impulse: float) -> float:
     """
     u = max(0.0, min(1.0, (float(impulse) - 2.5) / 12.5))
     return 0.40 + 2.10 * (u ** 1.15)
+
+
+def _impact_daze_s(preset: int, impulse: float) -> float:
+    """Daze time (s) of a moderate impact on a material. The mood promotes a daze to a limp stun, so the
+    material's stun cap must hold here too: Rubber (cap 0.22 s) snaps back fast also after a moderate
+    floor landing. Gummy and Dough (caps 2.50 and 3.40) keep the smooth curve unchanged."""
+    return min(_PRESET_PARAMS[preset]["stun_cap_s"], _compute_stun_duration(impulse))
 
 
 def _quat_to_mat3(q: tuple[float, float, float, float] | np.ndarray) -> np.ndarray:
@@ -899,6 +913,9 @@ class BoopMood:
     last_pub_trust: float = 0.55
     last_pub_mode: str = "idle"
     last_pub_time: float = -1.0
+    # A hard hit's flight is on (FLIGHT_GROUND_S), and the time on a support without a break
+    hit_flight: bool = False
+    ground_time: float = 0.0
 
 
 @dataclass(slots=True)
@@ -1771,7 +1788,7 @@ class ToyBackend(PhysicsBackend):
         imp = float(np.sum(asset.vert_mass * (w * (1.0 - glob_share) + glob_share)) * poke_speed)
         if poke_speed > 5.0:
             self._trigger_mood_hit(body, imp, poke_speed)
-            body.dazed_timer = max(body.dazed_timer, _compute_stun_duration(imp))
+            body.dazed_timer = max(body.dazed_timer, _impact_daze_s(body.preset, imp))
             self._set_body_state(body, STATE_DAZED)
         else:
             body.flinch_timer = max(body.flinch_timer, 0.35)
@@ -3044,6 +3061,8 @@ class ToyBackend(PhysicsBackend):
             b.mood.scramble_time = 0.0
             b.mood.lean_level = 0.0
             b.mood.active_work_j = 0.0
+            b.mood.hit_flight = False
+            b.mood.ground_time = 0.0
             self._discontinuity_next = True
             return CommandOutcome(ok=True, discontinuity=True)
 
@@ -3286,6 +3305,13 @@ class ToyBackend(PhysicsBackend):
         # Hard hit -> instant limp release (zero active work for stun window)
         hard_hit = (impulse >= 6.0 and rel_speed >= 2.2) if is_floor else (impulse >= 2.5 or rel_speed >= 3.2)
         if hard_hit:
+            # One flight, one stun: a floor landing of a hard hit's own flight is part of that hit, also
+            # after its stun is over. Rubber's short stun (0.22 s) ends in mid-air. A new stun on the
+            # landing made him go limp just as he landed half upright, so he fell over and got up late.
+            if m.stun_timer <= 0.0 and self._is_flight_landing(body, rel_speed, is_floor):
+                return
+            m.hit_flight = True
+            m.ground_time = 0.0
             stun_cap = _PRESET_PARAMS[body.preset]["stun_cap_s"]
             stun_raw = _compute_stun_duration(impulse)
             # Material resilience caps peak stun (Rubber snaps back fast, Dough stays down longer)
@@ -3304,6 +3330,11 @@ class ToyBackend(PhysicsBackend):
             m.lean_level = 0.0
             m.reflex_mode = "stunned"
 
+    @staticmethod
+    def _is_flight_landing(body: _SoftBody, rel_speed: float, is_floor: bool) -> bool:
+        """A floor landing below 7 m/s while a hard hit's flight is on: part of that hit, never a new stun or daze."""
+        return is_floor and rel_speed < 7.0 and body.mood.hit_flight
+
     def _update_body_mood_and_reflexes(
         self,
         body: _SoftBody,
@@ -3317,6 +3348,16 @@ class ToyBackend(PhysicsBackend):
         m = body.mood
         m.active_work_j = 0.0
         grabbed = self._grab is not None and self._grab.body_id == body.body_id
+
+        # A hard hit's flight ends after FLIGHT_GROUND_S on a support without a break, or in the hand
+        if body.touching_support:
+            m.ground_time += dt_tick
+            if m.ground_time >= FLIGHT_GROUND_S:
+                m.hit_flight = False
+        else:
+            m.ground_time = 0.0
+        if grabbed:
+            m.hit_flight = False
 
         was_stunned = m.stun_timer > 0.0
         if (not was_stunned) and body.dazed_timer > m.stun_timer:
@@ -3492,6 +3533,10 @@ class ToyBackend(PhysicsBackend):
             and not has_nails
         )
         high_fear_curl = m.fear > 0.70 or (stay_curled and m.fear > 0.62)
+        # A hard hit's landing is not absorbed yet: no new floor get-up starts. Its stage schedule starts
+        # from lying, and a springy landing (Rubber) pops him up ahead of it, so it pulled him back down.
+        # Half upright after the rebound, the standing balance takes him instead.
+        landing = m.hit_flight and m.scramble_time <= 0.0 and body.core_speed >= SCRAMBLE_START_SPEED
         if has_nails:
             pass
         elif is_lying or stay_curled or continuing_scramble:
@@ -3499,7 +3544,7 @@ class ToyBackend(PhysicsBackend):
                 curl_tgt = min(1.0, max(0.88, 1.0 - max(0.0, d_ptr - 0.30) / 0.20))
             elif high_fear_curl:
                 curl_tgt = min(1.0, max(0.84, m.fear))
-            elif (is_lying or continuing_scramble) and d_ptr > 0.50:
+            elif (is_lying or continuing_scramble) and d_ptr > 0.50 and not landing:
                 scramble_tgt = 1.0
         elif self._pointer_pos is not None and d_ptr < 0.30 and m.fear > 0.55 and cower_tgt < 0.35:
             curl_tgt = min(0.85, 0.45 + 0.5 * m.fear)
@@ -4166,8 +4211,12 @@ class ToyBackend(PhysicsBackend):
                     self._trigger_mood_hit(hb, total_imp, max_vrel, is_floor=is_floor_hit)
                 if hb.mood.stun_timer > 0.0:
                     self._set_body_state(hb, STATE_DAZED)
-                elif total_imp > 3.2 and ((not is_floor_hit) or max_vrel >= 2.2):
-                    hb.dazed_timer = max(hb.dazed_timer, _compute_stun_duration(total_imp))
+                elif (
+                    total_imp > 3.2
+                    and ((not is_floor_hit) or max_vrel >= 2.2)
+                    and not self._is_flight_landing(hb, max_vrel, is_floor_hit)
+                ):
+                    hb.dazed_timer = max(hb.dazed_timer, _impact_daze_s(hb.preset, total_imp))
                     self._set_body_state(hb, STATE_DAZED)
                 elif total_imp > 0.8 and ((not is_floor_hit) or max_vrel >= 1.8) and hb.state not in (STATE_HELD, STATE_DAZED, STATE_FROZEN):
                     hb.flinch_timer = max(hb.flinch_timer, 0.25)
