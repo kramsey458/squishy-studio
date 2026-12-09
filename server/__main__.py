@@ -142,6 +142,7 @@ def main(argv: list[str] | None = None) -> int:
             loading_ms=args.loading_ms,
             room_min=room_min,
             room_max=room_max,
+            body2=True,  # the room's body (server/body2.py); the Range keeps Body 1
         )
     elif args.backend == "nedo":
         from .nedo_backend import NedoBackend  # the GPU libraries load only for this backend

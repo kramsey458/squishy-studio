@@ -57,6 +57,8 @@ SIGNATURES: dict[str, str] = {
     "limb_post": "ppu" + "p" * 14 + "dpp->u",
     "crumple": "pppuppppppd",
     "tear": "pppppuupupupupppdddddddudd->d",
+    "vol_grad": "ppupupuppppp",
+    "edge_pass": "pppppupff",
 }
 
 
@@ -466,6 +468,34 @@ class SoftCore:
             float(den_prog), float(neck_k), float(neck_damp), float(pull_drive), float(dt), float(ratio),
             1 if has_ts else 0, float(neck_thin), float(thin_dt),
         ))
+
+    # -- Body 2 (server/body2.py) -----------------------------------------------------------------
+
+    def vol_grad(
+        self, pos: np.ndarray, sid: np.ndarray, tri: np.ndarray, csr: np.ndarray, winv: np.ndarray, o: np.ndarray,
+    ) -> tuple[np.float32, np.float32, np.ndarray]:
+        """Six times the volume in the skin, the sum of winv |grad|^2 and the gradient (S, 3)."""
+        self._trim()
+        n_s = int(sid.shape[0])
+        n_t = int(tri.shape[0])
+        _c, p_c = self.buf(3 * (3 * n_t + 1))
+        grad = np.empty((n_s, 3), dtype=np.float32)
+        out = np.empty(2, dtype=np.float32)
+        self._f["vol_grad"](
+            self.ptr(pos), self.ptr(sid), n_s, self.ptr(tri), n_t, self.ptr(csr), int(csr.shape[1]),
+            self.ptr(winv), self.addr(o), p_c, self.addr(grad), self.addr(out),
+        )
+        return out[0], out[1], grad
+
+    def edge_pass(
+        self, pos: np.ndarray, sid: np.ndarray, edges: np.ndarray, rest: np.ndarray, winv: np.ndarray,
+        alive: np.ndarray | None, at_s: float, at_c: float,
+    ) -> None:
+        """One pass of the skin's edge constraints, in the order of ``edges`` (in place in ``pos``)."""
+        self._f["edge_pass"](
+            self.ptr(pos), self.ptr(sid), self.ptr(edges), self.ptr(rest), self.ptr(winv), int(edges.shape[0]),
+            0 if alive is None else self.ptr(alive), float(at_s), float(at_c),
+        )
 
 
 def _native_lib_path() -> Path:

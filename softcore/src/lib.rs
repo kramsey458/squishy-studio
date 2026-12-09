@@ -13,6 +13,7 @@
 #![cfg_attr(target_arch = "wasm32", no_std)]
 
 mod v4;
+mod body2;
 use v4::V4;
 
 #[cfg(target_arch = "wasm32")]
@@ -877,7 +878,7 @@ pub unsafe extern "C" fn contact_sums(
 }
 
 #[inline(always)]
-fn sqrt32(x: f32) -> f32 {
+pub(crate) fn sqrt32(x: f32) -> f32 {
     // IEEE square root, correctly rounded (wasm f32.sqrt, the native sqrt, and NumPy's sqrt).
     #[cfg(target_arch = "wasm32")]
     {

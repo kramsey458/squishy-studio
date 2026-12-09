@@ -203,6 +203,62 @@ try:
     print_core = _sc.CORE.kind if _sc.CORE is not None else None
 except ImportError:  # a tree from before the core (main)
     print_core = None
-res = [run_far(n) if n in FAR_CASES else run(n, A.get("prof", False)) for n in A["cases"]]
+# The play room (Body 1 or Body 2, server/body2.py): a script of hits, a drop, a press and the air,
+# (second, command). Its result has a hash of all positions and speeds at each 2 s ("bits").
+ROOM_CASES = {"room_b1": False, "room_b2": True}
+ROOM_SCRIPT = [
+    (0.0, {"cmd": "test_place", "body": 0, "pos": [0.0, 0.0, 0.0], "rest": True}),
+    (1.0, {"cmd": "test_spawn", "kind": 0, "size": [0.05, 0, 0], "mass": 1.2, "pos": [-0.45, 0.2, 0.06], "vel": [14.0, 0, 0]}),
+    (2.0, {"cmd": "test_place", "body": 0, "pos": [0.55, 0.0, 0.0], "rest": True}),
+    (2.5, {"cmd": "test_launch", "body": 0, "vel": [9.0, 1.0, 0.0]}),
+    (4.5, {"cmd": "test_place", "body": 0, "pos": [0.0, 0.8, 0.0], "rest": True}),
+    (6.0, {"cmd": "clear_props"}),
+    (6.5, {"cmd": "test_spawn", "kind": 1, "size": [0.24, 0.04, 0.16], "mass": 16.0, "pos": [0.0, 0.47, 0.0], "vel": [0, -0.6, 0]}),
+    (8.0, {"cmd": "clear_props"}),
+    (8.0, {"cmd": "set_air", "air": 2.0}),
+    (10.0, {"cmd": "set_air", "air": 0.3}),
+    (12.0, {"cmd": "set_air", "air": 1.0}),
+    (12.5, {"cmd": "test_launch", "body": 0, "vel": [-6.0, 4.0, 0.0]}),
+]
+
+
+def run_room(name):
+    from server.protocol import CommandMsg, pack_command
+    p = Player(make_core(seed=7))
+    core = p.core
+    tb = core.backend
+    p.command({"cmd": "set_preset", "preset": 1})
+    p.command({"cmd": "set_body2", "on": ROOM_CASES[name]})
+    p.wait(0.3)
+    body = tb._bodies[0]
+    TW.clear(); TN.clear()
+    rows, marks, todo, seq = [], [], list(ROOM_SCRIPT), 1000
+    n_ticks = int(A.get("max_s", 15.0) * 60)
+    for k in range(n_ticks):
+        t = k / 60
+        while todo and todo[0][0] <= t:
+            seq += 1
+            core.handle(pack_command(CommandMsg(seq=seq, payload=todo.pop(0)[1])))
+        t0 = time.perf_counter()
+        b = core.step_tick_bundle()
+        if b.snapshot is not None:
+            core.encode_snapshot(b.snapshot)
+        rows.append(round((time.perf_counter() - t0) * 1000, 3))
+        if k % 120 == 119:
+            h = hashlib.sha256(); h.update(body.pos.tobytes()); h.update(body.vel.tobytes())
+            marks.append([round(t, 2), h.hexdigest()[:16]])
+    ms = sorted(rows)
+    q = lambda f: round(ms[min(len(ms) - 1, int(f * (len(ms) - 1)))], 2)
+    w1 = max(sum(rows[i:i + 60]) / 60 for i in range(0, max(1, len(rows) - 59), 10))
+    out = {"case": name, "ticks": len(rows), "mean": round(sum(ms) / len(ms), 2), "p50": q(.5), "p95": q(.95),
+           "max": round(ms[-1], 1), "worst_1s_mean": round(w1, 2), "rt": round(min(1.0, 16.667 * len(ms) / sum(ms)), 3),
+           "pos_sum": float(abs(body.pos).sum()), "limb_sum": [], "bits": marks,
+           "TW": {k: round(v * 1000, 1) for k, v in TW.items()}, "TN": dict(TN)}
+    if A.get("ticks"):
+        out["rows"] = rows
+    return out
+
+
+res = [run_far(n) if n in FAR_CASES else (run_room(n) if n in ROOM_CASES else run(n, A.get("prof", False))) for n in A["cases"]]
 for r in res: r["core"] = print_core
 json.dumps(res)

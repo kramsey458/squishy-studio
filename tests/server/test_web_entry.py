@@ -173,7 +173,7 @@ def test_the_bundle_has_the_data_that_the_launch_zone_reads(tmp_path: Path) -> N
 
 def _live_path(inputs: list[bytes], n_ticks: int, recv_clock: FakeClock) -> list[bytes]:
     """The calls GameServer makes on ServerCore for one client that connects while loading."""
-    backend = ToyBackend(repo_root=REPO_ROOT, seed=1, build="web-preview")
+    backend = ToyBackend(repo_root=REPO_ROOT, seed=1, build="web-preview", body2=True)  # as server/__main__.py
     cfg = ServerConfig(pace="wall", seed=1, pid_file=None, sessions_dir=None, log_file=None)
     core = ServerCore(backend, cfg)
     out = [pack_json(MSG_HELLO, core.hello_payload())]

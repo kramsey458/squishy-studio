@@ -773,6 +773,18 @@ by at least `0.05`, rate-limited to at most once every `0.25 s` of `sim_time`
 |---|---|---|
 | `set_reflexes` | `on` (bool) | Enable or disable server body reflexes live. Emits `SCENE`. Kept across `reset`; reset to `true` on `test_seed`. |
 
+### 7.3 Commands `set_body2` and `set_air`
+
+Body 2 (server/body2.py) is the room's soft body: Boop keeps his volume under a
+squash, his skin is a membrane, and a hard hit sends a pressure wave through
+him. The Range always uses Body 1. `SCENE.settings` carries `body2` (bool) and
+`air` (number).
+
+| `cmd` | Arguments | Effect |
+|---|---|---|
+| `set_body2` | `on` (bool) | Turn Body 2 on or off in the room. Emits `SCENE`. Kept across `reset`. The page's server starts with it on; a backend made with no argument starts with it off. |
+| `set_air` | `air` (number, 0.3 to 2.0) | Body 2's target volume as a part of the rest volume: 1 is Boop, 2 a balloon, 0.3 a flat Boop. The body goes there in about 0.6 s. Emits `SCENE`. Kept across `reset`. Error `range` outside the limits. |
+
 ## 8. Additions for the charged throw (additive, version 1)
 
 A prop tool (ball 3, crate 4, bowling ball 5, §2.9) can throw harder. The
