@@ -18,6 +18,10 @@
  */
 
 import { UI } from "./range_look/ui_css.js";
+import { fmtDistance } from "./range_far.js";
+
+/** The Far Field's bands on the strip (docs/RANGE.md "The Far Field"). */
+const FAR_COL = Object.freeze({ pond: "#3d9be9", meadow: "#22b3a6", ice: "#d6f1ff", hills: "#ff7fb0", catcher: "#e2433a" });
 
 /** The map's marks in CSS px. */
 const MAP = Object.freeze({ padX: 14, groundUp: 8, topDown: 5, dot: 4, font: '700 9px ui-rounded,"Segoe UI",system-ui,sans-serif' });
@@ -77,7 +81,23 @@ export class FlightTopBar {
     this.distPill.hidden = true;
     this.distNow = el("b", "", "0 m");
     this.distBest = el("span", "", "Best 0 m");
-    this.distPill.append(this.distNow, this.distBest);
+    this.distHigh = el("span", "rg-dist-high", ""); // his height, only when he is high
+    this.distHigh.hidden = true;
+    this.distPill.append(this.distNow, this.distHigh, this.distBest);
+
+    // 2b. The Far Field's two body moves: a calm chip for each key, lit while the key is down
+    this.moves = el("div", "rg-moves");
+    this.moves.id = "range-far-moves";
+    this.moves.hidden = true;
+    const chip = (key, word) => {
+      const c = el("span", "rg-move");
+      c.append(el("kbd", "", key), document.createTextNode(` ${word}`));
+      this.moves.appendChild(c);
+      return c;
+    };
+    this.moveSpread = chip("Space", "Spread");
+    this.moveTense = chip("S", "Tense");
+    this.far = null; // the Far Field's layout (range_far.js makeFarLayout), or null
 
     // 3. Compact Free Loadout strip (shown ONLY at the launcher on free courses, hidden in flight)
     this.loadout = el("div", "rg-loadout");
@@ -177,9 +197,10 @@ export class FlightTopBar {
     this.loadout.hidden = !(freeKit && phase === "room");
     if (isField) {
       const t = fieldBar({ phase, runMax: this.runMax, lastDistM, bestM, hurt });
-      this.distNow.textContent = `${Math.round(t.d)} m`;
-      this.distBest.textContent = `Best ${Math.round(t.b)} m`;
+      this.distNow.textContent = fmtDistance(t.d);
+      this.distBest.textContent = `Best ${fmtDistance(t.b)}`;
     }
+    this.moves.hidden = !(isField && this.far && phase === "flight");
     if (!this.loadout.hidden && kit) {
       const tiers = kit.tiers || {};
       const powNow = launcher === "sling" ? Number(kit.sling_level ?? tiers.sling ?? 0) : Number(tiers.cannon ?? 0);
@@ -191,7 +212,18 @@ export class FlightTopBar {
   }
 
   /** Record Boop position and redraw the quiet top-bar side map / ahead scanner. */
-  drawFrame({ courseRow, rigX, rigY, com, phase, broken, met, bestM, lastDistM, hurt }) {
+  /** The Far Field's layout (null: no Far Field), for the strip and the chips. */
+  setFar(layout) {
+    this.far = layout || null;
+  }
+
+  /** The body moves that the player holds now: the chips light. */
+  setMoves(spread, tense) {
+    this.moveSpread.classList.toggle("on", Boolean(spread));
+    this.moveTense.classList.toggle("on", Boolean(tense));
+  }
+
+  drawFrame({ courseRow, rigX, rigY, com, phase, broken, met, bestM, lastDistM, hurt, zoom = 1, caught = null }) {
     const stage = courseRow?.course_map ? null : this.stageRow;
     if (stage) courseRow = stage;
     if (!courseRow || this.mapWrap.hidden) return;
@@ -200,9 +232,13 @@ export class FlightTopBar {
     if (courseRow.endless) {
       if (phase === "flight") this.runMax = Math.max(Number(this.runMax) || 0, rx);
       const t = fieldBar({ phase, runMax: this.runMax, lastDistM, bestM, hurt });
-      this.distNow.textContent = `${Math.round(t.d)} m`;
-      this.distBest.textContent = `Best ${Math.round(t.b)} m`;
-      this._drawFieldScanner(courseRow, rx, ry, phase, t.b);
+      this.distNow.textContent = fmtDistance(t.d);
+      this.distBest.textContent = `Best ${fmtDistance(t.b)}`;
+      // His height shows only when the ground is out of the picture
+      const high = phase === "flight" && this.far && ry > 40;
+      if (this.distHigh.hidden === high) this.distHigh.hidden = !high;
+      if (high) this.distHigh.textContent = `${fmtDistance(ry)} up`;
+      this._drawFieldScanner(courseRow, rx, ry, phase, t.b, Math.max(1, Number(zoom) || 1), caught);
       return;
     }
     if (phase === "flight") {
@@ -370,12 +406,15 @@ export class FlightTopBar {
     this._dot(g, mx(bx), my(by));
   }
 
-  _drawFieldScanner(row, bx, by, phase, bestM = 0) {
+  _drawFieldScanner(row, bx, by, phase, bestM = 0, zoom = 1, caught = null) {
     const g = this.ctx;
     const [W, H] = this._fit();
-    const spanX = 180;
-    const xLeft = Math.max(-10, bx - 22);
-    const maxY = 28;
+    // The Far Field: the strip looks farther as the view grows with his speed
+    const far = this.far;
+    const k = far ? zoom : 1;
+    const spanX = 180 * k;
+    const xLeft = Math.max(-10, bx - 22 * k);
+    const maxY = 28 * k;
     const gy = H - MAP.groundUp;
     const mx = (x) => MAP.padX + ((x - xLeft) / spanX) * (W - 2 * MAP.padX);
     const my = (y) => gy - (Math.max(0, Math.min(maxY, y)) / maxY) * (gy - MAP.topDown);
@@ -385,9 +424,65 @@ export class FlightTopBar {
     const secLen = Number(row.field_section_m || 120);
     const tpls = row.field_templates || [];
     const marks = [];
+    const secMax = far && Number(row.field_sections) > 0 ? Number(row.field_sections) - 1 : Infinity; // the yard
+    if (far) {
+      // The ground's bands, the chimneys and the catchers that come
+      for (const bd of far.bandsBetween(xLeft, xLeft + spanX)) {
+        const col = FAR_COL[bd.kind];
+        if (!col) continue;
+        const x0 = Math.max(MAP.padX - 8, mx(Math.max(bd.x0, xLeft)));
+        const x1 = Math.min(W - 4, mx(Math.min(bd.x1, xLeft + spanX)));
+        if (x1 <= x0) continue;
+        g.fillStyle = col;
+        if (bd.kind === "hills") {
+          // The jelly: a row of soft humps
+          g.globalAlpha = 0.8;
+          g.beginPath();
+          g.moveTo(x0, gy);
+          const n = Math.max(1, Math.round((x1 - x0) / 9));
+          for (let i = 0; i < n; i++) {
+            const a = x0 + ((x1 - x0) * i) / n;
+            const b = x0 + ((x1 - x0) * (i + 1)) / n;
+            g.quadraticCurveTo(0.5 * (a + b), gy - 9, b, gy);
+          }
+          g.closePath();
+          g.fill();
+          g.globalAlpha = 1;
+        } else g.fillRect(x0, gy - (bd.kind === "pond" ? 1 : 3), x1 - x0, bd.kind === "pond" ? 4 : 3.5);
+      }
+      for (const ch of far.chimneysBetween(xLeft, xLeft + spanX)) this._fan(g, mx(ch.x0), mx(ch.x1), my(ch.top), gy);
+      for (const c of far.catchersBetween(xLeft, xLeft + spanX)) {
+        const used = Boolean(caught && caught.has(`${c.lap}:${c.idx}`));
+        const x = mx(c.x);
+        const y0 = my(c.y + c.r);
+        const y1 = Math.max(y0 + 5, my(Math.max(0, c.y - c.r)));
+        g.strokeStyle = used ? alpha(UI.chalk, 0.3) : FAR_COL.catcher;
+        g.lineWidth = 2.5;
+        g.beginPath();
+        g.moveTo(x, y0);
+        g.lineTo(x, y1);
+        g.stroke();
+        g.fillStyle = used ? alpha(UI.chalk, 0.3) : UI.gold;
+        g.beginPath();
+        g.arc(x, y0 - 2.5, 2.5, 0, Math.PI * 2);
+        g.fill();
+      }
+      for (const lm of far.landmarksBetween(xLeft, xLeft + spanX)) {
+        // A landmark: a gold diamond on the ground
+        const x = mx(lm.d);
+        g.fillStyle = UI.gold;
+        g.beginPath();
+        g.moveTo(x, gy - 9);
+        g.lineTo(x + 4, gy - 5);
+        g.lineTo(x, gy - 1);
+        g.lineTo(x - 4, gy - 5);
+        g.closePath();
+        g.fill();
+      }
+    }
     if (tpls.length > 0) {
       const s0 = Math.max(0, Math.floor((xLeft - startX) / secLen));
-      const s1 = Math.ceil((xLeft + spanX - startX) / secLen);
+      const s1 = Math.min(secMax, Math.ceil((xLeft + spanX - startX) / secLen));
       for (let sec = s0; sec <= s1; sec++) {
         const baseX = startX + sec * secLen;
         const tpl = tpls[sec % tpls.length];
@@ -408,7 +503,9 @@ export class FlightTopBar {
         }
       }
     }
-    this._ground(g, mx, W, gy, xLeft, xLeft + spanX, 50, true);
+    // The marks under the strip: each 50 m, and wider as the strip looks farther
+    const tick = [50, 100, 250, 500, 1000, 2500, 5000].find((v) => spanX / v <= 5) || 10000;
+    this._ground(g, mx, W, gy, xLeft, xLeft + spanX, far ? tick : 50, !far);
     for (const [col, x, w, ramp] of marks) {
       g.fillStyle = col;
       if (ramp) {

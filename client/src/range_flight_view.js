@@ -624,8 +624,11 @@ export class RangeFlightView {
       const secLen = Number(lv.field_section_m || 120);
       const relX = camX - this.rigX;
       const secC = Math.max(0, Math.floor((relX - startX) / secLen));
+      // The Far Field: the launch yard has ``field_sections`` sections, then its own ground comes
+      const yard = Number(lv.field_sections) > 0 ? Number(lv.field_sections) : Infinity;
       for (let i = 0; i < FIELD_POOL; i++) {
-        const want = secC + (i - 2);
+        const sec = secC + (i - 2);
+        const want = sec < yard ? sec : -1;
         if (this._fieldPoolSec[i] !== want) {
           this._fieldPoolSec[i] = want;
           this._populateFieldSlot(this._fieldPool[i], want);
@@ -642,7 +645,9 @@ export class RangeFlightView {
     // 3. Distance boards along the lane (for Viaduct and Open Field)
     const step = Number(lv?.board_every_m || 0);
     if (step > 0) {
-      const maxX = lv.endless ? 1e9 : Number(lv.size?.[0] || 165);
+      // The Far Field has landmarks, not boards: the boards stand in the launch yard only
+      const yardM = Number(lv.field_sections) > 0 ? Number(lv.field_start_x_m || 40) + Number(lv.field_sections) * Number(lv.field_section_m || 120) : 1e9;
+      const maxX = lv.endless ? yardM : Number(lv.size?.[0] || 165);
       const relCam = camX - this.rigX;
       const halfSpan = Math.max(60, 0.6 * (this.view.frame?.w || 10));
       const k0 = Math.max(1, Math.floor((relCam - halfSpan) / step));

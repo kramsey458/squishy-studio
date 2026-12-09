@@ -20,6 +20,7 @@ const svg = (box, body, cls = "") => `<svg xmlns="http://www.w3.org/2000/svg" vi
 const GLYPHS = Object.freeze({
   back: '<path d="M14.5 5.5L8 12l6.5 6.5"/>',
   next: '<path d="M9.5 5.5L16 12l-6.5 6.5"/>',
+  far: '<path d="M5.5 5.5L12 12l-6.5 6.5"/><path d="M12.5 5.5L19 12l-6.5 6.5"/>',
   replay: '<path d="M5 12a7 7 0 1 0 7-7 7.6 7.6 0 0 0-5.2 2.1L5 8.9"/><path d="M5 5v3.9h3.9"/><path d="M10.6 9.6v4.8l3.9-2.4z"/>',
   stages: '<path d="M6 21V4"/><path d="M6 5h12l-3 3.6 3 3.6H6"/>',
   shop: '<path d="M3.5 12.2V5.2a1.7 1.7 0 0 1 1.7-1.7h7l8.3 8.3a1.5 1.5 0 0 1 0 2.1l-6.4 6.4a1.5 1.5 0 0 1-2.1 0z"/><circle cx="8.2" cy="8.2" r="1.5"/>',
@@ -253,6 +254,24 @@ function toyArt(key, n) {
   return places.map(([x, y, w]) => `<svg x="${x}" y="${y}" width="${w}" height="${(w * 38) / 52}" viewBox="0 0 52 38">${inner}</svg>`).join("");
 }
 
+/** The launch rail (the Far Field): a ramp on posts, longer and steeper with each tier, with its sled. */
+function railArt(tier) {
+  if (tier <= 0) return noneArt();
+  const col = ["#22b3a6", "#22b3a6", "#f2b01e", C.comet][Math.min(3, tier)];
+  const top = [0, 52, 38, 22][Math.min(3, tier)]; // the height of the rail's far end in the picture
+  const y = (x) => 78 - ((x - 12) / 72) * (78 - top);
+  const posts = [36, 60, 84].map((x) => stroke(`M${x} ${y(x) + 3}V84`, INK, 3.4)).join("");
+  const sled = `<circle cx="50" cy="${y(50) - 7}" r="7" fill="${C.skin}" stroke="${INK}" stroke-width="3"/>`;
+  return (
+    stroke("M8 84h80", INK, 3, ' stroke-opacity="0.35"') +
+    posts +
+    rod(`M12 78L84 ${top}`, col, 5) +
+    sled +
+    (tier >= 3 ? star(80, top - 10, 6) : "") +
+    stroke(`M30 ${y(30) - 12}l-10 4M34 ${y(34) - 20}l-12 5`, INK, 2.4, ' stroke-opacity="0.45"')
+  );
+}
+
 const ART = Object.freeze({
   sling: (lv) => slingArt(Math.min(lv, 2), lv >= 3), // tier 3: the Long Band
   sling_long: (lv) => slingArt(2, lv >= 1),
@@ -261,6 +280,7 @@ const ART = Object.freeze({
   chestpad: vestArt,
   kneepads: kneeArt,
   glide: glideArt,
+  rail: railArt,
   // The toys (the Toys shelf): the level is the count to draw
   fan: (n) => toyArt("fan", n),
   pad: (n) => toyArt("pad", n),

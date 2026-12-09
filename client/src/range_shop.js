@@ -41,7 +41,7 @@ export const SHOP = Object.freeze({
   classes: Object.freeze([
     Object.freeze({ key: "launchers", title: "Launchers", kinds: Object.freeze(["launcher"]), order: Object.freeze(["sling", "cannon"]) }),
     Object.freeze({ key: "body", title: "Body gear", kinds: Object.freeze(["gear"]), order: Object.freeze(["helmet", "chestpad", "kneepads"]) }),
-    Object.freeze({ key: "flight", title: "Flight gear", kinds: Object.freeze(["flight"]), order: Object.freeze(["glide"]), empty: "Nothing here yet." }),
+    Object.freeze({ key: "flight", title: "Flight gear", kinds: Object.freeze(["flight"]), order: Object.freeze(["glide", "rail"]), empty: "Nothing here yet." }),
     Object.freeze({ key: "toys", title: "Toys", kinds: Object.freeze(["toy"]), order: Object.freeze(["fan", "pad", "mattress", "spring", "balloons", "rocket"]) }),
   ]),
   // The words (plain). {name} a tier's name, {stage} a stage's number, {price} a price
@@ -57,8 +57,8 @@ export const SHOP = Object.freeze({
     free: "Free",
     locked: "Locked",
     freeLoadout: "Free loadout",
-    longCourses: "Open Field",
-    longCourseOnly: "For the Open Field: clear stage {stage} to open it.",
+    longCourses: "Far Field",
+    longCourseOnly: "For the Far Field: clear stage {stage} to open it.",
     freeAt: "Free when you clear stage {stage}.",
     after: "After {name}.",
     short: "{price} more",

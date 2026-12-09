@@ -55,6 +55,8 @@ import { createRangeLook } from "./range_look/index.js";
 import { partLocalTriangles } from "./range_look/hurt.js";
 import { RangeFlightView } from "./range_flight_view.js";
 import { RangeSlabsView } from "./range_slabs.js";
+import { RangeFarView } from "./range_far_view.js";
+import { stretchMatrix } from "./range_far.js";
 
 const DEPTH = 1.0; // m: the depth of the rig's pieces across the lane
 const GROUND_BACK = 120;
@@ -224,6 +226,7 @@ export class RangeView {
     this._buildFx();
     this.flight = new RangeFlightView(this);
     this.slabs = new RangeSlabsView(this);
+    this.farField = new RangeFarView(this); // the Far Field's bands, catchers, rail and landmarks
     // The look (client/src/range_look/): it dresses what this view builds and draws the world round it
     this.look = createRangeLook(this);
   }
@@ -1648,6 +1651,22 @@ export class RangeView {
     this.studio.bodyBrace = null;
   }
 
+  /** A group whose content is in the solver's frame: ``m`` puts it in the world (null: the two are one). */
+  _frameGroup(g, m) {
+    if (!g) return;
+    if (m) {
+      g.matrixAutoUpdate = false;
+      g.matrix.fromArray(m);
+    } else if (!g.matrixAutoUpdate) {
+      g.matrixAutoUpdate = true;
+      g.position.set(0, 0, 0);
+      g.quaternion.identity();
+      g.scale.set(1, 1, 1);
+      g.updateMatrix();
+    } else return;
+    g.matrixWorldNeedsUpdate = true;
+  }
+
   _applyBody(m) {
     this.bodyM = m;
     if (m) this._bodyMat.fromArray(m);
@@ -2147,6 +2166,10 @@ export class RangeView {
   update(dt, pos, com, wearGear, camX = 0, flightState = null) {
     if (!this.group.visible) return;
     this._com = com;
+    // The Far Field (docs/RANGE.md): ``com`` is his true place. His vertices are in the solver's
+    // frame, which stands (ox, oy) from the world: ``comB`` is his centre in that frame
+    const fb = flightState?.far || null;
+    const comB = fb && com ? [com[0] - fb.ox, com[1] - fb.oy, com[2] || 0] : com;
     if (camX !== this.frame.cx) this.frame.cx = camX;
     this._updateWorld();
     const floorY = this.rigY;
@@ -2221,7 +2244,24 @@ export class RangeView {
       if (wearGear) this._placeGear(); // in the body's own frame: the gear group carries the seat's transform
     }
     // The seat's render transform this frame (the seat and the release's hand-off)
-    this._seatBeats(body, dt, com);
+    this._seatBeats(body, dt, comB);
+    let frameM = null; // the solver's frame in the world: the origin's move alone
+    if (fb && body) {
+      frameM = stretchMatrix(fb.ox, fb.oy, comB, 1, 0, 1);
+      if (this.bodyM) {
+        // The seat's own transform (the release's hand-off), then the origin
+        const m = this.bodyM.slice();
+        m[12] += fb.ox;
+        m[13] += fb.oy;
+        this._applyBody(m);
+      } else {
+        // His exact body at his true place, with the stretch of his speed along his path
+        this._applyBody(stretchMatrix(fb.ox, fb.oy, comB, fb.dx, fb.dy, fb.s, fb.g, fb.lift));
+      }
+    }
+    this._frameGroup(this.slabs?.group, frameM);
+    // The marks on his skin go with the skin. A lost limb lies in the solver's frame with no stretch
+    this._frameGroup(this.look?.hurt?.group, frameM ? this.bodyM || frameM : null);
     const cw = this._centW;
     for (let i = 0; i < 7; i++) {
       const q = [this._cent[3 * i], this._cent[3 * i + 1], this._cent[3 * i + 2]];
@@ -2266,7 +2306,7 @@ export class RangeView {
     );
     this.slabs?.syncSlabs(flightState?.slabs || null);
     if (this.look) {
-      this.look.update(dt, com, pos, flightState?.detachedLimbs || null);
+      this.look.update(dt, com, pos, flightState?.detachedLimbs || null, comB);
     } else {
       this._syncFallbackLimbs(flightState?.detachedLimbs || null);
     }

@@ -111,7 +111,7 @@ test("the new medals of a run come from its pay lines", () => {
 test("each medal has a picture in its metal", () => {
   const seen = new Set();
   for (const medal of MEDALS) {
-    for (const key of ["distance", "force", "air", "landing"]) {
+    for (const key of ["distance", "far", "force", "air", "landing"]) {
       const art = medalArt(medal, key);
       assert.ok(art.startsWith("<svg") && art.endsWith("</svg>"), `${medal} ${key}`);
       assert.ok(!art.includes("undefined") && !art.includes("NaN"), `${medal} ${key}`);
@@ -119,7 +119,7 @@ test("each medal has a picture in its metal", () => {
       seen.add(art);
     }
   }
-  assert.equal(seen.size, 16, "each medal of each track has its own picture");
+  assert.equal(seen.size, 20, "each medal of each track has its own picture");
 });
 
 test("the side log names a medal, and the bar has a medal mark of its own", () => {

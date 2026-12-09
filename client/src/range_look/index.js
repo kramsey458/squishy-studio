@@ -248,7 +248,7 @@ export class RangeLook {
   }
 
   /** Each frame while the Range shows (range_view.js update). */
-  update(dt, com, pos = null, detachedLimbs = null) {
+  update(dt, com, pos = null, detachedLimbs = null, comBody = null) {
     if (!this.on) return;
     const d = Math.min(0.1, Math.max(0, Number(dt) || 0));
     this.time += d;
@@ -280,7 +280,15 @@ export class RangeLook {
     const drawn = com ? this._drawnCentre(com) : null;
     this._boopAt = drawn;
     this.shade.update(drawn ? drawn[0] : NaN, drawn ? drawn[2] : NaN, this.rigs.tops, this.view.rigY);
-    this.hurt.update(d, pos, com, detachedLimbs);
+    // The Far Field: ``pos`` is in the solver's frame, and ``comBody`` is his centre in that frame
+    // (the view puts the marks' group at the frame's origin). A move of the origin is no motion
+    const cb = comBody || com;
+    const off = com && cb ? com[0] - cb[0] + 7919 * (com[1] - cb[1]) : 0;
+    if (off !== this._frameOff) {
+      this._frameOff = off;
+      this.hurt._com = null;
+    }
+    this.hurt.update(d, pos, cb, detachedLimbs);
     if (this.closeCam && com) {
       const c = this.closeCam;
       c.aspect = this.studio.camera.aspect;

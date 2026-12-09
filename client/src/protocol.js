@@ -89,7 +89,13 @@ export const EVENT_TYPE = Object.freeze({
 export const EXT_ID = Object.freeze({
   DETACHED_LIMBS: 0x0101,
   RANGE_SLABS: 0x0102,
+  RANGE_FAR: 0x0103,
 });
+
+/** The Far Field's ground bands by their wire id (server/range_far.py BAND_IDS). */
+export const FAR_BANDS = Object.freeze(["yard", "turf", "pond", "meadow", "ice", "hills"]);
+/** The Far Field's flags (server/range_far.py FLAG_*). */
+export const FAR_FLAG = Object.freeze({ TOUCH: 1, WATER: 2, IN_HILL: 4, UPDRAFT: 8, SKID: 16 });
 
 export const SLAB_MAT = Object.freeze(["cardboard", "glass", "wood", "brick"]);
 
@@ -604,11 +610,14 @@ function decodeSnapshot(view, flags, opts) {
   const extensions = skipExtensions(view, off);
   let detached_limbs = null;
   let slabs = null;
+  let far = null;
   for (let i = 0; i < extensions.length; i++) {
     if (extensions[i].id === EXT_ID.DETACHED_LIMBS) {
       detached_limbs = decodeDetachedLimbsExt(extensions[i].payload);
     } else if (extensions[i].id === EXT_ID.RANGE_SLABS) {
       slabs = decodeRangeSlabsExt(extensions[i].payload);
+    } else if (extensions[i].id === EXT_ID.RANGE_FAR) {
+      far = decodeRangeFarExt(extensions[i].payload);
     }
   }
   return {
@@ -634,6 +643,7 @@ function decodeSnapshot(view, flags, opts) {
     extensions,
     detached_limbs,
     slabs,
+    far,
   };
 }
 
@@ -680,6 +690,39 @@ export function decodeDetachedLimbsExt(payload) {
     out.push({ body, part, n_surf, seam_end, seam_axis, seam_radius, pos });
   }
   return out;
+}
+
+/**
+ * Decode an EXT_ID.RANGE_FAR (0x0103) extension payload: the Far Field's state of this snapshot
+ * (server/range_far.py FarField.pack, docs/PROTOCOL.md). ``x0`` and ``y0`` are the moving origin:
+ * each place of this snapshot is in the solver's frame, and the true place is the place plus
+ * (x0, y0). They are float64 on the wire, so the true place is exact at any distance.
+ * @param {Uint8Array} payload
+ * @returns {null | {x0: number, y0: number, tense: number, stretch: number, catch: number, rho: number,
+ *   speed: number, rail: number, band: string, flags: number, catchLap: number, catchIdx: number,
+ *   e: number, gale: number, gust: number}}
+ */
+export function decodeRangeFarExt(payload) {
+  if (!payload || payload.byteLength < 52) return null;
+  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  const band = view.getUint8(40);
+  return {
+    x0: view.getFloat64(0, true),
+    y0: view.getFloat64(8, true),
+    tense: view.getFloat32(16, true),
+    stretch: view.getFloat32(20, true),
+    catch: view.getFloat32(24, true), // the share of the catch's pull that is done, or -1
+    rho: view.getFloat32(28, true),
+    speed: view.getFloat32(32, true),
+    rail: view.getFloat32(36, true), // the share of the rail that is behind him, or -1
+    band: FAR_BANDS[band] || "yard",
+    flags: view.getUint8(41),
+    catchLap: view.getUint8(42),
+    catchIdx: view.getUint8(43),
+    e: view.getFloat32(44, true),
+    gale: view.getInt8(48), // the highest cloud deck under him, or -1
+    gust: view.getUint8(49) / 255, // the strength of the wind over the field now (1 to 0)
+  };
 }
 
 /**

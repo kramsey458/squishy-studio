@@ -1,6 +1,7 @@
 /**
- * The Range's goals (docs/RANGE.md section 7, "The goals"), 2026-12-08: four tracks (distance, top
- * force, airtime, clean landing), four medals each. A medal pays money one time.
+ * The Range's goals (docs/RANGE.md section 7, "The goals"), 2026-12-08: five tracks (distance, the
+ * Far Field's distance, top force, airtime, clean landing), four medals each. A medal pays money
+ * one time.
  *
  * The tracks, the values to reach and the pay are the server's (server/range_goals.py GOALS, one
  * home; SCENE.range.wallet.goals). This file draws them:
@@ -9,7 +10,7 @@
  * - the goals page: one row for each track with its four medals. A medal that he has is in its
  *   colour with a tick. The next one has its bar and what is missing. Each later one is a dark
  *   outline (the shop's shelves use the same three states);
- * - a strip of four medals for the Stages list: the top medal of each track. A press opens the page.
+ * - a strip of medals for the Stages list: the top medal of each track. A press opens the page.
  *
  * goalsModel is plain logic (node tests: tests/e2e/test_range_logic.mjs); createGoals draws it.
  */
@@ -29,7 +30,7 @@ export const GOALS_UI = Object.freeze({
     platinum: Object.freeze(["#8fd6d2", "#dff7f5", "#3f8f8b"]),
   }),
   // The mark in the middle of a track's medal (a glyph of range_look/ui_icons.js)
-  marks: Object.freeze({ distance: "next", force: "power", air: "wing", landing: "check" }),
+  marks: Object.freeze({ distance: "next", far: "far", force: "power", air: "wing", landing: "check" }),
   words: Object.freeze({
     best: "Best",
     none: "Not yet",

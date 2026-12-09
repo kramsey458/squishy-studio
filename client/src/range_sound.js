@@ -155,6 +155,45 @@ export class RangeSound {
     }
   }
 
+  /**
+   * The Far Field's short sounds (docs/RANGE.md "The Far Field"): one for each thing that the player
+   * did or met. ``strength`` 0..1. The three touchdowns share one gate: a chain of skips is a
+   * rhythm, not a spray.
+   */
+  far(kind, strength = 0.5) {
+    const b = this._bus();
+    const touch = kind === "bounce" || kind === "skip" || kind === "slide";
+    if (!b || !this._gate(touch ? "far_touch" : `far_${kind}`, touch ? 0.16 : 0.3)) return;
+    const t = b.ctx.currentTime;
+    const k = 0.45 + 0.55 * Math.max(0, Math.min(1, Number(strength) || 0));
+    if (kind === "bounce") {
+      // A springy up-chirp: he is stiff, or the meadow is a trampoline
+      this._tone(b, t, 105, 190, 0.09, LEVEL * 0.42 * k, "triangle");
+      this._noiseHit(b, t, 500, 1.2, 0.03, LEVEL * 0.14 * k);
+    } else if (kind === "skip") {
+      // A flat stone on water: one short, wet tick
+      this._noiseHit(b, t, 1100, 2.6, 0.04, LEVEL * 0.3 * k);
+      this._tone(b, t, 420, 300, 0.05, LEVEL * 0.14 * k);
+    } else if (kind === "slide") {
+      this._noiseHit(b, t, 520, 0.7, 0.11, LEVEL * 0.2 * k);
+    } else if (kind === "swallow") {
+      // The pond takes him: a low plop
+      this._tone(b, t, 170, 58, 0.17, LEVEL * 0.5 * k);
+      this._noiseHit(b, t + 0.01, 460, 0.9, 0.1, LEVEL * 0.26 * k);
+    } else if (kind === "catch") {
+      // The band stretches: a low creak that rises
+      this._tone(b, t, 82, 150, 0.24, LEVEL * 0.3, "triangle");
+    } else if (kind === "fling") {
+      // The band lets go: one twang
+      this._tone(b, t, 230, 105, 0.15, LEVEL * 0.46, "triangle");
+      this._noiseHit(b, t, 1400, 2.0, 0.03, LEVEL * 0.16);
+    } else if (kind === "rail") {
+      // The rail takes him: a soft rise
+      this._tone(b, t, 66, 150, 0.5, LEVEL * 0.26);
+      this._noiseHit(b, t, 380, 0.7, 0.4, LEVEL * 0.16);
+    }
+  }
+
   /** A knock-out: the low, dull thud of his body, a short wet crunch and one crack inside. No tune. */
   ko() {
     const b = this._bus();
