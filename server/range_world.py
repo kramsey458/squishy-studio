@@ -2780,12 +2780,40 @@ class RangeWorld:
             tb._props.pop(pid, None)
         tb._discontinuity_next = True
 
+    def room_body(self, tb: Any) -> None:
+        """Back in the room: Boop as the room's own Reset Boop makes him, standing at rest at the
+        room's spawn. (The Range's fresh body is for the launcher's seat. With no seat in the room
+        it started 1.2 m out with vertex speeds of 10 m/s and crashed across the floor, dazed: the
+        play-through of 2026-12-09.) Props out on the range go."""
+        if not tb._bodies:
+            return
+        ox = -0.22 if len(tb._bodies) > 1 else 0.0
+        tb._bodies[0] = tb._make_body(0, ox, tb._bodies[0].preset)
+        if tb._grab is not None and tb._grab.body_id == 0:
+            tb._grab = None
+        for slot in [s for s, p in tb._pins.items() if p.body_id == 0]:
+            tb._pins.pop(slot, None)
+        tb._healthy_ring.clear()
+        tb._tet_stuck.pop(0, None)
+        tb._heal_clock = 0.0
+        self._reset_loads()
+        self._far_home()
+        gone = [pid for pid, ps in tb._props.items() if float(ps.pos[0]) > self.open_x and not ps.held]
+        for pid in gone:
+            tb._props.pop(pid, None)
+        tb._vattr_dirty = True
+        tb._scene_dirty = True
+        tb._discontinuity_next = True
+
     def apply(self, tb: Any, cmd: str, args: dict[str, Any]) -> CommandOutcome:
         ok, err, result, disc = self.command(tb, cmd, args)
         if not ok:
             return CommandOutcome(ok=False, error=err)
         if disc:
-            self.reset_body(tb)
+            if self.on:
+                self.reset_body(tb)
+            else:
+                self.room_body(tb)
         changed = self.scene_dirty
         if changed:
             tb._scene_dirty = True
