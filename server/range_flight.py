@@ -497,4 +497,46 @@ LONG_COURSES["greenhouse"] = {
     "tests": {"kit": {"helmet": 1, "kneepads": 1}, "band": ["sling", 15.0, ""]},
 }
 
-COURSE_ORDER: tuple[str, ...] = ("viaduct", "field", "greenhouse")
+# The Wall Kick: a training stage for the pop (server/range_acts.py). A divider and a low ceiling
+# hide a brass drum from each launch: a body that flies over the divider goes on to the foam wall
+# behind the drum. Foam is dead: a body that hits it drops at its foot, past the drum (a rebound
+# of 1.5 m/s). A curled Boop who lets go at the foam kicks back at 4 to 5 m/s and drops on the
+# drum. The stage lends its kit and pays nothing, so the economy stays as it is.
+# Measured (tests/server/range_acts_proof.py --part kick, the lent kit, the sling, pulls 0.6 to
+# 1.0, 26 to 32 degrees, 15 launches): the drum gets 504 N at most with no key and 3 N at most
+# with the key held. With a release from 5 ticks before the stop to the stop itself it gets 725
+# to 1862 N in 12 of the 14 launches that reach the foam, and a pull of 0.9 at 26 or 29 degrees
+# knocks him out there. The window of the release is from 9 ticks before the stop (range_acts.ARM_S)
+# to 2 ticks after it. A release 3 ticks after the stop, or later, gives no kick.
+WALLKICK_DIVIDER_X_M = 5.6
+WALLKICK_WALL_X_M = 9.8
+WALLKICK_CEILING_Y_M = 3.9
+WALLKICK_NEED_N = 700.0
+LONG_COURSES["wallkick"] = {
+    "key": "wallkick",
+    "name": "Wall Kick",
+    "goal_text": "Hold A to curl. Let go just before the foam: he kicks back onto the drum.",
+    "mode": "stage",
+    "size": [WALLKICK_WALL_X_M + 0.6, 5.0],
+    "launch": [0.0, 0.0],
+    "free_kit": True,
+    "no_pay": True,
+    "endless": False,
+    "course_map": False,
+    # It opens after stage 4 (a number that no other course has: each clear names one new course)
+    "opens_after": 4,
+    "default_launcher": "sling",
+    "default_kit": {"sling": 1, "helmet": 3, "kneepads": 3, "chestpad": 3},
+    "pieces": [
+        seg("plank", (WALLKICK_DIVIDER_X_M, 0.0), (WALLKICK_DIVIDER_X_M, 2.2), key="divider", mat="concrete", w=0.3),
+        seg("plank", (-2.0, WALLKICK_CEILING_Y_M), (WALLKICK_WALL_X_M + 0.6, WALLKICK_CEILING_Y_M), key="ceiling", mat="concrete", w=0.3),
+        seg("target", (WALLKICK_WALL_X_M - 4.0, 0.0), (WALLKICK_WALL_X_M - 2.5, 0.0), key="drum", need_n=WALLKICK_NEED_N, mat="brass"),
+        seg("foam", (WALLKICK_WALL_X_M, 0.0), (WALLKICK_WALL_X_M, WALLKICK_CEILING_Y_M), key="foam", soft=0.0, mat="foam"),
+        seg("plank", (WALLKICK_WALL_X_M + 0.6, 0.0), (WALLKICK_WALL_X_M + 0.6, WALLKICK_CEILING_Y_M), key="backstop", mat="concrete", w=0.4, side=-1),
+    ],
+    "objects": [],
+    "pay": {"rate": 0.0, "first": 0.0, "repeat": 0.0},
+    "tests": {"kit": {}, "band": ["sling", 29.0, ""]},
+}
+
+COURSE_ORDER: tuple[str, ...] = ("viaduct", "field", "greenhouse", "wallkick")

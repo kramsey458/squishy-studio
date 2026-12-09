@@ -682,8 +682,11 @@ class RangeProgress:
         if self.walls < rl.level_count():
             return rl.LEVELS[self.walls]
         for key in rf.COURSE_ORDER:
-            if not rf.LONG_COURSES[key].get("endless") and self.cleared.get(key, 0) <= 0 and self.course_open(key):
-                return rf.LONG_COURSES[key]
+            row = rf.LONG_COURSES[key]
+            if row.get("no_pay"):
+                continue  # a training stage is no goal of the track (it pays nothing)
+            if not row.get("endless") and self.cleared.get(key, 0) <= 0 and self.course_open(key):
+                return row
         return None
 
     def next_buys(self, money: float, n: int = 2) -> list[dict[str, Any]]:

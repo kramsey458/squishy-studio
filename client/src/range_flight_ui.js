@@ -97,6 +97,8 @@ export class FlightTopBar {
     };
     this.moveSpread = chip("Space", "Spread");
     this.moveTense = chip("S", "Tense");
+    this.moveCurl = chip("A", "Curl"); // a stage's acts (server/range_acts.py): not on the Far Field
+    this.moveBrace = chip("S", "Brace");
     this.far = null; // the Far Field's layout (range_far.js makeFarLayout), or null
 
     // 3. Compact Free Loadout strip (shown ONLY at the launcher on free courses, hidden in flight)
@@ -200,7 +202,12 @@ export class FlightTopBar {
       this.distNow.textContent = fmtDistance(t.d);
       this.distBest.textContent = `Best ${fmtDistance(t.b)}`;
     }
-    this.moves.hidden = !(isField && this.far && phase === "flight");
+    // The Far Field shows its two moves in flight. A stage shows its three poses at the launcher and in flight.
+    const farMoves = Boolean(isField && this.far);
+    this.moves.hidden = farMoves ? phase !== "flight" : !(phase === "flight" || phase === "room");
+    this.moveCurl.hidden = farMoves;
+    this.moveBrace.hidden = farMoves;
+    this.moveTense.hidden = !farMoves;
     if (!this.loadout.hidden && kit) {
       const tiers = kit.tiers || {};
       const powNow = launcher === "sling" ? Number(kit.sling_level ?? tiers.sling ?? 0) : Number(tiers.cannon ?? 0);
@@ -221,6 +228,13 @@ export class FlightTopBar {
   setMoves(spread, tense) {
     this.moveSpread.classList.toggle("on", Boolean(spread));
     this.moveTense.classList.toggle("on", Boolean(tense));
+  }
+
+  /** The poses that the player holds now on a stage: one chip lights (the spread wins, then the brace). */
+  setActs(spread, curl, brace) {
+    this.moveSpread.classList.toggle("on", Boolean(spread));
+    this.moveBrace.classList.toggle("on", Boolean(brace) && !spread);
+    this.moveCurl.classList.toggle("on", Boolean(curl) && !brace && !spread);
   }
 
   drawFrame({ courseRow, rigX, rigY, com, phase, broken, met, bestM, lastDistM, hurt, zoom = 1, caught = null }) {

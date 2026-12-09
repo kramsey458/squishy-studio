@@ -1001,3 +1001,95 @@ The solver keeps `f32` positions, so the body stays near its origin: past
 1,100 m it moves back by a multiple of 512 m, and a `f64` origin keeps what
 was taken (`docs/PROTOCOL.md` §10.9). The move changes no bit of his shape
 and no velocity. The physics is the same at 100 m and at 100 km.
+
+## 12. Boop acts (2026-12-09)
+
+The player plays the body in the air and at the hit. The design values and
+their measures are in `server/range_acts.py`. The record of each decision is
+in `docs/worklog/boop-acts.md`.
+
+### The three poses
+
+One pose at a time, one key for each, held. With no key he is the body of
+before: a tuck in the air.
+
+- **Curl** (hold A): a small soft ball (0.27 m against 0.42 m). His body is
+  softer (0.7 times). A folded limb passes its hit to the part behind it: an
+  arm to his torso, a leg to his pelvis. So a ball has no weak limb.
+- **Brace** (hold S): rigid and straight. His body is stiffer (1.8 times)
+  and holds its shape as one piece. A reflex of his own body turns his head
+  to the front in about 0.3 s. His head takes the hit.
+- **Spread** (hold Space): the sail of before. It is the brake.
+
+Spread wins over Brace, and Brace wins over Curl. A key that is down in the
+pull holds through the launch. The chips "Space Spread", "A Curl" and
+"S Brace" at the top bar show at the launcher and in flight, and the chip of
+the pose lights. The Far Field keeps its own two moves and its own chips.
+A braced Boop shows the stiff red look of the Far Field's TENSE.
+
+### The pop (squash to launch)
+
+The release of Curl or Brace arms the pop. He holds his pose for at most
+0.15 s more. The pop starts at the end of the stop of his body on a surface:
+the first tick in which the push of the surface is less than half of the
+largest push of that hit. Then, for 0.10 s, each part of him snaps back to
+its place in his own shape and his body is 2.4 times as stiff.
+
+The energy of the pop has two sources, and both are real squash:
+
+1. While the player holds a pose, a squash puts work into the hold of his shape. The
+   hold keeps 85 % of it in a store. While the key is down, the hold gives
+   nothing back: he soaks the hit. In the pop the hold gives the store back.
+2. In the pop his muscles load the spring again: the spring energy of the
+   way of each part back to its place, at the deepest point, 250 J at most.
+
+A release with no hit in 0.15 s gives no pop. A release 3 ticks or more
+after the stop gives no pop: he is off the surface then. No timer on the
+contact adds speed, and no rule adds a number to his speed. The same keys at
+the same ticks give the same result.
+
+### The same launch at one wall
+
+Stage 4's wall, the sling, a full pull at 28 degrees, Gummy, the best gear
+(helmet 3, kneepads 3, chestpad 3). The wall holds, so the tool reads the whole hit
+(`tests/server/range_acts_proof.py --part wall`). The share is the part of
+the head's limit that the hit used.
+
+| Pose | Speed in | Push on the wall | Speed back | Head's share | Boop |
+|---|---|---|---|---|---|
+| No key | 18.7 m/s | 3733 N | 3.0 m/s | 0.39 | whole |
+| Spread | 16.0 m/s | 3273 N | 3.0 m/s | 0.55 | whole |
+| Curl | 18.8 m/s | 3658 N | 2.4 m/s | 0.40 | whole |
+| Curl, release at the wall | 18.8 m/s | 4054 N | 4.7 m/s | 0.44 | whole |
+| Brace | 18.8 m/s | 3900 N | 3.8 m/s | 1.19 | knock-out (head) |
+| Brace, release at the wall | 18.8 m/s | 4338 N | 6.3 m/s | 1.67 | knock-out (head) |
+
+The pose decides who is hurt. It does not decide the push on the wall: a soft
+body stops as a splat in about 20 ms, and its whole momentum arrives in each
+pose. The pop adds 11 % to the push and doubles the speed back.
+
+### The Wall Kick
+
+A training stage (`wallkick`, a course row with `no_pay`). It opens with
+stage 4, lends its kit and pays nothing, so the economy stays as it is. A
+divider and a low ceiling hide a brass drum. Behind the drum is a foam wall.
+Foam is dead: a body that hits it drops at its foot. The goal text is "Hold
+A to curl. Let go just before the foam: he kicks back onto the drum."
+
+Measured on 15 launches (pulls 0.6 to 1.0, 26 to 32 degrees,
+`tests/server/range_acts_proof.py --part kick`): the drum gets 504 N at most
+with no key and 3 N at most with the key held. It needs 700 N. With a
+release from 5 ticks before the stop to the stop itself it gets 725 to
+1862 N in 12 of the 14 launches that reach the foam. A pull of 0.9 at 26 or
+29 degrees knocks him out at the foam. The window of the release is from
+9 ticks before the stop to 2 ticks after it (0.18 s).
+
+### The play room
+
+The acts work in the room too, with no money. While the Hand holds Boop, A
+curls him and S braces him. The key holds the act after the throw, and its
+release arms the pop. With no Boop in the Hand these keys keep their own
+jobs (A: the soften ray, S: the settings). A held key keeps the pose through
+the stun of a hit. Measured, a drop on the floor at 5 m/s: 1.9 m/s back up
+with no key, 1.5 m/s with Curl held, 7.4 m/s with Curl released near the
+floor. The pop is a kick: it can send him higher than he fell from.
