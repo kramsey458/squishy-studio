@@ -5,9 +5,11 @@
 // one with the NumPy path and with the core (server/soft_core.py), in turns, --repeat times. For each
 // flight it writes the tick times and the sums of all positions (Boop and each torn limb): the same
 // sums mean the same bits. The numbers are from the machine that runs it, not from the owner's PC.
+// --tree takes one tree or several (a,b: two builds of the core in turns), --modes the paths (off,on).
 //
 //   python tests/tools_mac/jobs/core_bench/make_tree.py . SCRATCH/cbtrees/core
 //   node tests/tools_mac/jobs/core_bench/core_bench.cjs --root cbtrees --tree core --cases s5ko,s3ko,s1sling --out out/bench.json
+//   node tests/tools_mac/jobs/core_bench/core_bench.cjs --root cbtrees --tree old,new --modes on --repeat 4
 "use strict";
 
 const { chromium } = require("playwright");
@@ -21,6 +23,9 @@ function arg(name, dflt) {
 }
 const ROOT = path.resolve(arg("--root", "."));
 const TREE = arg("--tree", "core");
+const MODES = arg("--modes", "off,on").split(",").map((m) => m === "on");
+// Each turn: every tree with every mode. The order turns round in each repeat.
+const PAIRS = TREE.split(",").flatMap((t) => MODES.map((core) => [t, core]));
 const CASES = arg("--cases", "s5ko,s3ko,s1sling").split(",");
 const REPEAT = Number(arg("--repeat", "2"));
 const OUT = arg("--out", "out/bench.json");
@@ -64,24 +69,25 @@ function serve() {
     await page.waitForFunction(() => window.__ready === true, null, { timeout: 300000, polling: 200 });
     rep.user_agent = await page.evaluate(() => navigator.userAgent);
     for (let r = 0; r < REPEAT; r++) {
-      const order = r % 2 === 0 ? [false, true] : [true, false];
+      const order = r % 2 === 0 ? PAIRS : [...PAIRS].reverse();
       for (const c of CASES) {
-        for (const core of order) {
+        for (const [tree, core] of order) {
           const t0 = Date.now();
           const out = await page.evaluate((m) => window.runBench(m), {
-            tree: TREE, script: "bench_py.py",
+            tree, script: "bench_py.py",
             args: { cases: [c], prof: false, max_s: 30.0, wrap: true, ticks: false, core },
           });
           if (!out.ok) {
-            rep.errors.push(`${c} core=${core}: ${String(out.out).slice(-1500)}`);
-            console.log(c, core, "ERROR");
+            rep.errors.push(`${tree} ${c} core=${core}: ${String(out.out).slice(-1500)}`);
+            console.log(tree, c, core, "ERROR");
             continue;
           }
           const res = JSON.parse(out.out)[0];
           res.repeat = r;
           res.core_asked = core;
+          res.tree = tree;
           rep.runs.push(res);
-          console.log(JSON.stringify({ case: c, core: res.core, pos_sum: res.pos_sum, limb_sum: res.limb_sum, result: res.result,
+          console.log(JSON.stringify({ tree, case: c, core: res.core, pos_sum: res.pos_sum, limb_sum: res.limb_sum, result: res.result,
             launch20: res.launch20_mean, mean: res.mean, rt_worst_1s: res.rt_worst_1s, wall_s: (Date.now() - t0) / 1000 }));
           fs.mkdirSync(path.dirname(OUT), { recursive: true });
           fs.writeFileSync(OUT, JSON.stringify(rep, null, 1));

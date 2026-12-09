@@ -533,6 +533,13 @@ class RangeWorld:
     # Asset
     # ------------------------------------------------------------------
 
+    def _warm_hurt(self) -> None:
+        """Make the cache of the hurt physics (range_hurt.get_hurt_asset) at the choice of a stage.
+        Else the first part that fails in a session makes it in the middle of a launch (about 20 ms
+        of one tick in the page). It only reads the asset: no value of a run changes."""
+        if self._asset is not None:
+            rh.get_hurt_asset(self._asset)
+
     def bind_asset(self, asset: Any) -> None:
         if self._asset is asset:
             return
@@ -981,9 +988,23 @@ class RangeWorld:
         kick = (self.pieces.kick_total() + self._bouncer_kick) - self._kick_before
         t = self._t_sub
         has_kick = bool(np.any(kick))
+        n_p = len(rl.PARTS)
+        hurt = body.hurt
+        core = soft_core.CORE
+        sums = None
+        if core is not None:
+            # The compiled core: the check below, j and the sums of _note_hits in one pass, the
+            # same float64 sums in the same order (server/soft_core.py contact_sums).
+            alive = hurt.alive_mask if (hurt is not None and hurt.detached_parts) else None
+            sums = core.contact_sums(
+                vel, vb, self._vpart, self._vmass64, alive, body.pos, WHERE_MIN_MPS * self._part_mass, n_p, has_kick
+            )
+            same = sums is None
+        else:
+            same = (not has_kick) and np.array_equal(vel, vb)
         # Bit-exact fast path: when no vertex velocity changed and no pad kicked this substep,
         # j is identically zero; skip dv/bincount/_note_hits completely and only expire old ring entries.
-        if (not has_kick) and np.array_equal(vel, vb):
+        if same:
             if not ring:
                 return
             popped = False
@@ -993,12 +1014,10 @@ class RangeWorld:
                 popped = True
             if (not popped) or (not ring):
                 return
-            n_p = len(rl.PARTS)
             tot = np.zeros((n_p, 3))
             for _, jj in ring:
                 tot += jj
             tot_mag = np.sqrt(tot[:, 0] * tot[:, 0] + tot[:, 1] * tot[:, 1] + tot[:, 2] * tot[:, 2])
-            hurt = body.hurt
             mass_eff = hurt.alive_mass if (hurt is not None and hurt.detached_parts) else self._mass_kg
             took = tot_mag / max(1e-6, mass_eff)
             np.maximum(self._dv_tick, took, out=self._dv_tick)
@@ -1006,18 +1025,22 @@ class RangeWorld:
                 local_took = tot_mag / self._part_mass
                 np.maximum(self._local_dv_tick, local_took, out=self._local_dv_tick)
             return
-        m = self._vmass64
-        n_p = len(rl.PARTS)
-        dv = (vel - vb).astype(np.float64)
-        hurt = body.hurt
-        if hurt is not None and hurt.detached_parts:
-            dv[~hurt.alive_mask] = 0.0
-        j = np.empty((n_p, 3))
-        for k in range(3):
-            j[:, k] = np.bincount(self._vpart, weights=m * dv[:, k], minlength=n_p)
-        if has_kick:
-            j -= self._part_mass[:, None] * kick[None, :]
-        self._note_hits(body, dv, j, t)
+        if sums is not None:
+            j, den, num = sums
+            if has_kick:
+                j -= self._part_mass[:, None] * kick[None, :]
+            self._note_hits(body, None, j, t, den, num)
+        else:
+            m = self._vmass64
+            dv = (vel - vb).astype(np.float64)
+            if hurt is not None and hurt.detached_parts:
+                dv[~hurt.alive_mask] = 0.0
+            j = np.empty((n_p, 3))
+            for k in range(3):
+                j[:, k] = np.bincount(self._vpart, weights=m * dv[:, k], minlength=n_p)
+            if has_kick:
+                j -= self._part_mass[:, None] * kick[None, :]
+            self._note_hits(body, dv, j, t)
         ring.append((t, j))
         cutoff = t - CRUSH_WINDOW_S
         while ring and ring[0][0] <= cutoff:
@@ -1067,20 +1090,32 @@ class RangeWorld:
             held = np.minimum(held, s)
         self.part_tear = held if len(self._stretch_ring) >= TEAR_TICKS else np.ones(len(rl.PARTS))
 
-    def _note_hits(self, body: Any, dv: np.ndarray, j: np.ndarray, t: float) -> None:
+    def _note_hits(
+        self, body: Any, dv: np.ndarray | None, j: np.ndarray, t: float,
+        den: np.ndarray | None = None, num: np.ndarray | None = None,
+    ) -> None:
         """Where the contacts of this substep took speed from each part (RANGE_EV_WHERE). A measure
-        for the picture only: nothing reads it for a result."""
+        for the picture only: nothing reads it for a result. ``den`` and ``num``: the sums below,
+        made by the compiled core (``num`` is None when no part has a hit)."""
         m = self._vmass64
         n_p = len(rl.PARTS)
-        w = m * np.sqrt(np.einsum("ij,ij->i", dv, dv))
-        den = np.bincount(self._vpart, weights=w, minlength=n_p)
+        if den is None:
+            assert dv is not None
+            w = m * np.sqrt(np.einsum("ij,ij->i", dv, dv))
+            den = np.bincount(self._vpart, weights=w, minlength=n_p)
         hit = den > WHERE_MIN_MPS * self._part_mass
         if not np.any(hit):
             return
-        pos = body.pos.astype(np.float64)
-        for k in range(3):
-            num = np.bincount(self._vpart, weights=w * pos[:, k], minlength=n_p)
-            self._hit_at[hit, k] = num[hit] / den[hit]
+        if num is None:
+            if dv is None:  # the core found no hit (the same test as above)
+                return
+            pos = body.pos.astype(np.float64)
+            for k in range(3):
+                num_k = np.bincount(self._vpart, weights=w * pos[:, k], minlength=n_p)
+                self._hit_at[hit, k] = num_k[hit] / den[hit]
+        else:
+            for k in range(3):
+                self._hit_at[hit, k] = num[hit, k] / den[hit]
         jn = np.sqrt(np.einsum("ij,ij->i", j, j))
         self._hit_dir[hit] = j[hit] / np.maximum(1e-9, jn[hit])[:, None]
         self._hit_t[hit] = t
@@ -1481,6 +1516,17 @@ class RangeWorld:
         if self._steer_active and self._steer_dv is not None:
             vel += self._steer_dv * np.float32(dt * 300.0)
 
+    def air_terms(
+        self, body: Any, dt: float
+    ) -> tuple[np.ndarray | None, np.float32, np.ndarray | None, np.float32]:
+        """What apply_air adds, for the compiled core (server/soft_core.py ext_vel): the air's
+        acceleration of each vertex and its factor, then the steering and its factor (None: off)."""
+        if not self.on or body.body_id != 0:
+            return None, np.float32(0.0), None, np.float32(0.0)
+        air = self._acc_air if self._air_active else None
+        steer = self._steer_dv if self._steer_active else None
+        return air, np.float32(dt), steer, np.float32(dt * 300.0)
+
     def internal_begin(self, body: Any, vel: np.ndarray, grabbed: bool) -> np.ndarray | None:
         """Mean velocity before the solver's internal step, in free flight in the Range.
 
@@ -1730,6 +1776,22 @@ class RangeWorld:
         pst["t"] = pst.get("t", 0.0) + dt
         plane = pst["s0"] + pst["s"]
         idx = self._pushed[pst["launcher"]]
+        core = soft_core.CORE
+        if core is not None and pos.dtype == np.float32 and vel.dtype == np.float32:
+            # The compiled core: the lines below in one pass, the same float64 values and the same
+            # float32 sums (server/soft_core.py piston_push, row_dot).
+            hurt = body.hurt
+            w_com = hurt.w_com_alive if (hurt is not None and hurt.detached_parts) else self._w_com32
+            mass_eff = hurt.alive_mass if (hurt is not None and hurt.detached_parts) else self._mass_kg
+            vc = core.row_dot(core.ptr(w_com), vel) if w_com is not None else np.zeros(3)
+            v_com = float(vc[0]) * d[0] + float(vc[1]) * d[1]
+            room = (pst["v_end"] - v_com) * mass_eff
+            n = core.piston_push(pos, vel, self._v_before, idx, d, plane, pst["v"], self._vmass64, room)
+            if pst["s"] >= L - 1e-9 and w_com is not None:
+                vc = core.row_dot(core.ptr(w_com), vel)
+                if float(vc[0]) * d[0] + float(vc[1]) * d[1] >= FOLLOW_SHARE * pst["v_end"] or pst["t"] >= pst["t_max"]:
+                    pst["done"] = True
+            return n
         proj = pos[idx, 0].astype(np.float64) * d[0] + pos[idx, 1].astype(np.float64) * d[1]
         behind = proj < plane
         n = int(np.count_nonzero(behind))
@@ -3016,6 +3078,7 @@ class RangeWorld:
                 self.phase = "room" if self.on else "off"
                 self.hold = False
                 self._build_level()
+                self._warm_hurt()
                 self.scene_dirty = True
                 return True, None, {"level": self.level_idx, "course": self.course, "launcher": self.launcher}, self.on
             if launcher is not None:
@@ -3047,6 +3110,7 @@ class RangeWorld:
             self.phase = "room" if self.on else "off"
             self.hold = False
             self._build_level()
+            self._warm_hurt()
             self.scene_dirty = True
             return True, None, {"level": lv, "course": "", "launcher": self.launcher}, self.on
         if cmd == "range_end":
