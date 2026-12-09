@@ -8,12 +8,14 @@
  *   ?ws=ws://127.0.0.1:<port>/ws
  */
 
+import { ActFx, farActs } from "./act_fx.js";
 import { AudioManager, runOfflineAudioRenderTest } from "./audio.js";
 import { ConnectionManager } from "./connection.js";
 import { TOUCH_ORBIT_STORAGE_KEY } from "./controls_logic.js";
 import { mountPropSize } from "./prop_size.js";
 import { mountRoomBuild } from "./room_build.js";
 import { mountRange } from "./range_mode.js";
+import { RangeSound } from "./range_sound.js";
 import {
   SENSES_STORAGE_KEY,
   createDefaultSensesSettings,
@@ -22,7 +24,7 @@ import {
 import { HudController } from "./hud.js";
 import { InputController } from "./input.js";
 import { BoopMind } from "./mind.js";
-import { BTN, EVENT_TYPE } from "./protocol.js";
+import { BTN, EVENT_TYPE, FAR_FLAG } from "./protocol.js";
 import { StudioScene } from "./scene.js";
 import { ClientState } from "./state.js";
 import { HitVibrationController } from "./touch_haptics.js";
@@ -481,6 +483,10 @@ window.__squishy = {
   get currentFrame() {
     return state.drawnFrame;
   },
+  /** Boop's centre in the drawn frame (m), for the proofs: [x, y, z]. */
+  get com() {
+    return Array.from(studioScene._comPos);
+  },
   get hello() {
     return state.hello;
   },
@@ -819,6 +825,44 @@ window.__squishy = {
 // Connect & start render loop
 connection.connect();
 
+// Boop's acts on his body (act_fx.js): the glow of a ready pop, the flash and the sound of the pop.
+// They run in the room and in the Range, from the state that the server sends.
+const actFx = new ActFx();
+const actSound = new RangeSound(audio);
+const ACT_RING = Object.freeze({ radiusM: 0.55, moreM: 0.45, lifeS: 0.3, color: 0xffe9b8 });
+const farActMem = { pop: false, pops: 0 };
+
+function stepActFx(frame) {
+  // On the Far Field his TENSE and its pop take the place of the acts (the same look and sound)
+  const fx = actFx.step(frame.acts || farActs(frame.far, FAR_FLAG, farActMem), frame.dtSec ?? 1 / 60);
+  studioScene.actGlow = actFx.glow;
+  studioScene.actFlash = actFx.flash;
+  studioScene.actBrace = actFx.brace;
+  if (fx.ready) actSound.act("ready");
+  if (fx.kick > 0) {
+    actSound.act("kick", fx.kick);
+    // One ring round him, flat to the camera
+    const pos = frame.pos;
+    const n = Math.min(state.nVerts || 0, Math.floor((pos?.length || 0) / 3));
+    if (n > 0) {
+      let x = 0;
+      let y = 0;
+      let z = 0;
+      for (let i = 0; i < n; i += 8) {
+        x += pos[i * 3];
+        y += pos[i * 3 + 1];
+        z += pos[i * 3 + 2];
+      }
+      const k = 1 / Math.ceil(n / 8);
+      const c = [x * k, y * k, z * k];
+      const cam = studioScene.camera.position;
+      const d = [cam.x - c[0], cam.y - c[1], cam.z - c[2]];
+      const len = Math.hypot(d[0], d[1], d[2]) || 1;
+      studioScene.vfx.shockwaves.spawn(c, [d[0] / len, d[1] / len, d[2] / len], ACT_RING.radiusM + ACT_RING.moreM * fx.kick, ACT_RING.lifeS, ACT_RING.color, false);
+    }
+  }
+}
+
 let debugTick = 0;
 function animate(nowMs) {
   requestAnimationFrame(animate);
@@ -888,6 +932,7 @@ function animate(nowMs) {
       studioScene.applyMindOutput(null);
     }
 
+    stepActFx(frame);
     studioScene.updateFromFrame(state, frame);
     hud.updateFromSnapshotWorld(frame.gravity, frame.timeScale, frame.markers);
     hud.updateImpactVignette(studioScene.vignette.opacity, studioScene.vignette.isTear);

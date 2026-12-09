@@ -576,9 +576,13 @@ class RangeProgress:
         return n
 
     def course_open(self, key: str) -> bool:
-        """A long course opens when the stages of its ``opens_after`` are cleared."""
+        """A long course opens when the stages of its ``opens_after`` are cleared, and the course
+        of its ``opens_with`` too (a chain of courses: the pop stages)."""
         row = rf.LONG_COURSES.get(key)
-        return row is not None and self.walls >= int(row.get("opens_after", 0))
+        if row is None or self.walls < int(row.get("opens_after", 0)):
+            return False
+        prior = str(row.get("opens_with") or "")
+        return not prior or self.cleared.get(prior, 0) > 0
 
     def level(self, key: str) -> int:
         if key in tbx.TOYS:
@@ -602,6 +606,12 @@ class RangeProgress:
     def boosts(self) -> dict[str, float]:
         """The physics of the worn kit."""
         return boosts(worn_levels(self.levels, self.worn, self.walls), self.walls)
+
+    def note_clear(self, key: str) -> None:
+        """The clear of a training stage (a course with ``no_pay``): no pay and no run of the
+        track, but the clear counts. It opens the course that waits for it (``opens_with``)."""
+        if _level_row(key) is not None:
+            self.cleared[key] = int(self.cleared.get(key, 0)) + 1
 
     def settle(self, record: Mapping[str, Any]) -> RunPay:
         """Pay one run and keep what it changed (clears, and the goal ladders). A new medal pays
@@ -877,6 +887,7 @@ class RangeProgress:
                 "cleared": int(self.cleared.get(ckey, 0)),
                 "open": self.course_open(ckey),
                 "opens_after": int(rf.LONG_COURSES[ckey].get("opens_after", 0)),
+                "opens_with": str(rf.LONG_COURSES[ckey].get("opens_with") or ""),
             }
             for ckey in rf.COURSE_ORDER
         ]

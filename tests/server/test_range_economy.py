@@ -277,3 +277,25 @@ def test_a_player_who_also_clears_the_greenhouse_keeps_each_rule(persona: str) -
     assert s["gap_max"] <= 5, s
     assert all(6 <= g <= 8 for g in s["dream_gaps"].values()), s
     assert j.all_bought_at > 0, s
+
+
+@pytest.mark.parametrize("side", (False, True))
+@pytest.mark.parametrize("persona", tuple(eco.PERSONAS))
+def test_a_player_who_also_clears_the_pop_stages_keeps_each_rule(persona: str, side: bool) -> None:
+    # The pop stages (2026-12-09) are side stages that pay: the Wall Kick opens with the clear of
+    # stage 4, and each clear opens the next one. A player who clears the chain on the way, with
+    # the Greenhouse or without it, keeps the rules of the track as they are written
+    j = eco.play(persona, side=side, pops=True)
+    s = eco.summary(j)
+    at = [j.cleared_at.get(k, 0) for k in eco.POP_STAGES]
+    assert all(at) and at == sorted(at) and at[0] > j.cleared_at["s4"], s
+    assert j.track_runs > 0, s
+    assert 1.0 / 0.60 <= s["runs_per_buy"] <= 1.0 / 0.35, s
+    assert s["gap_max"] <= 5, s
+    assert all(6 <= g <= 8 for g in s["dream_gaps"].values()), s
+    assert j.all_bought_at > 0, s
+    assert eco.worse_buys(j) == [], s
+    # The chain's money is a stage's money: its first clears are between stage 4 and stage 5
+    firsts = [rf.LONG_COURSES[k]["pay"]["first"] for k in eco.POP_STAGES[1:]]
+    assert firsts == sorted(firsts) and rl.LEVELS[3]["pay"]["first"] < firsts[0] and firsts[-1] < rl.LEVELS[4]["pay"]["first"]
+    assert rf.LONG_COURSES["wallkick"]["pay"]["first"] < rl.LEVELS[1]["pay"]["first"]  # the lent kit: a small prize

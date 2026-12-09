@@ -46,6 +46,9 @@ RANGE_KINDS: dict[str, dict[str, float]] = {
     "barrier": {"r": 0.12, "lo": 0.2, "hi": 12.0, "d": 2.0, "restitution": 0.15, "grip": 0.92},
     "target": {"r": 0.30, "lo": 0.0, "hi": 2.0, "d": 0.6, "restitution": 0.30, "grip": 0.90},
     "foam": {"r": 0.20, "lo": 0.2, "hi": 12.0, "d": 4.0, "restitution": 0.0, "grip": 0.85},
+    # A steel plate: a hard, dead face, as a barrier that never breaks. A soft body stops on it. A
+    # stiff body (a brace, server/range_acts.py) comes back off it.
+    "plate": {"r": 0.12, "lo": 0.2, "hi": 12.0, "d": 2.0, "restitution": 0.15, "grip": 0.92},
 }
 SPACE_LENGTH_MAX_M = 16.0  # a stage piece can be this long (a ceiling, a tall wall)
 SPACE_MARGIN_M = (3.0, 1.0, 3.0, 3.0)  # the space's bounds round the rig: left, bottom, right, top
