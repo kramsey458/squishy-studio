@@ -199,6 +199,7 @@ export class ToyBox {
     }
     this.held = { toy };
     this.spot = null;
+    this.ctx.onPick?.(toy); // the view goes to the track, where it does not show (range_logic PlanView.toFloor)
     this.render();
     this.draw();
   }
