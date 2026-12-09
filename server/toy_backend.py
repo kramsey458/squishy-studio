@@ -62,6 +62,7 @@ from .prop_throw import (
     launch_speed,
     prop_scale_for_room,
 )
+from . import body2 as body2_mod
 from . import soft_core
 from .range_far import pack_far_ext
 from .range_hit import pack_range_slabs_ext
@@ -955,6 +956,8 @@ class _SoftBody:
     sleep_vel_end: np.ndarray | None = None
     prev_grav: np.ndarray | None = None
     hurt: Any = None
+    # Body 2: the breath, the skin and the pressure waves (server/body2.py). None with Body 1.
+    b2: Any = None
 
 
 @dataclass(slots=True)
@@ -1036,6 +1039,7 @@ class ToyBackend(PhysicsBackend):
         reflexes: bool = True,
         room_min: tuple[float, float, float] | list[float] | None = None,
         room_max: tuple[float, float, float] | list[float] | None = None,
+        body2: bool = False,
     ) -> None:
         # The room is fixed for the session (default: the protocol default room).
         if room_min is None and room_max is None:
@@ -1097,6 +1101,12 @@ class ToyBackend(PhysicsBackend):
         self._pose_on = True
         self._default_reflexes = bool(reflexes)
         self._reflexes_on = bool(reflexes)
+        # Body 2 (server/body2.py): the room's new body. The Range keeps Body 1 (its numbers are
+        # fitted to it). The page turns it on (server/web_entry.py); the tests keep Body 1.
+        self._default_body2 = bool(body2)
+        self._body2_on = bool(body2)
+        self._air = 1.0
+        self._b2_asset: body2_mod.Body2Asset | None = None
         self._sticky_surfaces: list[int] = []
 
         # Simulation state
@@ -1203,6 +1213,8 @@ class ToyBackend(PhysicsBackend):
     def initialize(self, progress_cb: ProgressCallback) -> None:
         progress_cb(0.1, "Loading Boop mesh (ToyBackend CPU stand-in)")
         self._asset = _load_boop_asset(self._repo_root)
+        if self._default_body2:
+            self._b2_require(self._asset)
         progress_cb(0.6, "Precomputing shape-matching clusters")
         if self._loading_ms > 0:
             import time
@@ -1236,6 +1248,45 @@ class ToyBackend(PhysicsBackend):
         if self._asset is None:
             self._asset = _load_boop_asset(self._repo_root)
         return self._asset
+
+    def _b2_state(self, body: _SoftBody, asset: _BoopAsset) -> body2_mod.Body2State | None:
+        """Body 2's state of ``body`` when Body 2 is on (the room only), else None."""
+        if not self._body2_on or self._range.on:
+            if body.b2 is not None:
+                body.b2 = None
+            return None
+        self._b2_require(asset)
+        if body.b2 is None:
+            body.b2 = body2_mod.Body2State()
+            body2_mod.set_air(body.b2, self._air)
+        return body.b2
+
+    def _b2_require(self, asset: _BoopAsset) -> body2_mod.Body2Asset:
+        """Body 2's skin data, made once (at the load when Body 2 starts on: no hitch in play)."""
+        if self._b2_asset is None:
+            a2 = body2_mod.build_asset(
+                asset.tet_verts, asset.vert_mass, asset.surf_vert_ids, asset.surf_tris, asset.surf_edges
+            )
+            vp = np.zeros((len(asset.tet_verts), len(asset.part_names)), dtype=np.float32)
+            for col in range(4):
+                np.add.at(vp, (asset.tets[:, col], asset.tet_part), 1.0)
+            a2.stiff = body2_mod.stiff_map(
+                asset.tet_verts, asset.tets, asset.surf_vert_ids, list(asset.part_names), vp.argmax(axis=1)
+            )
+            self._b2_asset = a2
+        return self._b2_asset
+
+    def _b2_skin_alive(self, body: _SoftBody) -> tuple[np.ndarray | None, bool]:
+        """The live skin edges (None: all) and whether the skin is closed (no torn part)."""
+        hurt = body.hurt
+        if hurt is None or not getattr(hurt, "detached_parts", None):
+            return None, True
+        a2 = self._b2_asset
+        assert a2 is not None
+        tri_alive = np.asarray(hurt.tri_alive_mask, dtype=bool)
+        alive = np.zeros(len(a2.edges), dtype=np.uint8)
+        alive[a2.edge_of_tri[tri_alive].reshape(-1)] = 1
+        return alive, False
 
     def _gravity_vec(self) -> np.ndarray:
         if self._gravity_mode == "flip":
@@ -1273,6 +1324,8 @@ class ToyBackend(PhysicsBackend):
             self._time_scale = 1.0
             self._pose_on = True
             self._reflexes_on = self._default_reflexes
+            self._body2_on = self._default_body2
+            self._air = 1.0
         had_multi = len(self._bodies) > 1
         self._bodies = [self._make_body(0, 0.0, self._preset)]
         self._props.clear()
@@ -1786,6 +1839,8 @@ class ToyBackend(PhysicsBackend):
         body.wave_vel += dv_c * 0.65
 
         imp = float(np.sum(asset.vert_mass * (w * (1.0 - glob_share) + glob_share)) * poke_speed)
+        if body.b2 is not None:  # Body 2: a slap starts a pressure wave (server/body2.py)
+            body2_mod.hit(body.b2, pt, poke_speed)
         if poke_speed > 5.0:
             self._trigger_mood_hit(body, imp, poke_speed)
             body.dazed_timer = max(body.dazed_timer, _impact_daze_s(body.preset, imp))
@@ -2820,6 +2875,27 @@ class ToyBackend(PhysicsBackend):
             if not (0.1 <= val <= 1.0):
                 return CommandOutcome(ok=False, error="range")
             self._time_scale = val
+            self._scene_dirty = True
+            return CommandOutcome(ok=True, scene_changed=True)
+
+        if cmd == "set_body2":
+            self._body2_on = bool(args.get("on", True))
+            for b in self._bodies:
+                b.b2 = None
+            self._scene_dirty = True
+            return CommandOutcome(ok=True, scene_changed=True)
+
+        if cmd == "set_air":
+            try:
+                air = float(args.get("air", 1.0))
+            except (TypeError, ValueError):
+                return CommandOutcome(ok=False, error="range")
+            if not (body2_mod.AIR_MIN <= air <= body2_mod.AIR_MAX) or not math.isfinite(air):
+                return CommandOutcome(ok=False, error="range")
+            self._air = air
+            for b in self._bodies:
+                if b.b2 is not None:
+                    body2_mod.set_air(b.b2, air)
             self._scene_dirty = True
             return CommandOutcome(ok=True, scene_changed=True)
 
@@ -4926,6 +5002,7 @@ class ToyBackend(PhysicsBackend):
         dt_ratio = dt / self._caps.dt
         is_nom_dt = abs(dt_ratio - 1.0) < 1e-4
         soft_p = soft_party(body.body_id, body.piece_id)
+        b2 = self._b2_state(body, asset)
 
         # 1. External accelerations (gravity + emitters with true non-contact impulse reporting)
         near_rest_watch = body.core_speed < 0.05 or body.rest_sleep_s > 0.0
@@ -5124,6 +5201,11 @@ class ToyBackend(PhysicsBackend):
             A_all = (pos.T @ WQ_flat_use).reshape(3, asset.n_clusters, 3).transpose(1, 0, 2)
         body.cluster_centers = centers[:n_p].copy()
         F_all = A_all @ A_qq_inv_use  # (11, 3, 3) deformation gradients
+        # Body 2's air changes the rest shape to G @ rest (server/body2.py goal_matrix): the clusters
+        # measure their shape against it, and the goal and the bones follow it below.
+        G_b2 = body2_mod.goal_matrix(b2, up_vec) if b2 is not None else None
+        if G_b2 is not None:
+            F_all = np.linalg.inv(G_b2.astype(np.float64)).astype(np.float32) @ F_all
         U, S, Vt = np.linalg.svd(F_all)
         # The compiled core does the cluster stage after the SVD (rotations, plastic memory, shape
         # targets, bones) with the float32 operations of the NumPy lines (server/soft_core.py).
@@ -5185,8 +5267,10 @@ class ToyBackend(PhysicsBackend):
                 )
                 hurt.buckle(R, v_cur, corr)
             else:
+                R_bn, l_air, jl_air = body2_mod.bone_frame(G_b2, R)
                 v_cur, l_cur, corr = core_cl.bones(
-                    centers, R, asset, np.float32(1.0 - 0.24 * curl_flex), np.float32(params["joint_len"]),
+                    centers, R_bn, asset, np.float32((1.0 - 0.24 * curl_flex) * l_air),
+                    np.float32(params["joint_len"] * jl_air),
                     np.float32(params["joint_ang"] * (1.0 - 0.85 * curl_flex)), None, None,
                 )
         else:
@@ -5195,12 +5279,13 @@ class ToyBackend(PhysicsBackend):
                 np.float32(1e-4),
                 np.sqrt(v_cur[:, 0] * v_cur[:, 0] + v_cur[:, 1] * v_cur[:, 1] + v_cur[:, 2] * v_cur[:, 2]),
             )
-            l_target = asset.bone_l_rest * np.float32(1.0 - 0.24 * curl_flex)
+            R_bn, l_air, jl_air = body2_mod.bone_frame(G_b2, R)
+            l_target = asset.bone_l_rest * np.float32((1.0 - 0.24 * curl_flex) * l_air)
             d_len = v_cur * (l_target / l_cur - np.float32(1.0))[:, None]
-            R_mid = np.float32(0.5) * (R[asset.bone_p] + R[asset.bone_c])
+            R_mid = np.float32(0.5) * (R_bn[asset.bone_p] + R_bn[asset.bone_c])
             d_ang = (R_mid @ asset.bone_d_rest[:, :, None])[:, :, 0] - v_cur
             corr = (
-                d_len * np.float32(params["joint_len"])
+                d_len * np.float32(params["joint_len"] * jl_air)
                 + d_ang * np.float32(params["joint_ang"] * (1.0 - 0.85 * curl_flex))
             )
             if hurt is not None:
@@ -5266,6 +5351,8 @@ class ToyBackend(PhysicsBackend):
         )
         # The Range: spread (finger held) or tuck (finger up) in flight
         c_goal = self._range.flight_pose(body, asset, dt, centers, prev_centers, c_goal, k_base_nom, R, params)
+        if b2 is not None:  # Body 2: a flat Boop is limp (server/body2.py)
+            reflex_stiff_mul *= body2_mod.limp_mul(b2)
 
         # ONE single fused BLAS SGEMM computes part clusters + global cluster blend simultaneously!
         # Far from the origin (Range > 64 m), shift x by x_shift before the SGEMM so float32
@@ -5282,6 +5369,9 @@ class ToyBackend(PhysicsBackend):
             goal_rhs[4 * n_p] = centers[n_p]
         goal_rhs[n_p : 4 * n_p] = M[:n_p].transpose(0, 2, 1).reshape(3 * n_p, 3)
         goal_rhs[4 * n_p + 1 :] = M[n_p].T
+        if G_b2 is not None:  # Body 2's air: the goal is G @ M @ rest (server/body2.py goal_matrix)
+            goal_rhs[n_p : 4 * n_p] = goal_rhs[n_p : 4 * n_p] @ G_b2
+            goal_rhs[4 * n_p + 1 :] = goal_rhs[4 * n_p + 1 :] @ G_b2
         goal = getattr(self, "_goal_buf", None)
         if goal is None or goal.shape != pos.shape:
             goal = np.empty_like(pos)
@@ -5556,7 +5646,11 @@ class ToyBackend(PhysicsBackend):
             body.has_vattr_mod = bool(body.vattr[:, 0].any() or body.vattr[:, 1].any())
         has_vattr_mod = body.has_vattr_mod
         dt32 = np.float32(dt)
-        smooth_ok = not surviving_nails and (hurt is None or not hurt.tearing)
+        smooth_ok = not surviving_nails and (hurt is None or not hurt.tearing) and b2 is None
+        # Body 2: the clusters' pull on each vertex (soft skin, firm core: server/body2.py stiff_map)
+        stiff_v = hurt.vert_stiff_mul if hurt is not None else None
+        if b2 is not None and self._b2_asset is not None and self._b2_asset.stiff is not None:
+            stiff_v = self._b2_asset.stiff if stiff_v is None else stiff_v * self._b2_asset.stiff
         err2_core: np.ndarray | None = None
         if core is not None:
             # The compiled core: the error, err_max, the smoothing pass and err2 (server/soft_core.py)
@@ -5593,7 +5687,7 @@ class ToyBackend(PhysicsBackend):
         need_err2 = (
             compute_strain
             or (self._range.on and body.body_id == 0 and self._range.phase == "flight")
-            or hurt is not None
+            or stiff_v is not None
             or (not has_vattr_mod and not (err_max < 0.045 and (float(omega0 * omega0 * force_scale * reflex_stiff_mul) * dt * dt) <= 0.16))
         )
         if need_err2:
@@ -5610,24 +5704,24 @@ class ToyBackend(PhysicsBackend):
         if core is not None and (hurt is not None or not has_vattr_mod):
             # The compiled core: the same elastic push as the NumPy lines below (server/soft_core.py)
             k_base = float(omega0 * omega0 * force_scale * reflex_stiff_mul)
-            if hurt is not None:
+            if stiff_v is not None:
                 el_mode = 2
             elif err_max < 0.045 and (k_base * dt * dt) <= 0.16:
                 el_mode = 0
             else:
                 el_mode = 1
             core.elastic(
-                vel, err, err2_core, hurt.vert_stiff_mul if hurt is not None else None, el_mode,
+                vel, err, err2_core, stiff_v, el_mode,
                 k_base * dt, k_base, params["hardening"], 1.0 / (0.085 * 0.085), dt, dt * dt, dt * dt,
             )
-        elif hurt is not None:
+        elif stiff_v is not None and (hurt is not None or not has_vattr_mod):
             k_base = float(omega0 * omega0 * force_scale * reflex_stiff_mul)
             err2 = err2_cached if err2_cached is not None else np.einsum("ij,ij->i", err, err)
             inv_r2 = np.float32(1.0 / (0.085 * 0.085))
             h_mul = np.float32(1.0) + np.float32(params["hardening"]) * np.minimum(
                 np.float32(3.5), err2 * inv_r2
             )
-            k_eff = np.float32(k_base) * h_mul * hurt.vert_stiff_mul
+            k_eff = np.float32(k_base) * h_mul * stiff_v
             if float(k_eff.max()) * (dt * dt) > 0.16:
                 safe_inv = np.float32(1.0) / (
                     np.float32(1.0)
@@ -5646,6 +5740,8 @@ class ToyBackend(PhysicsBackend):
                 np.float32(130.0),
             )
             k_eff = (om_v * om_v) * np.float32(force_scale * reflex_stiff_mul)
+            if stiff_v is not None:
+                k_eff = k_eff * stiff_v
             k_dt2_max = float(k_eff.max()) * (dt * dt)
             if k_dt2_max > 0.16:
                 safe_inv = np.float32(1.0) / (
@@ -5791,6 +5887,11 @@ class ToyBackend(PhysicsBackend):
                     self._tmp3_buf = tmp_p
                 np.multiply(vel, dt32, out=tmp_p)
                 pos += tmp_p
+        if b2 is not None:  # Body 2: the breath, the skin and the waves (server/body2.py)
+            assert self._b2_asset is not None
+            edge_alive, closed = self._b2_skin_alive(body)
+            body2_mod.project(self._b2_asset, b2, pos, vel, dt, centers[n_p], edge_alive, closed)
+            body2_mod.contacts_begin(b2, vel, self._b2_asset)
         self._range.contacts_begin(body, vel)  # the contact impulse on each part (server/range_world.py)
 
         # Post-step XPBD nail constraint projection: derives velocity directly from actual
@@ -5981,6 +6082,10 @@ class ToyBackend(PhysicsBackend):
                 np.clip(pos, box_lo[None, :], box_hi[None, :], out=pos)
                 if self._throw.fast_caps:
                     PropThrow.clamp_body_speed(vel, v_lim)
+
+        if b2 is not None:  # a hard contact starts a pressure wave (server/body2.py)
+            assert self._b2_asset is not None
+            body2_mod.contacts_end(b2, vel, pos, self._b2_asset)
 
         if hurt is not None:
             hurt.apply_post_contacts(body, dt, self._room_min)
@@ -6427,6 +6532,8 @@ class ToyBackend(PhysicsBackend):
             props=props_meta,
             sticky_surfaces=list(self._sticky_surfaces),
             reflexes=self._reflexes_on,
+            body2=self._body2_on,
+            air=float(self._air),
             mood=mood_meta,
             room=self._build.room_json(self),
             pieces=self._build.pieces_json(),

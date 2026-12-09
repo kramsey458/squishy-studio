@@ -99,6 +99,9 @@ export class HudController {
     this.toughnessSlider = document.getElementById("set-toughness");
     this.toughnessValEl = document.getElementById("set-toughness-val");
     this.setReflexesCheck = document.getElementById("set-reflexes");
+    this.setBody2Check = document.getElementById("set-body2");
+    this.airSlider = document.getElementById("set-air");
+    this.airValEl = document.getElementById("set-air-val");
     this.setTouchOrbitCheck = document.getElementById("set-touch-orbit");
     this.setDebugCheck = document.getElementById("set-debug");
     // The play room locks nothing (docs/MVP.md). A page that still has the old
@@ -202,6 +205,8 @@ export class HudController {
     this.activePresetId = 1;
     this.toughness = 1.0;
     this.reflexesOn = true;
+    this.body2On = true;
+    this.air = 1.0;
     this.touchOrbitOn = false;
     this.debugOn = false;
     this.settingsOpen = false;
@@ -322,6 +327,18 @@ export class HudController {
       const on = Boolean(ev.target.checked);
       this.reflexesOn = on;
       this.cb.onCommand({ cmd: "set_reflexes", on });
+    });
+    this.setBody2Check?.addEventListener("change", (ev) => {
+      const on = Boolean(ev.target.checked);
+      this.body2On = on;
+      if (this.airSlider) this.airSlider.disabled = !on;
+      this.cb.onCommand({ cmd: "set_body2", on });
+    });
+    this.airSlider?.addEventListener("input", (ev) => {
+      const val = Number.parseFloat(ev.target.value);
+      this.air = Math.max(0.3, Math.min(2.0, Number.isFinite(val) ? val : 1.0));
+      if (this.airValEl) this.airValEl.textContent = `${this.air.toFixed(2)}\u00d7`;
+      this.cb.onCommand({ cmd: "set_air", air: Number(this.air.toFixed(2)) });
     });
     this.setTouchOrbitCheck?.addEventListener("change", (ev) => {
       const on = Boolean(ev.target.checked);
@@ -667,6 +684,16 @@ export class HudController {
       if (typeof scene.settings.reflexes === "boolean") {
         this.reflexesOn = scene.settings.reflexes;
         if (this.setReflexesCheck) this.setReflexesCheck.checked = this.reflexesOn;
+      }
+      if (typeof scene.settings.body2 === "boolean") {
+        this.body2On = scene.settings.body2;
+        if (this.setBody2Check) this.setBody2Check.checked = this.body2On;
+        if (this.airSlider) this.airSlider.disabled = !this.body2On;
+      }
+      if (typeof scene.settings.air === "number") {
+        this.air = scene.settings.air;
+        if (this.airSlider) this.airSlider.value = String(this.air);
+        if (this.airValEl) this.airValEl.textContent = `${this.air.toFixed(2)}\u00d7`;
       }
       if (typeof scene.settings.gravity_mode === "string") {
         this.gravityMode = scene.settings.gravity_mode;
