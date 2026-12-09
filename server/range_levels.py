@@ -53,7 +53,12 @@ PART_GEAR: dict[str, str] = {
 # (server/range_world.py). Set from the stand-in's measured key hits (tests/server/measure_range_hits.py,
 # docs/worklog/opus-range.md "Limits from the key hits"): each stage's clear launches stay under the
 # limit with that stage's gear, and the too hard launches of each stage go over it.
-# - head 40: the hardest clear (stage 4, Cannon 2 full, Helmet 1) reaches 62 (limit 64 with the helmet).
+# - head 25 (was 40; the hurt window, 2026-12-08, docs/worklog/opus-hurt-window.md): the stop at a
+#   wall comes through his head (the cannon fires him head first, and the head leads in 12 of the 16
+#   kits and stages of tests/server/measure_hurt_window.py). At 40 no pull of a stage's launcher hurt
+#   him at the wall: each too-hard pull knocked him out in the launcher. 25 is 40 / 1.6, so the Hard
+#   Hat gives the old bare limit back, and each helmet tier widens the band that he survives at the
+#   wall.
 # - torso 70: the sling's pouch pushes it (2026-12-07). A full pull reaches 87.5 (Sling 1), 127
 #   (Sling 2; the Puffy Vest x1.43: 100) and 179 (Sling 3; the Stunt Armor x2.4: 168): a knock-out
 #   through his chest at launch; 0.85 of Sling 1 reaches 66. The stage 6 clears reach 153 in the
@@ -67,7 +72,7 @@ PART_GEAR: dict[str, str] = {
 #   4; 0.9 of the charge reaches 32), Cannon 3 full 58 (Spring Guards x2.1: 54.6, a pop on stage 6).
 # - arms 55: no clear goes over it (stage 6 at full pull reaches 49).
 PART_LIMIT_JKG: dict[str, float] = {
-    "head": 40.0,
+    "head": 25.0,
     "torso": 70.0,
     "pelvis": 56.0,
     "arm_l": 55.0,
@@ -80,6 +85,16 @@ PART_LIMIT_JKG: dict[str, float] = {
 # Rubber stretches 15% further before snapping; soft Jelly naturally hits 4.2-5.0x on hard pulls).
 TEAR_LIMIT: dict[str, float] = {"arm_l": 3.4, "arm_r": 3.4, "leg_l": 3.0, "leg_r": 3.0}
 TEAR_MAT_MUL: dict[int, float] = {0: 1.00, 1: 1.00, 2: 1.15, 3: 1.00}
+# The launch is gentle on the body, the stop at a wall is not (the owner, 2026-12-08: "if i fail because
+# boop breaks something i should see and feel it"). In the launch (the plate's push and the whip of his
+# limbs after it: range_world.LAUNCH_WINDOW_S) each part holds this much more than its limit: the crush
+# limit times LAUNCH_HOLD, the stretch past 1 times LAUNCH_HOLD. The gauge's red zone uses the same rule
+# (server/range_launch.py). At 1.0 each too-hard pull of each stage knocked him out in the launcher
+# (tests/server/measure_hurt_window.py, docs/worklog/opus-hurt-window.md). At 1.25 the cannon's zone
+# leaves the gauge with each stage's own gear (its push plateaus at 1.0 to 1.12 of the hip's limit),
+# and the Sling's starts at about 0.9 of the pull: a too-fast arrival meets the wall. A coil that is
+# strong for the body's gear still has a zone (the Super Coil with no chest pad: 0.6).
+LAUNCH_HOLD = 1.25
 
 RIG_GAP_M = 2.0  # from the room's open wall to the rig's x = 0
 # The play view at 16:9 (the owner, 2026-12-07: "camera needs zooming out"). 10 m wide, with the launcher

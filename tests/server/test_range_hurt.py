@@ -100,11 +100,13 @@ def test_true_limb_detach_mass_collision_rest_and_wire_stream() -> None:
     assert r.last_out.bodies[0].n_pieces == 1
     assert (r.last_out.bodies[0].flags & BODY_FLAG_TORN) == 0
 
-    # Launcher leg tear: S4 cannon 0.80, 12 deg, bare legs (kneepads=0)
-    kit = {"helmet": 1, "kneepads": 0, "sling": 1, "cannon": 2, "chestpad": 1}
-    r.setup(3, kit, "cannon", preset=1)
+    # Launcher leg tear: the Super Coil on stage 3 at 0.80, -5 deg, bare legs (kneepads=0). Since the
+    # hurt window (range_levels.LAUNCH_HOLD) the launch is gentle on the body: a strong launcher with
+    # bare legs still tears them, in its red zone on the gauge
+    kit = {"helmet": 3, "kneepads": 0, "sling": 1, "cannon": 3, "chestpad": 2}
+    r.setup(2, kit, "cannon", preset=1)
     orig_mass = float(r.tb._asset.total_mass)
-    r.launch("cannon", 0.80, 12.0)
+    r.launch("cannon", 0.80, -5.0)
 
     saw_tearing = False
     saw_detached_ext = False
@@ -233,7 +235,9 @@ def test_pre_snap_stretch_differs_across_all_four_materials() -> None:
 def test_hurt_part_torso_ko_crumples_and_lands_limp() -> None:
     """Knocked-out torso loses stiffness & muscle drive, stays crumpled, and lands plump & limp until Again."""
     r = _HurtRunner(seed=7, preset=1)
-    r.setup(0, {}, "sling", preset=1)
+    # The Hard Hat: since the hurt window the bare head's limit is 25 J/kg, and the limp landing
+    # after the knock-out goes over it (the head gives too). The hat gives the old bare limit back.
+    r.setup(0, {"helmet": 1}, "sling", preset=1)
     r.launch("sling", 1.0, 20.0)
     while r.rw.phase == "flight" and r.sim_t < 15.0:
         r.step(1)
@@ -255,11 +259,14 @@ def test_hurt_part_torso_ko_crumples_and_lands_limp() -> None:
 
 
 def test_broken_leg_loses_stiffness_bends_wrong_way_and_drags_on_landing_roll() -> None:
-    """A single bare leg breaking on a hard landing stays attached, bends wrong-way, and drags on the roll."""
+    """A single bare leg breaking on a hard landing stays attached, bends wrong-way, and drags on the roll.
+    Stage 3, a low shot (the case of tests/e2e/range_hurt_shots.py). The case before the hurt window
+    (stage 5, 0.78 at -12 deg) broke the leg 0.2 s after the plate stopped: the launch's own whip,
+    which the launch's window (range_world.LAUNCH_WINDOW_S) now holds."""
     r = _HurtRunner(seed=7, preset=1)
-    kit = {"helmet": 2, "chestpad": 2, "kneepads": 0, "cannon": 2}
-    r.setup(4, kit, "cannon", preset=1)
-    r.launch("cannon", 0.78, -12.0, hold=True)
+    kit = {"helmet": 2, "kneepads": 0, "sling": 1, "cannon": 2, "chestpad": 2}
+    r.setup(2, kit, "cannon", preset=1)
+    r.launch("cannon", 0.62, -5.0, hold=True)
 
     max_bend_deg = 0.0
     break_x: float | None = None
@@ -305,12 +312,14 @@ def test_broken_leg_loses_stiffness_bends_wrong_way_and_drags_on_landing_roll() 
 
 
 def test_single_arm_tears_alone_at_barrier_in_flight() -> None:
-    """One outstretched arm clipping the S4 brick wall in flight tears off ALONE with WHERE + GAVE."""
+    """One outstretched arm clipping the S4 brick wall in flight tears off ALONE with WHERE + GAVE.
+    The top kit (the hurt window, docs/worklog/opus-hurt-window.md): with all the gear the arms are his
+    weakest parts, and a too-fast hit on the bricks tears one off."""
     r = _HurtRunner(seed=7, preset=1)
-    kit = {"helmet": 2, "chestpad": 2, "kneepads": 2, "cannon": 3}
+    kit = {"helmet": 3, "chestpad": 3, "kneepads": 3, "cannon": 4}
     r.setup(3, kit, "cannon", preset=1)
     r.events.clear()
-    r.launch("cannon", 0.85, 12.0, hold=True)
+    r.launch("cannon", 0.80, 12.0, hold=True)
     while r.rw.phase == "flight" and r.sim_t < 15.0:
         r.step(1)
     r.step(120)
@@ -350,8 +359,8 @@ def test_bit_exact_determinism_after_again_across_tears_and_breaks() -> None:
         return r.body.pos.copy(), r.body.vel.copy()
 
     def _run_tear() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        r.setup(3, {"helmet": 1, "kneepads": 0, "sling": 1, "cannon": 2, "chestpad": 1}, "cannon", preset=1)
-        r.launch("cannon", 0.80, 12.0)
+        r.setup(2, {"helmet": 3, "kneepads": 0, "sling": 1, "cannon": 3, "chestpad": 2}, "cannon", preset=1)
+        r.launch("cannon", 0.80, -5.0)
         r.step(80)
         assert r.body.hurt is not None and 5 in r.body.hurt.detached
         return r.body.pos.copy(), r.body.vel.copy(), r.body.hurt.detached[5].pos.copy()
@@ -368,9 +377,12 @@ def test_bit_exact_determinism_after_again_across_tears_and_breaks() -> None:
     assert np.array_equal(p0, p1) and np.array_equal(v0, v1)
 
     # 3. Broken leg landing roll -> Again -> clean launch must be bit-equal
-    r.setup(4, {"helmet": 2, "chestpad": 2, "kneepads": 0, "cannon": 2}, "cannon", preset=1)
-    r.launch("cannon", 0.78, -12.0, hold=True)
-    r.step(90)
+    r.setup(2, {"helmet": 2, "kneepads": 0, "sling": 1, "cannon": 2, "chestpad": 2}, "cannon", preset=1)
+    r.launch("cannon", 0.62, -5.0, hold=True)
+    for _ in range(240):
+        r.step(1)
+        if r.body.hurt is not None and r.body.hurt.has_broken_leg:
+            break
     r.cmd("range_hold", {"on": False})
     assert r.body.hurt is not None and r.body.hurt.has_broken_leg
     r.cmd("range_again", {})

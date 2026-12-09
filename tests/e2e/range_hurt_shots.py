@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Real-GPU 1920x1080 capture & proof of all 4 visceral hurt scenarios through Room entry (#btn-range).
+"""Real-GPU 1920x1080 capture & proof of the visceral hurt scenarios through Room entry (#btn-range).
 
 Captures 6 full 1920x1080 frames (01..06, from hit/tear onset to rest before the card) + a 30 fps
-H.264 MP4 clip for each of the 4 scenarios:
-  1. leg_tear_launcher  -- bare legs tearing at the Spring Cannon launcher (pre-snap stretch -> snap -> detached soft-body legs)
+H.264 MP4 clip for each scenario (``--only a,b`` picks some):
+  1. leg_tear_launcher  -- bare legs tearing in the Super Coil's red zone (pre-snap stretch -> snap -> detached soft-body legs)
   2. arm_tear_barrier   -- one arm alone tearing at the Brick Wall in flight (single-limb shear -> detached soft-body arm)
   3. torso_ko_limp      -- knocked-out torso crumpling & landing completely limp
   4. broken_leg_roll    -- single broken bare leg bending the wrong way & dragging across an 8+ m landing roll
+  5. wall_ko            -- a too-hard pull knocks him out at the Brick Wall (the hurt window: the stop
+                           at the wall hurts him, the launch does not; docs/worklog/opus-hurt-window.md)
 
 Refuses software renderers (SwiftShader / llvmpipe). Must enter through the Room (#btn-range).
 """
@@ -32,11 +34,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SCENARIOS: list[dict[str, Any]] = [
     {
         "name": "leg_tear_launcher",
-        "level": 3,
-        "kit": {"helmet": 1, "kneepads": 0, "sling": 1, "cannon": 2, "chestpad": 1},
+        "level": 2,
+        "kit": {"helmet": 3, "kneepads": 0, "sling": 1, "cannon": 3, "chestpad": 2},
         "launcher": "cannon",
         "pull": 0.80,
-        "angle": 12.0,
+        "angle": -5.0,
         "hold": False,
         "material": 1,
         "offsets_ms": [0, 80, 180, 420, 950],
@@ -44,9 +46,9 @@ SCENARIOS: list[dict[str, Any]] = [
     {
         "name": "arm_tear_barrier",
         "level": 3,
-        "kit": {"helmet": 2, "kneepads": 2, "sling": 1, "cannon": 3, "chestpad": 2},
+        "kit": {"helmet": 3, "kneepads": 3, "sling": 1, "cannon": 4, "chestpad": 3},
         "launcher": "cannon",
-        "pull": 0.85,
+        "pull": 0.80,
         "angle": 12.0,
         "hold": True,
         "material": 1,
@@ -55,7 +57,7 @@ SCENARIOS: list[dict[str, Any]] = [
     {
         "name": "torso_ko_limp",
         "level": 0,
-        "kit": {},
+        "kit": {"helmet": 1},
         "launcher": "sling",
         "pull": 1.0,
         "angle": 20.0,
@@ -73,6 +75,17 @@ SCENARIOS: list[dict[str, Any]] = [
         "hold": True,
         "material": 1,
         "offsets_ms": [0, 160, 360, 680, 1150],
+    },
+    {
+        "name": "wall_ko",
+        "level": 3,
+        "kit": {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 2, "chestpad": 1},
+        "launcher": "cannon",
+        "pull": 0.90,
+        "angle": 12.0,
+        "hold": False,
+        "material": 1,
+        "offsets_ms": [0, 90, 220, 480, 950],
     },
 ]
 
@@ -208,7 +221,8 @@ def wait_stage(page: Any, level: int, kit: dict[str, int], launcher: str, materi
     time.sleep(0.55)
 
 
-def run_capture(out_dir: Path, width: int, height: int) -> dict[str, Any]:
+def run_capture(out_dir: Path, width: int, height: int, scenarios: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    scenarios = SCENARIOS if scenarios is None else scenarios
     proc, port = start_server(out_dir)
     report: dict[str, Any] = {"size": f"{width}x{height}", "runs": [], "errors": []}
     try:
@@ -239,7 +253,7 @@ def run_capture(out_dir: Path, width: int, height: int) -> dict[str, Any]:
 
             cdp = ctx.new_cdp_session(page)
 
-            for sc in SCENARIOS:
+            for sc in scenarios:
                 name = sc["name"]
                 wait_stage(page, sc["level"], sc["kit"], sc["launcher"], sc["material"])
 
@@ -388,12 +402,15 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(REPO_ROOT / "tests" / "e2e" / "out" / "hurt_proof"))
     ap.add_argument("--size", default="1920x1080")
+    ap.add_argument("--only", default="", help="comma-separated scenario names (default: all)")
     args = ap.parse_args()
     w, h = [int(x) for x in args.size.split("x")]
-    rep = run_capture(Path(args.out), w, h)
+    names = [n for n in args.only.split(",") if n]
+    scenarios = [sc for sc in SCENARIOS if not names or sc["name"] in names]
+    rep = run_capture(Path(args.out), w, h, scenarios)
     ok = (
         len(rep["errors"]) == 0
-        and len(rep["runs"]) == len(SCENARIOS)
+        and len(rep["runs"]) == len(scenarios)
         and all(len(r["saved"]) == 6 and bool(r["clip"]) for r in rep["runs"])
     )
     print(f"HURT SHOTS VERDICT: {'PASS' if ok else 'FAIL'} (errors={len(rep['errors'])})", flush=True)

@@ -41,7 +41,10 @@ The measures of the body (docs/RANGE.md section 6):
     dead from v takes v^2 / 2 per kg: the head's 85 J/kg is a stop from 13 m/s.)
     Over its limit
     (range_levels.PART_LIMIT_JKG times the factor of its gear) the head, the
-    torso or the pelvis knocks Boop out, and an arm or a leg pops off.
+    torso or the pelvis knocks Boop out, and an arm or a leg pops off. In the
+    launch's window (the plate's push, then up to LAUNCH_WINDOW_S or his first
+    touch) each limit is range_levels.LAUNCH_HOLD times higher: the launch is
+    gentle on the body, the stop at a wall is not.
 
     Tear of a limb: the stretch ratio of the limb (the distance from the cluster that it
     hangs on, the shoulder or the hip, to its last cluster, over its rest length), held
@@ -203,6 +206,11 @@ CRUSH_TICKS = 3
 CRUSH_WINDOW_S = CRUSH_TICKS / 60.0
 # The tear of a limb: its bone's stretch ratio, held for TEAR_TICKS ticks.
 TEAR_TICKS = 2
+# The launch's window for the limits (range_levels.LAUNCH_HOLD): the plate's push, then up to this long
+# after the plate stops, or to his first touch of the ground or a piece after the crush window. The
+# limbs of a soft body whip after the push, and their load is at its top 0.05 to 0.1 s after the
+# release. tests/server/measure_launch_load.py measures the launch's load over the same window.
+LAUNCH_WINDOW_S = 0.25
 # A part's strain passes these shares of its limit: an event (the part warms from 0.5, the gear
 # sparks from 0.75). The client fades the warmth by itself.
 LOAD_STEPS = (0.5, 0.6, 0.7, 0.75, 0.8, 0.9)
@@ -365,6 +373,7 @@ class RunState:
     launch_crush_jkg: float = 0.0  # the same in J/kg
     launching: bool = True  # the launcher's plate still pushes
     launch_end_s: float = -1.0  # run time when the plate stopped (the crush window still holds the push)
+    left_launcher: bool = False  # the launch's window is over (LAUNCH_WINDOW_S): the limits are the plain ones
     ko: bool = False
     fail_s: float = -1.0  # time since the first part gave out (-1: none)
 
@@ -1909,6 +1918,10 @@ class RangeWorld:
                 self._event(RANGE_EV_BOUNCE, run.run_id, com, vcom, speed)
             run.airborne_s = 0.0
         self._goal_tick(run, com, ended)
+        if not run.left_launcher and not run.launching and run.launch_end_s >= 0.0:
+            since = run.time_s - run.launch_end_s
+            if since > CRUSH_WINDOW_S + 1e-9 and (since > LAUNCH_WINDOW_S + 1e-9 or touching):
+                run.left_launcher = True
         self._body_tick(body, run, com)
         for fs in tb._last_tick_force_samples:
             if fs.body == 0 and fs.other != "push":
@@ -1970,6 +1983,10 @@ class RangeWorld:
         self._preset = preset
         lim = self.limits()
         tlim = self.tear_limits(preset)
+        if not run.left_launcher:
+            # The launch is gentle on the body (range_levels.LAUNCH_HOLD): the gauge's red zone has the same rule
+            lim = lim * rl.LAUNCH_HOLD
+            tlim = 1.0 + (tlim - 1.0) * rl.LAUNCH_HOLD
         crush = self.part_crush
         tear = self.part_tear
         c_share = crush / np.maximum(1e-6, lim)

@@ -236,7 +236,9 @@ def test_fast_run_end_under_2s_and_instant_mid_flight_r_bit_exact() -> None:
 
 
 def test_all_six_stages_clear_window_for_all_four_materials_and_full_pull_fails() -> None:
-    """Every stage 1-6 clears in a sensible pull window for all 4 materials, and full pull fails."""
+    """Every stage 1-6 clears in a sensible pull window for all 4 materials, and a too-hard pull fails.
+    Since the hurt window (docs/worklog/opus-hurt-window.md) the launch is gentle on the body: a too-hard
+    pull fails at the barrier or after it, and in the launcher only in its red zone on the gauge."""
     r = _Rig(preset=1)
     for preset in (0, 1, 2, 3):
         for lv_idx, row in enumerate(rl.LEVELS):
@@ -264,25 +266,39 @@ def test_all_six_stages_clear_window_for_all_four_materials_and_full_pull_fails(
             if not (preset == 0 and lv_idx == 5):
                 assert cleared, f"preset={preset} stage={lv_idx+1} found no clear in sensible pull window"
 
-    # Full pull (1.00) must fail (ko/pop) on every stage on Gummy with stage kit
-    for lv_idx, row in enumerate(rl.LEVELS):
-        tcfg = row["tests"]
-        kit = dict(tcfg["kit"])
-        ln, _pl, ang, _h = tcfg["clear"]
-        r.launch(lv_idx, kit, ln, 1.00, ang, preset=1)
+    # Too hard, on Gummy (tests/server/measure_hurt_window.py, 2026-12-08). The Sling's full pull on
+    # stages 1 and 2 is in its red zone. On stages 3 to 6 a pull under the red zone fails in flight: at
+    # the barrier or after it. The stage's own least launcher with its own kit leaves him whole at a
+    # full pull on stages 3, 5 and 6: there a stronger launcher or less gear (a kit of the middle of the
+    # track) makes the too-hard band.
+    mid = {"sling": 1, "cannon": 2, "helmet": 1, "kneepads": 1, "chestpad": 1}
+    too_hard = [
+        (0, dict(rl.LEVELS[0]["tests"]["kit"]), "sling", 1.00, 20.0, "launch"),
+        (1, dict(rl.LEVELS[1]["tests"]["kit"]), "sling", 1.00, 65.0, "launch"),
+        (2, mid, "cannon", 0.85, 20.0, "flight"),  # the backstop after the bell
+        (3, dict(rl.LEVELS[3]["tests"]["kit"]), "cannon", 0.90, 12.0, "flight"),  # the bricks
+        (4, mid, "cannon", 0.90, -6.0, "flight"),  # the shutter
+        (5, {**rl.LEVELS[5]["tests"]["kit"], "cannon": 4}, "cannon", 1.00, 5.0, "flight"),  # the wall: an arm tears
+    ]
+    for lv_idx, kit, ln, pull, ang, where in too_hard:
+        r.launch(lv_idx, kit, ln, pull, ang, preset=1)
         for _ in range(360):
             r.step(1)
             if r.rw.phase == "tally":
                 break
-        res = (r.rw.last_run or {}).get("result")
-        assert res != "clear", f"stage={lv_idx+1} unexpectedly cleared at full pull 1.00"
+        lr = r.rw.last_run or {}
+        assert lr.get("result") in ("ko", "pop"), f"stage={lv_idx+1} pull={pull}: {lr.get('result')}"
+        in_launch = str(lr.get("why", "")).endswith("_launch")
+        assert in_launch == (where == "launch"), f"stage={lv_idx+1} pull={pull}: {lr.get('why')} (expected: {where})"
 
 
 def test_finding_a_viaduct_reliable_clear_on_both_gummy_and_rubber() -> None:
     """Finding (a): Clean Brick Viaduct flights clear reliably without post-break backstop KO."""
     cases = [
-        # Gummy (preset=1): 12/12 full grid across pull 0.75..0.88 and dive-close 84..90 m
-        *((1, p, dc) for p in (0.75, 0.80, 0.85, 0.88) for dc in (84.0, 88.0, 90.0)),
+        # Gummy (preset=1): 9/9 full grid across pull 0.80..0.88 and dive-close 84..90 m. Since the hurt
+        # window (docs/worklog/opus-hurt-window.md: the head's limit 60 J/kg with this helmet) a pull of
+        # 0.75 knocks him out on the bricks or on the landing after them
+        *((1, p, dc) for p in (0.80, 0.85, 0.88) for dc in (84.0, 88.0, 90.0)),
         # Rubber (preset=2): clean flights across 0.75..0.82 clear with zero backstop KO
         (2, 0.75, 90.0),
         (2, 0.80, 86.0),
@@ -378,9 +394,11 @@ def test_live_play_s6_window_and_natural_material_tears() -> None:
                 break
         assert (r.rw.last_run or {}).get("result") == "clear", (pull, r.rw.last_run)
 
-    # 2. Missing Spring Guards (kneepads=1) reports primary launch leg tear, not secondary glass head crush
+    # 2. Missing Spring Guards (kneepads=1) reports primary launch leg tear, not secondary glass head crush.
+    # Since the hurt window (range_levels.LAUNCH_HOLD) the Super Coil's red zone for his legs starts at
+    # 0.85 with that kit: a pull of 0.90 is in it
     r_no_kp = _Rig(preset=1)
-    r_no_kp.launch(5, {**top_kit, "kneepads": 1}, "cannon", 0.85, 5.0)
+    r_no_kp.launch(5, {**top_kit, "kneepads": 1}, "cannon", 0.90, 5.0)
     for _ in range(240):
         r_no_kp.step(1)
         if r_no_kp.rw.phase == "tally":

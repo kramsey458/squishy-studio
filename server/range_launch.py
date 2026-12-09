@@ -3,7 +3,9 @@
 The launch is a real contact, and the solver gives the load of each part (server/range_world.py).
 The sim's rule for a part is: it gives out when its crush goes over its limit, or when its stretch
 goes over its tear limit (``RangeWorld._body_tick``). The limits are the bare limits times the
-factor of the gear that he wears (``RangeWorld.limits`` and ``tear_limits``).
+factor of the gear that he wears (``RangeWorld.limits`` and ``tear_limits``). In the launch's window
+each part holds range_levels.LAUNCH_HOLD times more (the launch is gentle on the body, the stop at a
+wall is not): a load share counts against LAUNCH_HOLD here too.
 
 This module joins two things:
 
@@ -177,10 +179,11 @@ def launch_zone(
     pulls = _data()["pull"]
     angles: list[tuple[float, float, float]] = []
     part, part_at = "", 2.0
+    hold = float(rl.LAUNCH_HOLD)
     for row in rows:
         shares = load_shares(row, lim, tlim)
-        hurt, p_hurt = _first_at(pulls, shares, MARGIN)
-        risk, p_risk = _first_at(pulls, shares, RISK_SHARE * MARGIN)
+        hurt, p_hurt = _first_at(pulls, shares, MARGIN * hold)
+        risk, p_risk = _first_at(pulls, shares, RISK_SHARE * MARGIN * hold)
         hurt_v = 1.0 if hurt is None else hurt
         risk_v = hurt_v if risk is None else min(risk, hurt_v)
         angles.append((float(row["angle_deg"]), risk_v, hurt_v))

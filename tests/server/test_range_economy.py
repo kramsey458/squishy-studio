@@ -8,7 +8,9 @@ The rules (the progression brief of 2026-12-08, docs/RANGE.md section 7):
 3. No item needs more than 5 runs of saving, except the 2 or 3 dream items at 6 to 8 runs.
 4. No stage is a dead end: a player with no skill growth clears the whole track by buying.
 5. A buy never makes his next try worse on the stage that he plays (2026-12-08: the play-through
-   bought the Super Coil, and the pull that worked knocked Boop out at the launch).
+   bought the Super Coil, and the pull that worked knocked Boop out at the launch). Since the hurt
+   window (docs/worklog/opus-hurt-window.md) the launch is gentle and a too-hard pull hurts him at
+   the wall: the model holds stage 4 to its measured wall limit (range_economy.WALL_HURT).
 """
 from __future__ import annotations
 
@@ -96,27 +98,36 @@ def test_a_buy_never_makes_the_next_try_worse_on_the_stage_that_he_plays(journey
 def test_the_rule_of_a_buy_finds_the_fault_of_the_play_through() -> None:
     """The rule has teeth. The player of the play-through: the Heavy Coil and the Puffy Vest on
     stage 5, a pull of 0.8, and no hurt zone on the gauge. The Super Coil made his pull a knock-out
-    at the launch. With the gauge he keeps the speed that worked. The card now offers the armor."""
+    at the launch. Since the hurt window (the launch holds LAUNCH_HOLD times the limits,
+    docs/worklog/opus-hurt-window.md) the Super Coil leaves that pull whole, and the card offers it.
+    One tier up, the Comet Coil still puts that pull in the red zone of his legs."""
     who = {"aim": 1.0, "learn": 0.0, "soft": False}  # the pull that the stage was built for
     s5 = rl.LEVELS[4]
     kit = {"sling": 1, "cannon": 2, "helmet": 2, "kneepads": 1, "chestpad": 1}
     before = eco.attempt(who, s5, kit, 0, gauge=False)
     assert before["result"] == "clear" and before["pull"] == pytest.approx(0.8)
-    after = eco.attempt(who, s5, {**kit, "cannon": 3}, 0, gauge=False)
-    assert (after["result"], after["why"]) == ("ko", "launch") and after["part"] in ("pelvis", "torso")
+    # The Super Coil: the same pull leaves him whole, and the card offers the coil first
+    coil = eco.attempt(who, s5, {**kit, "cannon": 3}, 0, gauge=False)
+    assert coil["result"] == "clear" and coil["pull"] == pytest.approx(0.8)
+    last = {"pull": before["pull"], "angle_deg": before["angle_deg"]}
+    use = rp.launcher_use(kit, "cannon", last)
+    assert use is not None and use["use"] and not use["pull_hurt"]
+    p = rp.RangeProgress(cleared={f"s{i}": 1 for i in range(1, 5)})
+    p.levels.update(kit)
+    p.settle({"level": "s5", "result": "weak", "share": 0.6, "launcher": "cannon", "measures": {"distance_m": 20.0}, "launch": last})
+    assert [o["key"] for o in p.next_buys(9999.0, n=9)][0] == "cannon"
+    # The Comet Coil: the same pull is a knock-out at the launch (his legs give out)
+    after = eco.attempt(who, s5, {**kit, "cannon": 4}, 0, gauge=False)
+    assert (after["result"], after["why"]) == ("ko", "launch") and after["part"] in ("leg_l", "leg_r")
     assert after["pull"] == pytest.approx(0.8), "he keeps his pull on the new launcher"
     assert eco.RANK[after["result"]] < eco.RANK[before["result"]]
     # With the hurt zone on the gauge he stops under it: the same result, at a lower pull of the new scale
-    seen = eco.attempt(who, s5, {**kit, "cannon": 3}, 0, gauge=True)
+    seen = eco.attempt(who, s5, {**kit, "cannon": 4}, 0, gauge=True)
     assert seen["result"] == "clear" and seen["pull"] < 0.8 and seen["f"] >= 1.0 - 1e-9
-    # The buy that the card offers in its place (the Stunt Armor) keeps the clear
-    assert eco.attempt(who, s5, {**kit, "chestpad": 2}, 0, gauge=False)["result"] == "clear"
-    # The card of that player: the armor is the first offer, and the coil comes right after it
-    p = rp.RangeProgress(cleared={f"s{i}": 1 for i in range(1, 5)})
-    p.levels.update(kit)
-    p.settle({"level": "s5", "result": "weak", "share": 0.6, "launcher": "cannon", "measures": {"distance_m": 20.0},
-              "launch": {"pull": before["pull"], "angle_deg": before["angle_deg"]}})
-    assert [o["key"] for o in p.next_buys(9999.0, n=9)].index("chestpad") < [o["key"] for o in p.next_buys(9999.0, n=9)].index("cannon")
+    # The card of a player with the Super Coil: the Comet Coil is of no use to his pull, and the
+    # kneepads hold it back
+    nxt = rp.launcher_use({**kit, "cannon": 3}, "cannon", last)
+    assert nxt is not None and not nxt["use"] and nxt["held"] == "kneepads"
 
 
 def test_the_field_pays_for_distance_and_airtime_in_bands() -> None:
