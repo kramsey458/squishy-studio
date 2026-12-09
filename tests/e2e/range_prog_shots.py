@@ -44,10 +44,21 @@ Modes (``--mode``, one or more, comma separated):
   the top is off the page (``payout_field.png``). ``payout`` stands for
   ``payout_stage,payout_field``.
 
+``gauge``: the hurt zone on the launcher's gauge. Four kits, each with a small, a mid and a
+  full pull (``gauge_<kit>_<pull>.png``, and ``..._crop.png``: the gauge and Boop at full size):
+  the free Sling on stage 1 (``free``), the Heavy Coil with the Puffy Vest on stage 5 (``coil``),
+  the Super Coil with the same vest (``super``: the kit of the play-through's fault), and the
+  Super Coil with the Stunt Armor and the Spring Guards (``armor``). It checks: the page's zone
+  is the server's zone at the aim's angle, the small pull is safe and the full pull is in the
+  hurt zone, the fear on Boop's face grows with the danger, the Super Coil's zone is larger
+  than the Heavy Coil's with the same vest, and the better body gear makes it smaller. After
+  one launch with the Heavy Coil, the last shot's mark stands at the same speed
+  on the Super Coil's scale (``gauge_super_mark.png``).
+
 Each mode also checks: no console error, and no text over the play space.
 
 Usage:
-  python tests/e2e/range_prog_shots.py --mode carry,econ,shop,goals,payout [--out DIR]
+  python tests/e2e/range_prog_shots.py --mode carry,econ,shop,goals,payout,gauge [--out DIR]
 """
 from __future__ import annotations
 
@@ -544,8 +555,94 @@ def mode_payout_field(page: Any, out: Path, report: dict[str, Any]) -> None:
     report["payout_field"] = res
 
 
+def _zone_at(zone: dict[str, Any], angle: float) -> tuple[float, float]:
+    """(risk, hurt) of a server zone at an aim angle: a straight line between its measured angles."""
+    rows = sorted(zone["angles"])
+    if angle <= rows[0][0]:
+        return rows[0][1], rows[0][2]
+    for (a0, r0, h0), (a1, r1, h1) in zip(rows, rows[1:]):
+        if angle <= a1:
+            t = (angle - a0) / (a1 - a0)
+            return r0 + (r1 - r0) * t, h0 + (h1 - h0) * t
+    return rows[-1][1], rows[-1][2]
+
+
+def _aim(page: Any, angle: float, pull: float, launcher: str) -> dict[str, Any]:
+    page.evaluate("([a, p, l]) => window.__squishyRange.setAimState(a, p, l)", [angle, pull, launcher])
+    time.sleep(1.1)  # the seat follows the pull, and the face eases in
+    return state(page)
+
+
+def mode_gauge(page: Any, out: Path, report: dict[str, Any]) -> None:
+    """The hurt zone on the gauge: four kits, each with a small, a mid and a full pull."""
+    base = {"helmet": 1, "kneepads": 1, "sling": 1}
+    cases = [
+        {"name": "free", "level": 0, "kit": {}, "launcher": "sling", "angle": 20.0},
+        {"name": "coil", "level": 4, "kit": {**base, "cannon": 2, "chestpad": 1}, "launcher": "cannon", "angle": -6.0},
+        {"name": "super", "level": 4, "kit": {**base, "cannon": 3, "chestpad": 1}, "launcher": "cannon", "angle": -6.0},
+        {"name": "armor", "level": 4, "kit": {**base, "cannon": 3, "chestpad": 2, "kneepads": 2}, "launcher": "cannon", "angle": -6.0},
+    ]
+    res: dict[str, Any] = {}
+    for c in cases:
+        wait_stage(page, c["level"], c["kit"], c["launcher"])
+        if c["name"] == "super":
+            # One launch with the Heavy Coil first: its mark must stand at the same speed on the new scale
+            wait_stage(page, c["level"], cases[1]["kit"], c["launcher"])
+            shot = fly(page, 0.8, c["angle"]).get("lastRun") or {}
+            again(page)
+            send(page, {"cmd": "range_kit", "sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, "glide": 0, **c["kit"], "open": 6})
+            page.wait_for_function("(h) => Math.abs(Number(window.__squishyRange.getState().zone?.hurt) - h) > 0.05",
+                                   arg=float(res["coil"]["zone"]["top_hurt"]), timeout=8000)
+            time.sleep(0.6)
+        zone = state(page).get("zone")
+        assert zone and zone.get("angles"), f"{c['name']}: the server gives the launcher's zone: {zone}"
+        risk, hurt = _zone_at(zone, c["angle"])
+        rows = {}
+        # A small pull, a pull in the risk part (or just under the zone), and a full pull
+        mid = 0.5 * (risk + hurt) if hurt - risk > 0.04 else max(0.1, hurt - 0.03)
+        for label, pull in (("small", 0.3), ("mid", round(mid, 3)), ("full", 1.0)):
+            st = _aim(page, c["angle"], pull, c["launcher"])
+            G = st.get("gauge") or {}
+            gz = G.get("zone") or {}
+            name = f"gauge_{c['name']}_{label}"
+            page.screenshot(path=str(out / f"{name}.png"))
+            R, m = G["R"], G["meter"]
+            x0 = max(0, m["x"] - 70)
+            y0 = max(0, G["cy"] - 1.45 * R)
+            page.screenshot(path=str(out / f"{name}_crop.png"), clip={"x": x0, "y": y0, "width": G["cx"] + 1.5 * R - x0, "height": 2.3 * R})
+            text = check_no_play_space_text(page)
+            assert not text, f"{name}: text over the play space: {text}"
+            assert abs(gz.get("risk", -1) - risk) < 1e-3 and abs(gz.get("hurt", -1) - hurt) < 1e-3, f"{name}: the page's zone {gz} is the server's ({risk}, {hurt})"
+            rows[label] = {"pull": pull, "state": gz.get("state"), "level": gz.get("level"), "brace": st.get("brace"),
+                           "riskY": m.get("riskY"), "hurtY": m.get("hurtY")}
+            print(f"[gauge] {name}: {rows[label]}", flush=True)
+        if c["name"] == "super":
+            st = state(page)
+            gh = st.get("ghost") or {}
+            speed = float((shot.get("launch") or {}).get("speed_mps") or 0.0)
+            assert speed > 0 and abs(gh.get("pullNow", 0) - speed / 34.0) < 0.01, f"the last shot's mark is at the same speed: {gh}, {speed}"
+            _aim(page, c["angle"], round(gh["pullNow"], 3), c["launcher"])
+            page.screenshot(path=str(out / "gauge_super_mark.png"))
+            rows["mark"] = {"speed_mps": speed, "pull_heavy": (shot.get("launch") or {}).get("pull"), "pull_super": gh.get("pullNow"),
+                            "result": shot.get("result"), "state": (state(page).get("gauge") or {}).get("zone", {}).get("state")}
+            print(f"[gauge] the mark: {rows['mark']}", flush=True)
+        page.evaluate("() => window.__squishyRange.setAimState(0, 0)")
+        time.sleep(0.3)
+        assert rows["small"]["state"] == "safe", f"{c['name']}: a small pull is safe: {rows}"
+        if hurt < 1.0:
+            assert rows["full"]["state"] == "hurt" and rows["full"]["hurtY"] is not None, f"{c['name']}: a full pull is in the hurt zone: {rows}"
+            assert rows["full"]["brace"] > rows["small"]["brace"] + 0.3, f"{c['name']}: the fear grows with the danger: {rows}"
+        res[c["name"]] = {"zone": {"risk": risk, "hurt": hurt, "top_hurt": zone.get("hurt"), "part": zone.get("part"), "safe_mps": zone.get("safe_mps")},
+                          "rows": rows}
+    # A stronger launcher with the same vest: a larger zone. Better armor: a smaller zone
+    assert res["super"]["zone"]["hurt"] < res["coil"]["zone"]["hurt"] - 0.1, res
+    assert res["armor"]["zone"]["hurt"] > res["super"]["zone"]["hurt"] + 0.1, res
+    report["gauge"] = res
+
+
 MODES = {"carry": mode_carry, "econ": mode_econ, "shop_new": mode_shop_new, "shop_mid": mode_shop_mid, "shop_top": mode_shop_top,
-         "goals_new": mode_goals_new, "goals_mid": mode_goals_mid, "payout_stage": mode_payout_stage, "payout_field": mode_payout_field}
+         "goals_new": mode_goals_new, "goals_mid": mode_goals_mid, "payout_stage": mode_payout_stage, "payout_field": mode_payout_field,
+         "gauge": mode_gauge}
 GROUPS = {"shop": ("shop_new", "shop_mid", "shop_top"), "goals": ("goals_new", "goals_mid"), "payout": ("payout_stage", "payout_field")}
 
 

@@ -12,9 +12,17 @@ real rule of kept damage (server/range_hit.py). Only the flight itself is a mode
   (the bell) keeps none.
 - Gear under the stage's kit lowers what his body takes: a try with ``f`` over ``HURT_AT`` x
   (his gear / the stage's gear) ends in a knock-out. A player who learns pulls softer after it.
+- The launch itself can hurt him (server/range_launch.py: the launch load of the real sim against
+  the limits of his gear). A try launches at ``f`` times the speed of the stage's clear launch.
+  The gauge shows the hurt zone of his launcher, so he pulls to the zone's edge and not into it.
+  ``gauge=False`` is the player before the gauge had the zone: he keeps his pull, and a launch in
+  the zone knocks him out.
 - The Open Field pays for the distance and the airtime of a flight. Both come from flights of
   the real sim for each kit (tests/server/measure_field_kits.py, FIELD below).
 - The Brick Viaduct needs the Heavy Coil and wings to reach its wall (the same measure).
+
+A buy must never make his next try worse (``Journey.buys`` keeps the try before and after each
+buy on the stage that he plays, and the test holds the rule).
 
 After each run he buys the card's first offer when the wallet holds its price. That offer is "the
 next useful item": the answer to the failure, else the kit that the stage needs, else the cheapest.
@@ -38,6 +46,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from server import range_flight as rf  # noqa: E402
 from server import range_hit as rhit  # noqa: E402
+from server import range_launch as rlaunch  # noqa: E402
 from server import range_levels as rl  # noqa: E402
 from server import range_progress as rp  # noqa: E402
 from server.range_wallet import RangeWallet  # noqa: E402
@@ -54,6 +63,9 @@ POWER_MAX = 1.5
 HURT_AT = 1.2  # with the stage's gear, his body takes this share of the clear force
 SOFT = 0.95  # after a knock-out he pulls to this share of what his body takes
 STUCK = 3  # failed tries in a row before he flies the Field for money
+CLEAR_PULL = 0.8  # the pull of the clear launch of a stage that has none in its data (the Viaduct)
+GAUGE_EDGE = 0.995  # he reads the gauge: he pulls to this share of the hurt zone's edge, not into it
+RANK = {"ko": 0, "pop": 0, "weak": 1, "clear": 2}  # a try's result, from the worst
 RUNS_MAX = 400
 
 # A flight on the Open Field for each kit: (cannon tier, wings tier) -> (distance m, airtime s).
@@ -151,26 +163,95 @@ def _stage_kit(row: dict[str, Any]) -> dict[str, int]:
     return kit
 
 
-def _body_limit(prog: rp.RangeProgress, kit: dict[str, int]) -> tuple[float, str]:
-    """(the share of the clear force that his body takes, the part that gives out first)."""
-    worst, part = 1.0, ""
-    for key, need in kit.items():
-        krow = rp.KIT[key]
-        if krow["kind"] != "gear":
-            continue
-        ratio = _value(key, prog.level(key)) / _value(key, need)
-        if ratio < worst - 1e-9:
-            worst, part = ratio, str(krow["parts"][0])
-    return HURT_AT * worst, part
-
-
 def _has_barrier(row: dict[str, Any]) -> bool:
     return any(p.get("kind") == "barrier" for p in row.get("pieces", []))
 
 
-def play(persona: str = "average", *, end_game: bool = True, runs_max: int = RUNS_MAX, side: bool = False) -> Journey:
+def clear_launch(row: dict[str, Any]) -> tuple[float, float]:
+    """The stage's clear launch: (its speed m/s, its angle deg). Its ``tests["clear"]`` pull with
+    the launcher of the kit that the stage was built for."""
+    band = row["tests"]["band"]
+    clear = row["tests"].get("clear")
+    pull, angle = (float(clear[1]), float(clear[2])) if clear else (CLEAR_PULL, float(band[1]))
+    return pull * _value(band[0], _stage_kit(row).get(band[0], 0)), angle
+
+
+def attempt(
+    who: dict[str, Any],
+    row: dict[str, Any],
+    levels: dict[str, int],
+    tries: int,
+    *,
+    soft_cap: float | None = None,
+    carry: float = 0.0,
+    gauge: bool = True,
+) -> dict[str, Any]:
+    """One try on a stage of the track with the kit ``levels``: {"result", "f", "part", "share",
+    "launcher", "limit", "why", "pull", "angle_deg"}. It changes nothing (the journey and the rule
+    of a buy both use it)."""
+    kit = _stage_kit(row)
+    band = row["tests"]["band"][0]
+    lv = lambda key: int(levels.get(key, 0))  # noqa: E731
+    launcher = band if lv(band) >= rp.wear_min(band) and _value(band, lv(band)) > 1.0 else "sling"
+    v_need = _value(band, kit.get(band, 0))
+    power = min(POWER_MAX, _value(launcher, lv(launcher)) / v_need)
+    f = min(F_MAX, (who["aim"] + who["learn"] * tries) * power)
+    if soft_cap is not None:
+        f = min(f, soft_cap)
+    # The launch itself: the fastest launch that leaves him whole with this launcher and this gear
+    # He pulls the same share of the launcher's scale with each launcher (F_MAX caps the force of
+    # the try, not his pull). The launch hurts him when that pull is in the hurt zone.
+    v_clear, angle = clear_launch(row)
+    top = _value(launcher, lv(launcher))
+    pull = min(1.0, (who["aim"] + who["learn"] * tries) * v_clear / v_need)
+    if soft_cap is not None:
+        pull = min(pull, soft_cap * v_clear / top)
+    zone = rlaunch.launch_zone(launcher, top, rp.gear_factors(levels), angle_deg=angle)
+    launch_ko = False
+    if zone is not None and zone["hurt"] < 1.0 and pull >= zone["hurt"] - 1e-9:
+        if gauge:
+            pull = GAUGE_EDGE * zone["hurt"]  # under the edge of the hurt zone on the gauge
+            f = min(f, pull * top / v_clear)
+        else:
+            launch_ko = True
+    # The body's limit at the goal, from the gear under the stage's kit
+    worst, part = 1.0, ""
+    for key, need_lv in kit.items():
+        krow = rp.KIT[key]
+        if krow["kind"] != "gear":
+            continue
+        ratio = _value(key, lv(key)) / _value(key, need_lv)
+        if ratio < worst - 1e-9:
+            worst, part = ratio, str(krow["parts"][0])
+    limit = HURT_AT * worst
+    out = {"result": "weak", "f": f, "part": "", "share": 0.0, "launcher": launcher, "limit": limit, "why": "",
+           "pull": pull, "angle_deg": angle}
+    if launch_ko:
+        out.update({"result": "ko", "part": str(zone.get("part") or "torso"), "why": "launch"})
+        return out
+    if row["key"] == "viaduct" and not all(lv(k) >= v for k, v in VIADUCT_REACH.items()):
+        return out
+    need = 1.0 - (carry if _has_barrier(row) else 0.0)
+    hurt = f > limit + 1e-9
+    if f >= need - 1e-9 and not hurt:
+        out.update({"result": "clear", "share": 1.0})
+    else:
+        out.update({"result": "ko" if hurt else "weak", "part": part if hurt else "", "share": min(1.0, f / need), "why": "goal" if hurt else ""})
+    return out
+
+
+def _next_stage(prog: rp.RangeProgress, track: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The stage of the track that he plays next (None: the track is done, or the stage is not open)."""
+    goal = next((r for r in track if prog.cleared.get(r["key"], 0) <= 0), None)
+    if goal is not None and goal["key"] in rf.LONG_COURSES and not prog.course_open(goal["key"]):
+        return None
+    return goal
+
+
+def play(persona: str = "average", *, end_game: bool = True, runs_max: int = RUNS_MAX, side: bool = False, gauge: bool = True) -> Journey:
     """One player from a new save to the end of the track, then (``end_game``) to the last buy.
-    ``side``: he also clears the Greenhouse when it opens (BUILD_TRIES)."""
+    ``side``: he also clears the Greenhouse when it opens (BUILD_TRIES). ``gauge``: he reads the
+    hurt zone on the launcher's gauge (False: the player before the gauge had it)."""
     who = PERSONAS[persona]
     wal = RangeWallet()
     prog = wal.progress
@@ -182,9 +263,7 @@ def play(persona: str = "average", *, end_game: bool = True, runs_max: int = RUN
     stage_key = ""
     track = [*rl.LEVELS, rf.LONG_COURSES["viaduct"]]
     while len(out.rows) < runs_max:
-        goal = next((r for r in track if prog.cleared.get(r["key"], 0) <= 0), None)
-        if goal is not None and goal["key"] in rf.LONG_COURSES and not prog.course_open(goal["key"]):
-            goal = None
+        goal = _next_stage(prog, track)
         if goal is None and not end_game:
             break
         offers = prog.next_buys(wal.cents / 100.0, n=1)
@@ -214,32 +293,18 @@ def play(persona: str = "average", *, end_game: bool = True, runs_max: int = RUN
                         "measures": {"distance_m": d, "air_time_s": air, "peak_force_n": force if won else 0.0}})
             tries_on[row["key"]] = tries + 1
         else:
-            kit = _stage_kit(row)
-            band = row["tests"]["band"][0]
-            launcher = band if prog.level(band) >= rp.wear_min(band) and _value(band, prog.level(band)) > 1.0 else "sling"
-            rec["launcher"] = launcher
-            v_need = _value(band, kit.get(band, 0))
-            power = min(POWER_MAX, _value(launcher, prog.level(launcher)) / v_need)
-            f = min(F_MAX, (who["aim"] + who["learn"] * tries) * power)
-            if soft_cap is not None:
-                f = min(f, soft_cap)
-            limit, part = _body_limit(prog, kit)
-            reach = all(prog.level(k) >= v for k, v in VIADUCT_REACH.items()) if row["key"] == "viaduct" else True
             carry = float(prog.damage_of(row["key"]).get("wall", {}).get("carry", 0.0)) if _has_barrier(row) else 0.0
+            res = attempt(who, row, rp.kit_levels(prog.levels, prog.walls), tries, soft_cap=soft_cap, carry=carry, gauge=gauge)
+            f, launcher = float(res["f"]), res["launcher"]
             need = 1.0 - carry
+            rec.update({"launcher": launcher, "result": res["result"], "part": res["part"], "share": res["share"],
+                        "launch": {"pull": res["pull"], "angle_deg": res["angle_deg"]}})
             mark = None
-            if not reach:
-                rec.update({"result": "weak", "share": 0.0})
-            else:
-                hurt = f > limit + 1e-9
-                if f >= need - 1e-9 and not hurt:
-                    rec.update({"result": "clear", "share": 1.0})
-                else:
-                    rec.update({"result": "ko" if hurt else "weak", "part": part if hurt else "", "share": min(1.0, f / need)})
-                    if _has_barrier(row) and f >= rhit.CRACK_MIN_SHARE * need:
-                        mark = [0.0, min(0.99, f / need), 1.0]
-                    if hurt and who["soft"]:
-                        soft_cap = SOFT * limit
+            if res["result"] != "clear" and res["why"] != "launch":
+                if _has_barrier(row) and f >= rhit.CRACK_MIN_SHARE * need and res["share"] > 0.0:
+                    mark = [0.0, min(0.99, f / need), 1.0]
+            if res["result"] == "ko" and who["soft"]:
+                soft_cap = SOFT * (float(res["limit"]) if res["why"] != "launch" else f)
             if _has_barrier(row):
                 prog.note_damage(row["key"], [{"key": "wall", "force_n": f, "need_base": 1.0, "mark": mark}], rec["result"] == "clear")
             tries_on[row["key"]] = tries + 1
@@ -270,12 +335,24 @@ def play(persona: str = "average", *, end_game: bool = True, runs_max: int = RUN
             if not offers or offers[0]["price"] * 100 > wal.cents:
                 break
             o = offers[0]
+            # The rule of a buy: his next try on the stage that he plays, before and after it
+            nxt = _next_stage(prog, track)
+            before = after = None
+            if nxt is not None:
+                n_tries = tries_on.get(nxt["key"], 0)
+                cap = soft_cap if nxt["key"] == stage_key else None
+                car = float(prog.damage_of(nxt["key"]).get("wall", {}).get("carry", 0.0))
+                before = attempt(who, nxt, rp.kit_levels(prog.levels, prog.walls), n_tries, soft_cap=cap, carry=car, gauge=gauge)
             ok, _err, _res = wal.buy(o["key"])
             if not ok:
                 break
+            if nxt is not None:
+                cap = None if rp.KIT[o["key"]]["kind"] == "gear" else cap
+                after = attempt(who, nxt, rp.kit_levels(prog.levels, prog.walls), n_tries, soft_cap=cap, carry=car, gauge=gauge)
             dream = int(rp.KIT[o["key"]].get("dream", 0)) == int(o["level"])
             out.buys.append({"run": n_run, "key": o["key"], "level": int(o["level"]), "price": float(o["price"]),
-                             "gap": n_run - last_buy_run, "dream": dream, "name": o["tier"] or o["name"]})
+                             "gap": n_run - last_buy_run, "dream": dream, "name": o["tier"] or o["name"],
+                             "stage": nxt["key"] if nxt is not None else "", "before": before, "after": after})
             entry.bought.append(f"{o['tier'] or o['name']} ${o['price']:g}")
             last_buy_run = n_run
             fails = 0
@@ -285,6 +362,20 @@ def play(persona: str = "average", *, end_game: bool = True, runs_max: int = RUN
         out.rows.append(entry)
     if not prog.next_buys(wal.cents / 100.0, n=1):
         out.all_bought_at = len(out.rows)
+    return out
+
+
+def worse_buys(j: Journey) -> list[str]:
+    """The buys that made his next try worse on the stage that he plays: a lower result (a
+    knock-out is under a weak try, a weak try under a clear), or less force with the same result.
+    The rule of a buy: this list is empty."""
+    out = []
+    for b in j.buys:
+        x, y = b.get("before"), b.get("after")
+        if not x or not y:
+            continue
+        if (RANK[y["result"]], round(float(y["f"]), 6)) < (RANK[x["result"]], round(float(x["f"]), 6)):
+            out.append(f"run {b['run']}: {b['name']} on {b['stage']}: {x['result']} {x['f']:.2f} -> {y['result']} {y['f']:.2f}")
     return out
 
 
@@ -316,6 +407,10 @@ def summary(j: Journey) -> dict[str, Any]:
         "medal_pay_track": sum(r.medal_pay for r in track),
         "medal_pay": sum(r.medal_pay for r in j.rows),
         "medal_gap_max": _medal_gap(j),
+        # The rule of a buy, and the knock-outs of the journey (at the launcher, and all)
+        "worse_buys": worse_buys(j),
+        "ko_runs": sum(1 for r in j.rows if r.result == "ko"),
+        "buy_order": [b["name"] for b in j.buys],
     }
 
 
@@ -339,12 +434,13 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--persona", default="average", choices=tuple(PERSONAS))
     ap.add_argument("--all", action="store_true", help="the key numbers of each persona")
+    ap.add_argument("--no-gauge", action="store_true", help="the player before the gauge had the hurt zone")
     args = ap.parse_args()
     if args.all:
         for name in PERSONAS:
-            print(summary(play(name)))
+            print(summary(play(name, gauge=not args.no_gauge)))
         return 0
-    j = play(args.persona)
+    j = play(args.persona, gauge=not args.no_gauge)
     print(table(j))
     print(summary(j))
     return 0

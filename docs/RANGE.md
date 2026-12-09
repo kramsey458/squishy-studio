@@ -130,6 +130,23 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   through his hips or legs). So the player calibrates the pull on every
   stage, and better gear moves the limit up, never away. The max-gear player
   at the end of the track may clear old stages with ease (the power growth).
+- **The hurt zone (2026-12-08).** The part of the pull where the launch
+  itself hurts him is a fact of the kit: the launcher's tier sets the load,
+  and the gear and the material set the limits. `server/range_launch.py`
+  gives it. The load comes from the real sim: a tool launches each launcher
+  tier with each material at three aim angles and at each pull, and keeps
+  the top crush and the top stretch of each part that the launch causes
+  (`tests/server/measure_launch_load.py` writes
+  `server/range_launch_load.json`). The limits are the sim's own. The zone
+  is where a load passes a limit. A test launches the real sim at both sides
+  of the zone's edge. Three things read the zone: the gauge shows it before
+  the release (section 8), Boop's face and the launcher's strain follow it,
+  and the card's offers hold back a launcher that he cannot use (section 7).
+  Body gear moves the zone up the pull. A stronger launcher moves it down:
+  the fastest launch that leaves him whole comes from his gear, not from the
+  launcher. The first full pull of the free Sling still hurts him (the
+  owner's rule above). The gauge shows the zone before he releases, so the
+  lesson comes before the knock-out and with no message.
 
 ## 6. The measures
 
@@ -203,8 +220,8 @@ that ends in a knock-out or a lost limb pays half.
 - The price ladder (18 buys, `server/range_progress.py` `KIT`): Hard Hat $12,
   Thick Band $45, Foam Pads $60, Heavy Coil $115, Puffy Vest $125, Giant Band
   $175, Crash Helmet $250, Spring Guards $290, Stunt Armor $345, Paper Wings
-  $355, Super Coil $375, Long Band $450, Stunt Glider $480, Comet Coil $520,
-  Comet Wing $620, and three dream items: Dome Helmet $850, Piston Guards
+  $355, Super Coil $375, Long Band $450, Stunt Glider $480, Comet Coil $495,
+  Comet Wing $620, and three dream items: Dome Helmet $880, Piston Guards
   $900, Shell Armor $950. (2026-12-08, part 3: the Comet Coil and the Comet
   Wing are new. The Stunt Glider was $760 and the dream items were $1000 to
   $1100: a larger sample of Field flights gave a lower pay for each run at
@@ -248,6 +265,20 @@ popup ater every level". One screen that the player opens himself
   outline with no name. The player sees one step to take and one step to
   want, never a list of all tiers. The last tier of a row has no "Later"
   place, and a row with its top tier on says "Top tier".
+- **A launcher that his body cannot use yet (2026-12-08).** A play-through
+  bought the Super Coil with the Puffy Vest on. The pull that worked (0.8)
+  then knocked Boop out at the launch, and no launch was faster than before.
+  The card and the shop now hold such a tier back
+  (`server/range_progress.py` `launcher_use`). They hold a launcher tier when
+  two things are true: the fastest launch that leaves him whole does not
+  grow by 5 % with it, and his last pull is in its hurt zone. The gear that
+  covers the part that gives out takes the tier's place on the card. The
+  tier's "Next" place on the shelf says "34 m/s at a full pull. Buy the
+  Stunt Armor first: his body cannot take a faster launch yet." The tier
+  stays for sale. A tier that gives a faster whole launch, or more speed at
+  his own pull, stays an offer.
+  The card also offers each gear tier of the stage's kit that he does not
+  own before a launcher: the body before the power.
 - An owned tier that he does not wear is a small button under "Yours"
   ("Also yours: Hard Hat"). Gear's "Take off" is there too. The Spring
   Cannon's first tier shows "Free" behind a lock. A dream item has a "Dream
@@ -389,7 +420,9 @@ the pay leaves the place that earned it (`client/src/range_payout.js`).
   the power shows on the launcher: the sling's bands stretch and thin, the
   pouch with Boop travels back, the cannon's coil compresses. From 80
   percent of a full pull the bands warm toward red and tremble (the bands
-  and the coil only: never Boop, the frame or the camera).
+  and the coil only: never Boop, the frame or the camera). Since 2026-12-08
+  the strain follows the hurt zone of the kit (section 5): a little from 80
+  percent, more over the risk part, and whole in the hurt zone.
 - **The aim's arrow (2026-12-07, the owner's second play):** one solid
   white arrow with a dark rim and a clear head, from Boop along the true
   launch direction. It follows the true first metres of his path (the push,
@@ -416,7 +449,10 @@ the pay leaves the place that earned it (`client/src/range_payout.js`).
   part map, and the owner saw Boop stand on the floor while he aimed.
   (2) *Pull:* the pouch, or the cannon's
   plate on its spring, draws him back along the aim. His body squashes along
-  the pull and leans into it, and his face braces. (3) *Release:* the server
+  the pull and leans into it, and his face braces. A small worry grows with
+  the pull. Fear starts where the risk part of the hurt zone starts, and it
+  is whole in the hurt zone (section 5). With gear that takes a full pull he
+  stays calm at a full pull. (3) *Release:* the server
   starts the launch from that same seat, so there is no jump. The plate's
   push is a real contact, and a full pull's knock-out comes 0.03 to 0.07 s
   after the release (the stars at once). The pouch stays behind him through
@@ -656,6 +692,20 @@ the pay leaves the place that earned it (`client/src/range_payout.js`).
   top band shows the angle and the pull in percent, and the last shot's,
   small. The gauge reads the aim that the arrow draws and that the server
   launches: it computes no second value.
+- **The hurt zone on the gauge** (2026-12-08). A play-through found that a
+  full pull knocked Boop out in the launcher with each launcher, and that
+  nothing showed the limit before the release. The meter now shows the zone
+  of the kit that he wears (section 5, `kit.launch_zone`): a red hatched
+  collar on the part of the pull where the launch itself hurts him, and an
+  amber collar on the part before it, where a part of him passes 75 % of
+  its limit. A line marks the zone's edge. The fill is chalk under the zone,
+  warms over the risk part, and is red in the hurt zone. The zone follows
+  the aim's angle. Body gear moves it up, a stronger launcher moves it
+  down, and a launcher that leaves him whole at a full pull has no red part
+  (it keeps the cap). No text and no number is on it. The last shot's mark
+  stands at the pull that gives the same launch speed with the launcher
+  that he has now: after the buy of a stronger launcher the mark moves
+  down, and the speed that worked is where the mark is.
 - **Controls:** press on Boop or the launcher, drag, and release to fire
   (the aim above). A press in the stage intro skips it. A right click
   cancels. Before a launch: drag in open space, the wheel, A/D, W/S, the

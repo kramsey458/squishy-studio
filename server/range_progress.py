@@ -25,6 +25,7 @@ from typing import Any
 from . import range_flight as rf
 from . import range_goals as rg
 from . import range_hit as rhit
+from . import range_launch as rlaunch
 from . import range_levels as rl
 from . import toybox as tbx
 
@@ -54,14 +55,14 @@ KIT: dict[str, dict[str, Any]] = {
     },
     "cannon": {
         "name": "Spring Cannon", "unit": "m/s", "boost": "range_cannon_mps", "kind": "launcher",
-        "tiers": ((0.0, 0.0), (18.0, None), (26.0, 115.0), (34.0, 375.0), (37.0, 520.0)),
+        "tiers": ((0.0, 0.0), (18.0, None), (26.0, 115.0), (34.0, 375.0), (37.0, 495.0)),
         "tier_names": ("", "Spring Cannon", "Heavy Coil", "Super Coil", "Comet Coil"),
         "text": "A short hard stroke, head first and flat: fast, and hard on the hips.",
     },
     "helmet": {
         "dream": 3,
         "name": "Helmet", "unit": "x", "boost": "range_gear_head", "kind": "gear", "parts": ("head",),
-        "tiers": ((1.0, 0.0), (1.6, 12.0), (2.4, 250.0), (3.2, 850.0)),
+        "tiers": ((1.0, 0.0), (1.6, 12.0), (2.4, 250.0), (3.2, 880.0)),
         "tier_names": ("", "Hard Hat", "Crash Helmet", "Dome Helmet"),
         "text": "The head takes a harder hit.",
     },
@@ -223,6 +224,82 @@ def format_value(key: str, v: float) -> str:
     return f"{v:g} {row['unit']}"
 
 
+# A launcher tier is held back by a gear when two things are true (server/range_launch.py):
+# - the fastest launch that leaves him whole does not grow by this factor with the tier: the tier
+#   only moves the hurt zone down the pull, and no launch is faster.
+# - the pull that he used last is in the hurt zone of the tier: the pull that worked knocks him out.
+# The card and the shop then put the gear first that lets him use the tier (2026-12-08, the
+# play-through: the Super Coil before the Stunt Armor made the player worse). A tier that gives a
+# faster whole launch, or more speed at his own pull, stays an offer: the gauge shows its zone.
+USE_GAIN = 1.05
+
+
+def gear_factors(levels: Mapping[str, int]) -> dict[str, float]:
+    """The factor of each gear of a kit: {"head", "body", "legs"} (the names of range_launch)."""
+    return {
+        str(row["boost"]).removeprefix("range_gear_"): kit_value(key, int(levels.get(key, 0)))
+        for key, row in KIT.items()
+        if row["kind"] == "gear"
+    }
+
+
+def _gear_of_part(part: str) -> str:
+    """The kit row that covers a part ("" for a part with no gear)."""
+    return next((k for k, row in KIT.items() if row["kind"] == "gear" and part in row.get("parts", ())), "")
+
+
+def launcher_use(levels: Mapping[str, int], key: str, last: Mapping[str, float] | None = None) -> dict[str, Any] | None:
+    """What the next tier of a launcher gives him with the gear of ``levels``.
+
+    ``last``: his last launch with this launcher, {"pull", "angle_deg"} (None: not known, and the
+    rule takes a pull at the edge of his zone now). Returns {"safe_now", "safe_next": the fastest
+    launch that leaves him whole at each aim, now and with the tier (m/s), "grows": the fastest
+    whole launch grows by USE_GAIN at the usual aim, "pull_hurt": his last pull is in the tier's
+    hurt zone, "use": the tier is of use now (it grows, or his pull stays whole), "held": the gear
+    that holds it back ("" when it is of use, or when no gear for sale covers the part that gives
+    out)}. None: the launcher has no next tier for sale, or the launch load is not measured.
+    """
+    row = KIT.get(key)
+    lv = int(levels.get(key, 0))
+    if row is None or row["kind"] != "launcher" or kit_price(key, lv) is None:
+        return None
+    gear = gear_factors(levels)
+    v_now = kit_value(key, lv)
+    v_next = float(row["tiers"][lv + 1][0])
+    zone = rlaunch.launch_zone(key, v_next, gear)
+    if zone is None:
+        return None
+    now = rlaunch.launch_zone(key, v_now, gear) if v_now > 0.0 else None
+    if now is None and v_now > 0.0:
+        return None
+    safe_now = float(now["safe_mps"]) if now else 0.0
+    # The gain at each measured aim, and the one in the middle: the usual aim
+    gains = sorted(
+        (h1 * v_next) / max(1e-6, h0 * v_now) for (_a0, _r0, h0), (_a1, _r1, h1) in zip(now["angles"], zone["angles"])
+    ) if now else [math.inf]
+    grows = gains[len(gains) // 2] >= USE_GAIN
+    pull = float(last["pull"]) if last and last.get("pull") else None
+    if pull is None:
+        pull_hurt = True
+    else:
+        at = rlaunch.launch_zone(key, v_next, gear, angle_deg=float(last.get("angle_deg", 0.0)))
+        pull_hurt = float(at["hurt"]) < 1.0 and pull >= float(at["hurt"])
+    use = grows or not pull_hurt
+    held = ""
+    if not use:
+        g = _gear_of_part(str(zone["part"]))
+        if g and kit_price(g, int(levels.get(g, 0))) is not None:
+            held = g
+    return {
+        "safe_now": round(safe_now, 1),
+        "safe_next": round(float(zone["safe_mps"]), 1),
+        "grows": grows,
+        "pull_hurt": pull_hurt,
+        "use": use,
+        "held": held,
+    }
+
+
 def next_buys(
     levels: Mapping[str, int],
     money: float,
@@ -234,6 +311,7 @@ def next_buys(
     flight: bool = True,
     need: Mapping[str, int] | None = None,
     skip: tuple[str, ...] = (),
+    pulls: Mapping[str, Mapping[str, float]] | None = None,
 ) -> list[dict[str, Any]]:
     """The next ``n`` buys: what the card offers (the first one is its one click).
 
@@ -247,6 +325,13 @@ def next_buys(
     that the stage to play was built for (its ``tests["kit"]``): a row under it comes before the
     rows that the stage does not need, so the card names a buy that the next run shows. ``skip``:
     rows that the card does not offer on this stage (the stage's ``offer_skip``).
+
+    The body comes before the power. A launcher that is of no use yet (``launcher_use``, with
+    ``pulls``: his last launch with each launcher) comes right after the gear that holds it back,
+    and that gear takes its place in the order: a buy never makes the pull that worked a knock-out
+    with no gain. A launcher also comes after each gear tier of the stage's kit that he does not
+    own. The launcher's row keeps ``held`` (the gear's key), ``use``, ``safe_now`` and
+    ``safe_next``.
     """
     rows = []
     for key, row in KIT.items():
@@ -273,15 +358,46 @@ def next_buys(
                 "text": row["text"],
             }
         )
+        if row["kind"] == "launcher":
+            use = launcher_use(levels, key, (pulls or {}).get(key))
+            if use is not None:
+                rows[-1].update({"held": use["held"], "use": use["use"], "safe_now": use["safe_now"], "safe_next": use["safe_next"]})
     rank = {k: i for i, k in enumerate(answer)}
 
-    def order(r: dict[str, Any]) -> tuple[int, int, int, float, str]:
+    def order(r: dict[str, Any]) -> tuple[int, int, int, int, float, str]:
         first = rank.get(r["key"], len(rank)) if r["price"] <= money or r["kind"] == "gear" else len(rank)
         other = 1 if used and r["kind"] == "launcher" and r["key"] != used else 0
         later = 0 if need and r["level"] <= int(need.get(r["key"], 0)) else 1
-        return first, later, other, r["price"], r["key"]
+        return 0, first, later, other, r["price"], r["key"]
 
-    rows.sort(key=order)
+    base = {r["key"]: order(r) for r in rows}
+    keys: dict[str, tuple[Any, ...]] = {k: (v, 0, k) for k, v in base.items()}
+    # The body before the power. Two cases put gear before a launcher's next tier:
+    # - the tier is of no use yet (launcher_use): the gear that holds it back comes first.
+    # - the stage was built for a gear tier that he does not own: more power on less body than
+    #   the stage takes for granted ends in a knock-out at the goal.
+    # The gear takes the launcher's place in the order, and the launcher comes right after it. A
+    # launcher of no use that no gear for sale can help goes last.
+    lacking = [
+        r["key"] for r in rows if r["kind"] == "gear" and need and int(levels.get(r["key"], 0)) < int(need.get(r["key"], 0))
+    ]
+    for r in rows:
+        if r["kind"] != "launcher":
+            continue
+        mine = base[r["key"]]
+        hold = list(lacking)
+        if not r.get("use", True):
+            if r.get("held", "") in base:
+                hold.append(r["held"])
+            elif not hold:
+                keys[r["key"]] = ((1, *mine[1:]), 0, r["key"])
+                continue
+        if not hold:
+            continue
+        for g in hold:
+            keys[g] = min(keys[g], (mine, 0, g))
+        keys[r["key"]] = (max(mine, *(keys[g][0] for g in hold)), 1, r["key"])
+    rows.sort(key=lambda r: keys[r["key"]])
     return rows[:n]
 
 
@@ -421,6 +537,8 @@ class RangeProgress:
     last_fail: str = ""  # why the last run failed ("weak_<launcher>" or the part that gave out); not saved
     last_launcher: str = ""  # the launcher of the last run; not saved
     last_level: str = ""  # the stage or course of the last run; not saved
+    # His last launch with each launcher: {launcher: {"pull", "angle_deg"}}. Not saved (launcher_use)
+    last_pull: dict[str, dict[str, float]] = field(default_factory=dict)
     fill: str = "air"
     worn: dict[str, int] = field(default_factory=dict)  # kit key -> the tier worn, when under the owned one
     # Barriers keep their damage: "stage/piece" -> {"carry": share of the whole need (0 to
@@ -482,6 +600,9 @@ class RangeProgress:
         self.runs += 1
         self.last_launcher = str(record.get("launcher", ""))
         self.last_level = key
+        launch = record.get("launch")
+        if isinstance(launch, Mapping) and self.last_launcher and float(launch.get("pull", 0.0) or 0.0) > 0.0:
+            self.last_pull[self.last_launcher] = {"pull": float(launch["pull"]), "angle_deg": float(launch.get("angle_deg", 0.0) or 0.0)}
         res = str(record.get("result", ""))
         if res == "clear" and _level_row(key) is not None:
             self.cleared[key] = before + 1
@@ -563,6 +684,7 @@ class RangeProgress:
             flight=self.last_level in rf.LONG_COURSES or goal.get("key") in rf.LONG_COURSES,
             need=need,
             skip=tuple(goal.get("offer_skip", ())),
+            pulls=self.last_pull,
         )
 
     def can_buy(self, key: str) -> bool:
@@ -691,6 +813,9 @@ class RangeProgress:
                     "now": format_value(key, kit_value(key, lv)),
                     "price": kit_price(key, lv),
                     "text": row["text"],
+                    # A launcher's next tier with the gear that he owns: of use now, or held back
+                    # by a gear (launcher_use). The shop's shelf says it
+                    "use": launcher_use(lvs, key, self.last_pull.get(key)) if row["kind"] == "launcher" else None,
                     # The ladder (the shop shows each tier): a price of None is not for sale; the
                     # Spring Cannon's first tier comes free with the clear of stage ``free_at``
                     "tiers": [

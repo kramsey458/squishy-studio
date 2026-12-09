@@ -88,6 +88,7 @@ from .backend import CommandOutcome
 from . import range_flight as rf
 from . import range_hit as rhit
 from . import range_hurt as rh
+from . import range_launch as rlaunch
 from . import range_levels as rl
 from . import range_progress as rp
 from . import toybox as tbx
@@ -340,6 +341,7 @@ class RunState:
     time_s: float = 0.0
     end: str = ""
     final_x: float = 0.0
+    cross_y: dict = field(default_factory=dict)  # goal key -> his height when he passed its far side (the card: over or under)
     prog_m: float = 0.0  # the distance at the last progress (stall rule)
     stall_s: float = 0.0
     pull: float = 0.0
@@ -406,6 +408,8 @@ class RangeWorld:
         self.open_x = float(self.room_max[0])
         self.on = False
         self._preset: int = 1
+        self._zone_key: tuple[Any, ...] | None = None  # the launch zones' cache (launch_zones)
+        self._zone: dict[str, Any] = {}
         self._preset_params = preset_params
         self._seating: SeatDeformer | None = (
             SeatDeformer(preset_params) if preset_params is not None else None
@@ -883,7 +887,25 @@ class RangeWorld:
             "gear": {k: round(float(v), 3) for k, v in self.kit.items() if k.startswith("range_gear_")},
             "limits": {p: round(float(lim[i]), 1) for i, p in enumerate(rl.PARTS)},
             "tear_limits": {p: round(float(tl[i]), 3) for i, p in enumerate(rl.PARTS) if math.isfinite(float(tl[i]))},
+            "launch_zone": self.launch_zones(lim, tl),
         }
+
+    def launch_zones(self, lim: np.ndarray | None = None, tl: np.ndarray | None = None) -> dict[str, Any]:
+        """The hurt zone of each launcher that he owns: the part of the pull where the launch itself
+        hurts him with the gear and the material now (server/range_launch.py). The page draws it on
+        the launcher's gauge. A launcher with no measured load has no entry."""
+        lim = self.limits() if lim is None else lim
+        tl = self.tear_limits() if tl is None else tl
+        key = (self._preset, tuple(round(self.power_mps(k), 3) for k in LAUNCHERS), tuple(float(x) for x in lim), tuple(float(x) for x in tl))
+        if self._zone_key != key:
+            out: dict[str, Any] = {}
+            for k in LAUNCHERS:
+                v = self.power_mps(k)
+                z = rlaunch.launch_zone(k, v, preset=self._preset, limits=lim, tear_limits=tl) if v > 0.0 else None
+                if z is not None:
+                    out[k] = z
+            self._zone_key, self._zone = key, out
+        return dict(self._zone)
 
     # ------------------------------------------------------------------
     # Geometry of the open room
@@ -1873,6 +1895,9 @@ class RangeWorld:
         run.time_s += dt_tick
         run.distance_m = max(run.distance_m, float(com[0]) - x0)
         run.final_x = float(com[0])
+        nxt = self.goal_next()
+        if nxt is not None and nxt.key not in run.cross_y and float(com[0]) > nxt.x1:
+            run.cross_y[nxt.key] = float(com[1])
         run.max_height_m = max(run.max_height_m, float(com[1]) - float(self.room_min[1]))
         run.top_speed_mps = max(run.top_speed_mps, speed)
         if not touching:
@@ -2097,6 +2122,16 @@ class RangeWorld:
             return "weak", "", "soft", nxt.key
         return "weak", "", "soft", nxt.key
 
+    def _passed(self, run: RunState, why: str, piece: str) -> str:
+        """How he went past a goal that he did not hit: "over" or "under" it (the card's line).
+        "": he did not pass it. ``why`` keeps "over" for both (the scripted players read it)."""
+        if why != "over" or piece not in run.cross_y:
+            return ""
+        goal = next((g for g in self.pieces.goals() if g.key == piece), None)
+        if goal is None:
+            return ""
+        return "under" if run.cross_y[piece] < 0.5 * (goal.y0 + goal.y1) else "over"
+
     def _finish_run(self, why: str, com: np.ndarray, vcom: np.ndarray) -> None:
         run = self.run
         if run is None:
@@ -2147,6 +2182,7 @@ class RangeWorld:
             "result": result,
             "part": part,
             "why": reason,
+            "passed": self._passed(run, reason, piece),
             "piece": piece,
             "share": round(share, 4),
             "part_share": round(float(run.gave_share.get(pi, 0.0)), 3) if part else 0.0,
@@ -2175,6 +2211,8 @@ class RangeWorld:
             "measures": meas,
             "goals": goals,
             "point": [float(com[0]), float(com[1]), float(com[2])],
+            # His pull: the card's offers hold a launcher back that hurts him at it (range_progress.launcher_use)
+            "launch": {"pull": float(run.pull), "angle_deg": float(run.angle_deg)},
         }
         if self.carry_on and not row.get("endless"):
             # The barriers keep the cracks of a failed run. A clear makes the stage whole again

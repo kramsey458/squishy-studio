@@ -7,6 +7,8 @@ The rules (the progression brief of 2026-12-08, docs/RANGE.md section 7):
    Viaduct) a player buys an item each 1.7 to 2.9 runs.
 3. No item needs more than 5 runs of saving, except the 2 or 3 dream items at 6 to 8 runs.
 4. No stage is a dead end: a player with no skill growth clears the whole track by buying.
+5. A buy never makes his next try worse on the stage that he plays (2026-12-08: the play-through
+   bought the Super Coil, and the pull that worked knocked Boop out at the launch).
 """
 from __future__ import annotations
 
@@ -76,6 +78,47 @@ def test_no_stage_is_a_dead_end_for_a_player_with_no_skill_growth(journeys: dict
             last = jj.cleared_at[key]
 
 
+def test_a_buy_never_makes_the_next_try_worse_on_the_stage_that_he_plays(journeys: dict[str, eco.Journey]) -> None:
+    """The rule of a buy. Each buy of each journey: his next try on the stage that he plays, with
+    the kit before the buy and with the kit after it. The try after it is never a lower result (a
+    knock-out is under a weak try, a weak try is under a clear), and never less force."""
+    for name, j in journeys.items():
+        assert eco.worse_buys(j) == [], f"{name}: {eco.worse_buys(j)}"
+        checked = [b for b in j.buys if b["before"] and b["after"]]
+        assert len(checked) >= 9, f"{name}: the rule looked at {len(checked)} buys on the track"
+        # He reads the gauge: no run of the journey is a knock-out at the launcher
+        assert all(b["after"]["why"] != "launch" for b in checked)
+    # The side stage on the way changes nothing in the rule
+    for name in eco.PERSONAS:
+        assert eco.worse_buys(eco.play(name, side=True)) == [], name
+
+
+def test_the_rule_of_a_buy_finds_the_fault_of_the_play_through() -> None:
+    """The rule has teeth. The player of the play-through: the Heavy Coil and the Puffy Vest on
+    stage 5, a pull of 0.8, and no hurt zone on the gauge. The Super Coil made his pull a knock-out
+    at the launch. With the gauge he keeps the speed that worked. The card now offers the armor."""
+    who = {"aim": 1.0, "learn": 0.0, "soft": False}  # the pull that the stage was built for
+    s5 = rl.LEVELS[4]
+    kit = {"sling": 1, "cannon": 2, "helmet": 2, "kneepads": 1, "chestpad": 1}
+    before = eco.attempt(who, s5, kit, 0, gauge=False)
+    assert before["result"] == "clear" and before["pull"] == pytest.approx(0.8)
+    after = eco.attempt(who, s5, {**kit, "cannon": 3}, 0, gauge=False)
+    assert (after["result"], after["why"]) == ("ko", "launch") and after["part"] in ("pelvis", "torso")
+    assert after["pull"] == pytest.approx(0.8), "he keeps his pull on the new launcher"
+    assert eco.RANK[after["result"]] < eco.RANK[before["result"]]
+    # With the hurt zone on the gauge he stops under it: the same result, at a lower pull of the new scale
+    seen = eco.attempt(who, s5, {**kit, "cannon": 3}, 0, gauge=True)
+    assert seen["result"] == "clear" and seen["pull"] < 0.8 and seen["f"] >= 1.0 - 1e-9
+    # The buy that the card offers in its place (the Stunt Armor) keeps the clear
+    assert eco.attempt(who, s5, {**kit, "chestpad": 2}, 0, gauge=False)["result"] == "clear"
+    # The card of that player: the armor is the first offer, and the coil comes right after it
+    p = rp.RangeProgress(cleared={f"s{i}": 1 for i in range(1, 5)})
+    p.levels.update(kit)
+    p.settle({"level": "s5", "result": "weak", "share": 0.6, "launcher": "cannon", "measures": {"distance_m": 20.0},
+              "launch": {"pull": before["pull"], "angle_deg": before["angle_deg"]}})
+    assert [o["key"] for o in p.next_buys(9999.0, n=9)].index("chestpad") < [o["key"] for o in p.next_buys(9999.0, n=9)].index("cannon")
+
+
 def test_the_field_pays_for_distance_and_airtime_in_bands() -> None:
     bands = [[100.0, 0.5], [300.0, 0.2], [1.0e9, 0.1]]
     assert rp.band_pay(0.0, bands) == 0.0
@@ -121,9 +164,14 @@ def test_the_card_offers_what_the_stage_needs_and_wings_only_for_a_course() -> N
         p.cleared[row["key"]] = 1
     p.levels.update({"helmet": 1, "kneepads": 1})
     p.last_level, p.last_fail, p.last_launcher = "s4", "weak_cannon", "cannon"
-    # Stage 4 was built for the Heavy Coil and the Puffy Vest: they come before the cheaper Thick Band
+    # Stage 4 was built for the Heavy Coil and the Puffy Vest: they come before the cheaper Thick Band.
+    # The body comes before the power (2026-12-08): the vest first, and the coil right after it
     keys = [o["key"] for o in p.next_buys(0.0, n=3)]
-    assert keys[:2] == ["cannon", "chestpad"]
+    assert keys[:2] == ["chestpad", "cannon"]
+    # With the vest on, the coil is the first offer
+    p.levels["chestpad"] = 1
+    assert p.next_buys(0.0, n=1)[0]["key"] == "cannon"
+    p.levels["chestpad"] = 0
     assert "glide" not in [o["key"] for o in p.next_buys(9999.0, n=9)]  # a short stage: no wings
     # After a flight on the Field the card offers what flies farther, when the wallet holds it
     p.last_level, p.last_fail = "field", "far"

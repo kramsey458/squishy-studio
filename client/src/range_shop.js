@@ -77,6 +77,10 @@ export const SHOP = Object.freeze({
     dream: "Dream item",
     wearAlso: "Also yours:",
     takeOff: "Take off",
+    // A launcher's next tier that his body cannot use yet (wallet.kit[].use: the launch that leaves
+    // him whole is no faster with it). The shelf names the gear to buy first
+    heldBy: "{top}. Buy the {gear} first: his body cannot take a faster launch yet.",
+    heldBody: "{top}. His body cannot take a faster launch yet.",
   }),
 });
 
@@ -125,6 +129,13 @@ export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "r
     if (t != null && Number.isFinite(Number(t))) return Math.max(0, Math.min(maxLv, Math.round(Number(t))));
     return maxLv;
   };
+  // The line of a launcher tier that a gear holds back: the next tier of that gear by its name
+  const heldLine = (row, t) => {
+    const top = `${Math.round(Number(t.value) || 0)} m/s at a full pull`;
+    const g = rows.find((r) => r.key === row.use.held);
+    const gt = g && Array.isArray(g.tiers) ? g.tiers.find((x) => Number(x.level) === (Number(g.level) || 0) + 1) : null;
+    return gt?.name ? fill(W.heldBy, { top, gear: gt.name }) : fill(W.heldBody, { top });
+  };
   const item = (row) => {
     const isLauncher = row.kind === "launcher";
     const isFlight = row.kind === "flight";
@@ -154,10 +165,13 @@ export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "r
         else state = money >= cents(price) ? "buy" : "short";
       } else state = "later";
       if (state === "buy" && !isToy) canBuy += 1;
+      // The launcher's next tier, when it is of no use with the gear that he owns: say what to buy first
+      const held = isLauncher && !lent && lv === owned + 1 && row.use && row.use.use === false;
       out.push({
         level: lv,
         name: lv === 0 && !isLauncher && !isFlight && !isToy ? W.none : t.name || row.name,
-        line: tierLine(row, t, isLauncher ? prev : null),
+        line: held ? heldLine(row, t) : tierLine(row, t, isLauncher ? prev : null),
+        held: held ? String(row.use.held || "") : "",
         value: Number(t.value) || 0,
         price,
         state,
