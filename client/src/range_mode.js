@@ -1314,6 +1314,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       materialsOpen: Boolean(s.freeKit) || s.level + 1 >= Number(s.hello?.material_from || 5),
       worn: s.kit?.tiers || null,
       isCourse: Boolean(s.course),
+      freeKit: Boolean(s.freeKit),
     });
   }
 
