@@ -325,9 +325,8 @@ main and `core`) or in the 6 turns of p4. In a failed turn the worker's tick cos
 as in a passed turn (the room's throw: 3.4 to 3.8 ms against 3.1 to 3.6 ms), but its messages
 come in pairs (in the room's throw: 47 gaps under 8 ms and 63 over 26 ms; a passed turn has 3
 and 0). That is the shape of a timer on a coarse clock followed by an immediate catch-up tick,
-not of slow ticks. The cause is not proven. Main did not show it in 10 turns, so a short tick
-may make the pairs more likely. It is not new in `core-2`: the shipped core shows it too. The
-gate is not changed.
+not of slow ticks. The cause is found below: the core does not cause it. The gate is not
+changed.
 
 ### The launch gate stays at 0.75
 
@@ -336,8 +335,68 @@ A gate between them (about 0.93) leaves no margin for the PC's load: a busy PC g
 on `core-2`. At 0.75, a page that loses the core still fails on the knock-out (the NumPy path:
 0.40 to 0.70 in p3 and p4).
 
+## The stall gate: the cause and the repair (2026-12-09)
+
+### The cause: Windows' coarse timer in Chrome's renderer, on every build
+
+- In each failed turn the arrival times of the worker's messages follow a clock of 15.55 ms
+  (the room's throw of p2 turn 3: a phase lock R of 0.71), not the tick of 16.67 ms (a passed
+  turn: R 0.92 on the tick, 0.03 on 15.6 ms). Windows' default timer has a step of 15.625 ms.
+  So in these turns the worker's `setTimeout` ran on that clock, not on the 1 ms timer. A wait
+  for the next tick then ends up to 15.6 ms late, or 31 ms after the last tick, and the
+  catch-up tick runs at once after it. The page draws one tick behind the newest snapshot, so it
+  holds Boop still until the pair arrives.
+- The proof, on demand: a runner (scratch) gives only the Chrome of the page check (found by
+  its parent processes, no other Chrome) the Windows flag
+  `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION`. Its timers then run on the default clock.
+  All three builds then fail the gate. The room's throw: main 31.7 %, `core` 23.9 %, `core-2`
+  22.8 % of the frames held. The ticks start 4.6 to 5.5 ms late at the median and up to 16 ms
+  late. Without the flag, all three pass, and the ticks start 0.2 ms late at the median.
+- So main fails too with the coarse timer. Main passed its 10 turns only because none fell in a
+  coarse period. What gives Chrome's renderer the coarse timer on this PC at times is not known
+  (the other programs at work, the window's focus and the screen are possible). The core does
+  not change it.
+- The measures: a diagnostic copy of each build (scratch) puts the send time, the tick's start
+  and its lateness in each message, and a copy of the page check keeps them with the arrival
+  times. The send-to-arrival delay is 0.1 ms in all cases: the page receives the messages as the
+  worker sends them.
+
+### The repair: the page's frame clock for the worker's ticks
+
+`client/src/preview_boot.js`, `client/src/local_socket.js` and `client/src/preview_worker.js`:
+
+- The page sends a beat (`{t: "beat"}`) on each animation frame. The screen's refresh drives
+  it, not a timer. A beat at or after a tick's due time starts that tick at once.
+- When a tick's timer is late twice, the worker takes the coarse clock. Then the last beat
+  before a due time yields to the event loop until that time (at most one frame). A 5 ms probe
+  timer every 2 s finds the 1 ms timer again (three probes on time in a row).
+- The physics does not change: only the start time of a tick moves, and the Range's step is
+  fixed (the same bits). With the 1 ms timer the timer starts each tick on time, as before.
+
+On the 100 Hz screen, with the coarse flag (a diagnostic build of each):
+
+| build | the room's throw, held | the flights, held | tick start late, p50 / p90 | knock-out launch |
+|---|---|---|---|---|
+| `core-2`, no repair | 22.8 % | 17.5 to 22.4 % | 4.8 / 11.9 ms | 0.998 |
+| the beat only (2 turns) | 11.3, 11.5 % | 2.2 to 9.7 % | 3.0 / 7.5 ms | 0.96 to 1.0 |
+| the beat and the wait (2 turns) | 3.3, 2.9 % | 1.7 to 7.1 % | 0.0 / 0.1 ms | 0.987, 0.994 |
+| the beat and the wait, the 1 ms timer | 2.2 % | 1.7 to 7.0 % | 0.2 / 1.1 ms | 0.992 |
+
+The beat alone still starts a tick up to one frame late (10 ms at 100 Hz). In the room the step
+follows the wall time between ticks, so steps of 10 and 20 ms make Boop's drawn speed uneven.
+The wait to the due time removes that. Its cost: the page check's Chrome used 102 to 104 CPU
+seconds in a turn with the coarse clock against 79 with the 1 ms timer: about 0.3 of a core
+more at 100 Hz (half a frame of wait for each tick: less at 164 Hz, more at 60 Hz), and only
+while the clock is coarse. The Node tests: 354 pass. `tests/server/test_web_entry.py`: 12 pass.
+
+The gate run (03:22 to 03:44): the page check itself (`perf_check.py`, no diagnostics) on the
+build of `core-2` with the repair, 10 turns, the coarse flag in turns 2, 4, 6, 8 and 10. A
+quiet check (no game, the GPU under 20 % in each of 6 samples, the CPU under 40 %) passed before
+each turn. The screen was 2560 x 1440 at 100 Hz: the 164 Hz screen was not on the PC. All 10
+turns pass all the gates. The highest held share is 8.4 % (stage 1's flight), the room's throw
+1.8 to 3.8 %. The stage 5 knock-out launch: 0.979 to 0.998.
+
 ## Next step
 
-1. Find the cause of the paired messages of the stall gate (the worker's timer in
-   `client/src/preview_worker.js` against the PC's clock), with main and the core in turns.
+1. The same 10 turns on the 164 Hz screen when it is on this PC again.
 2. Remove the scratch worktrees `main_wt` and `p3_wt` (`git worktree remove --force`).

@@ -299,8 +299,11 @@ const ADAPT_TIERS = [
   { hz: 30, maxSubsteps: 2 }, // Tier 2: slow CPU / heavy throttle
 ];
 
-let tickTimer = null; // a setTimeout id, or YIELD while a yield to the event loop is on its way
+// a setTimeout id, YIELD while a yield to the event loop is on its way, or SPIN while yields wait
+// for the due time (the coarse clock, below)
+let tickTimer = null;
 const YIELD = "yield";
+const SPIN = "spin";
 let nextDeadline = 0;
 let lastTickStartMs = 0;
 let pageHidden = false;
@@ -372,14 +375,101 @@ function resetPerfWindow(now) {
 // 4 ms or more (a long flight on a Windows PC: 51 to 53 ticks a second with the timer, 55 with the yield).
 const yieldChannel = new MessageChannel();
 yieldChannel.port1.onmessage = () => {
-  if (tickTimer !== YIELD) return;
+  if (tickTimer === SPIN) {
+    if (performance.now() < tickDueMs) {
+      yieldChannel.port2.postMessage(0);
+      return;
+    }
+  } else if (tickTimer !== YIELD) {
+    return;
+  }
   tickTimer = null;
   tickOnce();
 };
 
+// The coarse clock. On Windows, Chrome's renderer can lose the 1 ms timer: its timers then run
+// on the default clock of about 15.6 ms. A tick's timer then wakes up to 15.6 ms late, the
+// catch-up tick runs at once after it, and two snapshots reach the page together. The page draws
+// one tick behind the newest snapshot, so it holds Boop still until the pair arrives (20 to 30 %
+// of the frames of a throw or a flight, on any build).
+//
+// The repair: the page sends a beat on each animation frame (preview_boot.js). The screen's
+// refresh drives a beat, not a timer. A beat at or after a tick's due time starts that tick at
+// once. When the timer is late twice (the coarse clock), the last beat before a due time yields
+// to the event loop until that time (SPIN: one frame at most, only while the clock is coarse), so
+// each tick starts on time. A short probe timer every 2 s finds when the 1 ms timer is back. With
+// the 1 ms timer the timer starts each tick on time and a beat finds nothing due.
+const LATE_MS = 2; // a tick's timer later than this is on the coarse clock
+let tickDueMs = 0;
+let coarseClock = false;
+let lateTimers = 0;
+let beatGapMs = 16.7;
+let lastBeatMs = 0;
+let probeTimer = null;
+let preciseProbes = 0;
+
+function noteTimerLate(late) {
+  if (!late) {
+    lateTimers = 0;
+    return;
+  }
+  lateTimers += 1;
+  if (lateTimers >= 2 && !coarseClock) {
+    coarseClock = true;
+    preciseProbes = 0;
+    if (probeTimer === null) probeTimer = setTimeout(probeClock, 2000);
+  }
+}
+
+/** Three 5 ms timers on time in a row: the 1 ms timer is back. */
+function probeClock() {
+  probeTimer = null;
+  if (!coarseClock) return;
+  const wantMs = performance.now() + 5;
+  probeTimer = setTimeout(() => {
+    probeTimer = null;
+    preciseProbes = performance.now() - wantMs < 1 ? preciseProbes + 1 : 0;
+    if (preciseProbes >= 3) {
+      coarseClock = false;
+      lateTimers = 0;
+      preciseProbes = 0;
+    } else {
+      probeTimer = setTimeout(probeClock, preciseProbes > 0 ? 50 : 2000);
+    }
+  }, 5);
+}
+
+function timerTick() {
+  noteTimerLate(performance.now() - tickDueMs > LATE_MS);
+  tickOnce();
+}
+
+function onBeat() {
+  const now = performance.now();
+  if (lastBeatMs > 0) {
+    const gap = now - lastBeatMs;
+    if (gap > 2 && gap < 40) beatGapMs += (gap - beatGapMs) * 0.1;
+  }
+  lastBeatMs = now;
+  if (tickTimer === null || tickTimer === YIELD || tickTimer === SPIN) return;
+  if (now >= tickDueMs) {
+    // the timer has not started a due tick
+    if (now - tickDueMs > LATE_MS) noteTimerLate(true);
+    clearTimeout(tickTimer);
+    tickTimer = null;
+    tickOnce();
+  } else if (coarseClock && tickDueMs - now < beatGapMs) {
+    // the next beat comes after the due time
+    clearTimeout(tickTimer);
+    tickTimer = SPIN;
+    yieldChannel.port2.postMessage(0);
+  }
+}
+
 function scheduleTick(delayMs) {
   if (delayMs >= 1) {
-    tickTimer = setTimeout(tickOnce, delayMs);
+    tickDueMs = performance.now() + delayMs;
+    tickTimer = setTimeout(timerTick, delayMs);
   } else {
     tickTimer = YIELD;
     yieldChannel.port2.postMessage(0);
@@ -396,7 +486,7 @@ function startTicking() {
 }
 
 function stopTicking() {
-  if (tickTimer !== null && tickTimer !== YIELD) clearTimeout(tickTimer);
+  if (tickTimer !== null && tickTimer !== YIELD && tickTimer !== SPIN) clearTimeout(tickTimer);
   tickTimer = null;
   lastTickStartMs = 0;
 }
@@ -497,7 +587,9 @@ function closeLive(reason) {
 self.addEventListener("message", (ev) => {
   const msg = ev.data;
   if (!msg || typeof msg !== "object") return;
-  if (msg.t === "room") {
+  if (msg.t === "beat") {
+    onBeat();
+  } else if (msg.t === "room") {
     setRoom(msg);
   } else if (msg.t === "connect") {
     setRoom(null); // no effect if the page sent its room first
