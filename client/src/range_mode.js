@@ -44,7 +44,7 @@ import { RangeReplay } from "./range_replay.js";
 import { LookPan, PAN_TAB, createPanTabs, planEdges } from "./range_pan.js";
 import { createAimGauge, ghostPull } from "./range_gauge.js";
 import { createShop, shopModel } from "./range_shop.js";
-import { createGoals, goalsModel, medalArt, newMedals } from "./range_goals.js";
+import { createGoals, crewArt, GOALS_UI, goalsModel, medalArt, newCrew, newMedals } from "./range_goals.js";
 import { RANGE_CSS, dressRangeUi } from "./range_look/ui.js";
 import { ToyBox } from "./toybox.js";
 import { ToyboxView } from "./toybox_view.js";
@@ -358,12 +358,16 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const cardGoal = el("div", "rg-card-goal");
   cardGoal.id = "range-card-goal";
   cardGoal.hidden = true;
+  // The Far Field's odometer and what is missing for the Band Crew's next level (a Far Field run)
+  const cardCrew = el("div", "rg-card-goal");
+  cardCrew.id = "range-card-crew";
+  cardCrew.hidden = true;
   const cardBuys = el("div", "rg-buys");
   const cardActions = el("div", "rg-actions");
   const againBtn = btn("", "rg-btn", "btn-range-again");
   const nextBtn = btn("", "rg-btn", "btn-range-next");
   cardActions.append(againBtn, nextBtn);
-  card.append(cardLine, cardPay, cardMedals, cardGoal, cardActions);
+  card.append(cardLine, cardPay, cardMedals, cardGoal, cardCrew, cardActions);
 
   const fade = el("canvas", "rg-fade");
   fade.hidden = true;
@@ -1087,6 +1091,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       payRun(r.last_run);
       // The new medals of the run: the Goals control shows a dot, and one short cue sounds
       const got = newMedals(r.last_run.pay);
+      if (newCrew(r.last_run.pay).length) got.push({ track: "crew" }); // a new level of the Band Crew: the same cue
       if (got.length && r.last_run.id !== s.medalsFor) {
         s.medalsFor = r.last_run.id;
         goals.update(goalsModel(s.wallet?.goals), got.map((m) => m.track));
@@ -1353,11 +1358,25 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   /** The card's goal part: the new medals of its run, and one line that names the nearest next medal. */
   function renderCardGoals() {
     const got = newMedals(s.lastRun?.pay);
-    const near = goalsModel(s.wallet?.goals).nearest;
-    const key = JSON.stringify([s.lastRun?.id, got.map((x) => [x.track, x.tier]), near?.text || ""]);
+    const gm = goalsModel(s.wallet?.goals);
+    const near = gm.nearest;
+    // The Band Crew: its new levels of this run, and the odometer's line after a Far Field run
+    const crewUp = newCrew(s.lastRun?.pay);
+    const crew = s.lastRun?.level === "field" ? gm.crew : null;
+    const crewLine = crew ? GOALS_UI.crew.card.replace("{odo}", crew.odoText).replace("{line}", crew.line) : "";
+    const key = JSON.stringify([s.lastRun?.id, got.map((x) => [x.track, x.tier]), near?.text || "", crewUp.map((x) => x.level), crewLine]);
     if (key === s.cardGoalsKey) return;
     s.cardGoalsKey = key;
     cardMedals.textContent = "";
+    for (const x of crewUp) {
+      const row = el("div", "rg-card-medal crew");
+      row.dataset.track = "crew";
+      row.dataset.tier = String(x.level);
+      const art = el("span", "art");
+      art.innerHTML = crewArt(x.level);
+      row.append(art, el("b", "", x.text));
+      cardMedals.appendChild(row);
+    }
     for (const x of got) {
       const row = el("div", "rg-card-medal");
       row.dataset.track = x.track;
@@ -1367,9 +1386,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       row.append(art, el("b", "", x.text), el("span", "pay", `+${dollars(x.cents)}`));
       cardMedals.appendChild(row);
     }
-    cardMedals.hidden = got.length === 0;
+    cardMedals.hidden = got.length + crewUp.length === 0;
     cardGoal.textContent = near ? near.text : "";
     cardGoal.hidden = !near;
+    cardCrew.textContent = crewLine;
+    cardCrew.hidden = !crewLine;
   }
 
   function startReplay() {
@@ -1613,6 +1634,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   function stepFar(dt) {
     const fa = farOn() ? state.currSnap?.far || null : null;
     s.farAt = fa;
+    if (fa) s.far?.setCrew?.(fa.crew); // the Band Crew's level: which laps have stretch catchers
     if (!fa || s.phase === "room" || s.phase === "off") {
       s.farBody = null;
       return;
@@ -1689,12 +1711,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       D[0] /= m;
       D[1] /= m;
     }
-    // A lost limb lies in the solver's frame with no stretch: then his body has none
-    const torn = (state.interpDetachedLimbs?.length || 0) > 0;
-    if (torn) stretch.reset();
-    const sNow = torn ? 1 : stretch.step(fa.stretch, dt);
-    // His drawn size in the wide view (HERO): it follows the frame smoothly. Torn, he is true size
-    const big = torn || !farCam.on ? 1 : heroSize(farCam.k);
+    // A lost limb, its strands and the stump are drawn with the body's own matrix (range_view.js):
+    // his stretch and his size stay when a limb tears, so the failure shows at the size of his body
+    const sNow = stretch.step(fa.stretch, dt);
+    // His drawn size in the wide view (HERO): it follows the frame smoothly
+    const big = !farCam.on ? 1 : heroSize(farCam.k);
     s.farBig += (big - s.farBig) * (1 - Math.exp(-dt / HERO.tauS));
     if (Math.abs(s.farBig - 1) < 0.002 && big === 1) s.farBig = 1;
     const lift = Math.min(HERO.pivotM, Math.max(0, s.com[1] - rigY()));
@@ -2634,6 +2655,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
               next: !nextBtn.hidden,
               medals: [...cardMedals.children].map((d) => ({ track: d.dataset.track, tier: Number(d.dataset.tier), text: d.textContent })),
               goal: cardGoal.hidden ? "" : cardGoal.textContent,
+              crew: cardCrew.hidden ? "" : cardCrew.textContent,
             },
         goals: {
           open: goals.isOpen,

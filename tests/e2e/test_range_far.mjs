@@ -14,11 +14,11 @@ const HELLO_FAR = {
   bands: [["pond", 0.0, 0.16], ["meadow", 0.16, 0.3], ["turf", 0.3, 0.34], ["ice", 0.34, 0.62], ["hills", 0.62, 0.74], ["meadow", 0.74, 0.84], ["turf", 0.84, 1.0]],
   chimney: { share: 0.19, width_m: 52.0, w0: 55.0, top_m: 220.0 },
   catchers: [[0.36, 1.0], [0.5, 2.2], [0.8, 5.0]],
-  catch: { h0: 6.0, h_grow: 1.9, r_share: 0.62, laps: 5, dv0: 26.0, dv_grow: 1.7, angle_deg: 27.0, pull_s: 0.42 },
+  catch: { h0: 6.0, h_grow: 1.9, r_share: 0.62, laps: 5, crew_at_km: [40, 120, 250], crew_dv_gain: 0.1, crew_wind_s: 3.0, dv0: 26.0, dv_grow: 1.7, angle_deg: 27.0, pull_s: 0.42 },
   hill: { height: 7.0, wave: 26.0 },
   pond: { sink: 0.22, skip_mps: 8.0 },
   air: { thick_m: 400.0, scale_m: 600.0 },
-  gale: { floor_m: 60.0, per_m: 0.7, ramp_m: 60.0, sink: 0.04, down: 1.6, down_full: 8.0 },
+  gale: { floor_m: 60.0, per_m: 0.55, knee_m: 100.0, low_per_m: 1.5, ramp_m: 60.0, sink: 0.07, down: 2.5, down_full: 8.0 },
   cloud_decks: [150.0, 500.0, 1500.0, 4000.0, 9000.0],
   rail: { gain: [1.0, 1.45, 1.9, 2.6], len_m: [0.0, 120.0, 240.0, 420.0], names: ["", "Hop Rail", "Zip Rail", "Sky Rail"], acc: 260.0 },
   landmarks: [[100.0, "cone"], [250.0, "spring"], [500.0, "donut"], [1000.0, "duck"], [2500.0, "pancakes"], [5000.0, "lamp"], [10000.0, "moon"], [25000.0, "cheese"], [50000.0, "ringworld"], [100000.0, "goldboop"]],
@@ -67,6 +67,19 @@ test("the laps double, and each thing stands where the server puts it", () => {
   assert.ok(L.catcher(4, 2));
   assert.equal(L.catcher(5, 0), null);
   assert.deepEqual(L.catchersBetween(13000, 40000), []);
+  // The Band Crew strings one more lap for each level, and each band flings harder
+  near(L.catcher(4, 2).dv, 26 * 1.7 ** 4);
+  L.setCrew(2);
+  assert.ok(L.catcher(5, 0) && L.catcher(6, 2));
+  assert.equal(L.catcher(7, 0), null);
+  near(L.catcher(4, 2).dv, 26 * 1.7 ** 4 * 1.2);
+  assert.equal(L.catcher(4, 2).crew, 2);
+  assert.ok(L.catchersBetween(13000, 40000).length >= 3);
+  L.setCrew(99);
+  assert.ok(L.catcher(7, 0)); // the top level
+  assert.equal(L.catcher(8, 0), null);
+  L.setCrew(0);
+  assert.equal(L.catcher(5, 0), null);
   assert.deepEqual(L.catchersBetween(250, 330).map((c) => [c.lap, c.idx]), [[0, 0], [0, 1]]);
   assert.equal(L.railLen[3], 420);
   assert.equal(L.railGain[2], 1.9);
@@ -92,9 +105,14 @@ test("the jelly hills, the wind over the field and the landmarks", () => {
   assert.ok(L.hillHeight(392, 368, 416) > 3 && L.hillHeight(392, 368, 416) <= 7);
   assert.ok(L.hillHeight(369, 368, 416) < 1.2); // a ramp at each end
   assert.equal(L.galeAt(40), 0);
-  near(L.galeAt(160), 70);
+  // Two slopes: 1.5 m/s for each metre from 60 m to 100 m, then 0.55
+  near(L.galeAt(100), 60);
+  near(L.galeAt(160), 93);
   assert.equal(L.galeAt(160, 100), 0); // no wind over the launch yard
-  near(L.galeAt(160, 150), 35);
+  near(L.galeAt(160, 150), 46.5);
+  // Data with one slope (no knee): the wind of the first Far Field
+  const one = makeFarLayout({ ...HELLO_FAR, gale: { floor_m: 60.0, per_m: 0.7, ramp_m: 60.0 } });
+  near(one.galeAt(160), 70);
   assert.deepEqual(L.landmarksBetween(900, 6000).map((m) => m.kind), ["duck", "pancakes", "lamp"]);
   const n = landmarkNear(L, 1200);
   assert.equal(n.last.kind, "duck");
@@ -281,8 +299,9 @@ test("the snapshot extension decodes to the server's fields", () => {
   v.setFloat32(44, 0.5, true);
   v.setInt8(48, -1);
   v.setUint8(49, 51); // the gust at a fifth of its strength
+  v.setUint8(50, 3); // the Band Crew's level
   const d = decodeRangeFarExt(new Uint8Array(buf));
-  assert.deepEqual(d, { x0: 102400, y0: 1280, tense: 0.75, stretch: 1.5, catch: -1, rho: 0.25, speed: 222.5, rail: 0.5, band: "ice", flags: 17, catchLap: 3, catchIdx: 2, e: 0.5, gale: -1, gust: 0.2 });
+  assert.deepEqual(d, { x0: 102400, y0: 1280, tense: 0.75, stretch: 1.5, catch: -1, rho: 0.25, speed: 222.5, rail: 0.5, band: "ice", flags: 17, catchLap: 3, catchIdx: 2, e: 0.5, gale: -1, gust: 0.2, crew: 3 });
   assert.equal(decodeRangeFarExt(new Uint8Array(40)), null); // too short: no state
   assert.equal(decodeRangeFarExt(null), null);
 });

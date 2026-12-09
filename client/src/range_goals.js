@@ -12,9 +12,14 @@
  *   outline (the shop's shelves use the same three states);
  * - a strip of medals for the Stages list: the top medal of each track. A press opens the page.
  *
+ * The Band Crew (server/range_far.py CREW_AT_KM, SCENE.range.wallet.goals.crew) has a row of its
+ * own under the tracks: the Far Field's odometer and the crew's levels. It pays no money. It is
+ * the reward of the far distances: each level strings stretch bands one lap farther out.
+ *
  * goalsModel is plain logic (node tests: tests/e2e/test_range_logic.mjs); createGoals draws it.
  */
 
+import { fmtDistance } from "./range_far.js";
 import { dollars } from "./range_logic.js";
 import { glyph } from "./range_look/ui_icons.js";
 import { UI } from "./range_look/ui_css.js";
@@ -31,6 +36,18 @@ export const GOALS_UI = Object.freeze({
   }),
   // The mark in the middle of a track's medal (a glyph of range_look/ui_icons.js)
   marks: Object.freeze({ distance: "next", far: "far", force: "power", air: "wing", landing: "check" }),
+  // The Band Crew's row and its lines on the run card
+  crew: Object.freeze({
+    name: "Band Crew",
+    text: "Each flight on the Far Field adds its distance to the odometer. The kilometres pay the crew: stronger bands, and more wind for each band that he hits.",
+    odo: "Odometer",
+    step: "Crew {level}",
+    more: "{more} more for Band Crew {level}.",
+    top: "The crew is at its top level.",
+    card: "Odometer {odo}. {line}",
+    // The badge's colour for each level (range_far_view.js COL.crewBand: the band's colour in the world)
+    colors: Object.freeze(["#e2433a", "#f2811d", "#e8c417", "#39b86c", "#8b5cf6"]),
+  }),
   words: Object.freeze({
     best: "Best",
     none: "Not yet",
@@ -108,7 +125,56 @@ export function goalsModel(goals) {
     nearest: n && n.text ? { track: String(n.track || ""), medal: String(n.medal || ""), text: cap(String(n.text)) + "." } : null,
     medals: tracks.reduce((a, t) => a + t.medals, 0),
     max: tracks.reduce((a, t) => a + t.tiers.length, 0),
+    crew: crewModel(goals?.crew),
   };
+}
+
+/**
+ * The Band Crew's view model, or null when the server sends none: ``level`` of ``top``, the
+ * odometer in words, ``share`` of the step to the next level, one ``line`` for what is missing, and
+ * ``levels``: [{level, atText, text, state}] with the state "got", "next" or "later".
+ */
+export function crewModel(crew) {
+  const rows = Array.isArray(crew?.levels) ? crew.levels : [];
+  if (!rows.length) return null;
+  const C = GOALS_UI.crew;
+  const level = Math.max(0, Math.min(rows.length, Math.round(Number(crew.level) || 0)));
+  const odo = Math.max(0, Number(crew.odo_m) || 0);
+  const more = Math.max(0, Number(crew.more_m) || 0);
+  return {
+    level,
+    top: rows.length,
+    odo,
+    odoText: fmtDistance(odo),
+    share: level >= rows.length ? 1 : Math.max(0, Math.min(1, Number(crew.share) || 0)),
+    line: level >= rows.length ? C.top : fill(C.more, { more: fmtDistance(more), level: level + 1 }),
+    levels: rows.map((x, i) => ({
+      level: i + 1,
+      atText: fmtDistance(Number(x.at_m) || 0),
+      text: String(x.text || ""),
+      state: i < level ? "got" : i === level ? "next" : "later",
+    })),
+  };
+}
+
+/** The crew's new levels of a run, from its pay lines (kind "crew", no money): [{level, text}]. */
+export function newCrew(pay) {
+  const lines = Array.isArray(pay?.lines) ? pay.lines : [];
+  return lines.filter((x) => x && x.kind === "crew").map((x) => ({ level: Math.round(Number(x.value) || 0), text: String(x.text || "") }));
+}
+
+/** The crew's badge: a stretch band between two posts in the level's colour (an SVG string). */
+export function crewArt(level) {
+  const C = GOALS_UI.crew.colors;
+  const col = C[Math.max(0, Math.min(C.length - 1, Math.round(Number(level) || 0)))];
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 58" class="rg-medal-art" aria-hidden="true">` +
+    `<circle cx="24" cy="9" r="7" fill="#ffc233" stroke="#2b211c" stroke-width="2"/>` +
+    `<path d="M24 16 L36 33 L24 50" fill="none" stroke="${col}" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>` +
+    `<circle cx="24" cy="52" r="4" fill="#4a5568" stroke="#2b211c" stroke-width="2"/>` +
+    `<text x="13" y="38" text-anchor="middle" font-family="system-ui,sans-serif" font-size="17" font-weight="800" fill="#2b211c">${Math.round(Number(level) || 0)}</text>` +
+    `</svg>`
+  );
 }
 
 /** The new medals of a run, from its pay lines (kind "medal"): [{track, tier, text, cents}]. */
@@ -196,6 +262,8 @@ const CSS = `
 .rg-card-medal b{flex:1;min-width:0;font:800 14px/1.2 var(--rg-font);color:var(--rg-ink)}
 .rg-card-medal .pay{font:800 14px/1 var(--rg-font);color:var(--rg-ink);font-variant-numeric:tabular-nums}
 .rg-card-goal{margin:0 0 12px;padding:0 2px;color:var(--rg-dim);font:600 13px/1.35 var(--rg-font)}
+.rg-card-medal.crew{background:#eef6ff;box-shadow:inset 0 0 0 1.5px rgba(74,144,217,0.6)}
+.rg-ladder.crew .rg-ladder-medals{grid-template-columns:repeat(3,1fr)}
 @keyframes rg-medal-in{from{opacity:0;transform:scale(0.9)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion: reduce){.rg-card-medal{animation:none}}
 @media (max-width: 820px){.rg-ladder{grid-template-columns:1fr}}
@@ -304,7 +372,8 @@ export function createGoals(doc) {
 
   function draw() {
     if (!model) return;
-    const key = JSON.stringify([model.tracks.map((t) => [t.key, t.medals, t.bestText, t.share, t.now]), [...fresh], !wrap.hidden]);
+    const cw = model.crew;
+    const key = JSON.stringify([model.tracks.map((t) => [t.key, t.medals, t.bestText, t.share, t.now]), [...fresh], !wrap.hidden, cw ? [cw.level, cw.odoText] : null]);
     if (key === drawn) return;
     drawn = key;
     // The strip: the top medal of each track, or an empty place
@@ -359,6 +428,43 @@ export function createGoals(doc) {
         bar.append(track, t.line);
       } else bar.textContent = t.line;
       main.append(medals, bar);
+      row.append(hd, main);
+      body.appendChild(row);
+    }
+    if (cw) {
+      // The Band Crew: the odometer and the crew's levels (no money)
+      const C = GOALS_UI.crew;
+      const row = el("div", `rg-ladder crew${fresh.has("crew") ? " fresh" : ""}`);
+      row.dataset.track = "crew";
+      const hd = el("div", "rg-ladder-head");
+      hd.append(el("b", "", C.name), el("p", "", C.text));
+      const odo = el("span", "best");
+      odo.append(el("em", "", C.odo), cw.odoText);
+      hd.appendChild(odo);
+      const main = el("div", "rg-ladder-main");
+      const steps = el("div", "rg-ladder-medals");
+      for (const x of cw.levels) {
+        const m = el("div", `rg-medal ${x.state}`);
+        m.innerHTML = crewArt(x.level);
+        m.dataset.tier = String(x.level);
+        m.dataset.state = x.state;
+        m.title = x.text;
+        m.appendChild(el("b", "", x.atText));
+        const sm = el("small");
+        if (x.state === "got") sm.append(mark("check"), fill(C.step, { level: x.level }));
+        else sm.textContent = fill(C.step, { level: x.level });
+        m.appendChild(sm);
+        steps.appendChild(m);
+      }
+      const bar = el("div", `rg-ladder-bar${cw.level < cw.top ? "" : " done"}`);
+      if (cw.level < cw.top) {
+        const track = el("div", "track");
+        const f = el("i");
+        f.style.width = `${Math.round(100 * cw.share)}%`;
+        track.appendChild(f);
+        bar.append(track, cw.line);
+      } else bar.textContent = cw.line;
+      main.append(steps, bar);
       row.append(hd, main);
       body.appendChild(row);
     }

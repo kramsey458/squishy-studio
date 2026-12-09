@@ -358,6 +358,37 @@ function tornGeometry() {
   return geo;
 }
 
+/**
+ * The Far Field draws Boop with a matrix of his own: the stretch of his speed and a larger size in
+ * a wide view (range_far.js stretchMatrix). A lost limb is a thing in the world: it lies where the
+ * server puts it. This is the share of his matrix that a limb takes at a distance from his centre:
+ * all of it at the tear (one picture: the limb, the strands and the stump meet), and none far from
+ * him (the limb lies at its true place, at its true size). The drawn distance grows with the true
+ * distance for a matrix that makes him up to 9 times as long.
+ */
+export const LIMB_FOLLOW_M = 1.5;
+export function limbFollow(distM) {
+  const u = Math.max(0, Number(distM) || 0) / LIMB_FOLLOW_M;
+  return 1 / (1 + u * u);
+}
+
+/** Give a group a frame (a column-major matrix), or its own identity again with null. */
+function setFrame(g, m) {
+  if (!g) return;
+  if (m) {
+    g.matrixAutoUpdate = false;
+    g.matrix.fromArray(m);
+  } else if (!g.matrixAutoUpdate) {
+    g.matrixAutoUpdate = true;
+    g.position.set(0, 0, 0);
+    g.quaternion.identity();
+    g.scale.set(1, 1, 1);
+    g.updateMatrix();
+  } else return;
+  g.matrixWorldNeedsUpdate = true;
+}
+
+const _fm = new Array(16).fill(0);
 const _v = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 const _s = new THREE.Vector3();
@@ -371,9 +402,14 @@ export class HurtLook {
     this.look = look;
     this.view = look.view;
     this.studio = look.studio;
+    // On his body: the stumps, their strands (frame(): the matrix of his drawn body)
     this.group = new THREE.Group();
     this.group.name = "look-hurt";
     this.view.group.add(this.group);
+    // In the world: the drops, the smears, the pool, the marks that find him (frame(): the solver's frame)
+    this.world = new THREE.Group();
+    this.world.name = "look-hurt-world";
+    this.view.group.add(this.world);
     this.t = 0;
     this.where = new Map(); // part -> {at, dir, hit, t}
     this.limbs = [];
@@ -410,7 +446,7 @@ export class HurtLook {
     this.globMesh.castShadow = true;
     this.globMesh.count = 0;
     this.globMesh.setColorAt(0, _c.setRGB(1, 1, 1));
-    this.group.add(this.globMesh);
+    this.world.add(this.globMesh);
     this.globs = Array.from({ length: GLOBS }, () => ({ live: false, stuck: false, p: new THREE.Vector3(), v: new THREE.Vector3(), r: 0.01, spin: 0 }));
     this._globNext = 0;
     // Smears on the thing that hurt him
@@ -423,7 +459,7 @@ export class HurtLook {
       );
       m.visible = false;
       m.renderOrder = 3;
-      this.group.add(m);
+      this.world.add(m);
       this.smears.push(m);
     }
     this._smearNext = 0;
@@ -434,7 +470,7 @@ export class HurtLook {
     );
     this.pool.visible = false;
     this.pool.renderOrder = 3;
-    this.group.add(this.pool);
+    this.world.add(this.pool);
     this.drips = []; // {vert | stump, t0, next}
     // A hurt Boop at rest: the dark under him and the ring that finds him (HURT_FIND)
     this.patch = new THREE.Mesh(
@@ -444,7 +480,7 @@ export class HurtLook {
     this.patch.rotation.x = -Math.PI / 2;
     this.patch.visible = false;
     this.patch.renderOrder = 2;
-    this.group.add(this.patch);
+    this.world.add(this.patch);
     const B = BOOP_MARK;
     const ring = (r0, r1, col, alpha, order) => {
       const m = new THREE.Mesh(
@@ -459,7 +495,7 @@ export class HurtLook {
     this.findRing = new THREE.Group();
     this.findRing.add(ring(B.rM - 0.5 * B.lineM - B.rimM, B.rM + 0.5 * B.lineM + B.rimM, MARKS.ink, 0.85, 6), ring(B.rM - 0.5 * B.lineM, B.rM + 0.5 * B.lineM, MARKS.chalk, 1, 7));
     this.findRing.visible = false;
-    this.group.add(this.findRing);
+    this.world.add(this.findRing);
     this.findK = 0; // 0 to 1: how far the rest read is in
     this._endT = -1; // the look's time at the run's end (runEnd)
     this._replaying = false;
@@ -876,13 +912,17 @@ export class HurtLook {
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     mesh.frustumCulled = false;
-    this.group.add(mesh);
+    // The limb, its torn end and its short strands have a frame of their own (frame())
+    const holder = new THREE.Group();
+    holder.name = `look-hurt-limb-${part}`;
+    this.view.group.add(holder);
+    holder.add(mesh);
 
     // Torn raw inner end cap (positioned directly in world space from dl.seam_end / dl.seam_axis)
     const cap = new THREE.Mesh(this.tornGeo, this.innerMat);
     cap.castShadow = true;
     cap.frustumCulled = false;
-    this.group.add(cap);
+    holder.add(cap);
 
     const endWorld = new THREE.Vector3(dl.seam_end[0], dl.seam_end[1], dl.seam_end[2]);
     const axisWorld = new THREE.Vector3(dl.seam_axis[0], dl.seam_axis[1], dl.seam_axis[2]).normalize();
@@ -893,6 +933,7 @@ export class HurtLook {
 
     const limb = {
       sim: true,
+      holder,
       mesh,
       cap,
       posAttr,
@@ -1105,6 +1146,28 @@ export class HurtLook {
     this._stepFind(step);
   }
 
+  /**
+   * The frames of the injury's parts (range_view.js, each frame). ``frameM``: the solver's frame in
+   * the world (the Far Field's moving origin). ``bodyM``: the matrix of his drawn body (his stretch
+   * and his size). ``com``: his centre in the solver's frame. With no ``frameM`` each part has the
+   * view's own frame, as on a stage.
+   */
+  frame(frameM, bodyM, com) {
+    const body = frameM ? bodyM || frameM : null;
+    setFrame(this.group, body);
+    setFrame(this.world, frameM || null);
+    for (const l of this.limbs) {
+      if (!l.holder) continue;
+      if (!frameM) {
+        setFrame(l.holder, null);
+        continue;
+      }
+      const w = com && body !== frameM ? limbFollow(Math.hypot(l.at[0] - com[0], l.at[1] - com[1])) : 0;
+      for (let i = 0; i < 16; i++) _fm[i] = frameM[i] + w * (body[i] - frameM[i]);
+      setFrame(l.holder, _fm);
+    }
+  }
+
   /** The run ended: the replay's clip ends at this time of the look. */
   runEnd() {
     this._endT = this.t;
@@ -1312,7 +1375,7 @@ export class HurtLook {
         if (mate) {
           Object.assign(mate, { on: true, side: 1, limb: l, stump: st });
           if (l.sim) {
-            if (mate.m.parent !== this.group) this.group.add(mate.m);
+            (l.holder || this.group).add(mate.m);
             mate.m.position.copy(l.endWorld);
             mate.m.quaternion.setFromUnitVectors(_up, l.axisWorld);
           } else {
@@ -1408,8 +1471,11 @@ export class HurtLook {
       if (s.m.parent !== this.group) this.group.add(s.m);
     }
     for (const l of this.limbs) {
-      this.group.remove(l.mesh);
-      if (l.cap) this.group.remove(l.cap);
+      if (l.holder) this.view.group.remove(l.holder);
+      else {
+        this.group.remove(l.mesh);
+        if (l.cap) this.group.remove(l.cap);
+      }
       l.mesh.geometry.dispose();
     }
     for (const s of this.stumps) this.group.remove(s.mesh);

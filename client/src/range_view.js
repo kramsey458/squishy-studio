@@ -2260,8 +2260,11 @@ export class RangeView {
       }
     }
     this._frameGroup(this.slabs?.group, frameM);
-    // The marks on his skin go with the skin. A lost limb lies in the solver's frame with no stretch
-    this._frameGroup(this.look?.hurt?.group, frameM ? this.bodyM || frameM : null);
+    // The marks on his skin, a stump and its strands go with the body's own matrix. The drops, the
+    // smears and a lost limb are things in the world: they lie at their true places. A limb takes
+    // his matrix at the tear and loses it as it leaves him (range_look/hurt.js frame, limbFollow).
+    if (this.look?.hurt?.frame) this.look.hurt.frame(frameM, frameM ? this.bodyM || frameM : null, comB);
+    else this._frameGroup(this.look?.hurt?.group, frameM ? this.bodyM || frameM : null);
     const cw = this._centW;
     for (let i = 0; i < 7; i++) {
       const q = [this._cent[3 * i], this._cent[3 * i + 1], this._cent[3 * i + 2]];

@@ -722,6 +722,7 @@ export function decodeRangeFarExt(payload) {
     e: view.getFloat32(44, true),
     gale: view.getInt8(48), // the highest cloud deck under him, or -1
     gust: view.getUint8(49) / 255, // the strength of the wind over the field now (1 to 0)
+    crew: view.getUint8(50), // the Band Crew's level: more laps with stretch catchers
   };
 }
 

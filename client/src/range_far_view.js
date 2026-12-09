@@ -36,6 +36,8 @@ const COL = Object.freeze({
   hillsDeep: 0xd9539a,
   air: 0x9fdcff,
   band: 0xe2433a,
+  // The band's colour with each level of the Band Crew (range_far.js setCrew): the crew's own look
+  crewBand: [0xe2433a, 0xf2811d, 0xe8c417, 0x39b86c, 0x8b5cf6],
   balloon: [0xffc233, 0xff6b5c, 0x6bd2ff, 0xb48cff],
   rail: [0x000000, 0x22b3a6, 0xf2b01e, 0x8b5cf6], // none, the Hop Rail, the Zip Rail, the Sky Rail
   railTrim: [0x000000, 0x4a5568, 0x4a5568, 0xfacc15],
@@ -695,11 +697,11 @@ export class RangeFarView {
     }
   }
 
-  _seg(mesh, ax, ay, bx, by, thick) {
+  _seg(mesh, ax, ay, bx, by, thick, z = 0) {
     const dx = bx - ax;
     const dy = by - ay;
     const len = Math.max(1e-4, Math.hypot(dx, dy));
-    mesh.position.set(0.5 * (ax + bx), 0.5 * (ay + by), 0);
+    mesh.position.set(0.5 * (ax + bx), 0.5 * (ay + by), z);
     mesh.rotation.set(0, 0, Math.atan2(dy, dx));
     mesh.scale.set(len, thick, thick);
   }
@@ -716,7 +718,7 @@ export class RangeFarView {
     // The band's middle: at rest on the line; in a catch on Boop; after it, back with a wobble
     let mx = x;
     let my = 0.5 * (top + bot);
-    let thick = Math.max(0.07, 0.016 * c.r);
+    let thick = Math.max(0.07, 0.016 * c.r) * (1 + 0.12 * (c.crew || 0)); // a harder band is thicker
     if (live && live.on && boop) {
       mx = boop[0];
       my = boop[1];
@@ -729,10 +731,13 @@ export class RangeFarView {
     } else if (used) {
       mx = x + 0.12 * c.r; // slack
     }
-    this._seg(u.s0, x, top, mx, my, thick);
-    this._seg(u.s1, mx, my, x, bot, thick);
+    // The band is behind him: in a catch he is in front of it, and the band does not hide him
+    // (a band of a far lap is wider than his picture)
+    const z = -(thick + Math.min(2, 0.35 + 0.06 * c.r));
+    this._seg(u.s0, x, top, mx, my, thick, z);
+    this._seg(u.s1, mx, my, x, bot, thick, z);
     u.bandMat.emissiveIntensity = used && !live ? 0.05 : 0.3 + 0.15 * Math.sin(this.t * 4 + c.x);
-    u.bandMat.color.setHex(used && !live ? 0x8f5550 : COL.band);
+    u.bandMat.color.setHex(used && !live ? 0x8f5550 : COL.crewBand[c.crew || 0] || COL.band);
     const br = Math.max(0.9, 0.16 * c.r);
     u.balloon.scale.set(br, br * 1.15, br);
     u.balloon.position.set(x, top + br * 1.15 + 0.1, 0);

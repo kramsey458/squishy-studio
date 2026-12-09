@@ -120,10 +120,17 @@ export function makeFarLayout(far) {
     }
     return out;
   }
+  // The Band Crew's level (server/range_far.py CREW_AT_KM): each level strings one more lap of
+  // catchers and makes each band fling harder. The snapshot's extension gives it (setCrew).
+  let crew = 0;
+  const crewTop = Array.isArray(ct.crew_at_km) ? ct.crew_at_km.length : 0;
+  function setCrew(n) {
+    crew = Math.max(0, Math.min(crewTop, Math.round(num(n, 0))));
+  }
   function catcher(n, idx) {
     const [start, len] = lapSpan(n);
     const row = catchers[idx];
-    if (!row || n >= num(ct.laps, 5)) return null; // only the first laps have catchers
+    if (!row || n >= num(ct.laps, 5) + crew) return null; // only the first laps have catchers
     const y = num(ct.h0, 6) * Math.pow(num(ct.h_grow, 1.9), n) * row[1];
     return {
       lap: n,
@@ -131,7 +138,8 @@ export function makeFarLayout(far) {
       x: start + row[0] * len,
       y,
       r: y * num(ct.r_share, 0.62), // a tall band: its opening is a share of its height
-      dv: num(ct.dv0, 26) * Math.pow(num(ct.dv_grow, 1.7), n),
+      dv: num(ct.dv0, 26) * Math.pow(num(ct.dv_grow, 1.7), n) * (1 + num(ct.crew_dv_gain, 0) * crew),
+      crew,
     };
   }
   function catchersBetween(a, b) {
@@ -158,7 +166,10 @@ export function makeFarLayout(far) {
   /** The gale's speed along the field at a height and a distance (m/s). */
   function galeAt(h, d = 1e9) {
     const ramp = Math.min(1, Math.max(0, (d - fromM) / Math.max(1, num(gale.ramp_m, 60))));
-    return num(gale.per_m, 0.7) * ramp * Math.max(0, h - num(gale.floor_m, 60));
+    const floor = num(gale.floor_m, 60);
+    const knee = num(gale.knee_m, floor);
+    const low = num(gale.low_per_m, num(gale.per_m, 0.7)) * Math.min(Math.max(0, h - floor), Math.max(0, knee - floor));
+    return ramp * (low + num(gale.per_m, 0.7) * Math.max(0, h - knee));
   }
   return {
     fromM,
@@ -169,6 +180,7 @@ export function makeFarLayout(far) {
     chimneysBetween,
     catcher,
     catchersBetween,
+    setCrew,
     landmarks,
     landmarksBetween,
     hillHeight,

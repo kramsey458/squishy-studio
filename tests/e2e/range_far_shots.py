@@ -1,15 +1,19 @@
 """The Far Field as a player sees it on the real GPU (docs/RANGE.md "The Far Field").
 
-    python tests/e2e/range_far_shots.py [--size 1920x1080] [--plays AB] [--out DIR] [--json FILE]
+    python tests/e2e/range_far_shots.py [--size 1920x1080] [--plays ABC] [--out DIR] [--json FILE]
 
-Two plays on Gummy, each on its own fresh server, each entering the Range by its button:
+Three plays on Gummy, each on its own fresh server, each entering the Range by its button:
 
   A. The Sky Rail: the launcher with its rail (``far_start``), the ride (``far_rail``), the wind
      over the field (``far_gale``), each landmark that comes into view (``far_mark_<kind>``), each
-     ground band near the ground (``far_band_<kind>``), a catch (``far_catch``) and the end
-     (``far_end_card``). A rule in the page holds Space and S by key events, as a player.
+     ground band near the ground (``far_band_<kind>``), a catch (``far_catch``), the end
+     (``far_end_card``) and the Band Crew's row on the Goals page (``far_goals_crew``). A rule in
+     the page holds Space and S by key events, as a player.
   B. No rail, a low flight: the bands and the first stretch catcher from near (``low_band_<kind>``,
      ``low_catch``), and the TENSE key.
+  C. A lost limb in the wide view: the Sky Rail, a flat aim, no wings. The arms tear at a touchdown
+     at about 820 m (``tear_moment``, ``tear_after_03``, ``tear_after_08``, ``tear_after_16``,
+     ``tear_end_card``).
 
 Checks: a flight past 1 km, the origin of the solver's frame moved and Boop stayed on the page in
 each sample, the view grew with his speed and came back at rest, the bar and the card tell one
@@ -90,9 +94,9 @@ DRIVE_JS = """() => {
 }"""
 
 
-def field(P: Page, pg: Any, rail: int) -> dict[str, Any]:
+def field(P: Page, pg: Any, rail: int, kit: dict[str, int] | None = None) -> dict[str, Any]:
     """The Far Field from the Stages list, with the flight proofs' kit and a rail (the test hook range_kit)."""
-    P.cmd({"cmd": "range_kit", **KIT, "rail": rail})
+    P.cmd({"cmd": "range_kit", **(kit or KIT), "rail": rail})
     P.wait(lambda s: "field" in (s.get("coursesOpen") or []), 10, "the Field open")
     pg.click("#btn-range-stages")
     pg.wait_for_function("() => !!document.getElementById('btn-range-course-field')", timeout=5000)
@@ -239,6 +243,23 @@ def play_a(pw: Any, base: str, w: int, h: int, out: Path, res: dict[str, Any], e
         chk["one_truth"] = {"ok": (e["bar"] or {}).get("now") == dist and dist in e["card"], "bar": e["bar"], "card": e["card"], "distance": dist}
         chk["view_back_at_rest"] = {"ok": e["k_rest"] < 1.05, "k": e["k_rest"]}
         chk["pay_by_distance"] = {"ok": e["pay_cents"] > 0, "pay_cents": e["pay_cents"]}
+        # The Band Crew: the odometer's line on the card, and the crew's row on the Goals page
+        crew_line = pg.evaluate("() => { const c = document.getElementById('range-card-crew'); return c && !c.hidden ? c.textContent : ''; }")
+        pg.click("#btn-range-goals")
+        pg.wait_for_function("() => !document.getElementById('range-goals').hidden", timeout=5000)
+        time.sleep(0.5)
+        row = pg.evaluate("""() => {
+          const r = document.querySelector('#range-goals .rg-ladder.crew');
+          if (!r) return null;
+          r.scrollIntoView({ block: 'end' });
+          return { odo: r.querySelector('.best') ? r.querySelector('.best').textContent : '', steps: r.querySelectorAll('.rg-medal').length, bar: r.querySelector('.rg-ladder-bar').textContent };
+        }""")
+        time.sleep(0.3)
+        P.shot("far_goals_crew")
+        chk["band_crew_on_the_card_and_the_goals_page"] = {
+            "ok": "Odometer" in crew_line and bool(row) and row["steps"] == len(rfar.CREW_AT_KM) and "Band Crew" in row["bar"],
+            "card": crew_line, "row": row,
+        }
     except Exception:
         dump(P, "A")
         raise
@@ -298,10 +319,70 @@ def play_b(pw: Any, base: str, w: int, h: int, out: Path, res: dict[str, Any], e
         b.close()
 
 
+def play_c(pw: Any, base: str, w: int, h: int, out: Path, res: dict[str, Any], errs: list[str]) -> None:
+    """A lost limb in the wide view: the Sky Rail with a flat aim and no wings.
+
+    He comes down on the ice at about 820 m at 60 m/s, and the arms tear (measured with this kit on
+    the server). The pictures show the stumps, the strands and the lost limbs at the size and the
+    stretch of his body: at the tear, and 0.3 s, 0.8 s and 1.6 s after it.
+    """
+    b = pw.chromium.launch(headless=False, args=["--ignore-gpu-blocklist"])
+    pg = b.new_context(viewport={"width": w, "height": h}).new_page()
+    pg.on("pageerror", lambda e: errs.append(f"C page error: {e}"))
+    pg.on("console", lambda m: errs.append(f"C {m.text}") if m.type == "error" else None)
+    P = Page(pg, out, f"{w}x{h}", res)
+    chk = res["checks"]
+    fx = res["facts"]
+    try:
+        enter(P, pg, base, MAT)
+        field(P, pg, 3, {**KIT, "glide": 0})
+        P.pull(0.85, 12.0)
+        pg.mouse.up()
+        P.wait(lambda s: s["phase"] == "flight", 10, "the launch")
+        f: dict[str, Any] = {"shots": [], "k_max": 1.0, "k_at_tear": None, "big_at_tear": None, "s_at_tear": None, "max_d": 0.0, "hurt_at_m": None}
+        hurt_t = None
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 60.0:
+            s = P.st()
+            if s["phase"] != "flight":
+                break
+            far = s.get("far") or {}
+            body = far.get("body") or {}
+            d = float(s.get("distM") or 0)
+            k = float((far.get("cam") or {}).get("k") or 1)
+            f["k_max"] = max(f["k_max"], k)
+            f["max_d"] = max(f["max_d"], d)
+            now = time.monotonic()
+            if s.get("runHurt") and hurt_t is None:
+                hurt_t = now
+                f["hurt_at_m"] = round(d, 1)
+                f["k_at_tear"] = round(k, 3)
+                f["big_at_tear"] = round(float(body.get("g") or 1), 3)
+                f["s_at_tear"] = round(float(body.get("s") or 1), 3)
+            if hurt_t is not None:
+                for name, after in (("tear_moment", 0.0), ("tear_after_03", 0.3), ("tear_after_08", 0.8), ("tear_after_16", 1.6)):
+                    if now - hurt_t >= after and name not in f["shots"]:
+                        P.shot(name)
+                        f["shots"].append(name)
+                        break
+            time.sleep(0.01)
+        fx["tear_flight"] = f
+        e = end_card(P, pg, "tear", 60.0)
+        fx["tear_end"] = e
+        chk["a_limb_tore_far_out"] = {"ok": e["result"] in ("pop", "ko") and (f["hurt_at_m"] or 0.0) > 300.0, "result": e["result"], "hurt_at_m": f["hurt_at_m"]}
+        chk["tear_in_the_wide_view"] = {"ok": (f["k_at_tear"] or 1.0) > 1.3 and (f["big_at_tear"] or 1.0) > 1.1, "k": f["k_at_tear"], "big": f["big_at_tear"], "stretch": f["s_at_tear"]}
+        chk["tear_pictures"] = {"ok": len(f["shots"]) >= 3, "shots": f["shots"]}
+    except Exception:
+        dump(P, "C")
+        raise
+    finally:
+        b.close()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--size", default="1920x1080")
-    ap.add_argument("--plays", default="AB", help="which plays to run (A, B)")
+    ap.add_argument("--plays", default="AB", help="which plays to run (A, B, C)")
     ap.add_argument("--out", type=Path, default=REPO / "tests" / "e2e" / "out" / "range_far")
     ap.add_argument("--json", type=Path, default=None)
     args = ap.parse_args()
@@ -309,7 +390,7 @@ def main() -> int:
     w, h = (int(v) for v in args.size.split("x"))
     res: dict[str, Any] = {"size": f"{w}x{h}", "material": "gummy", "shots": {}, "checks": {}, "facts": {}}
     errs: list[str] = []
-    for name, play in (("A", play_a), ("B", play_b)):
+    for name, play in (("A", play_a), ("B", play_b), ("C", play_c)):
         if name not in args.plays:
             continue
         srv = Server()

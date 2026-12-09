@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { GOALS_UI, goalAt, goalValue, goalsModel, medalArt, newMedals } from "../../client/src/range_goals.js";
+import { GOALS_UI, crewArt, crewModel, goalAt, goalValue, goalsModel, medalArt, newCrew, newMedals } from "../../client/src/range_goals.js";
 import { payWord } from "../../client/src/range_logic.js";
 import { glyph } from "../../client/src/range_look/ui_icons.js";
 
@@ -130,4 +130,47 @@ test("the side log names a medal, and the bar has a medal mark of its own", () =
   // The Goals control's mark is not the fallback mark
   assert.notEqual(glyph("medal"), glyph("no-such-mark"));
   assert.ok(medalArt("gold", "force").includes("<circle"));
+});
+
+// The Band Crew as the server sends it (server/range_goals.py GoalState.crew)
+const crew = (over = {}) => ({
+  odo_m: 38200,
+  level: 0,
+  top: 3,
+  next_m: 40000,
+  more_m: 1800,
+  share: 0.955,
+  levels: [
+    { level: 1, at_m: 40000, text: "Band Crew 1: one", got: false },
+    { level: 2, at_m: 120000, text: "Band Crew 2: two", got: false },
+    { level: 3, at_m: 250000, text: "Band Crew 3: three", got: false },
+  ],
+  ...over,
+});
+
+test("the Band Crew: the odometer, the next step and the levels", () => {
+  assert.equal(goalsModel(goals()).crew, null); // a server with no crew: no row
+  assert.equal(crewModel(null), null);
+  const m = goalsModel({ ...goals(), crew: crew() }).crew;
+  assert.equal(m.level, 0);
+  assert.equal(m.top, 3);
+  assert.equal(m.odoText, "38.2 km");
+  assert.equal(m.share, 0.955);
+  assert.equal(m.line, "1.80 km more for Band Crew 1.");
+  assert.deepEqual(m.levels.map((x) => [x.level, x.atText, x.state]), [[1, "40.0 km", "next"], [2, "120 km", "later"], [3, "250 km", "later"]]);
+  const two = crewModel(crew({ odo_m: 150000, level: 2, more_m: 150000, share: 0.1667 }));
+  assert.deepEqual(two.levels.map((x) => x.state), ["got", "got", "next"]);
+  assert.equal(two.line, "150 km more for Band Crew 3.");
+  const top = crewModel(crew({ odo_m: 512345, level: 3, next_m: null, more_m: 0, share: 1 }));
+  assert.equal(top.share, 1);
+  assert.equal(top.line, GOALS_UI.crew.top);
+  assert.deepEqual(top.levels.map((x) => x.state), ["got", "got", "got"]);
+});
+
+test("a run's new crew levels come from its pay lines, with no money", () => {
+  const pay = { lines: [{ kind: "test", cents: 500 }, { kind: "crew", key: "crew", text: "Band Crew 2: two", cents: 0, value: 2 }, { kind: "medal", key: "far", value: 1, cents: 2000 }] };
+  assert.deepEqual(newCrew(pay), [{ level: 2, text: "Band Crew 2: two" }]);
+  assert.deepEqual(newCrew(null), []);
+  assert.equal(newMedals(pay).some((x) => x.track === "crew"), false);
+  for (let lv = 0; lv <= 4; lv += 1) assert.ok(crewArt(lv).startsWith("<svg") && crewArt(lv).includes(GOALS_UI.crew.colors[lv]));
 });
