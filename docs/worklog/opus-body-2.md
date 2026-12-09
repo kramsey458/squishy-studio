@@ -103,6 +103,18 @@ After the merge of Boop acts (main b732eeb), one gate fails on and off: `range_o
 | body-2 after the merge, Body 2 off on the page | 3 | 1 | 11, 11, 20 |
 | body-2 after the merge, Body 2 on | 4 | 3 | 21, 21, 8, 20 |
 | body-2 before the merge, Body 2 on | 1 | 0 | 14 |
+| body-2b, Body 2 on, the warm reads its programs back | 3 | 0 | 15, 13, 9 |
+
+The cause (measured with a Chrome trace of the Range's opening): the first use of 52 new GPU
+programs after `compileAsync`. three.js reads each program's uniforms and attributes at its first
+draw, and each read is a blocking call to the GPU process (644 `GetProgramiv` and 104
+`GetShaderiv` in one frame of 77 ms at about 1.0 s). After that frame the GPU process's swap chain
+waits 10 to 14 ms a frame: the row of 2-frame frames. The repair (`client/src/shader_warm.js`
+`touchPrograms`): the Range's warm reads each new program back after its compile, with 1 ms a
+frame at most, so that the first draw finds them read. A budget of 3 ms made new 2-frame frames
+(3.5 ms of frame work + 3 ms > the 6.1 ms of a frame). The gate is the same. The runs of the last
+row were on a quiet PC (CPU 24 to 30 % in two runs, 74 % at the start of the first; GPU under 15 %;
+no game).
 
 A failing run has a row of about nine 2-frame frames 1.1 s after the click. They are not script
 time (the frame callbacks take 3 to 4 ms), and the server's Range opening costs the same with Body
@@ -152,9 +164,130 @@ the Range reads. The plan: re-fit the crush read and the force windows on the st
 Body 2, fuse Body 2's pass into one kernel, and run the skin and the breath at each fifth substep
 in a launch (25 substeps a tick).
 
+## Body 2 in the Range: the second milestone
+
+Two faults of Body 2 showed in the Range. Both are repaired:
+
+1. The skin and the breath gave back a fixed part of their error in each substep. The Range cuts a
+   fast tick into more substeps (up to 8), so the skin was up to 64 times stiffer in time. At a
+   launch the skin pulled the legs after the trunk, and the load of the legs grew after the push:
+   2.3 times the leg limit at a sling pull of 0.87 with no gear (Body 1: 0.5). Now each compliance
+   goes with (DT_NOM / dt)^2, as in XPBD (`server/body2.py` DT_NOM). The room has no split, so it
+   keeps its numbers bit for bit.
+2. The crush read took the pull of the clusters as equal on each vertex. Body 2 pulls the skin with
+   0.42 of it (DEPTH_K). The strain energy now uses the pull of each vertex
+   (`server/toy_backend.py`, `err2_strain`).
+
+After the two repairs, that launch reads like Body 1: the legs at 0.57 of the limit (Body 1: 0.50),
+and 4 to 6 substeps a tick (Body 1: 4 to 5).
+
+The windows do not hold. With Body 2 in the Range, 28 Range tests fail in 8 files (the tests as
+written): some launches hurt him more, and some wall hits hurt him less. The cause: Body 2 is
+another body at a launch and at a wall, and its load against Body 1's changes from one launch to
+the next. 72 launches (2 materials, both launchers, 3 angles, 3 pulls), the top crush of Body 2 over
+Body 1, the mean and the spread (one standard deviation, as a factor):
+
+| part | Body 2 / Body 1 | spread |
+|---|---|---|
+| head | 1.15 | x1.24 |
+| torso | 0.92 | x1.08 |
+| pelvis | 0.92 | x1.36 |
+| arms | 1.58 to 1.83 | x1.34 to x1.38 |
+| legs | 1.10 to 1.15 | x1.16 to x1.18 |
+
+One factor for each part cannot re-fit the read: a zone's edge needs the load to a few percent. The
+launch table measured with Body 2 (the grid of `tests/server/measure_launch_load.py`, written to a
+scratch file) moves the hurt zone of 12 of the 16 test kits by more than the tests' step of 0.04:
+
+| kit (preset 1) | hurt pull, Body 1 | Body 2 |
+|---|---|---|
+| sling, no gear, 20 deg | 0.914 | 1.000 (no zone) |
+| sling 1, helmet, 65 deg | 0.789 | 0.879 |
+| cannon 2, 20 deg | 0.777 | 0.842 |
+| cannon 2, helmet, chestpad, -6 deg | 0.899 | 0.790 |
+| cannon 3, play-through gear, -6 deg | 0.840 | 0.701 |
+| cannon 4, gear, 5 deg | 0.779 | 0.681 |
+| stage 5's kit, -6 deg | none | 0.919 |
+| stage 6's kit, 5 deg | none | 0.874 |
+
+The sling's zones go up: the soft trunk takes the pouch's push. The cannon's zones go down: the
+plate pushes the trunk and the pelvis, and the skin pulls the legs after them. Thus no window was
+moved. The Range keeps Body 1 (`_b2_range` off). To put Body 2 in the Range, measure the launch
+table again with Body 2 and fit the stage windows again. That moves the windows above: the
+orchestrator decides. The fused kernel and the launch cadence are not done: they make the Range
+faster, and Body 2 is not in the Range.
+
+## The gas spring: a bounce against a splat
+
+`server/body2_air.py`. The firmness of his body is air^2 times the tension of his muscles (the
+stiffness of the act that he holds: 1.8 braced, 0.7 curled, 1 with no act). A taut skin over
+squeezed gas gives a hit back. A slack skin lets the gas move away from the hit, and the hit stops
+in him. Firmness 1 keeps the material's own restitution (the numbers of before, bit for bit). Above
+1 the bounce rises to 1.0 at the full puff (firmness 3.24). Below 1 it falls to no bounce at the
+full pancake (firmness 0.20). The rule works on each contact: the room's planes, the pieces of the
+room builder (a piece's own bounce too) and the props.
+
+The same throw at 12 m/s into the room's wall, the Range's read (`tests/server/test_body2_air.py`):
+
+| state | read | rebound |
+|---|---|---|
+| Body 1 | 2,768 N | 4.26 m/s |
+| Body 2, air 1 | 2,732 N | 4.03 m/s |
+| full puff, held from the throw | 3,064 N | 6.31 m/s |
+| full puff, the same speed at the wall | 3,298 N | 7.33 m/s |
+| full pancake | 2,226 N | 1.25 m/s |
+| brace (act), air 1 | 2,765 N | 4.22 m/s |
+| brace on a full puff | 2,638 N | 3.84 m/s |
+
+Puffed against flat: 1.48 times at the same speed at the wall (the aim: 1.5), and 1.38 times when
+the puff is held from the throw (the air holds a balloon back: a puff just before the hit gives the
+full bounce). A brace gives no bounce with Body 2: its damping (`server/range_acts.py` DAMP 3.0)
+takes the rebound. That number is the acts session's.
+
+The pop: the energy of the squeezed gas (`Body2State.gas_j`, C^2 / 2 alpha of the breath's
+compliance) goes into the pop's charge (`server/range_world.py`, one term in the line of
+`acts.charge`). With Body 1 the term is 0.
+
+## The air key: the meaning of each air state
+
+For the stages (the acts session can build on these). The key is D: hold it to puff up, release it
+to blow the air out (`server/body2_air.py`, command `air_puff`, docs/PROTOCOL.md 7.3). The room has
+it now. The Range has it when Body 2 is in the Range.
+
+| state | air | what he does | what a stage can ask of it |
+|---|---|---|---|
+| balloon | 1 to 1.8 | light (lift 0.7 g at the full puff), slow in the air (drag 0.9 /s), a taut skin bounces | float over a gap, a slow fall, a bounce off a wall or the floor |
+| own size | 1 | the body of before | |
+| pancake | 0.45 to 1 | flat, low and limp; he slides (grip 0.1 of the material's) and a hit stops in him | slide under a low gap, a skim, a soft landing |
+
+The cost and the limits. The lung holds a full puff for 2.5 s, then he blows out by himself. A
+new puff needs a new press. The lung fills again in 3 s, not while he puffs or lies flat. A puff
+takes about 0.5 s, a blow-out about 0.1 s. A pancake comes only from a blow-out and lasts 0.7 s: a
+short puff gives a shallow pancake (0.35 of the full depth), a full puff gives the full one.
+
+A blow-out flattens him onto the floor with his own shape: his centre drops at about 1.7 m/s, and
+the floor took it as a slam (3.4 N s; the page's slam is 2 N s: stars and a dizzy face). That is no
+hit. From a blow-out until he is back to his own size, while his centre moves slower than 2.5 m/s,
+the floor reports 0.4 of that impulse to the page: a soft flop (1.4 N s at most). The physics is
+the same, and a prop's hit on him reports in full.
+
+## Two open tests: what the new body does
+
+Body 2 is not the default of the tests. These two tests fail only with Body 2 forced on:
+
+- The spikes. Body 2 is caught for 0.75 s, as Body 1. Then he rolls back into the board and is
+  caught again for 0.12 s, 2.4 s later. The test measures from the first catch to the last (2.37 s).
+  A true behaviour: a round body that keeps its volume rolls. The line that follows: the first
+  catch holds 0.5 to 1.0 s (`test_spikes_catch_hold_and_release_boop`).
+- The poke. Body 2's change of shape grows at each speed (26, 35, 47, 57 %); Body 1's does not
+  (22.5, 18.5, 35, 91 %). Body 2 keeps his volume, so the hardest poke changes his extents less. A
+  true behaviour. The line that follows: the change of shape grows at each speed and the top is 2
+  times the first (`test_goal3_hand_power_scales_monotonically_with_cursor_speed`, now 2.5 times).
+
 ## Open
 
 - Tearing: the Range tears, the room does not. On a torn skin, Body 2 keeps the skin edges of the
   live triangles and drops the breath (an open skin has no volume): a torn Boop goes limp.
 - Self-contact (an arm into the belly) is not in this milestone.
 - The fallback with no core is slow for Body 2 (16 ms a tick on this PC).
+- The air key in the Range: wait for Body 2 in the Range.
