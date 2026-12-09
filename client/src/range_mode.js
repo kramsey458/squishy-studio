@@ -177,6 +177,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     rigY: () => rigY(),
     view: toyView,
     sound: (kind) => sound.toy(kind),
+    onPick: () => plan.toFloor(), // a toy in the hand: the view shows the track (stages 5 and 6)
     // A toy that he owns none of: its shelf in the Shop (client/src/range_shop.js)
     openShop: (key) => {
       drawer.hidden = true;
@@ -908,6 +909,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         s.panKeys.clear();
         setCursor("");
         drawer.hidden = true;
+        // The frame step stops with the Range: its edge tabs and its goal sign must not stay on the room
+        tabs.update(null, PAN_TAB.topFrac * pageSize()[1]);
+        goalEl.classList.remove("on");
       }
       plan.clear();
     }
@@ -1406,8 +1410,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (s.course) {
         stageBox.hidden = s.course === "field";
         stageName.textContent = row.name;
-        stageGoal.textContent = "";
-        stageGoal.hidden = true;
+        // A stage past the track says its goal too (the Greenhouse: a toy from below, not a pull alone)
+        stageGoal.textContent = row.goal_text || "";
+        stageGoal.hidden = !row.goal_text;
       } else {
         stageBox.hidden = false;
         stageGoal.hidden = false;

@@ -999,6 +999,8 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
     origScene?.(sceneMsg);
     if (!sceneMsg) return;
     if (sceneMsg.range && typeof sceneMsg.range.on === "boolean") st.rangeOn = sceneMsg.range.on;
+    // The room's pieces and toys stay in the room: the Range shows only its own (server/toy_backend.py)
+    pieces3d.group.visible = !st.rangeOn;
     let changed = false;
     if (sceneMsg.room && Array.isArray(sceneMsg.room.min) && Array.isArray(sceneMsg.room.max)) {
       st.room = sceneMsg.room;

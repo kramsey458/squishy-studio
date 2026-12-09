@@ -1891,6 +1891,42 @@ test("the planning view's edge tabs: one shows on each side with more stage to s
   assert.ok(planEdges(p6).right, "s6: a right tab at the start view");
 });
 
+test("a toy in the hand: the plan view eases down to the track where the play view is over it, and never up", () => {
+  // Stage 6: the launcher is on a tower and the play view shows no track (the floor frame is lower)
+  const f6 = stageFrames(STAGES[5], 3.2, 0, VIEW, 16 / 9, 105 / 1080);
+  const p = new PlanView();
+  p.open();
+  p.setStage(f6);
+  const H = homeFrame(f6, p.gw);
+  assert.ok(H.floorCy < H.cy - 1, "s6: the floor frame is more than 1 m under the play view");
+  p.toFloor();
+  assert.ok(Math.abs(p.gy - H.floorCy) < 1e-9 && p.gx === H.cx && p.gw === H.w, "the goal is the floor frame: no side move, no zoom");
+  let last = p.cy;
+  for (let i = 0; i < 240; i++) {
+    p.step(1 / 60);
+    assert.ok(p.cy <= last + 1e-9 && p.cy >= H.floorCy - 1e-6, "it eases down with no overshoot");
+    last = p.cy;
+  }
+  assert.ok(Math.abs(p.cy - H.floorCy) < 1e-3 && p.away, "it rests on the floor frame, and Back to Boop shows");
+  p.goHome();
+  for (let i = 0; i < 240; i++) p.step(1 / 60);
+  assert.ok(!p.away, "Back to Boop is the way back");
+  // Stage 1: the play view is the floor frame. A toy in the hand moves nothing
+  const f1 = stageFrames(STAGES[0], 3.2, 0, VIEW, 16 / 9, 105 / 1080);
+  const q = new PlanView();
+  q.open();
+  q.setStage(f1);
+  const gy = q.gy;
+  q.toFloor();
+  assert.equal(q.gy, gy);
+  // A view that the player put under the floor frame's height stays (never up)
+  p.toFloor();
+  for (let i = 0; i < 240; i++) p.step(1 / 60);
+  const low = p.gy;
+  p.toFloor();
+  assert.equal(p.gy, low);
+});
+
 test("the look after the run: only the player moves it, it eases with no overshoot, stays over the stage, and comes back", () => {
   const f = stageFrames(STAGES[5], 3.2, 0, VIEW, 16 / 9, 105 / 1080);
   const H = homeFrame(f, f.launcher.w);

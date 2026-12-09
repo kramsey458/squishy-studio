@@ -976,8 +976,10 @@ no number. The keys 1 and 2 still pick them, and each button's tip names its key
 - A gold dot with two pulses shows on Loadout when the button first shows. It goes when the player
   opens the panel.
 - The same dot shows on Stages when the six stages are clear. It goes when the player is on a long
-  stage. The stage list has a group "Long stages" with the line "All gear is free here."
+  stage. The stage list has a group "Long stages" with the line "All gear is free here." (Changed
+  on 2026-12-08: "More stages" and "Play them at any time.", because the gear is not free there.)
 - The card of the last stage's clear has the line "Next: the long stages. All gear is free there."
+  (Changed on 2026-12-08: "Next: the first long stage.")
   and its second button opens the first long stage (Enter).
 - The browser keeps the seen cues under `squishy_range_look_cues_v1`, apart from the game's save.
 
@@ -1188,7 +1190,73 @@ set was not in the scene, and nothing changed. The view's own group is the corre
   leaves it waiting, one material serves each kind and size, and the warm set has each shape.
 - Pictures of stage 1, stage 5 and stage 5 at Low: the trees are there.
 
+## The play-through of the three features (2026-12-08, sessions p1 to p3)
+
+The progression, the toy box and the performance repairs went to main on one day. This session
+played them together as a new player: real Chrome on this PC (RTX 4080 SUPER), 1920 x 1080, a new
+save, real pointer drags and keys. The path: the room with toys, stages 1 to 6, the Greenhouse, the
+Open Field, the Viaduct, with each buy that a card offered. The play found seven faults. This session
+repaired each one.
+
+1. **The room's pieces stood on the Range.** A fan and a pad that the player put in the room showed
+   beside the launcher of each stage, with the fan's air on, and the server let them act. Repair:
+   `room_build.js` hides the room's pieces while the Range is on (1 line). `toy_backend.py` does not
+   run the room's air and contacts on the body while the Range is on (2 conditions). Test:
+   `test_the_rooms_pieces_stay_in_the_room_when_the_range_is_on`.
+2. **The Build step did not show the track on a tower stage.** On stage 6 and the Viaduct the play
+   view has no floor: a picked toy had no ghost in view. On stage 5 the tray lay over the track.
+   Repair: a toy picked from the tray eases the plan view down to the floor frame
+   (`PlanView.toFloor` in `range_logic.js`, the hook `onPick` in `toybox.js`, 1 line in
+   `range_mode.js`). The player caused the move, it has no overshoot and no zoom, and "Back to Boop"
+   is the way back. A view that is on the floor frame does not move.
+3. **A click on a pan arrow moved nothing.** The arrow panned only while held: a click moved the
+   view 0.1 m. Repair: a click counts as a hold of 0.3 s (`PAN_TAB.tapS` in `range_pan.js`): the
+   view moves about a quarter of its width.
+4. **The Stages list said "All gear is free here."** That was true before the progression. Each
+   stage past the track now uses the player's own kit. Repair: the group is "More stages" with the
+   line "Play them at any time.", and the last card says "Next: the first long stage."
+   (`LONG_WORDS` in `range_look/ui.js`).
+5. **The Greenhouse and the Viaduct did not say their goal.** The bar showed only the name. The
+   Greenhouse needs a toy under the glass: a pull alone fails, and nothing said so. Repair: the
+   bar shows the `goal_text` of a stage past the track (`range_mode.js`, 2 lines).
+6. **The Range's pan arrow and goal sign stayed on the room.** The frame step that sets them stops
+   when the Range goes off. Repair: the Range-off block hides the two (`range_mode.js`, 2 lines).
+7. **The chosen tool of the room went blank under the pointer.** The hover rule of `styles.css`
+   made the button white, with white text. Repair: one rule that keeps the colour.
+
+The existing functions that changed:
+
+- `onScene` of `room_build.js`.
+- The body step of `toy_backend.py` (steps 1b and 7b).
+- `ToyBox.pick` of `toybox.js`.
+- In `range_mode.js`: the `ToyBox` context, the title of the bar and the Range-off block.
+- `createPanTabs` of `range_pan.js`.
+
+New: `PlanView.toFloor` and `PAN_TAB.tapS`.
+
+Pictures: the sessions wrote numbered pictures (not tracked). The checks after the repairs are in
+session p2 (the track view of stage 6 and the Viaduct, the Stages list, the bar of the Greenhouse)
+and session p3 (the room after the Range).
+
 ## Not proved, and not yet good
+
+From the play-through of 2026-12-08:
+
+- No torn limb showed in the play. Each pull that was too hard ended as a knock-out in the launcher
+  (`crush_launch`), before a wall. The picture of a torn limb with the three features together is
+  not proved.
+- The Viaduct is not cleared: one flight only. The Open Field has one flight.
+- The buy of the two body toys (Balloons, Rocket) and of a second toy of a kind is not played.
+- The sound is not judged: the session has no ears. No sound code changed.
+- `tests/e2e/perf_check.py` on this branch: the first run failed, the second run passed. In the
+  first run, jobs of a different project used about 46 % of the CPU. The sim of the stage 1 flight
+  ran at 0.575 of real time in its slowest second, and Boop held still in 13.9 % of the frames.
+  The frame times were good. The base `311dabf` passed minutes later (0.911). The second run on
+  this branch, with about 22 % CPU load, passed (0.843, stall 8.1 %, the Range's open with a
+  longest frame of 400 ms against 255 ms on the base). One run each: the difference between this
+  branch and the base is not proved to be only the PC load.
+- Node tests: 349 of 350 pass. The one failure needs `.venv` in the worktree. Server tests: 360
+  pass and 2 fail (`test_recovery.py`, `test_soak.py`). The same two fail on the base on this PC.
 
 - **No person judged the replay's frame in motion.** The pictures are stills.
 - **The cracks on the stage 5 shutter and on the stage 6 timber and bricks are from a test

@@ -1223,6 +1223,18 @@ export class PlanView {
     this.gy = H.cy;
   }
 
+  /**
+   * Ease down to the floor frame, when the view is over it. The Build step: a toy stands on the
+   * track, and the play view of a launcher on a tower shows no track (stage 6) or has it under the
+   * tray (stage 5). The player caused it: a toy picked from the tray. "Back to Boop" is the way back.
+   */
+  toFloor() {
+    if (!this.f) return;
+    const fy = Number(this.home(this.gw).floorCy);
+    if (Number.isFinite(fy) && fy < this.gy - PLAN.awayM) this.gy = fy;
+    this.clampGoal();
+  }
+
   /** The view (or where it goes) is not on the play view at its own width (a pan, a zoom round the pointer). */
   get away() {
     if (!this.f) return false;

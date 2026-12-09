@@ -233,6 +233,12 @@ body {
   color: #ffffff;
 }
 
+/* The chosen tool keeps its colour under the pointer (the hover rule above made it white on white) */
+.tool-btn.active:not(.cmd-tool):hover:not(:disabled) {
+  background: #1e40af;
+  border-color: #1e40af;
+}
+
 /* Command toy buttons stay cleanly neutral when OFF, vivid emerald with ON badge when active */
 .tool-btn.cmd-tool {
   background: #ffffff;

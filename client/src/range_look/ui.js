@@ -30,8 +30,11 @@ export const RANGE_CSS = rangeCss({ sound: glyphMask("sound"), mute: glyphMask("
 /** The words of the loadout panel (plain). */
 export const KIT_WORDS = Object.freeze({ button: "Loadout", title: "Loadout", body: "Body" });
 
-/** The words of the long stages (plain). */
-export const LONG_WORDS = Object.freeze({ head: "Long stages", hint: "All gear is free here.", card: "Next: the long stages. All gear is free there." });
+/**
+ * The words of the stages past the track (plain). They say nothing of gear: each of these stages uses
+ * the player's own kit since the progression (server/range_flight.py "free_kit": False).
+ */
+export const LONG_WORDS = Object.freeze({ head: "More stages", hint: "Play them at any time.", card: "Next: the first long stage." });
 
 /** The words of the replay control on the card (the key is V: range_mode.js). */
 export const REPLAY_WORDS = Object.freeze({ button: "Replay", key: "V", title: "See the last moments again, slow (key V)" });
