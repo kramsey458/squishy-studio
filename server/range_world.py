@@ -88,6 +88,7 @@ from typing import Any
 import numpy as np
 
 from .backend import CommandOutcome
+from . import range_far as rfar
 from . import range_flight as rf
 from . import soft_core
 from . import range_hit as rhit
@@ -286,6 +287,7 @@ RANGE_COMMANDS = frozenset({
     "range",
     "range_aim",
     "range_hold",
+    "range_tense",
     "range_again",
     "range_end",
     "range_launch",
@@ -454,6 +456,8 @@ class RangeWorld:
         self.test_open = False  # the test hook range_kit open: each long course is open
         self.field_best_m = 0.0
         self._field_sec = -999
+        self.far = rfar.FarField()  # the Far Field (server/range_far.py): on while the course is the Field
+        self._rho_now = RHO_AIR  # the air's density at his height (the Far Field's thin air)
         self._wing_w: np.ndarray | None = None
         self._bouncer_kick = np.zeros(3)
         self.launcher = "sling"
@@ -648,6 +652,7 @@ class RangeWorld:
     def _build_field_window(self, sec_center: int) -> None:
         """Build or slide the active repeating-section physics window on the endless Open Field."""
         ox, oy = self.rig_origin()
+        ox -= self.far.x0  # the Far Field's moving origin: the yard stays at its true place
         row = self.level_row()
         pieces, objs, x_lo, x_hi = rf.field_window(sec_center)
         self._field_sec = int(sec_center)
@@ -845,6 +850,8 @@ class RangeWorld:
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
                 if k.endswith("_mps"):
                     self.kit[k] = max(0.0, min(BODY_SPEED_MAX_MPS, float(v)))
+                elif k == "range_rail":
+                    self.kit[k] = float(max(0, min(len(rfar.RAIL_GAIN) - 1, round(float(v)))))
                 elif k == "range_glide":
                     self.kit[k] = float(max(0, min(len(rf.GLIDE_TIERS) - 1, round(float(v)))))
                 elif k == "range_open":
@@ -870,6 +877,8 @@ class RangeWorld:
 
     def surface_params(self, restitution: float, friction: float, com_x: float) -> tuple[float, float]:
         """Restitution and friction of the room planes (the track's floor is the room's own floor)."""
+        if self.far.on:
+            return self.far.surface(restitution, friction, com_x)
         return restitution, friction
 
     def kit_tiers(self) -> dict[str, int]:
@@ -1115,9 +1124,9 @@ class RangeWorld:
     def wind_at(self, pts: np.ndarray) -> np.ndarray | None:
         """Air velocity (m/s) at points (N, 3), or None when the air is still everywhere."""
         fans = [o for o in self.objects.values() if o.kind == "fan"]
+        w = self.far.wind_at(pts) if self.far.on else None  # the Far Field's updrafts
         if not fans:
-            return None
-        w = None
+            return w
         y0 = float(self.room_min[1])
         for o in fans:
             p = o.params
@@ -1178,7 +1187,7 @@ class RangeWorld:
             c[~tri_mask] = np.float32(0.0)
         v = self._A_tri @ self.cluster_vel(vel)  # (T, 3) face velocity
         cent = p0 + (e1 + e2) * np.float32(1.0 / 3.0)
-        if self.objects:
+        if self.objects or self.far.on:
             wind = self.wind_at(cent.astype(np.float64) + x_ref[None, :])
             if wind is not None:
                 if self.limp:
@@ -1210,7 +1219,7 @@ class RangeWorld:
         if u is not None:
             cv *= self._exposed(cent, cv, u)  # faces behind other faces get no pressure
         s = cv * vmag / cmag
-        s *= np.float32(-0.5 * RHO_AIR * CP_MAX)
+        s *= np.float32(-0.5 * self._rho_now * CP_MAX)
         F = c * s[:, None]  # (T, 3) N
         f_k = self._A_tri.T @ F  # (P, 3)
         rep = AirReport()
@@ -1299,9 +1308,19 @@ class RangeWorld:
             )
             spread_tgt = 1.0 if self.hold else 0.0
             tuck_tgt = 0.0 if (self.hold or settled) else 1.0
+            if self.far.on and self.far.tense_on:
+                spread_tgt = 0.0  # TENSE: a stiff, straight body (server/range_far.py)
+                tuck_tgt = 0.0
         else:
             spread_tgt = 0.0
             tuck_tgt = 0.0
+        if self.far.on:
+            self.far.tick(self._com, self._vcom, dt_tick, self.phase == "flight" and self._piston is None, self.limp)
+            self._rho_now = RHO_AIR * self.far.rho
+            if spread_tgt > 0.0:
+                spread_tgt *= self.far.spread_share(self._vcom)  # the wind pins his arms at speed
+        else:
+            self._rho_now = RHO_AIR
         k = 1.0 - math.exp(-dt_tick / POSE_TAU_S)
         self.spread += (spread_tgt - self.spread) * k
         self.tuck += (tuck_tgt - self.tuck) * k
@@ -1313,7 +1332,9 @@ class RangeWorld:
         # Endless Open Field: slide the active repeating-section physics window as Boop advances
         # (after the run too: a body that still moves in the tally never leaves the window)
         if self.phase in ("flight", "tally") and self.course and self.level_row().get("endless"):
-            sec = rf.field_section_for_x(float(self._com[0]) - self.rig_origin()[0])
+            sec = rf.field_section_for_x(float(self._com[0]) + self.far.x0 - self.rig_origin()[0])
+            if self.far.on:
+                sec = min(sec, 1)  # past the yard the ground is the Far Field's bands: one window
             if sec != self._field_sec:
                 self._build_field_window(sec)
 
@@ -1371,14 +1392,14 @@ class RangeWorld:
     def _add_glide(self, body: Any, asset: Any) -> None:
         """Pose-Coupled Airfoil Polar (server/range_flight.py): scales bluff drag and adds lift + wing drag."""
         assert self._wing_w is not None
-        rf.compute_wing_polar(self, body, asset, RHO_AIR, G_MPS2, self._wing_w)
+        rf.compute_wing_polar(self, body, asset, self._rho_now, G_MPS2, self._wing_w)
 
     def _compute_steer(self, body: Any, asset: Any, dt_tick: float, dart: bool = False) -> None:
         """The righting reflex in the air: airflow-trimmed glide/flare when spread, head-first dart when tucked."""
         if dart:
             self._compute_dart(body, asset, dt_tick)
             return
-        rf.compute_glide_steer(self, body, asset, dt_tick, RHO_AIR, STEER_MIN_SPEED, _rotvec)
+        rf.compute_glide_steer(self, body, asset, dt_tick, self._rho_now, STEER_MIN_SPEED, _rotvec)
 
     def _compute_dart(self, body: Any, asset: Any, dt_tick: float) -> None:
         wind = self.wind_at(self._com[None, :])
@@ -1417,7 +1438,7 @@ class RangeWorld:
         # Damp only the turn of the head axis (the roll about the flight path stays free)
         omega_t = omega - float(omega @ head) * head
         tau = inertia * (STEER_OMEGA * STEER_OMEGA * theta - 2.0 * STEER_OMEGA * omega_t)
-        q = 0.5 * RHO_AIR * sp * sp
+        q = 0.5 * self._rho_now * sp * sp
         tau_max = q * DART_AREA_M2 * STEER_CHORD_M * STEER_CM_MAX
         tn = float(np.linalg.norm(tau))
         if tn > tau_max:
@@ -1439,9 +1460,13 @@ class RangeWorld:
 
     def vertex_speed_limit(self, room: float) -> float:
         """Safety clamp of one vertex: the Range's own, else the room's."""
+        if self.on and self.far.v_lim > 0.0:
+            return self.far.v_lim  # the Far Field: the limit follows the body's own speed
         return VERTEX_SPEED_LIMIT_MPS if self.on else room
 
     def rollback_speed(self, room: float) -> float:
+        if self.on and self.far.v_rollback > 0.0:
+            return self.far.v_rollback
         return ROLLBACK_SPEED_MPS if self.on else room
 
     def test_speed_cap(self, room: float) -> float:
@@ -1476,8 +1501,10 @@ class RangeWorld:
     def apply_air(self, body: Any, vel: np.ndarray, dt: float) -> None:
         if not self.on or body.body_id != 0:
             return
-        if self._air_active and self._acc_air is not None:
-            vel += self._acc_air * np.float32(dt)
+        if self.far.on:
+            self.far.push(vel, dt, self._vcom, self._com, self.phase == "flight" and self._piston is None, self._w_com32)
+        if self._air_active and self._acc_air is not None and not (self.far.on and self.far.rail_left > 0.0):
+            vel += self._acc_air * np.float32(dt)  # (on the Far Field's rail he sits behind its wind shield)
         if self._steer_active and self._steer_dv is not None:
             vel += self._steer_dv * np.float32(dt * 300.0)
 
@@ -1712,6 +1739,11 @@ class RangeWorld:
                 if len(ri):
                     pos[ri, 0] = x1
                     vel[ri, 0] = np.maximum(vel[ri, 0], 0.0) * np.float32(-0.5) * -1.0
+        if self.far.on and body.body_id == 0 and self.phase in ("flight", "tally") and self._w_com32 is not None:
+            # The Far Field's bands: the answer of the ground to the whole body (server/range_far.py)
+            if self.far.ground(pos, vel, self._v_before, self._w_com32, dt, params, self.spread, self.tuck, self.limp, G_MPS2):
+                support = True
+            self._bouncer_kick += self.far.kick
         return pairs, support
 
     def _piston_step(self, body: Any, pos: np.ndarray, vel: np.ndarray, dt: float) -> int:
@@ -1892,6 +1924,18 @@ class RangeWorld:
             x_ref = body.pos[0]
             com = (self._w_com32 @ (body.pos - x_ref[None, :])).astype(np.float64) + x_ref.astype(np.float64)
             vcom = (self._w_com32 @ body.vel).astype(np.float64)
+        far_x = 0.0
+        far_y = 0.0
+        if self.far.on:
+            # The Far Field's moving origin: the body goes back toward the solver's origin
+            dx_far, dy_far = self.far.rebase(body, com)
+            if dx_far or dy_far:
+                com = com - np.array([dx_far, dy_far, 0.0])
+                if dx_far:
+                    self._build_field_window(self._field_sec)
+                tb._discontinuity_next = True
+            far_x = self.far.x0
+            far_y = self.far.y0
         self._com = com
         speed = float(np.linalg.norm(vcom))
         touching = bool(body.touching_support)
@@ -1905,7 +1949,7 @@ class RangeWorld:
         stall_wall_s = rf.LONG_STALL_WALL_S if is_long else STALL_WALL_S
         fail_end_s = rf.LONG_FAIL_END_S if is_long else FAIL_END_S
         run_max_s = rf.FIELD_RUN_MAX_S if endless else RUN_MAX_S
-        grounded = touching or float(com[1]) - float(self.room_min[1]) < rest_low
+        grounded = far_y == 0.0 and (touching or float(com[1]) - float(self.room_min[1]) < rest_low)
         run = self.run
         ended = self.pieces.end_tick(self._t_sub)
         if self.pieces.take_damaged():
@@ -1917,16 +1961,17 @@ class RangeWorld:
             self._piston = None
             run.launching = False
             run.launch_end_s = run.time_s
+            self.far.start_rail(vcom)  # the Far Field's rail takes him on (tier 0: nothing)
             share = float(run.launch_crush)
             self._event(RANGE_EV_LAUNCHED, run.run_id, com, vcom, share)
         x0 = float(self.launch_point()[0])
         run.time_s += dt_tick
-        run.distance_m = max(run.distance_m, float(com[0]) - x0)
-        run.final_x = float(com[0])
+        run.distance_m = max(run.distance_m, float(com[0]) + far_x - x0)
+        run.final_x = float(com[0]) + far_x
         nxt = self.goal_next()
         if nxt is not None and nxt.key not in run.cross_y and float(com[0]) > nxt.x1:
             run.cross_y[nxt.key] = float(com[1])
-        run.max_height_m = max(run.max_height_m, float(com[1]) - float(self.room_min[1]))
+        run.max_height_m = max(run.max_height_m, float(com[1]) + far_y - float(self.room_min[1]))
         run.top_speed_mps = max(run.top_speed_mps, speed)
         if not touching:
             run.air_time_s += dt_tick
@@ -2113,6 +2158,7 @@ class RangeWorld:
         self.slabs.reset()
         self._reset_loads()
         self.limp = False
+        self._far_home()
         self.phase = "flight"
         self._touch_prev = False
         self.body_toys.start(self.toybox.pack(self.stage_key()))  # the strapped toys go on this run
@@ -2246,7 +2292,7 @@ class RangeWorld:
             "gave": gave,  # the goal ladders read it (server/range_goals.py): a hurt run sets no force record
             "measures": meas,
             "goals": goals,
-            "point": [float(com[0]), float(com[1]), float(com[2])],
+            "point": [float(com[0]) + self.far.x0, float(com[1]) + self.far.y0, float(com[2])],
             # His pull: the card's offers hold a launcher back that hurts him at it (range_progress.launcher_use)
             "launch": {"pull": float(run.pull), "angle_deg": float(run.angle_deg)},
         }
@@ -2280,6 +2326,8 @@ class RangeWorld:
         return rec
 
     def _event(self, kind: int, run_id: int, com: np.ndarray, vcom: np.ndarray, mag: float) -> None:
+        # An event's place is in the solver's frame, as each place of its snapshot. The page adds
+        # the Far Field's origin of that snapshot (EXT_RANGE_FAR).
         self.events.append((kind, run_id, com.copy(), vcom.copy(), float(mag)))
 
     # ------------------------------------------------------------------
@@ -2326,6 +2374,7 @@ class RangeWorld:
             if crow.get("endless"):
                 citem["field_section_m"] = float(crow["field_section_m"])
                 citem["field_start_x_m"] = float(crow["field_start_x_m"])
+                citem["field_sections"] = int(crow.get("field_sections", 0))
                 citem["field_templates"] = [
                     {
                         "pieces": rows_json(t["pieces"], length_max=crow.get("length_max")),
@@ -2378,6 +2427,7 @@ class RangeWorld:
             "load": {"crush_ticks": CRUSH_TICKS, "tear_ticks": TEAR_TICKS, "steps": list(LOAD_STEPS)},
             "fail_end_s": FAIL_END_S,
             "toybox": tbx.hello_json(),
+            "far": rfar.hello_json(),
         }
 
     def surf_part_text(self) -> str:
@@ -2620,6 +2670,7 @@ class RangeWorld:
         self._t_sub = 0.0
         self._bouncer_kick[:] = 0.0
         self._reset_loads()
+        self._far_home()
         self._seat_applied_key = None
         if self.on and seat and tb._asset is not None:
             self._seat_launcher = self.launcher
@@ -2627,6 +2678,16 @@ class RangeWorld:
             self._seat_pull = 0.0
             self._seat_apply(body, tb._asset, self._seat_launcher, self._seat_ang, 0.0)
         return body
+
+    def _far_home(self) -> None:
+        """A new body at the launcher: the Far Field's origin goes home, and its run state clears."""
+        moved = self.far.x0 != 0.0
+        tier = int(round(self.kit.get("range_rail", 0.0))) if self.course == "field" else 0
+        self.far.reset(self.course == "field", self.rig_origin()[0], float(self.room_min[1]))
+        self.far.rail_tier = tier
+        self._rho_now = RHO_AIR
+        if moved and self.course == "field":
+            self._build_field_window(0)
 
     def reset_body(self, tb: Any) -> None:
         """Put Boop back at the launcher (Again, a new stage, or the Range on). Props out on the range go."""
@@ -2971,6 +3032,11 @@ class RangeWorld:
                 {"launcher": launcher, "angle_deg": round(ang, 3), "pull": round(pull, 5)},
                 False,
             )
+        if cmd == "range_tense":
+            # TENSE, the Far Field's third body move (server/range_far.py): hold to go stiff and springy
+            on = bool(args.get("on", False)) and self.far.on and self.phase == "flight" and not self.limp
+            self.far.set_tense(on)
+            return True, None, {"tense": on}, False
         if cmd == "range_hold":
             self.hold = bool(args.get("on", False)) and self.phase == "flight" and not self.limp
             return True, None, {"hold": self.hold}, False

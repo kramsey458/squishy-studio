@@ -1,9 +1,10 @@
 """The Range's goal ladders (docs/RANGE.md section 7, "The goals"; the progression brief, 2026-12-08).
 
-Four tracks, each with four medals. A medal pays money one time. All of it is data: change GOALS,
+Five tracks, each with four medals. A medal pays money one time. All of it is data: change GOALS,
 not the code. A track reads the record of a finished run (server/range_world.py ``_finish_run``):
 
 - ``distance``: the distance of the run (m);
+- ``far``: the same distance on the Far Field's scale (kilometres);
 - ``force``: the hardest hit of a run that he ended whole (N). A hit that knocks him out or tears
   a limb sets no record: the Range is about force that his body takes;
 - ``air``: the time in the air of the run (s);
@@ -36,6 +37,14 @@ GOALS: dict[str, dict[str, Any]] = {
         "more": "{n} m more for the {medal} distance medal",
         "tiers": ((15.0, 3.0), (30.0, 8.0), (300.0, 20.0), (800.0, 100.0)),
     },
+    # The Far Field (2026-12-09, docs/RANGE.md "The Far Field"): the same measure, far past the
+    # stages' ladder. A flight on a stage does not come near its first medal.
+    "far": {
+        "name": "Far Field", "medal_name": "Far Field", "unit": "m", "measure": "distance_m",
+        "text": "His longest flight on the Far Field.",
+        "more": "{n} m more for the {medal} Far Field medal",
+        "tiers": ((1000.0, 20.0), (2500.0, 40.0), (10000.0, 60.0), (25000.0, 150.0)),
+    },
     "force": {
         "name": "Top force", "unit": "N", "measure": "peak_force_n", "whole": True,
         "text": "The hardest hit that he took and stayed whole.",
@@ -56,7 +65,7 @@ GOALS: dict[str, dict[str, Any]] = {
         "tiers": ((1.0, 3.0), (3.0, 8.0), (6.0, 20.0), (12.0, 100.0)),
     },
 }
-ORDER: tuple[str, ...] = ("distance", "force", "air", "landing")
+ORDER: tuple[str, ...] = ("distance", "far", "force", "air", "landing")
 BEST_MAX = 1.0e9
 
 # A run ends "whole" with one of these results (server/range_world.py _result): he is not knocked
@@ -142,7 +151,8 @@ class GoalState:
             for i in range(have, got):
                 new.append({
                     "track": key, "tier": i + 1, "medal": MEDALS[i], "dollars": float(row["tiers"][i][1]),
-                    "text": f"{MEDALS[i].capitalize()} {row['name'].lower()} medal",
+                    # (a track's name is in lower case in the line, but a place keeps its capitals)
+                    "text": f"{MEDALS[i].capitalize()} {row.get('medal_name') or row['name'].lower()} medal",
                 })
             if got > have:
                 self.medals[key] = got

@@ -172,13 +172,14 @@ def test_the_buys_in_price_order() -> None:
                 buys.append((price, key, lv))
     assert [(k, lv) for _p, k, lv in sorted(buys)] == [
         ("helmet", 1), ("sling", 1), ("kneepads", 1), ("cannon", 2), ("chestpad", 1),
-        ("sling", 2), ("helmet", 2), ("kneepads", 2), ("chestpad", 2), ("glide", 1),
-        ("cannon", 3), ("sling", 3), ("glide", 2),
+        ("sling", 2), ("rail", 1), ("helmet", 2), ("kneepads", 2), ("chestpad", 2), ("glide", 1),  # the Hop Rail
+        ("cannon", 3), ("rail", 2), ("sling", 3), ("glide", 2),  # the Zip Rail (the Far Field, 2026-12-09)
         ("cannon", 4), ("glide", 3),  # the Comet Coil and the Comet Wing
+        ("rail", 3),  # the Sky Rail
         ("helmet", 3), ("kneepads", 3), ("chestpad", 3),  # the dream items
     ]
     # Each class has at least 4 tiers where a tier is a real step (the wings have 3: GLIDE_TIERS)
-    assert {k: len(r["tiers"]) for k, r in rp.KIT.items()} == {"sling": 4, "cannon": 5, "helmet": 4, "kneepads": 4, "chestpad": 4, "glide": 4}
+    assert {k: len(r["tiers"]) for k, r in rp.KIT.items()} == {"sling": 4, "cannon": 5, "helmet": 4, "kneepads": 4, "chestpad": 4, "glide": 4, "rail": 4}
 
 
 def test_run_pay_rules() -> None:
@@ -307,9 +308,9 @@ def test_stage_selection_and_the_launcher_pick() -> None:
 def test_the_kit_tells_the_page_each_tier() -> None:
     """The page draws the gear and the tier marks from kit.tiers (the tier values live in KIT only)."""
     r = _Rig()
-    assert r.rw.kit_json()["tiers"] == {"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, "glide": 0}
+    assert r.rw.kit_json()["tiers"] == {"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, "glide": 0, "rail": 0}
     assert r.cmd("range_kit", {"sling": 2, "cannon": 3, "helmet": 1, "kneepads": 1, "chestpad": 2}).ok
-    assert r.rw.kit_json()["tiers"] == {"sling": 2, "cannon": 3, "helmet": 1, "kneepads": 1, "chestpad": 2, "glide": 0}
+    assert r.rw.kit_json()["tiers"] == {"sling": 2, "cannon": 3, "helmet": 1, "kneepads": 1, "chestpad": 2, "glide": 0, "rail": 0}
 
 
 # ---------------------------------------------------------------------------
@@ -427,7 +428,7 @@ def test_the_room_pays_nothing_and_the_range_wallet_pays_its_runs() -> None:
     wallet = rig.p.core.scene_payload()["range"]["wallet"]
     assert wallet["money_cents"] == money and wallet["walls_broken"] == 1
     goals = wallet["goals"]
-    assert [t["key"] for t in goals["tracks"]] == ["distance", "force", "air", "landing"]
+    assert [t["key"] for t in goals["tracks"]] == ["distance", "far", "force", "air", "landing"]
     assert goals["medals"] == len(medals) and sorted(x["key"] for x in medals) == sorted(
         t["key"] for t in goals["tracks"] for _ in range(t["medals"]))
     force = next(t for t in goals["tracks"] if t["key"] == "force")

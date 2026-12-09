@@ -18,8 +18,10 @@ def run(distance: float = 0.0, air: float = 0.0, force: float = 0.0, result: str
     }
 
 
-def test_four_tracks_with_four_medals_each_and_rising_values() -> None:
-    assert rg.ORDER == ("distance", "force", "air", "landing") and set(rg.GOALS) == set(rg.ORDER)
+def test_five_tracks_with_four_medals_each_and_rising_values() -> None:
+    assert rg.ORDER == ("distance", "far", "force", "air", "landing") and set(rg.GOALS) == set(rg.ORDER)
+    # The Far Field's ladder starts past the end of the stages' ladder (the same measure)
+    assert rg.GOALS["far"]["tiers"][0][0] > rg.GOALS["distance"]["tiers"][-1][0]
     assert len(rg.MEDALS) == 4
     for key, row in rg.GOALS.items():
         ats = [float(a) for a, _d in row["tiers"]]
@@ -126,8 +128,9 @@ def test_the_payload_has_each_track_with_its_ladder() -> None:
     assert dist["medals"] == 1 and [t["got"] for t in dist["tiers"]] == [True, False, False, False]
     assert [t["medal"] for t in dist["tiers"]] == list(rg.MEDALS)
     assert dist["next"]["medal"] == "silver" and p["nearest"]["track"] == "distance"
-    assert p["medals"] == 1 and p["medals_max"] == 16
-    assert p["tracks"][3]["count"] is True and p["tracks"][3]["streak"] is True
+    assert p["medals"] == 1 and p["medals_max"] == 4 * len(rg.ORDER) == 20
+    land = next(t for t in p["tracks"] if t["key"] == "landing")
+    assert land["count"] is True and land["streak"] is True
     assert p["tracks"][3]["best"] == 0 and p["tracks"][3]["now"] == 0
 
 
@@ -168,3 +171,14 @@ def test_the_progress_pays_a_medal_with_its_run_and_saves_the_goals() -> None:
     assert p.payload(0.0)["goals"]["medals"] == 1
     # A stage that the game does not have pays no medal
     assert rp.RangeProgress().settle({**rec, "level": "nope"}).lines == []
+
+
+def test_the_far_field_medals_start_at_one_kilometre_and_keep_the_place_name() -> None:
+    g = rg.GoalState()
+    got = g.note(run(distance=900.0, result="field"))
+    assert [m["track"] for m in got if m["track"] == "far"] == []
+    got = g.note(run(distance=2600.0, result="field"))
+    far = [m for m in got if m["track"] == "far"]
+    assert [m["text"] for m in far] == ["Bronze Far Field medal", "Silver Far Field medal"]
+    assert [m["dollars"] for m in far] == [d for _a, d in rg.GOALS["far"]["tiers"][:2]]
+    assert g.next_of("far")["medal"] == "gold" and g.next_of("far")["at"] == rg.GOALS["far"]["tiers"][2][0]

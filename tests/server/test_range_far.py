@@ -1,0 +1,459 @@
+"""The Far Field (server/range_far.py, docs/RANGE.md "The Far Field").
+
+The data and the pure functions, then the real sim: the moving origin, TENSE, the pond, a stretch
+catcher, the gale, the rail and one whole flight past 1 km.
+"""
+from __future__ import annotations
+
+import json
+import math
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+for _p in (REPO_ROOT, REPO_ROOT / "tests" / "server"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from range_flight_proof import TICK_S, DirectRunner  # noqa: E402
+
+from server import range_far as rfar  # noqa: E402
+from server import range_flight as rf  # noqa: E402
+from server import range_progress as rp  # noqa: E402
+from server import range_world as RW  # noqa: E402
+
+GEAR2 = {"helmet": 2, "kneepads": 2, "chestpad": 2}
+
+
+# ---------------------------------------------------------------------------
+# The data
+# ---------------------------------------------------------------------------
+
+
+def test_the_laps_double_and_each_distance_has_one_band() -> None:
+    assert rfar.lap_of(0.0)[0] == -1 and rfar.band_at(rfar.FAR_FROM_M - 0.01) == "yard"
+    start = rfar.FAR_FROM_M
+    for n in range(8):
+        s, length = rfar.lap_span(n)
+        assert s == pytest.approx(start) and length == pytest.approx(rfar.LAP0_M * rfar.LAP_GROW**n)
+        assert rfar.lap_of(s)[0] == n and rfar.lap_of(s + length - 1e-6)[0] == n
+        start = s + length
+    # The bands of one lap cover it with no hole and no overlap
+    at = 0.0
+    for kind, a, b in rfar.LAP_BANDS:
+        assert kind in rfar.BANDS and a == pytest.approx(at) and b > a
+        at = b
+    assert at == pytest.approx(1.0)
+    kinds = {k for k, _a, _b in rfar.LAP_BANDS}
+    assert {"pond", "meadow", "ice", "hills"} <= kinds  # at least three bands that answer a soft body
+    assert all(k in rfar.BAND_IDS for k in kinds)
+    for d in (120.0, 150.0, 300.0, 5000.0, 123456.0):
+        assert rfar.band_at(d) in kinds
+
+
+def test_each_lap_has_one_chimney_and_the_first_laps_have_three_catchers_that_grow() -> None:
+    for n in range(6):
+        s, length = rfar.lap_span(n)
+        x0, x1 = rfar.lap_chimney(n)
+        assert s < x0 < x1 < s + length and x1 - x0 == pytest.approx(rfar.CHIMNEY_WIDTH_M)
+        assert rfar.chimney_near(0.5 * (x0 + x1)) == pytest.approx((x0, x1))
+        assert rfar.chimney_near(x1 + 30.0) is None
+        cs = rfar.lap_catchers(n)
+        # (only the first laps have catchers: a flight must end)
+        assert len(cs) == (len(rfar.LAP_CATCHERS) if n < rfar.CATCH_LAPS else 0)
+        assert all(s < c["x"] < s + length for c in cs)
+    a, b = rfar.lap_catchers(0)[0], rfar.lap_catchers(3)[0]
+    assert b["y"] > a["y"] and b["r"] > a["r"] and b["dv"] > a["dv"]
+    # The chimneys become rare: the gap between two doubles with each lap
+    gaps = [rfar.lap_chimney(n + 1)[0] - rfar.lap_chimney(n)[0] for n in range(5)]
+    assert all(g2 > 1.9 * g1 for g1, g2 in zip(gaps, gaps[1:]))
+
+
+def test_the_gale_the_thin_air_and_the_landmarks() -> None:
+    assert rfar.gale_at(rfar.GALE_FLOOR_M - 1.0) == (-1, 0.0)
+    w1 = rfar.gale_at(rfar.GALE_FLOOR_M + 100.0)[1]
+    w2 = rfar.gale_at(rfar.GALE_FLOOR_M + 200.0)[1]
+    assert w1 == pytest.approx(rfar.GALE_PER_M * 100.0) and w2 == pytest.approx(2.0 * w1)
+    assert [rfar.gale_at(h + 1.0)[0] for h in rfar.CLOUD_DECKS_M] == list(range(len(rfar.CLOUD_DECKS_M)))
+    assert rfar.rho_share(0.0) == 1.0 and rfar.rho_share(rfar.THICK_AIR_M) == 1.0
+    assert rfar.rho_share(rfar.THICK_AIR_M + rfar.AIR_SCALE_M) == pytest.approx(math.exp(-1.0))
+    assert rfar.rho_share(1.0e7) == rfar.RHO_MIN
+    dists = [d for d, _k in rfar.LANDMARKS]
+    assert dists == sorted(dists) and dists[0] <= 100.0 and max(dists) >= 10000.0
+    assert {100.0, 1000.0, 10000.0} <= set(dists)
+    assert len({k for _d, k in rfar.LANDMARKS}) == len(rfar.LANDMARKS)
+
+
+def test_the_rail_tiers_are_three_machines_and_the_kit_row_agrees() -> None:
+    assert len(rfar.RAIL_GAIN) == len(rfar.RAIL_LEN_M) == len(rfar.RAIL_NAMES) == 4
+    assert rfar.RAIL_GAIN[0] == 1.0 and rfar.RAIL_LEN_M[0] == 0.0
+    assert rfar.RAIL_GAIN[3] > rfar.RAIL_GAIN[2] > rfar.RAIL_GAIN[1] > 1.0
+    assert rfar.RAIL_LEN_M[3] > rfar.RAIL_LEN_M[2] > rfar.RAIL_LEN_M[1] > 0.0
+    row = rp.KIT["rail"]
+    assert row["boost"] == "range_rail" and rp.kit_top("rail") == 3
+    assert tuple(row["tier_names"][1:]) == tuple(rfar.RAIL_NAMES[1:])
+    for tier in (1, 2, 3):
+        # (the line gives the gain with one decimal, cut and not rounded up: "1.4 times" for 1.45)
+        gain = f"{math.floor(rfar.RAIL_GAIN[tier] * 10) / 10:.1f}"
+        assert f"{rfar.RAIL_LEN_M[tier]:.0f} m" in row["lines"][tier] and gain in row["lines"][tier]
+    assert rp.boosts({"rail": 3}, 6)["range_rail"] == 3.0 and rp.boosts({}, 6)["range_rail"] == 0.0
+
+
+def test_hello_gives_the_far_field_as_data() -> None:
+    h = rfar.hello_json()
+    json.dumps(h)  # plain data
+    assert h["from_m"] == rfar.FAR_FROM_M and h["ext_id"] == rfar.EXT_RANGE_FAR == 0x0103
+    assert h["landmarks"][0] == [100.0, "cone"] and len(h["bands"]) == len(rfar.LAP_BANDS)
+    assert h["rail"]["len_m"] == list(rfar.RAIL_LEN_M)
+    assert "range_tense" in RW.RANGE_COMMANDS
+    field = rf.LONG_COURSES["field"]
+    assert field["name"] == "Far Field" and field["field_sections"] == rf.FIELD_YARD_SECTIONS == 1
+    assert any(rf.field_section_rows(0)) and not any(rf.field_section_rows(1))  # the yard only: no row past it
+
+
+def test_the_extension_round_trip() -> None:
+    far = rfar.FarField()
+    far.reset(True, 3.0, 0.0)
+    far.x0, far.y0 = 76288.0, 3456.0
+    far.tense, far.stretch, far.rho, far.speed = 0.75, 1.5, 0.25, 222.5
+    far.band, far.touching, far.skid, far.last_e, far.gale = "ice", True, True, 0.5, 2
+    out = rfar.unpack(far.pack())
+    assert out["x0"] == 76288.0 and out["y0"] == 3456.0  # float64 on the wire
+    assert (out["tense"], out["stretch"], out["rho"], out["speed"]) == (0.75, 1.5, 0.25, 222.5)
+    assert out["band"] == "ice" and out["flags"] == rfar.FLAG_TOUCH | rfar.FLAG_SKID
+    assert out["catch"] == -1.0 and out["rail"] == -1.0 and out["e"] == 0.5 and out["gale"] == 2 and out["gust"] == 1.0
+    ext = rfar.pack_far_ext(far)
+    assert ext.ext_id == rfar.EXT_RANGE_FAR and len(ext.payload) == 52
+
+
+def test_the_rebase_keeps_the_true_place_exact() -> None:
+    far = rfar.FarField()
+    far.reset(True, 2.0, 0.0)
+    rng = np.random.default_rng(3)
+    pos = (rng.random((200, 3)) * 2.0).astype(np.float32)
+    pos[:, 0] += np.float32(1300.0)
+    pos[:, 1] += np.float32(300.0)
+    body = SimpleNamespace(pos=pos.copy(), cluster_centers=pos[:10].copy(), hurt=None)
+    true_before = body.pos.astype(np.float64)
+    dx, dy = far.rebase(body, body.pos.mean(axis=0))
+    assert dx > 0 and dx % rfar.REBASE_M == 0 and dy > 0 and dy % rfar.REBASE_Y_M == 0
+    assert (far.x0, far.y0) == (dx, dy)
+    true_after = body.pos.astype(np.float64) + np.array([far.x0, far.y0, 0.0])
+    # A shift by a power of two is exact in float32 at these sizes: not one bit of the place is lost
+    assert np.array_equal(true_before, true_after)
+    assert float(body.pos[:, 0].max()) < rfar.REBASE_AT_M and float(body.pos[:, 1].max()) < rfar.REBASE_Y_HI_M
+    # Down again: the height comes home before he lands, so the floor is the solver's own plane
+    body.pos[:, 1] -= np.float32(body.pos[:, 1].mean() - 20.0)
+    _dx, dy2 = far.rebase(body, body.pos.mean(axis=0))
+    assert dy2 < 0 and far.y0 == 0.0
+    # A lost limb lies in the solver's frame: the origin stays
+    body.pos[:, 0] += np.float32(2000.0)
+    body.hurt = SimpleNamespace(detached_parts={3})
+    assert far.rebase(body, body.pos.mean(axis=0)) == (0.0, 0.0)
+
+
+# ---------------------------------------------------------------------------
+# The real sim
+# ---------------------------------------------------------------------------
+
+
+def _fly(dr: DirectRunner, *, rail: int = 0, pull: float = 0.5, ang: float = 30.0, kit: dict | None = None) -> None:
+    assert dr.cmd("range_kit", {**rf.VIADUCT_DEFAULT_KIT, **GEAR2, **(kit or {}), "rail": rail}).ok
+    assert dr.cmd("range_level", {"course": "field", "launcher": "cannon"}).ok
+    a = math.radians(ang)
+    assert dr.cmd("range_launch", {"dir": [math.cos(a), math.sin(a)], "pull": pull, "launcher": "cannon"}).ok
+
+
+def _place(dr: DirectRunner, d: float, h: float, vx: float, vy: float) -> None:
+    """Put the flying body at a distance and a height with a velocity (its shape and spin stay)."""
+    rw, b = dr.rw, dr.body
+    far = rw.far
+    w = rw._w_com32
+    com = (w @ b.pos).astype(np.float64)
+    dx = np.float32(far.rig_x + d - far.x0 - com[0])
+    dy = np.float32(far.floor_y + h - far.y0 - com[1])
+    for arr in (b.pos, b.cluster_centers):
+        arr[:, 0] += dx
+        arr[:, 1] += dy
+    b.vel[:] = b.vel - (w @ b.vel)[None, :] + np.array([vx, vy, 0.0], dtype=np.float32)[None, :]
+    far.last_dist, far.last_h = d, h
+    dr.tb._discontinuity_next = True
+
+
+def _airborne(dr: DirectRunner) -> None:
+    """A soft launch, flown until he is clear of the launcher."""
+    _fly(dr)
+    for _ in range(60):
+        dr.step(1)
+        if dr.rw._piston is None and dr.rw.far.height(dr.rw._com[1]) > 1.5:
+            break
+    assert dr.rw.phase == "flight"
+
+
+def _touchdown(dr: DirectRunner, band_x: float, vx: float, vy: float, *, hold: bool, tense: bool, steps: int = 150) -> dict:
+    """Drop him on a band and follow him: the top of the rebound, the speed kept, the state."""
+    rw = dr.rw
+    far = rw.far
+    _airborne(dr)
+    dr.cmd("range_hold", {"on": hold})
+    dr.step(12)  # the pose settles
+    _place(dr, band_x, 2.5, vx, vy)
+    if tense:
+        assert dr.cmd("range_tense", {"on": True}).ok
+    touched = False
+    top = 0.0
+    vx_after = None
+    crush = 0.0
+    water = False
+    for _ in range(steps):
+        dr.step(1)
+        if rw.phase != "flight":
+            break
+        crush = max(crush, float(rw.run.crush_share.max()))
+        water = water or far.water
+        if far.touching:
+            touched = True
+        elif touched:
+            top = max(top, far.height(rw._com[1]))
+            if vx_after is None:
+                vx_after = float(rw._vcom[0])  # as he leaves the ground
+    return {"touched": touched, "top": top, "vx": float(rw._vcom[0]) if vx_after is None else vx_after, "skips": far.best_skips,
+            "water": water, "e": far.last_e, "crush": crush, "phase": rw.phase}
+
+
+def _band_mid(kind: str, lap: int = 1) -> float:
+    for b in rfar.lap_bands(lap):
+        if b["kind"] == kind:
+            return 0.5 * (b["x0"] + b["x1"])
+    raise AssertionError(kind)
+
+
+def test_a_yard_flight_does_not_touch_the_far_field() -> None:
+    """The first FAR_FROM_M metres are the Field of before: no origin move, no own limit, no band."""
+    dr = DirectRunner(seed=7, preset=1)
+    _fly(dr, pull=0.45, ang=35.0, kit={"cannon": 1, "glide": 0})
+    far = dr.rw.far
+    assert far.on and far.rail_tier == 0
+    seen = set()
+    for _ in range(240):
+        dr.step(1)
+        seen.add(far.band)
+        assert far.x0 == 0.0 and far.y0 == 0.0 and far.v_lim == 0.0 and far.rho == 1.0 and far.wind == 0.0
+        if dr.rw.phase != "flight":
+            break
+    assert seen == {"yard"}
+    # A stage never has it on
+    assert dr.cmd("range_level", {"level": 1}).ok
+    assert not dr.rw.far.on
+
+
+def test_tense_bounces_and_limp_slides() -> None:
+    dr = DirectRunner(seed=7, preset=1)
+    x = _band_mid("turf")
+    soft = _touchdown(dr, x, 14.0, -7.0, hold=False, tense=False)
+    dr.cmd("range_again", {})
+    dr.step(2)
+    stiff = _touchdown(dr, x, 14.0, -7.0, hold=False, tense=True)
+    assert soft["touched"] and stiff["touched"]
+    assert stiff["e"] > soft["e"] + 0.2
+    assert stiff["top"] > 2.0 * max(0.2, soft["top"])  # a high bounce against a low one
+    assert stiff["skips"] >= 1
+    # Neither is a hard landing at this speed: the spring back is the whole body's push
+    assert stiff["crush"] < 1.0 and soft["crush"] < 1.0
+
+
+def test_the_meadow_is_a_trampoline_and_the_ice_keeps_his_speed() -> None:
+    dr = DirectRunner(seed=7, preset=1)
+    meadow = _touchdown(dr, _band_mid("meadow"), 12.0, -9.0, hold=False, tense=True)
+    dr.cmd("range_again", {})
+    dr.step(2)
+    turf = _touchdown(dr, _band_mid("turf"), 12.0, -9.0, hold=False, tense=True)
+    dr.cmd("range_again", {})
+    dr.step(2)
+    ice = _touchdown(dr, _band_mid("ice"), 16.0, -3.0, hold=False, tense=False)
+    dr.cmd("range_again", {})
+    dr.step(2)
+    grass = _touchdown(dr, _band_mid("turf"), 16.0, -3.0, hold=False, tense=False)
+    assert meadow["top"] > 1.5 * turf["top"] and meadow["top"] > 3.0
+    assert meadow["crush"] <= turf["crush"]  # the meadow gives way under him
+    assert ice["vx"] > grass["vx"] + 2.0 and ice["vx"] > 13.0
+
+
+def test_the_pond_skips_a_flat_body_and_takes_a_tucked_one() -> None:
+    dr = DirectRunner(seed=7, preset=1)
+    x = rfar.lap_bands(1)[0]["x0"] + 12.0
+    assert rfar.band_at(x) == "pond"
+    flat = _touchdown(dr, x, 22.0, -5.0, hold=True, tense=False)
+    dr.cmd("range_again", {})
+    dr.step(2)
+    ball = _touchdown(dr, x, 22.0, -5.0, hold=False, tense=False)
+    assert flat["skips"] >= 1 and flat["top"] > 0.8 and flat["vx"] > 15.0
+    assert ball["water"] and ball["skips"] == 0 and ball["top"] < 0.8
+    assert flat["crush"] < 1.0 and ball["crush"] < 1.0
+
+
+def test_a_stretch_catcher_flings_him_and_does_not_hurt_him() -> None:
+    dr = DirectRunner(seed=7, preset=1)
+    rw = dr.rw
+    far = rw.far
+    c = rfar.lap_catchers(0)[0]
+    _airborne(dr)
+    crush0 = float(rw.run.crush_share.max())
+    _place(dr, c["x"] - 3.0, c["y"], 18.0, 0.0)
+    v0 = np.array(rw._w_com32 @ dr.body.vel, dtype=np.float64)
+    seen_stretch = 1.0
+    v1 = v0
+    for _ in range(int((rfar.CATCH_S + 0.4) / TICK_S)):
+        dr.step(1)
+        seen_stretch = max(seen_stretch, far.stretch)
+        v = np.array(rw._w_com32 @ dr.body.vel, dtype=np.float64)
+        if math.hypot(v[0], v[1]) > math.hypot(v1[0], v1[1]):
+            v1 = v  # the end of the band's pull
+    assert far.catches == 1 and (0, 0) in far.caught
+    gain = math.hypot(v1[0], v1[1]) - math.hypot(v0[0], v0[1])
+    assert gain > 0.5 * rfar.CATCH_DV0_MPS * rfar.CATCH_LIMP_SHARE  # the air and the weight take some
+    assert v1[1] > 1.5  # along the band: up and on (his weight takes about 4 m/s in the pull)
+    assert seen_stretch > 1.5  # the drawn stretch of the catch
+    assert float(rw.run.crush_share.max()) <= crush0 + 0.05 and not rw.run.gave
+    # The same catcher catches one time in a run
+    _place(dr, c["x"] - 3.0, c["y"], 18.0, 0.0)
+    dr.step(30)
+    assert far.catches == 1
+
+
+def test_a_chimney_lifts_a_spread_body_into_the_gale() -> None:
+    dr = DirectRunner(seed=7, preset=1)
+    rw = dr.rw
+    far = rw.far
+    x0, _x1 = rfar.lap_chimney(1)
+    _airborne(dr)
+    dr.cmd("range_hold", {"on": True})
+    dr.step(12)
+    _place(dr, x0 - 4.0, 14.0, 14.0, -1.0)
+    updraft = False
+    top = 0.0
+    top_wind = 0.0
+    for _ in range(int(14.0 / TICK_S)):
+        dr.step(1)
+        if rw.phase != "flight":
+            break
+        updraft = updraft or far.in_updraft
+        top = max(top, far.height(rw._com[1]))
+        top_wind = max(top_wind, far.wind)
+    assert updraft and top > rfar.GALE_FLOOR_M + 20.0 and top_wind > 10.0
+    assert float(rw._vcom[0]) > 14.0 + 3.0  # the gale took him along
+
+
+def test_the_rail_carries_him_to_its_speed_with_the_launchers_own_push() -> None:
+    def launch(rail: int) -> dict:
+        dr = DirectRunner(seed=7, preset=1)
+        _fly(dr, rail=rail, pull=0.7, ang=40.0, kit={"cannon": 2, "glide": 1})
+        rw = dr.rw
+        out = {"speeds": [], "crush": [], "start": -1, "end": -1, "gave": []}
+        for k in range(int(14.0 / TICK_S)):
+            dr.step(1)
+            if rw.phase != "flight":
+                break
+            out["speeds"].append(float(np.hypot(rw._vcom[0], rw._vcom[1])))
+            out["crush"].append(float(rw.run.crush_share.max()))
+            out["gave"] = list(rw.run.gave)
+            if rw.far.rail_left > 0.0:
+                if out["start"] < 0:
+                    out["start"] = k
+                    out["top"] = rw.far.rail_top
+                assert rw.far.spread_share(rw._vcom) == 0.0  # the rail's shield: no spread, no wind
+            elif out["start"] >= 0:
+                out["end"] = k
+                break
+        return out
+
+    plain = launch(0)
+    rail = launch(2)
+    k0, k1 = rail["start"], rail["end"]
+    assert plain["start"] < 0 and k0 > 0 and k1 > k0
+    # The same pull gives the same launch: up to the rail the two flights are one
+    assert plain["speeds"][: k0 + 1] == rail["speeds"][: k0 + 1] and plain["crush"][: k0 + 1] == rail["crush"][: k0 + 1]
+    v_launch = rail["top"] / rfar.RAIL_GAIN[2]  # the speed that the launcher gave him
+    assert max(plain["speeds"][k0 : k0 + 3]) == pytest.approx(v_launch, rel=0.03)
+    assert rail["speeds"][k1] == pytest.approx(rfar.RAIL_GAIN[2] * v_launch, rel=0.04)
+    assert rail["crush"][k1] - rail["crush"][k0] < 0.05 and not rail["gave"]  # the rail strains nothing
+
+
+def test_a_zip_rail_flight_goes_past_one_kilometre_and_the_distance_is_true() -> None:
+    """One whole flight of a player who only holds the spread key (about 20 s of wall time)."""
+    dr = DirectRunner(seed=7, preset=1)
+    _fly(dr, rail=2, pull=0.85, ang=40.0, kit={"cannon": 3, "glide": 2})
+    rw = dr.rw
+    far = rw.far
+    t = 0.0
+    top_stretch = 1.0
+    moved = False
+    last_true = 0.0
+    while rw.phase == "flight" and t < rf.FIELD_RUN_MAX_S + 5.0:
+        if t >= 1.2 and not rw.hold and not dr.body.touching_support:
+            dr.cmd("range_hold", {"on": True})
+        dr.step(1)
+        t += TICK_S
+        top_stretch = max(top_stretch, far.stretch)
+        true_x = far.dist(rw._com[0])
+        assert true_x > last_true - 60.0  # the origin's move never shows in the true place
+        last_true = true_x
+        moved = moved or far.x0 > 0.0
+        assert abs(float(rw._com[0]) - far.rig_x) < rfar.REBASE_AT_M + 200.0  # the solver stays near its origin
+    run = rw.last_run
+    assert run and run["result"] == "field" and not run.get("gave")
+    m = run["measures"]
+    assert m["distance_m"] > 1000.0 and moved
+    assert m["distance_m"] == pytest.approx(last_true, abs=3.0)
+    assert m["max_height_m"] > rfar.GALE_FLOOR_M and m["top_speed_mps"] > 45.0
+    assert top_stretch > 1.05
+    assert t < 150.0  # a ride ends
+    pay = sum(ln["cents"] for ln in run["pay"]["lines"]) / 100.0
+    # The first Zip Rail flight, with its first medals, pays well and stays under the Sky Rail's price
+    assert 150.0 < pay < rp.KIT["rail"]["tiers"][3][1]
+    # Again: the origin is home and the next launch is the launch of before
+    dr.cmd("range_again", {})
+    dr.step(2)
+    assert far.x0 == 0.0 and far.y0 == 0.0 and far.catches == 0
+
+
+def test_the_fields_pay_grows_with_distance_and_does_not_flood_the_shop() -> None:
+    bands = next(t for t in rf.LONG_COURSES["field"]["pay"]["terms"] if t["key"] == "distance")["bands"]
+    pays = [rp.band_pay(d, bands) for d in (100.0, 1000.0, 10000.0, 100000.0)]
+    assert pays == sorted(pays) and len(set(pays)) == 4
+    assert rp.band_pay(700.0, bands) == pytest.approx(106.0)  # as before the Far Field up to here
+    # The far distances are for the records and the medals: the rule of the dream items holds the pay
+    assert pays[2] < 1.2 * rp.band_pay(700.0, bands)
+    assert pays[3] < 1.5 * rp.band_pay(700.0, bands)
+    top = max(float(price) for row in rp.KIT.values() for _v, price in row["tiers"] if price)
+    assert pays[3] < top  # no one flight buys the dearest item
+
+
+def test_the_gust_dies_and_the_extension_tells_the_page() -> None:
+    far = rfar.FarField()
+    far.reset(True, 0.0, 0.0)
+    assert far.gust() == 1.0
+    far.flight_s = rfar.GALE_GUST_S
+    assert far.gust() == 1.0
+    far.flight_s = rfar.GALE_GUST_S + 0.5 * rfar.GALE_FADE_S
+    assert far.gust() == pytest.approx(0.5)
+    assert rfar.unpack(far.pack())["gust"] == pytest.approx(0.5, abs=0.003)
+    far.flight_s = rfar.GALE_GUST_S + rfar.GALE_FADE_S + 30.0
+    assert far.gust() == 0.0
+    # High over the field, far from a chimney: the air is still when the gust is over
+    pts = np.array([[rfar.FAR_FROM_M + 2000.0, 300.0, 0.0]], dtype=np.float32)
+    assert rfar.chimney_near(rfar.FAR_FROM_M + 2000.0) is None
+    still = far.wind_at(pts)
+    assert still is None or float(np.abs(still).max()) == 0.0
+    far.flight_s = 10.0
+    blow = far.wind_at(pts)
+    assert blow is not None and float(blow[0, 0]) == pytest.approx(rfar.GALE_PER_M * (300.0 - rfar.GALE_FLOOR_M), rel=1e-6)
+    assert float(blow[0, 1]) < 0.0  # the wind sinks
+    # A new launch starts a new gust
+    far.flight_s = 400.0
+    far.start_rail(np.array([20.0, 10.0, 0.0]))
+    assert far.flight_s == 0.0 and far.gust() == 1.0

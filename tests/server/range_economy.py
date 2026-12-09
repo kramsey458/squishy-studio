@@ -17,8 +17,8 @@ real rule of kept damage (server/range_hit.py). Only the flight itself is a mode
   The gauge shows the hurt zone of his launcher, so he pulls to the zone's edge and not into it.
   ``gauge=False`` is the player before the gauge had the zone: he keeps his pull, and a launch in
   the zone knocks him out.
-- The Open Field pays for the distance and the airtime of a flight. Both come from flights of
-  the real sim for each kit (tests/server/measure_field_kits.py, FIELD below).
+- The Far Field pays for the distance and the airtime of a flight. Both come from flights of
+  the real sim for each kit and rail (tests/server/measure_far.py, FAR below).
 - The Brick Viaduct needs the Heavy Coil and wings to reach its wall (the same measure).
 
 A buy must never make his next try worse (``Journey.buys`` keeps the try before and after each
@@ -75,36 +75,76 @@ GAUGE_EDGE = 0.995  # he reads the gauge: he pulls to this share of the hurt zon
 RANK = {"ko": 0, "pop": 0, "weak": 1, "clear": 2}  # a try's result, from the worst
 RUNS_MAX = 400
 
-# A flight on the Open Field for each kit: (cannon tier, wings tier) -> (distance m, airtime s).
-# The rows up to the Super Coil with Paper Wings are the mean of three whole flights of the real
-# sim, 2026-12-08 (tests/server/measure_field_kits.py: the casual policy at pulls 0.70 and 0.85,
-# and the skilled policy at 0.85). The distances of the three are in the comment. The Field's chain
-# of fans and pads makes one flight differ much from the next, so the model uses the mean.
-# The rows of the top kits (part 3) are the mean of 10 whole flights of the casual policy, at
-# pulls from 0.60 to 1.00, with the third gear tiers (docs/worklog/prog.md, part 3). They replace
-# the row of the Super Coil with the Stunt Glider, which was 897 m from three flights: the larger
-# sample gives 464 m.
-FIELD: dict[tuple[int, int], tuple[float, float]] = {
-    (0, 0): (36.0, 4.0),  # no cannon: the Sling (36, 35)
-    (1, 0): (68.0, 6.5),  # 29, 88, 88
-    (1, 1): (459.0, 47.0),  # 28, 1175, 175
-    (1, 2): (199.0, 23.0),  # 27, 481, 88
-    (2, 0): (245.0, 20.0),  # 247, 243, 247
-    (2, 1): (462.0, 45.0),  # 568, 567, 250
-    (2, 2): (497.0, 48.0),  # 341, 740, 410
-    (3, 0): (256.0, 21.0),  # 246, 246, 276
-    (3, 1): (409.0, 34.0),  # 322, 339, 567
-    (3, 2): (464.0, 47.0),  # 10 flights: 181 to 900, median 433
-    (3, 3): (479.0, 47.0),  # 10 flights: 201 to 821, median 501
-    (4, 2): (660.0, 74.0),  # 10 flights: 278 to 1139, median 664
-    (4, 3): (753.0, 76.0),  # 10 flights: 272 to 1216, median 661
-    # No flights of these kits (a player who buys in the card's order does not own them): the
-    # row of the kit under them
-    (1, 3): (199.0, 23.0),
-    (2, 3): (497.0, 48.0),
-    (4, 0): (256.0, 21.0),
-    (4, 1): (409.0, 34.0),
+# The Far Field (2026-12-09, docs/worklog/far-field.md). Each row is the mean of the whole flights
+# of the real sim on Gummy at a pull of 0.85 (tests/server/measure_far.py: the casual policy and the
+# sailor policy, and for some kits two gear levels): the distance (m), the time in the air (s) and
+# the hardest hit (N). The key is the cannon's level, the wings' level and the rail's level. The
+# comment gives each distance, the catches and the longest flight time.
+# With no rail a low kit comes down in the first pond. A top kit rides the wind over the field
+# when the player spreads at the right time, so its flights differ much. A rail puts each kit into
+# the wind. The stretch catchers then make the difference between two flights of one kit.
+FAR: dict[tuple[int, int, int], tuple[float, float, float]] = {
+    (0, 0, 0): (36.0, 4.0, 9900.0),  # no cannon: the Sling stays in the launch yard (36, 35 on the Open Field)
+    (1, 0, 0): (74.0, 7.5, 12000.0),  # 88, 60; longest 8 s
+    (1, 1, 0): (100.2, 10.2, 7900.0),  # 124, 77; longest 12 s
+    (2, 0, 0): (132.4, 6.3, 5200.0),  # 174, 90; longest 16 s
+    (2, 1, 0): (131.1, 8.2, 5700.0),  # 130, 133; longest 9 s
+    (2, 2, 0): (143.2, 10.3, 3500.0),  # 126, 160; longest 12 s
+    (3, 1, 0): (172.6, 9.5, 1000.0),  # 166, 179; longest 10 s
+    (3, 2, 0): (687.2, 37.0, 1300.0),  # 175, 1207, 168, 1199; longest 64 s
+    (3, 3, 0): (1465.0, 65.5, 1500.0),  # 166, 2764; 2 catches; longest 120 s
+    (4, 2, 0): (3099.3, 118.8, 2600.0),  # 3528, 2671; 3 catches; longest 131 s
+    (4, 3, 0): (3842.8, 121.5, 1000.0),  # 175, 4861, 5265, 5069; 8 catches; longest 200 s
+    # The Hop Rail
+    (1, 0, 1): (403.1, 29.4, 14300.0),  # 378, 428; longest 35 s
+    (1, 1, 1): (1725.3, 90.8, 4200.0),  # 1154, 2297; 3 catches; longest 142 s
+    (2, 0, 1): (456.4, 23.9, 900.0),  # 447, 465; longest 26 s
+    (2, 1, 1): (1644.2, 75.2, 3200.0),  # 616, 2672; 5 catches; longest 121 s
+    (2, 2, 1): (1219.8, 67.6, 2700.0),  # 1230, 1210; longest 69 s
+    (3, 1, 1): (1593.3, 73.5, 1100.0),  # 1555, 1632; 4 catches; longest 78 s
+    (3, 2, 1): (2857.8, 120.5, 900.0),  # 2319, 2670, 3884, 2558; 4 catches; longest 177 s
+    (3, 3, 1): (2980.5, 102.2, 500.0),  # 2541, 3420; 1 catches; longest 120 s
+    (4, 2, 1): (2494.2, 92.8, 2900.0),  # 2318, 2670; longest 104 s
+    (4, 3, 1): (4918.9, 162.0, 1500.0),  # 4321, 5316, 5713, 4325; 11 catches; longest 201 s
+    # The Zip Rail
+    (1, 0, 2): (1836.5, 57.5, 16500.0),  # 1852, 1821; 2 catches; longest 64 s
+    (1, 1, 2): (2859.7, 73.3, 4800.0),  # 3403, 2316; 2 catches; longest 88 s
+    (2, 0, 2): (2013.2, 45.5, 16100.0),  # 2177, 1850; longest 78 s
+    (2, 1, 2): (2680.5, 60.1, 2700.0),  # 2666, 2694; longest 66 s
+    (2, 2, 2): (3953.6, 113.7, 2500.0),  # 3186, 4721; 2 catches; longest 166 s
+    (3, 1, 2): (2919.8, 64.2, 800.0),  # 2672, 3168; 1 catches; longest 71 s
+    (3, 2, 2): (4094.2, 102.7, 2200.0),  # 3536, 3405, 4735, 4701; 4 catches; longest 158 s
+    (3, 3, 2): (5003.3, 123.6, 2900.0),  # 4337, 5670; 4 catches; longest 150 s
+    (4, 2, 2): (7087.8, 158.4, 4000.0),  # 5717, 8459; 7 catches; longest 190 s
+    (4, 3, 2): (7495.9, 167.8, 1000.0),  # 10613, 7985, 2722, 8664; 14 catches; longest 252 s
+    # The Sky Rail
+    (1, 0, 3): (2647.9, 51.8, 6100.0),  # 2611, 2684; longest 57 s
+    (1, 1, 3): (7440.1, 133.8, 7200.0),  # 10132, 4748; 7 catches; longest 186 s
+    (2, 0, 3): (4457.7, 62.7, 11900.0),  # 3184 (knock-out), 5732; 4 catches; longest 88 s
+    (2, 1, 3): (11400.6, 134.9, 6600.0),  # 15889, 6912; 9 catches; longest 191 s
+    (2, 2, 3): (13441.8, 190.2, 7300.0),  # 13927, 12957; 10 catches; longest 221 s
+    (3, 1, 3): (8296.1, 113.7, 2800.0),  # 8646, 7946; 4 catches; longest 144 s
+    (3, 2, 3): (13802.0, 168.2, 4600.0),  # 16803, 13495, 8499, 16411; 16 catches; longest 217 s
+    (3, 3, 3): (10442.0, 146.4, 2400.0),  # 8625, 12259; 4 catches; longest 169 s
+    (4, 2, 3): (11424.1, 159.3, 1500.0),  # 14163, 8686; 6 catches; longest 204 s
+    (4, 3, 3): (11487.8, 166.0, 12300.0),  # 12301 (knock-out), 10965, 7297, 15388; 12 catches; longest 230 s
 }
+
+
+def field_flight(cannon: int, glide: int, rail: int) -> tuple[float, float, float]:
+    """A whole Far Field flight of a kit: (distance m, airtime s, hardest hit N).
+
+    A kit with no flights of its own takes the row under it: fewer wings first, then a weaker
+    cannon (a player who buys in the card's order does not own such a kit).
+    """
+    for c in range(int(cannon), -1, -1):
+        for g in range(int(glide), -1, -1):
+            row = FAR.get((c, g, int(rail)))
+            if row is not None:
+                return row
+    return field_flight(max(1, int(cannon)), int(glide), int(rail)) if int(cannon) < 1 else FAR[(0, 0, 0)]
+
+
 # The Viaduct's wall: under this kit he does not reach it (measure_field_kits.py --course viaduct)
 VIADUCT_REACH = {"cannon": 2, "glide": 1}
 
@@ -121,8 +161,6 @@ STAGE_RUN: dict[str, tuple[float, float, float]] = {
     "s6": (32.0, 3.5, 6200.0),
     "viaduct": (117.0, 10.0, 12800.0),
 }
-# The hardest hit of a whole Field flight: 18 flights gave 3,700 to 16,800 N (the median 9,900 N)
-FIELD_FORCE_N = 9900.0
 # The Greenhouse (the toy box: a stage that needs a build) is a side stage: ``play(side=True)``
 # plays it when it opens, until it clears. The model does not fly a build: a try clears on the try
 # of BUILD_TRIES. The proof (tests/server/toybox_greenhouse_proof.py) gives a spring under the
@@ -291,8 +329,8 @@ def play(persona: str = "average", *, end_game: bool = True, runs_max: int = RUN
                                "measures": {"distance_m": 10.0, "air_time_s": 1.0}}
         f = 0.0
         if row.get("endless"):
-            dist, air = FIELD[(prog.level("cannon"), prog.level("glide"))]
-            rec.update({"result": "field", "measures": {"distance_m": dist, "air_time_s": air, "peak_force_n": FIELD_FORCE_N}})
+            dist, air, force = field_flight(prog.level("cannon"), prog.level("glide"), prog.level("rail"))
+            rec.update({"result": "field", "measures": {"distance_m": dist, "air_time_s": air, "peak_force_n": force}})
         elif row is gh:
             won = tries + 1 >= BUILD_TRIES[persona]
             d, air, force = GREENHOUSE_RUN

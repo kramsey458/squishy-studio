@@ -63,6 +63,7 @@ from .prop_throw import (
     prop_scale_for_room,
 )
 from . import soft_core
+from .range_far import pack_far_ext
 from .range_hit import pack_range_slabs_ext
 from .range_hurt import pack_detached_limbs_ext
 from .range_world import (
@@ -4345,6 +4346,9 @@ class ToyBackend(PhysicsBackend):
             snap_exts.append(ext_limbs)
         if ext_slabs is not None:
             snap_exts.append(ext_slabs)
+        if self._range.on and self._range.far.on:
+            # The Far Field's frame and body state (server/range_far.py)
+            snap_exts.append(pack_far_ext(self._range.far))
 
         return TickOutput(
             topo_epoch=self._topo_epoch,

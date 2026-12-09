@@ -67,7 +67,7 @@ LONG_STALL_WALL_S = 0.65
 LONG_FAIL_END_S = 14.0
 LONG_TURF_BRAKE_SPEED_MPS = 4.5
 LONG_TURF_BRAKE_RATE = 4.2  # 1/s extra grounded drag below 4.5 m/s so landings finish briskly
-FIELD_RUN_MAX_S = 120.0
+FIELD_RUN_MAX_S = 300.0  # the Far Field: a flight of many kilometres takes minutes (it was 120 s)
 
 # ---------------------------------------------------------------------------
 # Cluster lift weights (flutter-free: 0% on hand_l=5 & hand_r=7, gentle upward bias on upper arms)
@@ -264,6 +264,9 @@ VIADUCT_DEFAULT_KIT: dict[str, int] = {
 FIELD_SECTION_M = 80.0
 FIELD_START_X_M = 40.0
 FIELD_PAD_SPEED_MAX = 25.0  # crisp high bounce & forward kicker pads for absurd distance chains
+# The yard: the sections with a fan, pads and a cushion. Past it the ground is the Far Field's
+# bands (server/range_far.py, 2026-12-09: the sections went on with no end before).
+FIELD_YARD_SECTIONS = 1
 
 # Two alternating section flavors (even / odd) so the field stays lively and rhythmic forever.
 FIELD_TEMPLATES: tuple[dict[str, Any], ...] = (
@@ -298,7 +301,7 @@ FIELD_TEMPLATES: tuple[dict[str, Any], ...] = (
 
 def field_section_rows(sec_idx: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Deterministic pieces and objects (in rig coordinates) for Open Field section ``sec_idx >= 0``."""
-    if sec_idx < 0:
+    if sec_idx < 0 or sec_idx >= FIELD_YARD_SECTIONS:
         return [], []
     base_x = FIELD_START_X_M + sec_idx * FIELD_SECTION_M
     tpl = FIELD_TEMPLATES[sec_idx % len(FIELD_TEMPLATES)]
@@ -404,8 +407,8 @@ LONG_COURSES: dict[str, dict[str, Any]] = {
     },
     "field": {
         "key": "field",
-        "name": "Open Field",
-        "goal_text": "No wall. Chain fans, pads and ramps as far as you can fly.",
+        "name": "Far Field",
+        "goal_text": "No wall. Skip, bounce and fling him as far as he can go.",
         "mode": "field",
         "size": [2000.0, 32.0],
         "launch": [0.0, 5.0],
@@ -424,6 +427,7 @@ LONG_COURSES: dict[str, dict[str, Any]] = {
         "objects": [],
         "field_section_m": FIELD_SECTION_M,
         "field_start_x_m": FIELD_START_X_M,
+        "field_sections": FIELD_YARD_SECTIONS,
         "field_templates": [
             {"pieces": list(t["pieces"]), "objects": list(t["objects"])}
             for t in FIELD_TEMPLATES
@@ -435,8 +439,18 @@ LONG_COURSES: dict[str, dict[str, Any]] = {
         # shop. ``hurt_share``: a flight that ends in a knock-out or a lost limb pays this share.
         "pay": {
             "terms": [
-                {"key": "distance", "measure": "distance_m", "bands": [[100.0, 0.28], [300.0, 0.15], [700.0, 0.12], [1.0e9, 0.08]]},
-                {"key": "air", "measure": "air_time_s", "bands": [[30.0, 0.50], [1.0e9, 0.25]]},
+                # The Far Field (2026-12-09): the first 700 m pay as before ($106). Past it each next
+                # kilometre pays little: 3 km pays $111, 10 km $115, 30 km $121. The time in the air
+                # pays as before to 30 s, then little. Reason: the rule of the dream items (6 to 8 runs
+                # of saving at the end, tests/server/test_range_economy.py). A flight with a rail is
+                # 2 km to 16 km long and takes 1 to 4 minutes. With the old rates it paid $240 to $490,
+                # and a dream item took 2 or 3 runs. The far distances are for the records and the
+                # medals, and no flight floods the Shop.
+                {"key": "distance", "measure": "distance_m", "bands": [
+                    [100.0, 0.28], [300.0, 0.15], [700.0, 0.12], [3000.0, 0.002], [10000.0, 0.0006],
+                    [30000.0, 0.0003], [1.0e9, 0.0001],
+                ]},
+                {"key": "air", "measure": "air_time_s", "bands": [[30.0, 0.50], [1.0e9, 0.02]]},
             ],
             "hurt_share": 0.5,
         },
