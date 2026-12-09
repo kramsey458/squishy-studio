@@ -1085,6 +1085,10 @@ class BodyHurtState:
         self.tri_alive_mask = np.ones(len(asset.surf_tris), dtype=bool)
         self.has_broken_leg = False
         self.dirty = True
+        # The compiled core (server/soft_core.py): the crumple entries of the hurt parts (made
+        # again after each rebuild_ops) and the fixed data of each limb for the tear pull.
+        self._crumple_pack: tuple[Any, ...] | None = None
+        self._tear_pack: dict[int, tuple[Any, ...]] = {}
 
     def is_part_disabled(self, part: int) -> bool:
         return part in self.detached_parts or part in self.tearing or part in self.hurt_parts
@@ -1202,6 +1206,7 @@ class BodyHurtState:
         n_p = asset.n_part_clusters
         n_c = asset.n_clusters
         self.preset = int(body.preset)
+        self._crumple_pack = None
 
         alive = np.ones(n_tet, dtype=bool)
         tri_alive = np.ones(len(asset.surf_tris), dtype=bool)
@@ -1355,6 +1360,7 @@ class BodyHurtState:
         pos = body.pos
         vel = body.vel
         to_snap: list[int] = []
+        core = soft_core.CORE
 
         for part, tl in list(self.tearing.items()):
             la = self.cache.limbs[part]
@@ -1364,6 +1370,16 @@ class BodyHurtState:
             # Measure current separation & stretch ratio between parent cluster and distal limb end
             pa_c = LIMB_PARENT_CLUSTER[part]
             ch_c = PART_CLUSTERS[part][-1]
+            if core is not None and tl.kick_done:
+                # The compiled core: the lines below after the kick, the same operations in order.
+                stretch_c = self._tear_core(core, body, la, tl, mp, pa_c, ch_c, dt)
+                if stretch_c is not None:
+                    if stretch_c > tl.peak_stretch:
+                        tl.peak_stretch = stretch_c
+                    target_c = max(mp["pre_stretch"], tl.start_stretch + mp["extra_stretch"])
+                    if (tl.elapsed >= mp["min_pre_s"] and stretch_c >= target_c) or tl.elapsed >= mp["max_pre_s"]:
+                        to_snap.append(part)
+                    continue
             c_pa = self.Wm_norm_T_alive[pa_c] @ pos
             c_ch = self.Wm_norm_T_alive[ch_c] @ pos
             sep_vec = c_ch - c_pa
@@ -1442,6 +1458,40 @@ class BodyHurtState:
 
         for part in to_snap:
             self._snap_limb(body, part)
+
+    def _tear_core(
+        self, core: Any, body: Any, la: LimbAsset, tl: TearingLimb, mp: dict[str, float], pa_c: int, ch_c: int, dt: float
+    ) -> float | None:
+        """apply_pre_shape for one limb after the kick, in the compiled core (soft_core ``tear``).
+        Returns the stretch, or None when the core cannot do it (then the NumPy lines run)."""
+        tp = self._tear_pack.get(la.part)
+        if tp is None:
+            ts = np.ascontiguousarray(la.trunk_seam_global, dtype=np.uint32)
+            ls = np.ascontiguousarray(la.tet_ids[la.seam_local], dtype=np.uint32)
+            ids = np.ascontiguousarray(la.tet_ids, dtype=np.uint32)
+            w_n = la.neck_w
+            # The same lines as in apply_pre_shape, so the same values.
+            w_drive = np.float32(0.55) + np.float32(0.45) * w_n
+            m_eff_l = float(np.dot(la.vert_mass, w_drive))
+            m_ts = float(self.asset.vert_mass[la.trunk_seam_global].sum())
+            usable = (
+                np.unique(ts).size == ts.size and np.unique(ids).size == ids.size
+                and w_n.dtype == np.float32 and w_n.flags.c_contiguous and w_drive.flags.c_contiguous
+            )
+            tp = (usable, ts, ls, ids, w_n, w_drive, (m_eff_l / m_ts) if m_ts > 1e-6 else 0.0, m_ts > 1e-6)
+            self._tear_pack[la.part] = tp
+        usable, ts, ls, ids, w_n, w_drive, ratio, has_ts = tp
+        if not usable or tl.pull_dir.dtype != np.float32 or not tl.pull_dir.flags.c_contiguous:
+            return None
+        pcfg = self.preset_params.get(tl.preset, self.preset_params[1])
+        damp_rate = float(pcfg["damp_mul"]) * 2.302585 / max(0.08, float(pcfg["ring_time"]))
+        pull_drive = float(mp["tear_pull"]) + 9.0 * min(18.0, damp_rate)
+        target_stretch = max(mp["pre_stretch"], tl.start_stretch + mp["extra_stretch"])
+        return core.tear(
+            body.pos, body.vel, self.Wm_norm_T_alive, pa_c, ch_c, ts, ls, ids, w_drive, w_n, tl.pull_dir,
+            max(1e-4, tl.base_len), max(0.15, target_stretch - 1.0), mp["neck_k"], mp["neck_damp"], pull_drive, dt,
+            ratio, has_ts, mp["neck_thin"], min(1.0, dt * 28.0),
+        )
 
     def _snap_limb(self, body: Any, part: int) -> None:
         """Sever ``part`` into an independent DetachedLimb soft body with material snap recoil."""
@@ -1533,10 +1583,25 @@ class BodyHurtState:
         )
         self.buckle(R, v_cur, corr)
 
-    def crumple(self, body: Any, dt: float, R: np.ndarray, S: np.ndarray, M: np.ndarray) -> None:
-        """Part 1 of apply_deformation_and_bones: the persistent crumple of the hurt parts in M."""
+    def crumple(self, body: Any, dt: float, R: np.ndarray, S: np.ndarray, M: np.ndarray, core: Any = None) -> None:
+        """Part 1 of apply_deformation_and_bones: the persistent crumple of the hurt parts in M
+        (``core``: the compiled core does the lines below, soft_core ``crumple``)."""
         if self.dirty or self.preset != int(body.preset):
             self.rebuild_ops(body)
+
+        if core is not None:
+            pack = self._crumple_pack
+            if pack is None:
+                pack = self._crumple_pack = self._make_crumple_pack()
+            parts, extra, entries = pack
+            for i, hp in enumerate(parts):
+                hp.age += dt
+                extra[i] = hp.extra_crumple
+            if len(entries[0]):
+                core.crumple(M, R, S, entries, extra, dt)
+                for i, hp in enumerate(parts):
+                    hp.extra_crumple = float(extra[i])
+            return
 
         # 1. Persistent bounded physical crumple on hurt parts (no recovery until Again, never collapses!)
         for p, hp in self.hurt_parts.items():
@@ -1557,6 +1622,30 @@ class BodyHurtState:
                     M[cid] = np.float32(0.32) * (M[cid] @ cf_eff) + np.float32(0.68) * M_kink
                 else:
                     M[cid] = M[cid] @ cf_eff
+
+    def _make_crumple_pack(self) -> tuple[list[HurtPartState], np.ndarray, tuple[np.ndarray, ...]]:
+        """The entries of soft_core ``crumple``: one for each cluster of each hurt part, in the
+        order of the loops in ``crumple``."""
+        parts = list(self.hurt_parts.values())
+        cid: list[int] = []
+        slot: list[int] = []
+        pa: list[int] = []
+        cf: list[np.ndarray] = []
+        kink: list[np.ndarray] = []
+        for i, (p, hp) in enumerate(self.hurt_parts.items()):
+            kinked = hp.kink_R is not None and p in LIMB_PARTS
+            for c, f in hp.crumple_F.items():
+                cid.append(int(c))
+                slot.append(i)
+                pa.append(LIMB_PARENT_CLUSTER[p] if kinked else 0xFFFFFFFF)
+                cf.append(np.asarray(f, dtype=np.float32).reshape(3, 3))
+                kink.append(np.asarray(hp.kink_R, dtype=np.float32).reshape(3, 3) if kinked else np.zeros((3, 3), np.float32))
+        z = np.zeros((0, 3, 3), np.float32)
+        entries = (
+            np.asarray(cid, dtype=np.uint32), np.asarray(slot, dtype=np.uint32), np.asarray(pa, dtype=np.uint32),
+            np.ascontiguousarray(np.stack(cf) if cf else z), np.ascontiguousarray(np.stack(kink) if kink else z),
+        )
+        return parts, np.zeros(max(1, len(parts)), dtype=np.float64), entries
 
     def buckle(self, R: np.ndarray, v_cur: np.ndarray, corr: np.ndarray) -> None:
         """Part 3 of apply_deformation_and_bones: the wrong-way bend of broken attached limbs."""
@@ -1615,8 +1704,12 @@ class BodyHurtState:
         """Pin detached limb vertices on Main Boop tightly to the trunk-side seam ring centroid."""
         pos = body.pos
         vel = body.vel
+        core = soft_core.CORE
         for part in self.detached_parts:
             la = self.cache.limbs[part]
+            if core is not None:
+                core.collapse(pos, vel, la.trunk_seam_global, la.tet_ids)  # the lines below
+                continue
             ts = la.trunk_seam_global
             seam_c = pos[ts].mean(axis=0)
             seam_v = vel[ts].mean(axis=0)

@@ -569,6 +569,117 @@ def _cases() -> list[_Case]:
         c.returns.append(int(below.any()))
         cases.append(c)
 
+    # The hurt state (range_hurt BodyHurtState): the crumple of the hurt parts in the shape targets
+    # (a cluster in two parts, a kinked limb, a part at its crush cap) and the pull of a tearing limb.
+    from server import range_hurt as rh
+
+    c = _Case("crumple")
+    m0 = (asset.eye_parts + rng.normal(0, 0.2, (n_c, 3, 3))).astype(F32)
+    s_c = s1.copy()
+    s_c[[1, 3, 7], 2] = F32(0.61)
+    s_c[[0, 2], 2] = F32(0.93)
+    limb_p = 5
+    kink_r = rh._rot_axis_angle(np.array([-0.55, 0.10, 0.85], F32), math.radians(88.0))
+    d_loc = np.array([0.3, -0.9, 0.2], F32)
+    plan = [  # (part slot, cluster, parent cluster of a kinked limb)
+        *[(0, cl, None) for cl in (1, 0, 2, 3)],
+        *[(1, cl, rh.LIMB_PARENT_CLUSTER[limb_p]) for cl in rh.PART_CLUSTERS[limb_p]],
+        (2, 1, None), (2, 7, None),
+    ]
+    cfs = [rh._make_crumple_matrix(d_loc + F32(0.1 * k), 0.7 + 0.01 * k, 0.2) for k in range(len(plan))]
+    extra0 = np.array([0.0, 0.05, 0.1599], np.float64)
+    dt = 1.0 / 300.0
+    pm, px = c.put(m0), c.put(extra0)
+    c.call("crumple", pm, c.put(r1), c.put(s_c), len(plan), c.put(np.array([e[1] for e in plan], np.uint32)),
+           c.put(np.array([e[0] for e in plan], np.uint32)),
+           c.put(np.array([0xFFFFFFFF if e[2] is None else e[2] for e in plan], np.uint32)),
+           c.put(np.stack(cfs)), c.put(np.stack([kink_r if e[2] is not None else np.zeros((3, 3), F32) for e in plan])),
+           px, dt)
+    m_ref, x_ref = m0.copy(), extra0.copy()
+    for (slot, cl, pa_c), cf in zip(plan, cfs):  # range_hurt crumple, each product in order
+        if float(s_c[cl, 2]) < 0.78 and x_ref[slot] < 0.16:
+            x_ref[slot] = min(0.16, x_ref[slot] + (0.78 - float(s_c[cl, 2])) * dt * 2.5)
+        x = float(x_ref[slot])
+        cf_eff = _seq_mm(cf, np.diag([1.0 + 0.35 * x, 1.0 - x, 1.0 + 0.35 * x]).astype(F32)) if x > 1e-4 else cf
+        if pa_c is not None:
+            m_kink = _seq_mm(_seq_mm(r1[pa_c], kink_r), cf_eff)
+            m_ref[cl] = F32(0.32) * _seq_mm(m_ref[cl], cf_eff) + F32(0.68) * m_kink
+        else:
+            m_ref[cl] = _seq_mm(m_ref[cl], cf_eff)
+    assert x_ref[2] == 0.16 and 0.0 < x_ref[0] < 0.16
+    c.expect(pm, m_ref)
+    c.expect(px, x_ref)
+    cases.append(c)
+
+    hc = rh.get_hurt_asset(asset)
+
+    def nrm(v: np.ndarray) -> float:
+        return float(np.sqrt(_seq_mm(v[None, :], v[:, None])[0, 0]))
+
+    def mean_rows(x: np.ndarray, idx: np.ndarray) -> np.ndarray:
+        s = np.zeros(3, F32)
+        for i in idx:
+            s = s + x[i]
+        return s / F32(len(idx))
+
+    for part, shift, drive in ((3, 0.11, 400.0), (6, 0.0, 180.0)):
+        c = _Case(f"tear part={part} shift={shift}")
+        la = hc.limbs[part]
+        pos, vel = body_state(0.004)
+        pos[la.tet_ids] += np.array([shift, -0.5 * shift, 0.3 * shift], F32)
+        pull = rng.normal(0, 1, 3).astype(F32)
+        pull = (pull / F32(np.linalg.norm(pull))).astype(F32)
+        wm = asset.Wm_norm_T
+        rows = NATIVE.rows(wm)  # type: ignore[union-attr]
+        pa_c, ch_c = rh.LIMB_PARENT_CLUSTER[part], rh.PART_CLUSTERS[part][-1]
+        ts = la.trunk_seam_global.astype(np.uint32)
+        ls = la.tet_ids[la.seam_local].astype(np.uint32)
+        ids = la.tet_ids.astype(np.uint32)
+        assert np.unique(ts).size == ts.size and np.unique(ids).size == ids.size
+        w_n = la.neck_w
+        w_drive = F32(0.55) + F32(0.45) * w_n
+        den_len, den_prog, neck_k, neck_damp, neck_thin = max(1e-4, hc.limb_rest_len[part]), 1.45, 55.0, 9.0, 0.48
+        m_ts = float(asset.vert_mass[ts].sum())
+        ratio = float(np.dot(la.vert_mass, w_drive)) / m_ts
+        thin_dt = min(1.0, dt * 28.0)
+        pp, pv, ppull = c.put(pos), c.put(vel), c.put(pull)
+        c.call("tear", pp, pv, c.put(rows.ptr), c.put(rows.idx), c.put(rows.val), pa_c, ch_c, c.put(ts), len(ts),
+               c.put(ls), len(ls), c.put(ids), len(ids), c.put(w_drive), c.put(w_n), ppull, den_len, den_prog,
+               neck_k, neck_damp, drive, dt, ratio, 1, neck_thin, thin_dt)
+        sep = _seq_mm(wm[ch_c][None, :], pos)[0] - _seq_mm(wm[pa_c][None, :], pos)[0]
+        sep_len = nrm(sep)
+        stretch = sep_len / den_len
+        u_sep = sep / F32(sep_len) if sep_len > 1e-4 else pull
+        out_d = u_sep * F32(0.85) + pull * F32(0.15)
+        on = nrm(out_d)
+        pd = out_d / F32(on) if on > 1e-4 else pull
+        trunk, limb = mean_rows(pos, ts), mean_rows(pos, ls)
+        gap = limb - trunk
+        gap_len = nrm(gap)
+        v_rel = mean_rows(vel, ls) - mean_rows(vel, ts)
+        prog = max(0.0, min(1.0, (stretch - 1.0) / den_prog))
+        soften = max(0.10, 1.0 - 0.85 * prog * prog)
+        f = -(gap * F32(neck_k * soften) + v_rel * F32(neck_damp)) + pd * F32(drive)
+        f_mag = nrm(f)
+        if f_mag > 260.0:
+            f *= F32(260.0 / f_mag)
+        dv = f * F32(dt)
+        v_ref, p_ref = vel.copy(), pos.copy()
+        v_ref[ids] += dv[None, :] * w_drive[:, None]
+        v_ref[ts] -= dv[None, :] * F32(ratio)
+        necking = gap_len > 0.015 and prog > 0.05
+        if necking:
+            u_g = gap / F32(gap_len)
+            pts = p_ref[ids] - limb[None, :]
+            rad = pts - _seq_mm(pts, u_g[:, None]) * u_g[None, :]
+            p_ref[ids] -= rad * (w_n * F32(neck_thin * prog * thin_dt))[:, None]
+        assert necking == (shift > 0.0) and (f_mag > 260.0) == (drive > 300.0), (necking, f_mag)
+        c.expect(pv, v_ref)
+        c.expect(pp, p_ref)
+        c.expect(ppull, pd)
+        c.returns.append(stretch)
+        cases.append(c)
+
     # step_tail: damping and spin, the speed limit, the internal-force balance (all vertices and
     # the alive ones only), the advance and the velocity copy.
     for spin, wcom_kind, vscale in ((False, None, 1.0), (True, "all", 1.0), (True, "alive", 30.0)):

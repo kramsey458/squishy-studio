@@ -1095,6 +1095,238 @@ pub unsafe extern "C" fn limb_post(
     support
 }
 
+/// `np.linalg.norm` of a float32 3-vector, as a Python float: `sqrt(x . x)` (the dot in order).
+#[inline(always)]
+fn norm3(v: [f32; 3]) -> f64 {
+    let mut d = 0.0f32;
+    d = d + v[0] * v[0];
+    d = d + v[1] * v[1];
+    d = d + v[2] * v[2];
+    sqrt32(d) as f64
+}
+
+/// `w[row] @ x` for a matrix `w` given as sparse rows and `x` (n, 3) (NumPy's 1-D @ 2-D in order).
+#[inline(always)]
+unsafe fn row_sum(rp: *const u32, ri: *const u32, rv: *const f32, row: usize, x: *const f32) -> [f32; 3] {
+    let (a, b) = (ldu(rp, row), ldu(rp, row + 1));
+    let mut s = [0.0f32; 3];
+    for e in a..b {
+        let w = ld(rv, e);
+        let i = 3 * ldu(ri, e);
+        s[0] = s[0] + w * ld(x, i);
+        s[1] = s[1] + w * ld(x, i + 1);
+        s[2] = s[2] + w * ld(x, i + 2);
+    }
+    s
+}
+
+/// The crumple of the hurt parts in the shape targets (range_hurt `BodyHurtState.crumple`), one
+/// entry `e` for each cluster of each hurt part, in the order of the parts and of their clusters:
+///
+/// ```text
+/// x = extra[part[e]]
+/// if f64(S[cid, 2]) < 0.78 and x < 0.16:  x = min(0.16, x + (0.78 - f64(S[cid, 2])) * dt * 2.5)
+/// cf = cf[e] @ diag(f32(1 + 0.35 x), f32(1 - x), f32(1 + 0.35 x))  when x > 1e-4, else cf[e]
+/// a kinked limb (pa[e] is not u32::MAX):
+///     M[cid] = 0.32 * (M[cid] @ cf) + 0.68 * ((R[pa[e]] @ kink[e]) @ cf)
+/// else:
+///     M[cid] = M[cid] @ cf
+/// ```
+///
+/// `extra` (float64, one value a part: the part's `extra_crumple`) is read and written.
+#[no_mangle]
+pub unsafe extern "C" fn crumple(
+    m: *mut f32,
+    r: *const f32,
+    s: *const f32,
+    n_e: u32,
+    cid: *const u32,
+    part: *const u32,
+    pa: *const u32,
+    cf: *const f32,
+    kink: *const f32,
+    extra: *mut f64,
+    dt: f64,
+) {
+    let (k32, k68) = (0.32f64 as f32, 0.68f64 as f32);
+    for e in 0..n_e as usize {
+        let c = ldu(cid, e);
+        let p = ldu(part, e);
+        let s2 = ld(s, 3 * c + 2) as f64;
+        let mut x = *extra.add(p);
+        if s2 < 0.78 && x < 0.16 {
+            let y = x + (0.78 - s2) * dt * 2.5;
+            x = if y < 0.16 { y } else { 0.16 };
+            *extra.add(p) = x;
+        }
+        let mut cfe = [0.0f32; 9];
+        if x > 1e-4 {
+            let (a, b) = ((1.0 + 0.35 * x) as f32, (1.0 - x) as f32);
+            let d = [a, 0.0, 0.0, 0.0, b, 0.0, 0.0, 0.0, a];
+            mm33(cf.add(9 * e), d.as_ptr(), cfe.as_mut_ptr());
+        } else {
+            for i in 0..9 {
+                cfe[i] = ld(cf, 9 * e + i);
+            }
+        }
+        let mc = m.add(9 * c);
+        let mut mf = [0.0f32; 9];
+        mm33(mc, cfe.as_ptr(), mf.as_mut_ptr());
+        let q = *pa.add(e);
+        if q != u32::MAX {
+            let mut rk = [0.0f32; 9];
+            let mut mk = [0.0f32; 9];
+            mm33(r.add(9 * q as usize), kink.add(9 * e), rk.as_mut_ptr());
+            mm33(rk.as_ptr(), cfe.as_ptr(), mk.as_mut_ptr());
+            for i in 0..9 {
+                *mc.add(i) = k32 * mf[i] + k68 * mk[i];
+            }
+        } else {
+            for i in 0..9 {
+                *mc.add(i) = mf[i];
+            }
+        }
+    }
+}
+
+/// The pull of one tearing limb after its first substep (range_hurt `apply_pre_shape`, the kick
+/// is done), the same operations in the same order (float32 arrays, float64 Python scalars):
+///
+/// ```text
+/// sep = W[ch] @ pos - W[pa] @ pos   (W: the alive cluster weights, sparse rows)
+/// sep_len = norm(sep);  stretch = sep_len / den_len                       (the return value)
+/// u_sep = sep / f32(sep_len) when sep_len > 1e-4, else pull
+/// out = u_sep * 0.85 + pull * 0.15;  pull = out / f32(norm(out)) when norm(out) > 1e-4
+/// gap = mean(pos[ls]) - mean(pos[ts]);  v_rel = mean(vel[ls]) - mean(vel[ts])
+/// prog = max(0, min(1, (stretch - 1) / den_prog));  soften = max(0.10, 1 - 0.85 * prog * prog)
+/// f = -(gap * f32(neck_k * soften) + v_rel * f32(neck_damp)) + pull * f32(pull_drive)
+/// f *= f32(260 / norm(f)) when norm(f) > 260;  dv = f * f32(dt)
+/// vel[ids] += dv * w_drive;  vel[ts] -= dv * f32(ratio) when has_ts
+/// necking when norm(gap) > 0.015 and prog > 0.05:
+///     u_g = gap / f32(norm(gap));  p = pos[ids] - mean(pos[ls]);  rad = p - (p @ u_g) * u_g
+///     pos[ids] -= rad * (w_n * f32(neck_thin * prog * thin_dt))
+/// ```
+///
+/// `pull` (3 floats) is the limb's pull direction, updated in place. The vertex lists `ts`, `ls`
+/// and `ids` have no repeated vertex.
+#[no_mangle]
+pub unsafe extern "C" fn tear(
+    pos: *mut f32,
+    vel: *mut f32,
+    rp: *const u32,
+    ri: *const u32,
+    rv: *const f32,
+    pa: u32,
+    ch: u32,
+    ts: *const u32,
+    n_ts: u32,
+    ls: *const u32,
+    n_ls: u32,
+    ids: *const u32,
+    n_l: u32,
+    w_drive: *const f32,
+    w_n: *const f32,
+    pull: *mut f32,
+    den_len: f64,
+    den_prog: f64,
+    neck_k: f64,
+    neck_damp: f64,
+    pull_drive: f64,
+    dt: f64,
+    ratio: f64,
+    has_ts: u32,
+    neck_thin: f64,
+    thin_dt: f64,
+) -> f64 {
+    let c_pa = row_sum(rp, ri, rv, pa as usize, pos);
+    let c_ch = row_sum(rp, ri, rv, ch as usize, pos);
+    let sep = [c_ch[0] - c_pa[0], c_ch[1] - c_pa[1], c_ch[2] - c_pa[2]];
+    let sep_len = norm3(sep);
+    let stretch = sep_len / den_len;
+    let pd0 = [ld(pull, 0), ld(pull, 1), ld(pull, 2)];
+    let u_sep = if sep_len > 1e-4 {
+        let l = sep_len as f32;
+        [sep[0] / l, sep[1] / l, sep[2] / l]
+    } else {
+        pd0
+    };
+    let (k85, k15) = (0.85f64 as f32, 0.15f64 as f32);
+    let out = [u_sep[0] * k85 + pd0[0] * k15, u_sep[1] * k85 + pd0[1] * k15, u_sep[2] * k85 + pd0[2] * k15];
+    let on = norm3(out);
+    let mut pd = pd0;
+    if on > 1e-4 {
+        let l = on as f32;
+        pd = [out[0] / l, out[1] / l, out[2] / l];
+        for j in 0..3 {
+            *pull.add(j) = pd[j];
+        }
+    }
+    let (mut trunk, mut trunk_v, mut limb, mut limb_v) = ([0.0f32; 3], [0.0f32; 3], [0.0f32; 3], [0.0f32; 3]);
+    rows_mean(pos, ts, n_ts, trunk.as_mut_ptr());
+    rows_mean(vel, ts, n_ts, trunk_v.as_mut_ptr());
+    rows_mean(pos, ls, n_ls, limb.as_mut_ptr());
+    rows_mean(vel, ls, n_ls, limb_v.as_mut_ptr());
+    let gap = [limb[0] - trunk[0], limb[1] - trunk[1], limb[2] - trunk[2]];
+    let gap_len = norm3(gap);
+    let v_rel = [limb_v[0] - trunk_v[0], limb_v[1] - trunk_v[1], limb_v[2] - trunk_v[2]];
+    // Python's min and max of two floats: the first one unless the second is smaller (larger).
+    let x = (stretch - 1.0) / den_prog;
+    let x = if x < 1.0 { x } else { 1.0 };
+    let prog = if x > 0.0 { x } else { 0.0 };
+    let y = 1.0 - 0.85 * prog * prog;
+    let soften = if y > 0.10 { y } else { 0.10 };
+    let (kt, ct, dr) = ((neck_k * soften) as f32, neck_damp as f32, pull_drive as f32);
+    let mut f = [0.0f32; 3];
+    for j in 0..3 {
+        f[j] = -(gap[j] * kt + v_rel[j] * ct) + pd[j] * dr;
+    }
+    let f_mag = norm3(f);
+    if f_mag > 260.0 {
+        let sc = (260.0 / f_mag) as f32;
+        for j in 0..3 {
+            f[j] = f[j] * sc;
+        }
+    }
+    let dt32 = dt as f32;
+    let dv = [f[0] * dt32, f[1] * dt32, f[2] * dt32];
+    for e in 0..n_l as usize {
+        let i = 3 * ldu(ids, e);
+        let w = ld(w_drive, e);
+        for j in 0..3 {
+            *vel.add(i + j) = *vel.add(i + j) + dv[j] * w;
+        }
+    }
+    if has_ts != 0 {
+        let r = ratio as f32;
+        let d = [dv[0] * r, dv[1] * r, dv[2] * r];
+        for e in 0..n_ts as usize {
+            let i = 3 * ldu(ts, e);
+            for j in 0..3 {
+                *vel.add(i + j) = *vel.add(i + j) - d[j];
+            }
+        }
+    }
+    if gap_len > 0.015 && prog > 0.05 {
+        let gl = gap_len as f32;
+        let ug = [gap[0] / gl, gap[1] / gl, gap[2] / gl];
+        let thin = (neck_thin * prog * thin_dt) as f32;
+        for e in 0..n_l as usize {
+            let i = 3 * ldu(ids, e);
+            let p = [ld(pos, i) - limb[0], ld(pos, i + 1) - limb[1], ld(pos, i + 2) - limb[2]];
+            let mut s = 0.0f32;
+            s = s + p[0] * ug[0];
+            s = s + p[1] * ug[1];
+            s = s + p[2] * ug[2];
+            let tw = ld(w_n, e) * thin;
+            for j in 0..3 {
+                let rad = p[j] - s * ug[j];
+                *pos.add(i + j) = *pos.add(i + j) - rad * tw;
+            }
+        }
+    }
+    stretch
+}
+
 #[inline(always)]
 fn sqrt64(x: f64) -> f64 {
     #[cfg(target_arch = "wasm32")]

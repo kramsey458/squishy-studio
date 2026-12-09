@@ -48,6 +48,8 @@ SIGNATURES: dict[str, str] = {
     "spin_sums": "ppupfppp",
     "limb_pre": "pupp->d",
     "limb_post": "ppu" + "p" * 14 + "dpp->u",
+    "crumple": "pppuppppppd",
+    "tear": "pppppuupupupupppdddddddudd->d",
 }
 
 
@@ -310,6 +312,34 @@ class SoftCore:
             self.ptr(la.cluster_rest_radii), self.ptr(la.bone_d_rest), float(la.bone_l_rest), self.addr(p), p_out,
         )
         return bool(sup), out[:4].tolist()
+
+    # -- the hurt state (range_hurt BodyHurtState) ---------------------------------------------
+
+    def crumple(self, m: np.ndarray, r: np.ndarray, s: np.ndarray, pack: tuple[np.ndarray, ...], extra: np.ndarray, dt: float) -> None:
+        """The crumple of the hurt parts in ``m`` in place. ``pack``: the entries (cluster, part
+        slot, parent cluster or 0xFFFFFFFF, crumple matrix, kink matrix); ``extra``: float64, one
+        value a part slot, read and written."""
+        cid, slot, pa, cf, kink = pack
+        self._f["crumple"](
+            self.addr(m), self.addr(r), self.addr(s), len(cid), self.ptr(cid), self.ptr(slot), self.ptr(pa),
+            self.ptr(cf), self.ptr(kink), self.ptr(extra), float(dt),
+        )
+
+    def tear(
+        self, pos: np.ndarray, vel: np.ndarray, wm_t: np.ndarray, pa: int, ch: int, ts: np.ndarray,
+        ls: np.ndarray, ids: np.ndarray, w_drive: np.ndarray, w_n: np.ndarray, pull: np.ndarray,
+        den_len: float, den_prog: float, neck_k: float, neck_damp: float, pull_drive: float, dt: float,
+        ratio: float, has_ts: bool, neck_thin: float, thin_dt: float,
+    ) -> float:
+        """The pull of one tearing limb (see the kernel); ``pull`` in place. Returns the stretch.
+        ``ts``, ``ls`` and ``ids`` are uint32 arrays that live as long as the limb's entry."""
+        rp, ri, rv = self._rp(self.rows(wm_t))
+        return float(self._f["tear"](
+            self.ptr(pos), self.ptr(vel), rp, ri, rv, int(pa), int(ch), self.ptr(ts), len(ts), self.ptr(ls), len(ls),
+            self.ptr(ids), len(ids), self.ptr(w_drive), self.ptr(w_n), self.addr(pull), float(den_len),
+            float(den_prog), float(neck_k), float(neck_damp), float(pull_drive), float(dt), float(ratio),
+            1 if has_ts else 0, float(neck_thin), float(thin_dt),
+        ))
 
 
 def _native_lib_path() -> Path:

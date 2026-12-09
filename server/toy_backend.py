@@ -5115,7 +5115,7 @@ class ToyBackend(PhysicsBackend):
             # The compiled core: the same bone lines. The hurt state's own lines (range_hurt
             # apply_deformation_and_bones) run around it: crumple, the core's bones, buckle.
             if hurt is not None:
-                hurt.crumple(body, dt, R, S, M)
+                hurt.crumple(body, dt, R, S, M, core_cl)
                 v_cur, l_cur, corr = core_cl.bones(
                     centers, R, asset, 1.0, np.float32(params["joint_len"]), np.float32(params["joint_ang"]),
                     hurt.bone_len_mul, hurt.bone_ang_mul,
