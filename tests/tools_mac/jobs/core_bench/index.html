@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><title>bench</title><body>bench
+<script type="module">
+const w = new Worker("./bench_worker.js", { type: "module" });
+let pending = null;
+w.onmessage = (ev) => { if (ev.data.t === "ready") window.__ready = true; else if (pending) { const p = pending; pending = null; p(ev.data); } };
+window.runBench = (msg) => new Promise((res) => { pending = res; w.postMessage(msg); });
+</script>
