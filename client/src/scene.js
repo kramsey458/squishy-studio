@@ -14,6 +14,7 @@
  */
 
 import * as THREE from "../vendor/three/three.module.min.js";
+import { TENSE_FACE } from "./face_logic.js";
 import { BoopFaceRig } from "./face_rig.js";
 import {
   AtomicPoseHold,
@@ -221,6 +222,9 @@ function createWallTexture() {
  * - glue (z): tacky lime-chartreuse goo patches + wet gloss
  * - damage (w): chalky stress whitening warning before a tear
  */
+/** The colour of TENSE on his skin (a multiplier, design value): a flush from pink to red. */
+const TENSE_SKIN = Object.freeze(["1.10", "0.38", "0.36"]);
+
 function createSkinMaterial(uniforms) {
   const style = PRESET_STYLES[1];
   const mat = new THREE.MeshPhysicalMaterial({
@@ -231,7 +235,7 @@ function createSkinMaterial(uniforms) {
     clearcoat: style.clearcoat,
     clearcoatRoughness: style.clearcoatRoughness,
   });
-  mat.customProgramCacheKey = () => "squishy_skin_vattr_strain_v5";
+  mat.customProgramCacheKey = () => "squishy_skin_vattr_strain_v6";
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uPresetId = uniforms.uPresetId;
@@ -239,6 +243,7 @@ function createSkinMaterial(uniforms) {
     shader.uniforms.uImpactPos = uniforms.uImpactPos;
     shader.uniforms.uImpactAge = uniforms.uImpactAge;
     shader.uniforms.uImpactStrength = uniforms.uImpactStrength;
+    shader.uniforms.uTense = uniforms.uTense;
     shader.uniforms.uWrinkleEnabled = uniforms.uWrinkleEnabled;
     shader.uniforms.uWaveC = uniforms.uWaveC;
     shader.uniforms.uWaveF = uniforms.uWaveF;
@@ -293,6 +298,7 @@ uniform float uWrinkleEnabled;
 uniform vec3 uImpactPos;
 uniform float uImpactAge;
 uniform float uImpactStrength;
+uniform float uTense;
 float squishyGyroid(vec3 p) {
   return sin(p.x) * cos(p.y) + sin(p.y) * cos(p.z) + sin(p.z) * cos(p.x);
 }`
@@ -391,6 +397,8 @@ float squishyGyroid(vec3 p) {
   float soften = clamp(vVAttr.y, 0.0, 1.0);
   float damage = clamp(vVAttr.w, 0.0, 1.0);
   float fScale = clamp(uFeelIntensity, 0.0, 1.5);
+  // TENSE (the Far Field): his skin flushes red. The state shows at each size and each turn of his body.
+  diffuseColor.rgb *= mix(vec3(1.0), vec3(${TENSE_SKIN.join(", ")}), clamp(uTense, 0.0, 1.0) * (1.0 - frost));
   if (fScale > 0.01) {
     float wetPreset = uPresetId < 0.5 ? 1.0 : (uPresetId < 1.5 ? 0.68 : (uPresetId < 2.5 ? 0.40 : 0.12));
     float wobble = clamp(vStrain.y, 0.0, 1.0);
@@ -448,7 +456,7 @@ function createPhongSkinMaterial(uniforms, phongUniforms) {
     clearcoat: style.clearcoat,
     clearcoatRoughness: style.clearcoatRoughness,
   });
-  mat.customProgramCacheKey = () => "squishy_phong_skin_v1";
+  mat.customProgramCacheKey = () => "squishy_phong_skin_v2";
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
     shader.uniforms.uPresetId = uniforms.uPresetId;
@@ -456,6 +464,7 @@ function createPhongSkinMaterial(uniforms, phongUniforms) {
     shader.uniforms.uImpactPos = uniforms.uImpactPos;
     shader.uniforms.uImpactAge = uniforms.uImpactAge;
     shader.uniforms.uImpactStrength = uniforms.uImpactStrength;
+    shader.uniforms.uTense = uniforms.uTense;
     shader.uniforms.uWrinkleEnabled = uniforms.uWrinkleEnabled;
     shader.uniforms.uWaveC = uniforms.uWaveC;
     shader.uniforms.uWaveF = uniforms.uWaveF;
@@ -526,6 +535,7 @@ uniform float uWrinkleEnabled;
 uniform vec3 uImpactPos;
 uniform float uImpactAge;
 uniform float uImpactStrength;
+uniform float uTense;
 float squishyGyroid(vec3 p) {
   return sin(p.x) * cos(p.y) + sin(p.y) * cos(p.z) + sin(p.z) * cos(p.x);
 }`
@@ -615,6 +625,8 @@ float squishyGyroid(vec3 p) {
   float soften = clamp(vVAttr.y, 0.0, 1.0);
   float damage = clamp(vVAttr.w, 0.0, 1.0);
   float fScale = clamp(uFeelIntensity, 0.0, 1.5);
+  // TENSE (the Far Field): his skin flushes red. The state shows at each size and each turn of his body.
+  diffuseColor.rgb *= mix(vec3(1.0), vec3(${TENSE_SKIN.join(", ")}), clamp(uTense, 0.0, 1.0) * (1.0 - frost));
   if (fScale > 0.01) {
     float wetPreset = uPresetId < 0.5 ? 1.0 : (uPresetId < 1.5 ? 0.68 : (uPresetId < 2.5 ? 0.40 : 0.12));
     float wobble = clamp(vStrain.y, 0.0, 1.0);
@@ -913,6 +925,7 @@ export class StudioScene {
       uImpactDur: { value: 0.48 },
       uImpactStrength: { value: 0.0 },
       uImpactColor: { value: new THREE.Color(0xff7f5c) },
+      uTense: { value: 0.0 }, // the Far Field's TENSE on his skin (0..1), eased from ``bodyTense``
       uWaveC: { value: waveCInit },
       uWaveF: { value: waveFInit },
       uWaveSpeed: { value: new THREE.Vector2(13.1, 5.345) },
@@ -2078,6 +2091,9 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
     if (!this.surfaceBuffers || !this.skinGeo || !this.interiorGeo) return;
     const dt = frame.dtSec ?? 1 / 60;
     this.shaderUniforms.uTime.value += dt;
+    const uT = this.shaderUniforms.uTense;
+    uT.value += ((this.bodyTense || 0) - uT.value) * (1 - Math.exp(-dt / TENSE_FACE.tauS));
+    if (uT.value < 0.002 && !this.bodyTense) uT.value = 0;
 
     // 1. Rebuild index buffers, restPos attribute, rest skin areas, and parked-head tracking on topology change
     if (state.topoDirty) {
@@ -2189,6 +2205,8 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
       );
     }
 
+    // The Far Field in flight (``noMeshHold``, set by the Range): no hold of his mesh. The solver's
+    // frame moves on at his speed, so a held mesh falls behind his gear and then jumps.
     const wantsHold =
       !replayActive &&
       this.hitStop.step(
@@ -2199,7 +2217,8 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
         frame.alpha ?? 1.0,
         incomingSpan,
         frame.frame ?? null
-      );
+      ) &&
+      !this.noMeshHold;
     const pose = this.poseHold.resolve(wantsHold, drawAnchors, drawNAnchors, frame.frame ?? -1);
     const holdMesh = pose.holdActive;
     drawAnchors = pose.anchors;
@@ -2685,9 +2704,11 @@ if (uFeelIntensity > 0.01 && uImpactStrength > 0.05 && uImpactAge < uImpactDur) 
         if (br && br.level > ant.level) rig.setAnticipation(br.level, br.nx, br.ny, 0);
         else rig.setAnticipation(ant.level, ant.nx, ant.ny, ant.nz);
         rig.applyMindOutput(this._pendingMindOut);
+        rig.setTense(this.bodyTense || 0); // the Far Field's TENSE on his face (0..1, render only)
       } else {
         rig.setAnticipation(0, 0, 1, 0);
         rig.applyMindOutput(null);
+        rig.setTense(0);
       }
 
       rig.update(dt, anchors, base, bSnap, discontinuity, rayOrigin, rayDir);

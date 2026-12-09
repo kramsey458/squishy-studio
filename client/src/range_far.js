@@ -8,6 +8,7 @@
  *   smoothly with his speed and his height. It never shakes and never rolls.
  * - ``StretchSpring`` and ``stretchMatrix``: the drawn stretch of his body at speed and at a catch,
  *   with a wobble that lasts after a landing.
+ * - ``heroSize`` and ``PuffSpring``: his drawn size in flight, and the puff of TENSE.
  * - ``fmtDistance``: the read-out's text, from metres to kilometres.
  */
 
@@ -15,7 +16,7 @@
 export const FAR_CAM = Object.freeze({
   perMps: 1 / 45, // the frame grows by its own size for each 45 m/s
   perM: 1 / 70, // and for each 70 m of height
-  kMax: 8, // the largest frame: 8 times the play view (his picture grows with it: HERO)
+  kMax: 8, // the largest frame: 8 times the play view (his picture keeps its size on the page: HERO)
   zoomOmega: 1.5, // 1/s: the zoom's spring (critically damped: no overshoot)
   placeOmega: 2.4, // 1/s: his place on the page
   leadFrac: 0.14, // he flies this share of the width behind the centre: more view ahead
@@ -163,6 +164,17 @@ export function makeFarLayout(far) {
     const wave = 0.72 + 0.28 * Math.cos((2 * Math.PI * (d - x0)) / num(hill.wave, 26));
     return num(hill.height, 7) * ramp * wave;
   }
+  /** The ground's height over the floor at ``d``: the top of a hill, and 0 on each other band. */
+  function groundUp(d) {
+    const n = lapOf(d);
+    if (n < 0) return 0;
+    const [start, len] = lapSpan(n);
+    const sh = (d - start) / len;
+    for (const band of bands) {
+      if (sh >= band.a && sh < band.b) return band.kind === "hills" ? hillHeight(d, start + band.a * len, start + band.b * len) : 0;
+    }
+    return 0;
+  }
   /** The gale's speed along the field at a height and a distance (m/s). */
   function galeAt(h, d = 1e9) {
     const ramp = Math.min(1, Math.max(0, (d - fromM) / Math.max(1, num(gale.ramp_m, 60))));
@@ -184,6 +196,7 @@ export function makeFarLayout(far) {
     landmarks,
     landmarksBetween,
     hillHeight,
+    groundUp,
     galeAt,
     galeFloor: num(gale.floor_m, 60),
     cloudDecks: (far.cloud_decks || []).map((v) => num(v)),
@@ -212,12 +225,16 @@ export function landmarkNear(layout, d) {
 
 /** The read-out's text: whole metres under 1 km, then kilometres with three figures. */
 export function fmtDistance(m) {
-  const v = Math.max(0, num(m));
-  if (v < 999.5) return `${Math.round(v)} m`;
-  const km = v / 1000;
-  if (km < 9.995) return `${km.toFixed(2)} km`;
-  if (km < 99.95) return `${km.toFixed(1)} km`;
-  return `${Math.round(km).toLocaleString("en-US")} km`;
+  // Whole metres first, and each step with whole numbers. So a distance and its rounded value
+  // give the same text (the read-out has the fraction, the run's card has whole metres), and no
+  // binary fraction decides a digit (6885 m is "6.89 km", not the "6.88" of (6.885).toFixed(2))
+  const v = Math.round(Math.max(0, num(m)));
+  if (v < 1000) return `${v} m`;
+  const c = Math.round(v / 10); // hundredths of a kilometre
+  if (c < 1000) return `${Math.floor(c / 100)}.${String(c % 100).padStart(2, "0")} km`;
+  const d = Math.round(v / 100); // tenths
+  if (d < 1000) return `${Math.floor(d / 10)}.${d % 10} km`;
+  return `${Math.round(v / 1000).toLocaleString("en-US")} km`;
 }
 
 /** One step of a critically damped spring. Returns [x, v]. */
@@ -339,18 +356,74 @@ export class StretchSpring {
 }
 
 /**
- * His drawn size in a wide view (design values). The frame grows to 8 times the play view, and a
- * true-size Boop is then 10 px tall at 1920x1080: the stretch, his limbs and his face do not show.
- * So from ``fromK`` his picture grows with the frame, up to ``max`` times: he stays about 40 px or
- * more. Only his picture grows. The solver's body, each contact and each measure stay true.
- * ``pivotM``: the growth is about a point this far under his centre, or about the ground when he
- * is nearer to it, so a grown Boop stands on the ground and not in it.
+ * His drawn size in flight (design values). The distance comes from his soft body, so his body
+ * must show at each moment that counts: the stretch at a catch, a skim, a bounce. The frame grows
+ * to 8 times the play view, and a true-size Boop is then 10 px long on a page of 1920 px. So his
+ * picture keeps its size on the page: ``nearShare`` of the page's width (170 px of 1920) in each
+ * frame up to ``nearK`` times the play view, and a little less up to the widest frame (``farShare``,
+ * 125 px: height makes him a little smaller). At rest in the play view (k = 1) he has his true
+ * size, and the growth comes in up to ``fromK`` (a speed of 9 m/s). Only his picture grows. The solver's body, each
+ * contact and each measure stay true. The view does not move for it: no push-in, no shake.
+ * ``pivotM``: near the ground the growth is about a point this far under his centre, or about the
+ * ground when he is nearer to it, so a grown Boop stands on the ground and not in it. From
+ * ``liftFullM`` to ``liftTopM`` over the ground the point comes up to his centre, and on a rail
+ * it is his centre: his picture is then at his true place (on the rail's line, in a band).
+ * ``bodyM``: his length.
  */
-export const HERO = Object.freeze({ fromK: 1.6, max: 4, tauS: 0.25, pivotM: 0.6 });
+export const HERO = Object.freeze({ fromK: 1.2, nearShare: 170 / 1920, farShare: 125 / 1920, nearK: 4.5, tauS: 0.25, pivotM: 0.6, liftFullM: 2, liftTopM: 14, railTauS: 0.2, bodyM: 0.4 });
 
-/** The drawn size (1 or more) for a frame ``k`` times the play view. */
-export function heroSize(k) {
-  return Math.min(HERO.max, Math.max(1, num(k, 1) / HERO.fromK));
+/**
+ * How far under his centre the point of the growth is, for a height over the ground (m). His
+ * drawn height grows with his true height for each drawn size up to 14.
+ */
+export function heroLift(heightM) {
+  const h = Math.max(0, num(heightM));
+  const fade = Math.min(1, Math.max(0, (HERO.liftTopM - h) / (HERO.liftTopM - HERO.liftFullM)));
+  return Math.min(h, HERO.pivotM) * fade;
+}
+
+/**
+ * The drawn size (1 or more) for a frame ``k`` times a play view that is ``homeW`` m wide.
+ * It grows with ``k`` without a step, so his size on the page never falls while the frame grows.
+ */
+export function heroSize(k, homeW = 10) {
+  const kk = Math.max(1, num(k, 1));
+  const u = Math.min(1, Math.max(0, (kk - HERO.nearK) / Math.max(1e-6, FAR_CAM.kMax - HERO.nearK)));
+  const share = HERO.nearShare + (HERO.farShare - HERO.nearShare) * u;
+  const full = Math.max(1, (share * Math.max(1, num(homeW, 10)) * kk) / HERO.bodyM);
+  const t = Math.min(1, (kk - 1) / (HERO.fromK - 1));
+  return 1 + (full - 1) * t * t * (3 - 2 * t);
+}
+
+/**
+ * TENSE on his body (design values): he puffs up. His picture grows by ``gain`` on a spring that
+ * swings one time, so the press shows as a pop at any size of the view, with no text.
+ */
+export const PUFF = Object.freeze({ gain: 0.14, omega: 26, zeta: 0.42 });
+
+/** The puff's spring: it follows the server's TENSE value (0 to 1). ``step`` returns the size factor. */
+export class PuffSpring {
+  constructor() {
+    this.reset();
+  }
+
+  reset() {
+    this.x = 0;
+    this.v = 0;
+  }
+
+  step(tense, dt) {
+    const tgt = Math.min(1, Math.max(0, num(tense)));
+    let left = Math.max(0, Math.min(0.1, num(dt)));
+    while (left > 1e-9) {
+      const h = Math.min(left, 1 / 240);
+      this.v += (-PUFF.omega * PUFF.omega * (this.x - tgt) - 2 * PUFF.zeta * PUFF.omega * this.v) * h;
+      this.x += this.v * h;
+      left -= h;
+    }
+    this.x = Math.min(1.6, Math.max(-0.4, this.x));
+    return 1 + PUFF.gain * this.x;
+  }
 }
 
 /**

@@ -188,19 +188,22 @@ test("the spotlight's lit place ends at the ring, and is never smaller than Boop
 });
 
 test("a lost limb takes his drawn matrix at the tear and lies at its true place far from him", () => {
-  assert.equal(limbFollow(0), 1);
-  assert.ok(limbFollow(0.3) > 0.95); // at the tear: one picture with the stump
+  assert.equal(limbFollow(0), 1); // at the tear: one picture with the stump
+  assert.ok(limbFollow(0.05) > 0.95);
   assert.equal(limbFollow(LIMB_FOLLOW_M), 0.5);
-  assert.ok(limbFollow(30) < 0.003); // far from him: the world's own place and size
+  assert.ok(limbFollow(30) < 0.005); // far from him: the world's own place
   assert.equal(limbFollow(-1), 1);
   assert.equal(limbFollow(NaN), 1);
-  // The drawn distance grows with the true distance, also for a body drawn 8 times as long
-  for (const gain of [1, 1.75, 4.9, 8]) {
-    let last = -1;
-    for (let r = 0; r <= 40; r += 0.05) {
-      const drawn = r * (1 + (gain - 1) * limbFollow(r));
-      assert.ok(drawn >= last, `gain ${gain} at ${r}`);
-      last = drawn;
+  // The drawn distance grows with the true distance, also for a picture of him 14 times his size.
+  // ``r0``: how far from his centre the limb was at the tear
+  for (const gain of [1, 1.75, 4.9, 8, 12.3, 14]) {
+    for (const r0 of [0, 0.12, 0.25]) {
+      let last = -1;
+      for (let r = r0; r <= 40; r += 0.02) {
+        const drawn = r * (1 + (gain - 1) * limbFollow(r - r0));
+        assert.ok(drawn >= last, `gain ${gain} from ${r0} at ${r}`);
+        last = drawn;
+      }
     }
   }
 });
