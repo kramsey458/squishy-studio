@@ -193,6 +193,7 @@ LIMP_HOLD_S = 0.5  # a knocked-out Boop stays dazed this long past each tick: li
 # or no new distance for STALL_WALL_S after a hit on the goal that did not break it
 STALL_S = 2.5
 STALL_GAIN_M = 0.5
+NEAR_GOAL_M = 0.7  # how far before a goal's far side his centre is when he comes to it (the card: too high)
 STALL_SPEED_MPS = 3.0
 STALL_WALL_S = 1.0
 BOUNCE_MIN_AIR_S = 0.15
@@ -353,6 +354,7 @@ class RunState:
     end: str = ""
     final_x: float = 0.0
     cross_y: dict = field(default_factory=dict)  # goal key -> his height when he passed its far side (the card: over or under)
+    near_y: dict = field(default_factory=dict)  # goal key -> his height when he came to it (NEAR_GOAL_M; the card: too high)
     prog_m: float = 0.0  # the distance at the last progress (stall rule)
     stall_s: float = 0.0
     pull: float = 0.0
@@ -2034,6 +2036,8 @@ class RangeWorld:
         nxt = self.goal_next()
         if nxt is not None and nxt.key not in run.cross_y and float(com[0]) > nxt.x1:
             run.cross_y[nxt.key] = float(com[1])
+        if nxt is not None and nxt.key not in run.near_y and float(com[0]) > nxt.x1 - NEAR_GOAL_M:
+            run.near_y[nxt.key] = float(com[1])
         run.max_height_m = max(run.max_height_m, float(com[1]) + far_y - float(self.room_min[1]))
         run.top_speed_mps = max(run.top_speed_mps, speed)
         if not touching:
@@ -2269,7 +2273,13 @@ class RangeWorld:
 
     def _passed(self, run: RunState, why: str, piece: str) -> str:
         """How he went past a goal that he did not hit: "over" or "under" it (the card's line).
-        "": he did not pass it. ``why`` keeps "over" for both (the scripted players read it)."""
+        "": he did not pass it. ``why`` keeps "over" for both (the scripted players read it).
+        "high": he came to the goal over its top, did not hit it and did not pass it (stage 1: he
+        hit the wall over the door). ``why`` stays "short"."""
+        near = getattr(run, "near_y", {})
+        if why == "short" and piece in near:
+            goal = next((g for g in self.pieces.goals() if g.key == piece), None)
+            return "high" if goal is not None and near[piece] > goal.y1 else ""
         if why != "over" or piece not in run.cross_y:
             return ""
         goal = next((g for g in self.pieces.goals() if g.key == piece), None)

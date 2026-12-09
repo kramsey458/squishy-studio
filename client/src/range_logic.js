@@ -2274,6 +2274,8 @@ export function causeLine(run, kit = null, worn = null, isCourse = false, freeKi
     if (run.passed === "under") return `Under: Boop flew under ${name}.`;
     return run.passed === "over" ? `Over: Boop flew over ${name}.` : `Missed: Boop flew past ${name}.`;
   }
+  // He came to the goal over its top and bounced back (stage 1: the wall over the door)
+  if (why === "short" && run.passed === "high") return `Too high: Boop hit above ${name}.`;
   if (why === "short" || !next || !(next.hits > 0)) return `Short: Boop did not reach ${name}.`;
   const pct = Math.round(100 * clamp(Number(next.force_n) / Math.max(1, Number(next.need_n)), 0, 0.99));
   return `Too soft: ${name} took ${pct}% of the force ${GOAL_PLURAL.has(key) ? "they need" : "it needs"}.`;

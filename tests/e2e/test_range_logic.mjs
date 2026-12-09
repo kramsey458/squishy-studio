@@ -810,6 +810,11 @@ test("the card's one line: a failed goal names its cause, a hurt Boop only what 
   assert.equal(past("under"), "Under: Boop flew under the glass.");
   assert.equal(past("over"), "Over: Boop flew over the glass.");
   assert.equal(past(""), "Missed: Boop flew past the glass.");
+  // He came to the door over its top and bounced back off the wall over it: not "Short" (the
+  // play-through of 2026-12-09: a harder pull said "did not reach the door")
+  const high = (passed) => causeLine({ result: "weak", why: "short", passed, piece: "door", goals: [{ key: "door", hits: 0 }] });
+  assert.equal(high("high"), "Too high: Boop hit above the door.");
+  assert.equal(high(""), "Short: Boop did not reach the door.");
 });
 
 test("a launcher that his body cannot use yet: the buy line names the gear to wear first", () => {
