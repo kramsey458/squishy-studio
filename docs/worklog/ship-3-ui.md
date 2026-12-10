@@ -76,3 +76,24 @@ changes: three or more new medals fold into one row of their pictures with their
 (`range_goals.js cardMedalsModel`, `MEDALS_FOLD`). And the card is never taller than the page under
 the band: a long card scrolls inside, and its actions stay at its foot (`ui_css.js .rg-card
 .rg-actions`, sticky).
+
+## 5. The High Pad knock-out with no card after 1.5 s
+
+Found by reading the code. The 20 tries on the page were not run: the PC stopped all runs on
+2026-12-10 (the owner's PC restarted). They are to run on the Mac lab or when the PC is free.
+
+No path leaves a knock-out with no card. At the break the hurt look hides the card (`rg-wait`,
+`range_look/hurt.js _card(true)`), and each frame `cardMayShow` lifts it:
+
+- at 1.8 s after the break at the soonest, once the page sees him at rest (under 0.35 m/s) for 0.6 s;
+- at 4.5 s after the break when he is slower than 2.5 m/s (a twitch or a jiggling pad can keep the
+  rest count at 0);
+- at 14 s after the break in all cases (a limp body that still flies on a long course).
+
+A new run, a new stage and the seat clear the wait (`clear()` calls `_card(false)`). The look's update
+runs each frame while the Range shows. Only a hidden tab (no animation frames) holds the card back.
+
+On a course the server tallies a knock-out when he rests, so the card comes 0 to about 3 s after the
+tally. The ship-3 picture was taken 1.5 s after the tally. That is inside the wait, so it fits the
+designed behaviour. Not changed: the card's wait is tested (`tests/e2e/test_range_look_hurt.mjs`), and
+a shorter wait would put the card over a body that still moves.
