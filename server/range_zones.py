@@ -156,6 +156,8 @@ PIECES: dict[str, dict[str, Any]] = {
     },
 }
 ROD_PIECE_TOP_M = 14.0
+# A piece of his own in the run's lists: this plus its id (its act sends its sparks: server/machine.py)
+PIECE_FID = 100000
 CLOUD_PIECE_THICK_M = 3.0
 
 
@@ -451,6 +453,7 @@ class ZoneRun:
         self.h = 0.0
         self.event: dict[str, Any] | None = None  # the last act, for the page (fid, kind, place)
         self.n_event = 0
+        self.went: list[int] = []  # his own pieces that acted (their ids): their sparks go (range_world)
         self.magnet: dict[str, Any] | None = None  # the magnet that pulls him now
         self.cloud: dict[str, Any] | None = None  # the cloud that holds him now
         self.boxes: list[dict[str, Any]] = list(LAYOUT["boxes"])
@@ -484,6 +487,7 @@ class ZoneRun:
         self.changed = True
         self.t = 0.0
         self.pad_t = {}
+        self.went = []
         self.hit_key = ""
         self.hit_t = -9.0
         self._take_pieces(machine)
@@ -497,7 +501,7 @@ class ZoneRun:
             if p.key not in PIECES:
                 continue
             mk = dict(PIECES[p.key]["mk"][max(0, min(2, int(machine.strength(p.key))))])
-            fid = 100000 + int(p.pid)
+            fid = PIECE_FID + int(p.pid)
             if p.key == "z_line":
                 lines.append({"id": fid, "zone": "", "xa": p.x - 2.5, "xb": p.x + 2.5, "h": p.h, "dv": mk["dv"], "deg": p.a})
             elif p.key == "z_pad":
@@ -526,7 +530,18 @@ class ZoneRun:
         """SCENE.range.machine.world: the places that he has, those of this run, what acted."""
         return {"seen": list(self.seen), "fresh": list(self.fresh), "spent": sorted(self.spent), "event": self.event, "n": self.n_event}
 
+    def _went(self, fid: int) -> None:
+        """A thing acted on him: when it is a piece of his own, its sparks go down its wires."""
+        if fid >= PIECE_FID and fid - PIECE_FID not in self.went:
+            self.went.append(fid - PIECE_FID)
+
+    def take_went(self) -> list[int]:
+        """His own pieces that acted since the last call (server/range_world.py sends their sparks)."""
+        out, self.went = self.went, []
+        return out
+
     def _note(self, kind: str, fid: int, x: float, h: float) -> None:
+        self._went(fid)
         self.spent.add(fid)
         self.n_event += 1
         self.event = {"kind": kind, "id": fid, "x": round(x, 2), "h": round(h, 2), "n": self.n_event}
@@ -609,6 +624,7 @@ class ZoneRun:
         for c in self.clouds:
             if c["x0"] <= d <= c["x1"] and c["top"] - c["thick"] <= h <= c["top"] + 0.8:
                 self.cloud = c
+                self._went(int(c["id"]))
                 break
         return self._flush()
 
@@ -744,6 +760,7 @@ class ZoneRun:
                 if w is None:
                     w = np.zeros_like(pts, dtype=np.float64)
                 w[:, 1] += float(c["w0"]) * prof
+                self._went(int(c["id"]))  # (a vent of his own sends its sparks)
         z = zone_of(d0)
         if z is not None and z["id"] == "storm":
             ramp = min(1.0, (d0 - z["x0"]) / STORM_EDGE_M, (z["x1"] - d0) / STORM_EDGE_M)
@@ -842,6 +859,7 @@ def zone_contacts(
                 if side == "top" and b["surf"] == "pad" and float(np.max(rel_v)) > 1.0 and zr.t - zr.pad_t.get(b["id"], -9.0) > 0.4:
                     # A pad also pushes him on (the whole body, once a landing)
                     zr.pad_t[b["id"]] = zr.t
+                    zr._went(int(b["id"]))  # (a lily pad of his own sends its sparks)
                     vel[:, 0] += np.float32(float(b.get("kick", PAD_KICK_MPS)))
             if side == "top":
                 support = True

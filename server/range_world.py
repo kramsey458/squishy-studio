@@ -1745,6 +1745,8 @@ class RangeWorld:
                     dt_tick, self.phase == "flight" and self._piston is None,
                 ):
                     self.scene_dirty = True  # a first reach of a place, or a thing there acted (server/range_zones.py)
+                for pid in self.zones.take_went():
+                    self.machine_run._send(pid)  # a place's piece of his own acted: its sparks go down its wires
                 mr = self.machine_run
                 live = mr.act is not None or bool(mr.carry) or mr.time_s - mr.hit_t < 0.3
                 self.hurt_log.machine_key = (mr.hit_piece if live else "") or self.zones.hurt_key()  # (or a place's thing)
