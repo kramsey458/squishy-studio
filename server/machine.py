@@ -1027,6 +1027,14 @@ class MachineRun:
         self.decks: list[Placed] = []  # the platforms (the solver meets them: server/range_world.py)
         # His air (Body 2's target volume and its rate) that the pump or the press sets now, or None
         self.air_override: tuple[float, float] | None = None
+        # His powers on his track (server/track_picks.py sets them at each launch): a factor on the
+        # numbers of each piece, a factor on all, the Pinball's share for each act before, and the
+        # Echo (the throws that come again at his next landings)
+        self.boost: dict[str, float] = {}
+        self.boost_all = 1.0
+        self.pinball = 0.0
+        self.echo = 0
+        self.echo_q: list[tuple[float, float]] = []
 
     # -- the run -------------------------------------------------------
 
@@ -1052,6 +1060,7 @@ class MachineRun:
         self.land_d = None
         self.land_h = 0.0
         self.sig = machine.sig()
+        self.boost, self.boost_all, self.pinball, self.echo, self.echo_q = {}, 1.0, 0.0, 0, []
 
     def set_pieces(self, machine: Machine) -> None:
         """The machine changed between runs (the fans blow before a launch too)."""
@@ -1104,6 +1113,17 @@ class MachineRun:
             if abs(d - p.x) <= DECK_HALF_M and p.h <= h + 0.3 and p.h > top:
                 top = p.h
         return top
+
+    def mk_now(self, key: str, before: int = 0) -> dict[str, float]:
+        """The numbers of a piece in this run: its Mk, times his powers' factors (server/track_picks.py
+        BOOST_FIELDS: which numbers grow). ``before``: the acts before it in this flight (Pinball)."""
+        mk = mk_of(key, self.mk.get(key, 0))
+        k = self.boost_all * self.boost.get(key, 1.0) * (1.0 + self.pinball * before)
+        if k == 1.0:
+            return mk
+        from .track_picks import boost_mk
+
+        return boost_mk(key, mk, k)
 
     @property
     def busy(self) -> bool:
@@ -1161,7 +1181,7 @@ class MachineRun:
         if best is None:
             return
         p = best[1]
-        act = Act(piece=p, mk=mk_of(p.key, self.mk.get(p.key, 0)), v_in=(vx, vy))
+        act = Act(piece=p, mk=self.mk_now(p.key, self.acted), v_in=(vx, vy))
         if p.key == "whirler":
             act.data["ang"] = math.atan2(h - p.h, d - p.x)
             act.data["turned"] = 0.0
@@ -1212,7 +1232,7 @@ class MachineRun:
         for p in self.pieces:
             if p.key != "fan":
                 continue
-            mk = mk_of("fan", self.mk.get("fan", 0))
+            mk = self.mk_now("fan")
             rad = float(mk["radius"])
             if abs(x0 - p.x) > rad + 3.0:
                 continue
@@ -1259,11 +1279,15 @@ class MachineRun:
         done = getattr(self, "_act_" + a.piece.key)(a, vel, pos, w_com, c, vc, g, dt, d, h)
         if done:
             self.act = None
+            if self.echo > 0:
+                # Echo (server/track_picks.py): the throw of this piece comes again at his next landing
+                v = (w_com @ vel).astype(np.float64)
+                self.echo_q.extend([(float(v[0]), float(v[1]))] * self.echo)
 
     def _fan_lift(self, vel: np.ndarray, pos: np.ndarray, w_com: np.ndarray, c: np.ndarray, vc: np.ndarray,
                   dt: float, d: float, h: float) -> None:
         """A fan's column lifts him: up to its ``up`` speed, weaker near its top. The air is for the look."""
-        mk = mk_of("fan", self.mk.get("fan", 0))
+        mk = self.mk_now("fan")
         rad, hgt = float(mk["radius"]), float(mk["height"])
         for p in self.pieces:
             hl = h - p.h  # over the fan (a fan on a deck blows from the deck)

@@ -14,8 +14,9 @@ def test_the_table_has_twenty_powers_or_more_and_each_has_a_picture():
     for p in pw.POWERS:
         assert p["look"], p["id"]
         assert 1 <= len(p["words"].split()) <= 5, p["words"]
-    # Each power is in the start pool or in the unlock order, one time
-    ids = [p["id"] for p in pw.POWERS]
+    # Each power of a run is in the start pool or in the unlock order, one time (the powers of his
+    # track act on his machine: server/track_picks.py)
+    ids = [p["id"] for p in pw.POWERS if not p.get("track")]
     assert sorted(ids) == sorted([*pw.START_POOL, *pw.UNLOCK_ORDER])
 
 

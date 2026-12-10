@@ -418,6 +418,11 @@ const LOOKS = {
   },
 };
 
+/** More marks (client/src/track_picks.js): {look: def}, as in LOOKS. ``kit``: the mesh helpers. */
+export function addLooks(fn) {
+  Object.assign(LOOKS, fn({ THREE, std, shiny, sph, cyl, cone }));
+}
+
 /** The paint of the looks on his skin ({frost, glue}: 0..1). */
 export function paintOf(looks) {
   const out = { frost: 0, glue: 0 };

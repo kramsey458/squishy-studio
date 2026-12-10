@@ -71,6 +71,15 @@ class Fx:
     brace_k: float = 1.0  # the brace's smash, a factor on its extra (BRACE_SMASH 2 -> 1 + (2-1) k)
     lung_k: float = 1.0  # the balloon's lung lasts this many times longer
     tries: int = 0  # more tries at each challenge
+    # The powers of his track (server/track_picks.py): they act on his machine and his breakables
+    rush: float = 0.0  # each block that he smashes pushes him on by this (m/s)
+    echo: int = 0  # each piece's throw comes again at his next landings (this many)
+    overdrive: float = 1.0  # his pieces act this many times harder
+    pinball: float = 0.0  # each piece acts this share harder for each piece before it in a flight
+    homing: float = 0.0  # the pull to the next piece of his machine ahead (m/s^2)
+    blast_k: float = 1.0  # his blast barrels throw him this many times harder
+    quake: float = 0.0  # a hard landing breaks the blocks round him (a factor on its reach)
+    kaboom: float = 0.0  # his first smash in a flight blows up: it throws him on at this speed (m/s)
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -82,6 +91,8 @@ class Fx:
             "tries": int(self.tries),
             "glide": int(self.glide),
             "lend": sorted(self.lend),
+            "overdrive": round(self.overdrive, 3),
+            "blast_k": round(self.blast_k, 3),
         }
 
 
@@ -205,6 +216,40 @@ POWERS: tuple[dict[str, Any], ...] = (
         "id": "spare", "name": "Spare Boop", "words": "One more try each", "adj": "Lucky",
         "fx": {"tries": 1}, "tags": ["tough"], "look": "halo",
     },
+    # The powers of his track (server/track_picks.py): they act on his machine and what he smashes.
+    # A run's stages have no machine, so these are not in a run's pool.
+    {
+        "id": "rush", "name": "Smash Rush", "words": "Each smash speeds him", "adj": "Rushing",
+        "fx": {"rush": 1.5}, "tags": ["far", "break"], "look": "rush", "track": True,
+    },
+    {
+        "id": "echo", "name": "Echo", "words": "Pieces throw him twice", "adj": "Echo",
+        "fx": {"echo": 1}, "tags": ["far"], "look": "echo", "track": True,
+    },
+    {
+        "id": "overdrive", "name": "Overdrive", "words": "His pieces hit harder", "adj": "Overdrive",
+        "fx": {"overdrive": 1.3, "limit": _all(0.9)}, "tags": ["far", "-tough"], "look": "bolt", "track": True,
+    },
+    {
+        "id": "pinball", "name": "Pinball", "words": "Each piece beats the last", "adj": "Pinball",
+        "fx": {"pinball": 0.25}, "tags": ["far", "reach"], "look": "pinball", "track": True,
+    },
+    {
+        "id": "homing", "name": "Homing", "words": "Pulled to his pieces", "adj": "Homing",
+        "fx": {"homing": 30.0}, "tags": ["reach"], "look": "target", "track": True,
+    },
+    {
+        "id": "bigboom", "name": "Big Boom", "words": "Barrels throw him farther", "adj": "Booming",
+        "fx": {"blast_k": 1.8}, "tags": ["far", "break"], "look": "boom", "track": True,
+    },
+    {
+        "id": "quake", "name": "Quake", "words": "Landings smash things", "adj": "Quaking",
+        "fx": {"quake": 1.0, "limit": {"leg_l": 1.3, "leg_r": 1.3}}, "tags": ["break"], "look": "quake", "track": True,
+    },
+    {
+        "id": "kaboom", "name": "Kaboom", "words": "His first smash explodes", "adj": "Explosive",
+        "fx": {"kaboom": 14.0}, "tags": ["break", "far"], "look": "bomb", "track": True,
+    },
 )
 POWER = {p["id"]: p for p in POWERS}
 
@@ -230,6 +275,14 @@ COMBOS: tuple[dict[str, Any], ...] = (
     {"a": "helium", "b": "lead", "name": "Blimp", "words": "Heavy and floating", "fx": {}},
     {"a": "ironhead", "b": "ram", "name": "Drill", "words": "Head first through all", "fx": {}},
     {"a": "sticky", "b": "rocket", "name": "Grapple", "words": "Push, then grab", "fx": {}},
+    # The pairs of his track's powers (server/track_picks.py)
+    {"a": "echo", "b": "pinball", "name": "Pinball Wizard", "words": "Each echo grows", "fx": {"pinball": 0.15, "echo": 1}},
+    {"a": "rush", "b": "snowball", "name": "Avalanche", "words": "Bigger, faster each smash", "fx": {"rush": 1.0}},
+    {"a": "homing", "b": "rocket", "name": "Heat Seeker", "words": "Locks onto his pieces", "fx": {"homing": 20.0}},
+    {"a": "quake", "b": "anvil", "name": "Meteor", "words": "Lands like a bomb", "fx": {"quake": 1.0}},
+    {"a": "kaboom", "b": "bigboom", "name": "Fireworks", "words": "Blasts on blasts", "fx": {"blast_k": 1.3, "kaboom": 6.0}},
+    {"a": "overdrive", "b": "daredevil", "name": "Redline", "words": "Everything flat out", "fx": {"overdrive": 1.15}},
+    {"a": "rush", "b": "lead", "name": "Freight Train", "words": "Heavy and never stops", "fx": {"rush": 0.8}},
 )
 
 # The ops on a material number (params): "set" a value, "mul" by a factor, "max"/"min" with a value
@@ -246,7 +299,7 @@ def _add(fx: Fx, d: dict[str, Any]) -> None:
     for k, v in d.items():
         if k == "air":
             fx.air += float(v)
-        elif k in ("mass", "launch"):
+        elif k in ("mass", "launch", "overdrive", "blast_k"):
             setattr(fx, k, getattr(fx, k) * float(v))
         elif k in ("limit", "tear"):
             tab = getattr(fx, k)
@@ -281,13 +334,13 @@ def _add(fx: Fx, d: dict[str, Any]) -> None:
             setattr(fx, k, getattr(fx, k) * float(v))
         elif k == "ball_bounce":
             fx.ball_bounce = max(fx.ball_bounce, float(v))
-        elif k == "tries":
-            fx.tries += int(v)
+        elif k in ("tries", "echo"):
+            setattr(fx, k, getattr(fx, k) + int(v))
         else:
             setattr(fx, k, getattr(fx, k) + float(v))
 
 
-def fx_of(ids: Iterable[str], breaks: int = 0) -> Fx:
+def fx_of(ids: Iterable[str], breaks: float = 0) -> Fx:
     """The sum of the powers ``ids`` (unknown ids are skipped). ``breaks``: the goals that he broke
     in this flight (the Snowball's growth)."""
     ids = [i for i in ids if i in POWER]

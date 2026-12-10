@@ -175,6 +175,12 @@ const ART = {
     `<ellipse cx="40" cy="6" rx="13" ry="4" fill="none" stroke="#f6b93b" stroke-width="3.5"/>`,
 };
 
+/** More pictures (client/src/track_picks.js): {look: (kit) => svg body}. ``kit``: the parts of a picture. */
+export function addArt(defs) {
+  const kit = { boop, ground, arrow, motion, LINE, INK };
+  for (const [k, fn] of Object.entries(defs)) ART[k] = () => fn(kit);
+}
+
 /** The picture of a power (its ``look``) as an SVG string. */
 export function powerArt(look, cls = "") {
   const draw = ART[look] || (() => ground + boop());
