@@ -3091,7 +3091,7 @@ class RangeWorld:
                 return False, "range", {}, False
             res = {"taken": tid}
         elif cmd == "toy_pack":
-            if not self.toybox.set_pack(stage, str(args.get("toy", "")), bool(args.get("on", False))):
+            if not self.toybox.set_pack(stage, str(args.get("toy", "")), bool(args.get("on", False)), rules):
                 return False, "range", {}, False
             res = {"pack": list(self.toybox.pack(stage))}
         else:

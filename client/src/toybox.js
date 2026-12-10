@@ -48,6 +48,8 @@ const CSS = `
 .tb-does{font-weight:600;font-size:11px;color:var(--rg-dim,#78685a)}
 .tb-tile.held .tb-does{color:var(--rg-mute,#cfbd9d)}
 .tb-left{position:absolute;top:5px;right:7px;font-weight:800;font-size:12px}
+.tb-cost{position:absolute;top:8px;left:7px;display:flex;gap:2px}
+.tb-cost i{width:7px;height:7px;border-radius:50%;background:var(--rg-gold,#f6b93b);box-shadow:inset 0 0 0 1.5px var(--rg-gold2,#c98613)}
 .tb-tray.drop{box-shadow:0 0 0 3px var(--rg-gold,#f6b93b),var(--rg-shadow,0 10px 30px rgba(0,0,0,.3))}
 `;
 
@@ -160,7 +162,11 @@ export class ToyBox {
       }
       const icon = el("span");
       icon.innerHTML = TOY_ICONS[t.key] || "";
-      b.append(icon, el("span", "tb-name", t.name), el("span", "tb-does", t.does), el("span", "tb-left", t.shop ? "Shop" : `×${t.left}`));
+      // The cost of the toy: one dot for each spot that it takes, as the dots of the tray's spots
+      const cost = el("span", "tb-cost");
+      for (let i = 0; i < t.spots; i++) cost.append(el("i"));
+      cost.title = t.spots === 1 ? "Takes 1 spot" : `Takes ${t.spots} spots`;
+      b.append(cost, icon, el("span", "tb-name", t.name), el("span", "tb-does", t.does), el("span", "tb-left", t.shop ? "Shop" : `×${t.left}`));
       b.addEventListener("click", (ev) => {
         ev.stopPropagation();
         if (t.shop) {

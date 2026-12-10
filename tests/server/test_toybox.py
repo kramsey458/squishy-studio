@@ -665,9 +665,41 @@ def test_the_range_buys_a_toy_and_the_build_can_use_it() -> None:
     box.set_owned(tbx.owned_counts({"fan": 1, "balloons": 1}))
     rules = {"slots": 5, "no_place": [], "x_min": 1.6, "x_max": 40.0}
     assert box.place("s1", "fan", 3.0, rules) and box.place("s1", "fan", 7.0, rules)
-    assert box.set_pack("s1", "balloons", True)
+    assert box.set_pack("s1", "balloons", True, rules)
     assert box.set_owned(tbx.owned_counts({})) is True
     assert [q.x for q in box.pieces("s1")] == [3.0] and box.pack("s1") == []
+
+
+def test_toys_cost_each_toy_takes_spots_of_the_build_and_a_toy_on_boop_too() -> None:
+    """The owner, 2026-12-09: "toys cost". The spots of a stage's build are the budget."""
+    assert set(tbx.TOY_SPOTS) == set(tbx.TOYS) and all(n >= 1 for n in tbx.TOY_SPOTS.values())
+    assert tbx.TOY_SPOTS["rocket"] == 2
+    assert all(tbx.hello_json()["toys"][k]["spots"] == n for k, n in tbx.TOY_SPOTS.items())
+    box = tbx.ToyBox()
+    box.set_owned({k: 3 for k in tbx.TOYS})
+    rules = {"slots": 2, "no_place": [], "x_min": 1.6, "x_max": 40.0}
+    # The rocket takes both spots of a build of two
+    assert box.set_pack("s1", "rocket", True, rules) and box.used("s1") == 2
+    assert box.place("s1", "fan", 5.0, rules) is None
+    assert not box.set_pack("s1", "balloons", True, rules)
+    assert box.set_pack("s1", "rocket", True, rules)  # (on again: no change, no new cost)
+    assert box.set_pack("s1", "rocket", False, rules) and box.used("s1") == 0
+    # One toy on the course and one on Boop fill the build. The rocket does not fit after a fan
+    assert box.place("s1", "fan", 5.0, rules) is not None
+    assert not box.set_pack("s1", "rocket", True, rules)
+    assert box.set_pack("s1", "balloons", True, rules) and box.used("s1") == 2
+    assert box.place("s1", "pad", 9.0, rules) is None
+    assert box.stage_json("s1", rules)["used"] == 2
+    # A stage that teaches one pose takes no toy: it shows that pose and nothing else
+    for key, row in rf.LONG_COURSES.items():
+        if row.get("needs") and row.get("free_kit"):
+            assert tbx.build_rules(key, row)["slots"] == 0, key
+    r = StageRig()
+    r.stage(0, {})
+    r.rw.toybox.set_owned({k: 3 for k in tbx.TOYS})
+    assert r.p.command({"cmd": "toy_pack", "toy": "rocket", "on": True})["ok"]
+    assert not r.p.command({"cmd": "toy_place", "toy": "fan", "x": 3.0})["ok"]  # stage 1: two spots
+    assert r.rw.scene()["toybox"]["used"] == 2
 
 
 def _stage_run_pay() -> dict[str, list[float]]:

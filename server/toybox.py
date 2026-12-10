@@ -15,10 +15,14 @@ A toy has:
 - ``half_x``: the half length (m) that the toy takes on the floor, for the placing rules;
 - the numbers of its physics on the Range (``range``) and in the room (``room``).
 
-The placing rules of a stage (``build_rules``): ``slots`` (how many toys the player may put on the
-course; the stage's data in ``STAGE_BUILD``) and ``no_place`` (rig x spans where no toy may stand:
-the launcher, each barrier, target or wall that stands on the floor, and the far end). A toy
-stands on the floor (rig y = 0) at the rig x that the player picks, in the middle of the lane.
+The placing rules of a stage (``build_rules``): ``slots`` (the spots of the stage's build; the
+stage's data in ``STAGE_BUILD``) and ``no_place`` (rig x spans where no toy may stand: the
+launcher, each barrier, target or wall that stands on the floor, and the far end). A toy stands on
+the floor (rig y = 0) at the rig x that the player picks, in the middle of the lane.
+
+The cost of a toy (the owner, 2026-12-09: "toys cost"): each toy takes spots of the stage's build
+(``TOY_SPOTS``), a toy on the course and a toy on Boop. The spots are few, so a build is a choice.
+A stage that teaches one pose has no spots (docs/worklog/boop-acts-3.md, part c).
 
 Units: metres, seconds, m/s. Rig coordinates: x from the launcher, y from the floor.
 """
@@ -189,6 +193,10 @@ TOYS: dict[str, dict[str, Any]] = {
     },
 }
 TOY_ORDER: tuple[str, ...] = tuple(TOYS)
+# The cost of each toy: the spots that it takes of a stage's build (2026-12-09: "toys cost"). A toy
+# on Boop takes spots too. The rocket is the strongest toy alone, so it takes two
+# (tests/server/range_open_search.json: each toy alone on each stage).
+TOY_SPOTS: dict[str, int] = {"fan": 1, "pad": 1, "mattress": 1, "spring": 1, "balloons": 1, "rocket": 2}
 COURSE_TOYS = frozenset(k for k, t in TOYS.items() if t["where"] == "course")
 
 
@@ -261,8 +269,9 @@ BODY_TOYS = frozenset(k for k, t in TOYS.items() if t["where"] == "body")
 # The placing rules of each stage
 # ---------------------------------------------------------------------------
 
-# How many toys the player may put on each stage's course. A stage that is not here takes
-# DEFAULT_SLOTS; 0 turns the build off (the endless Field rebuilds its course as he flies).
+# The spots of each stage's build: the toys on its course and on Boop take them (TOY_SPOTS). A
+# stage that is not here takes DEFAULT_SLOTS; 0 turns the build off (the endless Field rebuilds its
+# course as he flies; a stage that teaches one pose shows that pose and nothing else).
 DEFAULT_SLOTS = 2
 STAGE_BUILD: dict[str, dict[str, Any]] = {
     "s1": {"slots": 2},
@@ -273,6 +282,10 @@ STAGE_BUILD: dict[str, dict[str, Any]] = {
     "s6": {"slots": 3},
     "viaduct": {"slots": 3},
     "field": {"slots": 0},
+    "updraft": {"slots": 0},
+    "wallkick": {"slots": 0},
+    "gong": {"slots": 0},
+    "float": {"slots": 0},
 }
 LAUNCH_ZONE_M = (-3.0, 1.6)  # rig x round the launcher's x = 0 where no toy may stand
 FLOOR_REACH_M = 1.2  # a stage piece whose low end is under this height stands in a toy's way
@@ -510,6 +523,10 @@ class ToyBox:
         used = sum(1 for p in self.pieces(stage) if p.toy == toy) + sum(1 for k in self.pack(stage) if k == toy)
         return max(0, int(self.owned.get(toy, 0)) - used)
 
+    def used(self, stage: str) -> int:
+        """The spots that this stage's build takes now: its toys on the course and on Boop."""
+        return sum(TOY_SPOTS[p.toy] for p in self.pieces(stage)) + sum(TOY_SPOTS[k] for k in self.pack(stage))
+
     def signature(self, stage: str) -> tuple[Any, ...]:
         return tuple((p.toy, round(p.x, X_ROUND)) for p in sorted(self.pieces(stage), key=lambda p: p.tid))
 
@@ -518,7 +535,7 @@ class ToyBox:
             return None
         x = round(float(x), X_ROUND)
         build = self.builds.setdefault(stage, [])
-        if len(build) >= int(rules["slots"]) or self.left(stage, toy) <= 0:
+        if self.used(stage) + TOY_SPOTS[toy] > int(rules["slots"]) or self.left(stage, toy) <= 0:
             return None
         if not fits(toy, x, rules, [(p.toy, p.x) for p in build]):
             return None
@@ -544,12 +561,15 @@ class ToyBox:
         self.builds[stage] = [p for p in build if p.tid != tid]
         return len(self.builds[stage]) != n
 
-    def set_pack(self, stage: str, toy: str, on: bool) -> bool:
+    def set_pack(self, stage: str, toy: str, on: bool, rules: dict[str, Any]) -> bool:
+        """Strap a body toy on or off for this stage. It takes its spots of the stage's build."""
         if toy not in BODY_TOYS:
             return False
         pack = [k for k in self.pack(stage) if k != toy]
         if on:
             if int(self.owned.get(toy, 0)) <= 0:
+                return False
+            if toy not in self.pack(stage) and self.used(stage) + TOY_SPOTS[toy] > int(rules["slots"]):
                 return False
             pack.append(toy)
         self.packs[stage] = pack
@@ -559,6 +579,7 @@ class ToyBox:
         return {
             "stage": stage,
             "slots": int(rules["slots"]),
+            "used": self.used(stage),
             "no_place": [list(s) for s in rules["no_place"]],
             "x_min": rules["x_min"],
             "x_max": rules["x_max"],
@@ -713,6 +734,7 @@ def hello_json() -> dict[str, Any]:
                 "does": t["does"],
                 "where": t["where"],
                 "count": int(t["count"]),
+                "spots": int(TOY_SPOTS[k]),
                 "half_x": round(float(t["half_x"]), 4),
                 "range": dict(t.get("range", {})),
                 "room": dict(t.get("room", {})),
