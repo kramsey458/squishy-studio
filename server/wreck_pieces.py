@@ -40,6 +40,10 @@ MATERIALS: dict[str, dict[str, Any]] = {
     "barrel": {"areal": 7.0, "strength": 380.0, "value": 3.0, "fric": 0.6, "rest": 0.15, "style": "burst", "bits": 3},
     "stone": {"areal": 24.0, "strength": 0.0, "value": 6.0, "fric": 0.9, "rest": 0.02, "style": "none", "bits": 0},
     "steel": {"areal": 60.0, "strength": 0.0, "value": 0.0, "fric": 0.6, "rest": 0.05, "style": "none", "bits": 0},
+    # The world along his track (server/range_smash.py): red rock that crumbles (the canyon's arch),
+    # and water in a tank or behind a dam that bursts out at a hit
+    "rock": {"areal": 18.0, "strength": 650.0, "value": 2.0, "fric": 0.9, "rest": 0.02, "style": "crumble", "bits": 2},
+    "water": {"areal": 10.0, "strength": 140.0, "value": 0.5, "fric": 0.2, "rest": 0.0, "style": "burst", "bits": 3},
 }
 MAT_IDS: dict[str, int] = {k: i for i, k in enumerate(MATERIALS)}
 FELL_SHARE = 0.6  # a block that fell (moved or turned far) and did not break pays this share
@@ -63,14 +67,20 @@ class _Build:
         self.frames: list[dict[str, Any]] = []  # fixed parts that are not blocks (drawn only)
 
     def box(self, mat: str, cx: float, cy: float, w: float, h: float, ang: float = 0.0, fixed: bool = False, tough: float = 1.0,
-            back: bool = False) -> int:
+            back: bool = False, **world: Any) -> int:
         """A block with its centre at (cx, cy) from the piece's foot, w wide and h high. ``tough``:
         this block is that many times as strong as the piece's other blocks (a deck under a load).
-        ``back``: a fixed part that stands behind the lane (a crane's post): Boop passes it."""
-        self.blocks.append({
+        ``back``: a fixed part that stands behind the lane (a crane's post): Boop passes it.
+        ``world``: the marks of a block of the world along his track (server/range_smash.py): ``rel``
+        (fixed until the structure comes down), ``sup`` (the index of the support that it is part
+        of), ``deep`` (a house's shell: drawn as deep as the house), ``hide`` (not drawn) and
+        ``noboop`` (Boop passes it: the place's own box meets him there)."""
+        bl = {
             "mat": mat, "x": self.x0 + cx, "y": self.y0 + cy, "hx": 0.5 * w, "hy": 0.5 * h, "ang": float(ang),
             "tough": self.tough * float(tough), "fixed": bool(fixed), "back": bool(back),
-        })
+        }
+        bl.update(world)
+        self.blocks.append(bl)
         return len(self.blocks) - 1
 
     def rope(self, block: int, ax: float, ay: float, lx: float, ly: float) -> None:
@@ -341,7 +351,7 @@ def build_piece(piece: dict[str, Any]) -> dict[str, Any]:
     block), "len"}.
     """
     kind = str(piece.get("kind", ""))
-    spec = KINDS.get(kind)
+    spec = KINDS.get(kind) or WORLD_KINDS.get(kind)
     if spec is None:
         raise ValueError(f"wreck_pieces: no kind {kind!r}")
     size = _clamp_size(piece.get("size", 1.0))
@@ -350,6 +360,11 @@ def build_piece(piece: dict[str, Any]) -> dict[str, Any]:
     y = float(piece.get("y", 0.0))
     b = _Build(x, y, tough)
     width = float(spec["build"](b, size, piece))
+    skip = piece.get("skip_sup")
+    if skip:
+        # A set piece of the world whose lost supports stay lost (server/range_smash.py)
+        gone = {int(k) for k in skip}
+        b.blocks = [bl for bl in b.blocks if int(bl.get("sup", -1)) not in gone]
     top = max((bl["y"] + abs(bl["hy"]) for bl in b.blocks), default=y)
     return {
         "kind": kind,
@@ -360,6 +375,272 @@ def build_piece(piece: dict[str, Any]) -> dict[str, Any]:
         "blocks": b.blocks,
         "ropes": b.ropes,
     }
+
+
+# ---------------------------------------------------------------------------------------------
+# The world along his track (server/range_smash.py): the houses of Rooftown and one big set piece
+# in each place. They are larger than a yard's pieces. A house's shell and a set piece's load are
+# fixed (``rel``) until the structure comes down. The supports of a set piece (``sup``) break one
+# by one, and over several launches.
+# ---------------------------------------------------------------------------------------------
+
+
+def _h01(a: int, b: int) -> float:
+    x = (a * 374761393 + b * 668265263 + 1442695041) & 0xFFFFFFFF
+    x = ((x ^ (x >> 13)) * 1274126177) & 0xFFFFFFFF
+    return ((x ^ (x >> 16)) & 0xFFFFFF) / float(0x1000000)
+
+
+HOUSE_WALL_M = 0.45  # the thickness of a house's end walls
+HOUSE_FLOOR_M = 0.3
+
+
+def _ground(b: _Build, x0: float, x1: float) -> None:
+    """A fixed slab under a structure (the blocks land on it). Boop meets the ground of the Far
+    Field there, so he passes it, and it is not drawn."""
+    b.box("steel", 0.5 * (x0 + x1), -0.5, x1 - x0, 1.0, fixed=True, hide=True, noboop=True)
+
+
+def _furnish(b: _Build, xa: float, xb: float, y: float, room: float, seed: int) -> None:
+    """Two things on one floor of a house: what he bursts through inside."""
+    span = xb - xa
+    for j, f in enumerate((0.3, 0.68)):
+        cx = xa + f * span
+        kind = int(_h01(seed, j) * 5)
+        if kind == 0:  # a shelf with glass on it
+            b.box("brick", cx - 0.7, y + 0.4, 0.25, 0.8)
+            b.box("brick", cx + 0.7, y + 0.4, 0.25, 0.8)
+            b.box("wood", cx, y + 0.85, 1.7, 0.1)
+            for k in (-0.5, 0.0, 0.5):
+                b.box("glass", cx + k, y + 1.1, 0.32, 0.4)
+        elif kind == 1:  # crates
+            b.box("crate", cx - 0.38, y + 0.35, 0.7, 0.7)
+            b.box("crate", cx + 0.38, y + 0.35, 0.7, 0.7)
+            b.box("crate", cx, y + 1.05, 0.7, 0.7)
+        elif kind == 2:  # paint barrels
+            b.box("barrel", cx - 0.3, y + 0.4, 0.55, 0.8)
+            b.box("barrel", cx + 0.3, y + 0.4, 0.55, 0.8)
+            b.box("barrel", cx, y + 1.2, 0.55, 0.8)
+        elif kind == 3:  # a table with a vase, a crate under it
+            b.box("wood", cx - 0.75, y + 0.38, 0.12, 0.76)
+            b.box("wood", cx + 0.75, y + 0.38, 0.12, 0.76)
+            b.box("wood", cx, y + 0.81, 1.8, 0.1)
+            b.box("glass", cx + 0.3, y + 1.06, 0.26, 0.4)
+            b.box("crate", cx - 0.2, y + 0.25, 0.5, 0.5)
+        else:  # a tall wardrobe with a mirror
+            hh = min(1.9, room - 0.3)
+            b.box("crate", cx, y + 0.5 * hh, 0.9, hh)
+            b.box("glass", cx + 0.6, y + 0.6, 0.12, 1.2)
+
+
+def _town_house(b: _Build, size: float, p: dict[str, Any]) -> float:
+    """A house of Rooftown, ``w`` wide and ``h`` tall. Brick end walls with a big window in each
+    storey, wood floors, things on each floor, a chimney and one more thing on the roof. The end
+    walls and the floors are fixed (``rel``) until enough of the house is gone: then it comes down.
+    The roof that he lands on is the place's own springy box (server/range_zones.py): here it is a
+    hidden slab that holds the things on the roof."""
+    w = float(p.get("w", 10.0))
+    H = float(p.get("h", 8.0))
+    seed = int(p.get("seed", 0))
+    WT = HOUSE_WALL_M
+    n = max(2, int(round(H / 3.0)))
+    hs = H / n
+    _ground(b, -3.0, w + 3.0)
+    b.box("wood", 0.5 * w, H - 0.2, w, 0.4, fixed=True, rel=True, hide=True, noboop=True, deep=True)
+    for k in range(n):
+        y0 = k * hs
+        sill = 0.45 if k == 0 else 0.55
+        lint = 0.5
+        win = hs - sill - lint
+        for side, xw in ((0, 0.5 * WT), (1, w - 0.5 * WT)):
+            b.box("brick", xw, y0 + 0.5 * sill, WT, sill, fixed=True, rel=True, deep=True)
+            if k == 0 and side == 0 and _h01(seed, 9) < 0.5:
+                b.box("wood", xw, y0 + sill + 0.5 * win, 0.8 * WT, win, deep=True)  # a door
+            else:
+                b.box("glass", xw, y0 + sill + 0.5 * win, 0.9 * WT, win, deep=True)
+            b.box("brick", xw, y0 + hs - 0.5 * lint, WT, lint, fixed=True, rel=True, deep=True)
+        if k < n - 1:
+            half = 0.5 * (w - 2.0 * WT)
+            for j in range(2):
+                b.box("wood", WT + (j + 0.5) * half, y0 + hs - 0.5 * HOUSE_FLOOR_M, half, HOUSE_FLOOR_M, fixed=True, rel=True, deep=True)
+        _furnish(b, WT + 0.4, w - WT - 0.4, y0, hs - (HOUSE_FLOOR_M if k < n - 1 else 0.4), seed * 7 + k)
+    if p.get("bare_roof"):
+        return w  # (a water tower stands on this roof: server/range_smash.py)
+    # On the roof: a chimney, and a rain barrel, a skylight or an aerial
+    cx = 0.72 * w
+    for k in range(4):
+        b.box("brick", cx, H + 0.25 + 0.5 * k, 0.7, 0.5)
+    b.box("brick", cx, H + 2.15, 0.9, 0.3)
+    cx = 0.28 * w
+    r = int(_h01(seed, 5) * 3)
+    if r == 0:
+        b.box("barrel", cx, H + 0.45, 0.65, 0.9)
+        b.box("barrel", cx + 0.7, H + 0.45, 0.65, 0.9)
+    elif r == 1:
+        b.box("wood", cx - 0.7, H + 0.3, 0.12, 0.6)
+        b.box("wood", cx + 0.7, H + 0.3, 0.12, 0.6)
+        b.box("glass", cx, H + 0.75, 1.6, 0.3)
+    else:
+        b.box("wood", cx, H + 1.2, 0.14, 2.4)
+        b.box("wood", cx, H + 2.45, 1.4, 0.1)
+    return w
+
+
+def _water_tower(b: _Build, size: float, p: dict[str, Any]) -> float:
+    """A water tower on a roof: three wood legs (the supports) under a tank full of water (the
+    load). Two legs gone and it comes down: the tank bursts on the street."""
+    w = 7.4
+    leg = 5.4
+    _ground(b, -1.0, w + 1.0)
+    for k, x in enumerate((0.3, 0.5 * w, w - 0.3)):
+        for j in range(3):
+            b.box("wood", x, 0.9 + 1.8 * j, 0.45, 1.8, tough=2.2, sup=k)
+    y = leg
+    b.box("wood", 0.5 * w, y + 0.25, w, 0.5, fixed=True, rel=True)
+    y += 0.5
+    b.box("wood", 0.25, y + 2.25, 0.5, 4.5, fixed=True, rel=True)
+    b.box("wood", w - 0.25, y + 2.25, 0.5, 4.5, fixed=True, rel=True)
+    for r in range(2):
+        for c in range(3):
+            b.box("water", 0.5 + (c + 0.5) * (w - 1.0) / 3, y + 1.1 + 2.2 * r, (w - 1.0) / 3 - 0.02, 2.2 - 0.02, fixed=True, rel=True)
+    y += 4.5
+    for k, ww in enumerate((w + 0.6, 0.62 * w, 0.28 * w)):
+        b.box("wood", 0.5 * w, y + 0.2 + 0.4 * k, ww, 0.4, fixed=True, rel=True)
+    return w
+
+
+def _dam(b: _Build, size: float, p: dict[str, Any]) -> float:
+    """A dam at the end of the lake: a stone wall that stands on four wood piles (the supports),
+    with its gate and water on top. Skip in low and hit the piles: two gone and the wall comes
+    down. (A support carries little weight: a block's own load must stay well under its strength.)"""
+    w = 7.0
+    pile = 2.0
+    _ground(b, -6.0, w + 8.0)
+    for k, x in enumerate((0.45, 2.48, 4.52, 6.55)):
+        for j in range(2):
+            b.box("wood", x, 0.5 + 1.0 * j, 0.9, 1.0, tough=2.6, sup=k)
+    y = pile
+    b.box("wood", 0.5 * w, y + 0.2, w, 0.4, fixed=True, rel=True)
+    y += 0.4
+    for r in range(5):
+        for c in range(3):
+            b.box("stone", (c + 0.5) * w / 3, y + 0.75 + 1.5 * r, w / 3 - 0.02, 1.48, fixed=True, rel=True)
+    y += 7.5
+    b.box("steel", 0.5 * w, y + 0.3, w + 0.4, 0.6, fixed=True, rel=True)
+    y += 0.6
+    for c in range(3):
+        b.box("water", (c + 0.5) * w / 3, y + 0.8, w / 3 - 0.04, 1.6, fixed=True, rel=True)
+    return w
+
+
+def _rock_arch(b: _Build, size: float, p: dict[str, Any]) -> float:
+    """A rock arch over the canyon's floor: two legs of red rock and a span on them. Each leg
+    stands on two feet of crumbly rock (the supports, as high as a low flight): three feet gone
+    (server/range_smash.py) and the arch comes down."""
+    w = 60.0
+    H = 26.0
+    _ground(b, -14.0, w + 14.0)
+    rows = 8
+    rh = H / rows
+    for k, x in enumerate((1.5, 4.5, w - 4.5, w - 1.5)):
+        for j in range(rows):
+            if j < 2:
+                # (a gap between the two feet of a leg; a foot that crumbles still drags the other one)
+                fx = x + (-0.25 if k % 2 == 0 else 0.25)
+                b.box("rock", fx, (j + 0.5) * rh, 2.4, rh - 0.02, tough=1.6, sup=k)
+            else:
+                b.box("rock", x, (j + 0.5) * rh, 2.98, rh - 0.02, fixed=True, rel=True)
+    n = 6
+    seg = (w + 4.0) / n
+    for j in range(n):
+        b.box("rock", -2.0 + (j + 0.5) * seg, H + 1.5, seg - 0.04, 3.0, fixed=True, rel=True)
+    for j in range(3):
+        b.box("rock", 0.5 * w + (j - 1) * 9.0, H + 4.0, 8.9, 2.0, fixed=True, rel=True)
+    return w
+
+
+def _scrap_tower(b: _Build, size: float, p: dict[str, Any]) -> float:
+    """A tower of scrap: three stacks of old car bodies (the supports) under a steel deck, and on
+    it a tall stack of crates, barrels, beams and windscreens (the load)."""
+    w = 10.0
+    _ground(b, -12.0, w + 12.0)
+    for k, x in enumerate((1.6, 0.5 * w, w - 1.6)):
+        for j in range(3):
+            b.box("crate", x, 0.7 + 1.4 * j, 3.0, 1.38, tough=3.5, sup=k)
+    y = 4.2
+    b.box("steel", 0.5 * w, y + 0.3, w + 0.6, 0.6, fixed=True, rel=True)
+    y += 0.6
+    lay = ("crate", "barrel", "steel", "glass", "crate", "barrel", "crate", "steel", "barrel", "crate", "glass", "crate")
+    for k, mat in enumerate(lay):
+        ww = w * (0.95 - 0.045 * k)
+        if mat == "barrel":
+            nb = max(2, int(ww / 1.4))
+            for c in range(nb):
+                b.box("barrel", 0.5 * w - 0.5 * ww + (c + 0.5) * ww / nb, y + 0.9, ww / nb - 0.05, 1.8, fixed=True, rel=True)
+            y += 1.8
+        elif mat == "steel":
+            b.box("steel", 0.5 * w, y + 0.25, ww + 1.2, 0.5, fixed=True, rel=True)
+            y += 0.5
+        elif mat == "glass":
+            b.box("glass", 0.5 * w, y + 0.5, 0.8 * ww, 1.0, fixed=True, rel=True)
+            y += 1.0
+        else:
+            nc = max(1, int(ww / 3.0))
+            for c in range(nc):
+                b.box("crate", 0.5 * w - 0.5 * ww + (c + 0.5) * ww / nc, y + 1.0, ww / nc - 0.05, 2.0, fixed=True, rel=True)
+            y += 2.0
+    return w
+
+
+def _radio_mast(b: _Build, size: float, p: dict[str, Any]) -> float:
+    """A radio mast in the storm: three wood feet (the supports) under a tall steel mast with a
+    glass lamp at its top (the load)."""
+    w = 6.0
+    _ground(b, -40.0, w + 50.0)
+    for k, x in enumerate((0.4, 0.5 * w, w - 0.4)):
+        for j in range(4):
+            b.box("wood", x, 1.0 + 2.0 * j, 0.8, 2.0, tough=2.4, sup=k)
+    y = 8.0
+    b.box("steel", 0.5 * w, y + 0.3, w + 0.4, 0.6, fixed=True, rel=True)
+    y += 0.6
+    for j in range(8):
+        ww = 1.6 - 0.1 * j
+        b.box("steel", 0.5 * w, y + 2.5, ww, 5.0, fixed=True, rel=True)
+        y += 5.0
+    b.box("glass", 0.5 * w, y + 1.0, 2.2, 2.0, fixed=True, rel=True)
+    b.box("steel", 0.5 * w, y + 2.3, 0.3, 0.6, fixed=True, rel=True)
+    return w
+
+
+def _cloud_castle(b: _Build, size: float, p: dict[str, Any]) -> float:
+    """A glass castle on a cloud: three glass pillars (the supports) under a wood floor, glass
+    towers and a dome (the load)."""
+    w = 16.0
+    _ground(b, -2.0, w + 2.0)
+    for k, x in enumerate((1.0, 0.5 * w, w - 1.0)):
+        for j in range(3):
+            b.box("glass", x, 1.0 + 2.0 * j, 1.2, 2.0, tough=4.0, sup=k)
+    y = 6.0
+    b.box("wood", 0.5 * w, y + 0.3, w + 1.0, 0.6, fixed=True, rel=True)
+    y += 0.6
+    for x in (2.0, 0.5 * w, w - 2.0):
+        for j in range(3):
+            b.box("glass", x, y + 1.25 + 2.5 * j, 2.4, 2.5, fixed=True, rel=True)
+    b.box("wood", 0.5 * w, y + 7.8, w - 2.0, 0.6, fixed=True, rel=True)
+    for k, ww in enumerate((10.0, 6.5, 3.0)):
+        b.box("glass", 0.5 * w, y + 9.1 + 1.0 * k, ww, 1.0, fixed=True, rel=True)
+    return w
+
+
+WORLD_KINDS: dict[str, dict[str, Any]] = {
+    "town_house": {"build": _town_house, "name": "House", "about": "A house of Rooftown."},
+    "water_tower": {"build": _water_tower, "name": "Water tower", "about": "A tank of water on three legs."},
+    "dam": {"build": _dam, "name": "Dam", "about": "Stone held by wood beams, water behind it."},
+    "rock_arch": {"build": _rock_arch, "name": "Rock arch", "about": "A span of red rock on two legs."},
+    "scrap_tower": {"build": _scrap_tower, "name": "Scrap tower", "about": "A tall stack of scrap on old cars."},
+    "radio_mast": {"build": _radio_mast, "name": "Radio mast", "about": "A steel mast on wood feet."},
+    "cloud_castle": {"build": _cloud_castle, "name": "Cloud castle", "about": "Glass towers on glass pillars."},
+}
 
 
 def catalog() -> list[dict[str, Any]]:

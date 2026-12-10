@@ -68,6 +68,13 @@ _ROPE = np.dtype([("ax", "<f4"), ("ay", "<f4"), ("bx", "<f4"), ("by", "<f4")])
 _EV = np.dtype([("k", "u1"), ("mat", "u1"), ("link", "u1"), ("pad", "u1"), ("x", "<f4"), ("y", "<f4"), ("m", "<f4")])
 _HDR = np.dtype([("n", "<u2"), ("nr", "<u2"), ("ne", "<u2"), ("epoch", "<u2")])
 REC_FLAG_AWAKE, REC_FLAG_DEBRIS, REC_FLAG_FIXED, REC_FLAG_HIT, REC_FLAG_BACK = 1, 2, 4, 8, 16
+REC_FLAG_WORLD, REC_FLAG_DEEP = 32, 64  # a block of the world along his track; a house's shell (drawn deep)
+# The look of a block (Python only): of the world along his track, a house's shell, not drawn
+LOOK_WORLD, LOOK_DEEP, LOOK_HIDE = 1, 2, 4
+# A structure of the world that comes down: its fixed blocks fall, weaker than whole ones
+RELEASE_WEAKEN = 0.35
+# Fewer free places than this: the blocks of dropped structures and the dead fragments go
+COMPACT_FREE = 260
 
 MAT_NAMES = list(wp.MATERIALS)
 
@@ -112,6 +119,10 @@ class WreckWorld:
         self.debris = np.zeros(N_MAX, dtype=bool)
         self.hit = np.zeros(N_MAX, dtype=bool)  # Boop touched it in this run
         self.start = np.zeros((N_MAX, 4), dtype=np.float32)  # x, y, c, s at the build
+        self.look = np.zeros(N_MAX, dtype=np.uint8)  # LOOK_* (the world along his track)
+        self.sup = np.full(N_MAX, -1, dtype=np.int16)  # the support of a set piece that it is part of
+        self.rel = np.zeros(N_MAX, dtype=bool)  # fixed until its structure comes down
+        self.base_until = 0  # the blocks of the built pieces end here; the world's structures come after
         self.n = 0
         self.nr = 0
         self.epoch = 0
@@ -135,6 +146,7 @@ class WreckWorld:
         self._vm32: np.ndarray | None = None
         self._vm_src: Any = None
         self.static_until = 0
+        self.keep_on = False  # on with no piece: the world along his track puts its structures in it
 
     # ------------------------------------------------------------------
     # Build
@@ -150,6 +162,7 @@ class WreckWorld:
         self.bursts.clear()
         self.fl[:] = 0
         self.ncache[0] = 0
+        self.base_until = 0
         self.epoch = (self.epoch + 1) & 0xFFFF
 
     def build(self, pieces: list[dict[str, Any]], ox: float, oy: float, statics: list[dict[str, Any]] | None = None,
@@ -183,7 +196,7 @@ class WreckWorld:
         self._floor_y = oy
         self.core = wreck_core.core()
         self.live = self.core is not None
-        if not self.pieces and not self._slabs:
+        if not self.pieces and not self._slabs and not self.keep_on:
             return  # (his track's contraption parts alone also turn the world on: a weight falls in it)
         self.on = True
         self.t = 0.0
@@ -204,31 +217,189 @@ class WreckWorld:
                 self.fl[k] |= NOBOOP
         self.static_until = self.n
         for si, p in enumerate(self.pieces):
-            built = wp.build_piece(p)
-            first = self.n
-            value = 0.0
-            for bl in built["blocks"]:
-                mat = bl["mat"]
-                spec = wp.MATERIALS[mat]
-                v = 0.0 if bl.get("fixed") else float(spec["value"])
-                i = self._add(si, mat, ox + bl["x"], oy + bl["y"], bl["hx"], bl["hy"], bl["ang"], fixed=bool(bl.get("fixed")),
-                              value=v, tough=float(bl.get("tough", 1.0)))
-                if i >= 0 and bl.get("back"):
-                    self.fl[i] |= NOBOOP  # behind the lane: Boop passes it, the page draws it at the back
-                value += v
-            for rp in built["ropes"]:
-                if self.nr >= R_MAX:
-                    break
-                k = self.nr
-                self.rf[k] = (ox + rp["ax"], oy + rp["ay"], rp["lx"], rp["ly"], rp["len"], 0.0, 0.0, 0.0)
-                self.ru[k] = (first + rp["block"], 1)
-                self.nr += 1
-            self.structs.append({
-                "i": si, "kind": built["kind"], "name": built["name"], "x0": ox + built["x0"], "x1": ox + built["x1"],
-                "y1": oy + built["y1"], "first": first, "end": self.n, "value": round(value, 3),
-                "kick": float(p.get("kick", 0.0) or 0.0), "bursts": 0,
-            })
+            self._add_piece(si, p, ox, oy)
+        self.base_until = self.n
         self.events.clear()
+
+    def _add_piece(self, si: int, p: dict[str, Any], ox: float, oy: float) -> dict[str, Any]:
+        """The blocks and ropes of one piece, and its row in ``structs``."""
+        built = wp.build_piece(p)
+        first = self.n
+        value = 0.0
+        world = bool(p.get("world"))
+        for bl in built["blocks"]:
+            mat = bl["mat"]
+            spec = wp.MATERIALS[mat]
+            v = 0.0 if bl.get("fixed") else float(spec["value"])
+            i = self._add(si, mat, ox + bl["x"], oy + bl["y"], bl["hx"], bl["hy"], bl["ang"], fixed=bool(bl.get("fixed")),
+                          value=v, tough=float(bl.get("tough", 1.0)))
+            if i < 0:
+                continue
+            if bl.get("back") or bl.get("noboop"):
+                self.fl[i] |= NOBOOP  # behind the lane: Boop passes it, the page draws it at the back
+            if world:
+                self.look[i] = LOOK_WORLD | (LOOK_DEEP if bl.get("deep") else 0) | (LOOK_HIDE if bl.get("hide") else 0)
+                self.sup[i] = int(bl.get("sup", -1))
+                self.rel[i] = bool(bl.get("rel"))
+            value += v
+        for rp in built["ropes"]:
+            if self.nr >= R_MAX:
+                break
+            k = self.nr
+            self.rf[k] = (ox + rp["ax"], oy + rp["ay"], rp["lx"], rp["ly"], rp["len"], 0.0, 0.0, 0.0)
+            self.ru[k] = (first + rp["block"], 1)
+            self.nr += 1
+        row = {
+            "i": si, "kind": built["kind"], "name": built["name"], "x0": ox + built["x0"], "x1": ox + built["x1"],
+            "y1": oy + built["y1"], "first": first, "end": self.n, "value": round(value, 3),
+            "kick": float(p.get("kick", 0.0) or 0.0), "bursts": 0, "world": str(p.get("wid", "")) if world else "",
+            "dropped": False,
+        }
+        self.structs.append(row)
+        return row
+
+    # ------------------------------------------------------------------
+    # The world along his track (server/range_smash.py): structures that come and go with him
+    # ------------------------------------------------------------------
+
+    def add_piece(self, p: dict[str, Any]) -> int:
+        """One more structure now, in track coordinates (x from the launcher's place, y over the
+        floor): the world's house or set piece that he comes near. Returns its index, or -1 when
+        there is no room. Its blocks stand asleep, as the page drew them."""
+        if not self.on:
+            return -1
+        if N_MAX - self.n < COMPACT_FREE:
+            self.compact()
+        built = wp.build_piece(p)
+        if self.n + len(built["blocks"]) + 8 > N_MAX:
+            return -1
+        si = len(self.structs)
+        ox, oy = self._origin
+        self._add_piece(si, p, ox, oy)
+        return si
+
+    def struct_blocks(self, si: int, debris: bool = False) -> np.ndarray:
+        n = self.n
+        m = self.struct[:n] == si
+        if not debris:
+            m &= ~self.debris[:n]
+        return np.nonzero(m)[0]
+
+    def drop(self, si: int) -> None:
+        """A structure goes: he passed it and it stands whole (the page draws it again)."""
+        if not (0 <= si < len(self.structs)):
+            return
+        idx = self.struct_blocks(si, debris=True)
+        self.fl[idx] &= ~np.uint32(ALIVE)
+        self.value[idx] = 0.0
+        for k in range(self.nr):
+            if int(self.ru[k, 0]) in set(idx.tolist()):
+                self.ru[k, 1] = 0
+        self.structs[si]["dropped"] = True
+        self.structs[si]["value"] = 0.0
+
+    def drop_world(self) -> None:
+        """All the world's structures go (a new launch)."""
+        for si, s in enumerate(self.structs):
+            if s.get("world") and not s.get("dropped"):
+                self.drop(si)
+        if self.n > self.base_until:
+            self.compact()
+
+    def kill_hidden(self, si: int) -> None:
+        """The hidden fixed slab of a structure goes (a water tower's roof: its house came down)."""
+        idx = self.struct_blocks(si)
+        idx = idx[((self.look[idx] & LOOK_HIDE) != 0) & ((self.fl[idx] & STATIC) != 0)]
+        self.fl[idx] &= ~np.uint32(ALIVE)
+
+    def touched(self, si: int) -> bool:
+        """Something of the structure moved, broke or met Boop."""
+        idx = self.struct_blocks(si, debris=True)
+        if len(idx) == 0:
+            return False
+        return bool(np.any(self.hit[idx]) or np.any(self.state[idx] != STATE_WHOLE) or np.any(self.debris[idx]))
+
+    def wrecked_share(self, si: int) -> float:
+        """The share of the structure's breakable value that broke or fell (its fixed shell is not counted)."""
+        idx = self.struct_blocks(si)
+        idx = idx[(self.value[idx] > 0.0) & ~self.rel[idx]]
+        tot = float(self.value[idx].sum())
+        if tot <= 0.0:
+            return 0.0
+        w = np.where(self.state[idx] == STATE_BROKE, 1.0, np.where(self.state[idx] == STATE_FELL, wp.FELL_SHARE, 0.0))
+        return float((self.value[idx] * w).sum()) / tot
+
+    def supports_gone(self, si: int) -> set[int]:
+        """The supports of a set piece that broke or fell."""
+        idx = self.struct_blocks(si)
+        idx = idx[self.sup[idx] >= 0]
+        return {int(k) for k in self.sup[idx[self.state[idx] != STATE_WHOLE]].tolist()}
+
+    def release(self, si: int, push: Any = None, link: int = 1) -> int:
+        """The structure comes down: its fixed blocks (``rel``) fall, weaker than whole blocks, and
+        pay as any block. ``push(x, y)`` gives each one its first (vx, vy, w). Returns the count."""
+        n = self.n
+        idx = np.nonzero((self.struct[:n] == si) & self.rel[:n] & ((self.fl[:n] & ALIVE) != 0))[0]
+        st = self.st
+        for i in idx.tolist():
+            mat = MAT_NAMES[int(self.mat[i])]
+            spec = wp.MATERIALS[mat]
+            hx, hy = float(st[i, HX]), float(st[i, HY])
+            m = wp.block_mass(mat, hx, hy)
+            st[i, IM] = 1.0 / max(1e-3, m)
+            st[i, II] = 1.0 / max(1e-6, m * (4.0 * hx * hx + 4.0 * hy * hy) / 12.0)
+            st[i, SLP] = 0.0
+            self.fl[i] = (self.fl[i] & ~np.uint32(STATIC | NOBOOP)) | np.uint32(AWAKE)
+            self.look[i] &= np.uint8(~LOOK_HIDE & 0xFF)
+            self.value[i] = float(spec["value"])
+            self.strength[i] = float(spec["strength"]) * RELEASE_WEAKEN
+            self.link[i] = max(int(self.link[i]), int(link))
+            self.cause[i] = -1
+            self.rel[i] = False
+            self.start[i] = (st[i, X], st[i, Y], st[i, C], st[i, S])
+            if push is not None:
+                vx, vy, w = push(float(st[i, X]), float(st[i, Y]))
+                st[i, VX], st[i, VY], st[i, W] = vx, vy, w
+        self.ncache[0] = 0  # (the warm start held contacts of fixed blocks)
+        self.last_break_t = self.t
+        return len(idx)
+
+    def compact(self) -> None:
+        """Make room: the blocks of the dropped structures and the dead fragments go. The pieces of
+        his track (before ``base_until``) keep their places."""
+        n = self.n
+        b0 = self.base_until
+        if n <= b0:
+            return
+        alive = (self.fl[:n] & ALIVE) != 0
+        gone = self.debris[:n] & ~alive
+        for si, srow in enumerate(self.structs):
+            if srow.get("dropped"):
+                gone |= self.struct[:n] == si
+        keep = np.ones(n, dtype=bool)
+        keep[b0:] = ~gone[b0:]
+        if keep.all():
+            return
+        new_of = np.full(n, -1, dtype=np.int64)
+        m = int(keep.sum())
+        new_of[keep] = np.arange(m)
+        for arr in (self.st, self.fl, self.src, self.mat, self.struct, self.strength, self.value, self.link, self.cause,
+                    self.state, self.debris, self.hit, self.start, self.look, self.sup, self.rel):
+            arr[:m] = arr[:n][keep]
+        src = self.src[:m].astype(np.int64)
+        special = (src == SRC_NONE) | (src == SRC_BOOP)
+        mapped = np.where((~special) & (src < n), new_of[np.clip(src, 0, n - 1)], -1)
+        self.src[:m] = np.where(special, src, np.where(mapped >= 0, mapped, SRC_NONE)).astype(np.uint32)
+        for k in range(self.nr):
+            ni = int(new_of[int(self.ru[k, 0])]) if int(self.ru[k, 0]) < n else -1
+            if ni < 0:
+                self.ru[k] = (0, 0)
+            else:
+                self.ru[k, 0] = ni
+        self.fl[m:n] = 0
+        self.n = m
+        self.ncache[0] = 0
+        self.epoch = (self.epoch + 1) & 0xFFFF
 
     def _add(self, si: int, mat: str, x: float, y: float, hx: float, hy: float, ang: float, fixed: bool = False,
              value: float = 0.0, tough: float = 1.0, debris: bool = False) -> int:
@@ -267,6 +438,9 @@ class WreckWorld:
         self.debris[i] = debris
         self.hit[i] = False
         self.start[i] = (x, y, c, s)
+        self.look[i] = 0
+        self.sup[i] = -1
+        self.rel[i] = False
         return i
 
     # ------------------------------------------------------------------
@@ -671,7 +845,7 @@ class WreckWorld:
         if not self.on or self.n == 0:
             return None
         n = self.n
-        idx = np.nonzero(((self.fl[:n] & ALIVE) != 0) & (np.arange(n) >= self.static_until))[0]
+        idx = np.nonzero(((self.fl[:n] & ALIVE) != 0) & (np.arange(n) >= self.static_until) & ((self.look[:n] & LOOK_HIDE) == 0))[0]
         rec = np.zeros(len(idx), dtype=_REC)
         st = self.st
         rec["id"] = idx.astype(np.uint16)
@@ -682,6 +856,8 @@ class WreckWorld:
         f |= np.where((self.fl[idx] & STATIC) != 0, REC_FLAG_FIXED, 0).astype(np.uint8)
         f |= np.where(self.state[idx] != STATE_WHOLE, REC_FLAG_HIT, 0).astype(np.uint8)
         f |= np.where((self.fl[idx] & NOBOOP) != 0, REC_FLAG_BACK, 0).astype(np.uint8)
+        f |= np.where((self.look[idx] & LOOK_WORLD) != 0, REC_FLAG_WORLD, 0).astype(np.uint8)
+        f |= np.where((self.look[idx] & LOOK_DEEP) != 0, REC_FLAG_DEEP, 0).astype(np.uint8)
         rec["fl"] = f
         rec["x"] = st[idx, X]
         rec["y"] = st[idx, Y]

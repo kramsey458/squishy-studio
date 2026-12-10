@@ -44,7 +44,8 @@ export function makeZoneLayout(z) {
     for (const q of zones) if (q.x1 > d && !has(q.id)) return q;
     return null;
   }
-  return { zones, boxes, columns, lines, magnets, crushers, rods, clouds, props, zoneAt, nextUnseen, byId: (id) => zones.find((q) => q.id === id) || null };
+  const smash = z.smash && Array.isArray(z.smash.houses) ? z.smash : null; // the world that breaks (server/range_smash.py)
+  return { zones, boxes, columns, lines, magnets, crushers, rods, clouds, props, smash, zoneAt, nextUnseen, byId: (id) => zones.find((q) => q.id === id) || null };
 }
 
 /**
@@ -93,6 +94,15 @@ export function zoneNews(layout, fresh, seen, distM, pieceName) {
   const nx = layout.nextUnseen(0, seen || []);
   if (nx && distM > 0.4 * nx.x0) return ` Something is out there at ${fmtM(nx.x0)}.`;
   return "";
+}
+
+/**
+ * The card's words for the set pieces that came down in a run (server/range_smash.py
+ * WorldSmash.end): "The Water tower came down! The street is flooded."
+ */
+export function smashNews(downs) {
+  if (!Array.isArray(downs) || downs.length === 0) return "";
+  return downs.map((q) => ` The ${q.name} came down! ${q.says || ""}`.trimEnd()).join("");
 }
 
 function fmtM(m) {

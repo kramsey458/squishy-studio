@@ -18,13 +18,19 @@
 import * as THREE from "../vendor/three/three.module.min.js";
 
 export const EXT_WRECK = 0x0111;
-const MATS = ["glass", "brick", "wood", "crate", "barrel", "stone", "steel"];
+// (the order of server/wreck_pieces.py MATERIALS: rock and water are the world's, server/range_smash.py)
+export const MATS = ["glass", "brick", "wood", "crate", "barrel", "stone", "steel", "rock", "water"];
 const DEPTH = 0.7;
 const CAP = 900;
 const FL_AWAKE = 1;
 const FL_DEBRIS = 2;
 const FL_HIT = 8;
 const FL_BACK = 16; // a fixed part behind the lane (a crane's post): Boop passes it
+export const FL_WORLD = 32; // a block of the world along his track (server/range_smash.py)
+export const FL_DEEP = 64; // a house's shell: as deep as the house
+// A house's shell spans the house's depth (client/src/smash_view.js draws its back wall there)
+export const HOUSE_Z0 = -6;
+export const HOUSE_Z1 = 1;
 const EV_BREAK = 1;
 const EV_BURST = 2;
 const EV_SNAP = 3;
@@ -33,7 +39,7 @@ const PUFF_MAX = 160;
 // The structures that show a fall arc: tall ones that can topple
 const ARC_KINDS = new Set(["tower", "pillar", "stilts", "scaffold", "wall", "fence", "shelf"]);
 
-const COLORS = Object.freeze({
+export const COLORS = Object.freeze({
   glass: 0x9cd6ec,
   brick: 0xb55841,
   wood: 0xa8743f,
@@ -41,6 +47,8 @@ const COLORS = Object.freeze({
   barrel: 0xd9483b,
   stone: 0x9a968c,
   steel: 0x4a5563,
+  rock: 0xc2603a,
+  water: 0x3d9be0,
 });
 const PUFF_COLORS = Object.freeze({
   glass: [0.85, 0.96, 1.0],
@@ -50,6 +58,8 @@ const PUFF_COLORS = Object.freeze({
   barrel: [1.0, 0.45, 0.3],
   stone: [0.7, 0.68, 0.64],
   steel: [0.6, 0.65, 0.7],
+  rock: [0.85, 0.5, 0.35],
+  water: [0.55, 0.82, 1.0],
 });
 const PAINT = [
   [1.0, 0.36, 0.3],
@@ -67,7 +77,7 @@ function canvas(w, h) {
 }
 
 /** A small painted face for each material (the craft look: flat paint and ink lines). */
-function paintTexture(mat) {
+export function paintTexture(mat) {
   const c = canvas(64, 64);
   const g = c.getContext("2d");
   const hex = `#${COLORS[mat].toString(16).padStart(6, "0")}`;
@@ -136,6 +146,28 @@ function paintTexture(mat) {
       g.arc(x, y, 2.5, 0, Math.PI * 2);
       g.fill();
     }
+  } else if (mat === "rock") {
+    g.strokeStyle = "rgba(90,34,18,0.55)";
+    g.lineWidth = 2;
+    for (let k = 0; k < 4; k++) {
+      g.beginPath();
+      g.moveTo(0, 12 + 14 * k);
+      g.lineTo(64, 9 + 14 * k + (k % 2) * 5);
+      g.stroke();
+    }
+    g.strokeStyle = "rgba(70,26,12,0.6)";
+    g.lineWidth = 3;
+    g.strokeRect(1.5, 1.5, 61, 61);
+  } else if (mat === "water") {
+    g.fillStyle = "rgba(255,255,255,0.35)";
+    for (let k = 0; k < 3; k++) {
+      g.beginPath();
+      g.ellipse(18 + 14 * k, 18 + 12 * (k % 2), 9, 3, 0, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.strokeStyle = "rgba(220,244,255,0.9)";
+    g.lineWidth = 3;
+    g.strokeRect(1.5, 1.5, 61, 61);
   } else if (mat === "glass") {
     g.fillStyle = "rgba(255,255,255,0.55)";
     g.beginPath();
@@ -237,6 +269,42 @@ export function wreckRecord(snap) {
   return rec;
 }
 
+/**
+ * The depth (across the lane) and the place across it of a drawn block: a house's shell spans the
+ * house, a block of the world is as chunky as it is large, debris is thinner. The page draws the
+ * world's structures whole with the same numbers (client/src/smash_view.js).
+ */
+export function blockDepth(fl, mat, id, hx, hy) {
+  const debris = (fl & FL_DEBRIS) !== 0;
+  if (fl & FL_BACK) return [0.2, -0.5 * DEPTH - 0.25];
+  if (debris) return [DEPTH * (0.35 + 0.3 * (((id * 2654435761) >>> 0) / 4294967296)), ((((id * 40503) >>> 0) % 100) / 100 - 0.5) * DEPTH * 0.5];
+  if (fl & FL_DEEP) return [HOUSE_Z1 - HOUSE_Z0, 0.5 * (HOUSE_Z0 + HOUSE_Z1)];
+  if (fl & FL_WORLD) return [Math.min(3.2, Math.max(0.8, 2.2 * Math.max(hx, hy))), 0];
+  return [mat === "glass" ? 0.08 : DEPTH, 0];
+}
+
+/** A block's tone: a small change for each block of a yard; the world's blocks keep one tone. */
+export function blockTone(fl, id) {
+  if (fl & (FL_WORLD | FL_DEEP)) return 1 - ((fl & FL_HIT) !== 0 && !(fl & FL_DEBRIS) ? 0.1 : 0);
+  const r = (((id * 2246822519) >>> 0) % 1000) / 1000;
+  return 0.9 + 0.16 * r - ((fl & FL_HIT) !== 0 && !(fl & FL_DEBRIS) ? 0.12 : 0);
+}
+
+/** The material of one kind of block (the yards' blocks and the world's whole structures share it). */
+export function blockMaterial(mat) {
+  const glass = mat === "glass";
+  const water = mat === "water";
+  return new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: paintTexture(mat),
+    roughness: glass || water ? 0.1 : mat === "steel" ? 0.5 : 0.85,
+    metalness: glass ? 0.1 : mat === "steel" ? 0.4 : 0.0,
+    transparent: glass || water,
+    opacity: glass ? 0.62 : water ? 0.8 : 1,
+    depthWrite: !glass,
+  });
+}
+
 function lerpAngle(a0, a1, t) {
   let d = a1 - a0;
   while (d > Math.PI) d -= 2 * Math.PI;
@@ -257,15 +325,7 @@ export class WreckView {
     this.meshes = {};
     for (const mat of MATS) {
       const glass = mat === "glass";
-      const m = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        map: paintTexture(mat),
-        roughness: glass ? 0.1 : mat === "steel" ? 0.5 : 0.85,
-        metalness: glass ? 0.1 : mat === "steel" ? 0.4 : 0.0,
-        transparent: glass,
-        opacity: glass ? 0.62 : 1,
-        depthWrite: !glass,
-      });
+      const m = blockMaterial(mat);
       const im = new THREE.InstancedMesh(geo, m, CAP);
       im.count = 0;
       im.castShadow = !glass;
@@ -419,18 +479,14 @@ export class WreckView {
         y = b0.y + py0 + (y - b0.y - py0) * alpha;
         a = lerpAngle(b0.a, b1.a, alpha);
       }
-      const debris = (b1.fl & FL_DEBRIS) !== 0;
-      const back = (b1.fl & FL_BACK) !== 0;
-      const dz = back ? 0.2 : debris ? DEPTH * (0.35 + 0.3 * (((id * 2654435761) >>> 0) / 4294967296)) : mat === "glass" ? 0.08 : DEPTH;
-      const zOff = back ? -0.5 * DEPTH - 0.25 : debris ? ((((id * 40503) >>> 0) % 100) / 100 - 0.5) * DEPTH * 0.5 : 0;
+      const [dz, zOff] = blockDepth(b1.fl, mat, id, b1.hx, b1.hy);
       this._q.setFromEuler(this._e.set(0, 0, a));
       this._v.set(x, y, zOff);
       this._s.set(2 * b1.hx, 2 * b1.hy, dz);
       m4.compose(this._v, this._q, this._s);
       im.setMatrixAt(k, m4);
       // A small change of tone for each block (and a darker tone for a hit one)
-      const r = (((id * 2246822519) >>> 0) % 1000) / 1000;
-      const lum = 0.9 + 0.16 * r - ((b1.fl & FL_HIT) !== 0 && !debris ? 0.12 : 0);
+      const lum = blockTone(b1.fl, id);
       this._col.setRGB(lum, lum, lum);
       im.setColorAt(k, this._col);
       counts[mat] = k + 1;
@@ -462,7 +518,9 @@ export class WreckView {
       const ex = e.x + ox;
       const ey = e.y + oy;
       if (e.k === EV_BREAK) this._puff(ex, ey, PUFF_COLORS[e.mat] || [1, 1, 1], 6 + Math.min(6, Math.round(e.m)), 2.2);
-      else if (e.k === EV_BURST) {
+      else if (e.k === EV_BURST && e.mat === "water") {
+        for (let j = 0; j < 3; j++) this._puff(ex, ey, PUFF_COLORS.water, 10, 5.5); // a splash
+      } else if (e.k === EV_BURST) {
         for (let j = 0; j < 4; j++) this._puff(ex, ey, PAINT[j], 7, 4.5);
       } else if (e.k === EV_SNAP) this._puff(ex, ey, [0.7, 0.6, 0.45], 4, 1.2);
       else if (e.k === EV_FELL) this._puff(ex, ey, PUFF_COLORS[e.mat] || [1, 1, 1], 3, 0.8);
