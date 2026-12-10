@@ -827,6 +827,8 @@ class Machine:
         where = spec["where"]
         if x - hx < BUILD_FROM_M or x + hx > self.length():
             return False
+        if rz.blocks(x - hx, x + hx, h):
+            return False  # a house, a heap or a mesa of a place stands there (server/range_zones.py SOLIDS)
         if where == "deck":
             if h < DECK_MIN_H or h > self.ceiling():
                 return False
@@ -948,8 +950,11 @@ class Machine:
         for p in sorted(self.pieces, key=lambda q: q.pid):
             if p.key not in PIECES or sum(1 for q in keep if q.key == p.key) >= self.count(p.key):
                 continue
-            if p.x + float(PIECES[p.key]["half_x"]) > self.length() + 1e-6:
+            hx = float(PIECES[p.key]["half_x"])
+            if p.x + hx > self.length() + 1e-6:
                 continue
+            if rz.blocks(p.x - hx, p.x + hx, p.h):
+                continue  # it stood in a house or a heap of a place (a save from before the rule)
             keep.append(p)
         # A piece up high with no deck under it goes back too
         decks = [p for p in keep if p.key == "deck"]
@@ -1162,6 +1167,9 @@ def hello_json() -> dict[str, Any]:
             for k, p in PIECES.items()
         },
         "track": [[L, H] for L, H, _ in TRACK_STEPS],
+        # The places' solid things: no piece goes in one (client/src/machine_logic.js pieceFits)
+        "solids": [list(s) for s in rz.SOLIDS],
+        "solid_clear": rz.SOLID_CLEAR_M,
         "build_from": BUILD_FROM_M,
         "air_min_h": AIR_MIN_H,
         "gap": GAP_M,

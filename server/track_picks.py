@@ -31,6 +31,8 @@ DIST_MARKS: tuple[float, ...] = (
     25.0, 50.0, 85.0, 130.0, 190.0, 270.0, 380.0, 520.0, 700.0, 950.0, 1300.0, 1800.0, 2500.0,
     3500.0, 5000.0, 7000.0, 10000.0, 14000.0, 20000.0, 30000.0, 45000.0, 70000.0, 100000.0,
 )
+# A gold flag over a house, a heap or a mesa of a place stands on its top (m over the floor)
+MARK_H: tuple[float, ...] = tuple(round(mc.rz.stand_top(m - 0.5, m + 0.5), 2) for m in DIST_MARKS)
 # The smash marks: what one launch smashed ($ of the breakables' pay). Past one for the first time: a pick.
 SMASH_MARKS: tuple[float, ...] = (5.0, 15.0, 35.0, 70.0, 140.0, 280.0, 560.0, 1100.0)
 OFFER = 3
@@ -242,6 +244,7 @@ class TrackPicks:
             "piece_pairs": [{"name": r["name"], "words": r["words"], "power": r["power"], "piece": r["piece"]}
                             for r in piece_pairs_of(act, there)],
             "marks": list(DIST_MARKS),
+            "mark_h": list(MARK_H),
             "passed": self.dist_i,
             "next": self.next_dist(),
             "smash_next": self.next_smash(),

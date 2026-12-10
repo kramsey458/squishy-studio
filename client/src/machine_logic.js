@@ -107,6 +107,11 @@ export function pieceFits(hello, scene, key, x, h, skip = -1) {
   const hx = Number(spec.half_x) || 0;
   const from = Number(hello.build_from) || 2.5;
   if (x - hx < from || x + hx > Number(scene.length)) return false;
+  // A house, a heap or a mesa of a place stands there (server/range_zones.py SOLIDS)
+  const clear = Number(hello.solid_clear) || 0.5;
+  for (const s of Array.isArray(hello.solids) ? hello.solids : []) {
+    if (s[1] > x - hx && s[0] < x + hx && h < s[2] + clear) return false;
+  }
   const others = (Array.isArray(scene.pieces) ? scene.pieces : []).filter((p) => !skips.includes(p.id));
   const D = deckRule(hello);
   if (spec.where === "deck") {

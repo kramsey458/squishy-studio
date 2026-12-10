@@ -450,7 +450,8 @@ export class TrackFlags {
       const x = mv.rigX + Number(marks[i]);
       f.visible = !span || (x > span[0] - w && x < span[1] + w);
       if (!f.visible) continue;
-      f.position.set(x, mv.rigY, -1.3);
+      const top = Array.isArray(tp.mark_h) ? Number(tp.mark_h[i]) || 0 : 0; // on a house or a heap: on its top
+      f.position.set(x, mv.rigY + top, -1.3);
       const isNext = i === passed;
       const mat = i < passed ? this._mat.done : isNext ? this._mat.next : this._mat.gold;
       f.userData.pen.material = mat;

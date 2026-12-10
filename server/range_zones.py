@@ -376,6 +376,30 @@ def _build() -> dict[str, list[dict[str, Any]]]:
 
 LAYOUT = _build()
 
+# The places' solid things that stand on the ground: houses, heaps, tyres, mesas, the pier, the
+# island. A lily pad is flat (0.34 m) and is not one. [x0, x1, top] each, by x0.
+SOLID_MIN_TOP_M = 0.5
+SOLIDS: tuple[tuple[float, float, float], ...] = tuple(
+    (float(b["x0"]), float(b["x1"]), float(b["top"])) for b in LAYOUT["boxes"] if float(b["top"]) > SOLID_MIN_TOP_M
+)
+# A piece under this height over a solid thing would stand in it (server/machine.py Machine.fits)
+SOLID_CLEAR_M = 0.5
+
+
+def stand_top(x0: float, x1: float) -> float:
+    """The highest top of a solid thing of a place between two distances (0 where none stands).
+    A gold flag stands on it (server/track_picks.py)."""
+    top = 0.0
+    for a, b, t in SOLIDS:
+        if b > x0 and a < x1 and t > top:
+            top = t
+    return top
+
+
+def blocks(x0: float, x1: float, h: float) -> bool:
+    """True when a piece from x0 to x1 at height h would stand in a solid thing of a place."""
+    return any(b > x0 and a < x1 and h < t + SOLID_CLEAR_M for a, b, t in SOLIDS)
+
 
 def hello_json() -> dict[str, Any]:
     """HELLO.range.far.zones: the places and all that stands in them, for the page."""
