@@ -13,11 +13,12 @@ An auto player (a scratch script, not a test) played from a new save: pull 0.7 a
 - The tray shows his pieces and the two cheapest pieces in the Shop. A "+N in the Shop" tile opens the Shop.
 - The far track steps cost about 3 runs of the pay where they come: 10 km $1300 (was $1900), 30 km $3300, 100 km $9000.
 
-What the auto player did (the snapshot before the last track change): first buy after run 1, about 500 m by run 8, 737 m by run 14, 1.3 km by run 33, 2.3 km by run 40, then it saved 4 runs for the 10 km track at the old price. A buy came almost every run up to 1 km.
+What the auto player did in 60 runs (before the last track price change): first buy after run 1, 500 m by run 8, 737 m by run 14, 1.3 km by run 33, 2.3 km by run 40, 2.76 km at run 54. It bought something after 1 or 2 runs 31 times out of 36. It saved 5 runs twice: a knock-out loop, and the 10 km track at the old price ($1900). It did not reach 3 km: past 2.3 km a stronger piece bent his path, and the pieces after it missed him or tore a limb.
 
 Where it still drags:
 - A stronger piece (a strength step) changes his path, and the pieces after it miss him. The auto player then takes many pieces back and drops hundreds of metres. A player moves them instead: the trace shows where. This is the game's skill, but it can feel like a step back.
-- After the Big Ramp the auto player was knocked out on the head 6 runs in a row (the Crash Helmet is $250, and a knock-out pays half). A player turns or moves the ramp.
+- After the Big Ramp the auto player got a head knock-out 6 runs in a row (the Crash Helmet is $250, and a knock-out pays half). A player turns or moves the ramp.
+- Far out the strange pieces meet him at 40 m/s and more. The Stretcher then tears an arm, and no gear covers the arms.
 
 ## 2. The first landing
 
@@ -42,6 +43,12 @@ The pump and the press set his air through the same air goal as his own breath (
 ## 5. His machine seen whole
 
 After a run on his track, when Boop is at rest, the view moves back to the launcher at a width that holds the flight's top, then pans to where he stopped. The trace draws itself as the view passes (`client/src/machine_tour.js`). Each move starts and ends at rest, and it never goes faster than about 2.3 view widths a second. Any key, click or wheel ends it, and the follow takes over from where the view is. A flight that fits in one view gets no pan. A 600 m flight: about 8 s.
+
+## On the page (headless Chrome, this PC)
+
+A save with money and the new pieces (a scratch script). A kicker: 74 m, and the pan ran. A platform where the dots were over 3 m, with a spring on it: he landed on the platform at 50 m and the spring threw him to 112 m. Then a pump at his next landing: 173 m. A press: 223 m. A wobbler: 241 m. The pan went back to the launcher, then along the dots past the kicker, the platform and the spring. The first try put the platform where his path was under its top: he passed under the slab, and the dots showed it.
+
+The page run found one bug: the wobbler's jelly read an act's time with no act on, and that stopped each frame. It is fixed. Pictures: `.local/lab/machine-2/play2` and `probe`.
 
 ## 6. The old tests
 
