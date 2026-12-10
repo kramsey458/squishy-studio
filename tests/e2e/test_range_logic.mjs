@@ -2322,18 +2322,26 @@ test("flight gear is a wallet row that a long course opens, and LookPan handles 
       { level: 2, name: "Stunt Glider", value: 2, price: 700, line: "A full wing: three times the wing." },
     ],
   });
-  const wal = (level, open) => {
+  const wal = (level, open, spread = 1) => {
     const w = shopWallet({}, {}, [{ key: "helmet", tier: "Hard Hat", price: 15 }]);
     w.kit.push(glideRow(level));
+    // (the wings act in the Spread: the suit is for sale when he owns it)
+    w.kit.push({ key: "pose_spread", name: "Spread", kind: "pose", level: spread, worn: spread, wear_min: 0, for_sale: true,
+      tiers: [{ level: 0, name: "", value: 0, price: null, line: "" }, { level: 1, name: "Spread", value: 1, price: 8, line: "" }] });
     w.courses = [{ key: "viaduct", open: false, opens_after: 6 }, { key: "field", open, opens_after: 2 }];
     return w;
   };
   const glide = (m) => m.classes.find((c) => c.key === "flight").items.find((i) => i.key === "glide");
+  // No Spread: the suit is locked and says to buy the Spread first (the server refuses the buy)
+  const noSpread = shopModel({ wallet: wal(0, true, 0), moneyCents: 99900 });
+  assert.equal(glide(noSpread).locked, true);
+  assert.equal(glide(noSpread).lockBadge, SHOP.words.needsSpread);
+  assert.equal(glide(noSpread).lock, SHOP.words.needsSpreadLine);
   // No long course is open: the suit shows, locked, with what opens it. It is no buy.
   const shut = shopModel({ wallet: wal(0, false), moneyCents: 99900 });
   assert.equal(glide(shut).locked, true);
   assert.equal(glide(shut).lockBadge, SHOP.words.longCourses);
-  assert.equal(glide(shut).lock, "For the Far Field: clear stage 2 to open it.");
+  assert.equal(glide(shut).lock, "For Your Track: clear stage 2 to open it.");
   assert.deepEqual(glide(shut).tiers.map((t) => t.state), ["later", "later"]);
   // Its shelf: nothing is his, the Paper Wings wait behind the lock, the Stunt Glider is the outline
   assert.deepEqual([glide(shut).shelf.own, glide(shut).shelf.next.name, glide(shut).shelf.next.state, glide(shut).shelf.later.name], [null, "Paper Wings", "later", "Stunt Glider"]);

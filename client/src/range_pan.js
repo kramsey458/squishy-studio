@@ -19,6 +19,9 @@
 import { PLAN, stepDamped } from "./range_logic.js";
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+// The look on an endless track: the view's centre stays at most this share of its height over the
+// floor, so the floor stays in the lowest part of the view (0.35: in its lowest 15 %)
+const LOOK_GROUND_SHARE = 0.35;
 
 /** The edge tabs: more stage than this (m, in the view's width share) past the view's edge shows one. */
 export const PAN_TAB = Object.freeze({
@@ -80,7 +83,11 @@ export class LookPan {
     const x1 = box.endless ? Infinity : Math.max(b.cx, box.x1 + PLAN.edgeM - 0.5 * b.w) - b.cx;
     const fy = Number.isFinite(Number(floorCy)) ? Number(floorCy) : b.cy;
     const y0 = Math.min(b.cy, fy) - b.cy;
-    const y1 = Math.max(b.cy, box.y1 + PLAN.edgeM + (Number(b.topM) || 0) - 0.5 * b.h) - b.cy;
+    let y1 = Math.max(b.cy, box.y1 + PLAN.edgeM + (Number(b.topM) || 0) - 0.5 * b.h) - b.cy;
+    if (box.endless) {
+      // His track has no top: the view goes up only while the ground stays in its low part
+      y1 = Math.min(y1, Math.max(b.cy, box.y0 + LOOK_GROUND_SHARE * b.h) - b.cy);
+    }
     return [Math.min(0, x0), Math.max(0, x1), Math.min(0, y0), Math.max(0, y1)];
   }
 

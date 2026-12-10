@@ -203,7 +203,7 @@ export class FlightTopBar {
     }
   }
 
-  syncState({ freeKit, phase, launcher, kit, glide, courseRow, stageRow, bestM, lastDistM, hurt }) {
+  syncState({ freeKit, phase, launcher, kit, glide, courseRow, stageRow, bestM, goalM = 0, lastDistM, hurt }) {
     this._launcher = launcher || "cannon";
     this.stageRow = courseRow ? null : stageRow || null;
     this.setCourse(courseRow || this.stageRow);
@@ -216,7 +216,8 @@ export class FlightTopBar {
     if (isField) {
       const t = fieldBar({ phase, runMax: this.runMax, lastDistM, bestM, hurt });
       this.distNow.textContent = fmtDistance(t.d);
-      this.distBest.textContent = `Best ${fmtDistance(t.b)}`;
+      // A run's distance challenge: its goal, not his track's best (a run lends a bare track)
+      this.distBest.textContent = goalM > 0 ? `Goal ${fmtDistance(goalM)}` : `Best ${fmtDistance(t.b)}`;
     }
     // At the launcher too: a new player reads the keys before the first flight (a short one).
     // The Far Field shows its two moves. There the chips say "In flight" at the launcher, as its
@@ -289,7 +290,7 @@ export class FlightTopBar {
     this.moveCurl.classList.toggle("on", Boolean(curl) && !brace && !spread);
   }
 
-  drawFrame({ courseRow, rigX, rigY, com, phase, broken, met, bestM, lastDistM, hurt, zoom = 1, caught = null }) {
+  drawFrame({ courseRow, rigX, rigY, com, phase, broken, met, bestM, goalM = 0, lastDistM, hurt, zoom = 1, caught = null }) {
     const stage = courseRow?.course_map ? null : this.stageRow;
     if (stage) courseRow = stage;
     if (!courseRow || this.mapWrap.hidden) return;
@@ -299,7 +300,8 @@ export class FlightTopBar {
       if (phase === "flight") this.runMax = Math.max(Number(this.runMax) || 0, rx);
       const t = fieldBar({ phase, runMax: this.runMax, lastDistM, bestM, hurt });
       this.distNow.textContent = fmtDistance(t.d);
-      this.distBest.textContent = `Best ${fmtDistance(t.b)}`;
+      // A run's distance challenge: its goal, not his track's best (a run lends a bare track)
+      this.distBest.textContent = goalM > 0 ? `Goal ${fmtDistance(goalM)}` : `Best ${fmtDistance(t.b)}`;
       // His height shows only when the ground is out of the picture
       const high = phase === "flight" && this.far && ry > 40;
       if (this.distHigh.hidden === high) this.distHigh.hidden = !high;
