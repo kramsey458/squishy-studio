@@ -27,6 +27,7 @@
  */
 
 import { formatMoney } from "./range_money.js";
+import { hurtHeadline } from "./hurt_readout.js";
 
 export const INTRO = Object.freeze({ stillS: 1.0, fadeS: 0.25 });
 export const FOLLOW = Object.freeze({
@@ -2194,9 +2195,7 @@ export function ghostKind(result) {
   return "soft";
 }
 
-// The gear that covers each part (server/range_levels.py PART_GEAR); the arms have none yet
-const PART_GEAR = Object.freeze({ head: "helmet", torso: "chestpad", pelvis: "chestpad", leg_l: "kneepads", leg_r: "kneepads" });
-// The advice: [none owned yet, a tier owned and a better one for sale]
+// The gear's words for the shop's buy line: [none owned yet, a tier owned and a better one for sale]
 const GEAR_WORDS = Object.freeze({
   helmet: ["a helmet", "a better helmet"],
   chestpad: ["a chest pad", "a better chest pad"],
@@ -2219,22 +2218,15 @@ function goalWord(key) {
 // The goals with a plural name: "the bricks took 78% of the force they need"
 const GOAL_PLURAL = Object.freeze(new Set(["bricks"]));
 
-// A hurt landing on a long course: the move that saves him, in the words of the key's chip
-// (range_flight_ui.js "Space Spread"). Measured 2026-12-09 on the Far Field with no gear: a launch
-// with no key knocks him out at each pull, and a spread from the top of the flight leaves him whole
-// up to a pull of 0.75.
-const SPREAD_FIRST = "Hold Space to spread before impact";
-
 /**
- * One plain line for the run card: the result, or the cause of the failure.
- * ``run``: SCENE.range.last_run. ``kit``: SCENE.range.wallet.kit.
- * ``worn``: actual worn tiers (SCENE.range.kit.tiers) so free-kit courses never recommend gear
- * Boop already wears; ``isCourse``: true on long glide courses (flight impact with top gear
- * advises flaring before impact rather than buying gear). ``freeKit``: the course gives a free
- * loadout (SCENE.range.free_kit). Only then does the card send the player to the Loadout panel: the
- * long courses use the player's own kit, and the panel has no armor for them. There the card names
- * the gear of the Shop, and the key of the spread with the word of the key's chip ("Spread").
+ * One plain line for the run card: what happened, as a fact. The card is an info panel: it gives
+ * no advice (the owner, 2026-12-09: "just have it be a info panel the player can determine how to
+ * proceed with the info"). ``run``: SCENE.range.last_run. A knock-out or a lost limb: what and
+ * where ("Knocked out on the bricks.": hurt_readout.js hurtHeadline). A miss: where he went or how
+ * much of the force the goal took. The other arguments are kept for the callers; the line does not
+ * read them (the shop row names the gear).
  */
+// eslint-disable-next-line no-unused-vars
 export function causeLine(run, kit = null, worn = null, isCourse = false, freeKit = false) {
   if (!run) return "";
   const why = String(run.why || "");
@@ -2244,26 +2236,7 @@ export function causeLine(run, kit = null, worn = null, isCourse = false, freeKi
     if (!barrier && goals.some((g) => g.kind === "target")) return "Cleared! Boop rang the bell and stayed whole.";
     return "Cleared! Boop broke through and stayed whole.";
   }
-  if (run.result === "ko" || run.result === "pop") {
-    // Too hard. The picture shows what broke, where and why (range_look/hurt.js): the card names
-    // none of it. It says only what to do, grounded in what truly hurt him and what he actually wears.
-    const key = PART_GEAR[run.part];
-    const row = key && Array.isArray(kit) ? kit.find((k) => k?.key === key) : null;
-    const hasWorn = Boolean(worn && key && Number.isFinite(Number(worn[key])));
-    const level = hasWorn ? Number(worn[key]) : Number(row?.level) || 0;
-    const top = Number(row?.top) || 2;
-    const more = hasWorn ? level < top : !row || !(Number(row.level) >= Number(row.top));
-    if (isCourse && freeKit && key && more) {
-      return why.endsWith("_launch")
-        ? "Pull less, or pick more armor in the Loadout."
-        : "Flare before impact, or pick more armor in the Loadout.";
-    }
-    if (isCourse && key && more && !why.endsWith("_launch")) return `${SPREAD_FIRST}, or wear ${GEAR_WORDS[key][level > 0 ? 1 : 0]}.`;
-    if (key && more) return `Pull less, or wear ${GEAR_WORDS[key][level > 0 ? 1 : 0]}.`;
-    if (isCourse && !why.endsWith("_launch")) return freeKit ? "Flare before impact, or pull less." : `${SPREAD_FIRST}, or pull less.`;
-    if (!isCourse && why === "crush") return "Aim cleaner, or pull less.";
-    return "Pull less.";
-  }
+  if (run.result === "ko" || run.result === "pop") return hurtHeadline(run);
   const goals = run.goals || [];
   const next = goals.find((g) => !g.met) || goals[goals.length - 1];
   const key = run.piece || next?.key;
@@ -2363,11 +2336,7 @@ export function dollars(cents) {
 export function cardModel({ run, eco, last, moneyCents, levelIdx, levelsOpen, levelCount, materialsOpen = false, worn = null, isCourse = false, freeKit = false }) {
   const tone = run?.result || "weak";
   const lastStage = levelCount > 0 && levelIdx === levelCount - 1;
-  let line = tone === "clear" && lastStage ? "All six stages cleared! Boop broke through and stayed whole." : causeLine(run, eco?.kit, worn, isCourse, freeKit);
-  // No kit answers a tear (Jelly tears its arms on the Big Wall): the material does
-  if (materialsOpen && (tone === "pop" || tone === "ko") && String(run?.why || "").startsWith("tear")) {
-    line += " A firmer material holds together.";
-  }
+  const line = tone === "clear" && lastStage ? "All six stages cleared! Boop broke through and stayed whole." : causeLine(run, eco?.kit, worn, isCourse, freeKit);
   const payCents = Number(last?.total_cents ?? 0) || 0;
   const offers = Array.isArray(eco?.next) ? eco.next.slice(0, 2) : [];
   const buys = offers.map((o) => ({

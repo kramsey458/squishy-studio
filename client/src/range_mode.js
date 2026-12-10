@@ -44,6 +44,9 @@ import { RangeReplay } from "./range_replay.js";
 import { LookPan, PAN_TAB, createPanTabs, planEdges } from "./range_pan.js";
 import { createAimGauge, ghostPull } from "./range_gauge.js";
 import { createShop, shopModel } from "./range_shop.js";
+import { readoutModel } from "./hurt_readout.js";
+import { createHurtReadout } from "./hurt_readout_view.js";
+import { createMeters } from "./range_meters.js";
 import { createGoals, crewArt, GOALS_UI, goalsModel, medalArt, newCrew, newMedals } from "./range_goals.js";
 import { RANGE_CSS, dressRangeUi } from "./range_look/ui.js";
 import { ToyBox } from "./toybox.js";
@@ -215,6 +218,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     bestGoal: {},
     lastRun: null,
     lastRunId: -1,
+    lastToys: null, // the toys on the course of the last run (the card's strip)
+    meters: null, // SCENE.range.meters (server/range_meters.py)
+    runHardest: null, // the run's hardest hit so far (the band's thin tick)
     wallet: null, // SCENE.range.wallet
     money: 0,
     paidFor: -1, // the run whose pay went to the pill
@@ -354,6 +360,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   card.setAttribute("role", "dialog");
   card.setAttribute("aria-label", "Run result");
   const cardLine = el("div", "rg-line", "");
+  // The read-out of the run's hurts or of its miss, as facts (hurt_readout.js, SCENE.range.last_run.hurt)
+  const readout = createHurtReadout();
   const cardPay = el("div", "rg-pay");
   const payAmt = el("b", "", "");
   const payWallet = el("span", "", "");
@@ -374,7 +382,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const againBtn = btn("", "rg-btn", "btn-range-again");
   const nextBtn = btn("", "rg-btn", "btn-range-next");
   cardActions.append(againBtn, nextBtn);
-  card.append(cardLine, cardPay, cardMedals, cardGoal, cardCrew, cardActions);
+  card.append(cardLine, readout.el, cardPay, cardMedals, cardGoal, cardCrew, cardActions);
 
   const fade = el("canvas", "rg-fade");
   fade.hidden = true;
@@ -398,7 +406,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const tabs = createPanTabs(document, (d) => (s.tabDir = d));
   const gauge = createAimGauge(document);
   stageBox.after(gauge.readout);
-  document.body.append(gauge.el, ...tabs.els);
+  // The meters of speed and force (range_meters.js): a row of their own in the band, under the strip
+  const meters = createMeters(document);
+  document.body.append(gauge.el, meters.el, ...tabs.els);
   // The shop (range_shop.js): its own screen, the Shop button in the top bar, the offer on the run card
   const shop = createShop(document, {
     buy: (key) => send({ cmd: "range_buy", key }),
@@ -502,7 +512,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     enterBtn.style.top = `${Math.round(topY + 10)}px`;
     strip.style.top = `${Math.round(topY + 6)}px`;
     const stripH = strip.hidden ? 0 : strip.getBoundingClientRect().height;
-    const bandH = Math.round(topY + 6 + Math.max(36, stripH) + 6);
+    // The meters' row: always kept in the band while the Range is on (the frames do not jump when
+    // the meters show or hide)
+    const meterTop = Math.round(topY + 6 + Math.max(36, stripH) + 4);
+    meters.el.style.top = `${meterTop}px`;
+    const bandH = s.on ? meterTop + meters.HEIGHT + 6 : Math.round(topY + 6 + Math.max(36, stripH) + 6);
     band.style.height = `${bandH}px`;
     s.bandH = s.on ? bandH : 0;
     const h = canvas.clientHeight || window.innerHeight;
@@ -912,6 +926,12 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.launcher = r.launcher || "sling";
     s.launchers = Array.isArray(r.launchers) ? r.launchers : ["sling"];
     s.kit = r.kit || s.kit;
+    // The meters (server/range_meters.py): the marks of the stage and the newest hit; the run's
+    // hardest hit so far (a new run starts it again)
+    s.meters = r.meters && typeof r.meters === "object" ? r.meters : null;
+    if (s.phase === "flight" && prevPhase !== "flight") s.runHardest = null;
+    const mh = s.meters?.hit;
+    if (s.phase === "flight" && mh && (!s.runHardest || mh.n === s.runHardest.n || mh.force_n >= s.runHardest.force_n)) s.runHardest = mh;
     s.broken = r.broken || [];
     s.met = r.met || [];
     s.damage = r.damage && typeof r.damage === "object" ? r.damage : {};
@@ -1088,6 +1108,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (r.last_run && r.last_run.id !== s.lastRunId) {
       s.lastRunId = r.last_run.id;
       s.lastRun = r.last_run;
+      s.lastToys = r.toybox?.pieces ? r.toybox.pieces.map((p) => ({ toy: p.toy, x: p.x })) : null;
       const l = r.last_run.launch || {};
       s.ghost = {
         angleDeg: Number(l.angle_deg) || 30,
@@ -1271,6 +1292,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (replay.active) return;
     if (card.hidden || s.cardFor !== s.lastRunId) {
       s.cardFor = s.lastRunId;
+      card.dataset.wide = readoutNow().wide ? "1" : "";
       placeCard();
       card.hidden = false;
     }
@@ -1280,7 +1302,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   /** The card goes on the side away from Boop and from the goal he hit last (it never covers them). */
   function placeCard() {
     const W = window.innerWidth;
-    const cw = Math.min(340, W - 32);
+    const cw = cardWidth(W);
     const pts = [screenOf(s.com[0], s.com[1])];
     if (s.lastHitAt) pts.push(screenOf(s.lastHitAt[0], s.lastHitAt[1]));
     const cost = (x0) => pts.reduce((n, p) => n + (p.x > x0 - 60 && p.x < x0 + cw + 60 ? 1 : 0), 0);
@@ -1299,7 +1321,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   function keepCardClear() {
     if (card.hidden || look.active) return; // while the player looks away the card holds its side
     const W = window.innerWidth;
-    const cw = Math.min(340, W - 32);
+    const cw = cardWidth(W);
     const dc = drawnCom();
     const p = screenOf(dc[0], dc[1]);
     const near = (x0) => p.x > x0 - 40 && p.x < x0 + cw + 40;
@@ -1308,6 +1330,16 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     card.style.left = onLeft ? "auto" : "16px";
     card.style.right = onLeft ? "16px" : "auto";
     card.dataset.side = onLeft ? "right" : "left";
+  }
+
+  /** The card's width: 340 px, or 400 px when the read-out has rows (ui_css.js .rg-card, hurt_readout_view.js). */
+  function cardWidth(W) {
+    return Math.min(card.dataset.wide === "1" ? 400 : 340, W - 32);
+  }
+
+  /** The model of the card's read-out for the last run (hurt_readout.js). */
+  function readoutNow() {
+    return readoutModel(s.lastRun, levelRow(), s.lastToys);
   }
 
   function cardNow() {
@@ -1330,6 +1362,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (card.hidden) return;
     const m = cardNow();
     card.dataset.tone = m.tone;
+    const ro = readoutNow();
+    card.dataset.wide = ro.wide ? "1" : "";
+    ro.launcherTop = powerNow(); // the card's bars use the band's scale
+    readout.render(ro);
     // A long course: its own line. One truth: the run's distance is where he came to rest, and a
     // hurt run sets no best
     let courseLine = null;
@@ -1813,6 +1849,29 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     // (on the Far Field the body's matrix is the solver's frame and his stretch about his centre)
     if (s.farBody) return [s.com[0], s.com[1] + (s.farBody.g - 1) * s.farBody.lift, s.com[2] || 0];
     return view.bodyM ? applyMatrix(view.bodyM, s.com) : s.com.slice();
+  }
+
+  /**
+   * The meters in the band (range_meters.js): the launch's speed while he aims, his speed in flight,
+   * the run's top speed and hardest hit after it. Hidden in a replay and while the shop is open.
+   */
+  function updateMeters(nowMs) {
+    if (!s.meters || replay.active || shop.isOpen) return meters.update(null);
+    const tally = s.phase === "tally" && s.lastRun;
+    const a = s.phase === "room" ? s.aim || s.testAim : null;
+    meters.update(
+      {
+        phase: s.phase,
+        aiming: Boolean(a),
+        speed: s.phase === "flight" ? Math.hypot(s.vel[0], s.vel[1]) : a ? Number(a.pull) * powerNow() : 0,
+        launcherTop: powerNow(),
+        marks: tally && s.lastRun.meters?.marks ? s.lastRun.meters.marks : s.meters.marks,
+        hit: s.meters.hit,
+        runHit: tally ? s.lastRun.meters?.hit || null : s.runHardest || null,
+        top: tally ? Number(s.lastRun.meters?.top_speed_mps) || 0 : 0,
+      },
+      nowMs,
+    );
   }
 
   /** The launcher's top speed now (m/s): SCENE.range.kit.power_mps. */
@@ -2416,7 +2475,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const real = s.lastMs > 0 ? Math.max(0, (nowMs - s.lastMs) / 1000) : 1 / 60;
     const dt = Math.min(0.1, real);
     s.lastMs = nowMs;
-    if (!s.on) return;
+    if (!s.on) {
+      meters.update(null);
+      return;
+    }
+    updateMeters(nowMs);
     if (replay.active && s.replaySample) {
       const rs = s.replaySample;
       const meta = rs.meta;
@@ -2739,6 +2802,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
           ? null
           : {
               line: cardLine.textContent,
+              readout: readout.state(),
               pay: payAmt.textContent,
               offer: shop.offer.textContent,
               next: !nextBtn.hidden,
@@ -2754,6 +2818,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         },
         shop: { open: shop.isOpen, button: !shop.button.hidden, model: shop.model ? JSON.parse(JSON.stringify(shop.model)) : null },
         lastRun: s.lastRun ? JSON.parse(JSON.stringify(s.lastRun)) : null,
+        meters: meters.state(),
+        meterHit: s.meters?.hit ? { ...s.meters.hit } : null,
         money: s.money,
         pill: pill.el.textContent,
         payout: { ...payout.state(), pending: pillPending, apex: s.apex ? s.apex.slice() : null },

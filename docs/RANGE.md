@@ -44,11 +44,43 @@ uses what a soft body has and a rigid ball has not:
 - No stars, no timers, no ads, no second currency. The one score is the
   count of launches for the whole track.
 - After a knock-out or a limb pop, Boop tumbles for 1.2 s (dv). Then the run
-  card shows: one line with the result or the cause, the pay, the Shop offer
+  card shows: one line with the result or what happened, as a fact
+  ("Knocked out on the bricks.", "Short: Boop did not reach the door."; no
+  advice since 2026-12-09), the pay, the Shop offer
   (the buy that answers the failure first, then the cheapest: its name, its
   price, and "You can buy it" or the money still to go), and "Again" or
   "Next". The next launch is ready in 2 s or less. The card has no buy
   buttons: the player buys in the shop (section 7, "The shop").
+- **The read-out (2026-12-09).** Under the card's line, an info panel shows
+  what happened, as facts. It gives no advice: the player picks his own way
+  (the owner: "just have it be a info panel the player can determine how to
+  proceed with the info"). After a hurt run: a figure of Boop with each part
+  in the colour of its load (fine, bruised from 50 % of its limit, near its
+  limit from 75 %, hurt), the gear that he wore, and a row for each part
+  that gave out or came near its limit (at most three). A row shows the
+  part and its state, a picture of what it hit (turned as he met it) with
+  his speed into it, the load against the part's limit, and the part's
+  cover. A strip of the course shows his path and a numbered mark at each
+  hurt. After a miss: the strip shows the gap to the goal ("1.0 m short"),
+  or "over it", "under it", "hit above it", or the share of the force.
+  After a clean clear: nothing, or only the figure when a part came near
+  its limit. Each number is a number of the run's record
+  (`last_run.hurt`, `server/range_readout.py`). Nothing of it goes over the
+  play space, and it plays no sound. `docs/worklog/hurt-readout.md` has the
+  design.
+- **The speed and hit meters (2026-12-09).** Two bars (320 x 20 px) in a
+  row of their own in the top band (never over the play space), on one
+  scale of speed. A speedometer and a burst mark the two bars. The speed bar shows
+  the pull's launch speed while he aims, his speed in flight, and the top
+  speed after the run. The hit bar jumps to each hit's force and holds it.
+  A green mark is what breaks the next goal (the goal's need), with the
+  goal's picture over it (bricks, glass, the door...). A red mark is where a
+  hit starts to hurt him with his gear (on the hit bar: what the struck part
+  could take), with a knocked-out Boop over it. The fill is plain under the
+  green mark, green past it, and red past the red mark. The run card has the same two bars. The marks
+  come from a table measured in the real sim
+  (`server/range_impact_load.json`) and the game's own rules
+  (`server/range_meters.py`); `docs/worklog/hurt-readout.md` has the design.
 - The same launch on the same barrier gives the same result: `range_again`
   resets the air tick, the barrier accumulators and puts Boop in one exact
   rest pose.
@@ -217,7 +249,7 @@ that ends in a knock-out or a lost limb pays half.
   number of the card's "took 64%"). It never says "test pay".
 - The card's Shop offer: the gear that answers a knock-out or a pop comes
   first also when the wallet does not hold its price yet, because the
-  card's line names it ("Pull less, or wear a chest pad."): the offer then
+  card's read-out shows the hurt part and its cover: the offer then
   shows the money still to go, not a cheaper buy for another part. A weak
   run's launcher comes first only when the wallet holds its price (else the
   next buy would be more than 3 runs away).
@@ -638,7 +670,7 @@ the pay leaves the place that earned it (`client/src/range_payout.js`).
 - **The frame.** A solid band at the top holds the page's bar, the stage,
   the launcher and material picks, the money and its newest pay line. The
   frames keep the rig and Boop under it, so no control hangs over the play
-  space. The run card (340 px) opens on the side away from Boop and from
+  space. The run card (340 px, 400 px with rows of the read-out) opens on the side away from Boop and from
   the goal that he hit last. The posts' height ticks and the lane's 1 m
   boards show a high lob's height and a fast flight's speed, with no
   numbers.

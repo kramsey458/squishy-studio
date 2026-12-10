@@ -781,23 +781,21 @@ test("the ghost's colour comes from the last result", () => {
   assert.equal(ghostKind("clear"), "clear");
 });
 
-test("the card's one line: a failed goal names its cause, a hurt Boop only what to do", () => {
+test("the card's one line: a failed goal names its cause, a hurt Boop what happened (no advice)", () => {
   assert.match(causeLine({ result: "clear" }), /Cleared/);
-  // Too hard: the picture shows what broke, where and why. The card names none of it.
-  assert.equal(causeLine({ result: "ko", part: "pelvis", why: "crush_launch" }), "Pull less, or wear a chest pad.");
-  assert.equal(causeLine({ result: "ko", part: "head", why: "crush" }), "Pull less, or wear a helmet.");
-  assert.equal(causeLine({ result: "pop", part: "leg_l", why: "tear" }), "Pull less, or wear kneepads.");
-  assert.equal(causeLine({ result: "pop", part: "arm_r", why: "tear" }), "Pull less.");
-  // The advice follows the gear that the player owns: a better tier, or only "Pull less." at the top
+  // A hurt: what and where, as a fact (the owner, 2026-12-09: the card is an info panel). Before,
+  // the line gave advice ("Pull less, or wear a chest pad.").
+  assert.equal(causeLine({ result: "ko", part: "pelvis", why: "crush_launch" }), "Knocked out at the launch.");
+  assert.equal(causeLine({ result: "ko", part: "head", why: "crush" }), "Knocked out.");
+  assert.equal(causeLine({ result: "pop", part: "leg_l", why: "tear" }), "Left leg torn off.");
+  assert.equal(causeLine({ result: "pop", part: "arm_r", why: "tear" }), "Right arm torn off.");
+  // The gear that the player owns does not change the line
   const hips = { result: "ko", part: "pelvis", why: "crush_launch" };
   const pad = (level) => [{ key: "chestpad", level, top: 2 }, { key: "helmet", level: 0, top: 2 }];
-  assert.equal(causeLine(hips, pad(0)), "Pull less, or wear a chest pad.");
-  assert.equal(causeLine(hips, pad(1)), "Pull less, or wear a better chest pad.");
-  assert.equal(causeLine(hips, pad(2)), "Pull less.");
+  for (const lv of [0, 1, 2]) assert.equal(causeLine(hips, pad(lv)), "Knocked out at the launch.");
   const chest = { result: "ko", part: "torso", why: "crush_launch", launcher: "sling" };
-  assert.equal(causeLine(chest, pad(0)), "Pull less, or wear a chest pad.");
   for (const run of [hips, chest, { result: "pop", part: "leg_l", why: "tear" }]) {
-    assert.doesNotMatch(causeLine(run, pad(0)), /his |hips|knocked|popped|snapped|Too hard/);
+    assert.doesNotMatch(causeLine(run, pad(0)), /pull less|wear |Too hard/i);
   }
   const soft = causeLine({ result: "weak", why: "soft", piece: "door", goals: [{ key: "door", force_n: 600, need_n: 1200, hits: 1, met: false }] });
   assert.equal(soft, "Too soft: the door took 50% of the force it needs.");
@@ -844,9 +842,10 @@ test("the card: two buys at most, the pay, and Next only after a clear or on an 
   assert.equal(weak.primary, "again");
   assert.deepEqual(weak.buys.map((b) => b.ok), [false, false]);
   const last = cardModel({ run: { result: "clear" }, eco, last: {}, moneyCents: 0, levelIdx: 5, levelsOpen: 6, levelCount: 6 });
-  // A tear: no kit answers it, the material does (once the swatches show)
+  // A tear: the line states it, with no material advice (before 2026-12-09: "... A firmer material
+  // holds together." once the swatches showed)
   const tear = { result: "pop", part: "arm_l", why: "tear" };
-  assert.ok(cardModel({ run: tear, eco, last: {}, moneyCents: 0, levelIdx: 5, levelsOpen: 6, levelCount: 6, materialsOpen: true }).line.endsWith("A firmer material holds together."));
+  assert.equal(cardModel({ run: tear, eco, last: {}, moneyCents: 0, levelIdx: 5, levelsOpen: 6, levelCount: 6, materialsOpen: true }).line, "Left arm torn off.");
   assert.ok(!cardModel({ run: tear, eco, last: {}, moneyCents: 0, levelIdx: 1, levelsOpen: 6, levelCount: 6 }).line.includes("material"));
   assert.equal(last.next, false);
   assert.match(last.line, /All six stages cleared/);

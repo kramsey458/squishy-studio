@@ -241,61 +241,52 @@ test("RangeReplay records per-frame goalBars so replay gauge follows replayed ti
   assert.equal(state.dustSpawns, 1, "break dust must spawn once at replayed break");
 });
 
-test("finding (a): causeLine and cardModel never advise a helmet when Boop already wears top helmet", () => {
+// The card's line after a hurt (the owner, 2026-12-09: "just have it be a info panel the player can
+// determine how to proceed with the info"). Before that order the line gave advice: "Pull less, or
+// wear a better helmet.", "Flare before impact, or pick more armor in the Loadout.", "Aim cleaner,
+// or pull less.", "Hold Space to spread before impact, or wear a helmet.", "Pull less. A firmer
+// material holds together." Now it states what happened (docs/worklog/hurt-readout.md lists both).
+const ADVICE = /pull less|wear |Loadout|Flare|spread before|Aim cleaner|firmer material|\bbuy\b|\btry\b/i;
+
+test("the card's line after a hurt states what happened, the same with any gear, on a stage or a course, and gives no advice", () => {
   const walletEmpty = [
     { key: "helmet", level: 0, top: 2 },
     { key: "chestpad", level: 0, top: 2 },
     { key: "kneepads", level: 0, top: 2 },
   ];
   const wornFull = { helmet: 2, chestpad: 2, kneepads: 2 };
-  const headKoFlight = { result: "ko", part: "head", why: "crush", goals: [] };
-  const pelvisKoLaunch = { result: "ko", part: "pelvis", why: "crush_launch", goals: [] };
-
-  // On free-kit Viaduct with full worn helmet (level 2), must NOT say "wear a helmet"!
-  const lineViaduct = causeLine(headKoFlight, walletEmpty, wornFull, true);
-  assert.ok(!/helmet/i.test(lineViaduct), `bad advice when wearing top helmet: ${lineViaduct}`);
-  assert.ok(/flare|pull less/i.test(lineViaduct), lineViaduct);
-
-  // Launch KO with full chestpad: must say "Pull less." (not "wear a vest" or "flare")
-  const lineLaunch = causeLine(pelvisKoLaunch, walletEmpty, wornFull, true);
-  assert.equal(lineLaunch, "Pull less.");
-
-  // If the player explicitly took off the helmet on a paid stage, advising a helmet IS truthful;
-  // on a free-kit course it points to the Loadout.
-  const lineBarePaid = causeLine(headKoFlight, walletEmpty, { ...wornFull, helmet: 0 }, false);
-  assert.match(lineBarePaid, /wear a helmet/i);
-  const lineBareCourse = causeLine(headKoFlight, walletEmpty, { ...wornFull, helmet: 0 }, true, true);
-  assert.match(lineBareCourse, /pick more armor in the Loadout/i);
-
-  // cardModel passes worn & isCourse through cleanly
-  const cm = cardModel({
-    run: headKoFlight,
-    eco: { kit: walletEmpty, next: [] },
-    last: null,
-    moneyCents: 0,
-    levelIdx: 0,
-    levelsOpen: 1,
-    levelCount: 6,
-    worn: wornFull,
-    isCourse: true,
-  });
-  assert.ok(!/helmet/i.test(cm.line), cm.line);
-
-  // Live-play Finding #2 & item 10: lowered free-course armor points to Loadout; maxed paid-stage
-  // flight crush gives aim advice; Jelly tear appends firmer-material advice.
   const wornBare = { helmet: 0, chestpad: 0, kneepads: 0 };
+  const cases = [
+    [{ result: "ko", part: "head", why: "crush", goals: [] }, "Knocked out."],
+    [{ result: "ko", part: "pelvis", why: "crush_launch", goals: [] }, "Knocked out at the launch."],
+    [{ result: "pop", part: "arm_l", why: "tear_launch", goals: [] }, "Left arm torn off at the launch."],
+    [{ result: "pop", part: "arm_l", why: "tear" }, "Left arm torn off."],
+    [{ result: "pop", part: "leg_l", why: "crush" }, "Left leg broken."],
+  ];
+  for (const [run, want] of cases) {
+    for (const [kit, worn, isCourse, freeKit] of [
+      [walletEmpty, wornFull, true, false],
+      [walletEmpty, wornBare, true, true],
+      [walletEmpty, { ...wornFull, helmet: 0 }, false, false],
+      [[{ key: "helmet", level: 2, top: 2 }], wornFull, false, false],
+      [[], wornBare, false, false],
+    ]) {
+      const line = causeLine(run, kit, worn, isCourse, freeKit);
+      assert.equal(line, want, JSON.stringify([run, worn, isCourse, freeKit]));
+      assert.doesNotMatch(line, ADVICE);
+    }
+  }
+  // The run's record names the cause: what he hit, or the launch
+  const rec = (part, state, by, when = "flight") => ({ hits: [{ part, state, by, when }] });
   assert.equal(
-    causeLine({ result: "ko", part: "head", why: "crush" }, [], wornBare, true, true),
-    "Flare before impact, or pick more armor in the Loadout."
+    causeLine({ result: "ko", part: "head", why: "crush", hurt: rec("head", "ko", { kind: "piece", key: "bricks", goal: true }) }),
+    "Knocked out on the bricks."
   );
   assert.equal(
-    causeLine({ result: "ko", part: "pelvis", why: "crush_launch" }, [], wornBare, true, true),
-    "Pull less, or pick more armor in the Loadout."
+    causeLine({ result: "pop", part: "leg_r", why: "crush", hurt: rec("leg_r", "broken", { kind: "floor" }) }),
+    "Right leg broken on the floor."
   );
-  assert.equal(
-    causeLine({ result: "ko", part: "head", why: "crush" }, [{ key: "helmet", level: 2, top: 2 }], wornFull, false),
-    "Aim cleaner, or pull less."
-  );
+  // The card: the same line, no material advice after a tear
   const jellyTear = cardModel({
     run: { result: "pop", part: "arm_l", why: "tear_launch", goals: [] },
     eco: { kit: [{ key: "helmet", level: 2, top: 2 }], next: [] },
@@ -308,35 +299,24 @@ test("finding (a): causeLine and cardModel never advise a helmet when Boop alrea
     worn: wornFull,
     isCourse: false,
   });
-  assert.equal(jellyTear.line, "Pull less. A firmer material holds together.");
+  assert.equal(jellyTear.line, "Left arm torn off at the launch.");
 });
 
-test("the card on a long course with the player's own kit names the Shop's gear and the Spread key, never the Loadout", () => {
-  // 2026-12-09 play-through: the Far Field has no free loadout, and its card said "Flare before
-  // impact, or pick more armor in the Loadout." The page has no Loadout there, and the key's chip
-  // says "Spread".
+test("the card on a long course states what happened, never the Loadout, the Flare or the Spread key", () => {
   const wornBare = { helmet: 0, chestpad: 0, kneepads: 0 };
   const kit = [
     { key: "helmet", level: 0, top: 3 },
     { key: "chestpad", level: 0, top: 3 },
     { key: "kneepads", level: 0, top: 3 },
   ];
-  assert.equal(causeLine({ result: "ko", part: "head", why: "crush" }, kit, wornBare, true), "Hold Space to spread before impact, or wear a helmet.");
-  assert.equal(causeLine({ result: "ko", part: "pelvis", why: "crush_launch" }, kit, wornBare, true), "Pull less, or wear a chest pad.");
-  assert.equal(
-    causeLine({ result: "ko", part: "head", why: "crush" }, kit, { ...wornBare, helmet: 1 }, true),
-    "Hold Space to spread before impact, or wear a better helmet."
-  );
-  assert.equal(causeLine({ result: "pop", part: "arm_l", why: "tear" }, kit, wornBare, true), "Hold Space to spread before impact, or pull less.");
-  const top = { helmet: 3, chestpad: 3, kneepads: 3 };
-  assert.equal(causeLine({ result: "ko", part: "head", why: "crush" }, kit, top, true), "Hold Space to spread before impact, or pull less.");
   for (const run of [
     { result: "ko", part: "head", why: "crush" },
     { result: "ko", part: "pelvis", why: "crush_launch" },
     { result: "pop", part: "leg_l", why: "tear" },
   ]) {
     const m = cardModel({ run, eco: { kit, next: [] }, last: {}, moneyCents: 0, levelIdx: 2, levelsOpen: 3, levelCount: 6, worn: wornBare, isCourse: true, freeKit: false });
-    assert.ok(!/Loadout|Flare/.test(m.line), m.line);
+    assert.doesNotMatch(m.line, ADVICE);
+    assert.match(m.line, /^(Knocked out|Left leg torn off)/);
   }
 });
 
