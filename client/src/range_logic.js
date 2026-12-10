@@ -2209,6 +2209,8 @@ const GOAL_WORDS = Object.freeze({
   bricks: "the bricks",
   shutter: "the shutter",
   timber: "the timber",
+  drum: "the drum",
+  gong: "the gong",
 });
 
 function goalWord(key) {
@@ -2233,7 +2235,8 @@ export function causeLine(run, kit = null, worn = null, isCourse = false, freeKi
   if (run.result === "clear") {
     const goals = run.goals || [];
     const barrier = goals.some((g) => g.kind === "barrier");
-    if (!barrier && goals.some((g) => g.kind === "target")) return "Cleared! Boop rang the bell and stayed whole.";
+    const target = goals.find((g) => g.kind === "target");
+    if (!barrier && target) return `Cleared! Boop rang ${GOAL_WORDS[target.key] || "the bell"} and stayed whole.`;
     return "Cleared! Boop broke through and stayed whole.";
   }
   if (run.result === "ko" || run.result === "pop") return hurtHeadline(run);

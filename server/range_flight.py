@@ -408,7 +408,7 @@ LONG_COURSES: dict[str, dict[str, Any]] = {
     "field": {
         "key": "field",
         "name": "Far Field",
-        "goal_text": "No wall. Skip, bounce and fling him as far as he can go. Hold S, and let go just before the ground: he pops.",
+        "goal_text": "No wall. Skip, bounce and fling him as far as he can go.",
         "mode": "field",
         "size": [2000.0, 32.0],
         "launch": [0.0, 5.0],

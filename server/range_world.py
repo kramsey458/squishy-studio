@@ -2674,7 +2674,12 @@ class RangeWorld:
         bare = [float(rl.PART_LIMIT_JKG[p]) for p in rl.PARTS]
         bare_t = [float(rl.TEAR_LIMIT[p]) * mat_mul if p in rl.TEAR_LIMIT else math.inf for p in rl.PARTS]
         goal = self.goal_next() if self.on else None
-        return rmet.marks(self.limits(), self.tear_limits(preset), bare, bare_t, preset, goal)
+        # The brace counts more on a goal (range_acts.BRACE_SMASH): while its key is down, the mark of
+        # the goal's speed is the speed of a braced hit. The player sees what the pose does
+        gain = self.acts.smash()
+        if self.acts.want["brace"] and self.pose_ok("brace") and not self.far.on:
+            gain = max(gain, ract.BRACE_SMASH)
+        return rmet.marks(self.limits(), self.tear_limits(preset), bare, bare_t, preset, goal, gain)
 
     def _cover(self) -> dict[str, Any]:
         """The gear on each part now, as a fact for the read-out: its kit row, tier, name and factor

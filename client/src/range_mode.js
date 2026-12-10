@@ -1376,9 +1376,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (s.lastRun?.result === "field") courseLine = `Flew ${fmtDistance(dist)}! Best: ${fmtDistance(best)}.`;
       else if (s.course === "field" && hurt) courseLine = `${m.line} (${fmtDistance(dist)} · Best ${fmtDistance(best)})`;
       else if (levelRow()?.goal_card) {
-        // A training stage or a pop stage: the card says that he learned the move, or says the move again
+        // A training stage or a pose stage: the card says that he learned it. A miss is the plain
+        // fact of the run (range_logic.js causeLine): the card gives no advice
         if (m.tone === "clear") courseLine = `Cleared! That is the ${levelRow().name}.`;
-        else if (!hurt) courseLine = `Not yet. ${levelRow().goal_text || ""}`.trim();
       } else if (m.tone === "clear") courseLine = `Cleared! Boop broke the ${levelRow()?.name || "wall"} and stayed whole.`;
     }
     cardPay.hidden = false;

@@ -171,3 +171,27 @@ def test_a_buy_on_a_teaching_stage_keeps_the_lent_kit_and_gives_the_pose() -> No
     assert rw.free_kit and rw.kit[rp.KIT["helmet"]["boost"]] == helmet
     assert dr.cmd("range_level", {"level": 0}).ok
     assert not rw.free_kit and rw.kit[rp.KIT["helmet"]["boost"]] == rp.kit_value("helmet", 0) and rw.pose_ok("ball")
+
+
+def test_the_meters_mark_of_the_goal_follows_the_brace() -> None:
+    # (the join with the meters of main, 2026-12-09) A braced hit counts BRACE_SMASH times on a goal.
+    # While the S key is down, the mark "this speed breaks the goal" is the speed of a braced hit:
+    # the player sees what the pose does. The goal's need does not change.
+    from server import range_acts as ract
+    from server import range_meters as rmet
+
+    dr = DirectRunner()
+    assert dr.cmd("range_kit", {**NO_POSE, "pose_spread": 1, "pose_ball": 1, "pose_brace": 1, "open": 6}).ok
+    assert dr.cmd("range_level", {"course": "gong", "launcher": "sling"}).ok
+    dr.step(2)
+    rw = dr.rw
+    plain = rw.scene()["meters"]["marks"]
+    need = float(rw.goal_next().need_n)
+    assert plain["goal"] == "gong" and math.isclose(plain["break_mps"], rmet.speed_for_force(need, 1), abs_tol=0.01)
+    assert dr.cmd("range_act", {"act": "brace", "on": True}).ok
+    held = rw.scene()["meters"]["marks"]
+    assert math.isclose(held["need_n"], plain["need_n"], abs_tol=0.1)
+    assert math.isclose(held["break_mps"], rmet.speed_for_force(need / ract.BRACE_SMASH, 1), abs_tol=0.01)
+    assert held["break_mps"] < plain["break_mps"] - 0.5
+    assert dr.cmd("range_act", {"act": "brace", "on": False}).ok
+    assert math.isclose(rw.scene()["meters"]["marks"]["break_mps"], plain["break_mps"], abs_tol=0.01)

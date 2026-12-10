@@ -157,14 +157,15 @@ def lim_force(force_n: float, share: float) -> float | None:
 
 def marks(
     limits: Sequence[float], tear_limits: Sequence[float], bare_limits: Sequence[float], bare_tear: Sequence[float],
-    preset: int, goal: Any = None,
+    preset: int, goal: Any = None, gain: float = 1.0,
 ) -> dict[str, Any]:
     """The marks of the meters on a stage: SCENE.range.meters.marks.
 
     - hurt_mps, hurt_part: where a wall hit can start to hurt him, with his gear;
     - bare_mps, bare_part: the same with no gear (the play room's mark);
     - goal, need_n, break_mps: the next goal, its need (N, with its carried damage) and the speed
-      of a hit that meets it (None: no goal);
+      of a hit that meets it (None: no goal). ``gain``: how many times his hit counts on a goal
+      now (a brace: server/range_acts.py BRACE_SMASH). The speed is that of a hit with this gain;
     - v, force_n: the table's speeds and forces (the page maps a force to its speed with them).
     """
     hurt, part = hurt_speed(limits, tear_limits, preset)
@@ -185,7 +186,7 @@ def marks(
         need = float(goal.need_n)
         out["goal"] = str(goal.key)
         out["need_n"] = round(need, 1)
-        out["break_mps"] = round(speed_for_force(need, preset), 2)
+        out["break_mps"] = round(speed_for_force(need / max(1.0, float(gain)), preset), 2)
     return out
 
 

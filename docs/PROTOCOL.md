@@ -1437,7 +1437,9 @@ course row belong to them:
   time or more.
 - `needs` (a pose row's key, or `""`): the course opens for a player who
   owns this pose.
-- `goal_card` (bool): the card of a failed try says the course's goal again.
+- `goal_card` (bool): the card of a clear names the course. A failed try
+  shows the plain fact of the run, as on each other course. The card gives
+  no advice.
 - `free_kit` (true on the four stages that teach): the stage lends its kit
   (`default_kit`). The poses are not lent.
 

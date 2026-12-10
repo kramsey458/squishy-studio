@@ -107,6 +107,7 @@ const GOAL_WORDS = Object.freeze({
   shutter: "the shutter",
   timber: "the timber",
   drum: "the drum",
+  gong: "the gong",
 });
 /** The words of the other pieces of the stages, by key (server/range_levels.py, range_flight.py). */
 const PIECE_WORDS = Object.freeze({
@@ -131,6 +132,11 @@ const PIECE_WORDS = Object.freeze({
   cap: "the wall's top",
   foam: "the foam",
   catch_pad: "the foam",
+  pad: "the hanging pad",
+  wall: "the wall",
+  front: "the front wall",
+  kerb1: "the kerb",
+  kerb2: "the kerb",
 });
 const TOY_WORDS = Object.freeze({ mattress: "the mattress", spring: "the spring", pad: "the bounce pad" });
 const MAT_WORDS = Object.freeze({

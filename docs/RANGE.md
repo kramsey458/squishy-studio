@@ -74,7 +74,9 @@ uses what a soft body has and a rigid ball has not:
   the pull's launch speed while he aims, his speed in flight, and the top
   speed after the run. The hit bar jumps to each hit's force and holds it.
   A green mark is what breaks the next goal (the goal's need), with the
-  goal's picture over it (bricks, glass, the door...). A red mark is where a
+  goal's picture over it (bricks, glass, the door...). While the S key is
+  down, a braced hit counts 2 times on a goal, so the green mark of the
+  speed bar is the speed of a braced hit. A red mark is where a
   hit starts to hurt him with his gear (on the hit bar: what the struck part
   could take), with a knocked-out Boop over it. The fill is plain under the
   green mark, green past it, and red past the red mark. The run card has the same two bars. The marks
