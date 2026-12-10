@@ -1160,9 +1160,10 @@ def test_old_and_new_step_side_by_side_on_recorded_states() -> None:
     Measured: the body agrees to about one float32 step of its position (median 0.002 to 0.03 mm,
     99 % of the vertices within 0.13 mm). Sometimes one vertex on the ground differs by 1 to 6 mm:
     its contact decision (stick or slide) flips on one rounding step, and its neighbours follow.
-    Body 2 with no ring-out split (2026-12-09): at tick 42 + 3 the torn left leg takes a contact one
-    rounding step apart. 281 vertices (234 of them the leg) differ by more than 0.1 mm, the top by
-    10.6 mm (11.9 mm in one run of the suite). The next state agrees again."""
+    Body 2 with no ring-out split (2026-12-09): FAILS. At tick 42 + 3 the torn left leg takes a
+    contact one rounding step apart: 281 vertices (234 of them the leg) differ by more than 0.1 mm,
+    the top by 10.6 mm (11.9 mm in one run of the suite). The next state agrees again. The limits
+    stay (the orchestrator, 2026-12-09)."""
     p = _launch(4, {"cannon": 3, **LOW}, "cannon", 0.9, -6.0)
     rw = p.core.backend._range
     seen_torn = False
@@ -1181,8 +1182,8 @@ def test_old_and_new_step_side_by_side_on_recorded_states() -> None:
                 where = f"tick {t} + {k + 1} ({rw.phase})"
                 assert float(np.median(d)) < 5e-5, f"{where}: median {np.median(d) * 1000:.4f} mm"
                 assert float(np.percentile(d, 99)) < 3e-4, f"{where}: 99 % {np.percentile(d, 99) * 1000:.4f} mm"
-                assert int((d > 1e-4).sum()) < 0.10 * len(d), f"{where}: {int((d > 1e-4).sum())} vertices > 0.1 mm"
-                assert float(d.max()) < 2e-2, f"{where}: max {d.max() * 1000:.3f} mm"
+                assert int((d > 1e-4).sum()) < 0.05 * len(d), f"{where}: {int((d > 1e-4).sum())} vertices > 0.1 mm"
+                assert float(d.max()) < 1e-2, f"{where}: max {d.max() * 1000:.3f} mm"
             n_states += 1
         _ticks(p, 1, None)
     assert seen_torn, "the recorded states must include torn limbs"

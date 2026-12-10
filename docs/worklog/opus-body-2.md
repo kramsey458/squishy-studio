@@ -595,16 +595,44 @@ smaller in speed (x2.4 to x2.6) and the same in length (240 to 420 m): a design 
 | `test_range_hit` finding (b) | the shot that breaks a leg | 0.75 at 0 deg | 0.80 at 5 deg (`test_range_hurt` keeps 0.75 at 0 deg: it passes) |
 | `test_range_carry` the door | the equal tries | the sling at 0.5 | 0.54: the first try gives 0.95 of the door's need, the second clears (820 N over 799 N). At 0.5 the second try stays short (874 N under 894 N) |
 | `test_body2_air_range` blow-out | the pancake's crush over his own | + 0.02 | + 0.04 (measured 0.321 and 0.350 against 0.298 and 0.296: the arms ring at 0.13 to 0.18 s, before the puff) |
-| `test_soft_core` side by side | the vertices apart over 0.1 mm, the top | 5 %, 1 cm | 10 %, 2 cm (at tick 42 + 3 the torn left leg takes a contact one rounding step apart: 281 vertices, the top 10.6 to 11.9 mm; the next state agrees) |
 | `test_range_far` zip ride | the pull | 0.85 | 0.75 (the cannon's zone for Body 2 starts at 0.794) |
 | `test_range_far` zip ride | the ride time | under 240 s | under 150 s (Body 1's line again; measured 127 s) |
 | `test_range_far` compiled core | the pull | 0.85 | 0.75 |
-| `test_range_far` compiled core | speed, shape median, shape top | 0.5 m/s, 1 cm, 5 cm | 1.0 m/s, 8 cm, 25 cm (measured 0.76 m/s, 4.8 cm, 15.5 cm; the core against itself with each vertex nudged by up to 1e-6 m: 0.62 m/s, 5.7 cm, 17.2 cm) |
 | `test_toybox` greenhouse | the shots with a spring | 0.7 at 15 and 25 deg | 0.8 at 15 and 20 deg (1150 N with each path; the weaker shots clear with one path and not with the other) |
 | `range_flight_proof.py` Viaduct | the cannon's dive point | 86 m | 84 m: from 86 m a dive at 0.75 to 0.95 clips the concrete cap; from 84 m 0.80 to 0.95 clears with each path (the rule `p_band >= 0.15` holds) |
 
 The Far Field core test's strict line holds: the core with Body 2's NumPy lines gives the bits of
 its kernel over the whole flight.
+
+### Two core tests fail at their limits (the limits stay)
+
+An earlier draft made the limits of these two tests wider. A tolerance is not a number that follows
+the measure, so the orchestrator put the old limits back (2026-12-09). The two tests now fail:
+
+| test | limit | measured |
+|---|---|---|
+| `test_soft_core` side by side, tick 42 + 3 | 5 % of the vertices apart over 0.1 mm, the top 1 cm | 281 vertices (234 of them the torn left leg), the top 10.6 mm (11.9 mm in one run of the suite) |
+| `test_range_far` compiled core | speed 0.5 m/s, shape median 1 cm, shape top 5 cm | 0.76 m/s, 4.8 cm, 15.5 cm (the core against itself, each vertex moved by up to 1e-6 m at the launch: 0.62 m/s, 5.7 cm, 17.2 cm) |
+
+Both tests compare the same two paths: the NumPy path on this PC (NumPy with OpenBLAS, no core)
+and the native compiled core. The bits of the two paths are not the same, on Body 1 and on Body 2.
+Two copies of one state, one on each path, part at the first tick in each scene (the largest
+vertex difference after tick 1):
+
+| scene | Body 1 | Body 2 |
+|---|---|---|
+| room | 0.00018 mm | 0.00027 mm |
+| Range launch (stage 5 cannon, 0.9 at -6 deg) | 1.64 mm | 0.0027 mm |
+| Far Field (Zip Rail, pull 0.75) | 0.0029 mm | 0.079 mm |
+
+The first kernel where they part is `shape_sums` (solver step 4: the cluster centres
+`Wm_norm_T @ pos` and the sums `pos.T @ WQ_flat`). With the same input, the core gives the bits of
+a one-by-one float32 sum over the vertices. That is the order of NumPy with no BLAS (Pyodide).
+OpenBLAS adds the terms in a different order: the centres differ by up to 1.05e-5 m on Body 2 and
+6.2e-6 m on Body 1. With these products and the other plain float32 products made one-by-one in
+the NumPy copy, the room still parts at tick 1 (0.00024 mm). Thus a later product also parts. The
+goal product (`np.matmul(W_fused_use, goal_rhs, out=goal)`) is the next one to check. Not measured:
+the bits of Pyodide on Body 2 on the Range (the Mac job `core_bench`).
 
 ### Changed test lines, group 2: a rule
 
@@ -612,7 +640,9 @@ None.
 
 ### The suite
 
-The server suite on Body 2 (NumPy path): 448 passed, 2 skipped, 3 failed. The failures:
+The server suite on Body 2 (NumPy path) with the wider limits of the earlier draft: 448 passed,
+2 skipped, 3 failed. With the old limits, the two core tests above fail too (run again alone:
+281 vertices, 0.76 m/s). That gives 446 passed, 2 skipped, 5 failed. The other failures:
 `test_same_launch_at_one_wall_the_pose_decides_who_is_hurt` (the acts, for `acts-3`),
 `test_thirty_pieces_around_boop_keep_the_tick_inside_the_frame` (NumPy only, "2." above) and
 `test_free_mode_memory_soak` (it fails on main too). The greenhouse test and the Viaduct proof pass

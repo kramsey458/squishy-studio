@@ -527,13 +527,13 @@ def test_the_compiled_core_gives_the_flight_of_the_numpy_path_on_the_far_field()
     (p0, d0, top0), (p1, d1, top1), (p2, d2, top2) = out
     assert np.array_equal(p1, p2) and d1 == d2 and top1 == top2  # Body 2's kernel: the bits of its NumPy lines
     assert top0 > 60.0 and d0 > 300.0  # the rail took him on
-    assert abs(d1 - d0) < 1.0 and abs(top1 - top0) < 1.0, (d0, d1, top0, top1)
+    assert abs(d1 - d0) < 1.0 and abs(top1 - top0) < 0.5, (d0, d1, top0, top1)
     # Body 1: his place agreed to 5 cm (the distance above) and his shape to 1 cm. Body 2 (2026-12-09):
     # his place to 0.51 m and 0.24 m/s, his shape to 0.9 cm (median) and 3.5 cm (top). Its skin and
     # its breath grow the first tick's difference more than Body 1's clusters alone. Body 2 with no
-    # ring-out split, on the Zip Rail of x2.4 at a pull of 0.75: 0.37 m, 0.76 m/s, 4.8 cm and 15.5 cm.
-    # The core against itself with each vertex nudged by up to 1e-6 m at the launch gives 0.19 m,
-    # 0.62 m/s, 5.7 cm and 17.2 cm: the gap is that of the rounding, grown by 7 s of a soft flight.
+    # ring-out split, on the Zip Rail of x2.4 at a pull of 0.75: 0.37 m, 0.76 m/s, 4.8 cm and 15.5 cm:
+    # this test FAILS, and its limits stay (the orchestrator, 2026-12-09). The core against itself
+    # with each vertex nudged by up to 1e-6 m at the launch gives 0.19 m, 0.62 m/s, 5.7 cm, 17.2 cm.
     # The shape is compared with the offset of the centres removed. The cause
     # is not the wind and not a band. It is BLAS in native NumPy: the products ``Wm_norm_T @ pos``
     # and ``pos.T @ WQ_flat`` (the cluster centres and the shape sums of toy_backend.py) add their
@@ -546,7 +546,7 @@ def test_the_compiled_core_gives_the_flight_of_the_numpy_path_on_the_far_field()
     gap = np.abs(diff).max(axis=1)
     shape = np.abs(diff - off[None, :]).max(axis=1)
     assert float(np.abs(off).max()) < 1.0 and float(gap.max()) < 1.0, (off.tolist(), float(gap.max()))
-    assert float(np.median(shape)) < 0.08 and float(shape.max()) < 0.25, (float(np.median(shape)), float(shape.max()))
+    assert float(np.median(shape)) < 0.01 and float(shape.max()) < 0.05, (float(np.median(shape)), float(shape.max()))
 
 
 def test_the_band_crew_strings_more_laps_and_a_hit_makes_the_gust_longer() -> None:
