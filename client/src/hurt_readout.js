@@ -154,7 +154,14 @@ const MACHINE_WORDS = Object.freeze({
   rollers: "your rollers",
   stretcher: "your stretcher",
   whirler: "your whirler",
+  deck: "your platform",
+  pump: "your pump",
+  press: "your press",
+  wobbler: "your wobbler",
+  tube: "your tube",
 });
+// The pieces of his machine that he lands on (the others hold him: "in your cannon")
+const ON_PIECE = new Set(["deck", "kicker", "spring", "ramp", "tramp", "wobbler", "fan"]);
 const MAT_WORDS = Object.freeze({
   concrete: "the concrete",
   brick: "the bricks",
@@ -217,7 +224,7 @@ function whereOf(hit) {
   const s = surfaceOf(hit?.by);
   if (s.kind === "launcher" || hit?.when === "launch") return "at the launch";
   if (s.kind === "stretch") return "in the air";
-  if (s.kind === "machine") return `in ${s.word}`;
+  if (s.kind === "machine") return `${ON_PIECE.has(String(hit?.by?.key)) ? "on" : "in"} ${s.word}`;
   if (s.kind === "unknown") return "";
   return `on ${s.word}`;
 }

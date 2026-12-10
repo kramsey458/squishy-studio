@@ -13,14 +13,22 @@
  * - Rollers: two big rubber rollers, one over the other, in a steel frame.
  * - Stretcher: a fork with a rubber band, on a post, pointed along its arrow.
  * - Whirler: a hub on a post with a long arm and a cup; the arm lets go along its arrow.
+ * - Platform: a plank deck on steel legs; ground pieces stand on it.
+ * - Pump: a red tank with a hose and a gold nozzle; its handle pumps.
+ * - Press: a steel frame with a heavy orange plate that slams down.
+ * - Wobbler: a green jelly plate on four springs; it shakes, then throws.
+ * - Tube: a clear blue tube on a post, pointed along its arrow.
  *
  * Before a launch each piece shows its push arrow (what it will do to him), and a piece that turns
  * shows a round handle at the arrow's tip. The held piece is a ghost: green where it may stand, red
  * where it may not. In a run a piece that acted goes dark. Nothing here is text.
+ *
+ * The trace: his last flight as a row of ink dots, and a ring where he first came down. It is a
+ * record of a real run, not a guess: it shows dim when the machine changed since that run.
  */
 
 import * as THREE from "../vendor/three/three.module.min.js";
-import { HANDLE_R, clampTurn, isAir, pieceCentre, pushArrow, turnOf } from "./machine_logic.js";
+import { HANDLE_R, clampTurn, isAir, isDeck, pieceCentre, pushArrow, turnOf } from "./machine_logic.js";
 
 const COL = Object.freeze({
   orange: 0xf47a1c,
@@ -41,6 +49,9 @@ const COL = Object.freeze({
   air: 0x9fdcff,
 });
 const BALLOON = [0xffc233, 0xff6b5c, 0x6bd2ff, 0xb48cff, 0x5ee08a];
+// The trace of the last flight: dot size and gap as parts of the view's width, the most dots, and
+// the dots' strength for a machine as it was in that run (fresh) and for one that changed since
+const TRACE = Object.freeze({ dot: 0.0021, gap: 0.0085, max: 2600, fresh: 0.62, stale: 0.26, ring: 0.022 });
 const POST_R = 0.07;
 
 function mat(color, rough = 0.55, metal = 0) {
@@ -62,6 +73,9 @@ function matsFor() {
     pink: mat(COL.pink, 0.5),
     teal: mat(COL.teal, 0.5),
     purple: mat(COL.purple, 0.5),
+    jelly: new THREE.MeshStandardMaterial({ color: 0x5ee08a, roughness: 0.2, transparent: true, opacity: 0.85 }),
+    glass: new THREE.MeshStandardMaterial({ color: 0x6bd2ff, roughness: 0.1, transparent: true, opacity: 0.42, side: THREE.DoubleSide, depthWrite: false }),
+    chalk: mat(COL.chalk, 0.6),
   };
 }
 
@@ -301,7 +315,83 @@ function buildWhirler(m) {
   return g;
 }
 
-const BUILD = { kicker: buildKicker, spring: buildSpring, ramp: buildRamp, fan: buildFan, tramp: buildTramp, balloons: buildBalloons, rocket: buildRocket, cannon: buildCannon, rollers: buildRollers, stretcher: buildStretcher, whirler: buildWhirler };
+function buildDeck(m) {
+  const g = new THREE.Group();
+  // The slab: its top at the piece's h (y 0 here)
+  add(g, new THREE.BoxGeometry(8.0, 0.35, 2.6), m.wood, 0, -0.175, 0);
+  for (let i = -3; i <= 3; i++) add(g, new THREE.BoxGeometry(0.05, 0.02, 2.5), m.woodDark, i * 1.12, 0.006, 0);
+  add(g, new THREE.BoxGeometry(8.0, 0.08, 0.1), m.orange, 0, -0.3, 1.31);
+  for (const x of [-3.5, 3.5]) {
+    for (const z of [-1.0, 1.0]) {
+      const leg = add(g, new THREE.BoxGeometry(0.18, 1, 0.18), m.iron, x, -1, z);
+      leg.userData.leg = true;
+    }
+  }
+  return g;
+}
+
+function buildPump(m) {
+  const g = new THREE.Group();
+  add(g, new THREE.BoxGeometry(1.7, 0.1, 1.1), m.iron, 0, 0.05, 0);
+  add(g, new THREE.CylinderGeometry(0.34, 0.34, 0.95, 20), m.red, -0.45, 0.58, 0);
+  add(g, new THREE.CircleGeometry(0.16, 20), m.chalk, -0.45, 0.7, 0.35);
+  const plunger = new THREE.Group();
+  plunger.position.set(-0.45, 1.05, 0);
+  add(plunger, new THREE.CylinderGeometry(0.04, 0.04, 0.5, 8), m.steel, 0, 0.2, 0);
+  add(plunger, new THREE.BoxGeometry(0.6, 0.08, 0.08), m.iron, 0, 0.45, 0);
+  g.add(plunger);
+  // The hose to the nozzle that points up (he goes over it)
+  const hose = new THREE.CatmullRomCurve3([new THREE.Vector3(-0.45, 0.25, 0.2), new THREE.Vector3(0, 0.08, 0.35), new THREE.Vector3(0.45, 0.1, 0.2), new THREE.Vector3(0.45, 0.45, 0)]);
+  add(g, new THREE.TubeGeometry(hose, 24, 0.06, 8), m.rubber);
+  add(g, new THREE.CylinderGeometry(0.06, 0.13, 0.3, 12), m.gold, 0.45, 0.6, 0);
+  g.userData.plunger = plunger;
+  return g;
+}
+
+function buildPress(m) {
+  const g = new THREE.Group();
+  const H = 2.7;
+  add(g, new THREE.BoxGeometry(2.4, 0.16, 1.4), m.iron, 0, 0.08, 0);
+  for (const x of [-1.1, 1.1]) for (const z of [-0.6, 0.6]) add(g, new THREE.BoxGeometry(0.16, H, 0.16), m.steel, x, H / 2, z);
+  add(g, new THREE.BoxGeometry(2.5, 0.22, 1.4), m.steel, 0, H, 0);
+  const plate = new THREE.Group();
+  plate.position.y = 2.25;
+  add(plate, new THREE.BoxGeometry(1.9, 0.32, 1.15), m.orange, 0, 0, 0);
+  add(plate, new THREE.BoxGeometry(0.2, 0.45, 0.2), m.iron, 0, 0.35, 0);
+  for (const x of [-0.6, 0, 0.6]) add(plate, new THREE.BoxGeometry(0.06, 0.02, 1.1), m.gold, x, -0.17, 0);
+  g.add(plate);
+  g.userData.plate = plate;
+  return g;
+}
+
+function buildWobbler(m) {
+  const g = new THREE.Group();
+  add(g, new THREE.BoxGeometry(2.3, 0.1, 1.3), m.iron, 0, 0.05, 0);
+  for (const x of [-0.8, 0.8]) for (const z of [-0.4, 0.4]) add(g, new THREE.TubeGeometry(new Helix(0.1, 0.3, 3), 32, 0.025, 6), m.steel, x, 0.1, z);
+  const jelly = new THREE.Group();
+  jelly.position.y = 0.52;
+  const slab = add(jelly, new THREE.BoxGeometry(2.3, 0.26, 1.35, 6, 2, 4), m.jelly, 0, 0, 0);
+  slab.userData.ownMat = false;
+  g.add(jelly);
+  g.userData.jelly = jelly;
+  return g;
+}
+
+function buildTube(m) {
+  const g = new THREE.Group();
+  post(g, m);
+  const aim = new THREE.Group();
+  const tube = add(aim, new THREE.CylinderGeometry(0.55, 0.62, 3.6, 28, 1, true).rotateZ(-Math.PI / 2), m.glass, 0, 0, 0);
+  tube.castShadow = false;
+  for (const x of [-1.8, 1.8]) add(aim, new THREE.TorusGeometry(0.6, 0.07, 8, 28).rotateY(Math.PI / 2), m.gold, x, 0, 0);
+  add(aim, new THREE.BoxGeometry(0.3, 0.3, 0.3), m.iron, 0, -0.62, 0);
+  g.add(aim);
+  g.userData.aim = aim;
+  g.userData.tube = tube;
+  return g;
+}
+
+const BUILD = { deck: buildDeck, pump: buildPump, press: buildPress, wobbler: buildWobbler, tube: buildTube, kicker: buildKicker, spring: buildSpring, ramp: buildRamp, fan: buildFan, tramp: buildTramp, balloons: buildBalloons, rocket: buildRocket, cannon: buildCannon, rollers: buildRollers, stretcher: buildStretcher, whirler: buildWhirler };
 
 // ---- The arrow --------------------------------------------------------------------------------
 
@@ -364,6 +454,131 @@ export class MachineView {
     this.rigX = 0;
     this.rigY = 0;
     this._spinT = new Map(); // id -> the rollers' turn
+    this.span = null; // [x0, x1] world metres in view (machine.js sets it each frame)
+    this.traceShown = true;
+    this._trace = null; // {pts, land, end, sig}
+    this._traceFresh = true;
+    this._traceBuilt = "";
+    this.traceGroup = new THREE.Group();
+    this.traceGroup.name = "machine-trace";
+    this.group.add(this.traceGroup);
+    const dotM = new THREE.MeshBasicMaterial({ color: 0x2b211c, transparent: true, opacity: TRACE.fresh, depthTest: false, depthWrite: false });
+    this.dots = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 10), dotM, TRACE.max);
+    this.dots.count = 0;
+    this.dots.frustumCulled = false;
+    this.dots.renderOrder = 20;
+    this.traceGroup.add(this.dots);
+    const ringM = new THREE.MeshBasicMaterial({ color: 0x2b211c, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false });
+    const fillM = new THREE.MeshBasicMaterial({ color: COL.chalk, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false });
+    this.landRing = new THREE.Group();
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.78, 1.0, 40), ringM);
+    const fill = new THREE.Mesh(new THREE.CircleGeometry(0.78, 40), fillM);
+    for (const o of [fill, ring]) {
+      o.rotation.x = -Math.PI / 2;
+      o.renderOrder = 19;
+      this.landRing.add(o);
+    }
+    this.landRing.userData = { ringM, fillM };
+    this.traceGroup.add(this.landRing);
+    this.traceGroup.visible = false;
+    this._dotX = new Float32Array(TRACE.max); // the world x of each built dot, in the flight's order
+    this._dotN = 0;
+    this._ringX = null;
+    this.revealX = Infinity; // the after-run tour shows the trace up to here (range_mode.js)
+  }
+
+  /**
+   * His last flight on the track (SCENE.range.machine.trace {pts: [[d, h]...], land, land_h, end, sig})
+   * or null. ``fresh``: the machine is as it was in that flight (its sig is the scene's sig).
+   */
+  setTrace(trace, fresh) {
+    const t = trace && Array.isArray(trace.pts) && trace.pts.length > 1 ? trace : null;
+    if (t !== this._trace) {
+      this._trace = t;
+      this._traceBuilt = "";
+    }
+    this._traceFresh = Boolean(fresh);
+  }
+
+  _drawTrace(inRun) {
+    const t = this._trace;
+    const span = this.span;
+    const show = Boolean(t && span && this.traceShown && !inRun);
+    this.traceGroup.visible = show;
+    if (!show) return;
+    const w = Math.max(4, span[1] - span[0]);
+    const op = this._traceFresh ? TRACE.fresh : TRACE.stale;
+    this.dots.material.opacity = op;
+    this.landRing.userData.ringM.opacity = op * 0.9;
+    this.landRing.userData.fillM.opacity = op * 0.55;
+    // Rebuild the dots when the zoom steps or the view leaves the built window
+    const zoomStep = Math.round(Math.log2(w) * 4);
+    const mid = 0.5 * (span[0] + span[1]);
+    const built = this._traceWin;
+    const key = `${zoomStep}`;
+    if (!(this._traceBuilt === key && built && mid > built[0] + 0.5 * w && mid < built[1] - 0.5 * w)) {
+      this._traceBuilt = key;
+      this._buildTrace(t, span, w);
+    }
+    this._reveal();
+  }
+
+  /** The after-run tour (machine_tour.js) draws the trace up to revealX only (world x). */
+  _reveal() {
+    const rx = Number.isFinite(this.revealX) ? this.revealX : Infinity;
+    const xs = this._dotX;
+    let n = this._dotN;
+    if (rx !== Infinity) {
+      let i = 0;
+      while (i < n && xs[i] <= rx) i++;
+      n = i;
+    }
+    this.dots.count = n;
+    this.landRing.visible = this._ringX !== null && this._ringX <= rx;
+  }
+
+  _buildTrace(t, span, w) {
+    const gap = Math.max(0.12, TRACE.gap * w);
+    const r = Math.max(0.03, TRACE.dot * w);
+    const lo = span[0] - 1.5 * w - this.rigX;
+    const hi = span[1] + 1.5 * w - this.rigX;
+    this._traceWin = [lo + this.rigX, hi + this.rigX];
+    const m4 = new THREE.Matrix4();
+    const pts = t.pts;
+    let n = 0;
+    let carry = 0;
+    for (let i = 1; i < pts.length && n < TRACE.max; i++) {
+      const [x0, y0] = pts[i - 1];
+      const [x1, y1] = pts[i];
+      const seg = Math.hypot(x1 - x0, y1 - y0);
+      if (seg < 1e-6) continue;
+      if (Math.max(x0, x1) < lo || Math.min(x0, x1) > hi) {
+        carry = (carry + seg) % gap;
+        continue;
+      }
+      let s0 = gap - carry;
+      while (s0 <= seg && n < TRACE.max) {
+        const f = s0 / seg;
+        const x = x0 + (x1 - x0) * f;
+        const y = y0 + (y1 - y0) * f;
+        if (x >= lo && x <= hi) {
+          m4.makeScale(r, r, 1).setPosition(this.rigX + x, this.rigY + Math.max(0.05, y), 0.95);
+          this._dotX[n] = this.rigX + x;
+          this.dots.setMatrixAt(n++, m4);
+        }
+        s0 += gap;
+      }
+      carry = (seg - (s0 - gap)) % gap;
+    }
+    this._dotN = n;
+    this.dots.instanceMatrix.needsUpdate = true;
+    const land = Number(t.land);
+    this._ringX = Number.isFinite(land) ? this.rigX + land : null;
+    if (this._ringX !== null) {
+      const k = Math.max(0.55, TRACE.ring * w);
+      this.landRing.position.set(this._ringX, this.rigY + (Number(t.land_h) || 0) + 0.03, 0.2);
+      this.landRing.scale.set(k, 1, k);
+    }
   }
 
   setHello(hello) {
@@ -396,8 +611,7 @@ export class MachineView {
   }
 
   _pose(obj, key, x, h, a, mk) {
-    const air = isAir(this.hello, key);
-    obj.position.set(this.rigX + x, this.rigY + (air ? h : 0), 0);
+    obj.position.set(this.rigX + x, this.rigY + (Number(h) || 0), 0);
     const u = obj.userData;
     const deg = turnOf(this.hello, key) ? clampTurn(this.hello, key, a) : 0;
     const r = (deg * Math.PI) / 180;
@@ -414,6 +628,10 @@ export class MachineView {
         o.position.y = -0.3 - len / 2;
       } else if (o.userData.foot) {
         o.position.y = -h / (obj.scale.y || 1) + 0.04;
+      } else if (o.userData.leg) {
+        const len = Math.max(0.05, h - 0.35);
+        o.scale.y = len;
+        o.position.y = -0.35 - len / 2;
       }
     });
     if (key === "ramp" && Math.abs((u.rampA ?? deg) - deg) > 0.5) return false; // the ramp's curve needs a new body
@@ -474,7 +692,7 @@ export class MachineView {
       this._arrowFor(e);
       const hide = p.id === hidden;
       e.obj.visible = !hide;
-      e.arrow.visible = this.showArrows && !hide;
+      e.arrow.visible = this.showArrows && !hide && !isDeck(this.hello, e.key);
       if (e.handle) e.handle.visible = this.showArrows && !hide && (this.hover === p.id || this.grabbed === p.id);
     }
     for (const [id, e] of this.placed) if (!seen.has(id)) this._drop(e);
@@ -529,7 +747,7 @@ export class MachineView {
     e.a = g.a;
     this._pose(e.obj, g.key, g.x, g.h, g.a, g.mk);
     e.obj.visible = true;
-    e.arrow.visible = true;
+    e.arrow.visible = !isDeck(this.hello, g.key);
     const tint = g.ok ? COL.ok : COL.bad;
     e.obj.traverse((o) => {
       if (o.isMesh && o.material.color && !o.userData.ownMat) o.material.color.setHex(tint);
@@ -544,6 +762,7 @@ export class MachineView {
 
   update(dt, inRun) {
     this.t += dt;
+    this._drawTrace(inRun);
     const act = this.act;
     for (const e of this.placed.values()) {
       const u = e.obj.userData;
@@ -573,6 +792,18 @@ export class MachineView {
         const deg = clampTurn(this.hello, "whirler", e.a);
         u.arm.rotation.z = live ? act.value : (deg * Math.PI) / 180 - Math.PI / 2;
       }
+      if (u.plunger) u.plunger.position.y = 1.05 + (live && act.stage === 0 ? -0.3 * Math.abs(Math.sin(act.t * 14)) : 0);
+      if (u.plate) {
+        // Down fast for the slam, held while he is flat, then back up
+        const down = live ? (act.stage === 0 ? Math.min(1, act.t / 0.1) : act.stage === 1 ? 1 : Math.max(0, 1 - (act.t % 1) * 3)) : 0;
+        u.plate.position.y = 2.25 - 1.45 * down;
+      }
+      if (u.jelly) {
+        const k = live && act.stage === 0 ? Math.min(1, 0.2 + act.t / 0.9) : 0;
+        u.jelly.position.y = 0.52 + 0.08 * k * Math.sin(act.t * 2 * Math.PI * 6.5) + (live && act.stage === 1 ? 0.15 : 0);
+        u.jelly.scale.set(1 + 0.05 * k * Math.sin(act.t * 41), 1 - 0.15 * k * Math.sin(act.t * 41), 1);
+      }
+      if (u.tube) u.tube.material.opacity = live && act.stage >= 1 ? 0.7 : 0.42;
       if (u.bunch) u.bunch.visible = !e.spent;
       if (u.bunch) u.bunch.position.y = 0.06 * Math.sin(this.t * 1.6 + e.x);
     }

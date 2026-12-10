@@ -16,7 +16,7 @@
  * The tray is interface: it has names and counts. Nothing here writes text over the play space.
  */
 
-import { MACHINE_FALLBACK, clampTurn, lengthText, pieceAt, spotFor, trayModel, turnHandle, turnOf } from "./machine_logic.js";
+import { MACHINE_FALLBACK, clampTurn, isDeck, lengthText, pieceAt, ridersOf, spotFor, trayModel, turnHandle, turnOf } from "./machine_logic.js";
 import { MACHINE_ICONS } from "./machine_icons.js";
 
 const CSS = `
@@ -33,6 +33,7 @@ const CSS = `
 .mc-map i.air{top:1px;height:5px;background:#2f7fd6}
 .mc-map b{position:absolute;top:0;bottom:0;border-radius:7px;background:rgba(246,185,59,.35);box-shadow:inset 0 0 0 1.5px var(--rg-gold2,#c98613);pointer-events:none}
 .mc-map em{position:absolute;top:-1px;width:3px;height:16px;margin-left:-1px;background:#e2433a;border-radius:2px;pointer-events:none}
+.mc-map s{position:absolute;top:2px;width:10px;height:10px;margin-left:-5px;border-radius:50%;box-shadow:inset 0 0 0 2px var(--rg-ink,#2b211c);background:rgba(255,244,220,.8);pointer-events:none}
 .mc-tiles{display:flex;gap:7px;overflow-x:auto;padding-bottom:2px}
 .mc-tile{position:relative;flex:0 0 auto;display:flex;flex-direction:column;align-items:center;gap:2px;width:92px;padding:7px 5px 6px;border:0;border-radius:12px;
   background:var(--rg-paper2,#f2e4c5);color:inherit;font:inherit;cursor:pointer;box-shadow:inset 0 0 0 1px var(--rg-line,rgba(43,33,28,.14))}
@@ -42,6 +43,8 @@ const CSS = `
 .mc-tile.shop svg{filter:grayscale(.8);opacity:.5}
 .mc-tile.shop .mc-left{padding:2px 6px;border-radius:999px;background:var(--rg-ink,#2b211c);color:var(--rg-gold,#f6b93b);font-size:11px}
 .mc-tile.strange:not(.shop){box-shadow:inset 0 0 0 2px #8b5cf6}
+.mc-tile.more{width:64px;justify-content:center}
+.mc-tile.more b{font-size:20px;font-weight:800}
 .mc-tile svg{width:48px;height:34px}
 .mc-name{font-weight:800;font-size:12.5px;white-space:nowrap}
 .mc-does{font-weight:600;font-size:10.5px;color:var(--rg-dim,#78685a);text-align:center;min-height:2.4em}
@@ -158,19 +161,28 @@ export class Machine {
     const m = this.model();
     this.len.textContent = `Track ${lengthText(m.length)}`;
     const anyLeft = m.tiles.some((t) => t.left > 0);
+    const s = this.scene;
+    const full = Number(s?.trace?.end) > 0.75 * m.length && Number(s?.track) < (this.hello.track?.length || 8) - 1;
+    const deck = this.held && isDeck(this.hello, this.held.key);
     this.hint.textContent = this.held
       ? this.held.turn != null
         ? "Drag to aim it"
         : this.held.id != null
-          ? "Drop it on the tray to take it back"
-          : "Click the track to put it down · Esc to cancel"
-      : anyLeft
-        ? "Pick a piece, put it on the track · Drag the gold dot to aim"
-        : m.placed
-          ? "Drag a piece to move it · Right-click to take it back"
-          : "Buy pieces in the Shop";
+          ? deck
+            ? "Drag up or down for its height · Drop it on the tray to take it back"
+            : "Drop it on the tray to take it back"
+          : deck
+            ? "Click to put it down · Up or down for its height · Esc to cancel"
+            : "Click the track to put it down · Esc to cancel"
+      : full
+        ? "He flies past your track · More track in the Shop"
+        : anyLeft
+          ? "Pick a piece, put it on the track · Drag the gold dot to aim"
+          : m.placed
+            ? "Drag a piece to move it · Right-click to take it back"
+            : "Buy pieces in the Shop";
     this._renderMap(m);
-    const keys = m.tiles.map((t) => `${t.key}:${t.left}:${t.count}:${t.mk}:${this.held?.key === t.key && this.held.id == null && this.held.turn == null}`).join("|");
+    const keys = `${m.more}|` + m.tiles.map((t) => `${t.key}:${t.left}:${t.count}:${t.mk}:${t.shop}:${this.held?.key === t.key && this.held.id == null && this.held.turn == null}`).join("|");
     if (keys === this._tilesKey) return;
     this._tilesKey = keys;
     this.tiles.textContent = "";
@@ -203,6 +215,20 @@ export class Machine {
       });
       this.tiles.append(b);
     }
+    if (m.more > 0) {
+      // More pieces wait in the Shop: one small tile opens the Machine shelves
+      const b = el("button", "mc-tile more");
+      b.type = "button";
+      b.id = "btn-piece-more";
+      b.title = `${m.more} more pieces in the Shop`;
+      b.append(el("b", "", `+${m.more}`), el("span", "mc-does", "in the Shop"));
+      b.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (this.held) this.cancel();
+        this.ctx.openShop?.("m_track");
+      });
+      this.tiles.append(b);
+    }
   }
 
   _renderMap() {
@@ -210,7 +236,8 @@ export class Machine {
     const s = this._sceneNow();
     const span = this.ctx.viewSpan?.() || null;
     const rx = this.ctx.rigX();
-    const key = `${len}|${(s?.pieces || []).map((p) => `${p.key}:${p.x}`).join(",")}|${span ? span.map((v) => Math.round(v - rx)).join(",") : ""}|${this.ctx.best?.() || 0}`;
+    const land = Number(s?.trace?.land);
+    const key = `${len}|${(s?.pieces || []).map((p) => `${p.key}:${p.x}`).join(",")}|${span ? span.map((v) => Math.round(v - rx)).join(",") : ""}|${this.ctx.best?.() || 0}|${land}`;
     if (key === this._mapKey) return;
     this._mapKey = key;
     this.map.textContent = "";
@@ -227,6 +254,12 @@ export class Machine {
       const i = el("i", this.hello.pieces?.[p.key]?.where === "air" ? "air" : "");
       i.style.left = pct(p.x);
       this.map.append(i);
+    }
+    if (Number.isFinite(land) && land > 0 && land <= len) {
+      const e = el("s");
+      e.style.left = pct(land);
+      e.title = "Where he first came down last time";
+      this.map.append(e);
     }
     const best = Number(this.ctx.best?.()) || 0;
     if (best > 0 && best <= len) {
@@ -398,7 +431,15 @@ export class Machine {
       this.ctx.send({ cmd: "machine_take", id: h.id });
     } else if (this.spot?.ok && (Math.abs(this.spot.x - h.x0) > 1e-3 || Math.abs(this.spot.h - h.h0) > 1e-3)) {
       this.ctx.send({ cmd: "machine_move", id: h.id, x: this.spot.x, h: this.spot.h, a: h.a });
-      this.pending.set(h.id, { x: this.spot.x, h: this.spot.h, a: h.a, t: performance.now() });
+      const now = performance.now();
+      // A platform takes the pieces on it along (the server moves them the same way)
+      if (isDeck(this.hello, h.key)) {
+        const deck = (this.scene?.pieces || []).find((q) => q.id === h.id);
+        for (const q of deck ? ridersOf(this.hello, this.scene.pieces, deck) : []) {
+          this.pending.set(q.id, { x: +(q.x + this.spot.x - h.x0).toFixed(2), h: +(q.h + this.spot.h - h.h0).toFixed(2), a: q.a, t: now });
+        }
+      }
+      this.pending.set(h.id, { x: this.spot.x, h: this.spot.h, a: h.a, t: now });
       this.ctx.sound?.("place");
     }
     this.ctx.view.grabbed = -1;
@@ -427,6 +468,7 @@ export class Machine {
 
   /** Each frame: a held piece near the page's edge scrolls the view along the track. */
   update(dt) {
+    this.ctx.view.span = this.ctx.viewSpan?.() || null;
     if (!this.held || this.held.turn != null || !this.lastEv || !this.active) return;
     const c = this.ctx.canvas;
     const r = c?.getBoundingClientRect?.();
@@ -452,6 +494,7 @@ export class Machine {
     const hidden = this.held?.id != null ? this.held.id : -1;
     v.setPieces(s ? s.pieces : [], mk, rx, ry, hidden);
     v.setSpent(this.phase === "room" ? [] : s?.spent || []);
+    v.setTrace(s?.trace || null, s?.trace ? s.trace.sig === s.sig : false);
     const h = this.held;
     if (h && h.turn == null && this.spot && this.active) {
       v.setGhost({ key: h.key, x: this.spot.x, h: this.spot.h, a: h.a, mk: mk[h.key] || 0, ok: this.spot.ok });

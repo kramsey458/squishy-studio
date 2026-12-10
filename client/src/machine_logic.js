@@ -9,13 +9,14 @@
 
 /** A small set of pieces for a page that has no HELLO yet (the server's copy is used once it comes). */
 export const MACHINE_FALLBACK = Object.freeze({
-  order: ["kicker", "spring", "ramp", "fan", "tramp", "balloons", "rocket", "cannon", "rollers", "stretcher", "whirler"],
+  order: ["kicker", "spring", "ramp", "tramp", "fan", "deck", "balloons", "cannon", "rocket", "pump", "rollers", "press", "wobbler", "stretcher", "tube", "whirler"],
   pieces: {},
   track: [[60, 12]],
   build_from: 2.5,
   air_min_h: 1.6,
   gap: 0.2,
   air_gap: 2.2,
+  deck: { half: 4, thick: 0.35, min_h: 2, clear: 1.8, gap: 0.3, air_clear: 1.2 },
   reach: { ground: 1.15, air: 1.9, whirl_arm: 2.6, tramp_deck: 0.62, roller_gap: 0.55, tramp: 2.2 },
 });
 
@@ -32,6 +33,41 @@ export function specOf(hello, key) {
 /** True for a piece that hangs in the air (on a post); false for a piece on the ground. */
 export function isAir(hello, key) {
   return specOf(hello, key)?.where === "air";
+}
+
+/** True for a platform: a deck on legs that ground pieces stand on. */
+export function isDeck(hello, key) {
+  return specOf(hello, key)?.where === "deck";
+}
+
+/** True for a piece that the player sets high (an air piece or a platform): x and h. */
+export function setsHeight(hello, key) {
+  const w = specOf(hello, key)?.where;
+  return w === "air" || w === "deck";
+}
+
+function deckRule(hello) {
+  return { ...MACHINE_FALLBACK.deck, ...(hello?.deck || {}) };
+}
+
+const ON_H = 1e-3;
+
+/** The deck whose top is at h and that holds x +- hx, or null. */
+export function deckUnder(hello, pieces, x, h, hx = 0, skip = []) {
+  const D = deckRule(hello);
+  for (const p of Array.isArray(pieces) ? pieces : []) {
+    if (!isDeck(hello, p.key) || skip.includes(p.id)) continue;
+    if (Math.abs(p.h - h) <= ON_H && x - hx >= p.x - D.half - 1e-6 && x + hx <= p.x + D.half + 1e-6) return p;
+  }
+  return null;
+}
+
+/** The ground pieces that stand on a deck. */
+export function ridersOf(hello, pieces, deck) {
+  const D = deckRule(hello);
+  return (Array.isArray(pieces) ? pieces : []).filter(
+    (p) => specOf(hello, p.key)?.where === "ground" && p.h > 0 && Math.abs(p.h - deck.h) <= ON_H && Math.abs(p.x - deck.x) <= D.half + 1e-6,
+  );
 }
 
 /** The angle range of a piece that turns: [min, max, start] in degrees, or null. */
@@ -55,22 +91,36 @@ export function clampTurn(hello, key, a) {
 export function pieceFits(hello, scene, key, x, h, skip = -1) {
   const spec = specOf(hello, key);
   if (!spec || !scene || !Number.isFinite(x) || !Number.isFinite(h)) return false;
+  const skips = Array.isArray(skip) ? skip : [skip];
   const hx = Number(spec.half_x) || 0;
   const from = Number(hello.build_from) || 2.5;
   if (x - hx < from || x + hx > Number(scene.length)) return false;
-  const pieces = Array.isArray(scene.pieces) ? scene.pieces : [];
-  if (spec.where === "air") {
-    if (h < Number(hello.air_min_h) || h > Number(scene.ceiling)) return false;
-    for (const p of pieces) {
-      if (p.id === skip || !isAir(hello, p.key)) continue;
-      const ph = Number(specOf(hello, p.key)?.half_x) || 0;
-      if (Math.hypot(p.x - x, p.h - h) < Number(hello.air_gap) + 0.5 * (hx + ph)) return false;
+  const others = (Array.isArray(scene.pieces) ? scene.pieces : []).filter((p) => !skips.includes(p.id));
+  const D = deckRule(hello);
+  if (spec.where === "deck") {
+    if (h < D.min_h || h > Number(scene.ceiling)) return false;
+    for (const p of others) {
+      const w = specOf(hello, p.key)?.where;
+      if (w === "deck" && Math.abs(p.x - x) < 2 * D.half + D.gap && Math.abs(p.h - h) < D.clear) return false;
+      if (w === "air" && Math.abs(p.x - x) < D.half + 0.6 && p.h - h > -D.thick - D.air_clear && p.h - h < D.air_clear) return false;
     }
     return true;
   }
+  if (spec.where === "air") {
+    if (h < Number(hello.air_min_h) || h > Number(scene.ceiling)) return false;
+    for (const p of others) {
+      const w = specOf(hello, p.key)?.where;
+      if (w === "air") {
+        const ph = Number(specOf(hello, p.key)?.half_x) || 0;
+        if (Math.hypot(p.x - x, p.h - h) < Number(hello.air_gap) + 0.5 * (hx + ph)) return false;
+      } else if (w === "deck" && Math.abs(p.x - x) < D.half + 0.6 && h - p.h > -D.thick - D.air_clear && h - p.h < D.air_clear) return false;
+    }
+    return true;
+  }
+  if (h > 0 && !deckUnder(hello, others, x, h, hx)) return false;
   const gap = Number(hello.gap) || 0;
-  for (const p of pieces) {
-    if (p.id === skip || isAir(hello, p.key)) continue;
+  for (const p of others) {
+    if (specOf(hello, p.key)?.where !== "ground" || Math.abs((p.h || 0) - h) > ON_H) continue;
     const ph = Number(specOf(hello, p.key)?.half_x) || 0;
     if (x + hx + gap > p.x - ph && x - hx - gap < p.x + ph) return false;
   }
@@ -88,9 +138,28 @@ export function spotFor(hello, scene, key, x, y, skip = -1) {
   const from = Number(hello.build_from) || 2.5;
   const len = Number(scene.length) || 60;
   const snap = (v) => Math.round(v / SNAP_M) * SNAP_M;
-  const sx = snap(clamp(x, from + hx, Math.max(from + hx, len - hx)));
+  let sx = snap(clamp(x, from + hx, Math.max(from + hx, len - hx)));
   let sh = 0;
-  if (spec.where === "air") sh = snap(clamp(y, Number(hello.air_min_h) || 1.6, Math.max(Number(hello.air_min_h) || 1.6, Number(scene.ceiling) || 12)));
+  const ceil = Number(scene.ceiling) || 12;
+  if (spec.where === "air") sh = snap(clamp(y, Number(hello.air_min_h) || 1.6, Math.max(Number(hello.air_min_h) || 1.6, ceil)));
+  else if (spec.where === "deck") {
+    const lo = deckRule(hello).min_h;
+    sh = Math.round(clamp(y, lo, Math.max(lo, ceil)) / 0.25) * 0.25; // a deck snaps to 25 cm: decks line up
+  } else {
+    // A ground piece over a platform stands on it: the highest deck whose top is under the pointer
+    const D = deckRule(hello);
+    const skips = Array.isArray(skip) ? skip : [skip];
+    let best = null;
+    for (const p of scene.pieces || []) {
+      if (!isDeck(hello, p.key) || skips.includes(p.id)) continue;
+      if (Math.abs(x - p.x) > D.half + 0.3 || y < p.h - 0.5 || y > p.h + 3.0) continue;
+      if (!best || p.h > best.h) best = p;
+    }
+    if (best) {
+      sh = best.h;
+      sx = snap(clamp(x, best.x - D.half + hx, best.x + D.half - hx));
+    }
+  }
   // Off the track's end, or under the pier: the ghost shows at the pointer, red
   const off = x < from + hx - 0.6 || x > len - hx + 0.6;
   return { x: +sx.toFixed(2), h: +sh.toFixed(2), ok: !off && pieceFits(hello, scene, key, sx, sh, skip) };
@@ -108,9 +177,14 @@ export function pieceAt(hello, pieces, x, y) {
     if (spec.where === "air") {
       d = Math.hypot(x - p.x, y - p.h);
       if (d > Math.max(1.1, 0.8 * hx)) continue;
+    } else if (spec.where === "deck") {
+      const D = deckRule(hello);
+      if (Math.abs(x - p.x) > D.half + 0.1 || y < p.h - D.thick - 0.35 || y > p.h + 0.3) continue;
+      d = 2.0 + Math.abs(x - p.x) / D.half; // a piece that stands on the deck wins over the deck
     } else {
-      const top = p.key === "fan" ? 1.2 : p.key === "rollers" ? 1.6 : 1.3;
-      if (Math.abs(x - p.x) > hx + 0.25 || y < -0.4 || y > top) continue;
+      const base = Number(p.h) || 0;
+      const top = { fan: 1.2, rollers: 1.6, press: 2.8, pump: 1.5, wobbler: 1.0 }[p.key] ?? 1.3;
+      if (Math.abs(x - p.x) > hx + 0.25 || y < base - 0.4 || y > base + top) continue;
       d = Math.abs(x - p.x);
     }
     if (d < bestD) {
@@ -132,12 +206,12 @@ export function turnHandle(hello, p) {
 }
 
 /** How far the turn handle sits from the piece's centre (m). */
-export const HANDLE_R = Object.freeze({ kicker: 1.5, ramp: 2.0, rocket: 1.6, cannon: 1.9, stretcher: 1.8, whirler: 3.2 });
+export const HANDLE_R = Object.freeze({ kicker: 1.5, ramp: 2.0, rocket: 1.6, cannon: 1.9, stretcher: 1.8, whirler: 3.2, wobbler: 1.8, tube: 2.7 });
 
 /** The centre of a piece's picture (m from the launcher's foot): its turn and its arrow start there. */
 export function pieceCentre(hello, p) {
-  if (isAir(hello, p.key)) return [p.x, p.h];
-  return [p.x, p.key === "rollers" ? 0.55 : p.key === "ramp" ? 0.4 : 0.25];
+  if (setsHeight(hello, p.key)) return [p.x, p.h];
+  return [p.x, (Number(p.h) || 0) + ({ rollers: 0.55, ramp: 0.4, press: 0.7, pump: 0.9, wobbler: 0.6 }[p.key] ?? 0.25)];
 }
 
 /**
@@ -147,13 +221,16 @@ export function pieceCentre(hello, p) {
 export function pushArrow(hello, key, a, mk = 0) {
   const spec = specOf(hello, key);
   const t = turnOf(hello, key);
-  const deg = t ? clampTurn(hello, key, a) : key === "rollers" ? 0 : key === "balloons" ? 90 : 88;
+  const deg = t ? clampTurn(hello, key, a) : key === "rollers" || key === "press" ? 0 : key === "balloons" ? 90 : key === "pump" ? 70 : 88;
   const r = (deg * Math.PI) / 180;
-  const base = { kicker: 1.4, spring: 1.6, ramp: 1.6, fan: 2.4, tramp: 1.3, balloons: 1.6, rocket: 2.2, cannon: 2.2, rollers: 1.8, stretcher: 2.0, whirler: 2.2 }[key] ?? 1.5;
+  const base = { kicker: 1.4, spring: 1.6, ramp: 1.6, fan: 2.4, tramp: 1.3, balloons: 1.6, rocket: 2.2, cannon: 2.2, rollers: 1.8, stretcher: 2.0, whirler: 2.2, pump: 1.8, press: 2.0, wobbler: 1.8, tube: 2.4 }[key] ?? 1.5;
   const len = base * (1 + 0.3 * Math.max(0, Math.min(2, Number(mk) || 0)));
   if (!spec) return { dx: Math.cos(r), dy: Math.sin(r), len };
   return { dx: Math.cos(r), dy: Math.sin(r), len };
 }
+
+/** How many pieces he owns none of show in the tray (each opens its shelf in the Shop). */
+export const SHOP_TILES = 2;
 
 /**
  * The tray: one tile for each piece in the server's order. {key, name, does, count, used, left,
@@ -178,12 +255,18 @@ export function trayModel(hello, scene) {
       used,
       left: Math.max(0, count - used),
       shop: count === 0,
+      price: own[key]?.price == null ? null : Number(own[key].price),
     };
   });
-  // The pieces he owns come first, in the server's order; the ones in the Shop after them
+  // The pieces he owns come first, in the server's order; then the next SHOP_TILES pieces that he can
+  // buy, the cheapest first (the tray grows with him: no wall of pieces he cannot use yet)
   const mine = tiles.filter((t) => !t.shop);
-  const shop = tiles.filter((t) => t.shop);
-  return { tiles: [...mine, ...shop], length: Number(scene?.length) || 60, ceiling: Number(scene?.ceiling) || 12, placed: pieces.length };
+  const shop = tiles
+    .filter((t) => t.shop && t.price != null)
+    .sort((a, b) => a.price - b.price)
+    .slice(0, SHOP_TILES);
+  const more = tiles.filter((t) => t.shop).length - shop.length;
+  return { tiles: [...mine, ...shop], more, length: Number(scene?.length) || 60, ceiling: Number(scene?.ceiling) || 12, placed: pieces.length };
 }
 
 /** A length in plain words: "60 m", "1.5 km". */
