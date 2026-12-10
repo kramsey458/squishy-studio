@@ -23,6 +23,7 @@ const ci = (x, y, r, c) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${c}" str
 const post = (x, y) => ln(`M${x} ${y}V43`, IR, 3) + ln(`M${x - 6} 43h12`, IR, 3);
 
 export const MACHINE_ICONS = Object.freeze({
+  deck: svg(sh("M4 16h56v6H4z", WD) + ln("M10 22v21M54 22v21", IR, 3.5) + ln("M6 43h8M50 43h8", IR, 3) + sh("M24 12h16v4H24z", OR) + ln("M18 34h28M46 34l-4-3M46 34l-4 3", INK, 2)),
   kicker: svg(sh("M8 40h48v4H8z", "#7d5230") + ln("M16 40l4-10M44 40l-4-10", WD, 4) + sh("M10 34l42-14 3 6-42 14z", OR) + ln("M40 14l12-8M52 6l-1 7M52 6l-7 0", INK, 2.5)),
   spring: svg(sh("M14 40h36v4H14z", IR) + ln("M22 40c-6-3 6-5 0-8s6-5 0-8 6-5 0-8M42 40c-6-3 6-5 0-8s6-5 0-8 6-5 0-8", ST, 3) + sh("M14 12h36v5H14z", OR) + ln("M32 9V2M32 2l-4 4M32 2l4 4")),
   ramp: svg(sh("M4 43h56V20C40 34 20 43 4 43z", WD) + ln("M54 16l6-9M60 7l-1 7M60 7l-6 2")),
@@ -34,6 +35,10 @@ export const MACHINE_ICONS = Object.freeze({
   rollers: svg(ln("M14 4v40M50 4v40", ST, 3.5) + ln("M12 4h40", OR, 4) + ci(32, 33, 9, "#23272e") + ci(32, 13, 9, "#23272e") + ln("M2 23h12M52 23h10M58 23l-4-3M58 23l-4 3", INK, 2.5)),
   stretcher: svg(post(36, 24) + ln("M36 24l-12-12M36 24l-12 12", TL, 4) + ln("M24 12q-14 12 0 24", PK, 3.5) + ln("M40 22l14-10M54 12l-6 0M54 12l-1 6")),
   whirler: svg(post(24, 28) + ln("M24 28l24-18", OR, 4) + `<circle cx="50" cy="9" r="6" fill="none" stroke="${BL}" stroke-width="3"/>` + ci(24, 28, 4.5, GD) + `<path d="M10 20a16 16 0 0 1 6-12" fill="none" stroke="${INK}" stroke-width="2" stroke-dasharray="3 3"/>`),
+  pump: svg(sh("M8 40h48v4H8z", IR) + sh("M12 18h14v22H12z", RD) + `<circle cx="19" cy="26" r="4" fill="#fff4dc" stroke="${INK}" stroke-width="1.5"/>` + ln("M19 18V8M13 8h12", IR, 3) + ln("M26 36c8 4 14 2 18-4", "#23272e", 3.5) + sh("M41 24l6 0 2 8h-10z", GD) + `<circle cx="47" cy="12" r="7" fill="${PK}" stroke="${INK}" stroke-width="2"/>`),
+  press: svg(sh("M6 40h52v4H6z", IR) + ln("M12 40V6M52 40V6", ST, 3.5) + sh("M8 4h48v5H8z", ST) + ln("M32 9v8", IR, 3) + sh("M16 17h32v7H16z", OR) + `<ellipse cx="32" cy="37" rx="13" ry="3" fill="${PK}" stroke="${INK}" stroke-width="2"/>` + ln("M50 30h10M60 30l-4-3M60 30l-4 3", INK, 2.2)),
+  wobbler: svg(sh("M8 40h48v4H8z", IR) + ln("M16 40c-4-2 4-3 0-5s4-3 0-5M48 40c-4-2 4-3 0-5s4-3 0-5", ST, 2.5) + sh("M8 24q24-6 48 0v6H8z", "#5ee08a") + ln("M24 16q4-4 8 0t8 0", INK, 2) + ln("M34 12l8-9M42 3l-1 6M42 3l-6 1", INK, 2.5)),
+  tube: svg(post(30, 30) + `<rect x="8" y="12" width="44" height="16" rx="8" fill="#6bd2ff" fill-opacity=".45" stroke="${BL}" stroke-width="2.5" transform="rotate(-12 30 20)"/>` + `<ellipse cx="20" cy="22" rx="6" ry="3" fill="${PK}" stroke="${INK}" stroke-width="1.5" transform="rotate(-12 30 20)"/>` + ln("M54 12l8-3M62 9l-5-2M62 9l-3 4", INK, 2.5)),
   track: svg(sh("M2 34h60v6H2z", "#19b8a6") + ln("M8 34v-6M20 34v-6M32 34v-6M44 34v-6M56 34v-6", INK, 2) + ln("M40 18h18M58 18l-4-4M58 18l-4 4")),
 });
 

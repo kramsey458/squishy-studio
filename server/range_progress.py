@@ -648,6 +648,7 @@ class RangeProgress:
     last_fail: str = ""  # why the last run failed ("weak_<launcher>" or the part that gave out); not saved
     last_launcher: str = ""  # the launcher of the last run; not saved
     last_level: str = ""  # the stage or course of the last run; not saved
+    last_dist: float = 0.0  # the distance of the last run (m); not saved
     # His last launch with each launcher: {launcher: {"pull", "angle_deg"}}. Not saved (launcher_use)
     last_pull: dict[str, dict[str, float]] = field(default_factory=dict)
     fill: str = "air"
@@ -756,6 +757,7 @@ class RangeProgress:
             keys = (f"weak_{key}", f"weak_{launcher}")
             self.last_fail = next((k for k in keys if k in ANSWER), "weak")
         self.last_pay = run_dollars
+        self.last_dist = float(record.get("measures", {}).get("distance_m", 0.0) or 0.0)
         return pay
 
     def damage_of(self, stage: str) -> dict[str, dict[str, Any]]:
@@ -830,6 +832,15 @@ class RangeProgress:
             skip=(*goal.get("offer_skip", ()), *(k for k in (*POSES, "glide") if self.level(k) < kit_top(k) and not self.can_buy(k))),
             pulls=self.last_pull,
         )
+
+    def track_buys(self, money: float, n: int = 2) -> list[dict[str, Any]]:
+        """The card's next buys after a run on his track (server/machine.py): the next steps of his
+        machine. A run that hurt him offers the gear for that part first (the answer to the hurt)."""
+        per_run = max(1.0, self.last_pay)
+        out = []
+        if self.last_fail in ANSWER and self.last_fail in rl.PARTS:
+            out = [r for r in self.next_buys(money, n) if r.get("key") in ANSWER[self.last_fail]][:1]
+        return (out + self.machine.next_buys(money, per_run, n, self.last_dist))[:n]
 
     def can_buy(self, key: str) -> bool:
         if mc.Machine.is_shop_key(key):
@@ -1038,7 +1049,7 @@ class RangeProgress:
             "goals": self.goals.payload(),
             "last_fail": self.last_fail,
             # (after a run on his track the card offers the next step of his machine: server/machine.py)
-            "next": self.machine.next_buys(money, self.pay_per_run()) if self.last_level == "field" else self.next_buys(money),
+            "next": self.track_buys(money) if self.last_level == "field" else self.next_buys(money),
             "launcher_pick_from": LAUNCHER_PICK_FROM,
             "material_from": MATERIAL_FROM,
             "fill": self.fill,

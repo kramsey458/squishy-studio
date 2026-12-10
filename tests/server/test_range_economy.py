@@ -5,7 +5,10 @@ The rules (the progression brief of 2026-12-08, docs/RANGE.md section 7):
 1. A first-time player buys the first item after 1 or 2 runs.
 2. An average run pays 35 % to 60 % of the next useful item: on the track (stage 1 to the Brick
    Viaduct) a player buys an item each 1.7 to 2.9 runs.
-3. No item needs more than 5 runs of saving, except the 2 or 3 dream items at 6 to 8 runs.
+3. No item needs more than 5 runs of saving. The 2 or 3 dream items are the last gear buys.
+   (Until machine-2 they took 6 to 8 runs of saving. His track pays by distance now, and a far
+   flight buys a dream item in a run or two: the long goals are the machine's dear steps,
+   server/machine.py STEPS.)
 4. No stage is a dead end: a player with no skill growth clears the whole track by buying.
 5. A buy never makes his next try worse on the stage that he plays (2026-12-08: the play-through
    bought the Super Coil, and the pull that worked knocked Boop out at the launch). Since the hurt
@@ -54,17 +57,15 @@ def test_an_average_run_pays_35_to_60_percent_of_the_next_useful_item(journeys: 
         assert 1.0 / 0.60 <= s["runs_per_buy"] <= 1.0 / 0.35, f"{name}: {s['runs_per_buy']} runs for each buy on the track"
 
 
-def test_no_item_needs_more_than_five_runs_except_the_dream_items(journeys: dict[str, eco.Journey]) -> None:
+def test_no_item_needs_more_than_five_runs_and_the_dream_items_come_last(journeys: dict[str, eco.Journey]) -> None:
     dream_rows = {(key, int(row["dream"])) for key, row in rp.KIT.items() if row.get("dream")}
     assert 2 <= len(dream_rows) <= 3
     for name, j in journeys.items():
         assert j.all_bought_at > 0, f"{name}: did not buy all the kit in {len(j.rows)} runs"
         for b in j.buys:
-            if b["dream"]:
-                assert 6 <= b["gap"] <= 8, f"{name}: the dream item {b['name']} took {b['gap']} runs"
-            else:
-                assert b["gap"] <= 5, f"{name}: {b['name']} took {b['gap']} runs of saving"
+            assert b["gap"] <= 5, f"{name}: {b['name']} took {b['gap']} runs of saving"
         assert {(b["key"], b["level"]) for b in j.buys if b["dream"]} == dream_rows
+        assert all(b["dream"] for b in j.buys[-len(dream_rows):]), f"{name}: a dream item came before the end"
         # Each tier of each row was a buy (none is out of reach)
         assert len(j.buys) == sum(1 for row in rp.KIT.values() for _v, p in row["tiers"][1:] if p)
 
@@ -132,16 +133,20 @@ def test_the_rule_of_a_buy_finds_the_fault_of_the_play_through() -> None:
     assert keys[0] == "kneepads" and keys.index("kneepads") < keys.index("cannon"), keys
 
 
-def test_the_field_pays_for_distance_and_airtime_in_bands() -> None:
+def test_the_field_pays_for_distance_and_airtime() -> None:
+    # The bands still pay the measures of the other courses
     bands = [[100.0, 0.5], [300.0, 0.2], [1.0e9, 0.1]]
     assert rp.band_pay(0.0, bands) == 0.0
     assert rp.band_pay(60.0, bands) == pytest.approx(30.0)
     assert rp.band_pay(250.0, bands) == pytest.approx(50.0 + 30.0)
     assert rp.band_pay(1300.0, bands) == pytest.approx(50.0 + 40.0 + 100.0)
+    # His track (machine-2): $ = PAY_K * distance ^ PAY_POW, and a little for each second in the air
+    from server import machine as mc
+
     rec = {"level": "field", "result": "field", "measures": {"distance_m": 245.0, "air_time_s": 20.0}}
     pay = rp.run_pay(rec, 0)
     assert [x.kind for x in pay.lines] == ["distance", "air"]
-    assert pay.total == pytest.approx(round(100 * 0.28 + 145 * 0.15) + round(20 * 0.5))
+    assert pay.total == pytest.approx(round(mc.PAY_K * 245.0**mc.PAY_POW) + round(mc.PAY_AIR_PER_S * 20.0))
     # A longer flight pays more, and each next metre pays less
     far = rp.run_pay({**rec, "measures": {"distance_m": 900.0, "air_time_s": 90.0}}, 0).total
     assert pay.total < far < pay.total * 900.0 / 245.0
@@ -155,7 +160,8 @@ def test_the_field_pays_for_distance_and_airtime_in_bands() -> None:
 
 def test_the_viaduct_is_stage_seven_with_a_wall_prize() -> None:
     p = rp.RangeProgress()
-    assert not p.course_open("viaduct") and not p.course_open("field")
+    # Your Track (machine-1, 2026-12-10): his track is open from the start, the Viaduct is not
+    assert not p.course_open("viaduct") and p.course_open("field")
     for row in rl.LEVELS[:2]:
         p.cleared[row["key"]] = 1
     assert p.course_open("field") and not p.course_open("viaduct")
@@ -289,7 +295,7 @@ def test_a_player_who_also_clears_the_greenhouse_keeps_each_rule(persona: str) -
     assert "greenhouse" in j.cleared_at and j.track_runs > 0, s
     assert 1.0 / 0.60 <= s["runs_per_buy"] <= 1.0 / 0.35, s
     assert s["gap_max"] <= 5, s
-    assert all(6 <= g <= 8 for g in s["dream_gaps"].values()), s
+    assert s["buy_order"][-len(s["dream_gaps"]):] == list(s["dream_gaps"]), s  # the dream items last
     assert j.all_bought_at > 0, s
 
 
@@ -314,7 +320,7 @@ def test_a_player_buys_each_pose_and_clears_its_stage_and_keeps_each_rule(person
     assert j.track_runs > 0, s
     assert 1.0 / 0.60 <= s["runs_per_buy"] <= 1.0 / 0.35, s
     assert s["gap_max"] <= 5, s
-    assert all(6 <= g <= 8 for g in s["dream_gaps"].values()), s
+    assert s["buy_order"][-len(s["dream_gaps"]):] == list(s["dream_gaps"]), s  # the dream items last
     assert j.all_bought_at > 0, s
     assert eco.worse_buys(j) == [], s
     # The money of the two ball stages is a stage's money: its first clears are between stage 4 and stage 5

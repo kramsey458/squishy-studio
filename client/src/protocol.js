@@ -663,7 +663,7 @@ function decodeSnapshot(view, flags, opts) {
 }
 
 /** The kinds of his machine's pieces by their wire index (server/machine.py ACT_KINDS). */
-export const MACHINE_KINDS = Object.freeze(["", "kicker", "spring", "ramp", "fan", "tramp", "balloons", "rocket", "cannon", "rollers", "stretcher", "whirler"]);
+export const MACHINE_KINDS = Object.freeze(["", "kicker", "spring", "ramp", "fan", "tramp", "balloons", "rocket", "cannon", "rollers", "stretcher", "whirler", "deck", "pump", "press", "wobbler", "tube"]);
 
 /**
  * Decode an EXT_ID.RANGE_MACHINE (0x0110) extension payload: the piece of his machine that acts on

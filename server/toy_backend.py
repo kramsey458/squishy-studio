@@ -5062,6 +5062,9 @@ class ToyBackend(PhysicsBackend):
         b2 = self._b2_state(body, asset)
         if b2 is not None and body.body_id == 0:  # the air key (server/body2_air.py)
             body2_air.step(self._air_play, b2, dt, self._air)
+            ov = self._range.machine_air()  # his machine's pump or press sets his air (server/machine.py)
+            if ov is not None:
+                b2.air_goal, b2.air_rate = ov
 
         # 1. External accelerations (gravity + emitters with true non-contact impulse reporting)
         near_rest_watch = body.core_speed < 0.05 or body.rest_sleep_s > 0.0

@@ -1995,6 +1995,12 @@ class RangeWorld:
         if self.on and body.body_id == 0:
             self.pieces.air_body(tb, body, asset, dt, force_scale)
 
+    def machine_air(self) -> tuple[float, float] | None:
+        """The air (Body 2's target and rate) that his machine's pump or press sets now, or None."""
+        if not self.on or not self.machine_run.on:
+            return None
+        return self.machine_run.air_override
+
     def apply_air(self, body: Any, vel: np.ndarray, dt: float) -> None:
         if not self.on or body.body_id != 0:
             return
@@ -2318,6 +2324,78 @@ class RangeWorld:
                                b2=getattr(body, "b2", None)):
                 support = True
             self._bouncer_kick += self.far.kick
+            if self.machine_run.on and self.machine_run.decks:
+                cp_d, sup_d = self._deck_contacts(tb, body, asset, pos, vel, dt, impact_acc, soft_p)
+                pairs += cp_d
+                support = support or sup_d
+        return pairs, support
+
+    def _deck_contacts(
+        self, tb: Any, body: Any, asset: Any, pos: np.ndarray, vel: np.ndarray, dt: float, impact_acc: Any, soft_p: int,
+    ) -> tuple[int, bool]:
+        """His platforms (server/machine.py): the top holds him (a little bounce, smooth wood), and the
+        slab's ends and its underside push him out. Each change of speed here is a contact like any
+        other: a hard hit on a deck hurts him through the same crush."""
+        mr = self.machine_run
+        boxes = mr.deck_boxes(self.far.x0 - self.far.rig_x, self.far.y0 - self.far.floor_y)
+        cx, cy = float(self._com[0]), float(self._com[1])
+        b2 = getattr(body, "b2", None)
+        e = body2_air.bounce(mc.DECK_E, b2) if b2 is not None else mc.DECK_E
+        pairs = 0
+        support = False
+        hard = 0.0
+        for x0, x1, bot, top in boxes:
+            if cx + 3.0 < x0 or cx - 3.0 > x1 or cy - 3.0 > top or cy + 3.0 < bot:
+                continue
+            px = pos[:, 0]
+            cand = np.nonzero((px > x0) & (px < x1))[0]
+            if len(cand) == 0:
+                continue
+            py = pos[cand, 1]
+            idx = cand[(py < top) & (py > bot) & (np.abs(pos[cand, 2]) < mc.DECK_HALF_Z)]
+            if len(idx) == 0:
+                continue
+            pairs += len(idx)
+            d_top = top - pos[idx, 1]
+            d_bot = pos[idx, 1] - bot
+            d_l = pos[idx, 0] - x0
+            d_r = x1 - pos[idx, 0]
+            low = np.minimum(np.minimum(d_top, d_bot), np.minimum(d_l, d_r))
+            for side in ("top", "bot", "l", "r"):
+                d_s = {"top": d_top, "bot": d_bot, "l": d_l, "r": d_r}[side]
+                sel = idx[d_s <= low]
+                low = np.where(d_s <= low, -1.0, low)  # each vertex goes to one face
+                if len(sel) == 0:
+                    continue
+                if side in ("top", "bot"):
+                    ax, sgn, wall = 1, (1.0 if side == "top" else -1.0), (top if side == "top" else bot)
+                else:
+                    ax, sgn, wall = 0, (-1.0 if side == "l" else 1.0), (x0 if side == "l" else x1)
+                pos[sel, ax] = wall
+                vn = vel[sel, ax] * sgn  # the speed out of the face
+                closing = vn < 0.0
+                if np.any(closing):
+                    c_idx = sel[closing]
+                    rel_v = -vn[closing]
+                    new_vn = np.where(rel_v > 0.30, rel_v * (e if side == "top" else 0.3), 0.0)
+                    vel[c_idx, ax] = (new_vn * sgn).astype(vel.dtype)
+                    imp = asset.vert_mass[c_idx] * (rel_v + new_vn)
+                    total = float(imp.sum())
+                    if total > 1e-6:
+                        w_pos = (pos[c_idx] * imp[:, None]).sum(axis=0) / total
+                        v_close = float(np.sum(imp * rel_v) / total)
+                        hard = max(hard, v_close)
+                        nrm = np.zeros(3, dtype=np.float32)
+                        nrm[ax] = sgn
+                        tb._add_impact(impact_acc, soft_p, plane_party(0), body.body_id, total, w_pos.astype(np.float32), nrm, v_close, False, peak_force=total / dt)
+                if side == "top":
+                    support = True
+                    keep = np.float32(mc.DECK_KEEP)
+                    vel[sel, 0] *= keep
+                    vel[sel, 2] *= keep
+        if hard > mc.DECK_HIT_NAME_MPS:
+            mr.hit_piece = "deck"  # the read-out names his platform for a hard hit on it
+            mr.hit_t = mr.time_s
         return pairs, support
 
     def _piston_step(self, body: Any, pos: np.ndarray, vel: np.ndarray, dt: float) -> int:
@@ -3281,7 +3359,10 @@ class RangeWorld:
             "meters": {"marks": self.meter_marks(), "hit": self.hit_meter.last},
             # His machine on his track (server/machine.py): the pieces, what he owns, and the pieces
             # that acted in this run (they show dark until the next launch)
-            "machine": {**self.wallet.progress.machine.scene_json(), "spent": sorted(self.machine_run.spent)},
+            "machine": {
+                **self.wallet.progress.machine.scene_json(), "spent": sorted(self.machine_run.spent),
+                "trace": self.machine_run.last_trace,  # his last flight on the track (server/machine.py)
+            },
             # Runs with picks (server/range_run.py): the run, its powers and the meta
             "runmode": self.runmode.to_json(),
             "wreck": self.wreck.scene(),

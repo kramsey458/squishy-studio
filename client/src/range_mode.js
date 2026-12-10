@@ -55,6 +55,7 @@ import { ToyBox } from "./toybox.js";
 import { ToyboxView } from "./toybox_view.js";
 import { Machine } from "./machine.js";
 import { MachineView } from "./machine_view.js";
+import { MachineTour } from "./machine_tour.js";
 import { BodyToysView } from "./body_toys_view.js";
 import { createRunUi } from "./range_run.js";
 import { RunMarks, paintOf } from "./run_marks.js";
@@ -210,6 +211,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   });
   // His machine on his track (client/src/machine.js, server/machine.py): the Build step on the track
   const machineView = new MachineView(view);
+  const tour = new MachineTour(); // after a run on his track: one pan along the whole machine
   const machine = new Machine({
     send: (c) => send(c),
     world: (ev) => pointerWorld(ev),
@@ -567,6 +569,14 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   };
   window.addEventListener("keydown", skipPayout, { capture: true, passive: true });
   window.addEventListener("pointerdown", skipPayout, { capture: true, passive: true });
+  // The same for the pan along his machine (machine_tour.js): the follow takes over from where it is
+  const skipTour = (ev) => {
+    if (!ev.repeat) {
+      s.tourTrace = null;
+      tour.stop();
+    }
+  };
+  for (const t of ["keydown", "pointerdown", "wheel"]) window.addEventListener(t, skipTour, { capture: true, passive: true });
 
   function send(payload) {
     return connection.sendCommand(payload).catch(() => {});
@@ -850,6 +860,19 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       // smoothly with his speed and his height. No shake, no roll
       const home0 = homeNow(f);
       const e = track.frame(dt, s.com, s.com[1] > f.box.y0 + FOLLOW.airM);
+      // His machine seen whole (machine_tour.js): once he is at rest after a run on his track
+      if (s.tourTrace && s.phase === "tally" && !look.active && Math.hypot(e.vx, e.vy) < LONG.settleMps) {
+        tour.start(s.tourTrace, s.rigX, f.box.y0, cam.frame, home0);
+        s.tourTrace = null;
+      }
+      if (tour.active) {
+        if (s.phase === "tally") {
+          cam.cut(tour.step(dt));
+          farCam.on = false; // after the tour, the follow starts from where the view is
+          return;
+        }
+        tour.stop();
+      }
       const [lx, ly] = s.phase === "tally" ? panDir() : [0, 0];
       if (lx || ly) {
         look.setBase(cam.frame);
@@ -1220,7 +1243,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       replay.freeze();
       view.look?.runEnd?.(); // the look's marks know where the clip ends
     }
+    if (s.phase !== "tally") s.tourTrace = null;
+    const liveRun = s.sceneSeen; // the first SCENE of a page load brings an old run: no pan for it
+    s.sceneSeen = true;
     if (r.last_run && r.last_run.id !== s.lastRunId) {
+      // A new run on his track: the pan along his machine, once he is at rest (machine_tour.js)
+      const tr = s.course === "field" && liveRun ? r.machine?.trace : null;
+      s.tourTrace = tr && tr.sig === r.machine?.sig && Array.isArray(tr.pts) && tr.pts.length > 1 ? tr : null;
       s.lastRunId = r.last_run.id;
       s.lastRun = r.last_run;
       s.lastToys = r.toybox?.pieces ? r.toybox.pieces.map((p) => ({ toy: p.toy, x: p.x })) : null;
@@ -2898,6 +2927,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     machine.update(dt);
     machineView.setAct(s.on && s.course === "field" ? state.currSnap?.machine || null : null);
     machineView.group.visible = s.on && s.course === "field";
+    machineView.revealX = tour.active ? tour.revealX : Infinity;
     machineView.update(dt, s.phase === "flight");
     runMarks.update(dt, s.on && pos ? (i) => view.partCentre(i) : null, headRadius());
     if (state.topoEpoch !== paintEpoch) {
@@ -3186,6 +3216,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         plan: { away: plan.away, frame: plan.frame ? { ...plan.frame } : null, goal: [plan.gx, plan.gy, plan.gw], zoom: plan.zr ?? s.frames?.start ?? 1 },
         start: s.frames ? { zoom: s.frames.start, fit: s.frames.fit, hidden: Boolean(s.frames.goalHidden), goal: s.frames.goal } : null, // the zoom the stage opens at, the zoom that shows its first goal, and the goal's box
         look: { active: look.active, base: look.base ? { ...look.base } : null, off: [look.ox, look.oy], goal: [look.gx, look.gy] }, // the look after the run
+        tour: tour.active ? { t: tour.t, len: tour.length, revealX: tour.revealX } : null, // the pan along his machine (machine_tour.js)
         tabs: { ...tabs.shown, held: s.tabDir, home: !homeBtn.hidden, homeKey: homeKbd.style.display !== "none", lookAway: s.lookAway, pulses: tabs.pulses }, // the edge tabs shown, the one held, and the way back
         gauge: gauge.last ? JSON.parse(JSON.stringify(gauge.last)) : null, // the aim gauge shown (CSS px)
         home: s.frames ? homeNow(s.frames) : null, // the play view at the player's zoom
