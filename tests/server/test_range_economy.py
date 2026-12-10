@@ -277,7 +277,7 @@ def test_the_goal_ladders_give_a_medal_often_and_do_not_replace_the_pay(persona:
     assert s["medal_pay_track"] <= 0.10 * prices, s
     # The top medals stay as far goals: he does not have all 16 at his last buy. The 16 are the
     # medals of the four tracks of before the Far Field (2026-12-09): the check on them is as it was.
-    far = sum("Far Field" in m for r in j.rows for m in r.medals)
+    far = sum(" track medal" in m for r in j.rows for m in r.medals)  # (Your Track, 2026-12-10: was "Far Field")
     moves = sum("moves" in m for r in j.rows for m in r.medals)
     assert s["medals"] - far - moves < 16, s
     # The Moves track (the pose stages, a sixth one): he has its four medals when he cleared each stage
