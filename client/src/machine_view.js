@@ -800,8 +800,9 @@ export class MachineView {
       }
       if (u.jelly) {
         const k = live && act.stage === 0 ? Math.min(1, 0.2 + act.t / 0.9) : 0;
-        u.jelly.position.y = 0.52 + 0.08 * k * Math.sin(act.t * 2 * Math.PI * 6.5) + (live && act.stage === 1 ? 0.15 : 0);
-        u.jelly.scale.set(1 + 0.05 * k * Math.sin(act.t * 41), 1 - 0.15 * k * Math.sin(act.t * 41), 1);
+        const at = live ? act.t : 0; // (no act: the jelly rests)
+        u.jelly.position.y = 0.52 + 0.08 * k * Math.sin(at * 2 * Math.PI * 6.5) + (live && act.stage === 1 ? 0.15 : 0);
+        u.jelly.scale.set(1 + 0.05 * k * Math.sin(at * 41), 1 - 0.15 * k * Math.sin(at * 41), 1);
       }
       if (u.tube) u.tube.material.opacity = live && act.stage >= 1 ? 0.7 : 0.42;
       if (u.bunch) u.bunch.visible = !e.spent;
