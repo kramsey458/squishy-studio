@@ -106,6 +106,7 @@ from . import range_run as rrun
 from . import wreck as rwk
 from . import toybox as tbx
 from . import machine as mc
+from . import track_picks as tpk
 from .range_pieces import RangeRig, rows_json
 from .range_seat import (
     CANNON_RIG,
@@ -581,6 +582,7 @@ class RangeWorld:
         # (server/range_powers.py). With no run the sum changes nothing.
         self.runmode = rrun.RunMode()
         self.fx = rpw.fx_of([])
+        self.tp_flight = tpk.Flight()  # his track's powers in this flight (server/track_picks.py)
         self._params_key: tuple[Any, ...] | None = None
         self._params_now: dict[str, float] | None = None
         self._pw_landings = 0  # the landings of this flight (Pogo)
@@ -897,7 +899,7 @@ class RangeWorld:
         """Exit speed (m/s) of a full pull with the launcher (0: not owned)."""
         key = {"sling": "range_sling_mps", "cannon": "range_cannon_mps"}.get(launcher or self.launcher, "range_sling_mps")
         v = float(self.kit.get(key, 0.0))
-        if self.runmode.active and v > 0.0:
+        if self._pw_on() and v > 0.0:
             # A run's powers (server/range_powers.py): the launcher's spring holds the same energy, so
             # a body k times as heavy leaves it 1/sqrt(k) as fast
             v *= self.fx.launch / math.sqrt(self.fx.mass)
@@ -929,7 +931,7 @@ class RangeWorld:
 
     def limits(self) -> np.ndarray:
         """The crush limit of each part now (J/kg): its bare limit times the factor of its gear."""
-        lim = self.fx.limit if self.runmode.active else {}
+        lim = self.fx.limit if self._pw_on() else {}
         return np.array([float(rl.PART_LIMIT_JKG[p]) * self.gear(p) * float(lim.get(p, 1.0)) for p in rl.PARTS])
 
     def tear_limits(self, preset: int | None = None) -> np.ndarray:
@@ -940,7 +942,7 @@ class RangeWorld:
         for i, p in enumerate(rl.PARTS):
             if p in rl.TEAR_LIMIT:
                 out[i] = float(rl.TEAR_LIMIT[p]) * mat_mul * (self.gear(p) if p.startswith("leg") else 1.0)
-                if self.runmode.active:
+                if self._pw_on():
                     # A run's powers: a stretchy limb stretches further before it tears
                     out[i] = 1.0 + (out[i] - 1.0) * float(self.fx.tear.get(p, 1.0))
         return out
@@ -953,6 +955,7 @@ class RangeWorld:
             self._run_kit()
         else:
             self._lend_kit()
+            tpk.lend_kit(self)  # the poses and wings of his track's powers
         self._sync_toys()
 
     def _run_kit(self) -> None:
@@ -1100,17 +1103,27 @@ class RangeWorld:
         """The sum of the run's powers now, with the goals that he broke in this flight (Snowball).
         His air with no key follows it at once (Body 2's breath: server/body2_air.py)."""
         on = self.runmode.active
-        self.fx = rpw.fx_of(self.runmode.powers if on else [], self.runmode.breaks if on else 0)
+        if on:
+            self.fx = rpw.fx_of(self.runmode.powers, self.runmode.breaks)
+        else:
+            # His track's powers (server/track_picks.py), with the Snowball's growth of this flight
+            ids = tpk.active_ids(self)
+            self.fx = rpw.fx_of(ids, self.tp_flight.grow)
+            on = bool(ids)
         self._params_key = None
         self._zone_key = None
         if tb is not None:
             tb._air = float(self.fx.air) if on else 1.0
         self.scene_dirty = True
 
+    def _pw_on(self) -> bool:
+        """The powers act: a run, or his track with the powers that he picked there."""
+        return self.runmode.active or (bool(self.wallet.progress.tpicks.owned) and tpk.on_track(self))
+
     def params_for(self, body: Any, base: dict[str, float]) -> dict[str, float]:
         """The material's numbers that the solver reads for ``body`` (server/toy_backend.py): the base,
         or in a run the base with the changes of his powers, and a held ball's bounce (Super Ball)."""
-        if not (self.on and self.runmode.active) or body.body_id != 0:
+        if not (self.on and self._pw_on()) or body.body_id != 0:
             return base
         fx = self.fx
         ball = fx.ball_bounce > 0.0 and float(self.acts.level.get("curl", 0.0)) > 0.5
@@ -1134,7 +1147,7 @@ class RangeWorld:
         self._pw_landings = 0
         self._pw_apex = False
         self._pw_vy = 0.0
-        if not self.runmode.active:
+        if not self._pw_on():
             return
         # A puffed Boop sits at his size. A flat one is held round in the launcher and goes flat
         # when he leaves it (_power_tick): a flat body in the cannon's barrel tears its legs
@@ -1152,7 +1165,7 @@ class RangeWorld:
     def _power_seat(self, body: Any) -> None:
         """His seat in a run: a puffed Boop sits in the launcher at his puffed size (the breath's
         rest shape grows the same in each direction, server/body2.py goal_matrix)."""
-        if not self.runmode.active or self.fx.air <= 1.0 or self._w_com32 is None:
+        if not self._pw_on() or self.fx.air <= 1.0 or self._w_com32 is None:
             return
         k = np.float32(self.fx.air ** (1.0 / 3.0))
         com = (self._w_com32 @ body.pos).astype(np.float32)
@@ -1491,7 +1504,7 @@ class RangeWorld:
             wm = self.machine_run.wind_at(pts, self.far.x0 - self.far.rig_x, self.far.y0 - self.far.floor_y)  # his fans
             if wm is not None:
                 w = wm if w is None else w + wm
-        if self.runmode.active and self.fx.wind != 0.0:
+        if self._pw_on() and self.fx.wind != 0.0:
             # Tailwind (server/range_powers.py): the air of the whole track moves along it
             w = np.zeros_like(pts) if w is None else np.array(w, copy=True)
             w[:, 0] += self.fx.wind
@@ -1557,7 +1570,7 @@ class RangeWorld:
             c[~tri_mask] = np.float32(0.0)
         v = self._A_tri @ self.cluster_vel(vel)  # (T, 3) face velocity
         cent = p0 + (e1 + e2) * np.float32(1.0 / 3.0)
-        if self.objects or self.far.on or (self.runmode.active and self.fx.wind != 0.0):
+        if self.objects or self.far.on or (self.fx.wind != 0.0 and self._pw_on()):
             wind = self.wind_at(cent.astype(np.float64) + x_ref[None, :])
             if wind is not None:
                 if self.limp:
@@ -1641,7 +1654,7 @@ class RangeWorld:
         self.events = []
         self.acts.echo(dt_tick)
         self.pieces.hit_gain = self.acts.smash()
-        if self.runmode.active:
+        if self._pw_on():
             # A run's powers: a heavy body's hit carries its momentum (m v), and Battering Ram makes
             # the brace's smash larger
             g = self.pieces.hit_gain
@@ -1783,7 +1796,7 @@ class RangeWorld:
                         self._acc_air[~hurt.alive_mask] = np.float32(0.0)
                     if self.phase == "flight" and self.spread > 0.05 and not body.touching_support:
                         self._add_glide(body, asset)
-                    if self.runmode.active and self.fx.mass != 1.0:
+                    if self.fx.mass != 1.0 and self._pw_on():
                         self._acc_air *= np.float32(1.0 / self.fx.mass)  # the same air moves a heavy body less
 
         # Grounded low-speed turf brake on long courses so landings settle briskly instead of creeping
@@ -1798,8 +1811,10 @@ class RangeWorld:
             if 0.05 < sp_g < rf.LONG_TURF_BRAKE_SPEED_MPS:
                 body.vel[:, 0] *= np.float32(math.exp(-rf.LONG_TURF_BRAKE_RATE * dt_tick))
 
-        if self.runmode.active:
+        if self._pw_on():
             self._power_tick(tb, body, dt_tick)  # the pulls and pushes of a run's powers
+            if not self.runmode.active:
+                tpk.tick(self, tb, body, dt_tick)  # his track's powers: Homing, Smash Rush, Kaboom
 
         # Steering in the air: a spread Boop trims belly-down (glide & flare), a tucked one darts head first
         led = False
@@ -2660,7 +2675,7 @@ class RangeWorld:
                 if kick > 0.0 and d < rwk.wp.BURST_R_M * 1.6 and not self.limp:
                     # His track's blast barrels throw him on along the track and up (the same way
                     # each time: he chose where they stand), less from farther away
-                    f = k * kick * max(0.5, 1.0 - d / (rwk.wp.BURST_R_M * 1.6))
+                    f = k * kick * max(0.5, 1.0 - d / (rwk.wp.BURST_R_M * 1.6)) * (self.fx.blast_k if self._pw_on() else 1.0)
                     a = math.radians(mc.WRECK_KICK_DEG)
                     body.vel[:, 0] += np.float32(f * math.cos(a))
                     body.vel[:, 1] += np.float32(f * math.sin(a))
@@ -2700,8 +2715,10 @@ class RangeWorld:
             if (not self._touch_prev) and run.airborne_s >= BOUNCE_MIN_AIR_S and speed >= BOUNCE_MIN_SPEED_MPS:
                 run.bounces += 1
                 self._event(RANGE_EV_BOUNCE, run.run_id, com, vcom, speed)
-                if self.runmode.active:
+                if self._pw_on():
                     self._power_landing(body)  # Pogo
+                    if not self.runmode.active:
+                        tpk.landing(self, body, speed)  # Echo, Quake
             run.airborne_s = 0.0
         self._goal_tick(run, com, ended)
         # The read-out's facts (server/range_readout.py): this tick's contacts, before the loads
@@ -2929,6 +2946,7 @@ class RangeWorld:
         self.body_toys.start(self.toybox.pack(self.stage_key()))  # the strapped toys go on this run
         # His machine on his track. A run lends a bare field: his own machine stays out of it
         self.machine_run.start(self.wallet.progress.machine, self.far.on and not self.runmode.active)
+        tpk.start_flight(self)  # his track's powers on his pieces (server/track_picks.py)
         self.pilot.reset()
         self._flutter_lp = None  # (the wing's flutter filter starts again: the same pull gives the same run)
         bt = int(self.kit.get("range_booster", 0.0))
@@ -3169,6 +3187,9 @@ class RangeWorld:
         # A run's flight is not a flight of his track: it sets no best there
         if row.get("endless") and not run.gave and not self.runmode.active:
             self.field_best_m = max(self.field_best_m, float(meas["distance_m"]))
+        if row.get("endless") and not self.runmode.active:
+            # The gold marks of his track: a mark passed for the first time is a pick (server/track_picks.py)
+            self.last_run["tpicks_new"] = tpk.finish(self, float(meas["distance_m"]), self.last_run.get("wreck"))
         if self.runmode.active:
             # A run pays when it ends, by how far it got (server/range_run.py)
             self.last_run["pay"] = None
@@ -3400,6 +3421,8 @@ class RangeWorld:
             "machine": self._machine_scene(),
             # Runs with picks (server/range_run.py): the run, its powers and the meta
             "runmode": self.runmode.to_json(),
+            "tpicks": self.wallet.progress.tpicks.to_json(tpk.placed_keys(self)),
+            "tpfx": tpk.flight_json(self),
             "wreck": self.wreck.scene(),
         }
         if self.run is not None:
@@ -3609,6 +3632,9 @@ class RangeWorld:
         if self.runmode.breaks:
             self.runmode.breaks = 0  # a new flight: Snowball's growth starts again
             self._set_fx(tb)
+        elif not self.runmode.active:
+            self.tp_flight.reset()
+            self._set_fx(tb)  # his track's powers (they change between launches)
         self._power_body(tb, body)  # a run's powers: his size and his skin
         if self.on and seat and tb._asset is not None:
             self._seat_launcher = self.launcher
@@ -3931,6 +3957,8 @@ class RangeWorld:
         (meta: the saved meta of the browser)."""
         op = args.get("op")
         rm = self.runmode
+        if op in ("tpick", "ttoggle"):
+            return tpk.command(self, tb, args)  # his track's picks (server/track_picks.py)
         if op == "restore":
             ok = rm.restore(args.get("meta"))
             self.scene_dirty = True

@@ -30,6 +30,7 @@ from . import range_launch as rlaunch
 from . import range_levels as rl
 from . import toybox as tbx
 from . import machine as mc
+from . import track_picks as tpk
 
 # ---------------------------------------------------------------------------
 # Data. Change these, not the code.
@@ -669,6 +670,8 @@ class RangeProgress:
     toys: dict[str, int] = field(default_factory=dict)
     # His machine on his track (server/machine.py): the pieces that he owns and where they stand
     machine: mc.Machine = field(default_factory=mc.Machine)
+    # His powers on his track and the marks that he passed (server/track_picks.py)
+    tpicks: tpk.TrackPicks = field(default_factory=tpk.TrackPicks)
 
     @property
     def walls(self) -> int:
@@ -911,6 +914,8 @@ class RangeProgress:
             out["toys"] = toys
         if not self.machine.empty:
             out["machine"] = self.machine.to_json()
+        if not self.tpicks.empty:
+            out["tpicks"] = self.tpicks.save_json()
         return out
 
     @staticmethod
@@ -944,6 +949,7 @@ class RangeProgress:
         if isinstance(toys, dict):
             p.toys = {k: whole(v, tbx.toy_top(k)) for k, v in toys.items() if k in tbx.TOYS}
         p.machine = mc.Machine.from_json(obj.get("machine"))
+        p.tpicks = tpk.TrackPicks.from_json(obj.get("tpicks"))
         return p
 
     @staticmethod
@@ -965,6 +971,7 @@ class RangeProgress:
         for k in set(a.toys) | set(b.toys):
             out.toys[k] = max(int(a.toys.get(k, 0)), int(b.toys.get(k, 0)))
         out.machine = mc.Machine.merge(a.machine, b.machine)
+        out.tpicks = tpk.TrackPicks.merge(a.tpicks, b.tpicks)
         return out
 
     def payload(self, money: float) -> dict[str, Any]:

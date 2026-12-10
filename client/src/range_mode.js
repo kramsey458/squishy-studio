@@ -59,6 +59,7 @@ import { MachineTour } from "./machine_tour.js";
 import { BodyToysView } from "./body_toys_view.js";
 import { createRunUi } from "./range_run.js";
 import { RunMarks, paintOf } from "./run_marks.js";
+import { TrackFlags, createTrackPicks } from "./track_picks.js";
 import { FlightHints } from "./flight_hints.js";
 import {
   BoopTrack,
@@ -506,6 +507,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const runUi = createRunUi(document, { send: (c) => send(c), preview: (look) => runMarks.preview(look) });
   backBtn.after(runUi.button);
   stageBox.after(runUi.bar);
+  // Picks on his track (client/src/track_picks.js): his powers in the bar, the pick, the gold flags
+  const tpUi = createTrackPicks(document, { send: (c) => send(c), preview: (look) => runMarks.preview(look) });
+  runUi.bar.after(tpUi.bar);
+  const tpFlags = new TrackFlags(machineView.group);
   runUi.button.addEventListener("click", () => {
     drawer.hidden = true;
     if (shop.isOpen) shop.close();
@@ -1289,9 +1294,12 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     }
     // A run's pick or its end panel takes the card's place (client/src/range_run.js)
     runUi.update(r.runmode, { on: s.on, phase: s.phase, top: s.bandH, line: s.lastRun ? runCardLine(cardNow()) : "" });
-    runMarks.set(runUi.looks());
-    setSkinPaint(paintOf(runUi.looks()));
-    if (s.on && s.phase === "tally" && s.lastRun && !runUi.blocksCard()) showCard(true);
+    tpUi.update(r.tpicks, { on: s.on, track: s.on && s.course === "field" && !runUi.active(), phase: s.phase, top: s.bandH });
+    tpFlags.puffs(r.tpfx);
+    const looks = runUi.active() ? runUi.looks() : tpUi.looks();
+    runMarks.set(looks);
+    setSkinPaint(paintOf(looks));
+    if (s.on && s.phase === "tally" && s.lastRun && !runUi.blocksCard() && !tpUi.blocksCard()) showCard(true);
     else showCard(false);
     refreshUi();
   };
@@ -2706,6 +2714,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (!s.on || typing(ev.target)) return;
       const code = ev.code;
       if (runUi.keydown(ev)) return; // a run's panel has the keys while it shows
+      if (tpUi.keydown(ev)) return; // the pick on his track has the keys while it shows
       if (shop.isOpen) {
         // The shop's screen has the keys: Escape closes it (Tab, Space and Enter work its buttons)
         ev.stopPropagation();
@@ -2994,6 +3003,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     machineView.group.visible = s.on && s.course === "field";
     machineView.revealX = tour.active ? tour.revealX : Infinity;
     machineView.update(dt, s.phase === "flight");
+    tpFlags.update(dt, machineView, tpUi.state(), s.on && s.course === "field" && !runUi.active());
     runMarks.update(dt, s.on && pos ? (i) => view.partCentre(i) : null, headRadius());
     if (state.topoEpoch !== paintEpoch) {
       paintEpoch = state.topoEpoch; // a new body: its skin has no paint yet
