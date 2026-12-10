@@ -37,6 +37,9 @@ from . import toybox as tbx
 # Gear factors (2026-12-07): Foam Pads x1.45, Spring Guards x2.1 and the Puffy Vest x1.43 hold the
 # launch of the stage's cannon up to about 0.95 of a full charge, not the full charge: a full pull is
 # always too hard (docs/RANGE.md section 5; the measures are in server/range_levels.py).
+# Spring Guards x2.2 (was x2.1; Body 2 with no ring-out split, 2026-12-09, docs/worklog/opus-body-2.md):
+#   his legs ring longer after the push and read up to 1.5 times the old crush at the top of the
+#   cannon. x2.2 keeps the rule of a buy: with the Spring Guards the Super Coil is of use.
 # Prices (the grin check, 2026-12-07): Hard Hat $15 (was 30), Foam Pads $55 (was 45) and Spring Guards
 # $180 (was 190) put each buy 3 runs or fewer from the last one for the scripted new player
 # (tests/server/range_proof.py; it had two gaps of 4 runs). The pay is as it was: the no-farm rule
@@ -70,7 +73,7 @@ KIT: dict[str, dict[str, Any]] = {
     "kneepads": {
         "dream": 3,
         "name": "Kneepads", "unit": "x", "boost": "range_gear_legs", "kind": "gear", "parts": ("leg_l", "leg_r"),
-        "tiers": ((1.0, 0.0), (1.45, 60.0), (2.1, 290.0), (2.8, 900.0)),
+        "tiers": ((1.0, 0.0), (1.45, 60.0), (2.2, 290.0), (2.8, 900.0)),
         "tier_names": ("", "Foam Pads", "Spring Guards", "Piston Guards"),
         "text": "The legs take a harder landing and a harder stretch.",
     },
@@ -107,7 +110,7 @@ KIT: dict[str, dict[str, Any]] = {
         "lines": (
             "The launcher alone.",
             "A short rail of 120 m along your aim: he leaves it 1.4 times as fast, up into the wind.",
-            "A rail of 240 m along your aim: he leaves it 1.9 times as fast. Aim up.",
+            "A rail of 240 m along your aim: he leaves it 2.4 times as fast. Aim up.",
             "A rail of 420 m into the sky: he leaves it 2.6 times as fast, up where the wind blows.",
         ),
     },

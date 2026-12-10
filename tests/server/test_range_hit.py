@@ -329,12 +329,12 @@ def test_finding_a_viaduct_reliable_clear_on_both_gummy_and_rubber() -> None:
 
 
 def test_finding_b_broken_leg_consistent_across_room_widths_and_jitter() -> None:
-    """Finding (b): S3 0.75 0.0 hold=True breaks leg_l reliably across room_width/open_x & float jitter.
-    (Body 2, 2026-12-09; Body 1: 0.62 at -5 deg.)"""
+    """Finding (b): S3 0.80 5.0 hold=True breaks leg_l reliably across room_width/open_x & float jitter.
+    (Body 2 with no ring-out split, 2026-12-09; Body 2 before: 0.75 at 0 deg; Body 1: 0.62 at -5 deg.)"""
     kit = {"helmet": 2, "kneepads": 0, "sling": 1, "cannon": 2, "chestpad": 2}
     for rw_m in (1.5, 1.8, 2.0, 2.4):
         r = _Rig(seed=1, preset=1, room_w=rw_m)
-        r.launch(2, kit, "cannon", 0.75, 0.0, hold=True)
+        r.launch(2, kit, "cannon", 0.80, 5.0, hold=True)
         for _ in range(240):
             r.step(1)
             if r.rw.phase == "tally":
