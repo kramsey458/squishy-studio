@@ -52,6 +52,8 @@ import { RANGE_CSS, dressRangeUi } from "./range_look/ui.js";
 import { ToyBox } from "./toybox.js";
 import { ToyboxView } from "./toybox_view.js";
 import { BodyToysView } from "./body_toys_view.js";
+import { createRunUi } from "./range_run.js";
+import { RunMarks, paintOf } from "./run_marks.js";
 import {
   BoopTrack,
   FOLLOW,
@@ -197,6 +199,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   });
   // The balloons and the rocket on Boop (client/src/body_toys_view.js), from the view's part centres
   const bodyToys = new BodyToysView(view.group, 1);
+  // The marks of a run's powers on his body (client/src/run_marks.js)
+  const runMarks = new RunMarks(view.group);
   const runEndListeners = new Set();
 
   const s = {
@@ -289,6 +293,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     aimLastSentKey: "",
     aimHistory: [], // [{seq, launcher, angleDeg, pull}] for 1:1 snapshot-to-pouch/plate sync
     debugCam: null, // test/proof hook only: {pos:[x,y,z], target:[x,y,z], fov?}
+    runmode: null, // SCENE.range.runmode (server/range_run.py RunMode.to_json)
+    runMeta: null, // SCENE.range.runmode.meta: what stays between runs (the browser's save keeps it)
   };
 
   // ---- DOM ------------------------------------------------------------------
@@ -438,6 +444,15 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (shop.isOpen) shop.close();
   });
   goals.strip.addEventListener("click", () => (drawer.hidden = true));
+  // Runs with picks (client/src/range_run.js): the Run button, the run's row in the bar, its panels
+  const runUi = createRunUi(document, { send: (c) => send(c), preview: (look) => runMarks.preview(look) });
+  backBtn.after(runUi.button);
+  stageBox.after(runUi.bar);
+  runUi.button.addEventListener("click", () => {
+    drawer.hidden = true;
+    if (shop.isOpen) shop.close();
+    if (goals.isOpen) goals.close();
+  });
   shop.button.addEventListener("click", () => goals.isOpen && goals.close());
 
   // The money: the pill in the strip, the payout's motes to it (client/src/range_payout.js), the log
@@ -897,6 +912,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
           ...(Number.isFinite(Number(save.field_best_m)) ? { field_best_m: Number(save.field_best_m) } : {}),
         });
         s.resumeStage = Boolean(save.wallet && typeof save.wallet === "object");
+        if (save.run_meta && typeof save.run_meta === "object") {
+          s.runMeta = save.run_meta;
+          send({ cmd: "range_run", op: "restore", meta: save.run_meta });
+        }
       }
     }
   };
@@ -911,6 +930,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       return;
     }
     const prevBest = s.fieldBestM;
+    s.runMeta = runMetaMax(s.runMeta, r.runmode?.meta);
+    s.runmode = r.runmode || null;
     if (Number.isFinite(Number(r.field_best_m))) s.fieldBestM = Math.max(0, Number(r.field_best_m));
     if (r.wallet) {
       s.wallet = r.wallet;
@@ -918,9 +939,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       s.money = Number(r.wallet.money_cents) || 0;
       if (s.money < before && pillPending) payout.skip(); // a buy while the motes fly
       if (!pillPending) pill.set(s.money);
-      writeSave({ wallet: r.wallet.save, best: r.best || {}, best_goal: r.best_goal || {}, field_best_m: s.fieldBestM });
+      writeSave({ wallet: r.wallet.save, best: r.best || {}, best_goal: r.best_goal || {}, field_best_m: s.fieldBestM, run_meta: s.runMeta });
     } else if (s.fieldBestM > prevBest && s.wallet) {
-      writeSave({ wallet: s.wallet.save, best: r.best || {}, best_goal: r.best_goal || {}, field_best_m: s.fieldBestM });
+      writeSave({ wallet: s.wallet.save, best: r.best || {}, best_goal: r.best_goal || {}, field_best_m: s.fieldBestM, run_meta: s.runMeta });
     }
     const wasOn = s.on;
     const prevPhase = s.phase;
@@ -1145,9 +1166,54 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         }
       }
     }
-    if (s.on && s.phase === "tally" && s.lastRun) showCard(true);
+    // A run's pick or its end panel takes the card's place (client/src/range_run.js)
+    runUi.update(r.runmode, { on: s.on, phase: s.phase, top: s.bandH, line: s.lastRun ? runCardLine(cardNow()) : "" });
+    runMarks.set(runUi.looks());
+    setSkinPaint(paintOf(runUi.looks()));
+    if (s.on && s.phase === "tally" && s.lastRun && !runUi.blocksCard()) showCard(true);
     else showCard(false);
     refreshUi();
+  };
+
+  /** The larger of each number of two run metas (nothing earned is lost). */
+  function runMetaMax(a, b) {
+    if (!b || typeof b !== "object") return a || null;
+    if (!a || typeof a !== "object") return { ...b };
+    const out = { ...b };
+    for (const k of ["runs", "best", "wins", "unlocked"]) out[k] = Math.max(Number(a[k]) || 0, Number(b[k]) || 0);
+    return out;
+  }
+
+  // The skin paint of a run's powers (Ice Skin: frost, Sticky: glue), on the page only: the server's
+  // frost and glue change his contacts, and a power's paint must not (client/src/run_marks.js)
+  let skinPaint = { frost: 0, glue: 0 };
+  let paintEpoch = -1;
+  function paintSkin(clear = false) {
+    const v = state.vattr;
+    const n = Number(state.nVerts) || 0;
+    if (!v || n <= 0) return;
+    const f = Math.round(skinPaint.frost * 255);
+    const g = Math.round(skinPaint.glue * 255);
+    if (!clear && f <= 0 && g <= 0) return;
+    const body = state.body;
+    const piece = state.piece;
+    for (let i = 0; i < n; i++) {
+      if ((body && body[i] !== 0) || (piece && piece[i] === 0xffff)) continue;
+      v[4 * i] = clear ? f : Math.max(v[4 * i], f);
+      v[4 * i + 2] = clear ? g : Math.max(v[4 * i + 2], g);
+    }
+    state.vattrDirty = true;
+  }
+  function setSkinPaint(p) {
+    if (p.frost === skinPaint.frost && p.glue === skinPaint.glue) return;
+    const less = p.frost < skinPaint.frost || p.glue < skinPaint.glue;
+    skinPaint = p;
+    paintSkin(less);
+  }
+  const origVattr = state.applyVertexAttr;
+  state.applyVertexAttr = (msg) => {
+    origVattr.call(state, msg);
+    paintSkin();
   };
 
   // Each snapshot feeds the camera's estimate of Boop's motion as it arrives: a frame of a slow
@@ -1425,6 +1491,27 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     nextBtn.textContent = "";
     nextBtn.append(long ? long.name : "Next stage", el("kbd", "", keys.next));
     nextBtn.className = `rg-btn${m.primary === "next" ? " primary" : ""}`;
+    if (runUi.active()) {
+      // In a run the card is the miss and the tries left: no pay, no Shop, no next stage
+      const tl = runUi.triesLeft();
+      cardLine.textContent = `${runCardLine(m)} ${tl} ${tl === 1 ? "try" : "tries"} left.`;
+      for (const x of [cardPay, cardBuys, shop.offer, cardMedals, cardGoal, cardCrew, nextBtn]) x.hidden = true;
+      card.dataset.long = "";
+      againBtn.textContent = "";
+      againBtn.append("Try again", el("kbd", "", cardKeys("again", s.lookAway).again));
+      againBtn.className = "rg-btn primary";
+    }
+  }
+
+  /** The card's line in a run: the miss as a fact (a far challenge: how far, and its goal). */
+  function runCardLine(m) {
+    const ch = runUi.challenge();
+    const goalM = Number(ch?.goal?.distance_m) || 0;
+    if (goalM > 0 && m.tone !== "ko" && m.tone !== "pop") {
+      const dist = Math.round(Number(s.lastRun?.measures?.distance_m) || 0);
+      return `Flew ${fmtDistance(dist)}. The goal is ${fmtDistance(goalM)}.`;
+    }
+    return m.line;
   }
 
   /** The card's goal part: the new medals of its run, and one line that names the nearest next medal. */
@@ -1548,6 +1635,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     return row ? (Array.isArray(s.hello?.courses) ? s.hello.courses : []).find((c) => c.key === row.key) || null : null;
   }
   function next() {
+    if (runUi.active()) return again(); // a run has no next stage: the run picks it
     const m = cardNow();
     const long = longOffer(m) || (m.next ? null : poseOffer());
     showCard(false);
@@ -1626,6 +1714,25 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       bestM: s.fieldBestM,
       ...barTruth(),
     });
+    if (runUi.active()) {
+      // A run: the run picks the stage, the kit and the body. The bar names the challenge
+      stagesBtn.hidden = true;
+      fieldBtn.hidden = true;
+      shop.button.hidden = true;
+      goals.button.hidden = true;
+      if (shop.isOpen) shop.close();
+      if (goals.isOpen) goals.close();
+      drawer.hidden = true;
+      matGroup.hidden = true;
+      launcherGroup.hidden = !(s.phase === "room" && s.launchers.length > 1);
+      const ch = runUi.challenge();
+      if (ch) {
+        stageBox.hidden = false;
+        stageName.textContent = `${runUi.index() + 1} of ${runUi.count()} · ${ch.name || row?.name || ""}`;
+        stageGoal.textContent = ch.goal_text || row?.goal_text || "";
+        stageGoal.hidden = !stageGoal.textContent;
+      }
+    }
     lookUi.sync({ allClear: Number(s.wallet?.levels?.[levelCount() - 1]?.cleared || 0) > 0, course: s.course });
     layout();
   }
@@ -2337,6 +2444,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     (ev) => {
       if (!s.on || typing(ev.target)) return;
       const code = ev.code;
+      if (runUi.keydown(ev)) return; // a run's panel has the keys while it shows
       if (shop.isOpen) {
         // The shop's screen has the keys: Escape closes it (Tab, Space and Enter work its buttons)
         ev.stopPropagation();
@@ -2414,7 +2522,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (s.phase === "tally") {
         // Space after a look away first brings the view back to Boop, as before the launch
         if (code === "Space" && s.lookAway) look.home();
-        else if (code === "Enter") (cardNow().next || longOffer(cardNow()) || poseOffer() ? next : again)();
+        else if (code === "Enter") (!runUi.active() && (cardNow().next || longOffer(cardNow()) || poseOffer()) ? next : again)();
         else primary();
         return;
       }
@@ -2525,6 +2633,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (s.phase === "flight" && !replay.active && (!s.apex || y > s.apex[1])) s.apex = [x, y];
   }
 
+  /** His head's drawn radius (m): the view's measure of his head, times his drawn size (the Far Field). */
+  function headRadius() {
+    const m = view.bodyM;
+    const g = m ? Math.hypot(m[0], m[1], m[2]) : 1;
+    return (Number(view._radius?.[0]) || 0.08) * (g > 0 ? g : 1);
+  }
+
   function update(nowMs) {
     const real = s.lastMs > 0 ? Math.max(0, (nowMs - s.lastMs) / 1000) : 1 / 60;
     const dt = Math.min(0.1, real);
@@ -2580,6 +2695,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     toys.setShown(s.phase === "room" && !s.intro && !s.overview && !s.aim && !shop.isOpen);
     toyView.update(dt);
     bodyToys.update(dt, s.on && pos ? (i) => view.partCentre(i) : null);
+    runMarks.update(dt, s.on && pos ? (i) => view.partCentre(i) : null, headRadius());
+    if (state.topoEpoch !== paintEpoch) {
+      paintEpoch = state.topoEpoch; // a new body: its skin has no paint yet
+      paintSkin();
+    }
     view.update(dt, pos, s.com, true, cam.cx, {
       vel: s.vel,
       hold: s.hold,
@@ -2811,6 +2931,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       return {
         toybox: toys.state(),
         bodyToys: bodyToys.stats(),
+        // A run with picks (SCENE.range.runmode), the marks on his body and his head's drawn radius
+        run: s.runmode,
+        runMarks: [...runMarks.marks.keys()],
+        headR: headRadius(),
         rigX: s.rigX,
         rigY: rigY(),
         on: s.on,

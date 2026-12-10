@@ -2332,6 +2332,8 @@ export function payWord(line) {
   if (kind === "air") return `${Math.round(Number(line?.value) || 0)} s in the air`;
   // A new medal of a goal ladder (server/range_goals.py): its name
   if (kind === "medal") return String(line?.text || "medal").toLowerCase();
+  // The pay of a run with picks (server/range_run.py pay_lines): "run: 3 of 6"
+  if (kind === "run") return String(line?.text || "run");
   const share = Number(line?.value);
   return share > 0 ? `${Math.round(100 * Math.min(1, share))}% force` : "force";
 }
