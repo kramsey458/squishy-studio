@@ -12,6 +12,10 @@ import { classifyImpactStrength } from "./feel_logic.js";
  * the contact pose lands with the hit's effects. Lighter contacts come in most ticks while Boop
  * lies, rolls or slides: those snapshots blend, so that the body moves in each frame of a screen
  * faster than the sim's 60 Hz (on a 164 Hz screen it held for 2 or 3 frames, then jumped).
+ * Only the first snapshot of a strong contact shows at once. A strong contact can last for some
+ * ticks (in the stage 1 flight, the hit on the door and the landing gave 3 or 4 such snapshots in a
+ * row): the snapshots after the first one blend, because each snapshot that shows at once holds
+ * the pose until the next one comes.
  */
 export const IMPACT_SNAP_STRENGTH = 0.5;
 
@@ -380,6 +384,8 @@ export class ClientState {
             classifyImpactStrength(ev.magnitude, ev.param) >= IMPACT_SNAP_STRENGTH
         )
     );
+    // The start of a strong contact: the snapshot before it had none (IMPACT_SNAP_STRENGTH)
+    const impactOnset = hasImpactEvent && !(this.currSnap && this.currSnap.strongImpact);
     // Copy pos, anchors, and any detached soft-body limb streams out of the WebSocket buffer
     let copiedLimbs = null;
     if (snap.detached_limbs && snap.detached_limbs.length > 0) {
@@ -399,7 +405,8 @@ export class ClientState {
       anchors: new Float32Array(snap.anchors),
       detached_limbs: copiedLimbs,
       recvMs,
-      impactSnap: hasImpactEvent,
+      strongImpact: hasImpactEvent,
+      impactSnap: impactOnset,
     };
 
     const discontinuity = (snap.flags & SNAP_FLAG.DISCONTINUITY) !== 0;
