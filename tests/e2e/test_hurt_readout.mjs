@@ -117,7 +117,7 @@ test("the knock-out at the wall: the bricks, met from the left, at the record's 
 test("a torn arm: torn off, nothing on the arms, and the pose that he held", () => {
   const m = modelOf("torn_arm");
   const r0 = m.rows[0];
-  assert.equal(r0.word, "Right arm");
+  assert.equal(r0.word, "Left arm");
   assert.equal(r0.band, "torn");
   assert.equal(r0.cover.word, "Nothing on the arms");
   assert.equal(r0.pose, "spread");

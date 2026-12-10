@@ -27,9 +27,9 @@ CASES = [
     # A knock-out at the launch: a full pull of the sling crushes his chest
     ("ko_launch", 0, {"helmet": 1}, "sling", 1.0, 20.0, ""),
     # A knock-out at a wall: the cannon throws him head first into the bricks
-    ("ko_wall", 3, {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 2, "chestpad": 1}, "cannon", 0.9, 12.0, ""),
+    ("ko_wall", 3, {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 2, "chestpad": 1}, "cannon", 0.95, 12.0, ""),
     # A torn arm at the bricks: top gear, spread
-    ("torn_arm", 3, {"helmet": 3, "kneepads": 3, "sling": 1, "cannon": 4, "chestpad": 3}, "cannon", 0.8, 12.0, "spread"),
+    ("torn_arm", 3, {"helmet": 3, "kneepads": 3, "sling": 1, "cannon": 4, "chestpad": 3}, "cannon", 0.86, 20.0, "spread"),
     # Both legs torn at the launch: a low cannon shot with no kneepads
     ("torn_legs", 2, {"helmet": 3, "kneepads": 0, "sling": 1, "cannon": 3, "chestpad": 2}, "cannon", 0.8, -5.0, ""),
     # A miss: he stops short of the door
@@ -37,7 +37,7 @@ CASES = [
     # A miss: he reaches the door with too little force
     ("soft", 0, {}, "sling", 0.45, 20.0, ""),
     # A miss: he flies high, hits the wall over the door and falls back
-    ("over", 0, {}, "sling", 0.8, 45.0, ""),
+    ("over", 0, {}, "sling", 0.65, 50.0, ""),
     # A clear
     ("clear", 0, {}, "sling", 0.7, 20.0, ""),
 ]

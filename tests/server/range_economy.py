@@ -177,15 +177,16 @@ GREENHOUSE_RUN = (14.0, 1.5, 1300.0)  # distance m, airtime s, the hit on the gl
 # a part of each player's way, not a side way.
 # The model does not fly a pose: a try clears on the try of POSE_TRIES. The proof
 # (tests/server/range_pops_proof.py) gives a player who holds the right key a clear at 17 of 24
-# launches on the Updraft, at 5 of 9 on the Wall Kick, at 8 of 20 on the Gong, at 7 of 20 on the
-# Float, at 10 of 20 on the Back Door and at 8 of 20 on the High Pad. A player who knows the pose
+# launches on the Updraft, at 5 of 9 on the Wall Kick, at 8 of 20 on the Gong, at 6 of 20 on the
+# Float, at 9 of 20 on the Back Door and at 7 of 20 on the High Pad (the join of 2026-12-09). A player who knows the pose
 # needs the inverse of that share: one try on the Updraft, two on the Wall Kick and the Back Door,
 # three on the others. A new player needs one more on the first stages. These counts are an
 # estimate, as BUILD_TRIES. The hard stages do not ask for aim: the counts are the same there. A failed try touches no goal: it pays
 # the least share of the stage's rate. After STUCK failed tries in a row he goes back to the
 # track, as he does on a stage.
 # The two open stages after the teachers (the Rampart, the Long Hall): the best way of the proof
-# clears 5 of 24 launches on the Rampart and 12 of 24 on the Long Hall. So the model gives each
+# clears 6 of 24 launches on the Rampart and 10 of 24 on the Long Hall (the join of 2026-12-09:
+# 5 and 12 before it, and the tries did not change). So the model gives each
 # player five tries on the Rampart and two on the Long Hall. They open in the middle of the track,
 # and a player is free to play them then. The model's player plays them after the track
 # (OPEN_LATE): they are hard, and they are no step of the track. With them on his way before stage

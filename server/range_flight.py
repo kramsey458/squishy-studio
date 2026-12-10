@@ -593,7 +593,7 @@ LONG_COURSES["wallkick"] = _pose_stage(
 )
 
 # 3. Gong (the brace). A brass gong on the far wall of a plain room. A target takes one hit: it
-#    keeps no damage. The hit of a soft body or of a ball is under its need at each pull (4589 N at
+#    keeps no damage. The hit of a soft body or of a ball is under its need at each pull (4623 N at
 #    the most, at a full pull). A brace counts range_acts.BRACE_SMASH times: it rings the gong from
 #    a pull of 0.6 (8 of 20 launches). From a pull of 0.9 the brace knocks him out with the lent
 #    Dome Helmet: the stage shows the price of the pose too.
@@ -612,7 +612,7 @@ LONG_COURSES["gong"] = _pose_stage(
 
 # 4. Float (the balloon). A tall divider near the launcher and a low ceiling let only a slow lob
 #    through. A body with no pose lands in the middle of the room. A balloon floats on to the far
-#    glass and breaks it (5 of 20 launches with D held from the launch, 7 with D down after the
+#    glass and breaks it (5 of 20 launches with D held from the launch, 6 with D down after the
 #    divider, no key 0, the ball 2).
 FLOAT_DIVIDER_X_M = 3.0
 FLOAT_DIVIDER_Y_M = 2.6
@@ -635,12 +635,17 @@ LONG_COURSES["float"] = _pose_stage(
 # the least share (0.4) of the rate. The rate is 0.4 of the first clear (a stage of the track has
 # 0.2): a failed try pays $40 to $50, as a weak try on stage 4 or 5 does.
 # 5. Back Door (an open stage): the Wall Kick's room with a glass pane on the back of the divider.
-#    The ball's kick off the foam throws him back onto the glass (10 of 20 launches, no key 0, the
-#    brace 1). A balloon comes back off the foam too (6 of 20). The rocket turns him in the air
-#    (6 of 20). A fan before the divider with the balloon is the widest way (19 of 20).
+#    The ball's kick off the foam throws him back onto the glass (9 of 20 launches, no key 0, the
+#    brace 1). A balloon comes back off the foam too (5 of 20). The rocket turns him in the air
+#    (4 of 20). The two widest ways clear 11 of 20: the ball that braces after its bounce, and a
+#    fan before the divider with the balloon.
 BACKDOOR_DIVIDER_X_M = 5.4
 BACKDOOR_WALL_X_M = 8.6
-BACKDOOR_NEED_N = 550.0
+# The glass is thick (900 N, was 550 N until the join of 2026-12-09). At 550 N a fan before the
+# divider with the balloon pose cleared 19 of 20 launches: the fan took the aim away, and the soft
+# float back off the foam was enough. At 900 N a soft return is not enough, and no way is far
+# wider than the others (docs/worklog/boop-acts-3.md, the join).
+BACKDOOR_NEED_N = 900.0
 LONG_COURSES["backdoor"] = _pose_stage(
     "backdoor", "Back Door", "The glass is on the back of the wall. Come back to it.",
     (BACKDOOR_WALL_X_M + 0.6, 5.0),
@@ -655,7 +660,7 @@ LONG_COURSES["backdoor"] = _pose_stage(
     open_stage=True,
 )
 # 6. High Pad: the foam is a pad that hangs from the ceiling. Under it the way is open to a far foam
-#    wall, so the launch must aim at the pad. The ball's kick drops him on the drum (8 of 20
+#    wall, so the launch must aim at the pad. The ball's kick drops him on the drum (7 of 20
 #    launches, no key 0, the brace 0, the balloon 0).
 HIGHPAD_PAD_X_M = 11.8
 HIGHPAD_PAD_Y_M = 2.3
@@ -678,8 +683,8 @@ LONG_COURSES["highpad"] = _pose_stage(
 # 7. Rampart (an open stage). A roof over the launcher keeps each launch low, and a wall stands
 #    in the yard, higher than each plain launch. A glass pane closes the yard behind it. There is
 #    no fan of the stage's own: the player brings the lift. Measured (24 launches, pulls 0.5 to
-#    1.0, 12 to 24 degrees): no key and no toy 0 clears, each pose alone 0 or 1. A spring before
-#    the wall 4, the balloons 5, the rocket 4, a fan with the balloon pose 4, a fan with the
+#    1.0, 12 to 24 degrees): no key and no toy 0 clears, each pose alone 0. A spring before
+#    the wall 4, the balloons 6, the rocket 4, a fan with the balloon pose 5, a fan with the
 #    spread 2.
 RAMPART_ROOF_X_M = 5.0
 RAMPART_ROOF_Y_M = 2.6
@@ -702,20 +707,26 @@ LONG_COURSES["rampart"] = _pose_stage(
     {"rate": 116.0, "first": 290.0, "repeat": 30.0}, 20.0, needs="pose_air", opens_with="float", opens_after=4, kit=_POP_KIT,
     open_stage=True,
 )
-# 8. Long Hall (an open stage). A long, low hall with two kerbs on its floor and a glass pane at
-#    its far end. A plain launch lands before the second kerb and stops there. Measured (24
-#    launches, pulls 0.5 to 1.0, 10 to 28 degrees): no key and no toy 0 clears. A fan with the
-#    spread 12, the balloon pose 3, the balloons 3, the rocket 3.
+# 8. Long Hall (an open stage by the rule, with one wide way: it is the lesson of the fan). A long
+#    hall with two kerbs on its floor, a low roof over its middle and a glass pane at its far end.
+#    A plain launch lands before the second kerb and stops there. A high launch hits the roof.
+#    The wide way goes over the roof: a fan lifts him before it, and the spread carries him to
+#    the glass. Each way under the roof is narrow. The measured counts are in docs/RANGE.md.
 LONGHALL_KERB_X_M = (16.0, 32.0)
 LONGHALL_KERB_Y_M = 1.2
 LONGHALL_GLASS_X_M = 48.0
 LONGHALL_CEILING_Y_M = 3.9
+# The roof is 16 m long (SPACE_LENGTH_MAX_M of server/range_pieces.py: the longest stage piece).
+# Until the join of 2026-12-09 the row asked for a ceiling over the whole hall, and the piece
+# limit cut it to these same 16 m. So the flights did not change. A trial with a whole ceiling
+# (the join, 96 flights) closed the stage: 2 clears.
+LONGHALL_ROOF_X_M = (15.3, 31.3)
 LONGHALL_NEED_N = 500.0
 LONG_COURSES["longhall"] = _pose_stage(
     "longhall", "Long Hall", "Get him to the glass at the far end.",
     (LONGHALL_GLASS_X_M + 0.6, LONGHALL_CEILING_Y_M + 1.1),
     [
-        seg("plank", (-2.0, LONGHALL_CEILING_Y_M), (LONGHALL_GLASS_X_M + 0.6, LONGHALL_CEILING_Y_M), key="ceiling", **_CONC),
+        seg("plank", (LONGHALL_ROOF_X_M[0], LONGHALL_CEILING_Y_M), (LONGHALL_ROOF_X_M[1], LONGHALL_CEILING_Y_M), key="ceiling", **_CONC),
         *(seg("plank", (x, 0.0), (x, LONGHALL_KERB_Y_M), key=f"kerb{i + 1}", **_CONC) for i, x in enumerate(LONGHALL_KERB_X_M)),
         seg("barrier", (LONGHALL_GLASS_X_M, 0.0), (LONGHALL_GLASS_X_M, LONGHALL_CEILING_Y_M), key="glass", need_n=LONGHALL_NEED_N, mat="glass"),
         seg("plank", (LONGHALL_GLASS_X_M + 0.6, 0.0), (LONGHALL_GLASS_X_M + 0.6, LONGHALL_CEILING_Y_M), key="backstop", mat="concrete", w=0.4, side=-1),

@@ -386,3 +386,197 @@ the most with no medal.
 - **The fan with the balloon pose clears 19 of 20 launches on the Back
   Door.** It is one build for one room, and the search found it. It makes
   that room easy for a player who owns the Balloon.
+
+## The join (branch `ship-3`, 2026-12-09)
+
+The orchestrator ordered the join of three branches: `acts-3` (this work),
+`body-2c` (the body and the launch table) and `main` (the damage panel and
+the meters). The rule of the join: `body-2c` is the truth for the body and
+the launch table, `main` for the panel and the meters, `acts-3` for the
+poses, the stages, the shop and the cost of the toys.
+
+### The merges
+
+- `body-2c` merged with no conflict.
+- `main` gave one conflict, in `range_launch` of `server/range_world.py`.
+  Both sides stay: the damage record gets the launch speed, and Space held
+  in the pull goes with the launch when the player owns the Spread.
+
+### What the join changed in the flights
+
+`body-2c` dropped the split of the ring-out substep for Body 2. Each flight
+changed a little. 12 flights flew on both branches: 11 kept their result,
+and one pick of the Wall Kick went from a clear (749 N) to a weak hit
+(574 N, the need is 700 N). So each set of the proof flew again, and the
+picks are new. No stage row of the teachers changed.
+
+### The fit of the three parts
+
+- **The words of the panel.** The panel named the gong "the goal", the
+  walls and kerbs of the new stages "the concrete", and the hanging pad
+  "the foam". It names them now: the gong, the wall, the front wall, the
+  kerb, the hanging pad (`client/src/hurt_readout.js`).
+- **No advice on the card.** A failed try on a pose stage showed "Not yet."
+  with the goal text of the stage. It shows the plain fact of the run now
+  (`causeLine`). The Far Field's goal text told the player when to let a
+  key go. That sentence is gone.
+- **The green mark of the meters.** The mark was the speed of a plain hit
+  on each goal. With S held the brace counts 2 times, so the mark follows
+  the S key now (`server/range_meters.py` `marks`, the parameter `gain`).
+  On the Gong the mark with S held is lower than the mark of a plain hit.
+- **The top band.** The meters are a row of their own under the strip, and
+  the pose chips are in the strip. By the code they do not share a row. No
+  picture of a real GPU shows it yet.
+
+### The Back Door: a thick glass
+
+A fan with the balloon pose cleared 19 of 20 launches. The fix is a cost:
+the glass needs 900 N (550 N before). A soft float back is not enough for
+it. The hits with a glass that does not break (20 launches each): the fan
+with the balloon 291 N to 1239 N, the ball 0 N to 3195 N. The fan with the
+balloon clears 11 of 20 now. A second way has the same width: the ball that
+braces after its bounce (11 of 20, no hurt run). The fan with the balloon
+stays a way. It is not the one answer.
+
+### The Long Hall: a second wide way, and its true roof
+
+- **The roof.** The row asked for a ceiling over the whole hall. The limit
+  of a stage piece (16 m) cut it to 16 m over the middle, on `acts-3` too.
+  So the wide way (a fan with the spread) went over the roof. The row names
+  the roof of 16 m now. The flights did not change with this.
+- **A trial with a whole ceiling** closed the stage: 2 clears of 96 flights
+  with 8 ways. **A trial with the glass at 42 m** broke the wide way of the
+  proof (2 of 24) and opened no other way. I dropped both trials. The
+  glass stays at 48 m.
+- **The second wide way** was there and the proof did not list it: the
+  balloons with the rocket, with no pose and no fan (6 of 24). A fan with
+  the balloons clears 4. The fan with the spread clears 10. So the widest
+  way is 10 against 6, where it was 12 against 3.
+- The time when he lets the spread go has a small effect: 10, 10, 9 and 8
+  clears for 0.9 s, 1.15 s, 1.4 s and 1.8 s. The spread that he holds to
+  the end clears 6.
+
+### Other stages have a short ceiling too
+
+The same limit of 16 m cuts the ceiling of the Float (the row asks for
+21.2 m), of the High Pad (17.4 m) and of the Rampart (21.6 m). The page
+draws the same piece that the server builds, and each measure is from the
+built piece. The rows of these stages did not change here.
+
+### Measured on the joined branch (the compiled core, Gummy, the sling)
+
+Clears on the grid of each stage. The number in brackets is the count of
+runs that ended hurt.
+
+| Stage | No key, no toy | The ways and the held poses |
+|---|---|---|
+| Updraft (24) | 0 | Spread from the launch 17, at the fan 16, from the pull 14, after the fan 0. Ball 5, brace 0 (4), balloon 10 (4) |
+| Wall Kick (9) | 0 | Ball 5, late ball 7, brace 0, spread 0, balloon 2 |
+| Gong (20) | 0 | Brace 8 (7), late brace 10 (2), ball 0 (4), spread 0, balloon 0 (7) |
+| Float (20) | 0 | Balloon after the wall 6, from the launch 5, ball 2, brace 0, spread 0 |
+| Back Door (20) | 0 | Ball, then brace 11. Fan and balloon 11. Ball 9, late ball 9. Ball, then spread 7. Balloon 5 (1). Rocket 4. Brace 1, spread 0 |
+| High Pad (20) | 0 | Ball 7 (4), late ball 12, brace 0 (3), spread 2, balloon 0 |
+| Rampart (24) | 0 (5) | Balloons 6 (4), fan and balloon 5 (9), spring 4 (5), rocket 4 (11), fan and spread 2 (5). Each pose held 0 |
+| Long Hall (24) | 0 (7) | Fan and spread 10 (8), balloons and rocket 6 (7), fan and balloons 4 (7), rocket 3 (7), balloon 2 (9), balloons 2 (7). Fan and spread held 6 (7). Ball 0, brace 0, spread 0, balloon held 1 |
+
+The Gong with helmet 2: the brace clears 4 of 20 and 12 runs end hurt. Jelly
+on the Wall Kick: the ball 5 of 9, no key 1. Dough on the Back Door: the
+ball 5 of 20, no key 0.
+
+The search (300 random setups on each open stage, then each toy alone on 40
+random launches with no key):
+
+| Stage | Clears of 300 | Kinds | Not planned |
+|---|---|---|---|
+| Back Door | 7 | 3 | 1 |
+| Rampart | 15 | 8 | 5 |
+| Long Hall | 5 | 5 | 4 |
+
+A toy alone adds a clear on these launches of 40. Back Door: the rocket 8.
+High Pad: the rocket 9, a fan 3, a spring 1. Rampart: a spring 4, a fan 2,
+the rocket 2, the balloons 1. Long Hall: the balloons 4, a spring 1.
+
+**A failed rule, recorded.** The search rule asks for 4 kinds and 2 kinds
+that are not planned on each open stage. The Back Door has 3 and 1 with the
+thick glass. The cached flights give the trade: a glass of 650 N or less
+lets about 14 of the 300 setups clear, and there the fan with the balloon
+clears 18 of 20 launches. So the thick glass and this rule do not hold
+together on the joined body. The glass stays thick, because the owner's
+rule is "no single way on an open stage". The test keeps the rule and marks
+the Back Door as a failure that the suite expects (`xfail`, strict).
+
+On the Long Hall and the Rampart a full pull ends hurt on most launches with
+each way. On the Long Hall 7 of the 24 launches with no key end hurt.
+
+### Changed test lines of the join
+
+Numbers:
+
+- `tests/server/range_pops_windows.json` and
+  `tests/server/range_open_search.json`: the measures of the joined branch.
+- `server/range_flight.py`: `BACKDOOR_NEED_N` 550 becomes 900. The Long
+  Hall has `LONGHALL_ROOF_X_M` (15.3 m to 31.3 m).
+- `tests/server/range_pops_proof.py`: the Back Door has the way "ball, then
+  brace". The Long Hall has the ways "fan and balloons" and "balloons and
+  rocket".
+
+Rules (mine), each one made weaker or moved. The orchestrator must know
+these two:
+
+- `test_range_open.py`, `test_when_he_lets_the_key_go_changes_the_flight`,
+  the Back Door. Old: the ball that spreads after its bounce clears more
+  launches than the ball that stays a ball. On the joined body this is
+  false at each need of the glass (7 against 9 at 900 N, and 9 against 13
+  at 550 N with a glass that does not break). New: the ball that braces
+  after its bounce clears more (11 against 9).
+- The same test, the Long Hall. Old: the spread that he lets go clears 2
+  times as many launches as the spread that he holds (12 against 5). New:
+  it clears more (10 against 6).
+
+A new test: `test_range_poses.py`,
+`test_the_meters_mark_of_the_goal_follows_the_brace`.
+
+### Where the measures ran
+
+The order was the Mac lab for each heavy run. Both Macs refused each job on
+2026-12-09 (six checks): the first one is out of the heavy pool, and the
+second one has no guard check and no setup. The refusal is a rule of the
+lab, and no work went round it. So each measure of the join ran on the
+desktop, on the compiled core, with 2 processes at low priority at the most.
+No number of the join is from a Mac. The compiled core is the core of the
+page. No test with a time limit is valid from this run.
+
+### The suites on the joined branch (the desktop, not a Mac)
+
+The server suite, one process at low priority, the compiled core: 567
+passed, 6 failed, 2 skipped, 1 failure that the suite expects (the Back
+Door's search rule, above). The Node suite, 40 files: 415 passed, 1 failed.
+
+| Failure | Place |
+|---|---|
+| `test_soak.py::test_free_mode_memory_soak` | Known and parked. |
+| `test_room_build.py::test_thirty_pieces_around_boop_keep_the_tick_inside_the_frame` | Known and parked. It has a time limit, so this run is not a valid measure of it. |
+| `test_range_far.py::test_a_flight_is_the_same_at_each_crew_level_until_the_far_bands` | Known and parked. |
+| `test_soft_core.py::test_old_and_new_step_side_by_side_on_recorded_states` | Known and parked: the core against NumPy on Body 2 (11.9 mm, the limit is 10 mm). The second test of that pair passed in this run. |
+| `test_range_far.py::test_the_compiled_core_gives_the_flight_of_the_numpy_path_on_the_far_field` | New name, known cause: the core against NumPy on this desktop. The flight's height differs by 0.76 m, and the limit is 0.5 m. |
+| `test_range_hit.py::test_finding_a_viaduct_reliable_clear_on_both_gummy_and_rubber` | New, and not from the join. On the compiled core of this desktop the launch at a pull of 0.85 tears his right arm. It fails the same way on `body-2c` alone, and it passes on the NumPy path. The page runs the core, so the Viaduct needs a look on the page. |
+| Node: "Python reference codec unpacks JS-encoded INPUT and COMMAND" | Known. |
+
+Four tests of the panel and the meters failed after the merge and pass
+now. Their two fixed launches (a knock-out at the bricks, a torn arm at the
+bricks) hurt nothing on the joined body. The new launches: the cannon at
+0.95 and 12 degrees (head, 1.16 of its limit), and the cannon at 0.86 and
+20 degrees with the spread (left arm, 1.13 of its limit). Both give the
+same result on the core and on NumPy. The panel's fixture
+(`tests/e2e/fixtures/hurt_readout_runs.json`) is a new record of the
+joined body. Its case "hit above it" has a softer launch (0.65 at 50
+degrees): the launch of before came near the limit of his chest.
+
+### Open after the join
+
+- The suites on a Mac. The lab refused each job.
+- Each picture. No browser ran on the joined branch: the owner used the PC.
+  The list for a real GPU is in the report to the orchestrator.
+- `server/range_impact_load.json` (the table of the meters) is the measure
+  of `main`, before `body-2c`. Its tests pass on the joined body. The table
+  was not measured again.

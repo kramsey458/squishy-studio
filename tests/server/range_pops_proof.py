@@ -93,6 +93,8 @@ STAGES: dict[str, dict[str, Any]] = {
     "backdoor": {"grid": _grid((0.6, 0.65, 0.7, 0.75, 0.8), (26.0, 29.0, 32.0, 35.0)), "band": (20.0, 40.0),
                  "ways": {"ball off the foam": _BALL, "balloon off the foam": _PUFF,
                           "ball, then spread": [*_BALL, ["curl", False, "pops", 1], ["spread", True, "pops", 1]],
+                          # (the glass is thick from the join of 2026-12-09: after the bounce he braces for it)
+                          "ball, then brace": [*_BALL, ["curl", False, "pops", 1], ["brace", True, "pops", 1]],
                           "rocket": [["pack", "rocket"], ["fire", "t", 0.5]],
                           "fan and balloon": [["place", "fan", 3.4], ["air", True, "t", 0.25]]}},
     "highpad": {"grid": _grid((0.6, 0.65, 0.7, 0.75, 0.8), (26.0, 29.0, 32.0, 35.0)), "band": (20.0, 40.0), "ways": {"ball off the pad": _BALL}},
@@ -106,7 +108,10 @@ STAGES: dict[str, dict[str, Any]] = {
                  "ways": {"fan and spread": [["place", "fan", 9.0], ["spread", True, "t", 0.05], ["spread", False, "t", 1.15]],
                           "balloon": [["air", True, "t", 0.25]],
                           "balloons": [["pack", "balloons"]],
-                          "rocket": [["pack", "rocket"], ["fire", "t", 0.4]]},
+                          "rocket": [["pack", "rocket"], ["fire", "t", 0.4]],
+                          # (two builds with no pose, from the join of 2026-12-09: a toy that lifts with a toy that pushes)
+                          "fan and balloons": [["place", "fan", 9.0], ["pack", "balloons"]],
+                          "balloons and rocket": [["pack", "balloons"], ["pack", "rocket"], ["fire", "t", 0.4]]},
                  # (the same build with the key held for the whole flight: the price of the spread)
                  "also": {"fan and spread, held": [["place", "fan", 9.0], ["spread", True, "t", 0.05]]}},
 }

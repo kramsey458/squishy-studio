@@ -24,8 +24,8 @@ from server import range_levels as rl
 from server import range_meters as rmet
 
 # (stage index, kit, launcher, pull, angle in degrees, held pose): as tests/server/test_range_readout.py
-KO_WALL = (3, {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 2, "chestpad": 1}, "cannon", 0.9, 12.0, "")
-TORN_ARM = (3, {"helmet": 3, "kneepads": 3, "sling": 1, "cannon": 4, "chestpad": 3}, "cannon", 0.8, 12.0, "spread")
+KO_WALL = (3, {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 2, "chestpad": 1}, "cannon", 0.95, 12.0, "")
+TORN_ARM = (3, {"helmet": 3, "kneepads": 3, "sling": 1, "cannon": 4, "chestpad": 3}, "cannon", 0.86, 20.0, "spread")
 SOFT_BRICKS = (3, {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 2, "chestpad": 1}, "cannon", 0.5, 12.0, "")
 CLEAR = (0, {}, "sling", 0.7, 20.0, "")
 

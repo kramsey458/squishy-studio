@@ -1175,27 +1175,27 @@ holds keys. No player lets a key go at a moment.
 
 | Stage | It teaches | The goal | No key | The pose held | Other ways |
 |---|---|---|---|---|---|
-| Updraft | The Spread: a fan lifts a flat body over a wall. | Glass behind the wall, 600 N | 0 of 24 | 17 of 24 | The balloon 9, the ball 5 |
-| Wall Kick | The Ball: he bounces off the foam, back onto a drum. | Drum, 700 N | 0 of 9 | 5 of 9 | The balloon 1 |
-| Gong | The Brace: his hit rings a gong that a soft body cannot ring. | Gong, 5200 N | 0 of 20 (4478 N at the most) | 8 of 20, and 7 knock-outs | None |
-| Float | The Balloon: he floats over a long room to the far glass. | Glass, 450 N | 0 of 20 | 7 of 20 | The ball 2, the spread 1 |
-| Back Door | The ball's kick turns him round a corner. It is an open stage (below). | Glass on the back of the divider, 550 N | 0 of 20 | 10 of 20 | The balloon 6 |
-| High Pad | He aims the launch at a pad that hangs. The kick drops him. | Drum, 400 N | 0 of 20 | 8 of 20 | The spread 2 |
+| Updraft | The Spread: a fan lifts a flat body over a wall. | Glass behind the wall, 600 N | 0 of 24 | 17 of 24 | The balloon 10, the ball 5 |
+| Wall Kick | The Ball: he bounces off the foam, back onto a drum. | Drum, 700 N | 0 of 9 | 5 of 9 | The balloon 2 |
+| Gong | The Brace: his hit rings a gong that a soft body cannot ring. | Gong, 5200 N | 0 of 20 (4482 N at the most) | 8 of 20, and 7 knock-outs | None |
+| Float | The Balloon: he floats over a long room to the far glass. | Glass, 450 N | 0 of 20 | 6 of 20 | The ball 2 |
+| Back Door | The ball's kick turns him round a corner. It is an open stage (below). | Thick glass on the back of the divider, 900 N | 0 of 20 | 9 of 20 | The balloon 5 |
+| High Pad | He aims the launch at a pad that hangs. The kick drops him. | Drum, 400 N | 0 of 20 | 7 of 20 | The spread 2 |
 
 When the key goes down changes the flight:
 
 - **Updraft:** Space from the launch clears 17 of 24 launches, Space at
-  the edge of the fan 15, and Space held from the pull 15. A hard flat
+  the edge of the fan 16, and Space held from the pull 14. A hard flat
   launch needs the key before the fan. A soft lob takes it to the middle of
   the fan. Space behind the fan clears none: there is no air
   to ride, and he hits the wall as a body with no key does. The failure
   shows the reason.
 - **Ball stages and the Gong:** the key down at 80 % of the approach flight
   clears as often as the key down from the start, or more often (Wall Kick
-  7, Gong 10, Back Door 12, High Pad 13). On the Gong a late brace hurts
-  less: 1 knock-out against 7.
+  7, Gong 10, Back Door 9, High Pad 12). On the Gong a late brace hurts
+  less: 2 knock-outs against 7.
 - **Float:** the lung is the store. D from the launch clears 5 of 20, and D
-  after the first wall clears 7.
+  after the first wall clears 6.
 
 No pose held for the whole flight is the answer to most stages: each one
 clears a fair share (30 % or more of the launches) on half of the stages at
@@ -1219,11 +1219,13 @@ only. The three open stages are the Back Door, the Rampart and the Long Hall
 (`server/range_flight.py`, the rows with `"open": True`).
 
 - **Back Door.** The glass is on the back of the divider, so he must come
-  back to it.
+  back to it. The glass is thick (900 N): a soft float back is not enough.
 - **Rampart.** A roof keeps each launch low, and a wall of 4.5 m stands in
   the yard. The glass is behind the wall. The stage has no fan of its own.
-- **Long Hall.** A low hall of 48 m with two kerbs on its floor. The glass
-  is at the far end. A plain launch lands before the second kerb.
+- **Long Hall.** A hall of 48 m with two kerbs on its floor and a low roof
+  of 16 m over its middle. The glass is at the far end. A plain launch lands
+  before the second kerb, and a high launch hits the roof. One way goes over
+  the roof (a fan lifts him before it). The other ways go under it.
 
 The Rampart and the Long Hall open after the Float and stage 4, for a player
 who owns the Balloon. They use his own kit and take a build of 3 spots.
@@ -1233,18 +1235,27 @@ Clears on the grid of each stage (20 or 24 launches, Gummy, the sling):
 
 | Stage | No key, no toy | The ways of the proof | Each pose held, no toy |
 |---|---|---|---|
-| Back Door | 0 of 20 | A fan with the balloon pose 19, the ball that spreads after its bounce 12, the ball 10, the balloon pose 6, the rocket 6 | Ball 10, balloon 6, brace 1, spread 0 |
-| Rampart | 0 of 24 | The balloons 5, a spring 4, the rocket 4, a fan with the balloon pose 4, a fan with the spread 2 | Balloon 1, the others 0 |
-| Long Hall | 0 of 24 | A fan with the spread 12, the balloon pose 3, the balloons 3, the rocket 3 | Balloon 3, spread 1, the others 0 |
+| Back Door | 0 of 20 | The ball that braces after its bounce 11, a fan with the balloon pose 11, the ball 9, the ball that spreads after its bounce 7, the balloon pose 5, the rocket 4 | Ball 9, balloon 5, brace 1, spread 0 |
+| Rampart | 0 of 24 | The balloons 6, a fan with the balloon pose 5, a spring 4, the rocket 4, a fan with the spread 2 | Each pose 0 |
+| Long Hall | 0 of 24 | A fan with the spread 10, the balloons with the rocket 6, a fan with the balloons 4, the rocket 3, the balloon pose 2, the balloons 2 | Balloon 1, the others 0 |
 
 On each open stage the best way clears more launches than each pose that
 the player holds for the whole flight. Input in the flight counts:
 
-- **Back Door:** the ball that spreads after its bounce clears 12 launches
-  with no hurt run. The ball that stays a ball clears 10 with 1 hurt run.
+- **Back Door:** the ball that braces after its bounce clears 11 launches.
+  The ball that stays a ball clears 9, and the ball that spreads after its
+  bounce clears 7. None of these runs ends hurt. The brace is the answer to
+  the thick glass.
 - **Long Hall:** with the same fan, the spread that he lets go after the fan
-  clears 12 launches. The spread that he holds to the end clears 5: it
+  clears 10 launches. The spread that he holds to the end clears 6: it
   slows him.
+
+The join of 2026-12-09 changed two stages. On the Back Door a fan with the
+balloon pose cleared 19 of 20 launches with a glass of 550 N. The glass is
+900 N now, and no way is far wider than the others. On the Long Hall the
+proof has two more ways with no pose (the balloons with the rocket, and a
+fan with the balloons). The widest way there is a fan with the spread, and
+the next way is 6 against its 10.
 
 A search adds the ways that nobody planned
 (`python tests/server/range_pops_proof.py --search`,
@@ -1255,9 +1266,15 @@ without it. The tools that stay are the kind of the clear.
 
 | Stage | Clears of 300 | Kinds | Kinds that are not planned |
 |---|---|---|---|
-| Back Door | 24 | 10 | 6, for example a spring alone, and a rocket with the spread |
-| Rampart | 16 | 8 | 6, for example the balloons with a fan (7 clears), and a spring with the balloon pose |
-| Long Hall | 13 | 10 | 8, for example a spring alone, a fan alone, and the ball with the brace |
+| Back Door | 7 | 3 | 1: the balloon pose with the spread |
+| Rampart | 15 | 8 | 5, for example the balloons with a fan (6 clears), and a spring with the balloon pose |
+| Long Hall | 5 | 5 | 4, for example a spring alone, and a mattress with the rocket |
+
+The Back Door fails one rule of this part: the search must find 4 kinds, and
+2 kinds that are not planned. Its thick glass leaves 3 kinds and 1. The test
+records the failure and the rule did not change. The cause is the trade of
+the join: with a thin glass (550 N) one build cleared 19 of 20 launches, and
+with the thick glass few random setups hit hard enough.
 
 `tests/server/test_range_open.py` holds each rule of this part.
 
@@ -1277,10 +1294,10 @@ not clear.
 
 | Stage | Fan | Pad | Mattress | Spring | Balloons | Rocket |
 |---|---|---|---|---|---|---|
-| Back Door | 0 | 0 | 0 | 1 | 0 | 8 |
-| High Pad | 2 | 0 | 0 | 1 | 0 | 9 |
+| Back Door | 0 | 0 | 0 | 0 | 0 | 8 |
+| High Pad | 3 | 0 | 0 | 1 | 0 | 9 |
 | Rampart | 2 | 0 | 0 | 4 | 1 | 2 |
-| Long Hall | 0 | 0 | 0 | 1 | 4 | 1 |
+| Long Hall | 0 | 0 | 0 | 1 | 4 | 0 |
 
 A toy "answers" a stage when it adds a clear on 1 launch in 10 or more. The
 rocket alone answers 2 of the 4 stages, the spring 1 and the balloons 1.
@@ -1297,7 +1314,7 @@ $20, $40). With it, no player of the model has more than 8 runs with no medal.
 
 The tune of the ball stages is for Gummy. Measured on two other materials
 (`range_pops_proof.py`, the sets of the windows file): Jelly clears the Wall
-Kick as a ball in 4 of 9 launches, and with no key in 1. Dough clears the
+Kick as a ball in 5 of 9 launches, and with no key in 1. Dough clears the
 Back Door as a ball in 5 of 20 and with no key in none: the ball's kick is
 all the spring that Dough has. The other materials have no balance yet.
 

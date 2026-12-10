@@ -15,14 +15,14 @@
  },
  "stages": {
   "backdoor": {
-   "need_n": 550.0,
+   "need_n": 900.0,
    "size": [
     9.2,
     5.0
    ],
    "spots": 2,
-   "clears": 24,
-   "hurt": 40,
+   "clears": 7,
+   "hurt": 47,
    "by_tools": {
     "nothing": {
      "tries": 16,
@@ -31,12 +31,12 @@
     },
     "pose:ball": {
      "tries": 9,
-     "clears": 3,
-     "hurt": 1
+     "clears": 1,
+     "hurt": 2
     },
     "pose:ball + pose:balloon": {
      "tries": 1,
-     "clears": 1,
+     "clears": 0,
      "hurt": 0
     },
     "pose:ball + pose:balloon + toy:balloons": {
@@ -47,7 +47,7 @@
     "pose:ball + pose:balloon + toy:fan": {
      "tries": 2,
      "clears": 0,
-     "hurt": 1
+     "hurt": 0
     },
     "pose:ball + pose:balloon + toy:fan + toy:pad": {
      "tries": 1,
@@ -56,12 +56,12 @@
     },
     "pose:ball + pose:balloon + toy:fan + toy:spring": {
      "tries": 2,
-     "clears": 1,
-     "hurt": 1
+     "clears": 0,
+     "hurt": 2
     },
     "pose:ball + pose:balloon + toy:mattress": {
      "tries": 1,
-     "clears": 1,
+     "clears": 0,
      "hurt": 0
     },
     "pose:ball + pose:balloon + toy:pad": {
@@ -92,7 +92,7 @@
     "pose:ball + pose:brace + toy:balloons + toy:fan": {
      "tries": 1,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:ball + pose:brace + toy:fan + toy:spring": {
      "tries": 1,
@@ -111,7 +111,7 @@
     },
     "pose:ball + pose:brace + toy:pad": {
      "tries": 1,
-     "clears": 1,
+     "clears": 0,
      "hurt": 0
     },
     "pose:ball + pose:brace + toy:pad + toy:spring": {
@@ -147,7 +147,7 @@
     "pose:ball + toy:balloons + toy:fan": {
      "tries": 5,
      "clears": 0,
-     "hurt": 2
+     "hurt": 3
     },
     "pose:ball + toy:balloons + toy:mattress": {
      "tries": 2,
@@ -161,7 +161,7 @@
     },
     "pose:ball + toy:fan": {
      "tries": 4,
-     "clears": 1,
+     "clears": 0,
      "hurt": 0
     },
     "pose:ball + toy:fan + toy:spring": {
@@ -196,7 +196,7 @@
     },
     "pose:balloon": {
      "tries": 7,
-     "clears": 2,
+     "clears": 0,
      "hurt": 2
     },
     "pose:balloon + pose:brace": {
@@ -241,12 +241,12 @@
     },
     "pose:balloon + pose:spread + toy:fan + toy:spring": {
      "tries": 3,
-     "clears": 2,
-     "hurt": 0
+     "clears": 0,
+     "hurt": 1
     },
     "pose:balloon + pose:spread + toy:pad": {
      "tries": 2,
-     "clears": 1,
+     "clears": 0,
      "hurt": 0
     },
     "pose:balloon + pose:spread + toy:pad + toy:spring": {
@@ -296,7 +296,7 @@
     },
     "pose:balloon + toy:mattress": {
      "tries": 4,
-     "clears": 1,
+     "clears": 0,
      "hurt": 1
     },
     "pose:balloon + toy:mattress + toy:pad": {
@@ -471,12 +471,12 @@
     },
     "pose:spread + toy:pad + toy:spring": {
      "tries": 1,
-     "clears": 1,
+     "clears": 0,
      "hurt": 0
     },
     "pose:spread + toy:rocket": {
      "tries": 2,
-     "clears": 1,
+     "clears": 0,
      "hurt": 0
     },
     "pose:spread + toy:spring": {
@@ -487,12 +487,12 @@
     "toy:balloons": {
      "tries": 3,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "toy:balloons + toy:fan": {
      "tries": 2,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "toy:balloons + toy:mattress": {
      "tries": 1,
@@ -541,23 +541,23 @@
     },
     "toy:pad + toy:spring": {
      "tries": 4,
-     "clears": 1,
+     "clears": 0,
      "hurt": 1
     },
     "toy:rocket": {
      "tries": 2,
-     "clears": 1,
+     "clears": 0,
      "hurt": 0
     },
     "toy:spring": {
      "tries": 7,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     }
    },
    "kinds": {
     "pose:ball": {
-     "count": 9,
+     "count": 5,
      "planned": true,
      "pull": 0.64,
      "ang": 36.1,
@@ -570,209 +570,48 @@
      ]
     },
     "pose:balloon": {
-     "count": 6,
+     "count": 1,
      "planned": true,
-     "pull": 0.75,
-     "ang": 33.1,
+     "pull": 0.92,
+     "ang": 31.0,
      "events": [
       [
        "air",
-       true,
-       "t",
-       0.39
-      ]
-     ]
-    },
-    "toy:spring": {
-     "count": 2,
-     "planned": false,
-     "pull": 0.83,
-     "ang": 27.3,
-     "events": [
-      [
-       "place",
-       "spring",
-       7.0
-      ]
-     ]
-    },
-    "pose:ball + pose:balloon + toy:mattress": {
-     "count": 1,
-     "planned": false,
-     "pull": 0.66,
-     "ang": 29.3,
-     "events": [
-      [
-       "curl",
-       true,
-       "t",
-       0.6
-      ],
-      [
-       "curl",
-       false,
-       "t",
-       1.36
-      ],
-      [
-       "air",
-       true,
-       "t",
-       0.62
-      ],
-      [
-       "place",
-       "mattress",
-       3.2
-      ]
-     ]
-    },
-    "pose:ball + pose:spread + toy:pad": {
-     "count": 1,
-     "planned": false,
-     "pull": 0.83,
-     "ang": 30.1,
-     "events": [
-      [
-       "curl",
-       true,
-       "start"
-      ],
-      [
-       "spread",
-       true,
-       "t",
-       0.44
-      ],
-      [
-       "spread",
-       false,
-       "t",
-       1.83
-      ],
-      [
-       "place",
-       "pad",
-       7.1
-      ]
-     ]
-    },
-    "pose:ball + toy:fan + toy:spring": {
-     "count": 1,
-     "planned": false,
-     "pull": 0.75,
-     "ang": 37.1,
-     "events": [
-      [
-       "curl",
-       true,
-       "start"
-      ],
-      [
-       "place",
-       "fan",
-       3.5
-      ],
-      [
-       "place",
-       "spring",
-       7.2
-      ]
-     ]
-    },
-    "pose:balloon + pose:spread + toy:fan": {
-     "count": 1,
-     "planned": false,
-     "pull": 0.78,
-     "ang": 22.7,
-     "events": [
-      [
-       "spread",
        true,
        "t",
        0.29
       ],
       [
        "air",
-       true,
-       "t",
-       0.17
-      ],
-      [
-       "air",
        false,
        "t",
-       0.83
-      ],
-      [
-       "place",
-       "fan",
-       3.2
+       1.25
       ]
      ]
     },
-    "pose:balloon + toy:fan": {
-     "count": 1,
-     "planned": true,
-     "pull": 0.6,
-     "ang": 29.9,
-     "events": [
-      [
-       "air",
-       true,
-       "t",
-       0.26
-      ],
-      [
-       "place",
-       "fan",
-       3.4
-      ]
-     ]
-    },
-    "pose:spread + toy:rocket": {
+    "pose:balloon + pose:spread": {
      "count": 1,
      "planned": false,
-     "pull": 0.7,
-     "ang": 35.9,
+     "pull": 0.87,
+     "ang": 32.5,
      "events": [
+      [
+       "air",
+       true,
+       "t",
+       0.33
+      ],
       [
        "spread",
        true,
        "t",
-       0.52
+       1.06
       ],
       [
        "spread",
        false,
        "t",
-       1.73
-      ],
-      [
-       "pack",
-       "rocket"
-      ],
-      [
-       "fire",
-       "t",
-       1.37
-      ]
-     ]
-    },
-    "toy:rocket": {
-     "count": 1,
-     "planned": true,
-     "pull": 0.91,
-     "ang": 38.8,
-     "events": [
-      [
-       "pack",
-       "rocket"
-      ],
-      [
-       "fire",
-       "t",
-       0.9
+       2.45
       ]
      ]
     }
@@ -785,8 +624,8 @@
     11.0
    ],
    "spots": 3,
-   "clears": 16,
-   "hurt": 59,
+   "clears": 15,
+   "hurt": 77,
    "by_tools": {
     "nothing": {
      "tries": 13,
@@ -801,7 +640,7 @@
     "pose:ball + pose:balloon": {
      "tries": 4,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:ball + pose:balloon + toy:balloons": {
      "tries": 2,
@@ -906,7 +745,7 @@
     "pose:ball + pose:spread + toy:pad": {
      "tries": 3,
      "clears": 0,
-     "hurt": 2
+     "hurt": 3
     },
     "pose:ball + pose:spread + toy:rocket": {
      "tries": 1,
@@ -986,7 +825,7 @@
     "pose:ball + toy:spring": {
      "tries": 4,
      "clears": 0,
-     "hurt": 0
+     "hurt": 2
     },
     "pose:balloon": {
      "tries": 5,
@@ -1000,8 +839,8 @@
     },
     "pose:balloon + pose:brace + toy:balloons + toy:fan": {
      "tries": 1,
-     "clears": 1,
-     "hurt": 0
+     "clears": 0,
+     "hurt": 1
     },
     "pose:balloon + pose:brace + toy:balloons + toy:mattress": {
      "tries": 1,
@@ -1016,7 +855,7 @@
     "pose:balloon + pose:brace + toy:fan": {
      "tries": 2,
      "clears": 0,
-     "hurt": 1
+     "hurt": 2
     },
     "pose:balloon + pose:brace + toy:mattress": {
      "tries": 1,
@@ -1051,7 +890,7 @@
     "pose:balloon + pose:spread": {
      "tries": 3,
      "clears": 0,
-     "hurt": 1
+     "hurt": 2
     },
     "pose:balloon + pose:spread + toy:fan": {
      "tries": 1,
@@ -1070,7 +909,7 @@
     },
     "pose:balloon + pose:spread + toy:fan + toy:spring": {
      "tries": 2,
-     "clears": 0,
+     "clears": 1,
      "hurt": 0
     },
     "pose:balloon + pose:spread + toy:mattress": {
@@ -1081,7 +920,7 @@
     "pose:balloon + pose:spread + toy:mattress + toy:spring": {
      "tries": 1,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:balloon + pose:spread + toy:pad": {
      "tries": 1,
@@ -1116,7 +955,7 @@
     "pose:balloon + toy:balloons + toy:spring": {
      "tries": 1,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:balloon + toy:fan": {
      "tries": 5,
@@ -1181,7 +1020,7 @@
     "pose:brace": {
      "tries": 3,
      "clears": 0,
-     "hurt": 1
+     "hurt": 2
     },
     "pose:brace + pose:spread": {
      "tries": 1,
@@ -1211,12 +1050,12 @@
     "pose:brace + pose:spread + toy:mattress + toy:spring": {
      "tries": 1,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:brace + pose:spread + toy:pad": {
      "tries": 2,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:brace + pose:spread + toy:pad + toy:spring": {
      "tries": 1,
@@ -1235,8 +1074,8 @@
     },
     "pose:brace + toy:balloons + toy:fan": {
      "tries": 2,
-     "clears": 2,
-     "hurt": 0
+     "clears": 1,
+     "hurt": 1
     },
     "pose:brace + toy:balloons + toy:fan + toy:spring": {
      "tries": 1,
@@ -1270,8 +1109,8 @@
     },
     "pose:brace + toy:mattress + toy:spring": {
      "tries": 1,
-     "clears": 1,
-     "hurt": 0
+     "clears": 0,
+     "hurt": 1
     },
     "pose:brace + toy:pad": {
      "tries": 4,
@@ -1281,7 +1120,7 @@
     "pose:brace + toy:pad + toy:rocket": {
      "tries": 1,
      "clears": 0,
-     "hurt": 1
+     "hurt": 0
     },
     "pose:brace + toy:pad + toy:spring": {
      "tries": 2,
@@ -1306,7 +1145,7 @@
     "pose:spread": {
      "tries": 5,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:spread + toy:balloons": {
      "tries": 2,
@@ -1336,12 +1175,12 @@
     "pose:spread + toy:balloons + toy:rocket": {
      "tries": 2,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:spread + toy:balloons + toy:spring": {
      "tries": 1,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:spread + toy:fan + toy:mattress": {
      "tries": 3,
@@ -1376,7 +1215,7 @@
     "pose:spread + toy:spring": {
      "tries": 5,
      "clears": 0,
-     "hurt": 1
+     "hurt": 2
     },
     "toy:balloons": {
      "tries": 2,
@@ -1461,7 +1300,7 @@
     "toy:pad": {
      "tries": 7,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "toy:pad + toy:rocket": {
      "tries": 3,
@@ -1485,13 +1324,13 @@
     },
     "toy:spring": {
      "tries": 7,
-     "clears": 1,
+     "clears": 2,
      "hurt": 0
     }
    },
    "kinds": {
     "toy:balloons + toy:fan": {
-     "count": 7,
+     "count": 6,
      "planned": false,
      "pull": 0.61,
      "ang": 18.9,
@@ -1605,25 +1444,22 @@
       ]
      ]
     },
-    "pose:brace + toy:balloons + toy:fan": {
+    "pose:spread + toy:fan": {
      "count": 1,
-     "planned": false,
-     "pull": 0.7,
-     "ang": 15.6,
+     "planned": true,
+     "pull": 0.91,
+     "ang": 21.7,
      "events": [
       [
-       "brace",
+       "spread",
        true,
-       "start"
+       "t",
+       0.33
       ],
       [
        "place",
        "fan",
-       12.5
-      ],
-      [
-       "pack",
-       "balloons"
+       8.2
       ]
      ]
     },
@@ -1666,28 +1502,28 @@
     5.0
    ],
    "spots": 3,
-   "clears": 13,
-   "hurt": 47,
+   "clears": 5,
+   "hurt": 82,
    "by_tools": {
     "nothing": {
      "tries": 13,
      "clears": 0,
-     "hurt": 1
+     "hurt": 2
     },
     "pose:ball": {
      "tries": 6,
      "clears": 0,
-     "hurt": 1
+     "hurt": 2
     },
     "pose:ball + pose:balloon": {
      "tries": 6,
-     "clears": 1,
-     "hurt": 0
+     "clears": 0,
+     "hurt": 1
     },
     "pose:ball + pose:balloon + toy:balloons": {
      "tries": 1,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:ball + pose:balloon + toy:balloons + toy:spring": {
      "tries": 1,
@@ -1702,7 +1538,7 @@
     "pose:ball + pose:balloon + toy:mattress": {
      "tries": 4,
      "clears": 0,
-     "hurt": 3
+     "hurt": 2
     },
     "pose:ball + pose:balloon + toy:mattress + toy:pad": {
      "tries": 1,
@@ -1712,7 +1548,7 @@
     "pose:ball + pose:balloon + toy:pad": {
      "tries": 2,
      "clears": 0,
-     "hurt": 1
+     "hurt": 0
     },
     "pose:ball + pose:balloon + toy:pad + toy:spring": {
      "tries": 1,
@@ -1727,7 +1563,7 @@
     "pose:ball + pose:balloon + toy:spring": {
      "tries": 1,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:ball + pose:brace": {
      "tries": 4,
@@ -1761,7 +1597,7 @@
     },
     "pose:ball + pose:brace + toy:spring": {
      "tries": 2,
-     "clears": 1,
+     "clears": 0,
      "hurt": 0
     },
     "pose:ball + pose:spread": {
@@ -1777,7 +1613,7 @@
     "pose:ball + pose:spread + toy:mattress": {
      "tries": 1,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:ball + pose:spread + toy:mattress + toy:pad": {
      "tries": 1,
@@ -1792,7 +1628,7 @@
     "pose:ball + pose:spread + toy:rocket": {
      "tries": 2,
      "clears": 0,
-     "hurt": 1
+     "hurt": 2
     },
     "pose:ball + toy:balloons": {
      "tries": 1,
@@ -1822,7 +1658,7 @@
     "pose:ball + toy:fan": {
      "tries": 1,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:ball + toy:fan + toy:mattress": {
      "tries": 1,
@@ -1837,7 +1673,7 @@
     "pose:ball + toy:mattress": {
      "tries": 3,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:ball + toy:mattress + toy:pad": {
      "tries": 2,
@@ -1847,7 +1683,7 @@
     "pose:ball + toy:mattress + toy:spring": {
      "tries": 1,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:ball + toy:pad": {
      "tries": 2,
@@ -1856,13 +1692,13 @@
     },
     "pose:ball + toy:spring": {
      "tries": 3,
-     "clears": 1,
-     "hurt": 0
+     "clears": 0,
+     "hurt": 1
     },
     "pose:balloon": {
      "tries": 7,
      "clears": 0,
-     "hurt": 0
+     "hurt": 2
     },
     "pose:balloon + pose:brace": {
      "tries": 2,
@@ -1897,7 +1733,7 @@
     "pose:balloon + pose:brace + toy:mattress": {
      "tries": 1,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:balloon + pose:brace + toy:mattress + toy:rocket": {
      "tries": 1,
@@ -1917,12 +1753,12 @@
     "pose:balloon + pose:brace + toy:rocket + toy:spring": {
      "tries": 1,
      "clears": 0,
-     "hurt": 1
+     "hurt": 0
     },
     "pose:balloon + pose:spread": {
      "tries": 4,
      "clears": 0,
-     "hurt": 1
+     "hurt": 2
     },
     "pose:balloon + pose:spread + toy:fan": {
      "tries": 1,
@@ -1937,7 +1773,7 @@
     "pose:balloon + pose:spread + toy:mattress": {
      "tries": 4,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:balloon + pose:spread + toy:pad": {
      "tries": 2,
@@ -1962,7 +1798,7 @@
     "pose:balloon + toy:balloons + toy:fan + toy:mattress": {
      "tries": 1,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:balloon + toy:balloons + toy:mattress": {
      "tries": 1,
@@ -1977,12 +1813,12 @@
     "pose:balloon + toy:balloons + toy:spring": {
      "tries": 1,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:balloon + toy:fan": {
      "tries": 8,
      "clears": 0,
-     "hurt": 3
+     "hurt": 4
     },
     "pose:balloon + toy:fan + toy:mattress": {
      "tries": 1,
@@ -2017,12 +1853,12 @@
     "pose:balloon + toy:rocket": {
      "tries": 3,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:balloon + toy:spring": {
      "tries": 6,
      "clears": 0,
-     "hurt": 0
+     "hurt": 2
     },
     "pose:brace": {
      "tries": 6,
@@ -2127,12 +1963,12 @@
     "pose:brace + toy:pad": {
      "tries": 7,
      "clears": 0,
-     "hurt": 1
+     "hurt": 2
     },
     "pose:brace + toy:pad + toy:rocket": {
      "tries": 1,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:brace + toy:pad + toy:spring": {
      "tries": 2,
@@ -2152,7 +1988,7 @@
     "pose:spread": {
      "tries": 6,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "pose:spread + toy:balloons": {
      "tries": 2,
@@ -2211,18 +2047,18 @@
     },
     "toy:balloons": {
      "tries": 3,
-     "clears": 1,
-     "hurt": 1
+     "clears": 0,
+     "hurt": 2
     },
     "toy:balloons + toy:fan": {
      "tries": 2,
-     "clears": 1,
-     "hurt": 0
+     "clears": 0,
+     "hurt": 1
     },
     "toy:balloons + toy:fan + toy:mattress": {
      "tries": 3,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "toy:balloons + toy:fan + toy:spring": {
      "tries": 1,
@@ -2231,8 +2067,8 @@
     },
     "toy:balloons + toy:mattress": {
      "tries": 2,
-     "clears": 1,
-     "hurt": 0
+     "clears": 0,
+     "hurt": 1
     },
     "toy:balloons + toy:mattress + toy:pad": {
      "tries": 1,
@@ -2251,8 +2087,8 @@
     },
     "toy:fan": {
      "tries": 7,
-     "clears": 1,
-     "hurt": 0
+     "clears": 0,
+     "hurt": 2
     },
     "toy:fan + toy:mattress": {
      "tries": 4,
@@ -2262,17 +2098,17 @@
     "toy:fan + toy:pad": {
      "tries": 3,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "toy:fan + toy:spring": {
      "tries": 1,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "toy:mattress": {
      "tries": 7,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "toy:mattress + toy:pad": {
      "tries": 2,
@@ -2287,7 +2123,7 @@
     "toy:mattress + toy:spring": {
      "tries": 6,
      "clears": 0,
-     "hurt": 0
+     "hurt": 1
     },
     "toy:pad": {
      "tries": 4,
@@ -2306,7 +2142,7 @@
     },
     "toy:rocket": {
      "tries": 4,
-     "clears": 1,
+     "clears": 0,
      "hurt": 2
     },
     "toy:rocket + toy:spring": {
@@ -2317,97 +2153,10 @@
     "toy:spring": {
      "tries": 10,
      "clears": 1,
-     "hurt": 0
+     "hurt": 3
     }
    },
    "kinds": {
-    "toy:balloons": {
-     "count": 2,
-     "planned": true,
-     "pull": 0.75,
-     "ang": 29.9,
-     "events": [
-      [
-       "pack",
-       "balloons"
-      ]
-     ]
-    },
-    "toy:rocket": {
-     "count": 2,
-     "planned": true,
-     "pull": 0.68,
-     "ang": 18.5,
-     "events": [
-      [
-       "pack",
-       "rocket"
-      ],
-      [
-       "fire",
-       "t",
-       0.26
-      ]
-     ]
-    },
-    "toy:spring": {
-     "count": 2,
-     "planned": false,
-     "pull": 0.84,
-     "ang": 7.8,
-     "events": [
-      [
-       "place",
-       "spring",
-       8.5
-      ]
-     ]
-    },
-    "pose:ball + pose:balloon": {
-     "count": 1,
-     "planned": false,
-     "pull": 0.71,
-     "ang": 27.4,
-     "events": [
-      [
-       "curl",
-       true,
-       "t",
-       0.97
-      ],
-      [
-       "air",
-       true,
-       "t",
-       1.11
-      ]
-     ]
-    },
-    "pose:ball + pose:brace": {
-     "count": 1,
-     "planned": false,
-     "pull": 0.93,
-     "ang": 27.6,
-     "events": [
-      [
-       "curl",
-       true,
-       "t",
-       0.41
-      ],
-      [
-       "brace",
-       true,
-       "start"
-      ],
-      [
-       "brace",
-       false,
-       "t",
-       1.19
-      ]
-     ]
-    },
     "pose:balloon + toy:balloons": {
      "count": 1,
      "planned": false,
@@ -2459,50 +2208,50 @@
       ]
      ]
     },
-    "toy:balloons + toy:fan": {
+    "toy:balloons": {
      "count": 1,
-     "planned": false,
-     "pull": 0.88,
-     "ang": 6.2,
+     "planned": true,
+     "pull": 0.75,
+     "ang": 29.9,
      "events": [
-      [
-       "place",
-       "fan",
-       43.3
-      ],
       [
        "pack",
        "balloons"
       ]
      ]
     },
-    "toy:balloons + toy:mattress": {
+    "toy:mattress + toy:rocket": {
      "count": 1,
      "planned": false,
-     "pull": 0.9,
-     "ang": 9.8,
+     "pull": 0.68,
+     "ang": 18.5,
      "events": [
       [
        "place",
        "mattress",
-       38.9
+       5.1
       ],
       [
        "pack",
-       "balloons"
+       "rocket"
+      ],
+      [
+       "fire",
+       "t",
+       0.26
       ]
      ]
     },
-    "toy:fan": {
+    "toy:spring": {
      "count": 1,
      "planned": false,
-     "pull": 0.93,
-     "ang": 29.7,
+     "pull": 0.84,
+     "ang": 7.8,
      "events": [
       [
        "place",
-       "fan",
-       41.0
+       "spring",
+       8.5
       ]
      ]
     }
@@ -2532,13 +2281,13 @@
     "more": 0
    },
    "spring": {
-    "clears": 1,
+    "clears": 0,
     "hurt": 4,
-    "more": 1
+    "more": 0
    },
    "balloons": {
     "clears": 0,
-    "hurt": 2,
+    "hurt": 6,
     "more": 0
    },
    "rocket": {
@@ -2554,9 +2303,9 @@
     "more": 0
    },
    "fan": {
-    "clears": 2,
+    "clears": 3,
     "hurt": 4,
-    "more": 2
+    "more": 3
    },
    "pad": {
     "clears": 0,
@@ -2575,7 +2324,7 @@
    },
    "balloons": {
     "clears": 0,
-    "hurt": 4,
+    "hurt": 5,
     "more": 0
    },
    "rocket": {
@@ -2587,17 +2336,17 @@
   "rampart": {
    "nothing": {
     "clears": 0,
-    "hurt": 2,
+    "hurt": 8,
     "more": 0
    },
    "fan": {
     "clears": 2,
-    "hurt": 2,
+    "hurt": 8,
     "more": 2
    },
    "pad": {
     "clears": 0,
-    "hurt": 2,
+    "hurt": 7,
     "more": 0
    },
    "mattress": {
@@ -2607,55 +2356,55 @@
    },
    "spring": {
     "clears": 4,
-    "hurt": 2,
+    "hurt": 7,
     "more": 4
    },
    "balloons": {
     "clears": 1,
-    "hurt": 2,
+    "hurt": 7,
     "more": 1
    },
    "rocket": {
     "clears": 2,
-    "hurt": 5,
+    "hurt": 11,
     "more": 2
    }
   },
   "longhall": {
    "nothing": {
     "clears": 0,
-    "hurt": 8,
+    "hurt": 13,
     "more": 0
    },
    "fan": {
     "clears": 0,
-    "hurt": 8,
+    "hurt": 13,
     "more": 0
    },
    "pad": {
     "clears": 0,
-    "hurt": 8,
+    "hurt": 13,
     "more": 0
    },
    "mattress": {
     "clears": 0,
-    "hurt": 8,
+    "hurt": 13,
     "more": 0
    },
    "spring": {
     "clears": 1,
-    "hurt": 8,
+    "hurt": 13,
     "more": 1
    },
    "balloons": {
     "clears": 4,
-    "hurt": 8,
+    "hurt": 13,
     "more": 4
    },
    "rocket": {
-    "clears": 1,
-    "hurt": 11,
-    "more": 1
+    "clears": 0,
+    "hurt": 16,
+    "more": 0
    }
   }
  }
