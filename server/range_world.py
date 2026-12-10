@@ -97,6 +97,8 @@ from . import range_hurt as rh
 from . import range_launch as rlaunch
 from . import range_levels as rl
 from . import range_progress as rp
+from . import range_meters as rmet
+from . import range_readout as rro
 from . import toybox as tbx
 from .range_pieces import RangeRig, rows_json
 from .range_seat import (
@@ -479,6 +481,11 @@ class RangeWorld:
         self._t_sub = 0.0  # time of the substeps (the barriers' window)
         self._vcom_prev = np.zeros(3, dtype=np.float64)
         self._record: dict[str, Any] | None = None  # the record of the last run (take_run_record)
+        self.hurt_log = rro.HurtLog(rl.PARTS)  # the facts of the run's hurts for the card (server/range_readout.py)
+        # The meters of speed and force (server/range_meters.py): each hit of a run, and the marks
+        self.hit_meter = rmet.HitMeter()
+        self._shares_now = np.zeros(len(rl.PARTS))
+        self._run_marks: dict[str, Any] | None = None
         # Barriers keep their damage between the tries of a stage (server/range_hit.py). False: each
         # try starts whole (the test hook range_kit carry: the stage proofs measure the whole window)
         self.carry_on = True
@@ -2198,11 +2205,20 @@ class RangeWorld:
                 self._event(RANGE_EV_BOUNCE, run.run_id, com, vcom, speed)
             run.airborne_s = 0.0
         self._goal_tick(run, com, ended)
+        # The read-out's facts (server/range_readout.py): this tick's contacts, before the loads
+        self.hurt_log.note_tick(tb._last_tick_force_samples, com, vcom, float(body.pos[:, 0].max()), (far_x, far_y))
         if not run.left_launcher and not run.launching and run.launch_end_s >= 0.0:
             since = run.time_s - run.launch_end_s
             if since > CRUSH_WINDOW_S + 1e-9 and (since > LAUNCH_WINDOW_S + 1e-9 or touching):
                 run.left_launcher = True
         self._body_tick(body, run, com)
+        # The meters' hits (server/range_meters.py): this tick's contacts and each part's share now
+        self.hit_meter.note_tick(
+            run.time_s, tb._last_tick_force_samples, self._shares_now, self._goal_of_party, self.pieces,
+            self._far_band(), lambda x: self.hurt_log.rig_xy(x, 0.0)[0],
+        )
+        if self.hit_meter.take_changed():
+            self.scene_dirty = True
         for fs in tb._last_tick_force_samples:
             if fs.body == 0 and fs.other != "push":
                 run.peak_force_n = max(run.peak_force_n, float(fs.force))
@@ -2275,6 +2291,11 @@ class RangeWorld:
         run.crush_share = np.maximum(run.crush_share, c_share)
         run.tear = np.maximum(run.tear, tear)
         run.tear_share = np.maximum(run.tear_share, t_share)
+        # Each part's share now, for the meters (a part that gave out keeps the share at which it gave)
+        sh = np.maximum(c_share, t_share)
+        for i in run.gave:
+            sh[i] = float(run.gave_share.get(i, sh[i]))
+        self._shares_now = sh
         # The crush is a mean over CRUSH_WINDOW_S: for that long after the plate stops, it still holds the push
         in_launch = run.launching or (run.launch_end_s >= 0.0 and run.time_s - run.launch_end_s <= CRUSH_WINDOW_S + 1e-9)
         if in_launch:
@@ -2282,10 +2303,17 @@ class RangeWorld:
             run.launch_crush_jkg = max(run.launch_crush_jkg, float(max(crush[1], crush[2])))
         # Snapshot ko before iterating parts so simultaneous same-tick limb tears are never masked by loop index order
         ko_prev = run.ko
+        log = self.hurt_log
         for i in range(len(rl.PARTS)):
             if i in run.gave:
                 continue
             share = max(float(c_share[i]), float(t_share[i]))
+            if log.wants(i, share):
+                log.note_load(
+                    i, share, "crush" if c_share[i] >= t_share[i] else "tear", run.time_s,
+                    in_launch=in_launch, launching=run.launching, place=self._hurt_place(body, i),
+                    pose=self._pose_now(), rig=self.pieces,
+                )
             step = int(sum(1 for x in LOAD_STEPS if share >= x))
             if step > run.load_step[i]:
                 run.load_step[i] = step
@@ -2331,6 +2359,11 @@ class RangeWorld:
             run.gave_share[i] = share_val
             run.gave_when[i] = "launch" if in_launch else "flight"
             run.gave_t[i] = float(run.time_s)
+            log.note_gave(
+                i, share_val, how, "ko" if core else ("torn" if is_detach else "broken"), run.time_s,
+                in_launch=in_launch, launching=run.launching, place=self._hurt_place(body, i),
+                pose=self._pose_now(), rig=self.pieces,
+            )
             if run.fail_s < 0.0:
                 run.fail_s = 0.0
             if core and not run.ko:
@@ -2378,8 +2411,37 @@ class RangeWorld:
         self.phase = "flight"
         self._touch_prev = False
         self.body_toys.start(self.toybox.pack(self.stage_key()))  # the strapped toys go on this run
+        self.hurt_log.start(launcher, float(np.linalg.norm(vcom)), self.rig_origin(), self._far_band())
+        self.hit_meter.start()
+        self._run_marks = self.meter_marks()
         self.scene_dirty = True
         self._event(RANGE_EV_START, run_id, com, vcom, float(np.linalg.norm(vcom)))
+
+    def _far_band(self) -> Any:
+        """The Far Field's ground band at a rig x (the read-out names the band he hit), or None."""
+        if not self.far.on:
+            return None
+        launch_x = float(self.level_row().get("launch", [0.0, 0.0])[0])
+        return lambda rx: rfar.band_at(float(rx) - launch_x)
+
+    def _pose_now(self) -> str:
+        """The pose that he holds now, for the read-out: "spread", "brace", "curl" or ""."""
+        if self.spread > 0.5:
+            return "spread"
+        lv = self.acts.level
+        for name in ("brace", "curl"):
+            if float(lv.get(name, 0.0)) > 0.5:
+                return name
+        return ""
+
+    def _hurt_place(self, body: Any, part: int) -> tuple[float, float, float] | None:
+        """Where the contacts last took speed from a part (solver frame), or its centre."""
+        if self._t_sub - float(self._hit_t[part]) <= WHERE_WINDOW_S:
+            return (float(self._hit_at[part][0]), float(self._hit_at[part][1]), float(self._hit_at[part][2]))
+        if self._vpart is None:
+            return None
+        c = body.pos[self._vpart == part].mean(axis=0)
+        return (float(c[0]), float(c[1]), float(c[2]))
 
     def _result(self, run: RunState) -> tuple[str, str, str, str]:
         """(result, part, why, piece): clear | weak | ko | pop, the part that gave out, why (one short
@@ -2503,6 +2565,16 @@ class RangeWorld:
             "measures": meas,
             "records": records,
             "time_s": round(run.time_s, 3),
+            # The read-out's facts: each part's load against its limit, what hurt it, its cover
+            # (server/range_readout.py, client/src/hurt_readout.js)
+            "hurt": self.hurt_log.record(self._cover(), lead=part),
+            # The meters' facts of the run (server/range_meters.py): its top speed and the hit that
+            # decided it (HitMeter.run_hit), on the marks of its start
+            "meters": {
+                "top_speed_mps": round(float(run.top_speed_mps), 2),
+                "hit": self.hit_meter.run_hit(),
+                "marks": self._run_marks or self.meter_marks(),
+            },
         }
         self._record = {
             "mode": "range",
@@ -2542,6 +2614,34 @@ class RangeWorld:
         self.scene_dirty = True
         self._event(RANGE_EV_END, run.run_id, com, vcom, meas["distance_m"])
         self.run = None
+
+    def _goal_of_party(self, code: int) -> Any:
+        """The goal of a contact party (a piece's plane), or None."""
+        code = int(code)
+        if (code & 0xF0000000) != rro.PARTY_PLANE_TAG:
+            return None
+        pid = (code & 0xFFFF) - rro.PIECE_PLANE_BASE
+        return self.pieces._goals.get(pid) if 0 <= pid < rro.SLAB_PARTY_BASE - rro.PIECE_PLANE_BASE else None
+
+    def meter_marks(self) -> dict[str, Any]:
+        """The marks of the meters now (server/range_meters.py): SCENE.range.meters.marks."""
+        preset = int(self._preset)
+        mat_mul = float(rl.TEAR_MAT_MUL.get(preset, 1.0))
+        bare = [float(rl.PART_LIMIT_JKG[p]) for p in rl.PARTS]
+        bare_t = [float(rl.TEAR_LIMIT[p]) * mat_mul if p in rl.TEAR_LIMIT else math.inf for p in rl.PARTS]
+        goal = self.goal_next() if self.on else None
+        return rmet.marks(self.limits(), self.tear_limits(preset), bare, bare_t, preset, goal)
+
+    def _cover(self) -> dict[str, Any]:
+        """The gear on each part now, as a fact for the read-out: its kit row, tier, name and factor
+        (None: no gear covers the part)."""
+        tiers = self.kit_tiers()
+        out: dict[str, Any] = {}
+        for p in rl.PARTS:
+            row = next((k for k, r in rp.KIT.items() if r["kind"] == "gear" and p in r.get("parts", ())), "")
+            tier = int(tiers.get(row, 0)) if row else 0
+            out[p] = {"row": row, "tier": tier, "name": rp.tier_name(row, tier), "factor": round(self.gear(p), 3)} if row else None
+        return out
 
     def take_run_record(self) -> dict[str, Any] | None:
         """The record of the run that just ended, once (the wallet has paid it already)."""
@@ -2700,6 +2800,8 @@ class RangeWorld:
                 "body": self.body_toys.state_json(),
                 "spent": self._spent_springs(),
             },
+            # The meters of speed and force (server/range_meters.py, client/src/range_meters.js)
+            "meters": {"marks": self.meter_marks(), "hit": self.hit_meter.last},
         }
         if self.run is not None:
             # hurt: a part gave out in this run (the page: R starts again, no best for the bar)
@@ -3156,6 +3258,7 @@ class RangeWorld:
         self.run.pull = pull
         self.run.angle_deg = ang
         self.run.launch_mps = speed
+        self.hurt_log.set_launch_speed(speed)
         if bool(args.get("hold", False)):
             self.hold = True
         return (
