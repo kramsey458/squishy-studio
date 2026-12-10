@@ -500,7 +500,8 @@ export function missFacts(run, level) {
       bar = { unit: "distance", fill: 1, mark: (near - launchX) / span, value: fmtM(stopX - launchX), need: `${goalWord} at ${fmtM(near - launchX)}` };
     }
   } else if (miss.kind === "high") {
-    line = `Hit ${by && by !== "a wall" ? by : "the wall"} above ${goalWord}.`;
+    // The lintel's own name says where it is ("the wall over the door"): no second "above the door"
+    line = hit?.key === "lintel" && by ? `Hit ${by}.` : `Hit ${by && by !== "a wall" ? by : "the wall"} above ${goalWord}.`;
   }
   return line ? { kind: miss.kind, goal: key, goalWord, line, bar } : null;
 }
