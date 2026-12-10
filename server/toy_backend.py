@@ -67,6 +67,7 @@ from . import body2_air
 from . import soft_core
 from .range_acts import pack_acts_ext
 from .range_far import pack_far_ext
+from .machine import pack_machine_ext
 from .range_hit import pack_range_slabs_ext
 from .range_hurt import pack_detached_limbs_ext
 from .range_world import (
@@ -4507,6 +4508,8 @@ class ToyBackend(PhysicsBackend):
         if self._range.on and self._range.far.on:
             # The Far Field's frame and body state (server/range_far.py)
             snap_exts.append(pack_far_ext(self._range.far))
+            if self._range.machine_run.active:
+                snap_exts.append(pack_machine_ext(self._range.machine_run))  # his machine's act (server/machine.py)
         if self._range.acts.echo_t > 0.0:
             snap_exts.append(pack_acts_ext(self._range.acts))  # Boop's acts (server/range_acts.py)
 
