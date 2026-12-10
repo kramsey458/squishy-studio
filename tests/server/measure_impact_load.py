@@ -19,6 +19,13 @@ short flight at three heights, and a long flight as to a stage's goal: he meets 
 different arc, so turned in a different way), in no pose (his flight pose). The load is the largest of them: the speed where a hit CAN start to hurt him. The force is
 the middle one: what a hit at that speed usually gives a goal.
 
+Each pose has a table of its own (``--poses``): the same hits with the pose's key down from the
+launch (Space: the spread; A: the ball; S: the brace; D: the balloon, server/range_progress.py
+POSES). A pose changes which part leads into the wall and how stiff he is, so it changes where a
+hit starts to hurt him. A brace counts more on a goal (range_acts.BRACE_SMASH): its force is the
+goal's own measure, with that gain. The page shows the marks of the pose that the player holds
+(client/src/range_meters.js). ``--poses`` keeps the rows with no pose and writes ``poses``.
+
 The gear does not change the load (only the limits), so he wears the top gear. A part that gives
 out in the hit has at least the limit of the top gear: the file keeps that limit for it (its crush
 after it gave out is no load). A run where a part gives out in the launch is left out. Each
@@ -30,6 +37,7 @@ a measured speed and fails when the file does not agree with the sim.
 
 Usage:
   python tests/server/measure_impact_load.py
+  python tests/server/measure_impact_load.py --poses spread,ball,brace,air
 """
 from __future__ import annotations
 
@@ -59,7 +67,8 @@ CANNON_TIER = 4  # 37 m/s at a full pull
 TOP_GEAR = {"helmet": 3, "kneepads": 3, "chestpad": 3}
 G = 9.81
 SEAT_Y = 0.45  # about his centre's height when he leaves the seat (m)
-HITS = ((4.0, 0.6), (4.0, 1.0), (4.0, 1.6), (10.0, 1.0))  # (the wall's farthest distance, the hit's height) (m)
+HITS = ((4.0, 0.6), (4.0, 1.0), (4.0, 1.6), (10.0, 1.0))
+POSES = ("spread", "ball", "brace", "air")  # the key of each pose, held from the launch: see one()  # (the wall's farthest distance, the hit's height) (m)
 AFTER_TICKS = 8  # the crush is a mean of 3 ticks: read it this many ticks after the last touch
 
 
@@ -90,7 +99,7 @@ def aim_for(v: float, hit_y: float = 1.0, d_max: float = 4.0) -> tuple[float, fl
     return d, best[1]
 
 
-def one(preset: int, v: float, hit_y: float = 1.0, d_max: float = 4.0) -> dict[str, Any] | None:
+def one(preset: int, v: float, hit_y: float = 1.0, d_max: float = 4.0, pose: str = "") -> dict[str, Any] | None:
     d, deg = aim_for(v, hit_y, d_max)
     rl.LEVELS = (probe_row(d),) + tuple(rl.LEVELS[1:])
     rig = StageRig(seed=7, preset=preset)
@@ -99,7 +108,17 @@ def one(preset: int, v: float, hit_y: float = 1.0, d_max: float = 4.0) -> dict[s
     rw = rig.rw
     top = 37.0
     a = math.radians(deg)
-    rig.p.command({"cmd": "range_launch", "dir": [math.cos(a), math.sin(a)], "pull": v / top, "launcher": "cannon"})
+    # The pose's key is down before the launch and stays down (a key held through the launch holds)
+    if pose == "ball":
+        rig.p.command({"cmd": "range_act", "act": "curl", "on": True})
+    elif pose == "brace":
+        rig.p.command({"cmd": "range_act", "act": "brace", "on": True})
+    hold = {"hold": True} if pose == "spread" else {}
+    rig.p.command({"cmd": "range_launch", "dir": [math.cos(a), math.sin(a)], "pull": v / top, "launcher": "cannon", **hold})
+    if pose == "air":
+        # The balloon's key: the launch gives him a fresh lung (server/range_world.py _fresh_body),
+        # so the key goes down as he leaves the launcher
+        rig.p.command({"cmd": "air_puff", "on": True})
     run = rw.run
     zeroed = False
     vring: list[float] = []
@@ -144,21 +163,24 @@ def one(preset: int, v: float, hit_y: float = 1.0, d_max: float = 4.0) -> dict[s
     return {"v": round(v_hit, 2), "force_n": round(float(g.best_n), 1), "crush": crush, "tear": tear, "gave": [rl.PARTS[i] for i in run.gave]}
 
 
-def main() -> int:
+def pose_note(pose: str) -> str:
+    """The table's note: how the pose was held."""
+    if pose == "air":
+        return "The same hits with the balloon (D) on from just after the launch (a launch gives a fresh balloon)"
+    return f"The same hits with the key of the pose {pose} down from the launch"
+
+
+def measure(pose: str = "") -> dict[str, Any]:
+    """The rows of each preset for one pose ("": no pose)."""
     levels0 = rl.LEVELS
-    out: dict[str, Any] = {
-        "note": "A head-first hit on a rigid wall, no pose: tests/server/measure_impact_load.py",
-        "parts": list(rl.PARTS),
-        "presets": {},
-    }
-    t0 = time.time()
+    presets: dict[str, Any] = {}
     try:
         for preset in PRESETS:
             rows = []
             for v in SPEEDS:
                 hits = []
                 for d_max, hy in HITS:
-                    r = one(preset, v, hy, d_max)
+                    r = one(preset, v, hy, d_max, pose)
                     rl.LEVELS = levels0
                     if r is not None:
                         hits.append(r)
@@ -173,9 +195,9 @@ def main() -> int:
                     "tear": {p: max(h["tear"][p] for h in hits) for p in rl.TEAR_LIMIT},
                 }
                 rows.append(r)
-                print(f"preset {preset} v {v}: {len(hits)} hits at {r['v']} m/s, {r['force_n']} N, head {r['crush']['head']} J/kg, gave {[h['gave'] for h in hits]}", flush=True)
+                print(f"{pose or 'no pose'} preset {preset} v {v}: {len(hits)} hits at {r['v']} m/s, {r['force_n']} N, head {r['crush']['head']} J/kg, gave {[h['gave'] for h in hits]}", flush=True)
             rows.sort(key=lambda r: r["v"])
-            out["presets"][str(preset)] = {
+            presets[str(preset)] = {
                 "v": [r["v"] for r in rows],
                 "force_n": [r["force_n"] for r in rows],
                 "crush": {p: [r["crush"][p] for r in rows] for p in rl.PARTS},
@@ -183,6 +205,34 @@ def main() -> int:
             }
     finally:
         rl.LEVELS = levels0
+    return presets
+
+
+def main() -> int:
+    import argparse
+
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--poses", default="", help="comma list of poses to measure (keeps the rows with no pose)")
+    a = ap.parse_args()
+    poses = [p for p in a.poses.split(",") if p]
+    for p in poses:
+        if p not in POSES:
+            ap.error(f"no such pose: {p} (one of {', '.join(POSES)})")
+    t0 = time.time()
+    if poses:
+        out = json.loads(OUT.read_text(encoding="utf-8"))
+        out.setdefault("poses", {})
+        for p in poses:
+            out["poses"][p] = {"note": pose_note(p), "presets": measure(p)}
+    else:
+        out = {
+            "note": "A head-first hit on a rigid wall, no pose: tests/server/measure_impact_load.py",
+            "parts": list(rl.PARTS),
+            "presets": measure(""),
+        }
+        old = json.loads(OUT.read_text(encoding="utf-8")) if OUT.exists() else {}
+        if "poses" in old:
+            out["poses"] = old["poses"]
     with open(OUT, "w", encoding="utf-8", newline="\n") as fh:
         json.dump(out, fh, indent=1)
         fh.write("\n")

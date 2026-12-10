@@ -74,14 +74,26 @@ uses what a soft body has and a rigid ball has not:
   the pull's launch speed while he aims, his speed in flight, and the top
   speed after the run. The hit bar jumps to each hit's force and holds it.
   A green mark is what breaks the next goal (the goal's need), with the
-  goal's picture over it (bricks, glass, the door...). While the S key is
-  down, a braced hit counts 2 times on a goal, so the green mark of the
-  speed bar is the speed of a braced hit. A red mark is where a
-  hit starts to hurt him with his gear (on the hit bar: what the struck part
-  could take), with a knocked-out Boop over it. The fill is plain under the
-  green mark, green past it, and red past the red mark. The run card has the same two bars. The marks
-  come from a table measured in the real sim
-  (`server/range_impact_load.json`) and the game's own rules
+  goal's picture over it (bricks, glass, the door...). A red mark is where a
+  hit on a hard surface starts to hurt him with his gear (on the hit bar:
+  what the struck part could take), with a knocked-out Boop over it.
+  **The marks follow the pose that is held now (2026-12-09, ship-3-ui),** in
+  the pull and in flight: each pose that he owns has its own marks
+  (SCENE.range.meters.marks.poses). The red mark comes from the pose's own
+  table (the loads of his parts with its key down). The green mark comes
+  from the table with no pose and the pose's gain on a goal: a braced hit
+  counts 2 times. On the Gong with S held the green mark is at 13.1 m/s and
+  the red mark at 16.9 m/s (no pose: red 23.5, green 26.5): the real runs
+  ring the gong whole at 14.3 m/s and knock him out at 17.6 m/s
+  (`tests/server/test_range_poses.py`). After the run the card shows the
+  marks of the pose of the hit that decided it.
+  **The colours (2026-12-09, ship-3-ui):** red means "a hit hurt him". The
+  speed bar's fill is never red: it is plain, and green past the green mark.
+  The hit bar's fill is red only when that hit hurt him, and green only for a
+  hit on the goal that met its need. On a run that ended whole the card has
+  no red bar. The run card has the same two bars. The marks come from a table
+  measured in the real sim (`server/range_impact_load.json`, one table for no
+  pose and one for each pose) and the game's own rules
   (`server/range_meters.py`); `docs/worklog/hurt-readout.md` has the design.
 - The same launch on the same barrier gives the same result: `range_again`
   resets the air tick, the barrier accumulators and puts Boop in one exact

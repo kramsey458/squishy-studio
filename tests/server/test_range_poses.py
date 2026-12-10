@@ -195,3 +195,79 @@ def test_the_meters_mark_of_the_goal_follows_the_brace() -> None:
     assert held["break_mps"] < plain["break_mps"] - 0.5
     assert dr.cmd("range_act", {"act": "brace", "on": False}).ok
     assert math.isclose(rw.scene()["meters"]["marks"]["break_mps"], plain["break_mps"], abs_tol=0.01)
+
+
+GONG_KIT = {"sling": 1, "cannon": 0, "glide": 0, **rf.LONG_COURSES["gong"]["tests"]["kit"], **rf.LONG_COURSES["gong"].get("default_kit", {}),
+            "open": 6, **NO_POSE, "pose_spread": 1, "pose_ball": 1, "pose_brace": 1}
+
+
+def _gong_run(brace: bool, pull: float) -> tuple[DirectRunner, list[dict], float, str]:
+    """One launch on the Gong at 20 degrees: the runner, the hits on the gong, the run's top speed
+    and its result."""
+    dr = DirectRunner()
+    assert dr.cmd("range_kit", GONG_KIT).ok
+    assert dr.cmd("range_level", {"course": "gong", "launcher": "sling"}).ok
+    dr.step(2)
+    if brace:
+        assert dr.cmd("range_act", {"act": "brace", "on": True}).ok
+    a = math.radians(20.0)
+    assert dr.cmd("range_launch", {"dir": [math.cos(a), math.sin(a)], "pull": pull, "launcher": "sling"}).ok
+    top = 0.0
+    for i in range(900):
+        dr.step(1)
+        if dr.rw.run is not None:
+            top = max(top, float(dr.rw.run.top_speed_mps))
+        if dr.rw.phase != "flight" and i > 30:
+            break
+    result = str((dr.rw.scene().get("last_run") or {}).get("result") or "")
+    return dr, [h for h in dr.rw.hit_meter.hits.values() if h["key"] == "gong"], top, result
+
+
+def test_the_meters_marks_follow_each_pose_that_he_owns_and_agree_with_the_gong() -> None:
+    # (ship-3-ui, 2026-12-09) On the Gong with S held in the pull, the marks stayed those of no pose:
+    # the hurt mark sat left of the goal's mark, and nothing could turn green. Each owned pose now
+    # has its own marks (server/range_meters.py marks "poses"), and the page takes them while the
+    # key is down (client/src/range_meters.js marksFor).
+    from server import range_acts as ract
+    from server import range_meters as rmet
+
+    dr = DirectRunner()
+    assert dr.cmd("range_kit", GONG_KIT).ok
+    assert dr.cmd("range_level", {"course": "gong", "launcher": "sling"}).ok
+    dr.step(2)
+    m = dr.rw.scene()["meters"]["marks"]
+    assert set(m["poses"]) == {"spread", "ball", "brace"}  # the Balloon is not his: no marks for it
+    need = float(dr.rw.goal_next().need_n)
+    b = m["poses"]["brace"]
+    # No pose: the hurt mark under the goal's mark (no pose rings the gong whole). The brace: a window
+    assert m["hurt_mps"] < m["break_mps"]
+    assert b["break_mps"] < b["hurt_mps"] < m["hurt_mps"]
+    assert math.isclose(b["break_mps"], rmet.speed_for_force(need / ract.BRACE_SMASH, 1), abs_tol=0.01)
+    # The real runs: a braced launch in the window rings the gong and ends whole. One past the hurt
+    # mark knocks him out. Each hit keeps the pose that he held
+    dr1, hits1, top1, res1 = _gong_run(True, 0.65)
+    assert b["break_mps"] <= top1 < b["hurt_mps"], top1
+    assert any(h["broke"] and h["pose"] == "brace" for h in hits1), hits1
+    assert res1 == "clear" and not any(h["share"] >= 1.0 for h in dr1.rw.hit_meter.hits.values())
+    dr2, hits2, top2, res2 = _gong_run(True, 0.8)
+    assert top2 > b["hurt_mps"] and res2 == "ko", (top2, res2)
+    assert any(h["share"] >= 1.0 and h["pose"] == "brace" for h in dr2.rw.hit_meter.hits.values())
+    # And no pose: even the fullest pull rings no gong (its hurt mark is under its goal's mark)
+    _, hits3, top3, res3 = _gong_run(False, 1.0)
+    assert res3 != "clear" and not any(h["broke"] for h in hits3) and top3 < m["break_mps"], (res3, top3)
+
+
+def test_the_pose_of_the_meters_is_the_key_that_he_holds_now() -> None:
+    for pose, cmd, args, want in (
+        ("pose_spread", "range_hold", {"on": True}, "spread"),
+        ("pose_ball", "range_act", {"act": "curl", "on": True}, "ball"),
+        ("pose_brace", "range_act", {"act": "brace", "on": True}, "brace"),
+    ):
+        dr = DirectRunner()
+        assert dr.cmd("range_kit", {**NO_POSE, pose: 1}).ok
+        _in_flight(dr)
+        assert dr.rw._meter_pose(dr.tb) == ""
+        assert dr.cmd(cmd, args).ok
+        dr.step(30)  # the act comes up to its level
+        assert dr.rw._meter_pose(dr.tb) == want, pose
+        assert dr.rw.hit_meter.pose == want, pose

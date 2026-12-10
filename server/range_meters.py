@@ -12,6 +12,10 @@ of each hit against marks that mean something on the stage (client/src/range_met
 The marks of speed come from a measured table, ``range_impact_load.json``
 (tests/server/measure_impact_load.py): the real sim at each speed into a rigid wall, the force of
 the hit (the goals' own measure) and the top load of each part. The sim has no formula for them.
+Each pose has a table of its own ("poses": the same hits with the pose's key down). A pose changes
+the part that leads into a wall and how stiff he is: a brace puts his whole hit through his head,
+and counts more on a goal. So the marks of each pose are its own (``marks`` "poses"), and the page
+shows the marks of the pose that the player holds now, in the pull and in flight.
 
 A hit's force is the goals' own measure (server/range_pieces.py): the impulse of the last
 BREAK_WINDOW_S from one surface over BREAK_TAU_S. A goal breaks when that force meets its need, so
@@ -57,9 +61,26 @@ def table() -> dict[str, Any]:
     return _TABLE
 
 
-def _rows(preset: int) -> dict[str, Any]:
-    pre = table()["presets"]
+# The poses with a table (range_progress.POSES, by the name of server/range_world.py pose_ok)
+POSES: tuple[str, ...] = ("spread", "ball", "brace", "air")
+
+
+def _rows(preset: int, pose: str = "") -> dict[str, Any]:
+    """The rows of a preset, with no pose or with the key of ``pose`` down (no table of that pose:
+    the rows with no pose)."""
+    t = table()
+    pre = t["presets"]
+    if pose:
+        pp = (t.get("poses") or {}).get(pose, {}).get("presets") or {}
+        if str(int(preset)) in pp:
+            return pp[str(int(preset))]
     return pre.get(str(int(preset))) or pre.get("1") or next(iter(pre.values()))
+
+
+def poses_known() -> tuple[str, ...]:
+    """The poses that the table has rows for."""
+    have = table().get("poses") or {}
+    return tuple(p for p in POSES if p in have)
 
 
 def _envelope(xs: Sequence[float]) -> list[float]:
@@ -87,15 +108,15 @@ def _interp(x: float, xs: Sequence[float], ys: Sequence[float]) -> float:
     return y0 + (y1 - y0) * t
 
 
-def force_at(v: float, preset: int = 1) -> float:
+def force_at(v: float, preset: int = 1, pose: str = "") -> float:
     """The force (N) of a hit on a rigid wall at speed ``v`` (m/s): the table's middle hit."""
-    r = _rows(preset)
+    r = _rows(preset, pose)
     return max(0.0, _interp(float(v), r["v"], _envelope(r["force_n"])))
 
 
-def speed_for_force(force_n: float, preset: int = 1) -> float:
+def speed_for_force(force_n: float, preset: int = 1, pose: str = "") -> float:
     """The speed (m/s) of a hit that gives ``force_n`` on a rigid wall: the inverse of force_at."""
-    r = _rows(preset)
+    r = _rows(preset, pose)
     return max(0.0, _interp(float(force_n), _envelope(r["force_n"]), r["v"]))
 
 
@@ -111,11 +132,13 @@ def _first_reach(v: Sequence[float], load: Sequence[float], limit: float) -> flo
     return None
 
 
-def hurt_speed(limits: Sequence[float], tear_limits: Sequence[float], preset: int = 1) -> tuple[float | None, str]:
+def hurt_speed(
+    limits: Sequence[float], tear_limits: Sequence[float], preset: int = 1, pose: str = "",
+) -> tuple[float | None, str]:
     """The speed (m/s) at which a hit on a wall can start to hurt him, and the part that it hurts
     first, for these limits (J/kg, and the stretch ratio of each limb). (None, ""): no hit up to the
-    table's top speed hurts him."""
-    r = _rows(preset)
+    table's top speed hurts him. ``pose``: with the key of that pose down."""
+    r = _rows(preset, pose)
     best: tuple[float, str] | None = None
     for i, p in enumerate(rl.PARTS):
         cands = [_first_reach(r["v"], r["crush"][p], float(limits[i]))]
@@ -157,7 +180,7 @@ def lim_force(force_n: float, share: float) -> float | None:
 
 def marks(
     limits: Sequence[float], tear_limits: Sequence[float], bare_limits: Sequence[float], bare_tear: Sequence[float],
-    preset: int, goal: Any = None, gain: float = 1.0,
+    preset: int, goal: Any = None, gain: float = 1.0, poses: Iterable[str] = (), pose_gain: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """The marks of the meters on a stage: SCENE.range.meters.marks.
 
@@ -166,7 +189,16 @@ def marks(
     - goal, need_n, break_mps: the next goal, its need (N, with its carried damage) and the speed
       of a hit that meets it (None: no goal). ``gain``: how many times his hit counts on a goal
       now (a brace: server/range_acts.py BRACE_SMASH). The speed is that of a hit with this gain;
-    - v, force_n: the table's speeds and forces (the page maps a force to its speed with them).
+    - v, force_n: the table's speeds and forces (the page maps a force to its speed with them);
+    - poses: for each pose of ``poses`` that the table has, the marks with its key down: hurt_mps,
+      hurt_part, break_mps, v and force_n (the page takes them while the player holds the pose).
+      ``pose_gain``: how many times the hit of a pose counts on a goal (the brace: BRACE_SMASH).
+      A pose's hurt marks come from its own table: the loads of each part with its key down. Its goal
+      marks come from the table with no pose and its gain. The goal's measure is the impulse of the
+      hit in a short window, and the pose does not change it much: on the Gong a braced hit at
+      14.3 m/s read 5210 N (with the gain 2), and the table with no pose gives 2 x 2760 N there.
+      The brace's own table (the peak on a rigid wall) gives 6660 N at 14 m/s with no gain. So
+      ``v`` and ``force_n`` of a pose are the force that its hit on a goal reads at each speed.
     """
     hurt, part = hurt_speed(limits, tear_limits, preset)
     bare, bpart = hurt_speed(bare_limits, bare_tear, preset)
@@ -187,6 +219,22 @@ def marks(
         out["goal"] = str(goal.key)
         out["need_n"] = round(need, 1)
         out["break_mps"] = round(speed_for_force(need / max(1.0, float(gain)), preset), 2)
+    have = poses_known()
+    pm: dict[str, Any] = {}
+    for pose in poses:
+        if pose not in have:
+            continue
+        ph, ppart = hurt_speed(limits, tear_limits, preset, pose)
+        g = max(1.0, float((pose_gain or {}).get(pose, 1.0)))
+        pm[pose] = {
+            "hurt_mps": ph,
+            "hurt_part": ppart,
+            "break_mps": round(speed_for_force(float(goal.need_n) / g, preset), 2) if goal is not None else None,
+            "v": list(r["v"]),
+            "force_n": [round(g * f, 1) for f in out["force_n"]],
+        }
+    if pm:
+        out["poses"] = pm
     return out
 
 
@@ -196,6 +244,7 @@ class HitMeter:
 
     def __init__(self) -> None:
         self.n = 0  # the count of hits since the server started (the page sees a new hit by it)
+        self.pose = ""  # the pose that he holds now (RangeWorld sets it each tick): each new hit keeps it
         self.start()
 
     def start(self) -> None:
@@ -233,6 +282,7 @@ class HitMeter:
                     # a part that gave out before this hit is no part of it (the tick before: a
                     # hit's first tick can already put a part over its limit)
                     "pre": {p for i, p in enumerate(rl.PARTS) if self._prev[i] >= 1.0},
+                    "pose": str(self.pose),
                 }
                 self._eps[code] = ep
             ep["last"] = self.t
@@ -308,6 +358,7 @@ class HitMeter:
             "part": part,
             "share": round(share, 3),
             "lim_n": round(lim, 1) if lim is not None else None,
+            "pose": str(ep.get("pose", "")),
         }
         if new != hit:
             hit.clear()

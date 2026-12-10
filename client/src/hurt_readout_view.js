@@ -565,7 +565,8 @@ export function createHurtReadout() {
     strip.hidden = !model.strip;
     // The run's top speed and the hit that decided it, on the band's scale and marks (range_meters.js)
     meterBox.textContent = "";
-    const mb = model.meters ? cardMeters(document, model.meters, model.launcherTop || 0, model.wide ? 244 : 184) : null;
+    // A run that ended whole has no red bar (range_meters.js): only a hurt run's hit is red
+    const mb = model.meters ? cardMeters(document, model.meters, model.launcherTop || 0, model.wide ? 244 : 184, model.mode !== "hurt") : null;
     if (mb) meterBox.appendChild(mb);
     meterBox.hidden = !mb;
   }

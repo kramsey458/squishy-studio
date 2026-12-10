@@ -226,3 +226,47 @@ def test_the_runs_meters_are_its_top_speed_and_the_hit_that_decided_it(case: tup
     for h in hits:
         # Each hit of the meter: enough force, a goal hit, or a part near its limit
         assert h["force_n"] >= rmet.HIT_MIN_N or h["share"] >= rmet.HIT_MIN_SHARE or h["kind"] == "piece"
+
+
+# ---------------------------------------------------------------------------
+# The marks of each pose (ship-3-ui, 2026-12-09: the marks follow the pose that the player holds)
+# ---------------------------------------------------------------------------
+
+
+def test_each_pose_has_a_table_and_its_own_hurt_mark() -> None:
+    assert set(rmet.poses_known()) == set(rmet.POSES)
+    inf = [math.inf] * len(rl.PARTS)
+    lims = [float(rl.PART_LIMIT_JKG[p]) for p in rl.PARTS]
+    tears = [float(rl.TEAR_LIMIT[p]) if p in rl.TEAR_LIMIT else math.inf for p in rl.PARTS]
+    plain = rmet.hurt_speed(lims, tears, 1)
+    braced = rmet.hurt_speed(lims, tears, 1, "brace")
+    # A stiff body takes a hit in his own parts: the brace hurts him at a lower speed
+    assert braced[0] is not None and plain[0] is not None and braced[0] < plain[0] - 2.0
+    for pose in rmet.POSES:
+        rows = rmet._rows(1, pose)  # the measured speeds of the hits (each launch speed less the air)
+        assert len(rows["v"]) == len(rmet._rows(1)["v"]) and all(b > a for a, b in zip(rows["v"], rows["v"][1:])), pose
+        assert rmet.hurt_speed(inf, inf, 1, pose) == (None, "")
+
+
+def test_the_marks_of_a_pose_take_its_hurt_and_its_gain_on_a_goal() -> None:
+    class Goal:
+        key = "gong"
+        need_n = 5200.0
+
+    lims = [float(rl.PART_LIMIT_JKG[p]) for p in rl.PARTS]
+    tears = [float(rl.TEAR_LIMIT[p]) if p in rl.TEAR_LIMIT else math.inf for p in rl.PARTS]
+    m = rmet.marks(lims, tears, lims, tears, 1, Goal(), 1.0, ("spread", "brace", "nothing"), {"brace": 2.0})
+    assert set(m["poses"]) == {"spread", "brace"}  # a pose with no table has no marks
+    b = m["poses"]["brace"]
+    assert (b["hurt_mps"], b["hurt_part"]) == rmet.hurt_speed(lims, tears, 1, "brace")
+    # Its goal: the hit counts 2 times, on the table with no pose (the goal's measure: an impulse)
+    assert b["break_mps"] == pytest.approx(rmet.speed_for_force(5200.0 / 2.0, 1), abs=0.01)
+    assert b["force_n"] == [pytest.approx(2.0 * f, abs=0.1) for f in m["force_n"]] and b["v"] == m["v"]
+    # (With no gear a braced hit hurts him long before it rings a gong: the Gong lends its kit.
+    # tests/server/test_range_poses.py checks the window there.)
+    assert b["hurt_mps"] < m["hurt_mps"]
+    s = m["poses"]["spread"]
+    assert s["break_mps"] == m["break_mps"] and s["force_n"] == m["force_n"]
+    assert (s["hurt_mps"], s["hurt_part"]) == rmet.hurt_speed(lims, tears, 1, "spread")
+    # No pose asked: no pose marks (the page then keeps the marks with no pose)
+    assert "poses" not in rmet.marks(lims, tears, lims, tears, 1, Goal())

@@ -1866,12 +1866,31 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         speed: s.phase === "flight" ? Math.hypot(s.vel[0], s.vel[1]) : a ? Number(a.pull) * powerNow() : 0,
         launcherTop: powerNow(),
         marks: tally && s.lastRun.meters?.marks ? s.lastRun.meters.marks : s.meters.marks,
+        // The marks of the pose that he holds now; after the run, of the pose of the hit that decided it
+        pose: tally ? s.lastRun.meters?.hit?.pose || "" : heldPose(),
         hit: s.meters.hit,
         runHit: tally ? s.lastRun.meters?.hit || null : s.runHardest || null,
         top: tally ? Number(s.lastRun.meters?.top_speed_mps) || 0 : 0,
+        whole: Boolean(tally) && s.lastRun.result !== "ko" && s.lastRun.result !== "pop",
       },
       nowMs,
     );
+  }
+
+  /**
+   * The pose that the player holds now, by the meters' names (server/range_meters.py POSES): its
+   * key is down in the pull (it goes with the launch) or in flight. One pose at a time, as the
+   * server's (server/range_world.py _meter_pose): the spread, then the brace, then the ball; the
+   * balloon (D) in flight. "" for none. The meters show the marks of that pose.
+   */
+  function heldPose() {
+    const live = s.phase === "flight" || (s.phase === "room" && Boolean(s.aim));
+    if (!live) return "";
+    if (s.hold || s.keyHold) return "spread";
+    if (!farOn() && s.acts.brace) return "brace";
+    if (!farOn() && s.acts.curl) return "ball";
+    if (s.phase === "flight" && s.airKey) return "air";
+    return "";
   }
 
   /** The launcher's top speed now (m/s): SCENE.range.kit.power_mps. */

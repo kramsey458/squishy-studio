@@ -2256,7 +2256,9 @@ class RangeWorld:
             if since > CRUSH_WINDOW_S + 1e-9 and (since > LAUNCH_WINDOW_S + 1e-9 or touching):
                 run.left_launcher = True
         self._body_tick(body, run, com)
-        # The meters' hits (server/range_meters.py): this tick's contacts and each part's share now
+        # The meters' hits (server/range_meters.py): this tick's contacts and each part's share now,
+        # with the pose that he holds (a hit keeps the pose of its first touch: its marks are its pose's)
+        self.hit_meter.pose = self._meter_pose(tb)
         self.hit_meter.note_tick(
             run.time_s, tb._last_tick_force_samples, self._shares_now, self._goal_of_party, self.pieces,
             self._far_band(), lambda x: self.hurt_log.rig_xy(x, 0.0)[0],
@@ -2467,6 +2469,35 @@ class RangeWorld:
             return None
         launch_x = float(self.level_row().get("launch", [0.0, 0.0])[0])
         return lambda rx: rfar.band_at(float(rx) - launch_x)
+
+    def _meter_pose(self, tb: Any = None) -> str:
+        """The pose that he holds now, by the meters' names (range_meters.POSES): "spread", "brace",
+        "ball", "air" or "". One pose at a time, as range_acts.Acts.targets: the spread wins, then
+        the brace, then the ball. The balloon is his air (server/body2_air.py), with any of them."""
+        if self.spread > 0.5:
+            return "spread"
+        if not self.far.on:
+            lv = self.acts.level
+            if float(lv.get("brace", 0.0)) > 0.5:
+                return "brace"
+            if float(lv.get("curl", 0.0)) > 0.5:
+                return "ball"
+        ap = getattr(tb, "_air_play", None) if tb is not None else None
+        if ap is not None and bool(getattr(ap, "puffing", False)):
+            return "air"
+        return ""
+
+    def _meter_poses(self) -> tuple[str, ...]:
+        """The poses whose marks the page may show here: the poses that he has (pose_ok). On the Far
+        Field his moves are its own (the ball there is TENSE, server/range_far.py): the spread and
+        the balloon have their marks there."""
+        out = []
+        for p in rmet.POSES:
+            if self.far.on and p in ("ball", "brace"):
+                continue
+            if self.pose_ok(p):
+                out.append(p)
+        return tuple(out)
 
     def _pose_now(self) -> str:
         """The pose that he holds now, for the read-out: "spread", "brace", "curl" or ""."""
@@ -2679,7 +2710,9 @@ class RangeWorld:
         gain = self.acts.smash()
         if self.acts.want["brace"] and self.pose_ok("brace") and not self.far.on:
             gain = max(gain, ract.BRACE_SMASH)
-        return rmet.marks(self.limits(), self.tear_limits(preset), bare, bare_t, preset, goal, gain)
+        # Each pose's own marks (the page takes them while its key is down): the brace counts more on a goal
+        return rmet.marks(self.limits(), self.tear_limits(preset), bare, bare_t, preset, goal, gain, self._meter_poses(),
+                          {"brace": ract.BRACE_SMASH})
 
     def _cover(self) -> dict[str, Any]:
         """The gear on each part now, as a fact for the read-out: its kit row, tier, name and factor
