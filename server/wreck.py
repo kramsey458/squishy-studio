@@ -56,6 +56,8 @@ ROPE_LOAD_N = 900.0  # a rope snaps over this load
 WAKE_V = 0.5  # m/s: Boop wakes a sleeping block over this closing speed
 BOOP_E = 0.15
 BOOP_MU = 0.5
+KICK_LATER = 0.3  # a structure with a kick (his track's barrels): each burst after its first gives this share
+KILL_DROP_M = 30.0  # a block that fell this far under the floor (off its end) goes
 WRECK_PARTY_BASE = 0x2000  # the contact party of block i is plane_party(WRECK_PARTY_BASE + i)
 
 STATE_WHOLE, STATE_FELL, STATE_BROKE = 0, 1, 2
@@ -118,10 +120,15 @@ class WreckWorld:
         self.pieces: list[dict[str, Any]] = []
         self.structs: list[dict[str, Any]] = []
         self.events: list[tuple[int, int, int, float, float, float]] = []
-        self.bursts: list[tuple[float, float, float]] = []  # (x, y, strength 0..1) of this tick for Boop's push
+        self.bursts: list[tuple[float, float, float, float]] = []  # (x, y, strength 0..1, kick) of this tick for Boop's push
         self._origin = (0.0, 0.0)
         self._statics: list[tuple[float, float, float, float, float]] = []
         self._floor_y = 0.0
+        self._floor: tuple[float, float] | None = None  # the floor's span (rig x), or the yards' floor
+        self._slabs: list[tuple[float, ...]] = []  # fixed slabs (rig x, y, hx, hy): his platforms
+        # The true place of the solver's origin (his track's moving origin, server/range_far.py): the
+        # blocks are in the solver's frame, the scene and the report give true places
+        self.frame = (0.0, 0.0)
         self.last_break_t = -1.0e9
         self.t = 0.0
         self.boop_structs: set[int] = set()
@@ -145,11 +152,19 @@ class WreckWorld:
         self.ncache[0] = 0
         self.epoch = (self.epoch + 1) & 0xFFFF
 
-    def build(self, pieces: list[dict[str, Any]], ox: float, oy: float, statics: list[dict[str, Any]] | None = None) -> None:
+    def build(self, pieces: list[dict[str, Any]], ox: float, oy: float, statics: list[dict[str, Any]] | None = None,
+              floor: tuple[float, float] | None = None, slabs: list[tuple[float, float, float, float]] | None = None,
+              frame: tuple[float, float] = (0.0, 0.0)) -> None:
         """The blocks of ``pieces`` (wreck_pieces rows, rig coordinates), at the rig origin (ox, oy).
-        ``statics``: the rig's solid pieces (seg rows) that the blocks lean on and fall against."""
+        ``statics``: the rig's solid pieces (seg rows) that the blocks lean on and fall against.
+        ``floor``: the floor's span (rig x0, x1) (None: the yards' floor). ``slabs``: fixed slabs (rig
+        x, y, hx, hy) that Boop passes (his platforms meet him on their own). ``frame``: the true
+        place of the solver's origin."""
         self.pieces = [dict(p) for p in pieces]
         self._origin = (float(ox), float(oy))
+        self._floor = (float(floor[0]), float(floor[1])) if floor else None
+        self._slabs = [tuple(float(v) for v in sl) for sl in (slabs or [])]
+        self.frame = (float(frame[0]), float(frame[1]))
         self._statics = []
         for row in statics or []:
             if row.get("kind") not in ("plank", "foam", "barrier", "target"):
@@ -174,10 +189,18 @@ class WreckWorld:
         self.t = 0.0
         self.last_break_t = -1.0e9
         self.boop_structs = set()
-        # 0: the floor, then the rig's solid pieces
-        self._add(-1, "steel", ox + 200.0, oy - 0.5, 400.0, 0.5, 0.0, fixed=True, value=0.0)
+        # 0: the floor, then the rig's solid pieces and the slabs
+        if self._floor is None:
+            self._add(-1, "steel", ox + 200.0, oy - 0.5, 400.0, 0.5, 0.0, fixed=True, value=0.0)
+        else:
+            fx0, fx1 = self._floor
+            self._add(-1, "steel", ox + 0.5 * (fx0 + fx1), oy - 0.5, 0.5 * (fx1 - fx0), 0.5, 0.0, fixed=True, value=0.0)
         for (px, py, ang, half, th) in self._statics:
             self._add(-1, "steel", ox + px, oy + py, half, th, ang, fixed=True, value=0.0)
+        for (sx, sy, shx, shy) in self._slabs:
+            k = self._add(-1, "steel", ox + sx, oy + sy, shx, shy, 0.0, fixed=True, value=0.0)
+            if k >= 0:
+                self.fl[k] |= NOBOOP
         self.static_until = self.n
         for si, p in enumerate(self.pieces):
             built = wp.build_piece(p)
@@ -202,6 +225,7 @@ class WreckWorld:
             self.structs.append({
                 "i": si, "kind": built["kind"], "name": built["name"], "x0": ox + built["x0"], "x1": ox + built["x1"],
                 "y1": oy + built["y1"], "first": first, "end": self.n, "value": round(value, 3),
+                "kick": float(p.get("kick", 0.0) or 0.0), "bursts": 0,
             })
         self.events.clear()
 
@@ -380,7 +404,15 @@ class WreckWorld:
                 cross = self.struct[j] != self.struct[i]
                 self.link[j] = min(LINK_MAX, int(self.link[i]) + (1 if cross else 0))
                 self.cause[j] = int(self.struct[i]) if cross else int(self.cause[i])
-        self.bursts.append((x, y, 1.0))
+        # (x, y, strength, kick): a structure with a kick (his track's barrels) throws him on with
+        # its first burst, and less with each later one. kick 0: the push away from the barrel.
+        si = int(self.struct[i])
+        s = self.structs[si] if 0 <= si < len(self.structs) else None
+        if s is not None and s["kick"] > 0.0:
+            self.bursts.append((x, y, 1.0 if s["bursts"] == 0 else KICK_LATER, s["kick"]))
+            s["bursts"] += 1
+        else:
+            self.bursts.append((x, y, 1.0, 0.0))
 
     def _wake_near(self, i: int, margin: float) -> None:
         """Wake the blocks round block i (it broke or it went): a block that it held falls."""
@@ -453,10 +485,13 @@ class WreckWorld:
     # ------------------------------------------------------------------
 
     def tick(self) -> None:
-        """Once a tick: blocks that fell, ropes that snapped."""
+        """Once a tick: blocks that fell, ropes that snapped, and blocks that fell off the floor's end."""
         if not self.on or self.n == 0:
             return
         n = self.n
+        gone = np.nonzero(((self.fl[:n] & (ALIVE | STATIC)) == ALIVE) & (self.st[:n, Y] < self._floor_y - KILL_DROP_M))[0]
+        if len(gone):
+            self.fl[gone] &= ~np.uint32(ALIVE)
         orig = np.nonzero((~self.debris[:n]) & (self.state[:n] == STATE_WHOLE) & ((self.fl[:n] & (ALIVE | STATIC)) == ALIVE)
                           & (self.value[:n] > 0.0))[0]
         if len(orig):
@@ -476,10 +511,33 @@ class WreckWorld:
                 self.fl[i] |= np.uint32(AWAKE)
                 self.events.append((EV_SNAP, int(self.mat[i]), int(max(0, self.link[i])), float(self.rf[k, 0]), float(self.rf[k, 1]), 0.0))
 
-    def take_bursts(self) -> list[tuple[float, float, float]]:
+    def take_bursts(self) -> list[tuple[float, float, float, float]]:
         out = self.bursts
         self.bursts = []
         return out
+
+    def shift(self, dx: float, dy: float) -> None:
+        """The solver's origin moved by (dx, dy) (his track's moving origin, server/range_far.py
+        rebase): each block, rope and place goes back by it, and the true places stay."""
+        if dx == 0.0 and dy == 0.0:
+            return
+        n = self.n
+        self.st[:n, X] -= np.float32(dx)
+        self.st[:n, Y] -= np.float32(dy)
+        self.start[:n, 0] -= np.float32(dx)
+        self.start[:n, 1] -= np.float32(dy)
+        nr = self.nr
+        self.rf[:nr, 0] -= np.float32(dx)
+        self.rf[:nr, 1] -= np.float32(dy)
+        self.ncache[0] = 0  # the contact cache has places in the old frame
+        ox, oy = self._origin
+        self._origin = (ox - dx, oy - dy)
+        self._floor_y -= dy
+        for s in self.structs:
+            s["x0"] -= dx
+            s["x1"] -= dx
+            s["y1"] -= dy
+        self.frame = (self.frame[0] + dx, self.frame[1] + dy)
 
     def busy(self, speed: float = 0.6) -> bool:
         """True while a structure still moves (the run waits for it)."""
@@ -510,7 +568,8 @@ class WreckWorld:
         chain_extra = 0.0
         structs = []
         for s in self.structs:
-            structs.append({"name": s["name"], "kind": s["kind"], "x": round(0.5 * (s["x0"] + s["x1"]), 2), "y": round(s["y1"], 2),
+            structs.append({"name": s["name"], "kind": s["kind"], "x": round(0.5 * (s["x0"] + s["x1"]) + self.frame[0], 2),
+                            "y": round(s["y1"] + self.frame[1], 2),
                             "value": s["value"], "wrecked": 0.0, "link": -1, "cause": -1, "pay": 0.0, "hit": False})
         for i in orig.tolist():
             st = int(self.state[i])
@@ -592,14 +651,15 @@ class WreckWorld:
         return {"kind": "piece", "piece": "block", "mat": MAT_NAMES[int(self.mat[i])], "key": name, "goal": False}
 
     def scene(self) -> dict[str, Any]:
-        """The course's structures for the page (their names and places; the fall lines)."""
+        """The course's structures for the page (their names and true places; the fall lines)."""
+        fx, fy = self.frame
         return {
             "on": self.on,
             "live": self.live,
             "epoch": int(self.epoch),
-            "structs": [{"name": s["name"], "kind": s["kind"], "x0": round(s["x0"], 3), "x1": round(s["x1"], 3),
-                         "y1": round(s["y1"], 3), "value": s["value"]} for s in self.structs],
-            "floor_y": round(self._floor_y, 4),
+            "structs": [{"name": s["name"], "kind": s["kind"], "x0": round(s["x0"] + fx, 3), "x1": round(s["x1"] + fx, 3),
+                         "y1": round(s["y1"] + fy, 3), "value": s["value"]} for s in self.structs],
+            "floor_y": round(self._floor_y + fy, 4),
         }
 
     # ------------------------------------------------------------------

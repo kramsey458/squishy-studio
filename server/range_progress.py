@@ -554,6 +554,13 @@ def run_pay(record: Mapping[str, Any], clears_before: int) -> RunPay:
             out.lines.append(PayLine("distance", key, f"{row['name']}: distance", d_pay, dist))
         if a_pay > 0.0:
             out.lines.append(PayLine("air", key, f"{row['name']}: air", a_pay, float(meas.get("air_time_s", 0.0) or 0.0)))
+        # What he smashed on his track (server/machine.py WRECK_K, server/wreck.py report): the
+        # blocks that broke or fell, and the extra of the chains and the combo
+        w = record.get("wreck") or {}
+        for kind, fld, text in (("wreck", "pay_base", "smashed"), ("chain", "pay_chain", "chain"), ("combo", "pay_combo", "combo")):
+            dollars = float(round(k * float(w.get(fld, 0.0) or 0.0)))
+            if dollars > 0.0:
+                out.lines.append(PayLine(kind, key, f"{row['name']}: {text}", dollars, float(w.get("share", 0.0) or 0.0)))
         return out
     if row.get("wreck"):
         return _wreck_pay(record, row, key, res, clears_before)

@@ -88,3 +88,44 @@ test("the pan along his machine is smooth, shows the trace as it goes, and needs
   assert.equal(tour.active, false);
   assert.equal(tour.step(1 / 60), null);
 });
+
+// The breakables on his track (wreck-track-1): drawn by their blocks, picked by their height, and
+// only the blast barrels have a push arrow
+test("a breakable is picked by its height, and only the barrels show a push arrow", async () => {
+  const { hasArrow, pieceAt, pushArrow } = await import("../../client/src/machine_logic.js");
+  const shape = (h) => ({ w: 1, h, blocks: [["glass", 0, h / 2, 0.4, h / 2]] });
+  const hello = {
+    ...HELLO,
+    pieces: {
+      ...HELLO.pieces,
+      w_glass: { name: "Glass wall", where: "ground", half_x: 0.4, wreck: { kind: "wall", mk: [shape(1.8), shape(2.7), shape(3.6)], top: 3.6, kick: [0, 0, 0], kick_deg: 35 } },
+      w_barrels: { name: "Blast barrels", where: "ground", half_x: 1.0, wreck: { kind: "barrels", mk: [shape(1.4)], top: 1.4, kick: [12, 17, 24], kick_deg: 35 } },
+    },
+  };
+  const pieces = [{ id: 1, key: "w_glass", x: 20, h: 0 }];
+  assert.equal(pieceAt(hello, pieces, 20.1, 3.2)?.id, 1); // (a pad's height is 1.3 m: a tall wall is picked higher)
+  assert.equal(pieceAt(hello, pieces, 20.1, 4.2), null);
+  assert.equal(hasArrow(hello, "w_glass"), false);
+  assert.equal(hasArrow(hello, "w_barrels"), true);
+  assert.equal(hasArrow(hello, "deck"), false);
+  assert.equal(hasArrow(hello, "kicker"), true);
+  const a0 = pushArrow(hello, "w_barrels", 0, 0);
+  const a2 = pushArrow(hello, "w_barrels", 0, 2);
+  assert.ok(Math.abs(Math.atan2(a0.dy, a0.dx) - (35 * Math.PI) / 180) < 1e-9 && a2.len > a0.len);
+});
+
+test("on his track the wreck part of the card says what the smash paid, with no yard bar", async () => {
+  const { wreckCardModel, wreckLine } = await import("../../client/src/wreck_card.js");
+  const run = {
+    wreck: { track: true, share: 0.4, mats: [{ mat: "glass", broke: 7, fell: 0 }, { mat: "barrel", broke: 3, fell: 0 }], chain: ["Blast barrels", "Glass wall"], boop_hits: 2 },
+    pay: { lines: [{ kind: "distance", cents: 1400 }, { kind: "wreck", cents: 2000 }, { kind: "chain", cents: 500 }, { kind: "combo", cents: 300 }] },
+  };
+  const m = wreckCardModel(run);
+  assert.equal(m.track, true);
+  assert.equal(m.shareText, "Smashed");
+  assert.equal(m.cents, 2000);
+  assert.deepEqual(m.mats.map((c) => c.text), ["Glass: 7 broke", "Barrels: 3 broke"]);
+  assert.equal(m.chain.cents, 500);
+  assert.equal(wreckLine(run, "field"), null); // the card keeps its distance line
+  assert.equal(wreckCardModel({ wreck: { ...run.wreck, share: 0, mats: [] }, pay: { lines: [] } }).shareText, "Nothing smashed");
+});

@@ -18,6 +18,8 @@
  * - Press: a steel frame with a heavy orange plate that slams down.
  * - Wobbler: a green jelly plate on four springs; it shakes, then throws.
  * - Tube: a clear blue tube on a post, pointed along its arrow.
+ * - The breakables (glass wall, crate stack, blast barrels, brick tower): their real blocks come from
+ *   the block world (client/src/wreck_view.js). Here only the held one shows, as a ghost of its blocks.
  *
  * Before a launch each piece shows its push arrow (what it will do to him), and a piece that turns
  * shows a round handle at the arrow's tip. The held piece is a ghost: green where it may stand, red
@@ -28,7 +30,7 @@
  */
 
 import * as THREE from "../vendor/three/three.module.min.js";
-import { HANDLE_R, clampTurn, isAir, isDeck, pieceCentre, pushArrow, turnOf } from "./machine_logic.js";
+import { HANDLE_R, clampTurn, hasArrow, isAir, pieceCentre, pushArrow, turnOf, wreckOf } from "./machine_logic.js";
 
 const COL = Object.freeze({
   orange: 0xf47a1c,
@@ -391,6 +393,23 @@ function buildTube(m) {
   return g;
 }
 
+// The breakables' colours (the same as the block world's, client/src/wreck_view.js)
+const WRECK_COL = Object.freeze({ glass: 0x9cd6ec, brick: 0xb55841, wood: 0xa8743f, crate: 0xd9b27a, barrel: 0xd9483b, stone: 0x9a968c, steel: 0x4a5563 });
+
+/** A breakable as its blocks (HELLO.range.machine.pieces[key].wreck.mk[i].blocks: [mat, cx, cy, hx, hy]). */
+function buildWreck(shape) {
+  const g = new THREE.Group();
+  const mats = {};
+  for (const [mat, cx, cy, hx, hy] of shape?.blocks || []) {
+    const m = (mats[mat] ||= new THREE.MeshStandardMaterial({ color: WRECK_COL[mat] ?? 0xcccccc, roughness: 0.6 }));
+    const depth = mat === "glass" ? 0.08 : 0.7;
+    const b = new THREE.Mesh(new THREE.BoxGeometry(2 * hx * 0.97, 2 * hy * 0.97, depth), m);
+    b.position.set(cx, cy, 0);
+    g.add(b);
+  }
+  return g;
+}
+
 const BUILD = { deck: buildDeck, pump: buildPump, press: buildPress, wobbler: buildWobbler, tube: buildTube, kicker: buildKicker, spring: buildSpring, ramp: buildRamp, fan: buildFan, tramp: buildTramp, balloons: buildBalloons, rocket: buildRocket, cannon: buildCannon, rollers: buildRollers, stretcher: buildStretcher, whirler: buildWhirler };
 
 // ---- The arrow --------------------------------------------------------------------------------
@@ -589,9 +608,11 @@ export class MachineView {
     const m = matsFor();
     const spec = this.hello?.pieces?.[key];
     const mkSpec = spec?.mk?.[Math.max(0, Math.min((spec?.mk?.length || 1) - 1, mk))] || null;
-    const obj = (BUILD[key] || buildKicker)(m, key === "ramp" ? clampTurn(this.hello, key, a) : mkSpec);
+    const wk = wreckOf(this.hello, key);
+    const obj = wk ? buildWreck(wk.mk?.[Math.max(0, Math.min((wk.mk?.length || 1) - 1, mk))]) : (BUILD[key] || buildKicker)(m, key === "ramp" ? clampTurn(this.hello, key, a) : mkSpec);
     // The bigger steps of a piece are bigger (a Big piece 1.15 times, a Mega one 1.3 times), but not the fan or the ramp
-    if (mk > 0 && key !== "fan" && key !== "ramp" && key !== "tramp") obj.scale.setScalar(1 + 0.15 * mk);
+    // (a breakable's blocks have their own size at each step)
+    if (mk > 0 && !wk && key !== "fan" && key !== "ramp" && key !== "tramp") obj.scale.setScalar(1 + 0.15 * mk);
     obj.userData.mats = m;
     obj.traverse((o) => {
       if (o.isMesh && !o.userData.ownMat) o.userData.base = o.material.color?.getHex?.();
@@ -691,8 +712,9 @@ export class MachineView {
       }
       this._arrowFor(e);
       const hide = p.id === hidden;
-      e.obj.visible = !hide;
-      e.arrow.visible = this.showArrows && !hide && !isDeck(this.hello, e.key);
+      // A placed breakable is drawn by its real blocks (client/src/wreck_view.js), not twice
+      e.obj.visible = !hide && !wreckOf(this.hello, e.key);
+      e.arrow.visible = this.showArrows && !hide && hasArrow(this.hello, e.key);
       if (e.handle) e.handle.visible = this.showArrows && !hide && (this.hover === p.id || this.grabbed === p.id);
     }
     for (const [id, e] of this.placed) if (!seen.has(id)) this._drop(e);
@@ -747,7 +769,7 @@ export class MachineView {
     e.a = g.a;
     this._pose(e.obj, g.key, g.x, g.h, g.a, g.mk);
     e.obj.visible = true;
-    e.arrow.visible = !isDeck(this.hello, g.key);
+    e.arrow.visible = hasArrow(this.hello, g.key);
     const tint = g.ok ? COL.ok : COL.bad;
     e.obj.traverse((o) => {
       if (o.isMesh && o.material.color && !o.userData.ownMat) o.material.color.setHex(tint);

@@ -45,7 +45,7 @@ export const SHOP = Object.freeze({
       key: "machine",
       title: "Machine",
       kinds: Object.freeze(["machine"]),
-      order: Object.freeze(["m_track", "m_kicker", "m_spring", "m_ramp", "m_tramp", "m_fan", "m_deck", "m_balloons", "m_cannon", "m_rocket", "m_pump", "m_rollers", "m_press", "m_wobbler", "m_stretcher", "m_tube", "m_whirler"]),
+      order: Object.freeze(["m_track", "m_kicker", "m_spring", "m_w_glass", "m_ramp", "m_w_crates", "m_tramp", "m_w_barrels", "m_fan", "m_w_tower", "m_deck", "m_balloons", "m_cannon", "m_rocket", "m_pump", "m_rollers", "m_press", "m_wobbler", "m_stretcher", "m_tube", "m_whirler"]),
     }),
     // The poses of his body (server/range_progress.py KIT, kind "pose"): one buy each, one at a time
     Object.freeze({ key: "moves", title: "Moves", kinds: Object.freeze(["pose"]), order: Object.freeze(["pose_spread", "pose_ball", "pose_brace", "pose_air"]) }),

@@ -808,8 +808,8 @@ class RangeWorld:
         toy_rows, toy_objs = self._toy_rows()
         if self.on:
             if row.get("endless"):
-                # His track has no wreck yard: the blocks of the last yard must not stand on it
-                self._build_wreck({}, ox, oy)
+                # His track: the breakables that he placed, whole again (no blocks of the last yard)
+                self._build_track_wreck()
                 self._build_field_window(0)
                 self._built_level_key = self._level_build_key()
                 return
@@ -850,6 +850,24 @@ class RangeWorld:
         else:
             self.wreck.pieces = []
             self.wreck.clear()
+
+    def _build_track_wreck(self) -> None:
+        """The breakables on his track (server/machine.py wreck_build), whole, in the solver's frame
+        of now (the moving origin of server/range_far.py). A run's bare field has none."""
+        spec = None
+        if self.on and self.level_row().get("endless") and not self.runmode.active:
+            spec = mc.wreck_build(self.wallet.progress.machine)
+        if spec is None:
+            self.wreck.pieces = []
+            self.wreck.clear()
+            return
+        ox, oy = self.rig_origin()
+        fx, fy = (self.far.x0, self.far.y0) if self.far.on else (0.0, 0.0)
+        self.wreck.build(spec["pieces"], ox - fx, oy - fy, floor=spec["floor"], slabs=spec["slabs"], frame=(fx, fy))
+
+    def track_wreck_on(self) -> bool:
+        """Breakables stand on his track in this run."""
+        return bool(self.on and self.wreck.on and self.level_row().get("endless") and not self.runmode.active)
 
     def wreck_on(self) -> bool:
         return bool(self.on and self.wreck.on and self.level_row().get("wreck"))
@@ -2609,6 +2627,8 @@ class RangeWorld:
                 com = com - np.array([dx_far, dy_far, 0.0])
                 if dx_far:
                     self._build_field_window(self._field_sec)
+                if self.wreck.on:
+                    self.wreck.shift(dx_far, dy_far)  # his track's breakables stay at their true places
                 tb._discontinuity_next = True
             far_x = self.far.x0
             far_y = self.far.y0
@@ -2633,10 +2653,18 @@ class RangeWorld:
             self._power_break(tb)  # Snowball
         if self.wreck.on:
             self.wreck.tick()
-            for (bx, by, k) in self.wreck.take_bursts():
+            for (bx, by, k, kick) in self.wreck.take_bursts():
                 # A barrel's burst pushes him away from it (a push of the whole body: no crush)
                 dx, dy = float(com[0]) - bx, float(com[1]) - by
                 d = math.hypot(dx, dy)
+                if kick > 0.0 and d < rwk.wp.BURST_R_M * 1.6 and not self.limp:
+                    # His track's blast barrels throw him on along the track and up (the same way
+                    # each time: he chose where they stand), less from farther away
+                    f = k * kick * max(0.5, 1.0 - d / (rwk.wp.BURST_R_M * 1.6))
+                    a = math.radians(mc.WRECK_KICK_DEG)
+                    body.vel[:, 0] += np.float32(f * math.cos(a))
+                    body.vel[:, 1] += np.float32(f * math.sin(a))
+                    continue
                 if d < rwk.wp.BURST_R_M * 1.4 and not self.limp:
                     f = k * rwk.wp.BURST_BOOP_DV * (1.0 - d / (rwk.wp.BURST_R_M * 1.4))
                     ux, uy = (dx / d, dy / d) if d > 1e-4 else (0.0, 1.0)
@@ -3126,6 +3154,12 @@ class RangeWorld:
             wrep["clear_share"] = float(row["wreck"].get("clear", 0.5))
             self.last_run["wreck"] = wrep
             self._record["wreck"] = wrep
+        elif self.track_wreck_on():
+            # What he smashed on his track: the same rows, and its pay beside the distance's
+            wrep = self.wreck.report(k_dollars=mc.WRECK_K)
+            wrep["track"] = True
+            self.last_run["wreck"] = wrep
+            self._record["wreck"] = wrep
         if self.carry_on and not row.get("endless"):
             # The barriers keep the cracks of a failed run. A clear makes the stage whole again
             prog = self.runmode.dmg if self.runmode.active else self.wallet.progress
@@ -3600,6 +3634,7 @@ class RangeWorld:
         self._rho_now = RHO_AIR
         if moved and self.course == "field":
             self._build_field_window(0)
+            self._build_track_wreck()
 
     def reset_body(self, tb: Any) -> None:
         """Put Boop back at the launcher (Again, a new stage, or the Range on). Props out on the range go."""
@@ -3767,6 +3802,8 @@ class RangeWorld:
                 return False, "range", {}, False
             res = {"taken": args.get("id")}
         self.machine_run.spent = set()
+        if self.level_row().get("endless"):
+            self._build_track_wreck()  # the breakables stand where he put them
         self.scene_dirty = True
         return True, None, res, False
 
@@ -4106,6 +4143,9 @@ class RangeWorld:
                 return False, err or "range", res, False
             self.sync_kit()
             self._seat_applied_key = None
+            if self.on and self.phase != "flight" and self.level_row().get("endless") and mc.Machine.is_shop_key(args.get("key")):
+                self._build_track_wreck()  # a bigger breakable stands at once
+                self.scene_dirty = True
             if self.is_seated_idle() and tb._bodies and tb._asset is not None:
                 self.step_seat(tb, tb._bodies[0], tb._asset)
             return True, None, res, False
