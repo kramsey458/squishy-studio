@@ -163,7 +163,7 @@ class WreckWorld:
         self.pieces = [dict(p) for p in pieces]
         self._origin = (float(ox), float(oy))
         self._floor = (float(floor[0]), float(floor[1])) if floor else None
-        self._slabs = [tuple(float(v) for v in sl) for sl in (slabs or [])]
+        self._slabs = [tuple(float(v) for v in sl) for sl in (slabs or [])]  # (x, y, hx, hy) or with an angle
         self.frame = (float(frame[0]), float(frame[1]))
         self._statics = []
         for row in statics or []:
@@ -183,8 +183,8 @@ class WreckWorld:
         self._floor_y = oy
         self.core = wreck_core.core()
         self.live = self.core is not None
-        if not self.pieces:
-            return
+        if not self.pieces and not self._slabs:
+            return  # (his track's contraption parts alone also turn the world on: a weight falls in it)
         self.on = True
         self.t = 0.0
         self.last_break_t = -1.0e9
@@ -197,8 +197,9 @@ class WreckWorld:
             self._add(-1, "steel", ox + 0.5 * (fx0 + fx1), oy - 0.5, 0.5 * (fx1 - fx0), 0.5, 0.0, fixed=True, value=0.0)
         for (px, py, ang, half, th) in self._statics:
             self._add(-1, "steel", ox + px, oy + py, half, th, ang, fixed=True, value=0.0)
-        for (sx, sy, shx, shy) in self._slabs:
-            k = self._add(-1, "steel", ox + sx, oy + sy, shx, shy, 0.0, fixed=True, value=0.0)
+        for sl in self._slabs:
+            sx, sy, shx, shy = sl[:4]
+            k = self._add(-1, "steel", ox + sx, oy + sy, shx, shy, sl[4] if len(sl) > 4 else 0.0, fixed=True, value=0.0)
             if k >= 0:
                 self.fl[k] |= NOBOOP
         self.static_until = self.n

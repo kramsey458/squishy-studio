@@ -159,9 +159,14 @@ const MACHINE_WORDS = Object.freeze({
   press: "your press",
   wobbler: "your wobbler",
   tube: "your tube",
+  seesaw: "your seesaw",
+  zipline: "your zip line",
+  conveyor: "your conveyor",
+  button: "your button",
+  weight: "your weight",
 });
 // The pieces of his machine that he lands on (the others hold him: "in your cannon")
-const ON_PIECE = new Set(["deck", "kicker", "spring", "ramp", "tramp", "wobbler", "fan"]);
+const ON_PIECE = new Set(["deck", "kicker", "spring", "ramp", "tramp", "wobbler", "fan", "conveyor", "button", "zipline"]);
 const MAT_WORDS = Object.freeze({
   concrete: "the concrete",
   brick: "the bricks",

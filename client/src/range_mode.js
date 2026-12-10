@@ -214,6 +214,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   });
   // His machine on his track (client/src/machine.js, server/machine.py): the Build step on the track
   const machineView = new MachineView(view);
+  machineView.sound = sound; // the contraption: a tick for each spark, a clunk for each part it fires
   const tour = new MachineTour(); // after a run on his track: one pan along the whole machine
   const machine = new Machine({
     send: (c) => send(c),
@@ -311,6 +312,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     farAt: null, // the Far Field's state of the drawn snapshot (EXT_RANGE_FAR), or null
     farBody: null, // {ox, oy, s, dx, dy, g, lift}: the solver's frame in the world, his drawn stretch and size, or null
     farBig: 1, // his drawn size in flight now (range_far.js HERO)
+    farCut: 0, // on a part of his machine: how much lower the point of his growth is (machine_view.js supportUnder)
     farRail: 0, // 1 while he rides a rail, smoothed: the point of his growth is then his centre
     farDir: [1, 0], // the line of his stretch (a unit vector)
     farPrev: { touch: false, water: false, catch: false, rail: false, vy: 0 },
@@ -2113,6 +2115,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     view.farField.resetRun();
     s.farBody = null;
     s.farBig = 1;
+    s.farCut = 0;
     s.farRail = 0;
     s.farDir = [1, 0];
     s.farPrev = { touch: false, water: false, catch: false, rail: false, vy: 0 };
@@ -2220,7 +2223,12 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const floorY = rigY() + (s.far.groundUp ? s.far.groundUp(s.com[0] - s.rigX) : 0);
     // On a rail his picture is at his true place (on the rail's line): the point of the growth is his centre
     s.farRail += ((onRail ? 1 : 0) - s.farRail) * (1 - Math.exp(-dt / HERO.railTauS));
-    const lift = heroLift(s.com[1] - floorY) * (1 - s.farRail);
+    let lift = heroLift(s.com[1] - floorY) * (1 - s.farRail);
+    // On a part of his machine (a belt, a seesaw's cup) the grown Boop stands on his own bottom, not on the ground
+    const rb = g > 1.002 && s.course === "field" ? machineView.supportUnder(s.com[0], s.com[1], state.interpPos, state.nVerts) : null;
+    const cut = Math.max(0, rb == null ? 0 : lift - rb);
+    s.farCut += (cut - s.farCut) * (1 - Math.exp(-dt / (cut > s.farCut ? 0.12 : 0.4))); // (it lets go slowly: no hop)
+    lift = Math.max(0, lift - s.farCut);
     s.farBody =
       fa.x0 || fa.y0 || Math.abs(sNow - 1) > 0.002 || Math.abs(g - 1) > 0.002
         ? { ox: fa.x0, oy: fa.y0, s: sNow, dx: s.farDir[0], dy: s.farDir[1], g, lift, floorY: floorY - fa.y0 }

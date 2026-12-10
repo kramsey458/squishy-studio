@@ -7,7 +7,9 @@
  * - clicks the track: the piece stands there (a press and a drag still pan the view);
  * - drags a placed piece: it moves; a drop on the tray (or a right click on it) takes it back;
  * - drags the round handle at the tip of a piece's arrow: the piece turns (only pieces that aim);
- * - presses Escape or right-clicks: the held piece goes back to the tray.
+ * - presses Escape or right-clicks: the held piece goes back to the tray;
+ * - drags a piece's red plug onto another piece: a wire. When the first piece goes off, a spark runs
+ *   along the wire and fires the second one. The same drag a second time cuts the wire.
  *
  * Each piece shows a push arrow: what it will do to him. A piece he owns none of has "Shop" on its
  * tile: a click opens its shelf. Near the page's left or right edge a held piece scrolls the view
@@ -16,7 +18,7 @@
  * The tray is interface: it has names and counts. Nothing here writes text over the play space.
  */
 
-import { MACHINE_FALLBACK, clampTurn, isDeck, lengthText, pieceAt, ridersOf, spotFor, trayModel, turnHandle, turnOf } from "./machine_logic.js";
+import { MACHINE_FALLBACK, canSend, clampTurn, isDeck, lengthText, pieceAt, plugAt, ridersOf, spotFor, trayModel, turnHandle, turnOf, wireOk, wirePoint, wiresOf } from "./machine_logic.js";
 import { MACHINE_ICONS } from "./machine_icons.js";
 
 const CSS = `
@@ -164,7 +166,16 @@ export class Machine {
     const s = this.scene;
     const full = Number(s?.trace?.end) > 0.75 * m.length && Number(s?.track) < (this.hello.track?.length || 8) - 1;
     const deck = this.held && isDeck(this.hello, this.held.key);
-    this.hint.textContent = this.held
+    const sNow = this._sceneNow();
+    const wires = wiresOf(this.hello, sNow?.pieces || []).length;
+    const plugs = (sNow?.pieces || []).filter((p) => canSend(this.hello, p.key)).length;
+    this.hint.textContent = this.held?.wire != null
+      ? this.wireTarget?.ok
+        ? this.wireTarget.cut
+          ? "Let go to cut this wire"
+          : "Let go to wire them: when the first goes off, the spark fires this one"
+        : "Drag the wire onto another piece"
+      : this.held
       ? this.held.turn != null
         ? "Drag to aim it"
         : this.held.id != null
@@ -176,6 +187,8 @@ export class Machine {
             : "Click the track to put it down · Esc to cancel"
       : full
         ? "He flies past your track · More track in the Shop"
+        : plugs >= 2 && wires === 0
+          ? "Drag a red plug onto another piece: a wire. A wired piece waits for its spark"
         : anyLeft
           ? "Pick a piece, put it on the track · Drag the gold dot to aim"
           : m.placed
@@ -296,6 +309,8 @@ export class Machine {
   cancel() {
     this.held = null;
     this.spot = null;
+    this.wireTarget = null;
+    this.wireEnd = null;
     this.pointerId = null;
     this.tray.classList.remove("drop");
     this.render();
@@ -318,6 +333,34 @@ export class Machine {
     if (!this.active || !this.shown) return null;
     const p = this._rigPoint(ev);
     return p ? pieceAt(this.hello, this._sceneNow()?.pieces, p[0], p[1]) : null;
+  }
+
+  /** The piece whose wire plug is under the pointer, or null. */
+  plugUnder(ev) {
+    if (!this.active || !this.shown) return null;
+    const p = this._rigPoint(ev);
+    if (!p) return null;
+    const span = this.ctx.viewSpan?.();
+    const tol = span ? Math.max(0.3, 0.018 * (span[1] - span[0])) : 0.45;
+    return plugAt(this.hello, this._sceneNow()?.pieces, this._mk(), p[0], p[1], tol);
+  }
+
+  _mk() {
+    const mk = {};
+    for (const [k, o] of Object.entries(this.scene?.own || {})) mk[k] = Number(o?.mk) || 0;
+    return mk;
+  }
+
+  /** The piece that a held wire points at: {id, ok, cut}, or null. */
+  _wireAim(ev) {
+    const h = this.held;
+    const pieces = this._sceneNow()?.pieces || [];
+    const from = pieces.find((q) => q.id === h.wire);
+    const p = this._rigPoint(ev);
+    this.wireEnd = p;
+    const t = p ? pieceAt(this.hello, pieces, p[0], p[1]) || plugAt(this.hello, pieces, this._mk(), p[0], p[1], 0.8) : null;
+    if (!from || !t || t.id === from.id) return null;
+    return { id: t.id, ok: wireOk(this.hello, from, t, this._mk()), cut: Array.isArray(from.to) && from.to.includes(t.id) };
   }
 
   /** The piece whose turn handle is under the pointer, or null. */
@@ -359,8 +402,26 @@ export class Machine {
       return false;
     }
     if (ev.button !== 0) return false;
-    if (this.held && this.held.id == null && this.held.turn == null) return false; // a click puts it down (clickPlace)
-    const h = this.handleUnder(ev);
+    if (this.held && this.held.id == null && this.held.turn == null && this.held.wire == null) return false; // a click puts it down (clickPlace)
+    let h = this.handleUnder(ev);
+    let plug = this.plugUnder(ev);
+    if (h && plug) {
+      // Both near the pointer (a wide view): the nearer one wins
+      const p = this._rigPoint(ev);
+      const hp = turnHandle(this.hello, h);
+      const wp = wirePoint(this.hello, plug, this._mk()[plug.key] || 0);
+      if (Math.hypot(hp[0] - p[0], hp[1] - p[1]) < Math.hypot(wp[0] - p[0], wp[1] - p[1])) plug = null;
+      else h = null;
+    }
+    if (plug) {
+      // A wire from its plug: it follows the pointer until it is let go on a piece
+      this.held = { wire: plug.id, key: plug.key };
+      this.pointerId = ev.pointerId;
+      this.wireTarget = this._wireAim(ev);
+      this.render();
+      this.draw();
+      return true;
+    }
     if (h) {
       this.held = { turn: h.id, key: h.key, a: clampTurn(this.hello, h.key, h.a), x0: h.x, h0: h.h, a0: h.a };
       this.pointerId = ev.pointerId;
@@ -382,7 +443,7 @@ export class Machine {
 
   /** A click with a piece from the tray: it goes down there. */
   clickPlace(ev) {
-    if (!this.held || this.held.id != null || this.held.turn != null) return false;
+    if (!this.held || this.held.id != null || this.held.turn != null || this.held.wire != null) return false;
     this._aim(ev);
     if (this.spot?.ok) {
       this.ctx.send({ cmd: "machine_place", key: this.held.key, x: this.spot.x, h: this.spot.h, a: this.held.a });
@@ -402,7 +463,7 @@ export class Machine {
   onMove(ev) {
     this.lastEv = ev;
     if (!this.held) {
-      const h = this.active && this.shown ? this.handleUnder(ev) || this.pieceUnder(ev) : null;
+      const h = this.active && this.shown ? this.handleUnder(ev) || this.plugUnder(ev) || this.pieceUnder(ev) : null;
       const id = h ? h.id : -1;
       if (id !== this.hoverId) {
         this.hoverId = id;
@@ -411,7 +472,15 @@ export class Machine {
       }
       return false;
     }
-    if ((this.held.id != null || this.held.turn != null) && ev.pointerId !== this.pointerId) return false;
+    if ((this.held.id != null || this.held.turn != null || this.held.wire != null) && ev.pointerId !== this.pointerId) return false;
+    if (this.held.wire != null) {
+      const t = this._wireAim(ev);
+      const changed = JSON.stringify(t) !== JSON.stringify(this.wireTarget);
+      this.wireTarget = t;
+      if (changed) this.render();
+      this.draw();
+      return true;
+    }
     this._aim(ev);
     this.tray.classList.toggle("drop", this.held.id != null && this._overTray(ev));
     this.draw();
@@ -419,9 +488,17 @@ export class Machine {
   }
 
   onUp(ev) {
-    if (!this.held || (this.held.id == null && this.held.turn == null) || ev.pointerId !== this.pointerId) return false;
+    if (!this.held || (this.held.id == null && this.held.turn == null && this.held.wire == null) || ev.pointerId !== this.pointerId) return false;
     const h = this.held;
-    if (h.turn != null) {
+    if (h.wire != null) {
+      const t = this._wireAim(ev);
+      if (t?.ok) {
+        this.ctx.send({ cmd: "machine_link", id: h.wire, to: t.id });
+        this.ctx.sound?.("place");
+      }
+      this.wireTarget = null;
+      this.wireEnd = null;
+    } else if (h.turn != null) {
       if (Math.abs(h.a - h.a0) > 0.2) {
         this.ctx.send({ cmd: "machine_move", id: h.turn, x: h.x0, h: h.h0, a: h.a });
         this.pending.set(h.turn, { x: h.x0, h: h.h0, a: h.a, t: performance.now() });
@@ -491,6 +568,9 @@ export class Machine {
     const mk = {};
     for (const [k, o] of Object.entries(s?.own || {})) mk[k] = Number(o?.mk) || 0;
     v.showArrows = this.active && this.shown;
+    // The wires, and a wire in the hand (contraption-1)
+    const hw = this.held?.wire != null && this.wireEnd ? { from: this.held.wire, end: this.wireEnd, target: this.wireTarget } : null;
+    v.setWires(s ? wiresOf(this.hello, s.pieces, mk) : [], hw);
     const hidden = this.held?.id != null ? this.held.id : -1;
     v.setPieces(s ? s.pieces : [], mk, rx, ry, hidden);
     v.setSpent(this.phase === "room" ? [] : s?.spent || []);
@@ -502,8 +582,18 @@ export class Machine {
   }
 
   cursor(ev) {
+    if (this.held?.wire != null) return this.wireTarget ? (this.wireTarget.ok ? "copy" : "not-allowed") : "grabbing";
     if (this.held) return this.held.turn != null || this.held.id != null ? "grabbing" : this.spot?.ok === false ? "not-allowed" : "copy";
-    if (this.handleUnder(ev)) return "alias";
+    const hu = this.handleUnder(ev);
+    const pu = this.plugUnder(ev);
+    if (hu && pu) {
+      const p = this._rigPoint(ev);
+      const hp = turnHandle(this.hello, hu);
+      const wp = wirePoint(this.hello, pu, this._mk()[pu.key] || 0);
+      return Math.hypot(hp[0] - p[0], hp[1] - p[1]) < Math.hypot(wp[0] - p[0], wp[1] - p[1]) ? "alias" : "crosshair";
+    }
+    if (hu) return "alias";
+    if (pu) return "crosshair";
     return this.pieceUnder(ev) ? "grab" : "";
   }
 
