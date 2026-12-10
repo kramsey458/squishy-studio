@@ -524,6 +524,18 @@ not verified under a quiet PC. Other sessions loaded the CPU (50 to 97 %) for ho
 orchestrator ordered the 5 runs under that load: a pass under load is a pass, and a fail under load
 is not decided. The orchestrator runs the timing again at the ship.
 
+| run | CPU before, after | stage 1 flight: held frames, worker ticks/s, real time | launch gate (`flight_launch_rt`, 0.75): st1, Viaduct, Field, s5 | result |
+|---|---|---|---|---|
+| 1 | 71 %, 81 % | 0.0 %, 60.0, 1.0 | 1.0, 0.949, 0.996, 0.945 | stall passes; 41 frames over 33 ms (page hitches under load) |
+| 2 | 70 %, 47 % | 0.0 %, 60.0, 1.0 | 1.0, 0.997, 0.962, 0.443 | not valid: Chrome drew 1 frame a second (the window was throttled) |
+| 3 | 62 %, 47 % | 15.7 %, 47.2, 0.787 | 0.635, 0.825, 0.85, 0.678 | not decided: the worker ran slower than real time |
+| 4 | 100 %, 48 % | 15.2 %, 46.3, 0.772 | 0.772, 0.996, 0.995, 0.96 | not decided: the worker ran slower than real time |
+| 5 | 99 %, 100 % | 13.9 %, 49.3, 0.822 | 0.822, 0.862, 0.828, 0.783 | not decided: the worker ran slower than real time |
+
+In the run where the worker kept real time (run 1), the stage 1 flight held no frames (the third
+milestone on a quiet PC: 10.2 to 11.7 %). In runs 3 to 5 the load took the worker under 60 ticks
+a second, and the held frames come from late ticks.
+
 The red zone of each stage with its own kit and aim (the gauge's `hurt`):
 
 | stage | launcher, aim | Body 1 | Body 2, third milestone | Body 2, no ring-out split |
