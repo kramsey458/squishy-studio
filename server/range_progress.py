@@ -999,7 +999,8 @@ class RangeProgress:
             "runs": self.runs,
             "goals": self.goals.payload(),
             "last_fail": self.last_fail,
-            "next": self.next_buys(money),
+            # (after a run on his track the card offers the next step of his machine: server/machine.py)
+            "next": self.machine.next_buys(money, self.pay_per_run()) if self.last_level == "field" else self.next_buys(money),
             "launcher_pick_from": LAUNCHER_PICK_FROM,
             "material_from": MATERIAL_FROM,
             "fill": self.fill,

@@ -1441,6 +1441,9 @@ class RangeWorld:
                 if self.machine_run.changed:
                     self.machine_run.changed = False
                     self.scene_dirty = True
+                mr = self.machine_run
+                live = mr.act is not None or bool(mr.carry) or mr.time_s - mr.hit_t < 0.3
+                self.hurt_log.machine_key = mr.hit_piece if live else ""
             if spread_tgt > 0.0:
                 spread_tgt *= self.far.spread_share(self._vcom)  # the wind pins his arms at speed
         else:

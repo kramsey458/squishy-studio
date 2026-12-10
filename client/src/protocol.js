@@ -91,6 +91,7 @@ export const EXT_ID = Object.freeze({
   RANGE_SLABS: 0x0102,
   RANGE_FAR: 0x0103,
   RANGE_ACTS: 0x0104,
+  RANGE_MACHINE: 0x0110, // his machine on his track: the piece that acts on him now (server/machine.py)
 });
 
 /** The Far Field's ground bands by their wire id (server/range_far.py BAND_IDS). */
@@ -613,6 +614,7 @@ function decodeSnapshot(view, flags, opts) {
   let slabs = null;
   let far = null;
   let acts = null;
+  let machine = null;
   for (let i = 0; i < extensions.length; i++) {
     if (extensions[i].id === EXT_ID.DETACHED_LIMBS) {
       detached_limbs = decodeDetachedLimbsExt(extensions[i].payload);
@@ -622,6 +624,8 @@ function decodeSnapshot(view, flags, opts) {
       far = decodeRangeFarExt(extensions[i].payload);
     } else if (extensions[i].id === EXT_ID.RANGE_ACTS) {
       acts = decodeRangeActsExt(extensions[i].payload);
+    } else if (extensions[i].id === EXT_ID.RANGE_MACHINE) {
+      machine = decodeRangeMachineExt(extensions[i].payload);
     }
   }
   return {
@@ -649,7 +653,24 @@ function decodeSnapshot(view, flags, opts) {
     slabs,
     far,
     acts,
+    machine,
   };
+}
+
+/** The kinds of his machine's pieces by their wire index (server/machine.py ACT_KINDS). */
+export const MACHINE_KINDS = Object.freeze(["", "kicker", "spring", "ramp", "fan", "tramp", "balloons", "rocket", "cannon", "rollers", "stretcher", "whirler"]);
+
+/**
+ * Decode an EXT_ID.RANGE_MACHINE (0x0110) extension payload: the piece of his machine that acts on
+ * him now (server/machine.py MachineRun.pack, "<HBBff"). id 0: none.
+ * @param {Uint8Array} payload
+ * @returns {null | {id: number, kind: string, stage: number, value: number, t: number}}
+ */
+export function decodeRangeMachineExt(payload) {
+  if (!payload || payload.byteLength < 12) return null;
+  const v = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+  const k = v.getUint8(2);
+  return { id: v.getUint16(0, true), kind: MACHINE_KINDS[k] || "", stage: v.getUint8(3), value: v.getFloat32(4, true), t: v.getFloat32(8, true) };
 }
 
 /**

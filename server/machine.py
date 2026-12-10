@@ -580,6 +580,28 @@ class Machine:
             )
         return rows
 
+    def next_buys(self, money: float, pay_per_run: float, n: int = 2) -> list[dict[str, Any]]:
+        """The card's offers after a run on his track: the cheapest next steps of his machine.
+        More track comes first when a piece he owns has no room left (his track is full)."""
+        out = []
+        for row in self.shelf_rows():
+            price = row["price"]
+            if price is None:
+                continue
+            nxt = row["tiers"][int(row["level"]) + 1]
+            out.append(
+                {
+                    "key": row["key"], "name": row["name"], "tier": nxt["name"], "kind": "machine",
+                    "level": int(row["level"]) + 1, "now": row["tier"], "next": nxt["name"],
+                    "now_v": float(row["value"]), "next_v": float(nxt["value"]), "parts": [],
+                    "price": float(price),
+                    "runs": 0 if money >= price else int(math.ceil((price - money) / max(0.01, pay_per_run))),
+                    "text": nxt["line"] or row["text"],
+                }
+            )
+        out.sort(key=lambda r: r["price"])
+        return out[:n]
+
     def scene_json(self) -> dict[str, Any]:
         """SCENE.range.machine: the machine on the track, and what he owns."""
         return {

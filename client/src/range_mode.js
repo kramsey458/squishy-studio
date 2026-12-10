@@ -51,6 +51,8 @@ import { cardMedalsModel, createGoals, crewArt, GOALS_UI, goalsModel, medalArt, 
 import { RANGE_CSS, dressRangeUi } from "./range_look/ui.js";
 import { ToyBox } from "./toybox.js";
 import { ToyboxView } from "./toybox_view.js";
+import { Machine } from "./machine.js";
+import { MachineView } from "./machine_view.js";
 import { BodyToysView } from "./body_toys_view.js";
 import {
   BoopTrack,
@@ -195,6 +197,34 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       shop.open(key);
     },
   });
+  // His machine on his track (client/src/machine.js, server/machine.py): the Build step on the track
+  const machineView = new MachineView(view);
+  const machine = new Machine({
+    send: (c) => send(c),
+    world: (ev) => pointerWorld(ev),
+    rigX: () => s.rigX,
+    rigY: () => rigY(),
+    view: machineView,
+    canvas,
+    sound: (kind) => sound.toy(kind),
+    best: () => s.fieldBestM,
+    pan: (dxPx) => plan.drag(dxPx, 0, canvas.clientWidth || window.innerWidth),
+    lookAt: (x) => {
+      plan.gx = x;
+      plan.clampGoal();
+    },
+    viewSpan: () => {
+      const f = plan.frame;
+      return f ? [f.cx - 0.5 * f.w, f.cx + 0.5 * f.w] : null;
+    },
+    openShop: (key) => {
+      drawer.hidden = true;
+      shop.open(key);
+    },
+  });
+  /** The Build step of now: his machine on his track, else the toy box of a stage. */
+  const builder = () => (machine.active ? machine : toys);
+  const TRACK_VIEW = Object.freeze({ w: 26, floorQ: 0.27, leftQ: 0.2 }); // his track's start view (trackFrames)
   // The balloons and the rocket on Boop (client/src/body_toys_view.js), from the view's part centres
   const bodyToys = new BodyToysView(view.group, 1);
   const runEndListeners = new Set();
@@ -305,7 +335,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   backBtn.style.pointerEvents = "auto";
   const stagesBtn = btn("Stages", "rg-btn", "btn-range-stages");
   stagesBtn.style.pointerEvents = "auto";
-  const fieldBtn = btn("Far Field", "rg-btn", "btn-range-field");
+  const fieldBtn = btn("Your Track", "rg-btn", "btn-range-field");
+  fieldBtn.title = "Your machine on your own track";
   fieldBtn.style.pointerEvents = "auto";
   fieldBtn.hidden = true;
   const stageBox = el("div", "rg-stage");
@@ -558,12 +589,34 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (isLongRow(row)) {
         const ref = s.hello?.levels?.[0];
         longFrames(s.frames, ref ? stageFrames(ref, s.rigX, rigY(), vm, aspect(), s.topFrac || 0) : null);
+        if (row.key === "field") trackFrames(s.frames);
       } else {
         // A short stage: the course fills the page in the flight, Boop as large as it allows (range_logic shortFrames)
         shortFrames(s.frames);
       }
     }
     return s.frames;
+  }
+  /**
+   * His track (server/machine.py): the start view is TRACK_VIEW.w m wide, and the ground stands
+   * TRACK_VIEW.floorQ of the height over the page's bottom (over the machine's tray). He sees the
+   * first part of his track and his machine there; he aims at the same view.
+   */
+  function trackFrames(f) {
+    const L = f.launcher;
+    const [ax, ay] = f.anchor || [L.cx, L.cy];
+    const k = Math.max(1, TRACK_VIEW.w / L.w);
+    const h = L.h * k;
+    const cyK = f.box.y0 - TRACK_VIEW.floorQ * h + 0.5 * h;
+    const cy = ay + (cyK - ay) / k;
+    L.floorCy += cy - L.cy;
+    L.cy = cy;
+    // The launcher TRACK_VIEW.leftQ of the width from the left: the track in front of him fills the page
+    const cxK = ax + (0.5 - TRACK_VIEW.leftQ) * TRACK_VIEW.w;
+    L.cx = Math.max(L.cx, ax + (cxK - ax) / k);
+    f.start = k;
+    f.fit = Math.max(f.fit, k);
+    f.goalHidden = false;
   }
   /** The play view at the player's zoom (range_logic homeFrame and PlanView.widthFor). */
   function homeNow(f) {
@@ -881,6 +934,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.hello = hello.range;
     view.configure(hello);
     toys.setHello(hello.range.toybox);
+    machine.setHello(hello.range.machine);
     s.far = makeFarLayout(hello.range.far);
     flightUi.setFar(s.far);
     s.framesKey = "";
@@ -946,6 +1000,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.damage = r.damage && typeof r.damage === "object" ? r.damage : {};
     s.runHurt = Boolean(r.run?.hurt);
     s.bestGoal = r.best_goal || {};
+    if (s.resumeStage && !s.on && !s.course && s.coursesOpen.includes("field") && Number(s.wallet?.levels?.[0]?.cleared || 0) > 0) {
+      // After a reload, a player who has his track opens the Range on it (server/machine.py)
+      s.resumeStage = false;
+      send({ cmd: "range_level", course: "field" });
+    }
     if (s.resumeStage) {
       // After a reload, the Range opens at the newest open stage, not at stage 1 (once, before the
       // player enters; the restore's scene brings the open stages)
@@ -1066,6 +1125,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       view.setLauncherTiers(launcherLevels());
     }
     toys.sync(s.on ? r.toybox : null, s.on ? s.phase : "off");
+    machine.sync(s.on && s.course === "field" ? r.machine || null : null, s.on ? s.phase : "off");
     // Before the pull, the toys in the pack already show on him (the run straps them at the launch)
     const worn = s.on ? { ...(r.toybox?.body || {}) } : null;
     if (worn && s.phase === "room") {
@@ -1420,7 +1480,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     againBtn.append("Again", el("kbd", "", keys.again));
     againBtn.className = `rg-btn${m.primary === "again" ? " primary" : ""}`;
     const long = longOffer(m) || (m.next ? null : poseOffer());
-    card.dataset.long = long ? "1" : "";
+    card.dataset.long = long && long.key !== "field" ? "1" : ""; // (his track: the button names it)
     nextBtn.hidden = !m.next && !long;
     nextBtn.textContent = "";
     nextBtn.append(long ? long.name : "Next stage", el("kbd", "", keys.next));
@@ -1533,8 +1593,21 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     showCard(false);
     send({ cmd: "range_again" });
   }
+  /**
+   * His track (server/machine.py, 2026-12-10): the first stage teaches the pull, and its clear sends
+   * him to his own track. The card of a run on a stage that is cleared offers the track too.
+   */
+  function trackOffer(m) {
+    if (s.course || !s.coursesOpen.includes("field")) return null;
+    const row = (Array.isArray(s.hello?.courses) ? s.hello.courses : []).find((c) => c.key === "field");
+    if (!row) return null;
+    const cleared = Number(s.wallet?.levels?.[s.level]?.cleared || 0) > 0;
+    return m.tone === "clear" || (cleared && s.level === 0) ? row : null;
+  }
   /** After the last stage is cleared the card offers the first long stage (playtest of 2026-12-08). */
   function longOffer(m) {
+    const t = trackOffer(m);
+    if (t) return t;
     const c = (Array.isArray(s.hello?.courses) ? s.hello.courses : [])[0];
     const open = c && s.coursesOpen.includes(c.key);
     return open && !s.course && !m.next && m.tone === "clear" && s.level + 1 >= levelCount() ? c : null;
@@ -1661,7 +1734,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       });
       drawer.appendChild(b);
     }
-    const courses = (Array.isArray(s.hello?.courses) ? s.hello.courses : []).filter((c) => s.coursesOpen.includes(c.key));
+    // (his track has its own gold control in the bar: the list has the stages and the long courses)
+    const courses = (Array.isArray(s.hello?.courses) ? s.hello.courses : []).filter((c) => c.key !== "field" && s.coursesOpen.includes(c.key));
     if (courses.length) {
       drawer.appendChild(el("div", "rg-drawer-sep"));
       for (const c of courses) {
@@ -2147,8 +2221,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   /** The cursor says what a press does: grab Boop (aim), or move the view (pan). */
   function hoverCursor(ev) {
     if ((s.phase !== "room" && s.phase !== "tally") || s.intro) return setCursor("");
-    const toyCur = s.phase === "room" ? toys.cursor(ev) : "";
-    if (toyCur && (toys.held || !pressOnLauncher(ev))) return setCursor(toyCur);
+    const toyCur = s.phase === "room" ? builder().cursor(ev) : "";
+    if (toyCur && (builder().held || !pressOnLauncher(ev))) return setCursor(toyCur);
     setCursor(s.phase === "room" && pressOnLauncher(ev) ? "grab" : "all-scroll");
   }
 
@@ -2169,7 +2243,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (!drawer.hidden) drawer.hidden = true;
       lookUi.closePanels();
       if (ev.button === 2) {
-        if (!s.aim && s.phase === "room" && toys.onDown(ev)) {
+        if (!s.aim && s.phase === "room" && builder().onDown(ev)) {
           hoverCursor(ev);
           return;
         }
@@ -2179,7 +2253,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (ev.button !== 0) return;
       // The toy box first: a held toy goes down where the player clicks, a placed toy is grabbed.
       // A press on Boop or the launcher still aims when no toy is held
-      if (s.phase === "room" && !s.intro && !s.aim && !s.pan && !toys.held && !pressOnLauncher(ev) && toys.onDown(ev)) {
+      if (s.phase === "room" && !s.intro && !s.aim && !s.pan && !builder().held && !pressOnLauncher(ev) && builder().onDown(ev)) {
         capture(ev.pointerId);
         hoverCursor(ev);
         return;
@@ -2187,7 +2261,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       // The stage intro: a press skips it. On Boop or the launcher it aims at once (the drag is
       // relative: the cut to the launcher view under the pointer does not move the aim), and the
       // view comes back to him; in open space it pans
-      const aims = s.phase === "room" && !toys.held && pressOnLauncher(ev);
+      const aims = s.phase === "room" && !builder().held && pressOnLauncher(ev);
       if (s.intro) skipIntro();
       if (s.phase === "room" && !s.aim && !s.pan && aims) {
         plan.goHome();
@@ -2218,7 +2292,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
           return;
         }
         aimUpdate(ev);
-      } else if (toys.held && toys.onMove(ev)) {
+      } else if (builder().held && builder().onMove(ev)) {
         ev.stopPropagation();
         hoverCursor(ev);
       } else if (s.pan && ev.pointerId === s.pan.id) {
@@ -2235,7 +2309,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         p.y = ev.clientY;
       } else if (onCanvas(ev)) {
         ev.stopPropagation();
-        if (toys.held) toys.onMove(ev);
+        builder().onMove(ev);
         hoverCursor(ev);
       }
     },
@@ -2243,7 +2317,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   );
   const up = (ev) => {
     if (!s.on) return;
-    if (toys.held && toys.onUp(ev)) {
+    if (builder().held && builder().onUp(ev)) {
       ev.stopPropagation();
       try {
         canvas.releasePointerCapture?.(ev.pointerId);
@@ -2271,7 +2345,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         // not captured
       }
       // A click with a toy from the tray: the toy goes down there (a drag panned the view)
-      if (!s.pan.moved && ev.type === "pointerup" && s.phase === "room" && toys.held) toys.clickPlace(ev);
+      if (!s.pan.moved && ev.type === "pointerup" && s.phase === "room" && builder().held) builder().clickPlace(ev);
       s.pan = null;
       hoverCursor(ev);
       return;
@@ -2382,7 +2456,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       }
       if (code === "Escape") {
         if (replay.active) stopReplay(true);
-        else if (toys.held) toys.cancel();
+        else if (builder().held) builder().cancel();
         else if (s.aim) cancelAim();
         else drawer.hidden = true;
         lookUi.closePanels();
@@ -2579,6 +2653,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     view.setFrame(cam.cx, cam.w, cam.h, FOV);
     toys.setShown(s.phase === "room" && !s.intro && !s.overview && !s.aim && !shop.isOpen);
     toyView.update(dt);
+    machine.setShown(s.phase === "room" && !s.intro && !s.overview && !s.aim && !shop.isOpen);
+    machine.update(dt);
+    machineView.setAct(s.on && s.course === "field" ? state.currSnap?.machine || null : null);
+    machineView.group.visible = s.on && s.course === "field";
+    machineView.update(dt, s.phase === "flight");
     bodyToys.update(dt, s.on && pos ? (i) => view.partCentre(i) : null);
     view.update(dt, pos, s.com, true, cam.cx, {
       vel: s.vel,
@@ -2810,6 +2889,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const now = performance.now();
       return {
         toybox: toys.state(),
+        machine: machine.state(),
         bodyToys: bodyToys.stats(),
         rigX: s.rigX,
         rigY: rigY(),
@@ -2985,6 +3065,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         dragPx: fullDragPx(),
         zoom: zoomNow(),
       };
+    },
+    /** Test hook: the page point (CSS px) of a place on the track, ``d`` m out and ``h`` m up. */
+    trackScreen(d, h = 0) {
+      return screenOf(s.rigX + Number(d), rigY() + Number(h));
     },
     startSampling() {
       s.samples = [];
