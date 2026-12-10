@@ -24,6 +24,7 @@ const CAP = 900;
 const FL_AWAKE = 1;
 const FL_DEBRIS = 2;
 const FL_HIT = 8;
+const FL_BACK = 16; // a fixed part behind the lane (a crane's post): Boop passes it
 const EV_BREAK = 1;
 const EV_BURST = 2;
 const EV_SNAP = 3;
@@ -258,7 +259,10 @@ export class WreckView {
     // Fall arcs: dotted quarter circles
     this.arcs = new THREE.Group();
     this.group.add(this.arcs);
-    this._arcMat = new THREE.PointsMaterial({ color: 0xfff4da, size: 0.07, transparent: true, opacity: 0.55, depthWrite: false, map: glow || null });
+    // The arcs' dots: small flat discs that face the side view (Points were too faint to read)
+    this._arcDot = new THREE.CircleGeometry(0.055, 12);
+    this._arcMat = new THREE.MeshBasicMaterial({ color: 0xfff6e0, transparent: true, opacity: 0.85, depthWrite: false });
+    this._arcBarMat = new THREE.MeshBasicMaterial({ color: 0xfff6e0, transparent: true, opacity: 0.8, depthWrite: false });
     this._arcKey = "";
     // Puffs: one Points pool
     const pp = new Float32Array(PUFF_MAX * 3);
@@ -297,7 +301,8 @@ export class WreckView {
     this._arcKey = key;
     for (const c of [...this.arcs.children]) {
       this.arcs.remove(c);
-      c.geometry?.dispose?.();
+      if (c.geometry !== this._arcDot) c.geometry?.dispose?.();
+      c.dispose?.();
     }
     if (!this.scene) return;
     const fy = Number(this.scene.floor_y) || 0;
@@ -306,21 +311,23 @@ export class WreckView {
       const h = Number(s.y1) - fy;
       const w = Number(s.x1) - Number(s.x0);
       if (h < 1.2 || h < 1.3 * w) continue;
-      // The top's path if it topples forward about its front foot: a quarter circle of radius h
-      const pts = [];
-      const steps = Math.max(10, Math.round(h * 7));
+      // The top's path if it topples forward about its front foot: a quarter circle of radius h,
+      // one dot each 0.22 m of its length
+      const steps = Math.max(8, Math.round((h * Math.PI) / 2 / 0.22));
+      const dots = new THREE.InstancedMesh(this._arcDot, this._arcMat, steps);
+      const m4 = new THREE.Matrix4();
       for (let k = 1; k <= steps; k++) {
         const t = (k / steps) * (Math.PI / 2);
-        pts.push(Number(s.x1) + h * Math.sin(t), fy + h * Math.cos(t) + 0.03, DEPTH * 0.5 + 0.05);
+        m4.makeTranslation(Number(s.x1) + h * Math.sin(t), fy + h * Math.cos(t) + 0.04, DEPTH * 0.5 + 0.06);
+        dots.setMatrixAt(k - 1, m4);
       }
-      const g = new THREE.BufferGeometry();
-      g.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
-      const p = new THREE.Points(g, this._arcMat);
-      p.frustumCulled = false;
-      this.arcs.add(p);
-      // The landing mark: a short flat bar on the ground where the top lands
-      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.012, DEPTH), new THREE.MeshBasicMaterial({ color: 0xfff4da, transparent: true, opacity: 0.45, depthWrite: false }));
-      bar.position.set(Number(s.x1) + h, fy + 0.008, 0);
+      dots.frustumCulled = false;
+      dots.renderOrder = 5;
+      this.arcs.add(dots);
+      // The landing mark: a short bar on the ground where the top lands
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.05, DEPTH + 0.1), this._arcBarMat);
+      bar.position.set(Number(s.x1) + h, fy + 0.025, 0);
+      bar.renderOrder = 5;
       this.arcs.add(bar);
     }
   }
@@ -384,8 +391,9 @@ export class WreckView {
         a = lerpAngle(b0.a, b1.a, alpha);
       }
       const debris = (b1.fl & FL_DEBRIS) !== 0;
-      const dz = debris ? DEPTH * (0.35 + 0.3 * (((id * 2654435761) >>> 0) / 4294967296)) : mat === "glass" ? 0.08 : DEPTH;
-      const zOff = debris ? ((((id * 40503) >>> 0) % 100) / 100 - 0.5) * DEPTH * 0.5 : 0;
+      const back = (b1.fl & FL_BACK) !== 0;
+      const dz = back ? 0.2 : debris ? DEPTH * (0.35 + 0.3 * (((id * 2654435761) >>> 0) / 4294967296)) : mat === "glass" ? 0.08 : DEPTH;
+      const zOff = back ? -0.5 * DEPTH - 0.25 : debris ? ((((id * 40503) >>> 0) % 100) / 100 - 0.5) * DEPTH * 0.5 : 0;
       this._q.setFromEuler(this._e.set(0, 0, a));
       this._v.set(x, y, zOff);
       this._s.set(2 * b1.hx, 2 * b1.hy, dz);

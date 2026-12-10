@@ -16,6 +16,10 @@ The six courses differ in kind, and each has more than one good way to wreck it:
 
 The ramp: each course has more and tougher blocks (``tough``), a higher clear share and more
 stone, which hurts a bare Boop. Numbers are design values (dv).
+
+The pay follows the other courses' rule (server/range_flight.py): a course has a ``rate``, its
+first clear pays 5 times it, a later clear half of it. A run that wrecks the whole yard pays
+``wreck_full`` (3 times the rate) before the chains and the combo: the pay of a run is its share.
 """
 from __future__ import annotations
 
@@ -65,8 +69,8 @@ WRECK_COURSES["w1"] = _row(
         {"kind": "crates", "x": 19.0, "size": 1.0},
     ],
     _end(25.6, 7.0),
-    {"rate": 10.0, "first": 60.0, "repeat": 8.0, "wreck_k": 1.2, "hurt_share": 0.5},
-    0.35, 20.0,
+    {"rate": 10.0, "first": 50.0, "repeat": 5.0, "wreck_full": 30.0, "hurt_share": 0.5},
+    0.15, 20.0,
 )
 
 # 2. Glass Street. Stone pillars stand between glass houses. A pillar does not break: hit it and
@@ -86,8 +90,8 @@ WRECK_COURSES["w2"] = _row(
         {"kind": "wall", "x": 24.2, "size": 1.0, "mat": "glass", "cols": 2, "name": "Glass wall"},
     ],
     _end(31.6, 8.0),
-    {"rate": 16.0, "first": 110.0, "repeat": 12.0, "wreck_k": 1.4, "hurt_share": 0.5},
-    0.4, 22.0, opens_with="w1",
+    {"rate": 16.0, "first": 80.0, "repeat": 8.0, "wreck_full": 48.0, "hurt_share": 0.5},
+    0.3, 22.0, opens_with="w1",
 )
 
 # 3. Hanging Yard. Two steel frames hold crates, glass and barrels on ropes over a crate stack
@@ -106,7 +110,7 @@ WRECK_COURSES["w3"] = _row(
         {"kind": "tower", "x": 24.0, "size": 1.6, "top": "barrel"},
     ],
     _end(29.6, 8.0),
-    {"rate": 22.0, "first": 150.0, "repeat": 16.0, "wreck_k": 1.7, "hurt_share": 0.5},
+    {"rate": 22.0, "first": 110.0, "repeat": 11.0, "wreck_full": 66.0, "hurt_share": 0.5},
     0.35, 30.0, opens_with="w2",
 )
 
@@ -129,7 +133,7 @@ WRECK_COURSES["w4"] = _row(
         seg("plank", (5.0, 1.55), (12.0, 1.55), key="beam", mat="concrete", w=0.3),
         *_end(27.6, 7.0),
     ],
-    {"rate": 30.0, "first": 200.0, "repeat": 22.0, "wreck_k": 2.0, "hurt_share": 0.5},
+    {"rate": 28.0, "first": 140.0, "repeat": 14.0, "wreck_full": 84.0, "hurt_share": 0.5},
     0.4, 8.0, opens_with="w3", launcher="cannon",
 )
 
@@ -153,7 +157,7 @@ WRECK_COURSES["w5"] = _row(
         seg("pad", (24.0, 0.035), (28.2, 0.035), key="pad3", mat="rubber"),
         *_end(39.6, 7.0),
     ],
-    {"rate": 38.0, "first": 260.0, "repeat": 28.0, "wreck_k": 2.3, "hurt_share": 0.5},
+    {"rate": 34.0, "first": 170.0, "repeat": 17.0, "wreck_full": 102.0, "hurt_share": 0.5},
     0.35, 18.0, opens_with="w4", course_map=True,
 )
 
@@ -165,9 +169,9 @@ WRECK_COURSES["w6"] = _row(
     (44.0, 9.0),
     [
         {"kind": "fence", "x": 7.0, "size": 1.0, "gap": 0.6, "height": 1.7, "tough": 1.4},
-        {"kind": "tower", "x": 12.0, "size": 2.2, "tough": 1.5, "name": "Big tower"},
-        {"kind": "glass_house", "x": 13.6, "size": 1.0, "tough": 1.4},
-        {"kind": "barrels", "x": 16.0, "size": 1.0, "tough": 1.3},
+        {"kind": "glass_house", "x": 11.6, "size": 1.0, "tough": 1.2, "name": "Fence house"},
+        {"kind": "tower", "x": 14.2, "size": 2.2, "tough": 1.5, "name": "Big tower"},
+        {"kind": "barrels", "x": 15.8, "size": 1.0, "tough": 1.3},
         {"kind": "scaffold", "x": 17.8, "size": 1.0, "tough": 1.4},
         {"kind": "pillar", "x": 20.8, "size": 1.5, "top": "barrel"},
         {"kind": "glass_house", "x": 21.6, "size": 1.3, "tough": 1.4},
@@ -178,7 +182,7 @@ WRECK_COURSES["w6"] = _row(
         {"kind": "tower", "x": 36.0, "size": 2.0, "tough": 1.5, "top": "barrel"},
     ],
     _end(43.6, 9.0),
-    {"rate": 48.0, "first": 340.0, "repeat": 36.0, "wreck_k": 2.6, "hurt_share": 0.5},
+    {"rate": 40.0, "first": 200.0, "repeat": 20.0, "wreck_full": 120.0, "hurt_share": 0.5},
     0.3, 15.0, opens_with="w5", launcher="cannon", course_map=True,
 )
 

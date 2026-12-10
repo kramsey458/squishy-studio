@@ -2721,7 +2721,7 @@ class RangeWorld:
         }
         if self.wreck_on():
             # What he wrecked and the chains (server/wreck.py): the card's rows and the pay
-            wrep = self.wreck.report(float(row["pay"].get("wreck_k", 1.0)))
+            wrep = self.wreck.report(full=float(row["pay"].get("wreck_full", 3.0 * float(row["pay"]["rate"]))))
             wrep["clear_share"] = float(row["wreck"].get("clear", 0.5))
             self.last_run["wreck"] = wrep
             self._record["wreck"] = wrep

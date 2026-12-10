@@ -45,7 +45,12 @@ TAU_S = 1.0 / 30.0  # a load is an impulse over this time: the same measure as a
 FELL_M = 0.35  # a block that moved this far, or turned FELL_TURN, fell
 FELL_TURN = math.radians(35.0)
 LINK_MAX = 4
-COMBO_GAIN = 0.25  # each structure past the first that Boop hits himself adds this to the pay
+# A block that a chain broke pays CHAIN_GAIN more for each link (at most CHAIN_MAX links): a chain
+# pays more than its parts, and a long chain does not run away with the economy
+CHAIN_GAIN = 0.5
+CHAIN_MAX = 3
+COMBO_GAIN = 0.15  # each structure past the first that Boop hits himself adds this share of the wreck's pay
+COMBO_MAX = 0.45
 DEBRIS_MAX = 420  # more fragments than this: a break makes fewer
 ROPE_LOAD_N = 900.0  # a rope snaps over this load
 WAKE_V = 0.5  # m/s: Boop wakes a sleeping block over this closing speed
@@ -60,7 +65,7 @@ _REC = np.dtype([("id", "<u2"), ("mat", "u1"), ("fl", "u1"), ("x", "<f4"), ("y",
 _ROPE = np.dtype([("ax", "<f4"), ("ay", "<f4"), ("bx", "<f4"), ("by", "<f4")])
 _EV = np.dtype([("k", "u1"), ("mat", "u1"), ("link", "u1"), ("pad", "u1"), ("x", "<f4"), ("y", "<f4"), ("m", "<f4")])
 _HDR = np.dtype([("n", "<u2"), ("nr", "<u2"), ("ne", "<u2"), ("epoch", "<u2")])
-REC_FLAG_AWAKE, REC_FLAG_DEBRIS, REC_FLAG_FIXED, REC_FLAG_HIT = 1, 2, 4, 8
+REC_FLAG_AWAKE, REC_FLAG_DEBRIS, REC_FLAG_FIXED, REC_FLAG_HIT, REC_FLAG_BACK = 1, 2, 4, 8, 16
 
 MAT_NAMES = list(wp.MATERIALS)
 
@@ -184,6 +189,8 @@ class WreckWorld:
                 v = 0.0 if bl.get("fixed") else float(spec["value"])
                 i = self._add(si, mat, ox + bl["x"], oy + bl["y"], bl["hx"], bl["hy"], bl["ang"], fixed=bool(bl.get("fixed")),
                               value=v, tough=float(bl.get("tough", 1.0)))
+                if i >= 0 and bl.get("back"):
+                    self.fl[i] |= NOBOOP  # behind the lane: Boop passes it, the page draws it at the back
                 value += v
             for rp in built["ropes"]:
                 if self.nr >= R_MAX:
@@ -489,12 +496,15 @@ class WreckWorld:
     # The facts and the pay
     # ------------------------------------------------------------------
 
-    def report(self, k_dollars: float = 1.0) -> dict[str, Any]:
-        """What broke and what fell, the chains, and the pay of it (in dollars, before the clear)."""
+    def report(self, k_dollars: float = 1.0, full: float | None = None) -> dict[str, Any]:
+        """What broke and what fell, the chains, and the pay of it (in dollars, before the clear).
+        ``full``: the pay of a whole wreck (it sets ``k_dollars`` from the course's total value)."""
         n = self.n
         orig = np.nonzero((~self.debris[:n]) & (self.value[:n] > 0.0))[0]
         mats: dict[str, dict[str, Any]] = {}
         total_v = float(self.value[orig].sum()) if len(orig) else 0.0
+        if full is not None:
+            k_dollars = float(full) / max(1e-6, total_v)
         wrecked_v = 0.0
         base = 0.0
         chain_extra = 0.0
@@ -509,7 +519,7 @@ class WreckWorld:
             share = 1.0 if st == STATE_BROKE else wp.FELL_SHARE
             v = float(self.value[i]) * share
             lk = max(0, int(self.link[i]))
-            mult = 1.0 + lk
+            mult = 1.0 + CHAIN_GAIN * min(lk, CHAIN_MAX)
             wrecked_v += v
             base += v
             chain_extra += v * (mult - 1.0)
@@ -541,10 +551,10 @@ class WreckWorld:
             k = structs[k]["cause"]
         chain.reverse()
         n_hit = len(self.boop_structs)
-        combo = COMBO_GAIN * max(0, n_hit - 1)
+        combo = min(COMBO_MAX, COMBO_GAIN * max(0, n_hit - 1))
         dollars_base = k_dollars * base
         dollars_chain = k_dollars * chain_extra
-        dollars_combo = k_dollars * (base + chain_extra) * combo
+        dollars_combo = k_dollars * base * combo
         return {
             "total_value": round(total_v, 3),
             "wrecked_value": round(wrecked_v, 3),
@@ -610,6 +620,7 @@ class WreckWorld:
         f |= np.where(self.debris[idx], REC_FLAG_DEBRIS, 0).astype(np.uint8)
         f |= np.where((self.fl[idx] & STATIC) != 0, REC_FLAG_FIXED, 0).astype(np.uint8)
         f |= np.where(self.state[idx] != STATE_WHOLE, REC_FLAG_HIT, 0).astype(np.uint8)
+        f |= np.where((self.fl[idx] & NOBOOP) != 0, REC_FLAG_BACK, 0).astype(np.uint8)
         rec["fl"] = f
         rec["x"] = st[idx, X]
         rec["y"] = st[idx, Y]

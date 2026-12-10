@@ -62,12 +62,14 @@ class _Build:
         self.ropes: list[dict[str, Any]] = []
         self.frames: list[dict[str, Any]] = []  # fixed parts that are not blocks (drawn only)
 
-    def box(self, mat: str, cx: float, cy: float, w: float, h: float, ang: float = 0.0, fixed: bool = False, tough: float = 1.0) -> int:
+    def box(self, mat: str, cx: float, cy: float, w: float, h: float, ang: float = 0.0, fixed: bool = False, tough: float = 1.0,
+            back: bool = False) -> int:
         """A block with its centre at (cx, cy) from the piece's foot, w wide and h high. ``tough``:
-        this block is that many times as strong as the piece's other blocks (a deck under a load)."""
+        this block is that many times as strong as the piece's other blocks (a deck under a load).
+        ``back``: a fixed part that stands behind the lane (a crane's post): Boop passes it."""
         self.blocks.append({
             "mat": mat, "x": self.x0 + cx, "y": self.y0 + cy, "hx": 0.5 * w, "hy": 0.5 * h, "ang": float(ang),
-            "tough": self.tough * float(tough), "fixed": bool(fixed),
+            "tough": self.tough * float(tough), "fixed": bool(fixed), "back": bool(back),
         })
         return len(self.blocks) - 1
 
@@ -238,16 +240,16 @@ def _scaffold(b: _Build, size: float, p: dict[str, Any]) -> float:
 
 
 def _hanging(b: _Build, size: float, p: dict[str, Any]) -> float:
-    """A steel gantry with loads that hang on ropes. A hit swings a load into the next one, a hard
-    one breaks it, and a load that falls lands on what is under it."""
+    """A steel crane with loads that hang on ropes. A hit swings a load into the next one, a hard
+    one breaks it, and a load that falls lands on what is under it. The crane's one post stands at
+    its far (right) end, behind the lane: nothing stands in Boop's way."""
     n = max(2, int(round(4 * size)))
     gap = float(p.get("gap", 1.2))
     top = float(p.get("height", 4.6))
     rope = float(p.get("rope", 1.6))
     w = (n - 1) * gap + 1.0
-    b.box("steel", 0.1, 0.5 * top, 0.2, top, fixed=True)
-    b.box("steel", w - 0.1, 0.5 * top, 0.2, top, fixed=True)
-    b.box("steel", 0.5 * w, top + 0.1, w, 0.2, fixed=True)
+    b.box("steel", w + 0.2, 0.5 * top, 0.2, top, fixed=True, back=True)
+    b.box("steel", 0.5 * w + 0.15, top + 0.1, w + 0.3, 0.2, fixed=True)
     loads = list(p.get("loads", ["crate", "glass", "barrel"]))
     for k in range(n):
         what = loads[k % len(loads)]
@@ -323,7 +325,7 @@ KINDS: dict[str, dict[str, Any]] = {
     "fence": {"build": _fence, "name": "Picket fence", "about": "Tall pickets in a row. Each one knocks the next one down."},
     "pillar": {"build": _pillar, "name": "Stone pillar", "about": "Heavy stone. It does not break. It topples onto what is near."},
     "scaffold": {"build": _scaffold, "name": "Scaffold", "about": "Posts and floors with a load on each floor."},
-    "hanging": {"build": _hanging, "name": "Hanging loads", "about": "Loads on ropes under a steel frame. They swing and drop."},
+    "hanging": {"build": _hanging, "name": "Hanging loads", "about": "Loads on ropes under a steel crane. They swing and drop."},
     "shelf": {"build": _shelf, "name": "Loaded shelf", "about": "A plank on brick legs with glass on it. Hit a leg."},
     "wall": {"build": _wall, "name": "Block wall", "about": "A plain wall of one material."},
     "stilts": {"build": _stilts, "name": "Stone on stilts", "about": "Heavy stone on wood legs. Hit the legs low."},
