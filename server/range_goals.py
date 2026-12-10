@@ -44,9 +44,9 @@ GOALS: dict[str, dict[str, Any]] = {
     # The Far Field (2026-12-09, docs/RANGE.md "The Far Field"): the same measure, far past the
     # stages' ladder. A flight on a stage does not come near its first medal.
     "far": {
-        "name": "Far Field", "medal_name": "Far Field", "unit": "m", "measure": "distance_m",
-        "text": "His longest flight on the Far Field.",
-        "more": "{n} m more for the {medal} Far Field medal",
+        "name": "Your Track", "medal_name": "track", "unit": "m", "measure": "distance_m",
+        "text": "His longest flight on Your Track.",
+        "more": "{n} m more for the {medal} track medal",
         # The last two need the Band Crew (server/range_far.py): a flight with no crew ends at about
         # 8 km. Their pay is small: they come late, when the dream items are the goal.
         "tiers": ((1000.0, 20.0), (2500.0, 40.0), (10000.0, 50.0), (15000.0, 60.0)),
@@ -243,7 +243,8 @@ class GoalState:
             row = GOALS[key]
             have = int(self.medals.get(key, 0))
             tracks.append({
-                "key": key, "name": row["name"], "unit": row["unit"], "text": row["text"], "count": bool(row.get("count")),
+                "key": key, "name": row["name"], "medal_name": str(row.get("medal_name") or ""), "unit": row["unit"], "text": row["text"],
+                "count": bool(row.get("count")),
                 "streak": bool(row.get("streak")), "now": int(self.streak.get(key, 0)),
                 "best": round(float(self.best.get(key, 0.0)), 2), "medals": have,
                 "tiers": [

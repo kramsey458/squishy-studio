@@ -73,7 +73,7 @@ def _far(dist_m: float, tier: int) -> dict[str, Any]:
     return {
         "key": f"far{int(dist_m)}", "level": None, "course": "field", "tier": tier, "kit": dict(_FIELD_KIT),
         "launcher": "cannon", "goal": {"distance_m": float(dist_m)},
-        "name": f"Far Field {int(dist_m)} m", "goal_text": f"Fly {int(dist_m)} m. Stay whole.",
+        "name": f"Distance {int(dist_m)} m", "goal_text": f"Fly {int(dist_m)} m. Stay whole.",
     }
 
 

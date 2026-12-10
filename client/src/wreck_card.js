@@ -8,6 +8,9 @@
  * - the combo, when Boop hit more than one structure himself, and its extra pay.
  *
  * The card is the only place for these facts: nothing is written over the play space.
+ *
+ * On his track (the report has ``track``) there is no yard to clear: the head says what the smash
+ * paid, and the chips, the chain and the combo are the same.
  */
 
 const STYLE_ID = "wreck-card-style";
@@ -68,11 +71,14 @@ export function wreckCardModel(run) {
     });
   const chain = Array.isArray(w.chain) && w.chain.length >= 2 ? w.chain.map(String) : null;
   const hits = Number(w.boop_hits) || 0;
+  const track = Boolean(w.track);
   return {
+    track,
+    cents: lineCents(run, "wreck"),
     share,
     clear,
     cleared: share >= clear && clear > 0,
-    shareText: `Wrecked ${pct(share)}%`,
+    shareText: track ? (share > 0 ? "Smashed" : "Nothing smashed") : `Wrecked ${pct(share)}%`,
     clearText: `clear ${pct(clear)}%`,
     mats,
     chain: chain ? { text: chain.join(" → "), links: chain.length - 1, cents: lineCents(run, "chain") } : null,
@@ -84,7 +90,7 @@ export function wreckCardModel(run) {
 /** The card's top line for a wrecking course (null: the card keeps its own line). */
 export function wreckLine(run, tone) {
   const m = wreckCardModel(run);
-  if (!m) return null;
+  if (!m || m.track) return null; // (his track: the card keeps its distance line)
   if (tone === "ko" || tone === "pop") return null; // the hurt line stays: he paid for the wreck with it
   const chain = m.chain ? ` The ${m.chain.text.split(" → ")[0].toLowerCase()} took ${m.chain.links === 1 ? "the next one" : `${m.chain.links} more`} down.` : "";
   if (m.cleared) return `Cleared! Boop wrecked ${pct(m.share)}% of the yard.${chain}`;
@@ -118,22 +124,28 @@ export function createWreckCard() {
     el: root,
     render(run, dollars) {
       const m = wreckCardModel(run);
-      const k = m ? JSON.stringify([run?.id, m.share, m.mats.length, m.chain?.cents, m.combo?.cents]) : "";
+      const k = m ? JSON.stringify([run?.id, m.share, m.mats.length, m.chain?.cents, m.combo?.cents, m.cents]) : "";
       if (k === key) return;
       key = k;
       root.textContent = "";
       root.hidden = !m;
       if (!m) return;
       const head = el("div", "wk-head");
-      head.append(el("b", "", m.shareText), el("span", "", m.clearText));
-      const bar = el("div", "wk-bar");
-      bar.dataset.clear = m.cleared ? "1" : "";
-      const fill = el("i");
-      fill.style.width = `${pct(m.share)}%`;
-      const mark = el("b");
-      mark.style.left = `${pct(m.clear)}%`;
-      bar.append(fill, mark);
-      root.append(head, bar);
+      if (m.track) {
+        // His track: what the smash paid (the chain and the combo have their own rows)
+        head.append(el("b", "", m.shareText), el("span", "", m.cents > 0 ? `+${dollars(m.cents)}` : ""));
+        root.append(head);
+      } else {
+        head.append(el("b", "", m.shareText), el("span", "", m.clearText));
+        const bar = el("div", "wk-bar");
+        bar.dataset.clear = m.cleared ? "1" : "";
+        const fill = el("i");
+        fill.style.width = `${pct(m.share)}%`;
+        const mark = el("b");
+        mark.style.left = `${pct(m.clear)}%`;
+        bar.append(fill, mark);
+        root.append(head, bar);
+      }
       if (m.mats.length) {
         const mats = el("div", "wk-mats");
         for (const c of m.mats) {

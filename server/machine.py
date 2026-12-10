@@ -35,6 +35,8 @@ from typing import Any
 
 import numpy as np
 
+from . import wreck_pieces as wp
+
 # ---------------------------------------------------------------------------
 # The pieces (data)
 # ---------------------------------------------------------------------------
@@ -184,13 +186,55 @@ PIECES: dict[str, dict[str, Any]] = {
         "half_x": 2.0,
         "mk": ({"speed": 28.0, "gain": 1.15}, {"speed": 40.0, "gain": 1.3}, {"speed": 55.0, "gain": 1.45}),
     },
+    # The breakables (wreck-track-1): things that he smashes through. Each one is a structure of the
+    # block world (server/wreck.py, server/wreck_pieces.py): "wreck" is its kind there, and each Mk
+    # gives its size. What breaks pays (WRECK_K). A barrel's first burst throws him on ("kick", m/s).
+    # It stands whole again at each launch.
+    "w_glass": {
+        "name": "Glass wall",
+        "does": "Smash it: glass pays",
+        "where": "ground",
+        "turn": None,
+        "half_x": 0.4,
+        "mk": ({"size": 1.0}, {"size": 1.5}, {"size": 2.0}),
+        "wreck": {"kind": "wall", "mat": "glass", "cols": 2},
+    },
+    "w_crates": {
+        "name": "Crate stack",
+        "does": "Smash it: the crates fly",
+        "where": "ground",
+        "turn": None,
+        "half_x": 1.5,
+        "mk": ({"size": 1.0}, {"size": 1.34}, {"size": 1.67}),
+        "wreck": {"kind": "crates"},
+    },
+    "w_barrels": {
+        "name": "Blast barrels",
+        "does": "Burst them: the blast throws him on",
+        "where": "ground",
+        "turn": None,
+        "half_x": 1.0,
+        "mk": ({"size": 0.67, "kick": 12.0}, {"size": 1.0, "kick": 17.0}, {"size": 1.34, "kick": 24.0}),
+        "wreck": {"kind": "barrels", "rows": 2},
+    },
+    "w_tower": {
+        "name": "Brick tower",
+        "does": "Knock it down",
+        "where": "ground",
+        "turn": None,
+        "half_x": 0.5,
+        "mk": ({"size": 1.0}, {"size": 1.5}, {"size": 2.0}),
+        "wreck": {"kind": "tower", "cols": 2},
+    },
 }
 # The tray's and the Shop's order: what comes first in a game first
 PIECE_ORDER: tuple[str, ...] = (
-    "kicker", "spring", "ramp", "tramp", "fan", "deck", "balloons", "cannon", "rocket", "pump", "rollers", "press",
-    "wobbler", "stretcher", "tube", "whirler",
+    "kicker", "spring", "w_glass", "ramp", "w_crates", "tramp", "w_barrels", "fan", "w_tower", "deck", "balloons",
+    "cannon", "rocket", "pump", "rollers", "press", "wobbler", "stretcher", "tube", "whirler",
 )
 assert set(PIECE_ORDER) == set(PIECES)
+# The breakables: no act of their own (the block world breaks them)
+WRECK_KEYS = frozenset(k for k, p in PIECES.items() if "wreck" in p)
 # The strange pieces: they do what only a soft body allows (the tray marks them)
 STRANGE = frozenset({"rollers", "stretcher", "whirler", "pump", "press", "wobbler", "tube"})
 
@@ -224,6 +268,12 @@ STEPS: dict[str, tuple[tuple[int, int, float], ...]] = {
     "press": _ladder(0, 260, 500, 900, 1600, 2800),
     "wobbler": _ladder(0, 320, 600, 1100, 1900, 3300),
     "tube": _ladder(0, 480, 900, 1600, 2800, 4800),
+    # The breakables: one glass wall is in the box. Each pays a part of its price back in each run
+    # that smashes it, and it stands again for the next run.
+    "w_glass": _ladder(1, 15, 40, 90, 200, 420),
+    "w_crates": _ladder(0, 25, 60, 130, 280, 560),
+    "w_barrels": _ladder(0, 45, 110, 240, 480, 900),
+    "w_tower": _ladder(0, 35, 80, 170, 340, 700),
 }
 MK_NAMES = ("", "Big ", "Mega ")
 
@@ -277,6 +327,13 @@ PAY_POW = 0.88
 PAY_AIR_PER_S = 0.25  # each second in the air pays a little too
 PAY_AIR_MAX_S = 120.0
 HURT_SHARE = 0.5  # a run that ends with him hurt pays this share
+# The breakables pay by what breaks: $1 for each value unit of the blocks that broke (glass 1,
+# crate 1.5, barrel 3, brick 0.5: server/wreck_pieces.py MATERIALS). A block that only fell pays
+# FELL_SHARE of it. The chains and the combo add their extra as in the wreck yards (server/wreck.py).
+WRECK_K = 1.0
+WRECK_KICK_DEG = 35.0  # a barrel's burst throws him on, this far up from the track
+WRECK_FLOOR_BACK_M = 10.0  # the block world's floor reaches this far before the first breakable
+WRECK_FLOOR_ON_M = 60.0  # and this far past the last one (the debris flies on)
 
 
 def distance_pay(dist_m: float, air_s: float = 0.0) -> float:
@@ -439,6 +496,56 @@ def _step_line(key: str, i: int) -> str:
     if c > c0:
         return f"One more for your track ({c} in all)."
     return "Each one is stronger." if s == 1 else "Each one is much stronger."
+
+
+# ---------------------------------------------------------------------------
+# The breakables: their blocks in the block world (server/wreck.py)
+# ---------------------------------------------------------------------------
+
+_SHAPES: dict[tuple[str, int], dict[str, Any]] = {}
+
+
+def wreck_shape(key: str, level: int) -> dict[str, Any]:
+    """The blocks of a breakable at a strength, round its foot's centre: {"w", "h", "blocks":
+    [[mat, cx, cy, hx, hy], ...]}. The page draws its ghost from it."""
+    k = (key, max(0, min(2, int(level))))
+    if k not in _SHAPES:
+        spec = PIECES[key]
+        mk = mk_of(key, k[1])
+        built = wp.build_piece({**spec["wreck"], "x": 0.0, "y": 0.0, "size": float(mk["size"])})
+        w = float(built["x1"] - built["x0"])
+        _SHAPES[k] = {
+            "w": round(w, 4),
+            "h": round(float(built["y1"]), 4),
+            "blocks": [[b["mat"], round(b["x"] - 0.5 * w, 4), round(b["y"], 4), round(b["hx"], 4), round(b["hy"], 4)] for b in built["blocks"]],
+        }
+    return _SHAPES[k]
+
+
+def wreck_build(machine: Machine) -> dict[str, Any] | None:
+    """The block world of his track: its breakables as wreck_pieces rows, the floor under them and
+    a slab on each platform that holds one. Track coordinates (x from the rig's origin, y over the
+    floor). None: no breakable stands on his track."""
+    rows: list[dict[str, Any]] = []
+    x0, x1 = math.inf, -math.inf
+    for p in sorted(machine.pieces, key=lambda q: q.x):
+        if p.key not in WRECK_KEYS:
+            continue
+        lv = machine.strength(p.key)
+        mk = mk_of(p.key, lv)
+        w = float(wreck_shape(p.key, lv)["w"])
+        rows.append({
+            **PIECES[p.key]["wreck"], "x": p.x - 0.5 * w, "y": p.h, "size": float(mk["size"]),
+            "name": MK_NAMES[lv] + PIECES[p.key]["name"], "kick": float(mk.get("kick", 0.0)), "pid": p.pid,
+        })
+        x0, x1 = min(x0, p.x - 0.5 * w), max(x1, p.x + 0.5 * w)
+    if not rows:
+        return None
+    slabs = []
+    for d in machine.pieces:
+        if d.key == "deck" and any(q.key in WRECK_KEYS for q in machine.riders(d)):
+            slabs.append((d.x, d.h - 0.5 * DECK_THICK_M, DECK_HALF_M, 0.5 * DECK_THICK_M))
+    return {"pieces": rows, "floor": (x0 - WRECK_FLOOR_BACK_M, x1 + WRECK_FLOOR_ON_M), "slabs": slabs}
 
 
 # ---------------------------------------------------------------------------
@@ -829,6 +936,13 @@ def hello_json() -> dict[str, Any]:
                 "name": p["name"], "does": p["does"], "where": p["where"],
                 "turn": list(p["turn"]) if p["turn"] else None,
                 "half_x": float(p["half_x"]), "mk": [dict(m) for m in p["mk"]], "strange": k in STRANGE,
+                **({"wreck": {
+                    "kind": p["wreck"]["kind"],
+                    "mk": [wreck_shape(k, i) for i in range(len(p["mk"]))],
+                    "top": max(wreck_shape(k, i)["h"] for i in range(len(p["mk"]))),
+                    "kick": [float(m.get("kick", 0.0)) for m in p["mk"]],
+                    "kick_deg": WRECK_KICK_DEG,
+                }} if k in WRECK_KEYS else {}),
             }
             for k, p in PIECES.items()
         },
@@ -842,7 +956,8 @@ def hello_json() -> dict[str, Any]:
             "ground": GROUND_REACH_M, "air": AIR_REACH_M, "whirl_arm": WHIRL_ARM_M, "tramp_deck": TRAMP_DECK_M,
             "roller_gap": ROLLER_GAP_H, "tramp": TRAMP_REACH_M,
         },
-        "pay": {"k": PAY_K, "pow": PAY_POW, "air": PAY_AIR_PER_S},
+        "pay": {"k": PAY_K, "pow": PAY_POW, "air": PAY_AIR_PER_S, "wreck": WRECK_K,
+                "mats": {m: float(v["value"]) for m, v in wp.MATERIALS.items() if v["value"] > 0}, "fell": wp.FELL_SHARE},
         "ext_id": EXT_RANGE_MACHINE,
     }
 
@@ -1035,7 +1150,7 @@ class MachineRun:
         best: tuple[float, Placed] | None = None
         pd, ph = prev
         for p in self.pieces:
-            if p.pid in self.spent or p.key in ("fan", "deck"):
+            if p.pid in self.spent or p.key in ("fan", "deck") or p.key in WRECK_KEYS:
                 continue
             hx = float(PIECES[p.key]["half_x"])
             if p.x + hx + 4.0 < min(pd, d) or p.x - hx - 4.0 > max(pd, d):

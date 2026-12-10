@@ -9,7 +9,7 @@
 
 /** A small set of pieces for a page that has no HELLO yet (the server's copy is used once it comes). */
 export const MACHINE_FALLBACK = Object.freeze({
-  order: ["kicker", "spring", "ramp", "tramp", "fan", "deck", "balloons", "cannon", "rocket", "pump", "rollers", "press", "wobbler", "stretcher", "tube", "whirler"],
+  order: ["kicker", "spring", "w_glass", "ramp", "w_crates", "tramp", "w_barrels", "fan", "w_tower", "deck", "balloons", "cannon", "rocket", "pump", "rollers", "press", "wobbler", "stretcher", "tube", "whirler"],
   pieces: {},
   track: [[60, 12]],
   build_from: 2.5,
@@ -38,6 +38,18 @@ export function isAir(hello, key) {
 /** True for a platform: a deck on legs that ground pieces stand on. */
 export function isDeck(hello, key) {
   return specOf(hello, key)?.where === "deck";
+}
+
+/** The blocks of a breakable (HELLO.range.machine.pieces[key].wreck), or null for a piece that acts. */
+export function wreckOf(hello, key) {
+  return specOf(hello, key)?.wreck || null;
+}
+
+/** True for a piece with a push arrow (a platform has none; of the breakables only the barrels' blast has one). */
+export function hasArrow(hello, key) {
+  if (isDeck(hello, key)) return false;
+  const w = wreckOf(hello, key);
+  return !w || (Array.isArray(w.kick) && w.kick.some((k) => Number(k) > 0));
 }
 
 /** True for a piece that the player sets high (an air piece or a platform): x and h. */
@@ -183,7 +195,7 @@ export function pieceAt(hello, pieces, x, y) {
       d = 2.0 + Math.abs(x - p.x) / D.half; // a piece that stands on the deck wins over the deck
     } else {
       const base = Number(p.h) || 0;
-      const top = { fan: 1.2, rollers: 1.6, press: 2.8, pump: 1.5, wobbler: 1.0 }[p.key] ?? 1.3;
+      const top = Number(spec.wreck?.top) || ({ fan: 1.2, rollers: 1.6, press: 2.8, pump: 1.5, wobbler: 1.0 }[p.key] ?? 1.3);
       if (Math.abs(x - p.x) > hx + 0.25 || y < base - 0.4 || y > base + top) continue;
       d = Math.abs(x - p.x);
     }
@@ -211,6 +223,8 @@ export const HANDLE_R = Object.freeze({ kicker: 1.5, ramp: 2.0, rocket: 1.6, can
 /** The centre of a piece's picture (m from the launcher's foot): its turn and its arrow start there. */
 export function pieceCentre(hello, p) {
   if (setsHeight(hello, p.key)) return [p.x, p.h];
+  const w = wreckOf(hello, p.key);
+  if (w) return [p.x, (Number(p.h) || 0) + 0.5 * (Number(w.mk?.[0]?.h) || 1)];
   return [p.x, (Number(p.h) || 0) + ({ rollers: 0.55, ramp: 0.4, press: 0.7, pump: 0.9, wobbler: 0.6 }[p.key] ?? 0.25)];
 }
 
@@ -221,8 +235,14 @@ export function pieceCentre(hello, p) {
 export function pushArrow(hello, key, a, mk = 0) {
   const spec = specOf(hello, key);
   const t = turnOf(hello, key);
-  const deg = t ? clampTurn(hello, key, a) : key === "rollers" || key === "press" ? 0 : key === "balloons" ? 90 : key === "pump" ? 70 : 88;
+  const w = spec?.wreck || null;
+  const deg = w ? Number(w.kick_deg) || 35 : t ? clampTurn(hello, key, a) : key === "rollers" || key === "press" ? 0 : key === "balloons" ? 90 : key === "pump" ? 70 : 88;
   const r = (deg * Math.PI) / 180;
+  if (w) {
+    // A blast barrel's kick: its arrow grows with the kick of its strength
+    const k = Number(w.kick?.[Math.max(0, Math.min(2, Number(mk) || 0))]) || 0;
+    return { dx: Math.cos(r), dy: Math.sin(r), len: 1.2 + 0.07 * k };
+  }
   const base = { kicker: 1.4, spring: 1.6, ramp: 1.6, fan: 2.4, tramp: 1.3, balloons: 1.6, rocket: 2.2, cannon: 2.2, rollers: 1.8, stretcher: 2.0, whirler: 2.2, pump: 1.8, press: 2.0, wobbler: 1.8, tube: 2.4 }[key] ?? 1.5;
   const len = base * (1 + 0.3 * Math.max(0, Math.min(2, Number(mk) || 0)));
   if (!spec) return { dx: Math.cos(r), dy: Math.sin(r), len };

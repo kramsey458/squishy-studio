@@ -15,6 +15,18 @@ const PK = "#ff7fb0";
 const TL = "#19b8a6";
 const PU = "#8b5cf6";
 const AIR = "#9fdcff";
+// The breakables (the block world's colours, client/src/wreck_view.js)
+const GL = "#9cd6ec";
+const BR = "#b55841";
+const CR = "#d9b27a";
+const BA = "#d9483b";
+
+/** A grid of blocks: cols x rows of w x h from (x, y) at the top left, each one a block. */
+const blocks = (x, y, cols, rows, w, h, c, extra = "") => {
+  let o = "";
+  for (let r = 0; r < rows; r++) for (let k = 0; k < cols; k++) o += `<rect x="${x + k * w}" y="${y + r * h}" width="${w}" height="${h}" fill="${c}" stroke="${INK}" stroke-width="1.6"${extra}/>`;
+  return o;
+};
 
 const svg = (body, vb = "0 0 64 46") => `<svg viewBox="${vb}" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">${body}</svg>`;
 const ln = (d, c = INK, w = 2.5) => `<path d="${d}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
@@ -39,6 +51,15 @@ export const MACHINE_ICONS = Object.freeze({
   press: svg(sh("M6 40h52v4H6z", IR) + ln("M12 40V6M52 40V6", ST, 3.5) + sh("M8 4h48v5H8z", ST) + ln("M32 9v8", IR, 3) + sh("M16 17h32v7H16z", OR) + `<ellipse cx="32" cy="37" rx="13" ry="3" fill="${PK}" stroke="${INK}" stroke-width="2"/>` + ln("M50 30h10M60 30l-4-3M60 30l-4 3", INK, 2.2)),
   wobbler: svg(sh("M8 40h48v4H8z", IR) + ln("M16 40c-4-2 4-3 0-5s4-3 0-5M48 40c-4-2 4-3 0-5s4-3 0-5", ST, 2.5) + sh("M8 24q24-6 48 0v6H8z", "#5ee08a") + ln("M24 16q4-4 8 0t8 0", INK, 2) + ln("M34 12l8-9M42 3l-1 6M42 3l-6 1", INK, 2.5)),
   tube: svg(post(30, 30) + `<rect x="8" y="12" width="44" height="16" rx="8" fill="#6bd2ff" fill-opacity=".45" stroke="${BL}" stroke-width="2.5" transform="rotate(-12 30 20)"/>` + `<ellipse cx="20" cy="22" rx="6" ry="3" fill="${PK}" stroke="${INK}" stroke-width="1.5" transform="rotate(-12 30 20)"/>` + ln("M54 12l8-3M62 9l-5-2M62 9l-3 4", INK, 2.5)),
+  w_glass: svg(blocks(22, 4, 2, 6, 10, 6.5, GL, ' fill-opacity=".8"') + ln("M27 12l4 6-3 5 5 7", "#ffffff", 1.6) + ln("M6 43h52", INK, 2.5)),
+  w_crates: svg(
+    [[11, 30], [25, 30], [39, 30], [18, 16], [32, 16], [25, 2]].map(([x, y]) => `<rect x="${x}" y="${y}" width="14" height="14" fill="${CR}" stroke="${INK}" stroke-width="2"/>` + ln(`M${x} ${y}l14 14M${x + 14} ${y}l-14 14`, "#a8743f", 1.4)).join("") + ln("M6 44h52", INK, 2.5)
+  ),
+  w_barrels: svg(
+    [[12, 25], [26, 25], [19, 9]].map(([x, y]) => `<rect x="${x}" y="${y}" width="13" height="18" rx="3" fill="${BA}" stroke="${INK}" stroke-width="2"/>` + ln(`M${x} ${y + 6}h13M${x} ${y + 12}h13`, INK, 1.2)).join("") +
+      ln("M44 26l12-10M56 16l-6 0M56 16l-1 6", INK, 2.5) + ln("M6 44h52", INK, 2.5)
+  ),
+  w_tower: svg(blocks(24, 2, 2, 7, 8, 5.8, BR) + ln("M6 43h52", INK, 2.5)),
   track: svg(sh("M2 34h60v6H2z", "#19b8a6") + ln("M8 34v-6M20 34v-6M32 34v-6M44 34v-6M56 34v-6", INK, 2) + ln("M40 18h18M58 18l-4-4M58 18l-4 4")),
 });
 

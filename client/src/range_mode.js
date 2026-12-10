@@ -131,6 +131,8 @@ const MATERIALS = Object.freeze([
   { id: 3, name: "Dough" },
 ]);
 const MATERIAL_COLOURS = Object.freeze(["#38d9a9", "#ff7f5c", "#4f86f7", "#f0be67"]);
+// The card names the Band Crew's next level from this share of the way to it (range_goals.js crewModel)
+const CREW_NEAR_SHARE = 0.75;
 const SAVE_KEY = "squishy_range_v1"; // the wallet's save blob and the records (docs/PROTOCOL.md section 10.7)
 
 function storage() {
@@ -1685,6 +1687,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     }
   }
 
+  /** A run's distance challenge: its goal (m), or 0. The bar shows it in place of his track's best. */
+  function runGoalM() {
+    return runUi.active() ? Math.max(0, Number(runUi.challenge()?.goal?.distance_m) || 0) : 0;
+  }
+
   /** The card's line in a run: the miss as a fact (a far challenge: how far, and its goal). */
   function runCardLine(m) {
     const ch = runUi.challenge();
@@ -1702,9 +1709,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const got = newMedals(s.lastRun?.pay);
     const gm = goalsModel(s.wallet?.goals);
     const near = gm.nearest;
-    // The Band Crew: its new levels of this run, and the odometer's line after a Far Field run
+    // The Band Crew: its new levels of this run, and the odometer's line after a run on his track
+    // when the next level is near (a 40 km goal on each card of a new player is noise)
     const crewUp = newCrew(s.lastRun?.pay);
-    const crew = s.lastRun?.level === "field" ? gm.crew : null;
+    const crew = s.lastRun?.level === "field" && !runUi.active() && gm.crew && gm.crew.share >= CREW_NEAR_SHARE ? gm.crew : null;
     const crewLine = crew ? GOALS_UI.crew.card.replace("{odo}", crew.odoText).replace("{line}", crew.line) : "";
     const key = JSON.stringify([s.lastRun?.id, got.map((x) => [x.track, x.tier]), near?.text || "", crewUp.map((x) => x.level), crewLine]);
     if (key === s.cardGoalsKey) return;
@@ -1920,6 +1928,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       courseRow: s.course ? row : null,
       stageRow: stageMapRow(),
       bestM: s.fieldBestM,
+      goalM: runGoalM(),
       ...barTruth(),
     });
     if (runUi.active()) {
@@ -3074,6 +3083,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         broken: s.broken,
         met: s.met,
         bestM: s.fieldBestM,
+        goalM: runGoalM(),
         zoom: farOn() && farCam.on ? farCam.k : 1,
         caught: farOn() ? view.farField.caught : null,
         ...barTruth(),

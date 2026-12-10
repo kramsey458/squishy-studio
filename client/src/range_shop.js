@@ -45,7 +45,7 @@ export const SHOP = Object.freeze({
       key: "machine",
       title: "Machine",
       kinds: Object.freeze(["machine"]),
-      order: Object.freeze(["m_track", "m_kicker", "m_spring", "m_ramp", "m_tramp", "m_fan", "m_deck", "m_balloons", "m_cannon", "m_rocket", "m_pump", "m_rollers", "m_press", "m_wobbler", "m_stretcher", "m_tube", "m_whirler"]),
+      order: Object.freeze(["m_track", "m_kicker", "m_spring", "m_w_glass", "m_ramp", "m_w_crates", "m_tramp", "m_w_barrels", "m_fan", "m_w_tower", "m_deck", "m_balloons", "m_cannon", "m_rocket", "m_pump", "m_rollers", "m_press", "m_wobbler", "m_stretcher", "m_tube", "m_whirler"]),
     }),
     // The poses of his body (server/range_progress.py KIT, kind "pose"): one buy each, one at a time
     Object.freeze({ key: "moves", title: "Moves", kinds: Object.freeze(["pose"]), order: Object.freeze(["pose_spread", "pose_ball", "pose_brace", "pose_air"]) }),
@@ -67,8 +67,11 @@ export const SHOP = Object.freeze({
     free: "Free",
     locked: "Locked",
     freeLoadout: "Free loadout",
-    longCourses: "Far Field",
-    longCourseOnly: "For the Far Field: clear stage {stage} to open it.",
+    longCourses: "Your Track",
+    longCourseOnly: "For Your Track: clear stage {stage} to open it.",
+    // The wings act in the Spread: the Glide Suit is for sale when he owns the Spread
+    needsSpread: "Spread first",
+    needsSpreadLine: "Wings work in the Spread. Buy the Spread in Moves first.",
     // A pose that is not for sale yet: the stage that teaches the pose before it is not cleared
     poseLater: "Later",
     poseAfter: "For sale when you clear {stage}.",
@@ -181,7 +184,9 @@ export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "r
     const have = lent ? true : isLauncher ? owned >= wearMin && valueAt(owned) > 0 : isToy ? valueAt(owned) > 0 : owned >= 1;
     // A pose comes after the pose before it: the stage that teaches that one is not cleared yet
     const poseShut = isPose && row.for_sale === false && owned < 1;
-    const shut = (isFlight && !flightOpen) || poseShut; // (flight gear: no long course is open yet)
+    // The wings act in the Spread (server/range_progress.py can_buy): no Spread, no wings for sale
+    const spreadShut = row.key === "glide" && !lent && owned < 1 && !(Number(rows.find((r) => r.key === "pose_spread")?.level) >= 1);
+    const shut = (isFlight && !flightOpen) || poseShut || spreadShut; // (flight gear: no long course is open yet)
     const out = [];
     for (const t of tiers) {
       const lv = Number(t.level);
@@ -241,11 +246,13 @@ export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "r
       worn,
       have,
       locked,
-      lockBadge: poseShut ? W.poseLater : shut ? W.longCourses : null,
+      lockBadge: poseShut ? W.poseLater : spreadShut ? W.needsSpread : shut ? W.longCourses : null,
       lock: !locked
         ? null
         : poseShut
           ? fill(W.poseAfter, { stage: courseName(row.after) })
+          : spreadShut
+            ? W.needsSpreadLine
           : shut
             ? fill(W.longCourseOnly, { stage: Number.isFinite(flightFrom) ? flightFrom : "" })
             : free?.freeAt

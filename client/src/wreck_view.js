@@ -195,6 +195,12 @@ export function decodeWreck(payload) {
 }
 
 /** The decoded wreck of a snapshot, once (it is kept on the snapshot). */
+/** The solver's origin in the world (his track's moving origin, EXT_RANGE_FAR): the blocks are in the solver's frame. */
+function originOf(snap) {
+  const f = snap?.far;
+  return f ? [Number(f.x0) || 0, Number(f.y0) || 0] : [0, 0];
+}
+
 function wreckOf(snap) {
   if (!snap) return null;
   if (snap._wreck !== undefined) return snap._wreck;
@@ -224,7 +230,7 @@ export function wreckRecord(snap) {
     const copy = new Uint8Array(e.payload);
     copy[4] = 0; // no events
     copy[5] = 0;
-    rec = { extensions: [{ id: EXT_WRECK, payload: copy }], server_time: 0 };
+    rec = { extensions: [{ id: EXT_WRECK, payload: copy }], server_time: 0, far: snap.far ? { x0: snap.far.x0, y0: snap.far.y0 } : null };
     break;
   }
   snap._wreckRec = rec;
@@ -380,13 +386,15 @@ export class WreckView {
       this.live = 0;
       return;
     }
-    // Events: each snapshot once (two may come between frames)
+    // Events: each snapshot once (two may come between frames), at their true places
     for (const sn of [prevSnap, currSnap]) {
       if (!sn || this._seen.has(sn)) continue;
       this._seen.add(sn);
       const w = wreckOf(sn);
-      if (w && w.events.length) this._events(w.events);
+      if (w && w.events.length) this._events(w.events, originOf(sn));
     }
+    const [cx0, cy0] = originOf(currSnap);
+    const [px0, py0] = originOf(prevSnap);
     const pw = wreckOf(prevSnap);
     let alpha = 1;
     if (pw && pw.epoch === cw.epoch && prevSnap && currSnap && currSnap.server_time > prevSnap.server_time) {
@@ -402,13 +410,13 @@ export class WreckView {
       const im = this.meshes[mat];
       const k = counts[mat];
       if (k >= CAP) continue;
-      let x = b1.x;
-      let y = b1.y;
+      let x = b1.x + cx0;
+      let y = b1.y + cy0;
       let a = b1.a;
       const b0 = alpha < 0.999 && pw ? pw.blocks.get(id) : null;
       if (b0) {
-        x = b0.x + (b1.x - b0.x) * alpha;
-        y = b0.y + (b1.y - b0.y) * alpha;
+        x = b0.x + px0 + (x - b0.x - px0) * alpha;
+        y = b0.y + py0 + (y - b0.y - py0) * alpha;
         a = lerpAngle(b0.a, b1.a, alpha);
       }
       const debris = (b1.fl & FL_DEBRIS) !== 0;
@@ -440,22 +448,24 @@ export class WreckView {
     const nr = Math.min(64, cw.ropes.length);
     for (let k = 0; k < nr; k++) {
       const r = cw.ropes[k];
-      rp.set([r[0], r[1], 0, r[2], r[3], 0], 6 * k);
+      rp.set([r[0] + cx0, r[1] + cy0, 0, r[2] + cx0, r[3] + cy0, 0], 6 * k);
     }
     this.ropes.geometry.setDrawRange(0, 2 * nr);
     this.ropes.geometry.attributes.position.needsUpdate = true;
     this.epoch = cw.epoch;
   }
 
-  _events(evs) {
+  _events(evs, [ox, oy] = [0, 0]) {
     // One sound for the group: the strongest event of this snapshot
     let best = null;
     for (const e of evs) {
-      if (e.k === EV_BREAK) this._puff(e.x, e.y, PUFF_COLORS[e.mat] || [1, 1, 1], 6 + Math.min(6, Math.round(e.m)), 2.2);
+      const ex = e.x + ox;
+      const ey = e.y + oy;
+      if (e.k === EV_BREAK) this._puff(ex, ey, PUFF_COLORS[e.mat] || [1, 1, 1], 6 + Math.min(6, Math.round(e.m)), 2.2);
       else if (e.k === EV_BURST) {
-        for (let j = 0; j < 4; j++) this._puff(e.x, e.y, PAINT[j], 7, 4.5);
-      } else if (e.k === EV_SNAP) this._puff(e.x, e.y, [0.7, 0.6, 0.45], 4, 1.2);
-      else if (e.k === EV_FELL) this._puff(e.x, e.y, PUFF_COLORS[e.mat] || [1, 1, 1], 3, 0.8);
+        for (let j = 0; j < 4; j++) this._puff(ex, ey, PAINT[j], 7, 4.5);
+      } else if (e.k === EV_SNAP) this._puff(ex, ey, [0.7, 0.6, 0.45], 4, 1.2);
+      else if (e.k === EV_FELL) this._puff(ex, ey, PUFF_COLORS[e.mat] || [1, 1, 1], 3, 0.8);
       const rank = e.k === EV_BURST ? 3 : e.k === EV_BREAK ? 2 : e.k === EV_FELL ? 1 : 0;
       if (!best || rank > best.rank || (rank === best.rank && e.m > best.e.m)) best = { rank, e };
     }

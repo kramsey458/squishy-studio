@@ -74,17 +74,20 @@ def test_hello_exposes_courses_and_glide_tiers_without_changing_six_stages() -> 
     assert any(o["kind"] == "fan" for o in v["objects"])
     f = h["courses"][1]
     assert f["endless"] is True and f["no_pay"] is False and f["field_section_m"] == rf.FIELD_SECTION_M
-    assert f["opens_after"] == 2
+    # The field is Your Track (2026-12-10, server/machine.py): open from the start
+    assert f["opens_after"] == 0
 
 
-def test_a_course_is_locked_until_its_stages_are_cleared_and_uses_the_players_kit() -> None:
+def test_your_track_opens_at_once_a_course_waits_for_its_stages_and_each_uses_the_players_kit() -> None:
     r = _Rig(full_kit=False)
     # (a new player has no gear and no pose: the poses are rows of the kit, 2026-12-09)
     bare = {"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, "glide": 0, "rail": 0,
             "booster": 0, "pose_spread": 0, "pose_ball": 0, "pose_brace": 0, "pose_air": 0}
     assert r.rw.kit_json()["tiers"] == bare
-    out = r.cmd("range_level", {"course": "field"})
-    assert not out.ok and r.rw.course == ""  # locked: stage 2 is not cleared
+    # Your Track (the field) opens at once for a new player (2026-12-10, server/machine.py)
+    assert r.cmd("range_level", {"course": "field"}).ok and r.rw.course == "field"
+    assert r.rw.free_kit is False and r.rw.kit_json()["tiers"] == bare
+    assert r.cmd("range_level", {"course": ""}).ok
     prog = r.rw.wallet.progress
     prog.cleared.update({"s1": 1, "s2": 1})
     prog.levels["glide"] = 1
@@ -215,7 +218,8 @@ def test_open_field_hurt_run_ends_at_rest_sets_no_best_and_the_ground_holds_in_t
     floor_y = float(rw.room_min[1])
     r.body.pos[:, 0] += 250.0
     r.step(90)
-    assert rw._field_sec <= rf.FIELD_YARD_SECTIONS, rw._field_sec
+    # (Your Track, 2026-12-10: the yard has no sections now, and the window stays at the pier's one)
+    assert rf.FIELD_YARD_SECTIONS == 0 and rw._field_sec <= 1, rw._field_sec
     assert float(r.body.pos[:, 1].min()) > floor_y - 0.05 and float(rw._com[1]) - floor_y < 1.5
     # A whole run sets the best when it ends: its own distance, the card's
     assert r.cmd("range_again", {}).ok

@@ -39,7 +39,7 @@ export const GOALS_UI = Object.freeze({
   // The Band Crew's row and its lines on the run card
   crew: Object.freeze({
     name: "Band Crew",
-    text: "Each flight on the Far Field adds its distance to the odometer. The kilometres pay the crew: stronger far bands, and more wind for each band that he hits.",
+    text: "Each flight on Your Track adds its distance to the odometer. The kilometres pay the crew: stronger far bands, and more wind for each band that he hits.",
     odo: "Odometer",
     step: "Crew {level}",
     more: "{more} more for Band Crew {level}.",
@@ -93,7 +93,7 @@ export function goalsModel(goals) {
     const tiers = (Array.isArray(t.tiers) ? t.tiers : []).map((x, i) => ({
       tier: i + 1,
       medal: String(x.medal || ""),
-      name: `${cap(x.medal)} ${String(t.name || "").toLowerCase()} medal`,
+      name: `${cap(x.medal)} ${String(t.medal_name || t.name || "").toLowerCase()} medal`,
       at: Number(x.at) || 0,
       atText: goalAt(t, x.at),
       dollars: Number(x.dollars) || 0,
