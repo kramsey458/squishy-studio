@@ -91,12 +91,12 @@ KIT: dict[str, dict[str, Any]] = {
         "name": "Glide Suit", "unit": "", "boost": "range_glide", "kind": "flight",
         "tiers": ((0.0, 0.0), (1.0, 355.0), (2.0, 480.0), (3.0, 620.0)),
         "tier_names": tuple(str(g["name"]) for g in rf.GLIDE_TIERS),
-        "text": "Hold in flight to spread: wings carry him far on the Brick Viaduct and the Far Field.",
+        "text": "Wings for the spread on the Brick Viaduct and the Far Field. More lift, less drag, and a nose that turns faster.",
         "lines": (
             "Arms and legs only: a short glide.",
-            "Paper wings: twice the wing. He glides about twice as far.",
-            "A full wing: three times the wing. Long swoops, and climbs on each fan.",
-            "A long thin wing. It holds its height the longest: about a quarter more glide.",
+            "Paper wings: twice the wing, and a quicker nose. He glides about twice as far.",
+            "A full wing: three times the wing. Long swoops, a late stall, and climbs on each fan.",
+            "A long thin wing. It holds its height the longest, and it turns the fastest.",
         ),
     },
     # The Far Field's machines (2026-12-09, server/range_far.py RAIL_GAIN): a rail after the launcher
@@ -112,6 +112,21 @@ KIT: dict[str, dict[str, Any]] = {
             "A short rail of 120 m along your aim: he leaves it 1.4 times as fast, up into the wind.",
             "A rail of 240 m along your aim: he leaves it 2.4 times as fast. Aim up.",
             "A rail of 420 m into the sky: he leaves it 2.6 times as fast, up where the wind blows.",
+        ),
+    },
+    # The booster (2026-12-10, the flight you steer: server/range_pilot.py BOOSTER_TIERS). A rocket on
+    # his back on the Far Field: it burns while F or the Right arrow is held, and its fuel empties.
+    # The push goes along his body, so his pitch aims it. Each tier has more fuel and more push.
+    "booster": {
+        "name": "Booster", "unit": "", "boost": "range_booster", "kind": "flight",
+        "tiers": ((0.0, 0.0), (1.0, 150.0), (2.0, 400.0), (3.0, 600.0)),
+        "tier_names": ("No booster", "Pocket Rocket", "Twin Rocket", "Comet Rocket"),
+        "text": "A rocket on his back on the Far Field. Hold F to burn. Point his nose where you want to go.",
+        "lines": (
+            "No booster.",
+            "Two seconds of burn. Nose up and burn: he climbs into the wind.",
+            "Three and a half seconds of burn, and a harder push.",
+            "Six seconds of burn, and the hardest push.",
         ),
     },
     # The poses (2026-12-09, the owner: "the skill is the choice", and the poses are unlocks). A new
