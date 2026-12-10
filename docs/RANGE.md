@@ -44,7 +44,9 @@ uses what a soft body has and a rigid ball has not:
 - No stars, no timers, no ads, no second currency. The one score is the
   count of launches for the whole track.
 - After a knock-out or a limb pop, Boop tumbles for 1.2 s (dv). Then the run
-  card shows: one line with the result or the cause, the pay, the Shop offer
+  card shows: one line with the result or what happened, as a fact
+  ("Knocked out on the bricks.", "Short: Boop did not reach the door."; no
+  advice since 2026-12-09), the pay, the Shop offer
   (the buy that answers the failure first, then the cheapest: its name, its
   price, and "You can buy it" or the money still to go), and "Again" or
   "Next". The next launch is ready in 2 s or less. The card has no buy
@@ -66,14 +68,16 @@ uses what a soft body has and a rigid ball has not:
   (`last_run.hurt`, `server/range_readout.py`). Nothing of it goes over the
   play space, and it plays no sound. `docs/worklog/hurt-readout.md` has the
   design.
-- **The speed and hit meters (2026-12-09).** Two thin bars in the top band
-  (never over the play space), on one scale of speed. The speed bar shows
+- **The speed and hit meters (2026-12-09).** Two bars (320 x 20 px) in a
+  row of their own in the top band (never over the play space), on one
+  scale of speed. A speedometer and a burst mark the two bars. The speed bar shows
   the pull's launch speed while he aims, his speed in flight, and the top
   speed after the run. The hit bar jumps to each hit's force and holds it.
-  A green mark is what breaks the next goal (the goal's need), a red mark
-  is where a hit starts to hurt him with his gear (on the hit bar: what the
-  struck part could take). The fill turns green when a hit broke the goal
-  and red when it hurt him. The run card has the same two bars. The marks
+  A green mark is what breaks the next goal (the goal's need), with the
+  goal's picture over it (bricks, glass, the door...). A red mark is where a
+  hit starts to hurt him with his gear (on the hit bar: what the struck part
+  could take), with a knocked-out Boop over it. The fill is plain under the
+  green mark, green past it, and red past the red mark. The run card has the same two bars. The marks
   come from a table measured in the real sim
   (`server/range_impact_load.json`) and the game's own rules
   (`server/range_meters.py`); `docs/worklog/hurt-readout.md` has the design.
@@ -245,7 +249,7 @@ that ends in a knock-out or a lost limb pays half.
   number of the card's "took 64%"). It never says "test pay".
 - The card's Shop offer: the gear that answers a knock-out or a pop comes
   first also when the wallet does not hold its price yet, because the
-  card's line names it ("Pull less, or wear a chest pad."): the offer then
+  card's read-out shows the hurt part and its cover: the offer then
   shows the money still to go, not a cheaper buy for another part. A weak
   run's launcher comes first only when the wallet holds its price (else the
   next buy would be more than 3 runs away).

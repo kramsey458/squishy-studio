@@ -333,8 +333,8 @@ def next_buys(
 
     ``answer``: the kit that answers the last run's failure comes first when the wallet holds its
     price, then the cheapest. Gear that answers a hurt part comes first also when the wallet does
-    not hold its price yet: the card's line names it ("Pull less, or wear a chest pad."), so the
-    offer names it too, with the money still to go (not a hat for a hurt chest). ``used``: the
+    not hold its price yet: the card's read-out shows the hurt part and its cover, so the offer
+    names that gear, with the money still to go (not a hat for a hurt chest). ``used``: the
     launcher of the last run; the other launcher comes after the gear and this launcher (a Sling
     buy does not help a cannon stage). ``flight``: False drops the flight gear (the last run was on
     a short stage: wings do not act there, so the card does not offer them). ``need``: the kit

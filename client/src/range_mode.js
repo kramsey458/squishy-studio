@@ -404,10 +404,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const tabs = createPanTabs(document, (d) => (s.tabDir = d));
   const gauge = createAimGauge(document);
   stageBox.after(gauge.readout);
-  // The meters of speed and force (range_meters.js): in the band, after the aim's numbers
+  // The meters of speed and force (range_meters.js): a row of their own in the band, under the strip
   const meters = createMeters(document);
-  gauge.readout.after(meters.el);
-  document.body.append(gauge.el, ...tabs.els);
+  document.body.append(gauge.el, meters.el, ...tabs.els);
   // The shop (range_shop.js): its own screen, the Shop button in the top bar, the offer on the run card
   const shop = createShop(document, {
     buy: (key) => send({ cmd: "range_buy", key }),
@@ -511,7 +510,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     enterBtn.style.top = `${Math.round(topY + 10)}px`;
     strip.style.top = `${Math.round(topY + 6)}px`;
     const stripH = strip.hidden ? 0 : strip.getBoundingClientRect().height;
-    const bandH = Math.round(topY + 6 + Math.max(36, stripH) + 6);
+    // The meters' row: always kept in the band while the Range is on (the frames do not jump when
+    // the meters show or hide)
+    const meterTop = Math.round(topY + 6 + Math.max(36, stripH) + 4);
+    meters.el.style.top = `${meterTop}px`;
+    const bandH = s.on ? meterTop + meters.HEIGHT + 6 : Math.round(topY + 6 + Math.max(36, stripH) + 6);
     band.style.height = `${bandH}px`;
     s.bandH = s.on ? bandH : 0;
     const h = canvas.clientHeight || window.innerHeight;

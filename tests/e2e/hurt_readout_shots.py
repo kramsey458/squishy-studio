@@ -14,6 +14,8 @@ top band (``<name>_band.png``).
   python tests/e2e/hurt_readout_shots.py --url http://127.0.0.1:8766/ --out <folder>
 
 It refuses a software renderer (SwiftShader, llvmpipe). Check first that no game runs (GPU use).
+With ``--software`` (a game runs on the GPU: leave the GPU to it) it renders headless in SwiftShader
+on the CPU, and the report says so.
 """
 from __future__ import annotations
 
@@ -65,10 +67,10 @@ def to_stage(page: Any, case: dict[str, Any]) -> None:
     send({"cmd": "range_kit", "sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, "glide": 0, **case["kit"], "open": 6, "carry": False})
     time.sleep(0.3)
     send({"cmd": "range_level", "level": case["level"], "launcher": case["launcher"]})
-    page.wait_for_function("(n) => Number(window.__squishyRange.getState().level) === n", arg=case["level"], timeout=20000)
+    page.wait_for_function("(n) => Number(window.__squishyRange.getState().level) === n", arg=case["level"], timeout=20000, polling=250)
     if case.get("course"):
         send({"cmd": "range_level", "course": case["course"], "launcher": case["launcher"]})
-        page.wait_for_function("(c) => window.__squishyRange.getState().course === c", arg=case["course"], timeout=20000)
+        page.wait_for_function("(c) => window.__squishyRange.getState().course === c", arg=case["course"], timeout=20000, polling=250)
     home = (
         "() => { const s = window.__squishyRange.getState(); "
         "return s.phase === 'room' && s.intro === 'done' && !s.overview && s.seat && s.seat.mode === 'seat'; }"
@@ -78,7 +80,7 @@ def to_stage(page: Any, case: dict[str, Any]) -> None:
             break
         page.keyboard.press("Shift")
         time.sleep(0.25)
-    page.wait_for_function(home, timeout=30000)
+    page.wait_for_function(home, timeout=30000, polling=250)
     time.sleep(1.0)
 
 
@@ -107,17 +109,21 @@ def main() -> int:
     ap.add_argument("--height", type=int, default=1080)
     ap.add_argument("--only", default="", help="names to run, comma separated")
     ap.add_argument("--headless", action="store_true", help="for a check of the script only: the proof is headed")
+    ap.add_argument("--software", action="store_true", help="headless in SwiftShader on the CPU: no GPU use (a game runs)")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     cases = [c for c in CASES if not a.only or c["name"] in a.only.split(",")]
-    report: dict[str, Any] = {"url": a.url, "size": [a.width, a.height], "headless": a.headless, "runs": []}
+    if a.software:
+        a.headless = True
+    report: dict[str, Any] = {"url": a.url, "size": [a.width, a.height], "headless": a.headless, "software": a.software, "runs": []}
+    args = ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] if a.software else gpu_args()
     with sync_playwright() as pw:
         try:
-            browser = pw.chromium.launch(channel="chrome", headless=a.headless, args=gpu_args())
+            browser = pw.chromium.launch(channel="chrome", headless=a.headless, args=args)
             report["browser"] = "chrome"
         except Exception:
-            browser = pw.chromium.launch(headless=a.headless, args=gpu_args())
+            browser = pw.chromium.launch(headless=a.headless, args=args)
             report["browser"] = "chromium"
         ctx = browser.new_context(viewport={"width": a.width, "height": a.height}, device_scale_factor=1)
         page = ctx.new_page()
@@ -125,16 +131,17 @@ def main() -> int:
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(a.url, wait_until="domcontentloaded")
-        page.wait_for_function("() => window.__squishy && window.__squishy.connectionState === 'ready'", timeout=180000)
-        page.wait_for_function("() => window.__squishyRange && document.getElementById('btn-range')", timeout=30000)
+        # The preview boots the server's Python in the page: on the CPU next to a game this takes minutes
+        page.wait_for_function("() => window.__squishy && window.__squishy.connectionState === 'ready'", timeout=900000 if a.software else 180000, polling=1000)
+        page.wait_for_function("() => window.__squishyRange && document.getElementById('btn-range')", timeout=30000, polling=250)
         renderer = page.evaluate("() => window.__squishy.renderer")
         report["renderer"] = renderer
         r_str = f"{renderer.get('renderer', '')} {renderer.get('vendor', '')}".lower()
-        if any(tok in r_str for tok in ("swiftshader", "llvmpipe", "software")):
+        if not a.software and any(tok in r_str for tok in ("swiftshader", "llvmpipe", "software")):
             raise RuntimeError(f"a software renderer: {r_str}")
         time.sleep(1.0)
         page.click("#btn-range")
-        page.wait_for_function("() => window.__squishyRange.getState().on === true", timeout=20000)
+        page.wait_for_function("() => window.__squishyRange.getState().on === true", timeout=20000, polling=250)
         time.sleep(1.0)
         report["meters"] = []
         for case in cases:

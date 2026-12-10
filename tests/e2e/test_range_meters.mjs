@@ -75,7 +75,10 @@ test("the hit bar's fill passes the red mark exactly when the hit hurt him, and 
       // A break needs the force (a hit with the force breaks nothing when he was out before it)
       if (h.broke) assert.ok(b.fill >= green.at - 1e-9, `${r.name} broke`);
     }
-    assert.equal(hitTone(h), h.share >= 1 ? "hurt" : h.broke ? "break" : "calm", r.name);
+    // The colour by where the fill stands: red past the red mark, green past the green mark, else plain
+    const tone = red && b.fill >= red.at - 1e-9 ? "hurt" : green && b.fill >= green.at - 1e-9 ? "break" : "calm";
+    assert.equal(b.tone, tone, r.name);
+    assert.equal(hitTone(h), h.share >= 1 ? "hurt" : h.need_n > 0 && h.force_n >= h.need_n ? "break" : "calm", r.name);
     if (h.share >= 1) hurt++;
     if (h.broke) broke++;
   }
@@ -176,6 +179,22 @@ test("the band: a softer hit during the hold of a harder one does not take its p
   assert.equal(m.state().speed.text, "23 m/s");
   m.update({ ...base, phase: "room", hit: null }, 7000);
   assert.equal(m.state().n, -1);
+});
+
+test("the marks' pictures: the goal's picture on the green mark, Boop knocked out on the red one, side by side when the marks are close", async () => {
+  const { goalIcon, HURT_ICON, tagShift } = await import("../../client/src/range_meters.js");
+  for (const key of ["door", "glass", "bricks", "shutter", "timber", "bell", "drum", "other"]) assert.match(goalIcon(key), /^<svg[\s\S]*<\/svg>$/);
+  assert.notEqual(goalIcon("bricks"), goalIcon("glass"));
+  assert.match(HURT_ICON, /<svg/);
+  // Far apart: no shift; close: pushed apart so both pictures stay whole (22 px each)
+  assert.deepEqual(tagShift(0.2, 0.8, 320), { break: 0, hurt: 0 });
+  const sh = tagShift(0.5, 0.51, 320);
+  assert.ok(sh.break < 0 && sh.hurt > 0);
+  assert.ok(Math.abs((0.51 - 0.5) * 320 + sh.hurt - sh.break) >= 24 - 1e-9);
+  // The speed bar's green mark names the stage's goal; the hit bar's the goal that he hit
+  const mk = meters("ko_wall").marks;
+  assert.equal(speedBar(10, mk, 30).marks.find((x) => x.kind === "break").goal, "bricks");
+  assert.equal(hitBar(meters("clear").hit, meters("clear").marks, 25).marks.find((x) => x.kind === "break").goal, "door");
 });
 
 test("the band: no green mark on a stage with no goal (the Far Field)", () => {

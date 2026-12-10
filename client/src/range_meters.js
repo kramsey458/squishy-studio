@@ -3,20 +3,24 @@
  * stage. The owner (2026-12-09, while he played): "need some way to see speed and force/impact on the
  * UI. 22m/s means nothing if i have no way of discerning it".
  *
- * Two bars in the top band (never over the play space), on ONE scale of speed:
+ * Two bars in a row of their own in the top band (never over the play space), on ONE scale of speed:
  * - SPEED: his speed (the launch's speed while he aims, his speed in flight, the run's top speed after
  *   it). A green mark: the speed whose hit breaks the stage's next goal. A red mark: the speed where a
  *   hit on a wall can start to hurt him, with his gear.
  * - HIT: the force of his newest hit, held for a moment, drawn at the speed that gives that force on
  *   a wall. A green mark: the need of the goal (the goal that he hit, or the stage's next goal). A red
  *   mark: the force that the struck part could take in that hit (its limit, with his gear).
- * So a green mark stands at the same place on both bars. The fill is chalk, green past the green mark
- * (enough to break it), red past the red mark (it hurts him). A number stands small at the end.
+ * So a green mark stands at the same place on both bars. Each mark has a picture above it: the green
+ * mark the goal that it breaks (bricks, glass, the door...), the red mark Boop knocked out. The fill
+ * is plain under the green mark, green past it (enough to break it), red past the red mark (it hurts
+ * him): the colour reads the state with no word. A number stands at the end.
  *
  * Every mark is a number of the server: SCENE.range.meters (server/range_meters.py). This module has
  * the model (no DOM: tests/e2e/test_range_meters.mjs) and the view (the band's box, and the card's
  * bars: client/src/hurt_readout_view.js).
  */
+
+import { MATERIALS } from "./range_look/palette.js";
 
 export const METERS = Object.freeze({
   holdS: 1.4, // a hit stays on the bar this long ...
@@ -83,14 +87,14 @@ export function speedTone(v, marks) {
 }
 
 /**
- * The tone of a hit: "hurt" when the struck part passed its limit, "break" when it broke the goal.
- * A hit with the force but no break (he was out before it: a knocked-out Boop breaks nothing) stays
- * calm: its fill passes the green mark, its colour says that nothing broke.
+ * The tone of a hit, by where its fill stands: "hurt" past the red mark (the struck part passed its
+ * limit), "break" past the green mark (the force of the goal's need), else "calm". ``need``: the
+ * green mark's force (the hit's goal, or the stage's next goal).
  */
-export function hitTone(hit) {
+export function hitTone(hit, need = Number(hit?.need_n) || 0) {
   if (!hit) return "calm";
   if ((Number(hit.share) || 0) >= 1) return "hurt";
-  if (hit.broke) return "break";
+  if (need > 0 && (Number(hit.force_n) || 0) >= need) return "break";
   return "calm";
 }
 
@@ -102,13 +106,13 @@ export function fmtForce(n) {
 
 /**
  * The model of the speed bar. ``v``: the speed to show (m/s). ``ghost``: true while he aims (the
- * launch's speed: a lighter fill). Returns {fill, tone, marks: [{at, kind}], text, max}.
+ * launch's speed: a lighter fill). Returns {fill, tone, marks: [{at, kind, goal}], text, max}.
  */
 export function speedBar(v, marks, max, ghost = false) {
   const out = { fill: clamp01((Number(v) || 0) / max), tone: speedTone(Number(v) || 0, marks), ghost, marks: [], text: `${Math.round(Number(v) || 0)} m/s`, max };
   const brk = num(marks?.break_mps);
   const hurt = num(marks?.hurt_mps);
-  if (brk != null) out.marks.push({ at: clamp01(brk / max), kind: "break" });
+  if (brk != null) out.marks.push({ at: clamp01(brk / max), kind: "break", goal: String(marks?.goal || "") });
   if (hurt != null) out.marks.push({ at: clamp01(hurt / max), kind: "hurt" });
   return out;
 }
@@ -119,54 +123,115 @@ export function speedBar(v, marks, max, ghost = false) {
  * stands on the speed bar). ``level``: 1 = the whole hit, down to 0 as it fades.
  */
 export function hitBar(hit, marks, max, level = 1) {
-  const need = hit && Number(hit.need_n) > 0 ? Number(hit.need_n) : Number(marks?.need_n) || 0;
+  const own = hit && Number(hit.need_n) > 0;
+  const need = own ? Number(hit.need_n) : Number(marks?.need_n) || 0;
+  const goal = own ? String(hit.key || "") : String(marks?.goal || "");
   const lim = hit ? num(hit.lim_n) : num(marks?.hurt_mps) != null ? forceAt(marks.hurt_mps, marks) : null;
   const force = hit ? Number(hit.force_n) || 0 : 0;
   const out = {
     fill: hit ? clamp01(speedForForce(force, marks) / max) * clamp01(level) : 0,
-    tone: hit ? hitTone(hit) : "calm",
+    tone: hit ? hitTone(hit, need) : "calm",
     marks: [],
     text: hit ? fmtForce(force) : "",
     force,
     need,
     lim,
   };
-  if (need > 0) out.marks.push({ at: clamp01(speedForForce(need, marks) / max), kind: "break" });
+  if (need > 0) out.marks.push({ at: clamp01(speedForForce(need, marks) / max), kind: "break", goal });
   if (lim != null) out.marks.push({ at: clamp01(speedForForce(lim, marks) / max), kind: "hurt" });
   return out;
 }
 
 // ---------------------------------------------------------------------------
+// The pictures
+// ---------------------------------------------------------------------------
+
+const hex = (n) => `#${Number(n).toString(16).padStart(6, "0")}`;
+const INK = "#2b211c";
+const sv = (body, vb = 20) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vb} ${vb}" aria-hidden="true">${body}</svg>`;
+
+/** The look of each goal on the green mark's picture (the stage's own materials: palette.js). */
+const GOAL_LOOK = Object.freeze({ door: "cardboard", glass: "glass", bricks: "brick", shutter: "wood", timber: "timber", bell: "target", drum: "drum" });
+
+/** The picture of a goal (the thing that the green mark breaks), on a 20 grid. */
+export function goalIcon(key) {
+  const look = GOAL_LOOK[key] || "slab";
+  const m = MATERIALS[look] || MATERIALS.concrete;
+  const slab = (lines, lineCol, w = 1.3) =>
+    `<rect x="3" y="2.5" width="14" height="15" rx="1.6" fill="${hex(m.base)}" stroke="${INK}" stroke-width="1.3"/>` +
+    (lines ? `<path d="${lines}" fill="none" stroke="${lineCol}" stroke-width="${w}" stroke-linecap="round"/>` : "");
+  if (look === "brick") return sv(slab("M3.6 7.5H16.4M3.6 12.5H16.4M9 2.9V7.5M13 7.5V12.5M6.5 7.5V12.5M9.5 12.5V17.1", "#f3dcc8", 1.2));
+  if (look === "glass") return sv(slab("M6 14l4-8M9.5 15l3-6", "#ffffff", 1.4));
+  if (look === "cardboard") return sv(slab("M3.6 10q1.6-2 3.2 0t3.2 0 3.2 0 3.2 0", hex(m.shade), 1.1) + `<circle cx="14" cy="13.8" r="1.1" fill="${INK}"/>`);
+  if (look === "wood" || look === "timber") return sv(slab("M3.6 7.3H16.4M3.6 12.2H16.4", hex(m.shade), 1.2));
+  if (look === "target") return sv(`<circle cx="10" cy="10" r="8" fill="#e8502c" stroke="${INK}" stroke-width="1.3"/><circle cx="10" cy="10" r="5.2" fill="#fff4dc"/><circle cx="10" cy="10" r="2.5" fill="#e8502c"/>`);
+  if (look === "drum") return sv(`<path d="M3.5 5.5v9c0 1.7 2.9 3 6.5 3s6.5-1.3 6.5-3v-9" fill="#c0392b" stroke="${INK}" stroke-width="1.3"/><ellipse cx="10" cy="5.5" rx="6.5" ry="2.6" fill="#f3e7cc" stroke="${INK}" stroke-width="1.3"/>`);
+  return sv(slab("", ""));
+}
+
+/** The red mark's picture: Boop knocked out (crossed eyes). */
+export const HURT_ICON = sv(
+  `<circle cx="10" cy="10.5" r="8" fill="#f39a52" stroke="${INK}" stroke-width="1.3"/>` +
+    `<path d="M5.4 7.4l2.8 2.8M8.2 7.4l-2.8 2.8M11.8 7.4l2.8 2.8M14.6 7.4l-2.8 2.8" stroke="${INK}" stroke-width="1.5" stroke-linecap="round"/>` +
+    `<path d="M7 14.6q3-1.8 6 0" fill="none" stroke="${INK}" stroke-width="1.4" stroke-linecap="round"/>`,
+);
+
+/** The speed bar's picture: a speedometer. */
+export const SPEED_ICON = sv(
+  `<path d="M3 17a9 9 0 0 1 18 0" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>` +
+    `<path d="M6.2 10.6l1.5 1.2M12 7.7v2M17.8 10.6l-1.5 1.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>` +
+    `<path d="M12 17l5-6.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><circle cx="12" cy="17" r="2.2" fill="currentColor"/>`,
+  24,
+);
+
+/** The hit bar's picture: a burst against a wall. */
+export const HIT_ICON = sv(
+  `<rect x="18.5" y="2.5" width="4" height="19" rx="1" fill="currentColor"/>` +
+    `<path d="M16.8 12l-3.2 1.4 1.6 3.3-3.5-.9-.9 3.6-1.9-3.1-3 2.1.6-3.6-3.6-.5 2.9-2.2-2.4-2.8 3.6-.2-.2-3.7 2.9 2.2 1.6-3.3 1.2 3.5 3.4-1.2-1.8 3.2z" fill="currentColor"/>`,
+  24,
+);
+
+// ---------------------------------------------------------------------------
 // The view
 // ---------------------------------------------------------------------------
 
+const BAR_W = 320; // the band's bars (px): the card's bars take the card's width
+const TAG = 22; // a mark's picture (px)
+
 const CSS = `
-.rm-box{pointer-events:none;display:flex;flex-direction:column;justify-content:center;gap:5px;flex-shrink:0;height:34px;box-sizing:border-box;
-padding:0 10px;border-radius:10px;background:var(--rg-ink2,#3a2e27);color:var(--rg-chalk,#fff4dc)}
+.rm-box{position:fixed;left:10px;z-index:14;pointer-events:none;display:flex;align-items:flex-end;gap:26px;height:54px;box-sizing:border-box;
+padding:0 14px 6px 10px;border-radius:12px;background:var(--rg-ink2,#3a2e27);color:var(--rg-chalk,#fff4dc)}
 .rm-box[hidden]{display:none}
-.rm-row{display:flex;align-items:center;gap:7px;height:11px}
-.rm-row svg{flex:0 0 auto;width:13px;height:11px;display:block}
-.rm-bar{position:relative;width:var(--rm-w,150px);height:7px;border-radius:4px;background:rgba(255,244,220,0.16)}
-.rm-fill{position:absolute;left:0;top:0;bottom:0;border-radius:4px;background:${TONE_COL.calm}}
+.rm-row{display:flex;align-items:center;gap:9px}
+.rm-ic{flex:0 0 auto;width:24px;height:24px;display:block;color:var(--rg-chalk,#fff4dc)}
+.rm-ic svg{width:24px;height:24px;display:block}
+.rm-bar{position:relative;flex:0 0 auto;width:${BAR_W}px;height:20px;border-radius:6px;background:rgba(255,244,220,0.16)}
+.rm-fill{position:absolute;left:0;top:0;bottom:0;border-radius:6px;background:${TONE_COL.calm}}
 .rm-fill.ghost{opacity:0.55}
-.rm-mark{position:absolute;top:-3px;bottom:-3px;width:3px;margin-left:-1.5px;border-radius:1.5px;box-shadow:0 0 0 1px rgba(27,18,12,0.55)}
+.rm-mark{position:absolute;top:-4px;bottom:-4px;width:4px;margin-left:-2px;border-radius:2px;box-shadow:0 0 0 1px rgba(27,18,12,0.6)}
 .rm-mark.break{background:${TONE_COL.break}}
 .rm-mark.hurt{background:${TONE_COL.hurt}}
 .rm-mark[hidden]{display:none}
-.rm-peak{position:absolute;top:-2px;bottom:-2px;width:2px;margin-left:-1px;background:rgba(255,244,220,0.7)}
+.rm-tag{position:absolute;bottom:calc(100% + 1px);left:50%;width:${TAG}px;height:${TAG}px;margin-left:-${TAG / 2}px;box-sizing:border-box;padding:2px;border-radius:50%;
+background:#fff4dc;border:2.5px solid currentColor}
+.rm-mark.break .rm-tag{color:${TONE_COL.break}}
+.rm-mark.hurt .rm-tag{color:${TONE_COL.hurt}}
+.rm-tag svg{width:100%;height:100%;display:block}
+.rm-peak{position:absolute;top:-2px;bottom:-2px;width:3px;margin-left:-1.5px;background:rgba(255,244,220,0.75)}
 .rm-peak[hidden]{display:none}
-.rm-text{min-width:44px;font:800 11px/1 var(--rg-font,system-ui);font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--rg-mute,#cdbfa6)}
-.rm-card{display:flex;flex-direction:column;gap:7px;margin:10px 0 0;padding:8px 10px;border-radius:11px;background:var(--rg-paper2,#f2e4c5)}
-.rm-card .rm-row{height:12px}
-.rm-card .rm-bar{flex:1 1 auto;width:auto;height:8px;background:rgba(43,33,28,0.13)}
+.rm-text{min-width:66px;font:800 15px/1 var(--rg-font,system-ui);font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--rg-chalk,#fff4dc)}
+.rm-card{display:flex;flex-direction:column;gap:6px;margin:10px 0 0;padding:4px 10px 9px;border-radius:11px;background:var(--rg-paper2,#f2e4c5)}
+.rm-card .rm-row{padding-top:${TAG + 3}px}
+.rm-card .rm-ic{color:var(--rg-ink,#2b211c)}
+.rm-card .rm-bar{flex:1 1 auto;width:auto;background:rgba(43,33,28,0.13)}
 .rm-card .rm-fill.calm{background:#8a7a68}
-.rm-card .rm-text{color:var(--rg-ink,#2b211c);min-width:52px;text-align:right}
-.rm-card .rm-mark{box-shadow:0 0 0 1px rgba(255,255,255,0.8)}
+.rm-card .rm-text{color:var(--rg-ink,#2b211c);min-width:58px;text-align:right}
+.rm-card .rm-mark{box-shadow:0 0 0 1px rgba(255,255,255,0.85)}
 `;
 
 let cssDone = false;
 function addCss(doc) {
-  if (cssDone || !doc) return;
+  if (cssDone || !doc || !doc.head) return;
   cssDone = true;
   const st = doc.createElement("style");
   st.id = "range-meters-css";
@@ -174,50 +239,77 @@ function addCss(doc) {
   doc.head.appendChild(st);
 }
 
-/** The bars' small pictures: speed lines, and a burst. */
-const ICON_SPEED = `<svg viewBox="0 0 13 11" aria-hidden="true"><path d="M1 2.5h6M3 5.5h8M1 8.5h6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`;
-const ICON_HIT = `<svg viewBox="0 0 13 11" aria-hidden="true"><path d="M6.5 0.5l1.2 3.1 3.3-0.9-1.9 2.8 2.6 2-3.3 0.3 0.1 3.2-2-2.6-2 2.6 0.1-3.2-3.3-0.3 2.6-2-1.9-2.8 3.3 0.9z" fill="currentColor"/></svg>`;
+function markEls(doc, kind) {
+  const mark = doc.createElement("div");
+  mark.className = `rm-mark ${kind}`;
+  const tag = doc.createElement("span");
+  tag.className = "rm-tag";
+  mark.append(tag);
+  return { mark, tag, key: null };
+}
 
 function barEls(doc, icon) {
   const row = doc.createElement("div");
   row.className = "rm-row";
   const ic = doc.createElement("span");
+  ic.className = "rm-ic";
   ic.innerHTML = icon;
   const bar = doc.createElement("div");
   bar.className = "rm-bar";
   const fill = doc.createElement("div");
   fill.className = "rm-fill";
-  const brk = doc.createElement("div");
-  brk.className = "rm-mark break";
-  const hurt = doc.createElement("div");
-  hurt.className = "rm-mark hurt";
+  const brk = markEls(doc, "break");
+  const hurt = markEls(doc, "hurt");
   const peak = doc.createElement("div");
   peak.className = "rm-peak";
   peak.hidden = true;
-  bar.append(fill, peak, brk, hurt);
+  bar.append(fill, peak, brk.mark, hurt.mark);
   const text = doc.createElement("span");
   text.className = "rm-text";
-  row.append(ic.firstChild, bar, text);
+  row.append(ic, bar, text);
   return { row, fill, brk, hurt, peak, text };
 }
 
-function paint(b, m, light = false) {
+/**
+ * Where the two marks' pictures stand (px from their marks): side by side when the marks are
+ * closer than a picture's width, so both pictures stay whole. Returns {break, hurt}.
+ */
+export function tagShift(brkAt, hurtAt, wPx) {
+  if (brkAt == null || hurtAt == null) return { break: 0, hurt: 0 };
+  const dx = (hurtAt - brkAt) * wPx;
+  const gap = TAG + 2;
+  if (Math.abs(dx) >= gap) return { break: 0, hurt: 0 };
+  const push = (gap - Math.abs(dx)) / 2;
+  const sgn = dx >= 0 ? 1 : -1;
+  return { break: -sgn * push, hurt: sgn * push };
+}
+
+function paint(b, m, wPx, light = false) {
   b.fill.style.width = `${(100 * m.fill).toFixed(2)}%`;
   b.fill.style.background = light && m.tone === "calm" ? "" : TONE_COL[m.tone];
   b.fill.className = `rm-fill ${m.tone}${m.ghost ? " ghost" : ""}`;
-  const mk = (el, kind) => {
-    const x = m.marks.find((q) => q.kind === kind);
-    el.hidden = !x;
-    if (x) el.style.left = `${(100 * x.at).toFixed(2)}%`;
+  const bk = m.marks.find((q) => q.kind === "break");
+  const hu = m.marks.find((q) => q.kind === "hurt");
+  const sh = tagShift(bk ? bk.at : null, hu ? hu.at : null, wPx);
+  const put = (el, x, icon, key, dx) => {
+    el.mark.hidden = !x;
+    if (!x) return;
+    el.mark.style.left = `${(100 * x.at).toFixed(2)}%`;
+    el.tag.style.transform = dx ? `translateX(${dx.toFixed(1)}px)` : "";
+    if (el.key !== key) {
+      el.key = key;
+      el.tag.innerHTML = icon;
+    }
   };
-  mk(b.brk, "break");
-  mk(b.hurt, "hurt");
+  put(b.brk, bk, bk ? goalIcon(bk.goal) : "", bk ? `g:${bk.goal}` : "", sh.break);
+  put(b.hurt, hu, HURT_ICON, "hurt", sh.hurt);
   b.text.textContent = m.text;
 }
 
 /**
- * The meters' box for the top band. ``update(input, nowMs)`` each frame, with
- * {phase, aiming, speed, launcherTop, marks, hit, runHit, top}; ``state()`` for the proofs.
+ * The meters' row (its own row of the top band: range_mode.js places it). ``update(input, nowMs)``
+ * each frame, with {phase, aiming, speed, launcherTop, marks, hit, runHit, top}; ``state()`` for
+ * the proofs. ``HEIGHT``: the row's height (px), for the band.
  */
 export function createMeters(doc) {
   addCss(doc);
@@ -225,8 +317,8 @@ export function createMeters(doc) {
   el.className = "rm-box";
   el.id = "range-meters";
   el.hidden = true;
-  const sp = barEls(doc, ICON_SPEED);
-  const hb = barEls(doc, ICON_HIT);
+  const sp = barEls(doc, SPEED_ICON);
+  const hb = barEls(doc, HIT_ICON);
   el.append(sp.row, hb.row);
   let vSmooth = 0;
   let lastMs = 0;
@@ -264,7 +356,7 @@ export function createMeters(doc) {
     }
     const sm = speedBar(v, marks, max, ghost);
     if (!input.aiming && input.phase !== "flight" && input.phase !== "tally") sm.text = "";
-    paint(sp, sm);
+    paint(sp, sm, BAR_W);
     // The hit: a new one jumps in, holds, then goes down. A softer hit during the hold of a harder
     // one does not take its place (a landing just after a wall hit). The run's hardest stays as a
     // thin tick while he flies.
@@ -291,7 +383,7 @@ export function createMeters(doc) {
       showHit = level > 0 ? shown.hit : null;
     }
     const hm = hitBar(showHit, marks, max, level);
-    paint(hb, hm);
+    paint(hb, hm, BAR_W);
     const peak = input.phase === "flight" ? input.runHit : null;
     hb.peak.hidden = !peak;
     if (peak) hb.peak.style.left = `${(100 * clamp01(speedForForce(peak.force_n, marks) / max)).toFixed(2)}%`;
@@ -301,27 +393,28 @@ export function createMeters(doc) {
   return {
     el,
     update,
+    HEIGHT: 54,
     state: () => (last && !el.hidden ? JSON.parse(JSON.stringify(last)) : null),
   };
 }
 
 /**
  * The card's two bars (the run's top speed and the hit that decided it: server/range_meters.py
- * HitMeter.run_hit), on the same scale and marks as the band's. ``meters``: last_run.meters.
- * Returns an element, or null.
+ * HitMeter.run_hit), with the band's look, scale and marks. ``meters``: last_run.meters.
+ * ``wPx``: the bars' width on the card (for the marks' pictures). Returns an element, or null.
  */
-export function cardMeters(doc, meters, launcherTop = 0) {
+export function cardMeters(doc, meters, launcherTop = 0, wPx = 270) {
   if (!meters || !meters.marks || !Array.isArray(meters.marks.v) || !meters.marks.v.length) return null;
   addCss(doc);
   const box = doc.createElement("div");
   box.className = "rm-card";
   const max = scaleMax(meters.marks, launcherTop);
-  const sp = barEls(doc, ICON_SPEED);
-  paint(sp, speedBar(Number(meters.top_speed_mps) || 0, meters.marks, max), true);
+  const sp = barEls(doc, SPEED_ICON);
+  paint(sp, speedBar(Number(meters.top_speed_mps) || 0, meters.marks, max), wPx, true);
   box.append(sp.row);
   if (meters.hit) {
-    const hb = barEls(doc, ICON_HIT);
-    paint(hb, hitBar(meters.hit, meters.marks, max), true);
+    const hb = barEls(doc, HIT_ICON);
+    paint(hb, hitBar(meters.hit, meters.marks, max), wPx, true);
     box.append(hb.row);
   }
   return box;

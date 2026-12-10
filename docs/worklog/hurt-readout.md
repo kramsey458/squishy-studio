@@ -265,3 +265,53 @@ On the final code, measured:
     passed in the full run before the game (409 of 410, only the codec test failed). This task
     did not change its files.
 - This task's own tests: 22 + 25 server tests and 11 + 17 page tests, all passed.
+
+# Second pass (2026-12-09): bigger meters, and no advice in the headline
+
+## The meters
+
+The first meters were 150 x 7 px, with thin marks that had no meaning on them. The owner could
+still not tell what 22 m/s means. Now:
+
+- The two bars are 320 x 20 px, side by side in a row of their own in the top band, under the
+  strip. The band keeps this row while the Range is on, so the frames do not jump when the meters
+  show or hide. They are never over the play space.
+- Each mark has a round picture over it. The green mark shows the goal that it breaks (bricks,
+  glass, the cardboard door, the timber, the shutter's planks, the bell's target, a drum). The red
+  mark shows Boop knocked out (crossed eyes). Two close marks push their pictures apart.
+- The fill's colour comes from where it stands: plain under the green mark, green past it, red
+  past the red mark. On the hit bar this is now by position too (before: green only on a break).
+- The bars have a speedometer and a burst against a wall at their left. The number is 15 px.
+- The card's two bars have the same look.
+
+## The headline
+
+The card's headline gave advice. The owner decided that the card is an info panel. The headline
+now states what happened (`hurtHeadline` in `client/src/hurt_readout.js`, from `last_run.hurt`).
+The miss lines were already statements and did not change. The shop row did not change.
+
+| Old line (advice) | New line (a statement) |
+|---|---|
+| "Pull less, or wear a helmet." / "... a better helmet." | "Knocked out on the bricks." (the part and what it hit) |
+| "Pull less, or wear a chest pad." / "... a better chest pad." | "Knocked out at the launch." |
+| "Pull less, or wear kneepads." / "... better kneepads." | "Left leg broken on the floor.", "Both legs torn off at the launch." |
+| "Pull less." | "Right arm torn off on the bricks." |
+| "Aim cleaner, or pull less." | "Knocked out on the bricks." |
+| "Hold Space to spread before impact, or wear a helmet." (and "..., or pull less.") | "Knocked out on the ground." (the Far Field's band) |
+| "Flare before impact, or pick more armor in the Loadout." / "Pull less, or pick more armor in the Loadout." | the same statements |
+| "... A firmer material holds together." (after a tear) | removed |
+
+With no record (old data), the line names the part and "at the launch" from `last_run.part` and
+`why`: "Knocked out.", "Left arm torn off at the launch."
+
+Tests changed by this order: `tests/e2e/test_range_hit.mjs` (the two tests of the advice on
+stages and courses became tests of the statements and of no advice) and
+`tests/e2e/test_range_logic.mjs` (the card's one line, and the tear's line with no material
+advice). `server/range_progress.py` and `docs/RANGE.md` quoted the old line as the reason for the
+shop's order: they now name the read-out.
+
+## The pictures of the second pass
+
+A game ran on the GPU (98 %). So the pictures of this pass are headless, rendered in software
+(SwiftShader on the CPU, `--software`). Their light and shading can differ from the real GPU. The
+layout, the bars and the marks are the same. They are in `.local/lab/hurt-readout/pass2-software/`.

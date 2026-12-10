@@ -565,7 +565,7 @@ export function createHurtReadout() {
     strip.hidden = !model.strip;
     // The run's top speed and the hit that decided it, on the band's scale and marks (range_meters.js)
     meterBox.textContent = "";
-    const mb = model.meters ? cardMeters(document, model.meters, model.launcherTop || 0) : null;
+    const mb = model.meters ? cardMeters(document, model.meters, model.launcherTop || 0, model.wide ? 244 : 184) : null;
     if (mb) meterBox.appendChild(mb);
     meterBox.hidden = !mb;
   }

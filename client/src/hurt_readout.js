@@ -188,6 +188,42 @@ export function surfaceOf(by) {
   return { kind: "unknown", word: "a hit", mat: "", toy: "", goal: false };
 }
 
+/** Where a hurt happened, in a few words: "on the bricks", "at the launch", "in the air". */
+function whereOf(hit) {
+  const s = surfaceOf(hit?.by);
+  if (s.kind === "launcher" || hit?.when === "launch") return "at the launch";
+  if (s.kind === "stretch") return "in the air";
+  if (s.kind === "unknown") return "";
+  return `on ${s.word}`;
+}
+
+/**
+ * The run card's headline after a knock-out or a lost limb: a plain statement of what happened,
+ * with no advice (the owner, 2026-12-09: the card is an info panel). "Knocked out on the bricks.",
+ * "Right arm torn off on the bricks.", "Both legs torn off at the launch.", "Left leg broken on
+ * the floor." From the run's record (last_run.hurt: the part that the run names, and its cause);
+ * with no record, from last_run.part and why. "" for a run with no hurt.
+ */
+export function hurtHeadline(run) {
+  const res = String(run?.result || "");
+  if (res !== "ko" && res !== "pop") return "";
+  const part = String(run.part || "");
+  const why = String(run.why || "");
+  const hits = Array.isArray(run.hurt?.hits) ? run.hurt.hits : [];
+  const lead = hits.find((h) => h?.part === part && h?.state) || hits.find((h) => h?.state) || null;
+  const state = String(lead?.state || (res === "ko" ? "ko" : why.startsWith("tear") ? "torn" : "broken"));
+  const where = lead ? whereOf(lead) : why.endsWith("_launch") ? "at the launch" : "";
+  let what = "Knocked out";
+  if (state !== "ko") {
+    const p = String(lead?.part || part);
+    let who = PART_WORDS[p] || "A limb";
+    const mate = PAIR[p];
+    if (lead && mate && hits.some((h) => h?.part === mate && h?.state === state && whereOf(h) === where)) who = PAIR_WORDS[p.slice(0, 3)] || who;
+    what = `${who} ${BAND_WORDS[state] || state}`;
+  }
+  return `${what}${where ? ` ${where}` : ""}.`;
+}
+
 // ---------------------------------------------------------------------------
 // The model of the panel
 // ---------------------------------------------------------------------------
