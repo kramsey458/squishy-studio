@@ -577,6 +577,17 @@ the pay leaves the place that earned it (`client/src/range_payout.js`).
   notch away (2.0 to 2.4); stage 5's shutter is one pan away (the right key
   for 0.75 s). The long courses open closer still (below), with the same
   pulse.
+  *The short stages* (2026-12-09, ship-3-ui: Boop was about 20 px tall in
+  the flight and the lower half of the page was grass). A stage with no
+  course map (`shortFrames` after `stageFrames`): in the flight its floor
+  stands 17 percent of the height over the bottom, as on a long course
+  (`longFlightHome`), on the follow's spring (no zoom, no jump). A stage
+  whose start is at the cap opens at `courseZoom`: the course's whole
+  height fills that flight view under the band, at least the play view and
+  never wider than the cap. A stage whose start shows its goal keeps it. At
+  1920x1080: stage 3 opens at 1.42, stage 5 at 1.66, the Float and the Long
+  Hall at 1.22 (Boop 1.64 times as large as at the cap). The Rampart, the
+  Updraft and the Greenhouse stay at 2.0 (courses 9 to 11 m tall).
 - **The side scroll in flight** (2026-12-07). The view follows Boop sideways
   for the whole flight: he stays at about 30 percent of the width, with a
   lead of 0.04 s of his speed (0.45 m at most) in front. The scroll goes

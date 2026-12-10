@@ -73,6 +73,7 @@ export const SHOP = Object.freeze({
     offerOk: "You can buy it",
     offerShort: "{price} more to go",
     allBought: "All the kit is yours",
+    lentKit: "This stage lends its kit",
     // The shelf's three places
     yours: "Yours",
     next: "Next",
@@ -263,6 +264,18 @@ export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "r
         short: Math.max(0, cents(nx.price) - money),
       }));
   return { money, freeLoadout: Boolean(freeKit), classes, offer: offers[0] || null, offers, canBuy };
+}
+
+/**
+ * The line of the card's Shop row when it has no offer, as a fact (ship-3, 2026-12-09: a stage that
+ * lends its kit said "All the kit is yours", also on a new save with $0): the lent kit on such a
+ * stage; "All the kit is yours" only when each item is at its top; else no line.
+ */
+export function offerLine(model) {
+  if (!model || model.offer) return "";
+  if (model.freeLoadout) return SHOP.words.lentKit;
+  const items = (model.classes || []).flatMap((c) => c.items || []);
+  return items.length && items.every((it) => it.shelf?.top) ? SHOP.words.allBought : "";
 }
 
 const CSS = `
@@ -518,7 +531,10 @@ export function createShop(doc, hooks) {
       txt.append(`${o.label} · ${dollars(o.price * 100)}`);
       txt.appendChild(el("small", "", o.ok ? SHOP.words.offerOk : fill(SHOP.words.offerShort, { price: dollars(o.short) })));
       offer.appendChild(plate(o.key, offerTier(o)));
-    } else txt.append(SHOP.words.allBought);
+    } else {
+      const line = offerLine(model);
+      if (line) txt.append(line);
+    }
     const go = el("em");
     go.appendChild(mark("next"));
     offer.append(txt, el("i"), go);

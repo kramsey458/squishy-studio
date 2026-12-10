@@ -97,3 +97,60 @@ On a course the server tallies a knock-out when he rests, so the card comes 0 to
 tally. The ship-3 picture was taken 1.5 s after the tally. That is inside the wait, so it fits the
 designed behaviour. Not changed: the card's wait is tested (`tests/e2e/test_range_look_hurt.mjs`), and
 a shorter wait would put the card over a body that still moves.
+
+## Pictures
+
+One real-GPU run (headless) made the pictures of item 1 before the stop: `.local/lab/ship-3-ui/
+ui_gong_nokey_pull_band.png` (no key: the red mark left of the green mark) and
+`ui_gong_s_held_pull_band.png` (S held: the green mark at about 13 m/s left of the red mark at about
+17 m/s, and the pull at 15 m/s fills green). The other pictures (items 3, 4, 7, 8) were not run.
+
+## 6. The Shop row says what is true
+
+On a stage that lends its kit, the card's Shop row said "All the kit is yours", also on a new save with
+$0. The line is now a fact (`range_shop.js offerLine`): "This stage lends its kit" on such a stage,
+"All the kit is yours" only when each item is at its top, and no line in the other cases. Page
+check: not run.
+
+## 7. The card does not cover the goal
+
+The Rampart's fail card covered the glass. The card's side is now chosen by `range_logic.js cardSide`:
+away from Boop first, then away from the stage's goals (`range_view.js goalPoints`: the centre and the
+ends of each goal's bar on the page).
+
+Page check: not run (the PC stopped all runs).
+
+## 8. Boop is the star on the short stages
+
+On the short stages the flight kept the aim's frame: the floor about 37 percent of the height over
+the bottom (the room for a full pull), so the lower part of the page was grass, and the stages that
+open at the cap (2.0) drew Boop about 20 px tall. The Far Field keeps him near 170 px by drawing him
+larger as its frame grows (`range_far.js heroSize`). A short stage has walls and goals near him, so a
+larger drawn body would cross them: these stages get a tighter, still frame instead
+(`range_logic.js courseZoom`, `shortFrames`):
+
+- In the flight the floor stands `LONG.floorFrac` (0.17) of the height over the bottom, as on the long
+  courses (`longFlightHome`). The view goes there on the follow's spring: no zoom, no jump, no shake.
+- A stage whose first goal lies past the start's cap (its start shows no goal) opens at the zoom where
+  the course's whole height fills that flight view under the band, at least the play view and never
+  wider than before. A course longer than the view scrolls with him (the side scroll as it is).
+- A stage whose start shows its goal keeps that start: the aim shows the goal (2026-12-08). The tests
+  of `stageFrames` do not change: `shortFrames` is a step after it, as `longFrames` is.
+
+At 1920x1080 the start zooms change: stage 3 2.00 to 1.42, stage 5 2.00 to 1.66, the Float and the
+Long Hall 2.00 to 1.22 (Boop 1.64 times as large). The Rampart, the Updraft and the Greenhouse stay
+at 2.00: their courses are 9 to 11 m tall. The Gong, the High Pad, stages 1, 2, 4 and 6 and the other
+short stages keep their start (it shows the goal), and get the low floor in the flight.
+
+Page check (Boop's drawn size in the flight, the floor, no zoom step): not run (the PC stopped all
+runs). The unit test (`tests/e2e/test_range_logic.mjs`, "short stages") checks the frames at three
+page sizes and a release on the Long Hall: no zoom, no step over 0.12 m in one frame, Boop in the
+frame, the floor near 0.17 of the height at the end.
+
+## 9. The footer
+
+The footer still says "Web preview (stand-in physics — full physics runs in the desktop app)". Two
+checks read it: `tests/e2e/preview_smoke.py` check `label_visible` (a gate of the smoke: the
+`#preview-standin` element shows and its text has "stand-in"), and
+`tests/tools_mac/jobs/preview_live.cjs` (`rep.label_visible`, the text "stand-in physics": a reading,
+not a gate). A new text must keep "stand-in", or the smoke check must change with it.

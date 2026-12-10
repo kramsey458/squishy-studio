@@ -88,6 +88,8 @@ import {
   isLongRow,
   longFlightHome,
   longFrames,
+  shortFrames,
+  courseZoom,
   cardKeys,
   payWord,
   resumeLevel,
@@ -2393,4 +2395,138 @@ test("an empty shelf says what the player lacks: no rail for the Launch Rail, no
   assert.equal(nothingWord("gear", "helmet"), "Nothing on");
   assert.equal(nothingWord("launcher", "cannon"), "Not yours yet");
   assert.equal(nothingWord("toy", "balloons"), "None yet");
+});
+
+test("the card's Shop row with no offer says what is true: the lent kit, all the kit only at its top, else no line (ship-3, 2026-12-09)", async () => {
+  const { SHOP, offerLine, shopModel } = await import("../../client/src/range_shop.js");
+  // A stage that lends its kit, on a new save with $0: no offer, and the kit is not his
+  const lent = shopModel({ wallet: { ...shopWallet(), next: [] }, moneyCents: 0, freeKit: true });
+  assert.equal(lent.offer, null);
+  assert.equal(offerLine(lent), SHOP.words.lentKit);
+  assert.notEqual(offerLine(lent), SHOP.words.allBought);
+  // No offer on his own kit, with items still to buy: no line
+  const open = shopModel({ wallet: { ...shopWallet(), next: [] }, moneyCents: 0 });
+  assert.ok(open.classes.flatMap((c) => c.items).some((i) => !i.shelf.top));
+  assert.equal(offerLine(open), "");
+  // Each item at its top (shelf.top): "All the kit is yours" is true
+  const tops = { ...open, classes: open.classes.map((c) => ({ ...c, items: c.items.map((i) => ({ ...i, shelf: { ...i.shelf, top: true } })) })) };
+  assert.equal(offerLine(tops), SHOP.words.allBought);
+  // An offer: the row shows the offer, not a line
+  assert.equal(offerLine(shopModel({ wallet: shopWallet(), moneyCents: 0 })), "");
+});
+
+test("the run card does not cover the stage's goal, and never Boop (ship-3, 2026-12-09: the Rampart's card covered the glass)", async () => {
+  const { cardSide } = await import("../../client/src/range_logic.js");
+  const W = 1920;
+  const cw = 400;
+  // The Rampart: Boop stopped left of the wall, the glass at the right end
+  const boop = [{ x: 610 }, { x: 905 }];
+  const glass = [{ x: 1800 }, { x: 1830 }, { x: 1860 }];
+  assert.equal(cardSide(W, cw, boop, glass), "left");
+  // Boop under the left place: the card goes right, also over a goal (Boop weighs more)
+  assert.equal(cardSide(W, cw, [{ x: 200 }], glass), "right");
+  // A goal at the left: the card goes right
+  assert.equal(cardSide(W, cw, [{ x: 900 }], [{ x: 150 }]), "right");
+  // Nothing under either side: the right, as before
+  assert.equal(cardSide(W, cw, [{ x: 900 }], []), "right");
+});
+
+// The pose stages' geometry as the page gets them (server/range_flight.py LONG_COURSES, 2026-12-09)
+const VERT = Math.PI / 2;
+const POSE_STAGES = [
+  { key: "gong", size: [10.6, 5.0], launch: [0, 0], pieces: [{ pos: [4.3, 3.9], length: 12.6, angle: 0 }, { pos: [10.0, 1.9], length: 2.0, angle: VERT, params: { need_n: 5200 } }, { pos: [10.6, 1.95], length: 3.9, angle: VERT }] },
+  { key: "float", size: [19.2, 5.0], launch: [0, 0], pieces: [{ pos: [3.0, 1.3], length: 2.6, angle: VERT }, { pos: [8.6, 3.9], length: 16, angle: 0 }, { pos: [18.6, 1.95], length: 3.9, angle: VERT, params: { need_n: 450 } }, { pos: [19.2, 1.95], length: 3.9, angle: VERT }] },
+  { key: "rampart", size: [26.6, 11.0], launch: [0, 0], pieces: [{ pos: [1.5, 2.6], length: 7, angle: 0 }, { pos: [5.0, 6.8], length: 8.4, angle: VERT }, { pos: [15.8, 11.0], length: 16, angle: 0 }, { pos: [17.0, 2.25], length: 4.5, angle: VERT }, { pos: [26.0, 5.5], length: 11, angle: VERT, params: { need_n: 600 } }, { pos: [26.6, 5.5], length: 11, angle: VERT }] },
+  { key: "longhall", size: [48.6, 5.0], launch: [0, 0], pieces: [{ pos: [23.3, 3.9], length: 16, angle: 0 }, { pos: [16.0, 0.6], length: 1.2, angle: VERT }, { pos: [32.0, 0.6], length: 1.2, angle: VERT }, { pos: [48.0, 1.95], length: 3.9, angle: VERT, params: { need_n: 500 } }, { pos: [48.6, 1.95], length: 3.9, angle: VERT }] },
+];
+
+test("short stages: in the flight the course fills the page, and Boop is as large as the course allows (2026-12-09)", () => {
+  for (const [W, H, tf] of [[1920, 1080, 105 / 1080], [1500, 1190, 0.085], [1280, 720, TOP]]) {
+    for (const row of [...STAGES, ...POSE_STAGES]) {
+      const tag = `${row.key} ${W}x${H}`;
+      const raw = stageFrames(row, 3.2, 0, VIEW, W / H, tf);
+      const f = shortFrames(stageFrames(row, 3.2, 0, VIEW, W / H, tf));
+      assert.equal(f.short, true, tag);
+      // Never wider than the stage's start, never closer than the play view
+      assert.ok(f.start <= raw.start + 1e-12 && f.start >= 1, `${tag}: ${f.start} (was ${raw.start})`);
+      if (!raw.goalHidden) {
+        // A start that shows the goal keeps it: the aim shows the goal (2026-12-08)
+        assert.equal(f.start, raw.start, tag);
+        assert.equal(f.goalHidden, false, tag);
+      } else {
+        assert.ok(Math.abs(f.start - Math.max(1, Math.min(raw.start, courseZoom(f)))) < 1e-12, `${tag}: ${f.start}`);
+        assert.equal(f.goalHidden, true, tag);
+      }
+      // The flight: the floor LONG.floorFrac of the height over the bottom, the same width (no zoom)
+      const home = homeFrame(f, f.start * f.launcher.w);
+      const fl = longFlightHome(home, f.box);
+      const floorUp = (f.box.y0 - (fl.floorCy - 0.5 * fl.h)) / fl.h;
+      assert.ok(Math.abs(floorUp - LONG.floorFrac) < 1e-9 || fl.floorCy === home.floorCy, `${tag}: floor at ${floorUp}`);
+      assert.ok(fl.w === home.w && fl.h === home.h, `${tag}: no zoom`);
+      // A start made closer: the course's whole height shows in the flight's floor frame, under the band
+      if (f.start < raw.start - 1e-12 && f.start > 1 + 1e-9) {
+        const top = fl.floorCy + 0.5 * fl.h - fl.topM;
+        assert.ok(Math.abs(top - f.box.y1) < 1e-6, `${tag}: the top ${f.box.y1} at the band ${top}`);
+      }
+    }
+  }
+  // 1920x1080: the Float and the Long Hall opened at the cap (Boop about 20 px in the flight). Now
+  // Boop is at least 1.5 times as large there, and stages 3 and 5 are closer too
+  const at = (row) => shortFrames(stageFrames(row, 3.2, 0, VIEW, 16 / 9, 105 / 1080));
+  for (const key of ["float", "longhall"]) {
+    const f = at(POSE_STAGES.find((r) => r.key === key));
+    assert.ok(f.start * 1.5 <= START.capZoom, `${key}: ${f.start}`);
+  }
+  assert.ok(at(STAGES[2]).start < 1.5 && at(STAGES[4]).start < 1.7, `${at(STAGES[2]).start} ${at(STAGES[4]).start}`);
+  // A course taller than the capped view (the Rampart's ceiling at 11 m) keeps the cap
+  assert.equal(at(POSE_STAGES[2]).start, START.capZoom);
+  // A long course is not a short stage (its own frames: longFrames)
+  const via = { key: "viaduct", size: [165, 26], launch: [0, 5], start_target: [58.5, 67.5, 0, 12], course_map: true, pieces: [] };
+  const lf = longFrames(stageFrames(via, 3.2, 0, VIEW, 16 / 9, 105 / 1080), stageFrames(STAGES[0], 3.2, 0, VIEW, 16 / 9, 105 / 1080));
+  const startLong = lf.start;
+  assert.equal(shortFrames(lf).short, undefined);
+  assert.equal(lf.start, startLong);
+  // The release on the Long Hall: the view goes up to the flight's floor on the follow's spring. It
+  // never zooms, never jumps, and Boop stays in the frame
+  const f = at(POSE_STAGES[3]);
+  const home0 = homeFrame(f, f.start * f.launcher.w);
+  const home = longFlightHome(home0, f.box);
+  assert.ok(home.floorCy > home0.floorCy + 0.5, "the flight's floor is lower on the page than the aim's");
+  const tgt = new ScrollTarget();
+  const cam = new ScrollCamera();
+  cam.cut(home0);
+  let [x, y] = f.anchor;
+  tgt.reset([x, y]);
+  const a = (16 * Math.PI) / 180;
+  let vx = 13 * Math.cos(a);
+  let vy = 13 * Math.sin(a);
+  const dt = 1 / 60;
+  let maxStep = 0;
+  let prevV = 0;
+  let maxDv = 0;
+  let out = 0;
+  for (let i = 0; i < 180; i++) {
+    vy -= FOLLOW.g * dt;
+    x += vx * dt;
+    y += vy * dt;
+    if (y < f.box.y0 + 0.2) {
+      y = f.box.y0 + 0.2;
+      vy = 0;
+      vx *= 0.98;
+    }
+    const T = tgt.update([x, y], [vx, vy], dt, home, f.box, [], FOLLOW.g);
+    const cy0 = cam.cy;
+    cam.step(T, dt, { x, y, vx, vy, ay: y > f.box.y0 + 0.25 ? -FOLLOW.g : 0, floorY: f.box.y0 + 0.08, minCy: home.floorCy });
+    assert.equal(cam.w, home0.w, "the flight never zooms");
+    maxStep = Math.max(maxStep, Math.abs(cam.cy - cy0));
+    maxDv = Math.max(maxDv, Math.abs(cam.vy - prevV));
+    prevV = cam.vy;
+    if (Math.abs(x - cam.cx) > 0.5 * cam.w || Math.abs(y - cam.cy) > 0.5 * cam.h) out += 1;
+  }
+  assert.equal(out, 0, "Boop left the frame");
+  assert.ok(maxStep < 0.12, `the view moved ${maxStep} m in one frame`);
+  assert.ok(maxDv < 0.6, `its speed changed ${maxDv} m/s in one frame`);
+  // At the end he rolls on the floor: the floor stands low on the page (about LONG.floorFrac)
+  const floorUp = (f.box.y0 - (cam.cy - 0.5 * cam.h)) / cam.h;
+  assert.ok(Math.abs(floorUp - LONG.floorFrac) < 0.04, `the floor at ${floorUp.toFixed(3)} of the height`);
 });

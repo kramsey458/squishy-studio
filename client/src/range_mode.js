@@ -74,6 +74,7 @@ import {
   LENS,
   cameraDistance,
   cardModel,
+  cardSide,
   cardKeys,
   dollars,
   payWord,
@@ -90,6 +91,7 @@ import {
   isLongRow,
   longFlightHome,
   longFrames,
+  shortFrames,
 } from "./range_logic.js";
 
 const FOV = 22; // a long lens: the rig reads as a side view, with little perspective on its depth
@@ -556,6 +558,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (isLongRow(row)) {
         const ref = s.hello?.levels?.[0];
         longFrames(s.frames, ref ? stageFrames(ref, s.rigX, rigY(), vm, aspect(), s.topFrac || 0) : null);
+      } else {
+        // A short stage: the course fills the page in the flight, Boop as large as it allows (range_logic shortFrames)
+        shortFrames(s.frames);
       }
     }
     return s.frames;
@@ -776,8 +781,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       // The flight keeps the width that the player chose (the release does not change the scale)
       const home0 = homeNow(f);
       if (Math.abs(cam.w - home0.w) > 1e-6 || Math.abs(cam.h - home0.h) > 1e-6) cam.cut(home0);
-      // A long course: the floor low on the page and a lead of a share of the width (range_logic LONG)
-      const home = f.long ? longFlightHome(home0, f.box) : home0;
+      // The floor low on the page in the flight (each stage: range_logic longFlightHome, shortFrames),
+      // and on a long course a lead of a share of the width (range_logic LONG)
+      const home = f.long || f.short ? longFlightHome(home0, f.box) : home0;
       camTarget.leadCfg = f.long ? LONG : null;
       // The side scroll (docs/RANGE.md section 8): Boop at about a third of the width with a lead,
       // the height followed only when he would leave the frame; never a shake, roll or zoom
@@ -1302,14 +1308,17 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     renderCard();
   }
 
-  /** The card goes on the side away from Boop and from the goal he hit last (it never covers them). */
+  /**
+   * The card goes on the side away from Boop and from the place of his last hit (it never covers
+   * them), then away from the stage's goal (range_logic.js cardSide).
+   */
   function placeCard() {
     const W = window.innerWidth;
     const cw = cardWidth(W);
     const pts = [screenOf(s.com[0], s.com[1])];
     if (s.lastHitAt) pts.push(screenOf(s.lastHitAt[0], s.lastHitAt[1]));
-    const cost = (x0) => pts.reduce((n, p) => n + (p.x > x0 - 60 && p.x < x0 + cw + 60 ? 1 : 0), 0);
-    const left = cost(16) < cost(W - 16 - cw);
+    const goalPts = (view.goalPoints?.() || []).map((q) => screenOf(q[0], q[1]));
+    const left = cardSide(W, cw, pts, goalPts) === "left";
     card.style.left = left ? "16px" : "auto";
     card.style.right = left ? "auto" : "16px";
     card.dataset.side = left ? "left" : "right";
