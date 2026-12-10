@@ -2919,7 +2919,7 @@ class ToyBackend(PhysicsBackend):
             return CommandOutcome(ok=True, scene_changed=True)
 
         if cmd == "air_puff":  # the air key (server/body2_air.py): True while it is down
-            body2_air.press(self._air_play, bool(args.get("on", False)))
+            body2_air.press(self._air_play, bool(args.get("on", False)) and self._range.pose_ok("air"))
             return CommandOutcome(ok=True)
 
         if cmd == "set_reflexes":

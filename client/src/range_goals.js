@@ -1,6 +1,6 @@
 /**
- * The Range's goals (docs/RANGE.md section 7, "The goals"), 2026-12-08: five tracks (distance, the
- * Far Field's distance, top force, airtime, clean landing), four medals each. A medal pays money
+ * The Range's goals (docs/RANGE.md section 7, "The goals"), 2026-12-08: six tracks (distance, the
+ * Far Field's distance, top force, airtime, clean landing, the pose stages), four medals each. A medal pays money
  * one time.
  *
  * The tracks, the values to reach and the pay are the server's (server/range_goals.py GOALS, one
@@ -35,7 +35,7 @@ export const GOALS_UI = Object.freeze({
     platinum: Object.freeze(["#8fd6d2", "#dff7f5", "#3f8f8b"]),
   }),
   // The mark in the middle of a track's medal (a glyph of range_look/ui_icons.js)
-  marks: Object.freeze({ distance: "next", far: "far", force: "power", air: "wing", landing: "check" }),
+  marks: Object.freeze({ distance: "next", far: "far", force: "power", air: "wing", landing: "check", moves: "boop" }),
   // The Band Crew's row and its lines on the run card
   crew: Object.freeze({
     name: "Band Crew",

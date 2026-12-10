@@ -98,7 +98,10 @@ BRACE_BACK = 0.2
 # (server/range_pieces.py hit_gain). So a brace breaks glass and barriers that a ball bounces off.
 # The solver alone does not show this: Body 2's skin spreads the hit of each pose (the wall
 # launch: 4478 N with the brace, 4300 N with the ball, and a stiffer brace reads less).
-BRACE_SMASH = 1.6
+# 2.0 (the Gong, server/range_flight.py): at 1.6 the brace at a pull of 0.7 read 4600 N and a soft
+# body at a full pull 4362 N, a margin of 5 percent. At 2.0 the brace clears from a pull of 0.6
+# with a need of 5200 N, 13 percent over the hardest hit of a soft body or of a ball.
+BRACE_SMASH = 2.0
 
 # CURL: the goal offsets of the room's floor curl (server/toy_backend.py _apply_body_reflexes C),
 # as shares of the way from each cluster to its target.

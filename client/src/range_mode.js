@@ -1355,7 +1355,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
             )
           : null;
     const news = opened && opened.key !== longOffer(m)?.key ? ` New in Stages: the ${opened.name}.` : "";
-    cardLine.textContent = (courseLine ?? m.line) + news;
+    // The first clear of a stage that teaches a pose puts the next pose in the Shop
+    const firstClear = m.tone === "clear" && s.course && Number((s.wallet?.courses || []).find((x) => x.key === s.course)?.cleared) === 1;
+    const pose = firstClear ? (s.wallet?.kit || []).find((k) => k.kind === "pose" && k.after === s.course && Number(k.level) < 1) : null;
+    const poseNews = pose ? ` New in the Shop: the ${pose.name}.` : "";
+    cardLine.textContent = (courseLine ?? m.line) + news + poseNews;
     payAmt.textContent = `+${dollars(m.payCents)}`;
     payWallet.textContent = `wallet ${dollars(s.money)}`;
     renderCardGoals();
@@ -1363,7 +1367,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     againBtn.textContent = "";
     againBtn.append("Again", el("kbd", "", keys.again));
     againBtn.className = `rg-btn${m.primary === "again" ? " primary" : ""}`;
-    const long = longOffer(m);
+    const long = longOffer(m) || (m.next ? null : poseOffer());
     card.dataset.long = long ? "1" : "";
     nextBtn.hidden = !m.next && !long;
     nextBtn.textContent = "";
@@ -1460,8 +1464,17 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const open = c && s.coursesOpen.includes(c.key);
     return open && !s.course && !m.next && m.tone === "clear" && s.level + 1 >= levelCount() ? c : null;
   }
+  /** A stage of a pose that is open and not cleared (the stage after a pose buy teaches the pose):
+   * the card offers it when it has no next stage of the track to offer. */
+  function poseOffer() {
+    const row = (Array.isArray(s.wallet?.courses) ? s.wallet.courses : []).find(
+      (c) => c.needs && c.open && !(Number(c.cleared) > 0) && c.key !== s.course,
+    );
+    return row ? (Array.isArray(s.hello?.courses) ? s.hello.courses : []).find((c) => c.key === row.key) || null : null;
+  }
   function next() {
-    const long = longOffer(cardNow());
+    const m = cardNow();
+    const long = longOffer(m) || (m.next ? null : poseOffer());
     showCard(false);
     send(long ? { cmd: "range_level", course: long.key } : { cmd: "range_again", next: true });
   }
@@ -2282,7 +2295,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (s.phase === "tally") {
         // Space after a look away first brings the view back to Boop, as before the launch
         if (code === "Space" && s.lookAway) look.home();
-        else if (code === "Enter") (cardNow().next || longOffer(cardNow()) ? next : again)();
+        else if (code === "Enter") (cardNow().next || longOffer(cardNow()) || poseOffer() ? next : again)();
         else primary();
         return;
       }

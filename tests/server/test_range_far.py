@@ -666,7 +666,7 @@ def test_the_first_flight_of_a_new_player_with_no_key_ends_whole(monkeypatch: py
 
 
 def _drop(dr: DirectRunner, d: float, vx: float, vy: float, *, h: float = 2.5, tense: bool = True, release_s: float | None = None,
-          again_s: float | None = None, press_s: float | None = None, steps: int = 150) -> dict:
+          again_s: float | None = None, press_s: float | None = None, spread: bool = False, steps: int = 150) -> dict:
     """Drop him at a distance and follow him. TENSE from the start, or from ``press_s`` before the
     ground. He lets go ``release_s`` before the ground (None: he holds), and presses again
     ``again_s`` before it (None: he does not)."""
@@ -677,6 +677,8 @@ def _drop(dr: DirectRunner, d: float, vx: float, vy: float, *, h: float = 2.5, t
     _place(dr, d, h, vx, vy)
     if tense and press_s is None:
         assert dr.cmd("range_tense", {"on": True}).ok
+    if spread:  # (the Space key too, held to the ground)
+        assert dr.cmd("range_hold", {"on": True}).ok
     let_go = pressed = touched = False
     down = press_s is None
     top = 0.0
@@ -758,6 +760,30 @@ def test_the_pop_has_no_moment_to_hit() -> None:
     # The jelly hills take a pop as they take each body
     hill = _drop(dr, _band_mid("hills"), 14.0, -7.0)
     assert hill["pops"] == 0
+
+
+def test_the_price_of_the_ball_on_the_far_field_is_the_glide() -> None:
+    """A ball is stiff: with the A key down he does not spread, also with the Space key down. So
+    the player glides or bounces, and he chooses when he changes."""
+    dr = DirectRunner(seed=7, preset=1)
+    rw = dr.rw
+    x = _band_mid("turf")
+    levels = {}
+    for name, tense in (("spread", False), ("both", True)):
+        _airborne(dr)
+        dr.step(12)
+        _place(dr, x, 30.0, 14.0, 0.0)
+        assert dr.cmd("range_hold", {"on": True}).ok
+        if tense:
+            assert dr.cmd("range_tense", {"on": True}).ok
+        dr.step(40)
+        assert rw.phase == "flight"
+        levels[name] = float(rw.spread)
+    assert levels["spread"] > 0.8  # the Space key alone: a spread body, a glide
+    assert levels["both"] < 0.1  # with the ball: no spread, no glide
+    # With both keys down a touchdown is a pop, as with the A key alone
+    both = _drop(dr, x, 14.0, -7.0, h=6.0, spread=True)
+    assert both["pops"] >= 1
 
 
 def test_the_lawn_gives_a_pop_too() -> None:

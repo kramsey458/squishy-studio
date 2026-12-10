@@ -18,8 +18,8 @@ def run(distance: float = 0.0, air: float = 0.0, force: float = 0.0, result: str
     }
 
 
-def test_five_tracks_with_four_medals_each_and_rising_values() -> None:
-    assert rg.ORDER == ("distance", "far", "force", "air", "landing") and set(rg.GOALS) == set(rg.ORDER)
+def test_six_tracks_with_four_medals_each_and_rising_values() -> None:
+    assert rg.ORDER == ("distance", "far", "force", "air", "landing", "moves") and set(rg.GOALS) == set(rg.ORDER)
     # The Far Field's ladder starts past the end of the stages' ladder (the same measure)
     assert rg.GOALS["far"]["tiers"][0][0] > rg.GOALS["distance"]["tiers"][-1][0]
     assert len(rg.MEDALS) == 4
@@ -128,7 +128,7 @@ def test_the_payload_has_each_track_with_its_ladder() -> None:
     assert dist["medals"] == 1 and [t["got"] for t in dist["tiers"]] == [True, False, False, False]
     assert [t["medal"] for t in dist["tiers"]] == list(rg.MEDALS)
     assert dist["next"]["medal"] == "silver" and p["nearest"]["track"] == "distance"
-    assert p["medals"] == 1 and p["medals_max"] == 4 * len(rg.ORDER) == 20
+    assert p["medals"] == 1 and p["medals_max"] == 4 * len(rg.ORDER) == 24
     land = next(t for t in p["tracks"] if t["key"] == "landing")
     assert land["count"] is True and land["streak"] is True
     assert p["tracks"][3]["best"] == 0 and p["tracks"][3]["now"] == 0

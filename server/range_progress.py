@@ -111,7 +111,42 @@ KIT: dict[str, dict[str, Any]] = {
             "A rail of 420 m into the sky: he leaves it 2.6 times as fast, up where the wind blows.",
         ),
     },
+    # The poses (2026-12-09, the owner: "the skill is the choice", and the poses are unlocks). A new
+    # player has the pull and the aim, and nothing else. Each pose is one buy and one key ("hold").
+    # They come one at a time: a pose is for sale when the stage that teaches the pose before it is
+    # cleared ("after"; "" is for sale from the start). The stage that teaches a pose opens when
+    # the player owns the pose (server/range_flight.py "needs"). The play room has each pose from
+    # the start (server/range_world.py pose_ok).
+    # The prices (tests/server/test_range_economy.py): the Spread is the first buy of a new player,
+    # after one or two runs. Each later pose costs two times the one before it, or more. The prices
+    # and the pay of the stages that teach (server/range_flight.py) keep each rule of the economy
+    # with the poses on each player's way.
+    "pose_spread": {
+        "name": "Spread", "unit": "", "boost": "range_pose_spread", "kind": "pose", "hold": "Space", "after": "",
+        "tiers": ((0.0, 0.0), (1.0, 8.0)), "tier_names": ("", "Spread"),
+        "text": "Hold Space in flight: he spreads flat. The air carries him, and a fan lifts him.",
+        "lines": ("", "Hold Space in flight: he spreads flat. The air carries him, and a fan lifts him."),
+    },
+    "pose_ball": {
+        "name": "Ball", "unit": "", "boost": "range_pose_ball", "kind": "pose", "hold": "A", "after": "updraft",
+        "tiers": ((0.0, 0.0), (1.0, 50.0)), "tier_names": ("", "Ball"),
+        "text": "Hold A in flight: he is a ball. He bounces off each thing that he hits.",
+        "lines": ("", "Hold A in flight: he is a ball. He bounces off each thing that he hits."),
+    },
+    "pose_brace": {
+        "name": "Brace", "unit": "", "boost": "range_pose_brace", "kind": "pose", "hold": "S", "after": "wallkick",
+        "tiers": ((0.0, 0.0), (1.0, 120.0)), "tier_names": ("", "Brace"),
+        "text": "Hold S in flight: he is stiff. He smashes hard and does not bounce. His head takes the hit.",
+        "lines": ("", "Hold S in flight: he is stiff. He smashes hard and does not bounce. His head takes the hit."),
+    },
+    "pose_air": {
+        "name": "Balloon", "unit": "", "boost": "range_pose_air", "kind": "pose", "hold": "D", "after": "gong",
+        "tiers": ((0.0, 0.0), (1.0, 240.0)), "tier_names": ("", "Balloon"),
+        "text": "Hold D in flight: he puffs up and floats while his breath holds.",
+        "lines": ("", "Hold D in flight: he puffs up and floats while his breath holds."),
+    },
 }
+POSES: tuple[str, ...] = tuple(k for k, r in KIT.items() if r["kind"] == "pose")
 # "dream": the first tier of a row that is a dream item (each tier above it is one too). A dream
 # item is a far goal: 6 to 8 runs of saving at the end of the track. The Comet Coil and the Comet
 # Wing (2026-12-08) are the top of the launch and of the glide: the kit for the far end of the
@@ -203,6 +238,8 @@ def wear_min(key: str) -> int:
     tiers = KIT[key]["tiers"]
     if KIT[key]["kind"] == "launcher":
         return next((i for i, (v, _p) in enumerate(tiers) if float(v) > 0.0), 0)
+    if KIT[key]["kind"] == "pose":
+        return 1  # a pose that he owns stays his: there is nothing to take off
     return 0
 
 
@@ -230,6 +267,8 @@ def boosts(levels: Mapping[str, int], cleared: int) -> dict[str, float]:
 
 def format_value(key: str, v: float) -> str:
     row = KIT[key]
+    if row["kind"] == "pose":
+        return "yes" if v >= 0.5 else "none"
     if row["kind"] == "flight":
         names = row.get("tier_names", ())
         return str(names[int(round(v))]) if 0 <= int(round(v)) < len(names) else "none"
@@ -577,9 +616,13 @@ class RangeProgress:
 
     def course_open(self, key: str) -> bool:
         """A long course opens when the stages of its ``opens_after`` are cleared, and the course
-        of its ``opens_with`` too (a chain of courses: the pop stages)."""
+        of its ``opens_with`` too (a chain of courses), and when the player owns the pose that it
+        teaches or asks for (``needs``, a pose row of the kit)."""
         row = rf.LONG_COURSES.get(key)
         if row is None or self.walls < int(row.get("opens_after", 0)):
+            return False
+        pose = str(row.get("needs") or "")
+        if pose and self.level(pose) <= 0:
             return False
         prior = str(row.get("opens_with") or "")
         return not prior or self.cleared.get(prior, 0) > 0
@@ -621,6 +664,11 @@ class RangeProgress:
         pay = run_pay(record, before)
         run_dollars = pay.total  # without the medals: a medal comes one time, so it is not "a run's pay"
         if _level_row(key) is not None:
+            # The Moves ladder (server/range_goals.py): the pose stages that he cleared, this run with them
+            done = sum(1 for k, r in rf.LONG_COURSES.items()
+                       if r.get("needs") and (self.cleared.get(k, 0) > 0 or (k == key and record.get("result") == "clear")))
+            meas = record.get("measures")
+            record = {**record, "measures": {**(meas if isinstance(meas, Mapping) else {}), "move_stages": float(done)}}
             for m in self.goals.note(record):
                 pay.lines.append(PayLine("medal", str(m["track"]), str(m["text"]), float(m["dollars"]), float(m["tier"])))
             if key == "field":
@@ -716,7 +764,8 @@ class RangeProgress:
             used=self.last_launcher,
             flight=self.last_level in rf.LONG_COURSES or goal.get("key") in rf.LONG_COURSES,
             need=need,
-            skip=tuple(goal.get("offer_skip", ())),
+            # (a pose that is not for sale yet, and wings before the Spread, are no offer)
+            skip=(*goal.get("offer_skip", ()), *(k for k in (*POSES, "glide") if self.level(k) < kit_top(k) and not self.can_buy(k))),
             pulls=self.last_pull,
         )
 
@@ -725,6 +774,12 @@ class RangeProgress:
             return self.price_of(key) is not None  # the Toys shelves: for sale from the start
         if key not in KIT or kit_price(key, self.level(key)) is None:
             return False
+        if KIT[key]["kind"] == "pose":
+            # One pose at a time: the stage that teaches the pose before it is cleared
+            after = str(KIT[key].get("after") or "")
+            return not after or self.cleared.get(after, 0) > 0
+        if key == "glide" and self.level("pose_spread") <= 0:
+            return False  # wings act in a spread: the Spread comes first
         # Flight gear is for sale when a long course is open (it acts there only)
         return KIT[key]["kind"] != "flight" or any(self.course_open(c) for c in rf.COURSE_ORDER)
 
@@ -846,6 +901,12 @@ class RangeProgress:
                     "now": format_value(key, kit_value(key, lv)),
                     "price": kit_price(key, lv),
                     "text": row["text"],
+                    # A pose: its key, and whether it is for sale now (one pose at a time)
+                    "hold": str(row.get("hold", "")),
+                    "for_sale": self.can_buy(key) if row["kind"] == "pose" else True,
+                    "after": str(row.get("after", "")),
+                    # The stage that teaches the pose (it opens with the buy): the shelf names it
+                    "teach": next((c for c in rf.COURSE_ORDER if rf.LONG_COURSES[c].get("needs") == key and rf.LONG_COURSES[c].get("free_kit")), ""),
                     # A launcher's next tier with the gear that he owns: of use now, or held back
                     # by a gear (launcher_use). The shop's shelf says it
                     "use": launcher_use(lvs, key, self.last_pull.get(key)) if row["kind"] == "launcher" else None,
@@ -888,6 +949,7 @@ class RangeProgress:
                 "open": self.course_open(ckey),
                 "opens_after": int(rf.LONG_COURSES[ckey].get("opens_after", 0)),
                 "opens_with": str(rf.LONG_COURSES[ckey].get("opens_with") or ""),
+                "needs": str(rf.LONG_COURSES[ckey].get("needs") or ""),  # the pose that he must own
             }
             for ckey in rf.COURSE_ORDER
         ]

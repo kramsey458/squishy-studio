@@ -2145,6 +2145,41 @@ function shopWallet(levels = {}, worn = {}, next = []) {
   return { kit, next, launcher_pick_from: 3 };
 }
 
+test("the shop: the poses are the first class, one for sale at a time, and a shelf names the stage that its buy opens", async () => {
+  const { SHOP, shopModel } = await import("../../client/src/range_shop.js");
+  assert.equal(SHOP.classes[0].key, "moves");
+  // The pose rows as the server sends them (server/range_progress.py KIT, kind "pose")
+  const pose = (key, name, hold, price, level, forSale, after, teach) => ({
+    key, name, kind: "pose", level, worn: level, wear_min: 1, text: `Hold ${hold} in flight.`, hold, for_sale: forSale, after, teach,
+    tiers: [{ level: 0, name: "", value: 0, price: null }, { level: 1, name, value: 1, price }],
+  });
+  const wal = (spread, updraftCleared) => {
+    const w = shopWallet();
+    w.kit.push(pose("pose_spread", "Spread", "Space", 8, spread, true, "", "updraft"));
+    w.kit.push(pose("pose_ball", "Ball", "A", 50, 0, updraftCleared, "updraft", "wallkick"));
+    w.courses = [{ key: "updraft", name: "Updraft", open: spread > 0, cleared: updraftCleared ? 1 : 0, opens_after: 1, needs: "pose_spread" },
+      { key: "wallkick", name: "Wall Kick", open: false, cleared: 0, opens_after: 1, needs: "pose_ball" }];
+    return w;
+  };
+  const moves = (m) => m.classes.find((c) => c.key === "moves").items;
+  // A new player: the Spread is for sale, and its shelf names its stage. The Ball comes later
+  const fresh = moves(shopModel({ wallet: wal(0, false), moneyCents: 2000 }));
+  assert.deepEqual(fresh.map((i) => i.key), ["pose_spread", "pose_ball"]);
+  assert.equal(fresh[0].shelf.next.state, "buy");
+  assert.equal(fresh[0].text, "Hold Space in flight. The buy opens its stage: Updraft.");
+  assert.equal(fresh[0].lock, null);
+  assert.equal(fresh[1].lock, "For sale when you clear Updraft.");
+  assert.equal(fresh[1].lockBadge, "Later");
+  // He owns the Spread and cleared the Updraft: the Ball is for sale
+  const later = moves(shopModel({ wallet: wal(1, true), moneyCents: 20000 }));
+  assert.equal(later[0].text, "Hold Space in flight.");
+  assert.equal(later[1].lock, null);
+  assert.equal(later[1].shelf.next.state, "buy");
+  // A stage that lends its kit does not lend a pose: the shelf stays a shop
+  const lent = moves(shopModel({ wallet: wal(1, true), moneyCents: 20000, freeKit: true }));
+  assert.equal(lent[1].shelf.next.state, "buy");
+});
+
 test("the shop: a launcher tier that his body cannot use yet names the gear to buy first", async () => {
   const { shopModel } = await import("../../client/src/range_shop.js");
   const by = (m, k) => m.classes.flatMap((c) => c.items).find((i) => i.key === k);
@@ -2171,10 +2206,12 @@ test("the shop: every item by class with its tiers, prices, plain lines, owned a
   // Nothing owned, $20 in the wallet, stage 1
   const fresh = shopModel({ wallet: shopWallet({}, {}, [{ key: "helmet", tier: "Hard Hat", price: 15 }]), moneyCents: 2000 });
   assert.deepEqual(fresh.classes.map((c) => c.key), SHOP.classes.map((c) => c.key));
-  assert.deepEqual(fresh.classes[0].items.map((i) => i.key), ["sling", "cannon"]);
-  assert.deepEqual(fresh.classes[1].items.map((i) => i.key), ["helmet", "chestpad", "kneepads"]);
-  assert.equal(fresh.classes[2].items.length, 0);
-  assert.ok(fresh.classes[2].empty.length > 0, "flight gear: an empty class says so");
+  const cls = (m, k) => m.classes.find((c) => c.key === k);
+  assert.deepEqual(fresh.classes.map((c) => c.key), ["moves", "launchers", "body", "flight", "toys"]);
+  assert.deepEqual(cls(fresh, "launchers").items.map((i) => i.key), ["sling", "cannon"]);
+  assert.deepEqual(cls(fresh, "body").items.map((i) => i.key), ["helmet", "chestpad", "kneepads"]);
+  assert.equal(cls(fresh, "flight").items.length, 0);
+  assert.ok(cls(fresh, "flight").empty.length > 0, "flight gear: an empty class says so");
   const by = (m, k) => m.classes.flatMap((c) => c.items).find((i) => i.key === k);
   const sling = by(fresh, "sling");
   assert.deepEqual(sling.tiers.map((t) => t.state), ["on", "short", "later"]);
@@ -2218,7 +2255,7 @@ test("the shop: every item by class with its tiers, prices, plain lines, owned a
   const short = shopModel({ wallet: shopWallet({}, {}, [{ key: "kneepads", tier: "Foam Pads", price: 55 }]), moneyCents: 2050 });
   assert.deepEqual(short.offer, { key: "kneepads", label: "Foam Pads", price: 55, ok: false, short: 3450 });
   // No wallet yet: an empty shop, no throw
-  assert.equal(shopModel({ wallet: null }).classes[0].items.length, 0);
+  assert.ok(shopModel({ wallet: null }).classes.every((c) => c.items.length === 0));
 });
 
 test("the shop's shelves: yours, the next step with its price, and the one after it", async () => {
@@ -2264,7 +2301,7 @@ test("the shop's shelves: yours, the next step with its price, and the one after
 
 test("flight gear is a wallet row that a long course opens, and LookPan handles endless courses", async () => {
   const { SHOP, shopModel } = await import("../../client/src/range_shop.js");
-  assert.deepEqual(SHOP.classes[2].order, ["glide", "rail"]);
+  assert.deepEqual(SHOP.classes.find((c) => c.key === "flight").order, ["glide", "rail"]);
   // The Glide Suit as the server sends it (server/range_progress.py KIT "glide")
   const glideRow = (level) => ({
     key: "glide",
@@ -2286,7 +2323,7 @@ test("flight gear is a wallet row that a long course opens, and LookPan handles 
     w.courses = [{ key: "viaduct", open: false, opens_after: 6 }, { key: "field", open, opens_after: 2 }];
     return w;
   };
-  const glide = (m) => m.classes[2].items.find((i) => i.key === "glide");
+  const glide = (m) => m.classes.find((c) => c.key === "flight").items.find((i) => i.key === "glide");
   // No long course is open: the suit shows, locked, with what opens it. It is no buy.
   const shut = shopModel({ wallet: wal(0, false), moneyCents: 99900 });
   assert.equal(glide(shut).locked, true);

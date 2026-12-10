@@ -106,7 +106,9 @@ G_MPS2 = 9.81
 # The balloons help from stage 2 and the rocket from stage 4 (its late push clears the bricks:
 # tests/server/test_toybox.py). Each price is 1.7 to 2.9 runs of the simulated player's pay on that
 # stage: an average run pays 35 % to 60 % of it (tests/server/test_toybox.py).
-_COURSE_STEPS: tuple[tuple[int, float, int], ...] = ((1, 0.0, 1), (2, 60.0, 1), (3, 380.0, 6))
+# (the third copy: $430 since the pose stages, 2026-12-09. The player comes to stage 6 with more
+# money and a better kit, so a run there pays more: $204 to $247 in the model, before $160 to $228.)
+_COURSE_STEPS: tuple[tuple[int, float, int], ...] = ((1, 0.0, 1), (2, 60.0, 1), (3, 430.0, 6))
 TOY_TIERS: dict[str, tuple[tuple[int, float, int], ...]] = {
     "fan": _COURSE_STEPS,
     "pad": _COURSE_STEPS,

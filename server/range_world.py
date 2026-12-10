@@ -286,6 +286,9 @@ RANGE_EV_WHERE = 9
 WHERE_WINDOW_S = 0.12
 WHERE_MIN_MPS = 0.05  # a contact that takes less speed from the part is no hit
 
+# The pose of the kit that each act of the body needs (range_progress.KIT, RangeWorld.pose_ok)
+ACT_POSE = {"curl": "ball", "brace": "brace"}
+
 RANGE_COMMANDS = frozenset({
     "range",
     "range_aim",
@@ -857,7 +860,23 @@ class RangeWorld:
     def sync_kit(self) -> None:
         """The wallet's kit (a buy, a restore, a stage cleared). The test hook range_kit sets it in between."""
         self.set_kit(self.wallet.boosts())
+        self._lend_kit()
         self._sync_toys()
+
+    def _lend_kit(self) -> None:
+        """The lent kit of a course with a free loadout (a stage that teaches a pose): its rows
+        take the place of the player's own. The rows that it does not name stay his (his poses)."""
+        crow = rf.LONG_COURSES.get(self.course) if self.free_kit else None
+        if crow is None:
+            return
+        for k, v in crow.get("default_kit", {}).items():
+            if k == "glide":
+                self._glide_hook = int(v)
+            elif k in rp.KIT:
+                lvk = int(max(0, min(rp.kit_top(k), int(v))))
+                self.kit_levels[k] = lvk
+                self.kit[rp.KIT[k]["boost"]] = rp.kit_value(k, lvk)
+        self._sync_glide()
 
     def _sync_toys(self) -> None:
         """The toy counts of the wallet's Toys shelves (server/toybox.py). A save with fewer toys than a
@@ -882,12 +901,20 @@ class RangeWorld:
                     self.kit[k] = float(max(0, min(len(rf.GLIDE_TIERS) - 1, round(float(v)))))
                 elif k == "range_open":
                     self.kit[k] = max(1.0, min(float(rl.level_count()), float(v)))
+                elif k.startswith("range_pose_"):
+                    self.kit[k] = 1.0 if float(v) >= 0.5 else 0.0
                 else:
                     self.kit[k] = max(1.0, min(10.0, float(v)))
         if self.launcher not in self.launchers():
             self.launcher = "sling"
         self._sync_glide()
         self.scene_dirty = True
+
+    def pose_ok(self, pose: str) -> bool:
+        """The player has this pose here ("spread", "ball", "brace" or "air"): each pose in the
+        play room (the Range off), and on the Range the poses of his kit (range_progress.KIT, the
+        rows of kind "pose")."""
+        return (not self.on) or float(self.kit.get("range_pose_" + pose, 0.0)) >= 0.5
 
     def _sync_glide(self) -> None:
         """The wings that act now: the kit's Glide Suit on a long course, none on the six short
@@ -2541,7 +2568,7 @@ class RangeWorld:
         if row.get("no_pay"):
             self.last_run["pay"] = None
             if result == "clear":
-                self.wallet.progress.note_clear(row["key"])  # (it opens the first pop stage)
+                self.wallet.progress.note_clear(row["key"])  # (a training stage: the clear counts with no pay)
         else:
             # The wallet pays the run (docs/RANGE.md section 7); a cleared stage opens the next and its kit
             walls_before = self.wallet.walls
@@ -2600,6 +2627,7 @@ class RangeWorld:
                 "goal_card": bool(crow.get("goal_card") or crow.get("no_pay")),
                 "opens_with": str(crow.get("opens_with") or ""),
                 "opens_after": int(crow.get("opens_after", 0)),
+                "needs": str(crow.get("needs") or ""),
                 "endless": bool(crow.get("endless")),
                 "course_map": bool(crow.get("course_map")),
                 "board_every_m": float(crow.get("board_every_m", 25.0)),
@@ -3170,7 +3198,7 @@ class RangeWorld:
         self.run.pull = pull
         self.run.angle_deg = ang
         self.run.launch_mps = speed
-        if bool(args.get("hold", False)):
+        if bool(args.get("hold", False)) and self.pose_ok("spread"):
             self.hold = True
         return (
             True,
@@ -3234,6 +3262,10 @@ class RangeWorld:
                 lv = int(max(0, min(rp.kit_top(k), round(float(v)))))
                 self.kit_levels[k] = lv
                 self.kit[rp.KIT[k]["boost"]] = rp.kit_value(k, lv)
+            # The test kit has each pose, unless the command names the pose's row (0: not owned)
+            for k in rp.POSES:
+                if args.get(k) is None:
+                    self.kit[rp.KIT[k]["boost"]] = 1.0
             cr = args.get("crew")
             if isinstance(cr, int) and not isinstance(cr, bool):
                 self._crew_hook = int(max(0, min(len(rfar.CREW_AT_KM), cr)))
@@ -3319,17 +3351,17 @@ class RangeWorld:
             )
         if cmd == "range_tense":
             # TENSE, the Far Field's third body move (server/range_far.py): hold to go stiff and springy
-            on = bool(args.get("on", False)) and self.far.on and self.phase == "flight" and not self.limp
+            on = bool(args.get("on", False)) and self.far.on and self.phase == "flight" and not self.limp and self.pose_ok("ball")
             self.far.set_tense(on)
             return True, None, {"tense": on}, False
         if cmd == "range_hold":
-            self.hold = bool(args.get("on", False)) and self.phase == "flight" and not self.limp
+            self.hold = bool(args.get("on", False)) and self.phase == "flight" and not self.limp and self.pose_ok("spread")
             return True, None, {"hold": self.hold}, False
         if cmd == "range_act":
             # An act of the body (server/range_acts.py): curl or brace while its key is down. A key
             # that is down through the launch holds: the pose comes when he leaves the launcher.
             name = str(args.get("act", ""))
-            if not self.acts.set(name, bool(args.get("on", False))):
+            if not self.acts.set(name, bool(args.get("on", False)) and self.pose_ok(ACT_POSE.get(name, ""))):
                 return False, "no such act", {}, False
             return True, None, {"act": name, "on": self.acts.want[name]}, False
         if cmd == "range_launch":
@@ -3348,16 +3380,11 @@ class RangeWorld:
                 if course:
                     crow = rf.LONG_COURSES[course]
                     self.free_kit = bool(crow.get("free_kit"))
-                    if self.free_kit:
-                        # A course with a free loadout (none since 2026-12-08: the courses use the player's kit)
-                        dkit = crow.get("default_kit", {})
-                        for k, v in dkit.items():
-                            if k == "glide":
-                                self._glide_hook = int(v)
-                            elif k in rp.KIT:
-                                lvk = int(max(0, min(rp.kit_top(k), int(v))))
-                                self.kit_levels[k] = lvk
-                                self.kit[rp.KIT[k]["boost"]] = rp.kit_value(k, lvk)
+                    if was_free:  # the kit of the course before was lent: his own kit comes back first
+                        self._glide_hook = None
+                        self.kit_levels.clear()
+                        self.sync_kit()
+                    self._lend_kit()  # a course with a free loadout: a stage that teaches a pose
                     if launcher is None and crow.get("default_launcher") in self.launchers():
                         self.launcher = str(crow["default_launcher"])
                 elif was_free:
@@ -3464,8 +3491,8 @@ class RangeWorld:
             applied = False
             if "wallet" in args:  # the saved wallet (server/range_wallet.py), once per server session
                 applied = self.wallet.restore(args.get("wallet"))
-                if applied and not self.free_kit:
-                    self.sync_kit()
+                if applied:
+                    self.sync_kit()  # (a lent kit stays: sync_kit lends it again)
                 if applied:
                     self._sync_toys()  # the toys also on a course with a lent kit (the Field)
                 if applied and self.phase in ("room", "off"):
