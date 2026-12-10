@@ -235,9 +235,10 @@ TRACK_STEPS: tuple[tuple[float, float, float], ...] = (
     (400.0, 50.0, 75.0),
     (1000.0, 100.0, 220.0),
     (3000.0, 200.0, 650.0),
-    (10000.0, 400.0, 1900.0),
-    (30000.0, 800.0, 5200.0),
-    (100000.0, 1600.0, 14000.0),
+    # (machine-2: each far step about 3 runs of the pay where it comes: a 2.3 km run pays about $440)
+    (10000.0, 400.0, 1300.0),
+    (30000.0, 800.0, 3300.0),
+    (100000.0, 1600.0, 9000.0),
 )
 TRACK_KEY = "m_track"
 TRACK_FULL_SHARE = 0.75  # a flight past this share of his track: more track is his next buy

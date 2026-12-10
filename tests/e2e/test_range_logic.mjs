@@ -2146,9 +2146,13 @@ function shopWallet(levels = {}, worn = {}, next = []) {
   return { kit, next, launcher_pick_from: 3 };
 }
 
-test("the shop: the poses are the first class, one for sale at a time, and a shelf names the stage that its buy opens", async () => {
+test("the shop: his machine is the first class, the poses the second, one pose for sale at a time, and a shelf names the stage that its buy opens", async () => {
   const { SHOP, shopModel } = await import("../../client/src/range_shop.js");
-  assert.equal(SHOP.classes[0].key, "moves");
+  // Your Track (machine-1): the machine is the core of the game, so its class comes first
+  assert.deepEqual(SHOP.classes.slice(0, 2).map((c) => c.key), ["machine", "moves"]);
+  const mItems = SHOP.classes[0].order;
+  assert.equal(mItems[0], "m_track", "more track first");
+  assert.ok(mItems.includes("m_deck") && mItems.includes("m_tube"), "the platform and the new pieces are for sale");
   // The pose rows as the server sends them (server/range_progress.py KIT, kind "pose")
   const pose = (key, name, hold, price, level, forSale, after, teach) => ({
     key, name, kind: "pose", level, worn: level, wear_min: 1, text: `Hold ${hold} in flight.`, hold, for_sale: forSale, after, teach,
@@ -2208,7 +2212,7 @@ test("the shop: every item by class with its tiers, prices, plain lines, owned a
   const fresh = shopModel({ wallet: shopWallet({}, {}, [{ key: "helmet", tier: "Hard Hat", price: 15 }]), moneyCents: 2000 });
   assert.deepEqual(fresh.classes.map((c) => c.key), SHOP.classes.map((c) => c.key));
   const cls = (m, k) => m.classes.find((c) => c.key === k);
-  assert.deepEqual(fresh.classes.map((c) => c.key), ["moves", "launchers", "body", "flight", "toys"]);
+  assert.deepEqual(fresh.classes.map((c) => c.key), ["machine", "moves", "launchers", "body", "flight", "toys"]);
   assert.deepEqual(cls(fresh, "launchers").items.map((i) => i.key), ["sling", "cannon"]);
   assert.deepEqual(cls(fresh, "body").items.map((i) => i.key), ["helmet", "chestpad", "kneepads"]);
   assert.equal(cls(fresh, "flight").items.length, 0);

@@ -116,9 +116,10 @@ def test_hello_gives_the_far_field_as_data() -> None:
     assert h["landmarks"][0] == [100.0, "cone"] and len(h["bands"]) == len(rfar.LAP_BANDS)
     assert h["rail"]["len_m"] == list(rfar.RAIL_LEN_M)
     assert "range_tense" in RW.RANGE_COMMANDS
+    # Your Track (machine-1, 2026-12-10): the yard is his track, and only his own pieces stand there
     field = rf.LONG_COURSES["field"]
-    assert field["name"] == "Far Field" and field["field_sections"] == rf.FIELD_YARD_SECTIONS == 1
-    assert any(rf.field_section_rows(0)) and not any(rf.field_section_rows(1))  # the yard only: no row past it
+    assert field["name"] == "Your Track" and field["field_sections"] == rf.FIELD_YARD_SECTIONS == 0
+    assert not any(rf.field_section_rows(0)) and not any(rf.field_section_rows(1))
 
 
 def test_the_extension_round_trip() -> None:
@@ -427,8 +428,12 @@ def test_a_zip_rail_flight_goes_past_one_kilometre_and_the_distance_is_true() ->
     # The Zip Rail of x2.4 (2026-12-09): 127 s and 4.9 km
     assert t < 150.0
     pay = sum(ln["cents"] for ln in run["pay"]["lines"]) / 100.0
-    # The first Zip Rail flight, with its first medals, pays well and stays under the Sky Rail's price
-    assert 150.0 < pay < rp.KIT["rail"]["tiers"][3][1]
+    # The first Zip Rail flight, with its first medals, pays well. Until machine-2 it stayed under the
+    # Sky Rail's price ($640). His track pays by distance now (server/machine.py distance_pay): this
+    # flight of several km pays about $1150, and it stays under the machine's dearest step
+    from server import machine as mc
+
+    assert 150.0 < pay < max(float(p) for row in mc.STEPS.values() for _n, _s, p in row)
     # Again: the origin is home and the next launch is the launch of before
     dr.cmd("range_again", {})
     dr.step(2)
@@ -436,15 +441,23 @@ def test_a_zip_rail_flight_goes_past_one_kilometre_and_the_distance_is_true() ->
 
 
 def test_the_fields_pay_grows_with_distance_and_does_not_flood_the_shop() -> None:
-    bands = next(t for t in rf.LONG_COURSES["field"]["pay"]["terms"] if t["key"] == "distance")["bands"]
-    pays = [rp.band_pay(d, bands) for d in (100.0, 1000.0, 10000.0, 100000.0)]
-    assert pays == sorted(pays) and len(set(pays)) == 4
-    assert rp.band_pay(700.0, bands) == pytest.approx(106.0)  # as before the Far Field up to here
-    # The far distances are for the records and the medals: the rule of the dream items holds the pay
-    assert pays[2] < 1.2 * rp.band_pay(700.0, bands)
-    assert pays[3] < 1.5 * rp.band_pay(700.0, bands)
-    top = max(float(price) for row in rp.KIT.values() for _v, price in row["tiers"] if price)
-    assert pays[3] < top  # no one flight buys the dearest item
+    # His track pays by distance (machine-2, 2026-12-10): each metre pays, a far one less than a near
+    # one, and a farther machine always pays more. The flat bands of the Far Field (their reason was
+    # the dream items of the stages' shop) are gone: the machine's own steps are the long goals now
+    from server import machine as mc
+
+    def pay(d: float) -> float:
+        rec = {"level": "field", "result": "field", "measures": {"distance_m": d, "air_time_s": 0.0}}
+        return rp.run_pay(rec, 0).total
+
+    ds = (32.0, 100.0, 1000.0, 3000.0, 10000.0)
+    pays = [pay(d) for d in ds]
+    assert pays == sorted(pays) and len(set(pays)) == len(ds)
+    assert [p / d for p, d in zip(pays, ds)] == sorted((p / d for p, d in zip(pays, ds)), reverse=True)
+    assert pays[0] >= 8.0  # the bare sling's first run pays for a first piece within two runs
+    steps = [float(p) for row in mc.STEPS.values() for _n, _s, p in row if p]
+    assert pays[3] < 0.15 * max(steps)  # a 3 km machine saves several runs for its dearest step
+    assert pays[4] < max(steps)  # no one flight of 10 km buys the dearest step
 
 
 def test_the_gust_dies_and_the_extension_tells_the_page() -> None:
@@ -609,7 +622,9 @@ def test_a_flight_is_the_same_at_each_crew_level_until_the_far_bands() -> None:
         rw = dr.rw
         assert dr.cmd("range_kit", {**rf.VIADUCT_DEFAULT_KIT, **mf.KITS[10][1], "rail": 3, "crew": crew}).ok
         assert dr.cmd("range_level", {"course": "field", "launcher": "cannon"}).ok
-        a = math.radians(40.0)
+        # 35 degrees (was 40): the yard's pieces are gone (machine-1, the yard is his track), and the
+        # flight at 40 degrees meets no catcher before the far bands. At 35 degrees it meets one
+        a = math.radians(35.0)
         assert dr.cmd("range_launch", {"dir": [math.cos(a), math.sin(a)], "pull": 1.0, "launcher": "cannon"}).ok
         path = []
         for i in range(int(rfar.GALE_GUST_S / TICK_S) - 60):  # (the gust's length is the same until then)
