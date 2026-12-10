@@ -286,6 +286,8 @@ STAGE_BUILD: dict[str, dict[str, Any]] = {
     "wallkick": {"slots": 0},
     "gong": {"slots": 0},
     "float": {"slots": 0},
+    "rampart": {"slots": 3},
+    "longhall": {"slots": 3},
 }
 LAUNCH_ZONE_M = (-3.0, 1.6)  # rig x round the launcher's x = 0 where no toy may stand
 FLOOR_REACH_M = 1.2  # a stage piece whose low end is under this height stands in a toy's way
