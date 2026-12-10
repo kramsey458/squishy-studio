@@ -663,7 +663,7 @@ function decodeSnapshot(view, flags, opts) {
 }
 
 /** The kinds of his machine's pieces by their wire index (server/machine.py ACT_KINDS). */
-export const MACHINE_KINDS = Object.freeze(["", "kicker", "spring", "ramp", "fan", "tramp", "balloons", "rocket", "cannon", "rollers", "stretcher", "whirler", "deck", "pump", "press", "wobbler", "tube"]);
+export const MACHINE_KINDS = Object.freeze(["", "kicker", "spring", "ramp", "fan", "tramp", "balloons", "rocket", "cannon", "rollers", "stretcher", "whirler", "deck", "pump", "press", "wobbler", "tube", "seesaw", "zipline", "button", "weight", "conveyor"]);
 
 /**
  * Decode an EXT_ID.RANGE_MACHINE (0x0110) extension payload: the piece of his machine that acts on
@@ -675,7 +675,24 @@ export function decodeRangeMachineExt(payload) {
   if (!payload || payload.byteLength < 12) return null;
   const v = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
   const k = v.getUint8(2);
-  return { id: v.getUint16(0, true), kind: MACHINE_KINDS[k] || "", stage: v.getUint8(3), value: v.getFloat32(4, true), t: v.getFloat32(8, true) };
+  const out = { id: v.getUint16(0, true), kind: MACHINE_KINDS[k] || "", stage: v.getUint8(3), value: v.getFloat32(4, true), t: v.getFloat32(8, true), sparks: [], live: null };
+  // The contraption (contraption-1): the sparks on their wires [from, to, 0..1], then the parts that
+  // moved {id: [state, a, b, c]}
+  let o = 12;
+  if (payload.byteLength >= o + 1) {
+    const n = v.getUint8(o);
+    o += 1;
+    for (let i = 0; i < n && o + 8 <= payload.byteLength; i++, o += 8) out.sparks.push([v.getUint16(o, true), v.getUint16(o + 2, true), v.getFloat32(o + 4, true)]);
+    if (o + 1 <= payload.byteLength) {
+      const m = v.getUint8(o);
+      o += 1;
+      out.live = {};
+      for (let i = 0; i < m && o + 16 <= payload.byteLength; i++, o += 16) {
+        out.live[v.getUint16(o, true)] = [v.getUint8(o + 2), v.getFloat32(o + 4, true), v.getFloat32(o + 8, true), v.getFloat32(o + 12, true)];
+      }
+    }
+  }
+  return out;
 }
 
 /**

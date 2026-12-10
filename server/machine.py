@@ -35,6 +35,7 @@ from typing import Any
 
 import numpy as np
 
+from . import wreck as rwk
 from . import wreck_pieces as wp
 
 # ---------------------------------------------------------------------------
@@ -226,11 +227,55 @@ PIECES: dict[str, dict[str, Any]] = {
         "mk": ({"size": 1.0}, {"size": 1.5}, {"size": 2.0}),
         "wreck": {"kind": "tower", "cols": 2},
     },
+    # The contraption pieces (contraption-1): pieces that act on other pieces. Wires join them (see
+    # "Wires and sparks" below). A button sends a spark, a weight drops on a spark, a seesaw throws him
+    # when something heavy drops on its high end, a conveyor carries him, a zip line pulls him along.
+    "button": {
+        "name": "Button",
+        "does": "He or a falling block presses it: a spark",
+        "where": "ground",
+        "turn": None,
+        "half_x": 0.6,
+        "mk": ({}, {}, {}),
+    },
+    "weight": {
+        "name": "Weight",
+        "does": "Hangs high: a spark or a bump drops it",
+        "where": "air",
+        "turn": None,
+        "half_x": 0.6,
+        "mk": ({"size": 0.4}, {"size": 0.5}, {"size": 0.6}),
+    },
+    "seesaw": {
+        "name": "Seesaw",
+        "does": "Holds him: drop a weight on its high end",
+        "where": "ground",
+        "turn": (30.0, 80.0, 55.0),
+        "half_x": 3.0,
+        "mk": ({"fling": 22.0}, {"fling": 30.0}, {"fling": 40.0}),
+    },
+    "conveyor": {
+        "name": "Conveyor",
+        "does": "Carries him along",
+        "where": "ground",
+        "turn": None,
+        "half_x": 3.0,
+        "mk": ({"speed": 7.0}, {"speed": 10.0}, {"speed": 14.0}),
+    },
+    "zipline": {
+        "name": "Zip line",
+        "does": "Catches him on its wire, a motor pulls",
+        "where": "air",
+        "turn": (-30.0, 30.0, -8.0),
+        "half_x": 1.0,
+        "mk": ({"speed": 20.0, "len": 12.0}, {"speed": 28.0, "len": 16.0}, {"speed": 38.0, "len": 20.0}),
+    },
 }
 # The tray's and the Shop's order: what comes first in a game first
 PIECE_ORDER: tuple[str, ...] = (
-    "kicker", "spring", "w_glass", "ramp", "w_crates", "tramp", "w_barrels", "fan", "w_tower", "deck", "balloons",
-    "cannon", "rocket", "pump", "rollers", "press", "wobbler", "stretcher", "tube", "whirler",
+    "kicker", "spring", "button", "w_glass", "ramp", "weight", "seesaw", "w_crates", "conveyor", "tramp", "w_barrels",
+    "fan", "w_tower", "deck", "zipline", "balloons", "cannon", "rocket", "pump", "rollers", "press", "wobbler",
+    "stretcher", "tube", "whirler",
 )
 assert set(PIECE_ORDER) == set(PIECES)
 # The breakables: no act of their own (the block world breaks them)
@@ -274,6 +319,12 @@ STEPS: dict[str, tuple[tuple[int, int, float], ...]] = {
     "w_crates": _ladder(0, 25, 60, 130, 280, 560),
     "w_barrels": _ladder(0, 45, 110, 240, 480, 900),
     "w_tower": _ladder(0, 35, 80, 170, 340, 700),
+    # The contraption pieces: a button is in the box, the rest are cheap so a chain comes early
+    "button": _ladder(1, 10, 25, 50, 90, 160),
+    "weight": _ladder(0, 30, 70, 150, 300, 600),
+    "seesaw": _ladder(0, 50, 110, 230, 450, 900),
+    "conveyor": _ladder(0, 40, 90, 190, 380, 760),
+    "zipline": _ladder(0, 90, 200, 400, 750, 1400),
 }
 MK_NAMES = ("", "Big ", "Mega ")
 
@@ -418,6 +469,55 @@ TUBE_THIN = 0.45  # his width in the tube, as a part of his own
 TUBE_LONG = 1.7  # his length in the tube, as a part of his own
 TUBE_SHOT_S = 0.06
 
+# ---------------------------------------------------------------------------
+# Wires and sparks (contraption-1)
+# ---------------------------------------------------------------------------
+# The player drags a wire from a piece's plug to another piece. When the first piece goes off (it acts
+# on him, a block of it breaks, he or a block presses it, a spark fires it), a spark runs along each of
+# its wires and fires the piece at the other end. One rule for the far end: a piece with a wire into it
+# waits for its spark. A fan stays off, a weight hangs, a conveyor stands, a catch (a pad, a spring, a
+# cannon, a wobbler) holds him until the spark comes. A breakable goes off: barrels burst, glass
+# shatters, a tower topples forward, crates jump.
+LINKS_OUT = 3  # wires out of one piece
+LINK_MAX_M = 60.0  # the longest wire (from piece to piece)
+SPARK_MPS = 16.0  # a spark runs this fast along its wire (it sags: the run is 8 % longer than the gap)
+SPARK_MIN_S = 0.25
+WAIT_MAX_S = 8.0  # a catch that waits for its spark lets go after this long
+# What sends a spark (all but the platform) and what takes one
+SENDS = frozenset(k for k in PIECES if k != "deck")
+TAKES = frozenset({"fan", "kicker", "spring", "cannon", "wobbler", "seesaw", "weight", "conveyor", "button",
+                   "w_glass", "w_crates", "w_barrels", "w_tower"})
+# A catch: it holds him at this point (over its foot) while it waits for its spark
+HOLD_AT = {"kicker": 0.95, "spring": 1.1, "wobbler": 0.95, "cannon": 0.0}
+# The button: its cap's top over its foot, and the reach that presses it
+BUTTON_TOP_M = 0.35
+BUTTON_HALF_M = 0.55
+# The weight: a steel block on a hook. It hangs this far under the piece's place (the hook)
+WEIGHT_HOOK_M = 0.3
+WEIGHT_REACH_M = 1.3  # his centre this near the weight bumps it off its hook
+# The seesaw: a plank on a pivot. Its back end (toward the launcher) is high, its cup at the front
+# end is low. Something heavy that drops on the high end swings the cup up and throws him along its
+# arrow. With nothing to drop on it, it holds him WAIT_MAX_S, then lets him roll out.
+SEESAW_PIVOT_M = 0.9
+SEESAW_HALF_M = 2.9
+SEESAW_REST_DEG = -11.0  # the plank's angle at rest (its front end low)
+SEESAW_UP_DEG = 38.0  # the plank's angle after the throw
+SEESAW_SWING_S = 0.16
+SEESAW_CATCH_S = 0.14
+SEESAW_SEAT_M = 0.75  # his centre over the cup
+SEESAW_HIT_MPS = 1.2  # a block that drops on the high end this fast fires it
+SEESAW_THICK_M = 0.16
+# The conveyor: a belt this high; it carries him at its speed
+BELT_TOP_M = 0.42
+BELT_KEEP = 0.9  # each substep a contact keeps this share of his speed over the belt's
+# The zip line: he hangs this far under the trolley; it takes him on the wire's first part only
+ZIP_HANG_M = 1.0
+ZIP_REACH_M = 1.4
+ZIP_ACC = 26.0  # the motor's pull (m/s^2) up to its speed
+ZIP_GRAB_S = 0.1
+ZIP_FLICK_DEG = 14.0  # at the end the wire's spring flicks him a little up
+ZIP_END_MIN_H = 1.0  # the wire's far end stays this high
+
 # The trace of the last flight (machine-2): his centre's path, so that he builds with sight of where
 # he flew. A point each TRACE_DT_S; a long flight keeps every second point and doubles the step.
 TRACE_DT_S = 0.05
@@ -430,11 +530,16 @@ _EXT_FMT = "<HBBff"  # piece id (0: none), act kind index, the act's step, a val
 # The kind index on the wire: fixed (a new piece goes at the end; client/src/protocol.js MACHINE_KINDS)
 ACT_KINDS = (
     "", "kicker", "spring", "ramp", "fan", "tramp", "balloons", "rocket", "cannon", "rollers", "stretcher", "whirler",
-    "deck", "pump", "press", "wobbler", "tube",
+    "deck", "pump", "press", "wobbler", "tube", "seesaw", "zipline", "button", "weight", "conveyor",
 )
+# After the act, the snapshot carries the sparks on their wires and the pieces that moved
+# (contraption-1): "<B" + n "<HHf" (from, to, how far along 0..1), then "<B" + n "<HBBfff" (id, state,
+# 0, three values). The states:
+LIVE_ON, LIVE_WAIT, LIVE_SWING, LIVE_DROP, LIVE_RIDE = 1, 2, 3, 4, 5
 
-# The wire (docs/PROTOCOL.md section 10): put a piece on the track, move or turn it, take it back
-MACHINE_COMMANDS = frozenset({"machine_place", "machine_move", "machine_take"})
+# The wire (docs/PROTOCOL.md section 10): put a piece on the track, move or turn it, take it back,
+# wire it to another piece (a second time cuts the wire)
+MACHINE_COMMANDS = frozenset({"machine_place", "machine_move", "machine_take", "machine_link"})
 
 
 def mk_of(key: str, level: int) -> dict[str, float]:
@@ -539,13 +644,42 @@ def wreck_build(machine: Machine) -> dict[str, Any] | None:
             "name": MK_NAMES[lv] + PIECES[p.key]["name"], "kick": float(mk.get("kick", 0.0)), "pid": p.pid,
         })
         x0, x1 = min(x0, p.x - 0.5 * w), max(x1, p.x + 0.5 * w)
-    if not rows:
-        return None
+    parts = contraption_slabs(machine)
+    if not rows and not any(role == "weight" for _pid, role, _sl in parts):
+        return None  # nothing in the block world moves: it stays off
+    for _pid, _role, sl in parts:
+        x0, x1 = min(x0, sl[0] - sl[2]), max(x1, sl[0] + sl[2])
     slabs = []
     for d in machine.pieces:
-        if d.key == "deck" and any(q.key in WRECK_KEYS for q in machine.riders(d)):
+        if d.key == "deck" and any(q.key in WRECK_KEYS or q.key in ("button", "seesaw", "conveyor") for q in machine.riders(d)):
             slabs.append((d.x, d.h - 0.5 * DECK_THICK_M, DECK_HALF_M, 0.5 * DECK_THICK_M))
+    # The contraption's parts come last, in the order of contraption_slabs (MachineRun finds them so)
+    slabs += [sl for _pid, _role, sl in parts]
     return {"pieces": rows, "floor": (x0 - WRECK_FLOOR_BACK_M, x1 + WRECK_FLOOR_ON_M), "slabs": slabs}
+
+
+def seesaw_plank(p: Placed, ang_deg: float) -> tuple[float, float, float]:
+    """The seesaw's plank: its centre (on the pivot) and its angle (rad), track coordinates."""
+    return p.x, p.h + SEESAW_PIVOT_M, math.radians(ang_deg)
+
+
+def contraption_slabs(machine: Machine) -> list[tuple[int, str, tuple[float, ...]]]:
+    """The parts of the contraption pieces in the block world: (piece id, role, slab (x, y, hx, hy,
+    angle)). A falling block lands on a button's cap, a seesaw's plank and a belt. A weight is a steel
+    block that hangs still until it drops (it then falls like any block)."""
+    out: list[tuple[int, str, tuple[float, ...]]] = []
+    for p in sorted(machine.pieces, key=lambda q: q.pid):
+        if p.key == "button":
+            out.append((p.pid, "button", (p.x, p.h + 0.5 * BUTTON_TOP_M, BUTTON_HALF_M, 0.5 * BUTTON_TOP_M, 0.0)))
+        elif p.key == "conveyor":
+            out.append((p.pid, "belt", (p.x, p.h + 0.5 * BELT_TOP_M, float(PIECES["conveyor"]["half_x"]), 0.5 * BELT_TOP_M, 0.0)))
+        elif p.key == "seesaw":
+            cx, cy, ang = seesaw_plank(p, SEESAW_REST_DEG)
+            out.append((p.pid, "plank", (cx, cy, SEESAW_HALF_M, 0.5 * SEESAW_THICK_M, ang)))
+        elif p.key == "weight":
+            s = float(mk_of("weight", machine.strength("weight"))["size"])
+            out.append((p.pid, "weight", (p.x, p.h - WEIGHT_HOOK_M - s, s, s, 0.0)))
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -560,9 +694,44 @@ class Placed:
     x: float
     h: float = 0.0
     a: float = 0.0
+    to: tuple[int, ...] = ()  # the pieces that his wires go to (contraption-1)
 
     def to_json(self) -> dict[str, Any]:
-        return {"id": self.pid, "key": self.key, "x": round(self.x, X_ROUND), "h": round(self.h, X_ROUND), "a": round(self.a, 1)}
+        out = {"id": self.pid, "key": self.key, "x": round(self.x, X_ROUND), "h": round(self.h, X_ROUND), "a": round(self.a, 1)}
+        if self.to:
+            out["to"] = list(self.to)
+        return out
+
+
+# Where a wire leaves a piece and comes into it: this high over its place (an air piece: over its
+# centre). The page draws the plug and the wire from the same numbers (HELLO.range.machine.wire_top).
+WIRE_TOP: dict[str, float] = {
+    "kicker": 0.75, "spring": 0.8, "ramp": 1.1, "fan": 0.55, "tramp": 0.85, "rollers": 2.05, "press": 2.95,
+    "pump": 1.45, "wobbler": 0.85, "button": 0.6, "seesaw": 1.35, "conveyor": 0.75,
+    "balloons": 1.3, "rocket": 0.9, "cannon": 0.75, "stretcher": 0.8, "whirler": 0.6, "tube": 0.8,
+    "weight": 0.55, "zipline": 0.55, "deck": 0.2,
+}
+
+
+def wire_point(p: Placed, level: int = 0) -> tuple[float, float]:
+    """The plug of a piece (its wires start and end here), in track coordinates."""
+    if p.key in WRECK_KEYS:
+        return p.x, p.h + float(wreck_shape(p.key, level)["h"]) + 0.15
+    return p.x, p.h + WIRE_TOP.get(p.key, 0.7)
+
+
+def zip_end(x: float, h: float, a_deg: float, level: int) -> tuple[float, float]:
+    """The far end of a zip line's wire."""
+    L = float(mk_of("zipline", level)["len"])
+    ux, uy = _unit(a_deg)
+    return x + L * ux, h + L * uy
+
+
+def zip_angle(h: float, a: float, level: int) -> float:
+    """A zip line's angle, kept so that its far end stays over the floor."""
+    L = float(mk_of("zipline", level)["len"])
+    lo = math.degrees(math.asin(max(-1.0, min(1.0, (ZIP_END_MIN_H - h) / L))))
+    return round(max(float(a), lo), 1)
 
 
 @dataclass
@@ -697,7 +866,10 @@ class Machine:
         h = round(float(h), X_ROUND) if _num(h) and (PIECES[key]["where"] != "ground" or float(h) > 0.0) else 0.0
         if not self.fits(key, x, h):
             return None
-        p = Placed(self.next_id, key, x, h, clamp_angle(key, a))
+        ang = clamp_angle(key, a)
+        if key == "zipline":
+            ang = zip_angle(h, ang, self.strength(key))
+        p = Placed(self.next_id, key, x, h, ang)
         self.next_id += 1
         self.pieces.append(p)
         return p
@@ -731,6 +903,8 @@ class Machine:
                 p.x, p.h = nx, nh
         if a is not None:
             p.a = clamp_angle(p.key, a)
+        if p.key == "zipline":
+            p.a = zip_angle(p.h, p.a, self.strength(p.key))
         return p
 
     def take(self, pid: Any) -> bool:
@@ -740,7 +914,28 @@ class Machine:
             return False
         gone = {p.pid} | ({q.pid for q in self.riders(p)} if p.key == "deck" else set())
         self.pieces = [q for q in self.pieces if q.pid not in gone]
+        for q in self.pieces:
+            if any(t in gone for t in q.to):
+                q.to = tuple(t for t in q.to if t not in gone)
         return True
+
+    def link(self, pid: Any, to: Any) -> Placed | None:
+        """A wire from piece ``pid`` to piece ``to``; a second time cuts it. None: no wire may go there."""
+        a = next((q for q in self.pieces if q.pid == pid), None)
+        b = next((q for q in self.pieces if q.pid == to), None)
+        if a is None or b is None or a is b or a.key not in SENDS or b.key not in TAKES:
+            return None
+        if b.pid in a.to:
+            a.to = tuple(t for t in a.to if t != b.pid)
+            return a
+        if len(a.to) >= LINKS_OUT:
+            return None
+        pa = wire_point(a, self.strength(a.key))
+        pb = wire_point(b, self.strength(b.key))
+        if math.hypot(pb[0] - pa[0], pb[1] - pa[1]) > LINK_MAX_M:
+            return None
+        a.to = (*a.to, b.pid)
+        return a
 
     def trim(self) -> bool:
         """Pieces past the track or over the counts go back to the box (a smaller save). True: a change."""
@@ -760,10 +955,16 @@ class Machine:
         ]
         changed = len(keep) != len(self.pieces)
         self.pieces = keep
+        ids = {p.pid: p for p in keep}
+        for p in keep:
+            ok = tuple(t for t in p.to if t in ids and t != p.pid and ids[t].key in TAKES)[:LINKS_OUT] if p.key in SENDS else ()
+            if ok != p.to:
+                p.to = ok
+                changed = True
         return changed
 
     def signature(self) -> tuple[Any, ...]:
-        return tuple((p.key, p.x, p.h, p.a) for p in sorted(self.pieces, key=lambda q: q.pid))
+        return tuple((p.key, p.x, p.h, p.a, p.to) for p in sorted(self.pieces, key=lambda q: q.pid))
 
     def sig(self) -> int:
         """A short mark of the machine as it stands and its strengths: the page dims the trace of a
@@ -804,7 +1005,9 @@ class Machine:
                 continue
             key = str(row["key"])
             h = max(0.0, float(row["h"])) if _num(row.get("h")) else 0.0
-            m.pieces.append(Placed(int(row["id"]), key, round(float(row["x"]), X_ROUND), round(h, X_ROUND), clamp_angle(key, row.get("a"))))
+            to = row.get("to")
+            links = tuple(int(t) for t in to if _whole(t))[:LINKS_OUT] if isinstance(to, list) else ()
+            m.pieces.append(Placed(int(row["id"]), key, round(float(row["x"]), X_ROUND), round(h, X_ROUND), clamp_angle(key, row.get("a")), links))
             nid = max(nid, int(row["id"]) + 1)
         m.next_id = max(nid, int(obj["next_id"]) if _whole(obj.get("next_id")) else 1)
         m.trim()
@@ -819,7 +1022,7 @@ class Machine:
             out.steps[k] = max(int(a.steps.get(k, 0)), int(b.steps.get(k, 0)))
         out.track = max(a.track, b.track)
         src = a if len(a.pieces) >= len(b.pieces) else b
-        out.pieces = [Placed(p.pid, p.key, p.x, p.h, p.a) for p in src.pieces]
+        out.pieces = [Placed(p.pid, p.key, p.x, p.h, p.a, p.to) for p in src.pieces]
         out.next_id = max(a.next_id, b.next_id)
         out.trim()
         return out
@@ -959,6 +1162,19 @@ def hello_json() -> dict[str, Any]:
         "pay": {"k": PAY_K, "pow": PAY_POW, "air": PAY_AIR_PER_S, "wreck": WRECK_K,
                 "mats": {m: float(v["value"]) for m, v in wp.MATERIALS.items() if v["value"] > 0}, "fell": wp.FELL_SHARE},
         "ext_id": EXT_RANGE_MACHINE,
+        # The wires (contraption-1): what sends a spark and what takes one, where a wire meets a piece
+        "wire": {
+            "sends": sorted(SENDS), "takes": sorted(TAKES), "top": dict(WIRE_TOP), "out": LINKS_OUT,
+            "max": LINK_MAX_M, "mps": SPARK_MPS,
+        },
+        "parts": {
+            "button": {"top": BUTTON_TOP_M, "half": BUTTON_HALF_M},
+            "weight": {"hook": WEIGHT_HOOK_M},
+            "seesaw": {"pivot": SEESAW_PIVOT_M, "half": SEESAW_HALF_M, "rest": SEESAW_REST_DEG, "up": SEESAW_UP_DEG,
+                       "thick": SEESAW_THICK_M},
+            "belt": {"top": BELT_TOP_M},
+            "zip": {"hang": ZIP_HANG_M, "end_min": ZIP_END_MIN_H},
+        },
     }
 
 
@@ -994,6 +1210,8 @@ class Act:
 
 # The pieces whose act goes on with him (he flies on, it acts): the others hold him while they act
 CARRY = frozenset({"balloons", "rocket", "pump", "press"})
+# The pieces that start no act of their own when he meets them (the contraption looks after them)
+PASSIVE = frozenset({"fan", "deck", "button", "weight", "conveyor"})
 
 
 class MachineRun:
@@ -1027,15 +1245,40 @@ class MachineRun:
         self.decks: list[Placed] = []  # the platforms (the solver meets them: server/range_world.py)
         # His air (Body 2's target volume and its rate) that the pump or the press sets now, or None
         self.air_override: tuple[float, float] | None = None
+        # The contraption (contraption-1): the wires, the sparks on them, the pieces that went off
+        self.wreck: Any = None  # the block world (server/wreck.py); server/range_world.py sets it
+        self.by_id: dict[int, Placed] = {}
+        self.wired_in: set[int] = set()
+        self.roles: list[tuple[int, str]] = []  # the contraption's parts in the block world, in order
+        self.sent: set[int] = set()
+        self.fired: dict[int, float] = {}
+        self.sparks: list[list[float]] = []  # [start, time, from, to]
+        self.live: dict[int, list[float]] = {}  # id -> [state, a, b, c] for the page
+        self.swing: dict[int, float] = {}  # a seesaw's swing start
+        self.live_t = -1.0e9  # the last time a part of the contraption moved
+        self.on_belt: set[int] = set()
 
     # -- the run -------------------------------------------------------
 
-    def start(self, machine: Machine, on: bool) -> None:
-        self.on = bool(on)
-        self.pieces = sorted((Placed(p.pid, p.key, p.x, p.h, p.a) for p in machine.pieces), key=lambda p: p.x)
-        self.decks = [p for p in self.pieces if p.key == "deck"]
+    def _wire_up(self, machine: Machine) -> None:
+        self.pieces = sorted((Placed(p.pid, p.key, p.x, p.h, p.a, p.to) for p in machine.pieces), key=lambda p: p.x)
+        self.decks = [p for p in self.pieces if p.key in ("deck", "conveyor")]
         self.mk = {k: machine.strength(k) for k in PIECE_ORDER}
         self.has_fan = any(p.key == "fan" for p in self.pieces)
+        self.by_id = {p.pid: p for p in self.pieces}
+        self.wired_in = {t for p in self.pieces for t in p.to}
+        self.roles = [(pid, role) for pid, role, _sl in contraption_slabs(machine)]
+
+    def start(self, machine: Machine, on: bool) -> None:
+        self.on = bool(on)
+        self._wire_up(machine)
+        self.sent = set()
+        self.fired = {}
+        self.sparks = []
+        self.live = {}
+        self.swing = {}
+        self.live_t = -1.0e9
+        self.on_belt = set()
         self.fan_t = -1.0e9
         self.spent = set()
         self.act = None
@@ -1055,23 +1298,29 @@ class MachineRun:
 
     def set_pieces(self, machine: Machine) -> None:
         """The machine changed between runs (the fans blow before a launch too)."""
-        self.pieces = sorted((Placed(p.pid, p.key, p.x, p.h, p.a) for p in machine.pieces), key=lambda p: p.x)
-        self.decks = [p for p in self.pieces if p.key == "deck"]
-        self.mk = {k: machine.strength(k) for k in PIECE_ORDER}
-        self.has_fan = any(p.key == "fan" for p in self.pieces)
+        self._wire_up(machine)
 
     def deck_boxes(self, to_d: float, to_h: float) -> list[tuple[float, float, float, float]]:
         """The decks in solver coordinates: (x0, x1, bottom, top). ``to_d``, ``to_h``: add to a solver
         x, y for d, h."""
-        return [
-            (p.x - DECK_HALF_M - to_d, p.x + DECK_HALF_M - to_d, p.h - DECK_THICK_M - to_h, p.h - to_h)
-            for p in self.decks
-        ]
+        out = []
+        for p in self.decks:
+            if p.key == "conveyor":
+                # A belt: its top carries him at its speed while it runs (a wired belt waits for its spark)
+                hx = float(PIECES["conveyor"]["half_x"])
+                run = p.pid not in self.wired_in or p.pid in self.fired
+                sp = float(mk_of("conveyor", self.mk.get("conveyor", 0))["speed"]) if (run and self.on) else 0.0
+                out.append((p.x - hx - to_d, p.x + hx - to_d, p.h - to_h, p.h + BELT_TOP_M - to_h, sp, BELT_KEEP))
+            else:
+                out.append((p.x - DECK_HALF_M - to_d, p.x + DECK_HALF_M - to_d, p.h - DECK_THICK_M - to_h, p.h - to_h))
+        return out
 
     def stop(self) -> None:
         self.act = None
         self.carry = []
         self.air_override = None
+        self.sparks = []
+        self.live_t = -1.0e9  # (the page keeps the last places of the parts until the next build)
         if self.on and self.trace:
             end = self.trace[-1][0] if self.last is None else self.last[0]
             self.last_trace = {
@@ -1101,18 +1350,21 @@ class MachineRun:
         """The height of what he would stand on at d: the highest deck under him, or the floor."""
         top = 0.0
         for p in self.decks:
-            if abs(d - p.x) <= DECK_HALF_M and p.h <= h + 0.3 and p.h > top:
-                top = p.h
+            hx, pt = (float(PIECES["conveyor"]["half_x"]), p.h + BELT_TOP_M) if p.key == "conveyor" else (DECK_HALF_M, p.h)
+            if abs(d - p.x) <= hx and pt <= h + 0.3 and pt > top:
+                top = pt
         return top
 
     @property
     def busy(self) -> bool:
         """A piece holds him now (the run does not end while a cannon holds him or a fan lifts him)."""
-        return self.act is not None or bool(self.carry) or self.time_s - self.fan_t < 0.3
+        return (self.act is not None or bool(self.carry) or self.time_s - self.fan_t < 0.3 or bool(self.sparks)
+                or self.time_s - self.live_t < 0.6)
 
     @property
     def active(self) -> bool:
-        return self.act is not None or bool(self.carry)
+        """A piece acts on him, or the contraption moves (the snapshot then carries it)."""
+        return self.act is not None or bool(self.carry) or bool(self.sparks) or self.time_s - self.live_t < 1.5
 
     def _bind(self, vpart: np.ndarray) -> dict[str, np.ndarray]:
         if self._groups is None or self._vpart_id != id(vpart):
@@ -1145,12 +1397,13 @@ class MachineRun:
         self.last = (d, h)
         if flying:
             self._record(d, h, vy)
+            self._contraption(prev, d, h, vx, vy)
         if not flying or prev is None or self.act is not None:
             return
         best: tuple[float, Placed] | None = None
         pd, ph = prev
         for p in self.pieces:
-            if p.pid in self.spent or p.key in ("fan", "deck") or p.key in WRECK_KEYS:
+            if p.pid in self.spent or p.key in PASSIVE or p.key in WRECK_KEYS:
                 continue
             hx = float(PIECES[p.key]["half_x"])
             if p.x + hx + 4.0 < min(pd, d) or p.x - hx - 4.0 > max(pd, d):
@@ -1166,11 +1419,14 @@ class MachineRun:
             act.data["ang"] = math.atan2(h - p.h, d - p.x)
             act.data["turned"] = 0.0
             act.data["w"] = max(3.0, math.hypot(vx, vy) / WHIRL_ARM_M)
+        if p.key == "zipline":
+            act.data["s"] = -1.0
         self.spent.add(p.pid)
         self.changed = True
         self.acted += 1
         self.hit_piece = p.key
         self.hit_t = self.time_s
+        self._send(p.pid)  # it went off: a spark down each of its wires
         if p.key in CARRY:
             self.carry.append(act)  # it goes on with him: no hold
         else:
@@ -1181,6 +1437,29 @@ class MachineRun:
         key = p.key
         spec = PIECES[key]
         hx = float(spec["half_x"])
+        if key == "seesaw":
+            # The cup at its front end: he drops into it (or runs into it low)
+            cx, cy = self._cup(p)
+            n = max(1, int(math.ceil(math.hypot(d - pd, h - ph) / 0.25)))
+            for i in range(n + 1):
+                t = i / n
+                x = pd + (d - pd) * t
+                y = ph + (h - ph) * t
+                if abs(x - cx) <= 1.2 and -1.4 <= y - cy <= 1.9:
+                    return t
+            return None
+        if key == "zipline":
+            # Anywhere on the first 3/4 of its wire: the trolley takes him (he hangs under it)
+            ex, ey = zip_end(p.x, p.h, p.a, self.mk.get("zipline", 0))
+            ax, ay = p.x, p.h - ZIP_HANG_M
+            bx, by = p.x + 0.75 * (ex - p.x), p.h + 0.75 * (ey - p.h) - ZIP_HANG_M
+            n = max(1, int(math.ceil(math.hypot(d - pd, h - ph) / 0.3)))
+            for i in range(n + 1):
+                t = i / n
+                dist, _u = _seg_point_dist(ax, ay, bx, by, pd + (d - pd) * t, ph + (h - ph) * t)
+                if dist <= ZIP_REACH_M:
+                    return t
+            return None
         if spec["where"] == "ground":
             reach = TRAMP_REACH_M if key == "tramp" else (ROLLER_REACH_M if key == "rollers" else GROUND_REACH_M)
             if key == "tramp" and vy > -0.5:
@@ -1201,6 +1480,311 @@ class MachineRun:
         dist, t = _seg_point_dist(pd, ph, d, h, p.x, p.h)
         return t if dist <= r else None
 
+    # -- the contraption (contraption-1) -----------------------------------
+
+    def fan_on(self, p: Placed) -> bool:
+        """A fan blows from the launch; a wired fan blows from its spark."""
+        return p.pid not in self.wired_in or p.pid in self.fired
+
+    def _send(self, pid: int) -> None:
+        """The piece went off: a spark starts down each of its wires (once in a run)."""
+        if pid in self.sent:
+            return
+        self.sent.add(pid)
+        p = self.by_id.get(pid)
+        if p is None or not p.to:
+            return
+        a = wire_point(p, self.mk.get(p.key, 0))
+        for t in p.to:
+            q = self.by_id.get(t)
+            if q is None:
+                continue
+            b = wire_point(q, self.mk.get(q.key, 0))
+            dur = max(SPARK_MIN_S, 1.08 * math.hypot(b[0] - a[0], b[1] - a[1]) / SPARK_MPS)
+            self.sparks.append([self.time_s, dur, float(pid), float(t)])
+        self.live_t = self.time_s
+
+    def _fire(self, pid: int) -> None:
+        """A spark came to a piece: it goes off, and sends its own sparks on."""
+        p = self.by_id.get(pid)
+        if p is None or pid in self.fired:
+            return
+        self.fired[pid] = self.time_s
+        self.live_t = self.time_s
+        k = p.key
+        if k == "weight":
+            self._drop_weight(p)
+        elif k in WRECK_KEYS:
+            self._blast(p)
+        elif k == "seesaw" and self.act is not None and self.act.piece.pid == pid:
+            self.swing.setdefault(pid, self.time_s)  # he sits in its cup: it throws now (else it throws when he lands in it)
+        if k in ("button", "fan", "conveyor", "kicker", "spring", "cannon", "wobbler", "seesaw") or k in WRECK_KEYS:
+            self.live[pid] = [LIVE_ON, 0.0, 0.0, 0.0]
+        if k in ("button", "weight"):
+            self.spent.add(pid)
+            self.changed = True
+        self._send(pid)
+
+    def _cup(self, p: Placed) -> tuple[float, float]:
+        """The seesaw's cup (his seat) at the plank's angle now, track coordinates."""
+        ang = math.radians(self._plank_deg(p))
+        cx, cy, _a = seesaw_plank(p, 0.0)
+        return cx + (SEESAW_HALF_M - 0.5) * math.cos(ang), cy + (SEESAW_HALF_M - 0.5) * math.sin(ang) + SEESAW_SEAT_M
+
+    def _plank_deg(self, p: Placed) -> float:
+        t0 = self.swing.get(p.pid)
+        if t0 is None:
+            return SEESAW_REST_DEG
+        k = min(1.0, max(0.0, (self.time_s - t0) / SEESAW_SWING_S))
+        k = 1.0 - (1.0 - k) ** 2  # fast at first: the weight slams it
+        return SEESAW_REST_DEG + (SEESAW_UP_DEG - SEESAW_REST_DEG) * k
+
+    def _block_ok(self) -> bool:
+        w = self.wreck
+        return w is not None and w.on and w.n > 0 and len(w._slabs) >= len(self.roles)
+
+    def _part(self, pid: int, role: str) -> int | None:
+        """The block index of a contraption part (the slabs come last, in the order of ``roles``)."""
+        if not self._block_ok():
+            return None
+        for k, (q, r) in enumerate(self.roles):
+            if q == pid and r == role:
+                i = self.wreck.static_until - len(self.roles) + k
+                return i if 0 <= i < self.wreck.n else None
+        return None
+
+    def _origin(self) -> tuple[float, float]:
+        """Add to a track (d, h) for the block world's solver frame."""
+        return self.wreck._origin
+
+    def _struct(self, pid: int) -> np.ndarray | None:
+        """The blocks (not the debris) of a breakable on his track, or None."""
+        w = self.wreck
+        if w is None or not w.on:
+            return None
+        for si, row in enumerate(w.pieces):
+            if row.get("pid") == pid and si < len(w.structs):
+                s = w.structs[si]
+                return np.arange(int(s["first"]), int(s["end"]), dtype=np.int64)
+        return None
+
+    def _blast(self, p: Placed) -> None:
+        """A spark sets a breakable off: barrels burst, glass shatters, a tower topples on, crates jump."""
+        w = self.wreck
+        idx = self._struct(p.pid)
+        if w is None or idx is None or not len(idx) or not w.live:
+            return
+        alive = idx[((w.fl[idx] & rwk.ALIVE) != 0) & ((w.fl[idx] & rwk.STATIC) == 0)]
+        if not len(alive):
+            return
+        if p.key == "w_barrels":
+            i = int(alive[0])
+            w.src[i] = rwk.SRC_BOOP
+            w._break(i)
+            return
+        if p.key == "w_glass":
+            for i in alive.tolist():
+                if w.fl[i] & rwk.ALIVE:
+                    w.src[i] = rwk.SRC_BOOP
+                    w._break(int(i))
+            return
+        st = w.st
+        y0 = float(st[alive, rwk.Y].min())
+        y1 = float(st[alive, rwk.Y].max())
+        span = max(0.3, y1 - y0)
+        for i in alive.tolist():
+            rel = (float(st[i, rwk.Y]) - y0) / span
+            if p.key == "w_tower":
+                st[i, rwk.VX] += np.float32(0.6 + 3.2 * rel)  # a shove at its foot side: it leans on and falls forward
+                st[i, rwk.W] += np.float32(-1.2 * rel)
+            else:
+                st[i, rwk.VX] += np.float32(2.0 + 2.0 * rel)
+                st[i, rwk.VY] += np.float32(3.5 + 1.5 * (1.0 - rel))
+                st[i, rwk.W] += np.float32(-2.0 + 4.0 * ((i * 7) % 5) / 4.0)
+            w.fl[i] |= np.uint32(rwk.AWAKE)
+            st[i, rwk.SLP] = 0.0
+            w.src[i] = rwk.SRC_BOOP
+        w.last_break_t = w.t
+
+    def _drop_weight(self, p: Placed) -> None:
+        """The hook opens: the weight is a free block now (it falls on what is under it)."""
+        i = self._part(p.pid, "weight")
+        if i is None:
+            return
+        w = self.wreck
+        st = w.st[i]
+        hx, hy = float(st[rwk.HX]), float(st[rwk.HY])
+        m = wp.block_mass("steel", hx, hy)
+        st[rwk.IM] = 1.0 / m
+        st[rwk.II] = 1.0 / (m * (4.0 * hx * hx + 4.0 * hy * hy) / 12.0)
+        st[rwk.SLP] = 0.0
+        st[rwk.VY] = -0.5
+        w.fl[i] = np.uint32((int(w.fl[i]) & ~(rwk.STATIC | rwk.NOBOOP)) | rwk.AWAKE)
+        w.src[i] = rwk.SRC_BOOP
+        w.ncache[0] = 0
+
+    def _set_plank(self, p: Placed) -> None:
+        """The seesaw's plank in the block world takes the plank's angle now (it swings)."""
+        i = self._part(p.pid, "plank")
+        if i is None:
+            return
+        ox, oy = self._origin()
+        cx, cy, ang = seesaw_plank(p, self._plank_deg(p))
+        st = self.wreck.st[i]
+        st[rwk.X], st[rwk.Y] = np.float32(cx + ox), np.float32(cy + oy)
+        st[rwk.C], st[rwk.S] = np.float32(math.cos(ang)), np.float32(math.sin(ang))
+        self.wreck.ncache[0] = 0
+        # The blocks on the plank wake up (it moves under them)
+        w = self.wreck
+        n = w.n
+        near = np.nonzero((np.abs(w.st[:n, rwk.X] - (cx + ox)) < SEESAW_HALF_M + 0.8) & (np.abs(w.st[:n, rwk.Y] - (cy + oy)) < 2.5)
+                          & ((w.fl[:n] & (rwk.ALIVE | rwk.STATIC)) == rwk.ALIVE))[0]
+        if len(near):
+            w.fl[near] |= np.uint32(rwk.AWAKE)
+            w.st[near, rwk.SLP] = 0.0
+
+    def _dropping_on(self, x0: float, x1: float, y_top: float, fast: float) -> bool:
+        """A free block whose foot is at y_top (track) between x0 and x1, falling faster than ``fast``
+        (0: a block that only lies there counts too)."""
+        w = self.wreck
+        n = w.n
+        if n == 0:
+            return False
+        ox, oy = self._origin()
+        st = w.st
+        free = ((w.fl[:n] & (rwk.ALIVE | rwk.STATIC)) == rwk.ALIVE)
+        bx = st[:n, rwk.X] - np.float32(ox)
+        by = st[:n, rwk.Y] - np.float32(oy)
+        ext = np.maximum(st[:n, rwk.HX], st[:n, rwk.HY])
+        sel = free & (bx > x0 - ext) & (bx < x1 + ext) & (by - ext < y_top + 0.25) & (by + ext > y_top - 0.2)
+        if fast > 0.0:
+            sel &= st[:n, rwk.VY] < -fast
+        return bool(np.any(sel))
+
+    def _contraption(self, prev: tuple[float, float] | None, d: float, h: float, vx: float, vy: float) -> None:
+        """Once a tick in flight: the sparks, the presses and the drops, and the parts' places for the page."""
+        if not self.pieces:
+            return
+        # The sparks that reached their pieces
+        if self.sparks:
+            keep = []
+            for sp in self.sparks:
+                if self.time_s >= sp[0] + sp[1]:
+                    self._fire(int(sp[3]))
+                else:
+                    keep.append(sp)
+            self.sparks = keep
+            self.live_t = self.time_s
+        blocks = self._block_ok() and self.wreck.live
+        for p in self.pieces:
+            k = p.key
+            if k == "button" and p.pid not in self.fired:
+                # He rolls over it, or a block falls on its cap
+                if (abs(d - p.x) <= BUTTON_HALF_M + 0.25 and -0.6 <= h - p.h <= 1.25) or (
+                        blocks and self._dropping_on(p.x - BUTTON_HALF_M, p.x + BUTTON_HALF_M, p.h + BUTTON_TOP_M, 0.0)):
+                    self._fire(p.pid)
+            elif k == "weight" and p.pid not in self.fired:
+                s = float(mk_of("weight", self.mk.get("weight", 0))["size"])
+                if math.hypot(d - p.x, h - (p.h - WEIGHT_HOOK_M - s)) <= WEIGHT_REACH_M + s:
+                    self._fire(p.pid)  # he bumps it off its hook
+            elif k == "conveyor" and p.pid not in self.on_belt:
+                hx = float(PIECES["conveyor"]["half_x"])
+                if abs(d - p.x) <= hx and -0.3 <= h - p.h <= BELT_TOP_M + 1.1:
+                    self.on_belt.add(p.pid)
+                    self._send(p.pid)  # he got on: its sparks go
+                    self.live_t = self.time_s
+            elif k == "seesaw" and blocks and p.pid not in self.swing:
+                # Something heavy drops on its high (back) end
+                ang = math.radians(SEESAW_REST_DEG)
+                cx, cy, _a = seesaw_plank(p, SEESAW_REST_DEG)
+                x0, x1 = cx - SEESAW_HALF_M * math.cos(ang), cx - 0.4
+                y_top = cy - 0.5 * (SEESAW_HALF_M + 0.4) * math.sin(ang) + 0.5 * SEESAW_THICK_M
+                if self._dropping_on(x0, x1, y_top, SEESAW_HIT_MPS):
+                    self.swing.setdefault(p.pid, self.time_s)  # the drop swings it, full or empty
+                    if not (self.act is not None and self.act.piece.pid == p.pid):
+                        self.spent.add(p.pid)
+                        self.changed = True
+                    self._fire(p.pid)
+            elif k in WRECK_KEYS and p.to and p.pid not in self.sent and blocks:
+                idx = self._struct(p.pid)
+                if idx is not None and len(idx) and np.any(self.wreck.state[idx] != rwk.STATE_WHOLE):
+                    self._send(p.pid)  # it broke or fell: its sparks go
+            if k == "seesaw" and p.pid in self.swing:
+                if self.time_s - self.swing[p.pid] <= SEESAW_SWING_S + 0.1:
+                    self._set_plank(p)
+                    self.live_t = self.time_s
+                self.live[p.pid] = [LIVE_SWING, math.radians(self._plank_deg(p)), 0.0, 0.0]
+            elif k == "weight" and p.pid in self.fired and blocks:
+                i = self._part(p.pid, "weight")
+                if i is not None:
+                    st = self.wreck.st[i]
+                    ox, oy = self._origin()
+                    self.live[p.pid] = [LIVE_DROP, float(st[rwk.X]) - ox, float(st[rwk.Y]) - oy, math.atan2(float(st[rwk.S]), float(st[rwk.C]))]
+                    if (self.wreck.fl[i] & rwk.AWAKE) and abs(float(st[rwk.VY])) + abs(float(st[rwk.VX])) > 0.3:
+                        self.live_t = self.time_s
+
+    def _act_seesaw(self, a: Act, vel, pos, w_com, c, vc, g, dt, d, h) -> bool:
+        p = a.piece
+        sx, sy = self._cup(p)
+        if a.stage == 0:
+            # The catch: his centre into the cup, his bottom first
+            left = SEESAW_CATCH_S - a.t
+            if left <= dt:
+                a.stage = 1
+                a.data["t1"] = a.t
+                return False
+            self._drive(vel, pos, w_com, c, vc, (sx - d) / left, (sy - h) / left, self._share(a.t, SEESAW_CATCH_S, dt), 0.4)
+            return False
+        if a.stage == 1:
+            # He sits in the cup and waits for something heavy on the other end (or a spark)
+            if p.pid in self.fired or p.pid in self.swing:
+                self.swing.setdefault(p.pid, self.time_s)
+                a.stage = 2
+                a.data["t2"] = a.t
+                return False
+            if a.t - a.data["t1"] > WAIT_MAX_S:
+                self._drive(vel, pos, w_com, c, vc, 3.0, 1.5, 1.0, 0.0)  # nothing came: he rolls out
+                return True
+            self._drive(vel, pos, w_com, c, vc, (sx - d) * 8.0, (sy - h) * 8.0, 0.35, 0.0)
+            self.live[p.pid] = [LIVE_WAIT, a.t - a.data["t1"], 0.0, 0.0]
+            return False
+        # The throw: the cup swings up and lets go along the arrow, his bottom first
+        ux, uy = _unit(p.a)
+        sp = float(a.mk["fling"])
+        k = self._share(a.t - a.data["t2"], SEESAW_SWING_S, dt)
+        self._drive(vel, pos, w_com, c, vc, sp * ux, sp * uy, k, 0.5)
+        return a.t - a.data["t2"] >= SEESAW_SWING_S
+
+    def _act_zipline(self, a: Act, vel, pos, w_com, c, vc, g, dt, d, h) -> bool:
+        p = a.piece
+        lv = self.mk.get("zipline", 0)
+        L = float(mk_of("zipline", lv)["len"])
+        ux, uy = _unit(p.a)
+        if a.data.get("s", -1.0) < 0.0:
+            # Where the trolley took him on the wire, and his speed along it
+            a.data["s"] = max(0.0, min(L, (d - p.x) * ux + (h + ZIP_HANG_M - p.h) * uy))
+            a.data["v"] = max(2.0, float(vc[0]) * ux + float(vc[1]) * uy)
+        top = float(a.mk["speed"])
+        v = a.data["v"]
+        v += (ZIP_ACC if v < top else 0.0) * dt - G_MPS2 * uy * dt
+        v = max(2.0, v)
+        s = a.data["s"] + v * dt
+        a.data["v"], a.data["s"] = v, s
+        self.live[p.pid] = [LIVE_RIDE, min(s, L), 0.0, 0.0]
+        self.live_t = self.time_s
+        if s >= L:
+            # The end: off the wire with its speed, the wire's spring flicks him a little up
+            fx, fy = _unit(p.a + ZIP_FLICK_DEG)
+            self._drive(vel, pos, w_com, c, vc, v * fx, v * fy, 1.0, 0.0)
+            return True
+        tx, ty = p.x + s * ux, p.h + s * uy - ZIP_HANG_M
+        k = 0.6 * min(1.0, a.t / ZIP_GRAB_S)
+        self._drive(vel, pos, w_com, c, vc, v * ux + (tx - d) * 10.0, v * uy + (ty - h) * 10.0, max(0.15, k), 0.0)
+        # His hand holds the trolley: his arm takes more of the pull up (it stretches)
+        hand = g["hand"]
+        vel[hand, 1] += np.float32(min(1.0, a.t / ZIP_GRAB_S) * 2.0 * G_MPS2 * dt)
+        return False
+
     # -- the air of the fans ------------------------------------------
 
     def wind_at(self, pts: np.ndarray, to_d: float, to_h: float) -> np.ndarray | None:
@@ -1210,7 +1794,7 @@ class MachineRun:
         w = None
         x0 = float(pts[0, 0]) + to_d
         for p in self.pieces:
-            if p.key != "fan":
+            if p.key != "fan" or not self.fan_on(p):
                 continue
             mk = mk_of("fan", self.mk.get("fan", 0))
             rad = float(mk["radius"])
@@ -1256,6 +1840,23 @@ class MachineRun:
             return
         a.t += dt
         d, h = c[0] + to_d, c[1] + to_h
+        p = a.piece
+        if p.key in HOLD_AT and p.pid in self.wired_in and p.pid not in self.fired:
+            # A wired catch holds him until its spark comes (or it gives up)
+            a.t -= dt
+            a.data["wait"] = a.data.get("wait", 0.0) + dt
+            if a.data["wait"] < WAIT_MAX_S:
+                hx, hy = p.x, p.h + HOLD_AT[p.key]
+                self._drive(vel, pos, w_com, c, vc, (hx - d) * 7.0, (hy - h) * 7.0, 0.3 if a.data["wait"] > 0.12 else 0.5, 0.0)
+                self.live[p.pid] = [LIVE_WAIT, a.data["wait"], 0.0, 0.0]
+                self.live_t = self.time_s
+                return
+            self.fired[p.pid] = self.time_s
+        if a.data.get("wait", 0.0) > 0.0 and not a.data.get("woke"):
+            a.data["woke"] = 1.0
+            a.v_in = (float(vc[0]), float(vc[1]))  # he sat still: the piece throws him by its own strength
+            if self.live.get(p.pid, [0])[0] == LIVE_WAIT:
+                self.live.pop(p.pid, None)
         done = getattr(self, "_act_" + a.piece.key)(a, vel, pos, w_com, c, vc, g, dt, d, h)
         if done:
             self.act = None
@@ -1267,12 +1868,14 @@ class MachineRun:
         rad, hgt = float(mk["radius"]), float(mk["height"])
         for p in self.pieces:
             hl = h - p.h  # over the fan (a fan on a deck blows from the deck)
-            if p.key != "fan" or abs(d - p.x) > rad or hl > hgt or hl < -0.5:
+            if p.key != "fan" or abs(d - p.x) > rad or hl > hgt or hl < -0.5 or not self.fan_on(p):
                 continue
             prof = min(1.0, 2.0 * (1.0 - hl / hgt)) * min(1.0, 3.0 * (1.0 - abs(d - p.x) / rad))
             dvy = min(float(mk["lift"]) * prof * dt, max(0.0, float(mk["up"]) - vc[1]))
             if dvy <= 0.0:
                 continue
+            if p.pid not in self.sent:
+                self._send(p.pid)  # the fan took him: its sparks go
             self.fan_t = self.time_s
             w = self._weights(pos, c, w_com, 0.0, 1.0, 0.25).astype(np.float32)
             vel[:, 1] += w * np.float32(dvy)
@@ -1667,15 +2270,42 @@ class MachineRun:
         if a is None and self.carry:
             a = self.carry[-1]
         if a is None:
-            return struct.pack(_EXT_FMT, 0, 0, 0, 0.0, 0.0)
-        kind = ACT_KINDS.index(a.piece.key) if a.piece.key in ACT_KINDS else 0
-        val = float(a.data.get("ang", 0.0)) if a.piece.key == "whirler" else 0.0
-        return struct.pack(_EXT_FMT, min(65535, a.piece.pid), kind, min(255, a.stage), val, float(a.t))
+            head = struct.pack(_EXT_FMT, 0, 0, 0, 0.0, 0.0)
+        else:
+            kind = ACT_KINDS.index(a.piece.key) if a.piece.key in ACT_KINDS else 0
+            val = float(a.data.get("ang", 0.0)) if a.piece.key == "whirler" else 0.0
+            head = struct.pack(_EXT_FMT, min(65535, a.piece.pid), kind, min(255, a.stage), val, float(a.t))
+        # The contraption: the sparks on their wires, then the parts that moved (contraption-1)
+        sp = self.sparks[:40]
+        out = [head, struct.pack("<B", len(sp))]
+        for s0, dur, src, dst in sp:
+            out.append(struct.pack("<HHf", min(65535, int(src)), min(65535, int(dst)), min(1.0, max(0.0, (self.time_s - s0) / max(1e-3, dur)))))
+        lv = list(self.live.items())[:60]
+        out.append(struct.pack("<B", len(lv)))
+        for pid, row in lv:
+            out.append(struct.pack("<HBBfff", min(65535, pid), int(row[0]), 0, float(row[1]), float(row[2]), float(row[3])))
+        return b"".join(out)
 
 
 def unpack(payload: bytes) -> dict[str, Any]:
     pid, kind, stage, val, t = struct.unpack(_EXT_FMT, payload[: struct.calcsize(_EXT_FMT)])
-    return {"id": pid, "kind": ACT_KINDS[kind] if kind < len(ACT_KINDS) else "", "stage": stage, "value": val, "t": t}
+    out: dict[str, Any] = {"id": pid, "kind": ACT_KINDS[kind] if kind < len(ACT_KINDS) else "", "stage": stage, "value": val, "t": t,
+                           "sparks": [], "live": {}}
+    off = struct.calcsize(_EXT_FMT)
+    if len(payload) > off:
+        (n,) = struct.unpack_from("<B", payload, off)
+        off += 1
+        for _ in range(n):
+            a, b, f = struct.unpack_from("<HHf", payload, off)
+            out["sparks"].append((a, b, f))
+            off += 8
+        (n,) = struct.unpack_from("<B", payload, off)
+        off += 1
+        for _ in range(n):
+            i, st, _z, v0, v1, v2 = struct.unpack_from("<HBBfff", payload, off)
+            out["live"][i] = (st, v0, v1, v2)
+            off += 16
+    return out
 
 
 def pack_machine_ext(run: MachineRun) -> Any:

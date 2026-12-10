@@ -499,6 +499,7 @@ class RangeWorld:
         self.slabs = rhit.RangeSlabWorld()  # real physical barrier slabs (server/range_hit.py)
         # The wrecking courses' blocks (server/wreck.py): empty on every other stage
         self.wreck = rwk.WreckWorld()
+        self.machine_run.wreck = self.wreck  # his contraption's weights and seesaws live in it (server/machine.py)
         rro.WRECK_DESCRIBE = self.wreck.describe
         self._built_level_key: tuple[Any, ...] | None = None
         self._spread_pre: list[tuple[int, np.ndarray, np.float32]] = []
@@ -2364,7 +2365,7 @@ class RangeWorld:
         pairs = 0
         support = False
         hard = 0.0
-        for x0, x1, bot, top in boxes:
+        for x0, x1, bot, top, *belt in boxes:
             if cx + 3.0 < x0 or cx - 3.0 > x1 or cy - 3.0 > top or cy + 3.0 < bot:
                 continue
             px = pos[:, 0]
@@ -2410,6 +2411,12 @@ class RangeWorld:
                         tb._add_impact(impact_acc, soft_p, plane_party(0), body.body_id, total, w_pos.astype(np.float32), nrm, v_close, False, peak_force=total / dt)
                 if side == "top":
                     support = True
+                    if belt:
+                        # A conveyor's belt (server/machine.py): it takes him along at its speed
+                        bv, bk = np.float32(belt[0]), np.float32(belt[1])
+                        vel[sel, 0] = bv + (vel[sel, 0] - bv) * bk
+                        vel[sel, 2] *= bk
+                        continue
                     keep = np.float32(mc.DECK_KEEP)
                     vel[sel, 0] *= keep
                     vel[sel, 2] *= keep
@@ -3154,8 +3161,8 @@ class RangeWorld:
             wrep["clear_share"] = float(row["wreck"].get("clear", 0.5))
             self.last_run["wreck"] = wrep
             self._record["wreck"] = wrep
-        elif self.track_wreck_on():
-            # What he smashed on his track: the same rows, and its pay beside the distance's
+        elif self.track_wreck_on() and self.wreck.pieces:
+            # What he smashed on his track (a machine with only the contraption's parts smashes nothing): the same rows, and its pay beside the distance's
             wrep = self.wreck.report(k_dollars=mc.WRECK_K)
             wrep["track"] = True
             self.last_run["wreck"] = wrep
@@ -3794,6 +3801,11 @@ class RangeWorld:
             res: dict[str, Any] = {"piece": p.to_json()}
         elif cmd == "machine_move":
             p = m.move(args.get("id"), args.get("x"), args.get("h"), args.get("a"))
+            if p is None:
+                return False, "range", {}, False
+            res = {"piece": p.to_json()}
+        elif cmd == "machine_link":
+            p = m.link(args.get("id"), args.get("to"))  # a wire, or a second time: no wire
             if p is None:
                 return False, "range", {}, False
             res = {"piece": p.to_json()}

@@ -9,7 +9,7 @@
 
 /** A small set of pieces for a page that has no HELLO yet (the server's copy is used once it comes). */
 export const MACHINE_FALLBACK = Object.freeze({
-  order: ["kicker", "spring", "w_glass", "ramp", "w_crates", "tramp", "w_barrels", "fan", "w_tower", "deck", "balloons", "cannon", "rocket", "pump", "rollers", "press", "wobbler", "stretcher", "tube", "whirler"],
+  order: ["kicker", "spring", "button", "w_glass", "ramp", "weight", "seesaw", "w_crates", "conveyor", "tramp", "w_barrels", "fan", "w_tower", "deck", "zipline", "balloons", "cannon", "rocket", "pump", "rollers", "press", "wobbler", "stretcher", "tube", "whirler"],
   pieces: {},
   track: [[60, 12]],
   build_from: 2.5,
@@ -47,7 +47,7 @@ export function wreckOf(hello, key) {
 
 /** True for a piece with a push arrow (a platform has none; of the breakables only the barrels' blast has one). */
 export function hasArrow(hello, key) {
-  if (isDeck(hello, key)) return false;
+  if (isDeck(hello, key) || key === "button" || key === "weight") return false; // (a weight shows its drop line)
   const w = wreckOf(hello, key);
   return !w || (Array.isArray(w.kick) && w.kick.some((k) => Number(k) > 0));
 }
@@ -195,7 +195,7 @@ export function pieceAt(hello, pieces, x, y) {
       d = 2.0 + Math.abs(x - p.x) / D.half; // a piece that stands on the deck wins over the deck
     } else {
       const base = Number(p.h) || 0;
-      const top = Number(spec.wreck?.top) || ({ fan: 1.2, rollers: 1.6, press: 2.8, pump: 1.5, wobbler: 1.0 }[p.key] ?? 1.3);
+      const top = Number(spec.wreck?.top) || ({ fan: 1.2, rollers: 1.6, press: 2.8, pump: 1.5, wobbler: 1.0, button: 0.7, seesaw: 1.6, conveyor: 0.8 }[p.key] ?? 1.3);
       if (Math.abs(x - p.x) > hx + 0.25 || y < base - 0.4 || y > base + top) continue;
       d = Math.abs(x - p.x);
     }
@@ -218,10 +218,11 @@ export function turnHandle(hello, p) {
 }
 
 /** How far the turn handle sits from the piece's centre (m). */
-export const HANDLE_R = Object.freeze({ kicker: 1.5, ramp: 2.0, rocket: 1.6, cannon: 1.9, stretcher: 1.8, whirler: 3.2, wobbler: 1.8, tube: 2.7 });
+export const HANDLE_R = Object.freeze({ kicker: 1.5, ramp: 2.0, rocket: 1.6, cannon: 1.9, stretcher: 1.8, whirler: 3.2, wobbler: 1.8, tube: 2.7, seesaw: 2.0, zipline: 2.2 });
 
 /** The centre of a piece's picture (m from the launcher's foot): its turn and its arrow start there. */
 export function pieceCentre(hello, p) {
+  if (p.key === "seesaw") return [p.x + 2.4, (Number(p.h) || 0) + 0.9]; // its cup: the throw starts there
   if (setsHeight(hello, p.key)) return [p.x, p.h];
   const w = wreckOf(hello, p.key);
   if (w) return [p.x, (Number(p.h) || 0) + 0.5 * (Number(w.mk?.[0]?.h) || 1)];
@@ -236,14 +237,14 @@ export function pushArrow(hello, key, a, mk = 0) {
   const spec = specOf(hello, key);
   const t = turnOf(hello, key);
   const w = spec?.wreck || null;
-  const deg = w ? Number(w.kick_deg) || 35 : t ? clampTurn(hello, key, a) : key === "rollers" || key === "press" ? 0 : key === "balloons" ? 90 : key === "pump" ? 70 : 88;
+  const deg = w ? Number(w.kick_deg) || 35 : t ? clampTurn(hello, key, a) : key === "rollers" || key === "press" || key === "conveyor" ? 0 : key === "balloons" ? 90 : key === "pump" ? 70 : key === "weight" ? -90 : 88;
   const r = (deg * Math.PI) / 180;
   if (w) {
     // A blast barrel's kick: its arrow grows with the kick of its strength
     const k = Number(w.kick?.[Math.max(0, Math.min(2, Number(mk) || 0))]) || 0;
     return { dx: Math.cos(r), dy: Math.sin(r), len: 1.2 + 0.07 * k };
   }
-  const base = { kicker: 1.4, spring: 1.6, ramp: 1.6, fan: 2.4, tramp: 1.3, balloons: 1.6, rocket: 2.2, cannon: 2.2, rollers: 1.8, stretcher: 2.0, whirler: 2.2, pump: 1.8, press: 2.0, wobbler: 1.8, tube: 2.4 }[key] ?? 1.5;
+  const base = { kicker: 1.4, spring: 1.6, ramp: 1.6, fan: 2.4, tramp: 1.3, balloons: 1.6, rocket: 2.2, cannon: 2.2, rollers: 1.8, stretcher: 2.0, whirler: 2.2, pump: 1.8, press: 2.0, wobbler: 1.8, tube: 2.4, seesaw: 2.0, conveyor: 2.2, zipline: 2.0, weight: 1.2 }[key] ?? 1.5;
   const len = base * (1 + 0.3 * Math.max(0, Math.min(2, Number(mk) || 0)));
   if (!spec) return { dx: Math.cos(r), dy: Math.sin(r), len };
   return { dx: Math.cos(r), dy: Math.sin(r), len };
@@ -294,4 +295,81 @@ export function lengthText(m) {
   const v = Number(m) || 0;
   if (v >= 1000) return `${+(v / 1000).toFixed(v % 1000 === 0 ? 0 : 1)} km`;
   return `${Math.round(v)} m`;
+}
+
+// ---- Wires (contraption-1) -----------------------------------------------------------------------
+// The player drags a wire from a piece's red plug to another piece. When the first piece goes off, a
+// spark runs along the wire and fires the other one. A piece with a wire into it waits for its spark.
+
+const WIRE_FALLBACK = Object.freeze({ out: 3, max: 60, mps: 16, top: {}, sends: [], takes: [] });
+
+export function wireRule(hello) {
+  return { ...WIRE_FALLBACK, ...(hello?.wire || {}) };
+}
+
+/** True for a piece that has a plug (its spark goes along its wires). */
+export function canSend(hello, key) {
+  return wireRule(hello).sends.includes(key);
+}
+
+/** True for a piece that a wire may go into (it waits for its spark). */
+export function canTake(hello, key) {
+  return wireRule(hello).takes.includes(key);
+}
+
+/** Where a piece's wires meet it (its plug), in metres from the launcher's foot (server/machine.py wire_point). */
+export function wirePoint(hello, p, mk = 0) {
+  const h = Number(p.h) || 0;
+  const w = wreckOf(hello, p.key);
+  if (w) return [p.x, h + (Number(w.mk?.[clamp(Number(mk) || 0, 0, (w.mk?.length || 1) - 1)]?.h) || 1) + 0.15];
+  const top = Number(wireRule(hello).top?.[p.key]);
+  return [p.x, h + (Number.isFinite(top) ? top : 0.7)];
+}
+
+/** The piece whose plug is under a point (x, y), within ``tol`` metres, or null. */
+export function plugAt(hello, pieces, mk, x, y, tol) {
+  let best = null;
+  let bestD = tol;
+  for (const p of Array.isArray(pieces) ? pieces : []) {
+    if (!canSend(hello, p.key)) continue;
+    const [px, py] = wirePoint(hello, p, mk?.[p.key] || 0);
+    const d = Math.hypot(px - x, py - y);
+    if (d < bestD) {
+      bestD = d;
+      best = p;
+    }
+  }
+  return best;
+}
+
+/** True when a wire may go from piece a to piece b (server/machine.py Machine.link). */
+export function wireOk(hello, a, b, mk = {}) {
+  if (!a || !b || a.id === b.id || !canSend(hello, a.key) || !canTake(hello, b.key)) return false;
+  const to = Array.isArray(a.to) ? a.to : [];
+  if (to.includes(b.id)) return true; // (a second time cuts it)
+  if (to.length >= wireRule(hello).out) return false;
+  const pa = wirePoint(hello, a, mk[a.key] || 0);
+  const pb = wirePoint(hello, b, mk[b.key] || 0);
+  return Math.hypot(pb[0] - pa[0], pb[1] - pa[1]) <= wireRule(hello).max;
+}
+
+/** The wires on the track: [{from, to, a: [x, y], b: [x, y]}]. */
+export function wiresOf(hello, pieces, mk = {}) {
+  const byId = new Map((Array.isArray(pieces) ? pieces : []).map((p) => [p.id, p]));
+  const out = [];
+  for (const p of byId.values()) {
+    for (const t of Array.isArray(p.to) ? p.to : []) {
+      const q = byId.get(t);
+      if (!q) continue;
+      out.push({ from: p.id, to: t, a: wirePoint(hello, p, mk[p.key] || 0), b: wirePoint(hello, q, mk[q.key] || 0) });
+    }
+  }
+  return out;
+}
+
+/** A wire's sag: a point at s (0..1) along it. It hangs lower in its middle, more for a longer wire. */
+export function wireAt(a, b, s) {
+  const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const sag = Math.min(2.5, 0.12 * L + 0.25);
+  return [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s - 4 * sag * s * (1 - s)];
 }
