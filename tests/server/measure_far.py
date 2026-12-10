@@ -74,10 +74,9 @@ def sailor(t: float, d: float, h: float, vx: float, vy: float, sup: bool, far: A
 
 
 def popper(t: float, d: float, h: float, vx: float, vy: float, sup: bool, far: Any) -> tuple[bool, bool]:
-    """The skipper, who lets go of TENSE just before each touchdown: a pop (POP_LEAD_S before it)."""
+    """The skipper from the lawn on: spread in the air, a ball when low. Each touchdown is a pop."""
     low = h < 2.2 + max(0.0, -vy) * 0.22
-    to_ground_s = (h - 0.45) / max(-vy, 0.1)
-    tense = low and vy < 0.5 and to_ground_s > POP_LEAD_S
+    tense = low and vy < 0.5
     hold = (not low) and t > 1.0 and vy < 2.0 and not sup
     return hold, tense
 
@@ -86,7 +85,6 @@ def nokey(t: float, d: float, h: float, vx: float, vy: float, sup: bool, far: An
     return False, False
 
 
-POP_LEAD_S = 0.10  # the popper lets go this long before the ground
 POLICIES: dict[str, Policy] = {"casual": casual, "skipper": skipper, "sailor": sailor, "popper": popper, "nokey": nokey}
 
 

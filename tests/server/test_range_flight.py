@@ -61,8 +61,9 @@ def test_hello_exposes_courses_and_glide_tiers_without_changing_six_stages() -> 
     h = r.tb.range_hello()
     assert len(h["levels"]) == 6
     keys = [c["key"] for c in h["courses"]]
-    # (the pop stages come after the Wall Kick: tests/server/test_range_pops.py)
-    assert keys == ["viaduct", "field", "greenhouse", "wallkick", "backdoor", "highpad", "steel", "kickhop"]
+    # (the stages of the poses come after the Greenhouse: tests/server/test_range_pops.py)
+    # (and the two open stages after them: tests/server/test_range_open.py)
+    assert keys == ["viaduct", "field", "greenhouse", "updraft", "wallkick", "gong", "float", "backdoor", "highpad", "rampart", "longhall"]
     assert [g["name"] for g in h["glide_tiers"]] == ["Bare", "Paper Wings", "Stunt Glider", "Comet Wing"]
     v = h["courses"][0]
     # The courses use the player's own kit and pay (2026-12-08): no free loadout
@@ -76,7 +77,9 @@ def test_hello_exposes_courses_and_glide_tiers_without_changing_six_stages() -> 
 
 def test_a_course_is_locked_until_its_stages_are_cleared_and_uses_the_players_kit() -> None:
     r = _Rig(full_kit=False)
-    bare = {"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, "glide": 0, "rail": 0}
+    # (a new player has no gear and no pose: the poses are rows of the kit, 2026-12-09)
+    bare = {"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, "glide": 0, "rail": 0,
+            "pose_spread": 0, "pose_ball": 0, "pose_brace": 0, "pose_air": 0}
     assert r.rw.kit_json()["tiers"] == bare
     out = r.cmd("range_level", {"course": "field"})
     assert not out.ok and r.rw.course == ""  # locked: stage 2 is not cleared

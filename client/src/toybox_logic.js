@@ -15,7 +15,7 @@ export const TOY_FALLBACK = Object.freeze({
     mattress: { name: "Mattress", does: "Soft landing", where: "course", count: 1, half_x: 1.4 },
     spring: { name: "Spring", does: "Kicks him straight up", where: "course", count: 1, half_x: 0.8 },
     balloons: { name: "Balloons", does: "Float him, then pop", where: "body", count: 0, half_x: 0 },
-    rocket: { name: "Rocket", does: "F in the air: a blast", where: "body", count: 0, half_x: 0 },
+    rocket: { name: "Rocket", does: "F in the air: a blast", where: "body", count: 0, half_x: 0, spots: 2 },
   },
   gap_m: 0.1,
 });
@@ -45,11 +45,16 @@ export function toyLeft(box, build, toy) {
   return Math.max(0, owned - placed - packed);
 }
 
-/** The tray's model: one tile for each toy, and the free spots on the course. */
+/** The spots that a toy takes of a stage's build (the cost of the toy; server/toybox.py TOY_SPOTS). */
+export function toySpots(box, toy) {
+  return Math.max(1, Number(box?.toys?.[toy]?.spots ?? TOY_FALLBACK.toys[toy]?.spots) || 1);
+}
+
+/** The tray's model: one tile for each toy, and the free spots of the build (the course and Boop). */
 export function trayModel(box, build) {
   const order = box?.order || TOY_FALLBACK.order;
   const slots = Number(build?.slots) || 0;
-  const used = (build?.pieces || []).length;
+  const used = [...(build?.pieces || []).map((p) => p.toy), ...(build?.pack || [])].reduce((n, k) => n + toySpots(box, k), 0);
   const tiles = order.map((key) => {
     const t = box?.toys?.[key] || TOY_FALLBACK.toys[key] || { name: key, does: "", where: "course" };
     const left = toyLeft(box, build, key);
@@ -65,8 +70,9 @@ export function trayModel(box, build) {
       left,
       packed,
       shop,
-      // A course toy needs a free spot and one left; a body toy is strapped on or off
-      ok: !shop && (onBody ? packed || left > 0 : left > 0 && used < slots),
+      spots: toySpots(box, key),
+      // A toy needs its spots free and one left; a body toy that is on comes off with a click
+      ok: !shop && (packed || (left > 0 && used + toySpots(box, key) <= slots)),
     };
   });
   return { slots, used, free: Math.max(0, slots - used), tiles, on: slots > 0 };

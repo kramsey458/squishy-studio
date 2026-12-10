@@ -118,3 +118,60 @@ value. The design itself is in `docs/RANGE.md`, section 12. The code is
 - The two Far Field faults of the play-through (the first flight with no
   key, and Band Crew level 3 against level 2) stay parked. Each needs new
   numbers for the field and a proof over many flights. That is not cheap.
+
+## Air in flight: what a stage can build on (from Body 2)
+
+From branch `body-2c` (`docs/worklog/opus-body-2.md`). Body 2 is Boop's
+body on the Range now. The air key works in flight on each stage and on the
+Far Field: hold D to puff him up, release D to blow the air out. At the
+launcher D pans the view, as before. The code is `server/body2_air.py`.
+
+The limits. A full lung holds a full puff for 2.5 s. It fills again in 3 s,
+but not while he puffs or lies flat. An empty lung blows the air out. A new
+puff needs a new press. Each new body at the launcher has a full lung and
+his own size.
+
+The air states and what they do in flight (Gummy, measured):
+
+| state | what it does | measure |
+|---|---|---|
+| Balloon (D held) | Light: a lift of 0.7 g at the full puff. The Range's own air acts on his bigger skin. | A drop from 12 m at 15 m/s: 2.37 s in the air (own size 1.57 s), 92 m (82 m). |
+| Balloon at a hit | Bounces: the bounce rises to 1.0 at the full puff, on the room planes, the pieces and the Far Field's bands. | Turf at 18 m/s and 6 m/s down: rebound 6.0 m high (own size 0.7 m). |
+| Pancake (D released after a puff) | Flat for 0.7 s. From 0.2 to 0.55 s after the release he is 0.06 to 0.18 m high (his own height is 0.39 m). Slides: grip 0.1 of the material's. A hit stops in him. | Turf: 16.2 m/s after the touchdown (own size 11.4 m/s). |
+| Pancake under a gap | Slides under a plank that stops him at his own size. | Room, 3 m/s: a plank 0.22 to 0.30 m over the floor stops his own size; the pancake passes under each. |
+| Pancake on the pond | Skims as a spread body does. | 22 m/s, 5 m/s down: one skip, 0.53 m high (own size sinks). |
+
+A blow-out is no hit: the Range reads no crush from it, and the page shows
+no stars.
+
+What a stage can use:
+
+- A low slot under a beam (lower than 0.30 m): only a pancake passes. The
+  flattest part is 0.2 to 0.55 s after the release, so the blow-out must
+  come just before the slot.
+- A high ledge or a far landing: a balloon's bounce or float reaches it. The
+  lung (2.5 s) is the cost: an empty lung drops him.
+- A pond lane on a stage: a pancake skims, his own size sinks.
+- A brace with a puff is the firmest body (firmness = air^2 x the act's
+  stiffness). But on Body 2 the brace gives no bounce now, because of the
+  acts' damping of 3.0. The orchestrator passes that point to this session.
+
+### The poses on Body 2: one test fails (for this session)
+
+`test_same_launch_at_one_wall_the_pose_decides_who_is_hurt` fails with Body
+2 on the Range. The wall launch of `tests/server/range_acts_proof.py`:
+
+| pose | Body 1 | Body 2 |
+|---|---|---|
+| tuck: size, head share | 0.42 m, 0.39 | 0.50 m, 0.47 |
+| curl: size | 0.27 m | 0.43 m (the test asks under 0.75 x the tuck) |
+| brace: head share, result | 1.19, a knock-out | 0.84, weak (the test asks over 2 x the tuck, and a knock-out) |
+| brace with the pop | | 1.19, a knock-out |
+
+The causes. Body 1's curl lost 10 percent of his volume to make its ball.
+Body 2 keeps his volume, and the breath holds the ball open (0.37 m with the
+breath off). The skin's soft pull lets the head spread the brace's hit. A
+lead: CURL_GAIN times 1.5 gives a ball of 0.35 m (0.70 of the tuck) at the
+same wall force. Times 2 gives 0.46 m. The other tests of the acts pass on
+Body 2 (the Wall Kick too). The numbers of the poses are this session's:
+`body-2c` does not change them.

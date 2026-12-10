@@ -11,6 +11,9 @@ The rules (the progression brief of 2026-12-08, docs/RANGE.md section 7):
    bought the Super Coil, and the pull that worked knocked Boop out at the launch). Since the hurt
    window (docs/worklog/opus-hurt-window.md) the launch is gentle and a too-hard pull hurts him at
    the wall: the model holds stage 4 to its measured wall limit (range_economy.WALL_HURT).
+
+The poses are unlocks (the owner, 2026-12-09): each player buys the four poses and plays their
+stages on his way (range_economy.POSE_STAGES). The rules above hold for that way.
 """
 from __future__ import annotations
 
@@ -72,12 +75,14 @@ def test_no_stage_is_a_dead_end_for_a_player_with_no_skill_growth(journeys: dict
     assert j.track_runs <= 40
     # He never gets better: he moves on with what he buys, and with the damage that the barriers keep
     assert eco.PERSONAS["no_growth"]["learn"] == 0.0
-    # No stage takes a player more than 8 runs (the detours to the Field count)
+    # No stage takes a player more than 8 runs (the detours to the Field count). The stages of the
+    # poses are stages of his way: the count is from one clear to the next, in the order of his clears
     for name, jj in journeys.items():
+        assert set(eco.POSE_STAGES) <= set(jj.cleared_at), f"{name}: {jj.cleared_at}"
         last = 0
-        for key in TRACK:
-            assert jj.cleared_at[key] - last <= 8, f"{name}: {key} took {jj.cleared_at[key] - last} runs"
-            last = jj.cleared_at[key]
+        for key, at in sorted(jj.cleared_at.items(), key=lambda kv: kv[1]):
+            assert at - last <= 8, f"{name}: {key} took {at - last} runs"
+            last = at
 
 
 def test_a_buy_never_makes_the_next_try_worse_on_the_stage_that_he_plays(journeys: dict[str, eco.Journey]) -> None:
@@ -98,36 +103,33 @@ def test_a_buy_never_makes_the_next_try_worse_on_the_stage_that_he_plays(journey
 def test_the_rule_of_a_buy_finds_the_fault_of_the_play_through() -> None:
     """The rule has teeth. The player of the play-through: the Heavy Coil and the Puffy Vest on
     stage 5, a pull of 0.8, and no hurt zone on the gauge. The Super Coil made his pull a knock-out
-    at the launch. Since the hurt window (the launch holds LAUNCH_HOLD times the limits,
-    docs/worklog/opus-hurt-window.md) the Super Coil leaves that pull whole, and the card offers it.
-    One tier up, the Comet Coil still puts that pull in the red zone of his legs."""
+    at the launch. On Body 2 (2026-12-09, docs/worklog/opus-body-2.md) it does so again, through his
+    legs (Body 1 after the hurt window: the coil left that pull whole). With the gauge he keeps the
+    speed that worked. The card offers the Spring Guards first, and the coil says that they hold it."""
     who = {"aim": 1.0, "learn": 0.0, "soft": False}  # the pull that the stage was built for
     s5 = rl.LEVELS[4]
     kit = {"sling": 1, "cannon": 2, "helmet": 2, "kneepads": 1, "chestpad": 1}
     before = eco.attempt(who, s5, kit, 0, gauge=False)
     assert before["result"] == "clear" and before["pull"] == pytest.approx(0.8)
-    # The Super Coil: the same pull leaves him whole, and the card offers the coil first
-    coil = eco.attempt(who, s5, {**kit, "cannon": 3}, 0, gauge=False)
-    assert coil["result"] == "clear" and coil["pull"] == pytest.approx(0.8)
+    for coil in (3, 4):  # the Super Coil and the Comet Coil
+        after = eco.attempt(who, s5, {**kit, "cannon": coil}, 0, gauge=False)
+        assert (after["result"], after["why"]) == ("ko", "launch") and after["part"] in ("leg_l", "leg_r"), coil
+        assert after["pull"] == pytest.approx(0.8), "he keeps his pull on the new launcher"
+        assert eco.RANK[after["result"]] < eco.RANK[before["result"]]
+        # With the hurt zone on the gauge he stops under it: the same result, at a lower pull of the new scale
+        seen = eco.attempt(who, s5, {**kit, "cannon": coil}, 0, gauge=True)
+        assert seen["result"] == "clear" and seen["pull"] < 0.8 and seen["f"] >= 1.0 - 1e-9, coil
+    # The buy that the card offers in its place (the Spring Guards) keeps the clear
+    assert eco.attempt(who, s5, {**kit, "kneepads": 2}, 0, gauge=False)["result"] == "clear"
     last = {"pull": before["pull"], "angle_deg": before["angle_deg"]}
     use = rp.launcher_use(kit, "cannon", last)
-    assert use is not None and use["use"] and not use["pull_hurt"]
+    assert use is not None and not use["use"] and use["pull_hurt"] and use["held"] == "kneepads"
+    # The card of that player: the kneepads are the first offer, and the coil comes after them
     p = rp.RangeProgress(cleared={f"s{i}": 1 for i in range(1, 5)})
     p.levels.update(kit)
     p.settle({"level": "s5", "result": "weak", "share": 0.6, "launcher": "cannon", "measures": {"distance_m": 20.0}, "launch": last})
-    assert [o["key"] for o in p.next_buys(9999.0, n=9)][0] == "cannon"
-    # The Comet Coil: the same pull is a knock-out at the launch (his legs give out)
-    after = eco.attempt(who, s5, {**kit, "cannon": 4}, 0, gauge=False)
-    assert (after["result"], after["why"]) == ("ko", "launch") and after["part"] in ("leg_l", "leg_r")
-    assert after["pull"] == pytest.approx(0.8), "he keeps his pull on the new launcher"
-    assert eco.RANK[after["result"]] < eco.RANK[before["result"]]
-    # With the hurt zone on the gauge he stops under it: the same result, at a lower pull of the new scale
-    seen = eco.attempt(who, s5, {**kit, "cannon": 4}, 0, gauge=True)
-    assert seen["result"] == "clear" and seen["pull"] < 0.8 and seen["f"] >= 1.0 - 1e-9
-    # The card of a player with the Super Coil: the Comet Coil is of no use to his pull, and the
-    # kneepads hold it back
-    nxt = rp.launcher_use({**kit, "cannon": 3}, "cannon", last)
-    assert nxt is not None and not nxt["use"] and nxt["held"] == "kneepads"
+    keys = [o["key"] for o in p.next_buys(9999.0, n=9)]
+    assert keys[0] == "kneepads" and keys.index("kneepads") < keys.index("cannon"), keys
 
 
 def test_the_field_pays_for_distance_and_airtime_in_bands() -> None:
@@ -184,8 +186,11 @@ def test_the_card_offers_what_the_stage_needs_and_wings_only_for_a_course() -> N
     assert p.next_buys(0.0, n=1)[0]["key"] == "cannon"
     p.levels["chestpad"] = 0
     assert "glide" not in [o["key"] for o in p.next_buys(9999.0, n=9)]  # a short stage: no wings
-    # After a flight on the Field the card offers what flies farther, when the wallet holds it
+    # After a flight on the Field the card offers what flies farther, when the wallet holds it.
+    # Wings act in a spread: the card offers them to a player who owns the Spread
     p.last_level, p.last_fail = "field", "far"
+    assert not p.can_buy("glide") and p.next_buys(400.0, n=1)[0]["key"] != "glide"
+    p.levels["pose_spread"] = 1
     assert p.next_buys(400.0, n=1)[0]["key"] == "glide"
     assert p.can_buy("glide")
     # No long course is open: the wings are not for sale
@@ -222,6 +227,9 @@ def test_the_wallet_sends_each_pay_line_with_its_measure() -> None:
 def test_each_shelf_of_the_shop_has_four_tiers_in_rising_price_and_value() -> None:
     """The shop shows one shelf for each row (client/src/range_shop.js): yours, next, later."""
     for key, row in rp.KIT.items():
+        if row["kind"] == "pose":
+            assert len(row["tiers"]) == 2 and row["tiers"][1][1] > 0.0, key  # a pose is one buy
+            continue
         # A launcher and the wings have four tiers. Body gear has nothing and three tiers.
         assert len(row["tiers"]) - rp.wear_min(key) == 4, key
         prices = [p for _v, p in row["tiers"][1:] if p]
@@ -264,7 +272,10 @@ def test_the_goal_ladders_give_a_medal_often_and_do_not_replace_the_pay(persona:
     # The top medals stay as far goals: he does not have all 16 at his last buy. The 16 are the
     # medals of the four tracks of before the Far Field (2026-12-09): the check on them is as it was.
     far = sum("Far Field" in m for r in j.rows for m in r.medals)
-    assert s["medals"] - far < 16, s
+    moves = sum("moves" in m for r in j.rows for m in r.medals)
+    assert s["medals"] - far - moves < 16, s
+    # The Moves track (the pose stages, a sixth one): he has its four medals when he cleared each stage
+    assert moves == 4, s
     # The Far Field's own track (a fifth one): its top medal stays a far goal too
     assert 1 <= far < 4, s
 
@@ -284,21 +295,39 @@ def test_a_player_who_also_clears_the_greenhouse_keeps_each_rule(persona: str) -
 
 @pytest.mark.parametrize("side", (False, True))
 @pytest.mark.parametrize("persona", tuple(eco.PERSONAS))
-def test_a_player_who_also_clears_the_pop_stages_keeps_each_rule(persona: str, side: bool) -> None:
-    # The pop stages (2026-12-09) are side stages that pay: the Wall Kick opens with the clear of
-    # stage 4, and each clear opens the next one. A player who clears the chain on the way, with
-    # the Greenhouse or without it, keeps the rules of the track as they are written
-    j = eco.play(persona, side=side, pops=True)
+def test_a_player_buys_each_pose_and_clears_its_stage_and_keeps_each_rule(persona: str, side: bool) -> None:
+    # The poses (2026-12-09) are unlocks: the Spread is the first buy, and the stage after each buy
+    # teaches the pose. A player who clears the stages of the poses on his way, with the Greenhouse
+    # or without it, keeps the rules of the track as they are written
+    j = eco.play(persona, side=side)
     s = eco.summary(j)
-    at = [j.cleared_at.get(k, 0) for k in eco.POP_STAGES]
-    assert all(at) and at == sorted(at) and at[0] > j.cleared_at["s4"], s
+    at = {k: j.cleared_at.get(k, 0) for k in eco.POSE_STAGES}
+    assert all(at.values()), s
+    # The teachers come in the order of the poses, and the two ball stages after stage 4
+    assert at["updraft"] < at["wallkick"] < at["gong"] < at["float"], s
+    assert j.cleared_at["s4"] < at["backdoor"] < at["highpad"], s
+    bought = {b["key"]: b["run"] for b in j.buys}
+    assert j.buys[0]["key"] == "pose_spread"
+    for pose, stage in zip(rp.POSES, ("updraft", "wallkick", "gong", "float")):
+        assert bought[pose] < at[stage], (pose, s)  # the buy opens the stage
+    assert bought["pose_spread"] < bought["pose_ball"] < bought["pose_brace"] < bought["pose_air"]
     assert j.track_runs > 0, s
     assert 1.0 / 0.60 <= s["runs_per_buy"] <= 1.0 / 0.35, s
     assert s["gap_max"] <= 5, s
     assert all(6 <= g <= 8 for g in s["dream_gaps"].values()), s
     assert j.all_bought_at > 0, s
     assert eco.worse_buys(j) == [], s
-    # The chain's money is a stage's money: its first clears are between stage 4 and stage 5
-    firsts = [rf.LONG_COURSES[k]["pay"]["first"] for k in eco.POP_STAGES[1:]]
+    # The money of the two ball stages is a stage's money: its first clears are between stage 4 and stage 5
+    firsts = [rf.LONG_COURSES[k]["pay"]["first"] for k in ("backdoor", "highpad")]
     assert firsts == sorted(firsts) and rl.LEVELS[3]["pay"]["first"] < firsts[0] and firsts[-1] < rl.LEVELS[4]["pay"]["first"]
-    assert rf.LONG_COURSES["wallkick"]["pay"]["first"] < rl.LEVELS[1]["pay"]["first"]  # the lent kit: a small prize
+    # A stage that teaches lends its kit: a small prize, under the prize of the wall stage 4
+    teach = [rf.LONG_COURSES[k]["pay"]["first"] for k in ("updraft", "wallkick", "gong", "float")]
+    assert teach == sorted(teach) and teach[-1] < rl.LEVELS[3]["pay"]["first"]
+    assert rf.LONG_COURSES["wallkick"]["pay"]["first"] < rl.LEVELS[1]["pay"]["first"]
+
+
+def test_a_player_who_skips_the_poses_still_clears_the_track() -> None:
+    """The stages of the track need no pose. (He does not buy all the kit: the Ball, the Brace and
+    the Balloon are for sale after the stages that he skips.)"""
+    j = eco.play("no_growth", poses=False, end_game=False)
+    assert [k for k in TRACK if k in j.cleared_at] == TRACK and not any(k in j.cleared_at for k in eco.POSE_STAGES)

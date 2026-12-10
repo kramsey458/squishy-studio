@@ -350,6 +350,40 @@ export function longFlightHome(home, box) {
   return { ...home, floorCy: Number.isFinite(lo) ? Math.max(home.floorCy, lo) : home.floorCy };
 }
 
+/**
+ * The zoom (the width over the play view's) at which a stage's whole height (the rig box: floor to
+ * its top) fills the flight's view: the floor LONG.floorFrac of the height over the bottom, the top
+ * under the page's band. At least 1 (the play view).
+ */
+export function courseZoom(f) {
+  const L = f?.launcher;
+  if (!L || !(L.h > 0) || !f.box) return 1;
+  const room = 1 - LONG.floorFrac - (Number(L.topM) || 0) / L.h;
+  const tall = Number(f.box.y1) - Number(f.box.y0);
+  if (!(room > 0) || !(tall > 0)) return 1;
+  return Math.max(1, tall / (room * L.h));
+}
+
+/**
+ * A short stage's frames (a row with no course map). 2026-12-09, the orchestrator: Boop was about
+ * 20 px tall in the flight of the short stages, and the lower half of the page was grass. The
+ * course fills the page, and Boop is as large as the course allows. Nothing zooms by itself:
+ * - In the flight the floor stands LONG.floorFrac of the height over the bottom, as on a long course
+ *   (longFlightHome): no pull needs the room under him then. The view goes there on the follow's
+ *   spring (no jump, no zoom).
+ * - A stage whose first goal lies past the start's cap (goalHidden: its start shows no goal) opens
+ *   at courseZoom: the course's whole height fills the flight's view. At least the play view, never
+ *   wider than its start. A course longer than that view scrolls with him (the side scroll).
+ * - A stage whose start shows its goal keeps that start: the aim shows the goal (2026-12-08).
+ */
+export function shortFrames(f) {
+  if (!f || f.long) return f;
+  f.short = true;
+  if (f.goalHidden) f.start = Math.max(1, Math.min(f.start, courseZoom(f)));
+  f.goalHidden = f.fit > f.start + 1e-9;
+  return f;
+}
+
 /** The first goal's (or course's start_target) box (world m: x0, x1, y0, y1), or null. */
 export function firstGoalBox(level, rigX, rigY) {
   if (Array.isArray(level?.start_target) && level.start_target.length >= 4) {
@@ -2209,6 +2243,8 @@ const GOAL_WORDS = Object.freeze({
   bricks: "the bricks",
   shutter: "the shutter",
   timber: "the timber",
+  drum: "the drum",
+  gong: "the gong",
 });
 
 function goalWord(key) {
@@ -2233,7 +2269,8 @@ export function causeLine(run, kit = null, worn = null, isCourse = false, freeKi
   if (run.result === "clear") {
     const goals = run.goals || [];
     const barrier = goals.some((g) => g.kind === "barrier");
-    if (!barrier && goals.some((g) => g.kind === "target")) return "Cleared! Boop rang the bell and stayed whole.";
+    const target = goals.find((g) => g.kind === "target");
+    if (!barrier && target) return `Cleared! Boop rang ${GOAL_WORDS[target.key] || "the bell"} and stayed whole.`;
     return "Cleared! Boop broke through and stayed whole.";
   }
   if (run.result === "ko" || run.result === "pop") return hurtHeadline(run);
@@ -2384,4 +2421,17 @@ export function parseSurfPart(text) {
   const out = new Uint8Array(s.length);
   for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i) - 48;
   return out;
+}
+
+/**
+ * The side of the run card ("left" or "right"): the side that covers the fewest of Boop's points
+ * (his body, the place of his last hit), then the fewest points of the stage's goal (the goal of the
+ * stage that the card reports on: ship-3, 2026-12-09, the Rampart's card covered the glass). Boop
+ * weighs more: the card never covers him. ``W``: the page's width, ``cw``: the card's width,
+ * ``boop``, ``goal``: screen points {x}. A tie keeps the right.
+ */
+export function cardSide(W, cw, boop = [], goal = []) {
+  const under = (x0, p) => p && Number.isFinite(p.x) && p.x > x0 - 60 && p.x < x0 + cw + 60;
+  const cost = (x0) => 1000 * boop.filter((p) => under(x0, p)).length + goal.filter((p) => under(x0, p)).length;
+  return cost(16) < cost(W - 16 - cw) ? "left" : "right";
 }

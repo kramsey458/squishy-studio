@@ -46,6 +46,11 @@ MARGIN = 0.97
 # makes the gear spark (range_world.LOAD_STEPS).
 RISK_SHARE = 0.75
 SPEED_TOL_MPS = 0.05  # a launcher's top speed is a row of the file when it is this near
+# The launchers whose load follows the speed that he leaves with, whatever the tier: each coil of the
+# cannon pushes with the same plate on the same stroke (at 12 and 15 m/s the four coils give the
+# same crush to 1 J/kg; at 27 m/s to 5 percent, measured 2026-12-09). The sling's bands differ: at
+# the same speed a stronger band loads his chest up to 15 percent less or more.
+SPEED_CURVE = ("cannon",)
 
 
 def gear_kind(part: str) -> str:
@@ -131,6 +136,41 @@ def _first_at(pulls: Sequence[float], shares: Sequence[tuple[float, str]], level
     return None, ""
 
 
+def _first_speed(
+    launcher: str,
+    preset: int,
+    row: Mapping[str, Any],
+    pulls: Sequence[float],
+    limits: Sequence[float],
+    tear_limits: Sequence[float],
+    level: float,
+    speed_mps: float,
+) -> tuple[float | None, str]:
+    """The lowest pull of a tier (top speed ``speed_mps``) where the share reaches ``level`` at the
+    aim of ``row``, and the part. For a launcher of SPEED_CURVE the load follows the speed that he
+    leaves with, not the tier. So each tier of the launcher at that aim is a sample of one curve,
+    and the lowest speed where a sample reaches the level is the edge. One tier's steps of the pull
+    can step over a narrow peak of the load that another tier's steps meet (Body 2's legs in a
+    launch down at -30 degrees): with all the tiers, a stronger tier never has a later zone than a
+    weaker one. For another launcher: the tier's own row."""
+    if launcher not in SPEED_CURVE:
+        return _first_at(pulls, load_shares(row, limits, tear_limits), level)
+    a = float(row["angle_deg"])
+    best: float | None = None
+    part = ""
+    for peer in _data()["rows"]:
+        if (peer.get("launcher") != launcher or int(peer.get("preset", -1)) != int(preset)
+                or abs(float(peer.get("angle_deg", 1e9)) - a) > 1e-6):
+            continue
+        at, p = _first_at(pulls, load_shares(peer, limits, tear_limits), level)
+        if at is None:
+            continue
+        v = at * float(peer["speed_mps"]) / float(speed_mps)  # the same speed with this tier
+        if v <= 1.0 + 1e-9 and (best is None or v < best):
+            best, part = min(1.0, v), p
+    return best, part
+
+
 def _between(angles: Sequence[tuple[float, float, float]], angle_deg: float) -> tuple[float, float]:
     """(risk, hurt) at an aim angle: a straight line between the two measured angles next to it
     (the page does the same, client/src/range_gauge.js zoneAt)."""
@@ -181,9 +221,8 @@ def launch_zone(
     part, part_at = "", 2.0
     hold = float(rl.LAUNCH_HOLD)
     for row in rows:
-        shares = load_shares(row, lim, tlim)
-        hurt, p_hurt = _first_at(pulls, shares, MARGIN * hold)
-        risk, p_risk = _first_at(pulls, shares, RISK_SHARE * MARGIN * hold)
+        hurt, p_hurt = _first_speed(launcher, preset, row, pulls, lim, tlim, MARGIN * hold, speed_mps)
+        risk, p_risk = _first_speed(launcher, preset, row, pulls, lim, tlim, RISK_SHARE * MARGIN * hold, speed_mps)
         hurt_v = 1.0 if hurt is None else hurt
         risk_v = hurt_v if risk is None else min(risk, hurt_v)
         angles.append((float(row["angle_deg"]), risk_v, hurt_v))

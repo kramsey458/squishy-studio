@@ -174,3 +174,16 @@ test("a run's new crew levels come from its pay lines, with no money", () => {
   assert.equal(newMedals(pay).some((x) => x.track === "crew"), false);
   for (let lv = 0; lv <= 4; lv += 1) assert.ok(crewArt(lv).startsWith("<svg") && crewArt(lv).includes(GOALS_UI.crew.colors[lv]));
 });
+
+test("the card folds many new medals into one row: the Viaduct's seven keep Again and Next on the page (ship-3, 2026-12-09)", async () => {
+  const { MEDALS_FOLD, cardMedalsModel } = await import("../../client/src/range_goals.js");
+  const seven = Array.from({ length: 7 }, (_, i) => ({ track: `t${i}`, tier: 1 + (i % 3), text: `Medal ${i}`, cents: 300 + 100 * i }));
+  const f = cardMedalsModel(seven, []);
+  assert.equal(f.fold, true);
+  assert.equal(f.count, 7);
+  assert.equal(f.cents, seven.reduce((n, x) => n + x.cents, 0));
+  // One or two medals keep a row each; the crew's new level counts too
+  assert.equal(cardMedalsModel(seven.slice(0, 2), []).fold, false);
+  assert.equal(cardMedalsModel(seven.slice(0, MEDALS_FOLD - 1), [{ level: 2, text: "Crew 2" }]).fold, true);
+  assert.equal(cardMedalsModel([], []).count, 0);
+});

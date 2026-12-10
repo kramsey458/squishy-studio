@@ -169,7 +169,7 @@ font:700 13px/1 var(--rg-font);cursor:pointer;white-space:nowrap;display:inline-
 
 /* The run card */
 .rg-card{position:fixed;right:16px;top:120px;z-index:20;width:min(340px,calc(100vw - 32px));box-sizing:border-box;padding:22px 18px 16px;border-radius:18px;
-background:var(--rg-paper);color:var(--rg-ink);border:1px solid var(--rg-line);box-shadow:var(--rg-shadow);font:500 14px/1.4 var(--rg-font);overflow:hidden}
+background:var(--rg-paper);color:var(--rg-ink);border:1px solid var(--rg-line);box-shadow:var(--rg-shadow);font:500 14px/1.4 var(--rg-font);overflow:hidden auto;overscroll-behavior:contain}
 .rg-card::before{content:"";position:absolute;left:0;right:0;top:0;height:6px;background:var(--rg-paper3)}
 .rg-card[data-tone="clear"]::before{background:var(--rg-go)}
 .rg-card[data-tone="ko"]::before,.rg-card[data-tone="pop"]::before{background:var(--rg-hurt)}
@@ -181,6 +181,8 @@ background:var(--rg-paper);color:var(--rg-ink);border:1px solid var(--rg-line);b
 .rg-pay span{margin-left:auto;color:var(--rg-dim);font:600 13px/1.2 var(--rg-font);font-variant-numeric:tabular-nums}
 .rg-buys{display:none}
 .rg-actions{display:flex;gap:8px}
+/* A card longer than the page scrolls inside: its two actions stay at its foot (range_mode.js maxHeight) */
+.rg-card .rg-actions{position:sticky;bottom:0;z-index:2;margin:-8px 0;padding:8px 0;background:var(--rg-paper)}
 .rg-actions .rg-btn{flex:1;min-height:46px;font-size:16px;border-radius:13px}
 /* The replay: quiet, under the two actions (the picture has its own frame in a replay: post.js) */
 .rg-replay-btn{display:flex;width:100%;margin:8px 0 0;min-height:34px;background:transparent;border-color:transparent;color:var(--rg-dim);font-size:13.5px}

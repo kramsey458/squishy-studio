@@ -19,9 +19,11 @@ from server import range_progress as rp
 from server import range_readout as rro
 
 # (stage index, kit, launcher, pull, angle in degrees, held pose): tests/server/record_hurt_readout.py
+# (KO_WALL and TORN_ARM have new launches from the join of 2026-12-09: on the joined body the launches
+# of before hurt nothing. The torn arm is the left one now.)
 KO_LAUNCH = (0, {"helmet": 1}, "sling", 1.0, 20.0, "")
-KO_WALL = (3, {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 2, "chestpad": 1}, "cannon", 0.9, 12.0, "")
-TORN_ARM = (3, {"helmet": 3, "kneepads": 3, "sling": 1, "cannon": 4, "chestpad": 3}, "cannon", 0.8, 12.0, "spread")
+KO_WALL = (3, {"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 2, "chestpad": 1}, "cannon", 0.95, 12.0, "")
+TORN_ARM = (3, {"helmet": 3, "kneepads": 3, "sling": 1, "cannon": 4, "chestpad": 3}, "cannon", 0.86, 20.0, "spread")
 TORN_LEGS = (2, {"helmet": 3, "kneepads": 0, "sling": 1, "cannon": 3, "chestpad": 2}, "cannon", 0.8, -5.0, "")
 SHORT = (0, {}, "sling", 0.35, 10.0, "")
 CLEAR = (0, {}, "sling", 0.7, 20.0, "")
@@ -136,10 +138,10 @@ def test_knock_out_at_a_wall_names_the_wall() -> None:
 def test_torn_limb_is_torn_with_its_share() -> None:
     run = _run(TORN_ARM)
     h = run["hurt"]
-    assert run["result"] == "pop" and run["part"] == "arm_r" and run["why"] == "tear"
-    assert h["parts"]["arm_r"]["state"] == "torn"
+    assert run["result"] == "pop" and run["part"] == "arm_l" and run["why"] == "tear"
+    assert h["parts"]["arm_l"]["state"] == "torn"
     hit = h["hits"][0]
-    assert hit["part"] == "arm_r" and hit["state"] == "torn" and hit["how"] == "tear"
+    assert hit["part"] == "arm_l" and hit["state"] == "torn" and hit["how"] == "tear"
     assert hit["share"] == pytest.approx(run["part_share"], abs=1e-3)
     assert hit["pose"] == "spread"
     assert hit["by"]["kind"] == "piece" and hit["by"]["key"] == "bricks"

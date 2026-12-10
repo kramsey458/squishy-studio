@@ -1,6 +1,6 @@
 /**
- * The Range's goals (docs/RANGE.md section 7, "The goals"), 2026-12-08: five tracks (distance, the
- * Far Field's distance, top force, airtime, clean landing), four medals each. A medal pays money
+ * The Range's goals (docs/RANGE.md section 7, "The goals"), 2026-12-08: six tracks (distance, the
+ * Far Field's distance, top force, airtime, clean landing, the pose stages), four medals each. A medal pays money
  * one time.
  *
  * The tracks, the values to reach and the pay are the server's (server/range_goals.py GOALS, one
@@ -35,7 +35,7 @@ export const GOALS_UI = Object.freeze({
     platinum: Object.freeze(["#8fd6d2", "#dff7f5", "#3f8f8b"]),
   }),
   // The mark in the middle of a track's medal (a glyph of range_look/ui_icons.js)
-  marks: Object.freeze({ distance: "next", far: "far", force: "power", air: "wing", landing: "check" }),
+  marks: Object.freeze({ distance: "next", far: "far", force: "power", air: "wing", landing: "check", moves: "boop" }),
   // The Band Crew's row and its lines on the run card
   crew: Object.freeze({
     name: "Band Crew",
@@ -177,6 +177,19 @@ export function crewArt(level) {
   );
 }
 
+/** From this many new medals in one run the card shows them in one compact row (the Viaduct's dive
+ * gave seven, and seven rows pushed Again off a 1080 px page). */
+export const MEDALS_FOLD = 3;
+
+/**
+ * The card's medals of a run: {fold, count, cents}. ``fold``: one compact row of their pictures and
+ * their sum, in place of a row for each. ``got``: newMedals; ``crewUp``: the new Band Crew levels.
+ */
+export function cardMedalsModel(got = [], crewUp = []) {
+  const count = got.length + crewUp.length;
+  return { fold: count >= MEDALS_FOLD, count, cents: got.reduce((n, x) => n + (Number(x.cents) || 0), 0) };
+}
+
 /** The new medals of a run, from its pay lines (kind "medal"): [{track, tier, text, cents}]. */
 export function newMedals(pay) {
   const lines = Array.isArray(pay?.lines) ? pay.lines : [];
@@ -263,6 +276,10 @@ const CSS = `
 .rg-card-medal .pay{font:800 14px/1 var(--rg-font);color:var(--rg-ink);font-variant-numeric:tabular-nums}
 .rg-card-goal{margin:0 0 12px;padding:0 2px;color:var(--rg-dim);font:600 13px/1.35 var(--rg-font)}
 .rg-card-medal.crew{background:#eef6ff;box-shadow:inset 0 0 0 1.5px rgba(74,144,217,0.6)}
+.rg-card-medal.fold .arts{flex:0 0 auto;display:flex;align-items:center}
+.rg-card-medal.fold .arts .art{width:22px;height:27px;margin-right:-5px}
+.rg-card-medal.fold .arts .art:last-child{margin-right:2px}
+.rg-card-medal.fold .arts .rg-medal-art{width:22px;height:27px}
 .rg-ladder.crew .rg-ladder-medals{grid-template-columns:repeat(3,1fr)}
 @keyframes rg-medal-in{from{opacity:0;transform:scale(0.9)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion: reduce){.rg-card-medal{animation:none}}

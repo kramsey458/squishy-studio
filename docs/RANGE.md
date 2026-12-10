@@ -75,11 +75,25 @@ uses what a soft body has and a rigid ball has not:
   speed after the run. The hit bar jumps to each hit's force and holds it.
   A green mark is what breaks the next goal (the goal's need), with the
   goal's picture over it (bricks, glass, the door...). A red mark is where a
-  hit starts to hurt him with his gear (on the hit bar: what the struck part
-  could take), with a knocked-out Boop over it. The fill is plain under the
-  green mark, green past it, and red past the red mark. The run card has the same two bars. The marks
-  come from a table measured in the real sim
-  (`server/range_impact_load.json`) and the game's own rules
+  hit on a hard surface starts to hurt him with his gear (on the hit bar:
+  what the struck part could take), with a knocked-out Boop over it.
+  **The marks follow the pose that is held now (2026-12-09, ship-3-ui),** in
+  the pull and in flight: each pose that he owns has its own marks
+  (SCENE.range.meters.marks.poses). The red mark comes from the pose's own
+  table (the loads of his parts with its key down). The green mark comes
+  from the table with no pose and the pose's gain on a goal: a braced hit
+  counts 2 times. On the Gong with S held the green mark is at 13.1 m/s and
+  the red mark at 16.9 m/s (no pose: red 23.5, green 26.5): the real runs
+  ring the gong whole at 14.3 m/s and knock him out at 17.6 m/s
+  (`tests/server/test_range_poses.py`). After the run the card shows the
+  marks of the pose of the hit that decided it.
+  **The colours (2026-12-09, ship-3-ui):** red means "a hit hurt him". The
+  speed bar's fill is never red: it is plain, and green past the green mark.
+  The hit bar's fill is red only when that hit hurt him, and green only for a
+  hit on the goal that met its need. On a run that ended whole the card has
+  no red bar. The run card has the same two bars. The marks come from a table
+  measured in the real sim (`server/range_impact_load.json`, one table for no
+  pose and one for each pose) and the game's own rules
   (`server/range_meters.py`); `docs/worklog/hurt-readout.md` has the design.
 - The same launch on the same barrier gives the same result: `range_again`
   resets the air tick, the barrier accumulators and puts Boop in one exact
@@ -149,7 +163,7 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   KIT holds the numbers):**
   - Helmet: the head takes 1.6 times, then 2.4 times, then 3.2 times the
     load. It adds mass, so a tuck hits harder.
-  - Kneepads: the legs take 1.45 times, then 2.1 times, then 2.8 times.
+  - Kneepads: the legs take 1.45 times, then 2.2 times, then 2.8 times.
   - Chest pad: the torso and the pelvis take 1.43 times, then 2.4 times,
     then 3.2 times.
   - There is no fourth gear tier (2026-12-08). The third tier takes the
@@ -563,6 +577,17 @@ the pay leaves the place that earned it (`client/src/range_payout.js`).
   notch away (2.0 to 2.4); stage 5's shutter is one pan away (the right key
   for 0.75 s). The long courses open closer still (below), with the same
   pulse.
+  *The short stages* (2026-12-09, ship-3-ui: Boop was about 20 px tall in
+  the flight and the lower half of the page was grass). A stage with no
+  course map (`shortFrames` after `stageFrames`): in the flight its floor
+  stands 17 percent of the height over the bottom, as on a long course
+  (`longFlightHome`), on the follow's spring (no zoom, no jump). A stage
+  whose start is at the cap opens at `courseZoom`: the course's whole
+  height fills that flight view under the band, at least the play view and
+  never wider than the cap. A stage whose start shows its goal keeps it. At
+  1920x1080: stage 3 opens at 1.42, stage 5 at 1.66, the Float and the Long
+  Hall at 1.22 (Boop 1.64 times as large as at the cap). The Rampart, the
+  Updraft and the Greenhouse stay at 2.0 (courses 9 to 11 m tall).
 - **The side scroll in flight** (2026-12-07). The view follows Boop sideways
   for the whole flight: he stays at about 30 percent of the width, with a
   lead of 0.04 s of his speed (0.45 m at most) in front. The scroll goes
@@ -879,22 +904,19 @@ weak kits are within 4 m of the flights of before, and one is longer.
 
 - **Spread** (hold Space): a sail. As before.
 - **Tuck** (release Space): a dart. As before.
-- **TENSE** (hold S): stiff and springy. Released, he is limp. A press about
-  0.2 s before the touchdown gives the best bounce.
-- **The pop** (let go of S just before the ground, 2026-12-09): the move of
-  the stages (section 12). He stays stiff for 0.25 s after the release. A
-  touchdown in that time is a pop: the band's best spring back, 3 m/s more
-  from his own body, and only 35 % of the ground's drag. So a chain of pops
-  keeps the speed that a chain of plain bounces loses. The pop gives its
-  full 3 m/s from a forward speed of 8 m/s and a share of it under that: a
-  chain ends when his forward speed ends. The lawn gives a pop too. The
-  jelly hills give none. Measured on 4 kits with 5 pulls each, a player who
-  pops at each touchdown against a player who holds S: farther or equal in
-  16 of 20 flights, 394 m against 176 m in the middle flight
-  (`tests/server/measure_far.py`, the policies `popper` and `skipper`).
+- **The ball** (hold A, 2026-12-09): the pose of the stages (section 12),
+  for a player who owns the Ball. A touchdown with the key held is a pop:
+  the band's best spring back, 3 m/s more from his own body, and only 35 %
+  of the ground's drag. So a chain of pops keeps the speed that a chain of
+  plain bounces loses. The pop has no moment to hit: the key is down, or it
+  is not. The pop gives its full 3 m/s from a forward speed of 8 m/s and a
+  share of it under that: a chain ends when his forward speed ends. The lawn
+  gives a pop too. The jelly hills give none. The price of the ball: a ball
+  is stiff, so it does not spread while the A key is down. So he glides or
+  he bounces, and the player chooses when he changes.
 
-The chips "Space Spread" and "S Tense" at the top bar light while a key is
-held.
+The chips "Space Spread" and "A Ball" at the top bar light while a key is
+held. A chip shows for a pose that he owns.
 
 ### The air
 
@@ -930,7 +952,7 @@ true.
 | Rail | Price | Length | Speed at its end |
 |---|---|---|---|
 | Hop Rail | $240 | 120 m | 1.45 times the launch speed |
-| Zip Rail | $420 | 240 m | 1.9 times the launch speed |
+| Zip Rail | $420 | 240 m | 2.4 times the launch speed |
 | Sky Rail | $640 | 420 m | 2.6 times the launch speed |
 
 ### Survival
@@ -1069,205 +1091,314 @@ and no velocity. The physics is the same at 100 m and at 100 km.
 ## 12. Boop acts (2026-12-09)
 
 The player plays the body in the air and at the hit. The design values and
-their measures are in `server/range_acts.py`. The record of each decision is
-in `docs/worklog/boop-acts.md`.
+their measures are in `server/range_acts.py`. The records are
+`docs/worklog/boop-acts.md`, `boop-acts-2.md` and `boop-acts-3.md`.
 
-### The three poses
+The owner's rules of 2026-12-09 hold here:
 
-One pose at a time, one key for each, held. With no key he is the body of
-before: a tuck in the air.
+- **The skill is the choice.** No pose has a moment to hit. A window of a
+  quarter of a second was frustrating, and it is gone.
+- **Input in flight is a core part.** When the player holds a pose, and for
+  how long, changes the flight in a way that he sees.
+- **Each pose has a price.** No pose is right for the whole flight.
+- **The poses are unlocks.** A new player has the pull and the aim, and
+  nothing else.
 
-- **Curl** (hold A): a small soft ball (0.27 m against 0.42 m). His body is
-  softer (0.7 times). A folded limb passes its hit to the part behind it: an
-  arm to his torso, a leg to his pelvis. So a ball has no weak limb.
-- **Brace** (hold S): rigid and straight. His body is stiffer (1.8 times)
-  and holds its shape as one piece. A reflex of his own body turns his head
-  to the front in about 0.3 s. His head takes the hit.
-- **Spread** (hold Space): the sail of before. It is the brake.
+### The four poses
 
-Spread wins over Brace, and Brace wins over Curl. A key that is down in the
-pull holds through the launch. The chips "Space Spread", "A Curl" and
-"S Brace" at the top bar show at the launcher and in flight, and the chip of
-the pose lights. The Far Field keeps its own two moves and its own chips.
-A braced Boop shows the stiff red look of the Far Field's TENSE.
+One key for each, held. With no key he is the body of before: a tuck in the
+air. A held pose has a plain physical meaning.
 
-### The pop (squash to launch)
+| Pose | Key | What it does | Its price |
+|---|---|---|---|
+| Spread | Space | A sail. The air carries him, and a fan lifts him. | He is slow, and a flat body is frail at a hit. |
+| Ball | A | A small ball (0.27 m against 0.42 m). He bounces off each thing that he hits: the pop. | He bounces away from where he hit. He hits the goal no harder than a soft body. |
+| Brace | S | Rigid and straight. He stops dead and his hit counts 2 times on a goal. | His head takes the hit: about 2 times the hurt of a soft body. He does not bounce. |
+| Balloon | D | He puffs up and floats (section 13). | His lung holds 2.5 s. Then he is flat and limp for a time. |
 
-The release of Curl or Brace arms the pop. He holds his pose for at most
-0.25 s more (0.15 s in the first build: 0.25 s is a window that a person
-can hit). The pop starts at the end of the stop of his body on a surface:
-the first tick in which the push of the surface is less than half of the
-largest push of that hit. Then, for 0.10 s, each part of him snaps back to
-its place in his own shape and his body is 2.4 times as stiff.
+Spread wins over Brace, and Brace wins over Ball. A key that is down in the
+pull holds through the launch. In a ball a folded limb passes its hit to the
+part behind it: an arm to his torso, a leg to his pelvis. So a ball has no
+weak limb.
+
+### The pop (the ball's bounce)
+
+The pop needs no release. While the A key is down and the ball is deep
+enough (half of the full curl), each hit on a surface ends in a pop. The pop
+comes at the end of the stop of his body on the surface: the first tick in
+which the push of the surface is less than half of the largest push of that
+hit. Then, for 0.10 s, each part of him snaps back to its place in his own
+shape and his body is 2.4 times as stiff.
 
 The energy of the pop has two sources, and both are real squash:
 
-1. While the player holds a pose, a squash puts work into the hold of his shape. The
-   hold keeps 85 % of it in a store. While the key is down, the hold gives
-   nothing back: he soaks the hit. In the pop the hold gives the store back.
+1. A squash puts work into the hold of his shape. The hold keeps 85 % of it
+   in a store, and the pop gives the store back.
 2. In the pop his muscles load the spring again: the spring energy of the
    way of each part back to its place, at the deepest point, 250 J at most.
 
-A release with no hit in 0.25 s gives no pop. A release 3 ticks or more
-after the stop gives no pop: he is off the surface then. No timer on the
-contact adds speed, and no rule adds a number to his speed. The same keys at
-the same ticks give the same result.
+One hit gives one pop. The next pop needs a new hit, 0.12 s or more after the
+one before. A key that goes down in the stop still gives the pop: the key
+has no moment to hit. No timer on the contact adds speed, and no rule adds a
+number to his speed. The same keys at the same ticks give the same result.
+
+### The brace (the smash)
+
+A braced body does not come back off a surface: he keeps 0.2 of the speed
+that a soft body keeps. His hit on a goal counts `BRACE_SMASH` times (2.0).
+The force of a hit and the hurt of his head both grow with the square of his
+speed, so the brace gives 2 times the force for about 2 times the hurt of
+his head. The player pays for the smash with the helmet or with a shorter
+pull.
 
 ### The same launch at one wall
 
 Stage 4's wall, the sling, a full pull at 28 degrees, Gummy, the best gear
-(helmet 3, kneepads 3, chestpad 3). The wall holds, so the tool reads the whole hit
-(`tests/server/range_acts_proof.py --part wall`). The share is the part of
-the head's limit that the hit used.
+(helmet 3, kneepads 3, chestpad 3). The wall holds, so the tool reads the
+whole hit (`tests/server/range_acts_proof.py --part wall`). The share is the
+part of the head's limit that the hit used.
 
-| Pose | Speed in | Push on the wall | Speed back | Head's share | Boop |
+| Pose | Speed in | Force on the wall | Speed back | Head's share |
+|---|---|---|---|---|
+| No key | 18.9 m/s | 3712 N | 2.6 m/s | 0.47 |
+| Spread | 15.9 m/s | 3121 N | 2.4 m/s | 0.44 |
+| Ball | 19.0 m/s | 4300 N | 5.9 m/s (3 pops) | 0.42 |
+| Brace | 18.8 m/s | 8946 N | 0.6 m/s | 0.93 |
+
+With the helmet below it (helmet 2) the same brace is a knock-out of his
+head (1.26 of the limit).
+
+### The poses are unlocks
+
+The four poses are rows of the kit (`server/range_progress.py`, kind
+"pose"). Each is one buy, and they come one at a time.
+
+| Pose | Price | For sale | The stage that teaches it |
+|---|---|---|---|
+| Spread | $8 | From the start. It is the first buy of a new player, after one or two runs. | Updraft |
+| Ball | $50 | After the clear of the Updraft. | Wall Kick |
+| Brace | $120 | After the clear of the Wall Kick. | Gong |
+| Balloon | $240 | After the clear of the Gong. | Float |
+
+The buy of a pose opens its stage, and the card offers that stage. The
+clear of the stage puts the next pose in the Shop, and the card says so. On
+the Range a key does nothing for a pose that he does not own, and its chip
+does not show. Wings (the Glide Suit) are for sale after the Spread: they
+act in a spread only.
+
+A stage that teaches lends its kit (the Sling, the Dome Helmet, the Piston
+Guards, the Shell Armor), so the lesson is the pose and not the gear. It
+pays a small prize.
+
+### The stages of the poses
+
+The measures are from `tests/server/range_pops_proof.py` (Gummy, the sling,
+9 to 24 launches for each stage, the compiled core). A player of the proof
+holds keys. No player lets a key go at a moment.
+
+| Stage | It teaches | The goal | No key | The pose held | Other ways |
 |---|---|---|---|---|---|
-| No key | 18.7 m/s | 3733 N | 3.0 m/s | 0.39 | whole |
-| Spread | 16.0 m/s | 3273 N | 3.0 m/s | 0.55 | whole |
-| Curl | 18.8 m/s | 3658 N | 2.4 m/s | 0.40 | whole |
-| Curl, release at the wall | 18.8 m/s | 4054 N | 4.7 m/s | 0.44 | whole |
-| Brace | 18.8 m/s | 3900 N | 3.8 m/s | 1.19 | knock-out (head) |
-| Brace, release at the wall | 18.8 m/s | 4338 N | 6.3 m/s | 1.67 | knock-out (head) |
+| Updraft | The Spread: a fan lifts a flat body over a wall. | Glass behind the wall, 600 N | 0 of 24 | 17 of 24 | The balloon 10, the ball 5 |
+| Wall Kick | The Ball: he bounces off the foam, back onto a drum. | Drum, 700 N | 0 of 9 | 5 of 9 | The balloon 2 |
+| Gong | The Brace: his hit rings a gong that a soft body cannot ring. | Gong, 5200 N | 0 of 20 (4482 N at the most) | 8 of 20, and 7 knock-outs | None |
+| Float | The Balloon: he floats over a long room to the far glass. | Glass, 450 N | 0 of 20 | 6 of 20 | The ball 2 |
+| Back Door | The ball's kick turns him round a corner. It is an open stage (below). | Thick glass on the back of the divider, 900 N | 0 of 20 | 9 of 20 | The balloon 5 |
+| High Pad | He aims the launch at a pad that hangs. The kick drops him. | Drum, 400 N | 0 of 20 | 7 of 20 | The spread 2 |
 
-The pose decides who is hurt. It does not decide the push on the wall: a soft
-body stops as a splat in about 20 ms, and its whole momentum arrives in each
-pose. The pop adds 11 % to the push and doubles the speed back.
+When the key goes down changes the flight:
 
-### The Wall Kick
+- **Updraft:** Space from the launch clears 17 of 24 launches, Space at
+  the edge of the fan 16, and Space held from the pull 14. A hard flat
+  launch needs the key before the fan. A soft lob takes it to the middle of
+  the fan. Space behind the fan clears none: there is no air
+  to ride, and he hits the wall as a body with no key does. The failure
+  shows the reason.
+- **Ball stages and the Gong:** the key down at 80 % of the approach flight
+  clears as often as the key down from the start, or more often (Wall Kick
+  7, Gong 10, Back Door 9, High Pad 12). On the Gong a late brace hurts
+  less: 2 knock-outs against 7.
+- **Float:** the lung is the store. D from the launch clears 5 of 20, and D
+  after the first wall clears 6.
 
-The first pop stage (`wallkick`). It opens with stage 4 and lends its kit.
-It paid nothing in the first build. Now it is the start of the pop stages
-and pays a small prize ($60 for the first clear): with no pay, the model's
-new player had 8 to 10 runs with no buy at this place. A
-divider and a low ceiling hide a brass drum. Behind the drum is a foam wall.
-Foam is dead: a body that hits it drops at its foot. The goal text is "Hold
-A to curl. Let go just before the foam: he kicks back onto the drum."
+No pose held for the whole flight is the answer to most stages: each one
+clears a fair share (30 % or more of the launches) on half of the stages at
+the most (`tests/server/test_range_pops.py`).
 
-Measured on 15 launches (pulls 0.6 to 1.0, 26 to 32 degrees,
-`tests/server/range_acts_proof.py --part kick`): the drum gets 504 N at most
-with no key and 3 N at most with the key held. It needs 700 N. With a
-release from 5 ticks before the stop to the stop itself it gets 725 to
-1862 N in 12 of the 14 launches that reach the foam. A pull of 0.9 at 26 or
-29 degrees knocks him out at the foam. The window of the release is from
-0.25 s before the stop to 2 ticks after it.
+The Back Door and the High Pad use the player's own kit and open after stage
+4. Their first clears pay $250 and $270: between stage 4 ($210) and stage 5
+($330). The stages that teach pay $30, $60, $100 and $140. The model's
+players buy each pose and clear each stage on their way, and each rule of
+the shop holds (`tests/server/test_range_economy.py`).
 
-### The pop stages (2026-12-09)
+The Steel Wall and the Kick Hop of the build before are gone. Both needed a
+timed release.
 
-The pop is the core move of the Range. Four stages follow the Wall Kick, and
-only a pop clears each of them. The clear of one opens the next, so each
-teaches one step. They use the player's own kit and pay as a stage. The
-record is `docs/worklog/boop-acts-2.md`. The measures are from
-`tests/server/range_pops_proof.py` (Gummy, the sling, 9 to 20 launches for
-each stage, a release 0.10 s before the contact).
+### The open stages
 
-| Stage | The step | The goal | No key | Key held | Pop |
-|---|---|---|---|---|---|
-| Wall Kick | A kick off a wall. | Drum, 700 N | 0 of 9 | 0 of 9 (4 N) | 7 of 9 |
-| Back Door | The kick turns him round a corner. | Glass on the back of the divider, 550 N | 0 of 20 (82 N) | 0 of 20 (85 N) | 10 of 20 |
-| High Pad | He aims the launch at a pad that hangs. The kick drops him. | Drum, 600 N | 0 of 20 (6 N) | 0 of 20 | 13 of 20 |
-| Steel Wall | The brace against the curl pop (below). | Drum, 700 N | 0 of 20 (94 N) | Curl: 0 of 20 (23 N) | 15 of 20 |
-| Kick Hop | A chain: a kick off the foam, then a pop off the floor. | Glass under a low roof, 350 N | 0 of 20 (76 N) | 0 of 20 (7 N) | 7 of 20 |
+The first stages are narrow: each teaches one thing. An open stage has more
+than one flight path to its goal. The paths come from the poses, the toys,
+the gear and the aim together. The goal text of an open stage names the goal
+only. The three open stages are the Back Door, the Rampart and the Long Hall
+(`server/range_flight.py`, the rows with `"open": True`).
 
-The window of the release is wide. The counts with a release 0.20 s and
-0.03 s before the contact: Wall Kick 7 and 8, Back Door 11 and 12, High Pad
-10 and 14, Kick Hop 7 and 7. A release 0.45 s before the contact is too early: 1 clear
-of 20 on the Back Door. A hard launch hurts: 1 knock-out of 20 on the Back Door, 3 on the High
-Pad (pulls of 0.75 and more) and 2 on the Kick Hop.
+- **Back Door.** The glass is on the back of the divider, so he must come
+  back to it. The glass is thick (900 N): a soft float back is not enough.
+- **Rampart.** A roof keeps each launch low, and a wall of 4.5 m stands in
+  the yard. The glass is behind the wall. The stage has no fan of its own.
+- **Long Hall.** A hall of 48 m with two kerbs on its floor and a low roof
+  of 16 m over its middle. The glass is at the far end. A plain launch lands
+  before the second kerb, and a high launch hits the roof. One way goes over
+  the roof (a fan lifts him before it). The other ways go under it.
 
-The first clears pay $250, $270, $290 and $310: between stage 4 ($210) and
-stage 5 ($330). A failed try pays $40 to $50, as a weak try on those stages
-does. The model's player who clears the chain keeps each rule of the shop
-(`tests/server/test_range_economy.py`).
+The Rampart and the Long Hall open after the Float and stage 4, for a player
+who owns the Balloon. They use his own kit and take a build of 3 spots.
+Their first clears pay $290 and $310.
 
-The Kick Hop is the hardest and the last, and it opens nothing. Its pulls
-have one zone that works. One strong kick alone slides him into the glass in
-3 of 20 launches: the hop is the sure way, not the only one.
+Clears on the grid of each stage (20 or 24 launches, Gummy, the sling):
 
-### The Steel Wall: Brace is the risk pose
+| Stage | No key, no toy | The ways of the proof | Each pose held, no toy |
+|---|---|---|---|
+| Back Door | 0 of 20 | The ball that braces after its bounce 11, a fan with the balloon pose 11, the ball 9, the ball that spreads after its bounce 7, the balloon pose 5, the rocket 4 | Ball 9, balloon 5, brace 1, spread 0 |
+| Rampart | 0 of 24 | The balloons 6, a fan with the balloon pose 5, a spring 4, the rocket 4, a fan with the spread 2 | Each pose 0 |
+| Long Hall | 0 of 24 | A fan with the spread 10, the balloons with the rocket 6, a fan with the balloons 4, the rocket 3, the balloon pose 2, the balloons 2 | Balloon 1, the others 0 |
 
-The wall is a steel plate, hard and dead. A soft body stops on it and drops
-at its foot. Two ways bring him back onto the drum:
+On each open stage the best way clears more launches than each pose that
+the player holds for the whole flight. Input in the flight counts:
 
-- **Brace** (hold S through the hit): no timing. He comes back at 3 to
-  4 m/s, and his head takes the hit. With the Dome Helmet (helmet 3) it
-  clears 12 of 20 launches with no hurt. With the helmet below it, it clears
-  1 of 20 and knocks him out (head) in 13.
-- **The curl pop** (let go of A at the steel): timing. It clears 15 of 20
-  with either helmet.
+- **Back Door:** the ball that braces after its bounce clears 11 launches.
+  The ball that stays a ball clears 9, and the ball that spreads after its
+  bounce clears 7. None of these runs ends hurt. The brace is the answer to
+  the thick glass.
+- **Long Hall:** with the same fan, the spread that he lets go after the fan
+  clears 10 launches. The spread that he holds to the end clears 6: it
+  slows him.
 
-So the trade is real, but it is not the one of the first plan. The brace pop
-does not clear what the curl pop cannot: at the same wall the two give the
-same speed back (4.6 m/s against 4.7 m/s). The brace buys "no timing" with
-his head, and the helmet makes it safe.
+The join of 2026-12-09 changed two stages. On the Back Door a fan with the
+balloon pose cleared 19 of 20 launches with a glass of 550 N. The glass is
+900 N now, and no way is far wider than the others. On the Long Hall the
+proof has two more ways with no pose (the balloons with the rocket, and a
+fan with the balloons). The widest way there is a fan with the spread, and
+the next way is 6 against its 10.
 
-### The pop on each material
+A search adds the ways that nobody planned
+(`python tests/server/range_pops_proof.py --search`,
+`tests/server/range_open_search.json`). It flies 300 simple random setups
+on each stage: a launch, zero to two poses with random times, and a random
+build. Then it makes each clear small: a tool goes when the flight clears
+without it. The tools that stay are the kind of the clear.
 
-The same stages on the other materials (`range_pops_proof.py`, `--preset`).
-The counts are clears with a pop, of 9 launches on the Wall Kick and of 20
-on each other stage.
+| Stage | Clears of 300 | Kinds | Kinds that are not planned |
+|---|---|---|---|
+| Back Door | 7 | 3 | 1: the balloon pose with the spread |
+| Rampart | 15 | 8 | 5, for example the balloons with a fan (6 clears), and a spring with the balloon pose |
+| Long Hall | 5 | 5 | 4, for example a spring alone, and a mattress with the rocket |
 
-| Material | Wall Kick | Back Door | High Pad | Steel Wall | Kick Hop | With no key | Character |
-|---|---|---|---|---|---|---|---|
-| Gummy | 7 | 10 | 13 | 15 | 7 | 0 on each | The reference. |
-| Jelly | 7 | 5 | 14 | 7 | 3 | 0 on each | As Gummy on two stages, and about half of Gummy's clears on the other three. |
-| Rubber | 3 (3 hurt) | 6 (5 hurt) | 8 (6 hurt) | 9 | 3 | 4, 3, 11, 5, 0 | He bounces alone. The pop is too much and hurts him. |
-| Dough | 3 | 9 | 4 | 5 | 0 | 0 on each | Dead. The pop is all the spring that he has, so no chain. |
+The Back Door fails one rule of this part: the search must find 4 kinds, and
+2 kinds that are not planned. Its thick glass leaves 3 kinds and 1. The test
+records the failure and the rule did not change. The cause is the trade of
+the join: with a thin glass (550 N) one build cleared 19 of 20 launches, and
+with the thick glass few random setups hit hard enough.
 
-The numbers decide the feel, and no rule sets it. Rubber clears most stages
-with no key, and a brace on the steel knocks him out in 17 of 20 launches.
-Dough needs the pop for each bounce and cannot do the Kick Hop. The tune of
-the stages is for Gummy only: the other materials have no balance yet.
+`tests/server/test_range_open.py` holds each rule of this part.
+
+### Toys cost
+
+Each stage has spots for its build, and each toy takes spots
+(`server/toybox.py` `TOY_SPOTS`). A fan, a bounce pad, a mattress, a spring
+and the balloons take 1 spot each. The rocket takes 2. A toy on Boop takes
+spots as a toy on the course does. The tray shows the cost of each toy as
+dots on its tile. A stage of the track has 2 or 3 spots, the Rampart and the
+Long Hall have 3, and a stage that teaches one pose has none.
+
+No toy alone is the answer to most stages. The measure: 40 random launches
+with no key on each stage of this section that takes a build. The number is
+the count of launches that the toy clears and the flight with no toy does
+not clear.
+
+| Stage | Fan | Pad | Mattress | Spring | Balloons | Rocket |
+|---|---|---|---|---|---|---|
+| Back Door | 0 | 0 | 0 | 0 | 0 | 8 |
+| High Pad | 3 | 0 | 0 | 1 | 0 | 9 |
+| Rampart | 2 | 0 | 0 | 4 | 1 | 2 |
+| Long Hall | 0 | 0 | 0 | 1 | 4 | 0 |
+
+A toy "answers" a stage when it adds a clear on 1 launch in 10 or more. The
+rocket alone answers 2 of the 4 stages, the spring 1 and the balloons 1.
+The rocket is the strongest toy alone, so it takes 2 spots.
+
+### The Moves medals
+
+The stages of the poses are a part of each player's way, and a run there
+sets no record of distance or of force. A sixth goal ladder counts them:
+1, 2, 4 and 6 of the 8 stages cleared give the four "moves" medals ($3, $8,
+$20, $40). With it, no player of the model has more than 8 runs with no medal.
+
+### The ball on each material
+
+The tune of the ball stages is for Gummy. Measured on two other materials
+(`range_pops_proof.py`, the sets of the windows file): Jelly clears the Wall
+Kick as a ball in 5 of 9 launches, and with no key in 1. Dough clears the
+Back Door as a ball in 5 of 20 and with no key in none: the ball's kick is
+all the spring that Dough has. The other materials have no balance yet.
 
 Each count in this section is the measure of 2026-12-09. The home of the
 measure is `tests/server/range_pops_windows.json`, and
 `python tests/server/range_pops_proof.py --windows` writes it again.
 
-### The ready moment on his body
+### What the player sees on his body
 
-The player reads the moment on Boop, with no text over the play space
+The player reads the pose on Boop, with no text over the play space
 (`client/src/act_fx.js`).
 
-- A pose that is deep enough for a pop gives his skin a warm glow.
-- A squash makes the glow stronger: it shows the store.
-- After the release the glow is full for the 0.25 s in which he waits for
-  the hit.
+- A ball that is deep enough for a pop gives his skin a warm glow. A squash
+  makes the glow stronger: it shows the store.
 - The pop itself is one pale flash and one short sound. Its strength is the
   energy that the pop gave back.
-- A release that fires no pop shows no flash and makes no sound: the glow
-  goes out.
+- A brace has no glow. A braced Boop shows the stiff red look.
+- One press of a key makes one soft tick. A held key makes no more sound.
 
-The Far Field's TENSE and its pop use the same glow, flash and sound.
+The Far Field's ball uses the same glow, flash and sound.
 
 ### The play room
 
-The acts work in the room too, with no money. While the Hand holds Boop, A
-curls him and S braces him. The key holds the act after the throw, and its
-release arms the pop. With no Boop in the Hand these keys keep their own
-jobs (A: the soften ray, S: the settings). A held key keeps the pose through
-the stun of a hit. Measured, a drop on the floor at 5 m/s: 1.9 m/s back up
-with no key, 1.5 m/s with Curl held, 7.4 m/s with Curl released near the
-floor. The pop is a kick: it can send him higher than he fell from. The glow
-and the flash on his skin are the same as on the Range.
+The room has each pose from the start and pays nothing. While the Hand
+holds Boop, A makes him a ball and S braces him. The key holds the act after
+the throw. With no Boop in the Hand these keys keep their own jobs (A: the
+soften ray, S: the settings). A held key keeps the pose through the stun of
+a hit.
 
-The room has Body 2 now (`docs/worklog/opus-body-2.md`). Measured with
-Body 2, Gummy (2026-12-09):
+Measured in the room with Body 2, Gummy (2026-12-09):
 
 | Pose | A drop on the floor at 5 m/s: speed back up | A throw at the wall at 12 m/s: speed back |
 |---|---|---|
-| No key | 1.4 m/s | 4.0 m/s |
-| Curl held | 1.0 m/s | 2.7 m/s |
-| Curl, release at the surface | 5.7 m/s | 6.7 m/s |
-| Brace held | 1.9 m/s | 5.0 m/s |
-| Brace, release at the surface | 5.6 m/s | 6.5 m/s |
+| No key | 1.6 m/s | 3.6 m/s |
+| Ball | 5.1 m/s | 4.2 m/s |
+| Brace | 1.0 m/s | 0.3 to 0.6 m/s |
 
-On the page, a throw of the Hand at the floor at about 5 m/s: his centre
-comes back up to 0.20 m with no key, to 0.10 m with the A key held, and to
-0.94 m with the A key up just before the floor
-(`tests/e2e/range_acts_shots.py`, play R).
+The ball's pop is a kick: it can send him higher than he fell from.
 
-So on Body 2 a held curl soaks a hit, a held brace gives it back, and the
-pop is the kick. On Body 2 a brace keeps the material's own damping
-(`DAMP_BODY2` in `server/range_acts.py`). With the damping of Body 1 (3.0)
-the held brace came back at 4.4 m/s. The bounce of a held brace comes from
-its stiffness: the squeezed air and the tension of his muscles set the bounce
-of each contact (`server/body2_air.py`).
+## 13. Body 2 on the Range: the air in flight (2026-12-09)
+
+Boop's body on the Range is Body 2 (`server/body2.py`): the clusters of
+before with a closed skin and a breath. It is the body of the room too, so
+the player meets one Boop in both places. Body 1 stays behind the switch
+(`set_body2` off) for one more build. The launch table
+(`server/range_launch_load.json`) and the zones of the gauge are measured
+on Body 2. The measures of section 12 were made on Body 1.
+
+The air key works in flight, on each stage and on the Far Field: hold D to
+puff him up, release D to blow the air out. At the launcher D pans the view.
+A chip "D Puff" shows the key in flight. The limit is his lung: a full puff
+for 2.5 s, then he blows the air out himself. Each new body at the launcher
+has a full lung and his own size.
+
+- Balloon: a lift of 0.7 g at the full puff, and the Range's own air on his
+  bigger skin. He floats: a drop from 12 m at 15 m/s stays in the air 1.5
+  times as long. He bounces: on turf his rebound is 8 times as high.
+- Pancake: flat for 0.7 s, down to 0.06 m high at the flattest (his own
+  height is 0.39 m). He slides (0.1 of his grip) and slides under a low gap.
+  On the Far Field's pond a pancake skims as a spread body does.
+- A blow-out is no hit: no crush and no stars.
+
+What a stage can build on with the air is in `docs/worklog/boop-acts.md`
+("Air in flight"). The measures are in `docs/worklog/opus-body-2.md`.

@@ -27,8 +27,13 @@ from range_rig import StageRig  # noqa: E402
 S4_KIT = {"cannon": 1, "sling": 1}
 
 
+CLEAR_OF_LAUNCH_S = 0.25  # the landing's load counts from his first touch this long after the launcher let him go
+
+
 def _trace(r: StageRig, launcher: str, pull: float, ang: float, max_s: float = 12.0) -> tuple[dict[str, Any], list[tuple[float, float]]]:
-    """One launch; the run record and the path of Boop's centre (rig x, y) at each tick."""
+    """One launch; the run record and the path of Boop's centre (rig x, y) at each tick. The record
+    gets "legs_after": the peak share of his legs' crush limit from his landing (his first touch
+    after the launch's own load and the whip of his limbs in the air)."""
     rw = r.rw
     if rw.phase == "tally":
         r.again()
@@ -36,12 +41,21 @@ def _trace(r: StageRig, launcher: str, pull: float, ang: float, max_s: float = 1
     r.p.command({"cmd": "range_launch", "dir": [math.cos(a), math.sin(a)], "pull": float(pull), "launcher": launcher})
     ox, oy = rw.rig_origin()
     pts: list[tuple[float, float]] = []
+    legs_after = 0.0
+    landed = False
+    legs = [rl.PARTS.index("leg_l"), rl.PARTS.index("leg_r")]
     t = 0.0
     while rw.phase == "flight" and t < max_s:
         r.p.tick(1)
         t += 1.0 / 60.0
         pts.append((float(rw._com[0] - ox), float(rw._com[1] - oy)))
-    return dict(rw.last_run or {}), pts
+        run = rw.run
+        if run is not None and run.launch_end_s >= 0.0 and run.time_s - run.launch_end_s >= CLEAR_OF_LAUNCH_S:
+            landed = landed or bool(rw._touch_prev)
+        if landed:
+            share = rw.part_crush / rw.limits()
+            legs_after = max(legs_after, float(share[legs].max()))
+    return {**(rw.last_run or {}), "legs_after": legs_after}, pts
 
 
 def _own(rw: Any, **levels: int) -> None:
@@ -168,8 +182,9 @@ def test_the_fan_lifts_the_pad_throws_on_and_the_mattress_catches_softly() -> No
     bare, p0 = _trace(r, "sling", 0.35, 40.0)
     top0 = max(y for _, y in p0)
     assert bare["result"] == "weak"
-    # The fan under the way down: he rises again and goes on to the wall
-    _build(r, "s4", [("fan", 5.5)])
+    # The fan under the way down: he rises again and goes on to the wall. Body 2 (2026-12-09): the fan
+    # at 5.5 m lifts him 0.6 m over the top of the bare lob, at 5.0 m 1.5 m (Body 1 at 5.5 m: 2.0 m)
+    _build(r, "s4", [("fan", 5.0)])
     fan, p1 = _trace(r, "sling", 0.35, 40.0)
     assert max(y for x, y in p1 if x > 5.0) > top0 + 1.0
     assert max(x for x, _ in p1) > 10.5
@@ -179,12 +194,13 @@ def test_the_fan_lifts_the_pad_throws_on_and_the_mattress_catches_softly() -> No
     k = next(i for i, (x, _) in enumerate(p2) if x > 5.5)
     assert max(x for x, _ in p2) > 10.5
     assert min(x for x, _ in p2[k:]) > 4.5
-    # The mattress at the landing: he stays on it, and the landing loads his body less
+    # The mattress at the landing: he stays on it, and the landing loads his body less. The load of the
+    # landing alone: on Body 2 the sling's own push loads his legs more than this landing (0.166 of
+    # the limit), so the peak of the whole run is the same with and with no mattress (2026-12-09)
     _build(r, "s4", [("mattress", 6.5)])
     mat, p3 = _trace(r, "sling", 0.35, 40.0)
     assert abs(p3[-1][0] - 6.5) < 1.3
-    legs = lambda run: max(run["crush_share"].get("leg_l", 0.0), run["crush_share"].get("leg_r", 0.0))  # noqa: E731
-    assert legs(mat) < legs(bare)
+    assert mat["legs_after"] < bare["legs_after"], (mat["legs_after"], bare["legs_after"])
 
 
 def test_the_same_build_and_the_same_pull_give_the_same_run() -> None:
@@ -490,7 +506,9 @@ def test_on_the_range_the_rocket_clears_the_bricks_only_with_a_good_time() -> No
     _build(r, "s4", [])
     assert r.p.command({"cmd": "toy_pack", "toy": "rocket", "on": True})["ok"]
     out = {}
-    for fire_t in (None, 0.3, 0.8):
+    # The good time: 0.8 s for Body 1, 0.6 s for Body 2 (2026-12-09; 0.5 s knocks his head on the
+    # bricks, 0.7 s and later is weak)
+    for fire_t in (None, 0.3, 0.6, 0.8):
         rw = r.rw
         if rw.phase == "tally":
             r.again()
@@ -503,8 +521,8 @@ def test_on_the_range_the_rocket_clears_the_bricks_only_with_a_good_time() -> No
             r.p.tick(1)
             t += 1.0 / 60.0
         out[fire_t] = (rw.last_run or {}).get("result")
-    assert out[None] == "weak" and out[0.3] == "weak", out
-    assert out[0.8] == "clear", out
+    assert out[None] == "weak" and out[0.3] == "weak" and out[0.8] == "weak", out
+    assert out[0.6] == "clear", out
 
 
 # ---------------------------------------------------------------------------
@@ -544,7 +562,11 @@ def test_the_greenhouse_needs_a_build() -> None:
     run, force = _greenhouse_shot(r, 0.8, 25.0)
     assert run["result"] == "weak" and force == 0.0, "no pull alone reaches the glass"
     r = _greenhouse([("spring", 12.5)])
-    for pull, ang in ((0.7, 15.0), (0.6, 25.0)):
+    # Body 2 (2026-12-09): 0.7 at 15 to 25 deg clears (Body 1: 0.7 at 15, 0.6 at 25). Body 2 with no
+    # ring-out split: 0.8 at 15 and 20 deg clears with the core and with NumPy (1150 N); a weaker
+    # shot clears with one path and not with the other (the glass needs 1100 N, the hits give 1104
+    # to 1156 N)
+    for pull, ang in ((0.8, 15.0), (0.8, 20.0)):
         run, force = _greenhouse_shot(r, pull, ang)
         assert run["result"] == "clear" and force >= rf.GREENHOUSE_NEED_N, (pull, ang, run["result"], force)
 
@@ -646,9 +668,41 @@ def test_the_range_buys_a_toy_and_the_build_can_use_it() -> None:
     box.set_owned(tbx.owned_counts({"fan": 1, "balloons": 1}))
     rules = {"slots": 5, "no_place": [], "x_min": 1.6, "x_max": 40.0}
     assert box.place("s1", "fan", 3.0, rules) and box.place("s1", "fan", 7.0, rules)
-    assert box.set_pack("s1", "balloons", True)
+    assert box.set_pack("s1", "balloons", True, rules)
     assert box.set_owned(tbx.owned_counts({})) is True
     assert [q.x for q in box.pieces("s1")] == [3.0] and box.pack("s1") == []
+
+
+def test_toys_cost_each_toy_takes_spots_of_the_build_and_a_toy_on_boop_too() -> None:
+    """The owner, 2026-12-09: "toys cost". The spots of a stage's build are the budget."""
+    assert set(tbx.TOY_SPOTS) == set(tbx.TOYS) and all(n >= 1 for n in tbx.TOY_SPOTS.values())
+    assert tbx.TOY_SPOTS["rocket"] == 2
+    assert all(tbx.hello_json()["toys"][k]["spots"] == n for k, n in tbx.TOY_SPOTS.items())
+    box = tbx.ToyBox()
+    box.set_owned({k: 3 for k in tbx.TOYS})
+    rules = {"slots": 2, "no_place": [], "x_min": 1.6, "x_max": 40.0}
+    # The rocket takes both spots of a build of two
+    assert box.set_pack("s1", "rocket", True, rules) and box.used("s1") == 2
+    assert box.place("s1", "fan", 5.0, rules) is None
+    assert not box.set_pack("s1", "balloons", True, rules)
+    assert box.set_pack("s1", "rocket", True, rules)  # (on again: no change, no new cost)
+    assert box.set_pack("s1", "rocket", False, rules) and box.used("s1") == 0
+    # One toy on the course and one on Boop fill the build. The rocket does not fit after a fan
+    assert box.place("s1", "fan", 5.0, rules) is not None
+    assert not box.set_pack("s1", "rocket", True, rules)
+    assert box.set_pack("s1", "balloons", True, rules) and box.used("s1") == 2
+    assert box.place("s1", "pad", 9.0, rules) is None
+    assert box.stage_json("s1", rules)["used"] == 2
+    # A stage that teaches one pose takes no toy: it shows that pose and nothing else
+    for key, row in rf.LONG_COURSES.items():
+        if row.get("needs") and row.get("free_kit"):
+            assert tbx.build_rules(key, row)["slots"] == 0, key
+    r = StageRig()
+    r.stage(0, {})
+    r.rw.toybox.set_owned({k: 3 for k in tbx.TOYS})
+    assert r.p.command({"cmd": "toy_pack", "toy": "rocket", "on": True})["ok"]
+    assert not r.p.command({"cmd": "toy_place", "toy": "fan", "x": 3.0})["ok"]  # stage 1: two spots
+    assert r.rw.scene()["toybox"]["used"] == 2
 
 
 def _stage_run_pay() -> dict[str, list[float]]:

@@ -736,7 +736,7 @@ export function decodeRangeFarExt(payload) {
  * (server/range_acts.py Acts.pack, docs/PROTOCOL.md). The server sends it while an act is live and
  * for a short time after it. Each level is 0 to 1.
  * @param {Uint8Array} payload
- * @returns {null | {curl: number, brace: number, pop: number, store: number, armed: boolean,
+ * @returns {null | {curl: number, brace: number, pop: number, store: number, ball: boolean,
  *   curlKey: boolean, braceKey: boolean, pops: number, power: number}}
  */
 export function decodeRangeActsExt(payload) {
@@ -747,7 +747,7 @@ export function decodeRangeActsExt(payload) {
     brace: payload[1] / 255,
     pop: payload[2] / 255, // the pop of now: 1 at its start, 0 at its end
     store: payload[3] / 255, // the energy of the squash that the pop gives back
-    armed: (flags & 1) !== 0, // he let go: the next hit fires the pop
+    ball: (flags & 1) !== 0, // the ball is ready: the next surface gives a pop
     curlKey: (flags & 2) !== 0,
     braceKey: (flags & 4) !== 0,
     pops: payload[5], // a count (mod 256): a change is a new pop

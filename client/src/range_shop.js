@@ -39,6 +39,8 @@ import { glyph, itemArt } from "./range_look/ui_icons.js";
 export const SHOP = Object.freeze({
   title: "Shop",
   classes: Object.freeze([
+    // The poses of his body (server/range_progress.py KIT, kind "pose"): one buy each, one at a time
+    Object.freeze({ key: "moves", title: "Moves", kinds: Object.freeze(["pose"]), order: Object.freeze(["pose_spread", "pose_ball", "pose_brace", "pose_air"]) }),
     Object.freeze({ key: "launchers", title: "Launchers", kinds: Object.freeze(["launcher"]), order: Object.freeze(["sling", "cannon"]) }),
     Object.freeze({ key: "body", title: "Body gear", kinds: Object.freeze(["gear"]), order: Object.freeze(["helmet", "chestpad", "kneepads"]) }),
     Object.freeze({ key: "flight", title: "Flight gear", kinds: Object.freeze(["flight"]), order: Object.freeze(["glide", "rail"]), empty: "Nothing here yet." }),
@@ -49,8 +51,8 @@ export const SHOP = Object.freeze({
     none: "None",
     noneLine: "Nothing on: no protection.",
     // A tier that he has: gear is worn, a launcher's tier is fitted
-    on: Object.freeze({ gear: "Worn", launcher: "Fitted", flight: "Worn", toy: "In your box" }),
-    put: Object.freeze({ gear: "Wear", launcher: "Fit", flight: "Wear", toy: "Use" }),
+    on: Object.freeze({ gear: "Worn", launcher: "Fitted", flight: "Worn", toy: "In your box", pose: "Yours" }),
+    put: Object.freeze({ gear: "Wear", launcher: "Fit", flight: "Wear", toy: "Use", pose: "Use" }),
     inUse: "In use",
     use: "Use",
     buy: "Buy",
@@ -59,6 +61,10 @@ export const SHOP = Object.freeze({
     freeLoadout: "Free loadout",
     longCourses: "Far Field",
     longCourseOnly: "For the Far Field: clear stage {stage} to open it.",
+    // A pose that is not for sale yet: the stage that teaches the pose before it is not cleared
+    poseLater: "Later",
+    poseAfter: "For sale when you clear {stage}.",
+    poseOpens: "The buy opens its stage: {stage}.",
     freeAt: "Free when you clear stage {stage}.",
     after: "After {name}.",
     short: "{price} more",
@@ -67,11 +73,12 @@ export const SHOP = Object.freeze({
     offerOk: "You can buy it",
     offerShort: "{price} more to go",
     allBought: "All the kit is yours",
+    lentKit: "This stage lends its kit",
     // The shelf's three places
     yours: "Yours",
     next: "Next",
     later: "Later",
-    nothing: Object.freeze({ gear: "Nothing on", launcher: "Not yours yet", flight: "No wings", toy: "None yet" }),
+    nothing: Object.freeze({ gear: "Nothing on", launcher: "Not yours yet", flight: "No wings", toy: "None yet", pose: "Not yours yet" }),
     // An item whose empty shelf has a word of its own (the rail is flight gear, and it has no wings)
     nothingOf: Object.freeze({ rail: "No rail" }),
     top: "Top tier",
@@ -143,11 +150,13 @@ export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "r
     const gt = g && Array.isArray(g.tiers) ? g.tiers.find((x) => Number(x.level) === (Number(g.level) || 0) + 1) : null;
     return gt?.name ? fill(W.heldBy, { top, gear: gt.name }) : fill(W.heldBody, { top });
   };
+  const courseName = (key) => String((Array.isArray(wallet?.courses) ? wallet.courses : []).find((c) => c.key === key)?.name || key || "");
   const item = (row) => {
     const isLauncher = row.kind === "launcher";
     const isFlight = row.kind === "flight";
     const isToy = row.kind === "toy";
-    const lent = freeKit && !isToy; // a free loadout lends the kit, not toys
+    const isPose = row.kind === "pose";
+    const lent = freeKit && !isToy && !isPose; // a free loadout lends the kit, not toys and not poses
     const tiers = Array.isArray(row.tiers) ? row.tiers : [];
     const maxLv = tiers.reduce((m, t) => Math.max(m, Number(t.level) || 0), 0);
     const wearMin = Math.max(0, Number(row.wear_min) || 0);
@@ -157,7 +166,9 @@ export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "r
     // A launcher is his from its first real tier (the cannon comes with a clear); gear and flight gear
     // from tier 1; a toy when he owns one or more (the free set: one of each course toy)
     const have = lent ? true : isLauncher ? owned >= wearMin && valueAt(owned) > 0 : isToy ? valueAt(owned) > 0 : owned >= 1;
-    const shut = isFlight && !flightOpen; // no long course is open yet
+    // A pose comes after the pose before it: the stage that teaches that one is not cleared yet
+    const poseShut = isPose && row.for_sale === false && owned < 1;
+    const shut = (isFlight && !flightOpen) || poseShut; // (flight gear: no long course is open yet)
     const out = [];
     for (const t of tiers) {
       const lv = Number(t.level);
@@ -210,14 +221,23 @@ export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "r
     return {
       key: row.key,
       name: row.name,
-      text: row.text || "",
+      // (a pose: the shelf names the stage that the buy opens)
+      text: (row.text || "") + (isPose && row.teach && owned < 1 ? " " + fill(W.poseOpens, { stage: courseName(row.teach) }) : ""),
       kind: row.kind,
       owned,
       worn,
       have,
       locked,
-      lockBadge: shut ? W.longCourses : null,
-      lock: locked ? (shut ? fill(W.longCourseOnly, { stage: Number.isFinite(flightFrom) ? flightFrom : "" }) : free?.freeAt ? fill(W.freeAt, { stage: free.freeAt }) : W.locked) : null,
+      lockBadge: poseShut ? W.poseLater : shut ? W.longCourses : null,
+      lock: !locked
+        ? null
+        : poseShut
+          ? fill(W.poseAfter, { stage: courseName(row.after) })
+          : shut
+            ? fill(W.longCourseOnly, { stage: Number.isFinite(flightFrom) ? flightFrom : "" })
+            : free?.freeAt
+              ? fill(W.freeAt, { stage: free.freeAt })
+              : W.locked,
       inUse,
       canUse: isLauncher && have && !inUse && pickOpen && phase === "room",
       useNote,
@@ -244,6 +264,18 @@ export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "r
         short: Math.max(0, cents(nx.price) - money),
       }));
   return { money, freeLoadout: Boolean(freeKit), classes, offer: offers[0] || null, offers, canBuy };
+}
+
+/**
+ * The line of the card's Shop row when it has no offer, as a fact (ship-3, 2026-12-09: a stage that
+ * lends its kit said "All the kit is yours", also on a new save with $0): the lent kit on such a
+ * stage; "All the kit is yours" only when each item is at its top; else no line.
+ */
+export function offerLine(model) {
+  if (!model || model.offer) return "";
+  if (model.freeLoadout) return SHOP.words.lentKit;
+  const items = (model.classes || []).flatMap((c) => c.items || []);
+  return items.length && items.every((it) => it.shelf?.top) ? SHOP.words.allBought : "";
 }
 
 const CSS = `
@@ -499,7 +531,10 @@ export function createShop(doc, hooks) {
       txt.append(`${o.label} · ${dollars(o.price * 100)}`);
       txt.appendChild(el("small", "", o.ok ? SHOP.words.offerOk : fill(SHOP.words.offerShort, { price: dollars(o.short) })));
       offer.appendChild(plate(o.key, offerTier(o)));
-    } else txt.append(SHOP.words.allBought);
+    } else {
+      const line = offerLine(model);
+      if (line) txt.append(line);
+    }
     const go = el("em");
     go.appendChild(mark("next"));
     offer.append(txt, el("i"), go);
@@ -547,7 +582,7 @@ export function createShop(doc, hooks) {
   /** One item as a shelf: its name and words, then "Yours", "Next" and "Later" on a plank. */
   function shelfOf(it) {
     const W = SHOP.words;
-    const kind = it.kind === "launcher" ? "launcher" : it.kind === "flight" ? "flight" : it.kind === "toy" ? "toy" : "gear";
+    const kind = ["launcher", "flight", "toy", "pose"].includes(it.kind) ? it.kind : "gear";
     // A toy's picture shows its count (client/src/range_look/ui_icons.js toyArt); the kit's, its tier
     const art = (tier) => (kind === "toy" ? Math.max(1, Number(tier?.value) || 0) : tier ? tier.level : 0);
     const shelf = el("div", `rg-shelf${it.locked ? " locked" : ""}${it.key === focusKey ? " focus" : ""}`);

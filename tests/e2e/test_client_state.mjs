@@ -370,4 +370,40 @@ test("ClientState handles epoch mismatch resync-once, undrawn events, TOPO_DIFF 
   const f5 = st.sampleFrame(212);
   assert.ok(f5.alpha > 0.2 && f5.alpha < 0.4, `a light contact must blend between ticks (alpha ${f5.alpha})`);
   assert.ok(Math.abs(f5.pos[7] - (0.4 + 0.1 * f5.alpha)) < 1e-5);
+
+  // A strong contact that lasts for some ticks (a landing slide, the hit on a door): only its first
+  // snapshot shows at once. The snapshots after it blend, so the pose does not hold in each tick.
+  const strongSnap = (frame, serverTime, y) => ({
+    flags: 0,
+    frame,
+    topo_epoch: 2,
+    last_input_seq: 1,
+    sim_time: serverTime - 9.8,
+    server_time: serverTime,
+    time_scale: 1.0,
+    frame_ms: 4.0,
+    gravity: [0, -9.81, 0],
+    n_verts: 4,
+    substeps: 5,
+    bodies: [],
+    pos: new Float32Array([0, 0, 0, 5, 0, 0, 0, y, 0, 6, 0, 0]),
+    anchors: new Float32Array([0, 0.15, 0]),
+    props: [],
+    markers: [],
+    events: [{ type: 1, body: 0, magnitude: 8.5, param: 6.2, pos: [0, 0, 0], vec: [0, 1, 0] }],
+  });
+  st.applySnapshot(strongSnap(17, 10.0933, 0.6), 224);
+  const f6 = st.sampleFrame(225);
+  assert.equal(f6.alpha, 1.0, "the first snapshot of a strong contact shows at once");
+  assert.ok(Math.abs(f6.pos[7] - 0.6) < 1e-5);
+  st.applySnapshot(strongSnap(18, 10.11, 0.7), 241);
+  const f7 = st.sampleFrame(246);
+  assert.ok(f7.alpha > 0.2 && f7.alpha < 0.4, `the next snapshot of the same strong contact must blend (alpha ${f7.alpha})`);
+  assert.ok(Math.abs(f7.pos[7] - (0.6 + 0.1 * f7.alpha)) < 1e-5);
+  // A snapshot with no strong contact ends it: the next strong contact shows at once again
+  st.applySnapshot({ ...strongSnap(19, 10.1267, 0.8), events: [] }, 258);
+  st.applySnapshot(strongSnap(20, 10.1433, 0.9), 275);
+  const f8 = st.sampleFrame(276);
+  assert.equal(f8.alpha, 1.0, "a new strong contact shows at once");
+  assert.ok(Math.abs(f8.pos[7] - 0.9) < 1e-5);
 });

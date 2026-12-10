@@ -29,7 +29,7 @@ test("the page's table is the server's: force at a speed, and the speed of a goa
   }
 });
 
-test("the speed bar: the green mark at the goal's break speed, the red one at his hurt speed", () => {
+test("the speed bar: the green mark at the goal's break speed, the red one at his hurt speed; its fill is never red", () => {
   const mk = meters("ko_wall").marks;
   const max = scaleMax(mk, 25);
   assert.equal(max % METERS.scaleRound, 0);
@@ -37,7 +37,9 @@ test("the speed bar: the green mark at the goal's break speed, the red one at hi
   const bar = speedBar(mk.hurt_mps + 1, mk, max);
   assert.equal(bar.marks.find((m) => m.kind === "break").at, mk.break_mps / max);
   assert.equal(bar.marks.find((m) => m.kind === "hurt").at, mk.hurt_mps / max);
-  assert.equal(bar.tone, "hurt");
+  // (the owner, 2026-12-09: red means a hit that hurt him. A speed past the red mark hurts nobody
+  // until he hits something: the mark and its picture say it, the fill stays green)
+  assert.equal(bar.tone, "break");
   assert.equal(speedTone(mk.break_mps + 0.1, mk), "break");
   assert.equal(speedTone(mk.break_mps - 0.1, mk), "calm");
   assert.equal(bar.text, `${Math.round(mk.hurt_mps + 1)} m/s`);
@@ -75,8 +77,11 @@ test("the hit bar's fill passes the red mark exactly when the hit hurt him, and 
       // A break needs the force (a hit with the force breaks nothing when he was out before it)
       if (h.broke) assert.ok(b.fill >= green.at - 1e-9, `${r.name} broke`);
     }
-    // The colour by where the fill stands: red past the red mark, green past the green mark, else plain
-    const tone = red && b.fill >= red.at - 1e-9 ? "hurt" : green && b.fill >= green.at - 1e-9 ? "break" : "calm";
+    // The colour tells what the hit did (the owner, 2026-12-09): red past the red mark (it hurt him),
+    // green past the green mark of the goal that it hit (it met the goal's need), else plain. A hit on
+    // a wall that is not the goal is plain, however hard
+    const onGoal = h.need_n > 0;
+    const tone = red && b.fill >= red.at - 1e-9 ? "hurt" : onGoal && green && b.fill >= green.at - 1e-9 ? "break" : "calm";
     assert.equal(b.tone, tone, r.name);
     assert.equal(hitTone(h), h.share >= 1 ? "hurt" : h.need_n > 0 && h.force_n >= h.need_n ? "break" : "calm", r.name);
     if (h.share >= 1) hurt++;
@@ -202,4 +207,103 @@ test("the band: no green mark on a stage with no goal (the Far Field)", () => {
   const bar = speedBar(10, mk, scaleMax(mk, 25));
   assert.deepEqual(bar.marks.map((x) => x.kind), ["hurt"]);
   assert.deepEqual(hitBar(null, mk, 30).marks.map((x) => x.kind), ["hurt"]);
+});
+
+// ---------------------------------------------------------------------------
+// Ship-3 faults (2026-12-09): the marks follow the held pose; red only for a hit that hurt him
+// ---------------------------------------------------------------------------
+
+/** The Gong's marks as the server sends them with each pose (server/range_meters.py marks "poses"):
+ * with no pose the hurt mark is under the need's speed (nothing can turn green); the brace's own
+ * table puts the need's speed under its hurt mark. */
+function gongMarks() {
+  const base = meters("ko_wall").marks;
+  return {
+    ...base,
+    goal: "gong",
+    need_n: 5200,
+    hurt_mps: 23.5,
+    break_mps: 26.5,
+    poses: {
+      brace: { hurt_mps: 17.2, hurt_part: "head", break_mps: 12.8, v: base.v, force_n: base.force_n.map((f) => 2 * f) },
+      spread: { hurt_mps: 21.0, hurt_part: "head", break_mps: 26.9, v: base.v, force_n: base.force_n },
+    },
+  };
+}
+
+test("the marks follow the pose that he holds: the brace's own marks while S is down, the plain marks after", async () => {
+  const { marksFor } = await import("../../client/src/range_meters.js");
+  const mk = gongMarks();
+  const brace = marksFor(mk, "brace");
+  assert.equal(brace.pose, "brace");
+  assert.equal(brace.break_mps, 12.8);
+  assert.equal(brace.hurt_mps, 17.2);
+  assert.equal(brace.need_n, 5200); // the goal's need does not change: the brace's hit counts more
+  assert.equal(marksFor(mk, "").break_mps, 26.5);
+  assert.equal(marksFor(mk, "ball").break_mps, 26.5); // no table for the pose: the plain marks
+  // One scale for each pose: the bars do not move when a key goes down
+  const max = scaleMax(mk, 20);
+  assert.ok(max >= 26.9 * METERS.scaleRoom - 1e-9);
+  // The band in the pull and in flight, with S held: the brace's marks; the green mark is left of the red
+  const m = createMeters(fakeDoc());
+  const base = { aiming: true, phase: "room", speed: 14, launcherTop: 20, marks: mk, hit: null, runHit: null, top: 0 };
+  for (const phase of ["room", "flight"]) {
+    m.update({ ...base, phase, aiming: phase === "room", pose: "brace" }, 1000);
+    const st = m.state();
+    assert.equal(st.pose, "brace", phase);
+    assert.equal(st.max, max, phase);
+    const g = st.speed.marks.find((x) => x.kind === "break").at;
+    const r = st.speed.marks.find((x) => x.kind === "hurt").at;
+    assert.ok(Math.abs(g - 12.8 / max) < 1e-9 && Math.abs(r - 17.2 / max) < 1e-9, phase);
+    assert.ok(g < r, `${phase}: with the brace a speed turns green before the red mark`);
+    assert.equal(st.speed.tone, "break", `${phase}: 14 m/s braced breaks the gong`);
+  }
+  m.update({ ...base, pose: "" }, 2000);
+  assert.equal(m.state().pose, "");
+  assert.equal(m.state().speed.tone, "calm");
+});
+
+test("a hit keeps the marks of the pose that he held when it came, also on the card", async () => {
+  const { cardBars, marksFor } = await import("../../client/src/range_meters.js");
+  const mk = gongMarks();
+  const hit = { n: 7, force_n: 5600, need_n: 5200, broke: true, share: 0.6, lim_n: 7400, kind: "piece", key: "gong", part: "head", pose: "brace" };
+  const m = createMeters(fakeDoc());
+  m.update({ phase: "flight", aiming: false, speed: 3, launcherTop: 20, marks: mk, pose: "", hit, runHit: hit, top: 0 }, 1000);
+  const max = scaleMax(mk, 20);
+  const green = m.state().hit.marks.find((x) => x.kind === "break").at;
+  assert.ok(Math.abs(green - speedForForce(5200, marksFor(mk, "brace")) / max) < 1e-9);
+  assert.equal(m.state().hit.tone, "break");
+  const card = cardBars({ marks: mk, top_speed_mps: 15, hit }, 20, true);
+  assert.equal(card.pose, "brace");
+  assert.ok(Math.abs(card.speed.marks.find((x) => x.kind === "break").at - 12.8 / max) < 1e-9);
+  assert.equal(card.speed.tone, "break");
+});
+
+test("red only for a hit that hurt him: the speed's fill is never red, a hard hit off the goal is plain, a whole run has no red", async () => {
+  const { cardBars } = await import("../../client/src/range_meters.js");
+  const mk = meters("ko_wall").marks;
+  // A speed past the red mark: green (past the green mark) or plain, never red
+  for (const v of [mk.hurt_mps + 0.5, mk.hurt_mps + 8, 40]) assert.notEqual(speedBar(v, mk, 50).tone, "hurt");
+  assert.notEqual(speedTone(mk.hurt_mps + 1, mk), "hurt");
+  // A hard hit on a post (not the goal): plain, even past the goal's need
+  const post = { n: 3, force_n: 1800, need_n: 0, broke: false, share: 0.3, lim_n: 4000, kind: "piece", key: "post", part: "torso" };
+  assert.equal(hitTone(post), "calm");
+  assert.equal(hitBar(post, { ...mk, need_n: 400 }, 30).tone, "calm");
+  // A hit that hurt him is red in flight; the card of a whole run shows no red
+  const hard = { ...post, share: 1.05 };
+  assert.equal(hitTone(hard), "hurt");
+  assert.equal(hitTone(hard, true), "calm");
+  // Each run of the fixture that ended whole: no red bar on its card; a hurt run: its hit is red
+  for (const r of DATA.runs) {
+    const whole = r.run.result !== "ko" && r.run.result !== "pop";
+    const c = cardBars(r.run.meters, 25, whole);
+    assert.notEqual(c.speed.tone, "hurt", r.name);
+    if (whole) assert.ok(!c.hit || c.hit.tone !== "hurt", r.name);
+    else if (c.hit && r.run.meters.hit.share >= 1) assert.equal(c.hit.tone, "hurt", r.name);
+  }
+  // The band after a whole run: no red
+  const m = createMeters(fakeDoc());
+  m.update({ phase: "tally", aiming: false, speed: 0, launcherTop: 25, marks: mk, pose: "", hit: null, runHit: hard, top: 29, whole: true }, 1000);
+  assert.notEqual(m.state().speed.tone, "hurt");
+  assert.notEqual(m.state().hit.tone, "hurt");
 });

@@ -88,16 +88,20 @@ def test_air_out_of_range_and_body2_off() -> None:
     assert sc.body2 is False
 
 
-def test_the_range_keeps_body1() -> None:
+def test_one_body_in_the_room_and_on_the_range() -> None:
+    """Body 2 is the default body in both places. The switch gives Body 1 in both places."""
     tb = _backend(True)
     _run(tb, 2)
     assert tb._bodies[0].b2 is not None
     tb._range.on = True  # the Range's own switch (server/range_world.py)
     try:
-        assert tb._b2_state(tb._bodies[0], tb._require_asset()) is None
+        assert tb._b2_state(tb._bodies[0], tb._require_asset()) is not None, "Body 2 on the Range"
+        assert _cmd(tb, "set_body2", on=False).ok
+        assert tb._b2_state(tb._bodies[0], tb._require_asset()) is None, "Body 1 on the Range"
         assert tb._bodies[0].b2 is None
     finally:
         tb._range.on = False
+    assert tb._b2_state(tb._bodies[0], tb._require_asset()) is None, "Body 1 in the room"
 
 
 def _native() -> soft_core.SoftCore | None:

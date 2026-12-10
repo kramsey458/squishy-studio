@@ -272,7 +272,28 @@ function railArt(tier) {
   );
 }
 
+// The poses (the Moves shelf): his body in the pose, in one plain shape
+const poseArt = (key) => {
+  if (key === "spread") {
+    // A star: arms and legs out
+    return shape("M48 14l9 22 23-6-14 19 14 19-23-6-9 22-9-22-23 6 14-19-14-19 23 6z", C.skin) + shine("M40 40q8-6 16 0");
+  }
+  if (key === "ball") {
+    return shape("M48 22a26 26 0 1 0 .1 0z", C.skin) + shine("M34 40q8-12 22-10") + stroke("M22 82h52", INK, 4) + stroke("M30 70l-8 8M66 70l8 8", C.gold, 4);
+  }
+  if (key === "brace") {
+    // A stiff body, head first, and the hit lines at his head
+    return shape("M18 40h52a10 10 0 0 1 0 20H18a8 8 0 0 1 0-20z", C.gear[1]) + stroke("M82 34v32M88 40v20", INK, 4) + shine("M26 46h30");
+  }
+  // The balloon: a big round body with a knot
+  return shape("M48 12c20 0 30 14 30 30S66 74 48 74 18 58 18 42 28 12 48 12z", C.sail) + shape("M44 74l4 8 4-8z", C.sail) + shine("M32 34q6-12 18-12");
+};
+
 const ART = Object.freeze({
+  pose_spread: () => poseArt("spread"),
+  pose_ball: () => poseArt("ball"),
+  pose_brace: () => poseArt("brace"),
+  pose_air: () => poseArt("air"),
   sling: (lv) => slingArt(Math.min(lv, 2), lv >= 3), // tier 3: the Long Band
   sling_long: (lv) => slingArt(2, lv >= 1),
   cannon: (lv) => cannonArt(lv),

@@ -16,6 +16,7 @@ import {
   toyFits,
   toyLeft,
   toySpot,
+  toySpots,
   trayModel,
 } from "../../client/src/toybox_logic.js";
 import { toyShape } from "../../client/src/toybox_view.js";
@@ -76,8 +77,31 @@ test("the tray counts each toy and the free spots", () => {
   );
   const full = trayModel(BOX, { ...S1, pieces: [{ id: 1, toy: "fan", x: 4 }, { id: 2, toy: "pad", x: 6.5 }] });
   assert.equal(full.free, 0);
-  assert.ok(full.tiles.every((t) => !t.ok || t.where === "body")); // no spot left: each course tile waits
+  assert.ok(full.tiles.every((t) => !t.ok)); // no spot left: each tile waits, a toy for Boop too
   assert.equal(trayModel(BOX, { ...S1, slots: 0 }).on, false); // the Field: no tray
+});
+
+test("toys cost: each toy takes spots, a toy on Boop too, and the rocket takes two", () => {
+  const own = { ...S1.owned, balloons: 1, rocket: 1 };
+  assert.equal(toySpots(BOX, "fan"), 1);
+  assert.equal(toySpots(BOX, "rocket"), 2);
+  assert.equal(toySpots({ toys: { rocket: { spots: 3 } } }, "rocket"), 3); // the server's number wins
+  // An empty build of two spots: each tile is ready, and each tile shows its cost
+  const empty = trayModel(BOX, { ...S1, owned: own });
+  assert.deepEqual(empty.tiles.map((t) => t.spots), [1, 1, 1, 1, 1, 2]);
+  assert.ok(empty.tiles.every((t) => t.ok));
+  // One fan on the course: one spot is left, so the rocket waits and the balloons are ready
+  const one = trayModel(BOX, { ...S1, owned: own, pieces: [{ id: 1, toy: "fan", x: 4 }] });
+  const tile = (m, k) => m.tiles.find((t) => t.key === k);
+  assert.equal(one.free, 1);
+  assert.equal(tile(one, "rocket").ok, false);
+  assert.equal(tile(one, "balloons").ok, true);
+  // The rocket on Boop takes both spots: no course toy fits, and its own tile takes it off again
+  const rocket = trayModel(BOX, { ...S1, owned: own, pack: ["rocket"] });
+  assert.equal(rocket.used, 2);
+  assert.equal(rocket.free, 0);
+  assert.equal(tile(rocket, "rocket").ok, true);
+  assert.ok(rocket.tiles.filter((t) => t.key !== "rocket").every((t) => !t.ok));
 });
 
 test("a press picks the placed toy under it", () => {
@@ -198,14 +222,15 @@ test("part 3: a room spring is a flat plate that kicks with its own speed", () =
   assert.equal(toyShape("spring", { range: { length: 0.9, height: 0.32 } }).height, 0.32);
 });
 
-test("part 3: the balloons and the rocket go on Boop with no spot on the course", () => {
-  const build = { slots: 1, pieces: [{ id: 1, toy: "fan", x: 4 }], pack: ["rocket"], owned: { fan: 1, balloons: 1, rocket: 1 } };
+test("part 3: the balloons and the rocket go on Boop, and they take spots of the build", () => {
+  const build = { slots: 3, pieces: [{ id: 1, toy: "fan", x: 4 }], pack: ["rocket"], owned: { fan: 1, balloons: 1, rocket: 1 } };
   const m = trayModel(BOX, build);
   const by = Object.fromEntries(m.tiles.map((t) => [t.key, t]));
   assert.equal(m.free, 0);
   assert.equal(by.spring.ok, false, "a course toy needs a free spot");
-  assert.equal(by.balloons.ok, true, "a body toy takes no spot");
+  assert.equal(by.balloons.ok, false, "a body toy needs a free spot too (toys cost, 2026-12-09)");
   assert.equal(by.rocket.packed, true);
+  assert.equal(by.rocket.ok, true, "a toy on Boop comes off with a click");
   assert.equal(toyFits(BOX, { x_min: 2, x_max: 30, no_place: [] }, "balloons", 6, []), false, "never on the course");
 });
 

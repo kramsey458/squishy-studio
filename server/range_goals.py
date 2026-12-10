@@ -1,6 +1,6 @@
 """The Range's goal ladders (docs/RANGE.md section 7, "The goals"; the progression brief, 2026-12-08).
 
-Five tracks, each with four medals. A medal pays money one time. All of it is data: change GOALS,
+Six tracks, each with four medals. A medal pays money one time. All of it is data: change GOALS,
 not the code. A track reads the record of a finished run (server/range_world.py ``_finish_run``):
 
 - ``distance``: the distance of the run (m);
@@ -13,6 +13,8 @@ not the code. A track reads the record of a finished run (server/range_world.py 
   knock-out or a torn limb starts the row again. A whole run that is not a clear changes nothing.
   The first plan was "on his feet or on a mat". His soft body does not stand after a flight, and
   a player cannot tell a Boop that sits up from one that lies flat (docs/worklog/prog.md, part 4).
+- ``moves``: the count of the pose stages that he cleared (server/range_flight.py: a stage with
+  ``needs``). The wallet writes the count into the record (server/range_progress.py settle).
 
 The wallet keeps the state (server/range_progress.py RangeProgress.goals) and pays a new medal with
 the run that earned it: one pay line of the kind "medal" for each (server/range_wallet.py).
@@ -68,8 +70,17 @@ GOALS: dict[str, dict[str, Any]] = {
         "more_one": "1 more clean landing in a row for the {medal} landing medal",
         "tiers": ((1.0, 3.0), (3.0, 8.0), (6.0, 20.0), (12.0, 100.0)),
     },
+    # The poses (2026-12-09): the stages of the poses are a part of each player's way, and a run
+    # there sets no record of distance or of force. Each clear of one counts here, one time.
+    "moves": {
+        "name": "Moves", "unit": "", "count": True, "measure": "move_stages",
+        "text": "The stages of his poses that he cleared.",
+        "more": "{n} more pose stages for the {medal} moves medal",
+        "more_one": "1 more pose stage for the {medal} moves medal",
+        "tiers": ((1.0, 3.0), (2.0, 8.0), (4.0, 20.0), (6.0, 40.0)),
+    },
 }
-ORDER: tuple[str, ...] = ("distance", "far", "force", "air", "landing")
+ORDER: tuple[str, ...] = ("distance", "far", "force", "air", "landing", "moves")
 BEST_MAX = 1.0e9
 ODO_MAX_M = 1.0e12
 # A flight that ends in a knock-out or a lost limb adds this share of its distance to the odometer

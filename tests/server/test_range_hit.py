@@ -266,19 +266,19 @@ def test_all_six_stages_clear_window_for_all_four_materials_and_full_pull_fails(
             if not (preset == 0 and lv_idx == 5):
                 assert cleared, f"preset={preset} stage={lv_idx+1} found no clear in sensible pull window"
 
-    # Too hard, on Gummy (tests/server/measure_hurt_window.py, 2026-12-08). The Sling's full pull on
-    # stages 1 and 2 is in its red zone. On stages 3 to 6 a pull under the red zone fails in flight: at
-    # the barrier or after it. The stage's own least launcher with its own kit leaves him whole at a
-    # full pull on stages 3, 5 and 6: there a stronger launcher or less gear (a kit of the middle of the
-    # track) makes the too-hard band.
+    # Too hard, on Gummy (tests/server/measure_hurt_window.py, 2026-12-08; Body 2, 2026-12-09). The
+    # Sling's full pull on stages 1 and 2 is in its red zone. On stages 3 to 6 a pull under the red zone
+    # fails in flight: at the barrier or after it. The stage's own least launcher with its own kit leaves
+    # him whole at a full pull on stages 3 and 5: there less gear (a kit of the middle of the track) makes
+    # the too-hard band. On stage 6 Body 2's full pull tears an arm at the wall.
     mid = {"sling": 1, "cannon": 2, "helmet": 1, "kneepads": 1, "chestpad": 1}
     too_hard = [
         (0, dict(rl.LEVELS[0]["tests"]["kit"]), "sling", 1.00, 20.0, "launch"),
         (1, dict(rl.LEVELS[1]["tests"]["kit"]), "sling", 1.00, 65.0, "launch"),
         (2, mid, "cannon", 0.85, 20.0, "flight"),  # the backstop after the bell
-        (3, dict(rl.LEVELS[3]["tests"]["kit"]), "cannon", 0.90, 12.0, "flight"),  # the bricks
+        (3, dict(rl.LEVELS[3]["tests"]["kit"]), "cannon", 0.95, 12.0, "flight"),  # the bricks
         (4, mid, "cannon", 0.90, -6.0, "flight"),  # the shutter
-        (5, {**rl.LEVELS[5]["tests"]["kit"], "cannon": 4}, "cannon", 1.00, 5.0, "flight"),  # the wall: an arm tears
+        (5, dict(rl.LEVELS[5]["tests"]["kit"]), "cannon", 1.00, 5.0, "flight"),  # the wall: an arm tears
     ]
     for lv_idx, kit, ln, pull, ang, where in too_hard:
         r.launch(lv_idx, kit, ln, pull, ang, preset=1)
@@ -295,10 +295,12 @@ def test_all_six_stages_clear_window_for_all_four_materials_and_full_pull_fails(
 def test_finding_a_viaduct_reliable_clear_on_both_gummy_and_rubber() -> None:
     """Finding (a): Clean Brick Viaduct flights clear reliably without post-break backstop KO."""
     cases = [
-        # Gummy (preset=1): 9/9 full grid across pull 0.80..0.88 and dive-close 84..90 m. Since the hurt
+        # Gummy (preset=1): 9/9 full grid across pull 0.80..0.88 and dive-close 84..89 m. Since the hurt
         # window (docs/worklog/opus-hurt-window.md: the head's limit 60 J/kg with this helmet) a pull of
-        # 0.75 knocks him out on the bricks or on the landing after them
-        *((1, p, dc) for p in (0.80, 0.85, 0.88) for dc in (84.0, 88.0, 90.0)),
+        # 0.75 knocks him out on the bricks or on the landing after them. On the compiled core (the
+        # page, 2026-12-09) each pull from 0.79 to 0.89 in steps of 0.01 clears at 84, 86, 88 and 89 m.
+        # 90 m is the far edge: there 0.85 tears the right arm and 0.90 knocks him out (0.84 and 0.86 clear)
+        *((1, p, dc) for p in (0.80, 0.85, 0.88) for dc in (84.0, 88.0, 89.0)),
         # Rubber (preset=2): clean flights across 0.75..0.82 clear with zero backstop KO
         (2, 0.75, 90.0),
         (2, 0.80, 86.0),
@@ -329,11 +331,12 @@ def test_finding_a_viaduct_reliable_clear_on_both_gummy_and_rubber() -> None:
 
 
 def test_finding_b_broken_leg_consistent_across_room_widths_and_jitter() -> None:
-    """Finding (b): S3 0.62 -5.0 hold=True breaks leg_l reliably across room_width/open_x & float jitter."""
+    """Finding (b): S3 0.80 5.0 hold=True breaks leg_l reliably across room_width/open_x & float jitter.
+    (Body 2 with no ring-out split, 2026-12-09; Body 2 before: 0.75 at 0 deg; Body 1: 0.62 at -5 deg.)"""
     kit = {"helmet": 2, "kneepads": 0, "sling": 1, "cannon": 2, "chestpad": 2}
     for rw_m in (1.5, 1.8, 2.0, 2.4):
         r = _Rig(seed=1, preset=1, room_w=rw_m)
-        r.launch(2, kit, "cannon", 0.62, -5.0, hold=True)
+        r.launch(2, kit, "cannon", 0.80, 5.0, hold=True)
         for _ in range(240):
             r.step(1)
             if r.rw.phase == "tally":
@@ -378,16 +381,18 @@ def test_finding_d_limp_boop_sinks_through_fan_and_ends_on_ground() -> None:
 
 def test_live_play_s6_window_and_natural_material_tears() -> None:
     """Live-play Findings #2 & #3:
-    - Stage 6 has a contiguous >=0.20 clear window for Gummy (0.75..0.95) and clears on Rubber & Dough.
+    - Stage 6 has a contiguous >=0.20 clear window for Gummy (0.75..0.95 at an aim of 10 deg) and clears on
+      Rubber & Dough.
     - Arriving player without Spring Guards (kneepads=1) gets honest primary leg tear, never masked by a later head hit.
     - Jelly full pull on Stage 6 at 5, 12, and 20 deg tears arm_l (pop / tear_launch) with real detached limb.
     """
     top_kit = dict(rl.LEVELS[5]["tests"]["kit"])
 
-    # 1. Stage 6 contiguous clear band on Gummy (0.75..0.95) + Rubber (0.80) + Dough (0.70 / 0.95)
+    # 1. Stage 6 contiguous clear band on Gummy (0.75..0.95) + Rubber (0.80) + Dough (0.70 / 0.95). Body 2
+    # (2026-12-09): at 10 deg 0.75 to 1.00 clear; at 5 deg 0.80 to 0.95 (0.75 leaves the bricks whole)
     r = _Rig(preset=1)
     for pull in (0.75, 0.80, 0.85, 0.90, 0.95):
-        r.launch(5, top_kit, "cannon", pull, 5.0)
+        r.launch(5, top_kit, "cannon", pull, 10.0)
         for _ in range(360):
             r.step(1)
             if r.rw.phase == "tally":
@@ -444,6 +449,8 @@ def test_near_miss_crack_pull_band_on_glass_and_timber_matches_brick() -> None:
     brick_span, brick_p = crack_span(3, dict(rl.LEVELS[3]["tests"]["kit"]), "cannon", 12.0)
     glass_span, glass_p = crack_span(1, dict(rl.LEVELS[1]["tests"]["kit"]), "sling", 65.0)
     wood_span, wood_p = crack_span(4, dict(rl.LEVELS[4]["tests"]["kit"]), "cannon", -6.0)
-    assert brick_span >= 0.14, (brick_span, brick_p)
+    # The brick's band of cracks with no clear: 0.50 to 0.64 on Body 1, 0.52 to 0.64 on Body 2
+    # (2026-12-09: 0.50 leaves the bricks whole)
+    assert brick_span >= 0.12, (brick_span, brick_p)
     assert glass_span >= brick_span, f"S2 glass crack span {glass_span} ({glass_p}) < S4 brick {brick_span}"
     assert wood_span >= brick_span, f"S5 timber crack span {wood_span} ({wood_p}) < S4 brick {brick_span}"

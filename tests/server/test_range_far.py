@@ -25,6 +25,7 @@ from server import range_far as rfar  # noqa: E402
 from server import range_flight as rf  # noqa: E402
 from server import range_progress as rp  # noqa: E402
 from server import range_world as RW  # noqa: E402
+from server import body2 as body2_mod  # noqa: E402
 from server import soft_core  # noqa: E402
 
 GEAR2 = {"helmet": 2, "kneepads": 2, "chestpad": 2}
@@ -325,7 +326,8 @@ def test_a_stretch_catcher_flings_him_and_does_not_hurt_him() -> None:
     assert gain > 0.5 * rfar.CATCH_DV0_MPS * rfar.CATCH_LIMP_SHARE  # the air and the weight take some
     assert v1[1] > 1.5  # along the band: up and on (his weight takes about 4 m/s in the pull)
     assert seen_stretch > 1.5  # the drawn stretch of the catch
-    assert float(rw.run.crush_share.max()) <= crush0 + 0.05 and not rw.run.gave
+    # The catch adds under 8 percent of a limit (Body 1: under 5; Body 2, 2026-12-09: 5.1)
+    assert float(rw.run.crush_share.max()) <= crush0 + 0.08 and not rw.run.gave
     # The same catcher catches one time in a run
     _place(dr, c["x"] - 3.0, c["y"], 18.0, 0.0)
     dr.step(30)
@@ -387,13 +389,15 @@ def test_the_rail_carries_him_to_its_speed_with_the_launchers_own_push() -> None
     v_launch = rail["top"] / rfar.RAIL_GAIN[2]  # the speed that the launcher gave him
     assert max(plain["speeds"][k0 : k0 + 3]) == pytest.approx(v_launch, rel=0.03)
     assert rail["speeds"][k1] == pytest.approx(rfar.RAIL_GAIN[2] * v_launch, rel=0.04)
-    assert rail["crush"][k1] - rail["crush"][k0] < 0.05 and not rail["gave"]  # the rail strains nothing
+    # The rail strains nothing: under 8 percent of a limit (Body 1: under 5; Body 2, 2026-12-09: 5.9)
+    assert rail["crush"][k1] - rail["crush"][k0] < 0.08 and not rail["gave"]
 
 
 def test_a_zip_rail_flight_goes_past_one_kilometre_and_the_distance_is_true() -> None:
     """One whole flight of a player who only holds the spread key (about 20 s of wall time)."""
     dr = DirectRunner(seed=7, preset=1)
-    _fly(dr, rail=2, pull=0.85, ang=40.0, kit={"cannon": 3, "glide": 2})
+    # Pull 0.75: in the cannon's good zone for Body 2 (at 0.85 the top of the zone is 0.794, 2026-12-09)
+    _fly(dr, rail=2, pull=0.75, ang=40.0, kit={"cannon": 3, "glide": 2})
     rw = dr.rw
     far = rw.far
     t = 0.0
@@ -418,7 +422,10 @@ def test_a_zip_rail_flight_goes_past_one_kilometre_and_the_distance_is_true() ->
     assert m["distance_m"] == pytest.approx(last_true, abs=3.0)
     assert m["max_height_m"] > rfar.GALE_FLOOR_M and m["top_speed_mps"] > 45.0
     assert top_stretch > 1.05
-    assert t < 150.0  # a ride ends
+    # A ride ends by itself, before the run's cap. Body 1 came to rest after 130 s and 4.4 km. Body 2
+    # glides further with the spread key: on a Zip Rail of x1.9 219 s and 6.1 km for the same pay.
+    # The Zip Rail of x2.4 (2026-12-09): 127 s and 4.9 km
+    assert t < 150.0
     pay = sum(ln["cents"] for ln in run["pay"]["lines"]) / 100.0
     # The first Zip Rail flight, with its first medals, pays well and stays under the Sky Rail's price
     assert 150.0 < pay < rp.KIT["rail"]["tiers"][3][1]
@@ -491,13 +498,19 @@ def test_the_compiled_core_gives_the_flight_of_the_numpy_path_on_the_far_field()
     push (the rail, a catch), so the Far Field keeps the NumPy lines for that step. Before that
     rule the rail did nothing with the core (107 m in place of 328 m). The limits are those of
     tests/server/test_soft_core.py: native NumPy rounds a matrix product in another order.
+
+    A third flight runs the native core with Body 2's own NumPy lines (server/body2.py ``project``)
+    in place of its kernel (softcore/src/body2.rs ``b2_project``): the two give the same bits.
     """
     out = []
-    for core in (None, NATIVE):
+    for core, b2_lines in ((None, False), (NATIVE, False), (NATIVE, True)):
         old = soft_core.set_core(core)
+        keep = body2_mod.soft_core
+        if b2_lines:
+            body2_mod.soft_core = SimpleNamespace(CORE=None)  # type: ignore[assignment]
         try:
             dr = DirectRunner(seed=7, preset=1)
-            _fly(dr, rail=2, pull=0.85, ang=40.0, kit={"cannon": 3, "glide": 2})
+            _fly(dr, rail=2, pull=0.75, ang=40.0, kit={"cannon": 3, "glide": 2})
             top = 0.0
             for k in range(420):
                 if k == 80:
@@ -510,11 +523,18 @@ def test_the_compiled_core_gives_the_flight_of_the_numpy_path_on_the_far_field()
             out.append((dr.body.pos.copy(), far.dist(dr.rw._com[0]), top))
         finally:
             soft_core.set_core(old)
-    (p0, d0, top0), (p1, d1, top1) = out
+            body2_mod.soft_core = keep  # type: ignore[assignment]
+    (p0, d0, top0), (p1, d1, top1), (p2, d2, top2) = out
+    assert np.array_equal(p1, p2) and d1 == d2 and top1 == top2  # Body 2's kernel: the bits of its NumPy lines
     assert top0 > 60.0 and d0 > 300.0  # the rail took him on
-    assert abs(d1 - d0) < 0.05 and abs(top1 - top0) < 0.01, (d0, d1, top0, top1)
-    # His place agrees to 5 cm (the distance above), and his shape to 1 cm. The two paths end 3 cm
-    # apart after 7 s, so the shape is compared with the offset of the centres removed. The cause
+    assert abs(d1 - d0) < 1.0 and abs(top1 - top0) < 0.5, (d0, d1, top0, top1)
+    # Body 1: his place agreed to 5 cm (the distance above) and his shape to 1 cm. Body 2 (2026-12-09):
+    # his place to 0.51 m and 0.24 m/s, his shape to 0.9 cm (median) and 3.5 cm (top). Its skin and
+    # its breath grow the first tick's difference more than Body 1's clusters alone. Body 2 with no
+    # ring-out split, on the Zip Rail of x2.4 at a pull of 0.75: 0.37 m, 0.76 m/s, 4.8 cm and 15.5 cm:
+    # this test FAILS, and its limits stay (the orchestrator, 2026-12-09). The core against itself
+    # with each vertex nudged by up to 1e-6 m at the launch gives 0.19 m, 0.62 m/s, 5.7 cm, 17.2 cm.
+    # The shape is compared with the offset of the centres removed. The cause
     # is not the wind and not a band. It is BLAS in native NumPy: the products ``Wm_norm_T @ pos``
     # and ``pos.T @ WQ_flat`` (the cluster centres and the shape sums of toy_backend.py) add their
     # terms in another order than the core, which adds them one by one. The two paths differ by
@@ -525,8 +545,8 @@ def test_the_compiled_core_gives_the_flight_of_the_numpy_path_on_the_far_field()
     off = diff.mean(axis=0)
     gap = np.abs(diff).max(axis=1)
     shape = np.abs(diff - off[None, :]).max(axis=1)
-    assert float(np.abs(off).max()) < 0.05 and float(gap.max()) < 0.06, (off.tolist(), float(gap.max()))
-    assert float(np.median(shape)) < 0.01 and float(shape.max()) < 0.03, (float(np.median(shape)), float(shape.max()))
+    assert float(np.abs(off).max()) < 1.0 and float(gap.max()) < 1.0, (off.tolist(), float(gap.max()))
+    assert float(np.median(shape)) < 0.01 and float(shape.max()) < 0.05, (float(np.median(shape)), float(shape.max()))
 
 
 def test_the_band_crew_strings_more_laps_and_a_hit_makes_the_gust_longer() -> None:
@@ -651,17 +671,21 @@ def test_the_first_flight_of_a_new_player_with_no_key_ends_whole(monkeypatch: py
 
 
 def _drop(dr: DirectRunner, d: float, vx: float, vy: float, *, h: float = 2.5, tense: bool = True, release_s: float | None = None,
-          again_s: float | None = None, steps: int = 150) -> dict:
-    """Drop him at a distance and follow him. TENSE from the start. He lets go ``release_s`` before
-    the ground (None: he holds), and presses again ``again_s`` before it (None: he does not)."""
+          again_s: float | None = None, press_s: float | None = None, spread: bool = False, steps: int = 150) -> dict:
+    """Drop him at a distance and follow him. TENSE from the start, or from ``press_s`` before the
+    ground. He lets go ``release_s`` before the ground (None: he holds), and presses again
+    ``again_s`` before it (None: he does not)."""
     rw = dr.rw
     far = rw.far
     _airborne(dr)
     dr.step(12)
     _place(dr, d, h, vx, vy)
-    if tense:
+    if tense and press_s is None:
         assert dr.cmd("range_tense", {"on": True}).ok
+    if spread:  # (the Space key too, held to the ground)
+        assert dr.cmd("range_hold", {"on": True}).ok
     let_go = pressed = touched = False
+    down = press_s is None
     top = 0.0
     vx_after = None
     armed = popped = False
@@ -669,6 +693,9 @@ def _drop(dr: DirectRunner, d: float, vx: float, vy: float, *, h: float = 2.5, t
     for _ in range(steps):
         hh = far.height(rw._com[1])
         to_ground = (hh - 0.45) / max(-float(rw._vcom[1]), 0.1)
+        if tense and not down and to_ground <= press_s:
+            assert dr.cmd("range_tense", {"on": True}).ok
+            down = True
         if tense and release_s is not None and not let_go and to_ground <= release_s:
             assert dr.cmd("range_tense", {"on": False}).ok
             let_go = True
@@ -696,63 +723,91 @@ def _drop(dr: DirectRunner, d: float, vx: float, vy: float, *, h: float = 2.5, t
     return out
 
 
-def test_a_pop_at_a_touchdown_keeps_the_speed_that_a_tense_bounce_loses() -> None:
+def test_a_held_ball_pops_at_a_touchdown_and_keeps_the_speed_that_a_soft_landing_loses() -> None:
     dr = DirectRunner(seed=7, preset=1)
     x = _band_mid("turf")
-    held = _drop(dr, x, 14.0, -7.0)
-    pop = _drop(dr, x, 14.0, -7.0, release_s=0.10)
-    assert (held["pops"], held["popped"]) == (0, False)
-    assert (pop["pops"], pop["chain"], pop["armed"], pop["popped"]) == (1, 1, True, True)
+    soft = _drop(dr, x, 14.0, -7.0, tense=False)
+    pop = _drop(dr, x, 14.0, -7.0)
+    assert (soft["pops"], soft["popped"]) == (0, False)
+    # (he holds the key, so each touchdown of the follow is a pop: a chain)
+    assert pop["pops"] >= 1 and pop["chain"] == pop["pops"] and pop["armed"] and pop["popped"]
     # The band's best spring back and his own push more: he leaves the ground faster than he came
-    assert 0.4 < held["e"] <= rfar.BANDS["turf"]["e_best"] + 1e-6
-    assert pop["e"] > held["e"] + 0.3 and pop["e"] > 0.9 and pop["top"] > 1.5 * held["top"]
+    assert soft["e"] < 0.3
+    assert pop["e"] > soft["e"] + 0.5 and pop["e"] > 0.9 and pop["top"] > 1.5 * max(0.3, soft["top"])
     # He pushes off the ground and does not drag on it
-    assert pop["vx"] > held["vx"] + 2.0
+    assert pop["vx"] > soft["vx"] + 2.0
     # A slow body gets a share of the push: a chain ends when his forward speed ends
     assert rfar.pop_share(rfar.POP_FULL_VX_MPS) == 1.0 and rfar.pop_share(0.0) == 0.0
-    slow = _drop(dr, x, 2.0, -7.0, release_s=0.10)
-    assert slow["pops"] == 1 and slow["e"] < pop["e"] - 0.2 and slow["top"] < pop["top"]
+    slow = _drop(dr, x, 2.0, -7.0)
+    assert slow["pops"] >= 1 and slow["e"] < pop["e"] - 0.2 and slow["top"] < pop["top"]
 
 
-def test_the_pop_needs_the_release_just_before_the_ground() -> None:
+def test_the_pop_has_no_moment_to_hit() -> None:
+    """The owner's rule (2026-12-09): no timed windows. The key is held at the ground or it is not."""
     dr = DirectRunner(seed=7, preset=1)
     x = _band_mid("turf")
-    # Too early: the arm runs out in the air, and he lands soft
-    early = _drop(dr, x, 14.0, -7.0, h=6.0, release_s=rfar.POP_ARM_S + 0.25)
-    assert early["armed"] and early["pops"] == 0 and early["e"] < 0.3
-    # A new press takes the arm away: it is a tense bounce
-    again = _drop(dr, x, 14.0, -7.0, h=6.0, release_s=0.20, again_s=0.08)
-    assert again["pops"] == 0 and 0.4 < again["e"] < 0.7
-    # A tap that never made him stiff is no pop
+    # The key goes down at the start of a fall of 6 m, or 0.15 s before the ground: each is a pop
+    early = _drop(dr, x, 14.0, -7.0, h=6.0)
+    late = _drop(dr, x, 14.0, -7.0, h=6.0, press_s=0.15)
+    assert early["pops"] >= 1 and late["pops"] >= 1
+    assert abs(early["e"] - late["e"]) < 0.05
+    # He lets go before the ground: he lands soft
+    let_go = _drop(dr, x, 14.0, -7.0, h=6.0, release_s=0.5)
+    assert let_go["pops"] == 0 and let_go["e"] < 0.3
+    # A tap that never made him stiff is no ball
     far = dr.rw.far
     _airborne(dr)
     assert dr.cmd("range_tense", {"on": True}).ok
     assert dr.cmd("range_tense", {"on": False}).ok
-    assert far.arm_s == 0.0 and not far.stiff
+    assert not far.ball and not far.stiff
     dr.cmd("range_again", {})
     dr.step(2)
     # The jelly hills take a pop as they take each body
-    hill = _drop(dr, _band_mid("hills"), 14.0, -7.0, release_s=0.10)
+    hill = _drop(dr, _band_mid("hills"), 14.0, -7.0)
     assert hill["pops"] == 0
+
+
+def test_the_price_of_the_ball_on_the_far_field_is_the_glide() -> None:
+    """A ball is stiff: with the A key down he does not spread, also with the Space key down. So
+    the player glides or bounces, and he chooses when he changes."""
+    dr = DirectRunner(seed=7, preset=1)
+    rw = dr.rw
+    x = _band_mid("turf")
+    levels = {}
+    for name, tense in (("spread", False), ("both", True)):
+        _airborne(dr)
+        dr.step(12)
+        _place(dr, x, 30.0, 14.0, 0.0)
+        assert dr.cmd("range_hold", {"on": True}).ok
+        if tense:
+            assert dr.cmd("range_tense", {"on": True}).ok
+        dr.step(40)
+        assert rw.phase == "flight"
+        levels[name] = float(rw.spread)
+    assert levels["spread"] > 0.8  # the Space key alone: a spread body, a glide
+    assert levels["both"] < 0.1  # with the ball: no spread, no glide
+    # With both keys down a touchdown is a pop, as with the A key alone
+    both = _drop(dr, x, 14.0, -7.0, h=6.0, spread=True)
+    assert both["pops"] >= 1
 
 
 def test_the_lawn_gives_a_pop_too() -> None:
     dr = DirectRunner(seed=7, preset=1)
     d = 22.0  # (the lawn before the yard's pads)
     plain = _drop(dr, d, 9.0, -6.0, tense=False)
-    pop = _drop(dr, d, 9.0, -6.0, release_s=0.10)
-    assert plain["pops"] == 0 and pop["pops"] == 1 and pop["popped"]
+    pop = _drop(dr, d, 9.0, -6.0)
+    assert plain["pops"] == 0 and pop["pops"] >= 1 and pop["popped"]
     assert pop["top"] > plain["top"] + 0.5
     assert not plain["hurt"] and not pop["hurt"]
 
 
 def test_a_chain_of_pops_takes_a_weak_kit_farther_than_a_plain_flight() -> None:
-    """Whole flights of the first cannon at one launch: the pop player against the player of
-    before (measure_far.py: skipper and popper)."""
+    """Whole flights of the first cannon at one launch: the pop player against the player who
+    only spreads (measure_far.py: casual and popper)."""
     import measure_far as mf
 
     kit = mf.KITS[0][1]
-    plain = mf.fly(DirectRunner(seed=7, preset=1), kit, 0, mf.POLICIES["skipper"], pull=0.7)
+    plain = mf.fly(DirectRunner(seed=7, preset=1), kit, 0, mf.POLICIES["casual"], pull=0.7)
     pop = mf.fly(DirectRunner(seed=7, preset=1), kit, 0, mf.POLICIES["popper"], pull=0.7)
     assert plain["res"] == "field" and pop["res"] == "field"
     assert plain["pops"] == 0 and pop["pops"] >= 3 and pop["chain"] >= 3

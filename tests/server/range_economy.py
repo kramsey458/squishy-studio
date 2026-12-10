@@ -171,25 +171,37 @@ STAGE_RUN: dict[str, tuple[float, float, float]] = {
 # stands right. A new player first tries a pull alone and a wrong place.
 BUILD_TRIES: dict[str, int] = {"new": 4, "average": 2, "no_growth": 3}
 GREENHOUSE_RUN = (14.0, 1.5, 1300.0)  # distance m, airtime s, the hit on the glass N (the proof)
-# The pop stages (server/range_flight.py, 2026-12-09) are side stages too: ``play(pops=True)`` plays
-# each one when it opens, until it clears. The Wall Kick is the first: its clear opens the chain.
-# The model does not fly a pop: a try clears on the try of POP_TRIES. The proof
-# (tests/server/range_pops_proof.py) gives a player with the right release a clear at 7 or 8 of 9
-# launches on the Wall Kick, at 10 to 15 of 20 on the Back Door, the High Pad and the Steel Wall,
-# and at 7 of 20 on the Kick Hop. So a player who knows the move needs about two tries, and three
-# on the Kick Hop. A player who learns the move needs more: these counts are an estimate, as
-# BUILD_TRIES. A failed try touches no goal: it pays the least share of the stage's rate. After
-# STUCK failed tries in a row he flies the Field for money, as he does on a stage of the track.
-POP_STAGES: tuple[str, ...] = ("wallkick", "backdoor", "highpad", "steel", "kickhop")
-POP_TRIES: dict[str, dict[str, int]] = {
-    "new": {"wallkick": 3, "backdoor": 4, "highpad": 3, "steel": 3, "kickhop": 5},
-    "average": {"wallkick": 2, "backdoor": 2, "highpad": 2, "steel": 2, "kickhop": 3},
-    "no_growth": {"wallkick": 2, "backdoor": 3, "highpad": 3, "steel": 3, "kickhop": 4},
+# The pose stages (server/range_flight.py, 2026-12-09): the four stages that teach a pose, and the
+# two ball stages of the track's economy. A pose is a buy, and its stage opens with the buy, so
+# ``play(poses=True)`` (the default) plays each one when it opens, until it clears: the poses are
+# a part of each player's way, not a side way.
+# The model does not fly a pose: a try clears on the try of POSE_TRIES. The proof
+# (tests/server/range_pops_proof.py) gives a player who holds the right key a clear at 17 of 24
+# launches on the Updraft, at 5 of 9 on the Wall Kick, at 8 of 20 on the Gong, at 6 of 20 on the
+# Float, at 9 of 20 on the Back Door and at 7 of 20 on the High Pad (the join of 2026-12-09). A player who knows the pose
+# needs the inverse of that share: one try on the Updraft, two on the Wall Kick and the Back Door,
+# three on the others. A new player needs one more on the first stages. These counts are an
+# estimate, as BUILD_TRIES. The hard stages do not ask for aim: the counts are the same there. A failed try touches no goal: it pays
+# the least share of the stage's rate. After STUCK failed tries in a row he goes back to the
+# track, as he does on a stage.
+# The two open stages after the teachers (the Rampart, the Long Hall): the best way of the proof
+# clears 6 of 24 launches on the Rampart and 10 of 24 on the Long Hall (the join of 2026-12-09:
+# 5 and 12 before it, and the tries did not change). So the model gives each
+# player five tries on the Rampart and two on the Long Hall. They open in the middle of the track,
+# and a player is free to play them then. The model's player plays them after the track
+# (OPEN_LATE): they are hard, and they are no step of the track. With them on his way before stage
+# 5, the player with no growth came to the end of the track at run 47. The limit of that rule is 40.
+OPEN_LATE: tuple[str, ...] = ("rampart", "longhall")
+POSE_STAGES: tuple[str, ...] = ("updraft", "wallkick", "gong", "float", "backdoor", "highpad", "rampart", "longhall")
+POSE_TRIES: dict[str, dict[str, int]] = {
+    "new": {"updraft": 2, "wallkick": 3, "gong": 3, "float": 3, "backdoor": 3, "highpad": 3, "rampart": 5, "longhall": 2},
+    "average": {"updraft": 1, "wallkick": 2, "gong": 3, "float": 3, "backdoor": 2, "highpad": 3, "rampart": 5, "longhall": 2},
+    "no_growth": {"updraft": 2, "wallkick": 2, "gong": 3, "float": 3, "backdoor": 3, "highpad": 3, "rampart": 5, "longhall": 2},
 }
-# What a clear of a pop stage measures: distance m, airtime s, the hit on the goal N (the proof)
-POP_RUN: dict[str, tuple[float, float, float]] = {
-    "wallkick": (9.0, 1.6, 900.0), "backdoor": (9.0, 1.6, 900.0), "highpad": (10.0, 1.7, 1000.0),
-    "steel": (12.0, 1.8, 1000.0), "kickhop": (15.0, 2.4, 600.0),
+# What a clear of a pose stage measures: distance m, airtime s, the hit on the goal N (the proof)
+POSE_RUN: dict[str, tuple[float, float, float]] = {
+    "updraft": (21.0, 2.4, 650.0), "wallkick": (9.0, 1.6, 900.0), "gong": (10.0, 0.9, 5400.0), "float": (18.0, 3.2, 500.0),
+    "backdoor": (9.0, 1.6, 900.0), "highpad": (10.0, 1.7, 1000.0), "rampart": (26.0, 2.6, 650.0), "longhall": (48.0, 4.5, 550.0),
 }
 # The model has no hurt flight on the Field (its rows are means of whole flights). The real sim
 # hurt him in 2 of 18 flights of the lower kits at a full pull, and in none of 40 of the top
@@ -317,10 +329,10 @@ def _next_stage(prog: rp.RangeProgress, track: list[dict[str, Any]]) -> dict[str
 
 
 def play(persona: str = "average", *, end_game: bool = True, runs_max: int = RUNS_MAX, side: bool = False, gauge: bool = True,
-         pops: bool = False) -> Journey:
+         poses: bool = True) -> Journey:
     """One player from a new save to the end of the track, then (``end_game``) to the last buy.
-    ``side``: he also clears the Greenhouse when it opens (BUILD_TRIES). ``pops``: he also clears
-    each pop stage when it opens (POP_TRIES). ``gauge``: he reads the hurt zone on the launcher's
+    ``side``: he also clears the Greenhouse when it opens (BUILD_TRIES). ``poses``: he also clears
+    each pose stage when it opens (POSE_TRIES). ``gauge``: he reads the hurt zone on the launcher's
     gauge (False: the player before the gauge had it)."""
     who = PERSONAS[persona]
     wal = RangeWallet()
@@ -346,9 +358,11 @@ def play(persona: str = "average", *, end_game: bool = True, runs_max: int = RUN
         gh = rf.LONG_COURSES["greenhouse"]
         if side and prog.course_open("greenhouse") and prog.cleared.get("greenhouse", 0) <= 0:
             row = gh
-        elif pops and (fails < STUCK or goal is None):
+        elif poses and (fails < STUCK or goal is None):
             # (after STUCK failed tries in a row he goes back to the track, as he does on a stage)
-            for key in POP_STAGES:
+            for key in POSE_STAGES:
+                if key in OPEN_LATE and (goal is not None or fails >= STUCK):
+                    continue  # (after the track. After STUCK failed tries he flies the Field until his next buy)
                 if prog.course_open(key) and prog.cleared.get(key, 0) <= 0:
                     row = rf.LONG_COURSES[key]
                     break
@@ -368,9 +382,9 @@ def play(persona: str = "average", *, end_game: bool = True, runs_max: int = RUN
             rec.update({"launcher": "sling", "result": "clear" if won else "weak", "share": 1.0 if won else 0.0,
                         "measures": {"distance_m": d, "air_time_s": air, "peak_force_n": force if won else 0.0}})
             tries_on[row["key"]] = tries + 1
-        elif row["key"] in POP_STAGES:
-            won = tries + 1 >= POP_TRIES[persona][row["key"]]
-            d, air, force = POP_RUN[row["key"]]
+        elif row["key"] in POSE_STAGES:
+            won = tries + 1 >= POSE_TRIES[persona][row["key"]]
+            d, air, force = POSE_RUN[row["key"]]
             rec.update({"launcher": "sling", "result": "clear" if won else "weak", "share": 1.0 if won else 0.0,
                         "measures": {"distance_m": d, "air_time_s": air, "peak_force_n": force if won else 0.0}})
             tries_on[row["key"]] = tries + 1

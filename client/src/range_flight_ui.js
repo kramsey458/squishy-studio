@@ -96,9 +96,14 @@ export class FlightTopBar {
       return c;
     };
     this.moveSpread = chip("Space", "Spread");
-    this.moveTense = chip("S", "Tense");
-    this.moveCurl = chip("A", "Curl"); // a stage's acts (server/range_acts.py): not on the Far Field
+    // A is the ball on a stage and on the Far Field (there it is the server's TENSE): he pops off each
+    // surface while it is down. S is the brace, on a stage only (server/range_acts.py).
+    this.moveTense = chip("A", "Ball");
+    this.moveCurl = chip("A", "Ball");
     this.moveBrace = chip("S", "Brace");
+    // The air key, on a stage and on the Far Field (server/body2_air.py): hold to puff him up,
+    // release to blow the air out (input.js sends it)
+    this.movePuff = chip("D", "Balloon");
     this.far = null; // the Far Field's layout (range_far.js makeFarLayout), or null
 
     // 3. Compact Free Loadout strip (shown ONLY at the launcher on free courses, hidden in flight)
@@ -208,9 +213,13 @@ export class FlightTopBar {
     const farMoves = Boolean(isField && this.far);
     this.moves.hidden = !(phase === "flight" || phase === "room");
     this.moves.classList.toggle("ready", farMoves && phase !== "flight");
-    this.moveCurl.hidden = farMoves;
-    this.moveBrace.hidden = farMoves;
-    this.moveTense.hidden = !farMoves;
+    // A chip shows only for a pose that he owns (the Moves shelf of the shop; the kit's tiers)
+    const has = (k) => !kit?.tiers || kit.tiers[k] === undefined || Number(kit.tiers[k]) >= 1;
+    this.moveSpread.hidden = !has("pose_spread");
+    this.moveCurl.hidden = farMoves || !has("pose_ball");
+    this.moveBrace.hidden = farMoves || !has("pose_brace");
+    this.moveTense.hidden = !farMoves || !has("pose_ball");
+    this.movePuff.hidden = !has("pose_air");
     if (!this.loadout.hidden && kit) {
       const tiers = kit.tiers || {};
       const powNow = launcher === "sling" ? Number(kit.sling_level ?? tiers.sling ?? 0) : Number(tiers.cannon ?? 0);
@@ -231,6 +240,11 @@ export class FlightTopBar {
   setMoves(spread, tense) {
     this.moveSpread.classList.toggle("on", Boolean(spread));
     this.moveTense.classList.toggle("on", Boolean(tense));
+  }
+
+  /** The air key is down now: its chip lights. */
+  setAir(on) {
+    this.movePuff.classList.toggle("on", Boolean(on));
   }
 
   /** The poses that the player holds now on a stage: one chip lights (the spread wins, then the brace). */

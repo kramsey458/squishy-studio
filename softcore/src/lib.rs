@@ -1756,7 +1756,7 @@ pub unsafe extern "C" fn tear(
 }
 
 #[inline(always)]
-fn sqrt64(x: f64) -> f64 {
+pub(crate) fn sqrt64(x: f64) -> f64 {
     #[cfg(target_arch = "wasm32")]
     {
         use core::arch::wasm32::*;

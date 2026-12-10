@@ -1042,7 +1042,7 @@ class ToyBackend(PhysicsBackend):
         reflexes: bool = True,
         room_min: tuple[float, float, float] | list[float] | None = None,
         room_max: tuple[float, float, float] | list[float] | None = None,
-        body2: bool = False,
+        body2: bool = True,
     ) -> None:
         # The room is fixed for the session (default: the protocol default room).
         if room_min is None and room_max is None:
@@ -1104,16 +1104,16 @@ class ToyBackend(PhysicsBackend):
         self._pose_on = True
         self._default_reflexes = bool(reflexes)
         self._reflexes_on = bool(reflexes)
-        # Body 2 (server/body2.py): the room's new body. The Range keeps Body 1 (its numbers are
-        # fitted to it). The page turns it on (server/web_entry.py); the tests keep Body 1.
+        # Body 2 (server/body2.py): the body of the room and of the Range. Body 1 is the fallback
+        # behind the switch (set_body2 off, or body2=False): one body in both places.
         self._default_body2 = bool(body2)
         self._body2_on = bool(body2)
         self._air = 1.0
         self._b2_asset: body2_mod.Body2Asset | None = None
         # The air key of the player's Boop (server/body2_air.py: hold to puff up, release to blow out)
         self._air_play = body2_air.AirPlay()
-        # Body 2 in the Range: for measures only. The Range's numbers are fitted to Body 1.
-        self._b2_range = False  # Body 2 in the Range: measure only (docs/worklog/opus-body-2.md)
+        # Body 2 in the Range too (its numbers are fitted to Body 2: docs/worklog/opus-body-2.md)
+        self._b2_range = True
         self._sticky_surfaces: list[int] = []
 
         # Simulation state
@@ -1257,7 +1257,7 @@ class ToyBackend(PhysicsBackend):
         return self._asset
 
     def _b2_state(self, body: _SoftBody, asset: _BoopAsset) -> body2_mod.Body2State | None:
-        """Body 2's state of ``body`` when Body 2 is on (the room only), else None."""
+        """Body 2's state of ``body`` when Body 2 is on (the room and the Range), else None."""
         if not self._body2_on or (self._range.on and not self._b2_range):
             if body.b2 is not None:
                 body.b2 = None
@@ -1284,13 +1284,24 @@ class ToyBackend(PhysicsBackend):
         return self._b2_asset
 
     def _b2_skin_alive(self, body: _SoftBody) -> tuple[np.ndarray | None, bool]:
-        """The live skin edges (None: all) and whether the skin is closed (no torn part)."""
+        """The live skin edges (None: all) and whether the skin is closed (no torn part).
+
+        A limb that tears (server/range_hurt.py, before its snap) has no skin here either: the skin
+        across the seam rips first, then the flesh necks and snaps by its material's own stretch.
+        With the skin of the limb on, the skin edges held the limb at a stretch of 1.7 to 2.0, under
+        Gummy's and Rubber's own snap stretch (2.45, 2.95), and the tear's order of the materials
+        was lost (tests/server/test_range_hurt.py)."""
         hurt = body.hurt
-        if hurt is None or not getattr(hurt, "detached_parts", None):
+        tearing = getattr(hurt, "tearing", None) if hurt is not None else None
+        if hurt is None or not (getattr(hurt, "detached_parts", None) or tearing):
             return None, True
         a2 = self._b2_asset
         assert a2 is not None
         tri_alive = np.asarray(hurt.tri_alive_mask, dtype=bool)
+        if tearing:
+            tri_alive = tri_alive.copy()
+            for tp in tearing:
+                tri_alive &= ~hurt.cache.part_tri_mask[tp]
         alive = np.zeros(len(a2.edges), dtype=np.uint8)
         alive[a2.edge_of_tri[tri_alive].reshape(-1)] = 1
         return alive, False
@@ -2908,7 +2919,7 @@ class ToyBackend(PhysicsBackend):
             return CommandOutcome(ok=True, scene_changed=True)
 
         if cmd == "air_puff":  # the air key (server/body2_air.py): True while it is down
-            body2_air.press(self._air_play, bool(args.get("on", False)))
+            body2_air.press(self._air_play, bool(args.get("on", False)) and self._range.pose_ok("air"))
             return CommandOutcome(ok=True)
 
         if cmd == "set_reflexes":
@@ -3115,6 +3126,8 @@ class ToyBackend(PhysicsBackend):
             if len(pos_arg) != 3 or len(vel_arg) != 3 or len(orient_arg) != 4:
                 return CommandOutcome(ok=False, error="range")
             b = self._bodies[bid]
+            if bid == 0:
+                self._range.act_placed()
             R = _quat_to_mat3(orient_arg)
             p_world = np.asarray(pos_arg, dtype=np.float32)
             v_world = np.asarray(vel_arg, dtype=np.float32)
@@ -4152,8 +4165,9 @@ class ToyBackend(PhysicsBackend):
             for body in self._bodies:
                 if seated_idle and body.body_id == 0:
                     continue
-                # A fast body near a surface takes smaller substeps (server/range_world.py)
-                n_split = self._range.substep_split(body, dt)
+                # A fast body near a surface takes smaller substeps (server/range_world.py). Body 2
+                # takes no ring-out split after the push (only the split near a surface).
+                n_split = self._range.substep_split(body, dt, ringout=self._b2_state(body, asset) is None)
                 for k_split in range(n_split):
                     cp = self._step_soft_body(
                         body,
@@ -4166,6 +4180,13 @@ class ToyBackend(PhysicsBackend):
                         force_scale,
                         impact_acc,
                         compute_strain=is_last_sub and k_split == n_split - 1,
+                        # Body 2's skin and breath: once for each whole substep, at the end of
+                        # its split (server/body2.py project: the room's rate and numbers)
+                        b2_dt=dt if k_split == n_split - 1 else 0.0,
+                        # The skin's hold mask is read by the pass of the last split: the contacts
+                        # of the split before it (or of the last split, when the next substep has
+                        # one split) set it (server/body2.py contacts_end)
+                        b2_free=k_split >= n_split - 2,
                     )
                     contact_pairs += cp
 
@@ -5007,7 +5028,13 @@ class ToyBackend(PhysicsBackend):
         impact_acc: dict[tuple[int, int], list[Any]],
         *,
         compute_strain: bool = False,
+        b2_dt: float | None = None,
+        b2_free: bool = True,
     ) -> int:
+        """One substep of ``dt`` of a soft body. ``b2_dt``: the time of Body 2's skin and breath in
+        this call (None: ``dt``; 0: not in this call; the split of a fast substep runs them once, at
+        its end, over the whole substep). ``b2_free``: this call's contacts set Body 2's hold mask
+        (False: a split whose mask no pass reads; its contacts only look for a wave)."""
         params = _PRESET_PARAMS[body.preset]
         pos = body.pos
         vel = body.vel
@@ -5042,7 +5069,7 @@ class ToyBackend(PhysicsBackend):
             v_pre_ext = vel.copy() if (near_rest_watch and not ext_force_active) else None
             self._range.apply_air(body, vel, dt)  # the air of the Range (server/range_world.py)
         if b2 is not None and b2.air > 1.0:  # a puffed Boop is light and slow (server/body2_air.py)
-            body2_air.lift(b2, vel, grav, asset.vert_mass, float(body.mass), dt)
+            body2_air.lift(b2, vel, grav, asset.vert_mass, float(body.mass), dt, drag=not self._range.on)
 
         if self._fan_boost > 0.0:
             self._fan_boost = max(0.0, self._fan_boost - 2.8 * dt)
@@ -5916,7 +5943,8 @@ class ToyBackend(PhysicsBackend):
                     self._tmp3_buf = tmp_p
                 np.multiply(vel, dt32, out=tmp_p)
                 pos += tmp_p
-        if b2 is not None:  # Body 2: the breath, the skin and the waves (server/body2.py)
+        b2_step = dt if b2_dt is None else b2_dt
+        if b2 is not None and b2_step > 0.0:  # Body 2: the breath, the skin and the waves (server/body2.py)
             assert self._b2_asset is not None
             edge_alive, closed = self._b2_skin_alive(body)
             dent_k = float(params.get("b2_dent", 0.0))  # Dough only: Gummy and the rest keep volume
@@ -5925,7 +5953,7 @@ class ToyBackend(PhysicsBackend):
                 if dent_k > 0.0 else 1.0
             )
             held = body2_mod.nail_held(self._b2_asset, [pin for pin, _a in surviving_nails])
-            body2_mod.project(self._b2_asset, b2, pos, vel, dt, centers[n_p], edge_alive, closed, held)
+            body2_mod.project(self._b2_asset, b2, pos, vel, b2_step, centers[n_p], edge_alive, closed, held)
         self._range.contacts_begin(body, vel)  # the contact impulse on each part (server/range_world.py)
 
         # Post-step XPBD nail constraint projection: derives velocity directly from actual
@@ -5945,7 +5973,11 @@ class ToyBackend(PhysicsBackend):
                 for pin, _anchor_pt in surviving_nails:
                     ids = pin.tet_verts
                     vel[ids] = (pos[ids] - pos_before_pin[ids]) * np.float32(inv_dt)
-        if b2 is not None:  # after the nails: a nail's hold is not a contact
+        # Body 2's look at the contacts: the hold mask for the next pass, and a hard contact's wave.
+        # In a split with no mask to set and a wave that cools, there is nothing to look for (the
+        # same bits; in the Range's launch most splits are such)
+        b2_look = b2 is not None and (b2_free or b2.wave_cool <= 0.0)
+        if b2_look:  # after the nails: a nail's hold is not a contact
             assert self._b2_asset is not None
             body2_mod.contacts_begin(b2, vel, self._b2_asset)
 
@@ -6126,9 +6158,9 @@ class ToyBackend(PhysicsBackend):
                 if self._throw.fast_caps:
                     PropThrow.clamp_body_speed(vel, v_lim)
 
-        if b2 is not None:  # a hard contact starts a pressure wave (server/body2.py)
+        if b2_look:  # a hard contact starts a pressure wave (server/body2.py)
             assert self._b2_asset is not None
-            body2_mod.contacts_end(b2, vel, pos, self._b2_asset)
+            body2_mod.contacts_end(b2, vel, pos, self._b2_asset, free=b2_free)
 
         if hurt is not None:
             hurt.apply_post_contacts(body, dt, self._room_min)

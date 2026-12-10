@@ -10,6 +10,9 @@
  *   load against the part's limit as a bar with a mark at the limit; the part's cover.
  * - The strip: the course from the side, his path, the goal, and a numbered mark at each hurt. A miss
  *   shows the gap to the goal, or where he went past it.
+ * - A miss's row: the goal's picture, what happened in one plain line, and one bar on one scale:
+ *   his hit against the goal's need, or how far he came against where the goal stands. A failed
+ *   try with no hurt always says what happened (the owner's rule: no "what is happening?").
  *
  * It draws on the card only: no text and no number over the play space. It plays no sound and moves
  * no camera. The CSS is in this file (the Shop and the gauge keep theirs in their own files too).
@@ -19,7 +22,7 @@ import { BAND_WORDS, KEY_BANDS, KEY_WORDS, isHurtBand, missLabel } from "./hurt_
 import { UI } from "./range_look/ui_css.js";
 import { MATERIALS } from "./range_look/palette.js";
 import { itemArt } from "./range_look/ui_icons.js";
-import { cardMeters } from "./range_meters.js";
+import { cardMeters, goalIcon } from "./range_meters.js";
 
 const INK = UI.ink;
 const hex = (n) => `#${Number(n).toString(16).padStart(6, "0")}`;
@@ -82,6 +85,16 @@ const CSS = `
 .hr-cover{display:flex;align-items:center;gap:5px;font:700 11.5px/1.2 var(--rg-font);color:var(--rg-dim)}
 .hr-cover svg{width:20px;height:20px;flex:0 0 auto}
 .hr-strip{margin:10px 0 0;border-radius:11px;background:var(--rg-paper2);padding:4px 0;display:flex;justify-content:center}
+.hr-miss{display:flex;gap:9px;align-items:flex-start;padding:8px 10px 8px 8px;border-radius:11px;background:var(--rg-paper2)}
+.hr-miss-ic{flex:0 0 auto;width:30px;height:30px;margin-top:1px}
+.hr-miss-ic svg{width:30px;height:30px;display:block}
+.hr-miss-main{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:6px}
+.hr-miss-main b{font:800 14px/1.25 var(--rg-font);color:var(--rg-ink)}
+.hr-mbar{position:relative;height:12px;border-radius:6px;background:rgba(43,33,28,0.12)}
+.hr-mbar i{position:absolute;left:0;top:0;bottom:0;border-radius:6px;background:#8a7a68}
+.hr-mbar em{position:absolute;top:-4px;bottom:-4px;width:4px;margin-left:-2px;border-radius:2px;background:${UI.go};box-shadow:0 0 0 1px rgba(255,255,255,0.85)}
+.hr-mtext{display:flex;justify-content:space-between;gap:8px;font:700 11.5px/1.1 var(--rg-font);color:var(--rg-dim);font-variant-numeric:tabular-nums}
+.hr-mtext span:first-child{color:var(--rg-ink)}
 .hr-strip svg{display:block;max-width:100%;height:auto}
 `;
 
@@ -484,9 +497,10 @@ export function createHurtReadout() {
   const fig = el("div", "hr-fig");
   const rows = el("div", "hr-rows");
   top.append(fig, rows);
+  const missRow = el("div", "hr-miss");
   const strip = el("div", "hr-strip");
   const meterBox = el("div", "hr-meters");
-  root.append(top, strip, meterBox);
+  root.append(top, missRow, strip, meterBox);
   let key = "";
   let last = null;
 
@@ -560,12 +574,37 @@ export function createHurtReadout() {
       rows.appendChild(row);
     });
     rows.hidden = !model.rows.length;
+    // A miss: what happened, as a fact, and its bar on one scale
+    missRow.textContent = "";
+    missRow.hidden = !model.miss;
+    if (model.miss) {
+      const mi = model.miss;
+      const ic = el("span", "hr-miss-ic");
+      ic.innerHTML = goalIcon(mi.goal);
+      const main = el("div", "hr-miss-main");
+      main.append(el("b", "", mi.line));
+      if (mi.bar) {
+        const bar = el("div", "hr-mbar");
+        bar.dataset.unit = mi.bar.unit;
+        const fill = el("i");
+        fill.style.width = `${(100 * Math.max(0, Math.min(1, mi.bar.fill))).toFixed(1)}%`;
+        const mark = el("em");
+        mark.style.left = `${(100 * Math.max(0, Math.min(1, mi.bar.mark))).toFixed(1)}%`;
+        bar.append(fill, mark);
+        const txt = el("div", "hr-mtext");
+        txt.append(el("span", "", mi.bar.value), el("span", "", mi.bar.need));
+        main.append(bar, txt);
+      }
+      missRow.append(ic, main);
+      missRow.dataset.kind = mi.kind;
+    }
     // The strip
     strip.innerHTML = model.strip ? stripSvg(model.strip, model.wide ? 364 : 304) : "";
     strip.hidden = !model.strip;
     // The run's top speed and the hit that decided it, on the band's scale and marks (range_meters.js)
     meterBox.textContent = "";
-    const mb = model.meters ? cardMeters(document, model.meters, model.launcherTop || 0, model.wide ? 244 : 184) : null;
+    // A run that ended whole has no red bar (range_meters.js): only a hurt run's hit is red
+    const mb = model.meters ? cardMeters(document, model.meters, model.launcherTop || 0, model.wide ? 244 : 184, model.mode !== "hurt") : null;
     if (mb) meterBox.appendChild(mb);
     meterBox.hidden = !mb;
   }
@@ -579,7 +618,9 @@ export function createHurtReadout() {
       figure: last.figure ? Object.fromEntries(Object.entries(last.figure.parts).map(([p, v]) => [p, v.band])) : null,
       rows: [...rows.querySelectorAll(".hr-row")].map((d) => ({ parts: d.dataset.parts, band: d.dataset.band, text: d.textContent })),
       strip: Boolean(last.strip),
-      miss: last.strip?.miss?.kind || "",
+      miss: last.strip?.miss?.kind || last.miss?.kind || "",
+      missLine: last.miss ? last.miss.line : "",
+      missBar: last.miss?.bar ? { ...last.miss.bar } : null,
     };
   }
 

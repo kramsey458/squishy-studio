@@ -47,7 +47,7 @@ import { createShop, shopModel } from "./range_shop.js";
 import { readoutModel } from "./hurt_readout.js";
 import { createHurtReadout } from "./hurt_readout_view.js";
 import { createMeters } from "./range_meters.js";
-import { createGoals, crewArt, GOALS_UI, goalsModel, medalArt, newCrew, newMedals } from "./range_goals.js";
+import { cardMedalsModel, createGoals, crewArt, GOALS_UI, goalsModel, medalArt, newCrew, newMedals } from "./range_goals.js";
 import { RANGE_CSS, dressRangeUi } from "./range_look/ui.js";
 import { ToyBox } from "./toybox.js";
 import { ToyboxView } from "./toybox_view.js";
@@ -74,6 +74,7 @@ import {
   LENS,
   cameraDistance,
   cardModel,
+  cardSide,
   cardKeys,
   dollars,
   payWord,
@@ -90,6 +91,7 @@ import {
   isLongRow,
   longFlightHome,
   longFrames,
+  shortFrames,
 } from "./range_logic.js";
 
 const FOV = 22; // a long lens: the rig reads as a side view, with little perspective on its depth
@@ -251,6 +253,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     ghost: null,
     hold: false,
     keyHold: false,
+    heldLaunch: false, // the Space key was down at the launch: the server holds the spread from the start
     far: null, // the Far Field's layout (HELLO.range.far, range_far.js makeFarLayout)
     farAt: null, // the Far Field's state of the drawn snapshot (EXT_RANGE_FAR), or null
     farBody: null, // {ox, oy, s, dx, dy, g, lift}: the solver's frame in the world, his drawn stretch and size, or null
@@ -261,6 +264,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     railLine: null, // {x, y, deg}: the rail as he rides it (the launch's own line)
     tense: false, // TENSE, the Far Field's third body move (the S key)
     keyTense: false,
+    airKey: false, // the air key (D) is down in flight: input.js sends it (server/body2_air.py)
     acts: { curl: false, brace: false }, // Boop's acts on a stage (the A and S keys, held: server/range_acts.py)
     com: [0, 0, 0],
     vel: [0, 0, 0],
@@ -521,6 +525,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.topFrac = s.on ? Math.min(0.4, bandH / Math.max(1, h)) : 0;
     drawer.style.top = `${bandH + 8}px`;
     card.style.top = `${bandH + 12}px`;
+    // The card never runs off the page: a long card scrolls inside, and its actions stay at its foot
+    // (ui_css.js .rg-card .rg-actions), so Again and Next are always on screen
+    card.style.maxHeight = `calc(100vh - ${bandH + 12 + 12}px)`;
   }
 
   // ---- Stage data --------------------------------------------------------------
@@ -551,6 +558,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (isLongRow(row)) {
         const ref = s.hello?.levels?.[0];
         longFrames(s.frames, ref ? stageFrames(ref, s.rigX, rigY(), vm, aspect(), s.topFrac || 0) : null);
+      } else {
+        // A short stage: the course fills the page in the flight, Boop as large as it allows (range_logic shortFrames)
+        shortFrames(s.frames);
       }
     }
     return s.frames;
@@ -771,8 +781,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       // The flight keeps the width that the player chose (the release does not change the scale)
       const home0 = homeNow(f);
       if (Math.abs(cam.w - home0.w) > 1e-6 || Math.abs(cam.h - home0.h) > 1e-6) cam.cut(home0);
-      // A long course: the floor low on the page and a lead of a share of the width (range_logic LONG)
-      const home = f.long ? longFlightHome(home0, f.box) : home0;
+      // The floor low on the page in the flight (each stage: range_logic longFlightHome, shortFrames),
+      // and on a long course a lead of a share of the width (range_logic LONG)
+      const home = f.long || f.short ? longFlightHome(home0, f.box) : home0;
       camTarget.leadCfg = f.long ? LONG : null;
       // The side scroll (docs/RANGE.md section 8): Boop at about a third of the width with a lead,
       // the height followed only when he would leave the frame; never a shake, roll or zoom
@@ -1067,6 +1078,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (tev.burn) sound.toy("burn");
     if (s.phase === "flight" && prevPhase !== "flight") {
       s.apex = null;
+      // The launch took the held Space key: the spread is on from the start (the server's `hold`)
+      if (s.heldLaunch && s.keyHold) s.hold = true;
+      s.heldLaunch = false;
       replay.beginRun();
       look.reset();
       view.setGhost(null);
@@ -1294,14 +1308,17 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     renderCard();
   }
 
-  /** The card goes on the side away from Boop and from the goal he hit last (it never covers them). */
+  /**
+   * The card goes on the side away from Boop and from the place of his last hit (it never covers
+   * them), then away from the stage's goal (range_logic.js cardSide).
+   */
   function placeCard() {
     const W = window.innerWidth;
     const cw = cardWidth(W);
     const pts = [screenOf(s.com[0], s.com[1])];
     if (s.lastHitAt) pts.push(screenOf(s.lastHitAt[0], s.lastHitAt[1]));
-    const cost = (x0) => pts.reduce((n, p) => n + (p.x > x0 - 60 && p.x < x0 + cw + 60 ? 1 : 0), 0);
-    const left = cost(16) < cost(W - 16 - cw);
+    const goalPts = (view.goalPoints?.() || []).map((q) => screenOf(q[0], q[1]));
+    const left = cardSide(W, cw, pts, goalPts) === "left";
     card.style.left = left ? "16px" : "auto";
     card.style.right = left ? "auto" : "16px";
     card.dataset.side = left ? "left" : "right";
@@ -1371,9 +1388,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (s.lastRun?.result === "field") courseLine = `Flew ${fmtDistance(dist)}! Best: ${fmtDistance(best)}.`;
       else if (s.course === "field" && hurt) courseLine = `${m.line} (${fmtDistance(dist)} · Best ${fmtDistance(best)})`;
       else if (levelRow()?.goal_card) {
-        // A training stage or a pop stage: the card says that he learned the move, or says the move again
+        // A training stage or a pose stage: the card says that he learned it. A miss is the plain
+        // fact of the run (range_logic.js causeLine): the card gives no advice
         if (m.tone === "clear") courseLine = `Cleared! That is the ${levelRow().name}.`;
-        else if (!hurt) courseLine = `Not yet. ${levelRow().goal_text || ""}`.trim();
       } else if (m.tone === "clear") courseLine = `Cleared! Boop broke the ${levelRow()?.name || "wall"} and stayed whole.`;
     }
     cardPay.hidden = false;
@@ -1390,7 +1407,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
             )
           : null;
     const news = opened && opened.key !== longOffer(m)?.key ? ` New in Stages: the ${opened.name}.` : "";
-    cardLine.textContent = (courseLine ?? m.line) + news;
+    // The first clear of a stage that teaches a pose puts the next pose in the Shop
+    const firstClear = m.tone === "clear" && s.course && Number((s.wallet?.courses || []).find((x) => x.key === s.course)?.cleared) === 1;
+    const pose = firstClear ? (s.wallet?.kit || []).find((k) => k.kind === "pose" && k.after === s.course && Number(k.level) < 1) : null;
+    const poseNews = pose ? ` New in the Shop: the ${pose.name}.` : "";
+    cardLine.textContent = (courseLine ?? m.line) + news + poseNews;
     payAmt.textContent = `+${dollars(m.payCents)}`;
     payWallet.textContent = `wallet ${dollars(s.money)}`;
     renderCardGoals();
@@ -1398,7 +1419,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     againBtn.textContent = "";
     againBtn.append("Again", el("kbd", "", keys.again));
     againBtn.className = `rg-btn${m.primary === "again" ? " primary" : ""}`;
-    const long = longOffer(m);
+    const long = longOffer(m) || (m.next ? null : poseOffer());
     card.dataset.long = long ? "1" : "";
     nextBtn.hidden = !m.next && !long;
     nextBtn.textContent = "";
@@ -1419,7 +1440,30 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (key === s.cardGoalsKey) return;
     s.cardGoalsKey = key;
     cardMedals.textContent = "";
-    for (const x of crewUp) {
+    const fold = cardMedalsModel(got, crewUp);
+    if (fold.fold) {
+      // Many new medals at once (the Viaduct's dive gave seven): one compact row of their pictures
+      // and their sum, so that the card keeps Again and Next on screen
+      const row = el("div", "rg-card-medal fold");
+      row.dataset.track = "fold";
+      row.dataset.count = String(fold.count);
+      const arts = el("span", "arts");
+      for (const x of crewUp) {
+        const a = el("span", "art");
+        a.innerHTML = crewArt(x.level);
+        a.title = x.text;
+        arts.appendChild(a);
+      }
+      for (const x of got) {
+        const a = el("span", "art");
+        a.innerHTML = medalArt(["bronze", "silver", "gold", "platinum"][x.tier - 1] || "bronze", x.track);
+        a.title = x.text;
+        arts.appendChild(a);
+      }
+      row.append(arts, el("b", "", `${fold.count} new medals`), el("span", "pay", fold.cents > 0 ? `+${dollars(fold.cents)}` : ""));
+      cardMedals.appendChild(row);
+    }
+    for (const x of fold.fold ? [] : crewUp) {
       const row = el("div", "rg-card-medal crew");
       row.dataset.track = "crew";
       row.dataset.tier = String(x.level);
@@ -1428,7 +1472,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       row.append(art, el("b", "", x.text));
       cardMedals.appendChild(row);
     }
-    for (const x of got) {
+    for (const x of fold.fold ? [] : got) {
       const row = el("div", "rg-card-medal");
       row.dataset.track = x.track;
       row.dataset.tier = String(x.tier);
@@ -1495,8 +1539,17 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const open = c && s.coursesOpen.includes(c.key);
     return open && !s.course && !m.next && m.tone === "clear" && s.level + 1 >= levelCount() ? c : null;
   }
+  /** A stage of a pose that is open and not cleared (the stage after a pose buy teaches the pose):
+   * the card offers it when it has no next stage of the track to offer. */
+  function poseOffer() {
+    const row = (Array.isArray(s.wallet?.courses) ? s.wallet.courses : []).find(
+      (c) => c.needs && c.open && !(Number(c.cleared) > 0) && c.key !== s.course,
+    );
+    return row ? (Array.isArray(s.hello?.courses) ? s.hello.courses : []).find((c) => c.key === row.key) || null : null;
+  }
   function next() {
-    const long = longOffer(cardNow());
+    const m = cardNow();
+    const long = longOffer(m) || (m.next ? null : poseOffer());
     showCard(false);
     send(long ? { cmd: "range_level", course: long.key } : { cmd: "range_again", next: true });
   }
@@ -1654,7 +1707,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     send({ cmd: "range_hold", on });
   }
 
-  /** TENSE (the S key, held): he goes stiff and springy. The server lets go at the run's end. */
+  /** The ball on the Far Field (the A key, held; the server's TENSE): he pops off each ground. The server lets go at the run's end. */
   function setTense(on) {
     if (on === s.tense) return;
     s.tense = on;
@@ -1662,8 +1715,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   }
 
   /**
-   * An act of his body on a stage (server/range_acts.py): the A key curls him, the S key braces
-   * him. The key holds the act. Its release lets him go: pressed on a surface, he pops off it.
+   * An act of his body on a stage (server/range_acts.py): the A key makes him a ball that pops off
+   * each surface, the S key braces him (he smashes and does not come back). The key holds the act.
    */
   function setAct(name, on) {
     if (s.acts[name] === on) return;
@@ -1848,12 +1901,31 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         speed: s.phase === "flight" ? Math.hypot(s.vel[0], s.vel[1]) : a ? Number(a.pull) * powerNow() : 0,
         launcherTop: powerNow(),
         marks: tally && s.lastRun.meters?.marks ? s.lastRun.meters.marks : s.meters.marks,
+        // The marks of the pose that he holds now; after the run, of the pose of the hit that decided it
+        pose: tally ? s.lastRun.meters?.hit?.pose || "" : heldPose(),
         hit: s.meters.hit,
         runHit: tally ? s.lastRun.meters?.hit || null : s.runHardest || null,
         top: tally ? Number(s.lastRun.meters?.top_speed_mps) || 0 : 0,
+        whole: Boolean(tally) && s.lastRun.result !== "ko" && s.lastRun.result !== "pop",
       },
       nowMs,
     );
+  }
+
+  /**
+   * The pose that the player holds now, by the meters' names (server/range_meters.py POSES): its
+   * key is down in the pull (it goes with the launch) or in flight. One pose at a time, as the
+   * server's (server/range_world.py _meter_pose): the spread, then the brace, then the ball; the
+   * balloon (D) in flight. "" for none. The meters show the marks of that pose.
+   */
+  function heldPose() {
+    const live = s.phase === "flight" || (s.phase === "room" && Boolean(s.aim));
+    if (!live) return "";
+    if (s.hold || s.keyHold) return "spread";
+    if (!farOn() && s.acts.brace) return "brace";
+    if (!farOn() && s.acts.curl) return "ball";
+    if (s.phase === "flight" && s.airKey) return "air";
+    return "";
   }
 
   /** The launcher's top speed now (m/s): SCENE.range.kit.power_mps. */
@@ -2035,6 +2107,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     view.setRestAngle(angleDeg);
     sound.launch(s.launcher, pull);
     s.fired = { pull, angleDeg, launcher: s.launcher, speed: pull * powerNow() };
+    s.heldLaunch = Boolean(hold);
     return send({ cmd: "range_launch", dir: [Math.cos(a), Math.sin(a)], pull, launcher: s.launcher, ...(hold ? { hold: true } : {}) });
   }
 
@@ -2185,7 +2258,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const a = s.aim;
       const willFire = ev.type === "pointerup" && a.ok && s.phase === "room";
       cancelAim(!willFire);
-      if (willFire) fire(a.pull, a.angleDeg);
+      // The Space key held in the pull goes with the launch, as each other pose key does
+      if (willFire) fire(a.pull, a.angleDeg, s.keyHold);
       hoverCursor(ev);
       return;
     }
@@ -2287,8 +2361,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const actKey = Boolean(actName) && plain && !farOn() && (s.phase === "flight" || Boolean(s.aim));
       const pan = Boolean(PAN_KEYS[code]) && !actKey && (s.phase === "room" || s.phase === "tally") && plain;
       const fireKey = code === "KeyF" && s.phase === "flight" && plain;
-      const tenseKey = code === "KeyS" && s.phase === "flight" && farOn() && plain;
+      const tenseKey = code === "KeyA" && s.phase === "flight" && farOn() && plain; // the ball, as on a stage
       const mine = pan || fireKey || tenseKey || actKey || ["Space", "Enter", "KeyR", "KeyV", "Tab", "Digit1", "Digit2", "Escape"].includes(code);
+      // The air key in flight is input.js's (it sends the puff): the Range only lights its chip
+      if (code === "KeyD" && plain && s.phase === "flight") s.airKey = true;
       if (!mine) return;
       ev.preventDefault();
       ev.stopPropagation();
@@ -2338,12 +2414,14 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (s.phase === "tally") {
         // Space after a look away first brings the view back to Boop, as before the launch
         if (code === "Space" && s.lookAway) look.home();
-        else if (code === "Enter") (cardNow().next || longOffer(cardNow()) ? next : again)();
+        else if (code === "Enter") (cardNow().next || longOffer(cardNow()) || poseOffer() ? next : again)();
         else primary();
         return;
       }
       if (s.phase === "room" && code === "Space") {
-        plan.goHome();
+        // In the pull the view is at the launcher: the key is the spread, held through the launch
+        if (s.aim) s.keyHold = true;
+        else plan.goHome();
         return;
       }
       if (fireKey) {
@@ -2374,9 +2452,12 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (ev.code === "Space" && s.keyHold) {
         s.keyHold = false;
         ev.stopPropagation();
+        // (a key that comes up before the first tick of the flight: the server holds since the launch)
+        if (s.heldLaunch) s.hold = true;
+        s.heldLaunch = false;
         setHold(false);
       }
-      if (ev.code === "KeyS" && s.keyTense) {
+      if (ev.code === "KeyA" && s.keyTense) {
         s.keyTense = false;
         ev.stopPropagation();
         setTense(false);
@@ -2386,14 +2467,18 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         ev.stopPropagation();
         setAct(actName, false);
       }
+      if (ev.code === "KeyD") s.airKey = false;
     },
     { capture: true }
   );
   window.addEventListener("blur", () => {
     s.overview = false;
+    s.airKey = false;
     s.panKeys.clear();
     if (s.keyHold) {
       s.keyHold = false;
+      if (s.heldLaunch) s.hold = true;
+      s.heldLaunch = false;
       setHold(false);
     }
     if (s.keyTense) {
@@ -2505,8 +2590,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       far: s.farBody,
     });
     view.farField.update(dt, farViewState(pos ? s.com : null, s.farAt, s.phase === "flight"));
-    if (farOn()) flightUi.setMoves(s.hold, s.tense);
-    else flightUi.setActs(s.hold, s.acts.curl, s.acts.brace);
+    const spreadKey = s.hold || (Boolean(s.aim) && s.keyHold); // (lit in the pull too: the key goes with the launch)
+    if (farOn()) flightUi.setMoves(spreadKey, s.tense);
+    else flightUi.setActs(spreadKey, s.acts.curl, s.acts.brace);
+    flightUi.setAir(s.airKey && s.phase === "flight");
     if (replay.recording && pos && state.currSnap) {
       const gSnap = view.snapshotGoals();
       const brokenSet = new Set([...(s.broken || []), ...gSnap.broken]);

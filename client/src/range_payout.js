@@ -31,7 +31,7 @@ export const PLACES = Object.freeze(["apex", "hit", "goal", "landing"]);
 export const PLACE_OF_KIND = Object.freeze({ first: "goal", clear: "goal", test: "goal", distance: "landing", air: "apex" });
 
 /** The place that earned a medal of each goal ladder. */
-export const PLACE_OF_MEDAL = Object.freeze({ distance: "landing", force: "hit", air: "apex", landing: "landing" });
+export const PLACE_OF_MEDAL = Object.freeze({ distance: "landing", force: "hit", air: "apex", landing: "landing", moves: "goal" });
 
 /** The place that earned one pay line ("apex", "hit", "goal" or "landing"). */
 export function placeOf(line) {

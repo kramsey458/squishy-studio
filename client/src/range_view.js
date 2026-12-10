@@ -762,6 +762,19 @@ export class RangeView {
     return best;
   }
 
+  /** The points of each goal of the stage in the world (its ends and its middle): the run card keeps off them. */
+  goalPoints() {
+    const out = [];
+    for (const it of this.items.values()) {
+      if (!it.bar || !(it.need > 0)) continue;
+      const p = it.group.position;
+      const a = it.group.rotation.z;
+      const h = 0.5 * (it.len || 0);
+      out.push([p.x, p.y], [p.x + h * Math.cos(a), p.y + h * Math.sin(a)], [p.x - h * Math.cos(a), p.y - h * Math.sin(a)]);
+    }
+    return out;
+  }
+
   /** A material's colour (the goal sign takes its goal's). */
   matHex(mat) {
     return MAT_COL[mat] ?? 0x8c8474;

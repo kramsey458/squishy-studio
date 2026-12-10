@@ -88,6 +88,7 @@ from typing import Any
 import numpy as np
 
 from .backend import CommandOutcome
+from . import body2_air
 from . import range_acts as ract
 from . import range_far as rfar
 from . import range_flight as rf
@@ -286,6 +287,9 @@ RANGE_EV_LAUNCHED = 8  # the launcher's plate stopped: vec = Boop's velocity, ma
 RANGE_EV_WHERE = 9
 WHERE_WINDOW_S = 0.12
 WHERE_MIN_MPS = 0.05  # a contact that takes less speed from the part is no hit
+
+# The pose of the kit that each act of the body needs (range_progress.KIT, RangeWorld.pose_ok)
+ACT_POSE = {"curl": "ball", "brace": "brace"}
 
 RANGE_COMMANDS = frozenset({
     "range",
@@ -863,7 +867,23 @@ class RangeWorld:
     def sync_kit(self) -> None:
         """The wallet's kit (a buy, a restore, a stage cleared). The test hook range_kit sets it in between."""
         self.set_kit(self.wallet.boosts())
+        self._lend_kit()
         self._sync_toys()
+
+    def _lend_kit(self) -> None:
+        """The lent kit of a course with a free loadout (a stage that teaches a pose): its rows
+        take the place of the player's own. The rows that it does not name stay his (his poses)."""
+        crow = rf.LONG_COURSES.get(self.course) if self.free_kit else None
+        if crow is None:
+            return
+        for k, v in crow.get("default_kit", {}).items():
+            if k == "glide":
+                self._glide_hook = int(v)
+            elif k in rp.KIT:
+                lvk = int(max(0, min(rp.kit_top(k), int(v))))
+                self.kit_levels[k] = lvk
+                self.kit[rp.KIT[k]["boost"]] = rp.kit_value(k, lvk)
+        self._sync_glide()
 
     def _sync_toys(self) -> None:
         """The toy counts of the wallet's Toys shelves (server/toybox.py). A save with fewer toys than a
@@ -888,12 +908,20 @@ class RangeWorld:
                     self.kit[k] = float(max(0, min(len(rf.GLIDE_TIERS) - 1, round(float(v)))))
                 elif k == "range_open":
                     self.kit[k] = max(1.0, min(float(rl.level_count()), float(v)))
+                elif k.startswith("range_pose_"):
+                    self.kit[k] = 1.0 if float(v) >= 0.5 else 0.0
                 else:
                     self.kit[k] = max(1.0, min(10.0, float(v)))
         if self.launcher not in self.launchers():
             self.launcher = "sling"
         self._sync_glide()
         self.scene_dirty = True
+
+    def pose_ok(self, pose: str) -> bool:
+        """The player has this pose here ("spread", "ball", "brace" or "air"): each pose in the
+        play room (the Range off), and on the Range the poses of his kit (range_progress.KIT, the
+        rows of kind "pose")."""
+        return (not self.on) or float(self.kit.get("range_pose_" + pose, 0.0)) >= 0.5
 
     def _sync_glide(self) -> None:
         """The wings that act now: the kit's Glide Suit on a long course, none on the six short
@@ -1333,6 +1361,7 @@ class RangeWorld:
         """Pose levels, the tick's air force and the steering couple (Range on only)."""
         self.events = []
         self.acts.echo(dt_tick)
+        self.pieces.hit_gain = self.acts.smash()
         self.set_room(tb._room_min, tb._room_max)
         self.pieces.tick(tb, dt_tick, sim_time)
         if self._void_reset:
@@ -1352,7 +1381,7 @@ class RangeWorld:
                 self.bind_asset(asset)
                 # The key holds the pose through a hit and its stun: the player plays his body, and a pop
                 # needs the pose at the hit
-                self._act_feel((self._w_com32 @ tb._bodies[0].vel).astype(np.float64), dt_tick, True)
+                self._act_feel((self._w_com32 @ tb._bodies[0].vel).astype(np.float64), dt_tick, True, tb._bodies[0])
                 self.acts.tick(dt_tick, True, False)
             else:
                 self._act_v = None
@@ -1391,7 +1420,7 @@ class RangeWorld:
             spread_tgt = 0.0
             tuck_tgt = 0.0
             acting = False
-        self._act_feel(self._vcom, dt_tick, self._piston is None)
+        self._act_feel(self._vcom, dt_tick, self._piston is None, tb._bodies[0])
         if acting or not self.acts.idle:
             self.acts.tick(dt_tick, acting, self.hold)
         if self.far.on:
@@ -1537,14 +1566,24 @@ class RangeWorld:
         self._steer_dv = r.astype(np.float32) @ skew_T
         self._steer_active = True
 
-    def _act_feel(self, vcom: np.ndarray, dt_tick: float, free: bool) -> None:
+    def _act_feel(self, vcom: np.ndarray, dt_tick: float, free: bool, body: Any = None) -> None:
         """The push of the surfaces on his body in the last tick, for an armed pop
         (range_acts.Acts.feel): the change of his centre's velocity. ``free`` False: the launcher
         pushes him, which is no hit."""
         prev = self._act_v
         self._act_v = np.array(vcom, dtype=np.float64) if free else None
-        push = float(np.linalg.norm(self._act_v - prev)) if (free and prev is not None) else 0.0
-        self.acts.feel(push, dt_tick)
+        dv = self._act_v - prev if (free and prev is not None) else None
+        dead = self.acts.feel(float(np.linalg.norm(dv)) if dv is not None else 0.0, dt_tick, dv, self._act_v)
+        if dead is not None and body is not None:
+            # A held brace: his whole body loses its speed back from the surface (range_acts.BRACE_BACK)
+            body.vel += dead.astype(body.vel.dtype)[None, :]
+            self._act_v = self._act_v + dead
+
+    def act_placed(self) -> None:
+        """His body was placed with a new speed (a test's place, a reset): that change is no hit."""
+        self._act_v = None
+        self.acts.push_peak = 0.0
+        self.acts.push_dv = None
 
     def _compute_lead(self, body: Any, dt_tick: float, level: float) -> None:
         """The reflex of a brace (server/range_acts.py): the line from his feet to his head turns
@@ -1946,7 +1985,8 @@ class RangeWorld:
                     vel[ri, 0] = np.maximum(vel[ri, 0], 0.0) * np.float32(-0.5) * -1.0
         if self.far.on and body.body_id == 0 and self.phase in ("flight", "tally") and self._w_com32 is not None:
             # The Far Field's bands: the answer of the ground to the whole body (server/range_far.py)
-            if self.far.ground(pos, vel, self._v_before, self._w_com32, dt, params, self.spread, self.tuck, self.limp, G_MPS2):
+            if self.far.ground(pos, vel, self._v_before, self._w_com32, dt, params, self.spread, self.tuck, self.limp, G_MPS2,
+                               b2=getattr(body, "b2", None)):
                 support = True
             self._bouncer_kick += self.far.kick
         return pairs, support
@@ -2037,7 +2077,7 @@ class RangeWorld:
             )
         self._event(RANGE_EV_HIT, run.run_id, self._com, np.array([float(pc.pid), 1.0, pc.best_n]), pc.best_n / max(1.0, pc.need_n))
 
-    def substep_split(self, body: Any, dt: float) -> int:
+    def substep_split(self, body: Any, dt: float, ringout: bool = True) -> int:
         """Smaller substeps for a fast body near a surface (Range only).
 
         Near the rig's pieces (thin capsules) no vertex moves more than SPLIT_STEP_M in one substep,
@@ -2045,12 +2085,16 @@ class RangeWorld:
         and only when the body actually closes on that plane within two ticks of travel.
         During violent post-launch/post-impact elastic ring-out (strain_energy > 25 J), keeps a
         3x split for ~0.2 s so launch decompression rings out identically to main.
+        ``ringout`` False drops that ring-out split: Body 2 takes the split only near a surface
+        (2026-12-09: its skin rings at 28 to 37 m/s after the push, so the ring-out split gave
+        35 substeps a tick in open air and the stage 1 flight held frames).
         """
         if not self.on or body.body_id != 0:
             return 1
         ring_thr = 8.0 if (self.course or self.spread > 0.05) else 12.0
         in_ringout = (
-            self._piston is None
+            ringout
+            and self._piston is None
             and self.run is not None
             and self.run.time_s < 0.55
             and body.strain_energy > ring_thr
@@ -2212,7 +2256,9 @@ class RangeWorld:
             if since > CRUSH_WINDOW_S + 1e-9 and (since > LAUNCH_WINDOW_S + 1e-9 or touching):
                 run.left_launcher = True
         self._body_tick(body, run, com)
-        # The meters' hits (server/range_meters.py): this tick's contacts and each part's share now
+        # The meters' hits (server/range_meters.py): this tick's contacts and each part's share now,
+        # with the pose that he holds (a hit keeps the pose of its first touch: its marks are its pose's)
+        self.hit_meter.pose = self._meter_pose(tb)
         self.hit_meter.note_tick(
             run.time_s, tb._last_tick_force_samples, self._shares_now, self._goal_of_party, self.pieces,
             self._far_band(), lambda x: self.hurt_log.rig_xy(x, 0.0)[0],
@@ -2424,6 +2470,35 @@ class RangeWorld:
         launch_x = float(self.level_row().get("launch", [0.0, 0.0])[0])
         return lambda rx: rfar.band_at(float(rx) - launch_x)
 
+    def _meter_pose(self, tb: Any = None) -> str:
+        """The pose that he holds now, by the meters' names (range_meters.POSES): "spread", "brace",
+        "ball", "air" or "". One pose at a time, as range_acts.Acts.targets: the spread wins, then
+        the brace, then the ball. The balloon is his air (server/body2_air.py), with any of them."""
+        if self.spread > 0.5:
+            return "spread"
+        if not self.far.on:
+            lv = self.acts.level
+            if float(lv.get("brace", 0.0)) > 0.5:
+                return "brace"
+            if float(lv.get("curl", 0.0)) > 0.5:
+                return "ball"
+        ap = getattr(tb, "_air_play", None) if tb is not None else None
+        if ap is not None and bool(getattr(ap, "puffing", False)):
+            return "air"
+        return ""
+
+    def _meter_poses(self) -> tuple[str, ...]:
+        """The poses whose marks the page may show here: the poses that he has (pose_ok). On the Far
+        Field his moves are its own (the ball there is TENSE, server/range_far.py): the spread and
+        the balloon have their marks there."""
+        out = []
+        for p in rmet.POSES:
+            if self.far.on and p in ("ball", "brace"):
+                continue
+            if self.pose_ok(p):
+                out.append(p)
+        return tuple(out)
+
     def _pose_now(self) -> str:
         """The pose that he holds now, for the read-out: "spread", "brace", "curl" or ""."""
         if self.spread > 0.5:
@@ -2600,7 +2675,7 @@ class RangeWorld:
         if row.get("no_pay"):
             self.last_run["pay"] = None
             if result == "clear":
-                self.wallet.progress.note_clear(row["key"])  # (it opens the first pop stage)
+                self.wallet.progress.note_clear(row["key"])  # (a training stage: the clear counts with no pay)
         else:
             # The wallet pays the run (docs/RANGE.md section 7); a cleared stage opens the next and its kit
             walls_before = self.wallet.walls
@@ -2630,7 +2705,14 @@ class RangeWorld:
         bare = [float(rl.PART_LIMIT_JKG[p]) for p in rl.PARTS]
         bare_t = [float(rl.TEAR_LIMIT[p]) * mat_mul if p in rl.TEAR_LIMIT else math.inf for p in rl.PARTS]
         goal = self.goal_next() if self.on else None
-        return rmet.marks(self.limits(), self.tear_limits(preset), bare, bare_t, preset, goal)
+        # The brace counts more on a goal (range_acts.BRACE_SMASH): while its key is down, the mark of
+        # the goal's speed is the speed of a braced hit. The player sees what the pose does
+        gain = self.acts.smash()
+        if self.acts.want["brace"] and self.pose_ok("brace") and not self.far.on:
+            gain = max(gain, ract.BRACE_SMASH)
+        # Each pose's own marks (the page takes them while its key is down): the brace counts more on a goal
+        return rmet.marks(self.limits(), self.tear_limits(preset), bare, bare_t, preset, goal, gain, self._meter_poses(),
+                          {"brace": ract.BRACE_SMASH})
 
     def _cover(self) -> dict[str, Any]:
         """The gear on each part now, as a fact for the read-out: its kit row, tier, name and factor
@@ -2687,6 +2769,7 @@ class RangeWorld:
                 "goal_card": bool(crow.get("goal_card") or crow.get("no_pay")),
                 "opens_with": str(crow.get("opens_with") or ""),
                 "opens_after": int(crow.get("opens_after", 0)),
+                "needs": str(crow.get("needs") or ""),
                 "endless": bool(crow.get("endless")),
                 "course_map": bool(crow.get("course_map")),
                 "board_every_m": float(crow.get("board_every_m", 25.0)),
@@ -2988,6 +3071,7 @@ class RangeWorld:
         tb._heal_clock = 0.0
         tb._vattr_dirty = True
         tb._scene_dirty = True
+        tb._air_play = body2_air.AirPlay()  # a full lung and his own size (server/body2_air.py)
         self.spread = 0.0
         self.tuck = 0.0
         self.acts.relax()
@@ -3151,7 +3235,7 @@ class RangeWorld:
                 return False, "range", {}, False
             res = {"taken": tid}
         elif cmd == "toy_pack":
-            if not self.toybox.set_pack(stage, str(args.get("toy", "")), bool(args.get("on", False))):
+            if not self.toybox.set_pack(stage, str(args.get("toy", "")), bool(args.get("on", False)), rules):
                 return False, "range", {}, False
             res = {"pack": list(self.toybox.pack(stage))}
         else:
@@ -3259,7 +3343,7 @@ class RangeWorld:
         self.run.angle_deg = ang
         self.run.launch_mps = speed
         self.hurt_log.set_launch_speed(speed)
-        if bool(args.get("hold", False)):
+        if bool(args.get("hold", False)) and self.pose_ok("spread"):
             self.hold = True
         return (
             True,
@@ -3323,6 +3407,10 @@ class RangeWorld:
                 lv = int(max(0, min(rp.kit_top(k), round(float(v)))))
                 self.kit_levels[k] = lv
                 self.kit[rp.KIT[k]["boost"]] = rp.kit_value(k, lv)
+            # The test kit has each pose, unless the command names the pose's row (0: not owned)
+            for k in rp.POSES:
+                if args.get(k) is None:
+                    self.kit[rp.KIT[k]["boost"]] = 1.0
             cr = args.get("crew")
             if isinstance(cr, int) and not isinstance(cr, bool):
                 self._crew_hook = int(max(0, min(len(rfar.CREW_AT_KM), cr)))
@@ -3408,17 +3496,17 @@ class RangeWorld:
             )
         if cmd == "range_tense":
             # TENSE, the Far Field's third body move (server/range_far.py): hold to go stiff and springy
-            on = bool(args.get("on", False)) and self.far.on and self.phase == "flight" and not self.limp
+            on = bool(args.get("on", False)) and self.far.on and self.phase == "flight" and not self.limp and self.pose_ok("ball")
             self.far.set_tense(on)
             return True, None, {"tense": on}, False
         if cmd == "range_hold":
-            self.hold = bool(args.get("on", False)) and self.phase == "flight" and not self.limp
+            self.hold = bool(args.get("on", False)) and self.phase == "flight" and not self.limp and self.pose_ok("spread")
             return True, None, {"hold": self.hold}, False
         if cmd == "range_act":
             # An act of the body (server/range_acts.py): curl or brace while its key is down. A key
             # that is down through the launch holds: the pose comes when he leaves the launcher.
             name = str(args.get("act", ""))
-            if not self.acts.set(name, bool(args.get("on", False))):
+            if not self.acts.set(name, bool(args.get("on", False)) and self.pose_ok(ACT_POSE.get(name, ""))):
                 return False, "no such act", {}, False
             return True, None, {"act": name, "on": self.acts.want[name]}, False
         if cmd == "range_launch":
@@ -3437,16 +3525,11 @@ class RangeWorld:
                 if course:
                     crow = rf.LONG_COURSES[course]
                     self.free_kit = bool(crow.get("free_kit"))
-                    if self.free_kit:
-                        # A course with a free loadout (none since 2026-12-08: the courses use the player's kit)
-                        dkit = crow.get("default_kit", {})
-                        for k, v in dkit.items():
-                            if k == "glide":
-                                self._glide_hook = int(v)
-                            elif k in rp.KIT:
-                                lvk = int(max(0, min(rp.kit_top(k), int(v))))
-                                self.kit_levels[k] = lvk
-                                self.kit[rp.KIT[k]["boost"]] = rp.kit_value(k, lvk)
+                    if was_free:  # the kit of the course before was lent: his own kit comes back first
+                        self._glide_hook = None
+                        self.kit_levels.clear()
+                        self.sync_kit()
+                    self._lend_kit()  # a course with a free loadout: a stage that teaches a pose
                     if launcher is None and crow.get("default_launcher") in self.launchers():
                         self.launcher = str(crow["default_launcher"])
                 elif was_free:
@@ -3553,8 +3636,8 @@ class RangeWorld:
             applied = False
             if "wallet" in args:  # the saved wallet (server/range_wallet.py), once per server session
                 applied = self.wallet.restore(args.get("wallet"))
-                if applied and not self.free_kit:
-                    self.sync_kit()
+                if applied:
+                    self.sync_kit()  # (a lent kit stays: sync_kit lends it again)
                 if applied:
                     self._sync_toys()  # the toys also on a course with a lent kit (the Field)
                 if applied and self.phase in ("room", "off"):

@@ -16,8 +16,8 @@ The ideas:
    sheet, jelly hills. The floor is the solver's own plane, so each vertex that touches stops for
    real and the body squashes for real. The band adds the answer of the whole body: a spring back
    (a uniform push, no strain), a Coulomb friction, a soft share of the touchdown.
-3. TENSE, the third body move. Held, Boop is stiff and springy: he bounces. Released, he is limp:
-   he slides. A press just before the touchdown gives the best bounce.
+3. TENSE, the third body move. Held, Boop is a ball: he pops off each ground that he meets.
+   Released, he is limp: he slides. There is no moment to hit: the key is held or it is not.
 4. Stretch catchers: loaded rubber bands in the air. A catch adds a fixed speed along the band.
 5. Updraft chimneys: a wide column of rising air (the solver's own air model lifts his skin).
 6. The gale: over the field the wind blows along it, and it is faster with each metre of height
@@ -47,6 +47,8 @@ from typing import Any
 
 import numpy as np
 
+from . import body2_air
+
 # ---------------------------------------------------------------------------
 # Data. Change these, not the code.
 # ---------------------------------------------------------------------------
@@ -69,7 +71,7 @@ LAP_BANDS: tuple[tuple[str, float, float], ...] = (
 # The answer of each band to the whole body.
 #   e        spring back of a limp or tucked body (share of the touchdown's vertical speed)
 #   e_tense  spring back of a tense body
-#   e_best   spring back of a tense body with a press just before the touchdown
+#   e_best   spring back of a pop: a touchdown with TENSE held
 #   mu       Coulomb friction
 #   soft     the share of the touchdown that the band takes with no hurt
 BANDS: dict[str, dict[str, float]] = {
@@ -112,14 +114,13 @@ MAT_MU_GAIN = 0.8
 
 # TENSE
 TENSE_TAU_S = 0.05  # the body goes stiff this fast
-TENSE_BEST_S = 0.22  # a press this long before the touchdown is the best bounce
-TENSE_STALE_S = 0.9  # a press older than this is a plain tense bounce
 TOUCH_MIN_MPS = 1.2  # a slower touchdown is no bounce
 BOUNCE_MIN_MPS = 0.9
 AIR_RESET_S = 0.08  # this long in the air, and the next touch is a new touchdown
 
-# The pop (the same move as on the stages, server/range_acts.py): he lets go of TENSE just before a
-# touchdown. He stays stiff for POP_ARM_S, and a touchdown in that time is a pop.
+# The pop (the same move as on the stages, server/range_acts.py): a touchdown with TENSE held is a
+# pop. No release and no moment to hit (the owner, 2026-12-09: no timed windows). The price of the
+# held ball is in the air: a tense body does not glide and does not steer.
 # - The spring back is the band's best one, and the pop adds POP_ADD_MPS: the speed that the pop of
 #   his own body gives on a floor (measured in the room: 5.2 to 7.2 m/s after a pop, 1.9 to 2.3 m/s
 #   with none, tests/server/test_range_acts.py). It is a fixed speed, not a share: his body has a
@@ -133,7 +134,6 @@ AIR_RESET_S = 0.08  # this long in the air, and the next touch is a new touchdow
 # The jelly hills take a pop as they take each body: they have no spring back.
 # The yard's lawn gives a pop too (LAWN_POP_E of the touchdown and POP_ADD_MPS): the first ground of
 # a new player answers the move. The lawn's drag stays the floor's own.
-POP_ARM_S = 0.25  # (range_acts.ARM_S)
 POP_FROM = 0.5  # the least tense level of a pop
 POP_ADD_MPS = 3.0
 POP_GRIP = 0.35
@@ -233,7 +233,11 @@ AIR_SCALE_M = 600.0  # above it the density falls by e for each this many metres
 RHO_MIN = 2.0e-5
 
 # The rail: for each tier, the gain on the launch speed and the rail's length. Tier 0 is no rail.
-RAIL_GAIN: tuple[float, ...] = (1.0, 1.45, 1.9, 2.6)
+# The Zip Rail is x2.4 (was x1.9; 2026-12-09, Body 2): Body 2 glides further with the spread key, and
+# at x1.9 one ride took 219 s for the pay of Body 1's 130 s. At x2.4 the median of 8 players is 127 s
+# (96 to 193 s, no knock-out, the same pay). The ride time is not smooth in the rail's numbers: a
+# small change moves the place where he comes down near a pad (docs/worklog/opus-body-2.md).
+RAIL_GAIN: tuple[float, ...] = (1.0, 1.45, 2.4, 2.6)
 RAIL_LEN_M: tuple[float, ...] = (0.0, 120.0, 240.0, 420.0)
 RAIL_NAMES: tuple[str, ...] = ("", "Hop Rail", "Zip Rail", "Sky Rail")
 RAIL_ACC_MPS2 = 260.0
@@ -290,7 +294,7 @@ FLAG_WATER = 2  # the pond took him
 FLAG_IN_HILL = 4
 FLAG_UPDRAFT = 8
 FLAG_SKID = 16  # he slides on the ground fast enough to leave a trench
-FLAG_ARMED = 32  # he let go of TENSE: the next touchdown is a pop
+FLAG_ARMED = 32  # he holds TENSE as a ball: the next touchdown is a pop
 FLAG_POP = 64  # a touchdown was a pop (for POP_SHOW_S)
 SKID_MIN_MPS = 6.0
 
@@ -488,7 +492,6 @@ class FarField:
     tense_on: bool = False
     tense: float = 0.0
     tense_s: float = 1.0e9  # time since the press
-    arm_s: float = 0.0  # the pop is armed while this runs (he let go of TENSE)
     pops: int = 0  # the pops of this run
     pop_chain: int = 0  # the pops in a row (a touchdown with no pop ends the chain)
     pop_fwd: float = 0.0  # the share of POP_ADD_MPS of the last pop (pop_share)
@@ -555,7 +558,6 @@ class FarField:
         self.tense_on = False
         self.tense = 0.0
         self.tense_s = 1.0e9
-        self.arm_s = 0.0
         self.pops = 0
         self.pop_chain = 0
         self.best_chain = 0
@@ -603,9 +605,6 @@ class FarField:
         on = bool(on)
         if on and not self.tense_on:
             self.tense_s = 0.0
-            self.arm_s = 0.0  # a new press: the pop is not armed
-        elif not on and self.tense_on and self.tense >= POP_FROM:
-            self.arm_s = POP_ARM_S  # he lets go: the next touchdown is a pop
         self.tense_on = on
 
     def _count_pop(self) -> None:
@@ -616,8 +615,13 @@ class FarField:
 
     @property
     def stiff(self) -> bool:
-        """He is TENSE, or he holds it for an armed pop (the pose and the level)."""
-        return self.tense_on or self.arm_s > 0.0
+        """He holds TENSE (the pose and the level)."""
+        return self.tense_on
+
+    @property
+    def ball(self) -> bool:
+        """He is a ball now: a touchdown is a pop."""
+        return self.tense_on and self.tense >= POP_FROM
 
     def spread_share(self, vcom: np.ndarray) -> float:
         """The share of a full spread that the air lets him open now (0 on the rail)."""
@@ -650,8 +654,6 @@ class FarField:
             return
         if limp:
             self.tense_on = False
-            self.arm_s = 0.0
-        self.arm_s = max(0.0, self.arm_s - dt_tick)
         self.pop_show_s = max(0.0, self.pop_show_s - dt_tick)
         k = 1.0 - math.exp(-dt_tick / TENSE_TAU_S)
         self.tense += ((1.0 if (self.stiff and flying) else 0.0) - self.tense) * k
@@ -808,9 +810,12 @@ class FarField:
         tuck: float,
         limp: bool,
         g: float,
+        b2: Any = None,
     ) -> bool:
         """After the solver's plane contact: the band's answer to the whole body. Returns True when
-        he rests on the floor here (support)."""
+        he rests on the floor here (support). ``b2``: Body 2's state (server/body2.py) or None. Its
+        air sets the band's answer (server/body2_air.py): the gas spring sets the spring back, and a
+        pancake slides and skims the pond as a spread body does."""
         self.kick[:] = 0.0
         self.touching = False
         self.skid = False
@@ -845,8 +850,7 @@ class FarField:
                     dvy = LAWN_SOFT * -vy
                     vel[:, 1] += np.float32(dvy)
                     self.kick[1] += dvy
-                    self.pop_now = self.arm_s > 0.0 and not limp
-                    self.arm_s = 0.0
+                    self.pop_now = self.ball and not limp
                     if self.pop_now:
                         vx = float((w_com @ v_before)[0]) if v_before is not None else float((w_com @ vel)[0])
                         self.pop_fwd = pop_share(vx)
@@ -869,7 +873,12 @@ class FarField:
         self.band = kind
         if n_floor == 0:
             self.air_s += dt
-            if self.air_s > AIR_RESET_S:
+            # A body that the water took stays in it while his lowest point is under the water's
+            # surface. Body 2's skin springs back after a splat and lifts him 1 to 3 cm off the floor
+            # for longer than AIR_RESET_S: the pond let go, his slow touch after it was no
+            # touchdown, and a limp Boop slid on over the pond's floor (2026-12-09).
+            wet = self.water and kind == "pond" and float(pos[:, 1].min()) < floor + np.float32(POND_SINK_M)
+            if self.air_s > AIR_RESET_S and not wet:
                 self.in_touch = False
                 self.water = False
             return False
@@ -878,17 +887,17 @@ class FarField:
         band = BANDS[kind]
         vcom = (w_com @ vel).astype(np.float64)
         vpre = (w_com @ v_before).astype(np.float64) if v_before is not None else vcom
-        mat_e = float(params.get("restitution", MAT_E_REF))
-        mat_mu = float(params.get("friction", MAT_MU_REF))
-        mu = max(0.0, band["mu"] * (1.0 + MAT_MU_GAIN * (mat_mu - MAT_MU_REF)))
+        # (the material's own numbers: the air of Body 2 acts on the band's answer below)
+        mat_e = float(params.get("own_restitution", params.get("restitution", MAT_E_REF)))
+        mat_mu = float(params.get("own_friction", params.get("friction", MAT_MU_REF)))
+        mu = body2_air.grip(max(0.0, band["mu"] * (1.0 + MAT_MU_GAIN * (mat_mu - MAT_MU_REF))), b2)
         if not self.in_touch and vpre[1] < -TOUCH_MIN_MPS:
             # A touchdown
             self.in_touch = True
             self.bounced = False
             self.vy_in = -float(vpre[1])
-            flat = max(float(spread), self.tense)
-            pop = self.arm_s > 0.0 and not limp and kind != "hills"
-            self.arm_s = 0.0
+            flat = max(float(spread), self.tense, body2_air.flat_share(b2))
+            pop = self.ball and not limp and kind != "hills"
             self.pop_now = False
             if kind == "pond" and (abs(float(vpre[0])) < POND_SKIP_MPS or flat < POND_FLAT_MIN or limp):
                 self.water = True
@@ -896,16 +905,14 @@ class FarField:
             elif limp:
                 e = band["e"] * 0.5
             else:
-                fresh = 0.0
-                if self.tense_on and self.tense_s <= TENSE_STALE_S:
-                    fresh = 1.0 if self.tense_s <= TENSE_BEST_S else 1.0 - (self.tense_s - TENSE_BEST_S) / (TENSE_STALE_S - TENSE_BEST_S)
-                e_t = band["e_tense"] + (band["e_best"] - band["e_tense"]) * fresh
-                e = band["e"] + (e_t - band["e"]) * self.tense
+                # (a key that went down in the last ticks: a part of the tense spring back, no pop)
+                e = band["e"] + (band["e_tense"] - band["e"]) * self.tense
+                e = body2_air.bounce(e, b2)  # the gas spring: a balloon bounces, a pancake splats
                 if kind == "pond":
                     e = max(e, band["e_tense"] * 0.75 * flat)  # a spread belly skips too
                 e *= max(0.5, 1.0 + MAT_E_GAIN * (mat_e - MAT_E_REF))
                 if pop:
-                    # The pop: the band's best spring back, with each press, and his own push more
+                    # The pop: the band's best spring back, and his own push more
                     e = band["e_best"] * max(0.5, 1.0 + MAT_E_GAIN * (mat_e - MAT_E_REF))
                     self.pop_fwd = pop_share(float(vpre[0]))
                     e += POP_ADD_MPS * self.pop_fwd / max(self.vy_in, TOUCH_MIN_MPS)
@@ -1010,7 +1017,7 @@ class FarField:
             f |= FLAG_UPDRAFT
         if self.skid:
             f |= FLAG_SKID
-        if self.arm_s > 0.0:
+        if self.ball:
             f |= FLAG_ARMED
         if self.pop_show_s > 0.0:
             f |= FLAG_POP

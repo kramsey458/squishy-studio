@@ -211,7 +211,11 @@ def test_pre_snap_stretch_differs_across_all_four_materials() -> None:
     for preset in (3, 0, 1, 2):
         r.setup(3, kit, "cannon", preset=preset)
         r.launch("cannon", 0.65, 12.0)
-        r.step(15)
+        # The tear starts when his arm is near its rest length: a material's snap stretch is its
+        # pre_stretch, or the stretch at the start plus its extra_stretch. At 15 ticks Body 2's Jelly
+        # arm still whips (a stretch of 1.72 at the start, so it snapped at 2.34). At 20 to 30 ticks
+        # it starts at 1.0 to 1.36 (measured 2026-12-09).
+        r.step(25)
         b = r.body
         b.hurt = rh.BodyHurtState(b, r.tb._asset, r.rw._preset_params)
         b.hurt.start_tear(b, 4, np.array([-1.0, 0.2, 0.0], dtype=np.float32))
@@ -260,13 +264,14 @@ def test_hurt_part_torso_ko_crumples_and_lands_limp() -> None:
 
 def test_broken_leg_loses_stiffness_bends_wrong_way_and_drags_on_landing_roll() -> None:
     """A single bare leg breaking on a hard landing stays attached, bends wrong-way, and drags on the roll.
-    Stage 3, a low shot (the case of tests/e2e/range_hurt_shots.py). The case before the hurt window
+    Stage 3, a flat shot (Body 2, 2026-12-09: 0.75 at 0 deg; Body 1: 0.62 at -5 deg, the case of
+    tests/e2e/range_hurt_shots.py). The case before the hurt window
     (stage 5, 0.78 at -12 deg) broke the leg 0.2 s after the plate stopped: the launch's own whip,
     which the launch's window (range_world.LAUNCH_WINDOW_S) now holds."""
     r = _HurtRunner(seed=7, preset=1)
     kit = {"helmet": 2, "kneepads": 0, "sling": 1, "cannon": 2, "chestpad": 2}
     r.setup(2, kit, "cannon", preset=1)
-    r.launch("cannon", 0.62, -5.0, hold=True)
+    r.launch("cannon", 0.75, 0.0, hold=True)
 
     max_bend_deg = 0.0
     break_x: float | None = None
@@ -313,13 +318,14 @@ def test_broken_leg_loses_stiffness_bends_wrong_way_and_drags_on_landing_roll() 
 
 def test_single_arm_tears_alone_at_barrier_in_flight() -> None:
     """One outstretched arm clipping the S4 brick wall in flight tears off ALONE with WHERE + GAVE.
+    Body 2 (2026-12-09): 0.76 at 10 deg tears the left arm alone (Body 1: 0.80 at 12 deg, the right arm).
     The top kit (the hurt window, docs/worklog/opus-hurt-window.md): with all the gear the arms are his
     weakest parts, and a too-fast hit on the bricks tears one off."""
     r = _HurtRunner(seed=7, preset=1)
     kit = {"helmet": 3, "chestpad": 3, "kneepads": 3, "cannon": 4}
     r.setup(3, kit, "cannon", preset=1)
     r.events.clear()
-    r.launch("cannon", 0.80, 12.0, hold=True)
+    r.launch("cannon", 0.76, 10.0, hold=True)
     while r.rw.phase == "flight" and r.sim_t < 15.0:
         r.step(1)
     r.step(120)
@@ -328,11 +334,11 @@ def test_single_arm_tears_alone_at_barrier_in_flight() -> None:
     run = r.rw.last_run
     assert run is not None
     assert run["result"] == "pop" and run["why"] == "tear"
-    assert run["gave"] == ["arm_r"], f"expected ONLY arm_r to tear, got {run['gave']}"
+    assert run["gave"] == ["arm_l"], f"expected ONLY arm_l to tear, got {run['gave']}"
     h = r.body.hurt
     assert h is not None and not h.ko
-    assert sorted(h.detached) == [4]
-    assert abs((r.tb._asset.total_mass - h.alive_mass) - h.detached[4].asset.total_mass) < 1e-4
+    assert sorted(h.detached) == [3]
+    assert abs((r.tb._asset.total_mass - h.alive_mass) - h.detached[3].asset.total_mass) < 1e-4
 
     # Check RANGE_EV_WHERE precedes RANGE_EV_GAVE with exact contact flag & tear code (v[2] == 2.0)
     revs = [e for e in r.events if e.type == EV_RANGE]
@@ -341,8 +347,8 @@ def test_single_arm_tears_alone_at_barrier_in_flight() -> None:
     gi = gave_idx[0]
     assert gi > 0 and revs[gi - 1].a == rw_mod.RANGE_EV_WHERE
     where_ev, gave_ev = revs[gi - 1], revs[gi]
-    assert int(round(where_ev.vec[0])) == 4
-    assert int(round(gave_ev.vec[0])) == 4
+    assert int(round(where_ev.vec[0])) == 3
+    assert int(round(gave_ev.vec[0])) == 3
     assert gave_ev.vec[1] == 0.0 and gave_ev.vec[2] == 2.0
     assert where_ev.magnitude == 1.0  # real barrier contact!
 
@@ -378,7 +384,7 @@ def test_bit_exact_determinism_after_again_across_tears_and_breaks() -> None:
 
     # 3. Broken leg landing roll -> Again -> clean launch must be bit-equal
     r.setup(2, {"helmet": 2, "kneepads": 0, "sling": 1, "cannon": 2, "chestpad": 2}, "cannon", preset=1)
-    r.launch("cannon", 0.62, -5.0, hold=True)
+    r.launch("cannon", 0.75, 0.0, hold=True)
     for _ in range(240):
         r.step(1)
         if r.body.hurt is not None and r.body.hurt.has_broken_leg:

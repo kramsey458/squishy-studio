@@ -193,15 +193,19 @@ def test_the_buys_in_price_order() -> None:
             if lv > 0 and price:
                 buys.append((price, key, lv))
     assert [(k, lv) for _p, k, lv in sorted(buys)] == [
-        ("helmet", 1), ("sling", 1), ("kneepads", 1), ("cannon", 2), ("chestpad", 1),
-        ("sling", 2), ("rail", 1), ("helmet", 2), ("kneepads", 2), ("chestpad", 2), ("glide", 1),  # the Hop Rail
+        ("pose_spread", 1),  # the first pose (2026-12-09: the poses are buys, the Spread is the first buy)
+        ("helmet", 1), ("sling", 1), ("pose_ball", 1), ("kneepads", 1), ("cannon", 2), ("pose_brace", 1), ("chestpad", 1),
+        ("sling", 2), ("pose_air", 1), ("rail", 1), ("helmet", 2), ("kneepads", 2), ("chestpad", 2), ("glide", 1),  # the Hop Rail
         ("cannon", 3), ("rail", 2), ("sling", 3), ("glide", 2),  # the Zip Rail (the Far Field, 2026-12-09)
         ("cannon", 4), ("glide", 3),  # the Comet Coil and the Comet Wing
         ("rail", 3),  # the Sky Rail
         ("helmet", 3), ("kneepads", 3), ("chestpad", 3),  # the dream items
     ]
     # Each class has at least 4 tiers where a tier is a real step (the wings have 3: GLIDE_TIERS)
-    assert {k: len(r["tiers"]) for k, r in rp.KIT.items()} == {"sling": 4, "cannon": 5, "helmet": 4, "kneepads": 4, "chestpad": 4, "glide": 4, "rail": 4}
+    # (a pose has one buy: he owns it or not)
+    assert {k: len(r["tiers"]) for k, r in rp.KIT.items()} == {
+        "sling": 4, "cannon": 5, "helmet": 4, "kneepads": 4, "chestpad": 4, "glide": 4, "rail": 4,
+        "pose_spread": 2, "pose_ball": 2, "pose_brace": 2, "pose_air": 2}
 
 
 def test_run_pay_rules() -> None:
@@ -229,18 +233,19 @@ def test_the_card_offers_the_answer_first_and_skips_the_other_launcher() -> None
     p.levels.update({"helmet": 1, "kneepads": 1, "sling": 1, "cannon": 1})
     weak = {"level": "s3", "result": "weak", "share": 0.5, "launcher": "cannon", "measures": {"distance_m": 5.0}}
     p.settle({**weak, "launch": {"pull": 0.4, "angle_deg": 20.0}})
-    offers = p.next_buys(500.0, n=5)
+    offers = p.next_buys(500.0, n=len(rp.KIT))  # (each offer: the first pose is one of them now)
     assert offers[0]["key"] == "cannon"
     assert offers[-1]["key"] == "sling"  # the Sling does not help the cannon run
     # The same hit with a pull in the next coil's red zone. Since the hurt window (the launch holds
     # range_levels.LAUNCH_HOLD times the limits) the Heavy Coil's whole launch is faster than the
     # Spring Cannon's top, so the coil stays first: the gauge keeps him under its zone. The body
     # before the power (2026-12-08) holds for a coil that gives no more whole speed
-    # (test_range_launch.py: the Comet Coil waits for the kneepads).
-    p.settle({**weak, "launch": {"pull": 0.85, "angle_deg": 20.0}})
-    use = rp.launcher_use(p.levels, "cannon", {"pull": 0.85, "angle_deg": 20.0})
+    # (test_range_launch.py: the Super Coil waits for the kneepads). The Heavy Coil's red zone at
+    # this aim starts at 0.94 on Body 2 (0.85 was in it on Body 1)
+    p.settle({**weak, "launch": {"pull": 0.95, "angle_deg": 20.0}})
+    use = rp.launcher_use(p.levels, "cannon", {"pull": 0.95, "angle_deg": 20.0})
     assert use["pull_hurt"] and use["grows"] and use["use"]
-    offers = p.next_buys(500.0, n=5)
+    offers = [o for o in p.next_buys(500.0, n=len(rp.KIT)) if o["kind"] != "pose"]  # (the gear and the launchers)
     assert [o["key"] for o in offers[:2]] == ["cannon", "chestpad"]
     assert offers[-1]["key"] == "sling"
 
@@ -252,7 +257,7 @@ def test_each_buy_sends_the_numbers_of_its_plain_line() -> None:
         for lv in range(rp.kit_top(key)):
             levels = {k: 0 for k in rp.KIT}
             levels[key] = lv
-            rows = [r for r in rp.next_buys(levels, 1e6, 1.0, n=10) if r["key"] == key]
+            rows = [r for r in rp.next_buys(levels, 1e6, 1.0, n=len(rp.KIT)) if r["key"] == key]
             if rp.kit_price(key, lv) is None:
                 assert not rows
                 continue
@@ -330,9 +335,13 @@ def test_stage_selection_and_the_launcher_pick() -> None:
 def test_the_kit_tells_the_page_each_tier() -> None:
     """The page draws the gear and the tier marks from kit.tiers (the tier values live in KIT only)."""
     r = _Rig()
-    assert r.rw.kit_json()["tiers"] == {"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, "glide": 0, "rail": 0}
+    # (the poses are rows of the kit, 2026-12-09: a new player owns none, and the test hook gives
+    # each pose that its command does not name)
+    no_pose = {"pose_spread": 0, "pose_ball": 0, "pose_brace": 0, "pose_air": 0}
+    each_pose = {k: 1 for k in no_pose}
+    assert r.rw.kit_json()["tiers"] == {"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, "glide": 0, "rail": 0, **no_pose}
     assert r.cmd("range_kit", {"sling": 2, "cannon": 3, "helmet": 1, "kneepads": 1, "chestpad": 2}).ok
-    assert r.rw.kit_json()["tiers"] == {"sling": 2, "cannon": 3, "helmet": 1, "kneepads": 1, "chestpad": 2, "glide": 0, "rail": 0}
+    assert r.rw.kit_json()["tiers"] == {"sling": 2, "cannon": 3, "helmet": 1, "kneepads": 1, "chestpad": 2, "glide": 0, "rail": 0, **each_pose}
 
 
 # ---------------------------------------------------------------------------
@@ -450,7 +459,7 @@ def test_the_room_pays_nothing_and_the_range_wallet_pays_its_runs() -> None:
     wallet = rig.p.core.scene_payload()["range"]["wallet"]
     assert wallet["money_cents"] == money and wallet["walls_broken"] == 1
     goals = wallet["goals"]
-    assert [t["key"] for t in goals["tracks"]] == ["distance", "far", "force", "air", "landing"]
+    assert [t["key"] for t in goals["tracks"]] == ["distance", "far", "force", "air", "landing", "moves"]
     assert goals["medals"] == len(medals) and sorted(x["key"] for x in medals) == sorted(
         t["key"] for t in goals["tracks"] for _ in range(t["medals"]))
     force = next(t for t in goals["tracks"] if t["key"] == "force")

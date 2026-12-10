@@ -775,16 +775,16 @@ by at least `0.05`, rate-limited to at most once every `0.25 s` of `sim_time`
 
 ### 7.3 Commands `set_body2`, `set_air` and `air_puff`
 
-Body 2 (server/body2.py) is the room's soft body: Boop keeps his volume under a
-squash, his skin is a membrane, and a hard hit sends a pressure wave through
-him. The Range always uses Body 1. `SCENE.settings` carries `body2` (bool) and
-`air` (number).
+Body 2 (server/body2.py) is Boop's soft body in the room and on the Range: he
+keeps his volume under a squash, his skin is a membrane, and a hard hit sends a
+pressure wave through him. Body 1 is the fallback behind the switch.
+`SCENE.settings` carries `body2` (bool) and `air` (number).
 
 | `cmd` | Arguments | Effect |
 |---|---|---|
-| `set_body2` | `on` (bool) | Turn Body 2 on or off in the room. Emits `SCENE`. Kept across `reset`. The page's server starts with it on; a backend made with no argument starts with it off. |
+| `set_body2` | `on` (bool) | Turn Body 2 on or off (off: Body 1 in the room and on the Range). Emits `SCENE`. Kept across `reset`. A backend starts with it on. |
 | `set_air` | `air` (number, 0.3 to 2.0) | Body 2's target volume as a part of the rest volume: 1 is Boop, 2 a balloon, 0.3 a flat Boop. The body goes there in about 0.6 s. Emits `SCENE`. Kept across `reset`. Error `range` outside the limits. |
-| `air_puff` | `on` (bool) | The air key (the page's D key; server/body2_air.py). `on` true: Boop breathes in and puffs up to air 1.8 while his lung lasts (2.5 s), then blows out by himself. `on` false: he blows the air out, lies flat for 0.7 s (a pancake as deep as the puff was big) and breathes back to `air`. A puffed Boop is light and bounces; a flat Boop slides and splats. No effect with Body 1. Emits nothing. `reset` empties the key and fills the lung. |
+| `air_puff` | `on` (bool) | The air key (the page's D key; server/body2_air.py). `on` true: Boop breathes in and puffs up to air 1.8 while his lung lasts (2.5 s), then blows out by himself. `on` false: he blows the air out, lies flat for 0.7 s (a pancake as deep as the puff was big) and breathes back to `air`. A puffed Boop is light and bounces; a flat Boop slides and splats. In the room and in flight on the Range (on the Far Field a flat Boop also skims the pond); the Range's page sends it only in flight (at the launcher D pans the view). On the Range it acts for a player who owns the Balloon (§10.10). Each new body at the Range's launcher has a full lung. No effect with Body 1. Emits nothing. `reset` empties the key and fills the lung. |
 
 ## 8. Additions for the charged throw (additive, version 1)
 
@@ -1029,11 +1029,11 @@ open (sky) and the right wall (§2.9 plane 3) is open while the Range is on.
 |---|---|---|
 | `range` | `on` (bool) | Turn the Range on (`phase` `room`, Boop at the launcher of the stage) or off. Off puts Boop back in the room (discontinuity) and closes the wall. |
 | `range_level` | `level` (int, optional), `launcher` (`sling` or `cannon`, optional) | Pick an open stage (a fresh rig, Boop at its launcher, discontinuity) and/or the launcher. An unopened stage or a launcher the kit has not: error `range`. |
-| `range_launch` | `dir` ([x, y], any length), `pull` (0 to 1), `launcher` (optional) | Only in `room`. Boop starts from one exact rest pose, moved into the launcher's seat (§10.1 `seat`: the pouch or the trough, drawn back by the pull; discontinuity); the launcher's plate pushes its `pushed_parts` over its fixed stroke like a released spring (a real contact; the Sling's 0.45 to 0.65 m, the Spring Cannon's 0.30 m). Exit speed = the launcher's speed at a full pull × `pull`. The angle is clamped to the launcher's `angle_deg_by_launcher`. A pull under `pull_min`: `result` `{"launched": false}`. Else `{"launched": true, "speed_mps", "angle_deg", "launcher", "stroke_m"}`. The run starts now. |
-| `range_hold` | `on` (bool) | Spread while true, tuck (a head-first dart along the flight) while false. Only in `flight`, and not after a knock-out. |
+| `range_launch` | `dir` ([x, y], any length), `pull` (0 to 1), `launcher` (optional), `hold` (optional bool: the Space key is down in the pull, and the spread is on from the start for a player who owns the Spread) | Only in `room`. Boop starts from one exact rest pose, moved into the launcher's seat (§10.1 `seat`: the pouch or the trough, drawn back by the pull; discontinuity); the launcher's plate pushes its `pushed_parts` over its fixed stroke like a released spring (a real contact; the Sling's 0.45 to 0.65 m, the Spring Cannon's 0.30 m). Exit speed = the launcher's speed at a full pull × `pull`. The angle is clamped to the launcher's `angle_deg_by_launcher`. A pull under `pull_min`: `result` `{"launched": false}`. Else `{"launched": true, "speed_mps", "angle_deg", "launcher", "stroke_m"}`. The run starts now. |
+| `range_hold` | `on` (bool) | Spread while true, tuck (a head-first dart along the flight) while false. Only in `flight`, and not after a knock-out. On the Range it acts for a player who owns the Spread (§10.10). For other players `result.hold` is false. |
 | `range_end` | none | End the run now (`end` `tap`). `result` `{"ended": bool}`. |
 | `range_again` | `next` (bool, optional) | Back to the launcher (`phase` `room`) with a fresh rig and one exact rest pose: the same launch gives the same run. `next`: the next stage when it is open. |
-| `range_kit` | any of `sling`, `cannon`, `helmet`, `kneepads`, `chestpad`, `glide` (levels), `open` (stages open), `carry` (bool) | A test hook: set the kit with no money. `glide` sets the wings on each stage (the wallet's Glide Suit acts on the long courses only). `open` also opens each long course. `carry: false` makes each try start on whole barriers (the stage proofs); `true` is the game's rule (barriers keep their damage). The wallet sets the kit again after a buy, a restore or a stage cleared (§10.7). `result` `{"kit": {...}}` as in §10.2. Works at any time. |
+| `range_kit` | any of `sling`, `cannon`, `helmet`, `kneepads`, `chestpad`, `glide` (levels), a pose row (`pose_spread`, `pose_ball`, `pose_brace`, `pose_air`: 0 or 1), `open` (stages open), `carry` (bool) | A test hook: set the kit with no money. The hook gives each pose that the command does not name. `glide` sets the wings on each stage (the wallet's Glide Suit acts on the long courses only). `open` also opens each long course. `carry: false` makes each try start on whole barriers (the stage proofs); `true` is the game's rule (barriers keep their damage). The wallet sets the kit again after a buy, a restore or a stage cleared (§10.7). `result` `{"kit": {...}}` as in §10.2. Works at any time. |
 | `range_buy` | `key` (a kit key or a toy key) | Buy the next tier with the wallet's money (§10.7). A toy key buys the toy's next step (§10.8). `result` `{"range": key, "level", "price", "money_cents"}`. Error `range` if the key is not for sale or at its top, `funds` if the wallet is short. |
 | `range_equip` | `key` (a kit key), `level` (int) | Wear a tier that the wallet owns (the shop, §10.7): from the row's `wear_min` to its owned level. Gear's level 0 takes it off. No money moves; a buy wears its new tier. The kit and Boop's seat follow at once. `result` `{"range": key, "worn", "level"}`. Error `range` for a tier not owned or under `wear_min`. |
 | `range_restore` | `best`, `best_goal` (the records, as in §10.2), `wallet` (optional: the save blob of §10.7) | Restore a save. Records keep the larger value. The wallet loads once per server session; a later or broken blob changes nothing. `result` `{"restored": true, "wallet": bool, "money_cents"}`. |
@@ -1124,7 +1124,7 @@ as the run ends (`docs/RANGE.md` section 7). Nothing else pays.
                         "tiers": [{"tier": 1, "medal": "bronze", "at": 15.0, "dollars": 3.0, "got": true}, ...],
                         "next": {"medal": "silver", "at": 30.0, "more": 12.03, "share": 0.198,
                                  "text": "13 m more for the silver distance medal"}}, ...],
-            "nearest": {"track": "distance", "medal": "silver", ...}, "medals": 3, "medals_max": 16},
+            "nearest": {"track": "distance", "medal": "silver", ...}, "medals": 3, "medals_max": 24},
   "next": [{"key": "kneepads", "name": "Kneepads", "tier": "Foam Pads", "kind": "gear", "level": 1,
             "now": "none", "next": "x1.45", "now_v": 1.0, "next_v": 1.45, "parts": ["leg_l", "leg_r"],
             "price": 55.0, "runs": 2, "text": "..."}, ...],
@@ -1234,11 +1234,13 @@ shows (rig y = 0), in the middle of the lane, at a rig x that the player picks.
 
 - `HELLO.range.toybox`: `order` (the tray's order), `toys` (by key: `name`,
   `does`, `where` (`course` or `body`), `count` (the free set of a new save),
+  `spots` (the cost of the toy: the spots that it takes of a stage's build),
   `half_x` (m on the floor), `range` (the numbers of its physics on the
   Range), `room` (the numbers of its room piece)), `gap_m` (free floor between
   two toys), `room_scale` (a room toy is the Range toy at this scale).
 - `SCENE.range.toybox`: the build of the stage that shows: `stage` (its key),
-  `slots` (how many toys it takes, 0 for no build), `no_place` ([[x0, x1], ...]
+  `slots` (the spots of its build, 0 for no build), `used` (the spots that
+  its toys take now, on the course and on Boop), `no_place` ([[x0, x1], ...]
   rig x spans where no toy may stand), `x_min`, `x_max`, `pieces`
   ([{`id`, `toy`, `x`}]), `pack` (the body toys strapped on), `owned` (the
   count of each toy: the wallet's Toys shelves, §10.7), `body` (the body toys on Boop now: `balloons` `"lift"`
@@ -1261,11 +1263,16 @@ shows (rig y = 0), in the middle of the lane, at a rig x that the player picks.
 | `toy_place` | `toy`, `x` (rig x) | Only in `room`. The toy goes on the stage's course when it fits (§ above). The stage's space is built again with it. `result` `{"piece": {id, toy, x}}`. Error `range` when it does not fit, no spot or no toy is left. |
 | `toy_move` | `id`, `x` | Only in `room`. Moves a placed toy when it fits there. |
 | `toy_take` | `id` | Only in `room`. The toy goes back to the box. |
-| `toy_pack` | `toy`, `on` (bool) | Only in `room`. Puts a body toy in the pack for the next runs, or takes it out. With the Range off: the toy goes on Boop at once, or comes off (§11.5). |
+| `toy_pack` | `toy`, `on` (bool) | Only in `room`. Puts a body toy in the pack for the next runs, or takes it out. A body toy takes its spots of the build. Error `range` when the spots that are free are fewer. With the Range off: the toy goes on Boop at once, or comes off (§11.5). |
 | `toy_fire` | none | In `flight` (or with the Range off): starts the burn of a strapped rocket, once for each strap. `result` `{"fired": bool}`. |
 
 The build of each stage stays for `range_again` and for each return to the
 stage. The same build and the same pull give the same run.
+
+Toys cost (2026-12-09). Each toy takes spots of the build of a stage: a fan, a
+bounce pad, a mattress, a spring and the balloons take 1 spot each, and the
+rocket takes 2. A toy on Boop takes spots as a toy on the course does. A
+stage that teaches one pose has 0 spots.
 
 The course `greenhouse` (`range_level` with `course: "greenhouse"`) is the
 stage that needs a build. A low roof over the launch keeps each pull flat. The
@@ -1313,7 +1320,7 @@ the course. Its body has 52 bytes, little endian:
 | 32 | `f32` | `speed` | His speed (m/s). |
 | 36 | `f32` | `rail` | The share of the rail that is done (0 to 1), or -1. |
 | 40 | `u8` | `band` | The band under him: an index into `HELLO.range.far.band_ids`. |
-| 41 | `u8` | `flags` | 1 touch, 2 on water, 4 in a jelly hill, 8 in an updraft, 16 a skid, 32 the pop is armed (he let go of TENSE and waits for the ground), 64 a pop (for 0.2 s after it). |
+| 41 | `u8` | `flags` | 1 touch, 2 on water, 4 in a jelly hill, 8 in an updraft, 16 a skid, 32 the ball is ready (the key is down and he is stiff enough: a touchdown is a pop), 64 a pop (for 0.2 s after it). |
 | 42 | `u8` | `catch_lap` | The lap of the catcher of the last catch. |
 | 43 | `u8` | `catch_idx` | Its index in the lap. |
 | 44 | `f32` | `e` | The spring back of the last touchdown (0 to about 1). |
@@ -1333,16 +1340,21 @@ and `catch` (`h0`, `h_grow`, `r_share`, `laps`, `crew_at_km`, `crew_dv_gain`,
 `stretch` and `ext_id`. The page computes each place from these numbers and
 draws it. It holds no copy of them.
 
-**The command `range_tense`**, with `on` (bool): TENSE while true, limp while
-false. It acts in `flight` on the Far Field only, and not after a knock-out.
-`result` `{"tense": bool}`. `on` false at a TENSE level of 0.5 or more arms
-the pop for 0.25 s (flag 32): a touchdown in that time is a pop (flag 64).
+**The command `range_tense`**, with `on` (bool): the Far Field's ball (the
+page's A key) while true, limp while false. It acts in `flight` on the Far
+Field only, not after a knock-out, and for a player who owns the Ball
+(§10.10). `result` `{"tense": bool}`. While it is true and his level is 0.5
+or more (flag 32), a touchdown is a pop (flag 64). There is no release to
+time. While it is true he does not spread: the ball has no glide.
 
 **The command `range_act`** (Boop acts, `docs/RANGE.md` section 12), with
 `act` (`curl` or `brace`) and `on` (bool): the act's key is down while true.
 It works at any time, also with the Range off (the play room). On the Range
 it acts in `flight` on each course but the Far Field, and a key that is down
-through the launch holds. `on` false after a held act arms the pop. `result`
+through the launch holds. A held `curl` is the ball: each hit on a surface
+ends in a pop, with no release. A held `brace` stops dead and counts 2 times
+on a goal. On the Range the act needs its pose (`curl`: the Ball, `brace`:
+the Brace, §10.10). For other players `result.on` is false. `result`
 `{"act": name, "on": bool}`. Another name gives the error `no such act`.
 
 A course row of `HELLO.range.courses` can have `no_pay` (true): a training
@@ -1358,7 +1370,8 @@ The rail acts on the Far Field only.
 sections that the page draws: the launch yard only. The bands start at
 `from_m`.
 
-**The goals** (§10.7) have a fifth track, `far`.
+**The goals** (§10.7) have a fifth track, `far`, and a sixth, `moves`
+(§10.10).
 
 **The Band Crew.** `wallet.goals.crew` is `{"odo_m", "level", "top",
 "next_m", "more_m", "share", "levels": [{"level", "at_m", "text", "got"}]}`:
@@ -1374,22 +1387,22 @@ try is in the extension (`crew`): with level `n`, the laps `laps` to
 times as large, and each catch makes the gust `n × crew_wind_s` longer. The
 bands of the laps before `crew_gain_from_lap` are the same at each level.
 
-### 10.10 Boop acts and the pop stages (2026-12-09)
+### 10.10 Boop acts, the poses and their stages (2026-12-09)
 
 The design is `docs/RANGE.md` section 12. The command is `range_act` (§10.9).
 
 **The extension `0x0104`** (§1.5) is in each `SNAPSHOT` while an act is live
-(a key is down, a level is not zero, or the pop is armed or runs), and for
-0.5 s after that. It is in no other snapshot: a page that gets none shows no
-act. Its body has 8 bytes:
+(a key is down, a level is not zero, or a pop runs), and for 0.5 s after
+that. It is in no other snapshot: a page that gets none shows no act. Its
+body has 8 bytes:
 
 | Offset | Type | Field | Meaning |
 |---|---|---|---|
-| 0 | `u8` | `curl` | The level of Curl: 0 to 255 is 0 to 1. |
+| 0 | `u8` | `curl` | The level of the ball (the curl): 0 to 255 is 0 to 1. |
 | 1 | `u8` | `brace` | The level of Brace. |
 | 2 | `u8` | `pop` | The pop of now: 255 at its start, 0 at its end. |
 | 3 | `u8` | `store` | The energy of the squash that a pop gives back: 255 is 150 J or more. |
-| 4 | `u8` | `flags` | 1 the pop is armed (he let go and waits for the hit), 2 the Curl key is down, 4 the Brace key is down. |
+| 4 | `u8` | `flags` | 1 the ball is ready (the key is down and the curl is deep enough: the next hit ends in a pop), 2 the ball's key is down, 4 the Brace key is down. |
 | 5 | `u8` | `pops` | The count of pops, modulo 256. A change is a new pop. |
 | 6 | `u8` | `power` | The energy that the pop of now gave back: 255 is 150 J or more. |
 | 7 | 1 byte | | Zero. |
@@ -1397,20 +1410,48 @@ act. Its body has 8 bytes:
 The page shows these on his body only (`client/src/act_fx.js`). A replay
 frame has no acts.
 
-**The pop stages** are course rows (`wallkick`, `backdoor`, `highpad`,
-`steel`, `kickhop`) with the `mode` `stage`. Two fields of a course row are
-new:
+**The poses are rows of the kit** (`wallet.kit`, §10.7) with the `kind`
+`pose`: `pose_spread`, `pose_ball`, `pose_brace` and `pose_air`. Each has
+one tier to buy. A pose row has four fields more:
+
+- `hold`: the key of the pose on the page (`Space`, `A`, `S`, `D`).
+- `for_sale` (bool): the player can buy it now. The poses come one at a
+  time.
+- `after` (a course key, or `""`): the pose is for sale after the first
+  clear of this course.
+- `teach` (a course key): the stage that teaches the pose. It opens with the
+  buy.
+
+The kit's boosts `range_pose_spread`, `range_pose_ball`, `range_pose_brace`
+and `range_pose_air` are 0 or 1. On the Range the commands `range_hold`,
+`range_act`, `range_tense` and `air_puff` do nothing for a pose that the
+player does not own. With the Range off (the play room) each pose acts. The
+row `glide` is for sale after the Spread.
+
+**The stages of the poses** are course rows (`updraft`, `wallkick`, `gong`,
+`float`, `backdoor`, `highpad`) with the `mode` `stage`. These fields of a
+course row belong to them:
 
 - `opens_with` (a course key, or `""`): the course opens when the first
   `opens_after` stages are cleared and the course `opens_with` is cleared one
-  time or more. So the pop stages open in a chain.
-- `goal_card` (bool): the card of a failed try says the course's goal again.
+  time or more.
+- `needs` (a pose row's key, or `""`): the course opens for a player who
+  owns this pose.
+- `goal_card` (bool): the card of a clear names the course. A failed try
+  shows the plain fact of the run, as on each other course. The card gives
+  no advice.
+- `free_kit` (true on the four stages that teach): the stage lends its kit
+  (`default_kit`). The poses are not lent.
 
-`HELLO.range.courses` has both. A `courses` row of the wallet has
-`opens_with`.
+`HELLO.range.courses` has each. A `courses` row of the wallet has
+`opens_with` and `needs`.
+
+**The goal track `moves`** (§10.7) counts the stages of the poses that the
+player cleared: 1, 2, 4 and 6 give its medals.
 
 **The piece kind `plate`** is a steel wall: hard, with almost no spring back
-and no goal. It has the fields of a `plank` and the material `steel`.
+and no goal. It has the fields of a `plank` and the material `steel`. No
+stage uses it now.
 
 ## 11. Additions for the room builder (additive, version 1)
 

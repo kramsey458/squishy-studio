@@ -115,6 +115,21 @@ def set_preset(rig: StageRig, preset: int) -> None:
 
 
 def measure() -> dict[str, Any]:
+    """The rows of the file. No part may give out in a launch's window: a part that gives out ends
+    the run and cuts its load short. The top gear covers the head, the body and the legs, but no
+    gear covers the arms, and Body 2's arms go past their tear limit in the strongest launches
+    (measured 2026-12-09). So the limits are out of reach while the tool measures."""
+    crush_keep, tear_keep = dict(rl.PART_LIMIT_JKG), dict(rl.TEAR_LIMIT)
+    rl.PART_LIMIT_JKG.update({k: v * 100.0 for k, v in crush_keep.items()})
+    rl.TEAR_LIMIT.update({k: v * 100.0 for k, v in tear_keep.items()})
+    try:
+        return _measure()
+    finally:
+        rl.PART_LIMIT_JKG.update(crush_keep)
+        rl.TEAR_LIMIT.update(tear_keep)
+
+
+def _measure() -> dict[str, Any]:
     grid = pulls()
     rows = []
     t0 = time.time()

@@ -11,9 +11,21 @@
  *   a wall. A green mark: the need of the goal (the goal that he hit, or the stage's next goal). A red
  *   mark: the force that the struck part could take in that hit (its limit, with his gear).
  * So a green mark stands at the same place on both bars. Each mark has a picture above it: the green
- * mark the goal that it breaks (bricks, glass, the door...), the red mark Boop knocked out. The fill
- * is plain under the green mark, green past it (enough to break it), red past the red mark (it hurts
- * him): the colour reads the state with no word. A number stands at the end.
+ * mark the goal that it breaks (bricks, glass, the door...), the red mark Boop knocked out. A number
+ * stands at the end.
+ *
+ * The colours tell what happened, never what could happen (the owner, 2026-12-09: a player reads red
+ * as "bad", and a run that ends whole must not leave a red bar):
+ * - the speed's fill is plain, and green past the green mark (fast enough to break the goal). It is
+ *   never red: its red mark says "a hit on a hard surface at this speed hurts him", and nothing was
+ *   hit yet. The mark and its picture carry that;
+ * - the hit's fill is green only for a hit on the goal that met the goal's need, and red only for a
+ *   hit that did hurt him (the struck part passed its limit). Any other hit is plain;
+ * - the card's bars of a run that ended whole have no red.
+ *
+ * The marks follow the pose that the player holds now, in the pull and in flight (a brace puts his
+ * hit through his head and counts more on a goal: server/range_meters.py "poses"). A hit keeps the
+ * marks of the pose that he held when it came.
  *
  * Every mark is a number of the server: SCENE.range.meters (server/range_meters.py). This module has
  * the model (no DOM: tests/e2e/test_range_meters.mjs) and the view (the band's box, and the card's
@@ -69,32 +81,49 @@ export function forceAt(v, marks) {
   return Math.max(0, interp(Number(v) || 0, vs, f));
 }
 
-/** The top of the speed scale (m/s): the fastest of the marks and of the launcher, with room, rounded up. */
+/**
+ * The marks with the key of ``pose`` down ("spread", "ball", "brace", "air"): the stage's marks with
+ * that pose's own (SCENE.range.meters.marks.poses). No pose, or a pose with no marks: the marks as
+ * they are. The result names its pose.
+ */
+export function marksFor(marks, pose = "") {
+  const pm = pose && marks?.poses ? marks.poses[pose] : null;
+  if (!marks || !pm) return marks ? { ...marks, pose: "" } : marks;
+  return { ...marks, ...pm, pose };
+}
+
+/**
+ * The top of the speed scale (m/s): the fastest of the marks (of each pose: the scale does not move
+ * when a key goes down) and of the launcher, with room, rounded up.
+ */
 export function scaleMax(marks, launcherTop = 0) {
-  const top = Math.max(METERS.scaleFloor, num(launcherTop) || 0, num(marks?.hurt_mps) || 0, num(marks?.break_mps) || 0);
+  let top = Math.max(METERS.scaleFloor, num(launcherTop) || 0, num(marks?.hurt_mps) || 0, num(marks?.break_mps) || 0);
+  for (const pm of Object.values(marks?.poses || {})) top = Math.max(top, num(pm?.hurt_mps) || 0, num(pm?.break_mps) || 0);
   return Math.ceil((top * METERS.scaleRoom) / METERS.scaleRound) * METERS.scaleRound;
 }
 
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 
-/** The tone of a speed: "hurt" past the hurt mark, "break" past the break mark, else "calm". */
+/**
+ * The tone of a speed: "break" past the break mark (fast enough to break the goal), else "calm".
+ * Never "hurt": a speed hurts nobody until he hits something (the hit bar shows that).
+ */
 export function speedTone(v, marks) {
-  const hurt = num(marks?.hurt_mps);
   const brk = num(marks?.break_mps);
-  if (hurt != null && v >= hurt) return "hurt";
   if (brk != null && v >= brk) return "break";
   return "calm";
 }
 
 /**
- * The tone of a hit, by where its fill stands: "hurt" past the red mark (the struck part passed its
- * limit), "break" past the green mark (the force of the goal's need), else "calm". ``need``: the
- * green mark's force (the hit's goal, or the stage's next goal).
+ * The tone of a hit: "hurt" when it hurt him (the struck part passed its limit), "break" when it
+ * was on a goal and met the goal's need, else "calm". A hit on a wall that is not the goal stays
+ * plain, however hard: it broke nothing. ``whole``: the run ended whole (the card): never "hurt".
  */
-export function hitTone(hit, need = Number(hit?.need_n) || 0) {
+export function hitTone(hit, whole = false) {
   if (!hit) return "calm";
-  if ((Number(hit.share) || 0) >= 1) return "hurt";
-  if (need > 0 && (Number(hit.force_n) || 0) >= need) return "break";
+  if (!whole && (Number(hit.share) || 0) >= 1) return "hurt";
+  const need = Number(hit.need_n) || 0;
+  if (need > 0 && (hit.broke || (Number(hit.force_n) || 0) >= need)) return "break";
   return "calm";
 }
 
@@ -120,9 +149,10 @@ export function speedBar(v, marks, max, ghost = false) {
 /**
  * The model of the hit bar for a hit (SCENE.range.meters.hit or last_run.meters.hit), or none. Its
  * fill is the hit's force at the speed that gives that force (so the green mark stands where it
- * stands on the speed bar). ``level``: 1 = the whole hit, down to 0 as it fades.
+ * stands on the speed bar). ``level``: 1 = the whole hit, down to 0 as it fades. ``whole``: the
+ * run ended whole (the card's bar has no red).
  */
-export function hitBar(hit, marks, max, level = 1) {
+export function hitBar(hit, marks, max, level = 1, whole = false) {
   const own = hit && Number(hit.need_n) > 0;
   const need = own ? Number(hit.need_n) : Number(marks?.need_n) || 0;
   const goal = own ? String(hit.key || "") : String(marks?.goal || "");
@@ -130,7 +160,7 @@ export function hitBar(hit, marks, max, level = 1) {
   const force = hit ? Number(hit.force_n) || 0 : 0;
   const out = {
     fill: hit ? clamp01(speedForForce(force, marks) / max) * clamp01(level) : 0,
-    tone: hit ? hitTone(hit, need) : "calm",
+    tone: hit ? hitTone(hit, whole) : "calm",
     marks: [],
     text: hit ? fmtForce(force) : "",
     force,
@@ -308,8 +338,9 @@ function paint(b, m, wPx, light = false) {
 
 /**
  * The meters' row (its own row of the top band: range_mode.js places it). ``update(input, nowMs)``
- * each frame, with {phase, aiming, speed, launcherTop, marks, hit, runHit, top}; ``state()`` for
- * the proofs. ``HEIGHT``: the row's height (px), for the band.
+ * each frame, with {phase, aiming, speed, launcherTop, marks, pose, hit, runHit, top, whole}:
+ * ``pose`` is the pose that the player holds now ("" for none), ``whole`` (the tally) that the run
+ * ended whole. ``state()`` for the proofs. ``HEIGHT``: the row's height (px), for the band.
  */
 export function createMeters(doc) {
   addCss(doc);
@@ -335,8 +366,9 @@ export function createMeters(doc) {
     el.hidden = false;
     const dt = lastMs > 0 ? Math.min(0.2, Math.max(0, (nowMs - lastMs) / 1000)) : 0;
     lastMs = nowMs;
-    const marks = input.marks;
-    const max = scaleMax(marks, input.launcherTop);
+    const base = input.marks;
+    const max = scaleMax(base, input.launcherTop);
+    const marks = marksFor(base, input.pose || "");
     // The speed: the launch's speed while he aims, his speed in flight, the run's top speed after it
     let v = 0;
     let ghost = false;
@@ -382,12 +414,14 @@ export function createMeters(doc) {
       level = age <= METERS.holdS ? 1 : Math.max(0, 1 - (age - METERS.holdS) / METERS.fadeS);
       showHit = level > 0 ? shown.hit : null;
     }
-    const hm = hitBar(showHit, marks, max, level);
+    // A hit keeps the marks of the pose that he held when it came (server/range_meters.py HitMeter)
+    const hMarks = showHit && showHit.pose != null ? marksFor(base, showHit.pose) : marks;
+    const hm = hitBar(showHit, hMarks, max, level, input.phase === "tally" && Boolean(input.whole));
     paint(hb, hm, BAR_W);
     const peak = input.phase === "flight" ? input.runHit : null;
     hb.peak.hidden = !peak;
-    if (peak) hb.peak.style.left = `${(100 * clamp01(speedForForce(peak.force_n, marks) / max)).toFixed(2)}%`;
-    last = { max, speed: sm, hit: hm, n: showHit ? showHit.n : -1 };
+    if (peak) hb.peak.style.left = `${(100 * clamp01(speedForForce(peak.force_n, marksFor(base, peak.pose || "")) / max)).toFixed(2)}%`;
+    last = { max, pose: marks.pose || "", speed: sm, hit: hm, n: showHit ? showHit.n : -1 };
   }
 
   return {
@@ -399,22 +433,38 @@ export function createMeters(doc) {
 }
 
 /**
- * The card's two bars (the run's top speed and the hit that decided it: server/range_meters.py
- * HitMeter.run_hit), with the band's look, scale and marks. ``meters``: last_run.meters.
- * ``wPx``: the bars' width on the card (for the marks' pictures). Returns an element, or null.
+ * The models of the card's two bars (the run's top speed and the hit that decided it:
+ * server/range_meters.py HitMeter.run_hit), on the band's scale, with the marks of the pose of that
+ * hit. ``whole``: the run ended whole: no red. Returns {max, pose, speed, hit} (hit: null with no hit).
  */
-export function cardMeters(doc, meters, launcherTop = 0, wPx = 270) {
+export function cardBars(meters, launcherTop = 0, whole = false) {
+  const max = scaleMax(meters.marks, launcherTop);
+  const marks = marksFor(meters.marks, meters.hit?.pose || "");
+  return {
+    max,
+    pose: marks.pose || "",
+    speed: speedBar(Number(meters.top_speed_mps) || 0, marks, max),
+    hit: meters.hit ? hitBar(meters.hit, marks, max, 1, whole) : null,
+  };
+}
+
+/**
+ * The card's two bars, with the band's look, scale and marks. ``meters``: last_run.meters.
+ * ``wPx``: the bars' width on the card (for the marks' pictures). ``whole``: the run ended whole.
+ * Returns an element, or null.
+ */
+export function cardMeters(doc, meters, launcherTop = 0, wPx = 270, whole = false) {
   if (!meters || !meters.marks || !Array.isArray(meters.marks.v) || !meters.marks.v.length) return null;
   addCss(doc);
   const box = doc.createElement("div");
   box.className = "rm-card";
-  const max = scaleMax(meters.marks, launcherTop);
+  const m = cardBars(meters, launcherTop, whole);
   const sp = barEls(doc, SPEED_ICON);
-  paint(sp, speedBar(Number(meters.top_speed_mps) || 0, meters.marks, max), wPx, true);
+  paint(sp, m.speed, wPx, true);
   box.append(sp.row);
-  if (meters.hit) {
+  if (m.hit) {
     const hb = barEls(doc, HIT_ICON);
-    paint(hb, hitBar(meters.hit, meters.marks, max), wPx, true);
+    paint(hb, m.hit, wPx, true);
     box.append(hb.row);
   }
   return box;

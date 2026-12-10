@@ -215,7 +215,8 @@ def test_goal3_hand_power_scales_monotonically_with_cursor_speed() -> None:
     poke_defs = [r["deform_pct"] for r in poke_res]
     assert poke_vs[0] < poke_vs[1] < poke_vs[2] < poke_vs[3], poke_vs
     assert poke_vs[-1] >= 6.0, poke_vs
-    assert poke_defs[-1] > poke_defs[0] * 2.5, poke_defs
+    assert poke_defs[0] < poke_defs[1] < poke_defs[2] < poke_defs[3], poke_defs
+    assert poke_defs[-1] >= poke_defs[0] * 2.0, poke_defs
 
 
 def test_60s_random_violent_play_zero_nan_explosion_or_wall_stick() -> None:

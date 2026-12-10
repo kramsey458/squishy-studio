@@ -22,12 +22,17 @@ Three poses, three keys (the measures: docs/RANGE.md section 12):
 A pose does not change the push on a wall by much: a soft body stops as a splat, and its whole
 momentum arrives in each pose. The pose decides which part is hurt.
 
-THE POP (squash to launch): the release of CURL or BRACE arms the pop (ARM_S). He holds his pose
-until his body stops on a surface. Then, for POP_S, each cluster snaps back to its place in his
-own shape and his body is stiff. The energy comes from the squash alone: the work that the squash
-put into the hold of his shape (the store), and the spring energy of the squash at its deepest
-point, which his muscles add (POP_MAX_J at most). A release with no hit gives nothing. There is no
-timer on the contact and no number added to his speed.
+THE POP (squash to launch): a held CURL is a ball that bounces. At each surface that stops his body
+he pops: for POP_S each cluster snaps back to its place in his own shape and his body is stiff.
+Then he curls again, while the key is down. The energy comes from the squash alone: the work that
+the squash put into the hold of his shape (the store), and the spring energy of the squash at its
+deepest point, which his muscles add (POP_MAX_J at most). With no hit he gives nothing. There is no
+timer on the contact and no number added to his speed. The player does not time a release (the
+owner, 2026-12-09: a release window of a quarter second is not fun): the skill is the choice of
+the pose, the aim and the order of poses.
+
+A held BRACE is the other choice: a stiff, heavy body that does not come back from a surface
+(BRACE_BACK). His whole hit goes into what he meets, and his head pays for it.
 
 With no key the body does what it did before this module: the tuck (release) or the spread
 (Space). ``Acts.idle`` is then True and no code of this module changes a number, so each launch
@@ -75,16 +80,28 @@ POP_S = 0.10
 POP_FADE_S = 0.04
 POP_FROM = 0.5  # the act's level at the release must be at least this (a tap is no pop)
 
-# The release arms the pop. He holds his pose for at most ARM_S more, and the pop starts at the
-# end of the stop of his body: the first tick in which the push of the surface on him (the change
-# of his centre's speed in one tick, m/s) is less than PUSH_PAST of the largest push of that hit.
-# Before that tick his body still moves into the surface, and a limb that opens then takes the
-# whole hit. A push of less than PUSH_MIN is no hit. He remembers a hit for PUSH_MEM_S, so a
-# release a little after the stop starts the pop at once. With no hit in ARM_S he lets go.
-ARM_S = 0.25  # he waits this long for the hit after the release (a human window: 15 ticks)
+# The pop of a held curl starts at the end of the stop of his body: the first tick in which his
+# centre moves away from the surface (along the sum of the pushes of this hit), or in which the
+# push of the surface on him (the change of his centre's speed in one tick, m/s) is less than
+# PUSH_PAST of the largest push of that hit. Before that tick his body still moves into the
+# surface, and a limb that opens then takes the whole hit. A push of less than PUSH_MIN is no hit.
+# He remembers a hit for PUSH_MEM_S. One hit gives one pop: the next pop waits POP_GAP_S after the
+# end of this one (the ball is closed again by then).
 PUSH_MIN = 0.6
 PUSH_PAST = 0.5
 PUSH_MEM_S = 0.06
+POP_GAP_S = 0.12
+# A braced body keeps this share of his speed back from a surface: he is dead weight
+BRACE_BACK = 0.2
+# The smash. A braced body is one stiff piece: his whole hit goes into the goal as one blow, where
+# a soft body spreads it in time. The impulse of a braced body on a goal counts BRACE_SMASH times
+# (server/range_pieces.py hit_gain). So a brace breaks glass and barriers that a ball bounces off.
+# The solver alone does not show this: Body 2's skin spreads the hit of each pose (the wall
+# launch: 4478 N with the brace, 4300 N with the ball, and a stiffer brace reads less).
+# 2.0 (the Gong, server/range_flight.py): at 1.6 the brace at a pull of 0.7 read 4600 N and a soft
+# body at a full pull 4362 N, a margin of 5 percent. At 2.0 the brace clears from a pull of 0.6
+# with a need of 5200 N, 13 percent over the hardest hit of a soft body or of a ball.
+BRACE_SMASH = 2.0
 
 # CURL: the goal offsets of the room's floor curl (server/toy_backend.py _apply_body_reflexes C),
 # as shares of the way from each cluster to its target.
@@ -153,41 +170,58 @@ class Acts:
     pop_j: float = 0.0  # the squash energy that this pop put in the store (J)
     store_j: float = 0.0  # the work that the hold took in and may give back (J)
     pops: int = 0  # count of pops (the page shows each one time)
-    arm_t: float = 0.0  # time left in which a released act waits for the stop of a hit (s)
-    arm_name: str = ""  # the act that waits
+    gap_t: float = 0.0  # time left before the next pop may start (s)
     push_peak: float = 0.0  # the largest push of the hit now (m/s in one tick), 0 with none
     push_age: float = 0.0  # time since that push (s)
+    push_dv: np.ndarray | None = None  # the sum of the pushes of the hit now (m/s): it points away from the surface
     pop_out_j: float = 0.0  # the energy that the pop of now gave back (J): its strength on the page
     echo_t: float = 0.0  # the page gets the acts' state while this runs (ECHO_S after the last act)
 
     def set(self, name: str, on: bool) -> bool:
         if name not in self.want:
             return False
-        on = bool(on)
-        if self.want[name] and not on and self.level[name] >= POP_FROM:
-            self.arm_t = ARM_S  # the release: the pop waits for the stop of a hit
-            self.arm_name = name
-        elif on:
-            self.arm_t = 0.0  # a key down again: no pop
-        self.want[name] = on
+        self.want[name] = bool(on)
         return True
 
-    def feel(self, push_mps: float, dt_tick: float) -> None:
+    def smash(self) -> float:
+        """The gain of his hit on a goal now: BRACE_SMASH with a full brace, else 1."""
+        return 1.0 + (BRACE_SMASH - 1.0) * self.level["brace"]
+
+    @property
+    def ball(self) -> bool:
+        """The ball is ready: the curl is held and closed, so the next surface gives a pop."""
+        return self.want["curl"] and self.level["curl"] >= POP_FROM and self.pop_t <= 0.0 and self.gap_t <= 0.0
+
+    def feel(self, push_mps: float, dt_tick: float, dv: np.ndarray | None = None, vel: np.ndarray | None = None) -> np.ndarray | None:
         """Once per tick, before ``tick``: the push of the surfaces on his body in the last tick
-        (the change of his centre's speed, m/s). It starts an armed pop at the end of a stop."""
+        (the change of his centre's speed, m/s). It starts the pop of a held curl at the end of a
+        stop. ``dv``: that change as a vector. ``vel``: his centre's velocity now. Returns the
+        change of velocity that a held brace gives his whole body now (he does not come back
+        from a surface), or None."""
         if self.push_peak > 0.0:
             self.push_age += dt_tick
             if self.push_age > PUSH_MEM_S:
                 self.push_peak = 0.0
-        if push_mps >= PUSH_MIN and push_mps > self.push_peak:
-            self.push_peak = push_mps
-            self.push_age = 0.0
-        if self.arm_t > 0.0 and self.push_peak > 0.0 and push_mps < PUSH_PAST * self.push_peak:
-            self.arm_t = 0.0
+                self.push_dv = None
+        if push_mps >= PUSH_MIN:
+            if dv is not None:
+                self.push_dv = dv.copy() if self.push_dv is None else self.push_dv + dv
+            if push_mps > self.push_peak:
+                self.push_peak = push_mps
+                self.push_age = 0.0
+        # His centre turned: it moves away from the surface, along the push of this hit
+        back = float(vel @ self.push_dv) if (self.push_dv is not None and vel is not None) else 0.0
+        if self.ball and self.push_peak > 0.0 and (back > 0.0 or push_mps < PUSH_PAST * self.push_peak):
             self.pop_t = POP_S + POP_FADE_S  # he snaps stiff, back to his shape
+            self.gap_t = POP_S + POP_FADE_S + POP_GAP_S
             self.pop_j = 0.0
             self.pop_out_j = 0.0
             self.pops += 1
+        if back > 0.0 and self.level["brace"] >= POP_FROM and self.push_dv is not None:
+            # The brace: he keeps BRACE_BACK of his speed away from the surface
+            n2 = float(self.push_dv @ self.push_dv)
+            return self.push_dv * (-(1.0 - BRACE_BACK) * self.level["brace"] * back / n2)
+        return None
 
     def clear(self) -> None:
         """All keys up and all levels 0 at once (a new body, a knock-out)."""
@@ -197,8 +231,9 @@ class Acts:
         self.pop_t = 0.0
         self.pop_j = 0.0
         self.store_j = 0.0
-        self.arm_t = 0.0
+        self.gap_t = 0.0
         self.push_peak = 0.0
+        self.push_dv = None
 
     def relax(self) -> None:
         """The levels go to 0 at once. The keys stay (a key held through the launch holds)."""
@@ -207,8 +242,9 @@ class Acts:
         self.pop_t = 0.0
         self.pop_j = 0.0
         self.store_j = 0.0
-        self.arm_t = 0.0
+        self.gap_t = 0.0
         self.push_peak = 0.0
+        self.push_dv = None
 
     @property
     def idle(self) -> bool:
@@ -218,23 +254,22 @@ class Acts:
 
     @property
     def wanted(self) -> bool:
-        return self.want["curl"] or self.want["brace"] or self.arm_t > 0.0
+        return self.want["curl"] or self.want["brace"]
 
     def targets(self, spread: bool) -> dict[str, float]:
         """The level that each act goes to. One pose at a time: the spread wins, then the brace,
         then the curl."""
         w = self.want
-        armed = self.arm_name if self.arm_t > 0.0 else ""  # an armed act holds until its pop
-        brace = (w["brace"] or armed == "brace") and not spread
-        curl = (w["curl"] or armed == "curl") and not spread and not brace
+        brace = w["brace"] and not spread
+        curl = w["curl"] and not spread and not brace and self.pop_t <= 0.0  # (in the pop the ball is open)
         return {"curl": 1.0 if curl else 0.0, "brace": 1.0 if brace else 0.0}
 
     def tick(self, dt_tick: float, active: bool, spread: bool) -> None:
         """Once per tick: ease each level to its target. ``active`` False: the levels fade out."""
         if self.pop_t > 0.0:
             self.pop_t = max(0.0, self.pop_t - dt_tick)
-        if self.arm_t > 0.0:
-            self.arm_t = max(0.0, self.arm_t - dt_tick) if active else 0.0
+        if self.gap_t > 0.0:
+            self.gap_t = max(0.0, self.gap_t - dt_tick)
         if not active and self.idle:
             self.store_j = 0.0
             return
@@ -310,11 +345,11 @@ class Acts:
             self.echo_t = max(0.0, self.echo_t - dt_tick)
 
     def pack(self) -> bytes:
-        """The SNAPSHOT extension's payload: curl, brace, pop and store (0..255), flags (1: the pop
-        is armed, 2: the curl key, 4: the brace key), the count of pops (mod 256), the strength of
+        """The SNAPSHOT extension's payload: curl, brace, pop and store (0..255), flags (1: the ball
+        is ready, 2: the curl key, 4: the brace key), the count of pops (mod 256), the strength of
         the pop of now (0..255), 0."""
         u8 = lambda x: int(max(0.0, min(1.0, x)) * 255.0 + 0.5)  # noqa: E731
-        flags = (1 if self.arm_t > 0.0 else 0) | (2 if self.want["curl"] else 0) | (4 if self.want["brace"] else 0)
+        flags = (1 if self.ball else 0) | (2 if self.want["curl"] else 0) | (4 if self.want["brace"] else 0)
         return struct.pack(_EXT_FMT, u8(self.level["curl"]), u8(self.level["brace"]), u8(self.pop_level()),
                            u8(self.store_j / SHOW_FULL_J), flags, self.pops & 0xFF, u8(self.pop_out_j / SHOW_FULL_J), 0)
 
@@ -327,7 +362,7 @@ def unpack_ext(payload: bytes) -> dict[str, Any]:
     """The payload of ``Acts.pack`` as numbers (the tests and the tools)."""
     curl, brace, pop, store, flags, pops, power, _ = struct.unpack(_EXT_FMT, payload[:8])
     return {"curl": curl / 255.0, "brace": brace / 255.0, "pop": pop / 255.0, "store": store / 255.0,
-            "armed": bool(flags & 1), "keys": {"curl": bool(flags & 2), "brace": bool(flags & 4)}, "pops": pops, "power": power / 255.0}
+            "ball": bool(flags & 1), "keys": {"curl": bool(flags & 2), "brace": bool(flags & 4)}, "pops": pops, "power": power / 255.0}
 
 
 def pack_acts_ext(acts: Acts) -> Any:
