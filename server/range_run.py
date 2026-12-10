@@ -60,6 +60,15 @@ def _course(key: str, tier: int) -> dict[str, Any]:
     return out
 
 
+def _yard(key: str, tier: int) -> dict[str, Any]:
+    """A wreck yard (server/wreck_courses.py) as a challenge: it clears at its own share of the yard.
+    The run lends the kit that the yards were played with on the page (docs/worklog/wreck-1.md):
+    both launchers (two yards need the cannon) and light gear (stone hurts a bare Boop)."""
+    out = _course(key, tier)
+    out["kit"] = {**out["kit"], **_FIELD_KIT}
+    return out
+
+
 def _far(dist_m: float, tier: int) -> dict[str, Any]:
     return {
         "key": f"far{int(dist_m)}", "level": None, "course": "field", "tier": tier, "kit": dict(_FIELD_KIT),
@@ -74,21 +83,27 @@ CHALLENGES: tuple[dict[str, Any], ...] = (
     _stage(2, 1),  # Bullseye Bell
     _course("updraft", 1),
     _far(35.0, 1),
+    _yard("w1", 1),  # Tower Row (the wreck yards: server/wreck_courses.py)
     _stage(1, 2),  # Skylight Drop
     _stage(3, 2),  # Brick Wall
     _course("gong", 2),
     _course("wallkick", 2),
     _far(80.0, 2),
+    _yard("w2", 2),  # Glass Street
+    _yard("w3", 2),  # Hanging Yard
     _stage(4, 3),  # Skip and Dunk
     _course("backdoor", 3),
     _course("highpad", 3),
     _course("float", 3),
     _far(160.0, 3),
+    _yard("w5", 3),  # Bounce Alley
     _stage(5, 4),  # The Big Wall
     _course("rampart", 4),
     _course("longhall", 4),
     _course("viaduct", 4),
     _far(320.0, 4),
+    _yard("w4", 4),  # Low Blow
+    _yard("w6", 4),  # Chaos Yard
 )
 CHALLENGE = {c["key"]: c for c in CHALLENGES}
 FIRST_CHALLENGE = "s1"  # the first challenge of a player's first run: the stage that teaches the pull
