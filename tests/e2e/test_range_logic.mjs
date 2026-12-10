@@ -2395,6 +2395,8 @@ test("an empty shelf says what the player lacks: no rail for the Launch Rail, no
   // 2026-12-09 play-through: the Launch Rail's "Yours" said "No wings"
   const { nothingWord } = await import("../../client/src/range_shop.js");
   assert.equal(nothingWord("flight", "rail"), "No rail");
+  // join-1 (2026-12-10): the Booster's "Yours" said "No wings" too
+  assert.equal(nothingWord("flight", "booster"), "No booster");
   assert.equal(nothingWord("flight", "glide"), "No wings");
   assert.equal(nothingWord("gear", "helmet"), "Nothing on");
   assert.equal(nothingWord("launcher", "cannon"), "Not yours yet");

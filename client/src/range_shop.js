@@ -87,8 +87,8 @@ export const SHOP = Object.freeze({
     next: "Next",
     later: "Later",
     nothing: Object.freeze({ gear: "Nothing on", launcher: "Not yours yet", flight: "No wings", toy: "None yet", pose: "Not yours yet", machine: "None yet" }),
-    // An item whose empty shelf has a word of its own (the rail is flight gear, and it has no wings)
-    nothingOf: Object.freeze({ rail: "No rail" }),
+    // An item whose empty shelf has a word of its own (the rail and the booster are flight gear, and they are not wings)
+    nothingOf: Object.freeze({ rail: "No rail", booster: "No booster" }),
     top: "Top tier",
     topLine: "The best there is.",
     dream: "Dream item",

@@ -92,7 +92,7 @@ KIT: dict[str, dict[str, Any]] = {
         "name": "Glide Suit", "unit": "", "boost": "range_glide", "kind": "flight",
         "tiers": ((0.0, 0.0), (1.0, 355.0), (2.0, 480.0), (3.0, 620.0)),
         "tier_names": tuple(str(g["name"]) for g in rf.GLIDE_TIERS),
-        "text": "Wings for the spread on the Brick Viaduct and the Far Field. More lift, less drag, and a nose that turns faster.",
+        "text": "Wings for the spread on the Brick Viaduct and on Your Track. More lift, less drag, and a nose that turns faster.",
         "lines": (
             "Arms and legs only: a short glide.",
             "Paper wings: twice the wing, and a quicker nose. He glides about twice as far.",
@@ -107,7 +107,7 @@ KIT: dict[str, dict[str, Any]] = {
         "name": "Launch Rail", "unit": "", "boost": "range_rail", "kind": "flight",
         "tiers": ((0.0, 0.0), (1.0, 240.0), (2.0, 420.0), (3.0, 640.0)),
         "tier_names": ("No rail", "Hop Rail", "Zip Rail", "Sky Rail"),
-        "text": "A ramp after the launcher on the Far Field: it carries him up and on, much faster, with no harder push.",
+        "text": "A ramp after the launcher on Your Track: it carries him up and on, much faster, with no harder push.",
         "lines": (
             "The launcher alone.",
             "A short rail of 120 m along your aim: he leaves it 1.4 times as fast, up into the wind.",
@@ -122,7 +122,7 @@ KIT: dict[str, dict[str, Any]] = {
         "name": "Booster", "unit": "", "boost": "range_booster", "kind": "flight",
         "tiers": ((0.0, 0.0), (1.0, 150.0), (2.0, 400.0), (3.0, 600.0)),
         "tier_names": ("No booster", "Pocket Rocket", "Twin Rocket", "Comet Rocket"),
-        "text": "A rocket on his back on the Far Field. Hold F to burn. Point his nose where you want to go.",
+        "text": "A rocket on his back on Your Track. Hold F to burn. Point his nose where you want to go.",
         "lines": (
             "No booster.",
             "Two seconds of burn. Nose up and burn: he climbs into the wind.",
