@@ -64,6 +64,33 @@ Pairs (`COMBOS`): Hockey Puck (Pancake + Ice Skin), Superball (Super Bounce + Po
 Lead), Drill (Iron Head + Battering Ram), Grapple (Sticky + Second Wind). The pick draws a partner
 of a power that he has three times as often.
 
+What the pairs did on the compiled core (one aim each, no player skill; distance in metres):
+
+| Pair | Where | The pair | Each part alone | None |
+|---|---|---|---|---|
+| Superball | Far Field, cannon 0.85 at 28 deg | 125.6 m | Super Bounce 59.9, Pogo 90.0 | 59.8 |
+| Kite | the same | 598.9 m, 20 s in the air | Helium 164.9, Tailwind 90.0 | 59.8 |
+| Moon Glider (Space held) | the same | 1995 m and still flying at 60 s, 122 m up | Moon Air 138.3 | 59.8 |
+| Wrecking Ball | The Big Wall, cannon 0.95 at 5 deg | last wall hit 2246 N | Lead 1834 N, Snowball 1829 N | 1815 N |
+| Blimp | The Big Wall, cannon 0.65 at 5 deg | clear, last wall 2142 N, 5.6 s up | Lead: no clear; Helium: clear, 1956 N, 2.5 s | no clear |
+
+- Kite and Moon Glider are the jackpots of the Far Field: absurd distance, as the owner asked.
+  Moon Glider glides as long as Space is held (3.78 km after 90 s on the page). If that is too
+  much, the fix is one rule: count the glide's lift in `NET_FALL_MIN_G`.
+  The Field is built for it (its landmarks go to 100 km). In a run, R ends the flight as a try,
+  and a far challenge is judged on the distance at that moment.
+- Battering Ram alone turns a miss of the Brick Wall into a clear (1743 N, then 3108 N with the
+  brace). The Drill did the same as the Ram at that pull: its head guard shows only at hits that
+  knock out a plain head.
+- Each power had a cost in a measure: Lead fell short of the Big Wall and the Brick Wall at a
+  weak pull, Helium rose into the Cardboard Door's lintel and popped, Second Wind and Daredevil
+  knocked him out at a full pull, Feather tore at the cannon. The pairs Kite and Moon Glider are
+  far pairs: a run has one Far Field challenge at most, and the other five are stages and
+  courses.
+- Hockey Puck (Pancake + Ice Skin) slides 100 m and stops: the Field's bouncer box (100 to 110 m,
+  0.22 m high) stops a flat Boop. That is the Field's ground, and other work owns it. Grapple
+  knocked him out at a full pull on the Field. Both need another place to shine.
+
 ## What stays between runs
 
 - Money: each cleared challenge pays by its tier ($15, $30, $55, $90), and a won run $100 more.
@@ -102,6 +129,31 @@ of a power that he has three times as often.
 
 - `tests/server/test_range_run.py` (new). `test_range.py`, `test_range_economy.py`,
   `test_range_carry.py`, `test_range_open.py`: 91 passed, 1 expected fail, with the run code in.
-- The page: runs played in real Chrome on the built preview, on the compiled core.
+- The page: runs played in real Chrome on the built preview, on the compiled core, by a script
+  with real mouse pulls and keys and no knowledge of the powers:
+  - Run 1 (a new save): Cardboard Door, Far Field 35 m, Skylight Drop, Brick Wall, Float. Cleared
+    4 of 6 with Second Wind, Lead, Helium and Tailwind ("Windy Blimp"). Paid $90. Snowball and
+    Moon Air came into the pool.
+  - Run 2 (the same save): a free pick at the start. Updraft, Cardboard Door, Gong, then three
+    misses at the Wall Kick. Cleared 3 of 6. Paid $60. Stretchy came into the pool.
+  - Moon Glider with Space held (the test hook): 3.78 km and 123 m up after 90 s, still gliding.
+  - No page error in any session.
 
 ## Not done yet
+
+- Hockey Puck and Grapple need a place to shine (see above).
+- The toy box tray stays in a run, with the player's own toys. Its balance in a run is not
+  checked.
+- The material buttons hide in a run, but a material that he picked before the run stays.
+- The 3D preview of a power (the pointer on a card) is small at a stage's zoom. The card's picture
+  carries the meaning.
+- The Drill's head guard is not measured at a pull that knocks out a plain head.
+- New courses (wreck-1) join the pool as one row each in `CHALLENGES` (`_course(key, tier)`).
+- Desktop only, as asked. No phone layout.
+
+## Pictures
+
+`.local/lab/picks-1/` (not tracked): `play1/` and `play2/` are whole runs on the page.
+Look first at `play2/r0_c4_float_t0_closeup.png` (Boop late in a run with four marks),
+`glide/far160_moon_wings_end.png` (the Moon Glider at 3.78 km),
+`play1/r0_pick2.png` (a pick with a pair), `play1/r0_start_panel.png` and `play1/r0_over.png`.
