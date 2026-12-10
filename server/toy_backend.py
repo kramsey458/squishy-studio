@@ -4203,6 +4203,10 @@ class ToyBackend(PhysicsBackend):
                         hold_ok=not is_last_sub,
                     )
 
+            # 2d. The blocks of a wrecking course (server/wreck.py): asleep while he sits in the launcher
+            if self._range.on and self._range.wreck.on and not seated_idle:
+                self._range.wreck.step(dt, grav)
+
             # 2c. Advance live physical Range barrier slabs (zero cost when no barrier broke)
             if self._range.on and self._range.slabs.slabs and not seated_idle:
                 self._range.slabs.step(
@@ -4504,6 +4508,10 @@ class ToyBackend(PhysicsBackend):
             snap_exts.append(ext_limbs)
         if ext_slabs is not None:
             snap_exts.append(ext_slabs)
+        if self._range.on and self._range.wreck.on:
+            ext_wreck = self._range.wreck.pack_ext()  # the wrecking course's blocks (server/wreck.py)
+            if ext_wreck is not None:
+                snap_exts.append(ext_wreck)
         if self._range.on and self._range.far.on:
             # The Far Field's frame and body state (server/range_far.py)
             snap_exts.append(pack_far_ext(self._range.far))

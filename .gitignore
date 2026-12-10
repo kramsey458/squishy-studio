@@ -65,3 +65,4 @@ dist/
 
 # Build output of the compiled soft-body core (the page uses client/src/softcore.wasm)
 softcore/target/
+wreckcore/target/
