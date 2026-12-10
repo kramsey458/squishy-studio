@@ -245,6 +245,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     ghost: null,
     hold: false,
     keyHold: false,
+    heldLaunch: false, // the Space key was down at the launch: the server holds the spread from the start
     far: null, // the Far Field's layout (HELLO.range.far, range_far.js makeFarLayout)
     farAt: null, // the Far Field's state of the drawn snapshot (EXT_RANGE_FAR), or null
     farBody: null, // {ox, oy, s, dx, dy, g, lift}: the solver's frame in the world, his drawn stretch and size, or null
@@ -1048,6 +1049,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (tev.burn) sound.toy("burn");
     if (s.phase === "flight" && prevPhase !== "flight") {
       s.apex = null;
+      // The launch took the held Space key: the spread is on from the start (the server's `hold`)
+      if (s.heldLaunch && s.keyHold) s.hold = true;
+      s.heldLaunch = false;
       replay.beginRun();
       look.reset();
       view.setGhost(null);
@@ -1990,6 +1994,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     view.setRestAngle(angleDeg);
     sound.launch(s.launcher, pull);
     s.fired = { pull, angleDeg, launcher: s.launcher, speed: pull * powerNow() };
+    s.heldLaunch = Boolean(hold);
     return send({ cmd: "range_launch", dir: [Math.cos(a), Math.sin(a)], pull, launcher: s.launcher, ...(hold ? { hold: true } : {}) });
   }
 
@@ -2140,7 +2145,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const a = s.aim;
       const willFire = ev.type === "pointerup" && a.ok && s.phase === "room";
       cancelAim(!willFire);
-      if (willFire) fire(a.pull, a.angleDeg);
+      // The Space key held in the pull goes with the launch, as each other pose key does
+      if (willFire) fire(a.pull, a.angleDeg, s.keyHold);
       hoverCursor(ev);
       return;
     }
@@ -2300,7 +2306,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         return;
       }
       if (s.phase === "room" && code === "Space") {
-        plan.goHome();
+        // In the pull the view is at the launcher: the key is the spread, held through the launch
+        if (s.aim) s.keyHold = true;
+        else plan.goHome();
         return;
       }
       if (fireKey) {
@@ -2331,6 +2339,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (ev.code === "Space" && s.keyHold) {
         s.keyHold = false;
         ev.stopPropagation();
+        // (a key that comes up before the first tick of the flight: the server holds since the launch)
+        if (s.heldLaunch) s.hold = true;
+        s.heldLaunch = false;
         setHold(false);
       }
       if (ev.code === "KeyA" && s.keyTense) {
@@ -2353,6 +2364,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.panKeys.clear();
     if (s.keyHold) {
       s.keyHold = false;
+      if (s.heldLaunch) s.hold = true;
+      s.heldLaunch = false;
       setHold(false);
     }
     if (s.keyTense) {
@@ -2460,8 +2473,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       far: s.farBody,
     });
     view.farField.update(dt, farViewState(pos ? s.com : null, s.farAt, s.phase === "flight"));
-    if (farOn()) flightUi.setMoves(s.hold, s.tense);
-    else flightUi.setActs(s.hold, s.acts.curl, s.acts.brace);
+    const spreadKey = s.hold || (Boolean(s.aim) && s.keyHold); // (lit in the pull too: the key goes with the launch)
+    if (farOn()) flightUi.setMoves(spreadKey, s.tense);
+    else flightUi.setActs(spreadKey, s.acts.curl, s.acts.brace);
     flightUi.setAir(s.airKey && s.phase === "flight");
     if (replay.recording && pos && state.currSnap) {
       const gSnap = view.snapshotGoals();
