@@ -124,6 +124,34 @@ export class RangeSound {
     if (m.ping) this._tone(b, t + 0.01, m.ping[0], m.ping[1], 0.28, LEVEL * 0.14);
   }
 
+  /**
+   * The wrecking courses (client/src/wreck_view.js): one short sound for a group of breaks.
+   * ``kind``: "break" (a crunch of ``mat``), "burst" (a barrel: a soft low pop) or "fall" (a block
+   * that topples whole: a low knock). ``k`` (0..1) sets its level: a chain does not get louder,
+   * it only gets more sounds, at most one each 0.16 s.
+   */
+  wreck(kind, mat, k = 1) {
+    const b = this._bus();
+    if (!b || !this._gate("wreck", 0.16)) return;
+    const t = b.ctx.currentTime;
+    const lv = LEVEL * Math.max(0.3, Math.min(1, k));
+    if (kind === "burst") {
+      this._tone(b, t, 150, 55, 0.18, lv * 0.9);
+      this._noiseHit(b, t, 900, 0.7, 0.12, lv * 0.6);
+      return;
+    }
+    if (kind === "fall") {
+      this._tone(b, t, 95, 45, 0.2, lv * 0.8);
+      this._noiseHit(b, t, 380, 0.9, 0.1, lv * 0.35);
+      return;
+    }
+    const m = BREAK[mat === "crate" ? "cardboard" : mat === "barrel" ? "wood" : mat] || BREAK.brick;
+    this._tone(b, t, 110, 42, 0.16, lv * m.thump * 0.8);
+    this._noiseHit(b, t, m.f, m.q, m.dur * 0.8, lv);
+    if (m.crack) this._noiseHit(b, t, m.crack, 4.0, 0.04, lv * 0.5);
+    if (m.ping) this._tone(b, t + 0.01, m.ping[0], m.ping[1], 0.2, lv * 0.12);
+  }
+
   bell(strength) {
     const b = this._bus();
     if (!b || !this._gate("bell", 0.3)) return;

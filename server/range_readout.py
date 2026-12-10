@@ -42,6 +42,9 @@ ROOM_PLANE_KIND = {0: "floor", 1: "ceiling", 2: "wall", 3: "wall", 4: "side", 5:
 PARTY_PLANE_TAG = 0x10000000
 PIECE_PLANE_BASE = 256  # server/room_build.py: a piece's plane party is this plus its id
 SLAB_PARTY_BASE = 1024  # server/range_hit.py: the chunks of a broken barrier
+WRECK_PARTY_BASE = 0x2000  # server/wreck.py: the blocks of a wrecking course
+# server/wreck.py WreckWorld.describe: what a block of a wrecking course is (set by range_world)
+WRECK_DESCRIBE: Callable[[int], dict[str, Any]] | None = None
 
 FROM_SHARE = 0.25  # a load under this share of the limit is not kept
 STEP_SHARE = 0.01  # a load must pass the kept one by this much to be kept again
@@ -71,6 +74,8 @@ def describe_party(code: int, rig: Any = None, far_band: Callable[[float], str] 
         if kind == "floor" and far_band is not None:
             out["band"] = str(far_band(point_x))
         return out
+    if plane >= WRECK_PARTY_BASE:
+        return WRECK_DESCRIBE(plane - WRECK_PARTY_BASE) if WRECK_DESCRIBE is not None else {"kind": "piece", "piece": "block"}
     if plane >= SLAB_PARTY_BASE:
         return {"kind": "debris"}
     if plane >= PIECE_PLANE_BASE:

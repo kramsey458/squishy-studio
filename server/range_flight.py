@@ -727,3 +727,10 @@ LONG_COURSES["longhall"] = _pose_stage(
 
 COURSE_ORDER: tuple[str, ...] = ("viaduct", "field", "greenhouse", "updraft", "wallkick", "gong", "float", "backdoor", "highpad",
                                  "rampart", "longhall")
+
+# The wrecking courses (server/wreck_courses.py, 2026-12-10): Boop is a wrecking ball. They come
+# after the courses above in the Stages list, and the first one is open from the start.
+from .wreck_courses import WRECK_COURSES, WRECK_ORDER  # noqa: E402
+
+LONG_COURSES.update(WRECK_COURSES)
+COURSE_ORDER = COURSE_ORDER + WRECK_ORDER

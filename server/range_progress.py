@@ -540,6 +540,8 @@ def run_pay(record: Mapping[str, Any], clears_before: int) -> RunPay:
         if a_pay > 0.0:
             out.lines.append(PayLine("air", key, f"{row['name']}: air", a_pay, float(meas.get("air_time_s", 0.0) or 0.0)))
         return out
+    if row.get("wreck"):
+        return _wreck_pay(record, row, key, res, clears_before)
     if pay.get("terms"):
         meas = record.get("measures", {})
         if float(meas.get("distance_m", 0.0) or 0.0) < VOID_RUN_M:
@@ -567,6 +569,27 @@ def run_pay(record: Mapping[str, Any], clears_before: int) -> RunPay:
         dollars = float(round(REPEAT_FAIL_SHARE * float(pay["repeat"]) * share))
     if dollars > 0.0:
         out.lines.append(PayLine("test", key, f"{row['name']}: test pay", dollars, share))
+    return out
+
+
+def _wreck_pay(record: Mapping[str, Any], row: Mapping[str, Any], key: str, res: str, clears_before: int) -> RunPay:
+    """The pay of a wrecking course (server/wreck.py report): what he broke and knocked down, the
+    extra of the chains, the combo of the structures that he hit himself, and the clear's prize. A
+    run that ends in a knock-out or a lost limb pays ``hurt_share`` of the wreck and no prize."""
+    out = RunPay()
+    pay = row["pay"]
+    w = record.get("wreck") or {}
+    k = float(pay.get("hurt_share", 0.5)) if res in ("ko", "pop") else 1.0
+    name = str(row.get("name", key))
+    for kind, field, text in (("wreck", "pay_base", "wrecked"), ("chain", "pay_chain", "chain"), ("combo", "pay_combo", "combo")):
+        dollars = float(round(k * float(w.get(field, 0.0) or 0.0)))
+        if dollars > 0.0:
+            out.lines.append(PayLine(kind, key, f"{name}: {text}", dollars, float(w.get("share", 0.0) or 0.0)))
+    if res == "clear":
+        if clears_before <= 0:
+            out.lines.append(PayLine("first", key, f"{name}: first clear", float(pay["first"])))
+        else:
+            out.lines.append(PayLine("clear", key, f"{name}: clear", float(pay["repeat"])))
     return out
 
 

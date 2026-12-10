@@ -102,6 +102,7 @@ from . import range_meters as rmet
 from . import range_readout as rro
 from . import range_powers as rpw
 from . import range_run as rrun
+from . import wreck as rwk
 from . import toybox as tbx
 from . import machine as mc
 from .range_pieces import RangeRig, rows_json
@@ -194,6 +195,10 @@ REST_LOW_M = 0.30  # a centre this low is on the floor in any pose (Boop stands 
 STILL_SPEED_MPS = 0.35  # truly at rest anywhere (including atop a fallen slab or foam mat)
 STILL_END_S = 1.25  # run ends in < 2 s after Boop comes to rest anywhere
 RUN_MAX_S = 30.0
+# A wrecking course's run waits for its structures: until no block moves and nothing broke for
+# WRECK_QUIET_S, and WRECK_WAIT_MAX_S after the launch at most (server/wreck.py).
+WRECK_QUIET_S = 0.8
+WRECK_WAIT_MAX_S = 14.0
 FAIL_END_S = 1.2  # time to see the knock-out or the pop before the card
 LIMP_HOLD_S = 0.5  # a knocked-out Boop stays dazed this long past each tick: limp until the next launch
 # A stall ends a run too: no new distance for STALL_S while slower than STALL_SPEED_MPS on the ground,
@@ -486,6 +491,9 @@ class RangeWorld:
         self.body_toys = tbx.BodyToys()  # the balloons and the rocket on Boop now (a run, or the room)
         self.machine_run = mc.MachineRun()  # the player's machine on his track, in a run (server/machine.py)
         self.slabs = rhit.RangeSlabWorld()  # real physical barrier slabs (server/range_hit.py)
+        # The wrecking courses' blocks (server/wreck.py): empty on every other stage
+        self.wreck = rwk.WreckWorld()
+        rro.WRECK_DESCRIBE = self.wreck.describe
         self._built_level_key: tuple[Any, ...] | None = None
         self._spread_pre: list[tuple[int, np.ndarray, np.float32]] = []
         self._pose_dc: np.ndarray | None = None
@@ -771,6 +779,8 @@ class RangeWorld:
         ):
             self.pieces.reset()
             self.slabs.reset()
+            if row.get("wreck"):
+                self.wreck.reset()  # a wrecking course stands whole again for each run
             self._apply_damage()
             return
         self._build_level()
@@ -807,8 +817,10 @@ class RangeWorld:
             else:
                 self.pieces.build([*row.get("pieces", []), *toy_rows], ox, oy, row.get("size", [20.0, 6.0]))
             self._apply_damage()
+            self._build_wreck(row, ox, oy)
         else:
             self.pieces = RangeRig()  # no rig while the Range is off: the room keeps its own kinds only
+            self._build_wreck({}, ox, oy)
         self._built_level_key = self._level_build_key()
         self.objects = {k: o for k, o in self.objects.items() if o.oid > 0}
         if self.on:
@@ -821,6 +833,18 @@ class RangeWorld:
                     level=True,
                     params=params or None,
                 )
+
+    def _build_wreck(self, row: dict[str, Any], ox: float, oy: float) -> None:
+        """The breakable pieces of a wrecking course (server/wreck.py), or none."""
+        spec = row.get("wreck") if self.on else None
+        if spec:
+            self.wreck.build(list(spec.get("pieces", [])), ox, oy, statics=list(row.get("pieces", [])))
+        else:
+            self.wreck.pieces = []
+            self.wreck.clear()
+
+    def wreck_on(self) -> bool:
+        return bool(self.on and self.wreck.on and self.level_row().get("wreck"))
 
     def goal_next(self) -> Any:
         """The first goal that is not met (the run card names it)."""
@@ -2165,6 +2189,12 @@ class RangeWorld:
                 )
                 pairs += cp_s
                 support = support or sup_s
+            if self.wreck.on:
+                # The blocks of a wrecking course: a braced hit loads them as it loads a goal
+                gain = float(self.pieces.hit_gain) if counting else 1.0
+                cp_w, sup_w = self.wreck.collide_boop(tb, body, asset, pos, vel, dt, impact_acc, gain, soft_p, plane_party)
+                pairs += cp_w
+                support = support or sup_w
         b = BOUNCER
         y0 = float(self.room_min[1])
         cx_com = float(com[0])
@@ -2480,6 +2510,17 @@ class RangeWorld:
         while self._pw_breaks > 0:
             self._pw_breaks -= 1
             self._power_break(tb)  # Snowball
+        if self.wreck.on:
+            self.wreck.tick()
+            for (bx, by, k) in self.wreck.take_bursts():
+                # A barrel's burst pushes him away from it (a push of the whole body: no crush)
+                dx, dy = float(com[0]) - bx, float(com[1]) - by
+                d = math.hypot(dx, dy)
+                if d < rwk.wp.BURST_R_M * 1.4 and not self.limp:
+                    f = k * rwk.wp.BURST_BOOP_DV * (1.0 - d / (rwk.wp.BURST_R_M * 1.4))
+                    ux, uy = (dx / d, dy / d) if d > 1e-4 else (0.0, 1.0)
+                    body.vel[:, 0] += np.float32(f * ux)
+                    body.vel[:, 1] += np.float32(f * (uy + 0.3))
         if self.pieces.take_damaged():
             self.scene_dirty = True
         if self.phase != "flight" or run is None:
@@ -2563,6 +2604,14 @@ class RangeWorld:
         out = (not endless) and (float(com[0]) > self.rig_origin()[0] + float(size[0]) + OUT_OF_RIG_M)
         if run.fail_s >= 0.0:
             run.fail_s += dt_tick
+        if self.wreck_on() and run.time_s < WRECK_WAIT_MAX_S and (self.wreck.busy() or self.wreck.t - self.wreck.last_break_t < WRECK_QUIET_S):
+            # A wrecking course waits until its structures stop falling (the chain is the show)
+            if run.fail_s >= 0.0:
+                run.fail_s = min(run.fail_s, fail_end_s - 0.5)
+            run.rest_s = min(run.rest_s, rest_hold * 0.5)
+            run.still_s = min(run.still_s, STILL_END_S * 0.5)
+            run.stall_s = min(run.stall_s, 0.0)
+            run.clear_rest_s = 0.0
         if run.fail_s >= fail_end_s or (run.fail_s >= 0.0 and (run.rest_s >= rest_hold or run.still_s >= STILL_END_S)):
             self._finish_run("gave", com, vcom)
         elif run.launching:
@@ -2586,6 +2635,9 @@ class RangeWorld:
             self._event(RANGE_EV_HIT, run.run_id, com, np.array([float(pc.pid), 0.0, pc.best_n]), pc.best_n / max(1.0, pc.need_n))
         goals = self.pieces.goals()
         run.goal_met = bool(goals) and all(pc.met for pc in goals)
+        if self.wreck_on():
+            # A wrecking course is cleared by the share of its value that he wrecked
+            run.goal_met = self.wreck.share() >= float(self.level_row()["wreck"].get("clear", 0.5))
 
     def _body_tick(self, body: Any, run: RunState, com: np.ndarray) -> None:
         """The crush and the tear of each part against its limits: a knock-out or a pop above them."""
@@ -2815,6 +2867,8 @@ class RangeWorld:
             return kind, rl.PARTS[first], (f"{how}_launch" if when == "launch" else how), ""
         if run.goal_met:
             return "clear", "", "", ""
+        if self.wreck_on():
+            return "weak", "", "wreck", ""
         if self.level_row().get("mode") == "field":
             return "field", "", "", ""
         nxt = self.goal_next()
@@ -2936,6 +2990,12 @@ class RangeWorld:
             # His pull: the card's offers hold a launcher back that hurts him at it (range_progress.launcher_use)
             "launch": {"pull": float(run.pull), "angle_deg": float(run.angle_deg)},
         }
+        if self.wreck_on():
+            # What he wrecked and the chains (server/wreck.py): the card's rows and the pay
+            wrep = self.wreck.report(full=float(row["pay"].get("wreck_full", 3.0 * float(row["pay"]["rate"]))))
+            wrep["clear_share"] = float(row["wreck"].get("clear", 0.5))
+            self.last_run["wreck"] = wrep
+            self._record["wreck"] = wrep
         if self.carry_on and not row.get("endless"):
             # The barriers keep the cracks of a failed run. A clear makes the stage whole again
             prog = self.runmode.dmg if self.runmode.active else self.wallet.progress
@@ -3061,6 +3121,8 @@ class RangeWorld:
             }
             if crow.get("start_target"):
                 citem["start_target"] = [float(v) for v in crow["start_target"]]
+            if crow.get("wreck"):
+                citem["wreck"] = {"clear": float(crow["wreck"].get("clear", 0.5)), "pieces": [dict(p) for p in crow["wreck"]["pieces"]]}
             if crow.get("endless"):
                 citem["field_section_m"] = float(crow["field_section_m"])
                 citem["field_start_x_m"] = float(crow["field_start_x_m"])
@@ -3172,6 +3234,7 @@ class RangeWorld:
             "machine": {**self.wallet.progress.machine.scene_json(), "spent": sorted(self.machine_run.spent)},
             # Runs with picks (server/range_run.py): the run, its powers and the meta
             "runmode": self.runmode.to_json(),
+            "wreck": self.wreck.scene(),
         }
         if self.run is not None:
             # hurt: a part gave out in this run (the page: R starts again, no best for the bar)

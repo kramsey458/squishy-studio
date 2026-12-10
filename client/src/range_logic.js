@@ -2334,6 +2334,9 @@ export function payWord(line) {
   if (kind === "medal") return String(line?.text || "medal").toLowerCase();
   // The pay of a run with picks (server/range_run.py pay_lines): "run: 3 of 6"
   if (kind === "run") return String(line?.text || "run");
+  // A wrecking course (server/wreck.py): the share of the yard that he wrecked
+  if (kind === "wreck") return `${Math.round(100 * Math.min(1, Number(line?.value) || 0))}% wrecked`;
+  if (kind === "chain" || kind === "combo") return kind;
   const share = Number(line?.value);
   return share > 0 ? `${Math.round(100 * Math.min(1, share))}% force` : "force";
 }

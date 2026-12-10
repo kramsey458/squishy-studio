@@ -35,6 +35,9 @@ const FS_ROOT = "/app";
 // server/soft_core.py uses it when "softcore_js" is registered and keeps the NumPy path when not.
 const SOFTCORE_URL = new URL("./softcore.wasm", import.meta.url);
 const SOFTCORE_STACK = 1 << 18;
+// The wrecking courses' block solver (wreckcore/, built by scripts/build_wreckcore.py), loaded the
+// same way as "wreckcore_js" for server/wreck_core.py. Without it the blocks stand still.
+const WRECKCORE_URL = new URL("./wreckcore.wasm", import.meta.url);
 let softCoreOn = false;
 
 let pyodide = null;
@@ -188,10 +191,10 @@ async function fetchServerFiles() {
 }
 
 /** Compile the soft-body core. Null when it does not load: the step then uses NumPy only. */
-async function compileSoftCore() {
+async function compileSoftCore(url = SOFTCORE_URL) {
   try {
-    const resp = await nativeFetch(SOFTCORE_URL);
-    if (!resp.ok) throw new Error(`HTTP ${resp.status} for softcore.wasm`);
+    const resp = await nativeFetch(url);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status} for ${url.pathname}`);
     return await WebAssembly.compile(await resp.arrayBuffer());
   } catch (e) {
     console.warn("soft-body core not loaded, NumPy path:", e);
@@ -200,7 +203,7 @@ async function compileSoftCore() {
 }
 
 /** Give the core Pyodide's memory and a stack of its own, and register it for server/soft_core.py. */
-async function attachSoftCore(compiled) {
+async function attachSoftCore(compiled, jsName = "softcore_js") {
   const module = await compiled;
   if (!module) return;
   try {
@@ -208,8 +211,8 @@ async function attachSoftCore(compiled) {
     const stack = pyodide._module._malloc(SOFTCORE_STACK);
     if (!stack) throw new Error("no memory for the core's stack");
     instance.exports.__stack_pointer.value = (stack + SOFTCORE_STACK) & ~15;
-    pyodide.registerJsModule("softcore_js", instance.exports);
-    softCoreOn = true;
+    pyodide.registerJsModule(jsName, instance.exports);
+    if (jsName === "softcore_js") softCoreOn = true;
   } catch (e) {
     console.warn("soft-body core not loaded, NumPy path:", e);
   }
@@ -220,6 +223,7 @@ async function boot() {
   const serverFiles = fetchServerFiles();
   serverFiles.catch(() => {}); // a failure is thrown below, where boot waits for the files
   const softCore = compileSoftCore();
+  const wreckCore = compileSoftCore(WRECKCORE_URL);
 
   const mod = await import(`${PYODIDE_BASE}pyodide.mjs`);
   pyodide = await mod.loadPyodide({ indexURL: PYODIDE_BASE, stdout: () => {}, stderr: (s) => console.warn(s) });
@@ -249,6 +253,7 @@ sys.modules["server"] = _pkg
 del _pkg
 `);
   await attachSoftCore(softCore);
+  await attachSoftCore(wreckCore, "wreckcore_js");
   const webEntry = pyodide.pyimport("server.web_entry");
   await roomReady;
   session = webEntry.WebSession.callKwargs(FS_ROOT, {

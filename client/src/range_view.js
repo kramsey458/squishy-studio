@@ -56,6 +56,7 @@ import { createRangeLook } from "./range_look/index.js";
 import { partLocalTriangles } from "./range_look/hurt.js";
 import { RangeFlightView } from "./range_flight_view.js";
 import { RangeSlabsView } from "./range_slabs.js";
+import { WreckView } from "./wreck_view.js";
 import { RangeFarView } from "./range_far_view.js";
 import { stretchMatrix } from "./range_far.js";
 
@@ -227,6 +228,7 @@ export class RangeView {
     this._buildFx();
     this.flight = new RangeFlightView(this);
     this.slabs = new RangeSlabsView(this);
+    this.wreck = new WreckView(this.group, this.glow); // the wrecking courses' blocks (client/src/wreck_view.js)
     this.farField = new RangeFarView(this); // the Far Field's bands, catchers, rail and landmarks
     // The look (client/src/range_look/): it dresses what this view builds and draws the world round it
     this.look = createRangeLook(this);
@@ -2165,6 +2167,7 @@ export class RangeView {
     for (const st of this.stars || []) st.visible = false;
     this.flight?.clearFx();
     this.slabs?.clear();
+    this.wreck?.clear();
     this.look?.fx?.clear?.();
   }
 
@@ -2327,6 +2330,7 @@ export class RangeView {
       Boolean(flightState?.inFlight)
     );
     this.slabs?.syncSlabs(flightState?.slabs || null);
+    this.wreck?.update(dt, flightState?.wreckPrev || null, flightState?.wreckCurr || null, performance.now());
     if (this.look) {
       this.look.update(dt, com, pos, flightState?.detachedLimbs || null, comB);
     } else {

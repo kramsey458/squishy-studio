@@ -28,7 +28,8 @@ export const PAYOUT = Object.freeze({
 export const PLACES = Object.freeze(["apex", "hit", "goal", "landing"]);
 
 /** The place that earned a pay line of each kind. */
-export const PLACE_OF_KIND = Object.freeze({ first: "goal", clear: "goal", test: "goal", distance: "landing", air: "apex" });
+// A wrecking course (server/wreck.py): the wreck and the combo pay from the structure he hit, the chain from its end
+export const PLACE_OF_KIND = Object.freeze({ first: "goal", clear: "goal", test: "goal", distance: "landing", air: "apex", wreck: "hit", combo: "hit", chain: "goal" });
 
 /** The place that earned a medal of each goal ladder. */
 export const PLACE_OF_MEDAL = Object.freeze({ distance: "landing", force: "hit", air: "apex", landing: "landing", moves: "goal" });
