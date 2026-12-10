@@ -159,9 +159,22 @@ const MACHINE_WORDS = Object.freeze({
   press: "your press",
   wobbler: "your wobbler",
   tube: "your tube",
+  // The places along his track (server/range_zones.py): their things
+  zone_house: "a rooftop",
+  zone_pier: "the pier",
+  zone_pad: "a lily pad",
+  zone_island: "the island",
+  zone_mesa: "a canyon wall",
+  zone_heap: "a scrap heap",
+  zone_tyres: "the tyre wall",
+  zone_line: "a clothesline",
+  zone_crush: "the crusher",
+  zone_grab: "the magnet",
+  zone_bolt: "the lightning",
 });
 // The pieces of his machine that he lands on (the others hold him: "in your cannon")
-const ON_PIECE = new Set(["deck", "kicker", "spring", "ramp", "tramp", "wobbler", "fan"]);
+const ON_PIECE = new Set(["deck", "kicker", "spring", "ramp", "tramp", "wobbler", "fan",
+  "zone_house", "zone_pier", "zone_pad", "zone_island", "zone_mesa", "zone_heap", "zone_tyres", "zone_line", "zone_grab"]);
 const MAT_WORDS = Object.freeze({
   concrete: "the concrete",
   brick: "the bricks",

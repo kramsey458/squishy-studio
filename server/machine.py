@@ -35,6 +35,7 @@ from typing import Any
 
 import numpy as np
 
+from . import range_zones as rz
 from . import wreck_pieces as wp
 
 # ---------------------------------------------------------------------------
@@ -228,10 +229,12 @@ PIECES: dict[str, dict[str, Any]] = {
     },
 }
 # The tray's and the Shop's order: what comes first in a game first
+PIECES.update(rz.PIECES)  # the pieces that the world's places open (server/range_zones.py)
 PIECE_ORDER: tuple[str, ...] = (
     "kicker", "spring", "w_glass", "ramp", "w_crates", "tramp", "w_barrels", "fan", "w_tower", "deck", "balloons",
     "cannon", "rocket", "pump", "rollers", "press", "wobbler", "stretcher", "tube", "whirler",
 )
+PIECE_ORDER += tuple(rz.PIECES)
 assert set(PIECE_ORDER) == set(PIECES)
 # The breakables: no act of their own (the block world breaks them)
 WRECK_KEYS = frozenset(k for k, p in PIECES.items() if "wreck" in p)
@@ -275,6 +278,7 @@ STEPS: dict[str, tuple[tuple[int, int, float], ...]] = {
     "w_barrels": _ladder(0, 45, 110, 240, 480, 900),
     "w_tower": _ladder(0, 35, 80, 170, 340, 700),
 }
+STEPS.update(rz.STEPS)
 MK_NAMES = ("", "Big ", "Mega ")
 
 # The track: how far along it he may build, and how high the air pieces may go. Step 0 is free.
@@ -573,6 +577,7 @@ class Machine:
     track: int = 0
     pieces: list[Placed] = field(default_factory=list)
     next_id: int = 1
+    zones: list[str] = field(default_factory=list)  # the places that he has reached (server/range_zones.py)
 
     # -- what he owns --------------------------------------------------
 
@@ -608,7 +613,7 @@ class Machine:
         if shop_key == TRACK_KEY:
             return None if self.track >= len(TRACK_STEPS) - 1 else float(TRACK_STEPS[self.track + 1][2])
         key = shop_key[len(SHOP_PREFIX):]
-        if key not in PIECES or self.step(key) >= step_top(key):
+        if key not in PIECES or self.step(key) >= step_top(key) or rz.locked(key, self.zones):
             return None
         return float(STEPS[key][self.step(key) + 1][2])
 
@@ -779,11 +784,12 @@ class Machine:
             "track": int(self.track),
             "pieces": [p.to_json() for p in sorted(self.pieces, key=lambda q: q.pid)],
             "next_id": int(self.next_id),
+            **({"zones": list(self.zones)} if self.zones else {}),
         }
 
     @property
     def empty(self) -> bool:
-        return not self.steps and self.track == 0 and not self.pieces
+        return not self.steps and self.track == 0 and not self.pieces and not self.zones
 
     @staticmethod
     def from_json(obj: Any) -> Machine:
@@ -807,6 +813,8 @@ class Machine:
             m.pieces.append(Placed(int(row["id"]), key, round(float(row["x"]), X_ROUND), round(h, X_ROUND), clamp_angle(key, row.get("a"))))
             nid = max(nid, int(row["id"]) + 1)
         m.next_id = max(nid, int(obj["next_id"]) if _whole(obj.get("next_id")) else 1)
+        zs = obj.get("zones")
+        m.zones = [z for z in rz.ZONE_IDS if isinstance(zs, list) and z in zs]
         m.trim()
         return m
 
@@ -821,6 +829,7 @@ class Machine:
         src = a if len(a.pieces) >= len(b.pieces) else b
         out.pieces = [Placed(p.pid, p.key, p.x, p.h, p.a) for p in src.pieces]
         out.next_id = max(a.next_id, b.next_id)
+        out.zones = [z for z in rz.ZONE_IDS if z in a.zones or z in b.zones]
         out.trim()
         return out
 
@@ -856,6 +865,8 @@ class Machine:
             }
         )
         for key in PIECE_ORDER:
+            if rz.locked(key, self.zones):
+                continue
             st = self.step(key)
             n, s = owned(key, st)
             rows.append(
@@ -922,8 +933,9 @@ class Machine:
             "sig": self.sig(),
             "own": {
                 k: {"count": self.count(k), "mk": self.strength(k), "step": self.step(k), "price": self.price(self.shop_key(k))}
-                for k in PIECE_ORDER
+                for k in PIECE_ORDER if not rz.locked(k, self.zones)
             },
+            "zones": list(self.zones),
         }
 
 
@@ -1150,7 +1162,7 @@ class MachineRun:
         best: tuple[float, Placed] | None = None
         pd, ph = prev
         for p in self.pieces:
-            if p.pid in self.spent or p.key in ("fan", "deck") or p.key in WRECK_KEYS:
+            if p.pid in self.spent or p.key in ("fan", "deck") or p.key in WRECK_KEYS or p.key in rz.PIECES:
                 continue
             hx = float(PIECES[p.key]["half_x"])
             if p.x + hx + 4.0 < min(pd, d) or p.x - hx - 4.0 > max(pd, d):

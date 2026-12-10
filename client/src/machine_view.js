@@ -31,6 +31,7 @@
 
 import * as THREE from "../vendor/three/three.module.min.js";
 import { HANDLE_R, clampTurn, hasArrow, isAir, pieceCentre, pushArrow, turnOf, wreckOf } from "./machine_logic.js";
+import { ZONE_BUILD } from "./zone_pieces.js";
 
 const COL = Object.freeze({
   orange: 0xf47a1c,
@@ -410,7 +411,8 @@ function buildWreck(shape) {
   return g;
 }
 
-const BUILD = { deck: buildDeck, pump: buildPump, press: buildPress, wobbler: buildWobbler, tube: buildTube, kicker: buildKicker, spring: buildSpring, ramp: buildRamp, fan: buildFan, tramp: buildTramp, balloons: buildBalloons, rocket: buildRocket, cannon: buildCannon, rollers: buildRollers, stretcher: buildStretcher, whirler: buildWhirler };
+// (the places' own pieces: client/src/zone_pieces.js)
+const BUILD = { ...ZONE_BUILD, deck: buildDeck, pump: buildPump, press: buildPress, wobbler: buildWobbler, tube: buildTube, kicker: buildKicker, spring: buildSpring, ramp: buildRamp, fan: buildFan, tramp: buildTramp, balloons: buildBalloons, rocket: buildRocket, cannon: buildCannon, rollers: buildRollers, stretcher: buildStretcher, whirler: buildWhirler };
 
 // ---- The arrow --------------------------------------------------------------------------------
 

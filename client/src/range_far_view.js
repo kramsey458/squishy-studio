@@ -11,6 +11,7 @@
 
 import * as THREE from "../vendor/three/three.module.min.js";
 import { matrixSize } from "./range_logic.js";
+import { RangeZonesView } from "./range_zones_view.js";
 
 const LANE_Z0 = -1.5; // the bands' strip across the lane (m)
 const LANE_Z1 = 1.1;
@@ -441,12 +442,14 @@ export class RangeFarView {
     this._buildRail();
     this._buildSky();
     this._buildGroundFx();
+    this.zones = new RangeZonesView(view, this.group); // the places along the track (range_zones_view.js)
   }
 
   setLayout(layout, rigX, rigY) {
     this.layout = layout;
     this.rigX = rigX;
     this.rigY = rigY;
+    this.zones.setLayout(layout?.zones || null, rigX, rigY);
     if (layout) this._paintFarLand();
     this.resetRun();
   }
@@ -1132,6 +1135,7 @@ if (uHole.w > 0.001 && uHole.z > 0.0) {
       }
     }
 
+    this.zones.update(dt, st, camD); // the places along the track
     this._placeSky(f, floorY, far && Number.isFinite(far.gust) ? far.gust : 1);
     this._placeFarLand(f, floorY);
 
@@ -1186,6 +1190,7 @@ if (uHole.w > 0.001 && uHole.z > 0.0) {
       winds: this.windLines || 0,
       trench: this.trench.filter((t) => t.m.visible).length,
       caught: [...this._caught],
+      zones: this.zones.debug(),
     };
   }
 

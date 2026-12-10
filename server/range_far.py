@@ -331,6 +331,11 @@ def lap_span(n: int) -> tuple[float, float]:
 
 
 def band_at(dist_m: float) -> str:
+    from . import range_zones  # (here: range_zones reads this module's catchers)
+
+    zg = range_zones.ground_at(dist_m)  # a place along the track has its own ground (server/range_zones.py)
+    if zg is not None:
+        return zg
     n, start, length = lap_of(dist_m)
     if n < 0:
         return "yard"
@@ -442,6 +447,12 @@ def rho_share(height_m: float) -> float:
     return max(RHO_MIN, math.exp(-(height_m - THICK_AIR_M) / AIR_SCALE_M))
 
 
+def _zones_hello() -> dict[str, Any]:
+    from . import range_zones
+
+    return range_zones.hello_json()
+
+
 def hello_json() -> dict[str, Any]:
     """The Far Field's data for the page (HELLO.range.far)."""
     return {
@@ -471,6 +482,7 @@ def hello_json() -> dict[str, Any]:
         "landmarks": [[d, k] for d, k in LANDMARKS],
         "stretch": {"from": STRETCH_FROM_MPS, "full": STRETCH_FULL_MPS, "max": STRETCH_MAX},
         "ext_id": EXT_RANGE_FAR,
+        "zones": _zones_hello(),  # the places along the track (server/range_zones.py)
     }
 
 

@@ -3,6 +3,8 @@
  * The same shapes and colours as the 3D pieces (client/src/machine_view.js).
  */
 
+import { ZONE_ICONS } from "./zone_icons.js";
+
 const INK = "#2b211c";
 const OR = "#f47a1c";
 const ST = "#5f6b7a";
@@ -60,6 +62,7 @@ export const MACHINE_ICONS = Object.freeze({
       ln("M44 26l12-10M56 16l-6 0M56 16l-1 6", INK, 2.5) + ln("M6 44h52", INK, 2.5)
   ),
   w_tower: svg(blocks(24, 2, 2, 7, 8, 5.8, BR) + ln("M6 43h52", INK, 2.5)),
+  ...ZONE_ICONS, // the places' own pieces (client/src/zone_pieces.js)
   track: svg(sh("M2 34h60v6H2z", "#19b8a6") + ln("M8 34v-6M20 34v-6M32 34v-6M44 34v-6M56 34v-6", INK, 2) + ln("M40 18h18M58 18l-4-4M58 18l-4 4")),
 });
 

@@ -37,6 +37,8 @@ export const STRETCH = Object.freeze({
   landKickMax: 7.5,
 });
 
+import { clipBands, makeZoneLayout } from "./range_zones.js";
+
 function num(v, d = 0) {
   const n = Number(v);
   return Number.isFinite(n) ? n : d;
@@ -59,6 +61,7 @@ export function makeFarLayout(far) {
   const gale = far.gale || {};
   const hill = far.hill || {};
   const rail = far.rail || {};
+  const zl = makeZoneLayout(far.zones); // the places along the track (range_zones.js): their own ground
 
   function lapSpan(n) {
     let start = fromM;
@@ -102,9 +105,11 @@ export function makeFarLayout(far) {
         if (x1 >= a && x0 <= b) out.push({ kind: band.kind, x0, x1, lap: n });
       }
     }
-    return out;
+    return zl ? clipBands(out, zl.zones, a, b) : out;
   }
   function bandAt(d) {
+    const zq = zl?.zoneAt(d);
+    if (zq?.ground) return zq.ground;
     const n = lapOf(d);
     if (n < 0) return "yard";
     const [start, len] = lapSpan(n);
@@ -169,6 +174,7 @@ export function makeFarLayout(far) {
   }
   /** The ground's height over the floor at ``d``: the top of a hill, and 0 on each other band. */
   function groundUp(d) {
+    if (zl?.zoneAt(d)?.ground) return 0;
     const n = lapOf(d);
     if (n < 0) return 0;
     const [start, len] = lapSpan(n);
@@ -211,6 +217,7 @@ export function makeFarLayout(far) {
     railLen: (rail.len_m || [0]).map((v) => num(v)),
     railGain: (rail.gain || [1]).map((v) => num(v, 1)),
     railNames: (rail.names || [""]).map(String),
+    zones: zl,
   };
 }
 

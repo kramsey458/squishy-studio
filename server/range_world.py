@@ -106,6 +106,7 @@ from . import range_run as rrun
 from . import wreck as rwk
 from . import toybox as tbx
 from . import machine as mc
+from . import range_zones as rz
 from .range_pieces import RangeRig, rows_json
 from .range_seat import (
     CANNON_RIG,
@@ -496,6 +497,7 @@ class RangeWorld:
         self.toybox.set_owned(self.wallet.progress.toy_counts())
         self.body_toys = tbx.BodyToys()  # the balloons and the rocket on Boop now (a run, or the room)
         self.machine_run = mc.MachineRun()  # the player's machine on his track, in a run (server/machine.py)
+        self.zones = rz.ZoneRun()  # the places along his track (server/range_zones.py)
         self.slabs = rhit.RangeSlabWorld()  # real physical barrier slabs (server/range_hit.py)
         # The wrecking courses' blocks (server/wreck.py): empty on every other stage
         self.wreck = rwk.WreckWorld()
@@ -1491,6 +1493,9 @@ class RangeWorld:
             wm = self.machine_run.wind_at(pts, self.far.x0 - self.far.rig_x, self.far.y0 - self.far.floor_y)  # his fans
             if wm is not None:
                 w = wm if w is None else w + wm
+            wz = self.zones.wind_at(pts, self.far.x0 - self.far.rig_x, self.far.y0 - self.far.floor_y)  # the places' air
+            if wz is not None:
+                w = wz if w is None else w + wz
         if self.runmode.active and self.fx.wind != 0.0:
             # Tailwind (server/range_powers.py): the air of the whole track moves along it
             w = np.zeros_like(pts) if w is None else np.array(w, copy=True)
@@ -1721,9 +1726,14 @@ class RangeWorld:
                 if self.machine_run.changed:
                     self.machine_run.changed = False
                     self.scene_dirty = True
+                if self.zones.tick(
+                    self.far.dist(float(self._com[0])), self.far.height(float(self._com[1])), float(self._vcom[0]), float(self._vcom[1]),
+                    dt_tick, self.phase == "flight" and self._piston is None,
+                ):
+                    self.scene_dirty = True  # a first reach of a place, or a thing there acted (server/range_zones.py)
                 mr = self.machine_run
                 live = mr.act is not None or bool(mr.carry) or mr.time_s - mr.hit_t < 0.3
-                self.hurt_log.machine_key = mr.hit_piece if live else ""
+                self.hurt_log.machine_key = (mr.hit_piece if live else "") or self.zones.hurt_key()  # (or a place's thing)
             if spread_tgt > 0.0:
                 share = self.far.spread_share(self._vcom)  # the wind pins his arms at speed
                 if self.pilot.pitch_in != 0.0 and self.far.rail_left <= 0.0:
@@ -2032,6 +2042,11 @@ class RangeWorld:
                 self.machine_run.push(
                     vel, body.pos, w_com, self._vpart, dt, self.far.x0 - self.far.rig_x, self.far.y0 - self.far.floor_y,
                     self.phase == "flight" and self._piston is None,
+                )
+            if self.zones.on and self._w_com32 is not None:
+                self.zones.push(  # the places' acts (server/range_zones.py)
+                    vel, body.pos, self._w_com32, self._vpart, dt, self.far.x0 - self.far.rig_x, self.far.y0 - self.far.floor_y,
+                    self.phase == "flight" and self._piston is None, G_MPS2,
                 )
         if self._air_active and self._acc_air is not None and not (self.far.on and self.far.rail_left > 0.0):
             vel += self._acc_air * np.float32(dt)  # (on the Far Field's rail he sits behind its wind shield)
@@ -2348,6 +2363,16 @@ class RangeWorld:
                 cp_d, sup_d = self._deck_contacts(tb, body, asset, pos, vel, dt, impact_acc, soft_p)
                 pairs += cp_d
                 support = support or sup_d
+            if self.zones.on and self.zones.near_boxes:
+                # The places' roofs, rocks and pads (server/range_zones.py): each vertex, like a platform
+                cp_z, sup_z, _hard = rz.zone_contacts(
+                    self.zones, pos, vel, dt, (float(self._com[0]), float(self._com[1])),
+                    self.far.x0 - self.far.rig_x, self.far.y0 - self.far.floor_y, asset.vert_mass,
+                    lambda total, w_pos, nrm, v_close, dt_: tb._add_impact(
+                        impact_acc, soft_p, plane_party(0), body.body_id, total, w_pos, nrm, v_close, False, peak_force=total / dt_),
+                )
+                pairs += cp_z
+                support = support or sup_z
         return pairs, support
 
     def _deck_contacts(
@@ -2724,8 +2749,8 @@ class RangeWorld:
             if fs.body == 0 and fs.other != "push":
                 run.peak_force_n = max(run.peak_force_n, float(fs.force))
         self._touch_prev = touching
-        if self.machine_run.busy:
-            # A piece of his machine holds him (a cannon, the whirler): the run goes on
+        if self.machine_run.busy or self.zones.busy:
+            # A piece of his machine holds him (a cannon, the whirler), or a magnet or a cloud: the run goes on
             run.rest_s = run.still_s = run.stall_s = 0.0
             run.prog_m = run.distance_m
         if speed < rest_speed and grounded and not self.machine_run.busy:
@@ -2929,6 +2954,7 @@ class RangeWorld:
         self.body_toys.start(self.toybox.pack(self.stage_key()))  # the strapped toys go on this run
         # His machine on his track. A run lends a bare field: his own machine stays out of it
         self.machine_run.start(self.wallet.progress.machine, self.far.on and not self.runmode.active)
+        self.zones.start(self.wallet.progress.machine, self.far.on and not self.runmode.active)
         self.pilot.reset()
         self._flutter_lp = None  # (the wing's flutter filter starts again: the same pull gives the same run)
         bt = int(self.kit.get("range_booster", 0.0))
@@ -3060,6 +3086,7 @@ class RangeWorld:
             return
         self.body_toys.clear()
         self.machine_run.stop()
+        self.zones.stop()
         self.pilot.release()
         run.end = why
         meas = run.measures()
@@ -3148,6 +3175,8 @@ class RangeWorld:
             # His pull: the card's offers hold a launcher back that hurts him at it (range_progress.launcher_use)
             "launch": {"pull": float(run.pull), "angle_deg": float(run.angle_deg)},
         }
+        if self.zones.fresh and not self.runmode.active:
+            self.last_run["zones_new"] = list(self.zones.fresh)  # the places that he reached for the first time
         if self.wreck_on():
             # What he wrecked and the chains (server/wreck.py): the card's rows and the pay
             wrep = self.wreck.report(full=float(row["pay"].get("wreck_full", 3.0 * float(row["pay"]["rate"]))))
@@ -3773,6 +3802,7 @@ class RangeWorld:
         out = {
             **self.wallet.progress.machine.scene_json(), "spent": sorted(self.machine_run.spent),
             "trace": self.machine_run.last_trace,  # his last flight on the track (server/machine.py)
+            "world": self.zones.scene(),  # the places along it (server/range_zones.py)
         }
         if self.runmode.active:
             out["pieces"] = []
