@@ -439,7 +439,12 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   cardActions.append(againBtn, nextBtn);
   // A wrecking course: what broke, the chain and the combo (client/src/wreck_card.js)
   const wreckCard = createWreckCard();
-  card.append(cardLine, wreckCard.el, readout.el, cardPay, cardMedals, cardGoal, cardCrew, cardActions);
+  // What else is open and not tried yet (his track, the first wreck yard, a run): a new player finds
+  // each of them on the card, in plain words, with no hunt through the bar
+  const cardAlso = el("div", "rg-card-also");
+  cardAlso.id = "range-card-also";
+  cardAlso.hidden = true;
+  card.append(cardLine, wreckCard.el, readout.el, cardPay, cardMedals, cardGoal, cardCrew, cardAlso, cardActions);
 
   const fade = el("canvas", "rg-fade");
   fade.hidden = true;
@@ -1615,20 +1620,68 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     againBtn.append("Again", el("kbd", "", keys.again));
     againBtn.className = `rg-btn${m.primary === "again" ? " primary" : ""}`;
     const long = wreckOffer(m) || longOffer(m) || (m.next ? null : poseOffer());
-    card.dataset.long = long && long.key !== "field" ? "1" : ""; // (his track: the button names it)
+    // (his track and a wreck yard: the button names it, and they are not "the first long stage")
+    card.dataset.long = long && long.key !== "field" && !long.wreck ? "1" : "";
     nextBtn.hidden = !m.next && !long;
     nextBtn.textContent = "";
     nextBtn.append(long ? long.name : "Next stage", el("kbd", "", keys.next));
     nextBtn.className = `rg-btn${m.primary === "next" ? " primary" : ""}`;
+    renderAlso(nextBtn.hidden ? "" : long?.key || "");
     if (runUi.active()) {
       // In a run the card is the miss and the tries left: no pay, no Shop, no next stage
       const tl = runUi.triesLeft();
       cardLine.textContent = `${runCardLine(m)} ${tl} ${tl === 1 ? "try" : "tries"} left.`;
-      for (const x of [cardPay, cardBuys, shop.offer, cardMedals, cardGoal, cardCrew, nextBtn]) x.hidden = true;
+      for (const x of [cardPay, cardBuys, shop.offer, cardMedals, cardGoal, cardCrew, nextBtn, cardAlso]) x.hidden = true;
       card.dataset.long = "";
       againBtn.textContent = "";
       againBtn.append("Try again", el("kbd", "", cardKeys("again", s.lookAway).again));
       againBtn.className = "rg-btn primary";
+    }
+  }
+
+  /**
+   * The open things that he has not tried yet, after his first clear (his track, the first wreck
+   * yard, a run). Each is a small button with its name and a few plain words. ``nextKey``: the course
+   * that the card's Next button names already (it is not named twice).
+   */
+  function alsoOffers(nextKey) {
+    const out = [];
+    const cleared = (key) => Number((s.wallet?.courses || []).find((c) => c.key === key)?.cleared) > 0;
+    if (!(Number(s.wallet?.levels?.[0]?.cleared) > 0)) return out;
+    if (s.coursesOpen.includes("field") && s.course !== "field" && nextKey !== "field" && !(Number(s.fieldBestM) > 0)) {
+      out.push({ key: "field", name: "Your Track", words: "build a machine that throws him far" });
+    }
+    const yards = wreckCourses();
+    const yard = yards.find((c) => s.coursesOpen.includes(c.key));
+    if (yard && !yards.some((c) => cleared(c.key)) && s.course !== yard.key && nextKey !== yard.key) {
+      out.push({ key: yard.key, name: yard.name, words: "Boop is a wrecking ball: knock it all down" });
+    }
+    if (!(Number(s.runMeta?.runs) > 0)) out.push({ key: "run", name: "A run", words: "six challenges, pick powers" });
+    return out;
+  }
+  function renderAlso(nextKey) {
+    const offers = alsoOffers(nextKey);
+    cardAlso.textContent = "";
+    cardAlso.hidden = offers.length === 0;
+    if (!offers.length) return;
+    cardAlso.append(el("span", "rg-also-head", "Also open:"));
+    for (const o of offers) {
+      const b = btn("", "rg-also", `btn-range-also-${o.key}`);
+      b.append(el("b", "", o.name), el("span", "", o.words));
+      b.addEventListener("click", () => {
+        if (o.key === "run") {
+          // The run's panel says what a run is, and Enter starts it
+          if (replay.active) stopReplay(false);
+          showCard(false);
+          send({ cmd: "range_again" });
+          if (!runUi.active()) runUi.button.click();
+          return;
+        }
+        if (replay.active) stopReplay(false);
+        showCard(false);
+        send({ cmd: "range_level", course: o.key });
+      });
+      cardAlso.append(b);
     }
   }
 
@@ -1640,7 +1693,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const dist = Math.round(Number(s.lastRun?.measures?.distance_m) || 0);
       return `Flew ${fmtDistance(dist)}. The goal is ${fmtDistance(goalM)}.`;
     }
-    return m.line;
+    // A wreck yard in a run: what he wrecked and what the yard needs (a yard has no barrier)
+    return wreckLine(s.lastRun, m.tone) || m.line;
   }
 
   /** The card's goal part: the new medals of its run, and one line that names the nearest next medal. */
@@ -2692,6 +2746,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         return;
       }
       if (pan) {
+        // A tip key held from the flight into the card repeats: it must not move the view (a new press pans)
+        if (ev.repeat && !s.panKeys.has(code)) return;
         // Held: the planning view pans while it is down (a press in the intro skips it)
         if (s.intro) skipIntro();
         s.panKeys.add(code);
