@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import wreck_pieces as wp
 from .range_pieces import seg
 
 _CONC = {"mat": "concrete", "w": 0.4, "side": -1}
@@ -29,12 +30,17 @@ _CONC = {"mat": "concrete", "w": 0.4, "side": -1}
 def _row(key: str, name: str, goal: str, size: tuple[float, float], pieces: list[dict[str, Any]], rig: list[dict[str, Any]],
          pay: dict[str, float], clear: float, angle: float, *, opens_with: str = "", kit: dict[str, int] | None = None,
          launcher: str = "sling", launch: tuple[float, float] = (0.0, 0.0), course_map: bool = False) -> dict[str, Any]:
+    # The start view shows the first two structures (the page's start zoom, range_logic firstGoalBox):
+    # a new player sees a tower and what it falls on before the first shot
+    first = [wp.build_piece(p) for p in pieces[:2]]
+    target = [min(f["x0"] for f in first), max(f["x1"] for f in first), 0.0, max(f["y1"] for f in first)]
     return {
         "key": key, "name": name, "goal_text": goal, "mode": "stage", "size": [size[0], size[1]],
         "launch": [launch[0], launch[1]], "free_kit": False, "no_pay": False, "endless": False,
-        "course_map": course_map, "open": True, "opens_after": 0, "opens_with": opens_with, "needs": "",
+        "course_map": course_map, "open": False, "opens_after": 0, "opens_with": opens_with, "needs": "",
         "default_launcher": launcher, "pieces": rig, "objects": [], "pay": pay,
         "wreck": {"pieces": pieces, "clear": clear},
+        "start_target": [round(v, 3) for v in target],
         "tests": {"kit": dict(kit or {}), "band": [launcher, angle, ""]},
     }
 

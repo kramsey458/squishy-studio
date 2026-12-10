@@ -63,7 +63,9 @@ def test_hello_exposes_courses_and_glide_tiers_without_changing_six_stages() -> 
     keys = [c["key"] for c in h["courses"]]
     # (the stages of the poses come after the Greenhouse: tests/server/test_range_pops.py)
     # (and the two open stages after them: tests/server/test_range_open.py)
-    assert keys == ["viaduct", "field", "greenhouse", "updraft", "wallkick", "gong", "float", "backdoor", "highpad", "rampart", "longhall"]
+    # (and the six wrecking courses after them: server/wreck_courses.py, tests/server/test_wreck.py)
+    assert keys == ["viaduct", "field", "greenhouse", "updraft", "wallkick", "gong", "float", "backdoor", "highpad", "rampart", "longhall",
+                    "w1", "w2", "w3", "w4", "w5", "w6"]
     assert [g["name"] for g in h["glide_tiers"]] == ["Bare", "Paper Wings", "Stunt Glider", "Comet Wing"]
     v = h["courses"][0]
     # The courses use the player's own kit and pay (2026-12-08): no free loadout

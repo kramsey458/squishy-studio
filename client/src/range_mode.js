@@ -34,6 +34,7 @@
  */
 
 import { EVENT_TYPE, FAR_FLAG, SNAP_FLAG } from "./protocol.js";
+import { createWreckCard, wreckLine, wreckPlaces } from "./wreck_card.js";
 import { FarCam, HERO, PuffSpring, StretchSpring, fmtDistance, heroLift, heroSize, makeFarLayout } from "./range_far.js";
 import { mountMoneyPill, mountSideLog, usualPay } from "./range_money.js";
 import { mountPayout, payoutPlan, payoutPoints } from "./range_payout.js";
@@ -178,6 +179,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const puff = new PuffSpring(); // the Far Field: TENSE puffs him up (range_far.js PUFF)
   const replay = new RangeReplay(); // KeyV deterministic half-speed still-camera replay
   const sound = new RangeSound(audio);
+  view.wreck.sound = sound; // the wrecking courses: one short sound for a group of breaks
   const contactGate = new RangeContactGate(); // Boop's contact sounds on the Range (RANGE_SOUND)
   // The toy box: the Build step at the launcher (client/src/toybox.js, server/toybox.py)
   const toyView = new ToyboxView(view);
@@ -384,7 +386,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const againBtn = btn("", "rg-btn", "btn-range-again");
   const nextBtn = btn("", "rg-btn", "btn-range-next");
   cardActions.append(againBtn, nextBtn);
-  card.append(cardLine, readout.el, cardPay, cardMedals, cardGoal, cardCrew, cardActions);
+  // A wrecking course: what broke, the chain and the combo (client/src/wreck_card.js)
+  const wreckCard = createWreckCard();
+  card.append(cardLine, wreckCard.el, readout.el, cardPay, cardMedals, cardGoal, cardCrew, cardActions);
 
   const fade = el("canvas", "rg-fade");
   fade.hidden = true;
@@ -938,6 +942,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     // The meters (server/range_meters.py): the marks of the stage and the newest hit; the run's
     // hardest hit so far (a new run starts it again)
     s.meters = r.meters && typeof r.meters === "object" ? r.meters : null;
+    // The wrecking courses (server/wreck.py): the structures, and their fall arcs at the launcher
+    s.wreck = r.wreck && r.wreck.on ? r.wreck : null;
+    view.wreck.setScene(s.wreck);
+    view.wreck.setPlanning(s.phase === "room");
     if (s.phase === "flight" && prevPhase !== "flight") s.runHardest = null;
     const mh = s.meters?.hit;
     if (s.phase === "flight" && mh && (!s.runHardest || mh.n === s.runHardest.n || mh.force_n >= s.runHardest.force_n)) s.runHardest = mh;
@@ -1257,11 +1265,13 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       if (!first) s.usualPay = usualPay(s.usualPay, own);
     }
     const dc = drawnCom();
+    // A wrecking course pays from the structures: the one he hit, and the end of the chain
+    const wp = wreckPlaces(run);
     const points = payoutPoints(
       {
         apex: s.apex ? screenOf(s.apex[0], s.apex[1]) : null,
-        hit: s.lastHitAt ? screenOf(s.lastHitAt[0], s.lastHitAt[1]) : null,
-        goal: goalPlace(run),
+        hit: wp ? screenOf(wp.hit[0], wp.hit[1]) : s.lastHitAt ? screenOf(s.lastHitAt[0], s.lastHitAt[1]) : null,
+        goal: wp ? screenOf(wp.goal[0], wp.goal[1]) : goalPlace(run),
         landing: screenOf(dc[0], dc[1]),
       },
       window.innerWidth,
@@ -1355,6 +1365,16 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   }
 
   function cardNow() {
+    const m = cardModelNow();
+    // A cleared wrecking course: Space goes on to the next yard
+    if (m.tone === "clear" && wreckOffer(m)) {
+      m.next = true;
+      m.primary = "next";
+    }
+    return m;
+  }
+
+  function cardModelNow() {
     return cardModel({
       run: s.lastRun,
       eco: s.wallet,
@@ -1393,6 +1413,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         if (m.tone === "clear") courseLine = `Cleared! That is the ${levelRow().name}.`;
       } else if (m.tone === "clear") courseLine = `Cleared! Boop broke the ${levelRow()?.name || "wall"} and stayed whole.`;
     }
+    const wl = wreckLine(s.lastRun, m.tone);
+    if (wl) courseLine = wl;
+    wreckCard.render(s.lastRun, dollars);
     cardPay.hidden = false;
     cardBuys.hidden = false;
     shop.offer.hidden = false;
@@ -1419,7 +1442,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     againBtn.textContent = "";
     againBtn.append("Again", el("kbd", "", keys.again));
     againBtn.className = `rg-btn${m.primary === "again" ? " primary" : ""}`;
-    const long = longOffer(m) || (m.next ? null : poseOffer());
+    const long = wreckOffer(m) || longOffer(m) || (m.next ? null : poseOffer());
     card.dataset.long = long ? "1" : "";
     nextBtn.hidden = !m.next && !long;
     nextBtn.textContent = "";
@@ -1547,9 +1570,21 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     );
     return row ? (Array.isArray(s.hello?.courses) ? s.hello.courses : []).find((c) => c.key === row.key) || null : null;
   }
+  /** The wrecking courses (server/wreck_courses.py), in their order. */
+  function wreckCourses() {
+    return (Array.isArray(s.hello?.courses) ? s.hello.courses : []).filter((c) => c.wreck);
+  }
+  /** On a wrecking course the card offers the next one that is open (after a clear, or when it is open). */
+  function wreckOffer(m) {
+    const list = wreckCourses();
+    const i = list.findIndex((c) => c.key === s.course);
+    if (i < 0) return null;
+    const nx = list[i + 1];
+    return nx && s.coursesOpen.includes(nx.key) && (m.tone === "clear" || Number((s.wallet?.courses || []).find((x) => x.key === nx.key)?.cleared) > 0) ? nx : null;
+  }
   function next() {
     const m = cardNow();
-    const long = longOffer(m) || (m.next ? null : poseOffer());
+    const long = wreckOffer(m) || longOffer(m) || (m.next ? null : poseOffer());
     showCard(false);
     send(long ? { cmd: "range_level", course: long.key } : { cmd: "range_again", next: true });
   }
@@ -1650,6 +1685,19 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   function renderDrawer() {
     drawer.textContent = "";
     const eco = s.wallet?.levels || [];
+    // The wrecking courses first: the yards to wreck (server/wreck_courses.py)
+    const wrecks = wreckCourses().filter((c) => s.coursesOpen.includes(c.key));
+    for (const c of wrecks) {
+      const on = s.course === c.key;
+      const done = Number((s.wallet?.courses || []).find((x) => x.key === c.key)?.cleared) > 0;
+      const b = btn(`${c.name}${done ? " \u2713" : ""}`, `rg-btn wreck${on ? " on" : ""}`, `btn-range-course-${c.key}`);
+      b.addEventListener("click", () => {
+        drawer.hidden = true;
+        if (s.course !== c.key) send({ cmd: "range_level", course: c.key });
+      });
+      drawer.appendChild(b);
+    }
+    if (wrecks.length) drawer.appendChild(el("div", "rg-drawer-sep"));
     for (let i = 0; i < Math.min(levelCount(), s.levelsOpen); i++) {
       const row = levelRow(i, "");
       const done = Number(eco[i]?.cleared || 0) > 0;
@@ -1661,7 +1709,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       });
       drawer.appendChild(b);
     }
-    const courses = (Array.isArray(s.hello?.courses) ? s.hello.courses : []).filter((c) => s.coursesOpen.includes(c.key));
+    const courses = (Array.isArray(s.hello?.courses) ? s.hello.courses : []).filter((c) => !c.wreck && s.coursesOpen.includes(c.key));
     if (courses.length) {
       drawer.appendChild(el("div", "rg-drawer-sep"));
       for (const c of courses) {
@@ -2588,6 +2636,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       detachedLimbs: state.interpDetachedLimbs,
       slabs: state.interpSlabs,
       far: s.farBody,
+      wreckPrev: state.prevSnap,
+      wreckCurr: state.currSnap,
     });
     view.farField.update(dt, farViewState(pos ? s.com : null, s.farAt, s.phase === "flight"));
     const spreadKey = s.hold || (Boolean(s.aim) && s.keyHold); // (lit in the pull too: the key goes with the launch)
@@ -2882,6 +2932,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         dustPuffs: view.look?.fx?.puffs ? view.look.fx.puffs.filter((p) => p.sp.visible).length : 0,
         goalBars: view.snapshotGoals().goalBars,
         slabs: view.slabs ? view.slabs.liveCount() : 0,
+        wreck: { blocks: view.wreck.live, arcs: view.wreck.arcs.children.length, planning: view.wreck.planning, card: !wreckCard.el.hidden },
         slabHitBoop: view.slabs ? view.slabs.hasBoopHit() : false,
         cracks: view.slabs ? view.slabs.crackedCount() : 0,
         crackMarks: view.slabs ? view.slabs.crackCount() : 0,
