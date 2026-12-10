@@ -210,6 +210,27 @@ function wreckOf(snap) {
   return out;
 }
 
+/**
+ * The wreck of a snapshot for the replay (client/src/range_replay.js): a copy of its blocks and
+ * ropes with no events (a replay frame shows the blocks, it does not break them again). One copy
+ * for each snapshot. Null when the snapshot has no wreck.
+ */
+export function wreckRecord(snap) {
+  if (!snap) return null;
+  if (snap._wreckRec !== undefined) return snap._wreckRec;
+  let rec = null;
+  for (const e of snap.extensions || []) {
+    if (e.id !== EXT_WRECK || !e.payload || e.payload.byteLength < 8) continue;
+    const copy = new Uint8Array(e.payload);
+    copy[4] = 0; // no events
+    copy[5] = 0;
+    rec = { extensions: [{ id: EXT_WRECK, payload: copy }], server_time: 0 };
+    break;
+  }
+  snap._wreckRec = rec;
+  return rec;
+}
+
 function lerpAngle(a0, a1, t) {
   let d = a1 - a0;
   while (d > Math.PI) d -= 2 * Math.PI;

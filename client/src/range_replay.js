@@ -138,6 +138,7 @@ export class RangeReplay {
       inFlight: Boolean(snap.inFlight),
       detachedLimbs: cloneDetachedLimbs(snap.detachedLimbs),
       slabs: cloneSlabs(snap.slabs),
+      wreck: snap.wreck || null, // the wreck courses' blocks (client/src/wreck_view.js wreckRecord)
       broken: Array.isArray(snap.broken) ? snap.broken.slice() : [],
       met: Array.isArray(snap.met) ? snap.met.slice() : [],
       damage: cloneDamage(snap.damage),

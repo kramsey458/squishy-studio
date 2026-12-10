@@ -158,7 +158,7 @@ WRECK_COURSES["w5"] = _row(
         *_end(39.6, 7.0),
     ],
     {"rate": 34.0, "first": 170.0, "repeat": 17.0, "wreck_full": 102.0, "hurt_share": 0.5},
-    0.35, 18.0, opens_with="w4", course_map=True,
+    0.3, 18.0, opens_with="w4", course_map=True,
 )
 
 # 6. Chaos Yard. A picket fence falls into a tower, the tower into a glass house and barrels,

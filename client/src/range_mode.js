@@ -35,6 +35,7 @@
 
 import { EVENT_TYPE, FAR_FLAG, SNAP_FLAG } from "./protocol.js";
 import { createWreckCard, wreckLine, wreckPlaces } from "./wreck_card.js";
+import { wreckRecord } from "./wreck_view.js";
 import { FarCam, HERO, PuffSpring, StretchSpring, fmtDistance, heroLift, heroSize, makeFarLayout } from "./range_far.js";
 import { mountMoneyPill, mountSideLog, usualPay } from "./range_money.js";
 import { mountPayout, payoutPlan, payoutPoints } from "./range_payout.js";
@@ -2604,6 +2605,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         detachedLimbs: meta.detachedLimbs,
         slabs: meta.slabs,
         far: meta.far,
+        wreckPrev: null,
+        wreckCurr: meta.wreck || null,
       });
       view.farField.update(rs.simDt, farViewState(meta.com, meta.farState, meta.inFlight));
       scene._applyCamera();
@@ -2662,6 +2665,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         inFlight: s.phase === "flight",
         detachedLimbs: state.interpDetachedLimbs,
         slabs: state.interpSlabs,
+        wreck: wreckRecord(state.currSnap),
         broken: Array.from(brokenSet),
         met: Array.from(metSet),
         damage: s.damage,
