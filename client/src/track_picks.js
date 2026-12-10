@@ -264,7 +264,9 @@ export function createTrackPicks(doc, { send, preview }) {
       // A pair with a piece of his machine: gold when the piece is on his track, else the piece to try
       const pieces = [...(p.pieces || [])].sort((a, b) => Number(b.has) - Number(a.has)).slice(0, 2);
       for (const pp of pieces) {
-        const t = el(doc, "div", `tp-piece${pp.has ? " has" : ""}`, pp.has ? `${pp.name} with your ${pp.piece_name}` : `Try it with a ${pp.piece_name}`);
+        // "a Spring", but "Balloons" and "Rollers" (a plural name has no "a"; "Press" is one)
+        const many = /[^s]s$/.test(String(pp.piece_name || ""));
+        const t = el(doc, "div", `tp-piece${pp.has ? " has" : ""}`, pp.has ? `${pp.name} with your ${pp.piece_name}` : `Try it with ${many ? "" : "a "}${pp.piece_name}`);
         t.title = pp.words;
         c.append(t);
       }
