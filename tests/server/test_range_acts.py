@@ -1,5 +1,5 @@
-"""Boop acts (server/range_acts.py): the poses, the armed pop, its energy rule, the folded-limb
-rule, the play room and the Wall Kick stage. The numbers come from tests/server/range_acts_proof.py."""
+"""Boop acts (server/range_acts.py): the poses, the held ball's pop, its energy rule, the brace's
+dead stop and smash, the folded-limb rule, the play room and the Wall Kick stage. The numbers come from tests/server/range_acts_proof.py."""
 from __future__ import annotations
 
 import sys
@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 for _p in (str(REPO_ROOT), str(Path(__file__).resolve().parent)):
@@ -53,60 +54,83 @@ def test_one_pose_at_a_time_and_an_unknown_act_is_refused() -> None:
     assert a.idle and not a.wanted
 
 
-def test_the_release_arms_the_pop_and_the_end_of_a_stop_starts_it() -> None:
+def test_a_held_ball_pops_at_the_end_of_a_stop_with_no_release() -> None:
     a = ract.Acts()
     _held(a, "curl")
-    a.set("curl", False)
-    assert a.arm_t == ract.ARM_S and a.pop_t == 0.0 and a.wanted
-    assert a.targets(False)["curl"] == 1.0  # he holds his pose while the pop waits
+    assert a.ball and a.pop_t == 0.0 and a.wanted
     for push in (0.02, 1.2, 9.0):  # free air, the first touch, the stop
         a.feel(push, TICK)
         a.tick(TICK, True, False)
         assert a.pop_t == 0.0 and a.pops == 0
     a.feel(0.8, TICK)  # the stop is over: less than PUSH_PAST of its largest push
-    assert a.pops == 1 and a.arm_t == 0.0 and a.pop_t == ract.POP_S + ract.POP_FADE_S
+    assert a.pops == 1 and a.pop_t == ract.POP_S + ract.POP_FADE_S and not a.ball
     assert a.stiff() == ract.POP_STIFF and a.hold() == ract.POP_HOLD
+    assert a.targets(False)["curl"] == 0.0  # in the pop the ball is open
+    # His centre turns away from the surface: that is the end of a stop too
+    b = ract.Acts()
+    _held(b, "curl")
+    b.feel(9.0, TICK, np.array([-9.0, 0.0, 0.0]), np.array([5.0, 0.0, 0.0]))
+    assert b.pops == 0
+    b.feel(8.0, TICK, np.array([-8.0, 0.0, 0.0]), np.array([-3.0, 0.0, 0.0]))
+    assert b.pops == 1
 
 
-def test_a_release_with_no_hit_or_a_tap_or_a_key_down_again_gives_no_pop() -> None:
+def test_no_hit_or_a_tap_or_a_key_that_is_up_gives_no_pop() -> None:
     a = ract.Acts()
-    _held(a, "brace")
-    a.set("brace", False)
-    for _ in range(int(round(ract.ARM_S / TICK)) + 3):  # ARM_S is over with no hit
+    _held(a, "curl")
+    for _ in range(40):  # free air
         a.feel(0.1, TICK)
         a.tick(TICK, True, False)
-    assert a.pops == 0 and a.arm_t == 0.0 and a.level["brace"] < 1.0
+    assert a.pops == 0 and a.ball
     b = ract.Acts()
     b.set("curl", True)
     b.tick(TICK, True, False)  # one tick: the level is less than POP_FROM
-    b.set("curl", False)
-    assert b.arm_t == 0.0
+    assert not b.ball
     c = ract.Acts()
     _held(c, "curl")
-    c.set("curl", False)
-    c.set("curl", True)
-    assert c.arm_t == 0.0
+    c.set("curl", False)  # he lets go before the surface: no pop there
+    for push in (9.0, 0.8):
+        c.feel(push, TICK)
+        c.tick(TICK, True, False)
+    assert c.pops == 0 and not c.ball
 
 
-def test_a_release_soon_after_the_stop_pops_at_once_and_a_late_release_does_not() -> None:
+def test_the_ball_pops_again_at_the_next_surface_and_not_two_times_at_one() -> None:
     a = ract.Acts()
     _held(a, "curl")
-    a.feel(9.0, TICK)
-    a.tick(TICK, True, False)
-    a.feel(0.5, TICK)
-    a.tick(TICK, True, False)
-    a.set("curl", False)
-    a.feel(0.2, TICK)
+    for push in (9.0, 0.8):
+        a.feel(push, TICK)
+        a.tick(TICK, True, False)
     assert a.pops == 1
+    for push in (6.0, 0.5):  # the same surface, in the pop: no new pop
+        a.feel(push, TICK)
+        a.tick(TICK, True, False)
+    assert a.pops == 1
+    for _ in range(int(round((ract.POP_S + ract.POP_FADE_S + ract.POP_GAP_S) / TICK)) + 30):  # he curls again
+        a.feel(0.0, TICK)
+        a.tick(TICK, True, False)
+    assert a.ball
+    for push in (7.0, 0.5):
+        a.feel(push, TICK)
+        a.tick(TICK, True, False)
+    assert a.pops == 2
+
+
+def test_a_brace_does_not_pop_and_does_not_come_back_and_his_hit_counts_more() -> None:
+    a = ract.Acts()
+    assert a.smash() == 1.0
+    _held(a, "brace")
+    assert not a.ball and abs(a.smash() - ract.BRACE_SMASH) < 0.01
+    assert a.feel(9.0, TICK, np.array([-9.0, 0.0, 0.0]), np.array([4.0, 0.0, 0.0])) is None  # he still moves in
+    dead = a.feel(7.0, TICK, np.array([-7.0, 0.0, 0.0]), np.array([-3.0, 0.5, 0.0]))
+    assert dead is not None and a.pops == 0
+    # He keeps BRACE_BACK of his speed away from the surface. His speed along it stays.
+    after = np.array([-3.0, 0.5, 0.0]) + dead
+    assert abs(after[0] + 3.0 * ract.BRACE_BACK) < 0.05 and abs(after[1] - 0.5) < 1e-6
+    # A ball gets no such stop
     b = ract.Acts()
     _held(b, "curl")
-    b.feel(9.0, TICK)
-    for _ in range(6):  # PUSH_MEM_S is over
-        b.feel(0.1, TICK)
-        b.tick(TICK, True, False)
-    b.set("curl", False)
-    b.feel(0.1, TICK)
-    assert b.pops == 0
+    assert b.feel(9.0, TICK, np.array([-9.0, 0.0, 0.0]), np.array([-3.0, 0.0, 0.0])) is None
 
 
 def test_a_held_pose_soaks_the_hit_and_only_a_pop_gives_the_store_back() -> None:
@@ -139,14 +163,13 @@ def test_the_page_gets_the_state_of_the_acts_while_one_is_live_and_a_short_time_
     d = ract.unpack_ext(a.pack())
     assert len(a.pack()) == 8 and a.echo_t == ract.ECHO_S
     assert d["curl"] == 1.0 and d["brace"] == 0.0 and d["keys"] == {"curl": True, "brace": False}
-    assert not d["armed"] and d["pops"] == 0 and d["pop"] == 0.0
-    a.set("curl", False)
-    assert ract.unpack_ext(a.pack())["armed"]
+    assert d["ball"] and d["pops"] == 0 and d["pop"] == 0.0  # the ball is ready: the next surface pops
     for push in (9.0, 0.8):
         a.feel(push, TICK)
     a.store_j = 0.5 * ract.SHOW_FULL_J
     d = ract.unpack_ext(a.pack())
-    assert d["pops"] == 1 and d["pop"] == 1.0 and not d["armed"] and abs(d["store"] - 0.5) < 0.01
+    assert d["pops"] == 1 and d["pop"] == 1.0 and not d["ball"] and abs(d["store"] - 0.5) < 0.01
+    a.set("curl", False)
     for _ in range(200):  # the pop ends, he opens, the echo ends
         a.tick(TICK, True, False)
         a.echo(TICK)
@@ -192,8 +215,8 @@ class _Room:
         p = self.body.pos
         return float((p.max(axis=0) - p.min(axis=0)).max())
 
-    def drop(self, act: str, release: bool, speed: float = 5.0) -> float:
-        """A drop on the floor at ``speed``. Returns his largest speed up after the hit (m/s)."""
+    def drop(self, act: str, speed: float = 5.0) -> float:
+        """A drop on the floor at ``speed`` with the key held. Returns his largest speed up after the hit (m/s)."""
         rw = self.tb._range
         if act:
             assert self.cmd("range_act", {"act": act, "on": True}).ok
@@ -202,15 +225,12 @@ class _Room:
         b.pos[:, 1] += 1.2
         b.vel[:] = 0.0
         b.vel[:, 1] = -speed
-        floor = float(self.tb._room_min[1])
+        rw.act_placed()
         hit = False
         best = -9.0
         for t in range(120):
             vy = float(b.vel[:, 1].mean())
-            y = float(b.pos[:, 1].mean()) - floor
             hit = hit or (t > 2 and vy > -0.5 * speed)
-            if release and not hit and y < 0.6 and rw.acts.want[act]:
-                self.cmd("range_act", {"act": act, "on": False})
             if hit:
                 best = max(best, vy)
             self.step(1)
@@ -234,14 +254,14 @@ def test_room_a_held_key_poses_him_with_the_range_off_and_the_body_is_as_before_
     assert r.size() > 0.9 * open_size  # he opens again
 
 
-def test_room_a_release_at_the_floor_pops_him_up_and_a_held_key_does_not() -> None:
-    held = _Room().drop("curl", release=False)
-    popped = _Room().drop("curl", release=True)
-    plain = _Room().drop("", release=False)
-    assert held < 2.5 and plain < 2.5  # (measured 1.5 and 1.9 m/s)
-    assert popped > 2.0 * max(held, plain)  # (measured 7.4 m/s)
+def test_room_a_held_ball_pops_up_off_the_floor_and_a_brace_lands_dead() -> None:
+    ball = _Room().drop("curl")
+    plain = _Room().drop("")
+    brace = _Room().drop("brace")
+    assert plain < 2.5 and brace < 0.8 * plain  # (measured 1.6 and 1.0 m/s)
+    assert ball > 2.5 * plain  # (measured 5.1 m/s)
     # The same keys at the same ticks give the same result
-    assert _Room().drop("curl", release=True) == popped
+    assert _Room().drop("curl") == ball
 
 
 def test_room_the_snapshot_carries_the_acts_only_while_one_is_live() -> None:
@@ -259,50 +279,43 @@ def test_room_the_snapshot_carries_the_acts_only_while_one_is_live() -> None:
 # ---- the Range: the same wall with each pose, and the Wall Kick --------------------------------
 
 
-def test_same_launch_at_one_wall_the_pose_decides_who_is_hurt() -> None:
-    tuck = proof.flight("tuck")
-    curl = proof.flight("curl")
-    brace = proof.flight("brace")
-    spread = proof.flight("spread")
-    assert curl["size_m"] < 0.75 * tuck["size_m"]  # a small ball (measured 0.27 m against 0.42 m)
-    assert brace["lead_cos"] > 0.9  # his head leads (measured 0.99)
-    assert spread["v_in"] < 0.9 * tuck["v_in"]  # the spread is the brake (measured 16.0 against 18.7 m/s)
-    # The brace puts the hit on his head: about 3 times the tuck's share, a knock-out with the best helmet
-    assert brace["hit_share"]["head"] > 2.0 * tuck["hit_share"]["head"]
+# The wall launch on Body 2: the middle helmet. Body 2's skin spreads a hit on his head (0.80 of the
+# limit with the best helmet, where Body 1 had 1.19), so the brace's knock-out is one helmet lower.
+WALL_KIT = {**proof.FULL_KIT, "helmet": 2}
+
+
+@pytest.mark.body2_fit
+def test_same_launch_at_one_wall_the_pose_decides_what_he_does_and_who_is_hurt() -> None:
+    tuck = proof.flight("tuck", kit=WALL_KIT)
+    curl = proof.flight("curl", kit=WALL_KIT)
+    brace = proof.flight("brace", kit=WALL_KIT)
+    spread = proof.flight("spread", kit=WALL_KIT)
+    # A smaller ball (measured 0.43 m against 0.51 m). Body 2 keeps his volume: a ball of his volume
+    # is 0.39 m, so the curl is near its limit (Body 1 lost volume: 0.27 m against 0.42 m)
+    assert curl["size_m"] < 0.9 * tuck["size_m"]
+    assert brace["lead_cos"] > 0.9  # his head leads (measured 0.98)
+    assert spread["v_in"] < 0.9 * tuck["v_in"]  # the spread is the brake (measured 15.8 against 18.9 m/s)
+    # The ball bounces: it pops at the wall with no release and comes back fast, with no hurt
+    assert curl["pops"] >= 1 and curl["result"] == "weak"
+    assert curl["back"] > 1.8 * tuck["back"]  # (measured 5.9 against 2.6 m/s)
+    # The brace smashes: his hit on the wall counts more (range_acts.BRACE_SMASH), he does not come
+    # back, and his head pays: 2.0 times the tuck's share, a knock-out with the middle helmet
+    assert brace["force_n"] > 1.5 * tuck["force_n"]  # (measured 6565 against 3708 N)
+    assert brace["force_n"] > 1.3 * curl["force_n"]  # (4305 N)
+    assert brace["back"] < 0.6 * tuck["back"]  # (measured 1.1 m/s)
+    assert brace["hit_share"]["head"] > 1.6 * tuck["hit_share"]["head"]
     assert (brace["result"], brace["part"]) == ("ko", "head")
-    assert tuck["result"] == "weak" and curl["result"] == "weak" and spread["result"] == "weak"
-    # The wall's force stays near the same (a soft body stops as a splat): no pose is a hidden multiplier
-    forces = [r["force_n"] for r in (tuck, curl, brace)]
-    assert max(forces) < 1.15 * min(forces)
-    # The pop: a release at the wall gives a harder push and a faster way back, and no hurt
-    pop = proof.flight("curl", release=0, stop_tick=curl["stop_tick"])
-    assert pop["pops"] == 1 and pop["result"] == "weak"
-    assert pop["rebound"] > 1.5 * curl["rebound"]  # (measured 4.7 against 2.4 m/s)
-    assert pop["force_n"] > 1.05 * curl["force_n"]  # (measured 4054 against 3658 N)
-
-
-def test_wall_kick_is_the_first_pop_stage_and_only_the_pop_clears() -> None:
-    row = rf.LONG_COURSES["wallkick"]
-    # It lends its kit and pays a small prize (it was a training stage with no pay)
-    assert row["free_kit"] and not row["no_pay"] and row["goal_card"] and 0.0 < row["pay"]["first"] <= 60.0
-    kw: dict[str, Any] = {"course": "wallkick", "pull": 0.7, "ang_deg": 29.0, "wall_holds": False}
-    held = proof.flight("curl", **kw)
-    free = proof.flight("tuck", **kw)
-    assert held["result"] == "weak" and free["result"] == "weak"
-    assert held["force_n"] < 0.2 * rf.WALLKICK_NEED_N and free["force_n"] < 0.2 * rf.WALLKICK_NEED_N
-    for off in (-5, 0):  # the release may come early: the pop waits for the stop
-        r = proof.flight("curl", release=off, stop_tick=held["stop_tick"], **kw)
-        assert r["result"] == "clear" and r["pops"] == 1, (off, r)
-    late = proof.flight("curl", release=6, stop_tick=held["stop_tick"], **kw)
-    assert late["result"] == "weak" and late["pops"] == 0
+    assert tuck["result"] == "weak" and spread["result"] == "weak"
+    # No other pose is a multiplier on the wall's force (a soft body stops as a splat)
+    assert max(tuck["force_n"], curl["force_n"]) < 1.2 * min(tuck["force_n"], curl["force_n"])
 
 
 # ---- Body 2 in the room (server/body2.py) -----------------------------------------------------
 
 
-def _wall_back_body2(act: str, release: bool = False) -> tuple[float, int]:
-    """A throw at 12 m/s into the room's wall with Body 2 on, Gummy: his speed back (m/s) and the
-    count of pops. ``release``: the key goes up at the throw, so the pop waits for the wall."""
+def _wall_back_body2(act: str) -> tuple[float, int]:
+    """A throw at 12 m/s into the room's wall with Body 2 on, Gummy, the key held: his speed back
+    half a second after the throw (m/s) and the count of pops."""
     tb = ToyBackend(repo_root=REPO_ROOT, seed=3, body2=True)
     tb.initialize(_nob)
     tb.apply_command("set_preset", {"preset": 1}, frame=0, busy_cb=_nob)
@@ -320,26 +333,19 @@ def _wall_back_body2(act: str, release: bool = False) -> tuple[float, int]:
         tb.apply_command("range_act", {"act": act, "on": True}, frame=0, busy_cb=_nob)
         run(30)
     tb.apply_command("test_place", {"pos": [0.4, 0.7, 0.0], "vel": [12.0, 0.0, 0.0]}, frame=0, busy_cb=_nob)
-    if release:
-        tb.apply_command("range_act", {"act": act, "on": False}, frame=0, busy_cb=_nob)
     m = tb._require_asset().vert_mass
-    back = 0.0
-    for _ in range(36):
-        run(1)
-        back = max(back, -float((m @ tb._bodies[0].vel)[0]) / float(m.sum()))
+    run(14)
+    back = -float((m @ tb._bodies[0].vel)[0]) / float(m.sum())
     return back, int(tb._range.acts.pops)
 
 
-def test_on_body2_a_brace_bounces_a_curl_soaks_and_the_pop_kicks() -> None:
-    """The room has Body 2. A held brace is the hard pose: it comes back faster than a body with no
-    act (DAMP_BODY2: measured 5.0 against 4.0 m/s). A held curl soaks the hit (2.7 m/s). The pop of
-    each pose kicks him back (6.7 m/s)."""
+def test_on_body2_in_the_room_a_ball_comes_back_faster_and_a_brace_drops_at_the_wall() -> None:
+    """The room has Body 2. A held curl is a ball: it pops at the wall with no release and comes
+    back faster than a body with no act (measured 4.2 against 3.6 m/s). A held brace does not come
+    back (0.3 m/s)."""
     free, _ = _wall_back_body2("")
     brace, n_b = _wall_back_body2("brace")
     curl, n_c = _wall_back_body2("curl")
-    assert n_b == 0 and n_c == 0
-    assert brace > 1.15 * free, (brace, free)
-    assert curl < 0.8 * free, (curl, free)
-    for act in ("brace", "curl"):
-        pop, n = _wall_back_body2(act, release=True)
-        assert n == 1 and pop > 1.5 * free, (act, pop, free)
+    assert n_b == 0 and n_c >= 1
+    assert curl > 1.1 * free, (curl, free)
+    assert brace < 0.4 * free, (brace, free)

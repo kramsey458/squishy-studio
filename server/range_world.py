@@ -1327,6 +1327,7 @@ class RangeWorld:
         """Pose levels, the tick's air force and the steering couple (Range on only)."""
         self.events = []
         self.acts.echo(dt_tick)
+        self.pieces.hit_gain = self.acts.smash()
         self.set_room(tb._room_min, tb._room_max)
         self.pieces.tick(tb, dt_tick, sim_time)
         if self._void_reset:
@@ -1346,7 +1347,7 @@ class RangeWorld:
                 self.bind_asset(asset)
                 # The key holds the pose through a hit and its stun: the player plays his body, and a pop
                 # needs the pose at the hit
-                self._act_feel((self._w_com32 @ tb._bodies[0].vel).astype(np.float64), dt_tick, True)
+                self._act_feel((self._w_com32 @ tb._bodies[0].vel).astype(np.float64), dt_tick, True, tb._bodies[0])
                 self.acts.tick(dt_tick, True, False)
             else:
                 self._act_v = None
@@ -1385,7 +1386,7 @@ class RangeWorld:
             spread_tgt = 0.0
             tuck_tgt = 0.0
             acting = False
-        self._act_feel(self._vcom, dt_tick, self._piston is None)
+        self._act_feel(self._vcom, dt_tick, self._piston is None, tb._bodies[0])
         if acting or not self.acts.idle:
             self.acts.tick(dt_tick, acting, self.hold)
         if self.far.on:
@@ -1531,14 +1532,24 @@ class RangeWorld:
         self._steer_dv = r.astype(np.float32) @ skew_T
         self._steer_active = True
 
-    def _act_feel(self, vcom: np.ndarray, dt_tick: float, free: bool) -> None:
+    def _act_feel(self, vcom: np.ndarray, dt_tick: float, free: bool, body: Any = None) -> None:
         """The push of the surfaces on his body in the last tick, for an armed pop
         (range_acts.Acts.feel): the change of his centre's velocity. ``free`` False: the launcher
         pushes him, which is no hit."""
         prev = self._act_v
         self._act_v = np.array(vcom, dtype=np.float64) if free else None
-        push = float(np.linalg.norm(self._act_v - prev)) if (free and prev is not None) else 0.0
-        self.acts.feel(push, dt_tick)
+        dv = self._act_v - prev if (free and prev is not None) else None
+        dead = self.acts.feel(float(np.linalg.norm(dv)) if dv is not None else 0.0, dt_tick, dv, self._act_v)
+        if dead is not None and body is not None:
+            # A held brace: his whole body loses its speed back from the surface (range_acts.BRACE_BACK)
+            body.vel += dead.astype(body.vel.dtype)[None, :]
+            self._act_v = self._act_v + dead
+
+    def act_placed(self) -> None:
+        """His body was placed with a new speed (a test's place, a reset): that change is no hit."""
+        self._act_v = None
+        self.acts.push_peak = 0.0
+        self.acts.push_dv = None
 
     def _compute_lead(self, body: Any, dt_tick: float, level: float) -> None:
         """The reflex of a brace (server/range_acts.py): the line from his feet to his head turns

@@ -96,8 +96,10 @@ export class FlightTopBar {
       return c;
     };
     this.moveSpread = chip("Space", "Spread");
-    this.moveTense = chip("S", "Tense");
-    this.moveCurl = chip("A", "Curl"); // a stage's acts (server/range_acts.py): not on the Far Field
+    // A is the ball on a stage and on the Far Field (there it is the server's TENSE): he pops off each
+    // surface while it is down. S is the brace, on a stage only (server/range_acts.py).
+    this.moveTense = chip("A", "Ball");
+    this.moveCurl = chip("A", "Ball");
     this.moveBrace = chip("S", "Brace");
     // The air key, on a stage and on the Far Field (server/body2_air.py): hold to puff him up,
     // release to blow the air out (input.js sends it)

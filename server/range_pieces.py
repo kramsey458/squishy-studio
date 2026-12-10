@@ -184,6 +184,8 @@ class RangeRig:
         self._goals: dict[int, Goal] = {}
         self._foam: list[int] = []
         self._t_now = 0.0
+        # The gain of his hit on a goal in this tick (the brace's smash, server/range_acts.py)
+        self.hit_gain = 1.0
         self._count = False
         self._met_now: list[Goal] = []
         self.on_met: Callable[[Goal], None] | None = None
@@ -432,6 +434,7 @@ class RangeRig:
         g.touch = True
         if g.met or imp <= 1e-9:
             return
+        imp *= self.hit_gain
         t = self._t_now
         g.ring.append((t, imp))
         g.j_win += imp

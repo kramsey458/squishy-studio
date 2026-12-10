@@ -1619,7 +1619,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     send({ cmd: "range_hold", on });
   }
 
-  /** TENSE (the S key, held): he goes stiff and springy. The server lets go at the run's end. */
+  /** The ball on the Far Field (the A key, held; the server's TENSE): he pops off each ground. The server lets go at the run's end. */
   function setTense(on) {
     if (on === s.tense) return;
     s.tense = on;
@@ -1627,8 +1627,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   }
 
   /**
-   * An act of his body on a stage (server/range_acts.py): the A key curls him, the S key braces
-   * him. The key holds the act. Its release lets him go: pressed on a surface, he pops off it.
+   * An act of his body on a stage (server/range_acts.py): the A key makes him a ball that pops off
+   * each surface, the S key braces him (he smashes and does not come back). The key holds the act.
    */
   function setAct(name, on) {
     if (s.acts[name] === on) return;
@@ -2229,7 +2229,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const actKey = Boolean(actName) && plain && !farOn() && (s.phase === "flight" || Boolean(s.aim));
       const pan = Boolean(PAN_KEYS[code]) && !actKey && (s.phase === "room" || s.phase === "tally") && plain;
       const fireKey = code === "KeyF" && s.phase === "flight" && plain;
-      const tenseKey = code === "KeyS" && s.phase === "flight" && farOn() && plain;
+      const tenseKey = code === "KeyA" && s.phase === "flight" && farOn() && plain; // the ball, as on a stage
       const mine = pan || fireKey || tenseKey || actKey || ["Space", "Enter", "KeyR", "KeyV", "Tab", "Digit1", "Digit2", "Escape"].includes(code);
       // The air key in flight is input.js's (it sends the puff): the Range only lights its chip
       if (code === "KeyD" && plain && s.phase === "flight") s.airKey = true;
@@ -2320,7 +2320,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         ev.stopPropagation();
         setHold(false);
       }
-      if (ev.code === "KeyS" && s.keyTense) {
+      if (ev.code === "KeyA" && s.keyTense) {
         s.keyTense = false;
         ev.stopPropagation();
         setTense(false);

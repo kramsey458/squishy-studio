@@ -666,17 +666,19 @@ def test_the_first_flight_of_a_new_player_with_no_key_ends_whole(monkeypatch: py
 
 
 def _drop(dr: DirectRunner, d: float, vx: float, vy: float, *, h: float = 2.5, tense: bool = True, release_s: float | None = None,
-          again_s: float | None = None, steps: int = 150) -> dict:
-    """Drop him at a distance and follow him. TENSE from the start. He lets go ``release_s`` before
-    the ground (None: he holds), and presses again ``again_s`` before it (None: he does not)."""
+          again_s: float | None = None, press_s: float | None = None, steps: int = 150) -> dict:
+    """Drop him at a distance and follow him. TENSE from the start, or from ``press_s`` before the
+    ground. He lets go ``release_s`` before the ground (None: he holds), and presses again
+    ``again_s`` before it (None: he does not)."""
     rw = dr.rw
     far = rw.far
     _airborne(dr)
     dr.step(12)
     _place(dr, d, h, vx, vy)
-    if tense:
+    if tense and press_s is None:
         assert dr.cmd("range_tense", {"on": True}).ok
     let_go = pressed = touched = False
+    down = press_s is None
     top = 0.0
     vx_after = None
     armed = popped = False
@@ -684,6 +686,9 @@ def _drop(dr: DirectRunner, d: float, vx: float, vy: float, *, h: float = 2.5, t
     for _ in range(steps):
         hh = far.height(rw._com[1])
         to_ground = (hh - 0.45) / max(-float(rw._vcom[1]), 0.1)
+        if tense and not down and to_ground <= press_s:
+            assert dr.cmd("range_tense", {"on": True}).ok
+            down = True
         if tense and release_s is not None and not let_go and to_ground <= release_s:
             assert dr.cmd("range_tense", {"on": False}).ok
             let_go = True
@@ -711,43 +716,47 @@ def _drop(dr: DirectRunner, d: float, vx: float, vy: float, *, h: float = 2.5, t
     return out
 
 
-def test_a_pop_at_a_touchdown_keeps_the_speed_that_a_tense_bounce_loses() -> None:
+def test_a_held_ball_pops_at_a_touchdown_and_keeps_the_speed_that_a_soft_landing_loses() -> None:
     dr = DirectRunner(seed=7, preset=1)
     x = _band_mid("turf")
-    held = _drop(dr, x, 14.0, -7.0)
-    pop = _drop(dr, x, 14.0, -7.0, release_s=0.10)
-    assert (held["pops"], held["popped"]) == (0, False)
-    assert (pop["pops"], pop["chain"], pop["armed"], pop["popped"]) == (1, 1, True, True)
+    soft = _drop(dr, x, 14.0, -7.0, tense=False)
+    pop = _drop(dr, x, 14.0, -7.0)
+    assert (soft["pops"], soft["popped"]) == (0, False)
+    # (he holds the key, so each touchdown of the follow is a pop: a chain)
+    assert pop["pops"] >= 1 and pop["chain"] == pop["pops"] and pop["armed"] and pop["popped"]
     # The band's best spring back and his own push more: he leaves the ground faster than he came
-    assert 0.4 < held["e"] <= rfar.BANDS["turf"]["e_best"] + 1e-6
-    assert pop["e"] > held["e"] + 0.3 and pop["e"] > 0.9 and pop["top"] > 1.5 * held["top"]
+    assert soft["e"] < 0.3
+    assert pop["e"] > soft["e"] + 0.5 and pop["e"] > 0.9 and pop["top"] > 1.5 * max(0.3, soft["top"])
     # He pushes off the ground and does not drag on it
-    assert pop["vx"] > held["vx"] + 2.0
+    assert pop["vx"] > soft["vx"] + 2.0
     # A slow body gets a share of the push: a chain ends when his forward speed ends
     assert rfar.pop_share(rfar.POP_FULL_VX_MPS) == 1.0 and rfar.pop_share(0.0) == 0.0
-    slow = _drop(dr, x, 2.0, -7.0, release_s=0.10)
-    assert slow["pops"] == 1 and slow["e"] < pop["e"] - 0.2 and slow["top"] < pop["top"]
+    slow = _drop(dr, x, 2.0, -7.0)
+    assert slow["pops"] >= 1 and slow["e"] < pop["e"] - 0.2 and slow["top"] < pop["top"]
 
 
-def test_the_pop_needs_the_release_just_before_the_ground() -> None:
+def test_the_pop_has_no_moment_to_hit() -> None:
+    """The owner's rule (2026-12-09): no timed windows. The key is held at the ground or it is not."""
     dr = DirectRunner(seed=7, preset=1)
     x = _band_mid("turf")
-    # Too early: the arm runs out in the air, and he lands soft
-    early = _drop(dr, x, 14.0, -7.0, h=6.0, release_s=rfar.POP_ARM_S + 0.25)
-    assert early["armed"] and early["pops"] == 0 and early["e"] < 0.3
-    # A new press takes the arm away: it is a tense bounce
-    again = _drop(dr, x, 14.0, -7.0, h=6.0, release_s=0.20, again_s=0.08)
-    assert again["pops"] == 0 and 0.4 < again["e"] < 0.7
-    # A tap that never made him stiff is no pop
+    # The key goes down at the start of a fall of 6 m, or 0.15 s before the ground: each is a pop
+    early = _drop(dr, x, 14.0, -7.0, h=6.0)
+    late = _drop(dr, x, 14.0, -7.0, h=6.0, press_s=0.15)
+    assert early["pops"] >= 1 and late["pops"] >= 1
+    assert abs(early["e"] - late["e"]) < 0.05
+    # He lets go before the ground: he lands soft
+    let_go = _drop(dr, x, 14.0, -7.0, h=6.0, release_s=0.5)
+    assert let_go["pops"] == 0 and let_go["e"] < 0.3
+    # A tap that never made him stiff is no ball
     far = dr.rw.far
     _airborne(dr)
     assert dr.cmd("range_tense", {"on": True}).ok
     assert dr.cmd("range_tense", {"on": False}).ok
-    assert far.arm_s == 0.0 and not far.stiff
+    assert not far.ball and not far.stiff
     dr.cmd("range_again", {})
     dr.step(2)
     # The jelly hills take a pop as they take each body
-    hill = _drop(dr, _band_mid("hills"), 14.0, -7.0, release_s=0.10)
+    hill = _drop(dr, _band_mid("hills"), 14.0, -7.0)
     assert hill["pops"] == 0
 
 
@@ -755,19 +764,19 @@ def test_the_lawn_gives_a_pop_too() -> None:
     dr = DirectRunner(seed=7, preset=1)
     d = 22.0  # (the lawn before the yard's pads)
     plain = _drop(dr, d, 9.0, -6.0, tense=False)
-    pop = _drop(dr, d, 9.0, -6.0, release_s=0.10)
-    assert plain["pops"] == 0 and pop["pops"] == 1 and pop["popped"]
+    pop = _drop(dr, d, 9.0, -6.0)
+    assert plain["pops"] == 0 and pop["pops"] >= 1 and pop["popped"]
     assert pop["top"] > plain["top"] + 0.5
     assert not plain["hurt"] and not pop["hurt"]
 
 
 def test_a_chain_of_pops_takes_a_weak_kit_farther_than_a_plain_flight() -> None:
-    """Whole flights of the first cannon at one launch: the pop player against the player of
-    before (measure_far.py: skipper and popper)."""
+    """Whole flights of the first cannon at one launch: the pop player against the player who
+    only spreads (measure_far.py: casual and popper)."""
     import measure_far as mf
 
     kit = mf.KITS[0][1]
-    plain = mf.fly(DirectRunner(seed=7, preset=1), kit, 0, mf.POLICIES["skipper"], pull=0.7)
+    plain = mf.fly(DirectRunner(seed=7, preset=1), kit, 0, mf.POLICIES["casual"], pull=0.7)
     pop = mf.fly(DirectRunner(seed=7, preset=1), kit, 0, mf.POLICIES["popper"], pull=0.7)
     assert plain["res"] == "field" and pop["res"] == "field"
     assert plain["pops"] == 0 and pop["pops"] >= 3 and pop["chain"] >= 3

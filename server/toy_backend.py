@@ -3126,6 +3126,8 @@ class ToyBackend(PhysicsBackend):
             if len(pos_arg) != 3 or len(vel_arg) != 3 or len(orient_arg) != 4:
                 return CommandOutcome(ok=False, error="range")
             b = self._bodies[bid]
+            if bid == 0:
+                self._range.act_placed()
             R = _quat_to_mat3(orient_arg)
             p_world = np.asarray(pos_arg, dtype=np.float32)
             v_world = np.asarray(vel_arg, dtype=np.float32)
