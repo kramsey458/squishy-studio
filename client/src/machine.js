@@ -54,6 +54,7 @@ const CSS = `
 .mc-left{position:absolute;top:5px;right:7px;font-weight:800;font-size:12px}
 .mc-mk{position:absolute;top:5px;left:7px;display:flex;gap:2px}
 .mc-mk i{width:7px;height:7px;border-radius:50%;background:var(--rg-gold,#f6b93b);box-shadow:inset 0 0 0 1.5px var(--rg-gold2,#c98613)}
+.mc-tray.ff-small{max-width:600px}
 .mc-tray.drop{box-shadow:0 0 0 3px var(--rg-gold,#f6b93b),var(--rg-shadow,0 10px 30px rgba(0,0,0,.3))}
 `;
 
@@ -86,6 +87,8 @@ export class Machine {
     this.shown = false;
     this.lastEv = null;
     this.hoverId = -1;
+    // The first five (client/src/first_five.js): {only, hide, focus, shop, hint: {key, x}} or null
+    this.guide = null;
     if (!document.getElementById("machine-css")) {
       const st = document.createElement("style");
       st.id = "machine-css";
@@ -145,7 +148,39 @@ export class Machine {
   }
 
   model() {
-    return trayModel(this.hello, this._sceneNow());
+    const m = trayModel(this.hello, this._sceneNow());
+    const g = this.guide;
+    if (!g) return m;
+    // The first five: only the pieces that he meets now, and no Shop tiles before the Shop comes
+    let tiles = m.tiles;
+    if (Array.isArray(g.only)) tiles = tiles.filter((t) => g.only.includes(t.key) && !t.shop);
+    if (Array.isArray(g.hide)) tiles = tiles.filter((t) => !g.hide.includes(t.key));
+    if (!g.shop) tiles = tiles.filter((t) => !t.shop);
+    return { ...m, tiles, more: g.shop && !Array.isArray(g.only) ? m.more : 0 };
+  }
+
+  /** The first five's guide of the tray (first_five.js FirstFive.tray, with the hint's spot), or null. */
+  setGuide(g) {
+    const key = JSON.stringify(g);
+    if (key === this._guideKey) return;
+    this._guideKey = key;
+    this.guide = g;
+    this.tray.classList.toggle("ff-small", Boolean(g && Array.isArray(g.only))); // a few tiles: a small tray
+    this._tilesKey = "";
+    this.render();
+    this.draw();
+  }
+
+  /** The hint's spot on his track: the nearest free spot to its x, or null. */
+  _hintSpot() {
+    const h = this.guide?.hint;
+    const sc = this._sceneNow();
+    if (!h || !sc || this.guide?.focus !== h.key) return null;
+    for (const dx of [0, 0.5, -0.5, 1, -1, 1.5, 2, 2.5, 3, 4]) {
+      const sp = spotFor(this.hello, sc, h.key, h.x + dx, 0);
+      if (sp?.ok) return { key: h.key, x: sp.x, h: sp.h, a: clampTurn(this.hello, h.key, null) };
+    }
+    return null;
   }
 
   /** The scene with the changes that the server has not answered yet. */
@@ -169,7 +204,13 @@ export class Machine {
     const sNow = this._sceneNow();
     const wires = wiresOf(this.hello, sNow?.pieces || []).length;
     const plugs = (sNow?.pieces || []).filter((p) => canSend(this.hello, p.key)).length;
-    this.hint.textContent = this.held?.wire != null
+    const focus = this.guide?.focus || "";
+    const focusName = focus ? this.hello.pieces?.[focus]?.name || "" : "";
+    this.hint.textContent = focus && this.held?.key === focus && this.held.id == null && this.held.turn == null && this._hintSpot()
+      ? "Click the gold ghost on the track to put it there"
+      : focus && !this.held
+        ? `Click the ${focusName}`
+        : this.held?.wire != null
       ? this.wireTarget?.ok
         ? this.wireTarget.cut
           ? "Let go to cut this wire"
@@ -195,7 +236,7 @@ export class Machine {
             ? "Drag a piece to move it · Right-click to take it back"
             : "Buy pieces in the Shop";
     this._renderMap(m);
-    const keys = `${m.more}|` + m.tiles.map((t) => `${t.key}:${t.left}:${t.count}:${t.mk}:${t.shop}:${this.held?.key === t.key && this.held.id == null && this.held.turn == null}`).join("|");
+    const keys = `${m.more}|${focus}|` + m.tiles.map((t) => `${t.key}:${t.left}:${t.count}:${t.mk}:${t.shop}:${this.held?.key === t.key && this.held.id == null && this.held.turn == null}`).join("|");
     if (keys === this._tilesKey) return;
     this._tilesKey = keys;
     this.tiles.textContent = "";
@@ -207,6 +248,7 @@ export class Machine {
       const held = this.held?.key === t.key && this.held.id == null && this.held.turn == null;
       b.disabled = !t.shop && t.left <= 0 && !held;
       if (held) b.classList.add("held");
+      else if (t.key === focus) b.classList.add("ff-pulse"); // the first five: the piece to take now
       if (t.strange) b.classList.add("strange");
       if (t.shop) {
         b.classList.add("shop");
@@ -301,6 +343,13 @@ export class Machine {
     if (!t || t.left <= 0) return;
     this.held = { key, a: clampTurn(this.hello, key, null) };
     this.spot = null;
+    // The first five: the view eases to the gold ghost of this piece (the player's click moves it)
+    const hs = this._hintSpot();
+    if (hs && hs.key === key) {
+      const span = this.ctx.viewSpan?.();
+      const x = this.ctx.rigX() + hs.x;
+      if (!span || x < span[0] + 2 || x > span[1] - 2) this.ctx.lookAt?.(x);
+    }
     if (this.lastEv) this._aim(this.lastEv);
     this.render();
     this.draw();
@@ -445,9 +494,15 @@ export class Machine {
   clickPlace(ev) {
     if (!this.held || this.held.id != null || this.held.turn != null || this.held.wire != null) return false;
     this._aim(ev);
+    // The first five: a click near the gold ghost puts the piece on it
+    const hs = this._hintSpot();
+    const onHint = Boolean(hs && hs.key === this.held.key && this.spot && Math.abs(this.spot.x - hs.x) < 4);
+    if (onHint) this.spot = { x: hs.x, h: hs.h, ok: true };
     if (this.spot?.ok) {
       this.ctx.send({ cmd: "machine_place", key: this.held.key, x: this.spot.x, h: this.spot.h, a: this.held.a });
       this.ctx.sound?.("place");
+      // The hinted piece is down: after a moment the view goes back to Boop for the launch
+      if (hs && hs.key === this.held.key) setTimeout(() => this.ctx.home?.(), 700);
       // One more of the same kind stays in the hand while he has more (a row of pads is quick to lay)
       const left = (this.model().tiles.find((q) => q.key === this.held.key)?.left || 0) - 1;
       if (left <= 0) {
@@ -576,6 +631,8 @@ export class Machine {
     v.setSpent(this.phase === "room" ? [] : s?.spent || []);
     v.setTrace(s?.trace || null, s?.trace ? s.trace.sig === s.sig : false);
     const h = this.held;
+    const hs = this.active && this.shown ? this._hintSpot() : null;
+    v.setHint(hs);
     if (h && h.turn == null && this.spot && this.active) {
       v.setGhost({ key: h.key, x: this.spot.x, h: this.spot.h, a: h.a, mk: mk[h.key] || 0, ok: this.spot.ok });
     } else v.setGhost(null);
@@ -601,6 +658,8 @@ export class Machine {
   state() {
     return {
       shown: !this.tray.hidden,
+      guide: this.guide ? JSON.parse(JSON.stringify(this.guide)) : null,
+      hint: this._hintSpot(),
       held: this.held ? { ...this.held } : null,
       spot: this.spot ? { ...this.spot } : null,
       scene: this.scene ? JSON.parse(JSON.stringify(this.scene)) : null,

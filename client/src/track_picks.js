@@ -238,13 +238,14 @@ export function createTrackPicks(doc, { send, preview }) {
   }
 
   function renderPick() {
-    const key = JSON.stringify([tp.pending, (tp.offer || []).map((p) => p.id), tp.why?.mark]);
+    const simple = Boolean(ctx.simple); // the first five: a picture, a name and a few words, no tags
+    const key = JSON.stringify([tp.pending, (tp.offer || []).map((p) => p.id), tp.why?.mark, simple]);
     if (key === pickKey) return;
     pickKey = key;
     panel.textContent = "";
     panel.append(el(doc, "h2", "", (tp.owned || []).length ? "New power! Pick one" : "Your first power! Pick one"));
     const why = tp.why?.text ? `${tp.why.text}. ` : "";
-    panel.append(el(doc, "p", "rr-sub", `${why}It stays on Boop for every launch, and the powers stack.`));
+    panel.append(el(doc, "p", "rr-sub", simple ? `${why}It stays on Boop.` : `${why}It stays on Boop for every launch, and the powers stack.`));
     const cards = el(doc, "div", "rr-cards");
     (tp.offer || []).forEach((p, i) => {
       const c = el(doc, "button", "rr-card");
@@ -252,6 +253,12 @@ export function createTrackPicks(doc, { send, preview }) {
       c.id = `btn-tp-pick-${i + 1}`;
       c.innerHTML = powerArt(p.look);
       c.append(el(doc, "kbd", "", String(i + 1)), el(doc, "div", "rr-name", p.name), el(doc, "div", "rr-words", p.words));
+      c.addEventListener("click", () => pick(i));
+      c.addEventListener("pointerenter", () => preview(p.look));
+      c.addEventListener("pointerleave", () => preview(""));
+      c.addEventListener("focus", () => preview(p.look));
+      cards.append(c);
+      if (simple) return;
       const tags = el(doc, "div", "rr-tags");
       for (const t of p.tags || []) {
         const bad = t.startsWith("-");
@@ -270,20 +277,16 @@ export function createTrackPicks(doc, { send, preview }) {
         t.title = pp.words;
         c.append(t);
       }
-      c.addEventListener("click", () => pick(i));
-      c.addEventListener("pointerenter", () => preview(p.look));
-      c.addEventListener("pointerleave", () => preview(""));
-      c.addEventListener("focus", () => preview(p.look));
-      cards.append(c);
     });
     panel.append(cards);
     const more = Math.max(0, (Number(tp.pending) || 0) - 1);
     const foot = more > 0 ? `${more} more ${more === 1 ? "pick waits" : "picks wait"}. ` : "";
-    panel.append(el(doc, "p", "tp-foot", `${foot}Click a power in the top bar to switch it off or on.`));
+    if (!simple) panel.append(el(doc, "p", "tp-foot", `${foot}Click a power in the top bar to switch it off or on.`));
+    else if (foot) panel.append(el(doc, "p", "tp-foot", foot.trim()));
   }
 
   function renderBar() {
-    const key = JSON.stringify([tp.owned, tp.next, tp.smash_next, tp.combos, tp.piece_pairs]);
+    const key = JSON.stringify([tp.owned, tp.next, tp.smash_next, tp.combos, tp.piece_pairs, ctx.noSmash]);
     if (key === barKey) return;
     barKey = key;
     next.textContent = "";
@@ -291,7 +294,7 @@ export function createTrackPicks(doc, { send, preview }) {
     const parts = [];
     const short = (tp.owned || []).length > 7; // a full bar: the short words (the title keeps the long ones)
     if (tp.next != null) parts.push(short ? `Next power ${markText(tp.next)}` : `New power at ${markText(tp.next)}`);
-    if (tp.smash_next != null && !short) parts.push(`or smash $${Math.round(tp.smash_next)}`);
+    if (tp.smash_next != null && !short && !ctx.noSmash) parts.push(`or smash $${Math.round(tp.smash_next)}`);
     next.append(parts.join(" "));
     next.title = "Fly past the next gold flag, or smash this much in one launch, for a new power";
     pows.textContent = "";
@@ -326,10 +329,11 @@ export function createTrackPicks(doc, { send, preview }) {
     tp = t && typeof t === "object" ? t : { owned: [], pending: 0, offer: [] };
     ctx = { ...ctx, ...c };
     const show = ctx.on && ctx.track;
-    bar.hidden = !show || ctx.phase === "flight" && !(tp.owned || []).length;
+    bar.hidden = !show || ctx.noBar || (ctx.phase === "flight" && !(tp.owned || []).length);
     if (!bar.hidden) renderBar();
     panel.style.top = `${Math.round(ctx.top + 12)}px`;
-    const showPick = show && ctx.phase !== "flight" && (Number(tp.pending) || 0) > 0 && (tp.offer || []).length > 0;
+    // (``hold``: the first five keeps the pick for after his first piece has thrown him)
+    const showPick = show && !ctx.hold && ctx.phase !== "flight" && (Number(tp.pending) || 0) > 0 && (tp.offer || []).length > 0;
     panel.hidden = !showPick;
     if (showPick) renderPick();
     else pickKey = "";

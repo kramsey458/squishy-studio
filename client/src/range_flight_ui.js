@@ -236,6 +236,8 @@ export class FlightTopBar {
     this.moveBrace.hidden = farMoves || !has("pose_brace");
     this.moveTense.hidden = !farMoves || !has("pose_ball");
     this.movePuff.hidden = !has("pose_air");
+    // No move that he owns: no chips, and no "In flight" word with nothing after it
+    if (![...this.moves.children].some((c) => !c.hidden)) this.moves.hidden = true;
     if (!this.loadout.hidden && kit) {
       const tiers = kit.tiers || {};
       const powNow = launcher === "sling" ? Number(kit.sling_level ?? tiers.sling ?? 0) : Number(tiers.cannon ?? 0);
