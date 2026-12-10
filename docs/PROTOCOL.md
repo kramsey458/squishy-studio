@@ -1453,6 +1453,37 @@ player cleared: 1, 2, 4 and 6 give its medals.
 and no goal. It has the fields of a `plank` and the material `steel`. No
 stage uses it now.
 
+### 10.11 Runs with picks (2026-12-10)
+
+The design is `docs/worklog/picks-1.md`. The rules are `server/range_run.py`. The powers are
+`server/range_powers.py`.
+
+**The command `range_run`** (`op` and its fields). It works with the Range on, and not in a
+flight. `restore` also works with the Range off.
+
+| `op` | Fields | What it does |
+|---|---|---|
+| `start` | `seed` (int, optional) | A new run: its chain of six challenges. The first challenge opens. With a best run of 3 or more, the run starts with a pick. |
+| `pick` | `id` (a power of the offer) | Takes the power. The next challenge opens. |
+| `quit` | none | Ends the run now. It pays what it cleared. |
+| `close` | none | After the end: back to the stage that he left for the run. |
+| `restore` | `meta` (object) | The browser's saved meta: `runs`, `best`, `wins`, `unlocked`. The larger of each number stays. |
+| `test` | `chain`, `powers` (lists of keys) | Test hook, as `range_kit`: a run with this chain and these powers. |
+
+In a run, `range_level` with `level` or `course` is refused (`"run"`). `range_again` is refused
+between the challenges. `range_again` in a flight ends the launch: it is a try.
+
+**`SCENE.range.runmode`**: `state` (`off`, `play`, `pick` or `over`), `meta` (as above, and
+`start_pick`), `pool` and `pool_max` (the powers that he can get). With a run also: `index`,
+`count`, `chain` (`key`, `tier`, `kind`), `cleared`, `tries_left`, `tries_max`, `powers` and
+`offer` (cards: `id`, `name`, `words`, `look`, `tags`; an offer card also has `pairs`), `combos`,
+`name`, `fx` (the sum of the powers), `offer_start`, `won`, `pay_cents`, `new_powers`, `judge`
+(the last try: `cleared`, `share`, `tries_left`, `state`) and `challenge` (`key`, `tier`, `kind`,
+`name`, `goal_text`, `goal`).
+
+`SCENE.range.last_run.runmode` is the judge of that launch. The pay of a run comes once, at its
+end, in `last_run.pay` with the line kind `run` (and `first` for a won run).
+
 ## 11. Additions for the room builder (additive, version 1)
 
 In the play room, the player can make the room larger and put pieces in it

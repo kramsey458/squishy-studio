@@ -317,6 +317,7 @@ RANGE_COMMANDS = frozenset({
 RANGE_BOOSTS = (*(row["boost"] for row in rp.KIT.values()), *rp.FIXED_BOOSTS, "range_open")
 
 # Magnet's metals (server/range_powers.py): the piece materials that pull him
+NET_FALL_MIN_G = 0.15  # a run's powers leave him at least this part of his weight (no rise for ever)
 METALS = frozenset({"steel", "brass", "iron"})
 
 # Room planes that the open range changes: 1 ceiling (open sky, also over the room), 3 right wall (gone).
@@ -1118,9 +1119,17 @@ class RangeWorld:
         if not self.limp:
             g_up = fx.lift_g
             b2 = getattr(body, "b2", None)
-            if b2 is not None and b2.air > 1.0 and fx.mass != 1.0:
+            buoy = 0.0
+            if b2 is not None and b2.air > 1.0:
                 k = min(1.0, (float(b2.air) - 1.0) / (body2_air.PUFF_AIR - 1.0))
-                g_up -= body2_air.BUOY_G * k * (1.0 - 1.0 / fx.mass)
+                buoy = body2_air.BUOY_G * k
+                if fx.mass != 1.0:
+                    g_up -= buoy * (1.0 - 1.0 / fx.mass)
+                    buoy /= fx.mass
+            # A float, never a rise for ever: the breath's lift and Moon Air leave him a part of his weight
+            over = buoy + g_up - (1.0 - NET_FALL_MIN_G)
+            if over > 0.0:
+                g_up -= over
             if g_up != 0.0:
                 vel[:, 1] += np.float32(g_up * G_MPS2 * dt_tick)
         if fx.magnet > 0.0 and not self.limp:

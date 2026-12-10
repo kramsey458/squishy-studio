@@ -101,7 +101,7 @@ POWERS: tuple[dict[str, Any], ...] = (
     },
     {
         "id": "helium", "name": "Helium", "words": "Floats like a balloon", "adj": "Floating",
-        "fx": {"air": 0.8}, "tags": ["far", "reach", "-break"], "look": "balloon",
+        "fx": {"air": 0.8}, "tags": ["far", "-reach"], "look": "balloon",
     },
     {
         "id": "pancake", "name": "Pancake", "words": "Flat, slides, no bounce", "adj": "Flat",
@@ -187,7 +187,7 @@ POWERS: tuple[dict[str, Any], ...] = (
     },
     {
         "id": "tailwind", "name": "Tailwind", "words": "Wind at his back", "adj": "Windy",
-        "fx": {"wind": 12.0}, "tags": ["far", "break"], "look": "pinwheel",
+        "fx": {"wind": 26.0}, "tags": ["far", "break"], "look": "pinwheel",
     },
     {
         "id": "superball", "name": "Super Ball", "words": "Ball pose bounces huge", "adj": "Superball",
@@ -225,7 +225,7 @@ COMBOS: tuple[dict[str, Any], ...] = (
     {"a": "pancake", "b": "icy", "name": "Hockey Puck", "words": "Skims for ever", "fx": {}},
     {"a": "bouncy", "b": "pogo", "name": "Superball", "words": "Each bounce grows", "fx": {"pogo": (1.5, 2.5, 3.5, 4.5)}},
     {"a": "snowball", "b": "lead", "name": "Wrecking Ball", "words": "Heavier at each break", "fx": {}},
-    {"a": "helium", "b": "tailwind", "name": "Kite", "words": "Rides the wind", "fx": {}},
+    {"a": "helium", "b": "tailwind", "name": "Kite", "words": "Rides the wind", "fx": {"wind": 16.0}},
     {"a": "moon", "b": "wings", "name": "Moon Glider", "words": "Glides for ever", "fx": {}},
     {"a": "helium", "b": "lead", "name": "Blimp", "words": "Heavy and floating", "fx": {}},
     {"a": "ironhead", "b": "ram", "name": "Drill", "words": "Head first through all", "fx": {}},
