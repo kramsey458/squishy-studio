@@ -562,8 +562,11 @@ def test_the_greenhouse_needs_a_build() -> None:
     run, force = _greenhouse_shot(r, 0.8, 25.0)
     assert run["result"] == "weak" and force == 0.0, "no pull alone reaches the glass"
     r = _greenhouse([("spring", 12.5)])
-    # Body 2 (2026-12-09): 0.7 at 15 to 25 deg clears (Body 1: 0.7 at 15, 0.6 at 25)
-    for pull, ang in ((0.7, 15.0), (0.7, 25.0)):
+    # Body 2 (2026-12-09): 0.7 at 15 to 25 deg clears (Body 1: 0.7 at 15, 0.6 at 25). Body 2 with no
+    # ring-out split: 0.8 at 15 and 20 deg clears with the core and with NumPy (1150 N); a weaker
+    # shot clears with one path and not with the other (the glass needs 1100 N, the hits give 1104
+    # to 1156 N)
+    for pull, ang in ((0.8, 15.0), (0.8, 20.0)):
         run, force = _greenhouse_shot(r, pull, ang)
         assert run["result"] == "clear" and force >= rf.GREENHOUSE_NEED_N, (pull, ang, run["result"], force)
 

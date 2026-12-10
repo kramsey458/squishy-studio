@@ -2070,7 +2070,7 @@ class RangeWorld:
             )
         self._event(RANGE_EV_HIT, run.run_id, self._com, np.array([float(pc.pid), 1.0, pc.best_n]), pc.best_n / max(1.0, pc.need_n))
 
-    def substep_split(self, body: Any, dt: float) -> int:
+    def substep_split(self, body: Any, dt: float, ringout: bool = True) -> int:
         """Smaller substeps for a fast body near a surface (Range only).
 
         Near the rig's pieces (thin capsules) no vertex moves more than SPLIT_STEP_M in one substep,
@@ -2078,12 +2078,16 @@ class RangeWorld:
         and only when the body actually closes on that plane within two ticks of travel.
         During violent post-launch/post-impact elastic ring-out (strain_energy > 25 J), keeps a
         3x split for ~0.2 s so launch decompression rings out identically to main.
+        ``ringout`` False drops that ring-out split: Body 2 takes the split only near a surface
+        (2026-12-09: its skin rings at 28 to 37 m/s after the push, so the ring-out split gave
+        35 substeps a tick in open air and the stage 1 flight held frames).
         """
         if not self.on or body.body_id != 0:
             return 1
         ring_thr = 8.0 if (self.course or self.spread > 0.05) else 12.0
         in_ringout = (
-            self._piston is None
+            ringout
+            and self._piston is None
             and self.run is not None
             and self.run.time_s < 0.55
             and body.strain_energy > ring_thr

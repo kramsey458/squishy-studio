@@ -71,7 +71,8 @@ PART_GEAR: dict[str, str] = {
 #   on stages 4 and 5, Cannon 3 full reaches 133 (Stunt Armor x2.4: 134).
 # - legs 26: a spread landing on stages 2 and 3 reaches 26 to 29 (a pop; Kneepads 1 hold it). The
 #   cannon's launch loads the legs: Cannon 2 full reaches 39 (Foam Pads x1.45: 37.7, a pop on stage
-#   4; 0.9 of the charge reaches 32), Cannon 3 full 58 (Spring Guards x2.1: 54.6, a pop on stage 6).
+#   4; 0.9 of the charge reaches 32), Cannon 3 full 58 (Spring Guards x2.1: 54.6, a pop on stage 6;
+#   Spring Guards are x2.2 since 2026-12-09, server/range_progress.py).
 # - arms 55: no clear goes over it (stage 6 at full pull reaches 49).
 PART_LIMIT_JKG: dict[str, float] = {
     "head": 25.0,

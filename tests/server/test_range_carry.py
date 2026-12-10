@@ -92,7 +92,10 @@ def test_a_failed_try_cracks_the_door_and_the_next_equal_try_breaks_it() -> None
     rig = StageRig(carry=True)
     rig.stage(0, {})
     rw = rig.rw
-    a = rig.launch("sling", 0.5, 20.0)
+    # Body 2 with no ring-out split (2026-12-09): 0.54 gives 0.95 of the door's need, and the second
+    # try clears (820 N over 799 N). At 0.5 (Body 1 and Body 2 before) the first try gives 0.73 and
+    # the second try stays short (874 N under 894 N)
+    a = rig.launch("sling", 0.54, 20.0)
     assert a["result"] == "weak" and not a["gave"]
     need0 = a["goals"][0]["need_n"]
     assert need0 == 1200.0 and a["goals"][0]["force_n"] >= rhit.CRACK_MIN_SHARE * need0
@@ -103,13 +106,13 @@ def test_a_failed_try_cracks_the_door_and_the_next_equal_try_breaks_it() -> None
     dmg = rw.scene()["damage"]["door"]
     assert dmg["carry"] == kept["carry"] and dmg["marks"] == kept["marks"] and dmg["share"] == 0.0
     assert abs(dmg["need_n"] - 1200.0 * (1.0 - kept["carry"])) < 0.1 and dmg["need_base"] == 1200.0
-    b = rig.launch("sling", 0.5, 20.0)
+    b = rig.launch("sling", 0.54, 20.0)
     assert b["result"] == "clear" and b["goals"][0]["need_n"] < need0
     # The clear made the stage whole: the same launch is too weak again, as on the first try
     assert "s1/door" not in rw.wallet.progress.damage
     rig.again()
     assert "door" not in rw.scene()["damage"]
-    c = rig.launch("sling", 0.5, 20.0)
+    c = rig.launch("sling", 0.54, 20.0)
     assert c["result"] == "weak" and c["goals"][0]["need_n"] == need0
     assert abs(c["goals"][0]["force_n"] - a["goals"][0]["force_n"]) < 1.0
 

@@ -1159,7 +1159,11 @@ def test_old_and_new_step_side_by_side_on_recorded_states() -> None:
 
     Measured: the body agrees to about one float32 step of its position (median 0.002 to 0.03 mm,
     99 % of the vertices within 0.13 mm). Sometimes one vertex on the ground differs by 1 to 6 mm:
-    its contact decision (stick or slide) flips on one rounding step, and its neighbours follow."""
+    its contact decision (stick or slide) flips on one rounding step, and its neighbours follow.
+    Body 2 with no ring-out split (2026-12-09): FAILS. At tick 42 + 3 the torn left leg takes a
+    contact one rounding step apart: 281 vertices (234 of them the leg) differ by more than 0.1 mm,
+    the top by 10.6 mm (11.9 mm in one run of the suite). The next state agrees again. The limits
+    stay (the orchestrator, 2026-12-09)."""
     p = _launch(4, {"cannon": 3, **LOW}, "cannon", 0.9, -6.0)
     rw = p.core.backend._range
     seen_torn = False

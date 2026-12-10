@@ -396,7 +396,8 @@ def test_the_rail_carries_him_to_its_speed_with_the_launchers_own_push() -> None
 def test_a_zip_rail_flight_goes_past_one_kilometre_and_the_distance_is_true() -> None:
     """One whole flight of a player who only holds the spread key (about 20 s of wall time)."""
     dr = DirectRunner(seed=7, preset=1)
-    _fly(dr, rail=2, pull=0.85, ang=40.0, kit={"cannon": 3, "glide": 2})
+    # Pull 0.75: in the cannon's good zone for Body 2 (at 0.85 the top of the zone is 0.794, 2026-12-09)
+    _fly(dr, rail=2, pull=0.75, ang=40.0, kit={"cannon": 3, "glide": 2})
     rw = dr.rw
     far = rw.far
     t = 0.0
@@ -421,9 +422,10 @@ def test_a_zip_rail_flight_goes_past_one_kilometre_and_the_distance_is_true() ->
     assert m["distance_m"] == pytest.approx(last_true, abs=3.0)
     assert m["max_height_m"] > rfar.GALE_FLOOR_M and m["top_speed_mps"] > 45.0
     assert top_stretch > 1.05
-    # A ride ends by itself, before the run's cap. Body 1 came to rest after 130 s and 4.4 km; Body 2
-    # glides further with the spread key: 219 s and 6.1 km for the same pay (2026-12-09)
-    assert t < 240.0
+    # A ride ends by itself, before the run's cap. Body 1 came to rest after 130 s and 4.4 km. Body 2
+    # glides further with the spread key: on a Zip Rail of x1.9 219 s and 6.1 km for the same pay.
+    # The Zip Rail of x2.4 (2026-12-09): 127 s and 4.9 km
+    assert t < 150.0
     pay = sum(ln["cents"] for ln in run["pay"]["lines"]) / 100.0
     # The first Zip Rail flight, with its first medals, pays well and stays under the Sky Rail's price
     assert 150.0 < pay < rp.KIT["rail"]["tiers"][3][1]
@@ -508,7 +510,7 @@ def test_the_compiled_core_gives_the_flight_of_the_numpy_path_on_the_far_field()
             body2_mod.soft_core = SimpleNamespace(CORE=None)  # type: ignore[assignment]
         try:
             dr = DirectRunner(seed=7, preset=1)
-            _fly(dr, rail=2, pull=0.85, ang=40.0, kit={"cannon": 3, "glide": 2})
+            _fly(dr, rail=2, pull=0.75, ang=40.0, kit={"cannon": 3, "glide": 2})
             top = 0.0
             for k in range(420):
                 if k == 80:
@@ -528,8 +530,11 @@ def test_the_compiled_core_gives_the_flight_of_the_numpy_path_on_the_far_field()
     assert abs(d1 - d0) < 1.0 and abs(top1 - top0) < 0.5, (d0, d1, top0, top1)
     # Body 1: his place agreed to 5 cm (the distance above) and his shape to 1 cm. Body 2 (2026-12-09):
     # his place to 0.51 m and 0.24 m/s, his shape to 0.9 cm (median) and 3.5 cm (top). Its skin and
-    # its breath grow the first tick's difference more than Body 1's clusters alone. The shape is
-    # compared with the offset of the centres removed. The cause
+    # its breath grow the first tick's difference more than Body 1's clusters alone. Body 2 with no
+    # ring-out split, on the Zip Rail of x2.4 at a pull of 0.75: 0.37 m, 0.76 m/s, 4.8 cm and 15.5 cm:
+    # this test FAILS, and its limits stay (the orchestrator, 2026-12-09). The core against itself
+    # with each vertex nudged by up to 1e-6 m at the launch gives 0.19 m, 0.62 m/s, 5.7 cm, 17.2 cm.
+    # The shape is compared with the offset of the centres removed. The cause
     # is not the wind and not a band. It is BLAS in native NumPy: the products ``Wm_norm_T @ pos``
     # and ``pos.T @ WQ_flat`` (the cluster centres and the shape sums of toy_backend.py) add their
     # terms in another order than the core, which adds them one by one. The two paths differ by

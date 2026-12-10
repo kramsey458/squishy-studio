@@ -233,7 +233,11 @@ AIR_SCALE_M = 600.0  # above it the density falls by e for each this many metres
 RHO_MIN = 2.0e-5
 
 # The rail: for each tier, the gain on the launch speed and the rail's length. Tier 0 is no rail.
-RAIL_GAIN: tuple[float, ...] = (1.0, 1.45, 1.9, 2.6)
+# The Zip Rail is x2.4 (was x1.9; 2026-12-09, Body 2): Body 2 glides further with the spread key, and
+# at x1.9 one ride took 219 s for the pay of Body 1's 130 s. At x2.4 the median of 8 players is 127 s
+# (96 to 193 s, no knock-out, the same pay). The ride time is not smooth in the rail's numbers: a
+# small change moves the place where he comes down near a pad (docs/worklog/opus-body-2.md).
+RAIL_GAIN: tuple[float, ...] = (1.0, 1.45, 2.4, 2.6)
 RAIL_LEN_M: tuple[float, ...] = (0.0, 120.0, 240.0, 420.0)
 RAIL_NAMES: tuple[str, ...] = ("", "Hop Rail", "Zip Rail", "Sky Rail")
 RAIL_ACC_MPS2 = 260.0

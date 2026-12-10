@@ -117,7 +117,7 @@ Two launchers with two identities (the launcher decision, 2026-12-07):
   KIT holds the numbers):**
   - Helmet: the head takes 1.6 times, then 2.4 times, then 3.2 times the
     load. It adds mass, so a tuck hits harder.
-  - Kneepads: the legs take 1.45 times, then 2.1 times, then 2.8 times.
+  - Kneepads: the legs take 1.45 times, then 2.2 times, then 2.8 times.
   - Chest pad: the torso and the pelvis take 1.43 times, then 2.4 times,
     then 3.2 times.
   - There is no fourth gear tier (2026-12-08). The third tier takes the
@@ -895,7 +895,7 @@ true.
 | Rail | Price | Length | Speed at its end |
 |---|---|---|---|
 | Hop Rail | $240 | 120 m | 1.45 times the launch speed |
-| Zip Rail | $420 | 240 m | 1.9 times the launch speed |
+| Zip Rail | $420 | 240 m | 2.4 times the launch speed |
 | Sky Rail | $640 | 420 m | 2.6 times the launch speed |
 
 ### Survival

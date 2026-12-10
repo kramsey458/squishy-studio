@@ -4165,8 +4165,9 @@ class ToyBackend(PhysicsBackend):
             for body in self._bodies:
                 if seated_idle and body.body_id == 0:
                     continue
-                # A fast body near a surface takes smaller substeps (server/range_world.py)
-                n_split = self._range.substep_split(body, dt)
+                # A fast body near a surface takes smaller substeps (server/range_world.py). Body 2
+                # takes no ring-out split after the push (only the split near a surface).
+                n_split = self._range.substep_split(body, dt, ringout=self._b2_state(body, asset) is None)
                 for k_split in range(n_split):
                     cp = self._step_soft_body(
                         body,

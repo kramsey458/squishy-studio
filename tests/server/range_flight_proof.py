@@ -288,7 +288,11 @@ def prove_viaduct_launcher(
     # Base skill policy: hold Spread from open_t continuously across the 62m updraft fan & 78m viaduct pier until dive_x,
     # then tuck-dive under the 15.2m concrete cap into the 118m bricks, and flare after break!
     open_t = 1.4 if launcher == "cannon" else 1.7
-    dive_x = 86.0 if launcher == "cannon" else 88.0
+    # The cannon's dive at 84 m (Body 1: 86 m). Body 2 with no ring-out split (2026-12-09) flies a
+    # little higher: from 86 m a dive at 0.75 to 0.95 of the pull clips the concrete cap, and he
+    # reaches the bricks at 1167 to 1454 N (they need 1450). From 84 m 0.80 to 0.95 clears with the
+    # core and with NumPy. 0.75 clips the cap from each dive point (84, 86, 88, 90 m).
+    dive_x = 84.0 if launcher == "cannon" else 88.0
     p_tuck = lambda t, x, y, vx, vy, sup, tb: False
     p_glide = lambda t, x, y, vx, vy, sup, tb: t >= open_t and not sup
     p_skill = lambda t, x, y, vx, vy, sup, tb: ((t >= open_t and x < dive_x) or (tb > 0 and not sup))
