@@ -75,7 +75,11 @@ PIECES: dict[str, dict[str, Any]] = {
         "where": "ground",
         "turn": None,
         "half_x": 1.6,
-        "mk": ({"radius": 1.6, "height": 12.0, "w0": 48.0}, {"radius": 2.2, "height": 26.0, "w0": 62.0}, {"radius": 3.0, "height": 55.0, "w0": 82.0}),
+        "mk": (
+            {"radius": 1.6, "height": 12.0, "w0": 48.0, "lift": 45.0, "up": 13.0},
+            {"radius": 2.2, "height": 26.0, "w0": 62.0, "lift": 60.0, "up": 19.0},
+            {"radius": 3.0, "height": 55.0, "w0": 82.0, "lift": 80.0, "up": 27.0},
+        ),
     },
     "tramp": {
         "name": "Trampoline",
@@ -661,6 +665,8 @@ class MachineRun:
         self._groups: dict[str, np.ndarray] | None = None
         self._vpart_id = 0
         self.time_s = 0.0
+        self.has_fan = False
+        self.fan_t = -1.0e9  # the last time a fan lifted him
 
     # -- the run -------------------------------------------------------
 
@@ -668,6 +674,8 @@ class MachineRun:
         self.on = bool(on)
         self.pieces = sorted((Placed(p.pid, p.key, p.x, p.h, p.a) for p in machine.pieces), key=lambda p: p.x)
         self.mk = {k: machine.strength(k) for k in PIECE_ORDER}
+        self.has_fan = any(p.key == "fan" for p in self.pieces)
+        self.fan_t = -1.0e9
         self.spent = set()
         self.act = None
         self.carry = []
@@ -682,6 +690,7 @@ class MachineRun:
         """The machine changed between runs (the fans blow before a launch too)."""
         self.pieces = sorted((Placed(p.pid, p.key, p.x, p.h, p.a) for p in machine.pieces), key=lambda p: p.x)
         self.mk = {k: machine.strength(k) for k in PIECE_ORDER}
+        self.has_fan = any(p.key == "fan" for p in self.pieces)
 
     def stop(self) -> None:
         self.act = None
@@ -689,8 +698,8 @@ class MachineRun:
 
     @property
     def busy(self) -> bool:
-        """A piece holds him now (the run does not end while a cannon holds him)."""
-        return self.act is not None or bool(self.carry)
+        """A piece holds him now (the run does not end while a cannon holds him or a fan lifts him)."""
+        return self.act is not None or bool(self.carry) or self.time_s - self.fan_t < 0.3
 
     @property
     def active(self) -> bool:
@@ -814,11 +823,14 @@ class MachineRun:
         to_d: float, to_h: float, flying: bool,
     ) -> None:
         """The act of the piece on each vertex, before the substep moves the body."""
-        if not self.on or not flying or (self.act is None and not self.carry):
+        if not self.on or not flying or (self.act is None and not self.carry and not self.has_fan):
             return
         g = self._bind(vpart)
         c = (w_com @ pos).astype(np.float64)
         vc = (w_com @ vel).astype(np.float64)
+        if self.has_fan:
+            self._fan_lift(vel, pos, w_com, c, vc, dt, c[0] + to_d, c[1] + to_h)
+            vc = (w_com @ vel).astype(np.float64)
         if self.carry:
             keep = []
             for a in self.carry:
@@ -834,6 +846,23 @@ class MachineRun:
         done = getattr(self, "_act_" + a.piece.key)(a, vel, pos, w_com, c, vc, g, dt, d, h)
         if done:
             self.act = None
+
+    def _fan_lift(self, vel: np.ndarray, pos: np.ndarray, w_com: np.ndarray, c: np.ndarray, vc: np.ndarray,
+                  dt: float, d: float, h: float) -> None:
+        """A fan's column lifts him: up to its ``up`` speed, weaker near its top. The air is for the look."""
+        mk = mk_of("fan", self.mk.get("fan", 0))
+        rad, hgt = float(mk["radius"]), float(mk["height"])
+        for p in self.pieces:
+            if p.key != "fan" or abs(d - p.x) > rad or h > hgt:
+                continue
+            prof = min(1.0, 2.0 * (1.0 - h / hgt)) * min(1.0, 3.0 * (1.0 - abs(d - p.x) / rad))
+            dvy = min(float(mk["lift"]) * prof * dt, max(0.0, float(mk["up"]) - vc[1]))
+            if dvy <= 0.0:
+                continue
+            self.fan_t = self.time_s
+            w = self._weights(pos, c, w_com, 0.0, 1.0, 0.25).astype(np.float32)
+            vel[:, 1] += w * np.float32(dvy)
+            vc[1] += dvy
 
     # The helpers: an even push, and a push that squeezes (more on the side that the piece touches)
 

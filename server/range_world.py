@@ -1719,7 +1719,7 @@ class RangeWorld:
             return
         if self.far.on:
             self.far.push(vel, dt, self._vcom, self._com, self.phase == "flight" and self._piston is None, self._w_com32)
-            if self.machine_run.active and self._vpart is not None:
+            if (self.machine_run.active or self.machine_run.has_fan) and self._vpart is not None:
                 hurt = body.hurt
                 w_com = hurt.w_com_alive if (hurt is not None and hurt.detached_parts) else self._w_com32
                 self.machine_run.push(
