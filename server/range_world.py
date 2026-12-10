@@ -808,6 +808,8 @@ class RangeWorld:
         toy_rows, toy_objs = self._toy_rows()
         if self.on:
             if row.get("endless"):
+                # His track has no wreck yard: the blocks of the last yard must not stand on it
+                self._build_wreck({}, ox, oy)
                 self._build_field_window(0)
                 self._built_level_key = self._level_build_key()
                 return
@@ -1467,7 +1469,7 @@ class RangeWorld:
         """Air velocity (m/s) at points (N, 3), or None when the air is still everywhere."""
         fans = [o for o in self.objects.values() if o.kind == "fan"]
         w = self.far.wind_at(pts) if self.far.on else None  # the Far Field's updrafts
-        if self.far.on and self.machine_run.on:
+        if self.far.on and self.machine_run.on and not self.runmode.active:
             wm = self.machine_run.wind_at(pts, self.far.x0 - self.far.rig_x, self.far.y0 - self.far.floor_y)  # his fans
             if wm is not None:
                 w = wm if w is None else w + wm
@@ -2897,7 +2899,8 @@ class RangeWorld:
         self.phase = "flight"
         self._touch_prev = False
         self.body_toys.start(self.toybox.pack(self.stage_key()))  # the strapped toys go on this run
-        self.machine_run.start(self.wallet.progress.machine, self.far.on)  # his machine on his track
+        # His machine on his track. A run lends a bare field: his own machine stays out of it
+        self.machine_run.start(self.wallet.progress.machine, self.far.on and not self.runmode.active)
         self.pilot.reset()
         self._flutter_lp = None  # (the wing's flutter filter starts again: the same pull gives the same run)
         bt = int(self.kit.get("range_booster", 0.0))
@@ -3129,7 +3132,8 @@ class RangeWorld:
             prog.note_damage(row["key"], self.pieces.tries_json(result == "clear"), result == "clear")
         # The Field's best is a whole flight's, set when it ends: a knocked-out or torn Boop sets
         # none (2026-12-08: a best that rose in the flight kept the distance at the break)
-        if row.get("endless") and not run.gave:
+        # A run's flight is not a flight of his track: it sets no best there
+        if row.get("endless") and not run.gave and not self.runmode.active:
             self.field_best_m = max(self.field_best_m, float(meas["distance_m"]))
         if self.runmode.active:
             # A run pays when it ends, by how far it got (server/range_run.py)
@@ -3359,10 +3363,7 @@ class RangeWorld:
             "meters": {"marks": self.meter_marks(), "hit": self.hit_meter.last},
             # His machine on his track (server/machine.py): the pieces, what he owns, and the pieces
             # that acted in this run (they show dark until the next launch)
-            "machine": {
-                **self.wallet.progress.machine.scene_json(), "spent": sorted(self.machine_run.spent),
-                "trace": self.machine_run.last_trace,  # his last flight on the track (server/machine.py)
-            },
+            "machine": self._machine_scene(),
             # Runs with picks (server/range_run.py): the run, its powers and the meta
             "runmode": self.runmode.to_json(),
             "wreck": self.wreck.scene(),
@@ -3732,12 +3733,25 @@ class RangeWorld:
         self.scene_dirty = True
         return True, None, res, False
 
+    def _machine_scene(self) -> dict[str, Any]:
+        """His machine for the page. A run's field is bare: no pieces and no trace of his track."""
+        out = {
+            **self.wallet.progress.machine.scene_json(), "spent": sorted(self.machine_run.spent),
+            "trace": self.machine_run.last_trace,  # his last flight on the track (server/machine.py)
+        }
+        if self.runmode.active:
+            out["pieces"] = []
+            out["trace"] = None
+        return out
+
     def _machine_command(self, cmd: str, args: dict[str, Any]) -> tuple[bool, str | None, dict[str, Any], bool]:
         """His machine on his track (server/machine.py): put a piece down, move or turn it, take it back.
-        Not in flight: the machine of a run does not change under him."""
+        Not in flight: the machine of a run does not change under him. Not in a run with picks: its field is bare."""
         m = self.wallet.progress.machine
         if self.phase == "flight":
             return False, "range", {"flight": True}, False
+        if self.runmode.active:
+            return False, "range", {"run": True}, False
         if cmd == "machine_place":
             p = m.place(str(args.get("key", "")), args.get("x"), args.get("h", 0.0), args.get("a"))
             if p is None:

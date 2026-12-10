@@ -218,6 +218,15 @@ border:1px solid var(--rg-line);box-shadow:var(--rg-shadow)}
 /* The card's line for the long stages, after the last stage is clear */
 .rg-card-note{display:none;margin:0 0 10px;font:600 13px/1.3 var(--rg-font);color:var(--rg-dim)}
 .rg-card[data-long="1"] .rg-card-note{display:block}
+/* What else is open and not tried yet (range_mode.js alsoOffers): one small button each, in plain words */
+.rg-card-also{display:flex;flex-direction:column;gap:5px;margin:0 0 14px}
+.rg-card-also[hidden]{display:none}
+.rg-also-head{font:700 12px/1.2 var(--rg-font);letter-spacing:0.06em;text-transform:uppercase;color:var(--rg-dim)}
+.rg-also{display:flex;flex-direction:column;align-items:flex-start;gap:1px;width:100%;padding:7px 11px;border:1px solid var(--rg-line);border-radius:11px;
+background:var(--rg-paper2);color:var(--rg-ink);text-align:left;cursor:pointer}
+.rg-also:hover{border-color:var(--rg-gold);background:var(--rg-paper)}
+.rg-also b{font:800 14px/1.2 var(--rg-font)}
+.rg-also span{font:600 12.5px/1.25 var(--rg-font);color:var(--rg-dim)}
 
 .rg-fade{position:fixed;left:0;top:0;width:100vw;height:100vh;z-index:8;pointer-events:none}
 .rg-goal{position:fixed;width:30px;height:30px;z-index:7;pointer-events:none;opacity:0;transition:opacity .25s ease}

@@ -302,6 +302,8 @@ const ART = Object.freeze({
   kneepads: kneeArt,
   glide: glideArt,
   rail: railArt,
+  // The booster (flight gear): the Pocket Rocket one rocket, the Twin Rocket two, the Comet a star more
+  booster: (lv) => (lv <= 0 ? noneArt() : toyArt("rocket", Math.min(2, lv)) + (lv >= 3 ? star(80, 18, 8) : "")),
   // The toys (the Toys shelf): the level is the count to draw
   fan: (n) => toyArt("fan", n),
   pad: (n) => toyArt("pad", n),
