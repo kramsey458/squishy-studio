@@ -295,7 +295,8 @@ export class FlightTopBar {
   drawFrame({ courseRow, rigX, rigY, com, phase, broken, met, bestM, goalM = 0, lastDistM, hurt, zoom = 1, caught = null }) {
     const stage = courseRow?.course_map ? null : this.stageRow;
     if (stage) courseRow = stage;
-    if (!courseRow || this.mapWrap.hidden) return;
+    // (the distance runs on also with no map: the first five hides the map, not the metres)
+    if (!courseRow || (this.mapWrap.hidden && !courseRow.endless)) return;
     const rx = (Number(com?.[0]) || rigX) - rigX;
     const ry = Math.max(0, (Number(com?.[1]) || rigY) - rigY);
     if (courseRow.endless) {
@@ -308,7 +309,7 @@ export class FlightTopBar {
       const high = phase === "flight" && this.far && ry > 40;
       if (this.distHigh.hidden === high) this.distHigh.hidden = !high;
       if (high) this.distHigh.textContent = `${fmtDistance(ry)} up`;
-      this._drawFieldScanner(courseRow, rx, ry, phase, t.b, Math.max(1, Number(zoom) || 1), caught);
+      if (!this.mapWrap.hidden) this._drawFieldScanner(courseRow, rx, ry, phase, t.b, Math.max(1, Number(zoom) || 1), caught);
       return;
     }
     if (phase === "flight") {

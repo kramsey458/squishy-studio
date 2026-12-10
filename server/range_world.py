@@ -273,6 +273,7 @@ LAUNCH_ANGLE_DEG: dict[str, tuple[float, float]] = {"sling": (0.0, 85.0), "canno
 LAUNCH_ANGLE_MIN_DEG = min(a for a, _ in LAUNCH_ANGLE_DEG.values())  # the envelope of both
 LAUNCH_ANGLE_MAX_DEG = max(b for _, b in LAUNCH_ANGLE_DEG.values())
 PULL_MIN = 0.08  # a shorter pull is no launch
+SOFT_MAX = 3.0  # range_launch "soft": the highest factor on the hurt limits (a new player's first launches)
 # Seat constants (SEAT_SLING, SEAT_CANNON, SEAT_CLEAR_M, COM_H_REST_M, SLING_FORK, SLING_POUCH,
 # CANNON_RIG) and geometry helpers (cannon_lift, seat_pose) live in server/range_seat.py so the
 # quasi-static soft-body collider and the client's 3D launcher share one source of truth.
@@ -387,6 +388,7 @@ class RunState:
     pull: float = 0.0
     angle_deg: float = 0.0
     launch_mps: float = 0.0
+    soft: float = 1.0  # a new player's first launches: his hurt limits are this many times higher
     # The goals
     goal_hits: int = 0
     goal_met: bool = False  # all the goals of the rig are met
@@ -2858,6 +2860,10 @@ class RangeWorld:
         self._preset = preset
         lim = self.limits()
         tlim = self.tear_limits(preset)
+        if run.soft > 1.0:
+            # A new player's first launches (range_launch "soft"): a hard landing does not knock him out
+            lim = lim * run.soft
+            tlim = 1.0 + (tlim - 1.0) * run.soft
         if not run.left_launcher:
             # The launch is gentle on the body (range_levels.LAUNCH_HOLD): the gauge's red zone has the same rule
             lim = lim * rl.LAUNCH_HOLD
@@ -2910,6 +2916,8 @@ class RangeWorld:
                 f_hit, f_tear, f_share = rh.eval_flight_limb_impact(
                     i, self.part_local_dv, self.gear(rl.PARTS[i]), preset=preset
                 )
+                if f_hit and run.soft > 1.0:
+                    f_hit = f_tear = False  # (a new player's first launches: no limb breaks in flight)
             if not (crushed or torn or f_hit):
                 continue
             core = rl.PARTS[i] in rl.CORE_PARTS
@@ -3995,6 +4003,9 @@ class RangeWorld:
         self.run.pull = pull
         self.run.angle_deg = ang
         self.run.launch_mps = speed
+        soft = args.get("soft", 1.0)
+        if isinstance(soft, (int, float)) and not isinstance(soft, bool) and math.isfinite(soft):
+            self.run.soft = max(1.0, min(SOFT_MAX, float(soft)))
         self.hurt_log.set_launch_speed(speed)
         if bool(args.get("hold", False)) and self.pose_ok("spread"):
             self.hold = True

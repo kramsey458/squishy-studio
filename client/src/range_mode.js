@@ -244,7 +244,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   });
   /** The Build step of now: his machine on his track, else the toy box of a stage. */
   const builder = () => (machine.active ? machine : toys);
-  const TRACK_VIEW = Object.freeze({ w: 26, floorQ: 0.27, leftQ: 0.2 }); // his track's start view (trackFrames)
+  // His track's start view (trackFrames). 22 m wide (was 26): Boop at the sling is a bit larger. Not
+  // narrower: the sling's post would meet the top bar. The ground stays over the tray (a click on a
+  // ghost on the ground must not hit the tray). The flight view grows from it on its spring
+  // (range_far.js FarCam): no zoom step at the release
+  const TRACK_VIEW = Object.freeze({ w: 22, floorQ: 0.27, leftQ: 0.2 });
   // The balloons and the rocket on Boop (client/src/body_toys_view.js), from the view's part centres
   const bodyToys = new BodyToysView(view.group, 1);
   // The marks of a run's powers on his body (client/src/run_marks.js)
@@ -1236,6 +1240,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     machine.sync(s.on && s.course === "field" ? r.machine || null : null, s.on ? s.phase : "off");
     if (r.machine?.world) {
       s.zonesSeen = r.machine.world.seen || [];
+      s.smashNow = r.machine.world.smash || null; // the legs that are gone and the set pieces that are down
       view.farField.zones.setWorld(r.machine.world); // the places along his track (range_zones_view.js)
     }
     // The first five: what he has done (his powers, his pieces, his best, the places he reached)
@@ -1353,9 +1358,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       track: s.on && s.course === "field" && !runUi.active(),
       phase: s.phase,
       top: s.bandH,
-      simple: ff.active, // the first five: short pick cards
+      simple: ff.step() < 3, // the first five and the steps after it: short pick cards
       // The first power comes after the glass: a float power lifts him over the glass wall.
-      hold: ff.active && ["pull", "pad", "glass"].includes(ff.stage()),
+      // A first reach of a place: its card shows alone, and the picks come at the sling after Again
+      hold: (ff.active && ["pull", "pad", "glass"].includes(ff.stage())) || (s.phase === "tally" && (s.lastRun?.zones_new || []).length > 0),
       noBar: !ff.shows("powers"),
       noSmash: ff.active && ["pull", "pad"].includes(ff.stage()),
     });
@@ -1733,7 +1739,14 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       card.dataset.long = "";
       card.dataset.wide = "";
       const smash = Number(s.lastRun?.wreck?.pay) || 0;
-      if (smash > 0 && m.tone !== "ko" && m.tone !== "pop") cardLine.textContent += ` Smashed $${Math.round(smash)}!`;
+      // A first reach of a place: the card names the place and the flight, nothing more (the Shop
+      // pulses for the place's new piece, and the fireworks were in the world)
+      const reach = (s.lastRun?.zones_new || []).map((id) => s.far?.zones?.byId?.(id)?.name).filter(Boolean);
+      const hurt = m.tone === "ko" || m.tone === "pop";
+      if (reach.length && !hurt && !runUi.active()) {
+        cardLine.textContent = `${reach.join(" and ")}! Flew ${Math.round(Number(s.lastRun?.measures?.distance_m) || 0)} m.` + downNews;
+      }
+      if (smash > 0 && !hurt) cardLine.textContent += ` Smashed $${Math.round(smash)}!`;
     }
     if (runUi.active()) {
       // In a run the card is the miss and the tries left: no pay, no Shop, no next stage
@@ -2054,32 +2067,38 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         stageGoal.hidden = !stageGoal.textContent;
       }
     }
-    if (ff.active) {
-      // The first five: the bar shows only what he can act on now
+    if (ff.step() < 3) {
+      // The first five and the steps after it: the bar shows only what he can act on now
       enterBtn.hidden = true;
-      backBtn.hidden = true;
       runUi.button.hidden = true;
       stagesBtn.hidden = true;
-      goals.button.hidden = true;
-      fieldBtn.hidden = true;
       launcherGroup.hidden = true;
       matGroup.hidden = true;
-      flightUi.mapWrap.hidden = true;
+      drawer.hidden = true;
+      fieldBtn.hidden = true; // (he is on his track: the way to it comes with the stages)
+      flightUi.mapWrap.hidden = true; // (the bar has no room for the map before the last step)
+      if (!ff.shows("room")) {
+        backBtn.hidden = true;
+        goals.button.hidden = true;
+        if (goals.isOpen) goals.close();
+      }
       if (!ff.shows("shop")) {
         shop.button.hidden = true;
         if (shop.isOpen) shop.close();
       }
-      if (goals.isOpen) goals.close();
-      drawer.hidden = true;
     }
-    if (!ff.active) backBtn.hidden = false; // (no other rule hides the way back to the room)
+    if (ff.shows("room")) backBtn.hidden = false; // (no other rule hides the way back to the room)
     pill.el.hidden = s.freeKit || !ff.shows("shop");
     sideLog.show(s.on && !s.freeKit && !ff.calm);
     if (s.phase !== "flight") s.ffMeters = !ff.calm; // (the band's height changes only off the flight)
     meters.el.classList.toggle("ff-off", !s.ffMeters);
-    const townOn = s.on && s.course === "field" && ff.shows("town") && s.townM > 0 && !runUi.active();
-    town.el.hidden = !townOn;
+    // (after the opening by the count of launches the bar names the town until he gets there)
+    const townOn = s.on && s.course === "field" && (ff.shows("town") || (ff.shows("next") && !ff.reached)) && s.townM > 0 && !runUi.active();
+    // After the opening: the town's set piece is the next thing to bring down (until it is down)
+    const nextSet = !townOn && s.on && s.course === "field" && ff.shows("next") && !runUi.active() ? townSet() : null;
+    town.el.hidden = !townOn && !nextSet;
     if (townOn) town.set(s.townName, s.townM, s.fieldBestM);
+    else if (nextSet) town.next(nextSet.name, nextSet.m, nextSet.legs);
     // A control that came now pulses until it is used
     // On the way to the town with every piece down and money to spend: the Shop pulses (once a launch)
     const shopCall = ff.active && ff.stage() === "town" && !machine.guide?.focus && s.money >= 1200 && s.shopSeenRun !== ff.v.runs;
@@ -2452,6 +2471,16 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
    * The hurt zone of the launcher now (SCENE.range.kit.launch_zone, server/range_launch.py), or null:
    * the part of the pull where the launch itself hurts him with the gear that he wears.
    */
+  /** The first place's set piece while it stands: {name, m, legs: the legs still to break}, else null. */
+  function townSet() {
+    const sets = s.far?.zones?.smash?.sets || [];
+    const first = s.far?.zones?.zones?.[0];
+    const row = sets.find((q) => q.zone === (first?.id || "town"));
+    if (!row || (s.smashNow?.down || []).includes(row.sid)) return null;
+    const gone = (s.smashNow?.gone?.[row.sid] || []).length;
+    return { name: row.name, m: Number(row.x0) || 0, legs: Math.max(1, (Number(row.need) || 1) - gone) };
+  }
+
   function zoneNow() {
     return s.kit?.launch_zone?.[s.launcher] || null;
   }
@@ -2578,7 +2607,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const dy = -(ev.clientY - s.aim.y0);
     const a = aimFromDrag(dx, dy, fullDragPx(), aimRange(), Number(s.hello?.pull_min) || 0.08);
     // The first five: the pull stops short of the pull that hurts him at the launch (first_five.js)
-    if (ff.active && s.course === "field") a.pull = Math.min(a.pull, ff.cap(zoneNow()));
+    // (and after it the cap grows with each launch to none)
+    if (s.course === "field" && !runUi.active()) a.pull = Math.min(a.pull, ff.cap(zoneNow()));
     s.aim.pull = a.pull;
     s.aim.angleDeg = a.angleDeg;
     s.aim.ok = a.ok;
@@ -2626,7 +2656,16 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.fired = { pull, angleDeg, launcher: s.launcher, speed: pull * powerNow() };
     s.heldLaunch = Boolean(hold);
     ff.openRun = false; // the full card and the meters come now
-    return send({ cmd: "range_launch", dir: [Math.cos(a), Math.sin(a)], pull, launcher: s.launcher, ...(hold ? { hold: true } : {}) });
+    // A new player's first launches on his track: a hard landing does not knock him out (first_five.js)
+    const soft = s.course === "field" && !runUi.active() ? ff.soft() : 1;
+    return send({
+      cmd: "range_launch",
+      dir: [Math.cos(a), Math.sin(a)],
+      pull,
+      launcher: s.launcher,
+      ...(hold ? { hold: true } : {}),
+      ...(soft > 1 ? { soft: Math.round(soft * 100) / 100 } : {}),
+    });
   }
 
   function onCanvas(ev) {
