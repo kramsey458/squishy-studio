@@ -95,9 +95,11 @@ BALLOON_RISE_MPS = 1.6  # the climb speed that the bundle pulls him to
 BALLOON_GRIP = 2.5  # 1/s: how fast his climb speed goes to BALLOON_RISE_MPS
 BALLOON_DRAG = 0.12  # 1/s on his speed along the ground
 BALLOON_MAX_G = 2.2  # the largest pull, up or down, as a share of his weight
-# The small rocket: strapped to his back. The player starts its burn with the F key in flight (the
-# room: at any time; Space spreads him in the air). It pushes along his body, from the bottom to the head: fired head-down, it drives him
-# into the floor. Most of the push is on his trunk: the arms and the legs trail.
+# The small rocket: strapped to his back. It burns while the player holds F (or the Right arrow) in
+# flight, and it stops when the key comes up (2026-12-10, the flight you steer: server/range_pilot.py).
+# Its fuel is ROCKET_SECS of burn. It pushes along his body, from the bottom to the head: fired
+# head-down, it drives him into the floor. Most of the push is on his trunk: the arms and the legs
+# trail. On the Far Field the booster of the kit is the rocket on his back, with its own fuel and push.
 ROCKET_ACCEL = 32.0  # m/s^2 on Boop as a whole during the burn
 ROCKET_TRUNK_SHARE = 0.7
 ROCKET_SECS = 0.7
@@ -185,7 +187,7 @@ TOYS: dict[str, dict[str, Any]] = {
     "rocket": {
         "key": "rocket",
         "name": "Rocket",
-        "does": "F in the air: a blast",
+        "does": "Hold F in the air: it burns",
         "where": "body",
         "count": TOY_TIERS["rocket"][0][0],
         "half_x": 0.0,
@@ -618,21 +620,31 @@ class BodyToys:
     """The body toys that Boop wears now: in one run of the Range, or in the room.
 
     ``start`` straps the toys of a pack at a launch, ``strap`` one toy at once (the room). The
-    balloons lift from the strap; the rocket waits for ``fire``. ``step`` pushes the body in one
-    substep and returns True when a toy changed its state (a pop, a burn's start or end): the scene
-    shows it. Deterministic: only the sim's dt counts.
+    balloons lift from the strap. The rocket burns while ``hold`` is on and its fuel lasts (``fire``
+    burns it to the end, the old one-press blast). ``step`` pushes the body in one substep and
+    returns True when a toy changed its state (a pop, a burn's start or end, an empty tank): the
+    scene shows it. Deterministic: only the sim's dt counts.
     """
 
     balloons: float = 0.0  # seconds of lift left; 0: none
-    rocket: str = ""  # "" | "ready" | "burn"
-    burn: float = 0.0  # seconds of burn left
+    rocket: str = ""  # "" | "ready" | "burn" | "empty"
+    burn: float = 0.0  # seconds of fuel left
+    fuel: float = 0.0  # seconds of fuel of a full tank
+    accel: float = ROCKET_ACCEL  # the push of the burn (m/s^2 on his whole body)
+    keep: bool = False  # the empty tank stays on his back (the booster of the kit)
+    held: bool = False  # the burn key is down
+    auto: bool = False  # a one-press blast: it burns to the end
     popped: int = 0  # balloon bundles that popped (the page plays the pop)
     burns: int = 0  # burns started (the page plays the blast)
     _cache: tuple[int, dict[str, np.ndarray]] | None = None
 
     @property
     def active(self) -> bool:
-        return self.balloons > 0.0 or self.rocket != ""
+        return self.balloons > 0.0 or self.rocket in ("ready", "burn")
+
+    @property
+    def fuel_share(self) -> float:
+        return self.burn / self.fuel if self.fuel > 0.0 else 0.0
 
     def start(self, pack: list[str]) -> None:
         self.clear()
@@ -644,16 +656,36 @@ class BodyToys:
             self.balloons = BALLOON_SECS
             return True
         if toy == "rocket":
-            self.rocket = "ready"
-            self.burn = 0.0
+            self.strap_booster(ROCKET_SECS, ROCKET_ACCEL, keep=False)
             return True
         return False
 
+    def strap_booster(self, fuel_s: float, accel: float, keep: bool = True) -> None:
+        """A rocket with ``fuel_s`` of burn and a push of ``accel``. ``keep``: the empty tank stays."""
+        self.rocket = "ready" if fuel_s > 0.0 else ""
+        self.burn = float(fuel_s)
+        self.fuel = float(fuel_s)
+        self.accel = float(accel)
+        self.keep = bool(keep)
+        self.auto = False
+
+    def hold(self, on: bool) -> bool:
+        """The burn key: the rocket burns while it is down and its fuel lasts. True when it burns now."""
+        self.held = bool(on)
+        if self.held and self.rocket == "ready" and self.burn > 0.0:
+            self.rocket = "burn"
+            self.burns += 1
+            return True
+        if not self.held and self.rocket == "burn" and not self.auto:
+            self.rocket = "ready"
+        return self.rocket == "burn"
+
     def fire(self) -> bool:
+        """One press, one blast: the rocket burns to the end of its fuel."""
         if self.rocket != "ready":
             return False
         self.rocket = "burn"
-        self.burn = ROCKET_SECS
+        self.auto = True
         self.burns += 1
         return True
 
@@ -661,6 +693,9 @@ class BodyToys:
         self.balloons = 0.0
         self.rocket = ""
         self.burn = 0.0
+        self.fuel = 0.0
+        self.keep = False
+        self.auto = False
 
     def state_json(self) -> dict[str, Any]:
         return {
@@ -709,7 +744,7 @@ class BodyToys:
             ay = float(head[1] - pelvis[1])
             n = math.hypot(ax, ay)
             ax, ay = (ax / n, ay / n) if n > 1e-6 else (0.0, 1.0)
-            push = ROCKET_ACCEL * m_all
+            push = self.accel * m_all
             trunk = g["trunk"]
             m_trunk = float(mass[trunk].sum())
             a_t = ROCKET_TRUNK_SHARE * push / max(1e-6, m_trunk) * dt
@@ -721,7 +756,8 @@ class BodyToys:
             self.burn -= dt
             if self.burn <= 1e-9:
                 self.burn = 0.0
-                self.rocket = ""
+                self.rocket = "empty" if self.keep else ""
+                self.auto = False
                 changed = True
         return changed
 

@@ -52,8 +52,10 @@ import { RANGE_CSS, dressRangeUi } from "./range_look/ui.js";
 import { ToyBox } from "./toybox.js";
 import { ToyboxView } from "./toybox_view.js";
 import { BodyToysView } from "./body_toys_view.js";
+import { FlightHints } from "./flight_hints.js";
 import {
   BoopTrack,
+  matrixSize,
   FOLLOW,
   PLAN,
   PlanView,
@@ -100,6 +102,10 @@ const CUT_FADE_S = 0.12; // Again: a short cross-fade from the flight's last pic
 // The planning view's keys: the way each one pans the view ([x, y]: right, up)
 /** The keys of his acts on a stage (server/range_acts.py): held. */
 const ACT_KEYS = Object.freeze({ KeyA: "curl", KeyS: "brace" });
+/** The tip keys of the steered flight (server/range_pilot.py): held. Each also spreads him. */
+const PITCH_KEYS = Object.freeze({ ArrowUp: 1, ArrowDown: -1 });
+/** The burn keys: the rocket on his back burns while one is down. */
+const BURN_KEYS = Object.freeze(["KeyF", "ArrowRight"]);
 const PAN_KEYS = Object.freeze({
   KeyA: [-1, 0],
   ArrowLeft: [-1, 0],
@@ -253,6 +259,11 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     ghost: null,
     hold: false,
     keyHold: false,
+    pitchKeys: new Set(), // the tip keys down now (Up, Down)
+    pitchV: 0, // the tip the server has: -1, 0, 1
+    arrowHold: false, // a tip key spreads him (the server's hold) while no Space is down
+    burnKeys: new Set(), // the burn keys down now (F, Right)
+    burn: false, // the burn the server has
     heldLaunch: false, // the Space key was down at the launch: the server holds the spread from the start
     far: null, // the Far Field's layout (HELLO.range.far, range_far.js makeFarLayout)
     farAt: null, // the Far Field's state of the drawn snapshot (EXT_RANGE_FAR), or null
@@ -411,6 +422,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   // The meters of speed and force (range_meters.js): a row of their own in the band, under the strip
   const meters = createMeters(document);
   document.body.append(gauge.el, meters.el, ...tabs.els);
+  const hints = new FlightHints(); // the first flight's keycaps beside Boop (no words)
+  document.body.append(hints.el);
   // The shop (range_shop.js): its own screen, the Shop button in the top bar, the offer on the run card
   const shop = createShop(document, {
     buy: (key) => send({ cmd: "range_buy", key }),
@@ -939,6 +952,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     // hardest hit so far (a new run starts it again)
     s.meters = r.meters && typeof r.meters === "object" ? r.meters : null;
     if (s.phase === "flight" && prevPhase !== "flight") s.runHardest = null;
+    if (prevPhase === "flight" && s.phase !== "flight") releaseFlightKeys(); // the server lets go at the run's end
     const mh = s.meters?.hit;
     if (s.phase === "flight" && mh && (!s.runHardest || mh.n === s.runHardest.n || mh.force_n >= s.runHardest.force_n)) s.runHardest = mh;
     s.broken = r.broken || [];
@@ -1072,6 +1086,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const pack = r.toybox?.pack || [];
       worn.balloons = pack.includes("balloons") ? "lift" : "";
       worn.rocket = pack.includes("rocket") ? "ready" : "";
+      // The booster of the kit on the Far Field: on his back at the launcher (the run straps it)
+      if (s.course === "field" && Number(s.kit?.tiers?.booster ?? 0) >= 1) worn.rocket = "ready";
     }
     const tev = bodyToys.setState(worn);
     if (tev.pop) sound.toy("pop");
@@ -1705,6 +1721,34 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (on === s.hold) return;
     s.hold = on;
     send({ cmd: "range_hold", on });
+  }
+
+  /** The tip of the steered flight: the net of the Up and Down keys (server/range_pilot.py). */
+  function sendPitch() {
+    let v = 0;
+    for (const k of s.pitchKeys) v += PITCH_KEYS[k] || 0;
+    if (v === s.pitchV) return;
+    s.pitchV = v;
+    send({ cmd: "range_pitch", v });
+  }
+
+  /** The rocket on his back burns while a burn key is down (the fuel ends it). */
+  function setBurn(on) {
+    if (on === s.burn) return;
+    s.burn = on;
+    send({ cmd: "range_burn", on });
+  }
+
+  /** All the keys of the flight let go: the tip, the burn and the spread of a tip key. */
+  function releaseFlightKeys() {
+    s.pitchKeys.clear();
+    sendPitch();
+    s.burnKeys.clear();
+    setBurn(false);
+    if (s.arrowHold) {
+      s.arrowHold = false;
+      if (!s.keyHold) setHold(false);
+    }
   }
 
   /** The ball on the Far Field (the A key, held; the server's TENSE): he pops off each ground. The server lets go at the run's end. */
@@ -2360,14 +2404,31 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       const actName = ACT_KEYS[code] || "";
       const actKey = Boolean(actName) && plain && !farOn() && (s.phase === "flight" || Boolean(s.aim));
       const pan = Boolean(PAN_KEYS[code]) && !actKey && (s.phase === "room" || s.phase === "tally") && plain;
-      const fireKey = code === "KeyF" && s.phase === "flight" && plain;
+      const pitchKey = code in PITCH_KEYS && s.phase === "flight" && plain;
+      const burnKey = BURN_KEYS.includes(code) && s.phase === "flight" && plain;
       const tenseKey = code === "KeyA" && s.phase === "flight" && farOn() && plain; // the ball, as on a stage
-      const mine = pan || fireKey || tenseKey || actKey || ["Space", "Enter", "KeyR", "KeyV", "Tab", "Digit1", "Digit2", "Escape"].includes(code);
+      const mine = pan || pitchKey || burnKey || tenseKey || actKey || ["Space", "Enter", "KeyR", "KeyV", "Tab", "Digit1", "Digit2", "Escape"].includes(code);
       // The air key in flight is input.js's (it sends the puff): the Range only lights its chip
       if (code === "KeyD" && plain && s.phase === "flight") s.airKey = true;
       if (!mine) return;
       ev.preventDefault();
       ev.stopPropagation();
+      if (pitchKey) {
+        // Held: the nose tips while it is down, and he spreads (the wing is what the tip steers)
+        s.pitchKeys.add(code);
+        sendPitch();
+        if (!s.hold) {
+          s.arrowHold = true;
+          setHold(true);
+        }
+        return;
+      }
+      if (burnKey) {
+        // Held: the rocket on his back burns while it is down (the server says no with no rocket)
+        s.burnKeys.add(code);
+        setBurn(true);
+        return;
+      }
       if (pan) {
         // Held: the planning view pans while it is down (a press in the intro skips it)
         if (s.intro) skipIntro();
@@ -2395,6 +2456,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         return;
       }
       if (code === "KeyR" && (s.phase === "flight" || s.phase === "tally" || replay.active)) {
+        releaseFlightKeys();
         if (s.keyHold) s.keyHold = false;
         if (s.hold) setHold(false);
         s.keyTense = false;
@@ -2424,11 +2486,6 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         else plan.goHome();
         return;
       }
-      if (fireKey) {
-        // The rocket on his back burns (once for each strap; the server says no with no rocket)
-        send({ cmd: "toy_fire" });
-        return;
-      }
       if (s.phase === "flight" && code === "Space") {
         s.keyHold = true;
         setHold(true);
@@ -2455,7 +2512,22 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         // (a key that comes up before the first tick of the flight: the server holds since the launch)
         if (s.heldLaunch) s.hold = true;
         s.heldLaunch = false;
-        setHold(false);
+        if (s.pitchKeys.size > 0) s.arrowHold = true; // a tip key still down keeps him spread
+        else setHold(false);
+      }
+      if (s.pitchKeys.delete(ev.code)) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        sendPitch();
+        if (s.pitchKeys.size === 0 && s.arrowHold) {
+          s.arrowHold = false;
+          if (!s.keyHold) setHold(false);
+        }
+      }
+      if (s.burnKeys.delete(ev.code)) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (s.burnKeys.size === 0) setBurn(false);
       }
       if (ev.code === "KeyA" && s.keyTense) {
         s.keyTense = false;
@@ -2475,6 +2547,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.overview = false;
     s.airKey = false;
     s.panKeys.clear();
+    releaseFlightKeys();
     if (s.keyHold) {
       s.keyHold = false;
       if (s.heldLaunch) s.hold = true;
@@ -2579,7 +2652,28 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     view.setFrame(cam.cx, cam.w, cam.h, FOV);
     toys.setShown(s.phase === "room" && !s.intro && !s.overview && !s.aim && !shop.isOpen);
     toyView.update(dt);
+    const pil = s.on ? state.currSnap?.pilot || null : null;
+    if (pil) bodyToys.setFuel(pil.fuel, pil.tier);
+    else bodyToys.setFuel(1, s.course === "field" ? Number(s.kit?.tiers?.booster ?? 1) : 1);
+    const drawnG = matrixSize(view.bodyM); // his drawn size (the Far Field draws him bigger)
+    bodyToys.setDrawnSize(drawnG);
     bodyToys.update(dt, s.on && pos ? (i) => view.partCentre(i) : null);
+    const tiers = s.kit?.tiers;
+    const dc = pos && s.on ? drawnCom() : null;
+    const at = dc ? screenOf(dc[0], dc[1]) : null;
+    const top = dc ? screenOf(dc[0], dc[1] + 0.3 * drawnG) : null; // his radius on the page
+    hints.update(dt, {
+      at,
+      radiusPx: at && top ? Math.abs(at.y - top.y) : 0,
+      minY: (s.bandH || 0) + 24, // (under the top band)
+      flying: s.on && s.phase === "flight" && !replay.active && !shop.isOpen,
+      dir: (s.vel?.[0] ?? 1) < -0.5 ? -1 : 1,
+      spreadOwned: !tiers || tiers.pose_spread === undefined || Number(tiers.pose_spread) >= 1,
+      boostOwned: Boolean(pil?.booster && pil.fuel > 0),
+      spread: s.hold,
+      pitch: s.pitchV,
+      burn: Boolean(pil?.burn),
+    });
     view.update(dt, pos, s.com, true, cam.cx, {
       vel: s.vel,
       hold: s.hold,
@@ -2594,6 +2688,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (farOn()) flightUi.setMoves(spreadKey, s.tense);
     else flightUi.setActs(spreadKey, s.acts.curl, s.acts.brace);
     flightUi.setAir(s.airKey && s.phase === "flight");
+    flightUi.setPilot(s.on ? state.currSnap?.pilot || null : null, s.phase);
     if (replay.recording && pos && state.currSnap) {
       const gSnap = view.snapshotGoals();
       const brokenSet = new Set([...(s.broken || []), ...gSnap.broken]);

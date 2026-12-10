@@ -91,6 +91,7 @@ export const EXT_ID = Object.freeze({
   RANGE_SLABS: 0x0102,
   RANGE_FAR: 0x0103,
   RANGE_ACTS: 0x0104,
+  RANGE_PILOT: 0x0105,
 });
 
 /** The Far Field's ground bands by their wire id (server/range_far.py BAND_IDS). */
@@ -613,6 +614,7 @@ function decodeSnapshot(view, flags, opts) {
   let slabs = null;
   let far = null;
   let acts = null;
+  let pilot = null;
   for (let i = 0; i < extensions.length; i++) {
     if (extensions[i].id === EXT_ID.DETACHED_LIMBS) {
       detached_limbs = decodeDetachedLimbsExt(extensions[i].payload);
@@ -622,6 +624,8 @@ function decodeSnapshot(view, flags, opts) {
       far = decodeRangeFarExt(extensions[i].payload);
     } else if (extensions[i].id === EXT_ID.RANGE_ACTS) {
       acts = decodeRangeActsExt(extensions[i].payload);
+    } else if (extensions[i].id === EXT_ID.RANGE_PILOT) {
+      pilot = decodeRangePilotExt(extensions[i].payload);
     }
   }
   return {
@@ -649,6 +653,7 @@ function decodeSnapshot(view, flags, opts) {
     slabs,
     far,
     acts,
+    pilot,
   };
 }
 
@@ -728,6 +733,29 @@ export function decodeRangeFarExt(payload) {
     gale: view.getInt8(48), // the highest cloud deck under him, or -1
     gust: view.getUint8(49) / 255, // the strength of the wind over the field now (1 to 0)
     crew: view.getUint8(50), // the Band Crew's level: more laps with stretch catchers
+  };
+}
+
+/**
+ * Decode an EXT_ID.RANGE_PILOT (0x0105) extension payload: the steered flight in this snapshot
+ * (server/range_pilot.py Pilot.pack, docs/PROTOCOL.md). The server sends it in flight and while a
+ * rocket is on his back.
+ * @param {Uint8Array} payload
+ */
+export function decodeRangePilotExt(payload) {
+  if (!payload || payload.byteLength < 8) return null;
+  const pitch = payload[0] > 127 ? payload[0] - 256 : payload[0];
+  const flags = payload[3];
+  return {
+    pitch: pitch / 127, // the tip of now: -1 nose down .. +1 nose up
+    stall: payload[1] / 255, // the stall that shows on his body
+    fuel: payload[2] / 255, // the booster's fuel share
+    burn: (flags & 1) !== 0,
+    booster: (flags & 2) !== 0, // a booster or a rocket is on his back
+    pitchKey: (flags & 4) !== 0,
+    spread: (flags & 8) !== 0,
+    tier: payload[4], // the booster tier (0 = none)
+    deploy: payload[5] / 255, // how much of the wing is open
   };
 }
 

@@ -96,6 +96,17 @@ export class FlightTopBar {
       return c;
     };
     this.moveSpread = chip("Space", "Spread");
+    // The tip of the steered flight (server/range_pilot.py): Up and Down tip his nose. Each also spreads him.
+    this.movePitch = chip("\u2191\u2193", "Tip");
+    // The booster: F (or Right) held burns it. A small tank in the chip drains with the fuel.
+    this.moveBoost = chip("F", "Boost");
+    this.fuelBar = el("span", "rg-fuel");
+    this.fuelFill = el("i", "");
+    this.fuelBar.appendChild(this.fuelFill);
+    this.moveBoost.appendChild(this.fuelBar);
+    this.moveBoost.hidden = true;
+    this._boostOwned = false;
+    this._rocketNow = false;
     // A is the ball on a stage and on the Far Field (there it is the server's TENSE): he pops off each
     // surface while it is down. S is the brace, on a stage only (server/range_acts.py).
     this.moveTense = chip("A", "Ball");
@@ -216,6 +227,10 @@ export class FlightTopBar {
     // A chip shows only for a pose that he owns (the Moves shelf of the shop; the kit's tiers)
     const has = (k) => !kit?.tiers || kit.tiers[k] === undefined || Number(kit.tiers[k]) >= 1;
     this.moveSpread.hidden = !has("pose_spread");
+    this.movePitch.hidden = !has("pose_spread");
+    // The booster's chip: the kit's booster on the Far Field, or a rocket on his back (setPilot)
+    this._boostOwned = Boolean(farMoves && Number(kit?.tiers?.booster ?? 0) >= 1);
+    this.moveBoost.hidden = !this._boostOwned && !this._rocketNow;
     this.moveCurl.hidden = farMoves || !has("pose_ball");
     this.moveBrace.hidden = farMoves || !has("pose_brace");
     this.moveTense.hidden = !farMoves || !has("pose_ball");
@@ -240,6 +255,26 @@ export class FlightTopBar {
   setMoves(spread, tense) {
     this.moveSpread.classList.toggle("on", Boolean(spread));
     this.moveTense.classList.toggle("on", Boolean(tense));
+  }
+
+  /**
+   * The steered flight of the drawn snapshot (protocol.js decodeRangePilotExt), or null: the tip
+   * chip lights while a tip key is down and goes red in a stall. The tank drains with the fuel.
+   */
+  setPilot(p, phase) {
+    const flying = phase === "flight";
+    this.movePitch.classList.toggle("on", Boolean(p?.pitchKey) && flying);
+    this.movePitch.classList.toggle("stall", Boolean(p && p.stall > 0.35) && flying);
+    const rocket = Boolean(p?.booster);
+    if (rocket !== Boolean(this._rocketNow)) {
+      this._rocketNow = rocket;
+      this.moveBoost.hidden = !this._boostOwned && !rocket;
+    }
+    const fuel = p ? Math.max(0, Math.min(1, p.fuel)) : this._boostOwned ? 1 : 0;
+    this.fuelFill.style.transform = `scaleX(${fuel.toFixed(3)})`;
+    this.moveBoost.classList.toggle("on", Boolean(p?.burn) && flying);
+    this.moveBoost.classList.toggle("low", Boolean(p?.booster) && fuel > 0 && fuel < 0.25);
+    this.moveBoost.classList.toggle("empty", Boolean(p) && flying && fuel <= 0);
   }
 
   /** The air key is down now: its chip lights. */
