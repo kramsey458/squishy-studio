@@ -682,6 +682,45 @@ The other fits of `body-2c` hold on the core:
 - The zip ride, the Spring Guards (the rule of a buy), finding (b), the door's sling and the
   blow-out: the server suite on the core passes them (the acts session's run of `ship-3`).
 
+## The held frames of the stage 1 flight (branch `ship-3-perf`, from `ship-3b`)
+
+The stall gate (10 %) failed 5 of 5 timed runs on `ship-3b`: 12.6 to 15.2 % of the stage 1
+flight's frames held. The split below comes from headless Chrome on the real GPU (rAF at 163 to
+165 Hz), three flights for each build. The page's snapshots go into a model of the page's frame
+rule, which gives the cause of each held frame.
+
+| build | held (model) | from impact snapshots | from late ticks | worker tick p95 / max | page frame work |
+|---|---|---|---|---|---|
+| `main` | 7.9 to 9.4 % | 5.9 to 7.3 | 1.4 to 2.1 | 14 to 17 / 22 to 26 ms | 3.1 ms |
+| `body-2c` | 10.5 to 12.6 % | 6.5 to 7.4 | 3.5 to 3.9 | 19 to 21 / 36 to 38 ms | 3.0 ms |
+| `ship-3b` | 10.9 to 12.8 % | 7.1 to 8.1 | 2.5 to 4.3 | 22 to 25 / 35 to 40 ms | 3.1 ms |
+
+- Substeps: 5 in each tick on each build.
+- The meters and the top band: with them hidden, the page's work in a frame goes from 3.1 ms to
+  2.7 ms. The held frames do not change.
+- The join adds nothing to `body-2c`. `body-2c` alone holds as many frames.
+
+The largest cause is the page's impact rule (`client/src/state.js`). A snapshot with a strong
+impact shows at once, with no blend. It then holds until the next snapshot comes. The hit on the
+door and the landing give 3 or 4 such snapshots in a row, so the pose holds in each tick. The fix:
+only the first snapshot of a strong contact shows at once. The snapshots after it blend.
+
+The second cause is the late ticks. Near the door, the split near a surface takes 30 to 35 soft
+steps a tick (Body 1: 20 to 35), because Body 2's skin moves at 50 to 60 m/s (its centre: 32 m/s).
+A Body 2 step also costs more (native: 0.35 ms against 0.27 ms). Over a flight Body 2 takes fewer
+steps (1060 against 1217), but its ticks near the door are 10 to 23 ms native and 18 to 26 ms
+in the page. The swept contacts of the compiled core (branch `solver-2`) remove this split.
+
+The drawn motion, counted as `tests/e2e/perf_check.py` counts it, headless:
+
+| build | held frames |
+|---|---|
+| `ship-3b` | 9.6, 11.9, 11.0 % |
+| `ship-3-perf` | 5.6, 5.7, 7.0 % |
+
+A headless run reads about 3 points lower than a timed run in a visible window (`ship-3b`: a mean
+of 10.8 % headless, 13.8 % in the five timed runs).
+
 ## Open
 
 - The 30-piece room tick with NumPy (15 ms, gate 11 ms): stopped, see "2." above.
