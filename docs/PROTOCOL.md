@@ -1264,7 +1264,7 @@ shows (rig y = 0), in the middle of the lane, at a rig x that the player picks.
 | `toy_move` | `id`, `x` | Only in `room`. Moves a placed toy when it fits there. |
 | `toy_take` | `id` | Only in `room`. The toy goes back to the box. |
 | `toy_pack` | `toy`, `on` (bool) | Only in `room`. Puts a body toy in the pack for the next runs, or takes it out. A body toy takes its spots of the build. Error `range` when the spots that are free are fewer. With the Range off: the toy goes on Boop at once, or comes off (§11.5). |
-| `toy_fire` | none | In `flight` (or with the Range off): starts the burn of a strapped rocket, once for each strap. `result` `{"fired": bool}`. |
+| `toy_fire` | none | In `flight` (or with the Range off): starts the burn of a strapped rocket to the end of its fuel. The page holds `range_burn` (§10.11) instead. `result` `{"fired": bool}`. |
 
 The build of each stage stays for `range_again` and for each return to the
 stage. The same build and the same pull give the same run.
@@ -1483,6 +1483,46 @@ between the challenges. `range_again` in a flight ends the launch: it is a try.
 
 `SCENE.range.last_run.runmode` is the judge of that launch. The pay of a run comes once, at its
 end, in `last_run.pay` with the line kind `run` (and `first` for a won run).
+### 10.12 The flight you steer (2026-12-10)
+
+The design is `docs/RANGE.md` section 14. The code is `server/range_pilot.py`.
+
+**The command `range_pitch`**, with `v` (number, -1 to 1): the tip keys.
++1 is nose up, -1 is nose down, 0 is no key. It acts while he is spread in
+flight. It does nothing for a player who does not own the Spread. The run's
+end lets go of it. `result` `{"pitch": number}`.
+
+**The command `range_burn`**, with `on` (bool): the burn key. The rocket on
+his back burns while it is on and fuel is left. It acts in `flight`, and with
+the Range off (the play room) it acts at once. The run's end lets go of it.
+`toy_fire` (§10.8) still burns all the fuel of a strapped rocket.
+
+**The kit row `booster`** (`kind` `flight`, boost `range_booster`, 0 to 3):
+the rocket of the Far Field. A run on the Far Field straps it at the launch
+when the tier is 1 or more. It stays on his back after its fuel ends. The
+tiers are in `HELLO.range.pilot.booster` (`tiers`: `[fuel s, push m/s²]`,
+`names`, `low`: the fuel share that blinks).
+
+**The glide rows** (`HELLO.range.glide_tiers`) have two fields more:
+`control` (the authority of the tip keys) and `stall` (the stall angle in
+degrees).
+
+**The extension `0x0105`** (§1.5) is in each `SNAPSHOT` in flight on the
+Range, and while a rocket is on his back (also in the play room). Its body
+has 8 bytes:
+
+| Offset | Type | Field | Meaning |
+|---|---|---|---|
+| 0 | `i8` | `pitch` | The tip of now: -127 to 127 is -1 to 1. |
+| 1 | `u8` | `stall` | The stall that shows on his body: 0 to 255 is 0 to 1. |
+| 2 | `u8` | `fuel` | The fuel share of the rocket: 0 to 255 is 0 to 1. |
+| 3 | `u8` | `flags` | 1 the rocket burns, 2 a rocket is on his back, 4 a tip key is down, 8 he is spread. |
+| 4 | `u8` | `tier` | The booster tier (0 none). A toy rocket on a stage is 1. |
+| 5 | `u8` | `deploy` | How much of the wing is open: 0 to 255 is 0 to 1. |
+| 6 | 2 bytes | | Zero. |
+
+The page shows the fuel on the rocket (its lamp rings) and on the Boost chip
+of the top band. A replay frame has no pilot.
 
 ## 11. Additions for the room builder (additive, version 1)
 
@@ -1614,4 +1654,5 @@ room (`params.side`: 1 to +x, -1 to -x).
   as `SCENE.range.toybox.body`). It is empty while the Range is on.
 - The spring is a flat room `pad` with `params.kick` (m/s).
 - The balloons and the rocket: `toy_pack` and `toy_fire` (§10.8) with the
-  Range off. The balloons lift him at once. The rocket waits for `toy_fire`.
+  Range off. The balloons lift him at once. The rocket burns while the page
+  holds `range_burn` on (§10.11). `toy_fire` still burns all of its fuel.

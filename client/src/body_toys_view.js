@@ -3,8 +3,10 @@
  *
  * - The balloons: five balloons in the blue of lift on strings from his right hand. The bundle
  *   trails behind the hand and sways. When the bundle pops, the balloons burst into shreds that fall.
- * - The rocket: a cream tube with oxide bands and steel fins on his back, along his body (pelvis to
- *   head). While it burns, a flame comes out of its tail. After the burn it falls off (it is spent).
+ * - The rocket: a cream tube with steel fins on his back, along his body (pelvis to head). Four lamp
+ *   rings on the tube are its fuel: they go dark from the top as the fuel burns, and the last one
+ *   blinks when the fuel is low. While it burns, a flame comes out of its tail (a bigger flame for a
+ *   bigger booster). A toy rocket falls off when its fuel ends. The booster of the kit stays on, dark.
  *
  * The same view serves the Range and the play room: the caller gives the world centre of each
  * surface part each frame. Nothing here is text, and nothing changes a contact.
@@ -45,7 +47,13 @@ export class BodyToysView {
       // Plain blending: an added flame goes white on the room's pale wall
       flame: new THREE.MeshBasicMaterial({ color: 0xf47a1c, transparent: true, opacity: 0.88, depthWrite: false }),
       core: new THREE.MeshBasicMaterial({ color: 0xffd25e, transparent: true, opacity: 0.95, depthWrite: false }),
+      lampOn: new THREE.MeshBasicMaterial({ color: 0xffc23a }),
+      lampLow: new THREE.MeshBasicMaterial({ color: 0xff5a32 }),
+      lampOff: std({ base: 0x3b3431, rough: 0.7 }), // a dark ring: no fuel there
     };
+    this.fuel = 1; // the rocket's fuel share (setFuel), 1 when nothing says
+    this.tier = 1; // the booster tier: the flame's size
+    this.drawn = 1; // his drawn size against his true size (the Far Field draws him bigger)
     this._buildBalloons();
     this._buildRocket();
     this._buildShreds();
@@ -94,10 +102,13 @@ export class BodyToysView {
     const nose = new THREE.ConeGeometry(0.075, 0.16, 18);
     nose.translate(0, 0.31, 0);
     g.add(mesh(nose, m.oxide));
-    for (const y of [0.12, -0.12]) {
-      const band = mesh(new THREE.CylinderGeometry(0.079, 0.079, 0.04, 18), m.oxide);
+    // The fuel lamps: four rings, the top one first to go dark
+    this.lamps = [];
+    for (const y of [0.165, 0.055, -0.055, -0.165]) {
+      const band = mesh(new THREE.CylinderGeometry(0.081, 0.081, 0.045, 18), m.lampOn, { cast: false });
       band.position.y = y;
       g.add(band);
+      this.lamps.push(band);
     }
     const nozzle = new THREE.CylinderGeometry(0.05, 0.075, 0.08, 14);
     nozzle.translate(0, -0.27, 0);
@@ -125,6 +136,18 @@ export class BodyToysView {
     g.add(flame);
     this.flame = flame;
     this.root.add(g);
+  }
+
+  /** His drawn size against his true size: the toys grow with him, or they hide inside his body. */
+  setDrawnSize(g) {
+    this.drawn = Number.isFinite(g) && g > 0 ? g : 1;
+  }
+
+  /** The fuel of the rocket on his back now (0..1) and the booster tier (1..3: the flame's size). */
+  setFuel(fuel, tier = 1) {
+    this.fuel = Math.max(0, Math.min(1, Number(fuel)));
+    if (!Number.isFinite(this.fuel)) this.fuel = 1;
+    this.tier = Math.max(1, Math.min(3, Number(tier) || 1));
   }
 
   _buildShreds() {
@@ -198,7 +221,7 @@ export class BodyToysView {
     const pelvis = centre?.(2);
     const arm = centre?.(4);
     const there = Boolean(head && torso && pelvis && arm);
-    const k = this.scale;
+    const k = this.scale * this.drawn;
     // The balloons: from the hand (beyond the arm's centre), the bundle trails and sways
     const lift = there && this.state.balloons === "lift";
     this.balloons.visible = lift;
@@ -255,21 +278,40 @@ export class BodyToysView {
         this.shredGroup.visible = false;
       }
     }
-    // The rocket: on his back (behind him from the camera), along pelvis -> head
+    // The rocket: on his back, along pelvis -> head. His back is away from his belly: from the arms
+    // (left) and the line pelvis -> head (up), the front is left x up. Belly down in a glide, the
+    // rocket sits on top of him and shows. With no arm to read, it sits behind him (from the camera).
     const r = this.state.rocket;
-    this.rocket.visible = there && (r === "ready" || r === "burn");
+    this.rocket.visible = there && (r === "ready" || r === "burn" || r === "empty");
     if (this.rocket.visible) {
-      const up = new THREE.Vector3(head[0] - pelvis[0], head[1] - pelvis[1], 0);
+      const up = new THREE.Vector3(head[0] - pelvis[0], head[1] - pelvis[1], head[2] - pelvis[2]);
       if (up.lengthSq() < 1e-8) up.set(0, 1, 0);
       up.normalize();
       this.rocket.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), up);
-      this.rocket.position.set(torso[0], torso[1], torso[2] - 0.17 * k);
+      const armL = centre?.(3);
+      const back = new THREE.Vector3(0, 0, -1);
+      if (armL) {
+        const left = new THREE.Vector3(armL[0] - arm[0], armL[1] - arm[1], armL[2] - arm[2]);
+        const front = left.cross(up);
+        if (front.lengthSq() > 1e-6) back.copy(front.normalize().negate());
+      }
+      this.rocket.position.set(torso[0] + 0.17 * k * back.x, torso[1] + 0.17 * k * back.y, torso[2] + 0.17 * k * back.z);
       this.rocket.scale.setScalar(k);
       const burn = r === "burn";
       this.flame.visible = burn;
       if (burn) {
         const f = 1 + 0.18 * Math.sin(53 * this._time) + 0.1 * Math.sin(31 * this._time + 1);
-        this.flame.scale.set(1, f, 1);
+        const big = 1 + 0.3 * (this.tier - 1);
+        this.flame.scale.set(big, f * big, big);
+      }
+      // The fuel lamps: lit from the bottom up to the fuel's level, the last one red and blinking when low
+      const fuel = r === "empty" ? 0 : this.fuel;
+      const lit = Math.ceil(fuel * 4 - 1e-6);
+      const low = fuel > 0 && fuel < 0.25;
+      const blink = low && Math.sin(this._time * 2 * Math.PI * 2.5) < 0;
+      for (let i = 0; i < 4; i++) {
+        const on = 3 - i < lit && !(low && blink);
+        this.lamps[i].material = on ? (low ? this._mats.lampLow : this._mats.lampOn) : this._mats.lampOff;
       }
     }
   }

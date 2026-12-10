@@ -195,16 +195,17 @@ def test_the_buys_in_price_order() -> None:
     assert [(k, lv) for _p, k, lv in sorted(buys)] == [
         ("pose_spread", 1),  # the first pose (2026-12-09: the poses are buys, the Spread is the first buy)
         ("helmet", 1), ("sling", 1), ("pose_ball", 1), ("kneepads", 1), ("cannon", 2), ("pose_brace", 1), ("chestpad", 1),
+        ("booster", 1),  # the Pocket Rocket (the flight you steer, 2026-12-10)
         ("sling", 2), ("pose_air", 1), ("rail", 1), ("helmet", 2), ("kneepads", 2), ("chestpad", 2), ("glide", 1),  # the Hop Rail
-        ("cannon", 3), ("rail", 2), ("sling", 3), ("glide", 2),  # the Zip Rail (the Far Field, 2026-12-09)
-        ("cannon", 4), ("glide", 3),  # the Comet Coil and the Comet Wing
+        ("cannon", 3), ("booster", 2), ("rail", 2), ("sling", 3), ("glide", 2),  # the Twin Rocket, the Zip Rail
+        ("cannon", 4), ("booster", 3), ("glide", 3),  # the Comet Coil, the Comet Rocket and the Comet Wing
         ("rail", 3),  # the Sky Rail
         ("helmet", 3), ("kneepads", 3), ("chestpad", 3),  # the dream items
     ]
     # Each class has at least 4 tiers where a tier is a real step (the wings have 3: GLIDE_TIERS)
     # (a pose has one buy: he owns it or not)
     assert {k: len(r["tiers"]) for k, r in rp.KIT.items()} == {
-        "sling": 4, "cannon": 5, "helmet": 4, "kneepads": 4, "chestpad": 4, "glide": 4, "rail": 4,
+        "sling": 4, "cannon": 5, "helmet": 4, "kneepads": 4, "chestpad": 4, "glide": 4, "rail": 4, "booster": 4,
         "pose_spread": 2, "pose_ball": 2, "pose_brace": 2, "pose_air": 2}
 
 
@@ -339,9 +340,9 @@ def test_the_kit_tells_the_page_each_tier() -> None:
     # each pose that its command does not name)
     no_pose = {"pose_spread": 0, "pose_ball": 0, "pose_brace": 0, "pose_air": 0}
     each_pose = {k: 1 for k in no_pose}
-    assert r.rw.kit_json()["tiers"] == {"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, "glide": 0, "rail": 0, **no_pose}
+    assert r.rw.kit_json()["tiers"] == {"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, "glide": 0, "rail": 0, "booster": 0, **no_pose}
     assert r.cmd("range_kit", {"sling": 2, "cannon": 3, "helmet": 1, "kneepads": 1, "chestpad": 2}).ok
-    assert r.rw.kit_json()["tiers"] == {"sling": 2, "cannon": 3, "helmet": 1, "kneepads": 1, "chestpad": 2, "glide": 0, "rail": 0, **each_pose}
+    assert r.rw.kit_json()["tiers"] == {"sling": 2, "cannon": 3, "helmet": 1, "kneepads": 1, "chestpad": 2, "glide": 0, "rail": 0, "booster": 0, **each_pose}
 
 
 # ---------------------------------------------------------------------------

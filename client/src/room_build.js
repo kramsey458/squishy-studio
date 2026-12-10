@@ -227,9 +227,12 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
     send({ cmd: "toy_pack", toy, on }).catch(() => {});
   }
 
-  /** The rocket on Boop burns (the F key in the room, out of the build). */
-  function fireToy() {
-    send({ cmd: "toy_fire" }).catch(() => {});
+  /** The rocket on Boop burns while the F key is down (in the room, out of the build; server/toybox.py hold). */
+  let burning = false;
+  function burnToy(on) {
+    if (on === burning) return;
+    burning = on;
+    send({ cmd: "range_burn", on }).catch(() => {});
   }
 
   /** The world centre of each surface part of Boop (body 0) from the drawn positions, or null. */
@@ -910,17 +913,17 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
       if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
       const k = ev.key;
-      if (scroll.active && (k === "ArrowLeft" || k === "ArrowRight" || k === "ArrowUp" || k === "ArrowDown")) {
+      if (!st.rangeOn && scroll.active && (k === "ArrowLeft" || k === "ArrowRight" || k === "ArrowUp" || k === "ArrowDown")) {
         const sx = k === "ArrowLeft" ? -1 : k === "ArrowRight" ? 1 : 0;
         const sy = k === "ArrowDown" ? -1 : k === "ArrowUp" ? 1 : 0;
         scroll.scrollBy(sx * st.viewW * 0.35, sy * st.viewH * 0.35);
         stop(ev);
         return;
       }
-      if ((k === "f" || k === "F") && !st.rangeOn && !ev.repeat) {
+      if ((k === "f" || k === "F") && !st.rangeOn) {
         const worn = st.room?.toys?.body;
-        if (worn?.rocket === "ready") {
-          fireToy();
+        if (worn?.rocket === "ready" || worn?.rocket === "burn" || burning) {
+          if (!ev.repeat) burnToy(true);
           stop(ev);
           return;
         }
@@ -951,6 +954,17 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
     },
     { capture: true }
   );
+  window.addEventListener(
+    "keyup",
+    (ev) => {
+      if ((ev.key === "f" || ev.key === "F") && burning) {
+        burnToy(false);
+        stop(ev);
+      }
+    },
+    { capture: true }
+  );
+  window.addEventListener("blur", () => burnToy(false));
 
   // "Find Boop" and the view reset: the view follows Boop again.
   if (scene.framing) {
@@ -1140,6 +1154,8 @@ export function mountRoomBuild({ connection, state, scene, hud, input, audio }) 
       bodyToys.hide();
       return;
     }
+    const pil = state.currSnap?.pilot || null; // the rocket's fuel (server/range_pilot.py)
+    bodyToys.setFuel(pil ? pil.fuel : 1, 1);
     bodyToys.update(dt, bodyCentres(), st.room ? Number(st.room.max[1]) : null);
   }
 

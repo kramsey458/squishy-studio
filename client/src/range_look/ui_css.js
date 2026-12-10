@@ -156,6 +156,15 @@ color:var(--rg-chalk);font-variant-numeric:tabular-nums;white-space:nowrap}
 .rg-move kbd{font:800 11px/1 var(--rg-font);color:var(--rg-chalk);background:rgba(255,244,220,0.12);border-radius:5px;padding:2px 5px;margin-right:2px}
 .rg-move.on{background:var(--rg-gold);color:var(--rg-ink);border-color:var(--rg-gold)}
 .rg-move.on kbd{color:var(--rg-ink);background:rgba(43,33,28,0.16)}
+.rg-move.stall{background:#e0704a;border-color:#e0704a;color:#2b211c}
+.rg-move.stall kbd{color:#2b211c;background:rgba(43,33,28,0.16)}
+/* The booster's chip: a tank that drains (the fuel), a red blink when it is low */
+.rg-fuel{display:inline-block;vertical-align:middle;width:34px;height:7px;margin-left:6px;border-radius:4px;background:rgba(255,244,220,0.14);overflow:hidden}
+.rg-fuel i{display:block;height:100%;width:100%;background:linear-gradient(90deg,#ff9b3d,#ffd36b);transform-origin:left center}
+.rg-move.on .rg-fuel{background:rgba(43,33,28,0.2)}
+.rg-move.low .rg-fuel i{background:#e0563a;animation:rg-blink 0.6s steps(2,end) infinite}
+.rg-move.empty{opacity:0.5}
+@keyframes rg-blink{50%{opacity:0.35}}
 
 /* The loadout panel: what he chooses before a launch and does not need in the bar */
 .rg-kit{position:fixed;z-index:21;width:min(452px,calc(100vw - 24px));box-sizing:border-box;padding:14px 14px 10px;border-radius:16px;background:var(--rg-paper);

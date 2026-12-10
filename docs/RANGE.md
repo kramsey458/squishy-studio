@@ -1402,3 +1402,90 @@ has a full lung and his own size.
 
 What a stage can build on with the air is in `docs/worklog/boop-acts.md`
 ("Air in flight"). The measures are in `docs/worklog/opus-body-2.md`.
+
+## 14. The flight you steer (2026-12-10)
+
+The owner's words: a glide and a booster are fun, a tight timing window is
+not. Input is a core part of the flight, and the skill is the choice. The
+code is `server/range_pilot.py`, `server/range_flight.py` (the wing) and
+`server/toybox.py` (the rocket). The wire is `docs/PROTOCOL.md` §10.11.
+
+### The keys
+
+- **Space**: spread (as before).
+- **Up and Down** (the arrow keys): tip his nose while he is spread. Each
+  arrow key also spreads him, so one key does both. Up trades speed for
+  height. Down trades height for speed. The key is held, and its effect
+  grows while it is down: there is no moment to hit.
+- **F or Right** (held): the rocket on his back burns. Release to stop. The
+  fuel does not come back in the flight.
+- **S stays the Brace.** The tip keys are the arrows, not W and S, so no key
+  changes its job.
+
+### The steered glide
+
+- The lift and the drag come from his real spread shape and his speed.
+  Up holds the angle of the most lift. Down lowers his nose to a dive.
+- **The stall is real.** Up at low speed passes the stall angle: the lift
+  falls, his nose drops and his arms flail. The Tip chip goes red. Let go
+  of Up, or push Down, and he flies again. With no key there is no stall:
+  the flight of before stays as it was.
+- **A floppy body glides worse** (on the long courses). A flail of his limbs
+  across the wing takes lift and adds drag. A lost limb takes its share of
+  the wing and adds drag. Balloon and Spread together give a bigger wing.
+  The short stages keep the wing of before: their hits are tuned to it.
+- **The swept wing.** On the Far Field the wind pins his arms over 46 m/s of
+  air speed. A tip key sweeps them half open at any speed, so Up can pull
+  him out of a fast dive. With no key the old rule holds.
+- The wing tiers of the shop now also differ in control (how hard a tip key
+  turns him) and in the stall angle.
+
+### The booster
+
+- A kit row `booster` on the Far Field: Pocket Rocket ($150, 2 s of fuel),
+  Twin Rocket ($400, 3.5 s), Comet Rocket ($600, 6 s), each with a harder
+  push. A run straps it at the launch. The push goes along his body, so the
+  tip keys aim it. It does not burn on the rail.
+- **The fuel shows on the rocket**: four lamp rings go dark from the top. The
+  last one blinks red when the fuel is low. The empty rocket stays on his
+  back, dark. The Boost chip in the top band has a small tank that drains
+  with it. Nothing is written over the play space.
+- The toy rocket of a stage burns the same way: hold F.
+
+### The first flight
+
+The first flight after the Spread shows keycaps beside Boop, with no words:
+[Space] over him, then [Up] over him and [Down] under him, and [F] behind
+him when a rocket is on his back. Each cap goes when its key works, and it
+does not come back (`client/src/flight_hints.js`).
+
+### The ramp (measured on the compiled core, 2026-12-10)
+
+No key against a fair player (burn nose up, sail in the wind, pull out of a
+dive, flare at the ground). One to three flights for each kit:
+
+| Kit | No key | Fair player |
+|---|---|---|
+| Cannon 1, no wings | 46 m | 163 m |
+| + Pocket Rocket | 46 m | 515 m |
+| + Hop Rail | 253 m (knock-out) | 3.2 km |
+| + Paper Wings | 253 m (knock-out) | 4.5 km |
+| + Twin Rocket | 253 m (knock-out) | 5.7 to 5.9 km |
+| + Zip Rail, Stunt Glider | 1.2 km (knock-out) | 8.1 to 11 km |
+| + Comet Rocket | 1.2 km (knock-out) | 8.2 km (one burn), 13.6 to 13.7 km (fuel saved) |
+| Cannon 4, Comet Wing, Sky Rail, Comet Rocket | 2.6 km | 11.4 to 11.7 km (one burn), 14.1 to 14.4 km (fuel saved) |
+
+**The fuel is a choice.** One long burn at the start climbs to 450 m. A
+player who burns to about 300 m and keeps the rest for a climb low down
+later goes much farther. Such flights reach the run's limit of 300 s. A
+flight with one burn takes 1 to 2.5 minutes. The Far Field's pay is almost
+flat past 700 m (§11), so a longer flight gives a best and medals, not much
+more money.
+
+### A new way on a stage
+
+The Brick Viaduct asks him to dive under the cap. Before, the dive was the
+release of Space at one place. Now Down steers the dive at the gap. With the
+stage's kit (cannon, angle 24°): the release cleared 7 of 12 launches (pulls
+0.75, 0.82 and 0.90, dives from 76, 84, 92 and 100 m). The steered dive
+cleared 10 of 12, from each dive point up to 92 m.

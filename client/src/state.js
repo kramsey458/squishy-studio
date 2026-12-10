@@ -690,6 +690,7 @@ export class ClientState {
       detachedLimbs: this.interpDetachedLimbs,
       slabs: this.interpSlabs,
       acts: curr.acts || null, // Boop's acts in the drawn snapshot (act_fx.js)
+      pilot: curr.pilot || null, // the steered flight in the drawn snapshot (server/range_pilot.py)
       far: curr.far || null, // the Far Field's state and origin of the drawn snapshot (never mixed: a move of the origin is a discontinuity)
       gravity: curr.gravity,
       frameMs: curr.frame_ms,

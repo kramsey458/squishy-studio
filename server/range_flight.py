@@ -23,17 +23,21 @@ from typing import Any
 import numpy as np
 
 from .range_pieces import seg
+from .range_pilot import PITCH_DOWN_MIN_DEG, PITCH_UP_MAX_DEG, STALL_NOSE_DROP
 
 # ---------------------------------------------------------------------------
 # Glide Suit tiers & aerodynamic constants
 # ---------------------------------------------------------------------------
 
-# Glide Suit tiers: (S_wing m^2, aspect ratio AR, parasitic C_D0, fairing drag cut, label)
+# Glide Suit tiers: (S_wing m^2, aspect ratio AR, parasitic C_D0, fairing drag cut, label). The
+# steered glide (2026-12-10, server/range_pilot.py) adds two things to each tier: "control", the
+# couple that his reflex may use to tip him (a share of the bare body's), and "stall", the stall
+# angle of the wing (deg). A better suit is more wing, less drag and more control.
 GLIDE_TIERS: tuple[dict[str, Any], ...] = (
-    {"tier": 0, "name": "Bare", "S": 0.14, "AR": 3.2, "cd0": 0.055, "fairing": 0.38},
-    {"tier": 1, "name": "Paper Wings", "S": 0.28, "AR": 5.0, "cd0": 0.042, "fairing": 0.62},
-    {"tier": 2, "name": "Stunt Glider", "S": 0.42, "AR": 6.5, "cd0": 0.035, "fairing": 0.76},
-    {"tier": 3, "name": "Comet Wing", "S": 0.50, "AR": 8.5, "cd0": 0.028, "fairing": 0.86},
+    {"tier": 0, "name": "Bare", "S": 0.14, "AR": 3.2, "cd0": 0.055, "fairing": 0.38, "control": 1.0, "stall": 18.0},
+    {"tier": 1, "name": "Paper Wings", "S": 0.28, "AR": 5.0, "cd0": 0.042, "fairing": 0.62, "control": 1.3, "stall": 19.0},
+    {"tier": 2, "name": "Stunt Glider", "S": 0.42, "AR": 6.5, "cd0": 0.035, "fairing": 0.76, "control": 1.6, "stall": 20.5},
+    {"tier": 3, "name": "Comet Wing", "S": 0.50, "AR": 8.5, "cd0": 0.028, "fairing": 0.86, "control": 2.0, "stall": 22.0},
 )
 
 ALPHA_TRIM_DEG = 8.5  # cruise angle of attack above flight path (near peak L/D)
@@ -46,6 +50,29 @@ WING_G_MAX = 1.9
 WING_G_MIN = -0.4
 GLIDE_STEER_OMEGA = 11.0  # rad/s, critically damped pitch/roll righting reflex
 GLIDE_STEER_COEFF = 0.26 * 0.45 * 0.35  # torque authority q * coeff
+# His wing is his real body (2026-12-10). The membrane is the skin between his arms and his legs:
+# - A lost or torn arm takes LIMB_ARM_SHARE of the wing, a leg LIMB_LEG_SHARE. A lost limb also
+#   leaves a ragged edge: the wing's drag is LIMB_DRAG times as much.
+# - A puffed Boop (Body 2's air, server/body2_air.py) has a bigger skin: the wing grows with his
+#   air to the power PUFF_AREA_POW. With the balloon's lift he floats on a big, light wing.
+# - A floppy wing flutters. The flutter is the speed of his limbs across the wing, relative to his
+#   centre (from the solver's own clusters). The wing gives 1 / (1 + (flutter / FLUTTER_REF)^2) of
+#   its lift, and the lost lift is drag. A soft material or a limp body rings more and glides worse.
+LIMB_ARM_SHARE = 0.32
+LIMB_LEG_SHARE = 0.18
+LIMB_DRAG = 1.8
+PUFF_AREA_POW = 0.67
+FLUTTER_REF_MPS = 1.2
+# A flutter under this costs nothing: a taut wing, and the wobble of his body after the launch (up to
+# about 1 m/s; at 0.25 m/s that wobble took 60 % of the lift and changed the stages' hits)
+FLUTTER_FREE_MPS = 1.5
+FLUTTER_LP_K = 0.25  # the share of each air tick that the slow part of the limbs' motion follows
+DEEP_STALL_DEG = 10.0
+RISING_AIR_MPS = 4.0  # in air that rises faster than this the stall of a held nose-up does not count
+DEEP_STALL_CL = 0.4
+FLUTTER_LIMBS = (4, 5, 6, 7, 8, 9)
+_ARM_PARTS = (3, 4)  # range_levels.PARTS: arm_l, arm_r
+_LEG_PARTS = (5, 6)
 
 # Long-range Sling tier (free-loadout long courses only; keeps paid 3-tier Sling untouched on S1-S6)
 SLING_LONG_MPS = 32.6
@@ -103,6 +130,24 @@ def glide_spec(tier: int) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def wing_body(rw: Any, body: Any) -> tuple[float, float]:
+    """The share of his wing that his body has now (lost limbs, puff) and the drag factor of a
+    ragged edge."""
+    share = 1.0
+    drag = 1.0
+    hurt = getattr(body, "hurt", None)
+    if hurt is not None:
+        gone = set(hurt.detached_parts)  # (a limb that tears is still there: only a lost one costs wing)
+        lost = sum(LIMB_ARM_SHARE for p in _ARM_PARTS if p in gone) + sum(LIMB_LEG_SHARE for p in _LEG_PARTS if p in gone)
+        if lost > 0.0:
+            share -= lost
+            drag = LIMB_DRAG
+    b2 = getattr(body, "b2", None)
+    if b2 is not None and float(b2.air) > 1.0:
+        share *= float(b2.air) ** PUFF_AREA_POW
+    return max(0.0, share), drag
+
+
 def compute_wing_polar(
     rw: Any,
     body: Any,
@@ -111,7 +156,15 @@ def compute_wing_polar(
     g_mps2: float,
     wing_w: np.ndarray,
 ) -> None:
-    """Pose-Coupled Circulation Wing Polar: scales outline bluff drag and adds lift + wing drag."""
+    """Pose-Coupled Circulation Wing Polar: scales outline bluff drag and adds lift + wing drag.
+
+    The wing is his real body now: the span of his hands, the limbs that he has, his puff and the
+    flutter of his limbs (wing_body, FLUTTER_REF_MPS). The stall of the wing goes to the pilot
+    (server/range_pilot.py): the page shows it on his body."""
+    pilot = getattr(rw, "pilot", None)
+    if pilot is not None:
+        pilot.stall_wing = 0.0
+        pilot.deploy = 0.0
     wind = rw.wind_at(rw._com[None, :])
     va = rw._vcom - (wind[0] if wind is not None else 0.0)
     sp = float(np.linalg.norm(va))
@@ -120,7 +173,9 @@ def compute_wing_polar(
     u = va / sp
     # Live wing deployment read from REAL deformed hand-cluster span (clusters 5 & 7) + pose blend
     c = body.cluster_centers
-    if len(c) >= 8:
+    hurt = getattr(body, "hurt", None)
+    arms_whole = hurt is None or not ((set(hurt.detached_parts) | set(hurt.tearing)) & set(_ARM_PARTS))
+    if len(c) >= 8 and arms_whole:
         span_now = float(np.linalg.norm(c[5] - c[7]))
         span_deploy = max(0.0, min(1.0, (span_now - 0.22) / 0.14))
     else:
@@ -138,20 +193,59 @@ def compute_wing_polar(
     sin_a = max(-1.0, min(1.0, -float(u @ e_up_wing)))
     cos_a = float(u @ e_head)
     alpha = math.atan2(sin_a, max(0.15, abs(cos_a)))
-    a_stall = math.radians(STALL_DEG)
+    if pilot is not None:
+        alpha = pilot.wing_alpha(alpha)  # a pitch key trims the membrane (server/range_pilot.py)
+    a_stall = math.radians(float(spec.get("stall", STALL_DEG)))
     x_st = max(-40.0, min(40.0, -14.0 * (abs(alpha) - a_stall)))
     w_stall = 1.0 / (1.0 + math.exp(x_st))
     a_eff = alpha + math.radians(CAMBER_DEG)
     cl_lin = max(-0.8, min(1.45, 2.0 * math.pi * 0.78 * a_eff))
-    cl_post = 1.05 * math.sin(2.0 * alpha)
+    # A deep stall (past the stall angle, with the nose held up) loses more of its lift: the flow
+    # has left his back. With no pitch key the reflex of before flies the bare wing past its stall
+    # angle at times, and that glide is measured (the stages): it keeps its lift.
+    up_key = min(1.0, max(0.0, float(pilot.pitch) / 0.3)) if pilot is not None else 0.0
+    if wind is not None and float(wind[0][1]) > RISING_AIR_MPS:
+        up_key = 0.0  # rising air (a fan, a chimney) carries him: no stall of his own there
+    deep = max(0.0, min(1.0, (abs(alpha) - a_stall) / math.radians(DEEP_STALL_DEG))) * up_key
+    cl_post = (1.05 - DEEP_STALL_CL * deep) * math.sin(2.0 * alpha)
     belly_down = max(0.0, min(1.0, (float(e_up_wing[1]) + 0.15) / 0.65))
     cl = ((1.0 - w_stall) * cl_lin + w_stall * cl_post) * belly_down
-    cd = float(spec["cd0"]) + (cl * cl) / (math.pi * 0.85 * float(spec["AR"])) + 1.20 * (math.sin(alpha) ** 2) * w_stall
+    # The flutter of his limbs across the wing: the fast part of their motion relative to his centre
+    # (a pose change is slow and is no flutter). A floppy wing lifts less and drags more.
+    cv = rw.cluster_vel(body.vel).astype(np.float64)
+    limbs = [k for k in FLUTTER_LIMBS if k < len(cv)]
+    flutter = 0.0
+    if limbs:
+        rel = (cv[limbs] - rw._vcom[None, :]) @ e_up_wing
+        lp = getattr(rw, "_flutter_lp", None)
+        if lp is None or len(lp) != len(rel):
+            lp = rel.copy()
+        lp += (rel - lp) * FLUTTER_LP_K
+        rw._flutter_lp = lp
+        hi = rel - lp
+        flutter = float(np.sqrt(np.mean(hi * hi)))
+    taut = 1.0 / (1.0 + (max(0.0, flutter - FLUTTER_FREE_MPS) / FLUTTER_REF_MPS) ** 2)
+    share, ragged = wing_body(rw, body)
+    if not getattr(rw, "course", ""):
+        # The short stages keep the wing of before: their hits are tuned to the flight, and the flail
+        # of a hit on a wall is a flutter of 13 m/s (the hurt tests). The long courses have the real body.
+        taut, share, ragged = 1.0, 1.0, 1.0
+    cd = float(spec["cd0"]) * ragged + (cl * cl) / (math.pi * 0.85 * float(spec["AR"])) + 1.20 * (math.sin(alpha) ** 2) * w_stall
+    cd += abs(cl) * (1.0 - taut) * 0.5
+    cl *= taut
     q = 0.5 * rho_air * sp * sp
-    s_eff = float(spec["S"]) * deploy
+    s_eff = float(spec["S"]) * deploy * share
     up = np.array([0.0, 1.0, 0.0])
     ldir = up - float(up @ u) * u
     ln = float(np.linalg.norm(ldir))
+    if pilot is not None:
+        pilot.alpha_now = math.degrees(alpha)
+        # The stall that shows (and drops his nose): past the stall angle of his wing, while the
+        # player holds the nose up. With no pitch key the reflex keeps the wing at its best angle,
+        # and the glide is the glide of before.
+        over = max(0.0, min(1.0, (abs(alpha) - a_stall + math.radians(1.0)) / math.radians(5.0)))
+        pilot.stall_wing = over * min(1.0, deploy / 0.5) * up_key
+        pilot.deploy = deploy
     if ln < 0.15:
         return
     ldir /= ln
@@ -165,6 +259,7 @@ def compute_wing_polar(
     rw._acc_air += rw._G @ f_k
     rw.air.glide_n = lift
     rw.air.glide_force = f
+    rw.air.flutter_mps = flutter
 
 
 def compute_glide_steer(
@@ -209,8 +304,40 @@ def compute_glide_steer(
             hn = 1.0
     h = h / hn
     gamma = math.atan2(float(va[1]), hn)
-    pitch_tgt = max(gamma + math.radians(ALPHA_TRIM_DEG), math.radians(FLARE_FLOOR_DEG))
-    pitch_tgt = max(math.radians(PITCH_MIN_DEG), min(math.radians(PITCH_MAX_DEG), pitch_tgt))
+    spec = glide_spec(rw.glide_tier)
+    # The pitch keys (server/range_pilot.py): the angle of his wing to the air that the reflex holds.
+    # With no key it is the best angle (ALPHA_TRIM_DEG) and the dive flare and the caps of before
+    # hold. A key tips him: the caps open to its side, and nose down needs no flare.
+    pilot = getattr(rw, "pilot", None)
+    p = float(pilot.pitch) if pilot is not None else 0.0
+    alpha_cmd = pilot.alpha_deg(ALPHA_TRIM_DEG, float(spec.get("stall", STALL_DEG))) if pilot is not None else ALPHA_TRIM_DEG
+    up_k = max(0.0, p)
+    down_k = max(0.0, -p)
+    base = max(gamma + math.radians(ALPHA_TRIM_DEG), math.radians(FLARE_FLOOR_DEG))  # the reflex of before
+    if up_k > 0.0 and pilot is not None:
+        # Nose up: never lower than with no key (in a fan the air comes from below), and held high
+        pitch_tgt = pilot.hold_nose(max(base, gamma + math.radians(alpha_cmd)), dt_tick)
+    elif down_k > 0.0:
+        floor = math.radians(FLARE_FLOOR_DEG) * (1.0 - down_k) + math.radians(PITCH_DOWN_MIN_DEG) * down_k
+        pitch_tgt = max(gamma + math.radians(alpha_cmd), floor)
+    else:
+        pitch_tgt = base
+        if pilot is not None:
+            pilot.nose_mem = None
+    p_min = math.radians(PITCH_MIN_DEG + (PITCH_DOWN_MIN_DEG - PITCH_MIN_DEG) * down_k)
+    p_max = math.radians(PITCH_MAX_DEG + (PITCH_UP_MAX_DEG - PITCH_MAX_DEG) * up_k)
+    pitch_tgt = max(p_min, min(p_max, pitch_tgt))
+    if pilot is not None and pilot.stall > 0.05:
+        # The stall: the flow breaks over his back and his nose drops toward the flight path
+        drop = STALL_NOSE_DROP * min(1.0, pilot.stall)
+        pitch_tgt += (min(pitch_tgt, gamma - 0.15) - pitch_tgt) * drop
+        pitch_tgt = max(p_min, pitch_tgt)
+        pilot.nose_dropped(pitch_tgt)
+    if pilot is not None:
+        pilot.intent_deg = math.degrees(pitch_tgt - gamma)
+        pilot.gamma_deg = math.degrees(gamma)
+        pilot.nose_tgt = math.degrees(pitch_tgt)
+        pilot.nose_now = math.degrees(math.asin(max(-1.0, min(1.0, float(R[1, 1])))))
     e_head = math.cos(pitch_tgt) * h + math.sin(pitch_tgt) * up
     e_front = math.sin(pitch_tgt) * h - math.cos(pitch_tgt) * up
     e_left = np.array(
@@ -226,7 +353,7 @@ def compute_glide_steer(
     w_nat = GLIDE_STEER_OMEGA
     tau = inertia * (w_nat * w_nat * theta - 2.0 * w_nat * omega)
     q = 0.5 * rho_air * sp * sp
-    auth = min(1.0, float(rw.spread) / 0.45)
+    auth = min(1.0, float(rw.spread) / 0.45) * float(spec.get("control", 1.0))
     tau_max = q * GLIDE_STEER_COEFF * auth
     tn = float(np.linalg.norm(tau))
     if tn > tau_max:

@@ -97,6 +97,7 @@ from . import range_hit as rhit
 from . import range_hurt as rh
 from . import range_launch as rlaunch
 from . import range_levels as rl
+from . import range_pilot as rpil
 from . import range_progress as rp
 from . import range_meters as rmet
 from . import range_readout as rro
@@ -304,6 +305,8 @@ RANGE_COMMANDS = frozenset({
     "range_aim",
     "range_hold",
     "range_tense",
+    "range_pitch",
+    "range_burn",
     "range_act",
     "range_again",
     "range_end",
@@ -425,6 +428,7 @@ class AirReport:
     area_m2: float = 0.0  # windward area projected on the plane square to the flow
     steer_nm: float = 0.0
     glide_n: float = 0.0  # lift of the glide membrane
+    flutter_mps: float = 0.0  # the speed of his limbs across the wing (server/range_flight.py)
     glide_force: np.ndarray = field(default_factory=lambda: np.zeros(3))  # N, the membrane's lift and drag (not in `force`)
     u: np.ndarray = field(default_factory=lambda: np.array([1.0, 0.0, 0.0]))  # flow direction (body vs air)
 
@@ -481,6 +485,8 @@ class RangeWorld:
         self.field_best_m = 0.0
         self._field_sec = -999
         self.far = rfar.FarField()  # the Far Field (server/range_far.py): on while the course is the Field
+        self.pilot = rpil.Pilot()  # the pitch keys and the burn key (server/range_pilot.py)
+        self._flutter_lp = None  # the low-pass of his limbs' motion across the wing (range_flight.compute_wing_polar)
         self._rho_now = RHO_AIR  # the air's density at his height (the Far Field's thin air)
         self._wing_w: np.ndarray | None = None
         self._bouncer_kick = np.zeros(3)
@@ -982,6 +988,8 @@ class RangeWorld:
                     self.kit[k] = float(max(0, min(len(rfar.RAIL_GAIN) - 1, round(float(v)))))
                 elif k == "range_glide":
                     self.kit[k] = float(max(0, min(len(rf.GLIDE_TIERS) - 1, round(float(v)))))
+                elif k == "range_booster":
+                    self.kit[k] = float(max(0, min(len(rpil.BOOSTER_TIERS) - 1, round(float(v)))))
                 elif k == "range_open":
                     self.kit[k] = max(1.0, min(float(rl.level_count()), float(v)))
                 elif k.startswith("range_pose_"):
@@ -1697,7 +1705,11 @@ class RangeWorld:
                 live = mr.act is not None or bool(mr.carry) or mr.time_s - mr.hit_t < 0.3
                 self.hurt_log.machine_key = mr.hit_piece if live else ""
             if spread_tgt > 0.0:
-                spread_tgt *= self.far.spread_share(self._vcom)  # the wind pins his arms at speed
+                share = self.far.spread_share(self._vcom)  # the wind pins his arms at speed
+                if self.pilot.pitch_in != 0.0 and self.far.rail_left <= 0.0:
+                    # A tip key sweeps his arms half open at any speed: he can pull out of a fast dive
+                    share = max(share, rpil.SWEPT_SHARE)
+                spread_tgt *= share
         else:
             self._rho_now = RHO_AIR
         k = 1.0 - math.exp(-dt_tick / POSE_TAU_S)
@@ -1707,6 +1719,15 @@ class RangeWorld:
             self.spread = 0.0
         if self.tuck < 1e-3:
             self.tuck = 0.0
+        # The pilot (server/range_pilot.py): the pitch level follows the keys while he is spread, and
+        # the booster burns while its key is down (not on the rail, not while the launcher pushes)
+        flying = self.phase == "flight" and self._piston is None and not self.limp
+        self.pilot.tick(dt_tick, self.spread if flying else 0.0)
+        was = self.body_toys.rocket
+        self.body_toys.hold(self.pilot.burn_on and flying and not (self.far.on and self.far.rail_left > 0.0))
+        if self.body_toys.rocket != was:
+            self.scene_dirty = True
+            tb._scene_dirty = True
 
         # Endless Open Field: slide the active repeating-section physics window as Boop advances
         # (after the run too: a body that still moves in the tally never leaves the window)
@@ -2083,6 +2104,16 @@ class RangeWorld:
             sp32 = np.float32(self.spread)
             tgt = c1[None, :] + self._spread_off @ R1.T
             dc[self._spread_idx] += (tgt - c_goal[self._spread_idx]) * (self._spread_gain * sp32)
+            flail = self.pilot.flail() if self.on else 0.0
+            if flail != 0.0 and n_p >= 10:
+                # A stall shows on his body: his arms flap and his legs kick across the wing
+                fr = R1[:, 2] * np.float32(flail * min(1.0, self.spread))
+                dc[5] += fr
+                dc[7] += fr
+                dc[4] += fr * np.float32(0.5)
+                dc[6] += fr * np.float32(0.5)
+                dc[8] -= fr * np.float32(0.6)
+                dc[9] -= fr * np.float32(0.6)
         if self.tuck > 1e-3 and R is not None and params is not None:
             s = np.float32(self.tuck)
             bp = asset.bone_p
@@ -2140,6 +2171,16 @@ class RangeWorld:
             if p > 0.0:
                 self.muscle_work_j += p * dt
         return c_goal + dc
+
+    def pilot_payload(self) -> bytes | None:
+        """The pilot's SNAPSHOT extension (server/range_pilot.py) while it has something to show, or None."""
+        bt = self.body_toys
+        p = self.pilot
+        shows = self.on and self.phase == "flight" and (self.spread > 0.05 or p.pitch_in != 0.0 or p.stall > 0.01)
+        if not (shows or bt.rocket):
+            return None  # (a rocket on his back shows in the play room too: its fuel)
+        tier = int(self.kit.get("range_booster", 0.0)) if self.far.on else (1 if bt.rocket else 0)
+        return self.pilot.pack(bt.fuel_share, bt.rocket == "burn", bt.rocket != "", tier, self.spread)
 
     def act_body(self, body: Any) -> tuple[float, float] | None:
         """Hook of the solver: the stiffness and the ring damping of the whole body with a held act
@@ -2779,6 +2820,13 @@ class RangeWorld:
         self._touch_prev = False
         self.body_toys.start(self.toybox.pack(self.stage_key()))  # the strapped toys go on this run
         self.machine_run.start(self.wallet.progress.machine, self.far.on)  # his machine on his track
+        self.pilot.reset()
+        self._flutter_lp = None  # (the wing's flutter filter starts again: the same pull gives the same run)
+        bt = int(self.kit.get("range_booster", 0.0))
+        if self.far.on and bt > 0 and self.body_toys.rocket == "":
+            # The booster of the kit: on his back on each flight of the Far Field (server/range_pilot.py)
+            fuel_s, accel = rpil.booster_spec(bt)
+            self.body_toys.strap_booster(fuel_s, accel, keep=True)
         self.hurt_log.start(launcher, float(np.linalg.norm(vcom)), self.rig_origin(), self._far_band())
         self.hit_meter.start()
         self._run_marks = self.meter_marks()
@@ -2903,6 +2951,7 @@ class RangeWorld:
             return
         self.body_toys.clear()
         self.machine_run.stop()
+        self.pilot.release()
         run.end = why
         meas = run.measures()
         if meas["distance_m"] < VOID_RUN_M and not run.gave and not run.goal_met and why != "tap":
@@ -3157,6 +3206,7 @@ class RangeWorld:
             "levels": levels,
             "courses": courses,
             "glide_tiers": [dict(g) for g in rf.GLIDE_TIERS],
+            "pilot": rpil.hello_json(),
             "sling_long": {"mps": rf.SLING_LONG_MPS, "stroke_m": rf.SLING_LONG_STROKE_M},
             "launchers": list(LAUNCHERS),
             "cannon": {"stroke_m": CANNON_STROKE_M},
@@ -3964,7 +4014,7 @@ class RangeWorld:
             if self.is_seated_idle() and tb._bodies and tb._asset is not None:
                 self.step_seat(tb, tb._bodies[0], tb._asset)
             return True, None, res, False
-        if not self.on and cmd not in ("range_restore", "range_place", "range_remove", "range_clear", "range_level", "toy_pack", "toy_fire", "range_act", "range_run"):
+        if not self.on and cmd not in ("range_restore", "range_place", "range_remove", "range_clear", "range_level", "toy_pack", "toy_fire", "range_act", "range_run", "range_burn"):
             return False, "range", {}, False
         if cmd == "range_aim":
             if self.phase != "room" or not tb._bodies:
@@ -4018,6 +4068,22 @@ class RangeWorld:
         if cmd == "range_hold":
             self.hold = bool(args.get("on", False)) and self.phase == "flight" and not self.limp and self.pose_ok("spread")
             return True, None, {"hold": self.hold}, False
+        if cmd == "range_pitch":
+            # The pitch keys (server/range_pilot.py): -1 nose down, 0 none, +1 nose up. They tip a spread Boop
+            v = args.get("v", 0.0)
+            if not isinstance(v, (int, float)) or isinstance(v, bool):
+                return False, "range", {}, False
+            self.pilot.set_pitch(float(v) if self.pose_ok("spread") else 0.0)
+            return True, None, {"pitch": self.pilot.pitch_in}, False
+        if cmd == "range_burn":
+            # The burn key: the rocket on his back burns while it is down (server/range_pilot.py)
+            on = bool(args.get("on", False))
+            self.pilot.burn_on = on
+            if not self.on:
+                self.body_toys.hold(on)  # the play room: the rocket on his back burns at once
+                self.scene_dirty = True
+                tb._scene_dirty = True
+            return True, None, {"burn": on, "fuel_s": round(self.body_toys.burn, 3)}, False
         if cmd == "range_act":
             # An act of the body (server/range_acts.py): curl or brace while its key is down. A key
             # that is down through the launch holds: the pose comes when he leaves the launcher.

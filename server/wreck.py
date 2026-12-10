@@ -24,7 +24,7 @@ from . import wreck_core
 from . import wreck_pieces as wp
 from .protocol import ExtensionSection
 
-EXT_WRECK = 0x0110  # Protocol v1 additive SNAPSHOT extension (docs/PROTOCOL.md section 10)
+EXT_WRECK = 0x0111  # Protocol v1 additive SNAPSHOT extension (docs/PROTOCOL.md section 10)
 
 # The block state (wreckcore/src/lib.rs): 16 floats a block.
 BS = 16

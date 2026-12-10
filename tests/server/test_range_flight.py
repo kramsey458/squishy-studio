@@ -81,7 +81,7 @@ def test_a_course_is_locked_until_its_stages_are_cleared_and_uses_the_players_ki
     r = _Rig(full_kit=False)
     # (a new player has no gear and no pose: the poses are rows of the kit, 2026-12-09)
     bare = {"sling": 0, "cannon": 0, "helmet": 0, "kneepads": 0, "chestpad": 0, "glide": 0, "rail": 0,
-            "pose_spread": 0, "pose_ball": 0, "pose_brace": 0, "pose_air": 0}
+            "booster": 0, "pose_spread": 0, "pose_ball": 0, "pose_brace": 0, "pose_air": 0}
     assert r.rw.kit_json()["tiers"] == bare
     out = r.cmd("range_level", {"course": "field"})
     assert not out.ok and r.rw.course == ""  # locked: stage 2 is not cleared

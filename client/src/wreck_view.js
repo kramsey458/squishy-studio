@@ -17,7 +17,7 @@
 
 import * as THREE from "../vendor/three/three.module.min.js";
 
-export const EXT_WRECK = 0x0110;
+export const EXT_WRECK = 0x0111;
 const MATS = ["glass", "brick", "wood", "crate", "barrel", "stone", "steel"];
 const DEPTH = 0.7;
 const CAP = 900;

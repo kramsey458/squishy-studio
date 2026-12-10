@@ -68,6 +68,7 @@ from . import soft_core
 from .range_acts import pack_acts_ext
 from .range_far import pack_far_ext
 from .machine import pack_machine_ext
+from .range_pilot import pack_pilot_ext
 from .range_hit import pack_range_slabs_ext
 from .range_hurt import pack_detached_limbs_ext
 from .range_world import (
@@ -4520,6 +4521,9 @@ class ToyBackend(PhysicsBackend):
                 snap_exts.append(pack_machine_ext(self._range.machine_run))  # his machine's act (server/machine.py)
         if self._range.acts.echo_t > 0.0:
             snap_exts.append(pack_acts_ext(self._range.acts))  # Boop's acts (server/range_acts.py)
+        pilot = self._range.pilot_payload()
+        if pilot is not None:
+            snap_exts.append(pack_pilot_ext(pilot))  # the pitch, the stall and the fuel (server/range_pilot.py)
 
         return TickOutput(
             topo_epoch=self._topo_epoch,
