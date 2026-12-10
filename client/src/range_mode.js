@@ -37,7 +37,7 @@ import { EVENT_TYPE, FAR_FLAG, SNAP_FLAG } from "./protocol.js";
 import { createWreckCard, wreckLine, wreckPlaces } from "./wreck_card.js";
 import { wreckRecord } from "./wreck_view.js";
 import { FarCam, HERO, PuffSpring, StretchSpring, fmtDistance, heroLift, heroSize, makeFarLayout } from "./range_far.js";
-import { zoneNews } from "./range_zones.js";
+import { smashNews, zoneNews } from "./range_zones.js";
 import { mountMoneyPill, mountSideLog, usualPay } from "./range_money.js";
 import { mountPayout, payoutPlan, payoutPoints } from "./range_payout.js";
 import { RangeView } from "./range_view.js";
@@ -1633,7 +1633,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       s.lastRun?.level === "field" && !runUi.active()
         ? zoneNews(s.far?.zones, s.lastRun?.zones_new, s.zonesSeen, Number(s.lastRun?.measures?.distance_m) || 0, (k) => machine.hello?.pieces?.[k]?.name || "")
         : "";
-    cardLine.textContent = (courseLine ?? m.line) + news + poseNews + placeNews;
+    // A set piece of a place that came down (range_zones.js smashNews)
+    const downNews = s.lastRun?.level === "field" && !runUi.active() ? smashNews(s.lastRun?.smash_down) : "";
+    cardLine.textContent = (courseLine ?? m.line) + news + poseNews + placeNews + downNews;
     payAmt.textContent = `+${dollars(m.payCents)}`;
     payWallet.textContent = `wallet ${dollars(s.money)}`;
     renderCardGoals();

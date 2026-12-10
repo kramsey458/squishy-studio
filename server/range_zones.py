@@ -185,8 +185,16 @@ def zone_of(d: float) -> dict[str, Any] | None:
     return None
 
 
+# The spans of water that a downed set piece left (server/range_smash.py): the flooded street of
+# Rooftown, the river past the dam. Set from the save at each launch and when one comes down.
+FLOOD: list[tuple[float, float]] = []
+
+
 def ground_at(d: float) -> str | None:
     """The ground's kind at a distance inside a place (server/range_far.py band_at), or None."""
+    for a, b in FLOOD:
+        if a <= d < b:
+            return "pond"
     z = zone_of(d)
     return None if z is None or not z["ground"] else str(z["ground"])
 
@@ -405,7 +413,10 @@ def blocks(x0: float, x1: float, h: float) -> bool:
 
 def hello_json() -> dict[str, Any]:
     """HELLO.range.far.zones: the places and all that stands in them, for the page."""
+    from . import range_smash  # (it reads this module's layout)
+
     return {
+        "smash": range_smash.hello_json(),  # the houses and the set pieces that break
         "zones": [{k: (dict(v) if isinstance(v, dict) else v) for k, v in z.items()} for z in ZONES],
         **{k: [dict(f) for f in v] for k, v in LAYOUT.items()},
         "surf": {k: {"e": v[0], "one_way": v[4]} for k, v in SURF.items()},
@@ -470,6 +481,7 @@ class ZoneRun:
         self.hit_t = -9.0
         self._groups: dict[str, np.ndarray] | None = None
         self._vpart_id = 0
+        self.smash: Any = None  # the world that breaks (server/range_smash.py WorldSmash), set by range_world
 
     # -- the run ---------------------------------------------------------
 
@@ -520,6 +532,8 @@ class ZoneRun:
         boxes.sort(key=lambda f: f["x0"])
         columns.sort(key=lambda f: f["x0"])
         self.boxes, self.columns, self.lines, self.magnets, self.rods, self.clouds = boxes, columns, lines, magnets, rods, clouds
+        if self.smash is not None:
+            self.smash.extend(self)  # the set pieces that came down change their places
 
     def stop(self) -> None:
         self.acts = []
@@ -528,7 +542,8 @@ class ZoneRun:
 
     def scene(self) -> dict[str, Any]:
         """SCENE.range.machine.world: the places that he has, those of this run, what acted."""
-        return {"seen": list(self.seen), "fresh": list(self.fresh), "spent": sorted(self.spent), "event": self.event, "n": self.n_event}
+        return {"seen": list(self.seen), "fresh": list(self.fresh), "spent": sorted(self.spent), "event": self.event, "n": self.n_event,
+                "smash": self.smash.scene() if self.smash is not None else None}
 
     def _went(self, fid: int) -> None:
         """A thing acted on him: when it is a piece of his own, its sparks go down its wires."""
@@ -559,6 +574,8 @@ class ZoneRun:
         self.d, self.h = d, h
         self.vcom = (vx, vy)
         self.near_boxes = [b for b in self.boxes if b["x0"] - 6.0 < d < b["x1"] + 6.0]
+        if self.smash is not None and self.smash.on:
+            self.near_boxes = self.smash.boxes(self.near_boxes)  # a house in the block world keeps only its roof
         z = zone_of(d)
         if z is not None and z["id"] not in self.seen and flying:
             self.seen.append(z["id"])

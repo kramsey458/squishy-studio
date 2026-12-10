@@ -36,6 +36,7 @@ from typing import Any
 import numpy as np
 
 from . import wreck as rwk
+from . import range_smash as rsm
 from . import range_zones as rz
 from . import wreck_pieces as wp
 
@@ -747,6 +748,8 @@ class Machine:
     pieces: list[Placed] = field(default_factory=list)
     next_id: int = 1
     zones: list[str] = field(default_factory=list)  # the places that he has reached (server/range_zones.py)
+    # The set pieces of the places: their supports that are gone, and "down" (server/range_smash.py)
+    smash: dict[str, Any] = field(default_factory=dict)
 
     # -- what he owns --------------------------------------------------
 
@@ -991,11 +994,12 @@ class Machine:
             "pieces": [p.to_json() for p in sorted(self.pieces, key=lambda q: q.pid)],
             "next_id": int(self.next_id),
             **({"zones": list(self.zones)} if self.zones else {}),
+            **({"smash": rsm.merge_saves(self.smash, None)} if self.smash else {}),
         }
 
     @property
     def empty(self) -> bool:
-        return not self.steps and self.track == 0 and not self.pieces and not self.zones
+        return not self.steps and self.track == 0 and not self.pieces and not self.zones and not self.smash
 
     @staticmethod
     def from_json(obj: Any) -> Machine:
@@ -1023,6 +1027,8 @@ class Machine:
         m.next_id = max(nid, int(obj["next_id"]) if _whole(obj.get("next_id")) else 1)
         zs = obj.get("zones")
         m.zones = [z for z in rz.ZONE_IDS if isinstance(zs, list) and z in zs]
+        sm = obj.get("smash")
+        m.smash = rsm.merge_saves(sm if isinstance(sm, dict) else None, None)
         m.trim()
         return m
 
@@ -1038,6 +1044,7 @@ class Machine:
         out.pieces = [Placed(p.pid, p.key, p.x, p.h, p.a, p.to) for p in src.pieces]
         out.next_id = max(a.next_id, b.next_id)
         out.zones = [z for z in rz.ZONE_IDS if z in a.zones or z in b.zones]
+        out.smash = rsm.merge_saves(a.smash, b.smash)
         out.trim()
         return out
 

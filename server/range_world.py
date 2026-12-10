@@ -103,6 +103,7 @@ from . import range_meters as rmet
 from . import range_readout as rro
 from . import range_powers as rpw
 from . import range_run as rrun
+from . import range_smash as rsm
 from . import wreck as rwk
 from . import toybox as tbx
 from . import machine as mc
@@ -503,6 +504,9 @@ class RangeWorld:
         # The wrecking courses' blocks (server/wreck.py): empty on every other stage
         self.wreck = rwk.WreckWorld()
         self.machine_run.wreck = self.wreck  # his contraption's weights and seesaws live in it (server/machine.py)
+        # The world along his track breaks: its houses and set pieces in the same block world (server/range_smash.py)
+        self.smash = rsm.WorldSmash()
+        self.zones.smash = self.smash
         rro.WRECK_DESCRIBE = self.wreck.describe
         self._built_level_key: tuple[Any, ...] | None = None
         self._spread_pre: list[tuple[int, np.ndarray, np.float32]] = []
@@ -860,14 +864,20 @@ class RangeWorld:
         """The breakables on his track (server/machine.py wreck_build), whole, in the solver's frame
         of now (the moving origin of server/range_far.py). A run's bare field has none."""
         spec = None
-        if self.on and self.level_row().get("endless") and not self.runmode.active:
+        track = bool(self.on and self.level_row().get("endless") and not self.runmode.active)
+        if track:
             spec = mc.wreck_build(self.wallet.progress.machine)
-        if spec is None:
+            self.smash.load(self.wallet.progress.machine)  # the set pieces as the save has them (the page draws them)
+        if spec is None and not track:
             self.wreck.pieces = []
+            self.wreck.keep_on = False
             self.wreck.clear()
             return
+        if spec is None:
+            spec = {"pieces": [], "floor": (-1.0, 1.0), "slabs": []}  # no breakable of his own: the world's houses come in
         ox, oy = self.rig_origin()
         fx, fy = (self.far.x0, self.far.y0) if self.far.on else (0.0, 0.0)
+        self.wreck.keep_on = True
         self.wreck.build(spec["pieces"], ox - fx, oy - fy, floor=spec["floor"], slabs=spec["slabs"], frame=(fx, fy))
 
     def track_wreck_on(self) -> bool:
@@ -2721,6 +2731,8 @@ class RangeWorld:
                     body.vel[:, 1] += np.float32(f * (uy + 0.3))
         if self.pieces.take_damaged():
             self.scene_dirty = True
+        if self.smash.on and self.far.on and self.smash.tick(self.wreck, self.far.dist(float(com[0])), self.far.height(float(com[1]))):
+            self.scene_dirty = True  # a house or a set piece came in, went, or came down (server/range_smash.py)
         if self.phase != "flight" or run is None:
             self._touch_prev = touching
             return
@@ -2981,6 +2993,8 @@ class RangeWorld:
         # His machine on his track. A run lends a bare field: his own machine stays out of it
         self.machine_run.start(self.wallet.progress.machine, self.far.on and not self.runmode.active)
         tpk.start_flight(self)  # his track's powers on his pieces (server/track_picks.py)
+        # The world's houses and set pieces (server/range_smash.py): before the places, whose things they change
+        self.smash.start(self.wallet.progress.machine, self.far.on and not self.runmode.active and self.track_wreck_on(), self.wreck)
         self.zones.start(self.wallet.progress.machine, self.far.on and not self.runmode.active)
         self.pilot.reset()
         self._flutter_lp = None  # (the wing's flutter filter starts again: the same pull gives the same run)
@@ -3114,6 +3128,7 @@ class RangeWorld:
         self.body_toys.clear()
         self.machine_run.stop()
         self.zones.stop()
+        self.smash.stop(self.wreck)  # (what he wrecked stays for the card; nothing more comes in)
         self.pilot.release()
         run.end = why
         meas = run.measures()
@@ -3210,12 +3225,18 @@ class RangeWorld:
             wrep["clear_share"] = float(row["wreck"].get("clear", 0.5))
             self.last_run["wreck"] = wrep
             self._record["wreck"] = wrep
-        elif self.track_wreck_on() and self.wreck.pieces:
-            # What he smashed on his track (a machine with only the contraption's parts smashes nothing): the same rows, and its pay beside the distance's
+        elif self.track_wreck_on() and (self.wreck.pieces or self.smash.spawned):
+            # What he smashed on his track and in the world along it (a machine with only the contraption's parts smashes
+            # nothing): the same rows, and its pay beside the distance's
             wrep = self.wreck.report(k_dollars=mc.WRECK_K)
             wrep["track"] = True
             self.last_run["wreck"] = wrep
             self._record["wreck"] = wrep
+        if self.smash.spawned and not self.runmode.active:
+            # The set pieces' lost supports and the ones that came down go into the save (server/range_smash.py)
+            downs = self.smash.end(self.wallet.progress.machine, self.wreck)
+            if downs:
+                self.last_run["smash_down"] = downs
         if self.carry_on and not row.get("endless"):
             # The barriers keep the cracks of a failed run. A clear makes the stage whole again
             prog = self.runmode.dmg if self.runmode.active else self.wallet.progress

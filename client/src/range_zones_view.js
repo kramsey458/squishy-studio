@@ -15,6 +15,7 @@
  */
 
 import * as THREE from "../vendor/three/three.module.min.js";
+import { SmashView } from "./smash_view.js";
 
 const ZR = 2300; // the depth behind the lane where the far silhouettes are drawn (the far plane is 2,600 m)
 const GROUND_EDGE = 2550; // the depth where the drawn ground ends (m)
@@ -378,6 +379,8 @@ export class RangeZonesView {
         this.group.remove(o.back);
       }
       this.zoneObj.clear();
+      if (this.smash) this.group.remove(this.smash.group);
+      this.smash = null;
       this.lay = lay;
       if (lay) this._build();
     }
@@ -389,6 +392,7 @@ export class RangeZonesView {
     this._known = true;
     this.seen = new Set(Array.isArray(w.seen) ? w.seen : []);
     this.spent = new Set(Array.isArray(w.spent) ? w.spent : []);
+    if (this.smash && w.smash) this.smash.setScene(w.smash); // the houses and set pieces that break (smash_view.js)
     const ev = w.event;
     const n = Number(w.n) || 0;
     if (ev && n > this._eventN) {
@@ -401,6 +405,8 @@ export class RangeZonesView {
 
   _build() {
     const lay = this.lay;
+    // The houses and set pieces that break (server/range_smash.py): drawn whole until he comes near
+    this.smash = lay.smash ? new SmashView(this.group, lay.smash, lay.boxes, this._soft) : null;
     const haze = this.view.look?.look?.haze?.color ?? this.view.look?.look?.sky?.horizon ?? HAZE;
     for (const z of lay.zones) {
       const g = new THREE.Group();
@@ -472,7 +478,7 @@ export class RangeZonesView {
     const texes = tints.map((c) => windowTex(c));
     const D = 7;
     const houses = lay.boxes.filter((b) => b.zone === z.id && b.look === "house");
-    for (const b of houses) {
+    for (const b of lay.smash ? [] : houses) {
       const w = b.x1 - b.x0;
       const H = b.top;
       const ti = (b.tint ?? 0) % tints.length;
@@ -489,7 +495,7 @@ export class RangeZonesView {
       gable.position.set(body.position.x, H, -D + 2.2);
       g.add(body, roof, gable);
     }
-    for (const c of lay.columns.filter((q) => q.zone === z.id && q.look === "smoke")) {
+    for (const c of lay.smash ? [] : lay.columns.filter((q) => q.zone === z.id && q.look === "smoke")) {
       const cx = 0.5 * (c.x0 + c.x1);
       const h = c.top - 34;
       const ch = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.6, 1.1), std(0xa0523a, 0.9));
@@ -1034,6 +1040,10 @@ export class RangeZonesView {
     const lay = this.lay;
     if (!lay) return;
     this.t += dt;
+    if (this.smash) {
+      this.smash.sound = this.view.wreck?.sound || null;
+      this.smash.update(dt);
+    }
     const f = st.frame;
     const cx = f.cx - this.rigX;
     const cy = f.cy - this.rigY;

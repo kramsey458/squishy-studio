@@ -146,7 +146,8 @@ def test_his_track_builds_his_breakables_and_a_run_lends_a_bare_track() -> None:
     rw = rig.rw
     rig.p.command({"cmd": "range_level", "course": "field"})
     rig.p.wait(0.1)
-    assert not rw.wreck.on
+    # The block world is on with no piece: the world's houses come into it (server/range_smash.py)
+    assert rw.wreck.on and not rw.wreck.structs
     ok, *_ = rw._machine_command("machine_place", {"key": "w_glass", "x": 12.0, "h": 0.0})
     assert ok and rw.wreck.on and rw.track_wreck_on() and rw.wreck.structs[0]["name"] == "Glass wall"
     hello = mc.hello_json()
