@@ -37,6 +37,7 @@ import { EVENT_TYPE, FAR_FLAG, SNAP_FLAG } from "./protocol.js";
 import { createWreckCard, wreckLine, wreckPlaces } from "./wreck_card.js";
 import { wreckRecord } from "./wreck_view.js";
 import { FarCam, HERO, PuffSpring, StretchSpring, fmtDistance, heroLift, heroSize, makeFarLayout } from "./range_far.js";
+import { zoneNews } from "./range_zones.js";
 import { mountMoneyPill, mountSideLog, usualPay } from "./range_money.js";
 import { mountPayout, payoutPlan, payoutPoints } from "./range_payout.js";
 import { RangeView } from "./range_view.js";
@@ -1207,6 +1208,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     }
     toys.sync(s.on ? r.toybox : null, s.on ? s.phase : "off");
     machine.sync(s.on && s.course === "field" ? r.machine || null : null, s.on ? s.phase : "off");
+    if (r.machine?.world) {
+      s.zonesSeen = r.machine.world.seen || [];
+      view.farField.zones.setWorld(r.machine.world); // the places along his track (range_zones_view.js)
+    }
     // Before the pull, the toys in the pack already show on him (the run straps them at the launch)
     const worn = s.on ? { ...(r.toybox?.body || {}) } : null;
     if (worn && s.phase === "room") {
@@ -1623,7 +1628,12 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const firstClear = m.tone === "clear" && s.course && Number((s.wallet?.courses || []).find((x) => x.key === s.course)?.cleared) === 1;
     const pose = firstClear ? (s.wallet?.kit || []).find((k) => k.kind === "pose" && k.after === s.course && Number(k.level) < 1) : null;
     const poseNews = pose ? ` New in the Shop: the ${pose.name}.` : "";
-    cardLine.textContent = (courseLine ?? m.line) + news + poseNews;
+    // A new place along his track, and what it opened; else the next place out there (range_zones.js)
+    const placeNews =
+      s.lastRun?.level === "field" && !runUi.active()
+        ? zoneNews(s.far?.zones, s.lastRun?.zones_new, s.zonesSeen, Number(s.lastRun?.measures?.distance_m) || 0, (k) => machine.hello?.pieces?.[k]?.name || "")
+        : "";
+    cardLine.textContent = (courseLine ?? m.line) + news + poseNews + placeNews;
     payAmt.textContent = `+${dollars(m.payCents)}`;
     payWallet.textContent = `wallet ${dollars(s.money)}`;
     renderCardGoals();

@@ -258,8 +258,9 @@ export const SHOP_TILES = 2;
  * shop (he owns none: its tile opens the Shop), mk, strange, where}.
  */
 export function trayModel(hello, scene) {
-  const order = Array.isArray(hello?.order) ? hello.order : MACHINE_FALLBACK.order;
   const own = scene?.own || {};
+  // (a place's own piece is not in "own" until he reaches the place: server/range_zones.py)
+  const order = (Array.isArray(hello?.order) ? hello.order : MACHINE_FALLBACK.order).filter((k) => !scene?.own || k in own);
   const pieces = Array.isArray(scene?.pieces) ? scene.pieces : [];
   const tiles = order.map((key) => {
     const spec = specOf(hello, key) || {};

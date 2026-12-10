@@ -40,6 +40,7 @@
 
 import * as THREE from "../vendor/three/three.module.min.js";
 import { HANDLE_R, canSend, canTake, clampTurn, hasArrow, isAir, pieceCentre, pushArrow, turnOf, wireAt, wirePoint, wreckOf } from "./machine_logic.js";
+import { ZONE_BUILD } from "./zone_pieces.js";
 
 const COL = Object.freeze({
   orange: 0xf47a1c,
@@ -569,7 +570,7 @@ function buildWreck(shape) {
   return g;
 }
 
-const BUILD = { deck: buildDeck, pump: buildPump, press: buildPress, wobbler: buildWobbler, tube: buildTube, kicker: buildKicker, spring: buildSpring, ramp: buildRamp, fan: buildFan, tramp: buildTramp, balloons: buildBalloons, rocket: buildRocket, cannon: buildCannon, rollers: buildRollers, stretcher: buildStretcher, whirler: buildWhirler, button: buildButton, weight: buildWeight, seesaw: buildSeesaw, conveyor: buildConveyor, zipline: buildZipline };
+const BUILD = { ...ZONE_BUILD, deck: buildDeck, pump: buildPump, press: buildPress, wobbler: buildWobbler, tube: buildTube, kicker: buildKicker, spring: buildSpring, ramp: buildRamp, fan: buildFan, tramp: buildTramp, balloons: buildBalloons, rocket: buildRocket, cannon: buildCannon, rollers: buildRollers, stretcher: buildStretcher, whirler: buildWhirler, button: buildButton, weight: buildWeight, seesaw: buildSeesaw, conveyor: buildConveyor, zipline: buildZipline };
 // The contraption pieces keep their physics' size at each strength (a Big seesaw is not longer)
 const NO_SCALE = new Set(["fan", "ramp", "tramp", "button", "weight", "seesaw", "conveyor", "zipline"]);
 

@@ -3,6 +3,8 @@
  * The same shapes and colours as the 3D pieces (client/src/machine_view.js).
  */
 
+import { ZONE_ICONS } from "./zone_icons.js";
+
 const INK = "#2b211c";
 const OR = "#f47a1c";
 const ST = "#5f6b7a";
@@ -66,6 +68,7 @@ export const MACHINE_ICONS = Object.freeze({
   seesaw: svg(sh("M28 44l4-12 4 12z", IR) + sh("M4 22l56 12-1 4L3 26z", WD) + `<path d="M48 30q5 6 12 2" fill="none" stroke="${OR}" stroke-width="3.5"/>` + sh("M6 8h12v12H6z", IR) + ln("M12 20v1", INK, 2) + ln("M50 22l8-14M58 8l-1 6M58 8l-5 3", INK, 2.5)),
   conveyor: svg(`<rect x="4" y="26" width="56" height="10" rx="5" fill="#23272e" stroke="${INK}" stroke-width="2"/>` + ci(10, 31, 3, ST) + ci(54, 31, 3, ST) + ln("M18 31h6M30 31h6M42 31h6", GD, 2.5) + ln("M14 36v8M50 36v8", IR, 3) + ln("M24 18h18M42 18l-4-3M42 18l-4 3")),
   zipline: svg(ln("M8 43V8M56 43V28", IR, 3) + ln("M8 8L56 28", INK, 2) + sh("M26 13h8v5h-8z", OR) + ln("M30 18v8", INK, 2) + ci(30, 30, 4, PK) + ln("M44 32l12 4M56 36l-6 1M56 36l-3-5", INK, 2.2)),
+  ...ZONE_ICONS, // the places' own pieces (client/src/zone_pieces.js)
   track: svg(sh("M2 34h60v6H2z", "#19b8a6") + ln("M8 34v-6M20 34v-6M32 34v-6M44 34v-6M56 34v-6", INK, 2) + ln("M40 18h18M58 18l-4-4M58 18l-4 4")),
 });
 
