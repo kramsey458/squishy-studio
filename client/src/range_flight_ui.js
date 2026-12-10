@@ -455,7 +455,7 @@ export class FlightTopBar {
     const secLen = Number(row.field_section_m || 120);
     const tpls = row.field_templates || [];
     const marks = [];
-    const secMax = far && Number(row.field_sections) > 0 ? Number(row.field_sections) - 1 : Infinity; // the yard
+    const secMax = far && row.field_sections != null && Number(row.field_sections) >= 0 ? Number(row.field_sections) - 1 : Infinity; // the yard (none on his track)
     if (far) {
       // The ground's bands, the chimneys and the catchers that come
       for (const bd of far.bandsBetween(xLeft, xLeft + spanX)) {

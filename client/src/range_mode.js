@@ -2261,6 +2261,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       // The stage intro: a press skips it. On Boop or the launcher it aims at once (the drag is
       // relative: the cut to the launcher view under the pointer does not move the aim), and the
       // view comes back to him; in open space it pans
+      // A piece of his machine in the hand and a press on Boop: the piece goes back, and the press aims
+      if (s.phase === "room" && machine.active && machine.held && machine.held.id == null && machine.held.turn == null && pressOnLauncher(ev)) machine.cancel();
       const aims = s.phase === "room" && !builder().held && pressOnLauncher(ev);
       if (s.intro) skipIntro();
       if (s.phase === "room" && !s.aim && !s.pan && aims) {

@@ -626,7 +626,8 @@ export class RangeFlightView {
       const relX = camX - this.rigX;
       const secC = Math.max(0, Math.floor((relX - startX) / secLen));
       // The Far Field: the launch yard has ``field_sections`` sections, then its own ground comes
-      const yard = Number(lv.field_sections) > 0 ? Number(lv.field_sections) : Infinity;
+      // (his track, 2026-12-10: a yard of 0 sections has no course pieces: his machine stands there)
+      const yard = lv.field_sections != null && Number(lv.field_sections) >= 0 ? Number(lv.field_sections) : Infinity;
       for (let i = 0; i < FIELD_POOL; i++) {
         const sec = secC + (i - 2);
         const want = sec < yard ? sec : -1;
