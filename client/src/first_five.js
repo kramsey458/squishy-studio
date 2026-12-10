@@ -12,7 +12,13 @@
  * 4. A smash. The Glass wall comes, with its ghost in his way down. A smash pays: the money pill and
  *    the Shop come with it.
  * 5. Rooftown. The bar names the town and how far it is. When he gets there, or after many
- *    launches, the whole game opens: the room, the stages, the runs, the yards, the goals, the meters.
+ *    launches (or a few in a row with no new best), the game opens in three steps (step()): first
+ *    the sling is free and the bar names the town's water tower; two launches on, the room and the
+ *    goals; two more, the runs, the stages, the meters and the full card.
+ *
+ * His first launches are safe (soft()): in the first five and for a few launches after it, a hard
+ * landing does not knock him out. The pull cap grows over the first launches after the opening, so
+ * each one flies farther: the free sling is a reward and not a shock.
  *
  * A save from before this file has no first five: everything stays open for it. The state is one
  * small blob in the browser (KEY). No text or number goes over the play space.
@@ -25,6 +31,12 @@ export const FIRST = Object.freeze({
   capShare: 0.95, // with a zone: this share of the pull where the launch starts to hurt him
   shopRuns: 5, // the Shop comes after this many launches when he has smashed nothing
   openRuns: 16, // the whole game opens after this many launches when he has not reached the town
+  stuckRuns: 3, // or after this many launches in a row on the way to the town with no new best
+  stuckGainM: 2, // (a new best by less than this is no new best)
+  stepRuns: 2, // after the opening, each next step of the game comes after this many launches
+  rampRuns: 3, // the pull cap grows to none over this many launches after the opening
+  soft: 2.0, // his hurt limits are this many times higher in the first five (server range_launch "soft")
+  softRuns: 5, // and then this factor goes down to 1 over this many launches
   townM: 190, // the first place when the layout gives none
   pad: "kicker", // the Bounce pad: his first piece
   glass: "w_glass", // the Glass wall: his first smash
@@ -64,7 +76,7 @@ export class FirstFive {
   constructor(hasSave) {
     let v = readState();
     if (!v) v = hasSave ? { done: true, old: true } : { done: false, runs: 0, pieceRuns: 0, smashed: false };
-    this.v = { runs: 0, pieceRuns: 0, smashed: false, ...v };
+    this.v = { runs: 0, pieceRuns: 0, smashed: false, after: 0, ...v };
     this.powers = 0;
     this.pieces = [];
     this.best = 0;
@@ -99,12 +111,32 @@ export class FirstFive {
 
   /** A launch on his track came to its end: {pieces: [keys], smashed: bool, reached: bool}. */
   runEnd(f) {
-    if (!this.active) return;
+    if (!this.active) {
+      // After the opening: the launches that bring the next steps of the game and end the safe launches
+      if (this.v.old || (this.step() >= 3 && this.v.after >= FIRST.softRuns)) return;
+      const was = this.step();
+      this.v.after += 1;
+      this._save();
+      const now = this.step();
+      if (now !== was) {
+        if (now === 2) for (const k of ["room", "goals"]) this.fresh.add(k);
+        if (now === 3) {
+          for (const k of ["run", "stages"]) this.fresh.add(k);
+          this.openRun = true; // this run keeps the short card: the full card comes with the next launch
+        }
+      }
+      return;
+    }
     const before = this.stage();
     this.v.runs += 1;
     if ((f.pieces || []).length) this.v.pieceRuns += 1;
     if (f.smashed) this.v.smashed = true;
-    if (f.reached || this.v.runs >= FIRST.openRuns) this._finish();
+    // On the way to the town: launches with no new best (he lands in the same place again). After
+    // a few, the game opens early, and the pull cap that grows carries him on
+    const gain = this.best - (Number(this.v.lastBest) || 0);
+    this.v.stuck = before === "town" && gain < FIRST.stuckGainM ? (Number(this.v.stuck) || 0) + 1 : 0;
+    this.v.lastBest = this.best;
+    if (f.reached || this.v.runs >= FIRST.openRuns || this.v.stuck >= FIRST.stuckRuns) this._finish();
     this._save();
     const after = this.stage();
     if (after !== before) this._news(before, after);
@@ -120,11 +152,30 @@ export class FirstFive {
 
   _finish() {
     if (this.v.done) return;
-    const before = this.stage();
-    this.openRun = true;
     this.v.done = true;
+    this.v.after = 0;
+    this.fresh.add("shop"); // the place's new piece is in the Shop
     this._save();
-    this._news(before, "open");
+  }
+
+  /**
+   * How much of the game is open: 0 in the first five; 1 after it (the sling is free, the bar names
+   * the next thing to bring down); 2 (the room and the goals); 3 (everything). An old save is at 3.
+   */
+  step() {
+    if (!this.v.done) return 0;
+    if (this.v.old) return 3;
+    const n = Number(this.v.after) || 0;
+    return n < FIRST.stepRuns ? 1 : n < 2 * FIRST.stepRuns ? 2 : 3;
+  }
+
+  /** The factor on his hurt limits for the next launch (1: none). */
+  soft() {
+    if (this.active) return FIRST.soft;
+    if (this.v.old) return 1;
+    const n = Number(this.v.after) || 0;
+    if (n >= FIRST.softRuns) return 1;
+    return 1 + ((FIRST.soft - 1) * (FIRST.softRuns - n)) / (FIRST.softRuns + 1);
   }
 
   /** The step now: "pull", "pad", "glass", "town", "open". */
@@ -142,7 +193,7 @@ export class FirstFive {
     const b = order.indexOf(after);
     for (let i = a + 1; i <= b; i++) {
       if (order[i] === "town") this.fresh.add("shop");
-      if (order[i] === "open") for (const k of ["room", "run", "stages", "goals"]) this.fresh.add(k);
+      // (the opening adds nothing now: the room, the goals, the runs and the stages come in steps, runEnd)
     }
   }
 
@@ -157,7 +208,14 @@ export class FirstFive {
    * the runs, the goals, the meters, the map, the log and the card's rows).
    */
   shows(k) {
-    if (this.v.done) return k !== "town";
+    if (this.v.done) {
+      const n = this.step();
+      if (k === "town") return false;
+      if (k === "next") return n < 3; // the bar's line for the next thing to bring down
+      if (k === "room") return n >= 2; // the room and the goals
+      if (k === "all") return n >= 3;
+      return true;
+    }
     const st = this.stage();
     switch (k) {
       case "tray":
@@ -175,10 +233,13 @@ export class FirstFive {
 
   /** The launch's pull cap now (1: none). ``zone``: SCENE.range.kit.launch_zone[launcher] or null. */
   cap(zone) {
-    if (!this.active) return 1;
+    if (this.v.done && (this.v.old || this.v.after >= FIRST.rampRuns)) return 1;
     const hurt = Number(zone?.hurt);
     if (zone && zone.whole) return 1;
-    return Number.isFinite(hurt) && hurt > 0 ? Math.min(1, hurt * FIRST.capShare) : FIRST.capPull;
+    const c0 = Number.isFinite(hurt) && hurt > 0 ? Math.min(1, hurt * FIRST.capShare) : FIRST.capPull;
+    if (this.active) return c0;
+    // After the opening the cap grows with each launch: each one flies a bit farther
+    return c0 + ((1 - c0) * ((Number(this.v.after) || 0) + 1)) / FIRST.rampRuns;
   }
 
   /**
@@ -196,7 +257,7 @@ export class FirstFive {
 
   /** For the checks and the pictures. */
   state() {
-    return { ...this.v, stage: this.stage(), powers: this.powers, fresh: [...this.fresh] };
+    return { ...this.v, stage: this.stage(), step: this.step(), soft: this.soft(), powers: this.powers, fresh: [...this.fresh] };
   }
 }
 
@@ -353,14 +414,33 @@ export function createTownChip(doc = document) {
   e.hidden = true;
   e.title = "The first place along your track";
   const txt = doc.createElement("span");
-  e.innerHTML =
+  const HOUSE =
     '<svg viewBox="0 0 18 16"><path d="M1,15 L1,7 L5,3 L9,7 L9,15 Z M9,15 L9,5 L13,1 L17,5 L17,15 Z" fill="#e8705a" stroke="#ffe3a3" stroke-width="1.2" stroke-linejoin="round"/></svg>';
+  // The water tower: a tank on legs (the town's set piece, the next thing to bring down)
+  const TOWER =
+    '<svg viewBox="0 0 18 16"><path d="M4,1 L14,1 L15,7 L3,7 Z" fill="#5a9be8" stroke="#ffe3a3" stroke-width="1.2" stroke-linejoin="round"/>' +
+    '<path d="M5,7 L3,15 M13,7 L15,15 M9,7 L9,15" stroke="#ffe3a3" stroke-width="1.6" stroke-linecap="round"/></svg>';
+  e.innerHTML = HOUSE;
   e.append(txt);
+  let icon = "house";
+  const setIcon = (k) => {
+    if (k === icon) return;
+    icon = k;
+    e.querySelector("svg").outerHTML = k === "tower" ? TOWER : HOUSE;
+  };
   return {
     el: e,
     set(name, m, bestM) {
+      setIcon("house");
+      e.title = "The first place along your track";
       const left = Math.max(0, Math.round(m - bestM));
       txt.textContent = `${name || "A town"} ${Math.round(m)} m${bestM > 0 && left > 0 ? ` · ${left} m to go` : ""}`;
+    },
+    /** After the town: its set piece. ``legs``: the legs still to break. */
+    next(name, m, legs) {
+      setIcon("tower");
+      e.title = "Break its legs to bring it down";
+      txt.textContent = `${name} ${Math.round(m)} m · break ${legs} ${legs === 1 ? "leg" : "legs"}`;
     },
   };
 }
