@@ -5038,7 +5038,8 @@ class ToyBackend(PhysicsBackend):
         this call (None: ``dt``; 0: not in this call; the split of a fast substep runs them once, at
         its end, over the whole substep). ``b2_free``: this call's contacts set Body 2's hold mask
         (False: a split whose mask no pass reads; its contacts only look for a wave)."""
-        params = _PRESET_PARAMS[body.preset]
+        # The material's numbers; a run's powers may change them (server/range_powers.py)
+        params = self._range.params_for(body, _PRESET_PARAMS[body.preset])
         pos = body.pos
         vel = body.vel
         hurt = body.hurt
