@@ -627,6 +627,8 @@ export class MachineView {
     this.placed = new Map(); // id -> {key, x, h, a, mk, obj, arrow, handle, spent}
     this.ghost = null; // {key, mk, obj, arrow}
     this.ghostKey = "";
+    this.hint = null; // {key, obj}: the gold ghost of the first five (first_five.js): where a piece goes
+    this.hintKey = "";
     this.t = 0;
     this.act = null; // the act of the snapshot now (EXT 0x0110)
     this.showArrows = false;
@@ -1102,6 +1104,30 @@ export class MachineView {
     this._arrowFor(e, g.ok);
   }
 
+  /**
+   * The gold ghost of the first five (client/src/first_five.js): where his next piece goes. It
+   * pulses and takes no pointer. ``g``: {key, x, h, a, mk} or null.
+   */
+  setHint(g) {
+    if (!g) {
+      if (this.hint) this.hint.obj.visible = false;
+      return;
+    }
+    const key = `${g.key}|${g.mk || 0}`;
+    if (!this.hint || this.hintKey !== key) {
+      if (this.hint) this.group.remove(this.hint.obj);
+      const obj = this._make(g.key, g.a, g.mk || 0, true);
+      obj.traverse((o) => {
+        if (o.isMesh && o.material.color && !o.userData.ownMat) o.material.color.setHex(COL.gold);
+      });
+      this.hint = { key: g.key, obj };
+      this.hintKey = key;
+      this.group.add(obj);
+    }
+    this._pose(this.hint.obj, g.key, g.x, g.h || 0, g.a, g.mk || 0);
+    this.hint.obj.visible = true;
+  }
+
   /** The act of now (EXT 0x0110 {id, kind, stage, value, t}), or null. */
   setAct(act) {
     this.act = act && act.id > 0 ? act : null;
@@ -1164,6 +1190,13 @@ export class MachineView {
     if (this.ghost?.obj.visible) {
       const u = this.ghost.obj.userData;
       if (u.rotor) u.rotor.rotation.y += dt * 5;
+    }
+    if (this.hint?.obj.visible) {
+      // The hint breathes: a slow pulse of its light (no motion of the view)
+      const k = 0.3 + 0.25 * (0.5 + 0.5 * Math.sin(this.t * 4.2));
+      this.hint.obj.traverse((o) => {
+        if (o.isMesh && o.material.transparent) o.material.opacity = k;
+      });
     }
   }
 
@@ -1364,6 +1397,6 @@ export class MachineView {
   stats() {
     let lit = 0;
     for (const w of this.wires.values()) if (w.lit > 0) lit++;
-    return { placed: this.placed.size, ghost: Boolean(this.ghost?.obj.visible), arrows: this.showArrows, wires: this.wires.size, lit, sparks: this.sparks.length, live: { ...this.live } };
+    return { placed: this.placed.size, ghost: Boolean(this.ghost?.obj.visible), hint: Boolean(this.hint?.obj.visible), arrows: this.showArrows, wires: this.wires.size, lit, sparks: this.sparks.length, live: { ...this.live } };
   }
 }
