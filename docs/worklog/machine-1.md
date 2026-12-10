@@ -46,7 +46,11 @@ First pieces, pull 0.7 at 45 degrees (one piece each, at the first landing):
 - Ramp: 56 m. Trampoline: 47 m. Fan (after its fix): 46 m.
 - Balloons: 55 m. Rocket ring: 125 m. Cannon: 107 m. Rollers: 72 m. Stretcher: 124 m. Whirler: 106 m.
 
-Late machine (all pieces at Mega, full gear): one Mega rocket flies 477 m. Two Mega rockets fly 1.2 km.
+Late machine (all pieces at Mega, full gear, a chain grown along his path): one Mega rocket flies 477 m. Two rockets fly 1.2 km. Ten pieces (rockets, cannons, whirlers, stretchers) fly 3.3 to 3.5 km. Some chains knock him out or tear a limb: a cannon catch at 35 m/s is violent.
+
+## On the page (real Chrome, this PC's GPU)
+
+A script played as a new player: stage 1 (9 m, clear), then "Your Track" from the card. The kicker at 19.5 m: 46 m, +$27. The spring after his landing: 58 m. One more length of track and a ramp from the Shop ($42 of $107). The ramp after his landing: 81 m. A stronger pull flew over the kicker and landed at 35 m: spacing matters. The machine and the money stay after a reload. Pictures: `.local/lab/machine-1/r5` and `r6`.
 
 ## Old rules that this change breaks on purpose
 
@@ -54,8 +58,18 @@ Late machine (all pieces at Mega, full gear): one Mega rocket flies 477 m. Two M
 - The field opens from the start (test_range_economy.py "the viaduct is stage seven", the dream item timing, the pose and Greenhouse journeys): the economy sim flies the field from its first run now and earns faster.
 - The yard's pieces are gone, so the Zip Rail flight, the crew flight and the core-vs-NumPy flight are other flights now. The crew test's flight meets no catcher, and the core-vs-NumPy top speeds differ by 0.76 m/s (the limit is 0.5).
 
+## Shared files changed
+
+`server/range_world.py`, `range_progress.py`, `range_flight.py`, `toy_backend.py`, `range_readout.py`. `client/src/range_mode.js`, `range_shop.js`, `protocol.js`, `hurt_readout.js`, `range_look/ui_css.js`, `range_flight_view.js`, `range_flight_ui.js`.
+
+## Tests that fail on purpose
+
+- 17 server tests in `test_range_economy.py` and `test_range_far.py`, for the reasons above.
+- 2 tests in `tests/e2e/test_range_logic.mjs`: the Shop's class order now starts with "Machine".
+
 ## Not done yet
 
 - The balance is a first pass. A full run of the economy for the machine is not done.
 - Pieces sit in one lane: no stacking in depth.
+- No mark shows where his first landing will be. The player finds it by a run.
 - The breakable pieces of `wreck-1` can go into `server/machine.py` PIECES as new keys with their own act (the tray, the Shop and the save take any key).
