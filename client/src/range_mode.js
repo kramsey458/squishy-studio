@@ -47,7 +47,7 @@ import { createShop, shopModel } from "./range_shop.js";
 import { readoutModel } from "./hurt_readout.js";
 import { createHurtReadout } from "./hurt_readout_view.js";
 import { createMeters } from "./range_meters.js";
-import { createGoals, crewArt, GOALS_UI, goalsModel, medalArt, newCrew, newMedals } from "./range_goals.js";
+import { cardMedalsModel, createGoals, crewArt, GOALS_UI, goalsModel, medalArt, newCrew, newMedals } from "./range_goals.js";
 import { RANGE_CSS, dressRangeUi } from "./range_look/ui.js";
 import { ToyBox } from "./toybox.js";
 import { ToyboxView } from "./toybox_view.js";
@@ -523,6 +523,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.topFrac = s.on ? Math.min(0.4, bandH / Math.max(1, h)) : 0;
     drawer.style.top = `${bandH + 8}px`;
     card.style.top = `${bandH + 12}px`;
+    // The card never runs off the page: a long card scrolls inside, and its actions stay at its foot
+    // (ui_css.js .rg-card .rg-actions), so Again and Next are always on screen
+    card.style.maxHeight = `calc(100vh - ${bandH + 12 + 12}px)`;
   }
 
   // ---- Stage data --------------------------------------------------------------
@@ -1428,7 +1431,30 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (key === s.cardGoalsKey) return;
     s.cardGoalsKey = key;
     cardMedals.textContent = "";
-    for (const x of crewUp) {
+    const fold = cardMedalsModel(got, crewUp);
+    if (fold.fold) {
+      // Many new medals at once (the Viaduct's dive gave seven): one compact row of their pictures
+      // and their sum, so that the card keeps Again and Next on screen
+      const row = el("div", "rg-card-medal fold");
+      row.dataset.track = "fold";
+      row.dataset.count = String(fold.count);
+      const arts = el("span", "arts");
+      for (const x of crewUp) {
+        const a = el("span", "art");
+        a.innerHTML = crewArt(x.level);
+        a.title = x.text;
+        arts.appendChild(a);
+      }
+      for (const x of got) {
+        const a = el("span", "art");
+        a.innerHTML = medalArt(["bronze", "silver", "gold", "platinum"][x.tier - 1] || "bronze", x.track);
+        a.title = x.text;
+        arts.appendChild(a);
+      }
+      row.append(arts, el("b", "", `${fold.count} new medals`), el("span", "pay", fold.cents > 0 ? `+${dollars(fold.cents)}` : ""));
+      cardMedals.appendChild(row);
+    }
+    for (const x of fold.fold ? [] : crewUp) {
       const row = el("div", "rg-card-medal crew");
       row.dataset.track = "crew";
       row.dataset.tier = String(x.level);
@@ -1437,7 +1463,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       row.append(art, el("b", "", x.text));
       cardMedals.appendChild(row);
     }
-    for (const x of got) {
+    for (const x of fold.fold ? [] : got) {
       const row = el("div", "rg-card-medal");
       row.dataset.track = x.track;
       row.dataset.tier = String(x.tier);

@@ -247,3 +247,79 @@ test("a miss: its kind from the run's why and passed", () => {
   assert.equal(missOf({ result: "weak", why: "over", passed: "over", goals: [] }, null).kind, "over");
   assert.equal(missOf({ result: "ko", why: "crush" }, null).kind, "");
 });
+
+// ---------------------------------------------------------------------------
+// Ship-3 faults (2026-12-09): a failed try with no hurt always says what happened, as a fact
+// ---------------------------------------------------------------------------
+
+test("each failed try with no hurt has a row of facts: one plain line and its bar on one scale", async () => {
+  const { missFacts } = await import("../../client/src/hurt_readout.js");
+  const advice = /\b(should|try|buy|wear|pull less|aim|shop|next time|use|more|harder)\b/i;
+  for (const name of ["short", "soft", "over"]) {
+    const m = modelOf(name);
+    assert.equal(m.mode, "miss", name);
+    assert.ok(m.miss && m.miss.line, `${name}: the row of facts`);
+    assert.ok(!advice.test(m.miss.line), `${name}: ${m.miss.line}`);
+    assert.deepEqual(m.miss, missFacts(RUNS[name].run, RUNS[name].level), name);
+  }
+  // A clear and a hurt run have no row of a miss
+  for (const name of ["clear", "ko_wall", "torn_arm"]) assert.equal(modelOf(name).miss, null, name);
+});
+
+test("a short miss: how far short of the goal, and how far he came against where the goal stands", () => {
+  const { run, level } = RUNS.short;
+  const m = modelOf("short");
+  const door = level.pieces.find((p) => p.key === "door");
+  const [x0, , x1, , r] = pieceSeg(door);
+  const near = Math.min(x0, x1) - r;
+  const gap = near - run.hurt.front_x;
+  assert.equal(m.miss.kind, "short");
+  assert.equal(m.miss.goal, "door");
+  assert.match(m.miss.line, new RegExp(`^Stopped ${gap.toFixed(1)} m short of the door`));
+  assert.equal(m.miss.bar.unit, "distance");
+  assert.equal(m.miss.bar.mark, 1);
+  const lx = Number(level.launch[0]) || 0;
+  assert.ok(Math.abs(m.miss.bar.fill - (run.hurt.front_x - lx) / (near - lx)) < 1e-9);
+  assert.equal(m.miss.bar.need, `the door at ${(near - lx).toFixed(1)} m`);
+  // A hit on a wall that is not the goal: the line names it ("stopped where")
+  const walled = JSON.parse(JSON.stringify(run));
+  walled.meters.hit = { ...walled.meters.hit, kind: "piece", key: "wall", need_n: 0 };
+  const mw = readoutModel(walled, level, null);
+  assert.equal(mw.miss.line, `Stopped ${gap.toFixed(1)} m short of the door, after a hit on the wall.`);
+});
+
+test("a soft miss: his hit against the goal's need, on one scale, in newtons", () => {
+  const { run } = RUNS.soft;
+  const g = run.goals.find((x) => x.key === run.piece);
+  const m = modelOf("soft");
+  assert.equal(m.miss.kind, "soft");
+  const kn = (n) => (n >= 1000 ? `${(n / 1000).toFixed(1)} kN` : `${Math.round(n)} N`);
+  assert.equal(m.miss.line, `Hit the door with ${kn(g.force_n)}. It needs ${kn(g.need_n)}.`);
+  assert.equal(m.miss.bar.unit, "force");
+  const top = Math.max(g.need_n, g.force_n);
+  assert.ok(Math.abs(m.miss.bar.fill - g.force_n / top) < 1e-9);
+  assert.ok(Math.abs(m.miss.bar.mark - g.need_n / top) < 1e-9);
+  assert.ok(m.miss.bar.fill < m.miss.bar.mark);
+  assert.equal(m.miss.bar.value, kn(g.force_n));
+  assert.equal(m.miss.bar.need, `needs ${kn(g.need_n)}`);
+});
+
+test("a miss over the goal: where he stopped past it; a hit above it: the wall over it", () => {
+  const m = modelOf("over");
+  assert.equal(m.miss.kind, "high");
+  assert.equal(m.miss.line, "Hit the wall above the door.");
+  // Over: the goal's mark on the distance bar, his stop past it
+  const { run, level } = RUNS.short;
+  const door = level.pieces.find((p) => p.key === "door");
+  const [x0, , x1, , r] = pieceSeg(door);
+  const far = Math.max(x0, x1) + r;
+  const over = { ...JSON.parse(JSON.stringify(run)), why: "over", passed: "over" };
+  over.hurt.stop = [far + 4.12, 0.3];
+  const mo = readoutModel(over, level, null);
+  assert.equal(mo.miss.kind, "over");
+  assert.equal(mo.miss.line, "Flew over the door and stopped 4.1 m past it.");
+  assert.equal(mo.miss.bar.fill, 1);
+  assert.ok(mo.miss.bar.mark > 0 && mo.miss.bar.mark < 1);
+  const under = { ...over, passed: "under" };
+  assert.match(readoutModel(under, level, null).miss.line, /^Went under the door/);
+});

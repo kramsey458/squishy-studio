@@ -15,7 +15,9 @@
  *   load, the gear that he wore on it, and up to three rows (each part that gave out, then each part
  *   that came near its limit): the part, what it hit, his speed into it, the load against the part's
  *   limit, and the part's cover;
- * - a miss (no hurt): a strip of the course with his path, the goal, and the gap or the place
+ * - a miss (no hurt): one row of the facts of the miss (the goal's picture, what happened in one
+ *   line, and a bar on one scale: his hit against the goal's need, or how far he came against
+ *   where the goal stands), and a strip of the course with his path, the goal, and the gap or the place
  *   where he went past it;
  * - a clean clear: nothing, or only the small figure when a part came near its limit.
  * No text and no number goes over the play space: all of it is on the card.
@@ -307,13 +309,14 @@ function joinPairs(rows) {
  * - figure: {parts: {part: {band, share, cover}}, badges: {part: row number}} or null;
  * - rows: the rows (at most READOUT.rowsMax);
  * - strip: {size, pieces, path, stop, front, marks, goal, miss} or null (no strip on the Far Field);
+ * - miss: the facts of a miss (missFacts) or null: a failed try always says what happened;
  * - meters: last_run.meters (the run's top speed, the hit that decided it, and the marks), or null.
  */
 export function readoutModel(run, level = null, toys = null) {
   const h = run?.hurt;
   // The run's top speed and its hit on the meters' scale (server/range_meters.py, range_meters.js)
   const meters = run?.meters && typeof run.meters === "object" ? run.meters : null;
-  if (!run || !h || typeof h !== "object") return { mode: "", figure: null, rows: [], strip: null, wide: false, meters };
+  if (!run || !h || typeof h !== "object") return { mode: "", figure: null, rows: [], strip: null, miss: null, wide: false, meters };
   const res = String(run.result || "");
   const parts = h.parts || {};
   const cover = h.cover || {};
@@ -330,7 +333,7 @@ export function readoutModel(run, level = null, toys = null) {
   if (hurt) mode = "hurt";
   else if (res === "weak") mode = "miss";
   else if (top >= READOUT.clearFigureFrom) mode = "close";
-  if (!mode) return { mode, figure: null, rows: [], strip: null, wide: false, meters };
+  if (!mode) return { mode, figure: null, rows: [], strip: null, miss: null, wide: false, meters };
   let rows = (Array.isArray(h.hits) ? h.hits : []).map((x) => rowOf(x, cover));
   rows = rows.filter((r) => isHurtBand(r.band) || r.share >= READOUT.rowsFrom);
   if (mode === "close") rows = [];
@@ -341,7 +344,8 @@ export function readoutModel(run, level = null, toys = null) {
   });
   const figure = mode === "miss" && !rows.length ? null : { parts: figParts, badges };
   const strip = stripOf(run, level, rows, toys);
-  return { mode, figure, rows, strip, wide: mode === "hurt" || rows.length > 0, meters };
+  const miss = mode === "miss" ? missFacts(run, level) : null;
+  return { mode, figure, rows, strip, miss: miss && miss.line ? miss : null, wide: mode === "hurt" || rows.length > 0, meters };
 }
 
 // ---------------------------------------------------------------------------
@@ -388,6 +392,75 @@ export function missOf(run, level) {
     }
   }
   return { kind, goal: key, gapM, share };
+}
+
+/** A force as the row's text: "850 N", "3.2 kN" (range_meters.js fmtForce). */
+function fmtN(n) {
+  const f = Math.max(0, Number(n) || 0);
+  return f >= 1000 ? `${(f / 1000).toFixed(1)} kN` : `${Math.round(f)} N`;
+}
+
+/** A distance as the row's text: "12.2 m". */
+const fmtM = (m) => `${(Math.max(0, Number(m) || 0)).toFixed(1)} m`;
+
+/**
+ * The facts of a miss in one row (the owner's rule: a failed try always says what happened, as a
+ * fact, with no advice). From the run and the stage: {kind, goal, goalWord, line, bar} or null.
+ * ``line``: one plain sentence ("Stopped 12.2 m short of the glass, after a hit on the wall.",
+ * "Hit the gong with 2.8 kN. It needs 5.2 kN.", "Flew over the drum and stopped 4.1 m past it.").
+ * ``bar``: one scale (or null): {unit: "force" | "distance", fill, mark, value, need}: the fill is
+ * his hit or how far he came, the mark is the goal's need or where the goal stands, both on the
+ * same scale (0 to 1), and the two texts.
+ */
+export function missFacts(run, level) {
+  if (String(run?.result || "") !== "weak") return null;
+  const miss = missOf(run, level);
+  const g = goalOf(run);
+  const key = miss.goal;
+  if (!key) return null;
+  const goalWord = GOAL_WORDS[key] || "the goal";
+  const pc = (level?.pieces || []).find((p) => p.key === key);
+  const launchX = Array.isArray(level?.launch) ? Number(level.launch[0]) || 0 : 0;
+  let near = null;
+  let far = null;
+  if (pc) {
+    const [x0, , x1, , r] = pieceSeg(pc);
+    near = Math.min(x0, x1) - r;
+    far = Math.max(x0, x1) + r;
+  }
+  const front = Number(run?.hurt?.front_x);
+  const stopX = Array.isArray(run?.hurt?.stop) ? Number(run.hurt.stop[0]) : NaN;
+  // What stopped him: the hit that decided the run, when it was on a piece that is not the goal
+  const hit = run?.meters?.hit || null;
+  const hs = hit && hit.kind === "piece" && hit.key !== key ? surfaceOf({ kind: "piece", key: hit.key }) : null;
+  const by = hs ? hs.word : "";
+  let line = "";
+  let bar = null;
+  if (miss.kind === "soft") {
+    const force = Number(g?.force_n) || 0;
+    const need = Number(g?.need_n) || 0;
+    line = force > 0 ? `Hit ${goalWord} with ${fmtN(force)}. It needs ${fmtN(need)}.` : `Touched ${goalWord}. It needs ${fmtN(need)}.`;
+    const top = Math.max(need, force, 1);
+    bar = { unit: "force", fill: force / top, mark: need / top, value: fmtN(force), need: `needs ${fmtN(need)}` };
+  } else if (miss.kind === "short") {
+    if (miss.gapM >= 0.05) line = `Stopped ${fmtM(miss.gapM)} short of ${goalWord}${by ? `, after a hit on ${by}` : ""}.`;
+    else line = `Stopped at ${goalWord} and did not hit it.`;
+    if (near != null && Number.isFinite(front) && near > launchX) {
+      const span = near - launchX;
+      bar = { unit: "distance", fill: Math.max(0, Math.min(1, (front - launchX) / span)), mark: 1, value: fmtM(front - launchX), need: `${goalWord} at ${fmtM(span)}` };
+    }
+  } else if (miss.kind === "over" || miss.kind === "under") {
+    const past = far != null && Number.isFinite(stopX) ? stopX - far : 0;
+    const how = miss.kind === "over" ? "Flew over" : "Went under";
+    line = past >= 0.5 ? `${how} ${goalWord} and stopped ${fmtM(past)} past it.` : `${how} ${goalWord}.`;
+    if (near != null && Number.isFinite(stopX) && stopX > near && near > launchX) {
+      const span = Math.max(stopX, far ?? stopX) - launchX;
+      bar = { unit: "distance", fill: 1, mark: (near - launchX) / span, value: fmtM(stopX - launchX), need: `${goalWord} at ${fmtM(near - launchX)}` };
+    }
+  } else if (miss.kind === "high") {
+    line = `Hit ${by && by !== "a wall" ? by : "the wall"} above ${goalWord}.`;
+  }
+  return line ? { kind: miss.kind, goal: key, goalWord, line, bar } : null;
 }
 
 function stripOf(run, level, rows, toys) {

@@ -55,3 +55,24 @@ pose, a hit keeps its pose's marks also on the card, and a whole run has no red.
 
 Not changed by this branch: `tests/server/test_range_readout.py::test_short_miss_place_and_reach`
 fails on ad55760 too (0.11 against 0.1).
+
+## 3. A failed try always says what happened
+
+On the Gong, the High Pad, the Rampart and the Long Hall a failed try with no hurt showed no panel:
+the strip's label was the only fact, and it was small. The panel now has a row of its own for a miss
+(`hurt_readout.js missFacts`, `hurt_readout_view.js` `.hr-miss`): the goal's picture, one plain line
+and one bar on one scale. No advice (the card is an info panel).
+
+- Too soft: "Hit the gong with 2.8 kN. It needs 5.2 kN." The bar is the force, with the need's mark.
+- Short: "Stopped 3.4 m short of the glass, after a hit on the wall." The bar is the way from the
+  launcher to the goal's near face.
+- Over or under: "Flew over the glass and stopped 2.0 m past it." The bar is full, with the goal's mark.
+- Above: "Hit the ceiling above the glass."
+
+## 4. Again and Next stay on the page
+
+The Viaduct's dive gave seven medals at once, and the card pushed Again off a 1920x1080 page. Two
+changes: three or more new medals fold into one row of their pictures with their count and their sum
+(`range_goals.js cardMedalsModel`, `MEDALS_FOLD`). And the card is never taller than the page under
+the band: a long card scrolls inside, and its actions stay at its foot (`ui_css.js .rg-card
+.rg-actions`, sticky).
