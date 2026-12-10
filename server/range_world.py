@@ -101,6 +101,7 @@ from . import range_progress as rp
 from . import range_meters as rmet
 from . import range_readout as rro
 from . import toybox as tbx
+from . import machine as mc
 from .range_pieces import RangeRig, rows_json
 from .range_seat import (
     CANNON_RIG,
@@ -308,7 +309,7 @@ RANGE_COMMANDS = frozenset({
     "range_restore",
     "range_buy",
     "range_equip",
-}) | tbx.TOY_COMMANDS
+}) | tbx.TOY_COMMANDS | mc.MACHINE_COMMANDS
 
 # The boosts of the kit in real units (server/range_progress.py boosts, set_kit)
 RANGE_BOOSTS = (*(row["boost"] for row in rp.KIT.values()), *rp.FIXED_BOOSTS, "range_open")
@@ -476,6 +477,7 @@ class RangeWorld:
         self.toybox = tbx.ToyBox()  # the player's toys and the build of each stage (server/toybox.py)
         self.toybox.set_owned(self.wallet.progress.toy_counts())
         self.body_toys = tbx.BodyToys()  # the balloons and the rocket on Boop now (a run, or the room)
+        self.machine_run = mc.MachineRun()  # the player's machine on his track, in a run (server/machine.py)
         self.slabs = rhit.RangeSlabWorld()  # real physical barrier slabs (server/range_hit.py)
         self._built_level_key: tuple[Any, ...] | None = None
         self._spread_pre: list[tuple[int, np.ndarray, np.float32]] = []
@@ -1216,6 +1218,10 @@ class RangeWorld:
         """Air velocity (m/s) at points (N, 3), or None when the air is still everywhere."""
         fans = [o for o in self.objects.values() if o.kind == "fan"]
         w = self.far.wind_at(pts) if self.far.on else None  # the Far Field's updrafts
+        if self.far.on and self.machine_run.on:
+            wm = self.machine_run.wind_at(pts, self.far.x0 - self.far.rig_x, self.far.y0 - self.far.floor_y)  # his fans
+            if wm is not None:
+                w = wm if w is None else w + wm
         if not fans:
             return w
         y0 = float(self.room_min[1])
@@ -1426,6 +1432,18 @@ class RangeWorld:
         if self.far.on:
             self.far.tick(self._com, self._vcom, dt_tick, self.phase == "flight" and self._piston is None, self.limp)
             self._rho_now = RHO_AIR * self.far.rho
+            if self.machine_run.on:
+                # His machine (server/machine.py): the piece that he meets starts its act
+                self.machine_run.tick(
+                    self.far.dist(float(self._com[0])), self.far.height(float(self._com[1])), float(self._vcom[0]), float(self._vcom[1]),
+                    dt_tick, self.phase == "flight" and self._piston is None, self.limp,
+                )
+                if self.machine_run.changed:
+                    self.machine_run.changed = False
+                    self.scene_dirty = True
+                mr = self.machine_run
+                live = mr.act is not None or bool(mr.carry) or mr.time_s - mr.hit_t < 0.3
+                self.hurt_log.machine_key = mr.hit_piece if live else ""
             if spread_tgt > 0.0:
                 spread_tgt *= self.far.spread_share(self._vcom)  # the wind pins his arms at speed
         else:
@@ -1704,6 +1722,13 @@ class RangeWorld:
             return
         if self.far.on:
             self.far.push(vel, dt, self._vcom, self._com, self.phase == "flight" and self._piston is None, self._w_com32)
+            if (self.machine_run.active or self.machine_run.has_fan) and self._vpart is not None:
+                hurt = body.hurt
+                w_com = hurt.w_com_alive if (hurt is not None and hurt.detached_parts) else self._w_com32
+                self.machine_run.push(
+                    vel, body.pos, w_com, self._vpart, dt, self.far.x0 - self.far.rig_x, self.far.y0 - self.far.floor_y,
+                    self.phase == "flight" and self._piston is None,
+                )
         if self._air_active and self._acc_air is not None and not (self.far.on and self.far.rail_left > 0.0):
             vel += self._acc_air * np.float32(dt)  # (on the Far Field's rail he sits behind its wind shield)
         if self._steer_active and self._steer_dv is not None:
@@ -2269,11 +2294,15 @@ class RangeWorld:
             if fs.body == 0 and fs.other != "push":
                 run.peak_force_n = max(run.peak_force_n, float(fs.force))
         self._touch_prev = touching
-        if speed < rest_speed and grounded:
+        if self.machine_run.busy:
+            # A piece of his machine holds him (a cannon, the whirler): the run goes on
+            run.rest_s = run.still_s = run.stall_s = 0.0
+            run.prog_m = run.distance_m
+        if speed < rest_speed and grounded and not self.machine_run.busy:
             run.rest_s += dt_tick
         else:
             run.rest_s = 0.0
-        if speed < STILL_SPEED_MPS:
+        if speed < STILL_SPEED_MPS and not self.machine_run.busy:
             run.still_s += dt_tick
         else:
             run.still_s = 0.0
@@ -2457,6 +2486,7 @@ class RangeWorld:
         self.phase = "flight"
         self._touch_prev = False
         self.body_toys.start(self.toybox.pack(self.stage_key()))  # the strapped toys go on this run
+        self.machine_run.start(self.wallet.progress.machine, self.far.on)  # his machine on his track
         self.hurt_log.start(launcher, float(np.linalg.norm(vcom)), self.rig_origin(), self._far_band())
         self.hit_meter.start()
         self._run_marks = self.meter_marks()
@@ -2578,6 +2608,7 @@ class RangeWorld:
         if run is None:
             return
         self.body_toys.clear()
+        self.machine_run.stop()
         run.end = why
         meas = run.measures()
         if meas["distance_m"] < VOID_RUN_M and not run.gave and not run.goal_met and why != "tap":
@@ -2837,6 +2868,7 @@ class RangeWorld:
             "fail_end_s": FAIL_END_S,
             "toybox": tbx.hello_json(),
             "far": rfar.hello_json(),
+            "machine": mc.hello_json(),
         }
 
     def surf_part_text(self) -> str:
@@ -2885,6 +2917,9 @@ class RangeWorld:
             },
             # The meters of speed and force (server/range_meters.py, client/src/range_meters.js)
             "meters": {"marks": self.meter_marks(), "hit": self.hit_meter.last},
+            # His machine on his track (server/machine.py): the pieces, what he owns, and the pieces
+            # that acted in this run (they show dark until the next launch)
+            "machine": {**self.wallet.progress.machine.scene_json(), "spent": sorted(self.machine_run.spent)},
         }
         if self.run is not None:
             # hurt: a part gave out in this run (the page: R starts again, no best for the bar)
@@ -3242,6 +3277,30 @@ class RangeWorld:
             return False, "unknown", {}, False
         if cmd != "toy_pack":
             self._build_level()
+        self.scene_dirty = True
+        return True, None, res, False
+
+    def _machine_command(self, cmd: str, args: dict[str, Any]) -> tuple[bool, str | None, dict[str, Any], bool]:
+        """His machine on his track (server/machine.py): put a piece down, move or turn it, take it back.
+        Not in flight: the machine of a run does not change under him."""
+        m = self.wallet.progress.machine
+        if self.phase == "flight":
+            return False, "range", {"flight": True}, False
+        if cmd == "machine_place":
+            p = m.place(str(args.get("key", "")), args.get("x"), args.get("h", 0.0), args.get("a"))
+            if p is None:
+                return False, "range", {}, False
+            res: dict[str, Any] = {"piece": p.to_json()}
+        elif cmd == "machine_move":
+            p = m.move(args.get("id"), args.get("x"), args.get("h"), args.get("a"))
+            if p is None:
+                return False, "range", {}, False
+            res = {"piece": p.to_json()}
+        else:
+            if not m.take(args.get("id")):
+                return False, "range", {}, False
+            res = {"taken": args.get("id")}
+        self.machine_run.spent = set()
         self.scene_dirty = True
         return True, None, res, False
 
@@ -3606,6 +3665,8 @@ class RangeWorld:
             return True, None, {"phase": "room", "level": self.level_idx}, True
         if cmd in tbx.TOY_COMMANDS:
             return self._toy_command(tb, cmd, args)
+        if cmd in mc.MACHINE_COMMANDS:
+            return self._machine_command(cmd, args)
         if cmd == "range_place":
             kind = str(args.get("kind", ""))
             x = args.get("x")

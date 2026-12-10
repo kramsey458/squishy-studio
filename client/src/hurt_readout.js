@@ -141,6 +141,20 @@ const PIECE_WORDS = Object.freeze({
   kerb2: "the kerb",
 });
 const TOY_WORDS = Object.freeze({ mattress: "the mattress", spring: "the spring", pad: "the bounce pad" });
+// The pieces of his machine (server/machine.py PIECES)
+const MACHINE_WORDS = Object.freeze({
+  kicker: "your bounce pad",
+  spring: "your spring",
+  ramp: "your ramp",
+  fan: "your fan",
+  tramp: "your trampoline",
+  balloons: "your balloons",
+  rocket: "your rocket",
+  cannon: "your cannon",
+  rollers: "your rollers",
+  stretcher: "your stretcher",
+  whirler: "your whirler",
+});
 const MAT_WORDS = Object.freeze({
   concrete: "the concrete",
   brick: "the bricks",
@@ -182,6 +196,8 @@ export function surfaceOf(by) {
   if (kind === "debris") return { kind, word: "the broken pieces", mat: "debris", toy: "", goal: false };
   if (kind === "launcher") return { kind, word: LAUNCHER_WORDS[by?.key] || "the launch", mat: String(by?.key || "sling"), toy: "", goal: false };
   if (kind === "stretch") return { kind, word: "a stretch in the air", mat: "", toy: "", goal: false };
+  // A piece of his machine (server/machine.py): "your cannon"
+  if (kind === "machine") return { kind, word: MACHINE_WORDS[by?.key] || "your machine", mat: "", toy: "", goal: false };
   if (kind === "piece") {
     const key = String(by?.key || "");
     const mat = String(by?.mat || "");
@@ -201,6 +217,7 @@ function whereOf(hit) {
   const s = surfaceOf(hit?.by);
   if (s.kind === "launcher" || hit?.when === "launch") return "at the launch";
   if (s.kind === "stretch") return "in the air";
+  if (s.kind === "machine") return `in ${s.word}`;
   if (s.kind === "unknown") return "";
   return `on ${s.word}`;
 }

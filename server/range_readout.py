@@ -131,6 +131,7 @@ class HurtLog:
         self._path_every = PATH_EVERY
         self.stop: tuple[float, float] = (0.0, 0.0)
         self.front_x = -math.inf
+        self.machine_key = ""  # a piece of his machine acts on him now, or did just now (server/machine.py)
 
     def set_launch_speed(self, mps: float) -> None:
         self.launch_mps = float(mps)
@@ -201,6 +202,13 @@ class HurtLog:
         pk.when = "launch" if in_launch else "flight"
         pk.pose = str(pose)
         best = None
+        if self.machine_key and not in_launch:
+            # A piece of his machine pushed, squeezed, pulled or spun him: it names the hurt
+            pk.by = {"kind": "machine", "key": self.machine_key}
+            pk.at = self.rig_xy(place[0], place[1]) if place is not None else None
+            pk.n = None
+            pk.speed = max([0.0] + [math.hypot(vx, vy) for vx, vy in self._vring])
+            return
         if not launching:
             best = self._contact_near(place, rig)
         if best is not None:

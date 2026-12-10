@@ -34,25 +34,33 @@
 
 import { buyLine, dollars } from "./range_logic.js";
 import { glyph, itemArt } from "./range_look/ui_icons.js";
+import { machineArt } from "./machine_icons.js";
 
 /** The layout. Change these, not the code. A kit row of a kind with no class does not show. */
 export const SHOP = Object.freeze({
   title: "Shop",
   classes: Object.freeze([
+    // His machine on his track (server/machine.py, kind "machine"): more track, more pieces, stronger pieces
+    Object.freeze({
+      key: "machine",
+      title: "Machine",
+      kinds: Object.freeze(["machine"]),
+      order: Object.freeze(["m_track", "m_kicker", "m_spring", "m_ramp", "m_fan", "m_tramp", "m_balloons", "m_rocket", "m_cannon", "m_rollers", "m_stretcher", "m_whirler"]),
+    }),
     // The poses of his body (server/range_progress.py KIT, kind "pose"): one buy each, one at a time
     Object.freeze({ key: "moves", title: "Moves", kinds: Object.freeze(["pose"]), order: Object.freeze(["pose_spread", "pose_ball", "pose_brace", "pose_air"]) }),
     Object.freeze({ key: "launchers", title: "Launchers", kinds: Object.freeze(["launcher"]), order: Object.freeze(["sling", "cannon"]) }),
     Object.freeze({ key: "body", title: "Body gear", kinds: Object.freeze(["gear"]), order: Object.freeze(["helmet", "chestpad", "kneepads"]) }),
     Object.freeze({ key: "flight", title: "Flight gear", kinds: Object.freeze(["flight"]), order: Object.freeze(["glide", "rail"]), empty: "Nothing here yet." }),
-    Object.freeze({ key: "toys", title: "Toys", kinds: Object.freeze(["toy"]), order: Object.freeze(["fan", "pad", "mattress", "spring", "balloons", "rocket"]) }),
+    Object.freeze({ key: "toys", title: "Stage toys", kinds: Object.freeze(["toy"]), order: Object.freeze(["fan", "pad", "mattress", "spring", "balloons", "rocket"]) }),
   ]),
   // The words (plain). {name} a tier's name, {stage} a stage's number, {price} a price
   words: Object.freeze({
     none: "None",
     noneLine: "Nothing on: no protection.",
     // A tier that he has: gear is worn, a launcher's tier is fitted
-    on: Object.freeze({ gear: "Worn", launcher: "Fitted", flight: "Worn", toy: "In your box", pose: "Yours" }),
-    put: Object.freeze({ gear: "Wear", launcher: "Fit", flight: "Wear", toy: "Use", pose: "Use" }),
+    on: Object.freeze({ gear: "Worn", launcher: "Fitted", flight: "Worn", toy: "In your box", pose: "Yours", machine: "Yours" }),
+    put: Object.freeze({ gear: "Wear", launcher: "Fit", flight: "Wear", toy: "Use", pose: "Use", machine: "Use" }),
     inUse: "In use",
     use: "Use",
     buy: "Buy",
@@ -78,7 +86,7 @@ export const SHOP = Object.freeze({
     yours: "Yours",
     next: "Next",
     later: "Later",
-    nothing: Object.freeze({ gear: "Nothing on", launcher: "Not yours yet", flight: "No wings", toy: "None yet", pose: "Not yours yet" }),
+    nothing: Object.freeze({ gear: "Nothing on", launcher: "Not yours yet", flight: "No wings", toy: "None yet", pose: "Not yours yet", machine: "None yet" }),
     // An item whose empty shelf has a word of its own (the rail is flight gear, and it has no wings)
     nothingOf: Object.freeze({ rail: "No rail" }),
     top: "Top tier",
@@ -128,7 +136,11 @@ export function tierLine(row, tier, prev) {
 export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "room", moneyCents = 0, freeKit = false, kit = null, glide = 0 }) {
   const money = Math.max(0, Math.round(Number(moneyCents) || 0));
   // The kit rows and the Toys shelves (rows of the kind "toy", in the same form)
-  const rows = [...(Array.isArray(wallet?.kit) ? wallet.kit : []), ...(Array.isArray(wallet?.toys) ? wallet.toys : [])];
+  const rows = [
+    ...(Array.isArray(wallet?.kit) ? wallet.kit : []),
+    ...(Array.isArray(wallet?.toys) ? wallet.toys : []),
+    ...(Array.isArray(wallet?.machine) ? wallet.machine : []), // his machine (server/machine.py)
+  ];
   // Flight gear acts on the long courses: it is for sale when one of them is open
   const courses = Array.isArray(wallet?.courses) ? wallet.courses : [];
   const flightOpen = freeKit || courses.some((c) => c.open);
@@ -154,7 +166,8 @@ export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "r
   const item = (row) => {
     const isLauncher = row.kind === "launcher";
     const isFlight = row.kind === "flight";
-    const isToy = row.kind === "toy";
+    const isMachine = row.kind === "machine"; // a machine shelf is counted as a toy's: its tiers are counts
+    const isToy = row.kind === "toy" || isMachine;
     const isPose = row.kind === "pose";
     const lent = freeKit && !isToy && !isPose; // a free loadout lends the kit, not toys and not poses
     const tiers = Array.isArray(row.tiers) ? row.tiers : [];
@@ -182,7 +195,7 @@ export function shopModel({ wallet, launcher = "sling", levelIdx = 0, phase = "r
         if (price == null) state = "free";
         else state = money >= cents(price) ? "buy" : "short";
       } else state = "later";
-      if (state === "buy" && !isToy) canBuy += 1;
+      if (state === "buy" && (!isToy || isMachine)) canBuy += 1;
       // The launcher's next tier, when it is of no use with the gear that he owns: say what to buy first
       const held = isLauncher && !lent && lv === owned + 1 && row.use && row.use.use === false;
       out.push({
@@ -409,7 +422,7 @@ export function createShop(doc, hooks) {
   /** The picture of a tier in a small plate. */
   const plate = (key, level, cls = "rg-tier-art") => {
     const d = el("div", cls);
-    d.innerHTML = itemArt(key, level);
+    d.innerHTML = String(key).startsWith("m_") ? machineArt(key) : itemArt(key, level);
     return d;
   };
   const button = el("button", "rg-btn rg-shopbtn", "Shop");
@@ -582,9 +595,9 @@ export function createShop(doc, hooks) {
   /** One item as a shelf: its name and words, then "Yours", "Next" and "Later" on a plank. */
   function shelfOf(it) {
     const W = SHOP.words;
-    const kind = ["launcher", "flight", "toy", "pose"].includes(it.kind) ? it.kind : "gear";
+    const kind = ["launcher", "flight", "toy", "pose", "machine"].includes(it.kind) ? it.kind : "gear";
     // A toy's picture shows its count (client/src/range_look/ui_icons.js toyArt); the kit's, its tier
-    const art = (tier) => (kind === "toy" ? Math.max(1, Number(tier?.value) || 0) : tier ? tier.level : 0);
+    const art = (tier) => (kind === "toy" || kind === "machine" ? Math.max(1, Number(tier?.value) || 0) : tier ? tier.level : 0);
     const shelf = el("div", `rg-shelf${it.locked ? " locked" : ""}${it.key === focusKey ? " focus" : ""}`);
     shelf.dataset.item = it.key;
     const hd = el("div", "rg-shelf-head");

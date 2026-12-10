@@ -29,6 +29,7 @@ from . import range_hit as rhit
 from . import range_launch as rlaunch
 from . import range_levels as rl
 from . import toybox as tbx
+from . import machine as mc
 
 # ---------------------------------------------------------------------------
 # Data. Change these, not the code.
@@ -525,6 +526,20 @@ def run_pay(record: Mapping[str, Any], clears_before: int) -> RunPay:
         return out
     pay = row["pay"]
     res = str(record.get("result", ""))
+    if pay.get("machine"):
+        # His track (server/machine.py): the pay grows with each metre, and a little with the air time
+        meas = record.get("measures", {})
+        dist = float(meas.get("distance_m", 0.0) or 0.0)
+        if dist < VOID_RUN_M:
+            return out
+        k = float(pay.get("hurt_share", 1.0)) if res in ("ko", "pop") else 1.0
+        d_pay = float(round(k * mc.PAY_K * dist**mc.PAY_POW))
+        a_pay = float(round(k * mc.PAY_AIR_PER_S * min(mc.PAY_AIR_MAX_S, float(meas.get("air_time_s", 0.0) or 0.0))))
+        if d_pay > 0.0:
+            out.lines.append(PayLine("distance", key, f"{row['name']}: distance", d_pay, dist))
+        if a_pay > 0.0:
+            out.lines.append(PayLine("air", key, f"{row['name']}: air", a_pay, float(meas.get("air_time_s", 0.0) or 0.0)))
+        return out
     if pay.get("terms"):
         meas = record.get("measures", {})
         if float(meas.get("distance_m", 0.0) or 0.0) < VOID_RUN_M:
@@ -606,6 +621,8 @@ class RangeProgress:
     goals: rg.GoalState = field(default_factory=rg.GoalState)
     # The Toys shelves: toy key -> the level bought (server/toybox.py TOY_TIERS; 0: the free set)
     toys: dict[str, int] = field(default_factory=dict)
+    # His machine on his track (server/machine.py): the pieces that he owns and where they stand
+    machine: mc.Machine = field(default_factory=mc.Machine)
 
     @property
     def walls(self) -> int:
@@ -631,6 +648,8 @@ class RangeProgress:
         return not prior or self.cleared.get(prior, 0) > 0
 
     def level(self, key: str) -> int:
+        if mc.Machine.is_shop_key(key):
+            return self.machine.level(key)
         if key in tbx.TOYS:
             return max(0, min(tbx.toy_top(key), int(self.toys.get(key, 0))))
         return kit_levels(self.levels, self.walls)[key] if key in KIT else 0
@@ -641,6 +660,8 @@ class RangeProgress:
 
     def price_of(self, key: str) -> float | None:
         """The price of the next step of a kit row or of a toy; None at the top or not for sale."""
+        if mc.Machine.is_shop_key(key):
+            return self.machine.price(key)
         if key in tbx.TOYS:
             return tbx.toy_price(key, self.level(key))
         return kit_price(key, self.level(key)) if key in KIT else None
@@ -773,6 +794,8 @@ class RangeProgress:
         )
 
     def can_buy(self, key: str) -> bool:
+        if mc.Machine.is_shop_key(key):
+            return self.machine.price(key) is not None  # his machine: for sale from the start
         if key in tbx.TOYS:
             return self.price_of(key) is not None  # the Toys shelves: for sale from the start
         if key not in KIT or kit_price(key, self.level(key)) is None:
@@ -788,6 +811,9 @@ class RangeProgress:
 
     def buy(self, key: str) -> None:
         """The next tier, worn at once (a buy is also an equip). A toy: one more in the box."""
+        if mc.Machine.is_shop_key(key):
+            self.machine.buy(key)
+            return
         if key in tbx.TOYS:
             self.toys[key] = self.level(key) + 1
             return
@@ -827,6 +853,8 @@ class RangeProgress:
         toys = {k: int(v) for k, v in sorted(self.toys.items()) if v > 0}
         if toys:
             out["toys"] = toys
+        if not self.machine.empty:
+            out["machine"] = self.machine.to_json()
         return out
 
     @staticmethod
@@ -859,6 +887,7 @@ class RangeProgress:
         toys = obj.get("toys")
         if isinstance(toys, dict):
             p.toys = {k: whole(v, tbx.toy_top(k)) for k, v in toys.items() if k in tbx.TOYS}
+        p.machine = mc.Machine.from_json(obj.get("machine"))
         return p
 
     @staticmethod
@@ -879,6 +908,7 @@ class RangeProgress:
         out.goals = rg.GoalState.merge(a.goals, b.goals)
         for k in set(a.toys) | set(b.toys):
             out.toys[k] = max(int(a.toys.get(k, 0)), int(b.toys.get(k, 0)))
+        out.machine = mc.Machine.merge(a.machine, b.machine)
         return out
 
     def payload(self, money: float) -> dict[str, Any]:
@@ -960,6 +990,8 @@ class RangeProgress:
             "kit": kit,
             # The Toys shelves of the Shop (server/toybox.py): rows in the form of a kit row
             "toys": tbx.shelf_rows(self.toys),
+            # The Machine shelves of the Shop (server/machine.py): his track and each piece
+            "machine": self.machine.shelf_rows(),
             "levels": levels,
             "courses": courses,
             "open": open_n,
@@ -967,7 +999,8 @@ class RangeProgress:
             "runs": self.runs,
             "goals": self.goals.payload(),
             "last_fail": self.last_fail,
-            "next": self.next_buys(money),
+            # (after a run on his track the card offers the next step of his machine: server/machine.py)
+            "next": self.machine.next_buys(money, self.pay_per_run()) if self.last_level == "field" else self.next_buys(money),
             "launcher_pick_from": LAUNCHER_PICK_FROM,
             "material_from": MATERIAL_FROM,
             "fill": self.fill,

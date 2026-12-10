@@ -109,8 +109,11 @@ pointer-events:none;font-family:var(--rg-font);color:var(--rg-chalk)}
 .rg-strip .rg-btn{min-height:0;height:34px;padding:0 11px;border:0;border-radius:10px;background:transparent;color:var(--rg-chalk);font-size:13.5px;flex-shrink:0}
 .rg-strip .rg-btn:hover{background:var(--rg-ink2)}
 .rg-strip .rg-btn.on,.rg-strip .rg-btn[aria-expanded="true"]{background:var(--rg-chalk);color:var(--rg-ink)}
-/* The Open Field is in the stage list: the bar does not name one course twice */
-.rg-strip #btn-range-field{display:none}
+/* His track (server/machine.py) is the Range's main place: a gold control in the bar, not in the stage list */
+.rg-strip #btn-range-field{background:var(--rg-gold);color:var(--rg-ink);font-weight:800}
+.rg-strip #btn-range-field:hover{background:#ffd36e}
+.rg-strip #btn-range-field.on{background:var(--rg-chalk);color:var(--rg-ink)}
+.rg-strip #btn-range-field[hidden]{display:none}
 .rg-stage{pointer-events:none;display:flex;flex-direction:column;justify-content:center;flex:0 1 auto;min-width:0;white-space:nowrap;
 margin-left:4px;padding:0 6px 0 12px;border-left:1px solid rgba(255,244,220,0.16);color:var(--rg-chalk)}
 .rg-stage b{font:800 14px/1.25 var(--rg-font);overflow:hidden;text-overflow:ellipsis}

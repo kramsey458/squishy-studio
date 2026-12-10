@@ -266,7 +266,7 @@ FIELD_START_X_M = 40.0
 FIELD_PAD_SPEED_MAX = 25.0  # crisp high bounce & forward kicker pads for absurd distance chains
 # The yard: the sections with a fan, pads and a cushion. Past it the ground is the Far Field's
 # bands (server/range_far.py, 2026-12-09: the sections went on with no end before).
-FIELD_YARD_SECTIONS = 1
+FIELD_YARD_SECTIONS = 0  # (2026-12-10, the machine: the yard is his track; his own pieces stand there)
 
 # Two alternating section flavors (even / odd) so the field stays lively and rhythmic forever.
 FIELD_TEMPLATES: tuple[dict[str, Any], ...] = (
@@ -407,8 +407,9 @@ LONG_COURSES: dict[str, dict[str, Any]] = {
     },
     "field": {
         "key": "field",
-        "name": "Far Field",
-        "goal_text": "No wall. Skip, bounce and fling him as far as he can go.",
+        # The Far Field is the player's own track (2026-12-10, server/machine.py): his machine stands on it
+        "name": "Your Track",
+        "goal_text": "Your machine. Put pieces on the track, launch him through them, see how far he goes.",
         "mode": "field",
         "size": [2000.0, 32.0],
         "launch": [0.0, 5.0],
@@ -416,8 +417,8 @@ LONG_COURSES: dict[str, dict[str, Any]] = {
         "free_kit": False,
         "no_pay": False,
         "endless": True,
-        # It opens when this many stages are cleared (stage 2 gives the Spring Cannon, the Field's launcher)
-        "opens_after": 2,
+        # His track is open from the start: a new player lands on it (server/machine.py)
+        "opens_after": 0,
         "course_map": True,
         "length_max": 24.0,
         "pad_speed_max": FIELD_PAD_SPEED_MAX,
@@ -437,22 +438,11 @@ LONG_COURSES: dict[str, dict[str, Any]] = {
         # run_pay, $, dv). Each term pays a measure in bands [up to, $ for each unit]: the first
         # metres pay most, so a new player's short hop pays, and a long chain does not flood the
         # shop. ``hurt_share``: a flight that ends in a knock-out or a lost limb pays this share.
+        # His track pays by distance (server/machine.py distance_pay, server/range_progress.py run_pay):
+        # the pay grows with each metre, slower far out, so there is always a next thing to buy. The
+        # Far Field's flat bands of before (their reason: the dream items of the stages' shop) are gone.
         "pay": {
-            "terms": [
-                # The Far Field (2026-12-09): the first 700 m pay as before ($106). Past it each next
-                # kilometre pays little: 3 km pays $111, 10 km $115, 30 km $121. The time in the air
-                # pays as before to 30 s, then little. Reason: the rule of the dream items (6 to 8 runs
-                # of saving at the end, tests/server/test_range_economy.py). A flight with a rail is
-                # 2 km to 16 km long and takes 1 to 4 minutes. With the old rates it paid $240 to $490,
-                # and a dream item took 2 or 3 runs. The far distances are for the records and the
-                # medals, and no flight floods the Shop. Past 30 km a kilometre pays 1 cent: the Band Crew
-                # (server/range_far.py) takes him to 100 km and more, and 1,000 km pays $10 more than 30 km.
-                {"key": "distance", "measure": "distance_m", "bands": [
-                    [100.0, 0.28], [300.0, 0.15], [700.0, 0.12], [3000.0, 0.002], [10000.0, 0.0006],
-                    [30000.0, 0.0003], [1.0e9, 0.00001],
-                ]},
-                {"key": "air", "measure": "air_time_s", "bands": [[30.0, 0.50], [1.0e9, 0.02]]},
-            ],
+            "machine": True,
             "hurt_share": 0.5,
         },
     },
