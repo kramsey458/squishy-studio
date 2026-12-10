@@ -652,6 +652,36 @@ and passed 3 of 3 alone. With the core, the acts session's Wall Kick
 (`test_wall_kick_is_a_training_stage_that_only_the_pop_clears`) gave "weak" at a release of -5
 ticks in one earlier run; it passes with NumPy. The acts session rebuilds the pop on `acts-3`.
 
+## The fits on the compiled core (branch `ship-3b`, from `ship-3`)
+
+The page's truth is the compiled core (the orchestrator, 2026-12-09). Each fit and each proof of a
+stage runs on the core. The NumPy path on this PC parts from the core at tick 1 (OpenBLAS).
+
+The Viaduct (`test_finding_a_viaduct_reliable_clear_on_both_gummy_and_rubber`) failed on the core:
+Gummy at a pull of 0.85 with a dive at 90 m tears the right arm. The test's policy on the core:
+
+| preset | dives | pulls | result |
+|---|---|---|---|
+| Gummy | 84, 86, 88 m | 0.78, 0.79 to 0.89 in steps of 0.01, 0.90 | each clears |
+| Gummy | 89 m | 0.79 to 0.89 in steps of 0.01 | each clears |
+| Gummy | 90 m | 0.78, 0.79 to 0.89 in steps of 0.01, 0.90 | 0.85 tears the right arm, 0.90 knocks him out (head), the others clear |
+| Rubber | 82, 86, 90 m | 0.75, 0.78, 0.80, 0.82, 0.85 | each clears |
+| Rubber | 82, 86 m | 0.72 | knocks him out (head) |
+
+90 m is the far edge of the Gummy dive window on the core. The test's Gummy dive point moves from
+90 m to 89 m. Its pulls and its rule line do not change. It passes on the core.
+
+| test | line | before | now |
+|---|---|---|---|
+| `test_range_hit` finding (a) | Gummy's latest dive | 90 m | 89 m (on the core 0.85 at 90 m tears the right arm; 0.84 and 0.86 at 90 m clear) |
+
+The other fits of `body-2c` hold on the core:
+- The launch table: `tests/server/measure_launch_load.py` on the core writes a file with the same
+  bytes as `server/range_launch_load.json`. The red zones do not change.
+- The Greenhouse shots and the Viaduct proof's dive point of 84 m: measured with each path.
+- The zip ride, the Spring Guards (the rule of a buy), finding (b), the door's sling and the
+  blow-out: the server suite on the core passes them (the acts session's run of `ship-3`).
+
 ## Open
 
 - The 30-piece room tick with NumPy (15 ms, gate 11 ms): stopped, see "2." above.

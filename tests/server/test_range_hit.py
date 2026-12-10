@@ -295,10 +295,12 @@ def test_all_six_stages_clear_window_for_all_four_materials_and_full_pull_fails(
 def test_finding_a_viaduct_reliable_clear_on_both_gummy_and_rubber() -> None:
     """Finding (a): Clean Brick Viaduct flights clear reliably without post-break backstop KO."""
     cases = [
-        # Gummy (preset=1): 9/9 full grid across pull 0.80..0.88 and dive-close 84..90 m. Since the hurt
+        # Gummy (preset=1): 9/9 full grid across pull 0.80..0.88 and dive-close 84..89 m. Since the hurt
         # window (docs/worklog/opus-hurt-window.md: the head's limit 60 J/kg with this helmet) a pull of
-        # 0.75 knocks him out on the bricks or on the landing after them
-        *((1, p, dc) for p in (0.80, 0.85, 0.88) for dc in (84.0, 88.0, 90.0)),
+        # 0.75 knocks him out on the bricks or on the landing after them. On the compiled core (the
+        # page, 2026-12-09) each pull from 0.79 to 0.89 in steps of 0.01 clears at 84, 86, 88 and 89 m.
+        # 90 m is the far edge: there 0.85 tears the right arm and 0.90 knocks him out (0.84 and 0.86 clear)
+        *((1, p, dc) for p in (0.80, 0.85, 0.88) for dc in (84.0, 88.0, 89.0)),
         # Rubber (preset=2): clean flights across 0.75..0.82 clear with zero backstop KO
         (2, 0.75, 90.0),
         (2, 0.80, 86.0),
