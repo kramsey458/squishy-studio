@@ -1,0 +1,225 @@
+{
+  "build": "web-preview-cd5624b13f66",
+  "files": [
+    {
+      "path": "server/backend.py",
+      "sha256": "5a4313a36dd4a0438f1c65c5f99225e4f66ce6c73ad76085868962e02b6a7d8b",
+      "size": 14555
+    },
+    {
+      "path": "server/body2.py",
+      "sha256": "5d1079c155d30bb6d9add0f9e15f063011fef15a1018f0e09eaf2f217f65a0ac",
+      "size": 24173
+    },
+    {
+      "path": "server/body2_air.py",
+      "sha256": "19290f5d3357ee70b6dd66f0bf9506ffddf4bcf5f40c1ff3ab314e6df720c3a5",
+      "size": 9125
+    },
+    {
+      "path": "server/cmdlog.py",
+      "sha256": "a88f2b306581e5ec729d1eacdbdbc2816faf661c8388622ae1986f23f1e884fd",
+      "size": 6777
+    },
+    {
+      "path": "server/core.py",
+      "sha256": "e45bb6523b8a0f35e6e61162801732c9b006b99012c8d2dadaa94237ba29ad37",
+      "size": 53241
+    },
+    {
+      "path": "server/economy.py",
+      "sha256": "ab3757c1b0721e413d37d28503b3e43b12f6f4b0f73bd7b83099ff4e8fb0fe86",
+      "size": 68953
+    },
+    {
+      "path": "server/limits.py",
+      "sha256": "8a0463521e7e9ee21766ae90c81eae6fe9e5476b38fbaf000d6a5efd8745fca9",
+      "size": 5263
+    },
+    {
+      "path": "server/machine.py",
+      "sha256": "d4ca48056055fb4dcd26d0e5a739889500027fed00c597159ba00cddda46788e",
+      "size": 108285
+    },
+    {
+      "path": "server/prop_throw.py",
+      "sha256": "ffcafe05ef6e2b16b47229bf8308960cb99dd6539b4318329073ba8590a823c7",
+      "size": 25238
+    },
+    {
+      "path": "server/protocol.py",
+      "sha256": "619abc9a345951bfe4cd44cbe5ae74c5fbaf46ffebaca518f48166ba84e6e439",
+      "size": 30314
+    },
+    {
+      "path": "server/range_acts.py",
+      "sha256": "80636e7aa635249df7f6619a82c3b84c2f2c08e131b8ad42ddd7de20bc548369",
+      "size": 22205
+    },
+    {
+      "path": "server/range_far.py",
+      "sha256": "9988800537e950647499dcc18fc8aebd5df5265b6e16a49004e9ef1a6bd33b11",
+      "size": 50191
+    },
+    {
+      "path": "server/range_flight.py",
+      "sha256": "568934fa3ac05aebcc652dcbf3e8a3d7edb6fc7084b10f9eb47fcf34b51fb5bb",
+      "size": 46650
+    },
+    {
+      "path": "server/range_goals.py",
+      "sha256": "2f5d0dbf3cb03bdc9b8d0f04ce282930caa3424556d16dd3db439f5972cbd8b9",
+      "size": 16296
+    },
+    {
+      "path": "server/range_hit.py",
+      "sha256": "5771b670fabeb9a6f61cc32c600c8f95740a45cd1d07fc99734d875c59cd0540",
+      "size": 36826
+    },
+    {
+      "path": "server/range_hurt.py",
+      "sha256": "e0722440f7e64d381f7e6cf7bcc1144b3ed4b92520a137b55e413e48575ff25a",
+      "size": 82608
+    },
+    {
+      "path": "server/range_launch.py",
+      "sha256": "13d47a7f148300522a97487a870d44a1f60c76b3933353f8a892a931ead4f8d6",
+      "size": 12036
+    },
+    {
+      "path": "server/range_levels.py",
+      "sha256": "b9efa3342f12313bed32c751f4a206b08ef378da1f9e78f1ce89f37ebc648fc2",
+      "size": 14819
+    },
+    {
+      "path": "server/range_meters.py",
+      "sha256": "e3c5013912f5fa7f4642b853965f4a49d2bc38e36f5618435f000ca5e7b7f382",
+      "size": 18366
+    },
+    {
+      "path": "server/range_pieces.py",
+      "sha256": "f0afdc97643224519f01c4ac89e3bacb907fa16ef9cf84b9c23c9c94192ec378",
+      "size": 28407
+    },
+    {
+      "path": "server/range_pilot.py",
+      "sha256": "370f8ee9dc5f717862ead6acc5c15ac2a9bf5756412925731a134424061f06d9",
+      "size": 11408
+    },
+    {
+      "path": "server/range_powers.py",
+      "sha256": "f262451df8d92b7cbee0466565d724d55f09a375348680ed43e74e1e4f9c2b09",
+      "size": 19909
+    },
+    {
+      "path": "server/range_progress.py",
+      "sha256": "8ca060b1edac77fbbf45681252ba7273902266bb38927a3e45ded20644e7207b",
+      "size": 54739
+    },
+    {
+      "path": "server/range_readout.py",
+      "sha256": "eb57e52091855ad6020d5d5c4424b28507ecfe153350eb68b5f23acfd33049f2",
+      "size": 14919
+    },
+    {
+      "path": "server/range_run.py",
+      "sha256": "23587945e767036c19c075316c59819f36c693bd8ddeafd9e9725767d2430b5c",
+      "size": 15957
+    },
+    {
+      "path": "server/range_seat.py",
+      "sha256": "a7b86425845a376e5478f06355ce133d15dd54ac56f628cfb4377c79a4d7f7be",
+      "size": 46865
+    },
+    {
+      "path": "server/range_smash.py",
+      "sha256": "d266ec621219267b291e4e8d795d90acc55479f25c1fe52face608ed537d5e99",
+      "size": 19266
+    },
+    {
+      "path": "server/range_wallet.py",
+      "sha256": "5d6afbe77f8bfc68e7197b9be7a5559204f915a1825d7f0c745192cbbd09c575",
+      "size": 6737
+    },
+    {
+      "path": "server/range_world.py",
+      "sha256": "85329a1bdab60cb8bb9f0f537aaa4e525f3dc4196d24fc234ada61fcfd172c92",
+      "size": 232033
+    },
+    {
+      "path": "server/range_zones.py",
+      "sha256": "a460847198866474352f1d3893732af50c2d764a7df351650a43aebea925ffee",
+      "size": 42487
+    },
+    {
+      "path": "server/room_build.py",
+      "sha256": "fd10f005e63d66589e3c270ff5b3066e06e1fab1e0f10af083f225a724079e1d",
+      "size": 86399
+    },
+    {
+      "path": "server/soft_core.py",
+      "sha256": "da59da59a7b150e40e5a91eea0537f5e41e9ed414e3843889a2a68a2a12b1ca2",
+      "size": 28404
+    },
+    {
+      "path": "server/toy_backend.py",
+      "sha256": "4496b2b528b81a468c7ea5b1211102c91abdb86ade1585958f6f21a3df8ebe66",
+      "size": 321700
+    },
+    {
+      "path": "server/toybox.py",
+      "sha256": "290d687ec72a876fc10107fa4f5da03657277622bf3b205b93c556355cc46f7e",
+      "size": 35989
+    },
+    {
+      "path": "server/track_picks.py",
+      "sha256": "40c300a3fb8b0fa1dfbad13431a68450bbfe8168b17f3637c99e014aaa14a392",
+      "size": 24352
+    },
+    {
+      "path": "server/web_entry.py",
+      "sha256": "477dfcbe0496a07c4331e18e9106de896ec0c6b824fbd00e64b5a3696139a86f",
+      "size": 12009
+    },
+    {
+      "path": "server/wreck.py",
+      "sha256": "a6f5ac2a8646fac05792889ab2f645f0b6d158e0b24de54fe2684ab125a6ca91",
+      "size": 43141
+    },
+    {
+      "path": "server/wreck_core.py",
+      "sha256": "091724f450121a6038365bdc287b4d04b30f27213ab2592099a45dff9668eff9",
+      "size": 3162
+    },
+    {
+      "path": "server/wreck_courses.py",
+      "sha256": "d6a888432829ed1deed641c3a856da89a859bb858507a80d28ab9aaa168bcdce",
+      "size": 10599
+    },
+    {
+      "path": "server/wreck_pieces.py",
+      "sha256": "7313a58f3d2f0a139edb3dd1ddf24063214ee67e425612a1ab8d35028ef6f9f2",
+      "size": 30133
+    },
+    {
+      "path": "server/range_impact_load.json",
+      "sha256": "445aba52b7e1416ce932c08f7cff789ef63bf3ce61557ff4f25a51f23a5c62a4",
+      "size": 54968
+    },
+    {
+      "path": "server/range_launch_load.json",
+      "sha256": "30bc385e5aa07c3be8a637eeaf8804ede3cf9c826198f606782385f75c06185c",
+      "size": 211948
+    },
+    {
+      "path": "assets/boop/boop.npz",
+      "sha256": "d8b9c88b714beb9edc5644b02e04580eab1a3bd81277c09b5171481765cc28db",
+      "size": 288894
+    },
+    {
+      "path": "assets/boop/boop.json",
+      "sha256": "bcca59880cec0d831062acf5c27e8df0fcdde3ca9687bf0280a53e8301b89f41",
+      "size": 45776
+    }
+  ]
+}

@@ -1,0 +1,174 @@
+{
+  "W1": {
+    "offset": 0,
+    "vec4Offset": 0,
+    "count": 1152,
+    "shape": [
+      96,
+      12
+    ]
+  },
+  "B1": {
+    "offset": 1152,
+    "vec4Offset": 288,
+    "count": 96,
+    "shape": [
+      96
+    ]
+  },
+  "W2": {
+    "offset": 1248,
+    "vec4Offset": 312,
+    "count": 9216,
+    "shape": [
+      96,
+      96
+    ]
+  },
+  "B2": {
+    "offset": 10464,
+    "vec4Offset": 2616,
+    "count": 96,
+    "shape": [
+      96
+    ]
+  },
+  "GAMMA1": {
+    "offset": 10560,
+    "vec4Offset": 2640,
+    "count": 96,
+    "shape": [
+      96
+    ]
+  },
+  "BETA1": {
+    "offset": 10656,
+    "vec4Offset": 2664,
+    "count": 96,
+    "shape": [
+      96
+    ]
+  },
+  "P": {
+    "offset": 10752,
+    "vec4Offset": 2688,
+    "count": 9216,
+    "shape": [
+      96,
+      96
+    ]
+  },
+  "BP": {
+    "offset": 19968,
+    "vec4Offset": 4992,
+    "count": 96,
+    "shape": [
+      96
+    ]
+  },
+  "W3": {
+    "offset": 20064,
+    "vec4Offset": 5016,
+    "count": 36864,
+    "shape": [
+      384,
+      96
+    ]
+  },
+  "B3": {
+    "offset": 56928,
+    "vec4Offset": 14232,
+    "count": 384,
+    "shape": [
+      384
+    ]
+  },
+  "W4": {
+    "offset": 57312,
+    "vec4Offset": 14328,
+    "count": 36864,
+    "shape": [
+      96,
+      384
+    ]
+  },
+  "B4": {
+    "offset": 94176,
+    "vec4Offset": 23544,
+    "count": 96,
+    "shape": [
+      96
+    ]
+  },
+  "D1": {
+    "offset": 94272,
+    "vec4Offset": 23568,
+    "count": 9216,
+    "shape": [
+      96,
+      96
+    ]
+  },
+  "BD1": {
+    "offset": 103488,
+    "vec4Offset": 25872,
+    "count": 96,
+    "shape": [
+      96
+    ]
+  },
+  "D2": {
+    "offset": 103584,
+    "vec4Offset": 25896,
+    "count": 384,
+    "shape": [
+      4,
+      96
+    ]
+  },
+  "BD2": {
+    "offset": 103968,
+    "vec4Offset": 25992,
+    "count": 4,
+    "shape": [
+      4
+    ]
+  },
+  "S1": {
+    "offset": 103972,
+    "vec4Offset": 25993,
+    "count": 9216,
+    "shape": [
+      96,
+      96
+    ]
+  },
+  "BS1": {
+    "offset": 113188,
+    "vec4Offset": 28297,
+    "count": 96,
+    "shape": [
+      96
+    ]
+  },
+  "S2": {
+    "offset": 113284,
+    "vec4Offset": 28321,
+    "count": 384,
+    "shape": [
+      4,
+      96
+    ]
+  },
+  "BS2": {
+    "offset": 113668,
+    "vec4Offset": 28417,
+    "count": 4,
+    "shape": [
+      4
+    ]
+  },
+  "TOTAL_FLOATS": 113672,
+  "EPS": 1e-05,
+  "INITIAL_SCALE": 0.0001
+}
