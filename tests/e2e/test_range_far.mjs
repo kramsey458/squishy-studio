@@ -190,15 +190,18 @@ test("the camera starts with no cut, grows with speed and height, and never shak
   }
   assert.ok(kMax > 3.5, `the view grew to ${kMax}`);
   assert.ok(maxStep < 0.02, `the largest own move of the view in a frame: ${maxStep}`);
-  // At rest the view comes back to the play view with no overshoot under it
+  // At rest the view eases in to the rest frame (FAR_CAM.restK of the play view) with no overshoot under it
   let kMin = Infinity;
   let last = null;
   for (let i = 0; i < 60 * 8; i++) {
     last = cam.step(1 / 60, home, floorY, { x, y: 0.3, vx: 0, vy: 0 }, true);
     kMin = Math.min(kMin, last.k);
   }
-  assert.ok(kMin >= 1 && last.k < 1.01);
-  near(last.w, home.w, 0.15);
+  assert.ok(kMin >= FAR_CAM.restK - 1e-9 && last.k < FAR_CAM.restK + 0.01);
+  near(last.w, home.w * FAR_CAM.restK, 0.15);
+  // A break near him at rest: the frame holds him and it
+  for (let i = 0; i < 60 * 8; i++) last = cam.step(1 / 60, home, floorY, { x, y: 0.3, vx: 0, vy: 0 }, true, x + 8);
+  assert.ok(last.cx - 0.5 * last.w < x && last.cx + 0.5 * last.w > x + 8, "him and the break in the frame");
 });
 
 test("the camera gives the same path at 60 and at 20 frames a second", () => {

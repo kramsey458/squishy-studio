@@ -525,6 +525,7 @@ export class WreckView {
       } else if (e.k === EV_SNAP) this._puff(ex, ey, [0.7, 0.6, 0.45], 4, 1.2);
       else if (e.k === EV_FELL) this._puff(ex, ey, PUFF_COLORS[e.mat] || [1, 1, 1], 3, 0.8);
       const rank = e.k === EV_BURST ? 3 : e.k === EV_BREAK ? 2 : e.k === EV_FELL ? 1 : 0;
+      if (rank >= 2) this.lastBreak = [ex, ey]; // the place of the run's last break (the rest view holds it)
       if (!best || rank > best.rank || (rank === best.rank && e.m > best.e.m)) best = { rank, e };
     }
     if (best && this.sound?.wreck) {

@@ -775,6 +775,7 @@ export class MachineView {
   }
 
   _sfx(kind) {
+    this.onSfx?.(kind); // (range_mode.js: a wired piece that fires is a big moment for the Boop cam)
     const s = this.sound;
     const b = s?._bus?.();
     if (!b || !s._gate(`mc_${kind}`, kind === "spark" ? 0.09 : 0.12)) return;

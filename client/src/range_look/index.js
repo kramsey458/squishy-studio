@@ -336,6 +336,8 @@ export class RangeLook {
     } else this._warm = 0;
     this.quality.tick(performance.now());
     this.post.render(scene, cam);
+    // The Boop cam's window goes over the picture (client/src/boop_cam.js)
+    if (this.afterPost) this.afterPost(this.post);
   }
 
   /**
