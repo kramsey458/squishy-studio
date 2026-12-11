@@ -2714,6 +2714,19 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     return pressAims(frameAt(fr, u, v), [[c[0], c[1]], [lp[0], lp[1] + 0.3]], fr, r.width);
   }
 
+  /**
+   * The launcher is in the view that the player sees. A drag in open space then pulls the sling: the
+   * drag is relative, so it can start anywhere. The view pans by a drag only when the launcher is
+   * out of the view (the owner: a drag to launch must never move the screen).
+   */
+  function launcherInView() {
+    const f = frames();
+    if (!f) return true;
+    const fr = s.intro ? homeNow(f) : plan.frame || homeNow(f);
+    const lp = view.launchAt || [s.rigX, rigY()];
+    return Math.abs(lp[0] - fr.cx) <= 0.5 * fr.w && Math.abs(lp[1] - fr.cy) <= 0.5 * fr.h;
+  }
+
   /** The world point (x, y on the lane's plane) under the pointer, in the view the player sees. */
   function pointerWorld(ev) {
     const f = frames();
@@ -2732,7 +2745,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if ((s.phase !== "room" && s.phase !== "tally") || s.intro) return setCursor("");
     const toyCur = s.phase === "room" ? builder().cursor(ev) : "";
     if (toyCur && (builder().held || !pressOnLauncher(ev))) return setCursor(toyCur);
-    setCursor(s.phase === "room" && pressOnLauncher(ev) ? "grab" : "all-scroll");
+    setCursor(s.phase === "room" && (pressOnLauncher(ev) || launcherInView()) ? "grab" : "all-scroll");
   }
 
   function capture(id) {
@@ -2772,7 +2785,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       // view comes back to him; in open space it pans
       // A piece of his machine in the hand and a press on Boop: the piece goes back, and the press aims
       if (s.phase === "room" && machine.active && machine.held && machine.held.id == null && machine.held.turn == null && pressOnLauncher(ev)) machine.cancel();
-      const aims = s.phase === "room" && !builder().held && pressOnLauncher(ev);
+      const aims = s.phase === "room" && !builder().held && (pressOnLauncher(ev) || launcherInView());
       if (s.intro) skipIntro();
       if (s.phase === "room" && !s.aim && !s.pan && aims) {
         plan.goHome();
