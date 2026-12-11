@@ -58,6 +58,7 @@ import { Machine } from "./machine.js";
 import { MachineView } from "./machine_view.js";
 import { MachineTour } from "./machine_tour.js";
 import { BodyToysView } from "./body_toys_view.js";
+import { BoopCam } from "./boop_cam.js";
 import { createRunUi } from "./range_run.js";
 import { RunMarks, paintOf } from "./run_marks.js";
 import { TrackFlags, createTrackPicks } from "./track_picks.js";
@@ -196,7 +197,20 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   const puff = new PuffSpring(); // the Far Field: TENSE puffs him up (range_far.js PUFF)
   const replay = new RangeReplay(); // KeyV deterministic half-speed still-camera replay
   const sound = new RangeSound(audio);
-  view.wreck.sound = sound; // the wrecking courses: one short sound for a group of breaks
+  // The Boop cam (client/src/boop_cam.js): a still round window that always shows him large on his
+  // track. It draws after the page's main picture, through the same grade
+  const boopCam = new BoopCam({ scene: scene.scene, renderer: scene.renderer, canvas });
+  if (view.look) view.look.afterPost = (post) => boopCam.draw(post);
+  // The wrecking courses: one short sound for a group of breaks. A burst or a break is also a big
+  // moment for the Boop cam's rim
+  view.wreck.sound = Object.create(sound, {
+    wreck: {
+      value: (kind, mat, k) => {
+        sound.wreck(kind, mat, k);
+        if (s.phase === "flight") boopCam.moment(kind === "burst" ? 1 : kind === "break" ? Number(k) || 0.5 : 0);
+      },
+    },
+  });
   const contactGate = new RangeContactGate(); // Boop's contact sounds on the Range (RANGE_SOUND)
   // The toy box: the Build step at the launcher (client/src/toybox.js, server/toybox.py)
   const toyView = new ToyboxView(view);
@@ -217,6 +231,9 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   // His machine on his track (client/src/machine.js, server/machine.py): the Build step on the track
   const machineView = new MachineView(view);
   machineView.sound = sound; // the contraption: a tick for each spark, a clunk for each part it fires
+  machineView.onSfx = (kind) => {
+    if (kind === "fire" && s.phase === "flight") boopCam.moment(0.6); // a wired chain fires: the Boop cam's rim warms
+  };
   const tour = new MachineTour(); // after a run on his track: one pan along the whole machine
   const machine = new Machine({
     send: (c) => send(c),
@@ -249,6 +266,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
   // ghost on the ground must not hit the tray). The flight view grows from it on its spring
   // (range_far.js FarCam): no zoom step at the release
   const TRACK_VIEW = Object.freeze({ w: 22, floorQ: 0.27, leftQ: 0.2 });
+  // After a run on his track the view rests on him this long before the machine's tour pans away
+  const REST_HOLD_MS = 4000;
   // The balloons and the rocket on Boop (client/src/body_toys_view.js), from the view's part centres
   const bodyToys = new BodyToysView(view.group, 1);
   // The marks of a run's powers on his body (client/src/run_marks.js)
@@ -896,8 +915,12 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       // smoothly with his speed and his height. No shake, no roll
       const home0 = homeNow(f);
       const e = track.frame(dt, s.com, s.com[1] > f.box.y0 + FOLLOW.airM);
-      // His machine seen whole (machine_tour.js): once he is at rest after a run on his track
-      if (s.tourTrace && s.phase === "tally" && !look.active && Math.hypot(e.vx, e.vy) < LONG.settleMps) {
+      // His machine seen whole (machine_tour.js): after a run on his track, once the view has rested
+      // on him for REST_HOLD_MS (the card shows over him and what he wrecked, then the pan)
+      const restNow = s.phase === "tally" && Math.hypot(e.vx, e.vy) < LONG.settleMps;
+      if (!restNow) s.restSince = 0;
+      else if (!s.restSince) s.restSince = nowMs;
+      if (s.tourTrace && restNow && !look.active && nowMs - s.restSince >= REST_HOLD_MS) {
         tour.start(s.tourTrace, s.rigX, f.box.y0, cam.frame, home0);
         s.tourTrace = null;
       }
@@ -921,7 +944,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       }
       if (!farCam.on) farCam.start(cam.frame, home0, e.x, e.y);
       const rest = s.phase === "tally" && Math.hypot(e.vx, e.vy) < LONG.settleMps;
-      cam.cut(farCam.step(dt, home0, f.box.y0, e, rest));
+      cam.cut(farCam.step(dt, home0, f.box.y0, e, rest, view.wreck?.lastBreak?.[0]));
     } else if (s.phase === "flight" || s.phase === "tally") {
       // The flight keeps the width that the player chose (the release does not change the scale)
       const home0 = homeNow(f);
@@ -1470,6 +1493,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const v = Array.isArray(ev.vec) ? ev.vec : [0, 0, 0];
     if (ev.a === EV.START) {
       view.clearLoads();
+      if (view.wreck) view.wreck.lastBreak = null; // (a new run: no break yet)
       s.lastHitAt = null;
     } else if (ev.a === EV.HIT) {
       const pid = Math.round(v[0]);
@@ -1491,6 +1515,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         view.pop(part);
         sound.pop();
       }
+      if (!isReplay) boopCam.moment(v[1] > 0.5 ? 1.2 : 0.8);
       view.setLoad(part, 1);
     } else if (ev.a === EV.LOAD) {
       const part = Math.round(v[0]);
@@ -1602,7 +1627,8 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     const pts = [screenOf(s.com[0], s.com[1])];
     if (s.lastHitAt) pts.push(screenOf(s.lastHitAt[0], s.lastHitAt[1]));
     const goalPts = (view.goalPoints?.() || []).map((q) => screenOf(q[0], q[1]));
-    const left = cardSide(W, cw, pts, goalPts) === "left";
+    // (his track: always left. The Boop cam's window is at the top right, and the rest view holds him in the middle)
+    const left = farOn() || cardSide(W, cw, pts, goalPts) === "left";
     card.style.left = left ? "16px" : "auto";
     card.style.right = left ? "auto" : "16px";
     card.dataset.side = left ? "left" : "right";
@@ -1615,7 +1641,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
    * while it shows.
    */
   function keepCardClear() {
-    if (card.hidden || look.active) return; // while the player looks away the card holds its side
+    if (card.hidden || look.active || farOn()) return; // while the player looks away the card holds its side
     const W = window.innerWidth;
     const cw = cardWidth(W);
     const dc = drawnCom();
@@ -3117,6 +3143,39 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     if (s.phase === "flight" && !replay.active && (!s.apex || y > s.apex[1])) s.apex = [x, y];
   }
 
+  /**
+   * The Boop cam's frame (boop_cam.js): on his track it shows him from the sling to the rest after
+   * the run. Its camera looks at his middle (the torso and the pelvis as the view draws them), and
+   * the frame takes his drawn size and stretch (range_far.js HERO, StretchSpring).
+   */
+  function stepBoopCam(dt, pos, farBody = s.farBody) {
+    const on = farOn() && Boolean(pos) && !s.intro && !s.overview && (s.phase === "room" || s.phase === "flight" || s.phase === "tally") && !shop.isOpen;
+    let core = null;
+    if (on) {
+      const a = view.partCentre(1);
+      const b = view.partCentre(2);
+      if (Number.isFinite(a[0]) && Number.isFinite(b[0]) && (a[0] || a[1] || b[0] || b[1])) core = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])];
+    }
+    boopCam.update(dt, {
+      on,
+      core,
+      size: farBody ? farBody.g : 1,
+      stretch: farBody ? farBody.s : 1,
+      roots: [
+        scene.skinMesh,
+        scene.interiorMesh,
+        scene.phongSkinMesh,
+        scene.faceGroup,
+        view.gearGroup,
+        view.look?.hurt?.group,
+        bodyToys.root,
+        runMarks.root,
+        s.phase === "room" ? view.launchers : null, // the sling while he sits in it
+      ],
+      topPx: s.bandH || 52,
+    });
+  }
+
   /** His head's drawn radius (m): the view's measure of his head, times his drawn size (the Far Field). */
   function headRadius() {
     const m = view.bodyM;
@@ -3130,6 +3189,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     s.lastMs = nowMs;
     if (!s.on) {
       meters.update(null);
+      boopCam.hide();
       return;
     }
     updateMeters(nowMs);
@@ -3159,6 +3219,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
         wreckCurr: meta.wreck || null,
       });
       view.farField.update(rs.simDt, farViewState(meta.com, meta.farState, meta.inFlight));
+      stepBoopCam(dt, meta.pos, meta.far); // (the replay's own drawn size)
       scene._applyCamera();
       if (s.sampling) sample(nowMs);
       if (rs.finished) stopReplay(true);
@@ -3237,6 +3298,7 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       wreckCurr: state.currSnap,
     });
     view.farField.update(dt, farViewState(pos ? s.com : null, s.farAt, s.phase === "flight"));
+    stepBoopCam(dt, pos);
     const spreadKey = s.hold || (Boolean(s.aim) && s.keyHold); // (lit in the pull too: the key goes with the launch)
     if (farOn()) flightUi.setMoves(spreadKey, s.tense);
     else flightUi.setActs(spreadKey, s.acts.curl, s.acts.brace);
@@ -3577,6 +3639,10 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
       return payout.state().last?.motes || 0;
     },
     /** Test hook (the seat proof): the launcher's drawn pouch, fork tips and plate on the screen (CSS px). */
+    /** The Boop cam's state (boop_cam.js stats). */
+    boopCam() {
+      return boopCam.stats();
+    },
     launcherScreen() {
       const p = view.launcherPoints();
       const sc = (q) => scene.projectToScreen(q[0], q[1], q[2]);
@@ -3711,6 +3777,27 @@ export function mountRange({ connection, state, scene, canvas, audio, roomBuild 
     },
     isReplaying() {
       return Boolean(s.on && replay.active);
+    },
+    /**
+     * Where his eyes go on his track (main.js gives it to the face), in the snapshot's frame, or
+     * null. At the sling he looks along the aim, out to where he will go. In flight he looks
+     * where he goes. After the run his own mind leads his eyes.
+     */
+    gazePoint() {
+      if (!farOn() || replay.active || s.intro) return null;
+      const c = scene._comPos;
+      if (!c) return null;
+      if (s.phase === "room") {
+        const deg = Number((s.aim || s.testAim)?.angleDeg ?? s.restAngle) || 30;
+        const a = (deg * Math.PI) / 180;
+        return [c[0] + 6 * Math.cos(a), c[1] + 6 * Math.sin(a), c[2] + 1.2];
+      }
+      if (s.phase === "flight") {
+        const sp = Math.hypot(s.vel[0], s.vel[1]);
+        if (sp < 3) return null;
+        return [c[0] + (4 * s.vel[0]) / sp, c[1] + (4 * s.vel[1]) / sp, c[2] + 1.2];
+      }
+      return null;
     },
     startReplay,
     stopReplay,

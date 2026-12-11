@@ -25,6 +25,12 @@ export const FAR_CAM = Object.freeze({
   floorFrac: 0.17, // near the ground the floor is this share of the height over the bottom
   softFrac: 0.06, // the blend between "on the floor frame" and "with him" (share of the height)
   restFrac: 0.12, // at rest he is this share of the height under the centre
+  // At rest after a run the frame eases in to this share of the play view (about 8 m on his
+  // track): the view rests on him and on what he wrecked there, his body larger on the page
+  restK: 0.35,
+  restFloorFrac: 0.2, // at rest the floor is this share of the height over the bottom
+  restWreckM: 14, // a break this near him at rest: the frame holds him and it
+  restRoomM: 6, // with this much room round the two
 });
 
 /** The stretch's numbers (design values). */
@@ -288,7 +294,7 @@ export class FarCam {
   /** Start from the frame that the page shows now: no cut. */
   start(frame, home, x, y) {
     this.on = true;
-    this.k = Math.max(1, frame.w / Math.max(1e-6, home.w));
+    this.k = Math.max(FAR_CAM.restK, frame.w / Math.max(1e-6, home.w));
     this.kv = 0;
     this.offX = frame.cx - x;
     this.offXv = 0;
@@ -301,22 +307,26 @@ export class FarCam {
    * centre and speed ({x, y, vx, vy}); ``rest``: the run is over and he lies still.
    * Returns the frame {cx, cy, w, h, topM, k}.
    */
-  step(dt, home, floorY, b, rest = false) {
+  step(dt, home, floorY, b, rest = false, wreckX = null) {
     const C = FAR_CAM;
     const sp = Math.hypot(b.vx, b.vy);
     const height = Math.max(0, b.y - floorY);
-    const kT = rest ? 1 : Math.min(C.kMax, 1 + sp * C.perMps + height * C.perM);
+    // At rest with a break near him (``wreckX``, within restWreckM): the frame holds both
+    const wx = rest && Number.isFinite(wreckX) && Math.abs(wreckX - b.x) < C.restWreckM ? wreckX : null;
+    const kRest = wx == null ? C.restK : Math.max(C.restK, (Math.abs(wx - b.x) + C.restRoomM) / Math.max(1e-6, home.w));
+    const kT = rest ? kRest : Math.min(C.kMax, 1 + sp * C.perMps + height * C.perM);
     const h = Math.max(1e-4, Math.min(0.1, dt));
     [this.k, this.kv] = damped(this.k, this.kv, kT, C.zoomOmega, h);
-    this.k = Math.max(1, Math.min(C.kMax * 1.02, this.k));
+    this.k = Math.max(C.restK, Math.min(C.kMax * 1.02, this.k));
     const w = home.w * this.k;
     const fh = home.h * this.k;
-    const lead = rest ? 0 : C.leadFrac * w * Math.min(1, Math.abs(b.vx) / C.leadFullMps) * (b.vx < 0 ? -1 : 1);
+    const lead = rest ? (wx == null ? 0 : 0.5 * (wx - b.x)) : C.leadFrac * w * Math.min(1, Math.abs(b.vx) / C.leadFullMps) * (b.vx < 0 ? -1 : 1);
     [this.offX, this.offXv] = damped(this.offX, this.offXv, lead, C.placeOmega, h);
     const offYT = rest ? C.restFrac * fh : -C.underFrac * fh;
     [this.offY, this.offYv] = damped(this.offY, this.offYv, offYT, C.placeOmega, h);
     // Near the ground the frame stands on the floor. Higher, it goes with him
-    const floorCy = floorY + (0.5 - C.floorFrac) * fh;
+    // (at rest a little higher: the wreck round him shows over the tray)
+    const floorCy = floorY + (0.5 - (rest ? C.restFloorFrac : C.floorFrac)) * fh;
     const cy = smoothMax(b.y + this.offY, floorCy, C.softFrac * fh);
     return { cx: b.x + this.offX, cy, w, h: fh, topM: (Number(home.topM) || 0) * this.k, k: this.k };
   }

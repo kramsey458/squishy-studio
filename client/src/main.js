@@ -923,6 +923,12 @@ function animate(nowMs) {
         gentlePet,
         discontinuity: Boolean(frame.discontinuity),
       });
+      // His track: at the sling he looks along the aim, in flight where he goes (range_mode.js gazePoint).
+      // A threat that he braces for keeps his eyes.
+      const rangeGaze = rangeMode.gazePoint?.();
+      if (rangeGaze && lastMindOut.gazeTarget?.reason !== "threat") {
+        lastMindOut.gazeTarget = { active: true, worldPos: rangeGaze, weight: 1, reason: "ahead" };
+      }
       studioScene.applyMindOutput(lastMindOut);
       for (let i = 0; i < lastMindOut.voiceTriggers.length; i++) {
         audio.playMindVoice(lastMindOut.voiceTriggers[i]);
